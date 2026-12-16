@@ -823,6 +823,25 @@ const checkFeatureMap = async (browser, origin) => {
                       verify: "Open an order.",
                     },
                   },
+                  {
+                    _tag: "Add",
+                    name: "Place an order",
+                    area: "Orders",
+                    description: "Submit an order",
+                    evidence: {
+                      files: ["place.ts"],
+                      routes: [],
+                      services: [],
+                      verify: "Submit the cart.",
+                    },
+                  },
+                  {
+                    _tag: "Link",
+                    from: "Order history",
+                    requires: "Place an order",
+                    reason: "Only submitted orders appear here.",
+                    files: ["orders.ts"],
+                  },
                 ],
               }),
             },
@@ -939,11 +958,15 @@ const checkFeatureMap = async (browser, origin) => {
     await shoot(page, "features", "discovery");
     await click("Back to map");
     await click("Review discovery");
-    await click("Add · Orders / Order history");
-    await click("Apply selected (1)");
+    await click("Link · Order history requires Place an order");
+    await text("Keep both features to link them. Order history requires Place an order.").waitFor();
+    await click("Select all additions");
+    await click("Apply selected (3)");
     await text("Refresh features").waitFor();
     expect(
-      snapshot.map.features[0].evidence.files[0] === "orders.ts" && !snapshot.map.discovery,
+      snapshot.map.features[0].evidence.files[0] === "orders.ts" &&
+        snapshot.map.features[0].requires[0] === snapshot.map.features[1].id &&
+        !snapshot.map.discovery,
       "Missing reviewed evidence",
     );
     await click("New feature");
@@ -980,7 +1003,7 @@ const checkFeatureMap = async (browser, origin) => {
     await page.goBack();
     await text("Outdated · Linked records changed.").waitFor();
     await click("Refresh update");
-    await text("The agent couldn’t answer. Check your login and try again.").waitFor();
+    await text("The agent didn’t return a usable update. Try again.").waitFor();
     await text("One open bug.").waitFor();
     await click("Refresh update");
     await text("The bug changed.").waitFor();

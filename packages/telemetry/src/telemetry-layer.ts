@@ -138,6 +138,8 @@ export const withoutWrapperSpans = (tracer: Tracer.Tracer): Tracer.Tracer =>
  * hangs would otherwise hold its batch, and the next, for as long as the collector does.
  */
 const exporterClient: Layer.Layer<HttpClient.HttpClient> = FetchHttpClient.layer.pipe(
+  // A shared layer would also give the sealant SDK the exporter’s ten-second deadline.
+  Layer.fresh,
   Layer.provide(
     Layer.succeed(FetchHttpClient.Fetch, (input, init) =>
       fetch(input, {

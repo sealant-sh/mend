@@ -8,6 +8,7 @@ import {
   discoveryReply,
   reviewDiscovery,
 } from "./feature-discovery.ts";
+import { featureHref } from "./feature-links.ts";
 import { reconcile } from "./feature-map-model.ts";
 import { FeatureMap, emptyFeatureMap, type FeatureMapSnapshot } from "./feature-map.ts";
 
@@ -36,7 +37,104 @@ const add = {
 };
 const reply = (...changes: unknown[]) => JSON.stringify({ changes });
 
+const open = (href: string) => featureHref("git@github.com:team/orders.git", "dev", href);
+
 describe("feature discovery", () => {
+  it("only adds explicitly reviewed, supported links and never creates missing features or cycles", () => {
+    const link = {
+      _tag: "Link",
+      from: "Refunds",
+      requires: "Checkout",
+      reason: "Refunds require an order.",
+      files: ["src/refund.ts"],
+    };
+    const report = reply(
+      link,
+      add,
+      { ...add, name: "Refunds" },
+      link,
+      { ...link, requires: "Unknown" },
+      { ...link, requires: "Refunds" },
+    );
+    const rows = reviewDiscovery(initial, report).rows;
+    expect(rows?.map((r) => r.title)).toEqual([
+      "Payments / Checkout",
+      "Payments / Refunds",
+      "Refunds requires Checkout",
+    ]);
+    const selected = rows?.map((r) => r.key) ?? [];
+    expect(() => applyDiscovery(initial, report, selected.slice(1), commit, uid)).toThrow(
+      "Keep both",
+    );
+    expect(
+      applyDiscovery(initial, report, selected.slice(0, 2), commit, uid).features[1]?.requires,
+    ).toEqual([]);
+    const base = applyDiscovery(initial, report, selected, commit, uid);
+    const [order, refund] = base.features;
+    if (!order || !refund) throw new Error("Missing endpoints");
+    expect(refund.requires).toEqual([order.id]);
+    expect(Schema.is(FeatureMap)(base)).toBe(true);
+    expect(discoveryPrompt(base)).toContain('"requires":["' + order.id + '"]');
+    expect(
+      reviewDiscovery(
+        base,
+        reply(
+          { ...link, from: order.id, requires: refund.id },
+          { ...link, from: refund.id, requires: order.id },
+        ),
+      ).skipped,
+    ).toBe(2);
+    const reverse = reply(add, { ...add, name: "Refunds" }, link, {
+      ...link,
+      from: "Checkout",
+      requires: "Refunds",
+    });
+    expect(() =>
+      applyDiscovery(
+        initial,
+        reverse,
+        reviewDiscovery(initial, reverse).rows?.map((r) => r.key) ?? [],
+        commit,
+        uid,
+      ),
+    ).toThrow("circular");
+    const another = { ...link, from: refund.id, requires: "Billing" };
+    const mixed = reply(
+      another,
+      { ...add, name: "Billing" },
+      { _tag: "Archive", id: refund.id, reason: "Removed" },
+    );
+    const current = { ...base, discovery: scan };
+    const choices = reviewDiscovery(current, mixed).rows?.map((r) => r.key) ?? [];
+    expect(() => applyDiscovery(current, mixed, choices, commit, uid)).toThrow("Keep both");
+    const result = applyDiscovery(
+      current,
+      mixed,
+      choices.filter((key) => key !== refund.id),
+      commit,
+      uid,
+    );
+    expect(result.features[1]?.requires).toEqual([order.id, result.features[2]?.id]);
+  });
+  it("resolves source and guide links from the setup file without opening arbitrary schemes", () => {
+    expect(open("../src/list%20orders.ts#L42")).toBe(
+      "https://github.com/team/orders/blob/dev/src/list%20orders.ts#L42",
+    );
+    expect(open("verify.md#orders")).toBe(
+      "https://github.com/team/orders/blob/dev/.mend/verify.md#orders",
+    );
+    expect(open("https://docs.example.org")).toBe("https://docs.example.org");
+    expect(featureHref(null, "dev", "verify.md")).toBeNull();
+    for (const url of [
+      "javascript:alert(1)",
+      "//wrong.site",
+      "file:///etc/hosts",
+      "%ZZ",
+      "%2e%2e%2fonce",
+    ])
+      expect(open(url)).toBeNull();
+  });
+
   it("uses the last complete report, retaining only selected features and allowed evidence", async () => {
     const report = reply(
       { ...add, requires: [uid()], evidence: { ...evidence, session: uid(), secret: "drop" } },

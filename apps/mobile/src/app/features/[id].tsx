@@ -1,6 +1,7 @@
 import { bugState, date, isOpen, shortId } from "@mend/domain/feature-map-model";
 import {
   evidenceLines,
+  featureHref,
   type FeatureMapSnapshot,
   type MapBug,
   type MapFeature,
@@ -12,11 +13,12 @@ import { useAsk } from "@/components/ask";
 import { EvButton } from "@/components/button";
 import { Attachment } from "@/components/feature-map/attachments";
 import { Actions, Field, Options, Row } from "@/components/feature-map/controls";
-import { Discovery } from "@/components/feature-map/discovery";
+import { Discovery, SourceFiles } from "@/components/feature-map/discovery";
 import { Editor, type Destination, type Edit } from "@/components/feature-map/editor";
 import { Evidence } from "@/components/feature-map/evidence";
 import { Execution } from "@/components/feature-map/execution";
 import { FeatureUpdate } from "@/components/feature-map/update";
+import { MendMarkdown } from "@/components/markdown";
 import { Panel, PanelRow } from "@/components/panel";
 import { Screen, ScreenHeader, SectionLabel } from "@/components/screen";
 import { BodyText, UiText } from "@/components/typography";
@@ -315,13 +317,30 @@ export default function FeatureMapScreen() {
           meta={feature.release || detail.project.defaultBranch}
         />
         {notice}
-        {feature.description ? <BodyText>{feature.description}</BodyText> : null}
+        {feature.description ? (
+          <MendMarkdown
+            resolve={(href) =>
+              featureHref(
+                feature.repositories?.length ? null : (detail.project.originUrl ?? null),
+                detail.project.defaultBranch,
+                href,
+              )
+            }
+          >
+            {feature.description}
+          </MendMarkdown>
+        ) : null}
         {feature.evidence ? (
           <>
             <SectionLabel>
               Code and verification · {feature.evidence.commit.slice(0, 10)}
             </SectionLabel>
-            {evidenceLines(feature.evidence).map((line) => (
+            <SourceFiles
+              origin={detail.project.originUrl ?? null}
+              commit={feature.evidence.commit}
+              files={feature.evidence.files}
+            />
+            {evidenceLines(feature.evidence, false).map((line) => (
               <BodyText key={line}>{line}</BodyText>
             ))}
             <EvButton

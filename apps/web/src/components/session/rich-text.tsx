@@ -1,6 +1,6 @@
 import { cn } from "@mend/ui/lib/utils";
 import { memo } from "react";
-import Markdown, { type Components } from "react-markdown";
+import Markdown, { type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { CodeText } from "#/components/code-text";
@@ -58,9 +58,15 @@ const components: Components = {
 };
 
 /** One block of the text, read once: a reply that grows re-reads only its last block. */
-const Block = memo(function Block({ source }: { readonly source: string }) {
+const Block = memo(function Block({
+  source,
+  urlTransform,
+}: {
+  readonly source: string;
+  readonly urlTransform?: UrlTransform | undefined;
+}) {
   return (
-    <Markdown remarkPlugins={plugins} components={components} skipHtml>
+    <Markdown remarkPlugins={plugins} components={components} urlTransform={urlTransform} skipHtml>
       {source}
     </Markdown>
   );
@@ -78,8 +84,10 @@ export function RichText({
   text,
   live = false,
   className,
+  urlTransform,
 }: {
   readonly text: string;
+  readonly urlTransform?: UrlTransform;
   readonly live?: boolean;
   readonly className?: string;
 }) {
@@ -102,7 +110,7 @@ export function RichText({
         // A finished block keeps its text as the reply grows after it, so where it starts names it.
         const key = start;
         start += block.length;
-        return <Block key={key} source={block} />;
+        return <Block key={key} source={block} urlTransform={urlTransform} />;
       })}
     </div>
   );

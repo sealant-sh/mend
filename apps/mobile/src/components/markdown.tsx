@@ -14,7 +14,13 @@ import { Markdown } from "react-native-nitro-markdown";
 import { useTextScale } from "@/components/typography";
 import { fontFamilies, radius, useEvidenceTheme } from "@/theme/evidence";
 
-export function MendMarkdown({ children }: { readonly children: string }) {
+export function MendMarkdown({
+  children,
+  resolve,
+}: {
+  readonly children: string;
+  readonly resolve?: (href: string) => string | null;
+}) {
   const { colors } = useEvidenceTheme();
   const scale = useTextScale();
 
@@ -105,7 +111,8 @@ export function MendMarkdown({ children }: { readonly children: string }) {
       theme={theme}
       styles={styles}
       onLinkPress={(href) => {
-        void Linking.openURL(href).catch(() => undefined);
+        const url = resolve ? resolve(href) : href;
+        if (url) void Linking.openURL(url).catch(() => undefined);
       }}
     >
       {children}

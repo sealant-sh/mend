@@ -188,7 +188,7 @@ export function FeatureUpdate({
         throw new Error("The feature map changed. Try again with the latest records.");
       }
       if (!answer || (question && !answer.reply))
-        throw new Error("The agent couldn’t answer. Check your login and try again.");
+        throw new Error("The agent didn’t return a usable update. Try again.");
       const agent = provider === "codex" ? "Codex" : "Claude";
       change({
         update: { ...citedMessage(answer.update, records, agent), stamp },

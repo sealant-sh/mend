@@ -21,7 +21,13 @@ const remarkPlugins = [remarkGfm, remarkMath];
 const InCodeBlock = createContext(false);
 const inheritFont: CSSProperties = { fontFamily: "inherit", fontSize: "inherit" };
 
-export function MendMarkdown({ children: source }: { readonly children: string }) {
+export function MendMarkdown({
+  children: source,
+  resolve,
+}: {
+  readonly children: string;
+  readonly resolve?: (href: string) => string | null;
+}) {
   const { colors } = useEvidenceTheme();
   const scale = useTextScale();
 
@@ -152,7 +158,11 @@ export function MendMarkdown({ children: source }: { readonly children: string }
 
   return (
     <div style={root}>
-      <Markdown remarkPlugins={remarkPlugins} components={components}>
+      <Markdown
+        remarkPlugins={remarkPlugins}
+        components={components}
+        urlTransform={resolve ? (href, key) => (key === "href" ? resolve(href) : null) : undefined}
+      >
         {source}
       </Markdown>
     </div>

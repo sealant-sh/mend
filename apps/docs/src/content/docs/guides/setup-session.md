@@ -63,8 +63,13 @@ the project can read the map. Project managers can edit it.
 or Claude and select **Start discovery**. This uses your agent login and starts an ordinary session
 in a new worktree from the project's default branch with automatic landing off. Mend asks the agent
 to inspect tracked code without editing it. The prompt includes the existing feature names, short
-descriptions, source files and dismissed names. You can follow the session or return to **Review
-discovery** later.
+descriptions, source files, prerequisites and dismissed names. You can follow the session or return
+to **Review discovery** later.
+
+A **Link** suggestion explains why one feature requires another and cites the files behind it. For
+GitHub projects, open a file to read the code at the commit the agent inspected. Select both
+features if they are new, then select the link. **Select all additions** leaves links for you to
+review. After saving, follow **Requires** or **Required by** to open the related feature.
 
 Select the suggestions you want and choose **Apply selected**. An update replaces the description
 and code references. An archive keeps the feature and its history. Names, links, checks and

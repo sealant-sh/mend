@@ -193,7 +193,11 @@ export const bugState = (bug: MapBug, all: readonly Progress[]) =>
     : bug.history.at(-1)?.state;
 export const sortChanges = (a: Progress, b: Progress) =>
   a.rank - b.rank || b.updatedAt - a.updatedAt || a.change.id.localeCompare(b.change.id);
-export function createsCycle(map: FeatureMap, from: string, to: string) {
+export function createsCycle(
+  map: { readonly features: readonly Pick<MapFeature, "id" | "requires">[] },
+  from: string,
+  to: string,
+) {
   const seen = new Set<string>();
   const stack = [to];
   while (stack.length) {

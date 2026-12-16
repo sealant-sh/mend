@@ -1,14 +1,17 @@
 import {
   applyDiscovery,
   beginDiscovery,
+  discoveryIssue,
   discoveryReply,
   evidenceLines,
+  githubFileUrl,
   reviewDiscovery,
   type FeatureMapSnapshot,
   type FeatureMap,
 } from "@mend/domain/workbench";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { Linking } from "react-native";
 
 import { useAsk } from "@/components/ask";
 import { EvButton } from "@/components/button";
@@ -167,6 +170,9 @@ export function Discovery({
           ) : result?.rows ? (
             <Suggestions
               key={JSON.stringify([snapshot.revision, reply])}
+              map={map}
+              origin={project.originUrl ?? null}
+              commit={session.baseSha}
               rows={result.rows}
               skipped={result.skipped}
               busy={actions.busy}
@@ -207,23 +213,30 @@ export function Discovery({
 }
 
 function Suggestions({
+  origin,
+  commit,
+  map,
   rows,
   skipped,
   apply,
   busy,
 }: {
+  origin: string | null;
+  commit: string;
+  map: FeatureMap;
   rows: NonNullable<ReturnType<typeof reviewDiscovery>["rows"]>;
   skipped: number;
   apply: (keys: string[]) => void;
   busy: boolean;
 }) {
   const [selected, set] = useState<string[]>([]);
+  const issue = discoveryIssue(map, rows, selected);
   const additions = rows.filter((r) => r.proposal._tag === "Add").map((r) => r.key);
   return (
     <>
       <BodyText>
         {rows.length
-          ? "Select the changes to share. Updates replace the description and code references. Archived features keep their history."
+          ? "Select the changes to share. Links add prerequisites between features. Updates replace the description and code references. Archived features keep their history."
           : "No changes to review."}{" "}
         {skipped > 0 ? "Skipped " + skipped + " known, dismissed or unavailable entries." : ""}
       </BodyText>
@@ -248,16 +261,20 @@ function Suggestions({
                 }
               />
               {p._tag !== "Add" ? <BodyText>{p.reason}</BodyText> : null}
+              {p._tag === "Link" ? (
+                <SourceFiles origin={origin} commit={commit} files={p.files} />
+              ) : null}
               {previous ? (
                 <BodyText tone="muted">
                   Current · {previous.description || "No description"}
                   {previous.evidence ? " · " + evidenceLines(previous.evidence).join(" · ") : ""}
                 </BodyText>
               ) : null}
-              {p._tag !== "Archive" ? (
+              {"evidence" in p ? (
                 <>
                   <BodyText>{p.description}</BodyText>
-                  {evidenceLines(p.evidence).map((line) => (
+                  <SourceFiles origin={origin} commit={commit} files={p.evidence.files} />
+                  {evidenceLines(p.evidence, false).map((line) => (
                     <BodyText tone="muted" key={line}>
                       {line}
                     </BodyText>
@@ -268,11 +285,40 @@ function Suggestions({
           ))}
         </Panel>
       ) : null}
+      {issue ? <BodyText tone="danger">{issue}</BodyText> : null}
       <EvButton
-        disabled={busy || (!!rows.length && !selected.length)}
+        disabled={busy || !!issue || (!!rows.length && !selected.length)}
         label={rows.length ? "Apply selected (" + selected.length + ")" : "Mark as reviewed"}
         onPress={() => apply(selected)}
       />
+    </>
+  );
+}
+
+export function SourceFiles({
+  origin,
+  commit,
+  files,
+}: {
+  origin: string | null;
+  commit: string;
+  files: readonly string[];
+}) {
+  return (
+    <>
+      {Array.from(new Set(files)).map((file) => {
+        const url = githubFileUrl(origin, commit, file);
+        return url ? (
+          <EvButton
+            key={file}
+            variant="outline"
+            label={file}
+            onPress={() => void Linking.openURL(url).catch(() => undefined)}
+          />
+        ) : (
+          <BodyText key={file}>Files · {file}</BodyText>
+        );
+      })}
     </>
   );
 }

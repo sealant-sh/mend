@@ -1,6 +1,7 @@
 import type { FeatureMap, MapFeature } from "@mend/domain/workbench";
 import { Button } from "@mend/ui/components/ui/button";
 import { Input } from "@mend/ui/components/ui/input";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@mend/ui/components/ui/tooltip";
 import { cn } from "@mend/ui/lib/utils";
 import {
   BoxIcon,
@@ -222,9 +223,16 @@ export function Canvas({
                 } else move(f, a.id, before ?? undefined);
               }}
             >
-              <div className="flex h-9 items-center gap-2">
+              <div className="flex min-h-9 items-center gap-2 lg:h-9">
                 <LayersIcon className="size-4 text-muted-foreground" />
-                <h3 className="truncate font-semibold">{a.name}</h3>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={<h3>{a.name}</h3>}
+                    tabIndex={0}
+                    className="min-w-0 font-semibold wrap-anywhere lg:truncate"
+                  />
+                  <TooltipContent className="wrap-anywhere">{a.name}</TooltipContent>
+                </Tooltip>
                 <span className="text-muted-foreground">{a.items.length}</span>
                 {editable && (
                   <Button
@@ -252,32 +260,37 @@ export function Canvas({
                         e.dataTransfer.setData("application/x-mend-feature", f.id)
                       }
                       className={cn(
-                        "relative flex h-[60px] min-w-0 items-center rounded-lg border bg-background hover:bg-muted",
+                        "relative flex min-h-[60px] min-w-0 lg:h-[60px] items-center rounded-lg border bg-background hover:bg-muted",
                         selected?.id === f.id && "border-primary bg-accent ring-1 ring-primary",
                       )}
                     >
-                      <button
-                        type="button"
-                        className="flex h-full min-w-0 flex-1 items-center gap-3 px-3 text-left"
-                        aria-pressed={selected?.id === f.id}
-                        onClick={() => select(f.id)}
-                      >
-                        <BoxIcon className="size-4 shrink-0 text-muted-foreground" />
-                        <span className="grid min-w-0 flex-1 gap-1">
-                          <strong className="truncate font-semibold">{f.name}</strong>
-                          <span className="truncate text-meta text-muted-foreground">
-                            {f.archived ? "Archived" : project}
-                            {!!f.repositories?.length && " + " + f.repositories.length}
-                            {status && " · " + status}
+                      <Tooltip>
+                        <TooltipTrigger
+                          type="button"
+                          className="flex min-w-0 flex-1 items-center gap-3 self-stretch px-3 text-left max-lg:py-2"
+                          aria-pressed={selected?.id === f.id}
+                          onClick={() => select(f.id)}
+                        >
+                          <BoxIcon className="size-4 shrink-0 text-muted-foreground" />
+                          <span className="grid min-w-0 flex-1 gap-1">
+                            <strong className="font-semibold wrap-anywhere lg:truncate">
+                              {f.name}
+                            </strong>
+                            <span className="truncate text-meta text-muted-foreground">
+                              {f.archived ? "Archived" : project}
+                              {!!f.repositories?.length && " + " + f.repositories.length}
+                              {status && " · " + status}
+                            </span>
                           </span>
-                        </span>
-                        {count > 0 && (
-                          <span className="flex items-center gap-1 text-meta text-muted-foreground">
-                            <BugIcon className="size-3.5" />
-                            {count}
-                          </span>
-                        )}
-                      </button>
+                          {count > 0 && (
+                            <span className="flex items-center gap-1 text-meta text-muted-foreground">
+                              <BugIcon className="size-3.5" />
+                              {count}
+                            </span>
+                          )}
+                        </TooltipTrigger>
+                        <TooltipContent className="wrap-anywhere">{f.name}</TooltipContent>
+                      </Tooltip>
                       {editable && (
                         <Button
                           variant="ghost"

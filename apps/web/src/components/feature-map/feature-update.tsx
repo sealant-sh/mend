@@ -252,7 +252,7 @@ export function FeatureUpdate(props: Props) {
             reason:
               reason === "changed"
                 ? "The feature map changed. Try again with the latest records."
-                : "The agent couldn’t answer. Check your login or try again.",
+                : "The agent didn’t return a usable update. Try again.",
           },
         });
         return;

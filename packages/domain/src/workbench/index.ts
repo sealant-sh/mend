@@ -141,3 +141,4 @@ export * from "./mcp-app.ts";
 export * from "./imported-conversation.ts";
 export * from "./feature-map.ts";
 export * from "./feature-discovery.ts";
+export * from "./feature-links.ts";
