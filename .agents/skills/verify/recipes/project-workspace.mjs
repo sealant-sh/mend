@@ -198,9 +198,9 @@ export default async ({ page, web, capture, note }) => {
   const startingImage = (await call("organization.settings")).organization.workspaceImage;
   note(`made ${name}; its image is a copy of ${organization}'s starting image`);
 
-  // Whether every step ran; then a project the cleanup could not purge fails the drive, and an
-  // earlier failure is never hidden behind it.
-  let stepsEnded = false;
+  // What the cleanup's purge read. Checked after the cleanup, so a project left unpurged fails a
+  // drive whose steps all ran, and an earlier failure is never hidden behind it.
+  let purged = "not purged";
   try {
     // --- The page, from the settings sidebar ----------------------------------------------------
     await open(`/projects/${project.id}/settings/general`);
@@ -690,7 +690,6 @@ export default async ({ page, web, capture, note }) => {
       `install-then-remove: ${name} removed from its General page; listed under Removed projects`,
     );
     await shot("workspace-install-then-remove-desktop-light");
-    stepsEnded = true;
   } finally {
     stubs.clear();
     // The step above removes the project; on any earlier failure, this tidies it, and says
@@ -725,7 +724,6 @@ export default async ({ page, web, capture, note }) => {
     // started may still land; the refusal names until when. Wait it out, as project.mjs does: on
     // 16 Dec this drive left its project removed but not purged on a copy booted minutes before
     // (SLNT-1723).
-    let purged = "not purged";
     for (const deadline = Date.now() + 21 * 60_000; ; ) {
       purged = await call(
         "projects.purge",
@@ -742,7 +740,6 @@ export default async ({ page, web, capture, note }) => {
       await page.waitForTimeout(Math.max(0, Date.parse(until) - Date.now()) + 5_000);
     }
     note(`cleanup · ${name}: ${removal}; ${purged}`);
-    if (stepsEnded && purged !== "purged")
-      throw new Error(`${name} is left removed but not purged: ${purged}`);
   }
+  if (purged !== "purged") throw new Error(`${name} is left removed but not purged: ${purged}`);
 };
