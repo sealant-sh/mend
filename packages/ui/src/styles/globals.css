@@ -164,7 +164,8 @@
   }
 }
 
-:root {
+:root,
+[data-palette="default"] {
   --radius: 8px;
 
   --background: #ffffff;
@@ -236,7 +237,8 @@
   --pop-shadow: 0 1px 2px rgba(17, 24, 39, 0.06), 0 12px 32px -8px rgba(17, 24, 39, 0.22);
 }
 
-.dark {
+.dark,
+.dark [data-palette="default"] {
   --background: #181b20;
   --foreground: #e8eaee;
   --card: #1e2127;
@@ -303,6 +305,84 @@
   --sheet-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), 0 12px 32px -16px rgba(0, 0, 0, 0.7);
   --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 18px 40px -18px rgba(0, 0, 0, 0.8);
   --pop-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 16px 40px -12px rgba(0, 0, 0, 0.75);
+}
+
+/* The document and previews use the same paired colors. Resolve aliases in each scope so
+   the current selection cannot tint the other previews. */
+[data-palette]:not([data-palette="default"]) {
+  --canvas: var(--light-canvas);
+  --background: var(--light-sheet);
+  --card: var(--light-card);
+  --muted: var(--light-fill);
+  --foreground: var(--light-ink);
+  --foreground-2: var(--light-secondary);
+  --muted-foreground: var(--light-quiet);
+  --info: var(--light-accent);
+  --selection: var(--light-selection);
+  --border: var(--light-border);
+  --input: var(--light-input);
+  --primary: var(--info);
+  --primary-foreground: var(--card);
+  --faint: var(--muted-foreground);
+  --sheet-border: var(--input);
+  --selection-inset: var(--muted);
+  --choice: var(--muted);
+  --band: var(--muted);
+  --underline: var(--input);
+  --off: var(--border);
+  --off-foreground: var(--muted-foreground);
+  --syntax-string: #395943;
+  --syntax-constant: #634c81;
+  --warning: var(--light-warning);
+  --success: var(--light-success);
+  --added: var(--success);
+  --destructive: var(--light-destructive);
+  --removed: var(--destructive);
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
+  --accent: var(--muted);
+  --accent-foreground: var(--foreground);
+  --ring: var(--info);
+  --sidebar: var(--canvas);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--selection);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: var(--sheet-border);
+  --sidebar-ring: var(--info);
+  --mark: var(--foreground);
+  --mark-foreground: var(--background);
+  --pr-none: var(--muted-foreground);
+  --pr-open: var(--success);
+  --pr-conflict: var(--destructive);
+}
+
+.dark[data-palette]:not([data-palette="default"]),
+.dark [data-palette]:not([data-palette="default"]) {
+  --canvas: var(--dark-canvas);
+  --background: var(--dark-sheet);
+  --card: var(--dark-card);
+  --muted: var(--dark-fill);
+  --foreground: var(--dark-ink);
+  --foreground-2: var(--dark-secondary);
+  --muted-foreground: var(--dark-quiet);
+  --info: var(--dark-accent);
+  --selection: var(--dark-selection);
+  --border: var(--dark-border);
+  --input: var(--dark-input);
+  --primary-foreground: var(--canvas);
+  --field: var(--background);
+  --warning: var(--dark-warning);
+  --success: var(--dark-success);
+  --destructive: var(--dark-destructive);
+  --syntax-keyword: #e8ab85;
+  --syntax-string: #9ac8aa;
+  --syntax-constant: #ceb9ee;
+  --syntax-link: #a2c6fc;
 }
 
 @layer base {

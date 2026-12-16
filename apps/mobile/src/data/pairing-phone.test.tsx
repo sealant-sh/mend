@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsScreen from "@/app/(tabs)/settings";
 import PairScreen from "@/app/pair";
 import { AskDialog, useAsk } from "@/components/ask";
+import { AccountAppearanceProvider } from "@/data/account-appearance";
 import type { Ask, AskButton } from "@/data/ask";
 import { clearConfig, loadConfig, saveConfig } from "@/data/pairing-config";
 import { PairingBoundary } from "@/data/pairing-scope";
@@ -154,6 +155,7 @@ const serve = async (input: RequestInfo | URL, init?: RequestInit): Promise<Resp
   if (!bearer.startsWith(`Bearer token-${url.host}-`)) {
     return json({ _tag: "Unauthorized", message: "unknown token" }, 401);
   }
+  if (url.pathname === "/api/me/appearance") return json(null);
   const devices = pushDevices.get(url.host) ?? new Map<PushToken, Bearer>();
   pushDevices.set(url.host, devices);
   if (method === "POST" && url.pathname === "/api/devices") {
@@ -181,7 +183,14 @@ let root: Root;
 let host: HTMLDivElement;
 
 const settle = () => act(() => vi.advanceTimersByTimeAsync(10));
-const show = (node: ReactNode) => act(() => root.render(<PairingBoundary>{node}</PairingBoundary>));
+const show = (node: ReactNode) =>
+  act(() =>
+    root.render(
+      <PairingBoundary>
+        <AccountAppearanceProvider>{node}</AccountAppearanceProvider>
+      </PairingBoundary>,
+    ),
+  );
 const text = () => document.body.textContent ?? "";
 const press = (label: string) => {
   const target = [...document.body.querySelectorAll<HTMLElement>("*")].find(
@@ -515,7 +524,7 @@ describe("push on a phone whose pairing ends", () => {
     await pairByLink("a.example", "EFGH6789");
 
     expect(pushDevicesOf("a.example")).toEqual([PHONE_TOKEN]);
-    expect(callsTo("a.example")).toEqual([
+    expect(callsTo("a.example").filter((call) => call !== "GET /api/me/appearance")).toEqual([
       "POST /api/pair",
       "POST /api/devices",
       "POST /api/pair",

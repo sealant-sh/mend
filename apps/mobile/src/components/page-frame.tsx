@@ -1,8 +1,8 @@
 import type { PageRef } from "@mend/domain/workbench";
 import { fitPageHeight, pageFrameSrc } from "@mend/ui-old/page-frame";
-import { pageThemes } from "@mend/ui-old/page-theme";
+import { pageThemeOf } from "@mend/ui-old/page-theme";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { StyleSheet, View } from "react-native";
 
 import { EvButton } from "@/components/button";
@@ -12,7 +12,7 @@ import { ApiError, type Machine } from "@/data/machine";
 import { PAGE_OFFLINE_RETRY_MS, pageFrameKey, pageFrameQuery, resolvePageUrl } from "@/data/pages";
 import { usePairing } from "@/data/pairing-scope";
 import { Unreachable, useUnreachable } from "@/data/reachability";
-import { radius, useEvidenceScheme, useEvidenceTheme } from "@/theme/evidence";
+import { radius, useEvidenceTheme } from "@/theme/evidence";
 
 const mintFrame = async (machine: Machine, pageId: string, appearance: string): Promise<string> => {
   const frame = await machine.read<{ readonly url?: unknown }>(
@@ -66,7 +66,8 @@ function PageLoader({
   readonly onRetry: () => void;
   readonly onLoadError: () => void;
 }) {
-  const theme = pageThemes[useEvidenceScheme()];
+  const { scheme, colors } = useEvidenceTheme();
+  const theme = useMemo(() => pageThemeOf(scheme, colors), [scheme, colors]);
   const [appearance] = useState(theme.appearance);
   const [src, setSrc] = useState<string | null>(null);
   const { machine } = usePairing();

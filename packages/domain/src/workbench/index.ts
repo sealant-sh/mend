@@ -21,6 +21,7 @@
  * barrel when `issue.ts` and friends go (the M0 inventory, in git history).
  */
 export * from "./access-policy.ts";
+export * from "./appearance.ts";
 export * from "./audit.ts";
 export * from "./boat-failure.ts";
 export * from "./boat-failure-words.ts";

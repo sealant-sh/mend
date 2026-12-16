@@ -2,7 +2,11 @@ import { personSettingsGroup } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
 import { PersonSettingsRepo, SessionDefaultsRepo, UserEvents, SessionEmbedsRepo } from "@mend/db";
 import { defaultPersonSettings, PersonSettings } from "@mend/domain";
-import { NO_SESSION_DEFAULTS, SessionDefaults } from "@mend/domain/workbench";
+import {
+  type AccountAppearance,
+  NO_SESSION_DEFAULTS,
+  SessionDefaults,
+} from "@mend/domain/workbench";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Option } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
@@ -37,6 +41,7 @@ const authLayer: Layer.Layer<Auth> = Layer.succeed(Auth, {
 
 /** Anna and Ben, each with their own switches and nothing else. */
 const world = () => {
+  const appearance = new Map<string, AccountAppearance>();
   const own = new Map<string, PersonSettings>();
   const defaults = new Map<string, SessionDefaults>();
   const changed: Array<string> = [];
@@ -46,6 +51,12 @@ const world = () => {
       leftOrganization: () => Effect.void,
     }),
     Layer.succeed(PersonSettingsRepo, {
+      appearance: (userId) => Effect.sync(() => appearance.get(userId) ?? null),
+      setAppearance: (userId, value) =>
+        Effect.sync(() => {
+          appearance.set(userId, value);
+          return value;
+        }),
       forUser: (userId) => Effect.sync(() => own.get(userId) ?? defaultPersonSettings),
       set: (userId, settings) =>
         Effect.sync(() => {
@@ -111,6 +122,23 @@ const DEFAULTS = {
   autoLand: false,
   backgroundSessions: true,
 };
+
+describe("/api/me/appearance", () => {
+  it.effect("shares colors only with the caller's devices and rejects unknown choices", () =>
+    Effect.gen(function* () {
+      const { call, changed } = world();
+      const colors = { theme: "dark", palette: "t3" };
+      expect((yield* call("nobody", "GET", "/me/appearance")).status).toBe(401);
+      expect((yield* call("anna", "PUT", "/me/appearance", colors)).body).toEqual(colors);
+      expect(
+        (yield* call("anna", "PUT", "/me/appearance", { ...colors, palette: "missing" })).status,
+      ).toBe(400);
+      expect((yield* call("anna", "GET", "/me/appearance")).body).toEqual(colors);
+      expect(yield* call("ben", "GET", "/me/appearance")).toEqual({ status: 200, body: null });
+      expect(changed).toEqual(["anna:accounts"]);
+    }),
+  );
+});
 
 describe("/api/me/automation", () => {
   it.effect(

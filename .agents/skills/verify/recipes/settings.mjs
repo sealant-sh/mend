@@ -268,7 +268,7 @@ export default async ({ page, web, capture, note, account }) => {
   await settingsNav.getByRole("link", { name: "Appearance" }).click();
   await heading("Appearance");
   if (path() !== "/settings/appearance") throw new Error(`Appearance opened ${path()}`);
-  await page.getByText("Only this browser", { exact: true }).first().waitFor();
+  await page.getByText("Only you", { exact: true }).first().waitFor();
   const themeGroup = page.getByRole("group", { name: "Theme" });
   if ((await pressed(themeGroup, "System")) !== "true") throw new Error("System isn't picked");
   await shot("appearance-desktop-light");
@@ -362,7 +362,7 @@ export default async ({ page, web, capture, note, account }) => {
   if (!themeValue?.includes("Dark")) throw new Error(`the account menu says ${themeValue}`);
   note(`Back to app goes home; the account menu's Theme says "${themeValue?.trim()}"`);
   await page.keyboard.press("Escape");
-  // Put this browser back.
+  // Restore the account colors and this browser’s sizes.
   await open("/settings/appearance");
   await page.getByRole("group", { name: "Theme" }).getByRole("button", { name: "System" }).click();
   await page

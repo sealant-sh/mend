@@ -11,6 +11,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { useAccountAppearance } from "#/lib/account-appearance";
 import { terminalFamily, terminalFont } from "#/lib/appearance";
 import { EmbedTicketRefused, makeEmbedExchange, notifyEmbedExpired } from "#/lib/embed-exchange";
 import { OWN_SHORTCUTS } from "#/lib/search-keys";
@@ -236,6 +237,7 @@ export function SessionTerminal({
   const [now, setNow] = useState(() => Date.now());
   const [image, setImage] = useState<ImageState>(null);
   const dark = usePageDark();
+  const { palette: colors } = useAccountAppearance();
   // This browser's terminal face and size; a change opens the terminal again in it.
   const chosenFont = terminalFont.use();
   // The effect reads the latest paste without opening a new terminal when it changes.
@@ -546,7 +548,7 @@ export function SessionTerminal({
       cancelled = true;
       teardown?.();
     };
-    // `dark`: the colours are read as the terminal opens (`themeOf`).
+    // `dark` and `colors`: the colours are read as the terminal opens (`themeOf`).
   }, [
     sessionId,
     processId,
@@ -556,6 +558,7 @@ export function SessionTerminal({
     autoFocus,
     announceStart,
     dark,
+    colors,
     chosenFont,
   ]);
 

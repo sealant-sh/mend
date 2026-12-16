@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsScreen from "@/app/(tabs)/settings";
 import PageScreen from "@/app/page/[id]";
 import PairScreen from "@/app/pair";
+import { AccountAppearanceProvider } from "@/data/account-appearance";
 import { claimPairing } from "@/data/pairing";
 import { clearConfig } from "@/data/pairing-config";
 import { PairingBoundary } from "@/data/pairing-scope";
@@ -53,6 +54,7 @@ const OWNER_TOKEN = `token-a.example-${OWNER_CODE}`;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const notFound = () => json({ _tag: "NotFound", message: "session not found" }, 404);
 
+const appearance = { puts: [] as Array<unknown>, refuse: false };
 const network = { down: false, pairClaims: 0 };
 const messageSettings = {
   saved: { sendSteersRunningTurn: true },
@@ -83,6 +85,14 @@ const serve = async (input: RequestInfo | URL, init?: RequestInit): Promise<Resp
   const bearer = new Headers(init?.headers).get("authorization");
   if (url.host !== "a.example" || bearer !== `Bearer ${OWNER_TOKEN}`) return notFound();
   if (url.pathname === `/api/sessions/${SESSION}/pages`) return json([PAGE_WIRE]);
+  if (url.pathname === "/api/me/appearance") {
+    if (init?.method === "PUT") {
+      const body: unknown = jsonBody(init);
+      appearance.puts.push(body);
+      return appearance.refuse ? notFound() : json(body);
+    }
+    return json({ theme: "dark", palette: "t3" });
+  }
   if (url.pathname === "/api/me/message-settings") {
     if (init?.method === "PUT") {
       const body: unknown = jsonBody(init);
@@ -119,7 +129,14 @@ let root: Root;
 let host: HTMLDivElement;
 
 const settle = () => act(() => vi.advanceTimersByTimeAsync(10));
-const show = (node: ReactNode) => act(() => root.render(<PairingBoundary>{node}</PairingBoundary>));
+const show = (node: ReactNode) =>
+  act(() =>
+    root.render(
+      <PairingBoundary>
+        <AccountAppearanceProvider>{node}</AccountAppearanceProvider>
+      </PairingBoundary>,
+    ),
+  );
 const text = () => host.textContent ?? "";
 const pair = async (machine: string, code = OWNER_CODE) => {
   const outcome = await act(() => claimPairing({ url: `https://${machine}`, code }));
@@ -146,6 +163,7 @@ beforeEach(async () => {
   Reflect.set(globalThis, "__DEV__", false);
   vi.useFakeTimers();
   vi.stubGlobal("fetch", vi.fn(serve));
+  Object.assign(appearance, { puts: [], refuse: false });
   Object.assign(network, { down: false, pairClaims: 0 });
   Object.assign(messageSettings, { saved: { sendSteersRunningTurn: true }, puts: [] });
   Object.assign(notifications, { saved: NOTIFICATIONS, puts: [], refuse: false });
@@ -292,5 +310,29 @@ describe("the notification switches in Settings", () => {
 
     expect(notifications.puts).toEqual([{ ...NOTIFICATIONS, failed: false }]);
     expect(failedSwitch().checked).toBe(false);
+  });
+});
+
+describe("appearance on the paired account", () => {
+  it("reads the account, saves both colors without text size and rolls a refused pick back", async () => {
+    await pair("a.example");
+    show(<SettingsScreen />);
+    await settle();
+    expect(text()).toContain("✓ T3");
+    press("Dune");
+    await settle();
+    expect(appearance.puts).toEqual([{ theme: "dark", palette: "dune" }]);
+    expect(text()).toContain("✓ Dune");
+    press("XL");
+    await settle();
+    expect(appearance.puts).toHaveLength(1);
+    appearance.refuse = true;
+    press("Light");
+    await settle();
+    expect(appearance.puts.at(-1)).toEqual({ theme: "light", palette: "dune" });
+    expect(text()).toContain("Couldn’t save your colors");
+    expect(host.querySelector('[aria-label="Dark"]')?.getAttribute("aria-checked")).toBe("true");
+    await act(() => clearConfig());
+    expect(text()).not.toContain("✓ T3");
   });
 });

@@ -59,7 +59,7 @@ export const settingsLink = (id: SettingsPageId, projectId?: string): LinkProps 
       return { to: "/settings/compute" };
     case "a-dotfiles":
       return { to: "/settings/dotfiles" };
-    case "d-appearance":
+    case "a-appearance":
       return { to: "/settings/appearance" };
     case "o-image":
       return { to: "/settings/organization/workspace-image" };
@@ -128,7 +128,7 @@ export const SETTINGS_ICONS: Partial<Record<SettingsPageId, ReactNode>> = {
   "a-notifications": <BellIcon />,
   "a-automation": <WorkflowIcon />,
   "a-apps": <LinkIcon />,
-  "d-appearance": <SunMoonIcon />,
+  "a-appearance": <SunMoonIcon />,
   "o-general": <Building2Icon />,
   "o-members": <UsersIcon />,
   "o-image": <LayersIcon />,

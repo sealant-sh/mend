@@ -9,9 +9,8 @@ import { createCookieStore } from "./cookie-store.ts";
  * changes live. A no-flash inline script in __root.tsx applies the class
  * before first paint from the same localStorage key.
  *
- * The choice is also kept in a cookie, so the server renders the controls that show it (Settings
- * → Appearance, the account menu) as chosen. localStorage stays the source: the old app and the
- * no-flash script read it.
+ * Account colors take precedence on signed-in pages. Keep the existing browser choice for
+ * accounts that have not saved colors yet and for pages that open without signing in.
  */
 export type ThemePreference = "system" | "light" | "dark";
 
@@ -37,7 +36,7 @@ const apply = () => {
 };
 
 if (typeof window !== "undefined") {
-  const stored = localStorage.getItem(THEME_KEY);
+  const stored = document.documentElement.dataset.accountTheme ?? localStorage.getItem(THEME_KEY);
   if (stored === "light" || stored === "dark" || stored === "system") current = stored;
   apply();
   media?.addEventListener("change", () => {

@@ -34,12 +34,13 @@ import {
 } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 
+import { useAccountAppearance } from "#/lib/account-appearance";
 import { authClient } from "#/lib/auth-client";
 import { desktopBridge, useDesktopBridge } from "#/lib/desktop";
 import { exposureDetail, exposureLine } from "#/lib/exposure";
 import { fitsDialog } from "#/lib/how-mend-fits-open";
 import { useServerHost } from "#/lib/online";
-import { setThemePreference, type ThemePreference, useThemePreference } from "#/lib/theme";
+import { type ThemePreference } from "#/lib/theme";
 import { useTRPC } from "#/lib/trpc";
 
 import { SheetHandle, SheetItem, SheetItemBody, sheetItemClass } from "./sheet-item.tsx";
@@ -51,8 +52,7 @@ import { SheetHandle, SheetItem, SheetItemBody, sheetItemClass } from "./sheet-i
  * it opens from the account row at the foot of the sidebar, or the avatar on its rail; on a phone,
  * from the account row at the top of the Settings tab, as a sheet.
  *
- * The theme belongs to this browser (Settings → This device → Appearance shows the same choice):
- * it is kept under the old app's key, so a choice made there holds here.
+ * The theme follows the account. Settings → Appearance shows the same choice.
  */
 
 /** Who is signed in, as the account row and the menu name them. */
@@ -154,7 +154,7 @@ export function AccountMenu({
 }) {
   const host = useServerHost();
   const desktop = useDesktopBridge();
-  const theme = useThemePreference();
+  const { theme, setTheme: setThemePreference } = useAccountAppearance();
   const signOut = useSignOut();
   const leaving = signOut.isPending || signOut.isSuccess;
   // The menu item that opens How Mend fits together is gone once it closes: focus goes back to
@@ -293,7 +293,7 @@ type PhonePage = "account" | "theme";
  */
 export function PhoneAccountRow({ account }: { readonly account: Account }) {
   const navigate = useNavigate();
-  const theme = useThemePreference();
+  const { theme, setTheme: setThemePreference } = useAccountAppearance();
   const signOut = useSignOut();
   const leaving = signOut.isPending || signOut.isSuccess;
   const [open, setOpen] = useState(false);
@@ -398,7 +398,7 @@ export function PhoneAccountRow({ account }: { readonly account: Account }) {
             <>
               <PhoneSheetHeader
                 title="Appearance"
-                subtitle="Only this browser"
+                subtitle="Your account"
                 onBack={() => setPage("account")}
               />
               <div role="menu" aria-label="Theme" className="py-1">

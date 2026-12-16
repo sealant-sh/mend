@@ -46,6 +46,20 @@ export const ownAutomation = (request: PersonAutomationRequest) => {
  */
 export const PersonSettingsHandlers = HttpApiBuilder.group(MendApi, "personSettings", (handlers) =>
   handlers
+    .handle("appearance", () =>
+      Effect.gen(function* () {
+        const caller = yield* CurrentUser;
+        return yield* (yield* PersonSettingsRepo).appearance(caller.user.id);
+      }),
+    )
+    .handle("setAppearance", ({ payload }) =>
+      Effect.gen(function* () {
+        const caller = yield* CurrentUser;
+        const saved = yield* (yield* PersonSettingsRepo).setAppearance(caller.user.id, payload);
+        yield* (yield* UserEvents).changed(caller.user.id, "accounts");
+        return saved;
+      }),
+    )
     .handle("automation", () =>
       Effect.gen(function* () {
         const caller = yield* CurrentUser;

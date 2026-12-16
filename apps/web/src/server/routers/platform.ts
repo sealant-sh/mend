@@ -1,6 +1,7 @@
 import { ConnectAccountInput } from "@mend/api-contracts";
 import { PersonSettings } from "@mend/domain";
 import {
+  AccountAppearance,
   AgentLogins,
   MessageSettings,
   SessionDefaults,
@@ -65,6 +66,12 @@ export const platformRouter = router({
     .input(input(PersonSettings))
     .mutation(({ ctx, input: payload }) =>
       run(ctx, (api) => api.personSettings.setAutomation({ payload })),
+    ),
+  appearance: procedure.query(({ ctx }) => run(ctx, (api) => api.personSettings.appearance())),
+  setAppearance: procedure
+    .input(input(AccountAppearance))
+    .mutation(({ ctx, input: payload }) =>
+      run(ctx, (api) => api.personSettings.setAppearance({ payload })),
     ),
   /** The agent, model and effort the caller's composer picks first, on every device. */
   sessionDefaults: procedure.query(({ ctx }) =>

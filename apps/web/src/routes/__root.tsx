@@ -1,10 +1,16 @@
-import { createRootRouteWithContext, HeadContent, Scripts } from "@tanstack/react-router";
+import {
+  createRootRouteWithContext,
+  HeadContent,
+  Scripts,
+  useLocation,
+} from "@tanstack/react-router";
 import { createIsomorphicFn } from "@tanstack/react-start";
 import { type ReactNode, useState } from "react";
 
-import { textSize } from "#/lib/appearance";
+import { AppearanceContext, useAppearanceController } from "#/lib/account-appearance";
+import { paletteStyle, textSize } from "#/lib/appearance";
 import { EMBED_LINK_SCRIPT } from "#/lib/embed-mode";
-import { requireSignedIn } from "#/lib/sign-in";
+import { opensSignedOut, requireSignedIn } from "#/lib/sign-in";
 import { browserTelemetryOf, pageTelemetry, telemetryScript } from "#/lib/telemetry-config";
 import { THEME_KEY } from "#/lib/theme";
 import type { RouterAppContext } from "#/router";
@@ -19,7 +25,7 @@ const DESCRIPTION = "Projects, sessions, and the review — the agent workbench,
  * No-flash: resolve the stored theme (or the OS) before first paint. Mirrors lib/theme.ts, with
  * the old app's key, so a person's choice there holds here.
  */
-const THEME_SCRIPT = `(function(){try{var t=localStorage.getItem(${JSON.stringify(THEME_KEY)});if(t==="dark"||((t===null||t==="system")&&window.matchMedia("(prefers-color-scheme: dark)").matches)){document.documentElement.classList.add("dark");}}catch(e){}})();`;
+const THEME_SCRIPT = `(function(){try{var t=document.documentElement.dataset.accountTheme||localStorage.getItem(${JSON.stringify(THEME_KEY)});if(t==="dark"||((t===null||t==="system")&&window.matchMedia("(prefers-color-scheme: dark)").matches)){document.documentElement.classList.add("dark");}}catch(e){}})();`;
 
 /**
  * Whether this page reports to Sentry, and where (`lib/telemetry-config.ts`): from the web
@@ -38,6 +44,14 @@ const telemetryScripts = (): Array<{ readonly children: string }> => {
 export const Route = createRootRouteWithContext<RouterAppContext>()({
   // Every page needs a signed-in person, except the few a signed-out one opens (lib/sign-in.ts).
   beforeLoad: ({ context, location }) => requireSignedIn({ context, location }),
+  loader: async ({ context: { queryClient, trpc }, location }) => {
+    if (!opensSignedOut(location.pathname)) {
+      // The server paints the account's colors even in a browser with no local history.
+      await queryClient.prefetchQuery(
+        trpc.platform.appearance.queryOptions(undefined, { retry: false }),
+      );
+    }
+  },
   head: () => ({
     meta: [
       { charSet: "utf-8" },
@@ -89,9 +103,19 @@ function RootDocument({ children }: { readonly children: ReactNode }) {
   const [critical] = useState(criticalSheet);
   // This browser's text size, from its cookie: the server draws the page at it, so nothing jumps.
   const size = textSize.use();
+  const signedIn = useLocation({ select: (location) => !opensSignedOut(location.pathname) });
+  const appearance = useAppearanceController(signedIn);
+  const colors = appearance.palette;
   return (
     // The theme script sets `.dark` on <html> before React hydrates it.
-    <html lang="en" data-text-size={size === "default" ? undefined : size} suppressHydrationWarning>
+    <html
+      lang="en"
+      style={paletteStyle(colors)}
+      data-account-theme={appearance.accountTheme}
+      data-palette={colors === "default" ? undefined : colors}
+      data-text-size={size === "default" ? undefined : size}
+      suppressHydrationWarning
+    >
       <head>
         <HeadContent />
         {/* Text, not markup: the server writes the rules into the empty tag after React renders
@@ -102,7 +126,7 @@ function RootDocument({ children }: { readonly children: ReactNode }) {
       </head>
       {/* The desk: the colour behind every sheet. */}
       <body className="min-h-dvh bg-canvas font-sans text-foreground antialiased">
-        {children}
+        <AppearanceContext.Provider value={appearance}>{children}</AppearanceContext.Provider>
         <Scripts />
         {/* After everything it would hold up: the page paints from the inlined sheet. */}
         <link rel="stylesheet" href={appCss} />

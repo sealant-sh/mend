@@ -145,6 +145,20 @@ const checkRoutes = async (browser, label, origin) => {
       .catch(() => errors.push("nothing rendered in 60 s"));
     // Let effects that run after the first paint raise theirs too.
     await page.waitForTimeout(1_000);
+    if (route === "/settings" && errors.length === 0) {
+      // A palette survives a restart independently of both display preferences.
+      const choose = (name) =>
+        page.getByRole("radio", { name, exact: true }).click({ timeout: 10000 });
+      await choose("Dark");
+      await choose("XL");
+      await choose("Dune");
+      await page.reload();
+      for (const name of ["Dark", "XL", "Dune"]) {
+        await page
+          .getByRole("radio", { name, exact: true, checked: true })
+          .waitFor({ timeout: 10000 });
+      }
+    }
     if (errors.length > 0) failures.push(`${label} ${route}\n  ${errors.join("\n  ")}`);
     else console.log(`✓ ${label} ${route}`);
     await page.close();
@@ -790,6 +804,7 @@ const checkFeatureMap = async (browser, origin) => {
       const request = route.request();
       const path = new URL(request.url()).pathname.slice(4);
       const send = (json) => route.fulfill({ json });
+      if (path === "/me/appearance") return send({ theme: "system", palette: "t3" });
       if (path === "/organization") return send({ userId: "alex" });
       if (path === "/organization/members") return send([{ userId: "alex", name: "Alex" }]);
       if (path === "/me/secret-files") return send({ files: [] });

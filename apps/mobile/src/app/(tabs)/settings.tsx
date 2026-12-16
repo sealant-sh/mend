@@ -1,10 +1,11 @@
 // Settings — the machine this app steers. Pairing is the path: the machine
 // shows a code, this phone claims it and keeps the token it gets back. The
 // hand-typed bearer token lives on under Advanced. Plus how the app reads:
-// theme and text size. Stored on device; nothing else to set up.
+// colors on the account and text size on this phone.
 
+import { PALETTES } from "@mend/ui/lib/palettes";
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Pressable, StyleSheet, Switch, TextInput, View } from "react-native";
 
 import { EvButton } from "@/components/button";
@@ -12,6 +13,7 @@ import { Panel } from "@/components/panel";
 import { Screen, ScreenHeader } from "@/components/screen";
 import { StatusWord } from "@/components/status";
 import { MonoText, UiText } from "@/components/typography";
+import { useAccountAppearance } from "@/data/account-appearance";
 import { useMessageSettings, useSetMessageSettings } from "@/data/message-settings";
 import {
   type NotificationSettingsDto,
@@ -25,29 +27,44 @@ import { usePairing } from "@/data/pairing-scope";
 import type { ThemePreference } from "@/data/preferences";
 import { setDisplayPreferences, TEXT_SCALES, useDisplayPreferences } from "@/data/preferences";
 import { useSecretFiles } from "@/data/secret-files";
-import { radius, useEvidenceTheme } from "@/theme/evidence";
+import { paletteColors, radius, useEvidenceTheme } from "@/theme/evidence";
 
 function Segmented<T extends string | number>({
+  label,
   value,
   options,
+  preview,
   onChange,
 }: {
+  readonly label: string;
   readonly value: T;
   readonly options: ReadonlyArray<{ readonly value: T; readonly label: string }>;
+  readonly preview?: (value: T) => ReactNode;
   readonly onChange: (next: T) => void;
 }) {
   const { colors } = useEvidenceTheme();
   return (
-    <View style={{ flexDirection: "row", gap: 6 }}>
+    <View
+      accessibilityRole="radiogroup"
+      accessibilityLabel={label}
+      style={{ flexDirection: "row", flexWrap: preview ? "wrap" : "nowrap", gap: 6 }}
+    >
       {options.map((option) => {
         const selected = option.value === value;
         return (
           <Pressable
             key={String(option.value)}
+            accessibilityRole="radio"
+            accessibilityLabel={option.label}
+            aria-checked={selected}
             onPress={() => onChange(option.value)}
             style={{
-              flex: 1,
+              flexGrow: 1,
+              flexBasis: preview ? "30%" : 0,
               alignItems: "center",
+              minHeight: 44,
+              justifyContent: "center",
+              gap: 5,
               paddingVertical: 8,
               borderRadius: radius.lg,
               borderWidth: 1,
@@ -55,7 +72,9 @@ function Segmented<T extends string | number>({
               backgroundColor: selected ? colors.wash : undefined,
             }}
           >
+            {preview?.(option.value)}
             <UiText size={13} weight="medium" tone={selected ? "accent" : "ink2"}>
+              {preview && selected ? "✓ " : ""}
               {option.label}
             </UiText>
           </Pressable>
@@ -250,9 +269,10 @@ function SecretFilesList() {
 }
 
 export default function SettingsScreen() {
-  const { colors } = useEvidenceTheme();
+  const { colors, scheme } = useEvidenceTheme();
   const router = useRouter();
   const display = useDisplayPreferences();
+  const appearance = useAccountAppearance();
   const { config } = usePairing();
   // The stored config is the truth; a draft only exists once something is
   // typed under Advanced. No effect, no copy that goes stale on save.
@@ -413,16 +433,62 @@ export default function SettingsScreen() {
         <View style={{ padding: 16, gap: 12 }}>
           <UiText>Theme</UiText>
           <Segmented<ThemePreference>
-            value={display.theme}
+            label="Theme"
+            value={appearance.theme}
             options={[
               { value: "system", label: "System" },
               { value: "light", label: "Light" },
               { value: "dark", label: "Dark" },
             ]}
-            onChange={(theme) => setDisplayPreferences({ theme })}
+            onChange={appearance.setTheme}
           />
-          <UiText>Text size</UiText>
+          <UiText>Color palette</UiText>
+          <Segmented
+            label="Color palette"
+            value={appearance.palette}
+            options={PALETTES}
+            onChange={appearance.setPalette}
+            preview={(value) => {
+              const sample = paletteColors(value, scheme);
+              return (
+                <View
+                  style={{
+                    width: "85%",
+                    padding: 4,
+                    paddingLeft: 18,
+                    backgroundColor: sample.canvas,
+                    borderRadius: radius.md,
+                  }}
+                >
+                  <View
+                    style={{
+                      backgroundColor: sample.panel,
+                      padding: 5,
+                      gap: 3,
+                      borderRadius: radius.sm,
+                    }}
+                  >
+                    <View style={{ height: 4, width: "65%", backgroundColor: sample.ink }} />
+                    <View style={{ height: 2, backgroundColor: sample.muted }} />
+                    <View
+                      style={{
+                        height: 5,
+                        width: "35%",
+                        alignSelf: "flex-end",
+                        backgroundColor: sample.accent,
+                      }}
+                    />
+                  </View>
+                </View>
+              );
+            }}
+          />
+          <UiText size={13} tone="muted">
+            {appearance.status}
+          </UiText>
+          <UiText>Text size on this phone</UiText>
           <Segmented<number>
+            label="Text size"
             value={display.textScale}
             options={TEXT_SCALES.map(({ label, value }) => ({ label, value }))}
             onChange={(textScale) => setDisplayPreferences({ textScale })}

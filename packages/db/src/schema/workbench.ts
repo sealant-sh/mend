@@ -140,6 +140,7 @@ import {
   ScreenLife,
   ScreenLogBody,
   SessionDotfiles,
+  AccountAppearance,
   SessionDefaults,
   PiProfileFile,
   SkillFile,
@@ -3711,6 +3712,12 @@ export const userAutomationSettings = pgTable("user_automation_settings", {
   autoLand: boolean().notNull().default(false),
   backgroundSessions: boolean().notNull().default(true),
   updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+});
+
+/** No row until this person first picks their colors. */
+export const userAppearance = pgTable("user_appearance", {
+  userId: text().primaryKey(),
+  appearance: jsonbOf(AccountAppearance).notNull(),
 });
 
 /** A person's new-session defaults (`SessionDefaults`); no row means they chose nothing yet. */

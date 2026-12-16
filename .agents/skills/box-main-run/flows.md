@@ -2467,10 +2467,14 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 - **Map:** appearance.md `theme-web`, `theme-system`, `theme-persist`
 - **Needs:** no session; no turn; web; a fresh browser context
-- **Do:** As appearance.md's web steps: emulate light, open Settings, pin `Dark`, reload, back to
-  `System`. The choice lives in that browser only.
-- **See:** the buttons `System`, `Light`, `Dark`; `html` keeps `dark` across a reload while pinned;
-  `mend-theme` is `"system"` at the end.
+- **Do:** Emulate light, open Settings → Appearance and choose Dune. Emulate dark, then pin Light.
+  Pick Tide, pin Dark, emulate light and reload. Pick T3 and Large text. Sign into the same account
+  in a fresh browser. Restore Default and System there, then restore text size in the first.
+- **See:** The selected palette has a check. Dune follows the OS until Light is pinned. Tide stays
+  dark blue across reload, including the sidebar and terminal sample. T3 has a black sidebar and a
+  nearly black page in both browsers. Only the first uses Large text. All twelve previews fit at
+  390px. Default restores the original colors in both windows without reloading and `mend-theme` is
+  `"system"` at the end.
 - **Mode:** `agent` · a recipe would make it cheaper
 - **Box-only:** no
 - **Areas:** `apps/web/src/`, `packages/ui/`

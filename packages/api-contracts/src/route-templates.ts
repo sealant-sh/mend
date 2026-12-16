@@ -62,6 +62,7 @@ export const MEND_API_ROUTE_TEMPLATES: ReadonlyArray<string> = [
   "/api/me/access-keys",
   "/api/me/access-keys/:id",
   "/api/me/agent-logins",
+  "/api/me/appearance",
   "/api/me/automation",
   "/api/me/boat-key",
   "/api/me/boat-key/check",

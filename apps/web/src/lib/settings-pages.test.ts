@@ -23,7 +23,7 @@ const member: SettingsViewer = { role: "member", operator: false };
 const operator: SettingsViewer = { role: "member", operator: true };
 
 const labels = (viewer: SettingsViewer) =>
-  (["account", "device", "organization", "project", "server"] as const).flatMap((group) =>
+  (["account", "organization", "project", "server"] as const).flatMap((group) =>
     visiblePages(group, viewer).map((page) => page.id),
   );
 
@@ -60,7 +60,7 @@ describe("who sees which settings pages", () => {
       "a-notifications",
       "a-automation",
       "a-apps",
-      "d-appearance",
+      "a-appearance",
       "o-general",
       "o-members",
       "o-image",
@@ -85,7 +85,7 @@ describe("who sees which settings pages", () => {
 describe("addresses", () => {
   it("puts each page at the address the list of PRs gives it", () => {
     expect(settingsPathOf(settingsPage("a-profile"))).toBe("/settings/profile");
-    expect(settingsPathOf(settingsPage("d-appearance"))).toBe("/settings/appearance");
+    expect(settingsPathOf(settingsPage("a-appearance"))).toBe("/settings/appearance");
     expect(settingsPathOf(settingsPage("o-general"))).toBe("/settings/organization");
     expect(settingsPathOf(settingsPage("o-image"))).toBe("/settings/organization/workspace-image");
     expect(settingsPathOf(settingsPage("p-secrets"), "p1")).toBe("/projects/p1/settings/secrets");
@@ -119,7 +119,7 @@ describe("audience line and breadcrumb", () => {
 
   it("says who each page reaches", () => {
     expect(audienceLine(settingsPage("a-profile").audience, names)).toBe("Only you");
-    expect(audienceLine(settingsPage("d-appearance").audience, names)).toBe("Only this browser");
+    expect(audienceLine(settingsPage("a-appearance").audience, names)).toBe("Only you");
     expect(audienceLine(settingsPage("o-members").audience, names)).toBe("Everyone in Northwind");
     expect(audienceLine(settingsPage("o-audit").audience, names)).toBe("Owners of Northwind");
     expect(audienceLine(settingsPage("p-general").audience, names)).toBe(
@@ -133,7 +133,7 @@ describe("audience line and breadcrumb", () => {
     const crumbs = (id: Parameters<typeof settingsPage>[0]) =>
       crumbsOf(settingsPage(id), names).map((crumb) => crumb.label);
     expect(crumbs("a-profile")).toEqual(["Account", "Profile"]);
-    expect(crumbs("d-appearance")).toEqual(["This device", "Appearance"]);
+    expect(crumbs("a-appearance")).toEqual(["Account", "Appearance"]);
     expect(crumbs("o-general")).toEqual(["Northwind", "General"]);
     expect(crumbs("p-services")).toEqual(["checkout-api", "Services"]);
     expect(crumbs("s-server")).toEqual(["Server"]);
@@ -143,7 +143,7 @@ describe("audience line and breadcrumb", () => {
     const opens = (id: Parameters<typeof settingsPage>[0]) =>
       crumbsOf(settingsPage(id), names).map((crumb) => crumb.opens);
     expect(opens("a-profile")).toEqual([null, null]);
-    expect(opens("d-appearance")).toEqual([null, null]);
+    expect(opens("a-appearance")).toEqual([null, null]);
     expect(opens("o-members")).toEqual(["o-general", null]);
     expect(opens("o-general")).toEqual([null, null]);
     expect(opens("p-services")).toEqual(["project", null]);

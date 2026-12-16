@@ -3,8 +3,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { AppearancePage } from "#/components/settings/appearance-page";
 import { guardSettingsPage } from "#/lib/settings-guards";
 
-/** Settings → This device → Appearance: theme, text size and terminal font for this browser. */
+/** Settings → Account → Appearance, including this device’s text and terminal sizes. */
 export const Route = createFileRoute("/_inbox/settings/appearance")({
-  beforeLoad: guardSettingsPage("d-appearance"),
+  beforeLoad: guardSettingsPage("a-appearance"),
   component: AppearancePage,
 });

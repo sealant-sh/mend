@@ -1,5 +1,5 @@
 import { PersonSettings } from "@mend/domain";
-import { SessionDefaults } from "@mend/domain/workbench";
+import { AccountAppearance, SessionDefaults } from "@mend/domain/workbench";
 import { Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 
@@ -49,6 +49,17 @@ export class AutomationInheritRemoved extends Schema.TaggedError<AutomationInher
 
 /** A person's own settings that follow them to every device. */
 export const personSettingsGroup = HttpApiGroup.make("personSettings")
+  .add(
+    HttpApiEndpoint.get("appearance", "/me/appearance", {
+      success: Schema.NullOr(AccountAppearance),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.put("setAppearance", "/me/appearance", {
+      payload: AccountAppearance,
+      success: AccountAppearance,
+    }),
+  )
   // The caller's own automation switches. PUT replaces all five with plain true or false; a null
   // (an old client's Inherit) is refused with 400 `AutomationInheritRemoved` and saves nothing.
   .add(HttpApiEndpoint.get("automation", "/me/automation", { success: PersonAutomationView }))

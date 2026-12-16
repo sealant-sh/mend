@@ -3,7 +3,7 @@
  * is for and who may open it. The settings sidebar, the phone's Settings tab, the breadcrumb, the
  * audience line and the guards all read this one list, so a page is described once.
  *
- * Every setting has one home (ADR 0025): You (Account), This device, the organization, a project,
+ * Every setting has one home (ADR 0025): You (Account), the organization, a project,
  * and the Server, which only its operators see.
  */
 
@@ -18,7 +18,7 @@ export type SettingsPageId =
   | "a-notifications"
   | "a-automation"
   | "a-apps"
-  | "d-appearance"
+  | "a-appearance"
   | "o-general"
   | "o-members"
   | "o-image"
@@ -38,16 +38,10 @@ export type SettingsPageId =
   | "s-server";
 
 /** The sidebar's groups, in its order. */
-export type SettingsGroup = "account" | "device" | "organization" | "project" | "server";
+export type SettingsGroup = "account" | "organization" | "project" | "server";
 
 /** Who a page's values reach: the muted line under its title. */
-export type SettingsAudience =
-  | "you"
-  | "browser"
-  | "organization"
-  | "owners"
-  | "project"
-  | "operators";
+export type SettingsAudience = "you" | "organization" | "owners" | "project" | "operators";
 
 /** Who may open a page at all. Anyone else doesn't see it listed, and is refused by address. */
 export type SettingsAccess = "everyone" | "owners" | "operators";
@@ -84,7 +78,7 @@ export const SETTINGS_PAGES: ReadonlyArray<SettingsPage> = [
   entry("a-notifications", "account", "Notifications", "notifications"),
   entry("a-automation", "account", "Your automation", "automation"),
   entry("a-apps", "account", "Connected apps", "connected-apps"),
-  entry("d-appearance", "device", "Appearance", "appearance"),
+  entry("a-appearance", "account", "Appearance", "appearance"),
   entry("o-general", "organization", "General", "organization"),
   entry("o-members", "organization", "Members", "organization/members"),
   entry("o-image", "organization", "Workspace image", "organization/workspace-image"),
@@ -117,7 +111,6 @@ function homeOf(
   if (id === "p-only-you") return { audience: "you", access: "everyone" };
   const audiences: Record<SettingsGroup, SettingsAudience> = {
     account: "you",
-    device: "browser",
     organization: "organization",
     project: "project",
     server: "operators",
@@ -202,8 +195,6 @@ export const audienceLine = (audience: SettingsAudience, names: SettingsNames): 
   switch (audience) {
     case "you":
       return "Only you";
-    case "browser":
-      return "Only this browser";
     case "organization":
       return `Everyone in ${names.organization}`;
     case "owners":
@@ -220,8 +211,6 @@ export const groupName = (group: SettingsGroup, names: SettingsNames): string =>
   switch (group) {
     case "account":
       return "Account";
-    case "device":
-      return "This device";
     case "organization":
       return names.organization;
     case "project":
@@ -243,7 +232,7 @@ export interface SettingsCrumb {
  * The breadcrumb above a page, after "Settings": its group, then the page. A project's page names
  * the project in the group's place ("Settings / checkout-api / General"); the Server group has one
  * page, so it isn't said twice. A part that names a page you can go to says which (`opens`):
- * Account and This device are only groups.
+ * Account is only a group.
  */
 export const crumbsOf = (
   page: SettingsPage,

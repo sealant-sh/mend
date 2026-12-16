@@ -21,6 +21,7 @@ import { KeyboardProvider } from "react-native-keyboard-controller";
 
 import { AskDialog } from "@/components/ask";
 import { NotificationRouting } from "@/components/notification-routing";
+import { AccountAppearanceProvider } from "@/data/account-appearance";
 import { startErrorReporting } from "@/data/error-reporting";
 import { configureForegroundPresentation } from "@/data/notification-navigation";
 import { PairingBoundary } from "@/data/pairing-scope";
@@ -39,6 +40,16 @@ void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 configureForegroundPresentation();
 
 export default function RootLayout() {
+  return (
+    <PairingBoundary>
+      <AccountAppearanceProvider>
+        <ThemedApp />
+      </AccountAppearanceProvider>
+    </PairingBoundary>
+  );
+}
+
+function ThemedApp() {
   const { scheme, colors } = useEvidenceTheme();
   // The window behind the app shows wherever a screen does not paint — under the gesture bar on
   // Android, it read as a black strip. Keep it the app's own ground, in both schemes.
@@ -78,38 +89,36 @@ export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <KeyboardProvider>
-        <PairingBoundary>
-          <ThemeProvider value={navTheme}>
-            <StatusBar style={scheme === "dark" ? "light" : "dark"} />
-            <Stack
-              screenOptions={{
-                headerStyle: { backgroundColor: colors.bg },
-                headerShadowVisible: false,
-                headerTintColor: colors.accent,
-                headerTitleStyle: {
-                  fontFamily: fontFamilies.sans.semibold,
-                  fontSize: 15,
-                  color: colors.ink,
-                },
-              }}
-            >
-              <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-              <Stack.Screen name="pair" options={{ title: "Pair device" }} />
-              <Stack.Screen
-                name="adopt"
-                options={{ title: "Adopt project", presentation: "modal" }}
-              />
-              <Stack.Screen name="features/[id]" options={{ title: "Feature map" }} />
-              <Stack.Screen name="project/[id]" options={{ title: "Project" }} />
-              <Stack.Screen name="session/[id]" options={{ title: "Session" }} />
-              <Stack.Screen name="review/[id]" options={{ title: "Review" }} />
-              <Stack.Screen name="diff/[id]" options={{ title: "Diff" }} />
-              <Stack.Screen name="page/[id]" options={{ title: "Page" }} />
-            </Stack>
-            <AskDialog />
-            <NotificationRouting />
-          </ThemeProvider>
-        </PairingBoundary>
+        <ThemeProvider value={navTheme}>
+          <StatusBar style={scheme === "dark" ? "light" : "dark"} />
+          <Stack
+            screenOptions={{
+              headerStyle: { backgroundColor: colors.bg },
+              headerShadowVisible: false,
+              headerTintColor: colors.accent,
+              headerTitleStyle: {
+                fontFamily: fontFamilies.sans.semibold,
+                fontSize: 15,
+                color: colors.ink,
+              },
+            }}
+          >
+            <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+            <Stack.Screen name="pair" options={{ title: "Pair device" }} />
+            <Stack.Screen
+              name="adopt"
+              options={{ title: "Adopt project", presentation: "modal" }}
+            />
+            <Stack.Screen name="features/[id]" options={{ title: "Feature map" }} />
+            <Stack.Screen name="project/[id]" options={{ title: "Project" }} />
+            <Stack.Screen name="session/[id]" options={{ title: "Session" }} />
+            <Stack.Screen name="review/[id]" options={{ title: "Review" }} />
+            <Stack.Screen name="diff/[id]" options={{ title: "Diff" }} />
+            <Stack.Screen name="page/[id]" options={{ title: "Page" }} />
+          </Stack>
+          <AskDialog />
+          <NotificationRouting />
+        </ThemeProvider>
       </KeyboardProvider>
     </GestureHandlerRootView>
   );
