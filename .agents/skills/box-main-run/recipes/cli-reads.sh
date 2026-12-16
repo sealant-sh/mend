@@ -10,7 +10,8 @@
 #
 # Writes <E>/<flow id>/cli.log (each command, its stdout and stderr, and its exit) and
 # <E>/<flow id>/result.txt (`seen` or `failed`, then one line per part of the See line). Exit 0 when
-# seen, 1 when not, 2 on a usage error.
+# seen, 1 when not, 2 on a usage error, 3 when the flow is `not run` because an earlier flow it reads
+# did not run (its first line names which).
 set -uo pipefail
 
 flow=${1:-}
@@ -72,6 +73,19 @@ case $flow in
   now-and-sessions.cli-lists)
     : "${SHA8:?set SHA8}"
     mkdir -p "$dir" && : >"$log"
+    # Two of the worktrees it lists come from the Boat flows start-session.boat-turn
+    # (main-run-<sha8>) and start-session.boat-run (main-run-run-<sha8>). On a night they did not
+    # run (no Boat copy, as on 14 and 16 Dec) the worktrees do not exist: the flow is not run, not
+    # failed.
+    for earlier in start-session.boat-turn start-session.boat-run; do
+      first=$(head -n 1 "$E/$earlier/result.txt" 2>/dev/null)
+      if [[ -z $first || $first == "not run"* ]]; then
+        printf 'not run · %s did not run (%s), so its worktree is not there to list\nevidence · %s\n' \
+          "$earlier" "${first:-no result.txt}" "$E/$earlier/result.txt" >"$dir/result.txt"
+        cat "$dir/result.txt"
+        exit 3
+      fi
+    done
     run projects M projects
     part "M projects exits 0 and lists $P" bash -c "[[ $code == 0 ]] && grep -Eq '^ *$P ' <<<\"\$0\"" "$out"
     run sessions M sessions --all --project "$P"

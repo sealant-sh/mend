@@ -198,6 +198,9 @@ export default async ({ page, web, capture, note }) => {
   const startingImage = (await call("organization.settings")).organization.workspaceImage;
   note(`made ${name}; its image is a copy of ${organization}'s starting image`);
 
+  // What the cleanup's purge read. Checked after the cleanup, so a project left unpurged fails a
+  // drive whose steps all ran, and an earlier failure is never hidden behind it.
+  let purged = "not purged";
   try {
     // --- The page, from the settings sidebar ----------------------------------------------------
     await open(`/projects/${project.id}/settings/general`);
@@ -717,14 +720,26 @@ export default async ({ page, web, capture, note }) => {
         if (removal === "removed" || Date.now() >= until) break;
       }
     }
-    const purged = await call(
-      "projects.purge",
-      { id: project.id, confirm: project.name },
-      "mutate",
-    ).then(
-      () => "purged",
-      (error) => `not purged · ${String(error?.message ?? error).split("\n")[0]}`,
-    );
+    // A purge is held for 20 minutes after the API starts, and while an upload the project
+    // started may still land; the refusal names until when. Wait it out, as project.mjs does: on
+    // 16 Dec this drive left its project removed but not purged on a copy booted minutes before
+    // (SLNT-1723).
+    for (const deadline = Date.now() + 21 * 60_000; ; ) {
+      purged = await call(
+        "projects.purge",
+        { id: project.id, confirm: project.name },
+        "mutate",
+      ).then(
+        () => "purged",
+        (error) => `not purged · ${String(error?.message ?? error).split("\n")[0]}`,
+      );
+      const until = /may still land until (\S+?)\. /.exec(purged)?.[1];
+      if (purged === "purged" || until === undefined) break;
+      if (Date.parse(until) + 5_000 > deadline) break;
+      note(`cleanup · ${name}: the server holds the purge until ${until}; waiting`);
+      await page.waitForTimeout(Math.max(0, Date.parse(until) - Date.now()) + 5_000);
+    }
     note(`cleanup · ${name}: ${removal}; ${purged}`);
   }
+  if (purged !== "purged") throw new Error(`${name} is left removed but not purged: ${purged}`);
 };
