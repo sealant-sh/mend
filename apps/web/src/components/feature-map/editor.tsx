@@ -36,8 +36,10 @@ import {
 } from "./model.ts";
 import { Workflow } from "./workflow.tsx";
 
+export type FeatureTab = "overview" | "code";
 export type Destination = {
   feature?: string;
+  tab?: FeatureTab;
   review?: boolean;
   change?: string;
   bug?: string;

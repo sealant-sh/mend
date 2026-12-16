@@ -186,7 +186,6 @@ export function progress<R extends MapSession>(c: MapChange, rows: readonly R[])
   }
   return result("Completed", c.steps.length - 1);
 }
-export type Progress = ReturnType<typeof progress>;
 export const bugState = (bug: MapBug, all: readonly Progress[]) =>
   isOpen(bug) && all.some((p) => p.active && bug.fixes.includes(p.change.id))
     ? "In progress"
@@ -487,4 +486,131 @@ export function closingCheckRange(
     !current.unconfirmed
     ? { id: current.worktreeId, from: captured, to: current.id }
     : undefined;
+}
+
+export interface FeatureWorkContext<R extends MapSession = MapSession> {
+  readonly activeChanges: readonly Progress<R>[];
+  readonly upstreamActive: readonly {
+    readonly feature: MapFeature;
+    readonly progress: Progress<R>;
+    readonly changeId: string;
+  }[];
+  readonly downstreamFeatures: readonly MapFeature[];
+  readonly waitingDownstream: readonly MapFeature[];
+  readonly blockedBy: readonly { readonly change: MapChange; readonly changeId: string }[];
+  readonly blocking: readonly { readonly change: MapChange; readonly changeId: string }[];
+}
+
+export type Progress<R extends MapSession = MapSession> = ReturnType<typeof progress<R>>;
+
+const isLiveProgress = <R extends MapSession>(p: Progress<R>) =>
+  p.active || p.state === "Waiting on you" || p.state === "Failed";
+
+/**
+ * Derive live work context across a feature's dependency neighborhood and queued changes.
+ * Pure over the current map snapshot and session progress; makes no network or AI calls.
+ */
+export function featureWorkContext<R extends MapSession>(
+  map: FeatureMap,
+  featureId: string,
+  all: readonly Progress<R>[],
+): FeatureWorkContext<R> {
+  const feature = map.features.find((f) => f.id === featureId);
+  const byId = new Map(map.features.map((f) => [f.id, f]));
+  const featureChanges = all.filter((p) => p.change.features.includes(featureId));
+  const activeChanges = featureChanges.filter(isLiveProgress);
+
+  const upstreamActive: {
+    feature: MapFeature;
+    progress: Progress<R>;
+    changeId: string;
+  }[] = [];
+  if (feature) {
+    for (const reqId of feature.requires) {
+      const reqFeature = byId.get(reqId);
+      if (!reqFeature || reqFeature.archived) continue;
+      for (const p of all) {
+        if (p.change.features.includes(reqId) && isLiveProgress(p)) {
+          upstreamActive.push({
+            feature: reqFeature,
+            progress: p,
+            changeId: shortId(map, p.change),
+          });
+        }
+      }
+    }
+  }
+
+  const downstreamFeatures = map.features.filter(
+    (f) => !f.archived && f.requires.includes(featureId),
+  );
+  const waitingDownstream = activeChanges.length > 0 ? downstreamFeatures : [];
+
+  const featureChangeIds = new Set(featureChanges.map((p) => p.change.id));
+  const blockedBy = featureChanges.flatMap((p) => {
+    const waitId = p.change.waitFor;
+    if (!waitId || featureChangeIds.has(waitId)) return [];
+    const target = map.changes.find((c) => c.id === waitId);
+    return target ? [{ change: target, changeId: shortId(map, target) }] : [];
+  });
+  const blocking = map.changes.flatMap((c) =>
+    c.waitFor && featureChangeIds.has(c.waitFor) && !featureChangeIds.has(c.id)
+      ? [{ change: c, changeId: shortId(map, c) }]
+      : [],
+  );
+
+  return {
+    activeChanges,
+    upstreamActive,
+    downstreamFeatures,
+    waitingDownstream,
+    blockedBy,
+    blocking,
+  };
+}
+
+/** Extract a concise plain-English summary line from a feature's Markdown description. */
+export function featureSummary(description: string, maxLength = 220): string {
+  const lines = description
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^[-*+]\s+\*\*|^\d+\.\s+\*\*|^#{1,6}\s+|^```/.test(line));
+  const first = (lines[0] ?? "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[`*_~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (first.length <= maxLength) return first;
+  return first.slice(0, maxLength - 1).trimEnd() + "…";
+}
+
+/** Generate up to 3 contextual follow-up prompts grounded in the feature's real state. */
+export function contextualFeaturePrompts<R extends MapSession>(
+  map: FeatureMap,
+  feature: MapFeature,
+  linked: readonly Progress<R>[],
+  openBugs: readonly MapBug[],
+  staleCheck: boolean,
+): readonly string[] {
+  const prompts: string[] = [];
+  const primaryChange = linked.find((p) => p.active || p.state === "Waiting on you") ?? linked[0];
+  const primaryBug = openBugs[0];
+  if (staleCheck) prompts.push("What changed since the last live check?");
+  if (primaryBug && primaryChange) {
+    prompts.push(
+      `Why does ${shortId(map, primaryBug)} stay open while ${shortId(map, primaryChange.change)} is in ${primaryChange.state.toLowerCase()}?`,
+    );
+  } else if (primaryBug) {
+    prompts.push(`What is blocking ${shortId(map, primaryBug)}?`);
+  } else if (primaryChange) {
+    prompts.push(`What needs my attention in ${shortId(map, primaryChange.change)}?`);
+  }
+  if (feature.requires.length > 0 && prompts.length < 3) {
+    prompts.push("Are any upstream dependencies affecting this feature?");
+  }
+  for (const fallback of ["What needs my attention?", "What was last verified?"]) {
+    if (prompts.length >= 3) break;
+    if (!prompts.includes(fallback)) prompts.push(fallback);
+  }
+  return prompts.slice(0, 3);
 }

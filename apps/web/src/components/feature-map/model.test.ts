@@ -21,6 +21,9 @@ import {
   discover,
   bugState,
   createsCycle,
+  contextualFeaturePrompts,
+  featureSummary,
+  featureWorkContext,
   reconcile,
   suggestedLinks,
   makeFeature,
@@ -437,5 +440,58 @@ describe("feature map follow-up", () => {
     expect(checkContextIssue(request, context, [{ ...report, editedAt: 13 }])).toMatch(
       /reproduction/,
     );
+  });
+  it("derives upstream active work, downstream waiting features, and queued blockers", () => {
+    const auth = makeFeature("Sign in", null);
+    const worker = makeFeature("Collect metrics", null);
+    const campaigns = { ...makeFeature("Campaigns", null), requires: [auth.id, worker.id] };
+    const pdf = { ...makeFeature("PDF reports", null), requires: [campaigns.id] };
+    const workerChange: MapChange = {
+      ...fix,
+      id: uid(),
+      title: "Retry quota errors",
+      features: [worker.id],
+    };
+    const campaignChange: MapChange = {
+      ...fix,
+      id: uid(),
+      title: "Fix date filter",
+      features: [campaigns.id],
+      waitFor: workerChange.id,
+      attempts: [{ step: 0, slot: 0, session: "second", key: uid() }],
+    };
+    const map = {
+      ...emptyFeatureMap,
+      features: [auth, worker, campaigns, pdf],
+      changes: [workerChange, campaignChange],
+    };
+    const all = [
+      progress(workerChange, [row("first", "run")]),
+      progress(campaignChange, [row("second", "run")]),
+    ];
+    const campaignWork = featureWorkContext(map, campaigns.id, all);
+    expect(campaignWork.upstreamActive.map((u) => u.feature.id)).toEqual([worker.id]);
+    expect(campaignWork.waitingDownstream.map((f) => f.id)).toEqual([pdf.id]);
+    expect(campaignWork.blockedBy.map((b) => b.change.id)).toEqual([workerChange.id]);
+    const workerWork = featureWorkContext(map, worker.id, all);
+    expect(workerWork.waitingDownstream.map((f) => f.id)).toEqual([campaigns.id]);
+    expect(workerWork.blocking.map((b) => b.change.id)).toEqual([campaignChange.id]);
+  });
+  it("extracts a plain summary from Markdown descriptions and generates contextual prompts", () => {
+    const md =
+      "Review [campaigns](/campaigns) and export **CSV** rows.\n\n- **Routes** `/campaigns`\n- **Services** `web`";
+    expect(featureSummary(md)).toBe("Review campaigns and export CSV rows.");
+    const feature = makeFeature("Campaigns", null);
+    const map = { ...emptyFeatureMap, features: [feature], changes: [fix], bugs: [report] };
+    const prompts = contextualFeaturePrompts(
+      map,
+      feature,
+      [progress(fix, [row("first", "run")])],
+      [report],
+      true,
+    );
+    expect(prompts).toHaveLength(3);
+    expect(prompts[0]).toMatch(/live check/i);
+    expect(prompts[1]).toMatch(/B1/);
   });
 });

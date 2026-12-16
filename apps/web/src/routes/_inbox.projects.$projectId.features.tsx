@@ -8,6 +8,7 @@ import { useTRPC } from "#/lib/trpc";
 export const Route = createFileRoute("/_inbox/projects/$projectId/features")({
   validateSearch: (raw: Record<string, unknown>): Destination => ({
     ...(typeof raw["feature"] === "string" ? { feature: raw["feature"] } : {}),
+    ...(raw["tab"] === "overview" || raw["tab"] === "code" ? { tab: raw["tab"] } : {}),
     ...(typeof raw["change"] === "string" ? { change: raw["change"] } : {}),
     ...(typeof raw["bug"] === "string" ? { bug: raw["bug"] } : {}),
     ...(raw["review"] === true ? { review: true } : {}),

@@ -3,7 +3,7 @@ import { Lump } from "@mend/ui/components/lump";
 import { Button } from "@mend/ui/components/ui/button";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ArrowUpRightIcon, ChevronRightIcon, MonitorIcon } from "lucide-react";
+import { ArrowUpRightIcon, ChevronRightIcon, MonitorIcon, PlayIcon } from "lucide-react";
 import { useState } from "react";
 
 import { ProofArtifactDialog } from "#/components/change/change-proof-artifacts";
@@ -46,7 +46,100 @@ interface ReviewProps {
   bugs: readonly MapBug[];
   review: (d: Decision) => void;
 }
-export function Evidence({
+export function SessionsSection({
+  subject,
+  rows,
+  detail,
+  title = "Sessions",
+}: {
+  subject: MapChange | MapFeature | undefined;
+  rows: readonly ProjectSessionRow[];
+  detail: ProjectDetailDto;
+  title?: string;
+}) {
+  const targets = rows.filter((r, i) => rows.findIndex((o) => o.worktreeId === r.worktreeId) === i);
+  const pulls = detail.worktreeAnnotations.flatMap((a) =>
+    a.pullRequest && targets.some((t) => t.worktreeId === a.worktreeId) ? [a.pullRequest] : [],
+  );
+  return (
+    <section className="min-w-0">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h3 className="font-semibold">{title}</h3>
+        {(rows.length > 0 || pulls.length > 0) && (
+          <span className="text-meta text-muted-foreground">{rows.length + pulls.length}</span>
+        )}
+      </div>
+      {rows.length === 0 ? (
+        <p className="border-t py-3 text-muted-foreground">No sessions linked yet.</p>
+      ) : (
+        rows.map((r) => {
+          const pr = detail.worktreeAnnotations.find(
+            (a) => a.worktreeId === r.worktreeId,
+          )?.pullRequest;
+          const attempt =
+            subject && "goal" in subject
+              ? subject.attempts.find((a) => a.session === r.id)
+              : undefined;
+          const label =
+            attempt && subject && "goal" in subject
+              ? subject.steps[attempt.step]?.sessions[attempt.slot]?.name
+              : undefined;
+          return (
+            <div key={r.id} className="flex items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <SessionLine row={label ? { ...r, title: label } : r} />
+              </div>
+              {pr && (
+                <a
+                  href={pr.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-meta text-info hover:underline"
+                >
+                  #{pr.number}
+                </a>
+              )}
+            </div>
+          );
+        })
+      )}
+      {pulls.length > 0 && (
+        <>
+          <h4 className="mt-4 mb-2 font-semibold">Pull requests</h4>
+          {pulls.map((p) => (
+            <a
+              target="_blank"
+              rel="noreferrer"
+              className="flex items-center gap-2 border-t py-3 hover:text-info"
+              key={p.url}
+              href={p.url}
+            >
+              {detail.project.name} #{p.number}
+              <span className="ml-auto text-muted-foreground">{p.state}</span>
+              <ArrowUpRightIcon className="size-4" />
+            </a>
+          ))}
+        </>
+      )}
+      {targets
+        .filter((r) => r.changeId)
+        .map((r) => (
+          <Link
+            className="flex items-center justify-between border-t py-3 text-info hover:underline"
+            key={r.id}
+            to="/changes/$changeId"
+            params={{ changeId: r.changeId ?? "" }}
+            target="_blank"
+          >
+            Review {r.worktree}
+            <ArrowUpRightIcon className="size-4" />
+          </Link>
+        ))}
+    </section>
+  );
+}
+
+export function LiveCheckSection({
   subject,
   contextIssue,
   targetName,
@@ -56,11 +149,13 @@ export function Evidence({
   rows,
   detail,
   check,
+  title = "Last live check",
 }: {
   sessions: readonly ProjectSessionRow[];
   rows: readonly ProjectSessionRow[];
   detail: ProjectDetailDto;
   check: RunCheck | undefined;
+  title?: string;
 } & ReviewProps) {
   const last = subject?.checks?.at(-1);
   const checkSession = sessions.find((r) => r.id === last?.session);
@@ -69,128 +164,164 @@ export function Evidence({
     subject && "worktree" in subject
       ? targets.find((t) => t.worktreeId === subject.worktree)
       : checkSession;
-  const pulls = detail.worktreeAnnotations.flatMap((a) =>
-    a.pullRequest && targets.some((t) => t.worktreeId === a.worktreeId) ? [a.pullRequest] : [],
-  );
   return (
-    <div className="grid min-w-0 gap-6 border-t py-5 lg:grid-cols-2 lg:gap-9">
-      <section className="min-w-0">
-        <h3 className="mb-2 font-semibold">Sessions</h3>
-        {rows.length === 0 ? (
-          <p className="text-muted-foreground">No sessions linked yet.</p>
-        ) : (
-          rows.map((r) => {
-            const pr = detail.worktreeAnnotations.find(
-              (a) => a.worktreeId === r.worktreeId,
-            )?.pullRequest;
-            const attempt =
-              subject && "goal" in subject
-                ? subject.attempts.find((a) => a.session === r.id)
-                : undefined;
-            const label =
-              attempt && subject && "goal" in subject
-                ? subject.steps[attempt.step]?.sessions[attempt.slot]?.name
-                : undefined;
-            return (
-              <div key={r.id} className="flex items-center gap-2">
-                <div className="min-w-0 flex-1">
-                  <SessionLine row={label ? { ...r, title: label } : r} />
-                </div>
-                {pr && (
-                  <a
-                    href={pr.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-meta text-primary"
-                  >
-                    #{pr.number}
-                  </a>
-                )}
-              </div>
-            );
-          })
-        )}
-        {pulls.length > 0 && (
-          <>
-            <h3 className="mt-4 mb-2 font-semibold">Pull requests</h3>
-            {pulls.map((p) => (
-              <a
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-2 border-t py-3 hover:text-primary"
-                key={p.url}
-                href={p.url}
-              >
-                {detail.project.name} #{p.number}
-                <span className="ml-auto text-muted-foreground">{p.state}</span>
-                <ArrowUpRightIcon className="size-4" />
-              </a>
-            ))}
-          </>
-        )}
-        {targets
-          .filter((r) => r.changeId)
-          .map((r) => (
-            <Link
-              className="flex items-center justify-between border-t py-3 text-primary"
-              key={r.id}
-              to="/changes/$changeId"
-              params={{ changeId: r.changeId ?? "" }}
-              target="_blank"
-            >
-              Review {r.worktree}
-              <ArrowUpRightIcon className="size-4" />
-            </Link>
-          ))}
-      </section>
-      <section className="min-w-0">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <h3 id="feature-live-check" tabIndex={-1} className="font-semibold">
-            Last live check
-          </h3>
-          <span className="truncate text-meta text-muted-foreground">
-            {targetName ?? "No target"}
-          </span>
-        </div>
-        {target ? (
-          <Observations
-            key={last?.key ?? target.worktreeId}
-            sessions={sessions}
-            contextIssue={contextIssue}
-            subject={subject}
-            targetName={targetName}
-            bugs={bugs}
-            review={review}
-            row={target}
-            check={check}
-            request={last}
-            session={checkSession}
-          />
-        ) : (
-          <p className="border-t py-3 text-muted-foreground">
+    <section className="min-w-0">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h3 id="feature-live-check" tabIndex={-1} className="font-semibold">
+          {title}
+        </h3>
+        <span className="truncate font-mono text-meta text-muted-foreground">
+          {targetName ?? "No target"}
+        </span>
+      </div>
+      {target ? (
+        <Observations
+          key={last?.key ?? target.worktreeId}
+          sessions={sessions}
+          contextIssue={contextIssue}
+          subject={subject}
+          targetName={targetName}
+          bugs={bugs}
+          review={review}
+          row={target}
+          check={check}
+          request={last}
+          session={checkSession}
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t py-3 text-muted-foreground">
+          <span>
             {last
               ? last.session
                 ? "Check session unavailable."
                 : "Start unconfirmed."
-              : "No live check."}{" "}
-            {targetName && check && (
-              <Button variant="outline" onClick={() => check()}>
-                {last ? "Retry live check" : "Run live check"}
-              </Button>
-            )}
-          </p>
-        )}
-        {subject && !("worktree" in subject) && !target && (
-          <ProjectPreview
-            rows={targets}
-            sessions={sessions}
-            editable={detail.capabilities.manage}
-            project={detail.project.id}
-            branch={detail.project.defaultBranch}
-          />
-        )}
-      </section>
+              : "No live check yet."}
+          </span>
+          {targetName && check && (
+            <Button variant="outline" onClick={() => check()}>
+              {last ? "Retry live check" : "Run live check"}
+            </Button>
+          )}
+        </div>
+      )}
+      {subject && !("worktree" in subject) && !target && (
+        <ProjectPreview
+          rows={targets}
+          sessions={sessions}
+          editable={detail.capabilities.manage}
+          project={detail.project.id}
+          branch={detail.project.defaultBranch}
+        />
+      )}
+    </section>
+  );
+}
+
+export function Evidence(
+  props: {
+    sessions: readonly ProjectSessionRow[];
+    rows: readonly ProjectSessionRow[];
+    detail: ProjectDetailDto;
+    check: RunCheck | undefined;
+  } & ReviewProps,
+) {
+  return (
+    <div className="grid min-w-0 gap-6 border-t py-5 lg:grid-cols-2 lg:gap-9">
+      <SessionsSection subject={props.subject} rows={props.rows} detail={props.detail} />
+      <LiveCheckSection {...props} />
     </div>
+  );
+}
+
+function formatDuration(durationMs: number): string {
+  const totalSeconds = Math.max(0, Math.round(durationMs / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+/** Compact verification & recording strip for the map's floating Quick-peek card. */
+export function QuickPeekCheckStrip({
+  subject,
+  sessions,
+  targetName,
+  contextIssue,
+  onOpen,
+}: {
+  subject: MapChange | MapFeature | undefined;
+  sessions: readonly ProjectSessionRow[];
+  targetName: string | undefined;
+  contextIssue: string | null;
+  onOpen: () => void;
+}) {
+  const last = subject?.checks?.at(-1);
+  const checkSession = sessions.find((r) => r.id === last?.session);
+  const { latest, staleReason, pending } = useCheckEvidence(
+    checkSession,
+    subject,
+    targetName,
+    contextIssue,
+    checkSession,
+  );
+  if (!last && !latest) return null;
+  const capture = latest?.artifact.capture;
+  const isVideo = capture?._tag === "Video" && latest?.mediaPath;
+  const isImage = capture?._tag === "Screenshot" && latest?.mediaPath;
+  const statusLabel = pending
+    ? "Checking status…"
+    : staleReason
+      ? "Stale"
+      : last?.review?.verdict
+        ? last.review.verdict
+        : latest
+          ? "Observed"
+          : "Recorded";
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="flex w-full items-center gap-3 rounded-lg border bg-muted/40 p-2 text-left transition-colors hover:bg-muted"
+    >
+      {(isVideo || isImage) && latest?.mediaPath ? (
+        <span className="relative flex h-12 w-20 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-background">
+          {isVideo ? (
+            <>
+              <video
+                muted
+                playsInline
+                preload="metadata"
+                src={`${latest.mediaPath}#t=0.001`}
+                className="size-full object-cover"
+              />
+              <span className="absolute inset-0 grid place-items-center bg-scrim/40 text-primary-foreground">
+                <PlayIcon className="size-4 fill-current" />
+              </span>
+            </>
+          ) : (
+            <img src={latest.mediaPath} alt="" className="size-full object-cover" />
+          )}
+        </span>
+      ) : (
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border bg-background text-muted-foreground">
+          <MonitorIcon className="size-4" />
+        </span>
+      )}
+      <span className="grid min-w-0 flex-1 gap-0.5">
+        <span className="truncate font-medium">
+          {isVideo ? "Latest walkthrough" : latest ? latest.artifact.title : "Last live check"}
+        </span>
+        <span className="truncate text-meta text-muted-foreground">
+          {[
+            isVideo && capture._tag === "Video" ? formatDuration(capture.durationMs) : null,
+            statusLabel,
+            last ? date(last.at) : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </span>
+      </span>
+      <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />
+    </button>
   );
 }
 
@@ -407,22 +538,32 @@ function Observations({
         report={latest ? () => setOpen(latest.artifact.id) : undefined}
       >
         {latest?.mediaPath ? (
-          <button
-            type="button"
-            className="w-full"
-            aria-label="Open capture"
-            onClick={() => setOpen(latest.artifact.id)}
-          >
-            {capture?._tag === "Video" ? (
-              <video muted src={latest.mediaPath} className="max-h-60 w-full" />
-            ) : (
+          capture?._tag === "Video" ? (
+            <video
+              controls
+              playsInline
+              preload="metadata"
+              aria-label={latest.artifact.title}
+              src={`${latest.mediaPath}#t=0.001`}
+              className="max-h-64 w-full bg-background object-contain"
+            >
+              {/* A screen capture has no speech to caption. */}
+              <track kind="captions" />
+            </video>
+          ) : (
+            <button
+              type="button"
+              className="w-full"
+              aria-label="Open capture"
+              onClick={() => setOpen(latest.artifact.id)}
+            >
               <img
-                className="max-h-60 w-full object-contain"
+                className="max-h-64 w-full object-contain"
                 src={latest.mediaPath}
                 alt={latest.artifact.title}
               />
-            )}
-          </button>
+            </button>
+          )
         ) : (
           <MonitorIcon className="size-6 text-muted-foreground" />
         )}

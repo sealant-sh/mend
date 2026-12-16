@@ -327,14 +327,22 @@ export function SourceFiles({
   origin,
   commit,
   files,
+  bare = false,
 }: {
   origin: string | null;
   commit: string;
   files: readonly string[];
+  bare?: boolean;
 }) {
   return (
-    <span className="text-meta text-muted-foreground wrap-anywhere">
-      Files ·{" "}
+    <span
+      className={
+        bare
+          ? "font-mono text-meta text-foreground-2 wrap-anywhere"
+          : "text-meta text-muted-foreground wrap-anywhere"
+      }
+    >
+      {!bare && "Files · "}
       {Array.from(new Set(files)).map((file, i) => {
         const url = githubFileUrl(origin, commit, file);
         return (

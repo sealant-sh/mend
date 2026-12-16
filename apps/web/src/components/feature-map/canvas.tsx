@@ -1,4 +1,4 @@
-import type { FeatureMap, MapFeature } from "@mend/domain/workbench";
+import type { FeatureMap, FeatureMapSnapshot, MapFeature } from "@mend/domain/workbench";
 import { Button } from "@mend/ui/components/ui/button";
 import { Input } from "@mend/ui/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@mend/ui/components/ui/tooltip";
@@ -6,32 +6,56 @@ import { cn } from "@mend/ui/lib/utils";
 import {
   BoxIcon,
   BugIcon,
+  GitBranchIcon,
   LayersIcon,
   MinusIcon,
   PlusIcon,
   SlidersHorizontalIcon,
 } from "lucide-react";
-import { useRef, useState, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 
-import { suggestedLinks, isOpen, type Progress } from "./model.ts";
+import type { ProjectSessionRow } from "#/lib/project-sessions";
 
-const width = 302;
-const gap = 40;
-const pitch = 68;
-const initial = { x: 22, y: 56, scale: 1 };
-type View = typeof initial;
-function zoom(v: View, factor: number, x: number, y: number) {
+import { featureWorkContext, isOpen, shortId, suggestedLinks, type Progress } from "./model.ts";
+import { QuickPeekCard } from "./quick-peek.tsx";
+
+export interface CanvasView {
+  readonly x: number;
+  readonly y: number;
+  readonly scale: number;
+}
+
+export const INITIAL_CANVAS_VIEW: CanvasView = { x: 24, y: 24, scale: 1 };
+
+const CARD_WIDTH = 286;
+const COL_GAP = 48;
+const ROW_GAP = 24;
+const AREA_HEAD_HEIGHT = 40;
+const AREA_PAD_BOTTOM = 12;
+const CARD_GAP = 8;
+const CARD_QUIET_HEIGHT = 44;
+const CARD_ACTIVE_HEIGHT = 60;
+
+function zoom(v: CanvasView, factor: number, x: number, y: number): CanvasView {
   const scale = Math.max(0.35, Math.min(2, v.scale * factor));
   return { scale, x: x - ((x - v.x) * scale) / v.scale, y: y - ((y - v.y) * scale) / v.scale };
 }
 
 interface Props {
   map: FeatureMap;
-  selected: MapFeature | undefined;
-  project: string;
+  snapshot: FeatureMapSnapshot;
+  peeked: MapFeature | undefined;
+  defaultBranch: string;
+  repoNamesById: ReadonlyMap<string, string>;
   editable: boolean;
   changes: readonly Progress[];
-  select: (id: string) => void;
+  sessions: readonly ProjectSessionRow[];
+  view: CanvasView;
+  onViewChange: (view: CanvasView) => void;
+  peek: (id: string | null) => void;
+  open: (id: string) => void;
+  openChange: (featureId: string, changeId: string) => void;
+  openBug: (bugId: string) => void;
   create: (area: string | null, feature?: string) => void;
   settings: () => void;
   links: () => void;
@@ -43,11 +67,19 @@ interface Props {
 
 export function Canvas({
   map,
-  selected,
-  project,
+  snapshot,
+  peeked,
+  defaultBranch,
+  repoNamesById,
   changes,
+  sessions,
   editable,
-  select,
+  view,
+  onViewChange,
+  peek,
+  open,
+  openChange,
+  openBug,
   create,
   settings,
   links,
@@ -58,10 +90,20 @@ export function Canvas({
 }: Props) {
   const [linking, setLinking] = useState(false);
   const [query, search] = useState("");
-  const [view, setView] = useState(initial);
-  const previousView = useRef(initial);
+  const previousView = useRef<CanvasView>(view);
   const canvas = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ x: number; y: number; view: View } | null>(null);
+  const drag = useRef<{ x: number; y: number; view: CanvasView; moved: boolean } | null>(null);
+  const peekedId = peeked?.id ?? null;
+
+  useEffect(() => {
+    if (!peekedId) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") peek(null);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [peekedId, peek]);
+
   const columns = [...map.areas, { id: null, name: "Unassigned" }]
     .map((a) => ({
       ...a,
@@ -70,42 +112,148 @@ export function Canvas({
       ),
     }))
     .filter((a) => a.items.length || (a.id && !query));
-  const suggested = suggestedLinks(map);
-  const points = new Map(
-    columns.flatMap((a, i) =>
-      a.items.map((f, j) => [f.id, { x: i * (width + gap), y: 71 + j * pitch }] as const),
+
+  const workByFeature = new Map(
+    map.features.map((f) => [f.id, featureWorkContext(map, f.id, changes)] as const),
+  );
+  const openBugsByFeature = new Map(
+    map.features.map(
+      (f) => [f.id, map.bugs.filter((b) => b.features.includes(f.id) && isOpen(b)).length] as const,
     ),
   );
-  const totalWidth = columns.length * (width + gap) - gap;
-  const totalHeight = 52 + Math.max(1, ...columns.map((a) => a.items.length)) * pitch;
+
+  function hasMetaLine(f: MapFeature): boolean {
+    const work = workByFeature.get(f.id);
+    const bugs = openBugsByFeature.get(f.id) ?? 0;
+    return !!(
+      f.archived ||
+      f.repositories?.length ||
+      bugs > 0 ||
+      work?.activeChanges.length ||
+      work?.upstreamActive.length ||
+      work?.waitingDownstream.length ||
+      changes.some((p) => p.change.features.includes(f.id) && p.state !== "Completed")
+    );
+  }
+
+  // Pack areas into a balanced 2D multi-row masonry grid (up to 4 columns) so large repos fit at readable zoom.
+  const gridCols = Math.min(
+    4,
+    Math.max(1, columns.length <= 3 ? columns.length : Math.ceil(Math.sqrt(columns.length))),
+  );
+  const colHeights = Array.from({ length: gridCols }, () => 0);
+  const placedAreas = columns.map((area) => {
+    let targetCol = 0;
+    for (let c = 1; c < gridCols; c++) {
+      if ((colHeights[c] ?? 0) < (colHeights[targetCol] ?? 0)) targetCol = c;
+    }
+    const x = targetCol * (CARD_WIDTH + COL_GAP);
+    const y = colHeights[targetCol] ?? 0;
+    const itemMeta: { feature: MapFeature; yOffset: number; height: number }[] = [];
+    let cursor = AREA_HEAD_HEIGHT;
+    for (const f of area.items) {
+      const h = hasMetaLine(f) ? CARD_ACTIVE_HEIGHT : CARD_QUIET_HEIGHT;
+      itemMeta.push({ feature: f, yOffset: cursor, height: h });
+      cursor += h + CARD_GAP;
+    }
+    const areaHeight = Math.max(AREA_HEAD_HEIGHT + 24, cursor - CARD_GAP + AREA_PAD_BOTTOM);
+    colHeights[targetCol] = y + areaHeight + ROW_GAP;
+    return { area, col: targetCol, x, y, height: areaHeight, items: itemMeta };
+  });
+
+  const points = new Map<string, { x: number; y: number; col: number; height: number }>();
+  for (const placed of placedAreas) {
+    for (const item of placed.items) {
+      points.set(item.feature.id, {
+        x: placed.x,
+        y: placed.y + item.yOffset + item.height / 2,
+        col: placed.col,
+        height: item.height,
+      });
+    }
+  }
+
+  const totalWidth = Math.max(CARD_WIDTH, gridCols * CARD_WIDTH + (gridCols - 1) * COL_GAP);
+  const totalHeight = Math.max(240, ...colHeights.map((h) => Math.max(0, h - ROW_GAP)));
+
+  const suggested = suggestedLinks(map);
+  const relatedIds = peeked
+    ? new Set([
+        peeked.id,
+        ...peeked.requires,
+        ...map.features.filter((f) => f.requires.includes(peeked.id)).map((f) => f.id),
+      ])
+    : null;
+
+  const activeChangeCount = changes.filter((p) => p.active || p.state === "Waiting on you").length;
+  const openBugCount = map.bugs.filter(isOpen).length;
+
   function fit() {
     const el = canvas.current;
     if (!el || !columns.length) return;
+    const padX = 48;
+    const padY = 64;
     const scale = Math.max(
       0.35,
-      Math.min(1, (el.clientWidth - 48) / totalWidth, (el.clientHeight - 108) / totalHeight),
+      Math.min(1, (el.clientWidth - padX) / totalWidth, (el.clientHeight - padY) / totalHeight),
     );
-    setView({ x: (el.clientWidth - totalWidth * scale) / 2, y: 54, scale });
+    onViewChange({
+      x: Math.max(20, (el.clientWidth - totalWidth * scale) / 2),
+      y: 24,
+      scale,
+    });
   }
+
   function pan(e: PointerEvent<HTMLDivElement>) {
-    if (e.target instanceof Element && e.target.closest("button,input,[draggable=true]")) return;
+    if (e.target instanceof Element && e.target.closest("button,input,aside,[draggable=true]"))
+      return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { x: e.clientX, y: e.clientY, view };
+    drag.current = { x: e.clientX, y: e.clientY, view, moved: false };
   }
-  const controls = (
-    <div className="relative z-10 flex flex-wrap items-center gap-2 p-3 lg:absolute lg:inset-x-0 lg:top-0 lg:px-5">
+
+  // Position the floating Quick-peek card cleanly beside the peeked node, clamped inside the canvas.
+  let peekStyle: React.CSSProperties | undefined;
+  if (peeked) {
+    const pt = points.get(peeked.id);
+    const el = canvas.current;
+    if (pt && el) {
+      const cardW = 384;
+      const cardH = 420;
+      const pad = 16;
+      const nodeRight = view.x + (pt.x + CARD_WIDTH) * view.scale;
+      const nodeLeft = view.x + pt.x * view.scale;
+      const nodeTop = view.y + (pt.y - pt.height / 2) * view.scale;
+      let left = nodeRight + 16;
+      if (left + cardW > el.clientWidth - pad) left = nodeLeft - cardW - 16;
+      if (left < pad) left = Math.max(pad, el.clientWidth - cardW - pad);
+      const top = Math.max(pad, Math.min(el.clientHeight - cardH - 52, nodeTop - 12));
+      peekStyle = { left: Math.round(left), top: Math.round(top) };
+    } else {
+      peekStyle = { right: 20, top: 20 };
+    }
+  }
+
+  const subbar = (
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-background px-4 py-2">
       <Input
         type="search"
         aria-label="Find a feature"
-        className="min-w-0 flex-1 bg-background lg:max-w-60"
+        className="min-w-0 flex-1 lg:max-w-60"
         placeholder="Find a feature"
         value={query}
         onChange={(e) => {
           if (!query) previousView.current = view;
           search(e.target.value);
-          setView(e.target.value ? initial : previousView.current);
+          onViewChange(e.target.value ? INITIAL_CANVAS_VIEW : previousView.current);
         }}
       />
+      <span className="hidden text-meta text-muted-foreground xl:inline">
+        {columns.length} {columns.length === 1 ? "area" : "areas"} · {map.features.length}{" "}
+        {map.features.length === 1 ? "feature" : "features"}
+        {activeChangeCount > 0 &&
+          ` · ${activeChangeCount} active ${activeChangeCount === 1 ? "change" : "changes"}`}
+        {openBugCount > 0 && ` · ${openBugCount} open ${openBugCount === 1 ? "bug" : "bugs"}`}
+      </span>
       <Button variant="ghost" onClick={history}>
         Project activity
       </Button>
@@ -141,245 +289,365 @@ export function Canvas({
       </div>
     </div>
   );
+
   return (
-    <div
-      ref={canvas}
-      className="relative isolate shrink-0 overflow-hidden border-b bg-muted/30 lg:h-[43dvh] lg:min-h-72 lg:touch-none lg:select-none"
-      onPointerDown={pan}
-      onPointerMove={(e) => {
-        const d = drag.current;
-        if (d) setView({ ...d.view, x: d.view.x + e.clientX - d.x, y: d.view.y + e.clientY - d.y });
-      }}
-      onLostPointerCapture={() => {
-        drag.current = null;
-      }}
-      onDoubleClick={(e) => {
-        if (
-          editable &&
-          e.target instanceof Element &&
-          !e.target.closest("input,button,[draggable=true]")
-        )
-          create(e.target.closest("[data-area]")?.getAttribute("data-area") || null);
-      }}
-      onWheel={(e) => {
-        if (window.matchMedia("(min-width:1024px)").matches) {
-          const r = e.currentTarget.getBoundingClientRect();
-          setView(zoom(view, Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top));
-        }
-      }}
-    >
-      {controls}
+    <div className="flex min-h-0 flex-1 flex-col">
+      {subbar}
       <div
-        className="pointer-events-none absolute inset-0 -z-10 max-lg:hidden"
-        style={{
-          backgroundImage: "radial-gradient(var(--border) 1px, transparent 1px)",
-          backgroundSize: `${16 * view.scale}px ${16 * view.scale}px`,
-          backgroundPosition: view.x + "px " + view.y + "px",
+        ref={canvas}
+        className="relative isolate flex-1 overflow-y-auto bg-muted/30 lg:overflow-hidden lg:touch-none lg:select-none"
+        onPointerDown={pan}
+        onPointerMove={(e) => {
+          const d = drag.current;
+          if (d) {
+            const dx = e.clientX - d.x;
+            const dy = e.clientY - d.y;
+            if (Math.abs(dx) > 3 || Math.abs(dy) > 3) d.moved = true;
+            onViewChange({ ...d.view, x: d.view.x + dx, y: d.view.y + dy });
+          }
         }}
-      />
-      {map.features.length === 0 || !columns.length ? (
-        <div className="flex h-full flex-col items-center justify-center gap-3 px-5 py-10 text-center">
-          <LayersIcon className="text-muted-foreground" />
-          <h2 className="font-semibold">
-            {map.features.length ? "No matching features" : "Map your first feature"}
-          </h2>
-          <p className="text-muted-foreground">
-            {map.features.length
-              ? "Try another name."
-              : editable
-                ? "Discover features from code, review setup suggestions or add a feature with New."
-                : "This project has no features yet."}
-          </p>
-        </div>
-      ) : (
+        onPointerUp={() => {
+          if (drag.current && !drag.current.moved && peeked) peek(null);
+          drag.current = null;
+        }}
+        onLostPointerCapture={() => {
+          drag.current = null;
+        }}
+        onDoubleClick={(e) => {
+          if (
+            editable &&
+            e.target instanceof Element &&
+            !e.target.closest("input,button,aside,[draggable=true]")
+          )
+            create(e.target.closest("[data-area]")?.getAttribute("data-area") || null);
+        }}
+        onWheel={(e) => {
+          if (
+            window.matchMedia("(min-width:1024px)").matches &&
+            !(e.target instanceof Element && e.target.closest("aside"))
+          ) {
+            const r = e.currentTarget.getBoundingClientRect();
+            onViewChange(
+              zoom(view, Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top),
+            );
+          }
+        }}
+      >
         <div
-          className="flex origin-top-left gap-10 max-lg:transform-none! max-lg:flex-col max-lg:gap-2 max-lg:p-3 lg:w-max"
-          style={{ transform: `translate(${view.x}px,${view.y}px) scale(${view.scale})` }}
-        >
-          {columns.map((a) => (
-            <section
-              key={a.id ?? "none"}
-              data-area={a.id ?? ""}
-              className={cn(
-                "rounded-xl border border-dashed bg-background/70 p-3 pt-1 lg:w-[302px]",
-                selected?.area === a.id && "border-primary/40 bg-primary/5",
-              )}
-              onDragOver={(e) => {
-                if (editable) e.preventDefault();
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                const f = map.features.find(
-                  (item) => item.id === e.dataTransfer.getData("application/x-mend-feature"),
-                );
-                const before =
-                  e.target instanceof Element
-                    ? e.target.closest("[data-feature]")?.getAttribute("data-feature")
-                    : null;
-                if (!f || !editable || before === f.id) return;
-                if (linking) {
-                  const target = map.features.find((v) => v.id === before);
-                  if (target) link(f, target);
-                } else move(f, a.id, before ?? undefined);
-              }}
-            >
-              <div className="flex min-h-9 items-center gap-2 lg:h-9">
-                <LayersIcon className="size-4 text-muted-foreground" />
-                <Tooltip>
-                  <TooltipTrigger
-                    render={<h3>{a.name}</h3>}
-                    tabIndex={0}
-                    className="min-w-0 font-semibold wrap-anywhere lg:truncate"
-                  />
-                  <TooltipContent className="wrap-anywhere">{a.name}</TooltipContent>
-                </Tooltip>
-                <span className="text-muted-foreground">{a.items.length}</span>
-                {editable && (
-                  <Button
-                    variant="ghost"
-                    className="ml-auto"
-                    aria-label={"New in " + a.name}
-                    onClick={() => create(a.id)}
-                  >
-                    <PlusIcon />
-                  </Button>
-                )}
-              </div>
-              <div className="grid gap-2">
-                {a.items.map((f) => {
-                  const count = map.bugs.filter(
-                    (b) => b.features.includes(f.id) && isOpen(b),
-                  ).length;
-                  const status = changes.find((p) => p.change.features.includes(f.id))?.state;
-                  return (
-                    <div
-                      key={f.id}
-                      data-feature={f.id}
-                      draggable={editable}
-                      onDragStart={(e) =>
-                        e.dataTransfer.setData("application/x-mend-feature", f.id)
-                      }
-                      className={cn(
-                        "relative flex min-h-[60px] min-w-0 lg:h-[60px] items-center rounded-lg border bg-background hover:bg-muted",
-                        selected?.id === f.id && "border-primary bg-accent ring-1 ring-primary",
-                      )}
-                    >
-                      <Tooltip>
-                        <TooltipTrigger
-                          type="button"
-                          className="flex min-w-0 flex-1 items-center gap-3 self-stretch px-3 text-left max-lg:py-2"
-                          aria-pressed={selected?.id === f.id}
-                          onClick={() => select(f.id)}
-                        >
-                          <BoxIcon className="size-4 shrink-0 text-muted-foreground" />
-                          <span className="grid min-w-0 flex-1 gap-1">
-                            <strong className="font-semibold wrap-anywhere lg:truncate">
-                              {f.name}
-                            </strong>
-                            <span className="truncate text-meta text-muted-foreground">
-                              {f.archived ? "Archived" : project}
-                              {!!f.repositories?.length && " + " + f.repositories.length}
-                              {status && " · " + status}
-                            </span>
-                          </span>
-                          {count > 0 && (
-                            <span className="flex items-center gap-1 text-meta text-muted-foreground">
-                              <BugIcon className="size-3.5" />
-                              {count}
-                            </span>
+          className="pointer-events-none absolute inset-0 -z-10 max-lg:hidden"
+          style={{
+            backgroundImage: "radial-gradient(var(--border) 1px, transparent 1px)",
+            backgroundSize: `${16 * view.scale}px ${16 * view.scale}px`,
+            backgroundPosition: view.x + "px " + view.y + "px",
+          }}
+        />
+        {map.features.length === 0 || !columns.length ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 px-5 py-10 text-center">
+            <LayersIcon className="text-muted-foreground" />
+            <h2 className="font-semibold">
+              {map.features.length ? "No matching features" : "Map your first feature"}
+            </h2>
+            <p className="text-muted-foreground">
+              {map.features.length
+                ? "Try another name."
+                : editable
+                  ? "Discover features from code, review setup suggestions or add a feature with New."
+                  : "This project has no features yet."}
+            </p>
+          </div>
+        ) : (
+          <div
+            className="origin-top-left max-lg:grid max-lg:h-auto! max-lg:w-full! max-lg:transform-none! max-lg:gap-3 max-lg:p-3 lg:relative"
+            style={{
+              width: totalWidth,
+              height: totalHeight,
+              transform: `translate(${view.x}px,${view.y}px) scale(${view.scale})`,
+            }}
+          >
+            {placedAreas.map(({ area, x, y, items }) => {
+              const areaContainsPeeked = peeked?.area === area.id;
+              const areaContainsRelated =
+                relatedIds !== null && items.some(({ feature }) => relatedIds.has(feature.id));
+              const dimArea = relatedIds !== null && !areaContainsRelated;
+              return (
+                <section
+                  key={area.id ?? "none"}
+                  data-area={area.id ?? ""}
+                  style={{ left: x, top: y, width: CARD_WIDTH }}
+                  className={cn(
+                    "rounded-xl border border-dashed bg-background/80 p-3 pt-1 transition-opacity max-lg:static! max-lg:w-full! lg:absolute",
+                    areaContainsPeeked && "border-primary/50 bg-primary/5",
+                    dimArea && "lg:opacity-40",
+                  )}
+                  onDragOver={(e) => {
+                    if (editable) e.preventDefault();
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const f = map.features.find(
+                      (item) => item.id === e.dataTransfer.getData("application/x-mend-feature"),
+                    );
+                    const before =
+                      e.target instanceof Element
+                        ? e.target.closest("[data-feature]")?.getAttribute("data-feature")
+                        : null;
+                    if (!f || !editable || before === f.id) return;
+                    if (linking) {
+                      const target = map.features.find((v) => v.id === before);
+                      if (target) link(f, target);
+                    } else move(f, area.id, before ?? undefined);
+                  }}
+                >
+                  <div className="flex min-h-9 items-center gap-2 lg:h-9">
+                    <LayersIcon className="size-4 shrink-0 text-muted-foreground" />
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={<h3>{area.name}</h3>}
+                        tabIndex={0}
+                        className="min-w-0 font-semibold wrap-anywhere lg:truncate"
+                      />
+                      <TooltipContent className="wrap-anywhere">{area.name}</TooltipContent>
+                    </Tooltip>
+                    <span className="text-meta text-muted-foreground">{items.length}</span>
+                    {editable && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="ml-auto size-7 p-0"
+                        aria-label={"New in " + area.name}
+                        onClick={() => create(area.id)}
+                      >
+                        <PlusIcon className="size-3.5" />
+                      </Button>
+                    )}
+                  </div>
+                  <div className="grid gap-2">
+                    {items.map(({ feature: f }) => {
+                      const count = openBugsByFeature.get(f.id) ?? 0;
+                      const work = workByFeature.get(f.id);
+                      const primaryChange =
+                        work?.activeChanges[0] ??
+                        changes.find(
+                          (p) => p.change.features.includes(f.id) && p.state !== "Completed",
+                        );
+                      const extraRepos = (f.repositories ?? [])
+                        .map((id) => repoNamesById.get(id))
+                        .filter((v): v is string => !!v);
+                      const isPeeked = peeked?.id === f.id;
+                      const isLinked = relatedIds !== null && relatedIds.has(f.id) && !isPeeked;
+                      const dimNode = relatedIds !== null && !relatedIds.has(f.id);
+                      const showMeta = hasMetaLine(f);
+                      return (
+                        <div
+                          key={f.id}
+                          data-feature={f.id}
+                          draggable={editable}
+                          onDragStart={(e) =>
+                            e.dataTransfer.setData("application/x-mend-feature", f.id)
+                          }
+                          className={cn(
+                            "relative flex min-w-0 items-center rounded-lg border bg-background transition-colors hover:bg-muted",
+                            showMeta ? "min-h-[60px] lg:h-[60px]" : "min-h-11 lg:h-11",
+                            isPeeked && "border-primary bg-selection-inset ring-1 ring-primary",
+                            isLinked && "border-primary/60",
+                            dimNode && "lg:opacity-45",
                           )}
-                        </TooltipTrigger>
-                        <TooltipContent className="wrap-anywhere">{f.name}</TooltipContent>
-                      </Tooltip>
-                      {editable && (
-                        <Button
-                          variant="ghost"
-                          className="mr-1"
-                          aria-label={"New for " + f.name}
-                          onClick={() => create(f.area, f.id)}
                         >
-                          <PlusIcon />
-                        </Button>
-                      )}
-                    </div>
+                          <Tooltip>
+                            <TooltipTrigger
+                              type="button"
+                              className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch px-3 py-2 text-left"
+                              aria-pressed={isPeeked}
+                              onClick={() => {
+                                if (window.matchMedia("(max-width:1023px)").matches) open(f.id);
+                                else peek(f.id);
+                              }}
+                              onDoubleClick={(e) => {
+                                e.stopPropagation();
+                                open(f.id);
+                              }}
+                            >
+                              <BoxIcon className="size-4 shrink-0 text-muted-foreground" />
+                              <span className="grid min-w-0 flex-1 gap-0.5">
+                                <strong className="font-medium wrap-anywhere lg:truncate">
+                                  {f.name}
+                                </strong>
+                                {showMeta && (
+                                  <span className="flex flex-wrap items-center gap-x-2 truncate text-2xs text-muted-foreground">
+                                    {f.archived && <span>Archived</span>}
+                                    {primaryChange && (
+                                      <span
+                                        className={cn(
+                                          "inline-flex items-center gap-1",
+                                          primaryChange.state === "Waiting on you" &&
+                                            "text-warning",
+                                          primaryChange.state === "Failed" && "text-destructive",
+                                        )}
+                                      >
+                                        <GitBranchIcon className="size-3" />
+                                        {shortId(map, primaryChange.change)} · {primaryChange.state}
+                                      </span>
+                                    )}
+                                    {count > 0 && (
+                                      <span className="inline-flex items-center gap-0.5">
+                                        <BugIcon className="size-3" />
+                                        {count}
+                                      </span>
+                                    )}
+                                    {work && work.waitingDownstream.length > 0 && (
+                                      <span>Blocks {work.waitingDownstream.length}</span>
+                                    )}
+                                    {!work?.waitingDownstream.length &&
+                                      work &&
+                                      work.upstreamActive.length > 0 && (
+                                        <span>Upstream {work.upstreamActive[0]?.changeId}</span>
+                                      )}
+                                    {extraRepos.length > 0 && (
+                                      <span className="font-mono">{extraRepos.join(" · ")}</span>
+                                    )}
+                                  </span>
+                                )}
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent className="wrap-anywhere">{f.name}</TooltipContent>
+                          </Tooltip>
+                          {editable && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="mr-1 size-7 shrink-0 p-0"
+                              aria-label={"New for " + f.name}
+                              onClick={() => create(f.area, f.id)}
+                            >
+                              <PlusIcon className="size-3.5" />
+                            </Button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              );
+            })}
+            <svg
+              aria-hidden
+              className="pointer-events-none absolute inset-0 overflow-visible text-info max-lg:hidden"
+              width={totalWidth}
+              height={totalHeight}
+            >
+              <defs>
+                <marker
+                  id="requires"
+                  markerWidth="7"
+                  markerHeight="7"
+                  refX="6"
+                  refY="3"
+                  orient="auto"
+                >
+                  <path d="M0 0 L6 3 L0 6" fill="none" stroke="currentColor" strokeWidth="1.2" />
+                </marker>
+              </defs>
+              {map.features.flatMap((f) =>
+                [
+                  ...f.requires,
+                  ...suggested.filter((l) => l.from.id === f.id).map((l) => l.to.id),
+                ].map((id) => {
+                  const a = points.get(f.id);
+                  const b = points.get(id);
+                  if (!a || !b || (!linking && f.id !== peeked?.id && id !== peeked?.id))
+                    return null;
+                  // Route curves cleanly through column gutters so lines avoid cutting through cards.
+                  let startX: number;
+                  let endX: number;
+                  let c1x: number;
+                  let c2x: number;
+                  if (a.col === b.col) {
+                    startX = a.x + CARD_WIDTH;
+                    endX = b.x + CARD_WIDTH;
+                    c1x = startX + COL_GAP * 0.65;
+                    c2x = endX + COL_GAP * 0.65;
+                  } else if (a.col < b.col) {
+                    startX = a.x + CARD_WIDTH;
+                    endX = b.x;
+                    const gutterX = startX + COL_GAP / 2;
+                    c1x = gutterX;
+                    c2x = endX - COL_GAP / 2;
+                  } else {
+                    startX = a.x;
+                    endX = b.x + CARD_WIDTH;
+                    const gutterX = startX - COL_GAP / 2;
+                    c1x = gutterX;
+                    c2x = endX + COL_GAP / 2;
+                  }
+                  return (
+                    <path
+                      key={f.id + ":" + id}
+                      d={`M${startX},${a.y} C${c1x},${a.y} ${c2x},${b.y} ${endX},${b.y}`}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeDasharray={f.requires.includes(id) ? undefined : "5 4"}
+                      strokeWidth="1.5"
+                      markerEnd="url(#requires)"
+                    />
                   );
-                })}
-              </div>
-            </section>
-          ))}
-          <svg
-            aria-hidden
-            className="pointer-events-none absolute inset-0 overflow-visible text-primary max-lg:hidden"
-            width={totalWidth}
-            height={totalHeight}
-          >
-            <defs>
-              <marker
-                id="requires"
-                markerWidth="7"
-                markerHeight="7"
-                refX="6"
-                refY="3"
-                orient="auto"
-              >
-                <path d="M0 0 L6 3 L0 6" fill="none" stroke="currentColor" />
-              </marker>
-            </defs>
-            {map.features.flatMap((f) =>
-              [
-                ...f.requires,
-                ...suggested.filter((l) => l.from.id === f.id).map((l) => l.to.id),
-              ].map((id) => {
-                const a = points.get(f.id),
-                  b = points.get(id);
-                if (!a || !b || (!linking && f.id !== selected?.id && id !== selected?.id))
-                  return null;
-                const x = a.x + (a.x <= b.x ? width - 12 : 12),
-                  end = b.x + (a.x >= b.x ? width - 12 : 12);
-                const mid = a.x === b.x ? x + 36 : (x + end) / 2;
-                return (
-                  <path
-                    key={f.id + id}
-                    d={`M${x},${a.y} C${mid},${a.y} ${mid},${b.y} ${end},${b.y}`}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeDasharray={f.requires.includes(id) ? undefined : "5 4"}
-                    strokeWidth="1.5"
-                    markerEnd="url(#requires)"
-                  />
-                );
-              }),
+                }),
+              )}
+            </svg>
+          </div>
+        )}
+
+        {peeked && (
+          <QuickPeekCard
+            map={map}
+            snapshot={snapshot}
+            feature={peeked}
+            changes={changes}
+            sessions={sessions}
+            defaultBranch={defaultBranch}
+            repoNames={(peeked.repositories ?? [])
+              .map((id) => repoNamesById.get(id))
+              .filter((v): v is string => !!v)}
+            style={peekStyle}
+            onClose={() => peek(null)}
+            onOpen={open}
+            onOpenChange={openChange}
+            onOpenBug={openBug}
+            onPeek={(id) => peek(id)}
+          />
+        )}
+
+        <div className="pointer-events-none absolute inset-x-4 bottom-3 flex items-center justify-between max-lg:hidden">
+          <span className="pointer-events-auto rounded-lg border bg-background/90 px-2.5 py-1 text-meta text-muted-foreground">
+            {linking ? (
+              "Drag a feature onto one it requires."
+            ) : peeked ? (
+              "Double-click a feature to open it · Esc to dismiss"
+            ) : (
+              <>Click to preview · Double-click to open · Drag to pan · Scroll to zoom</>
             )}
-          </svg>
-        </div>
-      )}
-      <div className="absolute inset-x-5 bottom-3 flex items-center justify-between max-lg:hidden">
-        <span className="text-meta text-muted-foreground">
-          {linking ? (
-            "Drag a feature onto one it requires."
-          ) : (
-            <>Drag to pan · {editable && "Double-click to create · "}Scroll to zoom</>
-          )}
-        </span>
-        <div className="flex items-center rounded-lg border bg-background">
-          <Button variant="ghost" onClick={fit}>
-            Fit map
-          </Button>
-          <Button
-            variant="ghost"
-            aria-label="Zoom out"
-            onClick={() => setView(zoom(view, 0.8, 150, 100))}
-          >
-            <MinusIcon />
-          </Button>
-          <span className="font-mono text-meta">{Math.round(view.scale * 100)}%</span>
-          <Button
-            variant="ghost"
-            aria-label="Zoom in"
-            onClick={() => setView(zoom(view, 1.25, 150, 100))}
-          >
-            <PlusIcon />
-          </Button>
+          </span>
+          <div className="pointer-events-auto flex items-center rounded-lg border bg-background shadow-card">
+            <Button variant="ghost" size="sm" onClick={fit}>
+              Fit map
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="Zoom out"
+              onClick={() => onViewChange(zoom(view, 0.8, 150, 100))}
+            >
+              <MinusIcon className="size-3.5" />
+            </Button>
+            <span className="px-1 font-mono text-meta">{Math.round(view.scale * 100)}%</span>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="Zoom in"
+              onClick={() => onViewChange(zoom(view, 1.25, 150, 100))}
+            >
+              <PlusIcon className="size-3.5" />
+            </Button>
+          </div>
         </div>
       </div>
     </div>
