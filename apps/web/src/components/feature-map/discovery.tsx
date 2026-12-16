@@ -1,8 +1,10 @@
 import {
   applyDiscovery,
   beginDiscovery,
+  discoveryIssue,
   discoveryReply,
   evidenceLines,
+  githubFileUrl,
   reviewDiscovery,
   type FeatureMapSnapshot,
   type FeatureMap,
@@ -165,8 +167,8 @@ export function Discovery({ detail, viewer, snapshot, busy, error, run, persist,
             code without editing it. Automatic landing is off.
           </p>
           <p>
-            Review suggested additions, updates and archives before sharing them with the project.
-            Existing names, workflows and links stay in place.
+            Review suggested features, updates, archives and links before sharing them with the
+            project. Existing names, workflows and links stay in place.
           </p>
           <label htmlFor="discovery-agent" className="grid gap-1">
             Agent
@@ -215,6 +217,9 @@ export function Discovery({ detail, viewer, snapshot, busy, error, run, persist,
             result?.rows && (
               <Suggestions
                 key={JSON.stringify([snapshot.revision, reply])}
+                map={map}
+                origin={project.originUrl ?? null}
+                commit={session.baseSha}
                 rows={result.rows}
                 skipped={result.skipped}
                 busy={busy}
@@ -231,23 +236,30 @@ export function Discovery({ detail, viewer, snapshot, busy, error, run, persist,
 }
 
 function Suggestions({
+  origin,
+  commit,
+  map,
   rows,
   skipped,
   apply,
   busy,
 }: {
+  origin: string | null;
+  commit: string;
+  map: FeatureMap;
   rows: NonNullable<ReturnType<typeof reviewDiscovery>["rows"]>;
   skipped: number;
   apply: (keys: string[]) => void;
   busy: boolean;
 }) {
   const [selected, set] = useState<string[]>([]);
+  const issue = discoveryIssue(map, rows, selected);
   const additions = rows.filter((r) => r.proposal._tag === "Add").map((r) => r.key);
   return (
     <div className="grid min-w-0 shrink-0 gap-4">
       <p>
         {rows.length
-          ? "Select the changes to share. Updates replace the description and code references. Archived features keep their history."
+          ? "Select the changes to share. Links add prerequisites between features. Updates replace the description and code references. Archived features keep their history."
           : "No changes to review."}{" "}
         {skipped > 0 && "Skipped " + skipped + " known, dismissed or unavailable entries."}
       </p>
@@ -275,16 +287,18 @@ function Suggestions({
               {p._tag} · {title}
             </strong>
             {p._tag !== "Add" && <span>{p.reason}</span>}
+            {p._tag === "Link" && <SourceFiles origin={origin} commit={commit} files={p.files} />}
             {previous && (
               <span className="text-muted-foreground">
                 Current · {previous.description || "No description"}
                 {previous.evidence && " · " + evidenceLines(previous.evidence).join(" · ")}
               </span>
             )}
-            {p._tag !== "Archive" && (
+            {"evidence" in p && (
               <>
                 <span>{p.description}</span>
-                {evidenceLines(p.evidence).map((line) => (
+                <SourceFiles origin={origin} commit={commit} files={p.evidence.files} />
+                {evidenceLines(p.evidence, false).map((line) => (
                   <span className="text-meta text-muted-foreground" key={line}>
                     {line}
                   </span>
@@ -294,12 +308,53 @@ function Suggestions({
           </span>
         </label>
       ))}
+      {issue && (
+        <p role="alert" className="text-destructive">
+          {issue}
+        </p>
+      )}
       <Button
-        disabled={busy || (!!rows.length && !selected.length)}
+        disabled={busy || !!issue || (!!rows.length && !selected.length)}
         onClick={() => apply(selected)}
       >
         {rows.length ? "Apply selected (" + selected.length + ")" : "Mark as reviewed"}
       </Button>
     </div>
+  );
+}
+
+export function SourceFiles({
+  origin,
+  commit,
+  files,
+}: {
+  origin: string | null;
+  commit: string;
+  files: readonly string[];
+}) {
+  return (
+    <span className="text-meta text-muted-foreground wrap-anywhere">
+      Files ·{" "}
+      {Array.from(new Set(files)).map((file, i) => {
+        const url = githubFileUrl(origin, commit, file);
+        return (
+          <span key={file}>
+            {i > 0 && ", "}
+            {url ? (
+              <a
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-info underline"
+              >
+                {file}
+              </a>
+            ) : (
+              file
+            )}
+          </span>
+        );
+      })}
+    </span>
   );
 }

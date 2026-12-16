@@ -1,6 +1,6 @@
 import {
   FeatureMap,
-  evidenceLines,
+  featureHref,
   isUnstartedPlan,
   checkContextIssue,
   splitMapFiles,
@@ -20,6 +20,7 @@ import { useRef, useState, useSyncExternalStore } from "react";
 import { SidebarToggle } from "#/components/app-sidebar";
 import { useProjectSessionRows } from "#/components/project/use-project-session-rows";
 import { Overlay } from "#/components/projects/overlay";
+import { RichText } from "#/components/session/rich-text";
 import { type ProjectDetailDto, startSessionNow, stopSession, readSessionStart } from "#/lib/api";
 import { agentLogin } from "#/lib/new-session";
 import { usePhone } from "#/lib/phone";
@@ -32,7 +33,7 @@ import { Activity, RecordLine, Report } from "./activity.tsx";
 import { Answer } from "./answer.tsx";
 import { Attachments } from "./attachments.tsx";
 import { Canvas } from "./canvas.tsx";
-import { Discovery } from "./discovery.tsx";
+import { Discovery, SourceFiles } from "./discovery.tsx";
 import { Editor, type Destination, type FormRequest } from "./editor.tsx";
 import { Evidence } from "./evidence.tsx";
 import { FeatureUpdate, useFeatureThreads } from "./feature-update.tsx";
@@ -128,6 +129,9 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
             a.id.localeCompare(b.id),
         )[0])
       : undefined);
+  const source = feature?.repositories?.length
+    ? repos.find((r) => r.id === feature.repositories?.[0])
+    : project;
   const relevant = all.filter((p) => feature && p.change.features.includes(feature.id));
   const siblings = relevant.filter((p) => p.state !== "Completed" && p.state !== "Stopped");
   const known = map.bugs
@@ -811,7 +815,11 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                 feature && (
                   <>
                     <div className="flex flex-wrap items-center gap-3">
-                      <h2 id="feature-heading" tabIndex={-1} className="text-title font-semibold">
+                      <h2
+                        id="feature-heading"
+                        tabIndex={-1}
+                        className="text-title font-semibold wrap-anywhere"
+                      >
                         {feature.name}
                       </h2>
                       {feature.release && (
@@ -861,18 +869,36 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                       </div>
                     )}
                     {feature.description && (
-                      <p className="whitespace-pre-wrap text-muted-foreground">
-                        {feature.description}
-                      </p>
+                      <RichText
+                        text={feature.description}
+                        urlTransform={(href, key) =>
+                          key === "href"
+                            ? featureHref(
+                                source?.originUrl ?? null,
+                                source?.defaultBranch ?? project.defaultBranch,
+                                href,
+                              )
+                            : null
+                        }
+                      />
                     )}
                     {feature.evidence && (
                       <details className="text-muted-foreground wrap-anywhere">
                         <summary className="cursor-pointer">
                           Code and verification · {feature.evidence.commit.slice(0, 10)}
                         </summary>
-                        {evidenceLines(feature.evidence).map((line) => (
-                          <p key={line}>{line}</p>
-                        ))}
+                        <SourceFiles
+                          origin={project.originUrl}
+                          commit={feature.evidence.commit}
+                          files={feature.evidence.files}
+                        />
+                        {feature.evidence.routes.length > 0 && (
+                          <p>Routes · {feature.evidence.routes.join(", ")}</p>
+                        )}
+                        {feature.evidence.services.length > 0 && (
+                          <p>Services · {feature.evidence.services.join(", ")}</p>
+                        )}
+                        <p>Check · {feature.evidence.verify}</p>
                         <Link
                           className="text-primary"
                           target="_blank"
@@ -882,6 +908,30 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                         </Link>
                       </details>
                     )}
+                    {["Requires", "Required by"].map((label) => {
+                      const related = map.features.filter((f) =>
+                        label === "Requires"
+                          ? feature.requires.includes(f.id)
+                          : f.requires.includes(feature.id),
+                      );
+                      return (
+                        related.length > 0 && (
+                          <div key={label} className="flex flex-wrap items-center gap-2">
+                            <strong>{label}</strong>
+                            {related.map((f) => (
+                              <Button
+                                key={f.id}
+                                variant="link"
+                                className="h-auto max-w-full text-left whitespace-normal wrap-anywhere"
+                                onClick={() => go({ feature: f.id })}
+                              >
+                                {f.name}
+                              </Button>
+                            ))}
+                          </div>
+                        )
+                      );
+                    })}
                     <FeatureUpdate
                       key={feature.id}
                       viewer={viewer.userId}

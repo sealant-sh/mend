@@ -31,6 +31,7 @@ import { ACTIVE, toneOf } from "@/data/status-tone";
 // ─── wire types (the server's DTOs, minimally) ──────────────────────────────
 
 export interface ProjectDto {
+  readonly originUrl?: string | null;
   readonly id: string;
   readonly name: string;
   readonly defaultBranch: string;

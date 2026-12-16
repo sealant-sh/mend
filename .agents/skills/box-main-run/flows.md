@@ -292,13 +292,16 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 - **Map:** Projects → Feature map
 - **Needs:** an editable project, web, no agent turn
-- **Do:** Open Feature map, create an area and feature, report a bug, then save a workflow from Fix
-  bug. Save another plan on that feature. Zoom and search, open the first plan under the map,
-  expand, switch plans, exit full screen and return to the feature. Resolve the report with a note,
-  reopen it from History, and reload at phone width.
-- **See:** Both plans survive without starting sessions. The map keeps its position and search. Only
-  the first change lists the bug. Its original report and resolution survive reopening. Check that
-  the queue, current step and display numbers match the records after reload.
+- **Do:** Open Feature map, create an area and feature with long names and a Markdown link. Hover or
+  focus the names and open the link. Report a bug, then save a workflow from Fix bug. Save another
+  plan on that feature. Zoom and search, open the first plan under the map, expand, switch plans,
+  exit full screen and return to the feature. Resolve the report with a note, reopen it from
+  History, and reload at phone width. Check that the long name wraps above the question field and
+  Send question fits on screen.
+- **See:** The full names are readable and the description has a working link. Both plans survive
+  without starting sessions. The map keeps its position and search. Only the first change lists the
+  bug. Its original report and resolution survive reopening. Check that the queue, current step and
+  display numbers match the records after reload.
 - **Mode:** `agent`
 - **Cap:** 5 min
 - **Box-only:** no
@@ -312,10 +315,12 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Map:** Projects → Feature map → Discover features
 - **Needs:** web, a disposable project with source code, a connected Codex login
 - **Do:** Start discovery without a setup file. Reopen the map, review the results and apply one
-  addition. Open its code references. Edit its name. Refresh features and inspect the new session's
-  opening message. Discard the review. Stop both sessions.
+  addition. Where the source shows a prerequisite, inspect its cited files and accept both endpoints
+  and the link. Follow Requires and Required by. Open the code references. Edit its name. Refresh
+  features and inspect the new session's opening message. Discard the review. Stop both sessions.
 - **See:** No feature appears before acceptance. The selected feature has a file and verification
-  instructions. Refresh names the previous commit. The edited name survives. Neither session lands.
+  instructions. Only selected links appear on the map. Refresh names the previous commit. The edited
+  name survives. Neither session lands.
 - **Mode:** `agent`
 - **Cap:** 7 min
 - **Box-only:** yes
@@ -344,9 +349,10 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Do:** Choose Get update. Ask which bug remains open. Select the other feature before the answer
   arrives and return. Open the cited bug and go back. Edit the report, then refresh the update. At
   390 px in dark mode hide and show the conversation. Check the project's sessions.
-- **See:** The answer names the linked bug and opens its report. The second feature never shows the
-  first one's messages. The old summary is marked outdated after the edit. Refresh preserves the
-  conversation. The phone needs no sideways scrolling. No session or change starts.
+- **See:** An answer that takes over ten seconds with telemetry on still arrives. The answer names
+  the linked bug and opens its report. The second feature never shows the first one's messages. The
+  old summary is marked outdated after the edit. Refresh preserves the conversation. The phone needs
+  no sideways scrolling. No session or change starts.
 - **Mode:** `agent`
 - **Cap:** 4 min
 - **Box-only:** yes

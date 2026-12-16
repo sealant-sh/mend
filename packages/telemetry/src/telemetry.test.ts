@@ -2,6 +2,7 @@ import { observedWebHandler } from "@mend/network/http-observation";
 import { createTransport } from "@sentry/core";
 import { Cause, ConfigProvider, Effect, Layer } from "effect";
 import {
+  FetchHttpClient,
   HttpClient,
   HttpClientError,
   HttpClientResponse,
@@ -68,6 +69,37 @@ const attribute = (span: ExportedSpan | undefined, key: string) =>
 afterEach(() => {
   vi.restoreAllMocks();
   delete process.env.MEND_TELEMETRY_CANARY;
+});
+
+it("limits collector requests without cancelling ordinary HTTP requests at the export deadline", async () => {
+  const settings = telemetrySettings({ SENTRY_DSN: DSN, SENTRY_TRACES_SAMPLE_RATE: "1" });
+  if (settings === null) throw new Error("expected settings");
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+    ms === 10_000 ? deadline.signal : timeout(ms),
+  );
+  const calls: Array<{ host: string; cancelled: boolean }> = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    deadline.abort();
+    calls.push({
+      host: new URL(input instanceof Request ? input.url : input).hostname,
+      cancelled: init?.signal?.aborted === true,
+    });
+    return new Response("{}");
+  });
+
+  const app = FetchHttpClient.layer.pipe(
+    Layer.provide(enabledTelemetryLayer(settings, { name: "mend-test" })),
+  );
+  await Effect.runPromise(
+    HttpClient.get("https://app.example.test/slow").pipe(
+      Effect.withSpan("mend.test.request"),
+      Effect.provide(app),
+    ),
+  );
+  expect(calls).toContainEqual({ host: "app.example.test", cancelled: false });
+  expect(calls).toContainEqual({ host: "sentry.example.test", cancelled: true });
 });
 
 describe("what telemetry may send", () => {

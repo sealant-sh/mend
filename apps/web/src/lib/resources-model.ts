@@ -307,23 +307,7 @@ export const declaredFile = (file: ResourcesPageView["file"]): string | null => 
   return path === "" ? ".mend/mend.toml" : path;
 };
 
-/**
- * The file on GitHub, for Open file: only a project cloned from GitHub has one to open.
- * `git@github.com:o/r.git` and `https://github.com/o/r` both work.
- */
-export const githubFileUrl = (
-  originUrl: string | null,
-  branch: string,
-  path: string,
-): string | null => {
-  if (originUrl === null) return null;
-  const match = /github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(originUrl.trim());
-  if (match === null) return null;
-  const [, owner, repo] = match;
-  if (owner === undefined || repo === undefined) return null;
-  const encodedPath = path.split("/").map(encodeURIComponent).join("/");
-  return `https://github.com/${owner}/${repo}/blob/${encodeURIComponent(branch)}/${encodedPath}`;
-};
+export { githubFileUrl } from "@mend/domain/workbench";
 
 /** The worktrees that use a project resource now, for what removing it takes away. */
 export const usingWorktrees = (panel: Pick<ResourcePanelModel, "rows">): number =>
