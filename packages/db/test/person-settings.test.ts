@@ -158,6 +158,19 @@ describe.skipIf(postgres.skip)("a person's own settings, in Postgres", () => {
     );
   });
 
+  it("stores appearance per person and replaces the previous choice", async () => {
+    await run(
+      Effect.gen(function* () {
+        const people = yield* PersonSettingsRepo;
+        expect(yield* people.appearance("ben")).toBeNull();
+        yield* people.setAppearance("ben", { theme: "system", palette: "tide" });
+        yield* people.setAppearance("ben", { theme: "dark", palette: "t3" });
+        expect(yield* people.appearance("ben")).toEqual({ theme: "dark", palette: "t3" });
+        expect(yield* people.appearance("anna")).toBeNull();
+      }),
+    );
+  });
+
   it("goes with its person", async () => {
     await run(
       Effect.gen(function* () {
@@ -170,7 +183,9 @@ describe.skipIf(postgres.skip)("a person's own settings, in Postgres", () => {
           "ben",
           new SessionDefaults({ harness: "codex", byHarness: {} }),
         );
+        yield* (yield* PersonSettingsRepo).setAppearance("ben", { theme: "dark", palette: "t3" });
         yield* sql`DELETE FROM "user" WHERE id = 'ben'`;
+        expect(yield* sql`SELECT user_id FROM user_appearance WHERE user_id = 'ben'`).toEqual([]);
         expect(
           yield* sql`SELECT user_id FROM user_automation_settings WHERE user_id = 'ben'`,
         ).toEqual([]);

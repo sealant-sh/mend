@@ -148,6 +148,8 @@ const UNSCOPED: ReadonlySet<string> = new Set([
   "nodes.setPlacement",
   "nodes.clearPlacement",
   // The caller's own automation switches and new-session defaults (person-settings.test.ts).
+  "personSettings.appearance",
+  "personSettings.setAppearance",
   "personSettings.automation",
   "personSettings.setAutomation",
   "personSettings.sessionDefaults",

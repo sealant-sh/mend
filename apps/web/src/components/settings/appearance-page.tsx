@@ -1,7 +1,11 @@
 import { NativeSelect, NativeSelectOption } from "@mend/ui/components/ui/native-select";
 import { ToggleGroup, ToggleGroupItem } from "@mend/ui/components/ui/toggle-group";
+import { PALETTES } from "@mend/ui/lib/palettes";
+import { Check } from "lucide-react";
 
+import { useAccountAppearance } from "#/lib/account-appearance";
 import {
+  paletteStyle,
   TERMINAL_FACES,
   TERMINAL_SIZES,
   terminalFamily,
@@ -9,7 +13,7 @@ import {
   TEXT_SIZES,
   textSize,
 } from "#/lib/appearance";
-import { setThemePreference, type ThemePreference, useThemePreference } from "#/lib/theme";
+import { type ThemePreference } from "#/lib/theme";
 
 import { SettingRow, SettingSection } from "./setting-row.tsx";
 import { SettingsPage } from "./settings-page.tsx";
@@ -20,30 +24,86 @@ const THEMES: ReadonlyArray<{ readonly value: ThemePreference; readonly label: s
   { value: "dark", label: "Dark" },
 ];
 
-/**
- * Settings → This device → Appearance (Doop "Settings · This device · Appearance"): theme, text
- * size and the terminal's font, for this browser only (docs/adr/0025). The theme is the same
- * choice the account menu sets. Each applies at once and is kept in a cookie, so the next page
- * load draws it from the first paint.
- */
 export function AppearancePage() {
-  const theme = useThemePreference();
+  const {
+    theme,
+    palette: colors,
+    setTheme,
+    setPalette,
+    saving,
+    unavailable,
+  } = useAccountAppearance();
   const size = textSize.use();
   const font = terminalFont.use();
   return (
     <SettingsPage
-      page="d-appearance"
-      intro="Mend saves these in this browser. Your phone and other browsers keep their own."
+      page="a-appearance"
+      intro="Your theme and palette follow you across browsers, the desktop app and paired phones."
+      banner={unavailable ? <p role="alert">Couldn’t load your saved appearance.</p> : null}
     >
-      <SettingSection title="Display">
+      <SettingSection
+        title="Colors"
+        action={
+          saving ? (
+            <span role="status" className="text-meta text-muted-foreground">
+              Saving…
+            </span>
+          ) : null
+        }
+      >
         <SettingRow
           layout="stack"
           label="Theme"
-          description="System follows your computer's light or dark setting."
+          description="System follows each device’s light or dark setting."
+          control={<Segmented label="Theme" value={theme} choices={THEMES} onChange={setTheme} />}
+        />
+        <SettingRow
+          layout="stack"
+          label="Color palette"
+          description="Each palette has a light and a dark version. T3 has a black sidebar and a near-black page in dark mode."
           control={
-            <Segmented label="Theme" value={theme} choices={THEMES} onChange={setThemePreference} />
+            <ToggleGroup
+              aria-label="Color palette"
+              value={[colors]}
+              onValueChange={(next) => {
+                const picked = PALETTES.find(({ value }) => value === next[0]);
+                if (picked) setPalette(picked.value);
+              }}
+              className="grid w-96 max-w-full grid-cols-3 xl:grid-cols-4"
+            >
+              {PALETTES.map(({ value, label }) => (
+                <ToggleGroupItem
+                  key={value}
+                  value={value}
+                  className="h-auto flex-col gap-1.5 border border-input p-1 text-row aria-pressed:border-ring aria-pressed:bg-transparent aria-pressed:ring-1 aria-pressed:ring-ring"
+                >
+                  <span
+                    aria-hidden
+                    data-palette={value}
+                    style={paletteStyle(value)}
+                    className="flex h-10 w-full items-start gap-1 rounded-md bg-canvas p-1"
+                  >
+                    <span className="mt-1 h-1 w-1/5 rounded-xs bg-muted-foreground" />
+                    <span className="flex h-full flex-1 flex-col gap-1 rounded-sm bg-background p-1.5">
+                      <span className="h-1 w-2/3 rounded-xs bg-foreground" />
+                      <span className="h-0.5 rounded-xs bg-muted-foreground" />
+                      <span className="mt-auto h-1.5 w-1/3 self-end rounded-xs bg-primary" />
+                    </span>
+                  </span>
+                  <span className="flex items-center gap-1">
+                    {colors === value && <Check aria-hidden className="size-3.5 text-info" />}
+                    {label}
+                  </span>
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
           }
         />
+      </SettingSection>
+      <SettingSection
+        title="This device"
+        description="Text size and terminal font stay on this device."
+      >
         <SettingRow
           layout="stack"
           label="Text size"
@@ -57,10 +117,10 @@ export function AppearancePage() {
             />
           }
         />
-      </SettingSection>
-      <SettingSection title="Terminal">
+
         <SettingRow
           layout="stack"
+          className="max-lg:items-stretch"
           label="Terminal font"
           labelFor="terminal-font"
           description="The font for terminals in your sessions. If this browser doesn't have it, Mend uses Geist Mono."

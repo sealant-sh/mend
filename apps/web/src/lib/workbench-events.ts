@@ -342,6 +342,7 @@ export const refreshAfterReconnect = (
     trpc.devices.pathFilter(),
     trpc.accessKeys.pathFilter(),
     // The person's own switches and new-session defaults, saved on another device meanwhile.
+    trpc.platform.appearance.pathFilter(),
     trpc.platform.automation.pathFilter(),
     trpc.platform.sessionDefaults.pathFilter(),
     // An agent login connected from a terminal meanwhile (`mend connect`), for setup's Agent login.
@@ -404,6 +405,7 @@ export const useWorkbenchEvents = (onEvent?: (event: WorkbenchEventDto) => void)
             void queryClient.invalidateQueries(trpc.platform.messageSettings.pathFilter());
             void queryClient.invalidateQueries(trpc.platform.settleSettings.pathFilter());
             // A person's own switches and new-session defaults, saved on another device.
+            void queryClient.invalidateQueries(trpc.platform.appearance.pathFilter());
             void queryClient.invalidateQueries(trpc.platform.automation.pathFilter());
             void queryClient.invalidateQueries(trpc.platform.sessionDefaults.pathFilter());
           } else if (event.facet === "devices") {

@@ -1,17 +1,19 @@
-// Display preferences: a theme override and a text scale, stored on device
+// Display preferences: a theme override, palette and text scale, stored on device
 // beside the server config. A tiny external store (same pattern as the
 // scheme hook in theme/evidence.ts) — no provider, hydrated once at import,
 // every subscriber re-renders when a preference changes.
 
+import { type Palette, parsePalette } from "@mend/ui/lib/palettes";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Schema } from "effect";
-import { useSyncExternalStore } from "react";
+import { createContext, useContext, useSyncExternalStore } from "react";
 
 const ThemePreference = Schema.Literals(["system", "light", "dark"]);
 export type ThemePreference = typeof ThemePreference.Type;
 
 export interface DisplayPreferences {
   readonly theme: ThemePreference;
+  readonly palette: Palette;
   /** Multiplies every type size in the app. 1 is the designed scale. */
   readonly textScale: number;
 }
@@ -23,14 +25,15 @@ export const TEXT_SCALES = [
   { label: "XL", value: 1.2 },
 ] as const;
 
-const DEFAULTS: DisplayPreferences = { theme: "system", textScale: 1 };
+const DEFAULTS: DisplayPreferences = { theme: "system", palette: "default", textScale: 1 };
 const STORAGE_KEY = "mend-display";
 
-/** The stored record: either preference may be missing, and the defaults fill it in. */
+/** The stored record: any preference may be missing, and the defaults fill it in. */
 const decodeStored = Schema.decodeUnknownSync(
   Schema.fromJsonString(
     Schema.Struct({
       theme: Schema.optionalKey(ThemePreference),
+      palette: Schema.optionalKey(Schema.Unknown),
       textScale: Schema.optionalKey(Schema.Number),
     }),
   ),
@@ -46,7 +49,9 @@ void AsyncStorage.getItem(STORAGE_KEY)
   .then((raw) => {
     if (raw === null) return undefined;
     try {
-      current = { ...DEFAULTS, ...decodeStored(raw) };
+      const stored = decodeStored(raw);
+      // An unknown palette must not reset the device's mode or text size.
+      current = { ...DEFAULTS, ...stored, palette: parsePalette(stored.palette) };
       notify();
     } catch {
       // Corrupt record — the defaults stand; the next save rewrites it.
@@ -74,3 +79,17 @@ export const useDisplayPreferences = (): DisplayPreferences =>
     () => current,
     () => DEFAULTS,
   );
+
+/** Standalone views and unpaired devices can draw with just the local preferences. */
+type Colors = Pick<DisplayPreferences, "theme" | "palette">;
+interface AppearanceControls extends Colors {
+  readonly setTheme: (theme: ThemePreference) => void;
+  readonly setPalette: (palette: Palette) => void;
+  readonly status: string;
+}
+export const DisplayColorsContext = createContext<AppearanceControls | null>(null);
+
+export function useDisplayColors(): Colors {
+  const local = useDisplayPreferences();
+  return useContext(DisplayColorsContext) ?? local;
+}

@@ -58,7 +58,11 @@ const variablesOf = (colors: EvidenceColors): Readonly<Record<string, string>> =
   "--font-mono": FONT_MONO,
 });
 
+export function pageThemeOf(appearance: EvidenceScheme, colors: EvidenceColors): PageTheme {
+  return { appearance, variables: variablesOf(colors) };
+}
+
 export const pageThemes: Readonly<Record<EvidenceScheme, PageTheme>> = {
-  light: { appearance: "light", variables: variablesOf(evidenceColors.light) },
-  dark: { appearance: "dark", variables: variablesOf(evidenceColors.dark) },
+  light: pageThemeOf("light", evidenceColors.light),
+  dark: pageThemeOf("dark", evidenceColors.dark),
 };

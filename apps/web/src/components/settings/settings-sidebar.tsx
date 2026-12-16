@@ -97,7 +97,7 @@ const itemClass = cn(
 
 /**
  * The sidebar of Settings on the desk (Doop "Settings sidebar"), in place of the app's sidebar on
- * every settings page: Back to app, then Account, This device, the organization by name, Projects
+ * every settings page: Back to app, then Account, the organization by name, Projects
  * (a picker whose pages open under the project being edited) and, for the server's operators,
  * Server. A page a person may not open isn't listed (`mayOpen`): the organization's Projects and
  * Audit log are its owners', Server its operators'.
@@ -108,11 +108,7 @@ export function SettingsSidebar() {
   const { viewer, organizationName, members, projects } = useSettingsNav();
   const open = openSettingsPage(pathname);
   const names = { organization: organizationName };
-  const groups: ReadonlyArray<Exclude<SettingsGroup, "project">> = [
-    "account",
-    "device",
-    "organization",
-  ];
+  const groups: ReadonlyArray<Exclude<SettingsGroup, "project">> = ["account", "organization"];
   return (
     <Sidebar
       collapsible="none"

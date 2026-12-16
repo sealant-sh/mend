@@ -48,7 +48,6 @@ export function PhoneSettings() {
         <PhoneOrganizationRow organizationName={organizationName} />
       </div>
       {group("account")}
-      {group("device")}
       {group("organization")}
       {projects.length === 0 ? null : (
         <PhoneGroup label="Projects">

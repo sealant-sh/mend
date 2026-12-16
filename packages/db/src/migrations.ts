@@ -6236,4 +6236,11 @@ export const migrations = {
       BEFORE INSERT OR UPDATE OR DELETE ON project_feature_maps
       FOR EACH ROW EXECUTE FUNCTION project_retention_admit_content()`;
   }),
+  "0255_user_appearance": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE user_appearance (
+      user_id text PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
+      appearance jsonb NOT NULL
+    )`;
+  }),
 };

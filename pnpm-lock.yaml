@@ -808,6 +808,9 @@ importers:
       '@mend/network':
         specifier: workspace:*
         version: link:../../packages/network
+      '@mend/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
       '@mend/ui-old':
         specifier: workspace:*
         version: link:../../packages/ui-old

@@ -255,6 +255,8 @@ export const PROCEDURE_PHRASES: Readonly<Record<string, string>> = {
   "platform.setMessageSettings": "save message settings",
   "platform.settleSettings": "load settle settings",
   "platform.setSettleSettings": "save settle settings",
+  "platform.appearance": "load appearance",
+  "platform.setAppearance": "save appearance",
   "platform.automation": "load automation settings",
   "platform.setAutomation": "save automation settings",
   "platform.sessionDefaults": "load session defaults",

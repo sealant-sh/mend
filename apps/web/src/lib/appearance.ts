@@ -1,11 +1,22 @@
+import { PALETTE_STATUS, PALETTES, type Palette } from "@mend/ui/lib/palettes";
+
 import { createCookieStore } from "./cookie-store.ts";
 
-/**
- * Settings → This device → Appearance (docs/adr/0025: theme, text size and terminal font belong to
- * the browser). Each is kept in a cookie, as the sidebar's state is, so the server renders the page
- * with it and nothing jumps as the page hydrates. The theme is `theme.ts`'s, the same choice the
- * account menu sets.
- */
+/** Render both variants with the HTML. The existing dark class switches them before first paint. */
+export function paletteStyle(value: Palette): Record<`--${string}`, string> | undefined {
+  const choice = PALETTES.find((entry) => entry.value === value);
+  if (!choice || choice.value === "default") return undefined;
+  return Object.fromEntries([
+    ...Object.entries({ ...choice.light, ...PALETTE_STATUS.light }).map(([key, color]) => [
+      `--light-${key}`,
+      color,
+    ]),
+    ...Object.entries({ ...choice.dark, ...PALETTE_STATUS.dark }).map(([key, color]) => [
+      `--dark-${key}`,
+      color,
+    ]),
+  ]);
+}
 
 export type TextSize = "small" | "default" | "large";
 

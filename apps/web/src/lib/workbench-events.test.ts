@@ -408,6 +408,7 @@ describe("a reconnect", () => {
       trpc.changes.stats.queryKey({ id: "c-1" }),
       trpc.projects.list.queryKey(),
       // Saved on another device while this one's stream was down.
+      trpc.platform.appearance.queryKey(),
       trpc.platform.automation.queryKey(),
       // A phone paired, or an access key made, meanwhile.
       trpc.devices.list.queryKey(),

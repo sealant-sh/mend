@@ -26,6 +26,7 @@
     "@mend/client-errors": "workspace:*",
     "@mend/domain": "workspace:*",
     "@mend/network": "workspace:*",
+    "@mend/ui": "workspace:*",
     "@mend/ui-old": "workspace:*",
     "@react-native-async-storage/async-storage": "^3.1.1",
     "@sentry/react-native": "~7.11.0",

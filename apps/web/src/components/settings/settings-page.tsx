@@ -2,7 +2,6 @@ import { cn } from "@mend/ui/lib/utils";
 import { Link, type LinkProps } from "@tanstack/react-router";
 import {
   FolderGit2Icon,
-  MonitorIcon,
   ServerIcon,
   ShieldIcon,
   UserRoundIcon,
@@ -27,7 +26,6 @@ import { settingsLink } from "./settings-links.tsx";
 
 const AUDIENCE_ICONS: Record<SettingsAudience, ReactNode> = {
   you: <UserRoundIcon />,
-  browser: <MonitorIcon />,
   organization: <UsersRoundIcon />,
   owners: <ShieldIcon />,
   project: <FolderGit2Icon />,

@@ -45,6 +45,7 @@ describe("what a machine's event reads again on the phone", () => {
 
   it("re-reads what a terminal's login changes, and nothing for a device's", () => {
     const accounts = invalidationsFor({ type: "user", userId: "u1", facet: "accounts" }, 0);
+    expect(accounts.map((each) => each.queryKey)).toContainEqual(["appearance"]);
     expect(accounts.map((each) => each.queryKey)).toContainEqual(["github-status"]);
     expect(invalidationsFor({ type: "user", userId: "u1", facet: "devices" }, 0)).toEqual([]);
   });

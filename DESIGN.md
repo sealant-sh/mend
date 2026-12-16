@@ -99,6 +99,15 @@ dark, and name its one role here.
 | `underline`                                      | The grey underline of an unfocused tile's active tab                                                                   |
 | `claude`, `mark`, `mark-foreground`              | The Claude harness mark, and the organization's mark in the sidebar                                                    |
 
+### Color palettes
+
+Settings → Appearance offers twelve palettes, each with a light and dark variant. System follows the
+OS within the chosen palette. Mode and palette follow the account. Text size and terminal font stay
+local. Default keeps Sheet’s original colors. T3 in Dark uses a black canvas, a near-black sheet and
+charcoal cards. The other palettes range from warm paper to ice blue. Keep the paired colors in
+`packages/ui/src/lib/palettes.ts`. Both kits use them, and the web previews use the same
+`data-palette` rules as the document. Preserve the meanings of status and diff colors.
+
 ### Dark
 
 Dark is the `.dark` class on `<html>`, set before first paint. It is the same layout with a second

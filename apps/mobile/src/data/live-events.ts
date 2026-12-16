@@ -95,6 +95,7 @@ export const invalidationsFor = (
       // phone offers come from those logins. Devices, Git access and access move nothing it shows.
       return event.facet === "accounts"
         ? [
+            { queryKey: ["appearance"] },
             { queryKey: ["github-status"] },
             { queryKey: ["github-repos"] },
             { queryKey: ["harness-models"] },
