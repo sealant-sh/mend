@@ -296,7 +296,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   focus the names and open the link. Report a bug, then save a workflow from Fix bug. Save another
   plan on that feature. Zoom and search, open the first plan under the map, expand, switch plans,
   exit full screen and return to the feature. Resolve the report with a note, reopen it from
-  History, and reload at phone width.
+  History, and reload at phone width. Check that the long name wraps above the question field and
+  Send question fits on screen.
 - **See:** The full names are readable and the description has a working link. Both plans survive
   without starting sessions. The map keeps its position and search. Only the first change lists the
   bug. Its original report and resolution survive reopening. Check that the queue, current step and

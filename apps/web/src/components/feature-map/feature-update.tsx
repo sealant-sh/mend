@@ -393,14 +393,14 @@ export function FeatureUpdate(props: Props) {
         </div>
       )}
       <form
-        className="group grid min-w-0 gap-1"
+        className="group grid min-w-0 grid-cols-1 gap-1"
         onSubmit={(e) => {
           e.preventDefault();
           if (draft.trim()) void ask(draft.trim());
         }}
       >
         <div className="flex flex-wrap items-center justify-between gap-x-2 text-meta text-muted-foreground">
-          <span className="min-w-0 truncate">Read-only · {feature.name}</span>
+          <span className="min-w-0 wrap-anywhere">Read-only · {feature.name}</span>
           {!!turns.length && (
             <Button
               variant="ghost"
