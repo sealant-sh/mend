@@ -878,6 +878,8 @@ test("the Version workflow dispatches nothing, and only a job that cannot push a
 // required `checks` reports on it: after the push that rebuilt the PR, and again every hour in case
 // GitHub created the run late. A fake `gh` serves the open PRs, the PR and its runs through the
 // step's real `--jq` filters (with jq, which gh's filters match here) and records each approval.
+// A filtered run list answers with no runs, as GitHub's did for hours on 17 Dec 2026 while the
+// unfiltered list held the run (SLNT-1419).
 const FAKE_GH = `#!/usr/bin/env bash
 set -euo pipefail
 jq_arg() { while [ $# -gt 0 ]; do [ "$1" = --jq ] && { printf '%s' "$2"; return; }; shift; done; }
@@ -885,15 +887,28 @@ case "$1 $2" in
   "pr list") jq -r "$(jq_arg "$@")" "$FAKE_DIR/open.json" ;;
   "pr view") jq -r "$(jq_arg "$@")" "$FAKE_DIR/pr.json" ;;
   "api -X") echo "$4" >>"$FAKE_DIR/approved" ;;
-  api*) jq -r "$(jq_arg "$@")" "$FAKE_DIR/runs.json" ;;
+  api*)
+    case "$2" in
+      *head_sha=* | *event=* | *branch=* | *status=* | *check_suite_id=*)
+        echo '{"workflow_runs":[]}' | jq -r "$(jq_arg "$@")" ;;
+      *) jq -r "$(jq_arg "$@")" "$FAKE_DIR/runs.json" ;;
+    esac ;;
   *) exit 64 ;;
 esac
 `;
 const versionHead = "f".repeat(40);
-const heldRun = (id, workflow, conclusion, actor = "github-actions[bot]") => ({
+const heldRun = (
+  id,
+  workflow,
+  conclusion,
+  actor = "github-actions[bot]",
+  { headSha = versionHead, event = "pull_request" } = {},
+) => ({
   id,
   path: `.github/workflows/${workflow}`,
+  head_sha: headSha,
   head_branch: "changeset-release/main",
+  event,
   conclusion,
   actor: { login: actor },
 });
@@ -961,6 +976,28 @@ test("Version approves only the held CI run its own push created on the PR's hea
     approved: [],
     warned: false,
   });
+});
+
+// The unfiltered list holds every recent CI run: other PRs', main's, and the Version Packages PR's
+// earlier heads. Only the pull_request run on the PR's current head counts.
+test("Version finds the held CI run among CI's other runs by head and event", () => {
+  assert.deepEqual(
+    approveHeldRuns([
+      heldRun(5, "ci.yml", "action_required", "github-actions[bot]", { headSha: "e".repeat(40) }),
+      heldRun(4, "ci.yml", "action_required", "github-actions[bot]", {
+        event: "workflow_dispatch",
+      }),
+      heldRun(3, "ci.yml", "action_required"),
+      heldRun(2, "ci.yml", "success", "github-actions[bot]", { headSha: "e".repeat(40) }),
+    ]),
+    { status: 0, approved: [approvedRun(3)], warned: false },
+  );
+  assert.deepEqual(
+    approveHeldRuns([
+      heldRun(2, "ci.yml", "action_required", "github-actions[bot]", { headSha: "e".repeat(40) }),
+    ]),
+    { status: 0, approved: [], warned: true },
+  );
 });
 
 test("Version approves no held run that someone else triggered or that is not its PR's", () => {
