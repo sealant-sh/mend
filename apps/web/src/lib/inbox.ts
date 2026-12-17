@@ -147,7 +147,8 @@ const holds = (mark: InboxMark | undefined, row: SessionInboxRowDto): mark is In
  *   reply and waiting for the next message. Nothing the person marked overrides it.
  * - **Waiting on you** while the agent asks (a question, a command, an edit), a teammate asks to
  *   share control, or an imported conversation waits for its first message. A snooze made after
- *   the ask holds it in Snoozed until the snooze ends; a new ask brings it back at once.
+ *   the ask holds it in Snoozed until the snooze ends; marking an ended handoff done moves it to
+ *   Done; a new ask brings it back at once.
  * - Once the session has ended: **Snoozed** while a snooze made since it last ran is on; **Done**
  *   when marked done since it last ran; **To review** when its change has files nobody reviewed
  *   yet (or isn't counted, or a follow-up waits), or it failed, one row per change; else **Done**.
@@ -194,10 +195,12 @@ export function inboxRows({
         mark?.state === "snoozed" && mark.snoozedUntil !== null && mark.snoozedUntil > now
           ? mark.snoozedUntil
           : null;
-      if (asksYou(row, base.askers.length))
-        return snoozedUntil === null
-          ? { ...base, group: "waiting" }
-          : { ...base, group: "snoozed", snoozedUntil };
+      if (asksYou(row, base.askers.length)) {
+        if (snoozedUntil !== null) return { ...base, group: "snoozed", snoozedUntil };
+        if (!isAlive(session.status) && mark?.state === "settled")
+          return { ...base, group: "done", doneAt: mark.markedAt, markedDone: true };
+        return { ...base, group: "waiting" };
+      }
       if (isAlive(session.status)) return { ...base, group: "running" };
       // One row per change: the worktree's sessions share it, so its newest ended session speaks
       // for it, whatever that one's mark. Marking it done puts the change away; an older session

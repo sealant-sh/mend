@@ -437,6 +437,85 @@ describe("a row's words", () => {
     expect(rowStatus(imported, now).word).toBe("Waiting for your first message");
   });
 
+  it("lets an ended handed-off session be marked done and brought back, while keeping live ones in Waiting on you", () => {
+    const endedHandoff = row("ended-handoff", "stopped", {
+      imported: true,
+      lastNewAt: minutesAgo(30),
+    });
+    const liveHandoff = row("live-handoff", "starting", {
+      imported: true,
+      lastNewAt: minutesAgo(30),
+    });
+
+    const unmarked = inboxRows({ rows: [endedHandoff, liveHandoff], marks: [], now });
+    expect(unmarked.map((each) => [each.session.id, each.group])).toEqual([
+      ["ended-handoff", "waiting"],
+      ["live-handoff", "waiting"],
+    ]);
+
+    const failedHandoff = row("failed-handoff", "failed", {
+      imported: true,
+      lastNewAt: minutesAgo(10),
+    });
+    const settled = inboxRows({
+      rows: [endedHandoff, failedHandoff, liveHandoff],
+      marks: [
+        {
+          sessionId: "ended-handoff",
+          state: "settled",
+          snoozedUntil: null,
+          markedAt: minutesAgo(2),
+        },
+        {
+          sessionId: "failed-handoff",
+          state: "settled",
+          snoozedUntil: null,
+          markedAt: minutesAgo(2),
+        },
+        {
+          sessionId: "live-handoff",
+          state: "settled",
+          snoozedUntil: null,
+          markedAt: minutesAgo(2),
+        },
+      ],
+      now,
+    });
+    const byId = new Map<string, (typeof settled)[number]>(
+      settled.map((each) => [each.session.id, each]),
+    );
+    expect(byId.get("ended-handoff")?.group).toBe("done");
+    expect(byId.get("ended-handoff")?.markedDone).toBe(true);
+    expect(byId.get("failed-handoff")?.group).toBe("done");
+    expect(byId.get("failed-handoff")?.markedDone).toBe(true);
+    expect(byId.get("live-handoff")?.group).toBe("waiting");
+
+    // Mark not done puts the ended handoff back in Waiting on you.
+    const [reopened] = inboxRows({
+      rows: [endedHandoff],
+      marks: [
+        { sessionId: "ended-handoff", state: "inbox", snoozedUntil: null, markedAt: minutesAgo(1) },
+      ],
+      now,
+    });
+    expect(reopened?.group).toBe("waiting");
+
+    // A newer event invalidates an older Done mark on an ended handoff.
+    const [newer] = inboxRows({
+      rows: [{ ...endedHandoff, lastNewAt: minutesAgo(1) }],
+      marks: [
+        {
+          sessionId: "ended-handoff",
+          state: "settled",
+          snoozedUntil: null,
+          markedAt: minutesAgo(5),
+        },
+      ],
+      now,
+    });
+    expect(newer?.group).toBe("waiting");
+  });
+
   it("says how long ago in the row's short form", () => {
     expect(age(new Date(now.getTime() - 59_000), now)).toBe("now");
     expect(age(minutesAgo(4), now)).toBe("4m");

@@ -349,12 +349,36 @@ describe("the session states model, as properties", () => {
           const actions = rowActions(row, row.session.ownerUserId);
           if (actions.markDone) {
             expect(isAlive(row.session.status)).toBe(false);
-            expect(["review", "snoozed"]).toContain(row.group);
+            expect(["waiting", "review", "snoozed"]).toContain(row.group);
+          }
+          // Every ended session not already in Done offers Mark done, so none is trapped.
+          if (!isAlive(row.session.status) && row.group !== "done") {
+            expect(actions.markDone).toBe(true);
           }
           if (actions.snooze) expect(["waiting", "review"]).toContain(row.group);
           if (actions.stop) {
             expect(["running", "waiting"]).toContain(row.group);
             expect(isAlive(row.session.status)).toBe(true);
+          }
+        }
+      }),
+      RUNS,
+    );
+  });
+
+  it("moves any ended session to Done when marked settled at now", () => {
+    fc.assert(
+      fc.property(inbox, ({ rows }) => {
+        const settleAll: ReadonlyArray<InboxMark> = rows.map((row) => ({
+          sessionId: row.session.id,
+          state: "settled",
+          snoozedUntil: null,
+          markedAt: now,
+        }));
+        const out = placed(rows, settleAll);
+        for (const row of rows) {
+          if (!isAlive(row.session.status)) {
+            expect(get(out, row.session.id).group).toBe("done");
           }
         }
       }),

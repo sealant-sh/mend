@@ -118,6 +118,40 @@ describe("a row's menu", () => {
       stop: false,
     });
   });
+
+  it("offers Mark done (not Stop) on an ended handed-off session waiting for its first message", () => {
+    const endedHandoff: SessionInboxRowDto = {
+      ...session("handoff-stopped", "stopped"),
+      session: {
+        ...session("handoff-stopped", "stopped").session,
+        importedConversationWaiting: true,
+      },
+    };
+    const liveWaiting: SessionInboxRowDto = {
+      ...session("live-waiting", "waiting"),
+    };
+    const [endedRow, liveRow] = inboxRows({
+      rows: [endedHandoff, liveWaiting],
+      marks: [],
+      now,
+    });
+    if (endedRow === undefined || liveRow === undefined) throw new Error("no rows");
+    expect(endedRow.group).toBe("waiting");
+    expect(rowActions(endedRow, "ada")).toEqual({
+      snooze: true,
+      unsnooze: false,
+      markDone: true,
+      markNotDone: false,
+      stop: false,
+      rename: true,
+    });
+    expect(liveRow.group).toBe("waiting");
+    expect(rowActions(liveRow, "ada")).toMatchObject({
+      snooze: true,
+      markDone: false,
+      stop: true,
+    });
+  });
 });
 
 describe("renaming", () => {
