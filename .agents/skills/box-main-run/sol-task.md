@@ -119,7 +119,7 @@ the recipe had failed to stop, the recipe then took the worktree, and the flow r
 recipe stayed broken for two nights. The agent that started you sees every failed flow again.
 
 **Each flow has 10 minutes, unless its entry has a `Cap:` line**, which gives it more (Paseo and bb
-20 and 25, `acp.chat` 20, the three purge-hold recipes 25). Past its cap, stop what it started
+20 and 25, `acp.chat` 20, the four purge-hold recipes 25). Past its cap, stop what it started
 (`detach.sh stop`) and mark the flow `failed`, with `differs · stopped at its cap of <n> min` in
 `result.txt`. On 12 Dec Sol stopped bb at 11 minutes when it had 25, and Paseo at 10, which now
 has 20.

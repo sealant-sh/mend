@@ -26,7 +26,6 @@ export default async ({ page, web, capture, note, account }) => {
   const settled = () => page.waitForTimeout(500);
   const path = () => new URL(page.url()).pathname;
   const heading = (name) => visible(page.getByRole("heading", { name, exact: true })).waitFor();
-  const isDark = () => page.evaluate(() => document.documentElement.classList.contains("dark"));
   /** React has taken the page over, so clicks, typing and the router reach it. */
   const hydrated = async () => {
     await page.waitForFunction(() => window["__TSR_ROUTER__"] !== undefined, null, {
@@ -280,7 +279,17 @@ export default async ({ page, web, capture, note, account }) => {
   await page.waitForFunction(() => !document.documentElement.classList.contains("dark"));
   // theme-web and theme-persist: Dark, then a reload.
   await themeGroup.getByRole("button", { name: "Dark", exact: true }).click();
-  if (!(await isDark())) throw new Error("Dark didn't darken the page");
+  // Since #2195 the theme is saved to the account first and the page darkens once the save answers,
+  // about 250 ms on a check VM copy; read it then, not at the click (SLNT-1729).
+  const darkened = await page
+    .waitForFunction(() => document.documentElement.classList.contains("dark"), null, {
+      timeout: 5_000,
+    })
+    .then(
+      () => true,
+      () => false,
+    );
+  if (!darkened) throw new Error("Dark didn't darken the page within 5 s");
   await page
     .getByRole("group", { name: "Text size" })
     .getByRole("button", { name: "Large" })
