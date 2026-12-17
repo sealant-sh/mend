@@ -5,6 +5,7 @@ import {
   checkContextIssue,
   splitMapFiles,
   type FeatureMapSnapshot,
+  type FeatureSpec,
   type MapChange,
   type MapFeature,
 } from "@mend/domain/workbench";
@@ -43,7 +44,11 @@ import {
   bugDate,
   deletePlan,
   createsCycle,
+  featureRuntimeLabel,
+  featureSpecs,
   featureWorkContext,
+  issuesForChange,
+  issuesForFeature,
   reconcile,
   bugState,
   isOpen,
@@ -55,6 +60,8 @@ import {
   type Progress,
 } from "./model.ts";
 import { EditLinks, ReviewResolution } from "./relationships.tsx";
+import { ExternalIssueLine, SpecStrip, SpecViewerDialog } from "./spec-viewer.tsx";
+import { useChangeScopes } from "./use-change-scope.ts";
 
 interface Props {
   detail: ProjectDetailDto;
@@ -105,6 +112,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   const panel = dialog?.change.id === current?.change.id ? dialog : null;
   const bug = map.bugs.find((b) => b.id === location.bug);
   const [peekId, setPeekId] = useState<string | null>(null);
+  const [viewingSpec, setViewingSpec] = useState<FeatureSpec | null>(null);
   const [canvasView, setCanvasView] = useState<CanvasView>(INITIAL_CANVAS_VIEW);
   const feature = map.features.find(
     (f) => f.id === (location.feature ?? current?.change.features[0]),
@@ -129,6 +137,15 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
     );
   const linked = current?.linked ?? rows.filter((r) => relevant.some((p) => p.linked.includes(r)));
   const workContext = feature ? featureWorkContext(map, feature.id, all) : undefined;
+  const specs = feature ? featureSpecs(feature) : [];
+  const runtimeLabel = feature ? featureRuntimeLabel(feature) : null;
+  const externalIssues = current
+    ? issuesForChange(current.change, current.linked, detail)
+    : feature
+      ? issuesForFeature(feature, relevant, detail)
+      : [];
+  const changeScopes = useChangeScopes(current ? [current] : siblings, feature?.evidence?.files);
+  const currentScope = current ? changeScopes.get(current.change.id) : undefined;
   const inDetail = !!location.feature || !!location.change || !!location.bug || !!location.history;
   const [stack, setStack] = useState<Destination[]>([]);
   const [activity, rememberActivity] = useState<Destination | undefined>(
@@ -592,6 +609,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
             })),
           }}
           snapshot={snapshot}
+          detail={detail}
           defaultBranch={project.defaultBranch}
           repoNamesById={repoNamesById}
           peeked={peeked}
@@ -773,19 +791,40 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                     .
                   </p>
                 )}
-                {workContext && workContext.upstreamActive.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-y py-2.5 text-meta text-muted-foreground">
-                    <span>Upstream active:</span>
-                    {workContext.upstreamActive.map((u) => (
-                      <button
-                        type="button"
-                        key={u.progress.change.id}
-                        className="text-info hover:underline"
-                        onClick={() => go({ feature: u.feature.id, change: u.progress.change.id })}
-                      >
-                        {u.changeId} on {u.feature.name}
-                      </button>
-                    ))}
+                {((currentScope && currentScope.paths.length > 0) ||
+                  (workContext && workContext.upstreamActive.length > 0)) && (
+                  <div className="grid gap-1.5 border-y py-2.5 text-meta text-muted-foreground">
+                    {currentScope && currentScope.paths.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span>Scope:</span>
+                        <span className="font-mono text-2xs text-foreground-2">
+                          {(currentScope.scope?.matched.length
+                            ? currentScope.scope.matched
+                            : currentScope.paths
+                          )
+                            .slice(0, 4)
+                            .join(", ")}
+                          {currentScope.count > 4 ? ` (+${currentScope.count - 4} more)` : ""}
+                        </span>
+                      </div>
+                    )}
+                    {workContext && workContext.upstreamActive.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span>Upstream active:</span>
+                        {workContext.upstreamActive.map((u) => (
+                          <button
+                            type="button"
+                            key={u.progress.change.id}
+                            className="text-info hover:underline"
+                            onClick={() =>
+                              go({ feature: u.feature.id, change: u.progress.change.id })
+                            }
+                          >
+                            {u.changeId} on {u.feature.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
                 <Execution
@@ -874,10 +913,12 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                     })
                   }
                 />
-                {!!known.length && (
+                {(known.length > 0 || externalIssues.length > 0) && (
                   <section>
                     <div className="mb-2 flex items-center justify-between gap-2">
-                      <h3 className="font-semibold">Linked bugs</h3>
+                      <h3 className="font-semibold">
+                        {externalIssues.length > 0 ? "Linked bugs and issues" : "Linked bugs"}
+                      </h3>
                       {editable && known.some(isOpen) && (
                         <Button
                           variant="outline"
@@ -897,6 +938,9 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                         state={bugState(b, all) ?? ""}
                         open={() => go({ bug: b.id })}
                       />
+                    ))}
+                    {externalIssues.map((item) => (
+                      <ExternalIssueLine key={`${item.source}:${item.key}`} issue={item} />
                     ))}
                   </section>
                 )}
@@ -975,6 +1019,12 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                   </div>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted-foreground">
                     <span>{featureArea ?? "Unassigned"}</span>
+                    {runtimeLabel && (
+                      <>
+                        <span>·</span>
+                        <span>{runtimeLabel}</span>
+                      </>
+                    )}
                     {feature.release && (
                       <>
                         <span>·</span>
@@ -1038,6 +1088,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                       />
                     </div>
                   )}
+                  <SpecStrip specs={specs} onViewSpec={setViewingSpec} />
                 </div>
 
                 {/* Full-Width Tab Strip — Overview first, no pinned right sidebar */}
@@ -1146,6 +1197,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                             key={p.change.id}
                             kind="change"
                             title={shortId(map, p.change) + " · " + p.change.title}
+                            subtitle={changeScopes.get(p.change.id)?.scope?.summary}
                             state={p.state}
                             open={() => go({ feature: feature.id, change: p.change.id })}
                           />
@@ -1214,20 +1266,27 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                       <section className="min-w-0">
                         <div className="mb-2 flex items-center justify-between gap-2">
                           <h3 className="font-semibold">Issues and bugs</h3>
-                          {known.length > 0 && (
-                            <span className="text-meta text-muted-foreground">{known.length}</span>
+                          {known.length + externalIssues.length > 0 && (
+                            <span className="text-meta text-muted-foreground">
+                              {known.length + externalIssues.length}
+                            </span>
                           )}
                         </div>
-                        {known.length > 0 ? (
-                          known.map((b) => (
-                            <RecordLine
-                              key={b.id}
-                              kind="bug"
-                              title={shortId(map, b) + " · " + b.title}
-                              state={bugState(b, all) ?? ""}
-                              open={() => go({ bug: b.id })}
-                            />
-                          ))
+                        {known.length > 0 || externalIssues.length > 0 ? (
+                          <>
+                            {known.map((b) => (
+                              <RecordLine
+                                key={b.id}
+                                kind="bug"
+                                title={shortId(map, b) + " · " + b.title}
+                                state={bugState(b, all) ?? ""}
+                                open={() => go({ bug: b.id })}
+                              />
+                            ))}
+                            {externalIssues.map((item) => (
+                              <ExternalIssueLine key={`${item.source}:${item.key}`} issue={item} />
+                            ))}
+                          </>
                         ) : (
                           <p className="border-t py-3 text-muted-foreground">No open bugs.</p>
                         )}
@@ -1260,6 +1319,12 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                           )}
                         </dd>
                       </div>
+                      {runtimeLabel && (
+                        <div className="grid gap-1 py-3 lg:grid-cols-[160px_1fr]">
+                          <dt className="text-meta text-muted-foreground">Runtime</dt>
+                          <dd className="text-foreground-2">{runtimeLabel}</dd>
+                        </div>
+                      )}
                       {feature.evidence && feature.evidence.services.length > 0 && (
                         <div className="grid gap-1 py-3 lg:grid-cols-[160px_1fr]">
                           <dt className="text-meta text-muted-foreground">Services</dt>
@@ -1301,6 +1366,38 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                           </dd>
                         </div>
                       )}
+                      {specs.length > 0 && (
+                        <div className="grid gap-1 py-3 lg:grid-cols-[160px_1fr]">
+                          <dt className="text-meta text-muted-foreground">Specs and guides</dt>
+                          <dd className="grid gap-1.5">
+                            {specs.map((spec) =>
+                              /^https?:\/\//i.test(spec.path) ? (
+                                <a
+                                  key={spec.path}
+                                  href={spec.path}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-info hover:underline"
+                                >
+                                  {spec.title}
+                                </a>
+                              ) : (
+                                <button
+                                  key={spec.path}
+                                  type="button"
+                                  className="w-fit text-left text-info hover:underline"
+                                  onClick={() => setViewingSpec(spec)}
+                                >
+                                  {spec.title}{" "}
+                                  <span className="font-mono text-2xs text-muted-foreground">
+                                    {spec.path}
+                                  </span>
+                                </button>
+                              ),
+                            )}
+                          </dd>
+                        </div>
+                      )}
                       {feature.evidence && (
                         <div className="grid gap-1 py-3 lg:grid-cols-[160px_1fr]">
                           <dt className="text-meta text-muted-foreground">Discovery session</dt>
@@ -1324,6 +1421,15 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
             )}
           </div>
         </div>
+      )}
+      {viewingSpec && (
+        <SpecViewerDialog
+          projectId={source?.id ?? project.id}
+          originUrl={source?.originUrl ?? null}
+          defaultBranch={source?.defaultBranch ?? project.defaultBranch}
+          spec={viewingSpec}
+          onClose={() => setViewingSpec(null)}
+        />
       )}
       {conflict && (
         <Overlay

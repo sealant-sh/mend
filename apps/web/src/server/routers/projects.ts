@@ -55,6 +55,18 @@ export const projectsRouter = router({
       }
       return run(ctx, (api) => api.projects.contents({ params: { id: i.id }, query }));
     }),
+  projectFile: procedure
+    .input(
+      input(
+        Schema.Struct({
+          id: ProjectId,
+          path: Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+        }),
+      ),
+    )
+    .query(({ ctx, input: i }) =>
+      run(ctx, (api) => api.projects.contents({ params: { id: i.id }, query: { path: i.path } })),
+    ),
   removed: procedure.query(({ ctx }) => run(ctx, (api) => api.projects.removed())),
   restore: procedure
     .input(input(Schema.Struct({ id: ProjectId, name: Schema.optionalKey(ProjectName) })))

@@ -61,14 +61,42 @@ const Check = Schema.Struct({
 });
 const commit = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
 const references = Schema.Array(name).check(Schema.isMaxLength(20));
+export const FeatureSpec = Schema.Struct({
+  title: name,
+  path: name,
+});
+export type FeatureSpec = typeof FeatureSpec.Type;
+export const FeatureKind = Schema.Literals(["ui", "api", "worker", "cli", "library"]);
+export type FeatureKind = typeof FeatureKind.Type;
+export const ExternalIssueSource = Schema.Literals(["linear", "github", "manual"]);
+export type ExternalIssueSource = typeof ExternalIssueSource.Type;
+export const ExternalIssue = Schema.Struct({
+  source: ExternalIssueSource,
+  key: name,
+  title: Schema.optionalKey(name),
+  url: Schema.optionalKey(name),
+  state: Schema.optionalKey(name),
+});
+export type ExternalIssue = typeof ExternalIssue.Type;
+const specsList = Schema.optionalKey(Schema.Array(FeatureSpec).check(Schema.isMaxLength(10)));
+const externalIssuesList = Schema.optionalKey(
+  Schema.Array(ExternalIssue).check(Schema.isMaxLength(20)),
+);
 export const FeatureEvidence = Schema.Struct({
   files: references.check(Schema.isMinLength(1)),
   routes: references,
   services: references,
   verify: Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
+  specs: specsList,
+  kind: Schema.optionalKey(FeatureKind),
+  runtimeNote: Schema.optionalKey(name),
 });
 const Feature = Schema.Struct({
   evidence: Schema.optionalKey(Schema.Struct({ ...FeatureEvidence.fields, commit, session: id })),
+  specs: specsList,
+  kind: Schema.optionalKey(FeatureKind),
+  runtimeNote: Schema.optionalKey(name),
+  externalIssues: externalIssuesList,
   id,
   name,
   description: text,
@@ -111,6 +139,7 @@ const Change = Schema.Struct({
   worktree: Schema.NullOr(name),
   steps: Schema.Array(Stage),
   checks: Schema.optionalKey(Schema.Array(Check)),
+  externalIssues: externalIssuesList,
   attempts: Schema.Array(
     Schema.Struct({
       key: id,

@@ -1,6 +1,9 @@
 import {
   isUnstartedPlan,
+  type ExternalIssue,
+  type FeatureKind,
   type FeatureMap,
+  type FeatureSpec,
   type MapBug,
   type MapChange,
   type MapFeature,
@@ -613,4 +616,219 @@ export function contextualFeaturePrompts<R extends MapSession>(
     if (!prompts.includes(fallback)) prompts.push(fallback);
   }
   return prompts.slice(0, 3);
+}
+
+const FEATURE_KIND_LABEL: Record<FeatureKind, string> = {
+  ui: "UI",
+  api: "API",
+  worker: "Worker",
+  cli: "CLI",
+  library: "Library",
+};
+
+/** Effective runtime kind for a feature (explicit field wins over discovered evidence). */
+export function featureKind(
+  feature: Pick<MapFeature, "kind" | "evidence">,
+): FeatureKind | undefined {
+  return feature.kind ?? feature.evidence?.kind;
+}
+
+/** Concise runtime label for metadata lines and Quick-peek cards (omits generic "UI"). */
+export function featureRuntimeLabel(
+  feature: Pick<MapFeature, "kind" | "runtimeNote" | "evidence">,
+): string | null {
+  const note = feature.runtimeNote?.trim() || feature.evidence?.runtimeNote?.trim();
+  if (note) return note;
+  const kind = featureKind(feature);
+  if (!kind || kind === "ui") return null;
+  return FEATURE_KIND_LABEL[kind];
+}
+
+/** Merge manual and discovered specs for a feature, deduplicated by path. */
+export function featureSpecs(
+  feature: Pick<MapFeature, "specs" | "evidence">,
+): readonly FeatureSpec[] {
+  const seen = new Set<string>();
+  const out: FeatureSpec[] = [];
+  for (const spec of [...(feature.specs ?? []), ...(feature.evidence?.specs ?? [])]) {
+    const key = spec.path.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ title: spec.title.trim() || spec.path.trim(), path: spec.path.trim() });
+  }
+  return out;
+}
+
+const IGNORED_LINEAR_PREFIXES = new Set([
+  "UTF",
+  "HTTP",
+  "HTTPS",
+  "SHA",
+  "MD",
+  "AES",
+  "RSA",
+  "ISO",
+  "RFC",
+  "ES",
+  "ECMA",
+  "CSS",
+  "HTML",
+  "TLS",
+  "SSL",
+  "SSH",
+  "JWT",
+  "SQL",
+  "API",
+  "URL",
+  "URI",
+  "CPU",
+  "GPU",
+  "RAM",
+  "CSV",
+  "PDF",
+  "PNG",
+  "JPG",
+  "MP",
+  "UTC",
+  "GMT",
+  "NODE",
+  "V",
+]);
+
+function githubRepoUrl(originUrl: string | null | undefined): string | null {
+  if (!originUrl) return null;
+  const m = originUrl.match(/github\.com[:/]([^/\s]+\/[^/\s.]+?)(?:\.git)?$/i);
+  return m?.[1] ? `https://github.com/${m[1]}` : null;
+}
+
+/**
+ * Deterministically extract Linear (`TEAM-123`) and GitHub (`#456` / issue URL) references
+ * from linked PR titles, URLs, branch names, or change goals.
+ */
+export function extractExternalIssues(
+  texts: readonly string[],
+  options?: {
+    readonly originUrl?: string | null | undefined;
+    readonly excludeGithubNumbers?: ReadonlySet<number> | undefined;
+  },
+): readonly ExternalIssue[] {
+  const repoBase = githubRepoUrl(options?.originUrl);
+  const excludePrs = options?.excludeGithubNumbers;
+  const byId = new Map<string, ExternalIssue>();
+  const record = (item: ExternalIssue) => {
+    const id = `${item.source}:${item.key.toLowerCase()}`;
+    const prev = byId.get(id);
+    if (!prev) {
+      byId.set(id, item);
+      return;
+    }
+    if (!prev.url && item.url) {
+      byId.set(id, { ...prev, url: item.url });
+    }
+  };
+
+  for (const raw of texts) {
+    if (!raw) continue;
+
+    for (const match of raw.matchAll(
+      /https?:\/\/linear\.app\/[^\s/]+\/issue\/([A-Z][A-Z0-9]{1,9}-\d+)(?:\/[^\s)\]]*)?/gi,
+    )) {
+      const key = match[1]?.toUpperCase();
+      if (key) record({ source: "linear", key, url: match[0] });
+    }
+
+    for (const match of raw.matchAll(
+      /https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)/gi,
+    )) {
+      const num = Number(match[2]);
+      if (Number.isFinite(num)) record({ source: "github", key: `#${num}`, url: match[0] });
+    }
+
+    for (const match of raw.matchAll(/\b([A-Z]{2,10})-(\d{1,6})\b/g)) {
+      const prefix = match[1];
+      const num = match[2];
+      if (!prefix || !num || IGNORED_LINEAR_PREFIXES.has(prefix)) continue;
+      record({ source: "linear", key: `${prefix}-${num}` });
+    }
+
+    for (const match of raw.matchAll(/(?:^|[\s([,:])#(\d{1,6})\b/g)) {
+      const num = Number(match[1]);
+      if (!Number.isFinite(num) || num <= 0 || excludePrs?.has(num)) continue;
+      record({
+        source: "github",
+        key: `#${num}`,
+        ...(repoBase ? { url: `${repoBase}/issues/${num}` } : {}),
+      });
+    }
+  }
+
+  return [...byId.values()];
+}
+
+/** Merge manually attached external issues with auto-extracted ones, preserving richer metadata. */
+export function mergeExternalIssues(
+  manual: readonly ExternalIssue[] | undefined,
+  extracted: readonly ExternalIssue[],
+): readonly ExternalIssue[] {
+  const byId = new Map<string, ExternalIssue>();
+  for (const item of extracted) {
+    const id = `${item.source}:${item.key.trim().toLowerCase()}`;
+    if (!byId.has(id)) byId.set(id, item);
+  }
+  for (const item of manual ?? []) {
+    const key = item.key.trim();
+    if (!key) continue;
+    const id = `${item.source}:${key.toLowerCase()}`;
+    const existing = byId.get(id);
+    byId.set(id, {
+      source: item.source,
+      key,
+      ...(item.title ? { title: item.title } : existing?.title ? { title: existing.title } : {}),
+      ...(item.url ? { url: item.url } : existing?.url ? { url: existing.url } : {}),
+      ...(item.state ? { state: item.state } : existing?.state ? { state: existing.state } : {}),
+    });
+  }
+  return [...byId.values()];
+}
+
+export interface TouchedScope {
+  readonly matched: readonly string[];
+  readonly others: readonly string[];
+  readonly summary: string;
+}
+
+function fileBasename(path: string): string {
+  const parts = path.split("/");
+  return parts.at(-1) || path;
+}
+
+function matchesEvidencePath(changed: string, evidence: string): boolean {
+  const c = changed.replace(/^\.\//, "");
+  const e = evidence.replace(/^\.\//, "").replace(/\/+$/, "");
+  return c === e || c.startsWith(e + "/");
+}
+
+/** Intersect a change worktree's changed files against a feature's evidence files. */
+export function touchedFeatureFiles(
+  changedFiles: readonly string[],
+  evidenceFiles: readonly string[] | undefined,
+): TouchedScope | null {
+  const uniqueChanged = [...new Set(changedFiles.map((f) => f.trim()).filter(Boolean))];
+  if (!uniqueChanged.length) return null;
+  const evidence = evidenceFiles ?? [];
+  const matched = evidence.length
+    ? uniqueChanged.filter((file) => evidence.some((ev) => matchesEvidencePath(file, ev)))
+    : [];
+  const matchedSet = new Set(matched);
+  const others = uniqueChanged.filter((file) => !matchedSet.has(file));
+
+  const primary = matched.length ? matched : uniqueChanged;
+  const shown = primary.slice(0, 2).map(fileBasename);
+  const rest = primary.length - shown.length;
+  let summary = "Touching " + shown.join(", ");
+  if (rest > 0) summary += ` and ${rest} more`;
+  if (matched.length > 0 && others.length > 0) {
+    summary += ` (+${others.length} ${others.length === 1 ? "other file" : "other files"})`;
+  }
+  return { matched, others, summary };
 }

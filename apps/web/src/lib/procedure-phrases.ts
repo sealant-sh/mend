@@ -274,6 +274,7 @@ export const PROCEDURE_PHRASES: Readonly<Record<string, string>> = {
   "projects.featureUpdate": "load feature update",
   "projects.saveFeatureMap": "save feature map",
   "projects.featureSource": "load feature suggestions",
+  "projects.projectFile": "load project file",
   "projects.detail": "load project detail",
   "projects.adopt": "adopt project",
   "projects.createNew": "create new project",

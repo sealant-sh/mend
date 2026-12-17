@@ -1,7 +1,10 @@
 import { FeatureMap as MapSchema } from "@mend/domain/workbench";
 import type {
+  ExternalIssue,
+  FeatureKind,
   FeatureMap,
   FeatureMapSnapshot,
+  FeatureSpec,
   MapBug,
   MapChange,
   MapFeature,
@@ -181,6 +184,29 @@ export function Editor({
   const [release, setRelease] = useState(
     request.mode === "Edit feature" ? (feature?.release ?? "") : "",
   );
+  const [kind, setKind] = useState<FeatureKind | "">(
+    request.mode === "Edit feature" ? (feature?.kind ?? feature?.evidence?.kind ?? "") : "",
+  );
+  const [runtimeNote, setRuntimeNote] = useState(
+    request.mode === "Edit feature"
+      ? (feature?.runtimeNote ?? feature?.evidence?.runtimeNote ?? "")
+      : "",
+  );
+  const [specs, setSpecs] = useState<readonly FeatureSpec[]>(
+    request.mode === "Edit feature" ? (feature?.specs ?? []) : [],
+  );
+  const [specTitle, setSpecTitle] = useState("");
+  const [specPath, setSpecPath] = useState("");
+  const [extIssues, setExtIssues] = useState<readonly ExternalIssue[]>(
+    request.mode === "Edit feature"
+      ? (feature?.externalIssues ?? [])
+      : request.mode === "Edit plan"
+        ? (plan?.externalIssues ?? [])
+        : [],
+  );
+  const [issueKey, setIssueKey] = useState("");
+  const [issueTitle, setIssueTitle] = useState("");
+  const [issueUrl, setIssueUrl] = useState("");
   const [preset, setPreset] = useState<MapFeature["preset"]>(feature?.preset ?? "Single session");
   const [useCustom, custom] = useState(request.mode === "Edit feature" && !!feature?.workflow);
   const [editedSteps, customized] = useState(false);
@@ -299,6 +325,15 @@ export function Editor({
       warn("");
       setDraft(map);
       setRelease("");
+      setKind("");
+      setRuntimeNote("");
+      setSpecs([]);
+      setSpecTitle("");
+      setSpecPath("");
+      setExtIssues([]);
+      setIssueKey("");
+      setIssueTitle("");
+      setIssueUrl("");
       setTarget("");
       reproduce("");
       relate("");
@@ -322,6 +357,97 @@ export function Editor({
     touch(true);
     warn("");
   }
+  const externalIssuesField = (
+    <details className="min-w-0" open={extIssues.length > 0}>
+      <summary className="cursor-pointer py-1 font-medium">
+        External issues ·{" "}
+        <span className="font-normal text-muted-foreground">
+          {extIssues.length ? `${extIssues.length} linked` : "Optional"}
+        </span>
+      </summary>
+      <div className="mt-2 grid gap-2">
+        {extIssues.map((item) => (
+          <div
+            key={`${item.source}:${item.key}`}
+            className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-meta"
+          >
+            <span className="min-w-0 truncate">
+              <span className="font-mono font-medium">{item.key}</span>
+              {item.title ? ` · ${item.title}` : ""}
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() =>
+                setExtIssues(
+                  extIssues.filter((x) => !(x.source === item.source && x.key === item.key)),
+                )
+              }
+            >
+              Remove
+            </Button>
+          </div>
+        ))}
+        <div className="grid gap-2 sm:grid-cols-[120px_1fr]">
+          <Input
+            aria-label="Issue key"
+            placeholder="SLNT-412 or #42"
+            value={issueKey}
+            onChange={(e) => setIssueKey(e.target.value)}
+          />
+          <Input
+            aria-label="Issue title"
+            placeholder="Optional title"
+            value={issueTitle}
+            onChange={(e) => setIssueTitle(e.target.value)}
+          />
+        </div>
+        <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
+          <Input
+            aria-label="Issue URL"
+            placeholder="Optional https://... URL"
+            value={issueUrl}
+            onChange={(e) => setIssueUrl(e.target.value)}
+          />
+          <Button
+            variant="outline"
+            onClick={() => {
+              const k = issueKey.trim();
+              if (!k) return warn("Enter an issue key such as SLNT-412 or #42.");
+              if (extIssues.length >= 20) return warn("Attach at most 20 external issues.");
+              const src: ExternalIssue["source"] = /^[A-Z]{2,10}-\d+$/i.test(k)
+                ? "linear"
+                : /^#\d+$/.test(k)
+                  ? "github"
+                  : "manual";
+              const normalizedKey = src === "linear" ? k.toUpperCase() : k;
+              if (
+                extIssues.some(
+                  (x) => x.source === src && x.key.toLowerCase() === normalizedKey.toLowerCase(),
+                )
+              )
+                return warn("That issue is already linked.");
+              setExtIssues([
+                ...extIssues,
+                {
+                  source: src,
+                  key: normalizedKey,
+                  ...(issueTitle.trim() ? { title: issueTitle.trim() } : {}),
+                  ...(issueUrl.trim() ? { url: issueUrl.trim() } : {}),
+                },
+              ]);
+              setIssueKey("");
+              setIssueTitle("");
+              setIssueUrl("");
+              warn("");
+            }}
+          >
+            Add issue
+          </Button>
+        </div>
+      </div>
+    </details>
+  );
   const scopes = (
     <details className="min-w-0">
       <summary className="cursor-pointer break-words py-1 font-medium">
@@ -488,6 +614,97 @@ export function Editor({
               onChange={(e) => setRelease(e.target.value)}
             />
           </label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label htmlFor="map-kind">
+              Feature kind
+              <NativeSelect
+                id="map-kind"
+                className="w-full"
+                value={kind}
+                onChange={(e) => {
+                  const next = (["", "ui", "api", "worker", "cli", "library"] as const).find(
+                    (v) => v === e.target.value,
+                  );
+                  if (next !== undefined) setKind(next);
+                }}
+              >
+                <option value="">Unspecified</option>
+                <option value="ui">UI</option>
+                <option value="api">API</option>
+                <option value="worker">Worker</option>
+                <option value="cli">CLI</option>
+                <option value="library">Library</option>
+              </NativeSelect>
+            </label>
+            <label htmlFor="map-runtime-note">
+              Runtime or schedule
+              <Input
+                id="map-runtime-note"
+                value={runtimeNote}
+                placeholder="e.g. Hourly worker"
+                onChange={(e) => setRuntimeNote(e.target.value)}
+              />
+            </label>
+          </div>
+          <details className="min-w-0" open={specs.length > 0}>
+            <summary className="cursor-pointer py-1 font-medium">
+              Specs and guides ·{" "}
+              <span className="font-normal text-muted-foreground">
+                {specs.length ? `${specs.length} linked` : "Optional"}
+              </span>
+            </summary>
+            <div className="mt-2 grid gap-2">
+              {specs.map((spec) => (
+                <div
+                  key={spec.path}
+                  className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-meta"
+                >
+                  <span className="min-w-0 truncate">
+                    <span className="font-medium">{spec.title}</span>{" "}
+                    <span className="font-mono text-2xs text-muted-foreground">{spec.path}</span>
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setSpecs(specs.filter((s) => s.path !== spec.path))}
+                  >
+                    Remove
+                  </Button>
+                </div>
+              ))}
+              <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                <Input
+                  aria-label="Spec title"
+                  placeholder="Spec title"
+                  value={specTitle}
+                  onChange={(e) => setSpecTitle(e.target.value)}
+                />
+                <Input
+                  aria-label="Spec path or URL"
+                  placeholder="docs/specs/export.md"
+                  value={specPath}
+                  onChange={(e) => setSpecPath(e.target.value)}
+                />
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    const p = specPath.trim();
+                    if (!p) return warn("Enter a spec path or URL.");
+                    if (specs.length >= 10) return warn("Attach at most 10 specs.");
+                    if (specs.some((s) => s.path.toLowerCase() === p.toLowerCase()))
+                      return warn("That spec is already linked.");
+                    setSpecs([...specs, { title: specTitle.trim() || p, path: p }]);
+                    setSpecTitle("");
+                    setSpecPath("");
+                    warn("");
+                  }}
+                >
+                  Add spec
+                </Button>
+              </div>
+            </div>
+          </details>
+          {externalIssuesField}
           {current && (
             <Button
               variant="outline"
@@ -544,8 +761,16 @@ export function Editor({
       submit = () => {
         if (addingArea && areaName.trim()) return warn("Add the area first or clear its name.");
         if (!name.trim()) return warn("Enter a feature name.");
-        const f = {
-          ...(current ?? makeFeature(name.trim(), area || null)),
+        const baseFeature = current ?? makeFeature(name.trim(), area || null);
+        const {
+          kind: _prevKind,
+          runtimeNote: _prevRuntimeNote,
+          specs: _prevSpecs,
+          externalIssues: _prevExternalIssues,
+          ...restFeature
+        } = baseFeature;
+        const f: MapFeature = {
+          ...restFeature,
           id: current?.id ?? id,
           updatedAt: Date.now(),
           name: name.trim(),
@@ -555,6 +780,10 @@ export function Editor({
           repositories,
           preset,
           workflow: useCustom ? (current?.workflow ?? null) : null,
+          ...(kind ? { kind } : {}),
+          ...(runtimeNote.trim() ? { runtimeNote: runtimeNote.trim() } : {}),
+          ...(specs.length ? { specs } : {}),
+          ...(extIssues.length ? { externalIssues: extIssues } : {}),
         };
         save(
           {
@@ -664,6 +893,7 @@ export function Editor({
           {description(work ? "What changed?" : "Goal")}
           {title}
           {scopes}
+          {externalIssuesField}
           {report && (
             <p>
               Fixes {shortId(map, report)} · {report.title}
@@ -770,6 +1000,7 @@ export function Editor({
           steps: work ? [] : steps,
           attempts: [],
           updatedAt: Date.now(),
+          ...(extIssues.length ? { externalIssues: extIssues } : {}),
         };
         const next = {
           ...map,

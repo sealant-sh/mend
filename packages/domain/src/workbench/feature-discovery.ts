@@ -51,7 +51,8 @@ export function discoveryPrompt(map: FeatureMap) {
         " HEAD and the affected code. If that commit is unavailable, inspect the whole current tree. Check the existing catalogue against HEAD too."
       : "Inspect the whole project, including every app in a monorepo.",
     'Return ONLY one JSON object with a changes array. Use these exact shapes, including _tag. Return {"changes":[]} if nothing changed. Keep it compact, at most 200 suggestions.',
-    '{"_tag":"Add","name":"Export invoices","area":"Billing","description":"Download selected invoices.","evidence":{"files":["src/export.ts"],"routes":["/invoices"],"services":["billing"],"verify":"Select an invoice and check the downloaded CSV."}}',
+    '{"_tag":"Add","name":"Export invoices","area":"Billing","description":"Download selected invoices.","evidence":{"files":["src/export.ts"],"routes":["/invoices"],"services":["billing"],"verify":"Select an invoice and check the downloaded CSV.","kind":"ui","runtimeNote":"Web route","specs":[{"title":"Invoice export spec","path":"docs/specs/invoice-export.md"}]}}',
+    'Optional fields on evidence: "kind" ("ui"|"api"|"worker"|"cli"|"library"), "runtimeNote" (short runtime/schedule label such as "Hourly worker" or "CLI command"), and "specs" (up to 10 tracked spec/ADR docs as {"title","path"}). Omit optional fields when unknown or absent.',
     'For Update use {"_tag":"Update","id":"existing UUID","reason":"what changed","description":"full proposed description","evidence":...} with the same evidence shape. Never rename or move existing entries. For confirmed removals use {"_tag":"Archive","id":"existing UUID","reason":"cite removal evidence"}. Never infer removal from silence.',
     'Trace prerequisites between features, including existing features whose descriptions have not changed. For each missing dependency propose a separate {"_tag":"Link","from":"Export invoices","requires":"Create invoices","reason":"Export only lists created invoices.","files":["src/export.ts"]}. Use UUIDs for existing features and exact names for new ones. Cite tracked files proving why the first needs the second. Shared files, services or similar names alone are not evidence. Never invent links, repeat existing dependencies or introduce cycles.',
     "Ignore archived entries. Omit unchanged entries. Reuse area names. Use unique names. Give at most one Add, Update or Archive per feature, plus any supported links. Use relative paths, at least one per feature. Before replying, check every path against git ls-files, including extensions. Empty routes or services arrays are OK. Keep names, paths, routes, services and reasons below 240 characters each and arrays under 20 items.",
@@ -88,6 +89,8 @@ export function evidenceLines(e: typeof FeatureEvidence.Type, includeFiles = tru
     ...(includeFiles ? ["Files · " + e.files.join(", ")] : []),
     ...(e.routes.length ? ["Routes · " + e.routes.join(", ")] : []),
     ...(e.services.length ? ["Services · " + e.services.join(", ")] : []),
+    ...(e.runtimeNote ? ["Runtime · " + e.runtimeNote] : []),
+    ...(e.specs?.length ? ["Specs · " + e.specs.map((s) => s.path).join(", ")] : []),
     "Check · " + e.verify,
   ];
 }
@@ -254,11 +257,21 @@ export function applyDiscovery(
         features[features.indexOf(previous)] = { ...previous, archived: true, updatedAt };
       continue;
     }
-    const { files, routes, services, verify } = p.evidence;
+    const { files, routes, services, verify, specs, kind, runtimeNote } = p.evidence;
     const details = {
       description: p.description,
       updatedAt,
-      evidence: { files, routes, services, verify, session, commit },
+      evidence: {
+        files,
+        routes,
+        services,
+        verify,
+        ...(specs?.length ? { specs } : {}),
+        ...(kind ? { kind } : {}),
+        ...(runtimeNote ? { runtimeNote } : {}),
+        session,
+        commit,
+      },
     };
     if (p._tag === "Update") {
       if (previous) features[features.indexOf(previous)] = { ...previous, ...details };
