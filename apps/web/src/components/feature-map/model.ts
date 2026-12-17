@@ -1,12 +1,15 @@
 import {
+  closingCheckRange as baseClosingCheckRange,
   extractExternalIssues,
   mergeExternalIssues,
   progress as sharedProgress,
+  type CheckSnapshot,
 } from "@mend/domain/feature-map-model";
 import type {
   ExternalIssue,
   FeatureArchitecture,
   FeatureMap,
+  FeatureStateMachine,
   MapChange,
   MapFeature,
   MapStep,
@@ -158,7 +161,6 @@ export {
   changeLinks,
   checkRevisionIssue,
   checkTargetChanged,
-  closingCheckRange,
   contextualFeaturePrompts,
   createsCycle,
   date,
@@ -239,4 +241,133 @@ export function resolveArchitectureCommit(
 ): string | undefined {
   if (!arch) return undefined;
   return sessions.find((s) => s.id === arch.session)?.baseSha ?? arch.commit;
+}
+
+/**
+ * A check session can capture several artifacts before closing its turn. When the captured
+ * checkpoint and every checkpoint through the closing turn-boundary belong to the same check
+ * session and are confirmed, compare that whole span so unchanged files confirm the check.
+ */
+export function closingCheckRange(
+  session: string | null | undefined,
+  captured: string | undefined,
+  previous: CheckSnapshot | undefined,
+  current: CheckSnapshot | undefined,
+  checkpoints?: readonly CheckSnapshot[],
+) {
+  if (
+    session &&
+    captured &&
+    current &&
+    current.trigger === "turn-boundary" &&
+    current.sessionId === session &&
+    !current.unconfirmed &&
+    checkpoints &&
+    checkpoints.length >= 2
+  ) {
+    const startIdx = checkpoints.findIndex((c) => c.id === captured);
+    const endIdx = checkpoints.lastIndexOf(current);
+    if (startIdx >= 0 && endIdx > startIdx) {
+      const span = checkpoints.slice(startIdx, endIdx + 1);
+      const valid = span.every(
+        (c, i) =>
+          c.worktreeId === current.worktreeId &&
+          c.sessionId === session &&
+          !c.unconfirmed &&
+          (i === 0 ||
+            c.trigger === "proof-capture" ||
+            (i === span.length - 1 && c.trigger === "turn-boundary")),
+      );
+      if (valid) return { id: current.worktreeId, from: captured, to: current.id };
+    }
+  }
+  return baseClosingCheckRange(session, captured, previous, current);
+}
+
+interface CheckArtifactLike {
+  readonly mediaPath: string | null;
+  readonly artifact: {
+    readonly capture:
+      | { readonly _tag: "Video"; readonly chapters?: readonly unknown[] | undefined }
+      | { readonly _tag: "RunLog" }
+      | { readonly _tag: "Screenshot" }
+      | { readonly _tag: "Recording" }
+      | { readonly _tag: "NotCaptured" };
+  };
+}
+
+const isChapteredVideo = (item: CheckArtifactLike) =>
+  item.artifact.capture._tag === "Video" &&
+  Boolean(item.mediaPath) &&
+  (item.artifact.capture.chapters?.length ?? 0) > 0;
+const isVideoCapture = (item: CheckArtifactLike) =>
+  item.artifact.capture._tag === "Video" && Boolean(item.mediaPath);
+const isScreenshotCapture = (item: CheckArtifactLike) =>
+  item.artifact.capture._tag === "Screenshot" && Boolean(item.mediaPath);
+const isRunLogCapture = (item: CheckArtifactLike) => item.artifact.capture._tag === "RunLog";
+const isCapturedArtifact = (item: CheckArtifactLike) =>
+  item.artifact.capture._tag !== "NotCaptured";
+
+/**
+ * Pick the hero capture for a live check. UI features and changes prefer a recorded walkthrough
+ * video (chaptered first) over a secondary run log or screenshot; non-UI features (worker, CLI,
+ * API, library) prefer a run log first.
+ */
+export function selectPrimaryCheckArtifact<T extends CheckArtifactLike>(
+  matching: readonly T[],
+  preferRunLog: boolean,
+): T | undefined {
+  if (preferRunLog) {
+    return (
+      matching.find(isRunLogCapture) ??
+      matching.find(isChapteredVideo) ??
+      matching.find(isVideoCapture) ??
+      matching.find(isScreenshotCapture) ??
+      matching.find(isCapturedArtifact) ??
+      matching[0]
+    );
+  }
+  return (
+    matching.find(isChapteredVideo) ??
+    matching.find(isVideoCapture) ??
+    matching.find(isScreenshotCapture) ??
+    matching.find(isRunLogCapture) ??
+    matching.find(isCapturedArtifact) ??
+    matching[0]
+  );
+}
+
+export interface GroupedStateEdge {
+  readonly from: string;
+  readonly to: string;
+  readonly transitions: readonly FeatureStateMachine["transitions"][number][];
+  readonly lines: readonly string[];
+}
+
+function truncateEdgeLabel(text: string, max: number): string {
+  return text.length > max ? text.slice(0, max - 1) + "…" : text;
+}
+
+/** Group parallel transitions sharing a directed (from, to) pair so SVG edges and labels never collide. */
+export function groupStateTransitions(
+  transitions: FeatureStateMachine["transitions"],
+): readonly GroupedStateEdge[] {
+  const byPair = new Map<string, FeatureStateMachine["transitions"][number][]>();
+  for (const tr of transitions) {
+    const pairKey = `${tr.from}->${tr.to}`;
+    const bucket = byPair.get(pairKey) ?? [];
+    bucket.push(tr);
+    byPair.set(pairKey, bucket);
+  }
+  return [...byPair.values()].flatMap((bucket) => {
+    const [first, second] = bucket;
+    if (!first) return [];
+    const lines =
+      bucket.length === 1
+        ? [truncateEdgeLabel(first.trigger, 28)]
+        : bucket.length === 2 && second
+          ? [truncateEdgeLabel(first.trigger, 28), truncateEdgeLabel(second.trigger, 28)]
+          : [truncateEdgeLabel(first.trigger, 28), `+${bucket.length - 1} more`];
+    return [{ from: first.from, to: first.to, transitions: bucket, lines }];
+  });
 }

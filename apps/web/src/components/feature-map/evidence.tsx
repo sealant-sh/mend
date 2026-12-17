@@ -20,7 +20,14 @@ import { sessionLink } from "#/lib/session-sheet";
 import { useTRPC } from "#/lib/trpc";
 
 import { CheckReview, type Decision } from "./check-review.tsx";
-import { checkRevisionIssue, checkTargetChanged, closingCheckRange, date } from "./model.ts";
+import {
+  checkRevisionIssue,
+  checkTargetChanged,
+  closingCheckRange,
+  date,
+  featureKind,
+  selectPrimaryCheckArtifact,
+} from "./model.ts";
 import { PreviewActions, ProjectPreview, type RunCheck } from "./preview.tsx";
 import { RunLogPlayer } from "./run-log-player.tsx";
 import { WalkthroughPlayer, type SeekRequest } from "./walkthrough-player.tsx";
@@ -372,6 +379,36 @@ export function QuickPeekCheckStrip({
   );
 }
 
+function captureKindLabel(tag: string): string {
+  if (tag === "Video") return "Video";
+  if (tag === "Screenshot") return "Screenshot";
+  if (tag === "RunLog") return "Run log";
+  if (tag === "Recording") return "Recording";
+  return "Note";
+}
+
+function capturesSummary(
+  items: readonly { readonly artifact: { readonly capture: { readonly _tag: string } } }[],
+): string {
+  let videos = 0;
+  let screenshots = 0;
+  let runLogs = 0;
+  for (const item of items) {
+    const tag = item.artifact.capture._tag;
+    if (tag === "Video") videos++;
+    else if (tag === "Screenshot") screenshots++;
+    else if (tag === "RunLog") runLogs++;
+  }
+  const parts = [
+    videos > 0 ? `${videos} ${videos === 1 ? "video" : "videos"}` : null,
+    screenshots > 0 ? `${screenshots} ${screenshots === 1 ? "screenshot" : "screenshots"}` : null,
+    runLogs > 0 ? `${runLogs} ${runLogs === 1 ? "run log" : "run logs"}` : null,
+  ].filter(Boolean);
+  return parts.length > 0
+    ? `All captures (${items.length}) · ${parts.join(" · ")}`
+    : `All captures (${items.length})`;
+}
+
 /** The report and the visible check must use the same capture and revision rules. */
 export function useCheckEvidence(
   row: ProjectSessionRow | undefined,
@@ -403,14 +440,11 @@ export function useCheckEvidence(
   const matching = request
     ? items.filter((item) => request.session && item.artifact.sessionId === request.session)
     : items;
-  const latest =
-    matching.find(
-      (item) =>
-        (item.artifact.capture._tag === "Video" && Boolean(item.mediaPath)) ||
-        item.artifact.capture._tag === "RunLog",
-    ) ??
-    matching.find((item) => item.artifact.capture._tag !== "NotCaptured") ??
-    matching[0];
+  const preferRunLog =
+    subject && !("worktree" in subject)
+      ? ["worker", "cli", "api", "library"].includes(featureKind(subject) ?? "")
+      : false;
+  const latest = selectPrimaryCheckArtifact(matching, preferRunLog);
   const source = latest?.artifact.source;
   const checkpoint = tree.isPending || tree.isError ? undefined : tree.data.checkpoints.at(-1);
   const compare = closingCheckRange(
@@ -418,6 +452,7 @@ export function useCheckEvidence(
     source?._tag === "Checkpoint" ? source.checkpointId : undefined,
     tree.data?.checkpoints.at(-2),
     checkpoint,
+    tree.data?.checkpoints,
   );
   const files = useQuery(
     trpc.worktrees.sliceFiles.queryOptions(compare ?? skipToken, {
@@ -486,7 +521,7 @@ function Observations({
   const stale = !!staleReason;
   const capture = latest?.artifact.capture;
   return (
-    <div className="grid gap-3 border-t py-3">
+    <div className="grid min-w-0 gap-3 border-t py-3">
       {request && (
         <p className="flex flex-wrap gap-2 text-muted-foreground">
           {!request.session
@@ -644,17 +679,31 @@ function Observations({
           <MonitorIcon className="size-6 text-muted-foreground" />
         )}
       </PreviewActions>
-      {items.map((item) => (
-        <button
-          type="button"
-          className="flex items-center justify-between gap-2 border-t py-2 text-left"
-          key={item.artifact.id}
-          onClick={() => setOpen(item.artifact.id)}
-        >
-          {item.artifact.title}
-          <span className="shrink-0 text-primary">View artifact</span>
-        </button>
-      ))}
+      {items.length > 1 && (
+        <details className="min-w-0 rounded-lg border bg-muted/20">
+          <summary className="cursor-pointer px-3 py-2 text-meta font-medium text-foreground select-none hover:bg-muted/40">
+            {capturesSummary(items)}
+          </summary>
+          <div className="divide-y border-t">
+            {items.map((item) => (
+              <button
+                type="button"
+                className="flex w-full min-w-0 items-center justify-between gap-2 px-3 py-2 text-left text-meta hover:bg-muted/40"
+                key={item.artifact.id}
+                onClick={() => setOpen(item.artifact.id)}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 rounded border bg-background px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
+                    {captureKindLabel(item.artifact.capture._tag)}
+                  </span>
+                  <span className="min-w-0 truncate text-foreground">{item.artifact.title}</span>
+                </span>
+                <span className="shrink-0 text-primary">View artifact</span>
+              </button>
+            ))}
+          </div>
+        </details>
+      )}
       {selected && <ProofArtifactDialog view={selected} onClose={() => setOpen("")} />}
     </div>
   );

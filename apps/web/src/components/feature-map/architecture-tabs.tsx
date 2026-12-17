@@ -13,6 +13,8 @@ import { cn } from "@mend/ui/lib/utils";
 import { ArrowRightIcon, CornerDownRightIcon, DatabaseIcon, KeyRoundIcon } from "lucide-react";
 import { useState } from "react";
 
+import { groupStateTransitions } from "./model.ts";
+
 function formatAtMs(ms: number): string {
   const secs = Math.max(0, Math.floor(ms / 1000));
   const m = Math.floor(secs / 60);
@@ -260,6 +262,10 @@ export function UserFlowsTab({
   );
 }
 
+function truncateSvg(text: string, max: number): string {
+  return text.length > max ? text.slice(0, max - 1) + "…" : text;
+}
+
 /** Tab 3 — State machine (matches Doop V2-3): SVG directed state graph + Transitions table. */
 export function StateMachineTab({
   architecture,
@@ -278,14 +284,15 @@ export function StateMachineTab({
     machines.find((m) => m.id === selectedId) ?? machines[0];
   if (!machine) return null;
 
-  // Deterministic 2-row SVG state layout supporting forward chains, reverse loops & skip-node arcs.
-  const NODE_W = 156;
-  const NODE_H = 54;
-  const GAP_X = 112;
-  const GAP_Y = 84;
-  const PAD_X = 28;
-  const PAD_TOP = 64;
-  const PAD_BOTTOM = 56;
+  // Deterministic multi-row SVG state layout at natural 1x scale supporting forward chains,
+  // bidirectional edges, grouped parallel transitions, self-loops & skip-node arcs.
+  const NODE_W = 204;
+  const NODE_H = 62;
+  const GAP_X = 184;
+  const GAP_Y = 104;
+  const PAD_X = 32;
+  const PAD_TOP = 84;
+  const PAD_BOTTOM = 76;
   const cols = Math.min(4, Math.max(1, machine.states.length));
   const positions = new Map<string, { x: number; y: number }>();
   for (const [index, st] of machine.states.entries()) {
@@ -299,6 +306,7 @@ export function StateMachineTab({
   const rowsCount = Math.max(1, Math.ceil(machine.states.length / cols));
   const svgWidth = PAD_X * 2 + cols * NODE_W + (cols - 1) * GAP_X;
   const svgHeight = PAD_TOP + PAD_BOTTOM + rowsCount * NODE_H + (rowsCount - 1) * GAP_Y;
+  const edges = groupStateTransitions(machine.transitions);
 
   return (
     <div className="grid min-w-0 gap-6">
@@ -341,9 +349,10 @@ export function StateMachineTab({
         <svg
           role="img"
           aria-label={`${machine.title} state diagram`}
+          width={svgWidth}
+          height={svgHeight}
           viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-          className="h-auto w-full min-w-[520px]"
-          style={{ maxHeight: 340 }}
+          className="mx-auto block h-auto max-w-full"
         >
           <defs>
             <marker
@@ -376,6 +385,7 @@ export function StateMachineTab({
             const touched = overlay.touchedStateIds.has(`${machine.id}:${st.id}`);
             return (
               <g key={st.id} transform={`translate(${pos.x},${pos.y})`}>
+                <title>{st.note ? `${st.label} — ${st.note}` : st.label}</title>
                 <rect
                   width={NODE_W}
                   height={NODE_H}
@@ -386,82 +396,89 @@ export function StateMachineTab({
                 />
                 <text
                   x={NODE_W / 2}
-                  y={st.note ? 23 : 31}
+                  y={st.note ? 26 : 36}
                   textAnchor="middle"
                   className="fill-foreground text-meta font-semibold"
                 >
-                  {st.label}
+                  {truncateSvg(st.label, 24)}
                 </text>
                 {st.note && (
                   <text
                     x={NODE_W / 2}
-                    y={40}
+                    y={45}
                     textAnchor="middle"
                     className="fill-muted-foreground text-2xs"
                   >
-                    {st.note.length > 22 ? st.note.slice(0, 21) + "…" : st.note}
+                    {truncateSvg(st.note, 28)}
                   </text>
                 )}
               </g>
             );
           })}
 
-          {machine.transitions.map((tr) => {
-            const a = positions.get(tr.from);
-            const b = positions.get(tr.to);
+          {edges.map((edge) => {
+            const a = positions.get(edge.from);
+            const b = positions.get(edge.to);
             if (!a || !b) return null;
-            const key = transitionOverlayKey(machine.id, tr.from, tr.to, tr.trigger);
-            const touched = (overlay.transitionBadges.get(key)?.length ?? 0) > 0;
+            const touched = edge.transitions.some(
+              (tr) =>
+                (overlay.transitionBadges.get(
+                  transitionOverlayKey(machine.id, tr.from, tr.to, tr.trigger),
+                )?.length ?? 0) > 0,
+            );
             const sameRow = Math.abs(a.y - b.y) < 4;
             const forward = b.x > a.x;
-            const hasReverse = machine.transitions.some(
-              (other) => other.from === tr.to && other.to === tr.from,
+            const hasReverse = edges.some(
+              (other) => other.from === edge.to && other.to === edge.from,
             );
+            const pillH = edge.lines.length * 14 + 8;
+            const maxChars = Math.max(...edge.lines.map((line) => line.length));
+            const pillW = Math.min(GAP_X + 24, Math.max(64, Math.round(maxChars * 6.3 + 16)));
             let d: string;
             let lx: number;
             let ly: number;
-            if (tr.from === tr.to) {
+            if (edge.from === edge.to) {
               const cx = a.x + NODE_W / 2;
               const ty = a.y;
-              d = `M${cx - 16},${ty} C${cx - 28},${ty - 36} ${cx + 28},${ty - 36} ${cx + 16},${ty}`;
+              d = `M${cx - 18},${ty} C${cx - 32},${ty - 38} ${cx + 32},${ty - 38} ${cx + 18},${ty}`;
               lx = cx;
-              ly = ty - 30;
+              ly = ty - 34 - pillH / 2;
             } else if (sameRow && forward && b.x - (a.x + NODE_W) > GAP_X + 10) {
               // Skip-node forward arc cleanly over the top of intermediate states.
               const sx = a.x + NODE_W / 2;
               const sy = a.y;
               const ex = b.x + NODE_W / 2;
               const ey = b.y;
-              const lift = 48;
+              const lift = 58;
               d = `M${sx},${sy} Q${(sx + ex) / 2},${sy - lift} ${ex},${ey}`;
               lx = (sx + ex) / 2;
-              ly = sy - lift / 2 - 8;
+              ly = sy - lift / 2 - pillH / 2 - 4;
             } else if (sameRow && !forward && a.x - (b.x + NODE_W) > GAP_X + 10) {
               // Skip-node reverse arc cleanly under intermediate states.
               const sx = a.x + NODE_W / 2;
               const sy = a.y + NODE_H;
               const ex = b.x + NODE_W / 2;
               const ey = b.y + NODE_H;
-              const drop = 48;
+              const drop = 58;
               d = `M${sx},${sy} Q${(sx + ex) / 2},${sy + drop} ${ex},${ey}`;
               lx = (sx + ex) / 2;
-              ly = sy + drop / 2 + 14;
+              ly = sy + drop / 2 + pillH / 2 + 4;
             } else if (sameRow && forward) {
               const sx = a.x + NODE_W;
-              const sy = a.y + NODE_H / 2 + (hasReverse ? -10 : 0);
+              const sy = a.y + NODE_H / 2 + (hasReverse ? -14 : 0);
               const ex = b.x;
-              const ey = b.y + NODE_H / 2 + (hasReverse ? -10 : 0);
+              const ey = b.y + NODE_H / 2 + (hasReverse ? -14 : 0);
               d = `M${sx},${sy} L${ex},${ey}`;
               lx = (sx + ex) / 2;
-              ly = sy - 8;
+              ly = sy - pillH / 2 - 8;
             } else if (sameRow && !forward) {
               const sx = a.x;
-              const sy = a.y + NODE_H / 2 + 12;
+              const sy = a.y + NODE_H / 2 + 14;
               const ex = b.x + NODE_W;
-              const ey = b.y + NODE_H / 2 + 12;
+              const ey = b.y + NODE_H / 2 + 14;
               d = `M${sx},${sy} Q${(sx + ex) / 2},${sy + 18} ${ex},${ey}`;
               lx = (sx + ex) / 2;
-              ly = sy + 20;
+              ly = sy + 14 + pillH / 2;
             } else {
               const sx = a.x + NODE_W / 2;
               const sy = b.y > a.y ? a.y + NODE_H : a.y;
@@ -470,11 +487,12 @@ export function StateMachineTab({
               const my = (sy + ey) / 2;
               d = `M${sx},${sy} C${sx},${my} ${ex},${my} ${ex},${ey}`;
               lx = (sx + ex) / 2;
-              ly = my - 6;
+              ly = my;
             }
-            const label = tr.trigger.length > 20 ? tr.trigger.slice(0, 19) + "…" : tr.trigger;
+            const clampedY = Math.max(pillH / 2 + 4, Math.min(svgHeight - pillH / 2 - 4, ly));
             return (
-              <g key={key}>
+              <g key={`${edge.from}->${edge.to}`}>
+                <title>{edge.transitions.map((t) => t.trigger).join(" / ")}</title>
                 <path
                   d={d}
                   fill="none"
@@ -482,17 +500,29 @@ export function StateMachineTab({
                   strokeWidth={touched ? 2 : 1.5}
                   markerEnd={touched ? "url(#state-arrow-active)" : "url(#state-arrow)"}
                 />
-                <text
-                  x={lx}
-                  y={ly}
-                  textAnchor="middle"
-                  className={cn(
-                    "text-2xs",
-                    touched ? "fill-info font-medium" : "fill-muted-foreground",
-                  )}
-                >
-                  {label}
-                </text>
+                <rect
+                  x={lx - pillW / 2}
+                  y={clampedY - pillH / 2}
+                  width={pillW}
+                  height={pillH}
+                  rx={4}
+                  className={cn("fill-background", touched ? "stroke-info/50" : "stroke-border/70")}
+                  strokeWidth={1}
+                />
+                {edge.lines.map((line, idx) => (
+                  <text
+                    key={`${edge.from}->${edge.to}:${line}`}
+                    x={lx}
+                    y={clampedY - pillH / 2 + 14 + idx * 14}
+                    textAnchor="middle"
+                    className={cn(
+                      "text-2xs",
+                      touched ? "fill-info font-medium" : "fill-muted-foreground",
+                    )}
+                  >
+                    {line}
+                  </text>
+                ))}
               </g>
             );
           })}
@@ -633,7 +663,10 @@ export function DatabaseSchemaTab({
                       )}
                       <span className="truncate">{col.name}</span>
                     </dt>
-                    <dd className="shrink-0 font-mono text-2xs text-muted-foreground">
+                    <dd
+                      title={`${col.type}${col.fkTarget ? ` → ${col.fkTarget}` : ""}`}
+                      className="max-w-[55%] min-w-0 truncate font-mono text-2xs text-muted-foreground"
+                    >
                       {col.type}
                       {col.fkTarget ? ` → ${col.fkTarget}` : ""}
                     </dd>
