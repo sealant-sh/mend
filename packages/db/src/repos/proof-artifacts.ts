@@ -213,7 +213,11 @@ const refOf = (artifact: ProofArtifact, sessionId: SessionId) => {
       kind: proofKindOf(capture),
       label: proofLabel(artifact, (at) => `${at.toISOString().slice(11, 16)} UTC`),
       state:
-        media !== null ? "stored" : capture._tag === "Recording" ? "recording" : "not-captured",
+        media !== null || capture._tag === "RunLog"
+          ? "stored"
+          : capture._tag === "Recording"
+            ? "recording"
+            : "not-captured",
       mimeType: media?.mimeType ?? null,
     }),
   );

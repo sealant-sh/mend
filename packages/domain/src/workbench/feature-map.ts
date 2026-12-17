@@ -1,5 +1,7 @@
 import { Schema } from "effect";
 
+import { ProofRunLog, ProofVideoChapter } from "./proof-artifact.ts";
+
 const name = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(240));
 const text = Schema.String.check(Schema.isMaxLength(24000));
 const id = Schema.String.check(Schema.isUUID());
@@ -58,6 +60,8 @@ const Check = Schema.Struct({
   step: Schema.optionalKey(Schema.Int),
   reports: Schema.optionalKey(ids),
   review: Schema.optionalKey(Review),
+  runLog: Schema.optionalKey(ProofRunLog),
+  chapters: Schema.optionalKey(Schema.Array(ProofVideoChapter).check(Schema.isMaxLength(20))),
 });
 const commit = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
 const references = Schema.Array(name).check(Schema.isMaxLength(20));

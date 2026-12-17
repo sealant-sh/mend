@@ -353,6 +353,28 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `apps/web/src/components/feature-map/architecture-scan.tsx`,
   `packages/domain/src/workbench/feature-architecture.ts`
 
+### adopt-project.feature-walkthrough-proof
+
+- **Map:** Projects → Feature map → Feature → Overview / User flows / Live check
+- **Needs:** web, a project with a feature map, a connected Codex login
+- **Do:** On a UI feature with a live check, run or inspect a chaptered walkthrough video recorded
+  through `proof_video_stop` with `chapters`; scrub between chapters, change playback speed and
+  follow a `Walkthrough at M:SS` deep link from the User flows tab back to Overview. On a
+  non-UI/worker feature, run a check session that calls `proof_run_log` with structured steps and
+  inspect the inline terminal run-log replay (step scrub, Replay/Pause/Restart, speed toggle, Copy)
+  in Quick-peek, Feature Overview and the proof artifact modal.
+- **See:** Chaptered videos show chapter tick markers, the active chapter label, clickable chapter
+  jump links and seek cleanly when jumped from User flows. Worker run-logs record without requiring
+  a virtual screen, render pass/fail counts and timed steps inline, and survive reload.
+- **Mode:** `agent`
+- **Cap:** 6 min
+- **Box-only:** yes
+- **Areas:** `apps/web/src/components/feature-map/walkthrough-player.tsx`,
+  `apps/web/src/components/feature-map/run-log-player.tsx`,
+  `packages/sessions/src/mend-mcp/proof-captures.ts`,
+  `packages/agent-protocol/src/mend-proof-tools.ts`,
+  `packages/domain/src/workbench/proof-artifact.ts`
+
 ### adopt-project.feature-links
 
 - **Map:** Projects → Feature map → Change → Edit change links

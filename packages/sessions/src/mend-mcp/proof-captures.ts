@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 
 import type {
   ProofMissingParams,
+  ProofRunLogParams,
   ProofScreenshotParams,
   ProofVideoStartParams,
+  ProofVideoStopParams,
 } from "@mend/agent-protocol";
 import {
   ConversationTurnsRepo,
@@ -16,6 +18,7 @@ import {
   FrameDigest,
   ProofArtifact,
   type ProofSource,
+  type ProofVideoChapter,
   SCREEN_LIMITS,
   proofBlobKey,
   proofLabel,
@@ -47,7 +50,14 @@ export class ProofCaptures extends Context.Service<
       caller: Caller,
       params: ProofVideoStartParams,
     ) => Effect.Effect<McpSchema.CallToolResult>;
-    readonly videoStop: (caller: Caller) => Effect.Effect<McpSchema.CallToolResult>;
+    readonly videoStop: (
+      caller: Caller,
+      params?: ProofVideoStopParams,
+    ) => Effect.Effect<McpSchema.CallToolResult>;
+    readonly runLog: (
+      caller: Caller,
+      params: ProofRunLogParams,
+    ) => Effect.Effect<McpSchema.CallToolResult>;
     readonly missing: (
       caller: Caller,
       params: ProofMissingParams,
@@ -83,6 +93,7 @@ export class ProofCaptures extends Context.Service<
           readonly artifact: ProofArtifact;
           readonly id: RecordingId;
           readonly lock: Semaphore.Semaphore;
+          chapters: readonly ProofVideoChapter[] | undefined;
         }
       >();
       const stoppedCalls = new Map<
@@ -95,7 +106,11 @@ export class ProofCaptures extends Context.Service<
         artifacts.settleVideo(artifact.id, { _tag: "NotCaptured", kind: "video", reason });
 
       const finish = (
-        recording: { readonly artifact: ProofArtifact; readonly lock: Semaphore.Semaphore },
+        recording: {
+          readonly artifact: ProofArtifact;
+          readonly lock: Semaphore.Semaphore;
+          readonly chapters: readonly ProofVideoChapter[] | undefined;
+        },
         media: Effect.Effect<RecordedVideo, RecordingUnavailable>,
       ) =>
         Effect.gen(function* () {
@@ -115,6 +130,7 @@ export class ProofCaptures extends Context.Service<
               }
               const video = result.success;
               const capture = current.capture;
+              const chapters = recording.chapters;
               return yield* Effect.gen(function* () {
                 const key = proofBlobKey(current.changeId, current.id, "video/mp4");
                 yield* blobs.put(key, video.mp4, { ifAbsent: true });
@@ -133,6 +149,7 @@ export class ProofCaptures extends Context.Service<
                   },
                   durationMs: video.durationMs,
                   ending: video.ending,
+                  ...(chapters?.length ? { chapters } : {}),
                 });
               }).pipe(
                 // Any end but success settles the artifact, so it never reads "recording" for
@@ -359,7 +376,12 @@ export class ProofCaptures extends Context.Service<
           const save = Effect.gen(function* () {
             const saved = yield* artifacts.insert(artifact, callKey);
             if (recordingId !== undefined) {
-              const recording = { artifact: saved, id: recordingId, lock: Semaphore.makeUnsafe(1) };
+              const recording = {
+                artifact: saved,
+                id: recordingId,
+                lock: Semaphore.makeUnsafe(1),
+                chapters: undefined as readonly ProofVideoChapter[] | undefined,
+              };
               recordings.set(caller.sessionId, recording);
               yield* Effect.forkIn(
                 finish(recording, recorder.onFinished(recording.id)).pipe(
@@ -406,7 +428,7 @@ export class ProofCaptures extends Context.Service<
             ),
           ),
         );
-      const stop = (caller: Caller) =>
+      const stop = (caller: Caller, params?: ProofVideoStopParams) =>
         Effect.gen(function* () {
           const refusal = yield* screens.authorize(caller);
           if (refusal !== null)
@@ -432,6 +454,7 @@ export class ProofCaptures extends Context.Service<
               "screen_busy",
               `Waited ${SCREEN_LIMITS.batchMs / 1000} s for earlier screen_act calls; they have not finished. The recorder was not stopped and its time limit still applies. Retry once they settle.`,
             );
+          if (params?.chapters?.length) recording.chapters = params.chapters;
           const settled =
             current?.capture._tag === "Recording"
               ? yield* finish(recording, recorder.stop(recording.id))
@@ -444,6 +467,76 @@ export class ProofCaptures extends Context.Service<
           });
           return resultOf(settled, null, "video", screenWait);
         });
+      const recordRunLog = (caller: Caller, params: ProofRunLogParams) =>
+        Effect.gen(function* () {
+          const refusal = yield* screens.authorize(caller);
+          if (refusal !== null)
+            return refused(
+              refusal,
+              `The session refused this caller: ${refusal}. No proof artifact was recorded.`,
+            );
+          const callKey = caller.callKey;
+          if (callKey === null)
+            return refused(
+              "unattributed_caller",
+              "This call has no key. No proof artifact was recorded.",
+            );
+          const previous = yield* artifacts.byCall(caller.sessionId, callKey);
+          if (previous !== null) return resultOf(previous, null, "other");
+          const change = yield* changes.bySession(caller.sessionId);
+          if (change === null)
+            return refused("no_change", "This session has no change to attach proof to.");
+          const source = yield* sourceOf(caller);
+          const turns = yield* conversation.listTurns(caller.sessionId).pipe(Effect.orDie);
+          const processId = caller.agentProcess?.id;
+          const turn = turns
+            .filter(
+              (candidate) =>
+                candidate.processId === processId &&
+                candidate.status !== "queued" &&
+                candidate.status !== "cancelled",
+            )
+            .toSorted((a, b) => b.ordinal - a.ordinal)[0];
+          const at = yield* DateTime.nowAsDate;
+          const artifact = new ProofArtifact({
+            id: ProofArtifactId.make(crypto.randomUUID()),
+            changeId: change.id,
+            projectId: change.projectId,
+            worktreeId: change.worktreeId,
+            sessionId: caller.sessionId,
+            turnId: turn?.id ?? null,
+            title: params.title,
+            caption: params.caption,
+            source,
+            capture: {
+              _tag: "RunLog",
+              command: params.command,
+              environment: params.environment ?? null,
+              exitCode: params.exitCode,
+              durationMs: params.durationMs,
+              steps: params.steps,
+            },
+            launch: params.command,
+            differences: params.differences ?? null,
+            observedFrom: at,
+            observedTo: at,
+            createdAt: at,
+          });
+          const saved = yield* artifacts.insert(artifact, callKey);
+          return resultOf(saved, null, "other");
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("proof run log unavailable").pipe(
+              Effect.annotateLogs({ sessionId: caller.sessionId, error: error._tag }),
+              Effect.as(
+                refused(
+                  "capture_unavailable",
+                  "Mend could not store this run log artifact. The session and change remain available; retry the call.",
+                ),
+              ),
+            ),
+          ),
+        );
       const videoCall = (
         caller: Caller,
         effect: Effect.Effect<McpSchema.CallToolResult, unknown>,
@@ -466,7 +559,8 @@ export class ProofCaptures extends Context.Service<
       return {
         videoStart: (caller, params) =>
           videoCall(caller, answer(caller, { ...params, video: true })),
-        videoStop: (caller) => videoCall(caller, stop(caller)),
+        videoStop: (caller, params) => videoCall(caller, stop(caller, params)),
+        runLog: (caller, params) => serially(caller, recordRunLog(caller, params)),
         screenshot: (caller, params) => serially(caller, answer(caller, params)),
         missing: (caller, params) => serially(caller, answer(caller, params)),
       };
@@ -507,7 +601,9 @@ const resultOf = (
               ? "recording · stop with proof_video_stop within 60 s"
               : artifact.capture._tag === "NotCaptured"
                 ? "Recorded what could not be captured and why."
-                : "Recorded the screen as observed, with the reported source and launch details.") +
+                : artifact.capture._tag === "RunLog"
+                  ? "Recorded the terminal run log as observed, with the reported source and assertion steps."
+                  : "Recorded the screen as observed, with the reported source and launch details.") +
             (screenWait === "settled" ? " Waited for earlier screen_act calls to finish." : ""),
         }),
       },

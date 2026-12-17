@@ -65,6 +65,7 @@ import {
 import { EditLinks, ReviewResolution } from "./relationships.tsx";
 import { ExternalIssueLine, SpecStrip, SpecViewerDialog } from "./spec-viewer.tsx";
 import { useChangeScopes } from "./use-change-scope.ts";
+import type { SeekRequest } from "./walkthrough-player.tsx";
 
 interface Props {
   detail: ProjectDetailDto;
@@ -117,6 +118,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   const bug = map.bugs.find((b) => b.id === location.bug);
   const [peekId, setPeekId] = useState<string | null>(null);
   const [viewingSpec, setViewingSpec] = useState<FeatureSpec | null>(null);
+  const [walkthroughSeek, setWalkthroughSeek] = useState<SeekRequest | null>(null);
   const [canvasView, setCanvasView] = useState<CanvasView>(INITIAL_CANVAS_VIEW);
   const feature = map.features.find(
     (f) => f.id === (location.feature ?? current?.change.features[0]),
@@ -438,7 +440,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
               ("goal" in subject ? subject.title : subject.name) +
               " on " +
               target +
-              ". Follow .mend/verify.md, exercise the app and record proof artifacts for the observed results. Report each missing scenario or failure. Do not edit the source or publish changes.",
+              ". Follow .mend/verify.md, exercise the app and record proof artifacts for the observed results. For UI flows, pass timestamped chapters to proof_video_stop matching the flow steps; for non-UI checks (workers, CLIs, APIs, daemons), record timed assertion steps with proof_run_log. Report each missing scenario or failure. Do not edit the source or publish changes.",
             ...(request.service ? ["Check the " + request.service + " service."] : []),
             ...known.filter(isOpen).map((b) => [b.title, b.target, b.reproduction].join("\n")),
           ].join("\n\n"),
@@ -1145,8 +1147,11 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                       go({ feature: feature.id, tab: next }, true);
                   }}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b">
-                    <TabsList variant="line" className="h-tab-strip flex-wrap gap-4 p-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-0.5">
+                    <TabsList
+                      variant="line"
+                      className="h-auto min-h-tab-strip flex-wrap justify-start gap-x-4 gap-y-1 p-0"
+                    >
                       <TabsTrigger value="overview" className="px-0 pb-2 text-row">
                         Overview
                       </TabsTrigger>
@@ -1193,7 +1198,14 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                         go={go}
                       />
                       <LiveCheckSection
-                        title="Walkthrough and live check"
+                        title={
+                          lastCheck?.runLog ||
+                          (feature.kind && feature.kind !== "ui") ||
+                          (feature.evidence?.kind && feature.evidence.kind !== "ui")
+                            ? "Last live check"
+                            : "Walkthrough and live check"
+                        }
+                        seekRequest={walkthroughSeek}
                         contextIssue={
                           lastCheck
                             ? checkContextIssue(lastCheck, snapshot.context, map.bugs)
@@ -1368,6 +1380,10 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                         overlay={archOverlay}
                         originUrl={source?.originUrl ?? project.originUrl}
                         onOpenChange={(changeId) => go({ feature: feature.id, change: changeId })}
+                        onSeekWalkthrough={(atMs) => {
+                          setWalkthroughSeek({ atMs, nonce: Date.now() });
+                          go({ feature: feature.id, tab: "overview" }, true);
+                        }}
                       />
                     </TabsContent>
                   )}

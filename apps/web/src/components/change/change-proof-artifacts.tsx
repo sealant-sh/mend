@@ -5,6 +5,8 @@ import { Link } from "@tanstack/react-router";
 import { ImageOffIcon, VideoIcon } from "lucide-react";
 import { useState } from "react";
 
+import { RunLogPlayer } from "#/components/feature-map/run-log-player";
+import { WalkthroughPlayer } from "#/components/feature-map/walkthrough-player";
 import { Overlay } from "#/components/projects/overlay";
 import { QueryError } from "#/components/route-screens";
 import { useEmbed } from "#/lib/embed-grant";
@@ -153,20 +155,31 @@ export function ProofArtifactDialog({
           onError={() => setFailed(true)}
           className="max-h-[60vh] w-full rounded-lg object-contain"
         />
+      ) : capture._tag === "RunLog" ? (
+        <RunLogPlayer runLog={capture} />
       ) : mediaPath !== null && capture._tag === "Video" ? (
-        <video
-          key={attempt}
-          src={mediaPath}
-          controls
-          playsInline
-          aria-label={artifact.title}
-          preload="metadata"
-          onError={() => setFailed(true)}
-          className="max-h-[60vh] w-full rounded-lg"
-        >
-          {/* A screen capture has no speech to caption. */}
-          <track kind="captions" />
-        </video>
+        capture.chapters && capture.chapters.length > 0 ? (
+          <WalkthroughPlayer
+            src={mediaPath}
+            title={artifact.title}
+            durationMs={capture.durationMs}
+            chapters={capture.chapters}
+          />
+        ) : (
+          <video
+            key={attempt}
+            src={mediaPath}
+            controls
+            playsInline
+            aria-label={artifact.title}
+            preload="metadata"
+            onError={() => setFailed(true)}
+            className="max-h-[60vh] w-full rounded-lg"
+          >
+            {/* A screen capture has no speech to caption. */}
+            <track kind="captions" />
+          </video>
+        )
       ) : (
         <p className="text-row text-muted-foreground">
           {capture._tag === "NotCaptured" ? `Not captured · ${capture.reason}` : "Recording…"}

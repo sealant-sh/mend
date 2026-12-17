@@ -5,6 +5,8 @@ import {
   emptyFeatureMap,
   FeatureMap,
   overlayActiveWorkOnArchitecture,
+  proofKindOf,
+  proofLabel,
   reviewArchitecture,
   transitionOverlayKey,
   type MapBug,
@@ -715,5 +717,50 @@ describe("feature map follow-up", () => {
     });
     expect(reviewArchitecture(nullableReply).report?.flows).toHaveLength(1);
     expect(reviewArchitecture(nullableReply).report?.schema).toBeUndefined();
+  });
+  it("supports RunLog and chaptered Video proof captures in domain labels and FeatureMap checks", () => {
+    const runLog = {
+      command: "pnpm --filter ads-metrics verify --fixture quota-429",
+      environment: "dev",
+      exitCode: 0,
+      durationMs: 4200,
+      steps: [
+        { label: "Seed 12 fixture campaigns", status: "ok" as const, durationMs: 420 },
+        {
+          label: "Handle 429 quota with backoff",
+          status: "ok" as const,
+          durationMs: 2100,
+          output: "Retry succeeded on attempt 2",
+        },
+        { label: "Verify spend totals match", status: "ok" as const, durationMs: 1680 },
+      ],
+    };
+    const capture = { _tag: "RunLog" as const, ...runLog };
+    expect(proofKindOf(capture)).toBe("run-log");
+    expect(
+      proofLabel(
+        {
+          title: "Quota backoff replay",
+          source: { _tag: "Unknown", reason: "local" },
+          capture,
+          observedFrom: new Date("2026-12-16T14:02:00Z"),
+        },
+        () => "14:02 UTC",
+      ),
+    ).toBe("Quota backoff replay · source unknown · 3/3 passed · observed 14:02 UTC");
+
+    const feat = {
+      ...makeFeature("Collect Google Ads metrics", null),
+      checks: [
+        {
+          key: uid(),
+          session: null,
+          at: Date.now(),
+          runLog,
+          chapters: [{ atMs: 1000, label: "Filter Active", stepId: "filter" }],
+        },
+      ],
+    };
+    expect(Schema.is(FeatureMap)({ ...emptyFeatureMap, features: [feat] })).toBe(true);
   });
 });

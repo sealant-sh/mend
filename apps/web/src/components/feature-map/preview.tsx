@@ -150,6 +150,7 @@ export function PreviewActions({
   canConfigure = !!check,
   retry,
   report,
+  interactiveMedia = false,
 }: {
   children: ReactNode;
   row: ProjectSessionRow;
@@ -159,6 +160,7 @@ export function PreviewActions({
   canConfigure?: boolean;
   retry: boolean;
   report: (() => void) | undefined;
+  interactiveMedia?: boolean;
 }) {
   const trpc = useTRPC();
   const client = useTRPCClient();
@@ -273,36 +275,42 @@ export function PreviewActions({
       enterPort("");
     } else request(null);
   }
+  const previewControls = previews.isPending ? (
+    <span className="self-center text-meta text-muted-foreground">Checking preview…</span>
+  ) : previews.isError ? (
+    <Button variant="outline" onClick={() => void previews.refetch()}>
+      Retry preview
+    </Button>
+  ) : links.size ? (
+    [...links].map(([label, href]) => (
+      <Open key={label} href={href} name={links.size > 1 ? label : ""} />
+    ))
+  ) : (
+    canConfigure && (
+      <Button variant="outline" onClick={() => request("open")}>
+        Open live preview
+      </Button>
+    )
+  );
   return (
     <>
-      <div className="relative grid min-h-36 place-items-center overflow-hidden rounded-lg border bg-muted/40">
-        {children}
-        <div className="absolute right-2 bottom-2 flex flex-wrap justify-end gap-1">
-          {previews.isPending ? (
-            "Checking preview…"
-          ) : previews.isError ? (
-            <Button variant="outline" onClick={() => void previews.refetch()}>
-              Retry preview
-            </Button>
-          ) : links.size ? (
-            [...links].map(([label, href]) => (
-              <Open key={label} href={href} name={links.size > 1 ? label : ""} />
-            ))
-          ) : (
-            canConfigure && (
-              <Button variant="outline" onClick={() => request("open")}>
-                Open live preview
-              </Button>
-            )
-          )}
+      {interactiveMedia ? (
+        <div className="min-w-0">{children}</div>
+      ) : (
+        <div className="relative grid min-h-36 place-items-center overflow-hidden rounded-lg border bg-muted/40">
+          {children}
+          <div className="absolute right-2 bottom-2 flex flex-wrap justify-end gap-1">
+            {previewControls}
+          </div>
         </div>
-      </div>
-      <div className="flex flex-wrap gap-2">
+      )}
+      <div className="flex flex-wrap items-center gap-2">
         {report && (
           <Button variant="outline" onClick={report}>
             Check report
           </Button>
         )}
+        {interactiveMedia && previewControls}
         {check && (
           <Button
             className="ml-auto"

@@ -5,6 +5,7 @@ import {
   PROOF_SCREENSHOT_TOOL,
   PROOF_VIDEO_START_TOOL,
   PROOF_VIDEO_STOP_TOOL,
+  PROOF_RUN_LOG_TOOL,
   PROOF_MISSING_TOOL,
 } from "@mend/domain/workbench";
 
@@ -31,6 +32,7 @@ const CLAUDE_TOOLS_ALLOWED = `--allowedTools=${[
   PROOF_SCREENSHOT_TOOL,
   PROOF_VIDEO_START_TOOL,
   PROOF_VIDEO_STOP_TOOL,
+  PROOF_RUN_LOG_TOOL,
   PROOF_MISSING_TOOL,
   "executor_skills",
   "executor_search",

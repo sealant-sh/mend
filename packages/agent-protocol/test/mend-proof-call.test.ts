@@ -57,6 +57,21 @@ describe("proof tool catalog and compaction", () => {
     expect(Schema.is(ProofVideoStartParams)({ ...valid, title: "a".repeat(121) })).toBe(false);
     expect(Schema.is(ProofVideoStartParams)({ ...valid, caption: "a".repeat(1001) })).toBe(false);
     expect(Schema.is(ProofVideoStopParams)({})).toBe(true);
+    expect(
+      Schema.is(ProofVideoStopParams)({
+        chapters: [
+          { atMs: 0, label: "Open campaigns" },
+          { atMs: 1500, label: "Filter Active", stepId: "filter" },
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      Schema.decodeUnknownSync(ProofVideoStopParams)({
+        chapters: [{ atMs: 1500, label: "Filter Active", stepId: "filter" }],
+      }),
+    ).toEqual({
+      chapters: [{ atMs: 1500, label: "Filter Active", stepId: "filter" }],
+    });
     expect(Schema.is(ProofVideoStopParams)(42)).toBe(false);
     expect(Schema.is(ProofVideoStopParams)({ unexpected: true })).toBe(false);
   });

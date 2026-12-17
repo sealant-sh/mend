@@ -120,28 +120,32 @@ export const makeProofAttachments: Effect.Effect<
   ) {
     const stored = yield* artifacts.listForChange(changeId);
     const delivered = yield* uploads.listForChange(changeId, repository.slug);
-    return stored.map((artifact): PullRequestMediaItem => {
-      const url = delivered.find((row) => row.artifactId === artifact.id)?.url;
+    return stored.flatMap((artifact): readonly PullRequestMediaItem[] => {
       const capture = artifact.capture;
-      return {
-        artifactId: artifact.id,
-        createdAt: artifact.createdAt.toISOString(),
-        kind: proofKindOf(capture),
-        label: proofLabel(artifact, (at) => `${at.toISOString().slice(11, 16)} UTC`),
-        checkpointOrdinal: artifact.source._tag === "Checkpoint" ? artifact.source.ordinal : null,
-        ref:
-          url !== undefined &&
-          uploadedProofUrl(`${proofMarker(artifact.id)}\n${url}`, artifact.id) !== null
-            ? { url }
-            : {
-                missing:
-                  capture._tag === "NotCaptured"
-                    ? capture.reason
-                    : capture._tag === "Recording"
-                      ? "recording in progress"
-                      : "upload pending",
-              },
-      };
+      const kind = proofKindOf(capture);
+      if (kind === "run-log") return [];
+      const url = delivered.find((row) => row.artifactId === artifact.id)?.url;
+      return [
+        {
+          artifactId: artifact.id,
+          createdAt: artifact.createdAt.toISOString(),
+          kind,
+          label: proofLabel(artifact, (at) => `${at.toISOString().slice(11, 16)} UTC`),
+          checkpointOrdinal: artifact.source._tag === "Checkpoint" ? artifact.source.ordinal : null,
+          ref:
+            url !== undefined &&
+            uploadedProofUrl(`${proofMarker(artifact.id)}\n${url}`, artifact.id) !== null
+              ? { url }
+              : {
+                  missing:
+                    capture._tag === "NotCaptured"
+                      ? capture.reason
+                      : capture._tag === "Recording"
+                        ? "recording in progress"
+                        : "upload pending",
+                },
+        },
+      ];
     });
   });
 

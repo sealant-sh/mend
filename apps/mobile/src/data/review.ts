@@ -409,6 +409,24 @@ export interface ProofArtifactDto {
     | {
         readonly _tag: "Video";
         readonly span: { readonly fromSeq: number; readonly toSeq: number };
+        readonly chapters?: ReadonlyArray<{
+          readonly atMs: number;
+          readonly label: string;
+          readonly stepId?: string;
+        }>;
+      }
+    | {
+        readonly _tag: "RunLog";
+        readonly command: string;
+        readonly environment: string | null;
+        readonly exitCode: number;
+        readonly durationMs: number;
+        readonly steps: ReadonlyArray<{
+          readonly label: string;
+          readonly status: "ok" | "fail" | "skip";
+          readonly durationMs: number;
+          readonly output?: string;
+        }>;
       }
     | { readonly _tag: "NotCaptured"; readonly reason: string };
   readonly launch: string | null;
