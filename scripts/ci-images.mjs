@@ -62,17 +62,17 @@ export const CI_IMAGES = {
   },
   // The Dockerfile's base, which the server build, store-image-git and the bundle tests run.
   "node:26-bookworm-slim": {
-    digest: "sha256:5df79989ed685e09f0a98019db4cebfb22fb9df1a53c0161664a011f7ff6b0f1",
+    digest: "sha256:f17bfa4486587c0d959128f65173bdf7f93bec87814d18c01e9dfd45c8f6d748",
     official: true,
   },
   // The workspace base vscode-e2e's fresh-worktree session builds from.
   "node:26-bookworm": {
-    digest: "sha256:b7087bc4d973034b30854b378ba107f9fab622b47514cb7e2592e41b8bab8d49",
+    digest: "sha256:004bcd5f996f4775dd5b51b28043caed30a246c4f4f4037dd4b4de32187220d4",
     official: true,
   },
   // docker-suites' mounted rollback workspace.
   "node:26-trixie": {
-    digest: "sha256:e18c3ccdf7d71619990b0e85639f506e2028a95410999cab24cc373cbd10e0ac",
+    digest: "sha256:70abf790b2a5d932cc4533b4cfedf86934c15d174271d089eb6aadfda9abaa92",
     official: true,
   },
   // vscode-e2e's outer machine.
