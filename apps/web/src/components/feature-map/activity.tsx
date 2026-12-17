@@ -18,12 +18,14 @@ import { bugDate, bugState, date, isOpen, shortId, type Progress } from "./model
 
 export function RecordLine({
   title,
+  subtitle,
   kind,
   state,
   open,
   at,
 }: {
   title: string;
+  subtitle?: string | undefined;
   kind: "bug" | "change";
   state: string;
   open: () => void;
@@ -39,6 +41,7 @@ export function RecordLine({
       <Icon className="size-4 shrink-0 text-muted-foreground" />
       <span className="grid min-w-0 flex-1">
         <span className="break-words font-medium">{title}</span>
+        {subtitle && <span className="truncate text-meta text-muted-foreground">{subtitle}</span>}
         {at && <span className="text-meta text-muted-foreground">{date(at)}</span>}
       </span>
       <span className="w-28 shrink-0 text-right text-meta text-muted-foreground">{state}</span>

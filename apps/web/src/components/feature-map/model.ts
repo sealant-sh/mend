@@ -1,6 +1,18 @@
-import { progress as sharedProgress } from "@mend/domain/feature-map-model";
-import type { FeatureMap, MapFeature, MapStep, MapAssignment } from "@mend/domain/workbench";
+import {
+  extractExternalIssues,
+  mergeExternalIssues,
+  progress as sharedProgress,
+} from "@mend/domain/feature-map-model";
+import type {
+  ExternalIssue,
+  FeatureMap,
+  MapChange,
+  MapFeature,
+  MapStep,
+  MapAssignment,
+} from "@mend/domain/workbench";
 
+import type { ProjectDetailDto } from "#/lib/api";
 import type { ProjectSessionRow } from "#/lib/project-sessions";
 
 export const uid = () => crypto.randomUUID();
@@ -150,16 +162,65 @@ export {
   createsCycle,
   date,
   deletePlan,
+  extractExternalIssues,
+  featureKind,
+  featureRuntimeLabel,
+  featureSpecs,
   featureSummary,
   featureWorkContext,
   isOpen,
+  mergeExternalIssues,
   reconcile,
   rowsFor,
   shortId,
   slotsFor,
   sortChanges,
+  touchedFeatureFiles,
   type FeatureWorkContext,
+  type TouchedScope,
 } from "@mend/domain/feature-map-model";
 
 export const progress = sharedProgress<ProjectSessionRow>;
 export type Progress = ReturnType<typeof progress>;
+
+/** Collect manual + auto-extracted Linear/GitHub issues for a single change. */
+export function issuesForChange(
+  change: MapChange,
+  linked: readonly ProjectSessionRow[],
+  detail: ProjectDetailDto,
+): readonly ExternalIssue[] {
+  const worktreeIds = new Set<string>([
+    ...(change.worktree ? [change.worktree] : []),
+    ...linked.map((r) => r.worktreeId),
+  ]);
+  const annotations = detail.worktreeAnnotations.filter((a) => worktreeIds.has(a.worktreeId));
+  const prNumbers = new Set<number>(
+    annotations.flatMap((a) => (a.pullRequest ? [a.pullRequest.number] : [])),
+  );
+  const texts: string[] = [
+    change.title,
+    change.goal,
+    ...linked.flatMap((r) => [r.title, r.worktree]),
+    ...annotations.flatMap((a) =>
+      a.pullRequest ? [a.pullRequest.title, a.pullRequest.url].filter((v): v is string => !!v) : [],
+    ),
+  ];
+  const extracted = extractExternalIssues(texts, {
+    originUrl: detail.project.originUrl,
+    excludeGithubNumbers: prNumbers,
+  });
+  return mergeExternalIssues(change.externalIssues, extracted);
+}
+
+/** Collect manual + auto-extracted Linear/GitHub issues across a feature and its linked changes. */
+export function issuesForFeature(
+  feature: MapFeature,
+  changes: readonly Progress[],
+  detail: ProjectDetailDto,
+): readonly ExternalIssue[] {
+  const changeIssues = changes.flatMap((p) => issuesForChange(p.change, p.linked, detail));
+  const descIssues = extractExternalIssues([feature.description], {
+    originUrl: detail.project.originUrl,
+  });
+  return mergeExternalIssues(feature.externalIssues, [...changeIssues, ...descIssues]);
+}

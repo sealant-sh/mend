@@ -22,10 +22,15 @@ import {
   bugState,
   createsCycle,
   contextualFeaturePrompts,
+  extractExternalIssues,
+  featureRuntimeLabel,
+  featureSpecs,
   featureSummary,
   featureWorkContext,
+  mergeExternalIssues,
   reconcile,
   suggestedLinks,
+  touchedFeatureFiles,
   makeFeature,
   progress,
   slotsFor,
@@ -493,5 +498,86 @@ describe("feature map follow-up", () => {
     expect(prompts).toHaveLength(3);
     expect(prompts[0]).toMatch(/live check/i);
     expect(prompts[1]).toMatch(/B1/);
+  });
+  it("extracts and merges Linear/GitHub issues while skipping technical prefixes and linked PR numbers", () => {
+    const extracted = extractExternalIssues(
+      [
+        "Align end dates with client timezone (SLNT-412, fixes #88, see #1492, UTF-8 SHA-256)",
+        "https://linear.app/sealant/issue/SLNT-412/align-dates",
+        "https://github.com/sealant-sh/mend/issues/91",
+      ],
+      {
+        originUrl: "git@github.com:sealant-sh/mend.git",
+        excludeGithubNumbers: new Set([1492]),
+      },
+    );
+    expect(extracted).toEqual([
+      {
+        source: "linear",
+        key: "SLNT-412",
+        url: "https://linear.app/sealant/issue/SLNT-412/align-dates",
+      },
+      {
+        source: "github",
+        key: "#88",
+        url: "https://github.com/sealant-sh/mend/issues/88",
+      },
+      {
+        source: "github",
+        key: "#91",
+        url: "https://github.com/sealant-sh/mend/issues/91",
+      },
+    ]);
+    const merged = mergeExternalIssues(
+      [{ source: "linear", key: "SLNT-412", title: "Align campaign dates", state: "In Review" }],
+      extracted,
+    );
+    expect(merged[0]).toEqual({
+      source: "linear",
+      key: "SLNT-412",
+      title: "Align campaign dates",
+      url: "https://linear.app/sealant/issue/SLNT-412/align-dates",
+      state: "In Review",
+    });
+  });
+  it("merges specs, resolves runtime labels, and computes touched-file scope", () => {
+    const feat = {
+      ...makeFeature("Collect Google Ads metrics", null),
+      specs: [{ title: "Manual spec", path: "docs/specs/ads.md" }],
+      evidence: {
+        files: ["services/ads-metrics/worker.ts", "services/ads-metrics/client/"],
+        routes: [],
+        services: ["ads-metrics"],
+        verify: "Run fixture replay.",
+        specs: [
+          { title: "Duplicate spec", path: "docs/specs/ads.md" },
+          { title: "Quota ADR", path: "docs/adr/0012-quota.md" },
+        ],
+        kind: "worker" as const,
+        runtimeNote: "Hourly worker",
+        commit: "a".repeat(40),
+        session: uid(),
+      },
+    };
+    expect(featureSpecs(feat)).toEqual([
+      { title: "Manual spec", path: "docs/specs/ads.md" },
+      { title: "Quota ADR", path: "docs/adr/0012-quota.md" },
+    ]);
+    expect(featureRuntimeLabel(feat)).toBe("Hourly worker");
+    expect(featureRuntimeLabel({ ...makeFeature("CLI", null), kind: "cli" })).toBe("CLI");
+    expect(featureRuntimeLabel({ ...makeFeature("Web", null), kind: "ui" })).toBeNull();
+    const scope = touchedFeatureFiles(
+      [
+        "services/ads-metrics/worker.ts",
+        "services/ads-metrics/client/retry.ts",
+        "packages/shared/util.ts",
+      ],
+      feat.evidence.files,
+    );
+    expect(scope).toEqual({
+      matched: ["services/ads-metrics/worker.ts", "services/ads-metrics/client/retry.ts"],
+      others: ["packages/shared/util.ts"],
+      summary: "Touching worker.ts, retry.ts (+1 other file)",
+    });
   });
 });

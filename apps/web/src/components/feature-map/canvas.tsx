@@ -14,9 +14,17 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 
+import type { ProjectDetailDto } from "#/lib/api";
 import type { ProjectSessionRow } from "#/lib/project-sessions";
 
-import { featureWorkContext, isOpen, shortId, suggestedLinks, type Progress } from "./model.ts";
+import {
+  featureWorkContext,
+  isOpen,
+  issuesForFeature,
+  shortId,
+  suggestedLinks,
+  type Progress,
+} from "./model.ts";
 import { QuickPeekCard } from "./quick-peek.tsx";
 
 export interface CanvasView {
@@ -44,6 +52,7 @@ function zoom(v: CanvasView, factor: number, x: number, y: number): CanvasView {
 interface Props {
   map: FeatureMap;
   snapshot: FeatureMapSnapshot;
+  detail: ProjectDetailDto;
   peeked: MapFeature | undefined;
   defaultBranch: string;
   repoNamesById: ReadonlyMap<string, string>;
@@ -68,6 +77,7 @@ interface Props {
 export function Canvas({
   map,
   snapshot,
+  detail,
   peeked,
   defaultBranch,
   repoNamesById,
@@ -121,14 +131,29 @@ export function Canvas({
       (f) => [f.id, map.bugs.filter((b) => b.features.includes(f.id) && isOpen(b)).length] as const,
     ),
   );
+  const externalIssuesByFeature = new Map(
+    map.features.map(
+      (f) =>
+        [
+          f.id,
+          issuesForFeature(
+            f,
+            changes.filter((p) => p.change.features.includes(f.id)),
+            detail,
+          ),
+        ] as const,
+    ),
+  );
 
   function hasMetaLine(f: MapFeature): boolean {
     const work = workByFeature.get(f.id);
     const bugs = openBugsByFeature.get(f.id) ?? 0;
+    const ext = externalIssuesByFeature.get(f.id)?.length ?? 0;
     return !!(
       f.archived ||
       f.repositories?.length ||
       bugs > 0 ||
+      ext > 0 ||
       work?.activeChanges.length ||
       work?.upstreamActive.length ||
       work?.waitingDownstream.length ||
@@ -424,6 +449,7 @@ export function Canvas({
                   <div className="grid gap-2">
                     {items.map(({ feature: f }) => {
                       const count = openBugsByFeature.get(f.id) ?? 0;
+                      const extIssues = externalIssuesByFeature.get(f.id) ?? [];
                       const work = workByFeature.get(f.id);
                       const primaryChange =
                         work?.activeChanges[0] ??
@@ -493,6 +519,9 @@ export function Canvas({
                                         <BugIcon className="size-3" />
                                         {count}
                                       </span>
+                                    )}
+                                    {extIssues.length > 0 && (
+                                      <span className="font-mono">{extIssues[0]?.key}</span>
                                     )}
                                     {work && work.waitingDownstream.length > 0 && (
                                       <span>Blocks {work.waitingDownstream.length}</span>
@@ -602,6 +631,7 @@ export function Canvas({
             snapshot={snapshot}
             feature={peeked}
             changes={changes}
+            externalIssues={externalIssuesByFeature.get(peeked.id)}
             sessions={sessions}
             defaultBranch={defaultBranch}
             repoNames={(peeked.repositories ?? [])

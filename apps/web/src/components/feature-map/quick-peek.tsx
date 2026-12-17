@@ -1,5 +1,6 @@
 import {
   checkContextIssue,
+  type ExternalIssue,
   type FeatureMap,
   type FeatureMapSnapshot,
   type MapFeature,
@@ -14,6 +15,8 @@ import { QuickPeekCheckStrip } from "./evidence.tsx";
 import {
   bugState,
   date,
+  featureRuntimeLabel,
+  featureSpecs,
   featureSummary,
   featureWorkContext,
   isOpen,
@@ -27,6 +30,7 @@ interface Props {
   snapshot: FeatureMapSnapshot;
   feature: MapFeature;
   changes: readonly Progress[];
+  externalIssues?: readonly ExternalIssue[] | undefined;
   sessions: readonly ProjectSessionRow[];
   defaultBranch: string;
   repoNames: readonly string[];
@@ -38,11 +42,14 @@ interface Props {
   onPeek: (id: string) => void;
 }
 
+const NO_EXTERNAL_ISSUES: readonly ExternalIssue[] = [];
+
 export function QuickPeekCard({
   map,
   snapshot,
   feature,
   changes,
+  externalIssues = NO_EXTERNAL_ISSUES,
   sessions,
   defaultBranch,
   repoNames,
@@ -67,8 +74,12 @@ export function QuickPeekCard({
   const checkIssue = lastCheck ? checkContextIssue(lastCheck, snapshot.context, map.bugs) : null;
   const requires = map.features.filter((f) => !f.archived && feature.requires.includes(f.id));
   const services = feature.evidence?.services ?? [];
+  const runtimeLabel = featureRuntimeLabel(feature);
+  const specs = featureSpecs(feature);
   const primaryActive = work.activeChanges[0] ?? linked[0];
   const primaryBug = openBugs[0];
+  const primaryExternal = externalIssues[0];
+  const totalIssues = openBugs.length + externalIssues.length;
   const primaryUpstream = work.upstreamActive[0];
   const primaryBlocker = work.blockedBy[0];
 
@@ -165,8 +176,25 @@ export function QuickPeekCard({
                   onClick={() => onOpenBug(primaryBug.id)}
                 >
                   {shortId(map, primaryBug)} · {bugState(primaryBug, changes)}
-                  {openBugs.length > 1 ? ` (+${openBugs.length - 1})` : ""}
+                  {totalIssues > 1 ? ` (+${totalIssues - 1})` : ""}
                 </button>
+              ) : primaryExternal ? (
+                primaryExternal.url ? (
+                  <a
+                    href={primaryExternal.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-info hover:underline"
+                  >
+                    {primaryExternal.key}
+                    {externalIssues.length > 1 ? ` (+${externalIssues.length - 1})` : ""}
+                  </a>
+                ) : (
+                  <span className="text-foreground-2">
+                    {primaryExternal.key}
+                    {externalIssues.length > 1 ? ` (+${externalIssues.length - 1})` : ""}
+                  </span>
+                )
               ) : (
                 <span className="text-muted-foreground">No open bugs</span>
               )}
@@ -186,13 +214,27 @@ export function QuickPeekCard({
             </dd>
           </div>
 
-          {(services.length > 0 || repoNames.length > 0) && (
+          {(runtimeLabel || services.length > 0 || repoNames.length > 0) && (
             <div className="flex items-baseline justify-between gap-3 py-2">
               <dt className="shrink-0 text-muted-foreground">
-                {services.length > 0 ? "Services" : "Repositories"}
+                {runtimeLabel ? "Runtime" : services.length > 0 ? "Services" : "Repositories"}
               </dt>
               <dd className="min-w-0 truncate font-mono text-2xs text-foreground-2">
-                {services.length > 0 ? services.join(", ") : repoNames.join(", ")}
+                {runtimeLabel
+                  ? [runtimeLabel, ...services].join(" · ")
+                  : services.length > 0
+                    ? services.join(", ")
+                    : repoNames.join(", ")}
+              </dd>
+            </div>
+          )}
+
+          {specs.length > 0 && (
+            <div className="flex items-baseline justify-between gap-3 py-2">
+              <dt className="shrink-0 text-muted-foreground">Spec</dt>
+              <dd className="min-w-0 truncate text-right text-foreground-2">
+                {specs[0]?.title}
+                {specs.length > 1 ? ` (+${specs.length - 1})` : ""}
               </dd>
             </div>
           )}
