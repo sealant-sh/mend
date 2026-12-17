@@ -5,6 +5,7 @@ import {
 } from "@mend/domain/feature-map-model";
 import type {
   ExternalIssue,
+  FeatureArchitecture,
   FeatureMap,
   MapChange,
   MapFeature,
@@ -223,4 +224,19 @@ export function issuesForFeature(
     originUrl: detail.project.originUrl,
   });
   return mergeExternalIssues(feature.externalIssues, [...changeIssues, ...descIssues]);
+}
+
+/**
+ * Resolve the origin-visible commit SHA for a mapped architecture.
+ *
+ * Older scans recorded the scan worktree's local Mend checkpoint SHA (which origin never holds).
+ * When the scan session is still listed on the project, prefer its `baseSha` — the origin commit
+ * checked out for the read-only scan.
+ */
+export function resolveArchitectureCommit(
+  arch: FeatureArchitecture | null | undefined,
+  sessions: ReadonlyArray<{ readonly id: string; readonly baseSha: string }>,
+): string | undefined {
+  if (!arch) return undefined;
+  return sessions.find((s) => s.id === arch.session)?.baseSha ?? arch.commit;
 }

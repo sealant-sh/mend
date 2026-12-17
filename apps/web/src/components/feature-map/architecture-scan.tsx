@@ -19,7 +19,7 @@ import { agentLogin } from "#/lib/new-session";
 import { sessionLink } from "#/lib/session-sheet";
 import { useTRPC } from "#/lib/trpc";
 
-import { uid } from "./model.ts";
+import { resolveArchitectureCommit, uid } from "./model.ts";
 
 interface Props {
   detail: ProjectDetailDto;
@@ -53,6 +53,7 @@ export function ArchitectureScanDialog({
   const [agent, choose] = useState<"codex" | "claude">("codex");
   const session = detail.sessions.find((s) => s.id === scan?.session);
   const sessionId = scan?.session ?? undefined;
+  const previousCommit = resolveArchitectureCommit(feature.architecture, detail.sessions);
 
   const history = useQuery(
     queryOptions({
@@ -132,19 +133,24 @@ export function ArchitectureScanDialog({
   function apply() {
     if (!history.data || !sessionId) return;
     void run(async () => {
+      let commit = session?.baseSha;
       let worktreeId = session?.worktreeId;
-      if (!worktreeId) {
+      if (!commit) {
         const refreshed = await client.fetchQuery(
           trpc.projects.detail.queryOptions({ id: project.id }, { staleTime: 0 }),
         );
-        worktreeId = refreshed.sessions.find((s) => s.id === sessionId)?.worktreeId;
+        const matched = refreshed.sessions.find((s) => s.id === sessionId);
+        commit = matched?.baseSha;
+        worktreeId = matched?.worktreeId;
       }
-      if (!worktreeId) throw new Error("Could not find the scan session's worktree.");
-      const tree = await client.fetchQuery(
-        trpc.worktrees.detail.queryOptions({ id: worktreeId }, { staleTime: 0 }),
-      );
-      const commit = tree.checkpoints.at(-1)?.sha ?? tree.worktree.baseSha;
-      if (!commit) throw new Error("Could not read the commit SHA for this architecture scan.");
+      if (!commit && worktreeId) {
+        const tree = await client.fetchQuery(
+          trpc.worktrees.detail.queryOptions({ id: worktreeId }, { staleTime: 0 }),
+        );
+        commit = tree.worktree.baseSha;
+      }
+      if (!commit)
+        throw new Error("Could not read the base commit SHA for this architecture scan.");
       await persist(applyArchitecture(map, feature.id, history.data ?? "", commit), snapshot);
       close();
     });
@@ -186,13 +192,10 @@ export function ArchitectureScanDialog({
       }
     >
       <div className="grid gap-4">
-        {feature.architecture?.commit && (
+        {previousCommit && (
           <p className="text-meta text-muted-foreground">
             Previously mapped at{" "}
-            <code className="font-mono text-foreground">
-              {feature.architecture.commit.slice(0, 10)}
-            </code>
-            .
+            <code className="font-mono text-foreground">{previousCommit.slice(0, 10)}</code>.
           </p>
         )}
         {error && (
