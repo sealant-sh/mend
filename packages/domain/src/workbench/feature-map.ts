@@ -82,6 +82,108 @@ const specsList = Schema.optionalKey(Schema.Array(FeatureSpec).check(Schema.isMa
 const externalIssuesList = Schema.optionalKey(
   Schema.Array(ExternalIssue).check(Schema.isMaxLength(20)),
 );
+const nonNegInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+export const FeatureFlowStep = Schema.Struct({
+  id: name,
+  order: nonNegInt,
+  title: name,
+  subtitle: Schema.optionalKey(name),
+  file: Schema.optionalKey(name),
+  line: Schema.optionalKey(nonNegInt),
+  symbol: Schema.optionalKey(name),
+  test: Schema.optionalKey(name),
+  walkthroughAtMs: Schema.optionalKey(nonNegInt),
+});
+export type FeatureFlowStep = typeof FeatureFlowStep.Type;
+export const FeatureFlowBranch = Schema.Struct({
+  fromStepId: name,
+  condition: name,
+  title: name,
+  subtitle: Schema.optionalKey(name),
+});
+export type FeatureFlowBranch = typeof FeatureFlowBranch.Type;
+export const FeatureFlow = Schema.Struct({
+  id: name,
+  title: name,
+  entry: Schema.optionalKey(name),
+  steps: Schema.Array(FeatureFlowStep).check(Schema.isMinLength(1), Schema.isMaxLength(12)),
+  branches: Schema.optionalKey(Schema.Array(FeatureFlowBranch).check(Schema.isMaxLength(10))),
+});
+export type FeatureFlow = typeof FeatureFlow.Type;
+export const FeatureStateNode = Schema.Struct({
+  id: name,
+  label: name,
+  note: Schema.optionalKey(name),
+  terminal: Schema.optionalKey(Schema.Boolean),
+});
+export type FeatureStateNode = typeof FeatureStateNode.Type;
+export const FeatureStateTransition = Schema.Struct({
+  from: name,
+  to: name,
+  trigger: name,
+  guard: Schema.optionalKey(name),
+  file: Schema.optionalKey(name),
+  line: Schema.optionalKey(nonNegInt),
+  symbol: Schema.optionalKey(name),
+});
+export type FeatureStateTransition = typeof FeatureStateTransition.Type;
+export const FeatureStateMachine = Schema.Struct({
+  id: name,
+  title: name,
+  resourceField: Schema.optionalKey(name),
+  sourceFile: name,
+  states: Schema.Array(FeatureStateNode).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
+  transitions: Schema.Array(FeatureStateTransition).check(Schema.isMaxLength(32)),
+});
+export type FeatureStateMachine = typeof FeatureStateMachine.Type;
+export const FeatureDbColumn = Schema.Struct({
+  name,
+  type: name,
+  pk: Schema.optionalKey(Schema.Boolean),
+  fk: Schema.optionalKey(Schema.Boolean),
+  fkTarget: Schema.optionalKey(name),
+});
+export type FeatureDbColumn = typeof FeatureDbColumn.Type;
+export const FeatureDbTable = Schema.Struct({
+  name,
+  columns: Schema.Array(FeatureDbColumn).check(Schema.isMinLength(1), Schema.isMaxLength(30)),
+  indexes: Schema.optionalKey(Schema.Array(name).check(Schema.isMaxLength(12))),
+});
+export type FeatureDbTable = typeof FeatureDbTable.Type;
+export const FeatureDbQuery = Schema.Struct({
+  name,
+  file: name,
+  line: Schema.optionalKey(nonNegInt),
+  tables: Schema.Array(name).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
+  access: name,
+  indexUsed: Schema.optionalKey(name),
+  ownerFeatureId: Schema.optionalKey(id),
+});
+export type FeatureDbQuery = typeof FeatureDbQuery.Type;
+export const FeatureDbSchema = Schema.Struct({
+  engine: Schema.optionalKey(name),
+  schemaFile: name,
+  tables: Schema.Array(FeatureDbTable).check(Schema.isMinLength(1), Schema.isMaxLength(12)),
+  queries: Schema.Array(FeatureDbQuery).check(Schema.isMaxLength(24)),
+});
+export type FeatureDbSchema = typeof FeatureDbSchema.Type;
+export const FeatureArchitecture = Schema.Struct({
+  commit,
+  session: id,
+  updatedAt: timestamp,
+  flows: Schema.optionalKey(Schema.Array(FeatureFlow).check(Schema.isMaxLength(6))),
+  stateMachines: Schema.optionalKey(Schema.Array(FeatureStateMachine).check(Schema.isMaxLength(4))),
+  schema: Schema.optionalKey(FeatureDbSchema),
+});
+export type FeatureArchitecture = typeof FeatureArchitecture.Type;
+export const ArchitectureScan = Schema.Struct({
+  key: id,
+  owner: name,
+  branch: name,
+  harness: Schema.Literals(["codex", "claude"]),
+  session: Schema.NullOr(id),
+});
+export type ArchitectureScan = typeof ArchitectureScan.Type;
 export const FeatureEvidence = Schema.Struct({
   files: references.check(Schema.isMinLength(1)),
   routes: references,
@@ -97,6 +199,8 @@ const Feature = Schema.Struct({
   kind: Schema.optionalKey(FeatureKind),
   runtimeNote: Schema.optionalKey(name),
   externalIssues: externalIssuesList,
+  architecture: Schema.optionalKey(FeatureArchitecture),
+  architectureScan: Schema.optionalKey(Schema.NullOr(ArchitectureScan)),
   id,
   name,
   description: text,

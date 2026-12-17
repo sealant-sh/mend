@@ -3,6 +3,7 @@ import {
   featureHref,
   isUnstartedPlan,
   checkContextIssue,
+  overlayActiveWorkOnArchitecture,
   splitMapFiles,
   type FeatureMapSnapshot,
   type FeatureSpec,
@@ -32,6 +33,8 @@ import { useViewer } from "#/lib/use-viewer";
 
 import { Activity, RecordLine, Report } from "./activity.tsx";
 import { Answer } from "./answer.tsx";
+import { ArchitectureScanDialog } from "./architecture-scan.tsx";
+import { DatabaseSchemaTab, StateMachineTab, UserFlowsTab } from "./architecture-tabs.tsx";
 import { Attachments } from "./attachments.tsx";
 import { Canvas, INITIAL_CANVAS_VIEW, type CanvasView } from "./canvas.tsx";
 import { Discovery, SourceFiles } from "./discovery.tsx";
@@ -82,6 +85,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   const editable = detail.capabilities.manage;
   const { map } = snapshot;
   const [discovering, discover] = useState(false);
+  const [scanningArch, setScanningArch] = useState(false);
   const [editor, setEditor] = useState<{
     request: FormRequest;
     snapshot: FeatureMapSnapshot;
@@ -118,7 +122,17 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
     (f) => f.id === (location.feature ?? current?.change.features[0]),
   );
   const peeked = peekId ? map.features.find((f) => f.id === peekId) : undefined;
-  const activeTab: FeatureTab = location.tab ?? "overview";
+  const arch = feature?.architecture;
+  const hasFlows = Boolean(arch?.flows?.length);
+  const hasStateMachines = Boolean(arch?.stateMachines?.length);
+  const hasSchema = Boolean(arch?.schema);
+  const rawTab: FeatureTab = location.tab ?? "overview";
+  const activeTab: FeatureTab =
+    (rawTab === "flows" && !hasFlows) ||
+    (rawTab === "state" && !hasStateMachines) ||
+    (rawTab === "schema" && !hasSchema)
+      ? "overview"
+      : rawTab;
   const source = feature?.repositories?.length
     ? repos.find((r) => r.id === feature.repositories?.[0])
     : project;
@@ -146,6 +160,16 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
       : [];
   const changeScopes = useChangeScopes(current ? [current] : siblings, feature?.evidence?.files);
   const currentScope = current ? changeScopes.get(current.change.id) : undefined;
+  const archOverlay = overlayActiveWorkOnArchitecture(
+    arch,
+    (current ? [current] : siblings).map((p) => ({
+      changeId: p.change.id,
+      shortId: shortId(map, p.change),
+      title: p.change.title,
+      paths: changeScopes.get(p.change.id)?.paths ?? [],
+      editingNow: p.state === "Running",
+    })),
+  );
   const inDetail = !!location.feature || !!location.change || !!location.bug || !!location.history;
   const [stack, setStack] = useState<Destination[]>([]);
   const [activity, rememberActivity] = useState<Destination | undefined>(
@@ -792,8 +816,24 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                   </p>
                 )}
                 {((currentScope && currentScope.paths.length > 0) ||
+                  archOverlay.touchedParts.length > 0 ||
                   (workContext && workContext.upstreamActive.length > 0)) && (
                   <div className="grid gap-1.5 border-y py-2.5 text-meta text-muted-foreground">
+                    {archOverlay.touchedParts.length > 0 && feature && (
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span>Touching:</span>
+                        {archOverlay.touchedParts.map((part) => (
+                          <button
+                            type="button"
+                            key={`${part.tab}:${part.label}`}
+                            className="text-info hover:underline"
+                            onClick={() => go({ feature: feature.id, tab: part.tab })}
+                          >
+                            {part.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {currentScope && currentScope.paths.length > 0 && (
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span>Scope:</span>
@@ -1091,26 +1131,47 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                   <SpecStrip specs={specs} onViewSpec={setViewingSpec} />
                 </div>
 
-                {/* Full-Width Tab Strip — Overview first, no pinned right sidebar */}
+                {/* Full-Width Tab Strip — Overview first, conditional architecture tabs, no pinned right sidebar */}
                 <Tabs
                   value={activeTab}
                   onValueChange={(next) => {
-                    if (next === "overview" || next === "code")
+                    if (
+                      next === "overview" ||
+                      next === "flows" ||
+                      next === "state" ||
+                      next === "schema" ||
+                      next === "code"
+                    )
                       go({ feature: feature.id, tab: next }, true);
                   }}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b">
-                    <TabsList variant="line" className="h-tab-strip gap-4 p-0">
+                    <TabsList variant="line" className="h-tab-strip flex-wrap gap-4 p-0">
                       <TabsTrigger value="overview" className="px-0 pb-2 text-row">
                         Overview
                       </TabsTrigger>
+                      {hasFlows && (
+                        <TabsTrigger value="flows" className="px-0 pb-2 text-row">
+                          User flows
+                        </TabsTrigger>
+                      )}
+                      {hasStateMachines && (
+                        <TabsTrigger value="state" className="px-0 pb-2 text-row">
+                          State machine
+                        </TabsTrigger>
+                      )}
+                      {hasSchema && (
+                        <TabsTrigger value="schema" className="px-0 pb-2 text-row">
+                          Database schema
+                        </TabsTrigger>
+                      )}
                       <TabsTrigger value="code" className="px-0 pb-2 text-row">
                         Code and checks
                       </TabsTrigger>
                     </TabsList>
-                    {feature.evidence && (
+                    {(arch?.commit || feature.evidence?.commit) && (
                       <span className="font-mono text-2xs text-muted-foreground">
-                        From commit {feature.evidence.commit.slice(0, 10)}
+                        From commit {(arch?.commit ?? feature.evidence?.commit ?? "").slice(0, 10)}
                       </span>
                     )}
                   </div>
@@ -1300,6 +1361,42 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                     </div>
                   </TabsContent>
 
+                  {hasFlows && arch && (
+                    <TabsContent value="flows" className="grid gap-5 pt-5">
+                      <UserFlowsTab
+                        architecture={arch}
+                        overlay={archOverlay}
+                        originUrl={source?.originUrl ?? project.originUrl}
+                        onOpenChange={(changeId) => go({ feature: feature.id, change: changeId })}
+                      />
+                    </TabsContent>
+                  )}
+
+                  {hasStateMachines && arch && (
+                    <TabsContent value="state" className="grid gap-5 pt-5">
+                      <StateMachineTab
+                        architecture={arch}
+                        overlay={archOverlay}
+                        originUrl={source?.originUrl ?? project.originUrl}
+                        onOpenChange={(changeId) => go({ feature: feature.id, change: changeId })}
+                      />
+                    </TabsContent>
+                  )}
+
+                  {hasSchema && arch?.schema && (
+                    <TabsContent value="schema" className="grid gap-5 pt-5">
+                      <DatabaseSchemaTab
+                        architecture={arch}
+                        schema={arch.schema}
+                        overlay={archOverlay}
+                        features={map.features}
+                        originUrl={source?.originUrl ?? project.originUrl}
+                        onOpenChange={(changeId) => go({ feature: feature.id, change: changeId })}
+                        onOpenFeature={(featureId) => go({ feature: featureId })}
+                      />
+                    </TabsContent>
+                  )}
+
                   <TabsContent value="code" className="grid gap-5 pt-5">
                     <dl className="grid divide-y border-y">
                       <div className="grid gap-1 py-3 lg:grid-cols-[160px_1fr]">
@@ -1412,6 +1509,33 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                           </dd>
                         </div>
                       )}
+                      {editable && !feature.archived && (
+                        <div className="grid gap-1 py-3 lg:grid-cols-[160px_1fr]">
+                          <dt className="text-meta text-muted-foreground">Architecture</dt>
+                          <dd className="flex flex-wrap items-center gap-3">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => {
+                                setError("");
+                                setScanningArch(true);
+                              }}
+                            >
+                              {feature.architectureScan
+                                ? "Review architecture scan"
+                                : feature.architecture
+                                  ? "Refresh architecture"
+                                  : "Map architecture"}
+                            </Button>
+                            <span className="text-meta text-muted-foreground">
+                              {feature.architecture
+                                ? `Mapped at ${feature.architecture.commit.slice(0, 10)}`
+                                : "Derive User flows, State machine, and Database schema from code."}
+                            </span>
+                          </dd>
+                        </div>
+                      )}
                     </dl>
                   </TabsContent>
                 </Tabs>
@@ -1421,6 +1545,22 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
             )}
           </div>
         </div>
+      )}
+      {editable && scanningArch && feature && (
+        <ArchitectureScanDialog
+          detail={detail}
+          viewer={viewer.userId}
+          snapshot={snapshot}
+          feature={feature}
+          busy={busy}
+          error={error}
+          run={run}
+          persist={persist}
+          close={() => {
+            setScanningArch(false);
+            setError("");
+          }}
+        />
       )}
       {viewingSpec && (
         <SpecViewerDialog

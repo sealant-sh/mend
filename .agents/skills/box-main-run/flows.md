@@ -331,6 +331,28 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Areas:** `apps/web/src/components/feature-map/discovery.tsx`,
   `packages/domain/src/workbench/feature-discovery.ts`
 
+### adopt-project.feature-architecture
+
+- **Map:** Projects → Feature map → Feature → Code and checks → Map architecture
+- **Needs:** web, a disposable project with source code, a connected Codex login
+- **Do:** Open a feature that has not been mapped yet and confirm only Overview and Code and checks
+  appear (and an invalid `?tab=flows` falls back to Overview). Choose Map architecture in Code and
+  checks, run the read-only Codex scan, review the result and apply it. Inspect the generated User
+  flows, State machine and Database schema tabs (whichever apply) and their cited files, plus the
+  mapped commit stamp. Reload the page. On a change whose files overlap the mapped architecture,
+  follow its Touching links back to the matching tab. Choose Refresh architecture, confirm the new
+  scan names the mapped commit, then discard it and stop both scan sessions.
+- **See:** Unmapped features hide absent architecture tabs and fall back from invalid `?tab=`
+  values. Applying the scan shows the matching tabs citing real project files; they survive a
+  reload. Refresh architecture names the mapped commit. Neither scan session changes or lands
+  anything.
+- **Mode:** `agent`
+- **Cap:** 6 min
+- **Box-only:** yes
+- **Areas:** `apps/web/src/components/feature-map/architecture-tabs.tsx`,
+  `apps/web/src/components/feature-map/architecture-scan.tsx`,
+  `packages/domain/src/workbench/feature-architecture.ts`
+
 ### adopt-project.feature-links
 
 - **Map:** Projects → Feature map → Change → Edit change links
