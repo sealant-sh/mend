@@ -54,7 +54,7 @@ does in a browser.
 
 ## Build it from source
 
-You need a checkout of the repository with its toolchain: Node (the repository pins 26.4.0 in
+You need a checkout of the repository with its toolchain: Node (the repository pins 26.15.1 in
 `.node-version`) and pnpm.
 
 ```sh

@@ -50,7 +50,7 @@ import {
 // under one directory, mode 0700, outside any checkout: MEND_CHECK_VMS, default
 // ~/.local/share/mend-check-vms.
 
-const NODE_VERSION = "26.10.0";
+const NODE_VERSION = "26.15.1";
 const BASE_URL = "https://cloud-images.ubuntu.com/noble/current";
 const BASE_FILE = "noble-server-cloudimg-amd64.img";
 /** The most copies at once: each takes a loopback address 127.0.1.<n>. */
