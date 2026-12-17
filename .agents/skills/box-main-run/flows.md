@@ -397,10 +397,13 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Do:** Choose Get update. Ask which bug remains open. Select the other feature before the answer
   arrives and return. Open the cited bug and go back. Edit the report, then refresh the update. At
   390 px in dark mode hide and show the conversation. Check the project's sessions.
-- **See:** An answer that takes over ten seconds with telemetry on still arrives. The answer names
-  the linked bug and opens its report. The second feature never shows the first one's messages. The
-  old summary is marked outdated after the edit. Refresh preserves the conversation. The phone needs
-  no sideways scrolling. No session or change starts.
+- **See:** An answer that takes over ten seconds with telemetry on still arrives: Codex decides how
+  long an answer takes and the Do line cannot slow it, so read this part only when one does, and
+  write `differs · no answer took over ten seconds (<n> s and <m> s)` when none did; that is not a
+  failure (17 Dec: 5.8 s and 7.8 s). The answer names the linked bug and opens its report. The
+  second feature never shows the first one's messages. The old summary is marked outdated after the
+  edit. Refresh preserves the conversation. The phone needs no sideways scrolling. No session or
+  change starts.
 - **Mode:** `agent`
 - **Cap:** 4 min
 - **Box-only:** yes
@@ -2706,6 +2709,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `workspace-install-then-remove-refused`. The cleanup line says whether the server removed and
   purged the project.
 - **Mode:** `scripted` (recipes/project-workspace.mjs)
+- **Cap:** 25 min (since #2194 its recipe waits out the server's purge hold, about 10, before it
+  purges its project; on 17 Dec Sol stopped it at the default 10 inside that wait; SLNT-1729)
 - **Box-only:** no
 - **Areas:** `apps/web/src/components/settings/project-workspace-page.tsx`,
   `apps/web/src/routes/_inbox.projects.$projectId_.settings.workspace.tsx`,
@@ -3590,15 +3595,18 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `<copy>`: a header with `<project> / <branch>` and **Open in Mend**, **Change** `+N` with
   `bb-proof.txt` and its `+ hello from bb` line, **Land in Mend**, and **Preview** with the
   session's Services or "This session has no Services yet". bb's page receives `mend:embed-ready`
-  from `<copy>`'s origin, and none of the frame's requests to `<copy>` carry a `Cookie`. The reload
-  reads "The view ended. Opening it again…" and shows the page again with no click. **Open in Mend**
-  opens a new tab for `<copy>/sessions/<id>` (the frame's own link names that address). bb's browser
-  holds no Mend sign-in, so that tab lands on Mend's sign-in page,
-  `<copy>/login#next=%2Fsessions%2F<id>`, which goes on to the session once someone signs in: that
-  address is what the tab reads, and it is not a failure (16 Dec, and Opus's look on 12 Dec). The
-  plugin's Agent setting offers Mend's default, Claude Code, Codex and Antigravity only. The tab
-  frames nothing when `M` reaches the server at another address than its `APP_URL`: on a copy both
-  are `http://127.0.1.<n>:3105`.
+  from `<copy>`'s origin: a `message` event whose `data` is that plain string, not an object with a
+  `type`, heard by the window that holds the Mend iframe. Listen as `embed-frame.mjs`'s
+  `heardFromMend` does: `event.origin` is `<copy>`'s origin and `event.data` is exactly
+  `"mend:embed-ready"` (17 Dec: a watcher that read `event.data.type` heard nothing), and none of
+  the frame's requests to `<copy>` carry a `Cookie`. The reload reads "The view ended. Opening it
+  again…" and shows the page again with no click. **Open in Mend** opens a new tab for
+  `<copy>/sessions/<id>` (the frame's own link names that address). bb's browser holds no Mend
+  sign-in, so that tab lands on Mend's sign-in page, `<copy>/login#next=%2Fsessions%2F<id>`, which
+  goes on to the session once someone signs in: that address is what the tab reads, and it is not a
+  failure (16 Dec, and Opus's look on 12 Dec). The plugin's Agent setting offers Mend's default,
+  Claude Code, Codex and Antigravity only. The tab frames nothing when `M` reaches the server at
+  another address than its `APP_URL`: on a copy both are `http://127.0.1.<n>:3105`.
 - **Mode:** `agent`
 - **Cap:** 25 min (on 12 Dec Sol stopped at 11, before the Mend tab, not knowing its cap)
 - **Box-only:** `real-agent-turn`
