@@ -1,7 +1,12 @@
 import {
+  applyArchitecture,
+  architecturePrompt,
   checkContextIssue,
   emptyFeatureMap,
   FeatureMap,
+  overlayActiveWorkOnArchitecture,
+  reviewArchitecture,
+  transitionOverlayKey,
   type MapBug,
   type MapChange,
 } from "@mend/domain/workbench";
@@ -579,5 +584,136 @@ describe("feature map follow-up", () => {
       others: ["packages/shared/util.ts"],
       summary: "Touching worker.ts, retry.ts (+1 other file)",
     });
+  });
+  it("validates, applies and overlays active work onto code-derived architecture", () => {
+    const scanSession = uid();
+    const feat = {
+      ...makeFeature("Browse and export campaigns", null),
+      architectureScan: {
+        key: uid(),
+        owner: "u1",
+        branch: "main",
+        harness: "codex" as const,
+        session: scanSession,
+      },
+    };
+    const reply = JSON.stringify({
+      flows: [
+        {
+          id: "main",
+          title: "Filter and export campaigns",
+          entry: "/campaigns",
+          steps: [
+            {
+              id: "filter",
+              order: 1,
+              title: "Filter status and dates",
+              file: "apps/web/src/routes/campaigns.tsx",
+              line: 42,
+              symbol: "filterCampaigns",
+              walkthroughAtMs: 9000,
+            },
+          ],
+          branches: [
+            { fromStepId: "filter", condition: "No matches", title: "Empty state with Clear" },
+          ],
+        },
+      ],
+      stateMachines: [
+        {
+          id: "lifecycle",
+          title: "Campaign lifecycle",
+          resourceField: "campaigns.status",
+          sourceFile: "apps/api/src/campaigns/status.ts",
+          states: [
+            { id: "active", label: "Active" },
+            { id: "completed", label: "Completed", terminal: true },
+          ],
+          transitions: [
+            {
+              from: "active",
+              to: "completed",
+              trigger: "End date passes",
+              file: "apps/api/src/campaigns/status.ts",
+              line: 28,
+            },
+          ],
+        },
+      ],
+      schema: {
+        engine: "Postgres",
+        schemaFile: "prisma/schema.prisma",
+        tables: [
+          {
+            name: "campaigns",
+            columns: [
+              { name: "id", type: "uuid", pk: true },
+              { name: "status", type: "text" },
+            ],
+            indexes: ["idx_campaigns_status"],
+          },
+        ],
+        queries: [
+          {
+            name: "getAllOpps",
+            file: "apps/api/src/campaigns/queries.ts",
+            line: 14,
+            tables: ["campaigns"],
+            access: "Reads",
+            indexUsed: "idx_campaigns_status",
+          },
+        ],
+      },
+    });
+    const reviewed = reviewArchitecture(reply);
+    expect(reviewed.report?.flows).toHaveLength(1);
+    const commit = "b".repeat(40);
+    const updated = applyArchitecture(
+      { ...emptyFeatureMap, features: [feat] },
+      feat.id,
+      reply,
+      commit,
+    );
+    const arch = updated.features[0]?.architecture;
+    expect(arch?.commit).toBe(commit);
+    expect(updated.features[0]?.architectureScan).toBeNull();
+    const overlay = overlayActiveWorkOnArchitecture(arch, [
+      {
+        changeId: fix.id,
+        shortId: "C15",
+        title: "Fix date filter",
+        paths: [
+          "apps/web/src/routes/campaigns.tsx",
+          "apps/api/src/campaigns/status.ts",
+          "apps/api/src/campaigns/queries.ts",
+        ],
+        editingNow: true,
+      },
+    ]);
+    expect(overlay.stepBadges.get("main:filter")?.[0]?.shortId).toBe("C15");
+    expect(
+      overlay.transitionBadges.get(
+        transitionOverlayKey("lifecycle", "active", "completed", "End date passes"),
+      )?.[0]?.editingNow,
+    ).toBe(true);
+    expect(overlay.tableBadges.get("campaigns")?.[0]?.shortId).toBe("C15");
+    expect(overlay.touchedParts.map((p) => p.tab)).toEqual(["flows", "state", "schema"]);
+    // Refresh prompt includes the previously mapped commit and reviewArchitecture strips null keys.
+    const refreshPrompt = architecturePrompt(updated, updated.features[0]!);
+    expect(refreshPrompt).toContain(commit);
+    const nullableReply = JSON.stringify({
+      flows: [
+        {
+          id: "main",
+          title: "Flow",
+          entry: null,
+          steps: [{ id: "s1", order: 1, title: "Open", line: null, symbol: null }],
+        },
+      ],
+      stateMachines: null,
+      schema: null,
+    });
+    expect(reviewArchitecture(nullableReply).report?.flows).toHaveLength(1);
+    expect(reviewArchitecture(nullableReply).report?.schema).toBeUndefined();
   });
 });
