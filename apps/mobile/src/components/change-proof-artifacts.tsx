@@ -104,7 +104,9 @@ function ProofMedia({
           ? "Recording…"
           : capture._tag === "NotCaptured"
             ? `Not captured · ${capture.reason}`
-            : "Media unavailable"}
+            : capture._tag === "RunLog"
+              ? `Run log · ${capture.steps.filter((s) => s.status === "ok").length}/${capture.steps.length} passed · $ ${capture.command}`
+              : "Media unavailable"}
       </MonoText>
     );
   const source = proofMediaSource(machine.connection, view.mediaPath);

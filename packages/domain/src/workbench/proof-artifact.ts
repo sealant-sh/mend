@@ -24,18 +24,53 @@ import { ScreenMoment, ScreenSpan } from "./screen.ts";
 export const PROOF_SCREENSHOT_TOOL = "proof_screenshot";
 export const PROOF_VIDEO_START_TOOL = "proof_video_start";
 export const PROOF_VIDEO_STOP_TOOL = "proof_video_stop";
+export const PROOF_RUN_LOG_TOOL = "proof_run_log";
 export const PROOF_MISSING_TOOL = "proof_missing";
 
 export const PROOF_LIMITS = {
   titleChars: 120,
   captionChars: 1_000,
   noteChars: 1_000,
+  commandChars: 500,
+  stepLabelChars: 240,
+  stepOutputChars: 1_000,
+  maxChapters: 20,
+  maxRunLogSteps: 40,
   /** ADR 0021 D7: a video runs under about a minute; Mend ends it here. */
   videoMs: 60_000,
 } as const;
 
-export const ProofKind = Schema.Literals(["screenshot", "video"]);
+export const ProofKind = Schema.Literals(["screenshot", "video", "run-log"]);
 export type ProofKind = typeof ProofKind.Type;
+
+export const ProofVideoChapter = Schema.Struct({
+  atMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  label: Schema.String.check(Schema.isBetweenLength(1, PROOF_LIMITS.titleChars)),
+  stepId: Schema.optionalKey(
+    Schema.String.check(Schema.isBetweenLength(1, PROOF_LIMITS.titleChars)),
+  ),
+});
+export type ProofVideoChapter = typeof ProofVideoChapter.Type;
+
+export const ProofRunLogStep = Schema.Struct({
+  label: Schema.String.check(Schema.isBetweenLength(1, PROOF_LIMITS.stepLabelChars)),
+  status: Schema.Literals(["ok", "fail", "skip"]),
+  durationMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  output: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(PROOF_LIMITS.stepOutputChars))),
+});
+export type ProofRunLogStep = typeof ProofRunLogStep.Type;
+
+export const ProofRunLog = Schema.Struct({
+  command: Schema.String.check(Schema.isBetweenLength(1, PROOF_LIMITS.commandChars)),
+  environment: Schema.NullOr(Schema.String.check(Schema.isMaxLength(PROOF_LIMITS.titleChars))),
+  exitCode: Schema.Int,
+  durationMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  steps: Schema.Array(ProofRunLogStep).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(PROOF_LIMITS.maxRunLogSteps),
+  ),
+});
+export type ProofRunLog = typeof ProofRunLog.Type;
 
 /**
  * The checkpoint Mend took when capture began. `Unknown` says why it is unavailable. A screen
@@ -79,7 +114,11 @@ export const ProofCapture = Schema.Union([
     media: ProofMedia,
     durationMs: Schema.Int,
     ending: ProofVideoEnding,
+    chapters: Schema.optionalKey(
+      Schema.Array(ProofVideoChapter).check(Schema.isMaxLength(PROOF_LIMITS.maxChapters)),
+    ),
   }),
+  Schema.TaggedStruct("RunLog", ProofRunLog.fields),
   Schema.TaggedStruct("NotCaptured", { kind: ProofKind, reason: Schema.String }),
 ]);
 export type ProofCapture = typeof ProofCapture.Type;
@@ -138,6 +177,8 @@ export const proofKindOf = (capture: ProofCapture): ProofKind => {
     case "Recording":
     case "Video":
       return "video";
+    case "RunLog":
+      return "run-log";
     case "NotCaptured":
       return capture.kind;
   }
@@ -164,6 +205,12 @@ const stateLabel = (capture: ProofCapture): string | null => {
         : capture.ending === "time-limit"
           ? "ended at the time limit"
           : "interrupted";
+    case "RunLog": {
+      const ok = capture.steps.filter((s) => s.status === "ok").length;
+      return capture.exitCode === 0
+        ? `${ok}/${capture.steps.length} passed`
+        : `exit ${capture.exitCode}`;
+    }
     case "NotCaptured":
       return `not captured · ${capture.reason}`;
   }

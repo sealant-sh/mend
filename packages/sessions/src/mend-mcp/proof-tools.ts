@@ -1,7 +1,9 @@
 import {
   PROOF_MISSING_DESCRIPTION,
+  PROOF_RUN_LOG_DESCRIPTION,
   PROOF_SCREENSHOT_DESCRIPTION,
   ProofMissingParams,
+  ProofRunLogParams,
   ProofScreenshotParams,
   ProofVideoStartParams,
   ProofVideoStopParams,
@@ -10,6 +12,7 @@ import {
 } from "@mend/agent-protocol";
 import {
   PROOF_MISSING_TOOL,
+  PROOF_RUN_LOG_TOOL,
   PROOF_SCREENSHOT_TOOL,
   PROOF_VIDEO_START_TOOL,
   PROOF_VIDEO_STOP_TOOL,
@@ -82,9 +85,25 @@ export const ProofToolsLayer: Layer.Layer<never, never, ProofCaptures> = Layer.e
       }),
       annotations: Context.empty(),
       handle: asCaller((payload: unknown, caller) =>
-        Schema.decodeUnknownEffect(ProofVideoStopParams)(payload).pipe(
+        Schema.decodeUnknownEffect(ProofVideoStopParams)(payload ?? {}).pipe(
           Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
-          Effect.flatMap(() => captures.videoStop(caller)),
+          Effect.flatMap((params) => captures.videoStop(caller, params)),
+        ),
+      ),
+    });
+    yield* server.addTool({
+      tool: new McpSchema.Tool({
+        name: PROOF_RUN_LOG_TOOL,
+        title: "Record proof run log",
+        description: PROOF_RUN_LOG_DESCRIPTION,
+        inputSchema: toolJson(ProofRunLogParams),
+        annotations,
+      }),
+      annotations: Context.empty(),
+      handle: asCaller((payload: unknown, caller) =>
+        Schema.decodeUnknownEffect(ProofRunLogParams)(payload).pipe(
+          Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
+          Effect.flatMap((params) => captures.runLog(caller, params)),
         ),
       ),
     });

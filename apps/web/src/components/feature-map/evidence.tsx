@@ -3,7 +3,13 @@ import { Lump } from "@mend/ui/components/lump";
 import { Button } from "@mend/ui/components/ui/button";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ArrowUpRightIcon, ChevronRightIcon, MonitorIcon, PlayIcon } from "lucide-react";
+import {
+  ArrowUpRightIcon,
+  ChevronRightIcon,
+  MonitorIcon,
+  PlayIcon,
+  TerminalIcon,
+} from "lucide-react";
 import { useState } from "react";
 
 import { ProofArtifactDialog } from "#/components/change/change-proof-artifacts";
@@ -16,6 +22,8 @@ import { useTRPC } from "#/lib/trpc";
 import { CheckReview, type Decision } from "./check-review.tsx";
 import { checkRevisionIssue, checkTargetChanged, closingCheckRange, date } from "./model.ts";
 import { PreviewActions, ProjectPreview, type RunCheck } from "./preview.tsx";
+import { RunLogPlayer } from "./run-log-player.tsx";
+import { WalkthroughPlayer, type SeekRequest } from "./walkthrough-player.tsx";
 
 export function SessionLine({ row }: { row: ProjectSessionRow }) {
   return (
@@ -149,12 +157,14 @@ export function LiveCheckSection({
   rows,
   detail,
   check,
+  seekRequest,
   title = "Last live check",
 }: {
   sessions: readonly ProjectSessionRow[];
   rows: readonly ProjectSessionRow[];
   detail: ProjectDetailDto;
   check: RunCheck | undefined;
+  seekRequest?: SeekRequest | null | undefined;
   title?: string;
 } & ReviewProps) {
   const last = subject?.checks?.at(-1);
@@ -185,9 +195,26 @@ export function LiveCheckSection({
           review={review}
           row={target}
           check={check}
+          seekRequest={seekRequest}
           request={last}
           session={checkSession}
         />
+      ) : last?.runLog ? (
+        <div className="grid gap-3 border-t py-3">
+          <RunLogPlayer runLog={last.runLog} />
+          <div className="flex flex-wrap items-center justify-between gap-2 text-meta text-muted-foreground">
+            <span>
+              {last.review
+                ? `${last.review.verdict} · ${last.review.by} · ${date(last.review.at)}`
+                : `Recorded · ${date(last.at)}`}
+            </span>
+            {targetName && check && (
+              <Button variant="outline" size="sm" onClick={() => check()}>
+                Run live check
+              </Button>
+            )}
+          </div>
+        </div>
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t py-3 text-muted-foreground">
           <span>
@@ -265,17 +292,27 @@ export function QuickPeekCheckStrip({
   );
   if (!last && !latest) return null;
   const capture = latest?.artifact.capture;
+  const runLog = capture?._tag === "RunLog" ? capture : last?.runLog;
   const isVideo = capture?._tag === "Video" && latest?.mediaPath;
   const isImage = capture?._tag === "Screenshot" && latest?.mediaPath;
+  const videoChapters = capture?._tag === "Video" ? (capture.chapters ?? last?.chapters ?? []) : [];
+  const runLogPassed = runLog ? runLog.steps.filter((s) => s.status === "ok").length : 0;
+  const runLogOk = runLog
+    ? runLog.exitCode === 0 && runLog.steps.every((s) => s.status !== "fail")
+    : false;
   const statusLabel = pending
     ? "Checking status…"
     : staleReason
       ? "Stale"
       : last?.review?.verdict
         ? last.review.verdict
-        : latest
-          ? "Observed"
-          : "Recorded";
+        : runLog
+          ? runLogOk
+            ? `Passed · ${runLogPassed}/${runLog.steps.length} assertions`
+            : `Failed · exit ${runLog.exitCode}`
+          : latest
+            ? "Observed"
+            : "Recorded";
   return (
     <button
       type="button"
@@ -303,16 +340,26 @@ export function QuickPeekCheckStrip({
         </span>
       ) : (
         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border bg-background text-muted-foreground">
-          <MonitorIcon className="size-4" />
+          {runLog ? <TerminalIcon className="size-4" /> : <MonitorIcon className="size-4" />}
         </span>
       )}
       <span className="grid min-w-0 flex-1 gap-0.5">
         <span className="truncate font-medium">
-          {isVideo ? "Latest walkthrough" : latest ? latest.artifact.title : "Last live check"}
+          {isVideo
+            ? "Latest walkthrough"
+            : runLog
+              ? "Run log"
+              : latest
+                ? latest.artifact.title
+                : "Last live check"}
         </span>
         <span className="truncate text-meta text-muted-foreground">
           {[
             isVideo && capture._tag === "Video" ? formatDuration(capture.durationMs) : null,
+            videoChapters.length > 0
+              ? `${videoChapters.length} ${videoChapters.length === 1 ? "chapter" : "chapters"}`
+              : null,
+            runLog ? `${(runLog.durationMs / 1000).toFixed(1)}s` : null,
             statusLabel,
             last ? date(last.at) : null,
           ]
@@ -353,10 +400,18 @@ export function useCheckEvidence(
       : proofs.data.toSorted(
           (a, b) => b.artifact.observedFrom.getTime() - a.artifact.observedFrom.getTime(),
         );
-  const latest = request
-      ? items.find((item) => request.session && item.artifact.sessionId === request.session)
-      : items[0],
-    source = latest?.artifact.source;
+  const matching = request
+    ? items.filter((item) => request.session && item.artifact.sessionId === request.session)
+    : items;
+  const latest =
+    matching.find(
+      (item) =>
+        (item.artifact.capture._tag === "Video" && Boolean(item.mediaPath)) ||
+        item.artifact.capture._tag === "RunLog",
+    ) ??
+    matching.find((item) => item.artifact.capture._tag !== "NotCaptured") ??
+    matching[0];
+  const source = latest?.artifact.source;
   const checkpoint = tree.isPending || tree.isError ? undefined : tree.data.checkpoints.at(-1);
   const compare = closingCheckRange(
     request?.session,
@@ -409,12 +464,14 @@ function Observations({
   session,
   row,
   check,
+  seekRequest,
 }: {
   sessions: readonly ProjectSessionRow[];
   request: NonNullable<MapChange["checks"]>[number] | undefined;
   session: ProjectSessionRow | undefined;
   row: ProjectSessionRow;
   check: RunCheck | undefined;
+  seekRequest?: SeekRequest | null | undefined;
 } & ReviewProps) {
   const [open, setOpen] = useState("");
   const { proofs, items, latest, source, checkpoint, staleReason } = useCheckEvidence(
@@ -471,7 +528,7 @@ function Observations({
           allowPass={
             !stale &&
             !!latest &&
-            !!latest.mediaPath &&
+            (!!latest.mediaPath || capture?._tag === "RunLog") &&
             ["idle", "done"].includes(session.status.lump)
           }
         />
@@ -536,20 +593,39 @@ function Observations({
         running={!!running}
         retry={!!request && !latest}
         report={latest ? () => setOpen(latest.artifact.id) : undefined}
+        interactiveMedia={
+          capture?._tag === "RunLog" ||
+          Boolean(request?.runLog) ||
+          Boolean(latest?.mediaPath && capture?._tag === "Video")
+        }
       >
-        {latest?.mediaPath ? (
+        {capture?._tag === "RunLog" ? (
+          <RunLogPlayer runLog={capture} className="w-full text-left" />
+        ) : request?.runLog ? (
+          <RunLogPlayer runLog={request.runLog} className="w-full text-left" />
+        ) : latest?.mediaPath ? (
           capture?._tag === "Video" ? (
-            <video
-              controls
-              playsInline
-              preload="metadata"
-              aria-label={latest.artifact.title}
-              src={`${latest.mediaPath}#t=0.001`}
-              className="max-h-64 w-full bg-background object-contain"
-            >
-              {/* A screen capture has no speech to caption. */}
-              <track kind="captions" />
-            </video>
+            (capture.chapters ?? request?.chapters ?? []).length > 0 ? (
+              <WalkthroughPlayer
+                src={`${latest.mediaPath}#t=0.001`}
+                title={latest.artifact.title}
+                durationMs={capture.durationMs}
+                chapters={capture.chapters ?? request?.chapters}
+                seekRequest={seekRequest}
+                className="w-full text-left"
+              />
+            ) : (
+              <video
+                controls
+                playsInline
+                preload="metadata"
+                aria-label={latest.artifact.title}
+                src={`${latest.mediaPath}#t=0.001`}
+                className="max-h-72 w-full rounded-lg border bg-background object-contain"
+              >
+                <track kind="captions" />
+              </video>
+            )
           ) : (
             <button
               type="button"

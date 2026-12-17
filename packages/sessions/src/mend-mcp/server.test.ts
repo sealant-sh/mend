@@ -126,6 +126,7 @@ describe("Mend's MCP server", () => {
           { name: "proof_screenshot" },
           { name: "proof_video_start" },
           { name: "proof_video_stop" },
+          { name: "proof_run_log" },
           { name: "proof_missing" },
           ...["skills", "search", "describe", "call", "execute", "resume"].map((name) => ({
             name: `executor_${name}`,

@@ -455,9 +455,16 @@ describe("proof tools on the screen-enabled MCP server", () => {
             content: [{ type: "text", text: JSON.stringify(reference) }],
           });
         }),
-      videoStop: (who) =>
+      videoStop: (who, params) =>
         Effect.sync(() => {
-          seen.push({ who });
+          seen.push({ who, ...(params?.chapters ? { params } : {}) });
+          return new McpSchema.CallToolResult({
+            content: [{ type: "text", text: JSON.stringify(reference) }],
+          });
+        }),
+      runLog: (who, params) =>
+        Effect.sync(() => {
+          seen.push({ who, params });
           return new McpSchema.CallToolResult({
             content: [{ type: "text", text: JSON.stringify(reference) }],
           });

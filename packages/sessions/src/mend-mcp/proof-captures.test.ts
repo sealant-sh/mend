@@ -652,4 +652,58 @@ describe("proof videos on the session's screen", () => {
       }),
     );
   });
+
+  it("persists chapters supplied to videoStop even when onFinished settles the video first", async () => {
+    const world = fixture();
+    const chapters = [
+      { atMs: 0, label: "Browse campaigns", stepId: "step-browse" },
+      { atMs: 1_200, label: "Filter active", stepId: "step-filter" },
+    ];
+    await run(world, (captures) =>
+      Effect.gen(function* () {
+        yield* captures.videoStart(caller, videoParams);
+        const stopped = yield* captures.videoStop(stopCaller, { chapters });
+        yield* world.settled;
+        expect(stopped.isError).not.toBe(true);
+        const stored = [...world.artifacts.values()][0];
+        expect(stored?.capture).toMatchObject({
+          _tag: "Video",
+          ending: "stopped",
+          chapters,
+        });
+      }),
+    );
+  });
+
+  it("records a terminal run log artifact and replays on retry", async () => {
+    const world = fixture();
+    const runLogParams = {
+      title: "Hourly billing sync",
+      caption: "3/3 assertions passed",
+      command: "node verify-worker.mjs",
+      environment: "dev",
+      exitCode: 0,
+      durationMs: 420,
+      steps: [
+        { label: "Sync batch", status: "ok" as const, durationMs: 210, output: "synced 12 rows" },
+        { label: "Idempotency check", status: "ok" as const, durationMs: 210 },
+      ],
+    };
+    await run(world, (captures) =>
+      Effect.gen(function* () {
+        const first = yield* captures.runLog({ ...caller, callKey: "run-log-1" }, runLogParams);
+        const retry = yield* captures.runLog({ ...caller, callKey: "run-log-1" }, runLogParams);
+        expect(first.isError).not.toBe(true);
+        expect(retry).toEqual(first);
+        expect(world.artifacts.size).toBe(1);
+        expect([...world.artifacts.values()][0]?.capture).toMatchObject({
+          _tag: "RunLog",
+          command: "node verify-worker.mjs",
+          exitCode: 0,
+          durationMs: 420,
+          steps: runLogParams.steps,
+        });
+      }),
+    );
+  });
 });

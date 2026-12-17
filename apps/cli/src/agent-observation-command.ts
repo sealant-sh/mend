@@ -244,7 +244,16 @@ const proofView = ({ artifact, label }: Proof) => {
           }
         : capture._tag === "Recording"
           ? { kind: "video", state: "recording" }
-          : { kind: capture.kind, state: "not-captured", reason: capture.reason },
+          : capture._tag === "RunLog"
+            ? {
+                kind: "run-log",
+                state: "stored",
+                command: capture.command,
+                exitCode: capture.exitCode,
+                durationMs: capture.durationMs,
+                steps: capture.steps.length,
+              }
+            : { kind: capture.kind, state: "not-captured", reason: capture.reason },
   };
 };
 
