@@ -20,7 +20,7 @@ import { useMinute } from "#/lib/use-inbox";
 
 import type { Destination } from "./editor.tsx";
 import { useCheckEvidence } from "./evidence.tsx";
-import { date, type Progress } from "./model.ts";
+import { contextualFeaturePrompts, date, isOpen, type Progress } from "./model.ts";
 import {
   featureRecords,
   lastReply,
@@ -67,6 +67,7 @@ type Props = {
   rows: readonly ProjectSessionRow[];
   threads: ReturnType<typeof useFeatureThreads>;
   go: (to: Destination) => void;
+  bare?: boolean;
 };
 
 function useRecords({ snapshot, detail, feature, linked, sessions, rows }: Props) {
@@ -109,7 +110,7 @@ function useRecords({ snapshot, detail, feature, linked, sessions, rows }: Props
         }
       : undefined,
   );
-  return { records, pending };
+  return { records, pending, staleCheck: !!staleReason };
 }
 
 function MessageBody({
@@ -121,64 +122,74 @@ function MessageBody({
   go: Props["go"];
   feature: string;
 }) {
+  const citations = message.citations.filter((c) => c.target.kind !== "feature");
   return (
-    <div aria-live="polite" className="grid min-w-0 gap-1">
-      <p className="max-w-prose whitespace-pre-wrap wrap-anywhere">{message.text}</p>
-      <div className="flex flex-wrap gap-x-4 text-meta text-info">
-        {message.citations.map(({ target, label }) => {
-          const citationKey = JSON.stringify([target, label]);
-          const style =
-            "inline-flex min-h-11 max-w-full items-center text-left wrap-anywhere hover:underline md:min-h-6";
-          if (target.kind === "pr")
+    <div aria-live="polite" className="grid min-w-0 gap-1.5">
+      <p className="whitespace-pre-wrap wrap-anywhere text-prose">{message.text}</p>
+      {citations.length > 0 && (
+        <div className="flex flex-wrap gap-x-4 text-meta text-info">
+          {citations.map(({ target, label }) => {
+            const citationKey = JSON.stringify([target, label]);
+            const style =
+              "inline-flex min-h-11 max-w-full items-center text-left wrap-anywhere hover:underline md:min-h-6";
+            if (target.kind === "pr")
+              return (
+                <a
+                  className={style}
+                  key={citationKey}
+                  href={target.url}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {label}
+                </a>
+              );
+            if (target.kind === "session")
+              return (
+                <Link
+                  key={citationKey}
+                  className={style}
+                  {...sessionLink(target.id)}
+                  target="_blank"
+                >
+                  {label}
+                </Link>
+              );
             return (
-              <a
+              <button
+                type="button"
                 className={style}
                 key={citationKey}
-                href={target.url}
-                target="_blank"
-                rel="noreferrer"
+                onClick={() => {
+                  if (target.kind === "change") go({ feature, change: target.id });
+                  else if (target.kind === "bug") go({ bug: target.id });
+                  else
+                    document
+                      .getElementById(
+                        target.kind === "check" ? "feature-live-check" : "feature-heading",
+                      )
+                      ?.focus();
+                }}
               >
                 {label}
-              </a>
+              </button>
             );
-          if (target.kind === "session")
-            return (
-              <Link key={citationKey} className={style} {...sessionLink(target.id)} target="_blank">
-                {label}
-              </Link>
-            );
-          return (
-            <button
-              type="button"
-              className={style}
-              key={citationKey}
-              onClick={() => {
-                if (target.kind === "change") go({ feature, change: target.id });
-                else if (target.kind === "bug") go({ bug: target.id });
-                else
-                  document
-                    .getElementById(
-                      target.kind === "check" ? "feature-live-check" : "feature-heading",
-                    )
-                    ?.focus();
-              }}
-            >
-              {label}
-            </button>
-          );
-        })}
-      </div>
+          })}
+        </div>
+      )}
     </div>
   );
 }
 
 export function FeatureUpdate(props: Props) {
-  const { feature, viewer, detail, snapshot, go, threads } = props;
+  const { feature, viewer, detail, snapshot, linked, go, threads, bare } = props;
   const id = detail.project.id;
   const key = JSON.stringify([viewer, id, feature.id]);
   const thread = threads.read(key);
   const change = (patch: Partial<Thread>) => threads.change(key, patch);
-  const { records, pending } = useRecords(props);
+  const { records, pending, staleCheck } = useRecords(props);
+  const openBugs = snapshot.map.bugs.filter((b) => b.features.includes(feature.id) && isOpen(b));
+  const prompts = contextualFeaturePrompts(snapshot.map, feature, linked, openBugs, staleCheck);
   const stamp = JSON.stringify(records);
   const { update, turns, collapsed, failure, draft } = thread;
   const now = useMinute();
@@ -288,7 +299,10 @@ export function FeatureUpdate(props: Props) {
   }
 
   return (
-    <section className="grid min-w-0 gap-3 border-t pt-3" aria-label="Feature update">
+    <section
+      className={bare ? "grid min-w-0 content-start gap-3" : "grid min-w-0 gap-3 border-t pt-3"}
+      aria-label="Feature update"
+    >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2">
           <h3 className="flex items-center gap-2 font-semibold">
@@ -393,14 +407,14 @@ export function FeatureUpdate(props: Props) {
         </div>
       )}
       <form
-        className="group grid min-w-0 grid-cols-1 gap-1"
+        className="group grid min-w-0 grid-cols-1 gap-2"
         onSubmit={(e) => {
           e.preventDefault();
           if (draft.trim()) void ask(draft.trim());
         }}
       >
         <div className="flex flex-wrap items-center justify-between gap-x-2 text-meta text-muted-foreground">
-          <span className="min-w-0 wrap-anywhere">Read-only · {feature.name}</span>
+          <span>Read-only</span>
           {!!turns.length && (
             <Button
               variant="ghost"
@@ -414,13 +428,13 @@ export function FeatureUpdate(props: Props) {
             </Button>
           )}
         </div>
-        <div className="flex items-end gap-2 rounded-lg border border-input p-1 focus-within:ring-2 focus-within:ring-ring">
+        <div className="flex items-end gap-2 rounded-xl border border-input bg-card p-1.5 shadow-card focus-within:ring-2 focus-within:ring-ring">
           <textarea
             rows={1}
             maxLength={2000}
-            className="field-sizing-content max-h-32 min-h-11 min-w-0 flex-1 resize-none px-2 py-2 outline-none md:min-h-8"
+            className="field-sizing-content max-h-32 min-h-11 min-w-0 flex-1 resize-none bg-transparent px-2 py-2 outline-none md:min-h-8"
             aria-label={"Ask about " + feature.name}
-            placeholder={turns.length ? "Ask a follow-up…" : "Ask about " + feature.name + "…"}
+            placeholder={turns.length ? "Ask a follow-up…" : "Ask about this feature…"}
             value={draft}
             onChange={(e) => change({ draft: e.target.value })}
             onKeyDown={(e) => {
@@ -441,19 +455,22 @@ export function FeatureUpdate(props: Props) {
           </Button>
         </div>
         {!draft && !busy && !turns.length && (
-          <div className="hidden flex-wrap gap-x-4 text-meta group-focus-within:flex">
-            {["What needs my attention?", "What was last verified?"].map((q) => (
-              <Button
-                type="button"
-                className="max-md:min-h-11"
-                key={q}
-                variant="link"
-                disabled={pending}
-                onClick={() => void ask(q)}
-              >
-                {q}
-              </Button>
-            ))}
+          <div className="grid gap-1 pt-1">
+            <span className="text-meta text-muted-foreground">Try asking</span>
+            <div className="grid justify-items-start gap-0.5">
+              {prompts.map((q) => (
+                <Button
+                  type="button"
+                  className="h-auto px-0 py-0.5 text-left font-normal whitespace-normal text-info max-md:min-h-11"
+                  key={q}
+                  variant="link"
+                  disabled={pending}
+                  onClick={() => void ask(q)}
+                >
+                  {q}
+                </Button>
+              ))}
+            </div>
           </div>
         )}
       </form>

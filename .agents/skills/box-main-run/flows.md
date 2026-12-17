@@ -292,16 +292,20 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 - **Map:** Projects → Feature map
 - **Needs:** an editable project, web, no agent turn
-- **Do:** Open Feature map, create an area and feature with long names and a Markdown link. Hover or
-  focus the names and open the link. Report a bug, then save a workflow from Fix bug. Save another
-  plan on that feature. Zoom and search, open the first plan under the map, expand, switch plans,
-  exit full screen and return to the feature. Resolve the report with a note, reopen it from
-  History, and reload at phone width. Check that the long name wraps above the question field and
-  Send question fits on screen.
-- **See:** The full names are readable and the description has a working link. Both plans survive
-  without starting sessions. The map keeps its position and search. Only the first change lists the
-  bug. Its original report and resolution survive reopening. Check that the queue, current step and
-  display numbers match the records after reload.
+- **Do:** Open Feature map, create an area and feature with long names and a Markdown link. Click
+  the feature card to open the floating quick-peek card, hover or focus the long names, then click
+  Open feature (or double-click) to open the full-sheet Feature view with Overview and Code and
+  checks tabs. Open the Markdown link. Report a bug, then save a workflow from Fix bug. Save another
+  plan on that feature. Return to Feature map, zoom and search, open the feature again, open the
+  first plan, switch plans, and return to the feature via the breadcrumb. Resolve the report with a
+  note, reopen it from History, and reload at phone width. Check that the Ask input and Send
+  question fit on screen.
+- **See:** The 2D wrapped map fills the sheet, clicking a card shows the quick-peek card without a
+  bottom split, and opening the feature shows the Overview and Code and checks tabs cleanly. The
+  full names are readable and the description has a working link. Both plans survive without
+  starting sessions. The map keeps its position when returning from a feature. Only the first change
+  lists the bug. Its original report and resolution survive reopening. Check that the queue, current
+  step and display numbers match the records after reload.
 - **Mode:** `agent`
 - **Cap:** 5 min
 - **Box-only:** no

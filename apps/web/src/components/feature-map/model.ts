@@ -146,15 +146,19 @@ export {
   checkRevisionIssue,
   checkTargetChanged,
   closingCheckRange,
+  contextualFeaturePrompts,
   createsCycle,
   date,
   deletePlan,
+  featureSummary,
+  featureWorkContext,
   isOpen,
   reconcile,
   rowsFor,
   shortId,
   slotsFor,
   sortChanges,
+  type FeatureWorkContext,
 } from "@mend/domain/feature-map-model";
 
 export const progress = sharedProgress<ProjectSessionRow>;

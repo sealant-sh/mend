@@ -10,12 +10,13 @@ import {
 } from "@mend/domain/workbench";
 import { Button } from "@mend/ui/components/ui/button";
 import { NativeSelect } from "@mend/ui/components/ui/native-select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@mend/ui/components/ui/tabs";
 import { cn } from "@mend/ui/lib/utils";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Schema } from "effect";
-import { ChevronLeftIcon, Maximize2Icon, Minimize2Icon, PlusIcon } from "lucide-react";
-import { useRef, useState, useSyncExternalStore } from "react";
+import { ChevronLeftIcon, PlusIcon } from "lucide-react";
+import { useRef, useState } from "react";
 
 import { SidebarToggle } from "#/components/app-sidebar";
 import { useProjectSessionRows } from "#/components/project/use-project-session-rows";
@@ -23,7 +24,6 @@ import { Overlay } from "#/components/projects/overlay";
 import { RichText } from "#/components/session/rich-text";
 import { type ProjectDetailDto, startSessionNow, stopSession, readSessionStart } from "#/lib/api";
 import { agentLogin } from "#/lib/new-session";
-import { usePhone } from "#/lib/phone";
 import { sessionLink } from "#/lib/session-sheet";
 import { signedInOptions } from "#/lib/sign-in";
 import { useTRPC } from "#/lib/trpc";
@@ -32,10 +32,10 @@ import { useViewer } from "#/lib/use-viewer";
 import { Activity, RecordLine, Report } from "./activity.tsx";
 import { Answer } from "./answer.tsx";
 import { Attachments } from "./attachments.tsx";
-import { Canvas } from "./canvas.tsx";
+import { Canvas, INITIAL_CANVAS_VIEW, type CanvasView } from "./canvas.tsx";
 import { Discovery, SourceFiles } from "./discovery.tsx";
-import { Editor, type Destination, type FormRequest } from "./editor.tsx";
-import { Evidence } from "./evidence.tsx";
+import { Editor, type Destination, type FeatureTab, type FormRequest } from "./editor.tsx";
+import { Evidence, LiveCheckSection, SessionsSection } from "./evidence.tsx";
 import { FeatureUpdate, useFeatureThreads } from "./feature-update.tsx";
 import {
   busyTarget,
@@ -43,6 +43,7 @@ import {
   bugDate,
   deletePlan,
   createsCycle,
+  featureWorkContext,
   reconcile,
   bugState,
   isOpen,
@@ -55,7 +56,6 @@ import {
 } from "./model.ts";
 import { EditLinks, ReviewResolution } from "./relationships.tsx";
 
-const subscribe = () => () => {};
 interface Props {
   detail: ProjectDetailDto;
   snapshot: FeatureMapSnapshot;
@@ -64,7 +64,6 @@ interface Props {
 }
 
 export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) {
-  const phone = usePhone();
   const threads = useFeatureThreads();
   const trpc = useTRPC();
   const client = useQueryClient();
@@ -100,35 +99,18 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   const busy = pending || write.isPending;
   const repos = useSuspenseQuery(trpc.projects.list.queryOptions()).data;
   const visibleRepos = new Set<string>(repos.map((r) => r.id));
+  const repoNamesById = new Map(repos.map((r) => [r.id, r.name] as const));
   const all = map.changes.map((c) => progress(c, rows)).toSorted(sortChanges);
   const current = all.find((p) => p.change.id === location.change);
   const panel = dialog?.change.id === current?.change.id ? dialog : null;
   const bug = map.bugs.find((b) => b.id === location.bug);
-  const remembered = "mend:feature:" + viewer.userId + ":" + project.id;
-  const [last, remember] = useState(() => {
-    try {
-      return typeof window === "undefined" ? null : window.localStorage.getItem(remembered);
-    } catch {
-      return null;
-    }
-  });
-  const hydrated = useSyncExternalStore(
-    subscribe,
-    () => true,
-    () => false,
+  const [peekId, setPeekId] = useState<string | null>(null);
+  const [canvasView, setCanvasView] = useState<CanvasView>(INITIAL_CANVAS_VIEW);
+  const feature = map.features.find(
+    (f) => f.id === (location.feature ?? current?.change.features[0]),
   );
-  const preferred = hydrated ? map.features.find((f) => f.id === last && !f.archived) : undefined;
-  const feature =
-    map.features.find((f) => f.id === (location.feature ?? current?.change.features[0])) ??
-    (!location.feature && !current && !phone
-      ? (preferred ??
-        map.features.toSorted(
-          (a, b) =>
-            Number(!!a.archived) - Number(!!b.archived) ||
-            b.updatedAt - a.updatedAt ||
-            a.id.localeCompare(b.id),
-        )[0])
-      : undefined);
+  const peeked = peekId ? map.features.find((f) => f.id === peekId) : undefined;
+  const activeTab: FeatureTab = location.tab ?? "overview";
   const source = feature?.repositories?.length
     ? repos.find((r) => r.id === feature.repositories?.[0])
     : project;
@@ -146,52 +128,22 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           ["High", "Normal", "Low"].indexOf(b.severity) || bugDate(b) - bugDate(a),
     );
   const linked = current?.linked ?? rows.filter((r) => relevant.some((p) => p.linked.includes(r)));
-  const full =
-    (!!location.change && !location.feature) ||
-    location.full ||
-    !!location.bug ||
-    !!location.history ||
-    (phone && (!!location.feature || !!location.change));
+  const workContext = feature ? featureWorkContext(map, feature.id, all) : undefined;
+  const inDetail = !!location.feature || !!location.change || !!location.bug || !!location.history;
   const [stack, setStack] = useState<Destination[]>([]);
   const [activity, rememberActivity] = useState<Destination | undefined>(
     location.history ? location : undefined,
   );
-  const expanded = !!location.full && !!stack.at(-1)?.change && !stack.at(-1)?.full;
   function go(to: Destination, replace = false) {
-    if (to.feature) {
-      remember(to.feature);
-      try {
-        window.localStorage.setItem(remembered, to.feature);
-      } catch {
-        /* Browsing without storage still keeps the selection for this visit. */
-      }
-    }
+    if (to.feature) setPeekId(to.feature);
     if (to.history) rememberActivity(to);
-    if (to.feature && !to.bug && !to.change && !to.history && !phone && replace) {
+    if (!to.feature && !to.change && !to.bug && !to.history && replace) {
       setStack([]);
       rememberActivity(undefined);
     }
-    if (expanded && replace && to.change && to.feature)
-      setStack((s) => s.with(s.length - 1, { ...to, full: false }));
     if (!replace) setStack((s) => [...s, location]);
     show(null);
     navigate(to, replace);
-  }
-  function back() {
-    show(null);
-    const previous = stack.at(-1);
-    if (previous) {
-      if (previous.history) rememberActivity(previous);
-      setStack(stack.slice(0, -1));
-      navigate(previous, true);
-    } else {
-      const parent = current?.change.features ?? bug?.features;
-      if (parent) {
-        const to = parent.length === 1 && parent[0] ? { feature: parent[0] } : { history: true };
-        if ("history" in to) rememberActivity(to);
-        navigate(to, true);
-      } else navigate({}, true);
-    }
   }
   function edit(request: FormRequest) {
     if (editable && !busy) {
@@ -464,59 +416,151 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
     });
   }
   const overview = () => {
-    if (feature) {
-      if (phone && stack.at(-1)?.feature === feature.id) back();
-      else go({ feature: feature.id }, true);
-    }
+    if (feature) go({ feature: feature.id }, true);
   };
+  const backToMap = () => go({}, true);
   const flow = { map, all, go, edit, editable };
   const history = () => go({ history: true, ...(feature ? { feature: feature.id } : {}) });
   const priority = bug || location.history;
+  const featureArea = feature ? map.areas.find((a) => a.id === feature.area)?.name : undefined;
+  const featureRequires = feature
+    ? map.features.filter((f) => !f.archived && feature.requires.includes(f.id))
+    : [];
+  const featureRequiredBy = feature
+    ? map.features.filter((f) => !f.archived && f.requires.includes(feature.id))
+    : [];
   return (
     <div className="flex min-w-0 flex-1 flex-col text-row max-lg:[&_button]:min-h-11 max-lg:[&_select]:min-h-11 max-lg:[&_input]:min-h-11 lg:min-h-0">
-      <header className="flex h-header shrink-0 items-center gap-3 border-b px-4 max-lg:min-h-14">
+      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 max-lg:py-2 lg:h-header lg:flex-nowrap">
         <span className="max-lg:hidden">
           <SidebarToggle />
         </span>
-        <Link
-          className="truncate text-muted-foreground"
-          to="/projects/$projectId"
-          params={{ projectId: project.id }}
-        >
-          {project.name}
-        </Link>
-        <span className="text-muted-foreground">/</span>
-        <h1 className="min-w-0 flex-1 truncate font-semibold">Feature map</h1>
-        {editable && (
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={() => {
-              setError("");
-              discover(true);
-            }}
-          >
-            {map.discovery
-              ? "Review discovery"
-              : map.features.length
-                ? "Refresh features"
-                : "Discover features"}
-          </Button>
+        {inDetail ? (
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 max-lg:w-full max-lg:basis-full">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="-ml-2 shrink-0 text-muted-foreground"
+              onClick={backToMap}
+            >
+              <ChevronLeftIcon className="size-4" />
+              Feature map
+            </Button>
+            {feature && (current || location.feature) && (
+              <>
+                <span className="text-faint">/</span>
+                {current ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="min-w-0 truncate text-muted-foreground"
+                    onClick={overview}
+                  >
+                    <span className="truncate">{feature.name}</span>
+                  </Button>
+                ) : (
+                  <span className="min-w-0 truncate font-semibold">{feature.name}</span>
+                )}
+              </>
+            )}
+            {current && (
+              <>
+                <span className="text-faint">/</span>
+                <span className="shrink-0 font-semibold">
+                  Change {shortId(map, current.change)}
+                </span>
+              </>
+            )}
+            {location.bug && bug && (
+              <>
+                <span className="text-faint">/</span>
+                <span className="shrink-0 font-semibold">{shortId(map, bug)}</span>
+              </>
+            )}
+            {location.history && (
+              <>
+                <span className="text-faint">/</span>
+                <span className="shrink-0 font-semibold">
+                  {feature ? "History" : "Project activity"}
+                </span>
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <Link
+              className="truncate text-muted-foreground hover:text-foreground"
+              to="/projects/$projectId"
+              params={{ projectId: project.id }}
+            >
+              {project.name}
+            </Link>
+            <span className="text-faint">/</span>
+            <h1 className="min-w-0 flex-1 truncate font-semibold">Feature map</h1>
+          </div>
         )}
-        {editable && (
-          <Button
-            disabled={busy}
-            onClick={() =>
-              edit({
-                mode: "New",
-                ...(feature && !priority ? { feature: feature.id } : {}),
-              })
-            }
-          >
-            <PlusIcon />
-            New…
-          </Button>
-        )}
+        <div className="flex shrink-0 flex-wrap items-center gap-2 max-lg:w-full max-lg:justify-end">
+          {!inDetail && editable && (
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() => {
+                setError("");
+                discover(true);
+              }}
+            >
+              {map.discovery
+                ? "Review discovery"
+                : map.features.length
+                  ? "Refresh features"
+                  : "Discover features"}
+            </Button>
+          )}
+          {inDetail && feature && !current && !priority && (
+            <>
+              <Button variant="outline" onClick={history}>
+                History
+              </Button>
+              {editable && feature.archived && (
+                <Button
+                  onClick={() =>
+                    save({
+                      ...map,
+                      features: map.features.map((f) =>
+                        f.id === feature.id ? { ...f, archived: false } : f,
+                      ),
+                    })
+                  }
+                >
+                  Restore feature
+                </Button>
+              )}
+              {editable && !feature.archived && (
+                <Button
+                  variant="outline"
+                  onClick={() => edit({ mode: "Edit feature", feature: feature.id })}
+                >
+                  Edit feature…
+                </Button>
+              )}
+            </>
+          )}
+          {editable && !current && (
+            <Button
+              variant={!inDetail && peeked ? "outline" : "default"}
+              disabled={busy}
+              onClick={() =>
+                edit({
+                  mode: "New",
+                  ...(feature && !priority ? { feature: feature.id } : {}),
+                })
+              }
+            >
+              <PlusIcon />
+              New…
+            </Button>
+          )}
+        </div>
       </header>
       {editable && discovering && (
         <Discovery
@@ -538,7 +582,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           {error}
         </p>
       )}
-      <div className={cn("shrink-0", full && "hidden")}>
+      <div className={cn("flex min-h-0 flex-1 flex-col", inDetail && "hidden")}>
         <Canvas
           map={{
             ...map,
@@ -547,14 +591,22 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
               repositories: f.repositories?.filter((id) => visibleRepos.has(id)) ?? [],
             })),
           }}
-          project={project.name}
-          selected={feature}
+          snapshot={snapshot}
+          defaultBranch={project.defaultBranch}
+          repoNamesById={repoNamesById}
+          peeked={peeked}
           changes={all}
+          sessions={rows}
           editable={editable}
-          select={(id) => go({ feature: id }, !phone)}
+          view={canvasView}
+          onViewChange={setCanvasView}
+          peek={setPeekId}
+          open={(id) => go({ feature: id })}
+          openChange={(featureId, changeId) => go({ feature: featureId, change: changeId })}
+          openBug={(bugId) => go({ bug: bugId })}
           settings={() => edit({ mode: "Manage areas" })}
           create={(area, id) => edit({ mode: "New", area, ...(id ? { feature: id } : {}) })}
-          links={() => edit({ mode: "Dependencies", ...(feature ? { feature: feature.id } : {}) })}
+          links={() => edit({ mode: "Dependencies", ...(peeked ? { feature: peeked.id } : {}) })}
           discover={() => edit({ mode: "Review suggestions" })}
           history={() => go({ history: true })}
           move={(f, area, before) => {
@@ -579,11 +631,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
       </div>
       {activity && (
         <div className={cn("min-h-0 flex-1 overflow-y-auto", !location.history && "hidden")}>
-          <div className="mx-auto grid max-w-6xl gap-5 px-5 py-5 lg:px-10">
-            <Button variant="ghost" className="justify-self-start" onClick={back}>
-              <ChevronLeftIcon />
-              Back
-            </Button>
+          <div className="mx-auto grid max-w-6xl gap-5 px-5 py-6 lg:px-10">
             <Activity
               key={activity.feature ?? "all"}
               {...flow}
@@ -594,281 +642,388 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           </div>
         </div>
       )}
-      <div
-        className={cn("min-h-0 flex-1 overflow-y-auto", location.history && "hidden")}
-        key={location.bug ?? location.change ?? location.feature ?? "map"}
-      >
-        <div className="mx-auto grid max-w-6xl gap-5 px-5 py-5 break-words lg:px-10">
-          {full && (!expanded || phone) && (
-            <Button variant="ghost" className="justify-self-start" onClick={back}>
-              <ChevronLeftIcon />
-              Back
-            </Button>
-          )}
-          {location.bug ? (
-            bug ? (
-              <Report
-                {...flow}
-                bug={bug}
-                project={project.id}
-                unlink={(id) =>
-                  save({
-                    ...map,
-                    bugs: map.bugs.map((b) =>
-                      b.id === bug.id ? { ...b, fixes: b.fixes.filter((c) => c !== id) } : b,
-                    ),
-                  })
-                }
-                reopen={() =>
-                  save({
-                    ...map,
-                    bugs: map.bugs.map((b) =>
-                      b.id === bug.id
-                        ? {
-                            ...b,
-                            history: [
-                              ...b.history,
-                              { state: "Reopened", at: Date.now(), by, note: "", duplicate: null },
-                            ],
-                          }
-                        : b,
-                    ),
-                  })
-                }
-              />
-            ) : (
-              <p>This report is unavailable.</p>
-            )
-          ) : location.history ? null : location.change && !current ? (
-            <p>This change is unavailable.</p>
-          ) : current || feature ? (
-            <>
-              {current ? (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="mb-1 flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
-                        {feature && (
-                          <Button variant="link" onClick={overview}>
-                            <ChevronLeftIcon />
-                            {feature.name}
-                          </Button>
-                        )}
-                        {map.features
-                          .filter(
-                            (f) => f.id !== feature?.id && current.change.features.includes(f.id),
-                          )
-                          .map((f) => (
-                            <Button variant="link" key={f.id} onClick={() => go({ feature: f.id })}>
-                              {f.name}
-                            </Button>
-                          ))}
-                        {!current.change.features.length && "No feature · "}
-                        Change {shortId(map, current.change)} · {current.state}
-                      </div>
-                      <h2 className="text-title font-semibold">{current.change.title}</h2>
-                    </div>
-                    {siblings.length > 1 && siblings.includes(current) && (
-                      <NativeSelect
-                        aria-label="Switch change"
-                        className="max-lg:w-full lg:max-w-56"
-                        value={current.change.id}
-                        onChange={(e) => go({ ...location, change: e.target.value }, true)}
-                      >
-                        {siblings.map((p) => (
-                          <option key={p.change.id} value={p.change.id}>
-                            {p.change.title}
-                          </option>
-                        ))}
-                      </NativeSelect>
-                    )}
-                    {!phone && (!location.full || expanded) && (
-                      <Button
-                        variant="outline"
-                        onClick={() => (location.full ? back() : go({ ...location, full: true }))}
-                      >
-                        {location.full ? (
-                          <>
-                            <Minimize2Icon />
-                            Exit full screen
-                          </>
-                        ) : (
-                          <>
-                            <Maximize2Icon />
-                            Full screen
-                          </>
-                        )}
-                      </Button>
-                    )}
-                  </div>
-                  {current.change.goal !== current.change.title && (
-                    <p className="whitespace-pre-wrap">
-                      {current.change.goal.startsWith(current.change.title + "\n")
-                        ? current.change.goal.slice(current.change.title.length).trim()
-                        : current.change.goal}
-                    </p>
-                  )}
-                  <Attachments files={current.change.files} project={project.id} />
-                  {current.state === "Queued" && (
-                    <p role="status">
-                      Queued{" "}
-                      {current.change.run?.retry
-                        ? current.change.paused
-                          ? "to resume"
-                          : "to retry"
-                        : "to start"}{" "}
-                      · Waiting for{" "}
-                      {map.changes.find((ch) => ch.id === current.change.waitFor)?.title ??
-                        target ??
-                        "the worktree"}
-                      .
-                    </p>
-                  )}
-                  <Execution
-                    actions={
-                      <>
-                        {" "}
-                        {editable && (
-                          <Button
-                            variant="outline"
-                            disabled={busy}
-                            onClick={() =>
-                              show({ kind: "links", base: snapshot, change: current.change })
+      {inDetail && !location.history && (
+        <div
+          className="min-h-0 flex-1 overflow-y-auto"
+          key={location.bug ?? location.change ?? location.feature ?? "detail"}
+        >
+          <div className="mx-auto grid max-w-6xl gap-6 px-5 py-6 break-words lg:px-10">
+            {location.bug ? (
+              bug ? (
+                <Report
+                  {...flow}
+                  bug={bug}
+                  project={project.id}
+                  unlink={(id) =>
+                    save({
+                      ...map,
+                      bugs: map.bugs.map((b) =>
+                        b.id === bug.id ? { ...b, fixes: b.fixes.filter((c) => c !== id) } : b,
+                      ),
+                    })
+                  }
+                  reopen={() =>
+                    save({
+                      ...map,
+                      bugs: map.bugs.map((b) =>
+                        b.id === bug.id
+                          ? {
+                              ...b,
+                              history: [
+                                ...b.history,
+                                {
+                                  state: "Reopened",
+                                  at: Date.now(),
+                                  by,
+                                  note: "",
+                                  duplicate: null,
+                                },
+                              ],
                             }
-                          >
-                            Edit change links
-                          </Button>
-                        )}
-                        {editable && isUnstartedPlan(current.change) && (
-                          <Button
-                            variant="ghost"
-                            disabled={busy}
-                            onClick={() =>
-                              show({ kind: "delete", base: snapshot, change: current.change })
-                            }
-                          >
-                            Delete plan
-                          </Button>
-                        )}
-                      </>
-                    }
-                    viewer={viewer.userId}
-                    p={current}
-                    accept={() =>
-                      save({
-                        ...map,
-                        changes: map.changes.map((c) =>
-                          c.id !== current.change.id
-                            ? c
-                            : {
-                                ...c,
-                                updatedAt: Date.now(),
-                                attempts: c.attempts.map((a) =>
-                                  a.step === current.index && a.slot === current.slot
-                                    ? { ...a, accepted: true }
-                                    : a,
-                                ),
-                              },
-                        ),
-                      })
-                    }
-                    editable={editable}
-                    busy={busy}
-                    edit={edit}
-                    start={() => void run(() => launch(snapshot, current))}
-                    stop={() =>
-                      void run(async () => {
-                        if (
-                          window.confirm(
-                            current.state === "Queued"
-                              ? "Remove this change from the queue?"
-                              : "Stop the running sessions for this change?",
-                          )
-                        ) {
-                          if (current.change.run) {
-                            await persist(
-                              {
-                                ...map,
-                                changes: map.changes.map((c) =>
-                                  c.id === current.change.id && c.run
-                                    ? { ...c, run: { ...c.run, cancel: true } }
-                                    : c,
-                                ),
-                              },
-                              snapshot,
-                            );
-                            return;
-                          }
-                          for (const r of current.linked)
-                            if (
-                              ["run", "wait", "idle"].includes(r.status.lump) &&
-                              current.change.attempts.some((a) => a.session === r.id)
-                            )
-                              await stopSession(r.id);
-                          await refresh();
-                        }
-                      })
-                    }
-                  />
-                </>
+                          : b,
+                      ),
+                    })
+                  }
+                />
               ) : (
-                feature && (
-                  <>
-                    <div className="flex flex-wrap items-center gap-3">
-                      <h2
-                        id="feature-heading"
-                        tabIndex={-1}
-                        className="text-title font-semibold wrap-anywhere"
+                <p>This report is unavailable.</p>
+              )
+            ) : location.change && !current ? (
+              <p>This change is unavailable.</p>
+            ) : current ? (
+              <>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <h2 className="text-page font-semibold">{current.change.title}</h2>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
+                      <span>Change {shortId(map, current.change)}</span>
+                      {feature && (
+                        <>
+                          <span>·</span>
+                          <button
+                            type="button"
+                            className="text-info hover:underline"
+                            onClick={overview}
+                          >
+                            {feature.name}
+                          </button>
+                        </>
+                      )}
+                      {map.features
+                        .filter(
+                          (f) => f.id !== feature?.id && current.change.features.includes(f.id),
+                        )
+                        .map((f) => (
+                          <button
+                            type="button"
+                            className="text-info hover:underline"
+                            key={f.id}
+                            onClick={() => go({ feature: f.id })}
+                          >
+                            {f.name}
+                          </button>
+                        ))}
+                      {!current.change.features.length && <span>· No feature</span>}
+                      <span>·</span>
+                      <span
+                        className={cn(
+                          current.state === "Waiting on you" && "text-warning",
+                          current.state === "Failed" && "text-destructive",
+                        )}
                       >
-                        {feature.name}
-                      </h2>
-                      {feature.release && (
-                        <span className="text-muted-foreground">Released {feature.release}</span>
-                      )}
-                      {feature.archived && <span>Archived</span>}
-                      <Button variant="outline" className="ml-auto" onClick={history}>
-                        History
-                      </Button>
-                      {editable && feature.archived && (
-                        <Button
-                          onClick={() =>
-                            save({
-                              ...map,
-                              features: map.features.map((f) =>
-                                f.id === feature.id ? { ...f, archived: false } : f,
-                              ),
-                            })
-                          }
-                        >
-                          Restore feature
-                        </Button>
-                      )}
-                      {editable && !feature.archived && (
+                        {current.state}
+                      </span>
+                    </div>
+                  </div>
+                  {siblings.length > 1 && siblings.includes(current) && (
+                    <NativeSelect
+                      aria-label="Switch change"
+                      className="max-lg:w-full lg:max-w-56"
+                      value={current.change.id}
+                      onChange={(e) => go({ ...location, change: e.target.value }, true)}
+                    >
+                      {siblings.map((p) => (
+                        <option key={p.change.id} value={p.change.id}>
+                          {p.change.title}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  )}
+                </div>
+                {current.change.goal !== current.change.title && (
+                  <p className="whitespace-pre-wrap text-prose text-foreground-2">
+                    {current.change.goal.startsWith(current.change.title + "\n")
+                      ? current.change.goal.slice(current.change.title.length).trim()
+                      : current.change.goal}
+                  </p>
+                )}
+                <Attachments files={current.change.files} project={project.id} />
+                {current.state === "Queued" && (
+                  <p role="status" className="border-y py-2.5 text-meta text-muted-foreground">
+                    Queued{" "}
+                    {current.change.run?.retry
+                      ? current.change.paused
+                        ? "to resume"
+                        : "to retry"
+                      : "to start"}{" "}
+                    · Waiting for{" "}
+                    {map.changes.find((ch) => ch.id === current.change.waitFor)?.title ??
+                      target ??
+                      "the worktree"}
+                    .
+                  </p>
+                )}
+                {workContext && workContext.upstreamActive.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-y py-2.5 text-meta text-muted-foreground">
+                    <span>Upstream active:</span>
+                    {workContext.upstreamActive.map((u) => (
+                      <button
+                        type="button"
+                        key={u.progress.change.id}
+                        className="text-info hover:underline"
+                        onClick={() => go({ feature: u.feature.id, change: u.progress.change.id })}
+                      >
+                        {u.changeId} on {u.feature.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <Execution
+                  actions={
+                    <>
+                      {" "}
+                      {editable && (
                         <Button
                           variant="outline"
-                          onClick={() => edit({ mode: "Edit feature", feature: feature.id })}
+                          disabled={busy}
+                          onClick={() =>
+                            show({ kind: "links", base: snapshot, change: current.change })
+                          }
                         >
-                          Edit feature
+                          Edit change links
+                        </Button>
+                      )}
+                      {editable && isUnstartedPlan(current.change) && (
+                        <Button
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() =>
+                            show({ kind: "delete", base: snapshot, change: current.change })
+                          }
+                        >
+                          Delete plan
+                        </Button>
+                      )}
+                    </>
+                  }
+                  viewer={viewer.userId}
+                  p={current}
+                  accept={() =>
+                    save({
+                      ...map,
+                      changes: map.changes.map((c) =>
+                        c.id !== current.change.id
+                          ? c
+                          : {
+                              ...c,
+                              updatedAt: Date.now(),
+                              attempts: c.attempts.map((a) =>
+                                a.step === current.index && a.slot === current.slot
+                                  ? { ...a, accepted: true }
+                                  : a,
+                              ),
+                            },
+                      ),
+                    })
+                  }
+                  editable={editable}
+                  busy={busy}
+                  edit={edit}
+                  start={() => void run(() => launch(snapshot, current))}
+                  stop={() =>
+                    void run(async () => {
+                      if (
+                        window.confirm(
+                          current.state === "Queued"
+                            ? "Remove this change from the queue?"
+                            : "Stop the running sessions for this change?",
+                        )
+                      ) {
+                        if (current.change.run) {
+                          await persist(
+                            {
+                              ...map,
+                              changes: map.changes.map((c) =>
+                                c.id === current.change.id && c.run
+                                  ? { ...c, run: { ...c.run, cancel: true } }
+                                  : c,
+                              ),
+                            },
+                            snapshot,
+                          );
+                          return;
+                        }
+                        for (const r of current.linked)
+                          if (
+                            ["run", "wait", "idle"].includes(r.status.lump) &&
+                            current.change.attempts.some((a) => a.session === r.id)
+                          )
+                            await stopSession(r.id);
+                        await refresh();
+                      }
+                    })
+                  }
+                />
+                {!!known.length && (
+                  <section>
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <h3 className="font-semibold">Linked bugs</h3>
+                      {editable && known.some(isOpen) && (
+                        <Button
+                          variant="outline"
+                          onClick={() =>
+                            show({ kind: "resolution", base: snapshot, change: current.change })
+                          }
+                        >
+                          Review resolution…
                         </Button>
                       )}
                     </div>
-                    {!!feature.repositories?.length && (
-                      <div className="flex flex-wrap gap-2">
-                        {repos
-                          .filter((r) => feature.repositories?.includes(r.id))
-                          .map((r) => (
-                            <Link
-                              className="text-primary"
-                              to="/projects/$projectId"
-                              params={{ projectId: r.id }}
-                              key={r.id}
-                            >
-                              {r.name}
-                            </Link>
-                          ))}
-                      </div>
+                    {known.map((b) => (
+                      <RecordLine
+                        key={b.id}
+                        kind="bug"
+                        title={shortId(map, b) + " · " + b.title}
+                        state={bugState(b, all) ?? ""}
+                        open={() => go({ bug: b.id })}
+                      />
+                    ))}
+                  </section>
+                )}
+                <Evidence
+                  contextIssue={
+                    lastCheck ? checkContextIssue(lastCheck, snapshot.context, map.bugs) : null
+                  }
+                  subject={subject}
+                  targetName={target}
+                  bugs={known.filter((b) => isOpen(b) && !!b.target && !!b.reproduction)}
+                  sessions={rows}
+                  review={(d) => {
+                    if (!subject) return;
+                    const change = updateChecks(map, (list) =>
+                      list.map((a) =>
+                        a.session === d.session
+                          ? { ...a, review: { ...d, step: current.index, at: Date.now(), by } }
+                          : a,
+                      ),
+                    );
+                    save({
+                      ...change,
+                      changes: change.changes.map((c) =>
+                        c.id === current.change.id &&
+                        current.state === "Needs check" &&
+                        c.checks?.at(-1)?.step === current.index &&
+                        d.verdict === "Passed"
+                          ? {
+                              ...c,
+                              launchError: null,
+                              attempts: c.attempts.map((a) =>
+                                a.step === current.index ? { ...a, verified: true } : a,
+                              ),
+                            }
+                          : c,
+                      ),
+                      bugs: change.bugs.map((b) =>
+                        d.verdict === "Passed" && b.autoClose && d.bugs.includes(b.id) && isOpen(b)
+                          ? {
+                              ...b,
+                              history: [
+                                ...b.history,
+                                {
+                                  state: "Fixed",
+                                  at: Date.now(),
+                                  by,
+                                  note: d.note,
+                                  duplicate: null,
+                                },
+                              ],
+                            }
+                          : b,
+                      ),
+                    });
+                  }}
+                  rows={linked}
+                  detail={detail}
+                  check={editable && !busy && !current.change.run ? check : undefined}
+                />
+              </>
+            ) : feature ? (
+              <>
+                {/* Compact Identity Block */}
+                <div className="grid gap-2">
+                  <div className="flex flex-wrap items-baseline gap-3">
+                    <h2
+                      id="feature-heading"
+                      tabIndex={-1}
+                      className="text-page font-semibold wrap-anywhere"
+                    >
+                      {feature.name}
+                    </h2>
+                    {feature.archived && (
+                      <span className="text-meta text-muted-foreground">Archived</span>
                     )}
-                    {feature.description && (
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted-foreground">
+                    <span>{featureArea ?? "Unassigned"}</span>
+                    {feature.release && (
+                      <>
+                        <span>·</span>
+                        <span>Released {feature.release}</span>
+                      </>
+                    )}
+                    {featureRequires.length > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>
+                          Requires{" "}
+                          {featureRequires.map((f, idx) => (
+                            <span key={f.id}>
+                              {idx > 0 ? ", " : ""}
+                              <button
+                                type="button"
+                                className="text-info hover:underline"
+                                onClick={() => go({ feature: f.id })}
+                              >
+                                {f.name}
+                              </button>
+                            </span>
+                          ))}
+                        </span>
+                      </>
+                    )}
+                    {featureRequiredBy.length > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>
+                          Used by{" "}
+                          {featureRequiredBy.map((f, idx) => (
+                            <span key={f.id}>
+                              {idx > 0 ? ", " : ""}
+                              <button
+                                type="button"
+                                className="text-info hover:underline"
+                                onClick={() => go({ feature: f.id })}
+                              >
+                                {f.name}
+                              </button>
+                            </span>
+                          ))}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {feature.description && (
+                    <div className="pt-1">
                       <RichText
                         text={feature.description}
                         urlTransform={(href, key) =>
@@ -881,178 +1036,295 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                             : null
                         }
                       />
-                    )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Full-Width Tab Strip — Overview first, no pinned right sidebar */}
+                <Tabs
+                  value={activeTab}
+                  onValueChange={(next) => {
+                    if (next === "overview" || next === "code")
+                      go({ feature: feature.id, tab: next }, true);
+                  }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b">
+                    <TabsList variant="line" className="h-tab-strip gap-4 p-0">
+                      <TabsTrigger value="overview" className="px-0 pb-2 text-row">
+                        Overview
+                      </TabsTrigger>
+                      <TabsTrigger value="code" className="px-0 pb-2 text-row">
+                        Code and checks
+                      </TabsTrigger>
+                    </TabsList>
                     {feature.evidence && (
-                      <details className="text-muted-foreground wrap-anywhere">
-                        <summary className="cursor-pointer">
-                          Code and verification · {feature.evidence.commit.slice(0, 10)}
-                        </summary>
-                        <SourceFiles
-                          origin={project.originUrl}
-                          commit={feature.evidence.commit}
-                          files={feature.evidence.files}
-                        />
-                        {feature.evidence.routes.length > 0 && (
-                          <p>Routes · {feature.evidence.routes.join(", ")}</p>
-                        )}
-                        {feature.evidence.services.length > 0 && (
-                          <p>Services · {feature.evidence.services.join(", ")}</p>
-                        )}
-                        <p>Check · {feature.evidence.verify}</p>
-                        <Link
-                          className="text-primary"
-                          target="_blank"
-                          {...sessionLink(feature.evidence.session)}
-                        >
-                          Open discovery session
-                        </Link>
-                      </details>
+                      <span className="font-mono text-2xs text-muted-foreground">
+                        From commit {feature.evidence.commit.slice(0, 10)}
+                      </span>
                     )}
-                    {["Requires", "Required by"].map((label) => {
-                      const related = map.features.filter((f) =>
-                        label === "Requires"
-                          ? feature.requires.includes(f.id)
-                          : f.requires.includes(feature.id),
-                      );
-                      return (
-                        related.length > 0 && (
-                          <div key={label} className="flex flex-wrap items-center gap-2">
-                            <strong>{label}</strong>
-                            {related.map((f) => (
-                              <Button
-                                key={f.id}
-                                variant="link"
-                                className="h-auto max-w-full text-left whitespace-normal wrap-anywhere"
-                                onClick={() => go({ feature: f.id })}
-                              >
-                                {f.name}
-                              </Button>
-                            ))}
-                          </div>
-                        )
-                      );
-                    })}
-                    <FeatureUpdate
-                      key={feature.id}
-                      viewer={viewer.userId}
-                      feature={feature}
-                      snapshot={snapshot}
-                      detail={detail}
-                      linked={relevant}
-                      rows={linked}
-                      sessions={rows}
-                      threads={threads}
-                      go={go}
-                    />
-                    <section>
-                      <h3 className="mb-2 font-semibold">
-                        {siblings.some((s) => s.active)
-                          ? "Active changes"
-                          : siblings.length
-                            ? "Changes"
-                            : "Active changes"}
-                      </h3>
+                  </div>
+
+                  <TabsContent value="overview" className="grid gap-6 pt-5">
+                    {/* Top 50/50 band: Feature update + Ask | Walkthrough & live check */}
+                    <div className="grid min-w-0 gap-8 lg:grid-cols-2 lg:gap-10">
+                      <FeatureUpdate
+                        key={feature.id}
+                        bare
+                        viewer={viewer.userId}
+                        feature={feature}
+                        snapshot={snapshot}
+                        detail={detail}
+                        linked={relevant}
+                        rows={linked}
+                        sessions={rows}
+                        threads={threads}
+                        go={go}
+                      />
+                      <LiveCheckSection
+                        title="Walkthrough and live check"
+                        contextIssue={
+                          lastCheck
+                            ? checkContextIssue(lastCheck, snapshot.context, map.bugs)
+                            : null
+                        }
+                        subject={subject}
+                        targetName={target}
+                        bugs={known.filter((b) => isOpen(b) && !!b.target && !!b.reproduction)}
+                        sessions={rows}
+                        review={(d) => {
+                          if (!subject) return;
+                          const change = updateChecks(map, (list) =>
+                            list.map((a) =>
+                              a.session === d.session
+                                ? { ...a, review: { ...d, step: 0, at: Date.now(), by } }
+                                : a,
+                            ),
+                          );
+                          save({
+                            ...change,
+                            bugs: change.bugs.map((b) =>
+                              d.verdict === "Passed" &&
+                              b.autoClose &&
+                              d.bugs.includes(b.id) &&
+                              isOpen(b)
+                                ? {
+                                    ...b,
+                                    history: [
+                                      ...b.history,
+                                      {
+                                        state: "Fixed",
+                                        at: Date.now(),
+                                        by,
+                                        note: d.note,
+                                        duplicate: null,
+                                      },
+                                    ],
+                                  }
+                                : b,
+                            ),
+                          });
+                        }}
+                        rows={linked}
+                        detail={detail}
+                        check={editable && !busy && !feature.archived ? check : undefined}
+                      />
+                    </div>
+
+                    {/* Full-width Being worked on + Upstream/Downstream impact */}
+                    <section className="grid gap-2 border-t pt-5">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="font-semibold">Being worked on</h3>
+                        {siblings.length > 0 && (
+                          <span className="text-meta text-muted-foreground">
+                            {siblings.length} {siblings.length === 1 ? "change" : "changes"}
+                          </span>
+                        )}
+                      </div>
                       {siblings.length ? (
                         siblings.map((p) => (
                           <RecordLine
                             key={p.change.id}
                             kind="change"
-                            title={p.change.title}
+                            title={shortId(map, p.change) + " · " + p.change.title}
                             state={p.state}
                             open={() => go({ feature: feature.id, change: p.change.id })}
                           />
                         ))
                       ) : (
-                        <p className="text-muted-foreground">No active changes.</p>
+                        <p className="border-t py-3 text-muted-foreground">No active changes.</p>
                       )}
+                      {workContext &&
+                        (workContext.upstreamActive.length > 0 ||
+                          workContext.waitingDownstream.length > 0 ||
+                          workContext.blockedBy.length > 0) && (
+                          <div className="grid gap-1 border-t pt-2.5 text-meta text-muted-foreground">
+                            {workContext.upstreamActive.length > 0 && (
+                              <p>
+                                Upstream active:{" "}
+                                {workContext.upstreamActive.map((u, idx) => (
+                                  <span key={u.progress.change.id}>
+                                    {idx > 0 ? ", " : ""}
+                                    <button
+                                      type="button"
+                                      className="text-info hover:underline"
+                                      onClick={() =>
+                                        go({ feature: u.feature.id, change: u.progress.change.id })
+                                      }
+                                    >
+                                      {u.changeId} on {u.feature.name}
+                                    </button>
+                                  </span>
+                                ))}
+                              </p>
+                            )}
+                            {workContext.waitingDownstream.length > 0 && (
+                              <p>
+                                Downstream features depending on this:{" "}
+                                {workContext.waitingDownstream.map((f, idx) => (
+                                  <span key={f.id}>
+                                    {idx > 0 ? ", " : ""}
+                                    <button
+                                      type="button"
+                                      className="text-info hover:underline"
+                                      onClick={() => go({ feature: f.id })}
+                                    >
+                                      {f.name}
+                                    </button>
+                                  </span>
+                                ))}
+                              </p>
+                            )}
+                            {workContext.blockedBy.length > 0 && (
+                              <p>
+                                Queued behind:{" "}
+                                {workContext.blockedBy.map((b, idx) => (
+                                  <span key={b.change.id}>
+                                    {idx > 0 ? ", " : ""}
+                                    {b.changeId} · {b.change.title}
+                                  </span>
+                                ))}
+                              </p>
+                            )}
+                          </div>
+                        )}
                     </section>
-                  </>
-                )
-              )}
-              {!!known.length && (
-                <section>
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <h3 className="font-semibold">{current ? "Linked bugs" : "Open bugs"}</h3>
-                    {editable && current && known.some(isOpen) && (
-                      <Button
-                        variant="outline"
-                        onClick={() =>
-                          show({ kind: "resolution", base: snapshot, change: current.change })
-                        }
-                      >
-                        Review resolution
-                      </Button>
-                    )}
-                  </div>
-                  {known.map((b) => (
-                    <RecordLine
-                      key={b.id}
-                      kind="bug"
-                      title={shortId(map, b) + " · " + b.title}
-                      state={bugState(b, all) ?? ""}
-                      open={() => go({ bug: b.id })}
-                    />
-                  ))}
-                </section>
-              )}
-              <Evidence
-                contextIssue={
-                  lastCheck ? checkContextIssue(lastCheck, snapshot.context, map.bugs) : null
-                }
-                subject={subject}
-                targetName={target}
-                bugs={known.filter((b) => isOpen(b) && !!b.target && !!b.reproduction)}
-                sessions={rows}
-                review={(d) => {
-                  if (!subject) return;
-                  const change = updateChecks(map, (list) =>
-                    list.map((a) =>
-                      a.session === d.session
-                        ? { ...a, review: { ...d, step: current?.index ?? 0, at: Date.now(), by } }
-                        : a,
-                    ),
-                  );
-                  save({
-                    ...change,
-                    changes: change.changes.map((c) =>
-                      c.id === current?.change.id &&
-                      current.state === "Needs check" &&
-                      c.checks?.at(-1)?.step === current.index &&
-                      d.verdict === "Passed"
-                        ? {
-                            ...c,
-                            launchError: null,
-                            attempts: c.attempts.map((a) =>
-                              a.step === current.index ? { ...a, verified: true } : a,
-                            ),
-                          }
-                        : c,
-                    ),
-                    bugs: change.bugs.map((b) =>
-                      d.verdict === "Passed" && b.autoClose && d.bugs.includes(b.id) && isOpen(b)
-                        ? {
-                            ...b,
-                            history: [
-                              ...b.history,
-                              { state: "Fixed", at: Date.now(), by, note: d.note, duplicate: null },
-                            ],
-                          }
-                        : b,
-                    ),
-                  });
-                }}
-                rows={linked}
-                detail={detail}
-                check={
-                  editable && !busy && !current?.change.run && !(!current && feature?.archived)
-                    ? check
-                    : undefined
-                }
-              />
-            </>
-          ) : null}
+
+                    {/* Bottom 50/50 band: Issues & bugs | Sessions & pull requests */}
+                    <div className="grid min-w-0 gap-8 border-t pt-5 lg:grid-cols-2 lg:gap-10">
+                      <section className="min-w-0">
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <h3 className="font-semibold">Issues and bugs</h3>
+                          {known.length > 0 && (
+                            <span className="text-meta text-muted-foreground">{known.length}</span>
+                          )}
+                        </div>
+                        {known.length > 0 ? (
+                          known.map((b) => (
+                            <RecordLine
+                              key={b.id}
+                              kind="bug"
+                              title={shortId(map, b) + " · " + b.title}
+                              state={bugState(b, all) ?? ""}
+                              open={() => go({ bug: b.id })}
+                            />
+                          ))
+                        ) : (
+                          <p className="border-t py-3 text-muted-foreground">No open bugs.</p>
+                        )}
+                      </section>
+                      <SessionsSection
+                        title="Sessions and pull requests"
+                        subject={subject}
+                        rows={linked}
+                        detail={detail}
+                      />
+                    </div>
+                  </TabsContent>
+
+                  <TabsContent value="code" className="grid gap-5 pt-5">
+                    <dl className="grid divide-y border-y">
+                      <div className="grid gap-1 py-3 lg:grid-cols-[160px_1fr]">
+                        <dt className="text-meta text-muted-foreground">Files</dt>
+                        <dd className="min-w-0">
+                          {feature.evidence ? (
+                            <SourceFiles
+                              bare
+                              origin={project.originUrl}
+                              commit={feature.evidence.commit}
+                              files={feature.evidence.files}
+                            />
+                          ) : (
+                            <span className="text-muted-foreground">
+                              Run Refresh features to map source files.
+                            </span>
+                          )}
+                        </dd>
+                      </div>
+                      {feature.evidence && feature.evidence.services.length > 0 && (
+                        <div className="grid gap-1 py-3 lg:grid-cols-[160px_1fr]">
+                          <dt className="text-meta text-muted-foreground">Services</dt>
+                          <dd className="font-mono text-meta">
+                            {feature.evidence.services.join(", ")}
+                          </dd>
+                        </div>
+                      )}
+                      {feature.evidence && feature.evidence.routes.length > 0 && (
+                        <div className="grid gap-1 py-3 lg:grid-cols-[160px_1fr]">
+                          <dt className="text-meta text-muted-foreground">Routes</dt>
+                          <dd className="font-mono text-meta">
+                            {feature.evidence.routes.join(", ")}
+                          </dd>
+                        </div>
+                      )}
+                      {feature.evidence && (
+                        <div className="grid gap-1 py-3 lg:grid-cols-[160px_1fr]">
+                          <dt className="text-meta text-muted-foreground">Verification check</dt>
+                          <dd className="whitespace-pre-wrap">{feature.evidence.verify}</dd>
+                        </div>
+                      )}
+                      {!!feature.repositories?.length && (
+                        <div className="grid gap-1 py-3 lg:grid-cols-[160px_1fr]">
+                          <dt className="text-meta text-muted-foreground">Repositories</dt>
+                          <dd className="flex flex-wrap gap-3">
+                            {repos
+                              .filter((r) => feature.repositories?.includes(r.id))
+                              .map((r) => (
+                                <Link
+                                  className="text-info hover:underline"
+                                  to="/projects/$projectId"
+                                  params={{ projectId: r.id }}
+                                  key={r.id}
+                                >
+                                  {r.name}
+                                </Link>
+                              ))}
+                          </dd>
+                        </div>
+                      )}
+                      {feature.evidence && (
+                        <div className="grid gap-1 py-3 lg:grid-cols-[160px_1fr]">
+                          <dt className="text-meta text-muted-foreground">Discovery session</dt>
+                          <dd>
+                            <Link
+                              className="text-info hover:underline"
+                              target="_blank"
+                              {...sessionLink(feature.evidence.session)}
+                            >
+                              Open discovery session
+                            </Link>
+                          </dd>
+                        </div>
+                      )}
+                    </dl>
+                  </TabsContent>
+                </Tabs>
+              </>
+            ) : (
+              <p>This feature is unavailable.</p>
+            )}
+          </div>
         </div>
-      </div>
+      )}
       {conflict && (
         <Overlay
           open
@@ -1125,12 +1397,10 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
               closeDialog();
               if (location.feature && !features.includes(location.feature)) {
                 const next = features[0];
-                if (!next && expanded) setStack((s) => s.slice(0, -1));
                 go(
                   {
                     change: c.id,
                     ...(next ? { feature: next } : {}),
-                    full: !!location.full || !next,
                   },
                   true,
                 );
