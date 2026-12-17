@@ -84,12 +84,22 @@ export function RunLogPlayer({
   const visibleSteps = runLog.steps.slice(0, activeIndex + 1);
 
   return (
-    <div className={cn("grid min-w-0 overflow-hidden rounded-lg border bg-background", className)}>
+    <div
+      className={cn(
+        "grid w-full max-w-full min-w-0 overflow-hidden rounded-lg border bg-background",
+        className,
+      )}
+    >
       {/* Command header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-3 py-2 text-2xs">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-3 py-2 text-2xs">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground" />
-          <code className="min-w-0 truncate font-mono text-foreground">$ {runLog.command}</code>
+          <code
+            title={runLog.command}
+            className="min-w-0 flex-1 truncate font-mono text-foreground"
+          >
+            $ {runLog.command}
+          </code>
         </div>
         <div className="flex shrink-0 items-center gap-2 font-mono">
           {runLog.environment && (
@@ -105,19 +115,19 @@ export function RunLogPlayer({
       </div>
 
       {/* Assertion steps timeline */}
-      <ol className="divide-y font-mono text-2xs">
+      <ol className="min-w-0 divide-y font-mono text-2xs">
         {visibleSteps.map((step, index) => {
           const isCurrent = index === activeIndex;
           return (
             <li
               key={`${step.label}:${step.durationMs}:${step.status}:${step.output ?? ""}`}
               className={cn(
-                "grid gap-1 px-3 py-2 transition-colors",
+                "grid min-w-0 gap-1 px-3 py-2 transition-colors",
                 isCurrent && playing && "bg-info/10",
               )}
             >
-              <div className="flex items-start justify-between gap-3">
-                <span className="flex min-w-0 items-start gap-2">
+              <div className="flex min-w-0 items-start justify-between gap-3">
+                <span className="flex min-w-0 flex-1 items-start gap-2">
                   {step.status === "ok" ? (
                     <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-success" />
                   ) : step.status === "fail" ? (
@@ -125,14 +135,14 @@ export function RunLogPlayer({
                   ) : (
                     <MinusCircleIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                   )}
-                  <span className="min-w-0 break-words text-foreground">{step.label}</span>
+                  <span className="min-w-0 wrap-anywhere text-foreground">{step.label}</span>
                 </span>
                 <span className="shrink-0 text-muted-foreground">
                   {formatDuration(step.durationMs)}
                 </span>
               </div>
               {step.output && (
-                <pre className="ml-5 overflow-x-auto whitespace-pre-wrap text-muted-foreground">
+                <pre className="ml-5 max-w-full min-w-0 overflow-x-auto whitespace-pre-wrap wrap-anywhere text-muted-foreground">
                   {step.output}
                 </pre>
               )}
@@ -142,8 +152,8 @@ export function RunLogPlayer({
       </ol>
 
       {/* Replay controls & scrubber */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t bg-muted/40 px-3 py-2 text-2xs">
-        <div className="flex items-center gap-1.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 border-t bg-muted/40 px-3 py-2 text-2xs">
+        <div className="flex shrink-0 items-center gap-1.5">
           <Button
             variant="ghost"
             size="sm"
@@ -178,10 +188,10 @@ export function RunLogPlayer({
             setPlaying(false);
             setActiveIndex(Number(e.target.value));
           }}
-          className="h-1.5 min-w-24 flex-1 cursor-pointer accent-primary"
+          className="h-1.5 min-w-16 flex-1 cursor-pointer accent-primary"
         />
 
-        <div className="flex items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           <Button
             variant="ghost"
             size="sm"

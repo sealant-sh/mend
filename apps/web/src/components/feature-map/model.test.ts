@@ -21,6 +21,9 @@ import {
   assignment,
   checkRevisionIssue,
   checkTargetChanged,
+  closingCheckRange,
+  groupStateTransitions,
+  selectPrimaryCheckArtifact,
   shortId,
   deletePlan,
   changeLinks,
@@ -778,5 +781,76 @@ describe("feature map follow-up", () => {
     expect(resolveArchitectureCommit(arch, [{ id: scanSession, baseSha }])).toBe(baseSha);
     expect(resolveArchitectureCommit(arch, [])).toBe(checkpointSha);
     expect(resolveArchitectureCommit(undefined, [{ id: scanSession, baseSha }])).toBeUndefined();
+  });
+
+  it("prefers chaptered walkthrough videos on UI features and run logs on non-UI features", () => {
+    const runLog = {
+      id: "runlog",
+      mediaPath: null,
+      artifact: { capture: { _tag: "RunLog" as const } },
+    };
+    const plainVideo = {
+      id: "plain-video",
+      mediaPath: "/media/plain.mp4",
+      artifact: { capture: { _tag: "Video" as const } },
+    };
+    const chapteredVideo = {
+      id: "chaptered-video",
+      mediaPath: "/media/walkthrough.mp4",
+      artifact: {
+        capture: {
+          _tag: "Video" as const,
+          chapters: [{ atMs: 1000, label: "Filter active" }],
+        },
+      },
+    };
+    const shot = {
+      id: "shot",
+      mediaPath: "/media/shot.png",
+      artifact: { capture: { _tag: "Screenshot" as const } },
+    };
+    // Newest-first list where RunLog was captured after the chaptered walkthrough video.
+    const matching = [runLog, plainVideo, chapteredVideo, shot];
+    expect(selectPrimaryCheckArtifact(matching, false)?.id).toBe("chaptered-video");
+    expect(selectPrimaryCheckArtifact([runLog, plainVideo, shot], false)?.id).toBe("plain-video");
+    expect(selectPrimaryCheckArtifact([runLog], false)?.id).toBe("runlog");
+    expect(selectPrimaryCheckArtifact(matching, true)?.id).toBe("runlog");
+  });
+
+  it("groups parallel state machine transitions on the same directed pair into stacked lines", () => {
+    const grouped = groupStateTransitions([
+      { from: "in_force", to: "undone", trigger: "Admin undoes verdict" },
+      { from: "in_force", to: "undone", trigger: "New verdict replaces it" },
+      { from: "pending", to: "done", trigger: "Approve" },
+      { from: "pending", to: "done", trigger: "Auto-approve" },
+      { from: "pending", to: "done", trigger: "Import verdict" },
+    ]);
+    expect(grouped).toHaveLength(2);
+    expect(grouped[0]?.lines).toEqual(["Admin undoes verdict", "New verdict replaces it"]);
+    expect(grouped[1]?.lines).toEqual(["Approve", "+2 more"]);
+  });
+
+  it("spans multi-artifact proof-capture checkpoints up to the closing turn-boundary", () => {
+    const session = uid();
+    const wt = "wt-1";
+    const cp14 = { id: "cp-14", worktreeId: wt, sessionId: session, trigger: "proof-capture" };
+    const cp15 = { id: "cp-15", worktreeId: wt, sessionId: session, trigger: "proof-capture" };
+    const cp16 = { id: "cp-16", worktreeId: wt, sessionId: session, trigger: "proof-capture" };
+    const cp17 = { id: "cp-17", worktreeId: wt, sessionId: session, trigger: "turn-boundary" };
+    expect(closingCheckRange(session, "cp-14", cp16, cp17, [cp14, cp15, cp16, cp17])).toEqual({
+      id: wt,
+      from: "cp-14",
+      to: "cp-17",
+    });
+    // Foreign session checkpoint inside the span prevents confirmation.
+    const foreign = { ...cp15, sessionId: uid() };
+    expect(
+      closingCheckRange(session, "cp-14", cp16, cp17, [cp14, foreign, cp16, cp17]),
+    ).toBeUndefined();
+    // Unconfirmed intermediate checkpoint prevents confirmation.
+    const unconfirmed = { ...cp15, unconfirmed: "dirty" };
+    expect(
+      closingCheckRange(session, "cp-14", cp16, cp17, [cp14, unconfirmed, cp16, cp17]),
+    ).toBeUndefined();
   });
 });
