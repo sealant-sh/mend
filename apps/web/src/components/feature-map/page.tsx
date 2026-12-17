@@ -53,6 +53,7 @@ import {
   issuesForChange,
   issuesForFeature,
   reconcile,
+  resolveArchitectureCommit,
   bugState,
   isOpen,
   progress,
@@ -124,7 +125,9 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
     (f) => f.id === (location.feature ?? current?.change.features[0]),
   );
   const peeked = peekId ? map.features.find((f) => f.id === peekId) : undefined;
-  const arch = feature?.architecture;
+  const rawArch = feature?.architecture;
+  const archCommit = resolveArchitectureCommit(rawArch, detail.sessions);
+  const arch = rawArch && archCommit ? { ...rawArch, commit: archCommit } : rawArch;
   const hasFlows = Boolean(arch?.flows?.length);
   const hasStateMachines = Boolean(arch?.stateMachines?.length);
   const hasSchema = Boolean(arch?.schema);
@@ -1545,8 +1548,8 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                                   : "Map architecture"}
                             </Button>
                             <span className="text-meta text-muted-foreground">
-                              {feature.architecture
-                                ? `Mapped at ${feature.architecture.commit.slice(0, 10)}`
+                              {arch
+                                ? `Mapped at ${arch.commit.slice(0, 10)}`
                                 : "Derive User flows, State machine, and Database schema from code."}
                             </span>
                           </dd>

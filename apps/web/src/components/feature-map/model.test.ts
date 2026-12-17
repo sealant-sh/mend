@@ -36,6 +36,7 @@ import {
   featureWorkContext,
   mergeExternalIssues,
   reconcile,
+  resolveArchitectureCommit,
   suggestedLinks,
   touchedFeatureFiles,
   makeFeature,
@@ -762,5 +763,20 @@ describe("feature map follow-up", () => {
       ],
     };
     expect(Schema.is(FeatureMap)({ ...emptyFeatureMap, features: [feat] })).toBe(true);
+  });
+
+  it("resolves architecture file-link commit from the scan session's origin baseSha", () => {
+    const scanSession = uid();
+    const baseSha = "d0dd1f61b33d64e29d8bc1372a94ef6a2fee76a9";
+    const checkpointSha = "83e2bcce7660d68a06a438e42dc5cfc9efd470da";
+    const arch = {
+      commit: checkpointSha,
+      session: scanSession,
+      updatedAt: Date.now(),
+      flows: [],
+    };
+    expect(resolveArchitectureCommit(arch, [{ id: scanSession, baseSha }])).toBe(baseSha);
+    expect(resolveArchitectureCommit(arch, [])).toBe(checkpointSha);
+    expect(resolveArchitectureCommit(undefined, [{ id: scanSession, baseSha }])).toBeUndefined();
   });
 });
