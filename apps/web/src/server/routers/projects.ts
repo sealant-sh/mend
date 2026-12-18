@@ -29,6 +29,9 @@ const byId = input(Schema.Struct({ id: ProjectId }));
 
 /** Projects · references · mounts · recipes. */
 export const projectsRouter = router({
+  featureMapSummary: procedure.query(({ ctx }) =>
+    run(ctx, (api) => api.projects.featureMapSummary()),
+  ),
   featureFile: procedure
     .input(input(Schema.Struct({ id: ProjectId, file: Schema.String.check(Schema.isUUID()) })))
     .query(({ ctx, input: params }) => run(ctx, (api) => api.projects.featureFile({ params }))),

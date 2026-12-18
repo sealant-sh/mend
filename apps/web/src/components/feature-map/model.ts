@@ -6,10 +6,12 @@ import {
   type CheckSnapshot,
 } from "@mend/domain/feature-map-model";
 import type {
+  AgentItem,
   ExternalIssue,
   FeatureArchitecture,
   FeatureMap,
   FeatureStateMachine,
+  MapBug,
   MapChange,
   MapFeature,
   MapStep,
@@ -190,7 +192,9 @@ export type Progress = ReturnType<typeof progress>;
 export function issuesForChange(
   change: MapChange,
   linked: readonly ProjectSessionRow[],
-  detail: ProjectDetailDto,
+  detail: Pick<ProjectDetailDto, "worktreeAnnotations"> & {
+    readonly project: Pick<ProjectDetailDto["project"], "originUrl">;
+  },
 ): readonly ExternalIssue[] {
   const worktreeIds = new Set<string>([
     ...(change.worktree ? [change.worktree] : []),
@@ -370,4 +374,385 @@ export function groupStateTransitions(
           : [truncateEdgeLabel(first.trigger, 28), `+${bucket.length - 1} more`];
     return [{ from: first.from, to: first.to, transitions: bucket, lines }];
   });
+}
+
+export interface PartitionedFeatureIssues {
+  readonly unassignedBugs: readonly MapBug[];
+  readonly linkedBugs: readonly MapBug[];
+  readonly unassignedExternal: readonly ExternalIssue[];
+  readonly linkedExternal: readonly ExternalIssue[];
+}
+
+/**
+ * Split a feature's open bugs and external issues into those not yet covered by an active change
+ * versus those already linked to in-flight changes, so Feature Overview separates backlog from
+ * active work without duplicating rows.
+ */
+export function partitionFeatureIssues(
+  openBugs: readonly MapBug[],
+  allExternal: readonly ExternalIssue[],
+  activeChanges: readonly Progress[],
+  detail: Pick<ProjectDetailDto, "worktreeAnnotations"> & {
+    readonly project: Pick<ProjectDetailDto["project"], "originUrl">;
+  },
+): PartitionedFeatureIssues {
+  const activeIds = new Set(activeChanges.map((p) => p.change.id));
+  const unassignedBugs: MapBug[] = [];
+  const linkedBugs: MapBug[] = [];
+  for (const bug of openBugs) {
+    if (bug.fixes.some((changeId) => activeIds.has(changeId))) linkedBugs.push(bug);
+    else unassignedBugs.push(bug);
+  }
+  const activeIssueKeys = new Set(
+    activeChanges.flatMap((p) =>
+      issuesForChange(p.change, p.linked, detail).map((i) => `${i.source}:${i.key.toLowerCase()}`),
+    ),
+  );
+  const unassignedExternal: ExternalIssue[] = [];
+  const linkedExternal: ExternalIssue[] = [];
+  for (const issue of allExternal) {
+    if (activeIssueKeys.has(`${issue.source}:${issue.key.toLowerCase()}`))
+      linkedExternal.push(issue);
+    else unassignedExternal.push(issue);
+  }
+  return { unassignedBugs, linkedBugs, unassignedExternal, linkedExternal };
+}
+
+export interface ChangeVerificationRow {
+  readonly kind: "tests" | "review" | "live";
+  readonly label: string;
+  readonly status: string;
+  readonly tone: "default" | "muted" | "destructive" | "bold";
+  readonly detail: string;
+  readonly sub: string;
+  readonly sessionId?: string;
+}
+
+export interface ChangeCheckSummary {
+  readonly isNonUi: boolean;
+  readonly staleReason: string | null;
+  readonly running: boolean;
+  readonly hasCapture: boolean;
+  readonly captureKind: "Video" | "RunLog" | "Screenshot" | "Recording" | "NotCaptured" | null;
+  readonly durationMs: number | null;
+  readonly chapterCount: number;
+  readonly checkpointOrdinal: number | null;
+  readonly runLogPassed: number;
+  readonly runLogTotal: number;
+  readonly runLogFailed: boolean;
+  readonly lastCheckAt: number | null;
+  readonly targetName: string | undefined;
+  readonly verdict: "Passed" | "Failed" | "Incomplete" | null;
+  readonly verdictBy: string | null;
+  readonly verdictNote: string | null;
+}
+
+function shortDate(ms: number): string {
+  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function formatAgent(row: ProjectSessionRow | undefined): string | null {
+  if (!row) return null;
+  return row.model ? `${row.agent} (${row.model})` : row.agent;
+}
+
+const isReviewStepName = (name: string) => /review|verify|audit|interrogat/i.test(name);
+const isTestStepName = (name: string) => /test|check|repro|build/i.test(name);
+
+/**
+ * Derive the three factual Verification rows (Tests, Independent review, Live/Runtime check) for a
+ * Change Check-in sheet from workflow steps, linked sessions, and live check evidence.
+ */
+export function deriveChangeVerification(
+  p: Progress,
+  check: ChangeCheckSummary,
+): readonly ChangeVerificationRow[] {
+  const c = p.change;
+  const sessionOf = (id: string | null | undefined) =>
+    id ? p.linked.find((r) => r.id === id) : undefined;
+
+  // Locate builder, test, and independent review sessions from workflow steps or linked sessions.
+  let buildSession: ProjectSessionRow | undefined;
+  let testSession: ProjectSessionRow | undefined;
+  let reviewSession: ProjectSessionRow | undefined;
+
+  for (let i = 0; i < c.steps.length; i++) {
+    const currentStep = c.steps[i];
+    if (!currentStep) continue;
+    const attempt = c.attempts.findLast((a) => a.step === i && a.session);
+    const row = sessionOf(attempt?.session);
+    if (isReviewStepName(currentStep.name)) {
+      if (row) reviewSession = row;
+    } else if (isTestStepName(currentStep.name) && i > 0) {
+      if (row) testSession = row;
+    } else if (!buildSession && row) {
+      buildSession = row;
+    }
+  }
+  if (!buildSession) buildSession = p.linked[0];
+  if (!reviewSession) {
+    reviewSession = p.linked.find(
+      (r) =>
+        r.id !== buildSession?.id &&
+        (isReviewStepName(r.title) || (buildSession && r.agent !== buildSession.agent)),
+    );
+  }
+  if (!testSession) {
+    testSession = p.linked.find((r) => isTestStepName(r.title));
+  }
+
+  const builderLabel = formatAgent(buildSession);
+  const testerLabel = formatAgent(testSession ?? buildSession);
+  const reviewerLabel = formatAgent(reviewSession);
+
+  // 1. Tests row
+  let testsRow: ChangeVerificationRow;
+  if (testSession?.status.lump === "fail" || (p.state === "Failed" && !reviewSession)) {
+    testsRow = {
+      kind: "tests",
+      label: "Tests",
+      status: "Failed",
+      tone: "destructive",
+      detail: testSession ? testSession.title : "Check session failed",
+      sub: [testerLabel, testSession ? shortDate(testSession.updatedAt.getTime()) : null]
+        .filter(Boolean)
+        .join(" · "),
+      ...(testSession ? { sessionId: testSession.id } : {}),
+    };
+  } else if (check.captureKind === "RunLog" && check.runLogTotal > 0) {
+    testsRow = {
+      kind: "tests",
+      label: "Tests",
+      status: check.runLogFailed
+        ? "Failed"
+        : `${check.runLogPassed} of ${check.runLogTotal} passed`,
+      tone: check.runLogFailed ? "destructive" : "default",
+      detail: "",
+      sub: [
+        testerLabel ? `Written by ${testerLabel}` : null,
+        check.lastCheckAt ? shortDate(check.lastCheckAt) : null,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      ...(testSession ? { sessionId: testSession.id } : {}),
+    };
+  } else if (testSession && ["run", "wait"].includes(testSession.status.lump)) {
+    testsRow = {
+      kind: "tests",
+      label: "Tests",
+      status: testSession.status.word,
+      tone: "default",
+      detail: testSession.title,
+      sub: testerLabel ?? "Test session running",
+      sessionId: testSession.id,
+    };
+  } else if (testSession && ["done", "idle"].includes(testSession.status.lump)) {
+    testsRow = {
+      kind: "tests",
+      label: "Tests",
+      status: "Completed",
+      tone: "default",
+      detail: testSession.title,
+      sub: [testerLabel, shortDate(testSession.updatedAt.getTime())].filter(Boolean).join(" · "),
+      sessionId: testSession.id,
+    };
+  } else if (buildSession && ["run", "wait"].includes(buildSession.status.lump)) {
+    testsRow = {
+      kind: "tests",
+      label: "Tests",
+      status: p.state === "Waiting on you" ? "Not run" : "Running",
+      tone: p.state === "Waiting on you" ? "muted" : "default",
+      detail: p.state === "Waiting on you" ? "" : buildSession.title,
+      sub:
+        p.state === "Waiting on you"
+          ? "Runs after alignment completes"
+          : (builderLabel ?? "Build session in progress"),
+      sessionId: buildSession.id,
+    };
+  } else if (buildSession && ["done", "idle"].includes(buildSession.status.lump)) {
+    testsRow = {
+      kind: "tests",
+      label: "Tests",
+      status: "Completed",
+      tone: "default",
+      detail: buildSession.title,
+      sub: [builderLabel, shortDate(buildSession.updatedAt.getTime())].filter(Boolean).join(" · "),
+      sessionId: buildSession.id,
+    };
+  } else {
+    testsRow = {
+      kind: "tests",
+      label: "Tests",
+      status: "Not run",
+      tone: "muted",
+      detail: "",
+      sub: p.state === "Planned" ? "Starts when workflow begins" : "No test session recorded yet",
+    };
+  }
+
+  // 2. Independent review row
+  const reviewStep = c.steps.find((s) => isReviewStepName(s.name));
+  const plannedReviewer = reviewStep?.sessions[0]
+    ? `${reviewStep.sessions[0].harness}${reviewStep.sessions[0].model ? ` (${reviewStep.sessions[0].model})` : ""}`
+    : null;
+  let reviewRow: ChangeVerificationRow;
+  if (check.verdict) {
+    reviewRow = {
+      kind: "review",
+      label: "Independent review",
+      status: check.verdict,
+      tone: check.verdict === "Failed" ? "destructive" : "default",
+      detail: check.verdictNote ?? "",
+      sub: [
+        check.verdictBy ? `Reviewed by ${check.verdictBy}` : null,
+        builderLabel ? `on ${builderLabel}'s build` : null,
+      ]
+        .filter(Boolean)
+        .join(" "),
+      ...(reviewSession ? { sessionId: reviewSession.id } : {}),
+    };
+  } else if (reviewSession) {
+    const failed = reviewSession.status.lump === "fail";
+    const running = ["run", "wait"].includes(reviewSession.status.lump);
+    reviewRow = {
+      kind: "review",
+      label: "Independent review",
+      status: failed ? "Failed" : running ? reviewSession.status.word : "Completed",
+      tone: failed ? "destructive" : "default",
+      detail: reviewSession.title,
+      sub: [
+        reviewerLabel,
+        builderLabel && reviewerLabel !== builderLabel ? `on ${builderLabel}'s build` : null,
+      ]
+        .filter(Boolean)
+        .join(" "),
+      sessionId: reviewSession.id,
+    };
+  } else if (p.state === "Failed") {
+    reviewRow = {
+      kind: "review",
+      label: "Independent review",
+      status: "Not run",
+      tone: "muted",
+      detail: "",
+      sub: "Waiting for build and tests to pass",
+    };
+  } else {
+    reviewRow = {
+      kind: "review",
+      label: "Independent review",
+      status: "Not run",
+      tone: "muted",
+      detail: "",
+      sub: plannedReviewer
+        ? `Assigned to ${plannedReviewer}${builderLabel ? ` on ${builderLabel}'s build` : ""}`
+        : "No independent review recorded yet",
+    };
+  }
+
+  // 3. Live check / Runtime check row
+  const liveLabel = check.isNonUi ? "Runtime check" : "Live check";
+  let liveRow: ChangeVerificationRow;
+  if (check.running) {
+    liveRow = {
+      kind: "live",
+      label: liveLabel,
+      status: "Running",
+      tone: "default",
+      detail: check.targetName ? `on ${check.targetName}` : "",
+      sub: check.lastCheckAt
+        ? `Started ${shortDate(check.lastCheckAt)}`
+        : "Check session in progress",
+    };
+  } else if (check.hasCapture || check.lastCheckAt !== null) {
+    const isStale = Boolean(check.staleReason);
+    const isFailed = check.verdict === "Failed" || check.runLogFailed;
+    const status = isFailed
+      ? "Failed"
+      : isStale
+        ? "Stale"
+        : check.verdict
+          ? check.verdict
+          : check.captureKind === "RunLog" && check.runLogTotal > 0
+            ? `${check.runLogPassed} of ${check.runLogTotal} assertions passed`
+            : "Observed";
+    const subParts = [
+      check.lastCheckAt ? `Ran ${shortDate(check.lastCheckAt)}` : null,
+      check.targetName ? `on ${check.targetName}` : null,
+      check.chapterCount > 0
+        ? `${check.chapterCount} ${check.chapterCount === 1 ? "checkpoint" : "checkpoints"}`
+        : check.checkpointOrdinal !== null
+          ? `Checkpoint ${check.checkpointOrdinal}`
+          : null,
+    ].filter(Boolean);
+    liveRow = {
+      kind: "live",
+      label: liveLabel,
+      status,
+      tone: isFailed ? "destructive" : isStale ? "bold" : "default",
+      detail: isStale && check.staleReason ? check.staleReason : "",
+      sub: subParts.join(" · "),
+    };
+  } else {
+    liveRow = {
+      kind: "live",
+      label: liveLabel,
+      status: "Not run",
+      tone: "muted",
+      detail: "",
+      sub: check.targetName ? `Target: ${check.targetName}` : "No target worktree yet",
+    };
+  }
+
+  return [testsRow, reviewRow, liveRow];
+}
+
+export interface AgentCheckedEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly detail: string;
+  readonly kind: "file" | "command" | "tool";
+}
+
+/** Extract concise file/command/tool checks from a session's items for the Peek Evidence side sheet. */
+export function summarizeAgentCheckedItems(
+  items: readonly (Pick<AgentItem, "kind" | "status" | "title" | "text"> & {
+    readonly id: string;
+  })[],
+  limit = 12,
+): readonly AgentCheckedEntry[] {
+  const entries: AgentCheckedEntry[] = [];
+  const seen = new Set<string>();
+  for (const item of items.toReversed()) {
+    if (entries.length >= limit) break;
+    if (item.kind === "file-change") {
+      const label = (item.title ?? "").trim() || "File edit";
+      if (seen.has(`file:${label}`)) continue;
+      seen.add(`file:${label}`);
+      entries.push({
+        id: item.id,
+        label,
+        detail: (item.text ?? "").trim().slice(0, 140) || item.status,
+        kind: "file",
+      });
+    } else if (item.kind === "command-execution") {
+      const label = (item.title ?? item.text ?? "").trim().slice(0, 120);
+      if (!label || seen.has(`cmd:${label}`)) continue;
+      seen.add(`cmd:${label}`);
+      entries.push({
+        id: item.id,
+        label,
+        detail: item.status,
+        kind: "command",
+      });
+    } else if (item.kind === "tool-call") {
+      const label = (item.title ?? "").trim() || "Tool call";
+      const detail = (item.text ?? "").trim().slice(0, 140);
+      const key = `tool:${label}:${detail}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push({ id: item.id, label, detail: detail || item.status, kind: "tool" });
+    }
+  }
+  return entries.toReversed();
 }

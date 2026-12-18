@@ -119,6 +119,30 @@ export const FeatureUpdateAnswer = Schema.Struct({
 });
 export type FeatureUpdateAnswer = typeof FeatureUpdateAnswer.Type;
 
+/** Lightweight change summary carried in the sidebar's batched feature-map summary. */
+export const FeatureMapChangeSummary = Schema.Struct({
+  id: Schema.String,
+  shortId: Schema.String,
+  title: Schema.String,
+  featureId: Schema.NullOr(Schema.String),
+  featureName: Schema.NullOr(Schema.String),
+  worktree: Schema.NullOr(Schema.String),
+  sessionIds: Schema.Array(Schema.String),
+  running: Schema.Boolean,
+  checkVerdict: Schema.NullOr(Schema.Literals(["Passed", "Failed", "Incomplete"])),
+  updatedAt: Schema.Int,
+});
+export type FeatureMapChangeSummary = typeof FeatureMapChangeSummary.Type;
+
+/** One project's feature count and active/recorded changes for the sidebar inbox. */
+export const ProjectFeatureMapSummary = Schema.Struct({
+  projectId: ProjectId,
+  projectName: Schema.String,
+  featureCount: Schema.Int,
+  changes: Schema.Array(FeatureMapChangeSummary),
+});
+export type ProjectFeatureMapSummary = typeof ProjectFeatureMapSummary.Type;
+
 export const projectsGroup = HttpApiGroup.make("projects")
   .add(
     HttpApiEndpoint.post("checkGitAccess", "/projects/:id/git/check", {
@@ -158,6 +182,11 @@ export const projectsGroup = HttpApiGroup.make("projects")
     }),
   )
   .add(HttpApiEndpoint.get("list", "/projects", { success: Schema.Array(Project) }))
+  .add(
+    HttpApiEndpoint.get("featureMapSummary", "/feature-maps/summary", {
+      success: Schema.Array(ProjectFeatureMapSummary),
+    }),
+  )
   .add(
     HttpApiEndpoint.post("adopt", "/projects", {
       payload: AdoptProject,

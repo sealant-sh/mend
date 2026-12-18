@@ -290,28 +290,35 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 ### adopt-project.feature-map
 
-- **Map:** Projects → Feature map
+- **Map:** Sidebar → Feature map → Feature Overview / Change Check-in / Inspect sessions and diff
 - **Needs:** an editable project, web, no agent turn
-- **Do:** Open Feature map, create an area and feature with long names and a Markdown link. Click
-  the feature card to open the floating quick-peek card, hover or focus the long names, then click
-  Open feature (or double-click) to open the full-sheet Feature view with Overview and Code and
-  checks tabs. Open the Markdown link. Report a bug, then save a workflow from Fix bug. Save another
-  plan on that feature. Return to Feature map, zoom and search, open the feature again, open the
-  first plan, switch plans, and return to the feature via the breadcrumb. Resolve the report with a
-  note, reopen it from History, and reload at phone width. Check that the Ask input and Send
-  question fit on screen.
-- **See:** The 2D wrapped map fills the sheet, clicking a card shows the quick-peek card without a
-  bottom split, and opening the feature shows the Overview and Code and checks tabs cleanly. The
-  full names are readable and the description has a working link. Both plans survive without
-  starting sessions. The map keeps its position when returning from a feature. Only the first change
-  lists the bug. Its original report and resolution survive reopening. Check that the queue, current
-  step and display numbers match the records after reload.
+- **Do:** Open Feature map from the top-level sidebar item (noting the non-archived feature count),
+  create an area and feature with long names and a Markdown link. Click the feature card to open the
+  floating quick-peek card, hover or focus the long names, then click Open feature (or double-click)
+  to open the full-sheet Feature Overview (`Active changes`, `Unassigned issues` with
+  `Show linked issues` toggle, and `Agent context`) and `Code & checks` tab. Open the Markdown link.
+  Report a bug, then save a workflow from Fix bug. Save another plan on that feature. Open the first
+  plan to check the Change Check-in sheet (status, Verification rows for Tests / Independent review
+  / Live or Runtime check, `Inspect sessions and diff` sub-view, `⋯` menu, and bottom floating
+  steer/question card). Confirm sessions belonging to the Change collapse into a single Change row
+  in the inbox sidebar (`shortId` in mono) that links back to Change Check-in, and opening a session
+  from the Change shows `< Back to change`. Return to Feature map, zoom and search, open the feature
+  again, resolve the report with a note, reopen it from History, and reload at phone width.
+- **See:** The sidebar shows `Feature map` with its count and collapses Change sessions into one row
+  linking to Change Check-in. The 2D wrapped map fills the sheet, clicking a card shows the
+  quick-peek card without a bottom split, and opening the feature shows the clean Feature Overview
+  (`Active changes`, `Unassigned issues`, `Agent context`) without the old 4-pane layout. Both plans
+  survive without starting sessions. Change Check-in shows factual verification rows, opens
+  `Inspect sessions and diff` cleanly, and fits phone width without sideways scrolling. Only the
+  first change lists the bug; its original report and resolution survive reopening.
 - **Mode:** `agent`
 - **Cap:** 5 min
 - **Box-only:** no
 - **Areas:** `apps/web/src/components/feature-map/`,
   `apps/web/src/routes/_inbox.projects.$projectId.features.tsx`,
-  `packages/domain/src/workbench/feature-map.ts`,
+  `apps/web/src/components/app-sidebar.tsx`, `apps/web/src/components/phone-inbox.tsx`,
+  `apps/web/src/lib/inbox.ts`, `apps/web/src/lib/use-inbox.ts`,
+  `apps/api/src/routes/workbench/projects.ts`, `packages/domain/src/workbench/feature-map.ts`,
   `packages/domain/src/workbench/feature-map-model.ts`
 
 ### adopt-project.feature-discovery
@@ -355,22 +362,25 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 ### adopt-project.feature-walkthrough-proof
 
-- **Map:** Projects → Feature map → Feature → Overview / User flows / Live check
+- **Map:** Projects → Feature map → Change Check-in / Feature → User flows → Walkthrough side sheet
 - **Needs:** web, a project with a feature map, a connected Codex login
-- **Do:** On a UI feature with a live check, run or inspect a chaptered walkthrough video recorded
-  through `proof_video_stop` with `chapters`; scrub between chapters, change playback speed and
-  follow a `Walkthrough at M:SS` deep link from the User flows tab back to Overview. On a
-  non-UI/worker feature, run a check session that calls `proof_run_log` with structured steps and
-  inspect the inline terminal run-log replay (step scrub, Replay/Pause/Restart, speed toggle, Copy)
-  in Quick-peek, Feature Overview and the proof artifact modal.
-- **See:** Chaptered videos show chapter tick markers, the active chapter label, clickable chapter
-  jump links and seek cleanly when jumped from User flows. Worker run-logs record without requiring
-  a virtual screen, render pass/fail counts and timed steps inline, and survive reload.
+- **Do:** On a UI feature with a live check, open its Change Check-in and click `Watch walkthrough`
+  (or follow a `Walkthrough at M:SS` deep link from the Feature's User flows tab) to open the 560px
+  right Walkthrough side sheet with a chaptered video recorded through `proof_video_stop` with
+  `chapters`; scrub between chapters and change playback speed. On a non-UI/worker feature, run a
+  check session that calls `proof_run_log` with structured steps and inspect the terminal run-log
+  replay (step scrub, Replay/Pause/Restart, speed toggle, Copy) in Quick-peek, the Change Check-in
+  Walkthrough side sheet (`View run log`), and the proof artifact modal.
+- **See:** Chaptered videos open in the right side sheet with chapter tick markers, the active
+  chapter label, clickable chapter jump links and seek cleanly when jumped from User flows. Worker
+  run-logs record without requiring a virtual screen, render pass/fail counts and timed steps, and
+  survive reload.
 - **Mode:** `agent`
 - **Cap:** 6 min
 - **Box-only:** yes
 - **Areas:** `apps/web/src/components/feature-map/walkthrough-player.tsx`,
   `apps/web/src/components/feature-map/run-log-player.tsx`,
+  `apps/web/src/components/feature-map/change-sheets.tsx`,
   `packages/sessions/src/mend-mcp/proof-captures.ts`,
   `packages/agent-protocol/src/mend-proof-tools.ts`,
   `packages/domain/src/workbench/proof-artifact.ts`

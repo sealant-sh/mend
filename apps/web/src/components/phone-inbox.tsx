@@ -403,10 +403,21 @@ function PhoneRow({
         <DiffStats changeId={changeId} />
       </>
     );
+  const mapChange = row.mapChange ?? null;
   return (
     <SessionRow
       sessionId={row.session.id}
-      title={row.title}
+      link={
+        mapChange === null
+          ? undefined
+          : {
+              to: "/projects/$projectId/features",
+              params: { projectId: mapChange.projectId },
+              search: { change: mapChange.id },
+            }
+      }
+      prefix={mapChange?.shortId}
+      title={mapChange?.title ?? row.title}
       project={row.project.name}
       last={last}
       bad={status.failed}

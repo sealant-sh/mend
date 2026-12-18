@@ -224,6 +224,7 @@ export const projectsFor = (project: Project): Layer.Layer<ProjectsRepo> =>
     Layer.succeed(ProjectSettingsRepo, {
       setGitAuthMode: () => Effect.die("not in test"),
       featureMap: () => Effect.die("not in test"),
+      featureMapsForProjects: () => Effect.succeed([]),
       featureFile: () => Effect.succeed(null),
       runningFeatureMaps: () => Effect.succeed([]),
       saveFeatureMap: () => Effect.die("not in test"),

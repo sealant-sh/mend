@@ -6,6 +6,7 @@ import {
   activityDetail,
   age,
   askDetail,
+  collapseMapChanges,
   DEFAULT_INBOX_FILTERS,
   DEFAULT_INBOX_FOLDS,
   groupRows,
@@ -608,5 +609,89 @@ describe("the collapsed sidebar", () => {
     expect(parseSidebarExpanded(true)).toBe(true);
     expect(parseSidebarExpanded("false")).toBe(true);
     expect(parseSidebarExpanded(undefined)).toBe(true);
+  });
+});
+
+describe("collapseMapChanges", () => {
+  it("collapses multiple sessions of a feature-map Change into one row using highest-priority group", () => {
+    const rows = inboxRows({
+      rows: [
+        row("s-running", "running", { worktree: "wt-c15", updated: minutesAgo(1) }),
+        row("s-waiting", "waiting", { worktree: "wt-c15", updated: minutesAgo(5) }),
+        row("s-standalone", "running", { worktree: "wt-other", updated: minutesAgo(2) }),
+      ],
+      marks: [],
+      now,
+    });
+    const collapsed = collapseMapChanges(rows, [
+      {
+        projectId: ProjectId.make("web"),
+        projectName: "web",
+        featureCount: 3,
+        changes: [
+          {
+            id: "change-15",
+            shortId: "C15",
+            title: "Fix CSV date filtering",
+            featureId: "feat-1",
+            featureName: "Campaign export",
+            worktree: "wt-c15",
+            sessionIds: ["s-running", "s-waiting"],
+            running: true,
+            checkVerdict: null,
+            updatedAt: now.getTime(),
+          },
+        ],
+      },
+    ]);
+    expect(collapsed).toHaveLength(2);
+    const changeRow = collapsed.find((r) => r.mapChange?.id === "change-15");
+    expect(changeRow?.session.id).toBe("s-waiting");
+    expect(changeRow?.group).toBe("waiting");
+    expect(changeRow?.mapChange).toMatchObject({
+      shortId: "C15",
+      title: "Fix CSV date filtering",
+      featureId: "feat-1",
+    });
+    const standalone = collapsed.find((r) => r.session.id === "s-standalone");
+    expect(standalone?.mapChange).toBeUndefined();
+  });
+
+  it("also matches Change sessions by worktree when a session was added after the last attempt", () => {
+    const rows = inboxRows({
+      rows: [
+        row("s-extra", "completed", {
+          worktree: "wt-c18",
+          change: { id: "c-extra", files: 3 },
+          updated: minutesAgo(4),
+        }),
+      ],
+      marks: [],
+      now,
+    });
+    const collapsed = collapseMapChanges(rows, [
+      {
+        projectId: ProjectId.make("web"),
+        projectName: "web",
+        featureCount: 1,
+        changes: [
+          {
+            id: "change-18",
+            shortId: "C18",
+            title: "Collect Google Ads metrics",
+            featureId: null,
+            featureName: null,
+            worktree: "wt-c18",
+            sessionIds: [],
+            running: false,
+            checkVerdict: null,
+            updatedAt: now.getTime(),
+          },
+        ],
+      },
+    ]);
+    expect(collapsed).toHaveLength(1);
+    expect(collapsed[0]?.mapChange?.shortId).toBe("C18");
+    expect(collapsed[0]?.group).toBe("review");
   });
 });

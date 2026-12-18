@@ -40,6 +40,7 @@ import {
   ChevronRightIcon,
   FolderIcon,
   InboxIcon,
+  MapIcon,
   PanelLeftIcon,
   SearchIcon,
   SettingsIcon,
@@ -110,9 +111,10 @@ export const SIDEBAR_WIDTH = "264px";
 export const SIDEBAR_RAIL_WIDTH = "48px";
 
 /** Which item of the sidebar's navigation the open page is, from its path. */
-export type SidebarArea = "inbox" | "projects" | "skills" | "settings";
+export type SidebarArea = "inbox" | "feature-map" | "projects" | "skills" | "settings";
 
 export const areaOf = (pathname: string): SidebarArea => {
+  if (/^\/projects\/[^/]+\/features(?:\/|$)/.test(pathname)) return "feature-map";
   if (pathname.startsWith("/projects")) return "projects";
   if (pathname.startsWith("/skills")) return "skills";
   if (pathname.startsWith("/settings")) return "settings";
@@ -214,9 +216,15 @@ export function AppSidebar({
   readonly online: boolean;
 }) {
   const pathname = useLocation({ select: (location) => location.pathname });
+  const openChangeId = useLocation({
+    select: (location) => {
+      const raw = (location.search as Record<string, unknown> | undefined)?.["change"];
+      return typeof raw === "string" ? raw : undefined;
+    },
+  });
   const { state } = useSidebar();
   const macInset = useMacDesktopTitlebarInset();
-  const area = areaOf(pathname);
+  const area = openChangeId ? "inbox" : areaOf(pathname);
   const openId = openSessionOf(pathname);
   return (
     <Sidebar
@@ -243,6 +251,7 @@ export function AppSidebar({
           online={online}
           area={area}
           openId={openId}
+          openChangeId={openChangeId}
         />
       ) : (
         <SidebarRailNav
@@ -252,6 +261,7 @@ export function AppSidebar({
           online={online}
           area={area}
           openId={openId}
+          openChangeId={openChangeId}
         />
       )}
       <SidebarEdge />
@@ -266,11 +276,23 @@ interface SidebarParts {
   readonly online: boolean;
   readonly area: SidebarArea;
   readonly openId: string | undefined;
+  readonly openChangeId: string | undefined;
 }
 
 /** The sidebar open in full: the organization, search, the pages, the inbox, then you. */
-function ExpandedSidebar({ organizationName, account, inbox, online, area, openId }: SidebarParts) {
+function ExpandedSidebar({
+  organizationName,
+  account,
+  inbox,
+  online,
+  area,
+  openId,
+  openChangeId,
+}: SidebarParts) {
   const host = useServerHost();
+  const featureMap = inbox.status === "success" ? inbox.view.featureMap : undefined;
+  const featureMapProjectId = featureMap?.defaultProjectId ?? null;
+  const featureCount = featureMap?.totalFeatures ?? 0;
   return (
     <>
       <SidebarHeader className="gap-0 p-0">
@@ -290,6 +312,31 @@ function ExpandedSidebar({ organizationName, account, inbox, online, area, openI
           </Link>
         </div>
         <SidebarMenu aria-label="Pages">
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              isActive={area === "feature-map"}
+              className={navClass}
+              render={
+                featureMapProjectId ? (
+                  <Link
+                    to="/projects/$projectId/features"
+                    params={{ projectId: featureMapProjectId }}
+                    aria-current={area === "feature-map" ? "page" : undefined}
+                  />
+                ) : (
+                  <Link to="/projects" aria-current={area === "feature-map" ? "page" : undefined} />
+                )
+              }
+            >
+              <MapIcon />
+              <span>Feature map</span>
+              {featureCount > 0 ? (
+                <span className="ml-auto text-meta font-medium text-muted-foreground">
+                  {featureCount}
+                </span>
+              ) : null}
+            </SidebarMenuButton>
+          </SidebarMenuItem>
           <NavItem to="projects" icon={<FolderIcon />} active={area === "projects"}>
             Projects
           </NavItem>
@@ -299,7 +346,13 @@ function ExpandedSidebar({ organizationName, account, inbox, online, area, openI
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent className={cn("mt-1 gap-0 pt-1", RING_ROOM)}>
-        <SidebarInbox inbox={inbox} online={online} openId={openId} host={host} />
+        <SidebarInbox
+          inbox={inbox}
+          online={online}
+          openId={openId}
+          openChangeId={openChangeId}
+          host={host}
+        />
       </SidebarContent>
       <SidebarFooter className="gap-0.5 border-t border-sidebar-border p-0 pt-2">
         <SidebarMenu>
@@ -319,11 +372,20 @@ function ExpandedSidebar({ organizationName, account, inbox, online, area, openI
  * then one glyph per session the full sidebar lists in its open groups, Settings and you. Each
  * control names itself in a tooltip.
  */
-function SidebarRailNav({ organizationName, account, inbox, online, area, openId }: SidebarParts) {
+function SidebarRailNav({
+  organizationName,
+  account,
+  inbox,
+  online,
+  area,
+  openId,
+  openChangeId,
+}: SidebarParts) {
   const folds = inboxFolds.use();
   const view = inbox.status === "success" ? inbox.view : undefined;
   const sessions = view === undefined ? [] : railRows(view.groups, folds, openId);
   const waiting = view?.groups.waiting.length ?? 0;
+  const featureMapProjectId = view?.featureMap.defaultProjectId ?? null;
   return (
     <TooltipProvider>
       <nav aria-label="Sidebar rail" className="flex min-h-0 flex-1 flex-col items-center">
@@ -335,7 +397,29 @@ function SidebarRailNav({ organizationName, account, inbox, online, area, openId
           </RailItem>
         </SidebarMenu>
         <SidebarMenu className="mt-2.5 w-auto gap-0.5">
-          <InboxFlyout inbox={inbox} online={online} openId={openId} waiting={waiting} />
+          <InboxFlyout
+            inbox={inbox}
+            online={online}
+            openId={openId}
+            openChangeId={openChangeId}
+            waiting={waiting}
+          />
+          <RailItem
+            label="Feature map"
+            active={area === "feature-map"}
+            render={
+              featureMapProjectId ? (
+                <Link
+                  to="/projects/$projectId/features"
+                  params={{ projectId: featureMapProjectId }}
+                />
+              ) : (
+                <Link to="/projects" />
+              )
+            }
+          >
+            <MapIcon />
+          </RailItem>
           <RailItem label="Projects" active={area === "projects"} render={<Link to="/projects" />}>
             <FolderIcon />
           </RailItem>
@@ -357,7 +441,7 @@ function SidebarRailNav({ organizationName, account, inbox, online, area, openId
               key={row.session.id}
               row={row}
               now={view?.now ?? new Date()}
-              active={row.session.id === openId}
+              active={row.mapChange ? row.mapChange.id === openChangeId : row.session.id === openId}
             />
           ))}
         </SidebarMenu>
@@ -425,6 +509,7 @@ function RailSession({
   readonly active: boolean;
 }) {
   const status = rowStatus(row, now);
+  const change = row.mapChange;
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
@@ -433,11 +518,24 @@ function RailSession({
         aria-label={`${row.title}, ${status.word}`}
         className={cn(railButton, "text-muted-foreground")}
         render={
-          <Link
-            {...sessionLink(row.session.id)}
-            data-session-id={row.session.id}
-            aria-current={active ? "page" : undefined}
-          />
+          change ? (
+            <Link
+              to="/projects/$projectId/features"
+              params={{ projectId: change.projectId }}
+              search={{
+                change: change.id,
+                ...(change.featureId ? { feature: change.featureId } : {}),
+              }}
+              data-session-id={row.session.id}
+              aria-current={active ? "page" : undefined}
+            />
+          ) : (
+            <Link
+              {...sessionLink(row.session.id)}
+              data-session-id={row.session.id}
+              aria-current={active ? "page" : undefined}
+            />
+          )
         }
       >
         {/* The same glyph as the row's: its shape the group, its colour the pull request. */}
@@ -458,11 +556,13 @@ function InboxFlyout({
   inbox,
   online,
   openId,
+  openChangeId,
   waiting,
 }: {
   readonly inbox: InboxState;
   readonly online: boolean;
   readonly openId: string | undefined;
+  readonly openChangeId: string | undefined;
   readonly waiting: number;
 }) {
   const [open, setOpen] = useState(false);
@@ -512,7 +612,14 @@ function InboxFlyout({
           {inbox.status === "success" ? <InboxFilterMenu filters={inbox.view.filters} /> : null}
         </div>
         <div className="flex min-h-0 flex-1 flex-col px-2 pt-1.5">
-          <SidebarInbox inbox={inbox} online={online} openId={openId} host={host} filters={false} />
+          <SidebarInbox
+            inbox={inbox}
+            online={online}
+            openId={openId}
+            openChangeId={openChangeId}
+            host={host}
+            filters={false}
+          />
         </div>
       </PopoverContent>
     </Popover>
@@ -625,12 +732,14 @@ function SidebarInbox({
   inbox,
   online,
   openId,
+  openChangeId,
   host,
   filters = true,
 }: {
   readonly inbox: InboxState;
   readonly online: boolean;
   readonly openId: string | undefined;
+  readonly openChangeId?: string | undefined;
   readonly host: string;
   /** The filter line above the groups; the rail's flyout has it in its header instead. */
   readonly filters?: boolean;
@@ -661,7 +770,15 @@ function SidebarInbox({
         </div>
       );
     case "success":
-      return <InboxGroups view={inbox.view} online={online} openId={openId} filters={filters} />;
+      return (
+        <InboxGroups
+          view={inbox.view}
+          online={online}
+          openId={openId}
+          openChangeId={openChangeId}
+          filters={filters}
+        />
+      );
   }
 }
 
@@ -700,11 +817,13 @@ function InboxGroups({
   view,
   online,
   openId,
+  openChangeId,
   filters,
 }: {
   readonly view: InboxView;
   readonly online: boolean;
   readonly openId: string | undefined;
+  readonly openChangeId: string | undefined;
   readonly filters: boolean;
 }) {
   const folds = inboxFolds.use();
@@ -740,6 +859,7 @@ function InboxGroups({
               all={view.all}
               now={view.now}
               openId={openId}
+              openChangeId={openChangeId}
               viewerId={view.viewerId}
             />
           ))
@@ -765,6 +885,7 @@ function SidebarInboxGroup({
   all,
   now,
   openId,
+  openChangeId,
   viewerId,
 }: {
   readonly group: InboxGroup;
@@ -779,6 +900,7 @@ function SidebarInboxGroup({
   readonly all: ReadonlyArray<InboxRow>;
   readonly now: Date;
   readonly openId: string | undefined;
+  readonly openChangeId: string | undefined;
   readonly viewerId: string | null;
 }) {
   const [showAll, setShowAll] = useState(false);
@@ -794,17 +916,19 @@ function SidebarInboxGroup({
   const shown = rows.filter((entry) => entry.phase === "leaving" || kept.has(entry.row.session.id));
   const more = listed.length - kept.size;
   const wait = group === "waiting" && listed.length > 0;
+  const isRowOpen = (row: InboxRow) =>
+    row.mapChange ? row.mapChange.id === openChangeId : row.session.id === openId;
   // Folded, the group still shows the open session's row, alone under its heading.
-  const openRow = open ? undefined : listed.find((entry) => entry.row.session.id === openId);
+  const openRow = open ? undefined : listed.find((entry) => isRowOpen(entry.row));
   const item = (entry: ShownRow) => (
     <InboxRowItem
       key={entry.phase === "leaving" ? `${entry.row.session.id}:left` : entry.row.session.id}
       row={entry.row}
       phase={entry.phase}
       lit={entry.lit}
-      shared={sharedWith(entry.row, all)}
+      shared={entry.row.mapChange ? null : sharedWith(entry.row, all)}
       now={now}
-      active={entry.row.session.id === openId}
+      active={isRowOpen(entry.row)}
       viewerId={viewerId}
     />
   );
@@ -930,8 +1054,18 @@ const InboxRowItem = memo(function InboxRowItem({
       contextMenu={starting || leaving ? undefined : <RowContextMenuContent {...menu} />}
       actions={starting || leaving ? undefined : <RowMenuButton {...menu} />}
       sessionId={row.session.id}
+      changeLink={
+        row.mapChange
+          ? {
+              projectId: row.mapChange.projectId,
+              changeId: row.mapChange.id,
+              featureId: row.mapChange.featureId,
+            }
+          : undefined
+      }
       title={row.title}
-      project={row.project.name}
+      project={row.mapChange ? row.mapChange.shortId : row.project.name}
+      projectMono={Boolean(row.mapChange)}
       status={status.word}
       failed={status.failed}
       age={row.group === "snoozed" ? "" : age(new Date(activity(row)), now)}
@@ -957,8 +1091,10 @@ const InboxRowItem = memo(function InboxRowItem({
  */
 export function SidebarRow({
   sessionId,
+  changeLink,
   title,
   project,
+  projectMono = false,
   status,
   failed = false,
   age: ago,
@@ -974,8 +1110,16 @@ export function SidebarRow({
   lit = false,
 }: {
   readonly sessionId: string;
+  readonly changeLink?:
+    | {
+        readonly projectId: string;
+        readonly changeId: string;
+        readonly featureId: string | null;
+      }
+    | undefined;
   readonly title: string;
   readonly project: string;
+  readonly projectMono?: boolean | undefined;
   readonly status: string;
   readonly failed?: boolean;
   /** "4m", "now"; empty drops it. */
@@ -996,7 +1140,7 @@ export function SidebarRow({
   readonly lit?: boolean;
 }) {
   const parts = [
-    { key: "project", text: project, className: "" },
+    { key: "project", text: project, className: projectMono ? "font-mono text-2xs" : "" },
     { key: "status", text: status, className: failed ? "text-destructive" : "" },
     { key: "age", text: ago, className: "" },
   ].filter((part) => part.text !== "");
@@ -1017,19 +1161,40 @@ export function SidebarRow({
           renaming === undefined ? "" : "hidden",
         )}
         render={
-          <Link
-            {...sessionLink(sessionId)}
-            ref={link}
-            data-session-id={leaving ? undefined : sessionId}
-            tabIndex={leaving ? -1 : undefined}
-            aria-current={active ? "page" : undefined}
-            onKeyDown={(event) => {
-              if (event.key === "F2" && onRenameKey !== undefined) {
-                event.preventDefault();
-                onRenameKey();
-              }
-            }}
-          />
+          changeLink ? (
+            <Link
+              to="/projects/$projectId/features"
+              params={{ projectId: changeLink.projectId }}
+              search={{
+                change: changeLink.changeId,
+                ...(changeLink.featureId ? { feature: changeLink.featureId } : {}),
+              }}
+              ref={link}
+              data-session-id={leaving ? undefined : sessionId}
+              tabIndex={leaving ? -1 : undefined}
+              aria-current={active ? "page" : undefined}
+              onKeyDown={(event) => {
+                if (event.key === "F2" && onRenameKey !== undefined) {
+                  event.preventDefault();
+                  onRenameKey();
+                }
+              }}
+            />
+          ) : (
+            <Link
+              {...sessionLink(sessionId)}
+              ref={link}
+              data-session-id={leaving ? undefined : sessionId}
+              tabIndex={leaving ? -1 : undefined}
+              aria-current={active ? "page" : undefined}
+              onKeyDown={(event) => {
+                if (event.key === "F2" && onRenameKey !== undefined) {
+                  event.preventDefault();
+                  onRenameKey();
+                }
+              }}
+            />
+          )
         }
       >
         {lump === undefined ? null : (

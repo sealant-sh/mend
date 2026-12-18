@@ -34,6 +34,7 @@ import {
   HotWorkspacesRepo,
 } from "@mend/db";
 import { ProjectId, workspaceImagesEqual, type WorktreeId } from "@mend/domain";
+import { shortId } from "@mend/domain/feature-map-model";
 import {
   AMBIENT_REMOVED_GUIDANCE,
   repositoryCloneUrlIssue,
@@ -702,6 +703,44 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
         );
         const branches = yield* listProjectBranches(project).pipe(Effect.mapError(readFailure));
         return branches.map((branch) => new ProjectBranch(branch));
+      }),
+    )
+    .handle("featureMapSummary", () =>
+      Effect.gen(function* () {
+        const projects = yield* (yield* ProjectAccess).visibleProjects();
+        if (projects.length === 0) return [];
+        const maps = yield* (yield* ProjectSettingsRepo).featureMapsForProjects(
+          projects.map((project) => project.id),
+        );
+        const nameById = new Map(projects.map((project) => [project.id, project.name] as const));
+        return maps.map(({ projectId, map }) => {
+          const featureById = new Map(map.features.map((f) => [f.id, f] as const));
+          return {
+            projectId,
+            projectName: nameById.get(projectId) ?? "",
+            featureCount: map.features.filter((f) => !f.archived).length,
+            changes: map.changes.map((change) => {
+              const primaryFeatureId = change.features[0] ?? null;
+              const primaryFeature = primaryFeatureId ? featureById.get(primaryFeatureId) : null;
+              const sessionIds = [
+                ...new Set(change.attempts.flatMap((a) => (a.session ? [a.session] : []))),
+              ];
+              const lastCheck = change.checks?.at(-1);
+              return {
+                id: change.id,
+                shortId: shortId(map, change),
+                title: change.title,
+                featureId: primaryFeature?.id ?? primaryFeatureId,
+                featureName: primaryFeature?.name ?? null,
+                worktree: change.worktree,
+                sessionIds,
+                running: Boolean(change.run),
+                checkVerdict: lastCheck?.review?.verdict ?? null,
+                updatedAt: change.updatedAt,
+              };
+            }),
+          };
+        });
       }),
     )
     .handle("featureFile", ({ params }) =>

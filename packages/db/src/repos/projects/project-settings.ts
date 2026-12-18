@@ -24,6 +24,9 @@ export interface ProjectSettingsRepoShape {
   readonly featureFile: (id: ProjectId, file: string) => Effect.Effect<string | null>;
   readonly runningFeatureMaps: () => Effect.Effect<readonly ProjectId[]>;
   readonly featureMap: (id: ProjectId) => Effect.Effect<FeatureMapSnapshot>;
+  readonly featureMapsForProjects: (
+    ids: ReadonlyArray<ProjectId>,
+  ) => Effect.Effect<ReadonlyArray<{ readonly projectId: ProjectId; readonly map: FeatureMap }>>;
   /** A stale editor gets null and retains its draft. */
   readonly saveFeatureMap: (
     id: ProjectId,
@@ -276,6 +279,23 @@ export class ProjectSettingsRepo extends Context.Service<
             Effect.map((rows) => rows.map((r) => r.id)),
             Effect.orDie,
           ),
+        featureMapsForProjects: Effect.fnUntraced(function* (ids) {
+          if (ids.length === 0) return [];
+          const rows = yield* sql<{
+            id: ProjectId;
+            document: unknown;
+          }>`SELECT m.project_id AS id, m.document
+            FROM project_feature_maps m JOIN projects p ON p.id=m.project_id
+            WHERE m.project_id IN ${sql.in([...ids])} AND p.removed_at IS NULL`.pipe(Effect.orDie);
+          const decoded: Array<{ readonly projectId: ProjectId; readonly map: FeatureMap }> = [];
+          for (const row of rows) {
+            const map = yield* Schema.decodeUnknownEffect(FeatureMap)(row.document).pipe(
+              Effect.orDie,
+            );
+            decoded.push({ projectId: row.id, map });
+          }
+          return decoded;
+        }),
         featureMap: Effect.fnUntraced(function* (id) {
           const [row] = yield* sql<{
             revision: number;

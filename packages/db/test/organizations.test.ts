@@ -665,6 +665,11 @@ describe.skipIf(postgres.skip)("organizations", () => {
         expect(yield* settings.featureFile(first.id, key)).toBe("YWJj");
         expect(yield* settings.featureFile(other.id, key)).toBeNull();
         expect(yield* settings.featureMap(other.id)).toEqual({ revision: 0, map: emptyFeatureMap });
+        const batched = yield* settings.featureMapsForProjects([first.id, other.id]);
+        expect(batched).toHaveLength(1);
+        expect(batched[0]?.projectId).toBe(first.id);
+        expect(batched[0]?.map.changes[0]?.title).toBe("Sync");
+        expect(yield* settings.featureMapsForProjects([])).toEqual([]);
       }),
     );
   });

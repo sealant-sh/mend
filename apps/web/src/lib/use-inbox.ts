@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { inboxQuery } from "./inbox-live.ts";
 import {
+  collapseMapChanges,
   groupRows,
   inboxRows,
   matchesFilters,
@@ -64,6 +65,11 @@ export interface InboxView {
   readonly now: Date;
   /** Who is signed in: only a session's owner renames it. */
   readonly viewerId: string;
+  /** Feature map summary across visible projects for the sidebar's Feature map link and count. */
+  readonly featureMap: {
+    readonly totalFeatures: number;
+    readonly defaultProjectId: string | null;
+  };
   /** Reads the rows and the marks again. */
   readonly refresh: () => void;
 }
@@ -125,15 +131,33 @@ export const useInbox = (): InboxState => {
   // Who asks for shared control is named from the roster; until it is read, the row says someone.
   const members = useQuery(trpc.organization.members.queryOptions(undefined, { retry: false }));
   const roster = members.isPending || members.isError ? undefined : members.data;
+  const featureMapsRead = useQuery(
+    trpc.projects.featureMapSummary.queryOptions(undefined, { staleTime: 30_000, retry: false }),
+  );
+  const featureMaps =
+    featureMapsRead.isPending || featureMapsRead.isError ? undefined : featureMapsRead.data;
   const all = useMemo(() => {
     const names = new Map((roster ?? []).map((member) => [member.userId, member.name]));
-    return inboxRows({
+    const raw = inboxRows({
       rows: visibleRows ?? [],
       marks: visibleMarks ?? [],
       now,
       nameOf: (userId) => names.get(userId) ?? null,
     });
-  }, [visibleRows, visibleMarks, now, roster]);
+    return collapseMapChanges(raw, featureMaps ?? []);
+  }, [visibleRows, visibleMarks, now, roster, featureMaps]);
+  const featureMap = useMemo(() => {
+    const list = featureMaps ?? [];
+    const filtered =
+      filters.projectId === null ? list : list.filter((m) => m.projectId === filters.projectId);
+    const totalFeatures = filtered.reduce((sum, m) => sum + m.featureCount, 0);
+    const preferred =
+      filters.projectId ??
+      list.find((m) => m.featureCount > 0)?.projectId ??
+      list[0]?.projectId ??
+      null;
+    return { totalFeatures, defaultProjectId: preferred };
+  }, [featureMaps, filters.projectId]);
   const groups = useMemo(
     () => groupRows(all.filter((row) => matchesFilters(row, filters, me))),
     [all, filters, me],
@@ -168,9 +192,11 @@ export const useInbox = (): InboxState => {
       filters,
       now,
       viewerId: me,
+      featureMap,
       refresh: () => {
         void inbox.refetch();
         void marks.refetch();
+        void featureMapsRead.refetch();
       },
     },
   };

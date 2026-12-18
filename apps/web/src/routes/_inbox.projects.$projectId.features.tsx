@@ -16,6 +16,7 @@ export const Route = createFileRoute("/_inbox/projects/$projectId/features")({
       ? { tab: raw["tab"] }
       : {}),
     ...(typeof raw["change"] === "string" ? { change: raw["change"] } : {}),
+    ...(raw["view"] === "sessions" ? { view: "sessions" as const } : {}),
     ...(typeof raw["bug"] === "string" ? { bug: raw["bug"] } : {}),
     ...(raw["review"] === true ? { review: true } : {}),
     ...(raw["full"] === true ? { full: true } : {}),

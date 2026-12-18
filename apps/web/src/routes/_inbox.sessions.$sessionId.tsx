@@ -21,6 +21,9 @@ interface SessionSearch {
   readonly full?: true;
   /** The old app's Desktop panel (`?view=desktop`): the Screen view now. */
   readonly view?: "desktop";
+  /** Optional return link when drilling into a session from a Feature-map Change. */
+  readonly fromProject?: string;
+  readonly fromChange?: string;
 }
 
 /**
@@ -37,6 +40,12 @@ export const Route = createFileRoute("/_inbox/sessions/$sessionId")({
       ? { full: true }
       : null),
     ...(search["view"] === "desktop" ? { view: "desktop" } : null),
+    ...(typeof search["fromProject"] === "string" && search["fromProject"] !== ""
+      ? { fromProject: search["fromProject"] }
+      : null),
+    ...(typeof search["fromChange"] === "string" && search["fromChange"] !== ""
+      ? { fromChange: search["fromChange"] }
+      : null),
   }),
   beforeLoad: ({ search, location, params }) => {
     const atSession = location.pathname.replace(/\/$/, "") === `/sessions/${params.sessionId}`;
@@ -81,7 +90,15 @@ export const Route = createFileRoute("/_inbox/sessions/$sessionId")({
 
 function SessionRoute() {
   const { sessionId } = Route.useParams();
-  const full = Route.useSearch({ select: (search) => search.full === true });
+  const { full, fromProject, fromChange } = Route.useSearch({
+    select: (search) => ({
+      full: search.full === true,
+      fromProject: search.fromProject,
+      fromChange: search.fromChange,
+    }),
+  });
+  const backToChange =
+    fromProject && fromChange ? { projectId: fromProject, changeId: fromChange } : undefined;
   // A view's own address (`/sessions/<id>/terminal`, the child route) names the tab to show.
   const view = useParams({ strict: false, select: (params) => params.view });
   const navigate = Route.useNavigate();
@@ -99,6 +116,7 @@ function SessionRoute() {
           sessionId={sessionId}
           {...(view === undefined ? {} : { view })}
           full={full}
+          backToChange={backToChange}
           onLeaveFull={() =>
             void navigate({ search: {}, hash: (hash) => hash ?? "", replace: true })
           }
