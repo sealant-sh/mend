@@ -31,7 +31,25 @@ const MISSING_REPOSITORY = "https://github.com/sealant-sh/mend-verify-no-such-re
 
 const visible = (locator) => locator.filter({ visible: true }).first();
 
-export default async ({ page, web, capture, note }) => {
+// A drive that stops part way leaves the clone it started remembered in the browser
+// (`mend-adoption.<owner>` in localStorage), and the driver saves that storage for the lane's next
+// recipe, whose page then opens the clone's dialog over itself: on 18 Dec it blocked
+// adopt-project.web-directory (SLNT-1732). So a stop clears it before rethrowing.
+export default async (context) => {
+  try {
+    await drive(context);
+  } catch (error) {
+    await context.page
+      .evaluate(() => {
+        for (const key of Object.keys(localStorage))
+          if (key.startsWith("mend-adoption.")) localStorage.removeItem(key);
+      })
+      .catch(() => undefined);
+    throw error;
+  }
+};
+
+const drive = async ({ page, web, capture, note }) => {
   const settled = () => page.waitForTimeout(500);
   const setTheme = async (theme) => {
     await page.evaluate(
@@ -280,6 +298,8 @@ export default async ({ page, web, capture, note }) => {
     20,
   );
   note(`the composer queued ${queued.id} on ${big} while it cloned (state ${queued.state})`);
+  // A big clone's time varies with GitHub: 90 s on one 18 Dec run, over 300 s on another that
+  // night (SLNT-1732). Ten minutes still leaves the flow inside its 25-minute cap.
   const started = await waitFor(
     "the queued session starting",
     async () => {
@@ -288,7 +308,7 @@ export default async ({ page, web, capture, note }) => {
         throw new Error(`the queued session failed: ${entry.failure?.message}`);
       return entry.state === "started" ? entry.sessionId : null;
     },
-    300,
+    600,
   );
   note(`the clone finished and the queued session started by itself as ${started}`);
   await call("sessions.stop", { id: started }, "mutate").catch(() => undefined);

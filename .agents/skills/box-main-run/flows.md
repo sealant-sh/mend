@@ -395,8 +395,10 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Map:** Projects → Feature map → Feature update
 - **Needs:** web, a connected Codex login, two features, one with a plan and an open bug
 - **Do:** Choose Get update. Ask which bug remains open. Select the other feature before the answer
-  arrives and return. Open the cited bug and go back. Edit the report, then refresh the update. At
-  390 px in dark mode hide and show the conversation. Check the project's sessions.
+  arrives and return, each time by clicking its card on the Feature map, inside the app: never by
+  loading its URL (`page.goto`), which reloads the page and clears the Feature update conversation
+  it keeps in memory (18 Dec). Open the cited bug and go back. Edit the report, then refresh the
+  update. At 390 px in dark mode hide and show the conversation. Check the project's sessions.
 - **See:** An answer that takes over ten seconds with telemetry on still arrives: Codex decides how
   long an answer takes and the Do line cannot slow it, so read this part only when one does, and
   write `differs · no answer took over ten seconds (<n> s and <m> s)` when none did; that is not a
@@ -416,8 +418,16 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Needs:** an editable project, web and a connected Codex login
 - **Do:** Save a two-step workflow with automatic advancement on the first step. Ask Codex to read
   the README and list its headings, then check one heading. Start it, leave the page and reopen it.
-  While the first is running, queue a second plan for the same feature and remove it from the queue.
-  Open each session from the change. Use a disposable project and leave its files untouched.
+  While the first is running, queue a second plan for the same feature and remove it from the queue,
+  in this order. After `Start workflow`, wait until the workflow's first session shows on its change
+  (a session link under the change, up to 90 s): before it exists the queue offers no workflow (17
+  Dec: 600 ms after Start, none). Then from the feature's card (inside the app), `New…` →
+  `New change Plan`, fill `Goal` and `Title`, open `Context and defaults`, and in its
+  `Queue after change` pick `After C<n> · <the workflow's title>` (it can take a few seconds to
+  appear). `Save plan`, then `Start session`: with that choice it queues, reading
+  `Queued to start · Waiting for <the workflow's title>.`; without it, Start session starts a
+  session of its own (18 Dec). Then `Remove from queue`. Open each session from the change. Use a
+  disposable project and leave its files untouched.
 - **See:** Both sessions belong to one worktree and appear once. The second starts only after the
   first finishes its turn. Each conversation has exactly one opening message and one completed turn.
   The change remains selected on return and retains both attempts. The other plan is Planned again.
@@ -3491,8 +3501,10 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `paseo-panel-states`, `paseo-refresh`; acp.md `acp-status`, `acp-harnesses`
 - **Needs:** real turn (codex); CLI; Paseo (`@getpaseo/cli` at the version
   `integrations/paseo/paseo-plugin.json` requires) from npm in `<scratch>`, run as paseo.md "Driving
-  it with verify" says, with `M` first on its PATH; a fresh `git clone` of `<p>`'s origin in
-  `<scratch>/paseo`
+  it with verify" says, with `M` first on its PATH and the run shell's own PATH after it, so the
+  daemon finds `node` and `git` (16 to 18 Dec Sol's daemon first lacked `node`; on 18 Dec its
+  narrowed PATH lacked `git` and the turn stopped at `spawnSync git ENOENT`, making no session); a
+  fresh `git clone` of `<p>`'s origin in `<scratch>/paseo`
 - **Do:** First keep `M worktrees --project <p> --json` in
   `$E/acp.paseo-panel/worktrees-before.json`. Then `paseo plugin add <checkout>/integrations/paseo`
   and allow it in the web UI. Start Chromium through Playwright, not directly: a script of yours in
@@ -3506,19 +3518,23 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `el.evaluate((e) => e.click())`. A `/new` composer needs a project, so if it will not take the
   prompt, start the agent with `paseo run --provider mend --cwd <scratch>/paseo --no-wait` and open
   its page at once. In Settings → Plugins → Mend set Agent to Codex, then open the model picker (no
-  reload). Start a Mend agent in `<scratch>/paseo` with the prompt "Create PASEO.md with one line,
-  then run `ls`", and open its panel from the `Mend` pill (its accessible name is
-  `Open the Mend session`) as soon as you send: the turn takes seconds, so a slower look misses
-  `Running` (11 Dec). Before the prompt, set Ask before acting to `On`, capture it, and set it back
-  to `Off`. Paseo 0.19.3 makes an agent only with its first prompt (New agent is a draft with Send
-  disabled until it has words, and `paseo run` needs a prompt), so the panel has no `No session yet`
-  state to read before it (SLNT-1641). While the turn runs and after it ends, read the panel; then
-  point the daemon's `mend` at an empty login and read it again. Restore: `M stop <id8>`,
-  `paseo plugin remove mend`, stop the daemon; then remove each worktree of `<p>` that
-  `M worktrees --project <p> --json` lists now and `worktrees-before.json` did not (the handoffs',
-  named after the clone's branch: `master-<n>`) with `M worktrees rm <name> --force --project <p>`,
-  one command each (a refusal that names a save under way lasts until the save ends: run it again
-  then), and read back that the listing has none of them.
+  reload). Wait until the setting reads Codex before you leave the page: a navigation right after
+  the click drops it and the agent stays Claude. Ask before acting `Off`/`On` is Codex's: a mode
+  menu offering only `Default` and `Plan` is Claude's, so set Agent to Codex again before the prompt
+  (16 to 18 Dec Sol saw only `Default` and `Plan`). Start a Mend agent in `<scratch>/paseo` with the
+  prompt "Create PASEO.md with one line, then run `ls`", and open its panel from the `Mend` pill
+  (its accessible name is `Open the Mend session`) as soon as you send: the turn takes seconds, so a
+  slower look misses `Running` (11 Dec). Before the prompt, set Ask before acting to `On`, capture
+  it, and set it back to `Off`. Paseo 0.19.3 makes an agent only with its first prompt (New agent is
+  a draft with Send disabled until it has words, and `paseo run` needs a prompt), so the panel has
+  no `No session yet` state to read before it (SLNT-1641). While the turn runs and after it ends,
+  read the panel; then point the daemon's `mend` at an empty login and read it again. Restore:
+  `M stop <id8>`, `paseo plugin remove mend`, stop the daemon; then remove each worktree of `<p>`
+  that `M worktrees --project <p> --json` lists now and `worktrees-before.json` did not (the
+  handoffs', named after the clone's branch: `master-<n>`) with
+  `M worktrees rm <name> --force --project <p>`, one command each (a refusal that names a save under
+  way lasts until the save ends: run it again then), and read back that the listing has none of
+  them.
 - **See:** Mend in the provider list, labelled `Mend` with its mark; Agent offering Claude, Codex
   and Antigravity only, and after Codex the picker listing Codex's models; the composer's chips
   `Default model` and `Default thinking`, and Ask before acting with `Off` / `On`; while the turn
