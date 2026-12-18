@@ -1,6 +1,6 @@
 import { Lump, type LumpPr, type LumpStatus } from "@mend/ui/components/lump";
 import { cn } from "@mend/ui/lib/utils";
-import { Link } from "@tanstack/react-router";
+import { Link, type LinkProps } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
 import { sessionLink } from "#/lib/session-sheet";
@@ -18,6 +18,8 @@ import { Changed } from "./changed.tsx";
  */
 export function SessionRow({
   sessionId,
+  link,
+  prefix,
   title,
   project,
   last,
@@ -29,6 +31,10 @@ export function SessionRow({
   lit = false,
 }: {
   readonly sessionId: string;
+  /** Optional custom destination (e.g. a collapsed Feature-map Change opening Change Check-in). */
+  readonly link?: LinkProps | undefined;
+  /** Optional monospace identifier shown before the title (e.g. a Change short id `C15`). */
+  readonly prefix?: string | undefined;
   readonly title: string;
   readonly project: string;
   readonly last: ReactNode;
@@ -60,7 +66,7 @@ export function SessionRow({
         )}
       >
         <Link
-          {...sessionLink(sessionId)}
+          {...(link ?? sessionLink(sessionId))}
           data-session-id={leaving ? undefined : sessionId}
           className={cn(
             "flex min-h-11 min-w-0 flex-1 items-start gap-3 py-3 pl-4 outline-none focus-visible:bg-muted",
@@ -74,6 +80,11 @@ export function SessionRow({
           )}
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-baseline gap-2 overflow-hidden">
+              {prefix === undefined ? null : (
+                <span className="shrink-0 font-mono text-2xs font-medium text-muted-foreground">
+                  {prefix}
+                </span>
+              )}
               <span className="min-w-0 truncate text-row font-medium text-foreground">{title}</span>
               <span className="shrink-0 text-meta whitespace-nowrap text-muted-foreground">
                 {project}

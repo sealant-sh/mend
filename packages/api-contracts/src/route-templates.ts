@@ -36,6 +36,7 @@ export const MEND_API_ROUTE_TEMPLATES: ReadonlyArray<string> = [
   "/api/dotfiles/start-after-install",
   "/api/embed-links/:embedId",
   "/api/embed-links/redeem",
+  "/api/feature-maps/summary",
   "/api/github/owners",
   "/api/github/pull-request-identity",
   "/api/github/repos",

@@ -22,9 +22,12 @@ import {
   checkRevisionIssue,
   checkTargetChanged,
   closingCheckRange,
+  deriveChangeVerification,
   groupStateTransitions,
+  partitionFeatureIssues,
   selectPrimaryCheckArtifact,
   shortId,
+  summarizeAgentCheckedItems,
   deletePlan,
   changeLinks,
   busyTarget,
@@ -852,5 +855,185 @@ describe("feature map follow-up", () => {
     expect(
       closingCheckRange(session, "cp-14", cp16, cp17, [cp14, unconfirmed, cp16, cp17]),
     ).toBeUndefined();
+  });
+
+  it("partitions feature bugs and external issues into unassigned vs linked to active changes", () => {
+    const feature = makeFeature("Campaign export", null);
+    const activeChange: MapChange = {
+      ...fix,
+      id: uid(),
+      title: "Fix CSV dates (SLNT-412)",
+      features: [feature.id],
+    };
+    const completedChange: MapChange = {
+      ...fix,
+      id: uid(),
+      features: [feature.id],
+      steps: stepsFor("Single session"),
+      attempts: [{ step: 0, slot: 0, session: "done-session", key: uid() }],
+    };
+    const activeBug: MapBug = {
+      ...report,
+      id: uid(),
+      features: [feature.id],
+      fixes: [activeChange.id],
+    };
+    const unassignedBug: MapBug = {
+      ...report,
+      id: uid(),
+      features: [feature.id],
+      fixes: [completedChange.id],
+    };
+    const activeExternal = {
+      source: "linear" as const,
+      key: "SLNT-412",
+      title: "Align campaign end dates",
+      url: "https://linear.app/sealant/issue/SLNT-412",
+      state: "In Review",
+    };
+    const unassignedExternal = {
+      source: "linear" as const,
+      key: "SLNT-418",
+      title: "Export empty state",
+      url: "https://linear.app/sealant/issue/SLNT-418",
+      state: "Todo",
+    };
+    const activeRuns = [progress(activeChange, [row("first", "run")])];
+    const result = partitionFeatureIssues(
+      [activeBug, unassignedBug],
+      [activeExternal, unassignedExternal],
+      activeRuns,
+      { worktreeAnnotations: [], project: { originUrl: null } },
+    );
+    expect(result.unassignedBugs.map((b) => b.id)).toEqual([unassignedBug.id]);
+    expect(result.linkedBugs.map((b) => b.id)).toEqual([activeBug.id]);
+    expect(result.unassignedExternal.map((e) => e.key)).toEqual(["SLNT-418"]);
+    expect(result.linkedExternal.map((e) => e.key)).toEqual(["SLNT-412"]);
+  });
+
+  it("derives factual Change verification rows for tests, independent review, and live/runtime checks", () => {
+    const reviewerSession = { ...row("rev-1", "done"), agent: "claude" };
+    const change: MapChange = {
+      ...fix,
+      steps: [
+        {
+          id: uid(),
+          name: "Implementation",
+          sessions: [assignment("Lead")],
+        },
+        {
+          id: uid(),
+          name: "Review",
+          sessions: [{ ...assignment("Reviewer"), harness: "claude", model: "claude-opus-5-5" }],
+        },
+      ],
+      attempts: [
+        { step: 0, slot: 0, session: "first", key: uid(), accepted: true },
+        { step: 1, slot: 0, session: "rev-1", key: uid(), accepted: true },
+      ],
+    };
+    const run = progress(change, [row("first", "done"), reviewerSession]);
+    const staleUi = deriveChangeVerification(run, {
+      isNonUi: false,
+      staleReason: "1 commit landed after this check.",
+      running: false,
+      hasCapture: true,
+      captureKind: "Video",
+      durationMs: 24_000,
+      chapterCount: 3,
+      checkpointOrdinal: 3,
+      runLogPassed: 0,
+      runLogTotal: 0,
+      runLogFailed: false,
+      lastCheckAt: 1_700_000_000_000,
+      targetName: "dev",
+      verdict: null,
+      verdictBy: null,
+      verdictNote: null,
+    });
+    expect(staleUi.map((r) => [r.kind, r.label, r.status, r.tone])).toEqual([
+      ["tests", "Tests", "Completed", "default"],
+      ["review", "Independent review", "Completed", "default"],
+      ["live", "Live check", "Stale", "bold"],
+    ]);
+
+    const nonUiPending = deriveChangeVerification(
+      progress({ ...fix, attempts: [{ step: 0, slot: 0, session: "first", key: uid() }] }, [
+        row("first", "wait"),
+      ]),
+      {
+        isNonUi: true,
+        staleReason: null,
+        running: false,
+        hasCapture: false,
+        captureKind: null,
+        durationMs: null,
+        chapterCount: 0,
+        checkpointOrdinal: null,
+        runLogPassed: 0,
+        runLogTotal: 0,
+        runLogFailed: false,
+        lastCheckAt: null,
+        targetName: undefined,
+        verdict: null,
+        verdictBy: null,
+        verdictNote: null,
+      },
+    );
+    expect(nonUiPending.map((r) => [r.kind, r.label, r.status, r.tone])).toEqual([
+      ["tests", "Tests", "Not run", "muted"],
+      ["review", "Independent review", "Not run", "muted"],
+      ["live", "Runtime check", "Not run", "muted"],
+    ]);
+  });
+
+  it("summarizes what an agent checked into deduplicated files, commands, and tools", () => {
+    const items = [
+      {
+        id: "1",
+        kind: "file-change" as const,
+        title: "packages/api/src/routes.ts",
+        text: "updated",
+        status: "completed" as const,
+      },
+      {
+        id: "2",
+        kind: "file-change" as const,
+        title: "packages/api/src/routes.ts",
+        text: "updated again",
+        status: "completed" as const,
+      },
+      {
+        id: "3",
+        kind: "command-execution" as const,
+        title: "pnpm test",
+        text: "",
+        status: "completed" as const,
+      },
+      {
+        id: "4",
+        kind: "tool-call" as const,
+        title: "search_code",
+        text: "campaigns.ends_at",
+        status: "completed" as const,
+      },
+      {
+        id: "5",
+        kind: "assistant-message" as const,
+        title: null,
+        text: "Should we clamp?",
+        status: "completed" as const,
+      },
+    ];
+    expect(summarizeAgentCheckedItems(items)).toEqual([
+      {
+        id: "2",
+        kind: "file",
+        label: "packages/api/src/routes.ts",
+        detail: "updated again",
+      },
+      { id: "3", kind: "command", label: "pnpm test", detail: "completed" },
+      { id: "4", kind: "tool", label: "search_code", detail: "campaigns.ends_at" },
+    ]);
   });
 });

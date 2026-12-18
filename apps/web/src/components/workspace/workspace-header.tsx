@@ -1,6 +1,6 @@
 import { cn } from "@mend/ui/lib/utils";
 import { Link } from "@tanstack/react-router";
-import { GitBranchIcon, LaptopIcon, ServerIcon } from "lucide-react";
+import { ChevronLeftIcon, GitBranchIcon, LaptopIcon, ServerIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import type { SessionComputeIndicator } from "#/lib/compute-placement";
@@ -22,6 +22,7 @@ export function WorkspaceHeader({
   worktree,
   branch,
   compute,
+  backToChange,
   actions,
   className,
 }: {
@@ -30,6 +31,7 @@ export function WorkspaceHeader({
   readonly worktree: string;
   readonly branch: string;
   readonly compute?: SessionComputeIndicator | null;
+  readonly backToChange?: { readonly projectId: string; readonly changeId: string } | undefined;
   readonly actions?: ReactNode;
   readonly className?: string;
 }) {
@@ -43,6 +45,20 @@ export function WorkspaceHeader({
     >
       <SidebarToggle />
       <span aria-hidden className="h-4 w-px shrink-0 bg-border" />
+      {backToChange ? (
+        <>
+          <Link
+            to="/projects/$projectId/features"
+            params={{ projectId: backToChange.projectId }}
+            search={{ change: backToChange.changeId }}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-row text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            <ChevronLeftIcon aria-hidden className="size-4" />
+            <span>Back to change</span>
+          </Link>
+          <span aria-hidden className="h-4 w-px shrink-0 bg-border" />
+        </>
+      ) : null}
       <h1 className="flex min-w-0 items-baseline gap-2 text-prose whitespace-nowrap">
         <Link
           to="/projects/$projectId"

@@ -1,3 +1,4 @@
+import type { ProjectFeatureMapSummary } from "@mend/api-contracts";
 import { messageTitle, REVIEW_WAIT_MS, UNNAMED_SESSION_TITLE } from "@mend/domain/workbench";
 import type { LumpPr, LumpStatus } from "@mend/ui/components/lump";
 import type { StatusTone } from "@mend/ui/components/status";
@@ -44,11 +45,24 @@ export const EMPTY_GROUP: Readonly<Record<InboxGroup, string>> = {
 export type InboxSession = SessionInboxRowDto["session"];
 export type InboxAnnotation = NonNullable<SessionInboxRowDto["annotation"]>;
 
+/** Feature-map change that owns one or more inbox sessions (Doop "Changes · Check-in"). */
+export interface InboxMapChange {
+  readonly id: string;
+  readonly shortId: string;
+  readonly title: string;
+  readonly projectId: string;
+  readonly featureId: string | null;
+  readonly featureName: string | null;
+  readonly checkVerdict: "Passed" | "Failed" | "Incomplete" | null;
+}
+
 export interface InboxRow {
   readonly session: InboxSession;
   readonly project: { readonly id: string; readonly name: string };
   readonly annotation: InboxAnnotation | null;
   readonly title: string;
+  /** Feature-map Change this row represents when collapsed; null/undefined for standalone sessions. */
+  readonly mapChange?: InboxMapChange | null;
   /** Why a waiting session waits, when the read says. */
   readonly ask: SessionAskDto | null;
   /** The worktree's name, for the note of sessions sharing a workspace; null when unknown. */
@@ -217,6 +231,71 @@ export function inboxRows({
       return { ...base, group: "done", doneAt: session.settledAt ?? session.updatedAt };
     });
   return placed.toSorted((a, b) => activity(b) - activity(a));
+}
+
+const GROUP_PRIORITY: Readonly<Record<InboxGroup, number>> = {
+  waiting: 0,
+  running: 1,
+  review: 2,
+  snoozed: 3,
+  done: 4,
+};
+
+/**
+ * Collapse sessions belonging to the same Feature-map Change into a single Change row.
+ * Standalone sessions (not tied to any Change) are returned unchanged.
+ * When a Change has multiple sessions across groups, the highest-attention group wins
+ * (`waiting` > `running` > `review` > `snoozed` > `done`), tie-broken by newest activity.
+ */
+export function collapseMapChanges(
+  rows: ReadonlyArray<InboxRow>,
+  summaries: ReadonlyArray<ProjectFeatureMapSummary>,
+): ReadonlyArray<InboxRow> {
+  if (summaries.length === 0) return rows;
+  const bySession = new Map<string, InboxMapChange>();
+  const byWorktree = new Map<string, InboxMapChange>();
+  for (const summary of summaries) {
+    for (const change of summary.changes) {
+      const ref: InboxMapChange = {
+        id: change.id,
+        shortId: change.shortId,
+        title: change.title,
+        projectId: summary.projectId,
+        featureId: change.featureId,
+        featureName: change.featureName,
+        checkVerdict: change.checkVerdict,
+      };
+      for (const sid of change.sessionIds) bySession.set(`${summary.projectId}:${sid}`, ref);
+      if (change.worktree) byWorktree.set(`${summary.projectId}:${change.worktree}`, ref);
+    }
+  }
+  if (bySession.size === 0 && byWorktree.size === 0) return rows;
+
+  const grouped = new Map<string, InboxRow[]>();
+  const standalone: InboxRow[] = [];
+  for (const row of rows) {
+    const ref =
+      bySession.get(`${row.project.id}:${row.session.id}`) ??
+      byWorktree.get(`${row.project.id}:${row.session.worktreeId}`);
+    if (!ref) {
+      standalone.push(row);
+      continue;
+    }
+    const key = `${ref.projectId}:${ref.id}`;
+    const list = grouped.get(key) ?? [];
+    list.push({ ...row, title: ref.title, mapChange: ref });
+    grouped.set(key, list);
+  }
+
+  const collapsed: InboxRow[] = [...standalone];
+  for (const members of grouped.values()) {
+    const sorted = members.toSorted(
+      (a, b) => GROUP_PRIORITY[a.group] - GROUP_PRIORITY[b.group] || activity(b) - activity(a),
+    );
+    const best = sorted[0];
+    if (best) collapsed.push(best);
+  }
+  return collapsed.toSorted((a, b) => activity(b) - activity(a));
 }
 
 /** When the row last moved: when it went to Done, else the session's last change. */

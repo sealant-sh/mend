@@ -41,13 +41,14 @@ import { Workflow } from "./workflow.tsx";
 
 export type FeatureTab = "overview" | "flows" | "state" | "schema" | "code";
 export type Destination = {
-  feature?: string;
-  tab?: FeatureTab;
-  review?: boolean;
-  change?: string;
-  bug?: string;
-  history?: boolean;
-  full?: boolean;
+  feature?: string | undefined;
+  tab?: FeatureTab | undefined;
+  review?: boolean | undefined;
+  change?: string | undefined;
+  view?: "sessions" | undefined;
+  bug?: string | undefined;
+  history?: boolean | undefined;
+  full?: boolean | undefined;
 };
 type Mode =
   | "New"

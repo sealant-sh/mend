@@ -305,6 +305,7 @@ const UNSCOPED: ReadonlySet<string> = new Set([
   "cliAuth.poll",
   // Filtered lists, adoption and skills: tested below with their own expectations.
   "projects.list",
+  "projects.featureMapSummary",
   "projects.adopt",
   // The caller's own adoption by its key; another account's reads as missing (adoptions.test.ts).
   "projects.adoption",
@@ -2620,5 +2621,61 @@ describe("lists show what the caller can see", () => {
     const response = await api.request("dave", "GET", "/api/references");
     expect({ status: response.status, calls: api.world.calls }).toEqual({ status: 200, calls: [] });
     expect(await response.json()).toEqual([]);
+  });
+
+  it("feature-map summary: only summarizes projects visible to the caller", async () => {
+    const requested: Array<ReadonlyArray<string>> = [];
+    const instance = await createTenancyApi(
+      {},
+      {
+        implement: {
+          projectSettings: {
+            featureMapsForProjects: (projectIds) =>
+              Effect.sync(() => {
+                requested.push([...projectIds].toSorted());
+                return projectIds.map((projectId) => ({
+                  projectId,
+                  map: {
+                    areas: [],
+                    features: [],
+                    changes: [],
+                    bugs: [],
+                    dismissed: [],
+                    next: { feature: 1, change: 1, bug: 1 },
+                  },
+                }));
+              }),
+          },
+        },
+      },
+    );
+    const summaryProjectIds = async (user: HarnessUser) => {
+      const response = await instance.request(user, "GET", "/api/feature-maps/summary");
+      expect(response.status).toBe(200);
+      const body: unknown = await response.json();
+      return Array.isArray(body)
+        ? body
+            .map((row: unknown) =>
+              typeof row === "object" && row !== null && "projectId" in row
+                ? String(row.projectId)
+                : "",
+            )
+            .toSorted()
+        : [];
+    };
+    try {
+      expect(await summaryProjectIds("carol")).toEqual(
+        [ids("private-carol").project, ids("shared-a").project].toSorted(),
+      );
+      expect(await summaryProjectIds("bob")).toEqual([ids("shared-b").project]);
+      expect(await summaryProjectIds("dave")).toEqual([]);
+
+      expect(requested).toEqual([
+        [ids("private-carol").project, ids("shared-a").project].toSorted(),
+        [ids("shared-b").project],
+      ]);
+    } finally {
+      await instance.dispose();
+    }
   });
 });

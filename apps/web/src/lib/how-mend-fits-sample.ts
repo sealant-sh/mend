@@ -175,6 +175,7 @@ export const sampleInboxView = (project: string, now: Date): InboxView => {
     filters: DEFAULT_INBOX_FILTERS,
     now,
     viewerId: SAMPLE_VIEWER,
+    featureMap: { totalFeatures: 0, defaultProjectId: null },
     refresh: () => {},
   };
 };

@@ -182,11 +182,13 @@ function SessionSheet({
   facts,
   view,
   full,
+  backToChange,
   onLeaveFull,
 }: {
   readonly facts: SessionFacts;
   readonly view: string | undefined;
   readonly full: boolean;
+  readonly backToChange?: { readonly projectId: string; readonly changeId: string } | undefined;
   readonly onLeaveFull: () => void;
 }) {
   const { session } = facts;
@@ -471,6 +473,7 @@ function SessionSheet({
       <WorkspaceHeaderRow
         facts={facts}
         workspace={workspace}
+        backToChange={backToChange}
         layouts={
           <LayoutMenu
             arrangement={shown}
@@ -489,7 +492,18 @@ function SessionSheet({
             ? indicator.label
             : `${facts.projectName} · ${indicator.label}`;
         })()}
-        back={BACK_TO_INBOX}
+        back={
+          backToChange === undefined
+            ? BACK_TO_INBOX
+            : {
+                link: {
+                  to: "/projects/$projectId/features",
+                  params: { projectId: backToChange.projectId },
+                  search: { change: backToChange.changeId },
+                },
+                label: "Back to change",
+              }
+        }
         className="lg:hidden"
         actions={
           focusedSession === null ? undefined : (
@@ -680,10 +694,12 @@ const useDocumentTitle = (title: string) => {
 function WorkspaceHeaderRow({
   facts,
   workspace,
+  backToChange,
   layouts,
 }: {
   readonly facts: SessionFacts;
   readonly workspace: WorkspaceFacts;
+  readonly backToChange?: { readonly projectId: string; readonly changeId: string } | undefined;
   readonly layouts: ReactNode;
 }) {
   return (
@@ -693,6 +709,7 @@ function WorkspaceHeaderRow({
       worktree={facts.worktreeName}
       branch={facts.session.branch}
       compute={computeIndicatorOf(facts.session)}
+      backToChange={backToChange}
       className="max-lg:hidden"
       actions={
         <>
@@ -715,6 +732,7 @@ export function SessionPage({
   sessionId,
   view,
   full,
+  backToChange,
   onLeaveFull,
 }: {
   readonly sessionId: string;
@@ -722,6 +740,7 @@ export function SessionPage({
   readonly view?: string;
   /** The address asks for the session's tile maximised (`?full=1`). */
   readonly full: boolean;
+  readonly backToChange?: { readonly projectId: string; readonly changeId: string } | undefined;
   readonly onLeaveFull: () => void;
 }) {
   const facts = useSessionFacts(sessionId);
@@ -733,6 +752,7 @@ export function SessionPage({
       facts={facts}
       view={view}
       full={full}
+      backToChange={backToChange}
       onLeaveFull={onLeaveFull}
     />
   );
