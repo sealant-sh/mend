@@ -282,9 +282,9 @@ export class ProjectSettingsRepo extends Context.Service<
         featureMapsForProjects: Effect.fnUntraced(function* (ids) {
           if (ids.length === 0) return [];
           const rows = yield* sql<{
-            project_id: ProjectId;
+            id: ProjectId;
             document: unknown;
-          }>`SELECT m.project_id, m.document
+          }>`SELECT m.project_id AS id, m.document
             FROM project_feature_maps m JOIN projects p ON p.id=m.project_id
             WHERE m.project_id IN ${sql.in([...ids])} AND p.removed_at IS NULL`.pipe(Effect.orDie);
           const decoded: Array<{ readonly projectId: ProjectId; readonly map: FeatureMap }> = [];
@@ -292,7 +292,7 @@ export class ProjectSettingsRepo extends Context.Service<
             const map = yield* Schema.decodeUnknownEffect(FeatureMap)(row.document).pipe(
               Effect.orDie,
             );
-            decoded.push({ projectId: row.project_id, map });
+            decoded.push({ projectId: row.id, map });
           }
           return decoded;
         }),

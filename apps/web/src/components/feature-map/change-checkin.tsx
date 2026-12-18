@@ -88,7 +88,6 @@ export function ChangeCheckIn({
   walkthroughSeek,
   onGo,
   onEdit,
-  onLaunch,
   onAccept,
   onCheck,
   onReview,
@@ -110,7 +109,6 @@ export function ChangeCheckIn({
   walkthroughSeek: SeekRequest | null;
   onGo: (to: Destination, replace?: boolean) => void;
   onEdit: (request: FormRequest) => void;
-  onLaunch: () => void;
   onAccept: () => void;
   onCheck: RunCheck | undefined;
   onReview: (d: Decision) => void;
@@ -385,12 +383,9 @@ export function ChangeCheckIn({
         </div>
       ) : null}
 
-      {/* Planned / unstarted workflow action strip when not yet started */}
+      {/* Planned / unstarted workflow action strip (primary launch button lives in header) */}
       {editable && isUnstartedPlan(c) && nextSlot && !c.run ? (
         <div className="mt-5 flex flex-wrap items-center gap-2">
-          <Button disabled={busy} onClick={onLaunch}>
-            {c.steps.length > 1 ? "Start workflow" : "Start session"}
-          </Button>
           <Button variant="outline" onClick={() => onEdit({ mode: "Edit plan", change: c.id })}>
             Edit plan
           </Button>

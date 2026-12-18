@@ -957,7 +957,6 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                 walkthroughSeek={walkthroughSeek}
                 onGo={go}
                 onEdit={edit}
-                onLaunch={() => void run(() => launch(snapshot, current))}
                 onAccept={() =>
                   save({
                     ...map,
@@ -1148,7 +1147,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                         </TabsTrigger>
                       )}
                       <TabsTrigger value="code" className="px-0 pb-2 text-row">
-                        Code
+                        Code &amp; checks
                       </TabsTrigger>
                     </TabsList>
                     {(arch?.commit || feature.evidence?.commit) && (
@@ -1252,23 +1251,51 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                     </section>
 
                     <section>
-                      <div className="flex items-baseline justify-between gap-2 border-b pb-2.5">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2 border-b pb-2.5">
                         <h3 className="text-row font-semibold">Unassigned issues</h3>
-                        {partitionedIssues ? (
-                          <span className="text-meta text-muted-foreground">
-                            {partitionedIssues.unassignedBugs.length +
-                              partitionedIssues.unassignedExternal.length}{" "}
-                            unassigned
-                            {partitionedIssues.linkedBugs.length +
-                              partitionedIssues.linkedExternal.length >
-                            0
-                              ? ` · ${
-                                  partitionedIssues.linkedBugs.length +
-                                  partitionedIssues.linkedExternal.length
-                                } linked to active changes`
-                              : ""}
-                          </span>
-                        ) : null}
+                        <div className="flex flex-wrap items-center gap-3 text-meta text-muted-foreground">
+                          {partitionedIssues ? (
+                            <span>
+                              {partitionedIssues.unassignedBugs.length +
+                                partitionedIssues.unassignedExternal.length}{" "}
+                              unassigned
+                              {partitionedIssues.linkedBugs.length +
+                                partitionedIssues.linkedExternal.length >
+                              0
+                                ? ` · ${
+                                    partitionedIssues.linkedBugs.length +
+                                    partitionedIssues.linkedExternal.length
+                                  } linked`
+                                : ""}
+                            </span>
+                          ) : null}
+                          {partitionedIssues &&
+                          partitionedIssues.linkedBugs.length +
+                            partitionedIssues.linkedExternal.length >
+                            0 ? (
+                            <button
+                              type="button"
+                              className="font-medium text-info hover:underline"
+                              onClick={() => setShowLinkedIssues((v) => !v)}
+                            >
+                              {showLinkedIssues
+                                ? "Hide linked issues"
+                                : `Show linked issues (${
+                                    partitionedIssues.linkedBugs.length +
+                                    partitionedIssues.linkedExternal.length
+                                  })`}
+                            </button>
+                          ) : null}
+                          {editable && !feature.archived ? (
+                            <button
+                              type="button"
+                              className="font-medium text-info hover:underline"
+                              onClick={() => edit({ mode: "Report a bug", feature: feature.id })}
+                            >
+                              Report a bug
+                            </button>
+                          ) : null}
+                        </div>
                       </div>
                       {partitionedIssues &&
                       (partitionedIssues.unassignedBugs.length > 0 ||
@@ -1290,23 +1317,6 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                       ) : (
                         <div className="flex flex-wrap items-center justify-between gap-2 border-b py-3.5 text-meta text-muted-foreground">
                           <span>No unassigned bugs or tickets on this feature.</span>
-                          {partitionedIssues &&
-                          partitionedIssues.linkedBugs.length +
-                            partitionedIssues.linkedExternal.length >
-                            0 ? (
-                            <button
-                              type="button"
-                              className="font-medium text-info hover:underline"
-                              onClick={() => setShowLinkedIssues((v) => !v)}
-                            >
-                              {showLinkedIssues
-                                ? "Hide linked issues"
-                                : `Show linked issues (${
-                                    partitionedIssues.linkedBugs.length +
-                                    partitionedIssues.linkedExternal.length
-                                  })`}
-                            </button>
-                          ) : null}
                         </div>
                       )}
                       {showLinkedIssues &&
