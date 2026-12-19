@@ -24,6 +24,7 @@ import {
   ChildEnvironment,
 } from "@mend/store";
 import { buildManifest, recordGit, uploadObjects } from "@mend/store/testing";
+import { TestClock } from "@mend/test-ci/effect-vitest";
 import { Duration, Effect, Exit, Layer, Logger, Scope, Stream, Tracer } from "effect";
 import * as Context from "effect/Context";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -597,11 +598,20 @@ describe("raw reads of captured worktrees", () => {
       "other.bin": clip.slice(0, 1200),
     });
     let hang = true;
+    let entered = () => {};
+    const stuckInRead = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
     const hanging = Layer.effect(
       BlobStore,
       Effect.map(BlobStore, (blobs) => ({
         ...blobs,
-        get: (key: string) => (hang ? Effect.never : blobs.get(key)),
+        get: (key: string) =>
+          Effect.suspend(() => {
+            if (!hang) return blobs.get(key);
+            entered();
+            return Effect.never;
+          }),
       })),
     ).pipe(Layer.provide(world.layer));
     const stuck = await Effect.runPromise(
@@ -620,6 +630,12 @@ describe("raw reads of captured worktrees", () => {
         ),
       ).pipe(Effect.provideService(Scope.Scope, scope)),
     );
+    // Every deadline and wait here runs on one test clock: the stuck preparation ends only when
+    // the clock passes its deadline, and no real-time bound cuts short the preparation after it.
+    // A zero wait then returns before the preparation runs, so the test waits for it to hang.
+    const clock = await Effect.runPromise(
+      Layer.build(TestClock.layer()).pipe(Effect.provideService(Scope.Scope, scope)),
+    );
     const open = (name: string, wait: Duration.Duration) =>
       Effect.runPromise(
         Effect.scoped(
@@ -637,13 +653,15 @@ describe("raw reads of captured worktrees", () => {
           Effect.catch(() => Effect.succeed("served")),
           Effect.provide(stuck),
           Effect.provideService(RawPreparationWait, wait),
+          Effect.provide(clock),
         ),
       );
     expect(await open("stuck.bin", Duration.zero)).toBe("preparing");
+    await stuckInRead;
     expect(await open("other.bin", Duration.zero)).toBe("busy");
     expect(await open("stuck.bin", Duration.zero)).toBe("preparing");
     hang = false;
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await Effect.runPromise(TestClock.adjust(Duration.millis(300)).pipe(Effect.provide(clock)));
     expect(await open("stuck.bin", Duration.seconds(10))).toBe("served");
   });
 
