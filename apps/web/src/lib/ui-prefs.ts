@@ -79,3 +79,17 @@ export const diffLayout = createCookieStore<DiffLayout>(
   parseDiffLayout,
   "unified",
 );
+
+/** Only an explicit `true` turns the experimental Feature map on; anything else keeps it off. */
+export const parseShowFeatureMap = (stored: unknown): boolean => stored === true;
+
+/**
+ * Whether the experimental Feature map and sidebar Change grouping are shown, kept per browser in
+ * a cookie so the server and first paint agree. Off by default: the session inbox is the normal
+ * mode.
+ */
+export const showFeatureMap = createCookieStore<boolean>(
+  "mend-show-feature-map",
+  parseShowFeatureMap,
+  false,
+);

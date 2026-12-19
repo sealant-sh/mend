@@ -291,12 +291,16 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 ### adopt-project.feature-map
 
-- **Map:** Sidebar → Feature map → Feature Overview / Change Check-in / Inspect sessions and diff
+- **Map:** Settings → Appearance → Experimental (Feature map toggle) → Sidebar → Feature map →
+  Feature Overview / Change Check-in / Inspect sessions and diff
 - **Needs:** an editable project, web, no agent turn
-- **Do:** Open Feature map from the top-level sidebar item (noting the non-archived feature count),
-  create an area and feature with long names and a Markdown link. Click the feature card to open the
-  floating quick-peek card, hover or focus the long names, then click Open feature (or double-click)
-  to open the full-sheet Feature Overview (`Active changes`, `Unassigned issues` with
+- **Do:** First verify that by default Feature map is hidden in the sidebar and on the project's
+  tabs, and the session inbox lists normal session rows. Open Settings → Appearance → Experimental
+  and turn on the Feature map switch. Confirm Feature map now appears in the top-level sidebar
+  (noting the non-archived feature count) and on the project's tabs. Open Feature map from the
+  sidebar, create an area and feature with long names and a Markdown link. Click the feature card to
+  open the floating quick-peek card, hover or focus the long names, then click Open feature (or
+  double-click) to open the full-sheet Feature Overview (`Active changes`, `Unassigned issues` with
   `Show linked issues` toggle, and `Agent context`) and `Code & checks` tab. Open the Markdown link.
   Report a bug, then save a workflow from Fix bug. Save another plan on that feature. Open the first
   plan to check the Change Check-in sheet (status, Verification rows for Tests / Independent review
@@ -305,13 +309,15 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   in the inbox sidebar (`shortId` in mono) that links back to Change Check-in, and opening a session
   from the Change shows `< Back to change`. Return to Feature map, zoom and search, open the feature
   again, resolve the report with a note, reopen it from History, and reload at phone width.
-- **See:** The sidebar shows `Feature map` with its count and collapses Change sessions into one row
-  linking to Change Check-in. The 2D wrapped map fills the sheet, clicking a card shows the
-  quick-peek card without a bottom split, and opening the feature shows the clean Feature Overview
-  (`Active changes`, `Unassigned issues`, `Agent context`) without the old 4-pane layout. Both plans
-  survive without starting sessions. Change Check-in shows factual verification rows, opens
-  `Inspect sessions and diff` cleanly, and fits phone width without sideways scrolling. Only the
-  first change lists the bug; its original report and resolution survive reopening.
+- **See:** With the Experimental Feature map switch off (the default), neither the sidebar nor the
+  project tabs show Feature map, and the inbox lists ordinary session rows. Turning the switch on in
+  Settings → Appearance reveals `Feature map` in the sidebar with its count and collapses Change
+  sessions into one row linking to Change Check-in. The 2D wrapped map fills the sheet, clicking a
+  card shows the quick-peek card without a bottom split, and opening the feature shows the clean
+  Feature Overview (`Active changes`, `Unassigned issues`, `Agent context`) without the old 4-pane
+  layout. Both plans survive without starting sessions. Change Check-in shows factual verification
+  rows, opens `Inspect sessions and diff` cleanly, and fits phone width without sideways scrolling.
+  Only the first change lists the bug; its original report and resolution survive reopening.
 - **Mode:** `agent`
 - **Cap:** 5 min
 - **Box-only:** no

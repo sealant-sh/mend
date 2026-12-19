@@ -14,6 +14,7 @@ import { resourcesQuery } from "#/lib/resources";
 import { resourceCount } from "#/lib/resources-model";
 import { signedInOptions } from "#/lib/sign-in";
 import { useTRPC } from "#/lib/trpc";
+import { showFeatureMap } from "#/lib/ui-prefs";
 import { useMinute } from "#/lib/use-inbox";
 
 import { SidebarToggle } from "../app-sidebar.tsx";
@@ -50,16 +51,18 @@ export const projectTabs = (
     readonly openSessions: number;
     readonly skills: number | undefined;
     readonly resources?: number | undefined;
+    readonly showFeatureMap?: boolean;
   },
 ): ReadonlyArray<ProjectTab> => {
   const id = detail.project.id;
+  const featureMapTab: ProjectTab = {
+    label: "Feature map",
+    link: { to: "/projects/$projectId/features", params: { projectId: id } },
+    path: `/projects/${id}/features`,
+    count: undefined,
+  };
   return [
-    {
-      label: "Feature map",
-      link: { to: "/projects/$projectId/features", params: { projectId: id } },
-      path: `/projects/${id}/features`,
-      count: undefined,
-    },
+    ...(counts.showFeatureMap === true ? [featureMapTab] : []),
     {
       label: "Sessions",
       link: { to: "/projects/$projectId", params: { projectId: id } },
@@ -230,11 +233,13 @@ export function ProjectFrame({
   const [removing, setRemoving] = useState(false);
   const organizationName = viewer.organization.name;
   // A count not read yet, or that couldn't be read, shows nothing; the Skills tab says why.
+  const featureMapEnabled = showFeatureMap.use();
   const sessions = useProjectSessionRows(detail);
   const tabs = projectTabs(detail, {
     openSessions: sessions.filter((row) => row.open).length,
     skills: skills.isPending || skills.isError ? undefined : skills.data.length,
     resources: resources.isPending || resources.isError ? undefined : resourceCount(resources.data),
+    showFeatureMap: featureMapEnabled,
   });
   const actions: ProjectActions = {
     setUp: () => onSetupOpenChange(true),

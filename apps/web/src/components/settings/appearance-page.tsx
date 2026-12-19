@@ -1,4 +1,5 @@
 import { NativeSelect, NativeSelectOption } from "@mend/ui/components/ui/native-select";
+import { Switch } from "@mend/ui/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@mend/ui/components/ui/toggle-group";
 import { PALETTES } from "@mend/ui/lib/palettes";
 import { Check } from "lucide-react";
@@ -14,6 +15,7 @@ import {
   textSize,
 } from "#/lib/appearance";
 import { type ThemePreference } from "#/lib/theme";
+import { showFeatureMap } from "#/lib/ui-prefs";
 
 import { SettingRow, SettingSection } from "./setting-row.tsx";
 import { SettingsPage } from "./settings-page.tsx";
@@ -35,6 +37,7 @@ export function AppearancePage() {
   } = useAccountAppearance();
   const size = textSize.use();
   const font = terminalFont.use();
+  const featureMap = showFeatureMap.use();
   return (
     <SettingsPage
       page="a-appearance"
@@ -169,6 +172,23 @@ export function AppearancePage() {
                 </NativeSelectOption>
               ))}
             </NativeSelect>
+          }
+        />
+      </SettingSection>
+      <SettingSection
+        title="Experimental"
+        description="Optional views still in progress, kept on this browser."
+      >
+        <SettingRow
+          label="Feature map"
+          labelFor="show-feature-map"
+          description="Show Feature map in the sidebar and on projects, and group change sessions in the inbox. Off by default so the session inbox stays the normal mode."
+          control={
+            <Switch
+              id="show-feature-map"
+              checked={featureMap}
+              onCheckedChange={showFeatureMap.set}
+            />
           }
         />
       </SettingSection>
