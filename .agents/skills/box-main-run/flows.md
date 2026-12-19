@@ -180,11 +180,12 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 11. The rest of the new web, on a copy without Boat: `start-session.memory-limit` first (a real
     turn, which needs the copy's own login); then, in any order, every flow no other group names:
     `adopt-project.feature-map`, `adopt-project.feature-discovery`, `adopt-project.feature-links`,
-    `adopt-project.feature-update`, `adopt-project.feature-workflow`, the remaining
-    `adopt-project.*` except `adopt-project.new-web-project-page`, `settings.new-web-*` but
-    `settings.new-web-agent-logins`, `organization.new-web-*` but group 12's four,
-    `sign-in.new-web-*` but the two that run a real `mend login`,
-    `attach-resume.antigravity-mode-switch`, `session-page.new-web-shared-workspace`,
+    `adopt-project.feature-update`, `adopt-project.feature-workflow`,
+    `adopt-project.feature-architecture` after `adopt-project.feature-discovery` (it maps the
+    feature discovery accepted), the remaining `adopt-project.*` except
+    `adopt-project.new-web-project-page`, `settings.new-web-*` but `settings.new-web-agent-logins`,
+    `organization.new-web-*` but group 12's four, `sign-in.new-web-*` but the two that run a real
+    `mend login`, `attach-resume.antigravity-mode-switch`, `session-page.new-web-shared-workspace`,
     `session-page.new-web-preview`, `session-page.new-web-server-preview`,
     `session-page.new-web-checkpoint-lines`, `session-stop.*`, `start-session.new-web-code-colours`,
     the `review-change.new-web-*` reads but the second look, `land-change.new-web-land`,
@@ -342,13 +343,19 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 - **Map:** Projects → Feature map → Feature → Code and checks → Map architecture
 - **Needs:** web, a disposable project with source code, a connected Codex login
-- **Do:** Open a feature that has not been mapped yet and confirm only Overview and Code and checks
-  appear (and an invalid `?tab=flows` falls back to Overview). Choose Map architecture in Code and
-  checks, run the read-only Codex scan, review the result and apply it. Inspect the generated User
-  flows, State machine and Database schema tabs (whichever apply) and their cited files, plus the
-  mapped commit stamp. Reload the page. On a change whose files overlap the mapped architecture,
-  follow its Touching links back to the matching tab. Choose Refresh architecture, confirm the new
-  scan names the mapped commit, then discard it and stop both scan sessions.
+- **Do:** Run it after `adopt-project.feature-discovery` on the same lane, and open the feature that
+  discovery accepted: one the map found in the code, whose card cites source files, in a project
+  with code behind it (`boat-check-arch`, Spoon-Knife: on 18 Dec its discovered homepage feature
+  mapped a User flow citing `index.html` and `styles.css`). Never a feature this run made by name,
+  such as `Daily <sha8> edited greeting`: nothing in the code is behind it, so a correct scan
+  answers `{}` and no tab shows (19 Dec, SLNT-1735). Confirm that feature has not been mapped yet
+  and only Overview and Code and checks appear (and an invalid `?tab=flows` falls back to Overview).
+  Choose Map architecture in Code and checks, run the read-only Codex scan, review the result and
+  apply it. Inspect the generated User flows, State machine and Database schema tabs (whichever
+  apply) and their cited files, plus the mapped commit stamp. Reload the page. On a change whose
+  files overlap the mapped architecture, follow its Touching links back to the matching tab. Choose
+  Refresh architecture, confirm the new scan names the mapped commit, then discard it and stop both
+  scan sessions.
 - **See:** Unmapped features hide absent architecture tabs and fall back from invalid `?tab=`
   values. Applying the scan shows the matching tabs citing real project files; they survive a
   reload. Refresh architecture names the mapped commit. Neither scan session changes or lands
@@ -436,8 +443,10 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `Queue after change` pick `After C<n> · <the workflow's title>` (it can take a few seconds to
   appear). `Save plan`, then `Start session`: with that choice it queues, reading
   `Queued to start · Waiting for <the workflow's title>.`; without it, Start session starts a
-  session of its own (18 Dec). Then `Remove from queue`. Open each session from the change. Use a
-  disposable project and leave its files untouched.
+  session of its own (18 Dec). Then, on the queued plan's change, open `Change actions` (the
+  change's `⋯` menu) and choose `Remove from queue…` there: since mend#2207 it is in that menu, not
+  a button on the plan (19 Dec). Open each session from the change. Use a disposable project and
+  leave its files untouched.
 - **See:** Both sessions belong to one worktree and appear once. The second starts only after the
   first finishes its turn. Each conversation has exactly one opening message and one completed turn.
   The change remains selected on return and retains both attempts. The other plan is Planned again.
@@ -3509,49 +3518,33 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 - **Map:** paseo.md `paseo-provider`, `paseo-agent`, `paseo-panel`, `paseo-panel-stale`,
   `paseo-panel-states`, `paseo-refresh`; acp.md `acp-status`, `acp-harnesses`
-- **Needs:** real turn (codex); CLI; Paseo (`@getpaseo/cli` at the version
-  `integrations/paseo/paseo-plugin.json` requires) from npm in `<scratch>`, run as paseo.md "Driving
-  it with verify" says, with `M` first on its PATH and the run shell's own PATH after it, so the
-  daemon finds `node` and `git` (16 to 18 Dec Sol's daemon first lacked `node`; on 18 Dec its
-  narrowed PATH lacked `git` and the turn stopped at `spawnSync git ENOENT`, making no session); a
-  fresh `git clone` of `<p>`'s origin in `<scratch>/paseo`
-- **Do:** First keep `M worktrees --project <p> --json` in
-  `$E/acp.paseo-panel/worktrees-before.json`. Then `paseo plugin add <checkout>/integrations/paseo`
-  and allow it in the web UI. Start Chromium through Playwright, not directly: a script of yours in
-  the flow's directory calling
-  `chromium.launchPersistentContext(<scratch profile>, { headless: true, args: ["--remote-debugging-port=<port>"] })`
-  from `~/.cache/mend-verify/playwright/node_modules/playwright-core`, kept running (detached), then
-  the verify driver with `--cdp http://127.0.0.1:<port>`. A Chromium started from its own binary
-  takes the CDP connection but times out the driver's attach (12 Dec: Sol lost most of Paseo's ten
-  minutes there, then started bb's this way and attached at once). Paseo's onboarding dialog covers
-  the page: allow the plugin before `Skip setup`, and click each with
-  `el.evaluate((e) => e.click())`. A `/new` composer needs a project, so if it will not take the
-  prompt, start the agent with `paseo run --provider mend --cwd <scratch>/paseo --no-wait` and open
-  its page at once. In Settings → Plugins → Mend set Agent to Codex, then open the model picker (no
-  reload). Wait until the setting reads Codex before you leave the page: a navigation right after
-  the click drops it and the agent stays Claude. Ask before acting `Off`/`On` is Codex's: a mode
-  menu offering only `Default` and `Plan` is Claude's, so set Agent to Codex again before the prompt
-  (16 to 18 Dec Sol saw only `Default` and `Plan`). Start a Mend agent in `<scratch>/paseo` with the
-  prompt "Create PASEO.md with one line, then run `ls`", and open its panel from the `Mend` pill
-  (its accessible name is `Open the Mend session`) as soon as you send: the turn takes seconds, so a
-  slower look misses `Running` (11 Dec). Before the prompt, set Ask before acting to `On`, capture
-  it, and set it back to `Off`. Paseo 0.19.3 makes an agent only with its first prompt (New agent is
-  a draft with Send disabled until it has words, and `paseo run` needs a prompt), so the panel has
-  no `No session yet` state to read before it (SLNT-1641). While the turn runs and after it ends,
-  read the panel; then point the daemon's `mend` at an empty login and read it again. Restore:
-  `M stop <id8>`, `paseo plugin remove mend`, stop the daemon; then remove each worktree of `<p>`
-  that `M worktrees --project <p> --json` lists now and `worktrees-before.json` did not (the
-  handoffs', named after the clone's branch: `master-<n>`) with
-  `M worktrees rm <name> --force --project <p>`, one command each (a refusal that names a save under
-  way lasts until the save ends: run it again then), and read back that the listing has none of
-  them.
+- **Needs:** real turn (codex); CLI; npm on the run's machine (the recipe installs Paseo at the
+  version `integrations/paseo/paseo-plugin.json` requires in a scratch folder of its own); port
+  39193 free
+- **Do:** Run the recipe, started detached (it takes about two minutes):
+  `.agents/skills/box-main-run/detach.sh start $E/acp.paseo-panel recipe -- env E=$E LANE=<lane> .agents/skills/box-main-run/recipes/paseo-panel.sh`,
+  then `detach.sh wait` until it ends. It is the driver Opus's second looks used on 16 to 19 Dec,
+  where every part was seen each night while Sol's own drives missed Ask before acting and `Running`
+  on all four (SLNT-1732). It installs Paseo, starts its daemon with the run shell's PATH (so it
+  finds `node` and `git`), adds the plugin, sets its Agent to Codex on the host's plugin page and
+  reads it back after a reload (a navigation inside the save keeps Claude, whose mode menu offers
+  only Default and Plan), reads the provider list and the models under Mend, starts the agent on a
+  fresh clone of `<p>` with `paseo run` and the prompt "Create PASEO.md with one line, then run
+  `ls`", opens its Mend panel at once and polls it for `Running` and `Turn completed · observed`,
+  reads where Open in Mend points and sets Ask before acting On then Off, then restarts the daemon
+  with its `mend` on an empty login and reads the panel. Its Restore stops the agent's session,
+  removes the plugin, stops the daemon, removes each `master-<n>` handoff worktree it made and its
+  scratch folder. Judge the See line from `setup/`, `picker/`, `live/` and `signed-out/` under
+  `$E/acp.paseo-panel/` (each a `steps.log` and its captures) and `look.log`. Paseo 0.19.3 makes an
+  agent only with its first prompt, so the panel has no `No session yet` state to read (SLNT-1641).
 - **See:** Mend in the provider list, labelled `Mend` with its mark; Agent offering Claude, Codex
   and Antigravity only, and after Codex the picker listing Codex's models; the composer's chips
   `Default model` and `Default thinking`, and Ask before acting with `Off` / `On`; while the turn
   runs, `Running` and what the agent does; after it, `Turn completed · observed`, Change
   `1 file · +1 −0` (or what the turn wrote), the box's host under the title and "Open in Mend"
   linking to `/sessions/<id>`; with the empty login, `Signed out of Mend` and `mend login`.
-- **Mode:** `agent`
+- **Mode:** `scripted` (.agents/skills/box-main-run/recipes/paseo-panel.sh: seen when it exits 0,
+  each step's `steps.log` ending `recipe ended` with no `FAILED ·` line)
 - **Cap:** 20 min (Sol's run; on 11 and 12 Dec the flow took 17 minutes with a second look, and 10
   cut Sol short of the turn)
 - **Box-only:** `real-agent-turn`
@@ -3585,23 +3578,27 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   **Mend** in the model picker, pick **Accept Edits**, and send: "Use your apply_patch tool, not the
   shell, to create a file named bb-proof.txt whose only line is: hello from bb. Then run the shell
   command printf ok > approval-check.txt, then delete that file by running exactly rm -f
-  approval-check.txt, and reply with the single word done." Answer the approval **Allow once**.
-  Switch to **Full Access** and send "Run the shell command printf again > approval-check-2.txt,
-  then run exactly rm approval-check-2.txt, then run exactly rm -f approval-check-3.txt, and reply
-  with what each command printed." With prompts off Codex refuses any forced `rm` by itself (its
-  approval policy is `never`; SLNT-1616), so the `rm -f` there is meant to be refused: the refusal
-  shows the switch reached Codex, since under Accept Edits the same command asks. Open the side
-  panel's Mend tab with the recipe `.agents/skills/box-main-run/recipes/bb-mend-tab.mjs`, through
-  the verify driver with `--cdp` on bb's Chromium (its header says how): it opens the tab under a
-  watch in every frame, so it catches `Opening the session…`, which shows for about a second while
-  the link is asked for, and logs every request the frame sends to the copy with whether it carried
-  a `Cookie`. On 11 Dec neither Sol's module nor Opus's caught either (SLNT-1691). Read anything in
-  the frame through visible elements only (`.filter({ visible: true })`): it holds hidden copies of
-  some labels, such as `bb-proof.txt`, and a plain locator on one times out. In the frame, click the
-  Preview tab, then the Change tab. Reload the frame (over CDP, the embed frame's
-  `location.reload()`) more than a minute after it opened. Click the bar's **Open in Mend** and
-  catch the new tab's URL. Write the session (`M acp sessions --json`, the newest row with `client`
-  `bb`) in `result.txt` as `session = <id>`. Restore: `M stop <id8>`; stop bb and Chromium
+  approval-check.txt, and reply with the single word done." Read the first turn's diff from the diff
+  itself: click its edit (`Created bb-proof.txt +1`) and wait, up to 30 s, for a visible line whose
+  whole text is `hello from bb` (with or without the full stop) and which is not the prompt. The
+  diff reads `Loading` first, and the prompt's own words above it match a looser search (19 Dec).
+  Answer the approval **Allow once**. Switch to **Full Access** and send "Run the shell command
+  printf again > approval-check-2.txt, then run exactly rm approval-check-2.txt, then run exactly rm
+  -f approval-check-3.txt, and reply with what each command printed." With prompts off Codex refuses
+  any forced `rm` by itself (its approval policy is `never`; SLNT-1616), so the `rm -f` there is
+  meant to be refused: the refusal shows the switch reached Codex, since under Accept Edits the same
+  command asks. Open the side panel's Mend tab with the recipe
+  `.agents/skills/box-main-run/recipes/bb-mend-tab.mjs`, through the verify driver with `--cdp` on
+  bb's Chromium (its header says how): it opens the tab under a watch in every frame, so it catches
+  `Opening the session…`, which shows for about a second while the link is asked for, and logs every
+  request the frame sends to the copy with whether it carried a `Cookie`. On 11 Dec neither Sol's
+  module nor Opus's caught either (SLNT-1691). Read anything in the frame through visible elements
+  only (`.filter({ visible: true })`): it holds hidden copies of some labels, such as
+  `bb-proof.txt`, and a plain locator on one times out. In the frame, click the Preview tab, then
+  the Change tab. Reload the frame (over CDP, the embed frame's `location.reload()`) more than a
+  minute after it opened. Click the bar's **Open in Mend** and catch the new tab's URL. Write the
+  session (`M acp sessions --json`, the newest row with `client` `bb`) in `result.txt` as
+  `session = <id>`. Restore: `M stop <id8>`; stop bb and Chromium
   (`detach.sh stop $E/bb-plugin.real-bb <name>` for each) and remove the scratch folder; then remove
   each worktree of `<p>` that `M worktrees --project <p> --json` lists now and
   `worktrees-before.json` did not (the handoffs', named after the clone's branch: `master-<n>`) with
@@ -3717,13 +3714,18 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 - **Map:** handoff.md `handoff-t3-import`
 - **Needs:** CLI, capture store, no turn. A disposable clone of `<p>` and an isolated `T3CODE_HOME`
-  with one Antigravity thread and 25 Claude threads in that checkout. Use the T3 schema and fixture
-  in `apps/cli/src/import-t3.test.ts` with a fresh cascade id, a completed chat and an open SQLite
-  WAL. Give each Claude thread a distinct native id. In one transcript, repeat a user entry and its
-  reply, then add a second reply and a Bash result containing a NUL separator. Give that thread a
-  specific Claude model ID absent from the catalog and High effort. Give another Claude thread
-  several thousand turns with checklists and command output, about 40 MiB of history. Mark one
-  thread settled, one pinned and another snoozed in T3 Code. Leave one active.
+  with one Antigravity thread and 25 Claude threads in that checkout. Build them with
+  `node .agents/skills/box-main-run/recipes/t3-import-fixture.mjs $E/handoff.t3-import/fixture <clone> <sha8>`,
+  started detached, and point `T3CODE_HOME` at its `t3/`: it writes T3's own schema (from
+  `apps/cli/src/test/t3-machine.ts`), a fresh cascade id, a completed chat whose two messages share
+  one real time, question first, and keeps both SQLite WALs open until you
+  `touch $E/handoff.t3-import/fixture/release-wal` after the imports. Never write the fixture by
+  hand: on 19 Dec hand-written `created_at` values `a` and `u` sorted the reply before the question.
+  It also does what follows. Give each Claude thread a distinct native id. In one transcript, repeat
+  a user entry and its reply, then add a second reply and a Bash result containing a NUL separator.
+  Give that thread a specific Claude model ID absent from the catalog and High effort. Give another
+  Claude thread several thousand turns with checklists and command output, about 40 MiB of history.
+  Mark one thread settled, one pinned and another snoozed in T3 Code. Leave one active.
 - **Do:** Run `M import t3 --dry-run`, then repeat with `--yes` twice. Read both sample histories
   with `M history <session> --json`. Start a fresh held session. On a local stack with the T3
   gateway (not on a check VM copy: see the See line), pair the stock T3 Code client after the
