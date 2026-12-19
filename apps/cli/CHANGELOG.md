@@ -1,5 +1,106 @@
 # @sealant/mend
 
+## 0.38.0
+
+### Minor Changes
+
+- 62ef365: Discover project features with Codex or Claude from the web or mobile app. Review
+  suggestions with their code references and verification steps, then refresh against the last
+  reviewed commit.
+- 73d36ad: Import Antigravity conversations with `mend import t3`. Open imported Antigravity, Claude
+  and Codex threads on your Mend remote in T3 Code and send the first message there.
+- c338f2d: Run `mend server setup --tailscale` to give Mend and T3 Code their own private HTTPS
+  addresses on your tailnet. Docker runs Tailscale for each one, so the server needs no domain or
+  host Tailscale installation. Use `--no-t3-gateway` for Mend alone.
+- 56da572: Review feature suggestions from several repositories, edit change links, delete unused
+  plans and resolve linked bugs individually. Queue a change when its worktree is busy, configure a
+  preview from the map and see when environment changes invalidate a live check.
+
+  Ask your connected agent for a feature update and follow up below the map. Open the records behind
+  each answer and refresh it when those records change.
+
+- ce58fd6: Open projects from all your Mend organizations in one T3 Code remote. Choose a default
+  organization in Settings → Profile for new projects, clones and your first scratch project. They
+  start private.
+- 74f7791: Open a project's Feature map to organize its features, report bugs and follow fixes below
+  the map. Plan a change with one session or a reusable workflow. Each step can ask for approval,
+  continue automatically or wait for a reviewed live check.
+
+  Starting another session in a running workspace now sends its opening message only once.
+
+### Patch Changes
+
+- 1425dc8: In a workspace with per-person logins, `mend repo add` now uses your own Git access to
+  clone a sibling project. You can edit and fetch the checkout from your session.
+- 4bdca62: On Linux, `mend connect antigravity` keeps its sign-in separate from the desktop keyring.
+  Mend can now receive the login after Google accepts the authorization code.
+- f523d75: With all agent logins enabled, Codex, Claude and shell workspaces now include your
+  connected Antigravity login. A missing Antigravity login does not block those sessions.
+- 0daa457: Recycle idle Antigravity processes before dispatching a turn once Sealant refreshes their
+  OAuth token, and mark turns that end on an expired-OAuth warning as failed so the next turn
+  recovers.
+- a91e901: Managed workspaces on Apple Silicon and other ARM64 hosts now start with a screen for the
+  agent. Upgrading enables screens on ARM64 images that still use Mend's default packages and shell.
+- 5843af0: `mend pair` checks the T3 Code gateway from the machine where you run it and leaves out
+  links that fail. If you already serve the gateway over HTTPS, save its address with
+  `mend server setup --t3-gateway-url <origin>`.
+- 9ac7505: Keep T3 Code connected when reopening a Codex conversation with many large commands and
+  tool results. T3 Code marks shortened previews. Mend keeps the full history.
+- cb771bd: Resume Codex sessions with large tool outputs without timing out while waiting for the
+  saved conversation to reopen.
+- f8ed406: When you pair T3 Code with Mend and leave the model on Automatic, your first draft now
+  starts with a provider you have connected. Saved model choices and imported conversations keep
+  their provider.
+- 212f924: Offer GPT-6.3 Astra with Persistent reasoning, GPT-6.2 Sol and Astra, GPT-6.1 Terra, and
+  Gemini 4 Carbon on new and upgraded servers. New Codex sessions use GPT-6.3 Astra when the server
+  still uses the stock default.
+
+  Keep the saved model ID selected when the picker no longer lists it.
+
+- 7fa5d61: `mend doctor` no longer hangs when `gh` waits on a prompt, such as a locked desktop
+  keyring's unlock. It waits 3 seconds for `gh`, marks the `gh cli` line as not answering and
+  finishes the other checks.
+- 9e63df9: Link a T3 Code environment to Mend with a fresh pairing code. Its agents can list
+  projects and threads, read conversations and, with write access, organize your sidebar.
+- 970a346: Keep T3 Code connected when you open a long imported conversation or switch between large
+  histories. You can reopen the full conversation, including checklists and command output.
+- b3f14b0: On a Mac, starting or resuming a workspace could leave the agent reconnecting because
+  Docker assigned the workspace networks in a different order. Mend now bundles sealant
+  0.40.3-next.1048, which gives the Mac link a fixed name so DNS and HTTPS keep working through the
+  workspace proxy.
+- 0ac61d9: Update the Mend server runtime and toolchain to Node.js 26.15.1 to address
+  CVE-2026-143945 in `JSON.parse()`.
+- fec66e9: Opening a T3 Code remote with many imported conversations could exhaust Mend's request
+  limit before the first thread opened. Mend now sends the sidebar a summary and reads the selected
+  conversation when you open it or send a message. Replies and tool output keep their original
+  order, so the last reply appears as the final answer.
+- 3df541e: On a private Mend server with an existing HTTPS proxy, use
+  `mend server setup --preview-domain previews.example.com` to keep preview links on your domain
+  across upgrades. Setup and status warn when the preview hostname does not resolve.
+- f8953db: You can refresh a project and choose a branch after handing off multiple checkouts with
+  unpushed commits. Previously, Mend could report a missing Git object until you opened each
+  checkout's files.
+- e2ffa11: Import a collection of T3 Code conversations without using a live session slot for each
+  unopened thread. Claude histories can now include repeated messages and command output with NUL
+  separators.
+- 324c4a7: Review feature dependencies with links to the code behind each suggestion. Read full
+  names and formatted descriptions on the feature map. Get update can now wait for the agent past
+  ten seconds on servers with telemetry enabled.
+- c693b44: Mend learns additional models from your signed-in Codex and Antigravity conversations.
+  Refresh the list from the model menu or enter a provider model ID directly. Codex models that
+  offer Ultrafast on your login now show it in Mend and T3 Code.
+- 85225d2: Keep settled T3 Code threads out of the inbox when you import them into Mend. The import
+  also keeps pins, snoozes and the archive status of threads you choose to bring over.
+- e5f9375: When you reopen a Claude or Codex conversation in T3 Code, the composer keeps the model
+  saved with it, even if it is missing from Mend’s usual list. You can find these models under
+  Legacy.
+- ea9ad23: Steer a running Antigravity turn from Mend or T3 Code. A command in progress can finish
+  before the agent acts on your correction.
+- 8209cc7: Settling a thread in T3 Code stops its idle session by default and keeps its work. You
+  can turn this off in Settings → Your automation. An existing choice stays in place.
+- fe206a2: New workspaces include Codex 0.177.4, Claude Code 2.1.346, Antigravity 1.5.30 and
+  OpenCode 1.19.6 so they can run newer models.
+
 ## 0.37.0
 
 ### Minor Changes
