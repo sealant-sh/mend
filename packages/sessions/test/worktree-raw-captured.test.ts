@@ -598,10 +598,7 @@ describe("raw reads of captured worktrees", () => {
       "other.bin": clip.slice(0, 1200),
     });
     let hang = true;
-    let entered = () => {};
-    const stuckInRead = new Promise<void>((resolve) => {
-      entered = resolve;
-    });
+    const stuckInRead = Promise.withResolvers<void>();
     const hanging = Layer.effect(
       BlobStore,
       Effect.map(BlobStore, (blobs) => ({
@@ -609,7 +606,7 @@ describe("raw reads of captured worktrees", () => {
         get: (key: string) =>
           Effect.suspend(() => {
             if (!hang) return blobs.get(key);
-            entered();
+            stuckInRead.resolve();
             return Effect.never;
           }),
       })),
@@ -657,7 +654,7 @@ describe("raw reads of captured worktrees", () => {
         ),
       );
     expect(await open("stuck.bin", Duration.zero)).toBe("preparing");
-    await stuckInRead;
+    await stuckInRead.promise;
     expect(await open("other.bin", Duration.zero)).toBe("busy");
     expect(await open("stuck.bin", Duration.zero)).toBe("preparing");
     hang = false;
