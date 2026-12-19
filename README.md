@@ -1,141 +1,117 @@
 # Mend
 
-Mend, by [Sealant](https://github.com/sealant-sh/sealant), is for developers who run coding agents
-heavily and work from more than one device. It co-locates agent sessions, their git worktrees, and
-the project context they run with in one self-hostable environment, and makes working there feel
-like real local development from whichever device you pick up. The work stops scattering across
-terminals, provider apps, and browser tabs.
+**Your own cloud for coding agents.**
+
+[Website](https://mend.run) · [Documentation](https://docs.mend.run) ·
+[Discord](https://discord.gg/s88CtBSym) · [For coding agents](https://mend.run/agent.md) ·
+[Built on `@sealant/sdk`](https://github.com/sealant-sh/sealant)
+
+Mend, by [Sealant](https://github.com/sealant-sh/sealant), sits underneath the AI coding tools and
+apps you already use on hardware you own. Every session runs in its own git worktree and native
+microVM or Docker container, with your dotfiles, skills, bound secrets, and logins. Close your
+laptop and the agent keeps working — pick the same live session back up from a terminal, browser,
+phone, desktop app, VS Code, T3 Code, Zed, Paseo, `bb`, or Slack.
 
 ```text
-mend codex → recorded session in a store worktree → local review with provenance → follow-up → commit or PR
+mend claude → isolated worktree + microVM/container → localhost dev server & live preview → review with provenance → commit or PR
 ```
 
-Inside an adopted repository, `mend codex`, `mend claude` or `mend run -- <cmd>` starts the agent
-the way you always start it, in a terminal on a git worktree. It runs on the Mend machine under
-Sealant supervision, in its own worktree, with the context it launched with: repository
-instructions, environment and secrets, mounted references, your accounts and your dotfiles. Close
-the terminal and the agent keeps working. Open the CLI, a browser, the desktop app or a phone later
-and you are back in the same session.
+## Quickstart
 
-You review the change on the same machine. Mend records the session, so for any hunk in the diff you
-can ask why it changed and get the answer from the recording. Review comments go back to the same
-session as a follow-up you can edit before sending. Mend can also read the change itself and draft
-findings, each linked to the recording or shipped with a check you can run. None of this needs an
-issue tracker or a pull request. Commit or open a PR when you want to.
-
-Mend is open source and self-hosted. It uses Sealant only through the public
-[`@sealant/sdk`](https://www.npmjs.com/package/@sealant/sdk), the same package anyone can install.
-[`PRODUCT.md`](PRODUCT.md) says what Mend is and is not, and
-[`docs/decisions.md`](docs/decisions.md) holds the decision log.
-
-## Install
-
-Install the CLI with Node.js 22.13 or newer. The TUI, which is the dashboard `mend` opens in a
-terminal, needs Node.js 26 or newer. Every other command works on Node.js 22.13.
+Requires **Node.js 22.13+** (Node.js 26+ for the terminal dashboard) and **Linux or macOS** (native
+microVMs or Docker Engine / Docker Desktop with Compose v2).
 
 ```sh
+# 1. Install the CLI (or: curl -fsSL https://mend.run/install.sh | sh)
 npm install --global @sealant/mend
-```
 
-This installs the CLI and nothing else. It does not install Docker, create a server or start
-services.
-
-On the machine that will hold your projects, install a current Docker Engine or Docker Desktop with
-Compose v2, then set up the server:
-
-```sh
+# 2. Set up the server on this machine (guided)
 mend server setup
+
+# 3. Inside any repository with a git remote, start your agent
+mend claude        # or: mend codex · mend opencode · mend pi · mend run -- <cmd>
 ```
 
-At idle there are three containers: the Mend application, Postgres, and Garage, which holds session
-captures. Sealant is pinned inside the application image, so the only version you manage is Mend's.
-Session workspaces may create more containers while work is running. Repositories, worktrees,
-harness state, database data and the SSH identity live in Docker-managed volumes.
+`mend server setup` starts Mend, Postgres, and Garage (for session captures), creates your first
+account, and connects your local CLI. Inside any git checkout, `mend claude` (or `mend codex`,
+`mend opencode`, `mend antigravity`, `mend pi`) adopts the repo into Mend's store, checks out a
+durable worktree, and starts the session.
 
-Open `http://localhost:3105` and create an account. The first account owns the instance and closes
-registration. Everyone after that joins by invitation. Then:
+See [Install Mend](https://docs.mend.run/getting-started/install/) for flags, remote access,
+upgrades, and backups, or point your existing coding agent at
+[`https://mend.run/agent.md`](https://mend.run/agent.md).
 
-```sh
-mend login --url http://localhost:3105
-mend connect codex                 # or claude; connect github for private repositories
-mend adopt https://github.com/your-org/your-repo.git --name demo
-mend codex --project demo
-```
+## Why Mend
 
-Adoption takes a Git repository URL. It does not take a local folder or a path on the server. If you
-run a command from an existing checkout, Mend matches it to the project you already adopted.
+| Layer                  | What it gives you                                                                                                                                                                                  | Supported today                                                                                                       |
+| :--------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------- |
+| **Any app on top**     | The best AI coding client changes every six months. Steer the exact same live session from whichever app fits the moment without moving your worktrees or secrets.                                 | Terminal CLI & TUI · Web app · Electron desktop · Phone · VS Code (Remote-SSH) · T3 Code · Paseo · `bb` · Zed · Slack |
+| **Any agent inside**   | Harnesses run unchanged on your own logins, dotfiles, skills, MCP servers, and bound secrets. Resume a conversation across Claude Code and Codex whenever you want.                                | Claude Code · Codex · Antigravity · OpenCode · Pi · arbitrary shell commands                                          |
+| **Any hardware below** | Run on a Linux box under your desk, an Apple Silicon Mac Mini, a VPS, or Kubernetes. Pair a laptop with `mend node` for local speed, then hand live work off to the server before closing the lid. | Native microVMs (Linux KVM & macOS) · Docker · Boat · Kubernetes (Helm) · `mend node`                                 |
 
-Rerunning setup keeps the server pin, secrets and data. Updating the npm CLI does not upgrade the
-server. Run `mend server upgrade --version VERSION` when you want to change it. See
-[Install Mend](https://docs.mend.run/getting-started/install/) for lifecycle commands, and
-[Backup and recovery](https://docs.mend.run/operate/backup-and-recovery/) for offline setup,
-upgrades and recovery.
+### What happens in a session
 
-## Connect from another device
+- **One place for every session and worktree:** Adopt a repo once; each session gets an isolated
+  worktree and hidden checkpoint refs per turn so work never collides across parallel agents.
+- **Dev servers on `localhost` + live preview links:** Run `pnpm dev` (or any service) inside the
+  workspace and reach it on `127.0.0.1` on whatever machine you attach from, or open a live HTTPS
+  preview link for the change from Slack, your phone, or the browser.
+- **Review with provenance, then land when ready:** Every session is recorded. Ask why any hunk in
+  the diff changed, send review comments straight back into the same live session, inspect browser
+  walkthroughs or command proof artifacts, and push or open a PR only when you decide.
+- **Open source and self-hosted:** Apache-2.0 licensed. Mend talks to
+  [Sealant](https://github.com/sealant-sh/sealant) strictly through the public
+  [`@sealant/sdk`](https://www.npmjs.com/package/@sealant/sdk) package.
 
-The server binds to localhost by default. To reach it from another device, give setup the address to
-bind and the URL you will use. For a Mac Mini or home server reachable as `mac-mini.local`:
+## How Mend compares
 
-```sh
-mend server setup --bind 0.0.0.0 --url http://mac-mini.local:3105 \
-  --origin http://localhost:3105
-```
+| Capability                                                     | Mend (self-hosted)                  | `tmux` + `git worktree` | Hosted cloud coding agents | Dev containers / Coder |
+| :------------------------------------------------------------- | :---------------------------------- | :---------------------- | :------------------------- | :--------------------- |
+| Runs on your own hardware & logins                             | Yes (KVM / macOS VM / Docker / K8s) | Yes (host OS only)      | No (vendor cloud)          | Yes                    |
+| Switch clients mid-session (CLI, web, phone, VS Code, T3 Code) | Yes                                 | Terminal only           | Vendor web UI only         | IDE / browser          |
+| Bring any harness (Claude Code, Codex, OpenCode, Pi)           | Yes (unchanged)                     | Yes                     | Single vendor harness      | Manual per image       |
+| Recorded checkpoints, diff provenance & proof artifacts        | Built in                            | None                    | Partial (PR only)          | None                   |
+| Automatic live preview URLs & localhost port tunneling         | Built in                            | Manual                  | Limited                    | Manual / extra setup   |
 
-Keep the host behind a private network or a firewall. Binding `0.0.0.0` exposes web and SSH on every
-IPv4 interface. Mend does not configure Tailscale or a firewall for you. Setup publishes the web and
-SSH ports only. Postgres has no published port.
+## Connect from another device & deploy
 
-The server reports its exposure as the operator declared it (`MEND_EXPOSURE`: `loopback`, `private`,
-the default, or `public`) beside what it observed; `mend operator exposure` prints both. With
-`public`, the server refuses to start while a public exposure gate item it can observe is open, such
-as an `http` origin; an edge that terminates TLS in front of the web tier supplies the `https`
-origin. `mend server setup` does not set `MEND_EXPOSURE` or install the edge; the Caddy overlay
-(`deploy/docker/compose.edge.yaml`) is for a Compose install you run yourself. See
-[Exposure](https://docs.mend.run/operate/exposure/).
+`mend server setup` binds to localhost by default and guides you through private-network or public
+HTTPS access. Detailed deployment guides live at [docs.mend.run](https://docs.mend.run):
 
-On your laptop, install the CLI and run `mend login --url http://mac-mini.local:3105`.
-`mend connect` reads credentials from that laptop, never from the server. `mend pair` offers only
-the server URLs you configured. The native mobile app is unpublished, so build it yourself or use
-the browser.
-
-The VS Code extension opens session workspaces through Remote-SSH, using the hostname of the Mend
-URL you configured and the SSH port the server advertises. With your consent it keeps one SSH alias
-per server. See [`docs/WORKSPACE-SSH.md`](docs/WORKSPACE-SSH.md).
-
-[`docs/MACOS-VALIDATION.md`](docs/MACOS-VALIDATION.md) tracks acceptance on physical macOS and with
-an installed VS Code. Linux container tests say nothing about a MacBook talking to a Mac Mini.
-
-`mend server setup` targets Docker and does not set up Kubernetes. The
-[`deploy/helm/mend`](deploy/helm/mend) chart and [`docs/KUBERNETES.md`](docs/KUBERNETES.md) are for
-operators who deploy it themselves.
-
-## Status
-
-In development. The server, CLI, web app, desktop app, VS Code extension, documentation site and
-Kubernetes chart are in this repository. The native mobile app is unpublished. The documentation
-site's feature-status page says what works today. Plan milestones describe direction.
+- [Work from another device](https://docs.mend.run/guides/remote-access/) (private network,
+  Tailscale, Cloudflare Tunnel, or TLS edge)
+- [Mac Mini and VS Code](https://docs.mend.run/operate/mac-mini-vscode/)
+- [Deploy on a VPS](https://docs.mend.run/operate/deploy-vps/)
+- [Deploy on Kubernetes](https://docs.mend.run/operate/deploy-kubernetes/) (`deploy/helm/mend`)
+- [Run each workspace in a microVM](https://docs.mend.run/operate/host-vm/)
+- [Use with T3 Code](https://docs.mend.run/integrations/t3code/) ·
+  [Use with Zed, Paseo, and `bb`](https://docs.mend.run/integrations/acp/) ·
+  [Use with Slack](https://docs.mend.run/integrations/slack/)
 
 ## Monorepo
 
-- `apps/api`: the Mend API server (contract, auth, session engine, workers)
-- `apps/cli`: the `mend` CLI
-- `apps/web`: the web app: the sessions inbox, sessions, review, projects and settings
-- `apps/desktop`: the Electron workbench
-- `apps/mobile`: the Expo native app (unpublished)
-- `apps/vscode`: the VS Code extension
-- `apps/docs`: the documentation site (Astro Starlight)
-- `apps/marketing`: the public site (TanStack Start on Cloudflare Workers)
+- `apps/api`: Mend API server (Effect HttpApi: auth, session engine, workers, landing, Slack)
+- `apps/cli`: the `mend` CLI (`@sealant/mend` on npm) and OpenTUI terminal dashboard
+- `apps/web`: web app (sessions inbox, live terminal/conversation, change review, projects,
+  settings)
+- `apps/desktop`: Electron workbench
+- `apps/t3-gateway`: opt-in T3 Code environment gateway
+- `apps/vscode`: VS Code extension (sessions + Remote-SSH workspaces)
+- `apps/mobile`: Expo mobile app (source in repo; web app works on phone browsers)
+- `apps/docs`: documentation site at [docs.mend.run](https://docs.mend.run) (Astro Starlight)
+- `apps/marketing`: public site at [mend.run](https://mend.run) (TanStack Start on Cloudflare
+  Workers)
 - `packages/*`: shared libraries (`domain`, `db`, `api-contracts`, `sessions`, `store`, `ui`, …)
-- `deploy/helm/mend`: the Helm chart
-- `tooling/typescript`: shared tsconfig bases
+- `deploy/helm/mend`: Kubernetes Helm chart
+
+[`PRODUCT.md`](PRODUCT.md) covers product principles and non-goals, and
+[`DEVELOPMENT.md`](DEVELOPMENT.md) covers developing and testing Mend from source:
 
 ```sh
 pnpm install
-pnpm dev                         # product web app
-pnpm --filter @mend/docs dev     # documentation site on port 3103
-pnpm typecheck                   # TypeScript 7 tsc
-pnpm lint
-pnpm format:fix
+pnpm dev                         # web app + API on port 3105
+pnpm --filter @mend/docs dev     # docs site on port 3103
+pnpm verify check                # typecheck, lint, affected tests, format
 ```
 
 ## Acknowledgments

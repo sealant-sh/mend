@@ -34,7 +34,16 @@ export const Route = createRootRoute({
       { name: "twitter:image", content: OG_IMAGE },
       { name: "twitter:image:alt", content: OG_IMAGE_ALT },
     ],
-    links: [{ rel: "stylesheet", href: appCss }],
+    links: [
+      { rel: "stylesheet", href: appCss },
+      { rel: "alternate", type: "text/markdown", href: "/llms.txt", title: "Mend for LLMs" },
+      {
+        rel: "alternate",
+        type: "text/markdown",
+        href: "/agent.md",
+        title: "Mend for coding agents",
+      },
+    ],
   }),
   component: RootComponent,
 });
