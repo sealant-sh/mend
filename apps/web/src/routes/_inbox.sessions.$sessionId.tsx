@@ -15,6 +15,7 @@ import { conversationQuery } from "#/lib/conversation";
 import { isDraftId } from "#/lib/pending-starts";
 import { sessionDetailQuery } from "#/lib/session-queries";
 import { reportCaught } from "#/lib/telemetry";
+import { showFeatureMap } from "#/lib/ui-prefs";
 
 interface SessionSearch {
   /** The old app's full screen (`?full=1`): the tile showing the session's conversation, maximised. */
@@ -97,8 +98,11 @@ function SessionRoute() {
       fromChange: search.fromChange,
     }),
   });
+  const featureMapEnabled = showFeatureMap.use();
   const backToChange =
-    fromProject && fromChange ? { projectId: fromProject, changeId: fromChange } : undefined;
+    featureMapEnabled && fromProject && fromChange
+      ? { projectId: fromProject, changeId: fromChange }
+      : undefined;
   // A view's own address (`/sessions/<id>/terminal`, the child route) names the tab to show.
   const view = useParams({ strict: false, select: (params) => params.view });
   const navigate = Route.useNavigate();

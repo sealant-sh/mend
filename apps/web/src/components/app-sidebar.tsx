@@ -82,7 +82,7 @@ import { rowActions } from "#/lib/row-actions";
 import { useKeys } from "#/lib/search-keys";
 import { sessionLink } from "#/lib/session-sheet";
 import { type ShownRow, useSidebarMoves } from "#/lib/sidebar-moves";
-import { inboxFolds } from "#/lib/ui-prefs";
+import { inboxFolds, showFeatureMap } from "#/lib/ui-prefs";
 import { type InboxState, type InboxView } from "#/lib/use-inbox";
 import { useRowActions } from "#/lib/use-row-actions";
 
@@ -290,6 +290,7 @@ function ExpandedSidebar({
   openChangeId,
 }: SidebarParts) {
   const host = useServerHost();
+  const featureMapEnabled = showFeatureMap.use();
   const featureMap = inbox.status === "success" ? inbox.view.featureMap : undefined;
   const featureMapProjectId = featureMap?.defaultProjectId ?? null;
   const featureCount = featureMap?.totalFeatures ?? 0;
@@ -312,31 +313,36 @@ function ExpandedSidebar({
           </Link>
         </div>
         <SidebarMenu aria-label="Pages">
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              isActive={area === "feature-map"}
-              className={navClass}
-              render={
-                featureMapProjectId ? (
-                  <Link
-                    to="/projects/$projectId/features"
-                    params={{ projectId: featureMapProjectId }}
-                    aria-current={area === "feature-map" ? "page" : undefined}
-                  />
-                ) : (
-                  <Link to="/projects" aria-current={area === "feature-map" ? "page" : undefined} />
-                )
-              }
-            >
-              <MapIcon />
-              <span>Feature map</span>
-              {featureCount > 0 ? (
-                <span className="ml-auto text-meta font-medium text-muted-foreground">
-                  {featureCount}
-                </span>
-              ) : null}
-            </SidebarMenuButton>
-          </SidebarMenuItem>
+          {featureMapEnabled ? (
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                isActive={area === "feature-map"}
+                className={navClass}
+                render={
+                  featureMapProjectId ? (
+                    <Link
+                      to="/projects/$projectId/features"
+                      params={{ projectId: featureMapProjectId }}
+                      aria-current={area === "feature-map" ? "page" : undefined}
+                    />
+                  ) : (
+                    <Link
+                      to="/projects"
+                      aria-current={area === "feature-map" ? "page" : undefined}
+                    />
+                  )
+                }
+              >
+                <MapIcon />
+                <span>Feature map</span>
+                {featureCount > 0 ? (
+                  <span className="ml-auto text-meta font-medium text-muted-foreground">
+                    {featureCount}
+                  </span>
+                ) : null}
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          ) : null}
           <NavItem to="projects" icon={<FolderIcon />} active={area === "projects"}>
             Projects
           </NavItem>
@@ -382,6 +388,7 @@ function SidebarRailNav({
   openChangeId,
 }: SidebarParts) {
   const folds = inboxFolds.use();
+  const featureMapEnabled = showFeatureMap.use();
   const view = inbox.status === "success" ? inbox.view : undefined;
   const sessions = view === undefined ? [] : railRows(view.groups, folds, openId);
   const waiting = view?.groups.waiting.length ?? 0;
@@ -404,22 +411,24 @@ function SidebarRailNav({
             openChangeId={openChangeId}
             waiting={waiting}
           />
-          <RailItem
-            label="Feature map"
-            active={area === "feature-map"}
-            render={
-              featureMapProjectId ? (
-                <Link
-                  to="/projects/$projectId/features"
-                  params={{ projectId: featureMapProjectId }}
-                />
-              ) : (
-                <Link to="/projects" />
-              )
-            }
-          >
-            <MapIcon />
-          </RailItem>
+          {featureMapEnabled ? (
+            <RailItem
+              label="Feature map"
+              active={area === "feature-map"}
+              render={
+                featureMapProjectId ? (
+                  <Link
+                    to="/projects/$projectId/features"
+                    params={{ projectId: featureMapProjectId }}
+                  />
+                ) : (
+                  <Link to="/projects" />
+                )
+              }
+            >
+              <MapIcon />
+            </RailItem>
+          ) : null}
           <RailItem label="Projects" active={area === "projects"} render={<Link to="/projects" />}>
             <FolderIcon />
           </RailItem>

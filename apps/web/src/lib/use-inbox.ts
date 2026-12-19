@@ -17,7 +17,7 @@ import { usePendingStarts, withPendingStarts } from "./pending-starts.ts";
 import { labelsWriter, marksWriter } from "./row-actions.ts";
 import { signedInOptions } from "./sign-in.ts";
 import { useTRPC } from "./trpc.ts";
-import { inboxFilters } from "./ui-prefs.ts";
+import { inboxFilters, showFeatureMap } from "./ui-prefs.ts";
 
 const subscribeToMinutes = (onChange: () => void) => {
   const timer = setInterval(onChange, 15_000);
@@ -92,6 +92,7 @@ export const useInbox = (): InboxState => {
   const trpc = useTRPC();
   const now = useMinute();
   const filters = inboxFilters.use();
+  const featureMapEnabled = showFeatureMap.use();
   const inbox = useQuery(inboxQuery(trpc));
   const marks = useQuery(inboxMarksQuery(trpc));
   // The root route read who is signed in before any signed-in page renders.
@@ -132,10 +133,16 @@ export const useInbox = (): InboxState => {
   const members = useQuery(trpc.organization.members.queryOptions(undefined, { retry: false }));
   const roster = members.isPending || members.isError ? undefined : members.data;
   const featureMapsRead = useQuery(
-    trpc.projects.featureMapSummary.queryOptions(undefined, { staleTime: 30_000, retry: false }),
+    trpc.projects.featureMapSummary.queryOptions(undefined, {
+      staleTime: 30_000,
+      retry: false,
+      enabled: featureMapEnabled,
+    }),
   );
   const featureMaps =
-    featureMapsRead.isPending || featureMapsRead.isError ? undefined : featureMapsRead.data;
+    !featureMapEnabled || featureMapsRead.isPending || featureMapsRead.isError
+      ? undefined
+      : featureMapsRead.data;
   const all = useMemo(() => {
     const names = new Map((roster ?? []).map((member) => [member.userId, member.name]));
     const raw = inboxRows({
@@ -144,9 +151,10 @@ export const useInbox = (): InboxState => {
       now,
       nameOf: (userId) => names.get(userId) ?? null,
     });
-    return collapseMapChanges(raw, featureMaps ?? []);
-  }, [visibleRows, visibleMarks, now, roster, featureMaps]);
+    return featureMapEnabled ? collapseMapChanges(raw, featureMaps ?? []) : raw;
+  }, [visibleRows, visibleMarks, now, roster, featureMapEnabled, featureMaps]);
   const featureMap = useMemo(() => {
+    if (!featureMapEnabled) return { totalFeatures: 0, defaultProjectId: null };
     const list = featureMaps ?? [];
     const filtered =
       filters.projectId === null ? list : list.filter((m) => m.projectId === filters.projectId);
@@ -157,7 +165,7 @@ export const useInbox = (): InboxState => {
       list[0]?.projectId ??
       null;
     return { totalFeatures, defaultProjectId: preferred };
-  }, [featureMaps, filters.projectId]);
+  }, [featureMapEnabled, featureMaps, filters.projectId]);
   const groups = useMemo(
     () => groupRows(all.filter((row) => matchesFilters(row, filters, me))),
     [all, filters, me],
@@ -196,7 +204,7 @@ export const useInbox = (): InboxState => {
       refresh: () => {
         void inbox.refetch();
         void marks.refetch();
-        void featureMapsRead.refetch();
+        if (featureMapEnabled) void featureMapsRead.refetch();
       },
     },
   };

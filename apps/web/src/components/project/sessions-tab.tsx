@@ -55,6 +55,7 @@ import { sessionLink } from "#/lib/session-sheet";
 import { worktreeJoinLine } from "#/lib/shared-workspace";
 import { signedInOptions } from "#/lib/sign-in";
 import { useTRPC } from "#/lib/trpc";
+import { showFeatureMap } from "#/lib/ui-prefs";
 import { useMinute } from "#/lib/use-inbox";
 
 import { initialsOf } from "../app-sidebar.tsx";
@@ -92,6 +93,7 @@ export function SessionsTab({
   const trpc = useTRPC();
   const navigate = useNavigate();
   const phone = usePhone();
+  const featureMapEnabled = showFeatureMap.use();
   const now = useMinute();
   const { project } = detail;
   const viewer = useSuspenseQuery(signedInOptions(trpc)).data;
@@ -157,16 +159,18 @@ export function SessionsTab({
       className="flex min-h-0 flex-1 flex-col lg:px-8 lg:pt-6 lg:pb-12"
     >
       <div className="flex flex-wrap items-center gap-2.5 max-lg:px-4 max-lg:pt-3">
-        {detail.capabilities.manage && detail.sessions.some((s) => s.purpose === "setup") && (
-          <Link
-            className={buttonVariants({ variant: "outline" })}
-            to="/projects/$projectId/features"
-            params={{ projectId: project.id }}
-            search={{ review: true }}
-          >
-            Review suggested features
-          </Link>
-        )}
+        {featureMapEnabled &&
+          detail.capabilities.manage &&
+          detail.sessions.some((s) => s.purpose === "setup") && (
+            <Link
+              className={buttonVariants({ variant: "outline" })}
+              to="/projects/$projectId/features"
+              params={{ projectId: project.id }}
+              search={{ review: true }}
+            >
+              Review suggested features
+            </Link>
+          )}
         <InputGroup className="w-80 max-lg:h-11 max-lg:w-full">
           <InputGroupAddon>
             <SearchIcon aria-hidden className="size-4 max-lg:size-5" />
