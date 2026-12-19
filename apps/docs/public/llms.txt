@@ -1,0 +1,64 @@
+# Mend Documentation
+
+> Mend is an open-source, self-hosted workbench for running coding agents (Claude Code, Codex, Antigravity, OpenCode, Pi) in isolated git worktrees and microVMs or containers on your own hardware, and steering them from any device or client.
+
+For a short product summary see https://mend.run/llms.txt. For direct shell instructions that an AI coding agent can follow to install and operate Mend, see https://mend.run/agent.md.
+
+## Start here
+
+- [Introduction](https://docs.mend.run/): What Mend puts in one place and how sessions, worktrees, and workspaces fit together
+- [How Mend works](https://docs.mend.run/concepts/how-mend-works/): Architecture of Mend, Sealant, `sealantd`, stores, and checkpoints
+- [Install Mend](https://docs.mend.run/getting-started/install/): Install the CLI, run `mend server setup`, and upgrade
+- [Use your own coding agent](https://docs.mend.run/guides/your-coding-agent/): Let Claude Code, Codex, T3 Code, or Pi drive Mend with its bundled skill
+- [Try a preview](https://docs.mend.run/getting-started/try-a-preview/): Live preview links for every worktree change
+- [Connect provider accounts](https://docs.mend.run/guides/provider-accounts/): Connect Claude, Codex, Antigravity, and GitHub accounts
+- [Adopt a project](https://docs.mend.run/getting-started/adopt-project/): Adopt a Git repository into Mend's store
+- [Start a session](https://docs.mend.run/getting-started/first-session/): Launch `mend claude`, `mend codex`, `mend opencode`, or custom commands
+- [Hand off local work](https://docs.mend.run/guides/hand-off-local-work/): Copy a local branch and uncommitted edits into a Mend session without modifying your checkout
+- [Import from T3 Code](https://docs.mend.run/guides/import-from-t3-code/): Bring existing T3 Code threads into Mend
+
+## Work with changes
+
+- [Review a change](https://docs.mend.run/guides/review-a-change/): Inspect diffs with session provenance, ask why a hunk changed, and send follow-up comments
+- [Proof artifacts](https://docs.mend.run/guides/proof-artifacts/): Recorded walkthrough videos, screenshots, and command run logs attached to changes
+- [Land a change](https://docs.mend.run/guides/land-a-change/): Push branches and open pull requests when ready
+- [Several repositories in one session](https://docs.mend.run/guides/repositories-in-a-session/): Work across multiple repositories in one workspace
+
+## Clients & integrations
+
+- [Work from another device](https://docs.mend.run/guides/remote-access/): Reach Mend over loopback, Tailscale, Cloudflare Tunnel, or a TLS edge
+- [Terminal dashboard](https://docs.mend.run/clients/terminal/): The `mend` OpenTUI dashboard
+- [Desktop app](https://docs.mend.run/clients/desktop/): Electron workbench
+- [VS Code extension](https://docs.mend.run/clients/vscode/): Open and steer sessions and Remote-SSH workspaces
+- [Phone](https://docs.mend.run/clients/phone/): Steer sessions and review changes from mobile browsers
+- [t3code integration](https://docs.mend.run/integrations/t3code/): Pair T3 Code with Mend's opt-in gateway
+- [bb, Paseo and Zed](https://docs.mend.run/integrations/acp/): Connect ACP clients to live Mend sessions
+- [Slack](https://docs.mend.run/integrations/slack/): Start and follow sessions from Slack threads
+- [Drive Mend from your own automation](https://docs.mend.run/guides/automation/): Scriptable JSON CLI and webhooks
+
+## Project setup
+
+- [Session environments](https://docs.mend.run/guides/project-environment/): Configure project images, setup commands, and services
+- [Workspace images](https://docs.mend.run/guides/workspace-images/): Custom base images and preinstalled toolchains
+- [Variables and secrets](https://docs.mend.run/guides/environment-variables/): Bound environment variables and secrets
+- [Dotfiles](https://docs.mend.run/guides/dotfiles/): Bring your shell, editor, and git config into every workspace
+- [Development services](https://docs.mend.run/guides/services/): Run dev servers with `mend service run` and tunnel to `localhost`
+- [Skills](https://docs.mend.run/guides/skills/): Share agent skills across projects and sessions
+- [MCP servers](https://docs.mend.run/guides/mcp-servers/): Use your own MCP servers inside sessions
+
+## Operate & deploy
+
+- [Deploy on a VPS](https://docs.mend.run/operate/deploy-vps/): Run Mend on a Linux server
+- [Mac Mini and VS Code](https://docs.mend.run/operate/mac-mini-vscode/): Turn an Apple Silicon Mac Mini into a personal coding-agent server
+- [Run each workspace in a VM](https://docs.mend.run/operate/host-vm/): Native Linux KVM and macOS microVM workspaces
+- [Run sessions on your own computer](https://docs.mend.run/operate/local-compute/): Pair a laptop or desktop with `mend node`
+- [Deploy on Kubernetes](https://docs.mend.run/operate/deploy-kubernetes/): Helm chart deployment (`deploy/helm/mend`)
+- [Exposure and the public gate](https://docs.mend.run/operate/exposure/): Security checks for private vs public HTTPS exposure
+- [Backup and recovery](https://docs.mend.run/operate/backup-and-recovery/): Backups, upgrades, and recovery
+- [Install Mend with Nix](https://docs.mend.run/operate/nix/): Nix flake and NixOS module
+- [Troubleshooting](https://docs.mend.run/operate/troubleshooting/): Common setup and runtime diagnostics
+
+## Reference
+
+- [CLI reference](https://docs.mend.run/reference/cli/): Complete `mend` CLI command reference
+- [Product language](https://docs.mend.run/reference/product-language/): Core concepts and terminology

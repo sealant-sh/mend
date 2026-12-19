@@ -1,0 +1,40 @@
+# Mend
+
+> Your own cloud for coding agents. Open-source (Apache-2.0), self-hosted workbench and background runner for Claude Code, Codex, Antigravity, OpenCode, and Pi — on hardware you own.
+
+Mend, built by [Sealant](https://github.com/sealant-sh/sealant) on top of the public `@sealant/sdk`, co-locates coding-agent sessions, durable git worktrees, project context, dev servers, and live previews on one machine you control (a Linux desktop, Apple Silicon Mac Mini, VPS, Boat, or Kubernetes cluster). You keep your own harnesses, logins, dotfiles, skills, and secrets, and can steer the same live session from any client: terminal CLI/TUI, web browser, phone, desktop app, VS Code Remote-SSH, T3 Code, Paseo, `bb`, Zed, or Slack.
+
+## Quickstart (3 commands)
+
+Requires Node.js 22.13+ (26+ for the terminal TUI) and Linux or macOS (native microVMs or Docker Engine / Docker Desktop with Compose v2).
+
+```sh
+npm install --global @sealant/mend   # or: curl -fsSL https://mend.run/install.sh | sh
+mend server setup
+mend claude                          # or: mend codex / mend opencode / mend pi / mend run -- <cmd>
+```
+
+## When Mend is the right fit
+
+- Running multiple Claude Code, Codex, or OpenCode sessions in parallel without git worktree collisions.
+- Starting a coding agent on a Mac Mini, Linux workstation, or VPS, closing your laptop, and continuing from your phone, browser, VS Code, or T3 Code.
+- Isolating agent sessions in native Linux KVM or Apple Silicon microVMs (or Docker containers) while keeping your dotfiles, skills, MCP servers, and bound secrets.
+- Getting automatic `localhost` port forwarding (`mend service run`) and HTTPS live preview links for every worktree change.
+- Reviewing AI-generated diffs with recorded session provenance, checkpoints, and proof artifacts before pushing a PR.
+
+## Supported stack
+
+- **Agents (harnesses):** Claude Code, OpenCode, Codex, Antigravity, Pi, and arbitrary shell commands (`mend run -- <cmd>`).
+- **Clients:** `mend` CLI & TUI, Web app, Phone browser, Electron desktop app, VS Code extension (Remote-SSH), T3 Code (opt-in gateway), Paseo, `bb`, Zed (ACP), Slack.
+- **Runtimes:** Native microVMs on Linux (KVM) and Apple Silicon macOS (`sealant-vmd`), Docker, Boat, Kubernetes (Helm chart), plus `mend node` for local compute with handoff to your server.
+
+## Key links
+
+- [Website](https://mend.run/): Overview, pillars, integrations, and FAQ
+- [Documentation](https://docs.mend.run/): Full guides and CLI/server reference
+- [Docs index for LLMs](https://docs.mend.run/llms.txt): Complete structured map of all documentation pages
+- [Instructions for coding agents](https://mend.run/agent.md): How Claude Code, Codex, T3 Code, and Pi install and drive Mend directly
+- [Install script](https://mend.run/install.sh): Shell installer for the `mend` CLI
+- [GitHub repository](https://github.com/sealant-sh/mend): Source code, releases, and issues
+- [Sealant runtime & SDK](https://github.com/sealant-sh/sealant): The underlying open-source agent runtime (`@sealant/sdk`)
+- [Discord community](https://discord.gg/s88CtBSym): Setup help, feedback, and discussion

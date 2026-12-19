@@ -320,7 +320,21 @@ export function MarketingPage() {
             <MendMark className="size-5" aria-hidden="true" />
             Mend · by Sealant
           </span>
-          <span className="text-muted-foreground">Open source · Apache-2.0</span>
+          <span className="inline-flex flex-wrap items-center gap-x-5 gap-y-1 text-muted-foreground">
+            <a
+              href="/agent.md"
+              className="text-muted-foreground no-underline transition-colors hover:text-foreground"
+            >
+              For agents
+            </a>
+            <a
+              href="/llms.txt"
+              className="text-muted-foreground no-underline transition-colors hover:text-foreground"
+            >
+              llms.txt
+            </a>
+            <span>Open source · Apache-2.0</span>
+          </span>
         </div>
       </footer>
     </div>

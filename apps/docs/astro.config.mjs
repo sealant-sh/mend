@@ -20,6 +20,22 @@ export default defineConfig({
           label: "Mend on GitHub",
           href: "https://github.com/sealant-sh/mend",
         },
+        {
+          icon: "discord",
+          label: "Mend Discord",
+          href: "https://discord.gg/y7r7V3W5",
+        },
+      ],
+      head: [
+        {
+          tag: "link",
+          attrs: {
+            rel: "alternate",
+            type: "text/markdown",
+            href: "/llms.txt",
+            title: "Mend documentation for LLMs",
+          },
+        },
       ],
       customCss: ["./src/styles/custom.css"],
       sidebar: [
