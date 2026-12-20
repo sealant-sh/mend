@@ -760,6 +760,13 @@ on 4 Dec a projects re-run that stopped left a failed clone recorded, and its di
   `web` (names.sh), which uses `$P/look-browser-<lane>.json`. The driver signs in afresh; the lane's
   own browser is not touched. Remove that file once the look ends, one plain command:
   `rm -f ~/.local/state/mend-main-run/private/look-browser-<lane>.json`.
+- Since mend#2210 the Feature map is behind a switch kept in the browser (a cookie), off in every
+  fresh one. So a look's browser, or the lane's own after its file was removed, shows no Feature
+  map, no Change row and no feature page until the look turns it on: `Turn on Feature map` on the
+  project's Feature map page, or Settings → Appearance → Experimental → `Feature map`
+  (`getByRole("switch", { name: "Feature map" })`; its `#show-feature-map` is a hidden input a click
+  times out on), read back with `aria-checked="true"`. In the inbox a Change row can sit in a folded
+  `Done <n>` group: expand it before looking for `a[href*='features?change=']` (20 Dec).
 - When a subagent's recipe stopped (a `FAILED ·` line, or a run killed with no `recipe ended`),
   remove the lane's own browser file before the lane's next run starts, one plain command:
   `rm -f ~/.local/state/mend-main-run/private/browser-<lane>.json`. The next recipe signs in afresh.

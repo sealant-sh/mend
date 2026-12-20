@@ -48,12 +48,13 @@ the owner has far more Codex capacity than Claude (17 Nov).
 
 For the flows that use the fixtures `fixtures.sh` makes: `<git>` is `git://<git host>`, the box's
 git service; `<land>` is the project `main-run-land` (from `<git>/land.git`, branch `main`);
-`<second>` is the project `main-run-second` (from `<git>/second.git`, branch `main`); `M2` is the
-CLI signed in as `main-run-second@example.test`, used like `M` (never `mend login` or `mend logout`
-it); `<git dir>` is the directory on the box that holds the bare repositories (`/srv/mend-git`).
-"The owner's browser" is the saved sign-in other flows use; "the second browser" is the second
-account's saved sign-in. The run's machine cannot reach `<git>`: every read of a bare repository is
-`git` over `MEND_VERIFY_BOX_SSH` on the box.
+`<second>` is the project `main-run-second` (from `<git>/second.git`, branch `main`); `<arch>` is
+the project `main-run-arch` (from `<git>/arch.git`, branch `main`); `M2` is the CLI signed in as
+`main-run-second@example.test`, used like `M` (never `mend login` or `mend logout` it); `<git dir>`
+is the directory on the box that holds the bare repositories (`/srv/mend-git`). "The owner's
+browser" is the saved sign-in other flows use; "the second browser" is the second account's saved
+sign-in. The run's machine cannot reach `<git>`: every read of a bare repository is `git` over
+`MEND_VERIFY_BOX_SSH` on the box.
 
 These flows assume the owner adopted `<land>` and `<second>` with the default visibility, `private`.
 A flow that needs the second account to see a project makes it `shared` and puts it back to
@@ -99,6 +100,11 @@ goes with their copies.
   it.
 - **The second project** `<second>`, adopted by the owner from `<git>/second.git`. `M projects`
   lists it.
+- **The architecture project** `<arch>`, adopted by the owner from `<git>/arch.git`: a small
+  checkout service (`.agents/skills/box-main-run/fixtures/arch`) whose code has a user flow
+  (`app.py`), a state machine (`orders.py`) and a schema (`schema.sql`, `db.py`), for
+  `adopt-project.feature-architecture`. `fixtures.sh` pushes it and adopts it. `M projects` lists
+  it.
 - **The second account** `main-run-second@example.test`, a member of Default, with its CLI config
   (`M2`, in `~/.local/share/mend-boat-check-2/cli`) and its password file beside it, joined and
   signed in by `fixtures.sh` through its own browser. `M members` lists it as `member`. It has no
@@ -181,8 +187,7 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
     turn, which needs the copy's own login); then, in any order, every flow no other group names:
     `adopt-project.feature-map`, `adopt-project.feature-discovery`, `adopt-project.feature-links`,
     `adopt-project.feature-update`, `adopt-project.feature-workflow`,
-    `adopt-project.feature-architecture` after `adopt-project.feature-discovery` (it maps the
-    feature discovery accepted), the remaining `adopt-project.*` except
+    `adopt-project.feature-architecture`, the remaining `adopt-project.*` except
     `adopt-project.new-web-project-page`, `settings.new-web-*` but `settings.new-web-agent-logins`,
     `organization.new-web-*` but group 12's four, `sign-in.new-web-*` but the two that run a real
     `mend login`, `attach-resume.antigravity-mode-switch`, `session-page.new-web-shared-workspace`,
@@ -348,20 +353,25 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 ### adopt-project.feature-architecture
 
 - **Map:** Projects → Feature map → Feature → Code and checks → Map architecture
-- **Needs:** web, a disposable project with source code, a connected Codex login
-- **Do:** Run it after `adopt-project.feature-discovery` on the same lane, and open the feature that
-  discovery accepted: one the map found in the code, whose card cites source files, in a project
-  with code behind it (`boat-check-arch`, Spoon-Knife: on 18 Dec its discovered homepage feature
-  mapped a User flow citing `index.html` and `styles.css`). Never a feature this run made by name,
-  such as `Daily <sha8> edited greeting`: nothing in the code is behind it, so a correct scan
-  answers `{}` and no tab shows (19 Dec, SLNT-1735). Confirm that feature has not been mapped yet
-  and only Overview and Code and checks appear (and an invalid `?tab=flows` falls back to Overview).
-  Choose Map architecture in Code and checks, run the read-only Codex scan, review the result and
-  apply it. Inspect the generated User flows, State machine and Database schema tabs (whichever
-  apply) and their cited files, plus the mapped commit stamp. Reload the page. On a change whose
-  files overlap the mapped architecture, follow its Touching links back to the matching tab. Choose
-  Refresh architecture, confirm the new scan names the mapped commit, then discard it and stop both
-  scan sessions.
+- **Needs:** web, `<arch>`, a connected Codex login
+- **Do:** Work in `<arch>`, the fixture whose code has a checkout flow, an order lifecycle and a
+  schema. Spoon-Knife's static page is no fixture for this: its scan answered cited User flows on 18
+  Dec and `{}` on 19 and 20 Dec, for a feature made by name and then for the one discovery accepted
+  (SLNT-1735). In a browser whose Feature map switch is off, turn it on first (`Turn on Feature map`
+  on the project's Feature map page, or Settings → Appearance → Experimental → `Feature map`). On
+  `<arch>`'s Feature map make an area `Checkout` when it has none, and in it the feature
+  `Checkout and order lifecycle <sha8>` with the description: "Checkout in app.py (cart, address,
+  payment, confirmation), the order status lifecycle in orders.py, and the orders tables in
+  schema.sql, queried in db.py." Name it for that code and nothing else: the scan finds the
+  feature's code from its name and description. On a copy on 20 Dec that feature's scan mapped 2
+  user flows citing `app.py`, a state machine on `orders.status` (6 states, 7 transitions) and 3
+  tables with 7 queries. Confirm it has not been mapped yet and only Overview and Code and checks
+  appear (and an invalid `?tab=flows` falls back to Overview). Choose Map architecture in Code and
+  checks, run the read-only Codex scan, review the result and apply it. Inspect the generated User
+  flows, State machine and Database schema tabs (whichever apply) and their cited files, plus the
+  mapped commit stamp. Reload the page. On a change whose files overlap the mapped architecture,
+  follow its Touching links back to the matching tab. Choose Refresh architecture, confirm the new
+  scan names the mapped commit, then discard it and stop both scan sessions.
 - **See:** Unmapped features hide absent architecture tabs and fall back from invalid `?tab=`
   values. Applying the scan shows the matching tabs citing real project files; they survive a
   reload. Refresh architecture names the mapped commit. Neither scan session changes or lands
@@ -3541,14 +3551,18 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   with its `mend` on an empty login and reads the panel. Its Restore stops the agent's session,
   removes the plugin, stops the daemon, removes each `master-<n>` handoff worktree it made and its
   scratch folder. Judge the See line from `setup/`, `picker/`, `live/` and `signed-out/` under
-  `$E/acp.paseo-panel/` (each a `steps.log` and its captures) and `look.log`. Paseo 0.19.3 makes an
-  agent only with its first prompt, so the panel has no `No session yet` state to read (SLNT-1641).
+  `$E/acp.paseo-panel/` (each a `steps.log` and its captures) and `look.log`. It clears Paseo's
+  browser state once, before setup, and every later step reuses it: cleared before each step, the
+  browser has never met the daemon's host and lands on `/open-project` (20 Dec, SLNT-1737). Paseo
+  0.19.3 makes an agent only with its first prompt, so the panel has no `No session yet` state to
+  read (SLNT-1641).
 - **See:** Mend in the provider list, labelled `Mend` with its mark; Agent offering Claude, Codex
   and Antigravity only, and after Codex the picker listing Codex's models; the composer's chips
   `Default model` and `Default thinking`, and Ask before acting with `Off` / `On`; while the turn
   runs, `Running` and what the agent does; after it, `Turn completed · observed`, Change
   `1 file · +1 −0` (or what the turn wrote), the box's host under the title and "Open in Mend"
-  linking to `/sessions/<id>`; with the empty login, `Signed out of Mend` and `mend login`.
+  opening `/sessions/<id>` (a link whose href the page does not expose; what it opens counts); with
+  the empty login, `Signed out of Mend` and `mend login`.
 - **Mode:** `scripted` (.agents/skills/box-main-run/recipes/paseo-panel.sh: seen when it exits 0,
   each step's `steps.log` ending `recipe ended` with no `FAILED ·` line)
 - **Cap:** 20 min (Sol's run; on 11 and 12 Dec the flow took 17 minutes with a second look, and 10
@@ -3953,9 +3967,9 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Map:** organization.md `org-create` (an operator, under `MEND_ORGANIZATION_CREATION=operator`,
   the default)
 - **Needs:** no session; no turn; web; a server running several organizations (`MEND_TENANCY=multi`)
-  whose signed-in account holds the operator role. The run's data never declared tenancy and stays
-  single, so this runs on a copy that is not saved, after
-  `mend server setup --offline --tenancy multi` there.
+  whose signed-in account holds the operator role. Every copy already runs multi tenancy (the
+  default since #1916, and the run's data declares it), so there is nothing to set up: never run
+  `mend server setup` for it (20 Dec).
 - **Do:** Drive the recipe `org-create-operator`: the operator's switcher on the desk, the Create
   organization dialog with a name, the home it lands on, Settings → Server's Organizations rows, and
   the phone's Settings sheet. Then, as the second account (not an operator), in its own browser

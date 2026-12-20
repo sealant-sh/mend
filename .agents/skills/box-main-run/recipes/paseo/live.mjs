@@ -68,7 +68,8 @@ export default async ({ page, capture, note }) => {
       .catch(() => undefined),
   ]);
   await page.waitForTimeout(1_500);
-  note(`Open in Mend opened: ${popup ? popup.url() : `no new tab; this tab at ${page.url()}`}`);
+  const opened = popup ? popup.url() : page.url();
+  note(`Open in Mend opened: ${popup ? opened : `no new tab; this tab at ${opened}`}`);
   if (popup) await popup.close().catch(() => undefined);
   const chips = (await page.locator("body").innerText())
     .split("\n")
@@ -107,7 +108,8 @@ export default async ({ page, capture, note }) => {
   const missing = [
     running ? null : "Running while the turn ran",
     completed ? null : "Turn completed · observed",
-    links.some((href) => /\/sessions\/[0-9a-f-]{36}/.test(href))
+    // Open in Mend is a link with no readable href; what it opens is what counts.
+    [...links, opened].some((href) => /\/sessions\/[0-9a-f-]{36}/.test(href))
       ? null
       : "Open in Mend linking to /sessions/<id>",
     asked ? null : "Ask before acting Off / On",

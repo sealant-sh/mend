@@ -98,10 +98,33 @@ rm -rf \$t")
   [[ $state == failed || -z $state ]] && failed=1
 done
 
+# 2b. The architecture fixture arch.git: a checkout service whose code has a user flow, a state
+# machine and a schema (fixtures/arch), so adopt-project.feature-architecture's scan has something to
+# map every night (SLNT-1735). Committed here with a fixed author and date and sent as a bundle.
+state=$(box "git -C /srv/mend-git/arch.git rev-parse --verify -q refs/heads/main >/dev/null 2>&1 && echo present")
+if [[ $state != present ]]; then
+  t=$(mktemp -d)
+  state=failed
+  if cp -R .agents/skills/box-main-run/fixtures/arch "$t/src" && git -C "$t/src" init -q -b main &&
+    git -C "$t/src" config maintenance.auto false && git -C "$t/src" add -A &&
+    GIT_AUTHOR_DATE=2026-12-20T00:00:00Z GIT_COMMITTER_DATE=2026-12-20T00:00:00Z git -C "$t/src" \
+      -c user.name='Mend box run' -c user.email=main-run@example.test commit -q -m 'Seed arch' &&
+    git -C "$t/src" bundle create -q "$t/arch.bundle" main &&
+    ssh -o BatchMode=yes -o ConnectTimeout=10 "${box_ssh[@]}" "cat > /tmp/mend-arch.bundle" <"$t/arch.bundle"; then
+    state=$(box "set -u
+rm -rf /srv/mend-git/arch.git
+git clone -q --bare -b main /tmp/mend-arch.bundle /srv/mend-git/arch.git && git -C /srv/mend-git/arch.git symbolic-ref HEAD refs/heads/main && git -C /srv/mend-git/arch.git rev-parse --verify -q refs/heads/main >/dev/null && echo made || echo failed
+rm -f /tmp/mend-arch.bundle")
+  fi
+  rm -rf "$t"
+fi
+say "repository arch" "${state:-failed} ($GIT/arch.git)"
+[[ $state == failed || -z $state ]] && failed=1
+
 # 3. The projects adopted from them. A project adopted from another origin is removed, purged and
 # adopted again from $GIT: a project's origin is fixed at adoption, and its worktrees go with it.
 projects=$(M projects --json 2>/dev/null)
-for r in "${REPOS[@]}"; do
+for r in "${REPOS[@]}" arch; do
   name=main-run-$r
   origin=$(jq -r --arg n "$name" '[.. | objects | select(.name? == $n) | .originUrl // empty][0] // empty' <<<"$projects")
   id=$(jq -r --arg n "$name" '[.. | objects | select(.name? == $n) | .id // empty][0] // empty' <<<"$projects")

@@ -26,7 +26,8 @@ export default async ({ page, capture, note }) => {
   await page.waitForTimeout(800);
   const mend = visible(page.getByRole("button", { name: "Mend", exact: true }));
   await mend.waitFor({ timeout: 15_000 });
-  const mark = await mend.locator("img").count();
+  // The mark is an inline SVG (an `img` in the ARIA tree), not an <img> tag.
+  const mark = await mend.locator("svg, img, [role='img']").count();
   note(`provider list: Mend with ${mark} image(s)`);
   await capture("provider-list");
   await mend.click();

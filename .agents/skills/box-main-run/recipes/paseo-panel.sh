@@ -53,7 +53,6 @@ daemon() {
 }
 drive() {
   local name=$1 limit=$2
-  rm -f "$R/private/paseo-browser-$LANE.json"
   PASEO_URL=$URL PASEO_SRV=${SRV:-} PASEO_AGENT=${AGENT:-} PASEO_CLONE=${PASEO_CLONE:-} MAIN_RUN_BROWSER=paseo timeout "$limit" \
     "$W" "$O/$name" "$root/.agents/skills/box-main-run/recipes/paseo/$name.mjs" >"$O/$name.out" 2>&1
   local code=$?
@@ -65,6 +64,10 @@ failed=0
 "$M" worktrees --project "$P" --json >"$O/worktrees-before.json" 2>&1
 
 step install
+# Paseo's browser state is cleared once, here: setup connects the browser to this daemon's host and
+# the later steps reuse that state. Cleared before each step, picker, live and signed-out land on
+# /open-project ("No projects yet") and time out (20 Dec, SLNT-1737).
+rm -f "$R/private/paseo-browser-$LANE.json"
 mkdir -p "$S/home" "$S/path" "$S/data" "$O/no-login"
 env HOME="$S/home" npm_config_cache="$S/npm" npm install --silent --prefix "$S/tool" "@getpaseo/cli@$VERSION" >"$O/install.log" 2>&1
 echo "install @getpaseo/cli@$VERSION exit $?" | tee -a "$O/look.log"
