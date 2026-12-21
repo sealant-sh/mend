@@ -186,6 +186,13 @@ lockfile once with
 and check the entry against the artifacts with
 `MEND_UPGRADE_FROM=<version> node scripts/check-previous-upgrade.mjs --prepare-only`.
 
+The same release also needs its image in `nix/test-images.json`. The NixOS server test
+(`nix/tests/server.nix`) boots the published `mend:<version>` matching `apps/cli/package.json` and
+fails at evaluation without it. `nix/update-test-images.sh` re-reads that image and every support
+image from the compose files, and the `nix server` workflow runs on the pull request that changes
+them. When the release's own version bump lands, the weekly run on main fails until that pull
+request merges.
+
 **A next build's pins are read live**, never committed, and none needs a pull request: the integrity
 and publish time npm records for it; the index digest ghcr serves for `mend:<version>`, whose
 version label must be the version; and the sha256 GitHub records for each release asset on upload
