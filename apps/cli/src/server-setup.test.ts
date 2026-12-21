@@ -6155,4 +6155,91 @@ describe("mend server setup chooses where sessions run by this server's KVM (spe
     expect(serverJson(runtime.configDir)).toMatchObject({ sessionRuntime: "docker" });
     expect(fs.existsSync(activeFile(runtime.configDir, HOST_VM_COMPOSE_FILE))).toBe(false);
   });
+
+  it("bootstraps a fresh public HTTPS install in one pass: localhost -> operator -> Caddy HTTPS -> reset link", async () => {
+    const control = makeRuntime({ cliVersion: "0.38.0" });
+    const created: Array<{ readonly url: string; readonly email: string; readonly name: string }> =
+      [];
+    const repointed: Array<{ readonly url: string; readonly keepSignIn: boolean | undefined }> = [];
+    const transcript: Array<string> = [];
+    const result = await serverCommand(["setup"], {
+      ...control.runtime,
+      sshSession: { user: "root", host: "203.0.113.7" },
+      localAddresses: () => ["203.0.113.7"],
+      lookupHost: async () => ["203.0.113.7"],
+      prompter: scriptedPrompter(
+        ["", "mend.example.com", "", "", "Ada Lovelace", "ada@example.com", "", "", "", ""],
+        transcript,
+      ),
+      repointCliLogin: (_dir, url, opts) => repointed.push({ url, keepSignIn: opts?.keepSignIn }),
+      createFirstAccount: async (input) => {
+        created.push({ url: input.url, email: input.email, name: input.name });
+        return {
+          account: { id: "u-1", email: input.email, name: input.name },
+          organization: { id: "o-1", name: "Default", slug: "default" },
+          signedIn: true,
+          webSetupUrl: `${input.url}/reset#one-time-token`,
+          expiresAt: "2026-12-21T21:00:00.000Z",
+        };
+      },
+    });
+    expect(result, transcript.join("\n")).toEqual({ _tag: "ok" });
+    expect(created).toEqual([
+      { url: "http://127.0.0.1:3105", email: "ada@example.com", name: "Ada Lovelace" },
+    ]);
+    expect(repointed).toEqual([{ url: "https://mend.example.com", keepSignIn: true }]);
+    expect(serverJson(control.runtime.configDir)).toMatchObject({
+      edgeHost: "mend.example.com",
+      appUrl: "https://mend.example.com",
+      exposure: "public",
+    });
+    expect(control.lines).toContain("Mend is live at https://mend.example.com");
+    expect(control.lines).toContain("  https://mend.example.com/reset#one-time-token");
+    expect(control.lines).toContain(
+      "Then on your laptop: mend login --url https://mend.example.com",
+    );
+    expect(control.lines).not.toContain(
+      "Open http://localhost:3105, create the first account, then run: mend login --url http://localhost:3105",
+    );
+  });
+
+  it("refuses to open public HTTPS if localhost operator bootstrap fails", async () => {
+    const control = makeRuntime({ cliVersion: "0.38.0" });
+    const transcript: Array<string> = [];
+    const result = await serverCommand(["setup"], {
+      ...control.runtime,
+      sshSession: { user: "root", host: "203.0.113.7" },
+      localAddresses: () => ["203.0.113.7"],
+      lookupHost: async () => ["203.0.113.7"],
+      prompter: scriptedPrompter(
+        ["", "mend.example.com", "", "", "Ada Lovelace", "ada@example.com", "", "", "", ""],
+        transcript,
+      ),
+      createFirstAccount: async () => {
+        throw new Error("sign-up rejected");
+      },
+    });
+    expect(result._tag).toBe("error");
+    if (result._tag === "error") {
+      expect(result.message).toContain("HTTPS was not opened");
+    }
+    expect(serverJson(control.runtime.configDir)).toMatchObject({
+      appUrl: "http://localhost:3105",
+      exposure: "loopback",
+    });
+    expect(serverJson(control.runtime.configDir)["edgeHost"]).toBeUndefined();
+  });
+
+  it("prints an ssh -L port-forward command when a fresh loopback install runs over SSH", async () => {
+    const control = makeRuntime({ cliVersion: "0.38.0" });
+    const result = await serverCommand(["setup", "--yes"], {
+      ...control.runtime,
+      sshSession: { user: "root", host: "49.12.133.97" },
+    });
+    expect(result).toEqual({ _tag: "ok" });
+    expect(control.lines).toContain(
+      "You are connected over SSH, so localhost refers to this server. Forward the port from your laptop:",
+    );
+    expect(control.lines).toContain("  ssh -L 3105:127.0.0.1:3105 root@49.12.133.97");
+  });
 });

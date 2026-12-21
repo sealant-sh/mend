@@ -4,6 +4,7 @@ import type { ServerLeftovers } from "./server-docker-volumes.ts";
 import {
   changeLines,
   chooseDockerEngine,
+  dnsGuideLines,
   type DockerEngine,
   flagsFor,
   type GuideObservations,
@@ -99,6 +100,7 @@ const converse = async (
   answers: ReadonlyArray<string>,
   saved: ServerConfig | null,
   observations: GuideObservations = observe(),
+  extraContext: { readonly remoteSession?: boolean } = {},
 ): Promise<{ readonly outcome: GuideOutcome; readonly transcript: string }> => {
   const queue = [...answers];
   const lines: Array<string> = [];
@@ -116,6 +118,7 @@ const converse = async (
       defaults: resolveSetupSettings(null, []),
       observe: observations,
       resolve: (flags) => resolveSetupSettings(saved, flags),
+      ...extraContext,
     },
   );
   expect(queue).toEqual([]);
@@ -227,14 +230,93 @@ describe("the guided server setup", () => {
     ]);
   });
 
-  it("refuses a public edge on a fresh install with the order that works, and installs on this machine", async () => {
+  it("guides a fresh public HTTPS install in one pass with DNS records and first operator account", async () => {
+    // reach: public · domain · SSH: enter · T3: yes · T3 on edge: yes · T3 host: default ·
+    // first operator name · email · mirrors: keep · tenancy: single · runtime: docker · apply
     const { outcome, transcript } = await converse(
-      ["3", "", "", "", "", ""],
+      [
+        "3",
+        "mend.example.com",
+        "",
+        "y",
+        "1",
+        "",
+        "Ada Lovelace",
+        "ada@example.com",
+        "",
+        "",
+        "",
+        "",
+      ],
       null,
-      observe({ tailscale: async () => null }),
+      observe({
+        tailscale: async () => null,
+        localAddresses: () => ["203.0.113.7", "2001:db8::7"],
+      }),
     );
-    expect(transcript).toContain("A fresh install starts on this machine first.");
-    expect(flagsOf(outcome)).toEqual(["--exposure", "loopback"]);
+    expect(transcript).toContain("Mend needs an operator account before opening ports 80 and 443");
+    expect(transcript).not.toContain("State what you have checked from outside the network now?");
+    expect(transcript).toContain("DNS records for your domain:");
+    expect(transcript).toContain("A  mend.example.com -> 203.0.113.7");
+    expect(transcript).toContain("AAAA  mend.example.com -> 2001:db8::7");
+    expect(transcript).toContain("A  t3.mend.example.com -> 203.0.113.7");
+    expect(transcript).toContain("Optional: A  *.previews.example.com -> 203.0.113.7");
+    expect(transcript).toContain("Firewall: open TCP 80 and 443.");
+    expect(transcript).toContain(
+      "operator account  Ada Lovelace <ada@example.com> (created on localhost before HTTPS opens)",
+    );
+    expect(outcome).toMatchObject({
+      _tag: "apply",
+      flags: [
+        "--edge",
+        "mend.example.com",
+        "--exposure",
+        "public",
+        "--t3-gateway-origin",
+        "t3.mend.example.com",
+      ],
+      bootstrapFlags: ["--exposure", "loopback", "--t3-gateway"],
+      firstAccount: { name: "Ada Lovelace", email: "ada@example.com" },
+    });
+  });
+
+  it("defaults fresh SSH sessions to remote access instead of localhost", async () => {
+    // Public IP on VPS -> defaults to choice 3 (public HTTPS)
+    const vps = await converse(
+      ["", "mend.example.com", "", "", "Ada", "ada@example.com", "", "", "", ""],
+      null,
+      observe({ tailscale: async () => null, localAddresses: () => ["203.0.113.7"] }),
+      { remoteSession: true },
+    );
+    expect(vps.transcript).toContain("1-4 [3]: ");
+    expect(flagsOf(vps.outcome)).toContain("--edge");
+
+    // NAT VM with no host Tailscale -> defaults to choice 4 (managed Tailscale)
+    const nat = await converse(
+      ["", "mend", "", "", "", "", ""],
+      null,
+      observe({ tailscale: async () => null, localAddresses: () => ["10.0.0.51"] }),
+      { remoteSession: true },
+    );
+    expect(nat.transcript).toContain("1-4 [4]: ");
+    expect(flagsOf(nat.outcome)).toContain("--tailscale");
+
+    // DNS helper handles NAT (no public IP), apex domains, and exposed SSH
+    const natDns = dnsGuideLines(
+      {
+        ...resolveSetupSettings(null, []),
+        edgeHost: "example.com",
+        sshBind: "0.0.0.0",
+        exposure: "public",
+      },
+      [],
+    );
+    expect(natDns).toEqual([
+      "  A  example.com -> <this server's public IP> (Mend web and API; Caddy gets HTTPS on ports 80 and 443)",
+      "  Optional: A  t3.example.com -> <this server's public IP> (if you enable the T3 Code gateway on the edge later)",
+      "  Optional: A  *.<your-preview-domain> -> <this server's public IP> (live previews; wildcard HTTPS needs --preview-domain with --preview-certificate and --preview-key, or an external HTTPS proxy forwarding to 127.0.0.1:3130)",
+      "  Firewall: open TCP 80, 443 and 2222 (workspace SSH).",
+    ]);
   });
 
   it("never offers a public address as a private network: a public-only VPS installs on this machine", async () => {

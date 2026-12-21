@@ -432,6 +432,10 @@ export interface ServerSetupRuntime {
     url: string,
     options?: { readonly keepSignIn: boolean },
   ) => void;
+  /** Present when running over SSH: guides fresh setup toward remote access and adds an `ssh -L` hint on loopback. */
+  readonly sshSession?: { readonly user: string; readonly host: string };
+  /** Overrides `createFirstAccount` when bootstrapping the first operator before opening public HTTPS. */
+  readonly createFirstAccount?: typeof createFirstAccount;
 }
 
 /** This machine's CLI sign-in, as `cli.json` holds it. */
@@ -4751,6 +4755,10 @@ interface SetupRun {
   readonly userNamespaces?: { readonly reminder: string | null };
   /** What the guide observed of host-vm on this server (`settleHostVm`); setup does not look again. */
   readonly hostVm?: HostVmObservation;
+  /** True during step 1 of a fresh public HTTPS install (loopback bootstrap before creating the first operator). */
+  readonly bootstrapForPublic?: boolean;
+  /** True during step 2 of a fresh public HTTPS install (caller repoints CLI and prints the one-time setup link). */
+  readonly finishPublicBootstrap?: boolean;
 }
 
 /**
@@ -5186,6 +5194,7 @@ const guidedRun = async (
     given,
     introduced: ui !== undefined || existing === null,
     hostVm: hostVm?._tag === "passed",
+    remoteSession: runtime.sshSession !== undefined,
     previewTailnet,
   });
   if (outcome._tag === "refused") return { _tag: "error", message: outcome.message };
@@ -5199,6 +5208,85 @@ const guidedRun = async (
         : null;
   // The answers are given: setup's own lines from here are its progress, below the guide.
   ui?.outro("Applying the answers.");
+  if (
+    existing === null &&
+    outcome.firstAccount !== undefined &&
+    outcome.bootstrapFlags !== undefined
+  ) {
+    const firstAccount = outcome.firstAccount;
+    const bootstrapArgs = [...outcome.bootstrapFlags, ...given];
+    return underLock(
+      runtime.configDir,
+      async (store) => {
+        runtime.writeLine(
+          "Step 1/2: Starting Mend on localhost to create the first operator account before opening HTTPS…",
+        );
+        await setupServer(bootstrapArgs, runtime, store, {
+          askedAgainst: null,
+          bootstrapForPublic: true,
+          userNamespaces: { reminder },
+          ...(hostVm === null ? {} : { hostVm }),
+        });
+        const bootstrapped = storeValue(readServerInstallation(store));
+        if (bootstrapped === null)
+          throw setupError(
+            "Localhost bootstrap did not leave a saved install; HTTPS was not opened.",
+          );
+        const loopbackUrl = `http://127.0.0.1:${bootstrapped.config.appPort}`;
+        const createAccount = runtime.createFirstAccount ?? createFirstAccount;
+        let receipt: FirstAccountReceipt | null;
+        try {
+          receipt = await createAccount({
+            url: loopbackUrl,
+            email: firstAccount.email,
+            name: firstAccount.name,
+            configDir: runtime.configDir,
+            timeoutMs: serverProcessDeadlines.ordinary,
+          });
+        } catch (cause) {
+          throw setupError(
+            `Could not create the first operator account on localhost (${cause instanceof Error ? cause.message : String(cause)}). HTTPS was not opened so open registration is not exposed.`,
+          );
+        }
+        if (receipt === null)
+          throw setupError(
+            "This server already has an account; HTTPS was not opened automatically. Run mend server setup again.",
+          );
+        runtime.writeLine(
+          `Created operator account ${firstAccount.name} <${firstAccount.email}>; open registration is now closed.`,
+        );
+        runtime.writeLine("Step 2/2: Enabling HTTPS on your domain…");
+        try {
+          await setupServer(args, runtime, store, {
+            finishPublicBootstrap: true,
+            userNamespaces: { reminder },
+            ...(hostVm === null ? {} : { hostVm }),
+          });
+        } catch (cause) {
+          runtime.writeLine(
+            `First operator account ${firstAccount.email} was created and this CLI is signed in. Fix the issue above and re-run mend server setup, or run: mend operator reset-link ${firstAccount.email}`,
+          );
+          throw cause;
+        }
+        const finalInstall = storeValue(readServerInstallation(store));
+        const finalUrl = finalInstall?.config.appUrl ?? bootstrapped.config.appUrl;
+        runtime.repointCliLogin?.(runtime.configDir, finalUrl, { keepSignIn: true });
+        const parsedReset = new URL(receipt.webSetupUrl);
+        const publicResetUrl = new URL(
+          `${parsedReset.pathname}${parsedReset.search}${parsedReset.hash}`,
+          finalUrl,
+        ).toString();
+        runtime.writeLine("");
+        runtime.writeLine(`Mend is live at ${finalUrl}`);
+        runtime.writeLine(
+          `Open this one-time link in your browser to set your password and sign in (expires ${receipt.expiresAt}):`,
+        );
+        runtime.writeLine(`  ${publicResetUrl}`);
+        runtime.writeLine(`Then on your laptop: mend login --url ${finalUrl}`);
+      },
+      { create: true },
+    );
+  }
   return underLock(
     runtime.configDir,
     (store) =>
@@ -5596,19 +5684,38 @@ const setupServer = async (
   for (const line of telemetryChangedLines(existing?.config.telemetry, config.telemetry))
     runtime.writeLine(line);
   // A changed URL says how every CLI follows it; otherwise the last word is how to sign in, and
-  // the first account only while there is none.
+  // the first account only while there is none. Skip during step 1 of a fresh public bootstrap.
+  const suppressSignInFooter =
+    run.bootstrapForPublic === true || run.finishPublicBootstrap === true;
   const urlChanged = existing !== null && existing.config.appUrl !== config.appUrl;
-  const cliHere = urlChanged
-    ? await followUrlChange(runtime, options, existing.config, config, instance)
-    : await offerCliHere(runtime, options, existing?.config ?? null, config, instance);
-  const users = await instanceUsers(runtime, healthOrigin(config));
-  if (users === "none" || (users === null && existing === null)) {
-    runtime.writeLine(
-      `Open ${config.appUrl}, create the first account, then run: mend login --url ${config.appUrl}`,
-    );
+  const cliHere = suppressSignInFooter
+    ? null
+    : urlChanged
+      ? await followUrlChange(runtime, options, existing.config, config, instance)
+      : await offerCliHere(runtime, options, existing?.config ?? null, config, instance);
+  const users = suppressSignInFooter ? null : await instanceUsers(runtime, healthOrigin(config));
+  if (suppressSignInFooter) {
+    // Caller handles operator bootstrap and prints the final HTTPS reset link.
+  } else if (users === "none" || (users === null && existing === null)) {
+    const served = new URL(config.appUrl);
+    if (isLoopbackHost(served.hostname) && runtime.sshSession !== undefined) {
+      const port = served.port || String(config.appPort);
+      runtime.writeLine(
+        "You are connected over SSH, so localhost refers to this server. Forward the port from your laptop:",
+      );
+      runtime.writeLine(
+        `  ssh -L ${port}:127.0.0.1:${port} ${runtime.sshSession.user}@${runtime.sshSession.host}`,
+      );
+      runtime.writeLine(
+        `Then open ${config.appUrl}, create the first account, and run: mend login --url ${config.appUrl}`,
+      );
+    } else {
+      runtime.writeLine(
+        `Open ${config.appUrl}, create the first account, then run: mend login --url ${config.appUrl}`,
+      );
+    }
     // HTTPS run on this machine in front of the loopback bind may face the internet; setup cannot
     // see from where it is reached. A tailnet name is private.
-    const served = new URL(config.appUrl);
     if (
       config.edgeHost === undefined &&
       isLoopbackBind(config.bind) &&
@@ -6964,6 +7071,18 @@ export const nodeServerRuntime = (): ServerSetupRuntime => {
     readLogin: (configDir) => savedLogin(configDir, environment),
     savedCliLogin: savedCliLoginHere,
     repointCliLogin: repointCliLoginHere,
+    ...(() => {
+      const sshConn = environment["SSH_CONNECTION"]?.trim();
+      const isSsh =
+        Boolean(sshConn) ||
+        Boolean(environment["SSH_CLIENT"]?.trim()) ||
+        Boolean(environment["SSH_TTY"]?.trim());
+      if (!isSsh) return {};
+      const serverIp = sshConn?.split(/\s+/)[2]?.trim();
+      const host = serverIp && serverIp !== "" ? serverIp : os.hostname();
+      const user = environment["USER"]?.trim() || os.userInfo().username || "root";
+      return { sshSession: { user, host } };
+    })(),
     probeSsh: probeSshFromHere,
     portTaken: portTakenHere,
     ...(environment["DOCKER_CONTEXT"] === undefined || environment["DOCKER_CONTEXT"].trim() === ""
