@@ -1,7 +1,12 @@
 import * as net from "node:net";
 
 import type { SessionRuntime } from "@mend/domain";
-import { DEFAULT_TAILNET_PREVIEW_PORTS, readPreviewPorts, writePreviewPorts } from "@mend/network";
+import {
+  DEFAULT_TAILNET_PREVIEW_PORTS,
+  previewDomainOverlap,
+  readPreviewPorts,
+  writePreviewPorts,
+} from "@mend/network";
 import { type AddressKind, addressKindOf } from "@mend/network/address-kind";
 
 import { sameBoat, type ServerBoat } from "./server-boat.ts";
@@ -802,6 +807,8 @@ export interface GuideContext {
   readonly introduced?: boolean;
   /** This server's KVM passed setup's host-vm checks: the runtime question offers host-vm. */
   readonly hostVm?: boolean;
+  /** Running inside a remote SSH session: fresh setup leads with remote reachability, not localhost. */
+  readonly remoteSession?: boolean;
   /**
    * The name Tailscale here gives live previews on the tailnet (`mend-preview.<tailnet>.ts.net`)
    * and this machine's own name; null when previews cannot be served on the tailnet here. Looked
@@ -814,8 +821,20 @@ export interface GuideContext {
   } | null>;
 }
 
+/** First operator account created on localhost before a fresh public HTTPS edge opens. */
+export interface GuideFirstAccount {
+  readonly name: string;
+  readonly email: string;
+}
+
 export type GuideOutcome =
-  | { readonly _tag: "apply"; readonly flags: ReadonlyArray<string> }
+  | {
+      readonly _tag: "apply";
+      readonly flags: ReadonlyArray<string>;
+      /** Loopback bootstrap flags run before creating `firstAccount` on a fresh public install. */
+      readonly bootstrapFlags?: ReadonlyArray<string>;
+      readonly firstAccount?: GuideFirstAccount;
+    }
   | { readonly _tag: "stopped" }
   | { readonly _tag: "refused"; readonly message: string };
 
@@ -1110,6 +1129,8 @@ interface Asked {
    * one cannot get a certificate, so applying it is not the answer in brackets.
    */
   readonly unresolved: Set<string>;
+  /** Operator account details collected on a fresh public install so registration closes before HTTPS opens. */
+  firstAccount?: GuideFirstAccount;
 }
 
 const toThisMachine = (settings: SetupSettings): SetupSettings => ({
@@ -1132,6 +1153,67 @@ const publicAddressesHere = (asked: Asked): ReadonlyArray<string> =>
   asked.context.observe
     .localAddresses()
     .filter((address) => net.isIPv4(address) && isPublicAddress(address));
+
+/** This machine's own IPv6 addresses that are public. */
+const publicIpv6AddressesHere = (asked: Asked): ReadonlyArray<string> =>
+  asked.context.observe
+    .localAddresses()
+    .filter((address) => net.isIPv6(address) && isPublicAddress(address));
+
+/** A sibling preview domain beside `edgeHost` that neither holds nor sits under `edgeHost`. */
+const suggestedPreviewDomain = (edgeHost: string): string => {
+  const parts = edgeHost.split(".");
+  if (parts.length >= 3) {
+    const prefix = parts[0] === "previews" ? "preview" : "previews";
+    const candidate = `${prefix}.${parts.slice(1).join(".")}`;
+    const overlap = previewDomainOverlap(candidate, edgeHost);
+    if (overlap === null || overlap.kind === "same-site") return candidate;
+  }
+  return "<your-preview-domain>";
+};
+
+/**
+ * DNS records and firewall ports required for an edge-hosted custom domain install: Mend itself,
+ * the T3 Code gateway when enabled (or as an optional record), and wildcard live previews.
+ */
+export const dnsGuideLines = (
+  settings: SetupSettings,
+  publicIpv4s: ReadonlyArray<string>,
+  publicIpv6s: ReadonlyArray<string> = [],
+): ReadonlyArray<string> => {
+  const edgeHost = settings.edgeHost;
+  if (edgeHost === undefined) return [];
+  const target = publicIpv4s[0] ?? "<this server's public IP>";
+  const lines: Array<string> = [
+    `  A  ${edgeHost} -> ${target} (Mend web and API; Caddy gets HTTPS on ports 80 and 443)`,
+  ];
+  if (publicIpv6s[0] !== undefined)
+    lines.push(`  AAAA  ${edgeHost} -> ${publicIpv6s[0]} (optional IPv6)`);
+  if (settings.t3GatewayOrigin !== undefined) {
+    lines.push(
+      `  A  ${settings.t3GatewayOrigin} -> ${target} (T3 Code gateway; Caddy gets HTTPS automatically)`,
+    );
+  } else if (settings.t3GatewayPort === undefined) {
+    lines.push(
+      `  Optional: A  t3.${edgeHost} -> ${target} (if you enable the T3 Code gateway on the edge later)`,
+    );
+  }
+  if (settings.preview !== undefined && settings.preview.mode !== "tailnet") {
+    lines.push(`  A  *.${settings.preview.domain} -> ${target} (live previews)`);
+  } else {
+    const previewDomain = suggestedPreviewDomain(edgeHost);
+    lines.push(
+      `  Optional: A  *.${previewDomain} -> ${target} (live previews; wildcard HTTPS needs --preview-domain with --preview-certificate and --preview-key, or an external HTTPS proxy forwarding to 127.0.0.1:3130)`,
+    );
+  }
+  const sshExposed = settings.sshBind !== undefined && !isLoopbackAddress(settings.sshBind);
+  lines.push(
+    sshExposed
+      ? `  Firewall: open TCP 80, 443 and ${settings.sshPort} (workspace SSH).`
+      : "  Firewall: open TCP 80 and 443.",
+  );
+  return lines;
+};
 
 const listed = (addresses: ReadonlyArray<string>): string =>
   addresses.length === 1
@@ -1281,13 +1363,6 @@ const NO_PRIVATE_NETWORK = [
   "  - or choose the public internet, with HTTPS: the edge serves it on your domain, behind the public exposure gate.",
 ];
 
-const FRESH_PUBLIC = [
-  "A fresh install starts on this machine first. Until the first account exists, whoever reaches",
-  "the address first can register it, and the server refuses to start as public without one.",
-  "Setup installs Mend on this machine now. Create the first account at the address it prints,",
-  "then run mend server setup again and choose the public internet.",
-];
-
 const askPublic = async (asked: Asked, settings: SetupSettings): Promise<SetupSettings> => {
   const { io } = asked;
   io.write("");
@@ -1306,12 +1381,13 @@ const askPublic = async (asked: Asked, settings: SetupSettings): Promise<SetupSe
   const own = asked.context.observe.localAddresses();
   if (resolved === null || resolved.length === 0) asked.unresolved.add(domain);
   else asked.unresolved.delete(domain);
-  if (resolved === null || resolved.length === 0)
+  if (resolved === null || resolved.length === 0) {
+    const targetIp = publicAddressesHere(asked)[0] ?? "<this server's public IP>";
     sayObserved(
       io,
-      `Observed: ${domain} does not resolve from this machine. Caddy cannot get a certificate until its DNS points here.`,
+      `Observed: ${domain} does not resolve from this machine. Caddy cannot get a certificate until its DNS points here (add A ${domain} -> ${targetIp} and open ports 80 and 443).`,
     );
-  else if (resolved.some((address) => own.includes(address)))
+  } else if (resolved.some((address) => own.includes(address)))
     sayObserved(
       io,
       `Observed: ${domain} resolves to ${resolved.join(", ")}, an address of this machine.`,
@@ -1500,7 +1576,38 @@ const offerServeOrigins = async (asked: Asked, settings: SetupSettings): Promise
   return next;
 };
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+$/;
+
+const askFirstAccount = async (asked: Asked, edgeHost: string): Promise<GuideFirstAccount> => {
+  const { io } = asked;
+  io.write("");
+  sayLines(io, [
+    `Mend needs an operator account before opening ports 80 and 443 so nobody else can register first. Setup creates this account on localhost, brings up HTTPS on ${edgeHost}, and prints a one-time link to set your password.`,
+  ]);
+  const name = await typed(io, "Your name (first operator account)", undefined, (input) =>
+    input.trim() === ""
+      ? { refused: "Enter a display name for the first operator account." }
+      : { value: input.trim() },
+  );
+  const email = await typed(io, "Your email", undefined, (input) =>
+    EMAIL_RE.test(input.trim())
+      ? { value: input.trim() }
+      : { refused: `"${input}" is not a valid email address.` },
+  );
+  return { name, email };
+};
+
+const defaultFreshReachIndex = async (asked: Asked): Promise<number> => {
+  if (asked.context.remoteSession !== true) return 0;
+  if (publicAddressesHere(asked).length > 0) return 2;
+  if (tailnetAddress(await asked.tailscale()) !== null) return 1;
+  return 3;
+};
+
 const askReach = async (asked: Asked, settings: SetupSettings): Promise<SetupSettings> => {
+  const preferred = asked.fresh
+    ? await defaultFreshReachIndex(asked)
+    : ["machine", "network", "public", "managed"].indexOf(reachModeOf(settings));
   const reach = await choose(
     asked.io,
     "How will people reach this Mend?",
@@ -1526,7 +1633,7 @@ const askReach = async (asked: Asked, settings: SetupSettings): Promise<SetupSet
         value: "managed" as const,
       },
     ],
-    asked.fresh ? 0 : ["machine", "network", "public", "managed"].indexOf(reachModeOf(settings)),
+    preferred,
   );
   if (reach === "managed") {
     if (settings.tailscaleName !== undefined) return settings;
@@ -1548,11 +1655,7 @@ const askReach = async (asked: Asked, settings: SetupSettings): Promise<SetupSet
   if (settings.tailscaleName !== undefined)
     settings = { ...toThisMachine(settings), tailscaleName: undefined, t3GatewayUrl: undefined };
   let next: SetupSettings;
-  if (reach === "public" && asked.fresh) {
-    asked.io.write("");
-    sayLines(asked.io, FRESH_PUBLIC, "warn");
-    next = toThisMachine(settings);
-  } else if (reach === "public") next = await askPublic(asked, settings);
+  if (reach === "public") next = await askPublic(asked, settings);
   else if (reach === "network") {
     const network = await askNetwork(asked, settings);
     if (network === null) {
@@ -2047,7 +2150,12 @@ const walk = async (asked: Asked, settings: SetupSettings): Promise<SetupSetting
   let next = await askReach(asked, settings);
   next = await askT3(asked, next);
   next = await askPreviews(asked, next);
-  if (next.exposure === "public") {
+  if (next.exposure === "public" && asked.fresh) {
+    asked.firstAccount = await askFirstAccount(
+      asked,
+      next.edgeHost ?? new URL(next.appUrl).hostname,
+    );
+  } else if (next.exposure === "public") {
     asked.io.write("");
     asked.io.write(
       "The public exposure gate has items Mend cannot observe from inside; each stays open until you state you checked it from outside. You can state them now, or later with mend server setup --declare.",
@@ -2327,26 +2435,51 @@ export const runGuide = async (io: GuideIo, context: GuideContext): Promise<Guid
       };
     const changes = changeLines(base, target);
     const command = `Same as: ${setupCommandOf(flags, context.given)}`;
+    const accountLine =
+      asked.firstAccount === undefined
+        ? []
+        : [
+            `  operator account  ${asked.firstAccount.name} <${asked.firstAccount.email}> (created on localhost before HTTPS opens)`,
+          ];
+    const dnsLines = dnsGuideLines(
+      target,
+      publicAddressesHere(asked),
+      publicIpv6AddressesHere(asked),
+    );
+    const dnsBlock = dnsLines.length === 0 ? [] : ["", "DNS records for your domain:", ...dnsLines];
     if (io.ui !== undefined) {
       if (context.saved === null)
-        io.ui.note("Setup will install", [...trimmed(settingsLines(target)), "", command]);
+        io.ui.note("Setup will install", [
+          ...trimmed([...settingsLines(target), ...accountLine]),
+          ...dnsBlock.map((line) => line.trimStart()),
+          "",
+          command,
+        ]);
       else if (changes.length === 0)
         io.ui.note("Nothing changes", [
           "Setup checks this install and starts it as it is.",
           "",
           command,
         ]);
-      else io.ui.note("What changes", [...trimmed(changes), "", command]);
+      else
+        io.ui.note("What changes", [
+          ...trimmed(changes),
+          ...dnsBlock.map((line) => line.trimStart()),
+          "",
+          command,
+        ]);
     } else {
       io.write("");
       if (context.saved === null) {
         io.write("Setup will install:");
-        for (const line of settingsLines(target)) io.write(line);
+        for (const line of [...settingsLines(target), ...accountLine]) io.write(line);
+        for (const line of dnsBlock) io.write(line);
       } else if (changes.length === 0)
         io.write("Nothing changes: setup checks this install and starts it as it is.");
       else {
         io.write("What changes:");
         for (const line of changes) io.write(line);
+        for (const line of dnsBlock) io.write(line);
       }
       io.write(command);
     }
@@ -2364,9 +2497,15 @@ export const runGuide = async (io: GuideIo, context: GuideContext): Promise<Guid
         ],
         "warn",
       );
-    return (await yesNo(io, "Apply?", unresolvedEdge === null))
-      ? { _tag: "apply", flags }
-      : { _tag: "stopped" };
+    if (!(await yesNo(io, "Apply?", unresolvedEdge === null))) return { _tag: "stopped" };
+    if (asked.firstAccount === undefined) return { _tag: "apply", flags };
+    const bootstrapTarget = settled(toThisMachine({ ...target, allowedOrigins: [] }));
+    return {
+      _tag: "apply",
+      flags,
+      bootstrapFlags: flagsFor(base, bootstrapTarget),
+      firstAccount: asked.firstAccount,
+    };
   } catch (cause) {
     if (cause instanceof GuideStopped) return { _tag: "stopped" };
     throw cause;
