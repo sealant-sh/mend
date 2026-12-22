@@ -590,7 +590,15 @@
 # The agent already runs in the workspace at that point. No claim, adoption, retirement,
 # drain, discard, Stop or process write changed. Every full tlx row matched the expected
 # result, including 129,386,795 states for code in 263 seconds on four workers.
-sync 8dd4c5a14c1665198aeb533481466a7fc3c2c0d8
+# 646ef5cf26 adds kind "local" (hardware-by-default placement) to ComputePlacementTarget.
+# Its covered hunks are in fresh-admission.ts (refusing anonymous launches for any hardware
+# target via isHardwarePlacementTarget) and fresh-executor-claim.ts (joinPlacementRefusal
+# checking requested.kind === "local" against an active server or mismatched-runtime holder
+# before launchInRetainedWorkspace). Neither touches any hot-pool row, standby claim,
+# re-plan, adoption, retirement, drain, discard, Stop order or session-process write. Every
+# full tlx row matched the expected result, including 129,386,795 states for code in 218
+# seconds on four workers.
+sync 646ef5cf26df1373cb1739942a82d70680470f99
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
