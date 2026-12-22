@@ -1,6 +1,10 @@
 import { ComputePlacementRepo, OrganizationMembersRepo } from "@mend/db";
 import { type OrganizationId } from "@mend/domain";
-import { SERVER_COMPUTE_PLACEMENT, type Session } from "@mend/domain/workbench";
+import {
+  isHardwarePlacementTarget,
+  SERVER_COMPUTE_PLACEMENT,
+  type Session,
+} from "@mend/domain/workbench";
 import { asSealantUser, SealantNodes } from "@mend/sealant";
 import { DeploymentConfig } from "@mend/store";
 import { Context, Effect, Layer, Result } from "effect";
@@ -21,6 +25,8 @@ export interface ComputePlacementShape {
   readonly resolveForLaunch: (
     input: ResolveLaunchPlacementInput,
   ) => Effect.Effect<ResolvedComputePlacement, LaunchRefusedError>;
+  /** True when the user's account-wide default targets their own paired hardware (`local` or `node`). */
+  readonly prefersHardware?: (userId: string) => Effect.Effect<boolean>;
 }
 
 /**
@@ -52,7 +58,7 @@ export class ComputePlacement extends Context.Service<ComputePlacement, ComputeP
     ) {
       const { session, organizationId, launcherUserId, deviceId } = input;
       if (session.ownerUserId === null) {
-        if (session.requestedPlacement?.kind === "node") {
+        if (isHardwarePlacementTarget(session.requestedPlacement)) {
           return yield* new LaunchRefusedError({
             reason: "compute-placement",
             message:
@@ -63,7 +69,7 @@ export class ComputePlacement extends Context.Service<ComputePlacement, ComputeP
       }
       // Strict single-owner v1: never place another org member's launch onto someone's personal PC.
       if (launcherUserId !== session.ownerUserId) {
-        if (session.requestedPlacement?.kind === "node") {
+        if (isHardwarePlacementTarget(session.requestedPlacement)) {
           return yield* new LaunchRefusedError({
             reason: "compute-placement",
             message:
@@ -113,14 +119,15 @@ export class ComputePlacement extends Context.Service<ComputePlacement, ComputeP
         .list(session.ownerUserId)
         .pipe(asSealantUser(session.ownerUserId), Effect.result);
       if (Result.isFailure(nodesResult)) {
-        if (effective.fallbackToServer) {
+        if (effective.fallbackToServer === true) {
           yield* Effect.logWarning(
             "compute placement: paired node list failed · falling back to server",
           ).pipe(
             Effect.annotateLogs({
               sessionId: session.id,
               organizationId,
-              nodeId: effective.nodeId,
+              nodeId:
+                effective.kind === "node" ? effective.nodeId : (effective.preferredNodeId ?? "any"),
               error: nodesResult.failure.message,
             }),
           );
@@ -156,7 +163,12 @@ export class ComputePlacement extends Context.Service<ComputePlacement, ComputeP
       return outcome.placement;
     });
 
-    return ComputePlacement.of({ resolveForLaunch });
+    const prefersHardware = Effect.fnUntraced(function* (userId: string) {
+      const snapshot = yield* repo.forUser(userId, null);
+      return isHardwarePlacementTarget(snapshot.account?.target);
+    });
+
+    return ComputePlacement.of({ resolveForLaunch, prefersHardware });
   });
 
   static readonly layerNoDeps: Layer.Layer<
@@ -188,8 +200,8 @@ export class ComputePlacement extends Context.Service<ComputePlacement, ComputeP
     ComputePlacement.of({
       resolveForLaunch: ({ session }) => {
         if (
-          session.requestedPlacement?.kind === "node" &&
-          !session.requestedPlacement.fallbackToServer
+          isHardwarePlacementTarget(session.requestedPlacement) &&
+          session.requestedPlacement.fallbackToServer !== true
         ) {
           return Effect.fail(
             new LaunchRefusedError({
@@ -200,12 +212,12 @@ export class ComputePlacement extends Context.Service<ComputePlacement, ComputeP
         }
         return Effect.succeed({
           kind: "server",
-          fallbackNote:
-            session.requestedPlacement?.kind === "node"
-              ? "Paired nodes are not enabled here · running on server instead."
-              : null,
+          fallbackNote: isHardwarePlacementTarget(session.requestedPlacement)
+            ? "Paired nodes are not enabled here · running on server instead."
+            : null,
         });
       },
+      prefersHardware: () => Effect.succeed(false),
     }),
   );
 }

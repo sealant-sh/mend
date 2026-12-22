@@ -5,6 +5,7 @@ export {
 } from "./service.ts";
 export {
   resolvePlacementFromState,
+  selectBestOnlineNode,
   type ResolvePlacementInput,
   type ResolvePlacementOutcome,
   type ResolvedComputePlacement,

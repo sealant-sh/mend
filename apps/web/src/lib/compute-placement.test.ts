@@ -154,6 +154,13 @@ describe("compute placement UI helpers", () => {
   it("formats default placement labels, pair commands, and structural target equality", () => {
     const nodes = [makeNode({ id: "node_1", name: "yiannis-pc" })];
     expect(placementTargetLabel({ kind: "server" }, nodes)).toBe("Server");
+    expect(placementTargetLabel({ kind: "local" }, nodes)).toBe("My hardware");
+    expect(placementTargetLabel({ kind: "local", preferredNodeId: "node_1" }, nodes)).toBe(
+      "yiannis-pc",
+    );
+    expect(defaultPlacementLabel({ target: { kind: "local" } }, nodes)).toBe(
+      "Default (My hardware)",
+    );
     expect(placementTargetLabel({ kind: "node", nodeId: "node_1" }, nodes)).toBe("yiannis-pc");
     expect(defaultPlacementLabel({ target: { kind: "node", nodeId: "node_1" } }, nodes)).toBe(
       "Default (yiannis-pc)",
@@ -162,6 +169,21 @@ describe("compute placement UI helpers", () => {
     expect(pairNodeCommand("https://mend.example.com/", "code-123")).toBe(
       "mend node pair --server https://mend.example.com --code code-123",
     );
+    expect(samePlacementTarget({ kind: "local", fallbackToServer: false }, { kind: "local" })).toBe(
+      true,
+    );
+    expect(
+      samePlacementTarget(
+        { kind: "local", fallbackToServer: false },
+        { kind: "local", fallbackToServer: true },
+      ),
+    ).toBe(false);
+    expect(
+      samePlacementTarget(
+        { kind: "local", preferredNodeId: "node_1" },
+        { kind: "local", preferredNodeId: "node_2" },
+      ),
+    ).toBe(false);
     expect(
       samePlacementTarget(
         { kind: "node", nodeId: "node_1", fallbackToServer: true },

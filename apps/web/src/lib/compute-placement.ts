@@ -55,6 +55,11 @@ export const placementTargetLabel = (
   nodes: ReadonlyArray<Pick<ComputeNode, "id" | "name">>,
 ): string => {
   if (target === null || target === undefined || target.kind === "server") return "Server";
+  if (target.kind === "local") {
+    if (target.preferredNodeId === undefined) return "My hardware";
+    const matched = nodes.find((node) => node.id === target.preferredNodeId);
+    return matched?.name ?? target.preferredNodeId;
+  }
   const matched = nodes.find((node) => node.id === target.nodeId);
   return matched?.name ?? target.nodeId;
 };
@@ -110,8 +115,10 @@ export const computeIndicatorOf = (session: {
   // summary; a non-null `sealantWorkspaceId` with `executorNodeId === null` proves a real server
   // workspace ran despite a node placement request with fallback enabled.
   if (
-    session.requestedPlacement?.kind === "node" &&
-    session.requestedPlacement.fallbackToServer !== false &&
+    ((session.requestedPlacement?.kind === "node" &&
+      session.requestedPlacement.fallbackToServer !== false) ||
+      (session.requestedPlacement?.kind === "local" &&
+        session.requestedPlacement.fallbackToServer === true)) &&
     session.sealantWorkspaceId !== undefined &&
     session.sealantWorkspaceId !== null
   ) {
@@ -129,9 +136,19 @@ export const samePlacementTarget = (
   if (b === null || b === undefined) return false;
   if (a.kind !== b.kind) return false;
   if (a.kind === "server" || b.kind === "server") return true;
-  return (
-    a.nodeId === b.nodeId &&
-    (a.runtime ?? undefined) === (b.runtime ?? undefined) &&
-    (a.fallbackToServer ?? true) === (b.fallbackToServer ?? true)
-  );
+  if (a.kind === "local" && b.kind === "local") {
+    return (
+      (a.preferredNodeId ?? undefined) === (b.preferredNodeId ?? undefined) &&
+      (a.runtime ?? undefined) === (b.runtime ?? undefined) &&
+      (a.fallbackToServer ?? false) === (b.fallbackToServer ?? false)
+    );
+  }
+  if (a.kind === "node" && b.kind === "node") {
+    return (
+      a.nodeId === b.nodeId &&
+      (a.runtime ?? undefined) === (b.runtime ?? undefined) &&
+      (a.fallbackToServer ?? true) === (b.fallbackToServer ?? true)
+    );
+  }
+  return false;
 };

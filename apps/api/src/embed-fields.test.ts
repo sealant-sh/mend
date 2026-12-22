@@ -428,7 +428,13 @@ const FIELDS: Readonly<Record<string, ReadonlyArray<string>>> = {
   "Session.dotfiles": ["notApplied", "repository", "snapshotSha"],
   "Session.dotfiles.notApplied[]": ["reason", "source"],
   "Session.dotfiles.repository": ["ref", "url"],
-  "Session.requestedPlacement": ["fallbackToServer", "kind", "nodeId", "runtime"],
+  "Session.requestedPlacement": [
+    "fallbackToServer",
+    "kind",
+    "nodeId",
+    "preferredNodeId",
+    "runtime",
+  ],
   "Session.workspaceImage": [
     "baseImage",
     "mode",

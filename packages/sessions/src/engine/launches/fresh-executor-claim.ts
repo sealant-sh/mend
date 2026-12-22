@@ -58,6 +58,18 @@ const joinPlacementRefusal = (
     }
     return null;
   }
+  if (requested?.kind === "local") {
+    if (holder.executorNodeId === null) {
+      if (requested.fallbackToServer !== true) {
+        return "This worktree is currently running on the server, while this session is set to run on your hardware. Stop the active session or choose Server (cloud).";
+      }
+      return null;
+    }
+    if (requested.runtime !== undefined && holder.executorNodeRuntime !== requested.runtime) {
+      return `This worktree is currently running on ${holderLabel} with ${holder.executorNodeRuntime ?? "an unknown runtime"}, while this session requested ${requested.runtime}. Stop the active session first.`;
+    }
+    return null;
+  }
   if (requested?.kind === "node") {
     if (holder.executorNodeId === null) {
       if (!requested.fallbackToServer) {

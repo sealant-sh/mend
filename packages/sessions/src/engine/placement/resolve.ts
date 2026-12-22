@@ -70,6 +70,57 @@ const chooseRuntime = (
   };
 };
 
+const nodeHasUsableRuntime = (
+  node: ComputeNode,
+  requested: ComputeNodeRuntime | undefined,
+): boolean => {
+  const supported = node.capabilities?.runtimes ?? [];
+  if (requested !== undefined) return supported.includes(requested);
+  return supported.includes("host-vm") || supported.includes("docker");
+};
+
+/**
+ * Deterministic selection across the owner's online paired computers for `kind: "local"`:
+ * honors `preferredNodeId` when online and capable, otherwise picks the highest-capacity
+ * online computer (preferring `host-vm` when runtime is auto, then memory, CPU, name).
+ */
+export const selectBestOnlineNode = (
+  nodes: ReadonlyArray<ComputeNode>,
+  options: {
+    readonly preferredNodeId?: string | undefined;
+    readonly runtime?: ComputeNodeRuntime | undefined;
+  } = {},
+): ComputeNode | null => {
+  const eligible = nodes.filter(
+    (entry) =>
+      entry.revokedAt === null &&
+      entry.status === "online" &&
+      nodeHasUsableRuntime(entry, options.runtime),
+  );
+  if (eligible.length === 0) return null;
+  if (options.preferredNodeId !== undefined) {
+    const preferred = eligible.find((entry) => entry.id === options.preferredNodeId);
+    if (preferred !== undefined) return preferred;
+  }
+  const ranked = eligible.toSorted((a, b) => {
+    if (options.runtime === undefined) {
+      const aVm = a.capabilities?.runtimes.includes("host-vm") ? 1 : 0;
+      const bVm = b.capabilities?.runtimes.includes("host-vm") ? 1 : 0;
+      if (aVm !== bVm) return bVm - aVm;
+    }
+    const aMem = a.capabilities?.memoryBytes ?? 0;
+    const bMem = b.capabilities?.memoryBytes ?? 0;
+    if (aMem !== bMem) return bMem - aMem;
+    const aCpu = a.capabilities?.cpuCount ?? 0;
+    const bCpu = b.capabilities?.cpuCount ?? 0;
+    if (aCpu !== bCpu) return bCpu - aCpu;
+    const byName = a.name.localeCompare(b.name);
+    if (byName !== 0) return byName;
+    return a.id.localeCompare(b.id);
+  });
+  return ranked[0] ?? null;
+};
+
 /**
  * Pure placement resolution (`docs/adr/0030-local-compute-mend-node.md`):
  * session override > device/account default > server.
@@ -95,13 +146,70 @@ export const resolvePlacementFromState = (
   if (!input.pairedNodesSupported) {
     const reason =
       input.unsupportedReason ?? "Paired nodes are not enabled on this Mend deployment.";
-    if (effective.fallbackToServer) {
+    if (effective.fallbackToServer === true) {
       return {
         ok: true,
         placement: { kind: "server", fallbackNote: `${reason} Running on server instead.` },
       };
     }
     return { ok: false, message: reason };
+  }
+  if (effective.kind === "local") {
+    const activeNodes = input.nodes.filter((entry) => entry.revokedAt === null);
+    const onlineNodes = activeNodes.filter((entry) => entry.status === "online");
+    const chosen = selectBestOnlineNode(activeNodes, {
+      preferredNodeId: effective.preferredNodeId,
+      runtime: effective.runtime,
+    });
+    if (chosen !== null) {
+      const runtime = chooseRuntime(chosen, effective.runtime);
+      if (!runtime.ok) return runtime;
+      return {
+        ok: true,
+        placement: {
+          kind: "node",
+          node: {
+            nodeId: chosen.id,
+            name: chosen.name,
+            runtime: runtime.runtime,
+          },
+        },
+      };
+    }
+    // Runtime capability mismatch on online hardware fails closed even when fallback is on,
+    // matching ADR 0030's rule that an explicit `host-vm` request never silently downgrades.
+    if (onlineNodes.length > 0 && effective.runtime !== undefined) {
+      return {
+        ok: false,
+        message: `None of your online paired computers advertise the ${effective.runtime} runtime. Choose Auto runtime or Server (cloud) for this session.`,
+      };
+    }
+    if (onlineNodes.length > 0) {
+      return {
+        ok: false,
+        message:
+          "None of your online paired computers have an available container or VM runtime. Check `mend node status` or choose Server (cloud) for this session.",
+      };
+    }
+    if (effective.fallbackToServer === true) {
+      return {
+        ok: true,
+        placement: {
+          kind: "server",
+          fallbackNote:
+            activeNodes.length === 0
+              ? "No paired computer is connected · running on server instead."
+              : "All paired computers are offline · running on server instead.",
+        },
+      };
+    }
+    return {
+      ok: false,
+      message:
+        activeNodes.length === 0
+          ? "No paired computer is connected. Pair one in Settings → Compute (`mend node pair`), or choose Server (cloud) for this session."
+          : "None of your paired computers are online. Start `mend node up` on one of them, or choose Server (cloud) for this session.",
+    };
   }
   const node = input.nodes.find(
     (entry) => entry.id === effective.nodeId && entry.revokedAt === null,

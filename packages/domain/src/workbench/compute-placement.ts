@@ -97,15 +97,25 @@ export class CloseComputeNodeTunnelResult extends Schema.Class<CloseComputeNodeT
 
 /**
  * Where a session's workspace runs (ADR 0030):
- * - `server`: the Mend server's default compute.
+ * - `server`: the Mend server's default (cloud) compute.
+ * - `local`: the owner's own paired hardware — prefers `preferredNodeId` when online, otherwise
+ *   picks the best available online paired computer. `fallbackToServer` defaults to `false` so
+ *   cloud/server sessions stay an explicit opt-in unless the owner turns fallback on.
  * - `node`: a specific personal paired compute node (`nodeId`), optionally pinning `docker` or
  *   `host-vm`, with `fallbackToServer` controlling whether an offline node falls back to the
- *   server (`true`, the default for device/account preferences) or fails closed (`false`, e.g.
- *   an explicit `--on <node>` request).
+ *   server (`true`, the legacy default) or fails closed (`false`, e.g. `--on <node>`).
  */
 export const ComputePlacementTarget = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("server"),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("local"),
+    preferredNodeId: Schema.optionalKey(
+      Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed()),
+    ),
+    runtime: Schema.optionalKey(ComputeNodeRuntime),
+    fallbackToServer: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     kind: Schema.Literal("node"),
@@ -115,6 +125,12 @@ export const ComputePlacementTarget = Schema.Union([
   }),
 ]);
 export type ComputePlacementTarget = typeof ComputePlacementTarget.Type;
+
+/** True when a placement target asks to run on the owner's paired hardware rather than the server. */
+export const isHardwarePlacementTarget = (
+  target: ComputePlacementTarget | null | undefined,
+): target is Extract<ComputePlacementTarget, { readonly kind: "local" | "node" }> =>
+  target?.kind === "local" || target?.kind === "node";
 
 /** Persisted default compute placement for an account or a specific paired device. */
 export class ComputePlacementPreference extends Schema.Class<ComputePlacementPreference>(
@@ -126,6 +142,12 @@ export class ComputePlacementPreference extends Schema.Class<ComputePlacementPre
 
 /** Default placement when neither the session, device nor user configured a paired node. */
 export const SERVER_COMPUTE_PLACEMENT: ComputePlacementTarget = { kind: "server" };
+
+/** Default local-hardware placement: use any online paired computer, cloud is active opt-in. */
+export const LOCAL_COMPUTE_PLACEMENT: ComputePlacementTarget = {
+  kind: "local",
+  fallbackToServer: false,
+};
 
 /**
  * Strict single-owner v1 guard (ADR 0030, Section 3.2):

@@ -1,7 +1,8 @@
-import type {
-  ComputeNode,
-  ComputeNodeRuntime,
-  ComputePlacementTarget,
+import {
+  isHardwarePlacementTarget,
+  type ComputeNode,
+  type ComputeNodeRuntime,
+  type ComputePlacementTarget,
 } from "@mend/domain/workbench";
 import { InlineAlert } from "@mend/ui/components/banner";
 import { CopyField } from "@mend/ui/components/copy-field";
@@ -36,6 +37,7 @@ import { SettingsPage } from "./settings-page.tsx";
 
 const CONTROL = "max-lg:h-11 max-lg:text-base";
 const SERVER_VALUE = "__server__";
+const ANY_HARDWARE_VALUE = "__any_hardware__";
 const ACCOUNT_DEFAULT_VALUE = "__account__";
 
 /**
@@ -529,15 +531,15 @@ function RevokeComputerDialog({
   );
 }
 
-function targetFromForm(
+function hardwareTargetFromForm(
   selectedValue: string,
   runtime: ComputeNodeRuntime | "auto",
   fallbackToServer: boolean,
 ): ComputePlacementTarget {
   if (selectedValue === SERVER_VALUE) return { kind: "server" };
   return {
-    kind: "node",
-    nodeId: selectedValue,
+    kind: "local",
+    ...(selectedValue === ANY_HARDWARE_VALUE ? {} : { preferredNodeId: selectedValue }),
     ...(runtime === "auto" ? {} : { runtime }),
     fallbackToServer,
   };
@@ -579,24 +581,38 @@ function DefaultPlacementSection({
   const currentAccount = accountDraft ?? savedAccount;
   const currentDevice = deviceDraft === null ? savedDevice : deviceDraft.target;
 
-  const accountTarget = currentAccount.kind === "node" ? currentAccount.nodeId : SERVER_VALUE;
+  const hardwareByDefault = isHardwarePlacementTarget(currentAccount);
+  const accountNodeValue =
+    currentAccount.kind === "node"
+      ? currentAccount.nodeId
+      : currentAccount.kind === "local"
+        ? (currentAccount.preferredNodeId ?? ANY_HARDWARE_VALUE)
+        : ANY_HARDWARE_VALUE;
   const accountRuntime: ComputeNodeRuntime | "auto" =
-    currentAccount.kind === "node" && currentAccount.runtime !== undefined
+    isHardwarePlacementTarget(currentAccount) && currentAccount.runtime !== undefined
       ? currentAccount.runtime
       : "auto";
   const accountFallback =
-    currentAccount.kind === "node" ? (currentAccount.fallbackToServer ?? true) : true;
+    currentAccount.kind === "local"
+      ? (currentAccount.fallbackToServer ?? false)
+      : currentAccount.kind === "node"
+        ? (currentAccount.fallbackToServer ?? true)
+        : false;
 
   const deviceTarget =
     currentDevice === null
       ? ACCOUNT_DEFAULT_VALUE
-      : currentDevice.kind === "node"
-        ? currentDevice.nodeId
-        : SERVER_VALUE;
+      : currentDevice.kind === "server"
+        ? SERVER_VALUE
+        : currentDevice.kind === "local"
+          ? (currentDevice.preferredNodeId ?? ANY_HARDWARE_VALUE)
+          : currentDevice.nodeId;
   const deviceFallback =
-    currentDevice !== null && currentDevice.kind === "node"
-      ? (currentDevice.fallbackToServer ?? true)
-      : true;
+    currentDevice !== null && currentDevice.kind === "local"
+      ? (currentDevice.fallbackToServer ?? false)
+      : currentDevice !== null && currentDevice.kind === "node"
+        ? (currentDevice.fallbackToServer ?? true)
+        : false;
 
   const placementFilter = trpc.nodes.getPlacement.queryFilter(
     deviceId === null ? {} : { deviceId },
@@ -643,13 +659,18 @@ function DefaultPlacementSection({
   const deviceSelectId = useId();
 
   const selectedAccountNode =
-    accountTarget === SERVER_VALUE ? undefined : active.find((n) => n.id === accountTarget);
-  const advertisedRuntimes = selectedAccountNode?.capabilities?.runtimes ?? [];
+    accountNodeValue === ANY_HARDWARE_VALUE
+      ? undefined
+      : active.find((n) => n.id === accountNodeValue);
+  const advertisedRuntimes =
+    selectedAccountNode !== undefined
+      ? (selectedAccountNode.capabilities?.runtimes ?? [])
+      : [...new Set(active.flatMap((n) => n.capabilities?.runtimes ?? []))];
 
   return (
     <SettingSection
       title="Default compute placement"
-      description="Choose where new sessions start unless you pick another place in the composer."
+      description="Choose whether new sessions run on your own hardware or on the Mend server unless you pick another place in the composer."
     >
       {isPending ? (
         <p
@@ -674,47 +695,78 @@ function DefaultPlacementSection({
       ) : (
         <>
           <SettingRow
-            label="Account default"
-            labelFor={accountSelectId}
-            layout="stack"
-            description="Used on every device unless that device sets its own override."
+            label="Run sessions on my hardware by default"
+            description="New sessions start on your paired computers. Choose Server (cloud) in the composer whenever you want a cloud session."
             note={
               saveAccount.isError ? (
                 <p role="alert" className="text-destructive">
                   Mend didn't save this. {requestFailure(saveAccount.error)}
                 </p>
+              ) : hardwareByDefault && active.length === 0 ? (
+                <p className="text-muted-foreground">
+                  No paired computer yet. Pair one above, or choose Server (cloud) per session in
+                  the composer.
+                </p>
               ) : null
             }
             control={
-              <div className="flex items-center gap-2 max-lg:w-full max-lg:flex-col">
-                <NativeSelect
-                  id={accountSelectId}
-                  value={accountTarget}
-                  className={`min-w-48 max-lg:w-full ${CONTROL}`}
-                  onChange={(event) => {
-                    setAccountDraft(targetFromForm(event.target.value, "auto", accountFallback));
-                  }}
-                >
-                  <NativeSelectOption value={SERVER_VALUE}>Server</NativeSelectOption>
-                  {active.map((node) => (
-                    <NativeSelectOption key={node.id} value={node.id}>
-                      {node.name} ({nodeStatusLabel(node.status).toLowerCase()})
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-                <Button
-                  size={phone ? "touch" : "default"}
-                  className="max-lg:w-full"
-                  disabled={!accountDirty || saveAccount.isPending}
-                  onClick={() => saveAccount.mutate({ target: nextAccount, deviceId: null })}
-                >
-                  {saveAccount.isPending ? "Saving…" : "Save default"}
-                </Button>
-              </div>
+              <Switch
+                aria-label="Run sessions on my hardware by default"
+                checked={hardwareByDefault}
+                disabled={saveAccount.isPending}
+                onCheckedChange={(checked) => {
+                  const target: ComputePlacementTarget = checked
+                    ? { kind: "local", fallbackToServer: false }
+                    : { kind: "server" };
+                  setAccountDraft(target);
+                  saveAccount.mutate({ target, deviceId: null });
+                }}
+              />
             }
           />
-          {accountTarget !== SERVER_VALUE ? (
+          {hardwareByDefault ? (
             <>
+              <SettingRow
+                label="Preferred computer"
+                labelFor={accountSelectId}
+                layout="stack"
+                description="Leave on Any online computer to pick from your online paired computers automatically."
+                control={
+                  <div className="flex items-center gap-2 max-lg:w-full max-lg:flex-col">
+                    <NativeSelect
+                      id={accountSelectId}
+                      value={accountNodeValue}
+                      className={`min-w-48 max-lg:w-full ${CONTROL}`}
+                      onChange={(event) => {
+                        setAccountDraft(
+                          hardwareTargetFromForm(
+                            event.target.value,
+                            accountRuntime,
+                            accountFallback,
+                          ),
+                        );
+                      }}
+                    >
+                      <NativeSelectOption value={ANY_HARDWARE_VALUE}>
+                        Any online computer
+                      </NativeSelectOption>
+                      {active.map((node) => (
+                        <NativeSelectOption key={node.id} value={node.id}>
+                          {node.name} ({nodeStatusLabel(node.status).toLowerCase()})
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                    <Button
+                      size={phone ? "touch" : "default"}
+                      className="max-lg:w-full"
+                      disabled={!accountDirty || saveAccount.isPending}
+                      onClick={() => saveAccount.mutate({ target: nextAccount, deviceId: null })}
+                    >
+                      {saveAccount.isPending ? "Saving…" : "Save default"}
+                    </Button>
+                  </div>
+                }
+              />
               <SettingRow
                 label="Runtime on paired computer"
                 labelFor={runtimeSelectId}
@@ -728,7 +780,9 @@ function DefaultPlacementSection({
                     onChange={(event) => {
                       const val = event.target.value;
                       if (val === "auto" || val === "docker" || val === "host-vm") {
-                        setAccountDraft(targetFromForm(accountTarget, val, accountFallback));
+                        setAccountDraft(
+                          hardwareTargetFromForm(accountNodeValue, val, accountFallback),
+                        );
                       }
                     }}
                   >
@@ -742,13 +796,15 @@ function DefaultPlacementSection({
               />
               <SettingRow
                 label="Fall back to server when offline"
-                description="Start on the Mend server if this computer is offline instead of refusing the launch."
+                description="Start on the Mend server if none of your paired computers are online. Keep this off to opt into cloud sessions explicitly."
                 control={
                   <Switch
                     aria-label="Fall back to server when offline"
                     checked={accountFallback}
                     onCheckedChange={(checked) =>
-                      setAccountDraft(targetFromForm(accountTarget, accountRuntime, checked))
+                      setAccountDraft(
+                        hardwareTargetFromForm(accountNodeValue, accountRuntime, checked),
+                      )
                     }
                   />
                 }
@@ -788,19 +844,22 @@ function DefaultPlacementSection({
                         target:
                           val === ACCOUNT_DEFAULT_VALUE
                             ? null
-                            : targetFromForm(val, "auto", deviceFallback),
+                            : hardwareTargetFromForm(val, "auto", deviceFallback),
                       });
                     }}
                   >
                     <NativeSelectOption value={ACCOUNT_DEFAULT_VALUE}>
                       Use account default
                     </NativeSelectOption>
-                    <NativeSelectOption value={SERVER_VALUE}>Server</NativeSelectOption>
+                    <NativeSelectOption value={ANY_HARDWARE_VALUE}>
+                      My hardware (any online)
+                    </NativeSelectOption>
                     {active.map((node) => (
                       <NativeSelectOption key={node.id} value={node.id}>
                         {node.name} ({nodeStatusLabel(node.status).toLowerCase()})
                       </NativeSelectOption>
                     ))}
+                    <NativeSelectOption value={SERVER_VALUE}>Server (cloud)</NativeSelectOption>
                   </NativeSelect>
                   <Button
                     variant="outline"
@@ -830,13 +889,15 @@ function DefaultPlacementSection({
           deviceTarget !== SERVER_VALUE ? (
             <SettingRow
               label="Fall back to server for this browser"
-              description="Start on the Mend server if this computer is offline when launching from this browser."
+              description="Start on the Mend server if your paired computers are offline when launching from this browser."
               control={
                 <Switch
                   aria-label="Fall back to server for this browser"
                   checked={deviceFallback}
                   onCheckedChange={(checked) =>
-                    setDeviceDraft({ target: targetFromForm(deviceTarget, "auto", checked) })
+                    setDeviceDraft({
+                      target: hardwareTargetFromForm(deviceTarget, "auto", checked),
+                    })
                   }
                 />
               }
