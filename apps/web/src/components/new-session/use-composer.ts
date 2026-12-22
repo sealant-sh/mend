@@ -182,6 +182,8 @@ export function useComposer(place?: ComposerPlace): Composer {
   );
   const allComputeNodes = nodesRead.isPending || nodesRead.isError ? [] : nodesRead.data;
   const computeNodes = activeComputeNodes(allComputeNodes);
+  const accountPlacement =
+    placementRead.isPending || placementRead.isError ? null : placementRead.data.account;
   const effectivePlacement =
     placementRead.isPending || placementRead.isError ? null : placementRead.data.effective;
   const browserDevicePlacement =
@@ -195,6 +197,8 @@ export function useComposer(place?: ComposerPlace): Composer {
   const showComputePicker =
     computeNodes.length > 0 ||
     isHardwarePlacementTarget(effectivePlacement?.target) ||
+    isHardwarePlacementTarget(accountPlacement?.target) ||
+    browserDevicePlacement !== null ||
     placementOverride !== null;
 
   // The clone this browser started, while it runs and its project isn't listed yet.

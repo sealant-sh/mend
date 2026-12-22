@@ -14,7 +14,9 @@ import { LaunchRefusedError } from "../refusals.ts";
 import { resolvePlacementFromState, type ResolvedComputePlacement } from "./resolve.ts";
 
 export interface ResolveLaunchPlacementInput {
-  readonly session: Session;
+  readonly session: Pick<Session, "ownerUserId" | "requestedPlacement"> & {
+    readonly id?: Session["id"];
+  };
   readonly organizationId: OrganizationId;
   readonly launcherUserId: string;
   readonly deviceId?: string | null;
@@ -124,7 +126,7 @@ export class ComputePlacement extends Context.Service<ComputePlacement, ComputeP
             "compute placement: paired node list failed · falling back to server",
           ).pipe(
             Effect.annotateLogs({
-              sessionId: session.id,
+              sessionId: session.id ?? "pre-create",
               organizationId,
               nodeId:
                 effective.kind === "node" ? effective.nodeId : (effective.preferredNodeId ?? "any"),

@@ -430,7 +430,7 @@ function DesktopComposer({ composer }: { readonly composer: Composer }) {
                           render={
                             <PromptInputModel
                               aria-label={`Compute: ${composer.computeLabel}`}
-                              className="min-w-0 max-w-44 shrink"
+                              className="min-w-0 max-w-52 shrink"
                             >
                               <LaptopIcon
                                 aria-hidden

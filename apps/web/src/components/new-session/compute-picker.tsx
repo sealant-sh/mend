@@ -110,9 +110,7 @@ export function ComputeChoices({
         <CloudIcon aria-hidden className="text-muted-foreground" />
         <div className="min-w-0 flex-1">
           <p className="truncate font-medium">Server (cloud)</p>
-          <p className="truncate text-meta text-muted-foreground">
-            Run as a cloud session on the Mend server
-          </p>
+          <p className="truncate text-meta text-muted-foreground">Run on the Mend server</p>
         </div>
         {selected !== null && selected.kind === "server" ? (
           <CheckIcon aria-hidden className="text-foreground" />
