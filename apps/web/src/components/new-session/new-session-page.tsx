@@ -424,13 +424,13 @@ function DesktopComposer({ composer }: { readonly composer: Composer }) {
                         </PopoverContent>
                       </Popover>
                     )}
-                    {composer.computeNodes.length === 0 ? null : (
+                    {!composer.showComputePicker ? null : (
                       <Popover open={open === "compute"} onOpenChange={toggle("compute")}>
                         <PopoverTrigger
                           render={
                             <PromptInputModel
                               aria-label={`Compute: ${composer.computeLabel}`}
-                              className="min-w-0 max-w-44 shrink"
+                              className="min-w-0 max-w-52 shrink"
                             >
                               <LaptopIcon
                                 aria-hidden
@@ -643,7 +643,7 @@ function PhoneComposer({ composer }: { readonly composer: Composer }) {
               disabled={project === undefined}
               onOpen={() => setOpen("worktree")}
             />
-            {composer.computeNodes.length === 0 ? null : (
+            {!composer.showComputePicker ? null : (
               <PhoneRow
                 icon={<LaptopIcon aria-hidden />}
                 label="Compute"

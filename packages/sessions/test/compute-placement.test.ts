@@ -226,6 +226,94 @@ describe("resolvePlacementFromState", () => {
     });
     expect(out.ok).toBe(false);
   });
+
+  it("local placement picks the preferred online node, falls across other online nodes, and refuses cloud by default when all are offline", () => {
+    const pc = makeNode({ id: "node-pc", name: "desktop-pc", status: "online" });
+    const laptop = makeNode({
+      id: "node-mbp",
+      name: "macbook",
+      status: "online",
+      capabilities: new ComputeNodeCapabilities({
+        os: "darwin",
+        arch: "arm64",
+        runtimes: ["docker"],
+        cpuCount: 10,
+        memoryBytes: 32 * 1024 * 1024 * 1024,
+        diskFreeBytes: 500 * 1024 * 1024 * 1024,
+        cachedImageDigests: [],
+        nodeAgentVersion: "0.40.0",
+      }),
+    });
+
+    // Honors preferredNodeId when online (even if another node has host-vm)
+    expect(
+      resolvePlacementFromState({
+        sessionTarget: null,
+        preferenceTarget: { kind: "local", preferredNodeId: "node-mbp" },
+        nodes: [pc, laptop],
+        ownerIsActiveMember: true,
+        pairedNodesSupported: true,
+      }),
+    ).toEqual({
+      ok: true,
+      placement: { kind: "node", node: { nodeId: "node-mbp", name: "macbook", runtime: "docker" } },
+    });
+
+    // When preferredNodeId is offline, picks another online paired computer instead of failing or spilling to cloud
+    expect(
+      resolvePlacementFromState({
+        sessionTarget: null,
+        preferenceTarget: { kind: "local", preferredNodeId: "node-mbp" },
+        nodes: [
+          pc,
+          makeNode({ id: "node-mbp", name: "macbook", status: "offline", connected: false }),
+        ],
+        ownerIsActiveMember: true,
+        pairedNodesSupported: true,
+      }),
+    ).toEqual({
+      ok: true,
+      placement: {
+        kind: "node",
+        node: { nodeId: "node-pc", name: "desktop-pc", runtime: "host-vm" },
+      },
+    });
+
+    // When all paired computers are offline and fallbackToServer is omitted/false, refuses cloud
+    const offline = resolvePlacementFromState({
+      sessionTarget: null,
+      preferenceTarget: { kind: "local" },
+      nodes: [makeNode({ id: "node-pc", status: "offline", connected: false })],
+      ownerIsActiveMember: true,
+      pairedNodesSupported: true,
+    });
+    expect(offline.ok).toBe(false);
+    if (!offline.ok) expect(offline.message).toContain("None of your paired computers are online");
+
+    // Explicit opt-in to Server (cloud) on a session overrides local-by-default preference
+    expect(
+      resolvePlacementFromState({
+        sessionTarget: { kind: "server" },
+        preferenceTarget: { kind: "local" },
+        nodes: [pc],
+        ownerIsActiveMember: true,
+        pairedNodesSupported: true,
+      }),
+    ).toEqual({ ok: true, placement: { kind: "server", fallbackNote: null } });
+
+    // Explicit fallbackToServer: true falls back to server with a note when all computers are offline
+    const fallback = resolvePlacementFromState({
+      sessionTarget: null,
+      preferenceTarget: { kind: "local", fallbackToServer: true },
+      nodes: [makeNode({ id: "node-pc", status: "offline", connected: false })],
+      ownerIsActiveMember: true,
+      pairedNodesSupported: true,
+    });
+    expect(fallback.ok).toBe(true);
+    if (fallback.ok && fallback.placement.kind === "server") {
+      expect(fallback.placement.fallbackNote).toContain("All paired computers are offline");
+    }
+  });
 });
 
 describe("single-owner personal node rules and access policy admission", () => {

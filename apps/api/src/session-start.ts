@@ -25,7 +25,7 @@ import {
   SessionExecutorsRepo,
   SessionLifecycleRepo,
 } from "@mend/db";
-import type { ProjectId } from "@mend/domain";
+import type { OrganizationId, ProjectId } from "@mend/domain";
 import { capturedServices } from "@mend/domain/captured-services";
 import {
   composeLaunchArgv,
@@ -46,6 +46,7 @@ import {
 } from "@mend/domain/workbench";
 import { JobRunner } from "@mend/jobs";
 import {
+  ComputePlacement,
   Expected,
   NoLiveAgent,
   Restart,
@@ -210,6 +211,7 @@ const make: Effect.Effect<
   | SessionsRepo
 > = Effect.gen(function* () {
   const access = yield* ProjectAccess;
+  const computePlacement = yield* ComputePlacement;
   const sessionCreateActions = yield* SessionCreateActions;
   const launchActions = yield* LaunchActions;
   const { detach } = yield* LaunchActions;
@@ -252,6 +254,29 @@ const make: Effect.Effect<
     return (yield* conversationTurns.listTurns(session.id).pipe(Effect.orDie)).length === 0;
   });
 
+  const checkPlacement = Effect.fnUntraced(function* (
+    actor: Actor,
+    organizationId: OrganizationId,
+    placement: ComputePlacementTarget | null | undefined,
+  ) {
+    yield* computePlacement
+      .resolveForLaunch({
+        session: { ownerUserId: actor.userId, requestedPlacement: placement ?? null },
+        organizationId,
+        launcherUserId: actor.userId,
+        deviceId:
+          "credential" in actor && actor.credential !== null
+            ? (deviceIdOf(actor.credential) ?? null)
+            : null,
+      })
+      .pipe(
+        Effect.asVoid,
+        Effect.catchTag("LaunchRefusedError", (error) =>
+          Effect.fail(new StoreFailure({ message: error.message })),
+        ),
+      );
+  });
+
   const createAs = Effect.fn("SessionStart.createAs")(function* (
     actor: Actor,
     projectId: ProjectId,
@@ -278,6 +303,7 @@ const make: Effect.Effect<
     yield* refuseStartWhileRemoving({ projectId, worktreeId: null }).pipe(
       Effect.provideService(RemovalFencesRepo, fences),
     );
+    yield* checkPlacement(actor, project.organizationId, input.placement);
     // Ownership is stamped at provision: launches apply the OWNER's dotfiles.
     return yield* sessionCreateActions
       .provision({
@@ -333,6 +359,14 @@ const make: Effect.Effect<
       projectId: worktree.projectId,
       worktreeId: worktree.id,
     }).pipe(Effect.provideService(RemovalFencesRepo, fences));
+    const project = yield* projects
+      .byId(worktree.projectId)
+      .pipe(
+        Effect.catchTag("ProjectNotFoundError", (error) =>
+          Effect.fail(new WorktreeNotFound({ id: error.projectId })),
+        ),
+      );
+    yield* checkPlacement(actor, project.organizationId, input.placement);
     return yield* sessionCreateActions
       .provisionSessionIn(worktree.id, {
         harness: input.harness,
@@ -706,6 +740,7 @@ export class SessionStart extends Context.Service<
 
 /** What `SessionStart` reads: the services the root provides it, once for every caller. */
 type SessionStartRequirements =
+  | ComputePlacement
   | ConversationTurnsRepo
   | ConversationAdmissionsRepo
   | Budgets

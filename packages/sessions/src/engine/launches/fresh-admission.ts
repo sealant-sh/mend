@@ -9,6 +9,7 @@ import {
 } from "@mend/db";
 import { SessionId, workspaceOnThisServersDocker } from "@mend/domain";
 import {
+  isHardwarePlacementTarget,
   isWorkspaceWakeLaunch,
   hostUserNamespacesRefusal,
   captureStatusLine,
@@ -183,7 +184,7 @@ export class FreshLaunchAdmissions extends Context.Service<
       const launcherUserId = plan.protocolAuthor ?? session.ownerUserId;
       const resolvedPlacement: ResolvedComputePlacement =
         launcherUserId === null
-          ? session.requestedPlacement?.kind === "node"
+          ? isHardwarePlacementTarget(session.requestedPlacement)
             ? yield* settleOnFailure(
                 Effect.fail(
                   new LaunchRefusedError({

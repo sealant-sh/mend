@@ -75,6 +75,7 @@ import {
 } from "@mend/db";
 import { SessionId, type SealantRunId, type SealantWorkspaceId } from "@mend/domain";
 import {
+  isHardwarePlacementTarget,
   type ServiceStartCause,
   type Worktree,
   type Project,
@@ -139,7 +140,7 @@ import { HotPoolReconciles } from "./hot-pool/hot-pool-reconciles.ts";
 import { HotSessionClaims } from "./hot-pool/hot-session-claims.ts";
 import { LaunchSupervision } from "./launches/supervision.ts";
 import { memoizedLayer } from "./memoized-layer.ts";
-import { type ComputePlacement } from "./placement/index.ts";
+import { ComputePlacement } from "./placement/index.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { PersonDeliveries } from "./provisioning/person-delivery.ts";
 import { refuseUnsupportedProject } from "./provisioning/session-repositories.ts";
@@ -255,6 +256,7 @@ export class SessionProvisioning extends Context.Service<
     | SessionsRepo
     | ProjectsRepo
     | SessionProcessesRepo
+    | ComputePlacement
   > = Effect.gen(function* () {
     const sealantWorkspaces = yield* SealantWorkspaces;
     const sessions = yield* SessionsRepo;
@@ -280,6 +282,7 @@ export class SessionProvisioning extends Context.Service<
     const { forkSupervision } = yield* LaunchSupervision;
     const { claimHotSession } = yield* HotSessionClaims;
     const { requestHotReconcile } = yield* HotPoolReconciles;
+    const computePlacement = yield* ComputePlacement;
 
     /**
      * Runs left `running` under sessions that settled, each settled with its session's outcome
@@ -439,11 +442,13 @@ export class SessionProvisioning extends Context.Service<
         readonly requestedPlacement?: ComputePlacementTarget | null;
       },
     ) {
-      if (
-        project.hotSessions > 0 &&
-        input.purpose !== "setup" &&
-        input.requestedPlacement?.kind !== "node"
-      ) {
+      const wantsHardware =
+        isHardwarePlacementTarget(input.requestedPlacement) ||
+        (input.requestedPlacement == null &&
+          input.ownerUserId !== null &&
+          computePlacement.prefersHardware !== undefined &&
+          (yield* computePlacement.prefersHardware(input.ownerUserId)));
+      if (project.hotSessions > 0 && input.purpose !== "setup" && !wantsHardware) {
         const claimed = yield* claimHotSession(project, worktree, input).pipe(
           Effect.catch((error) =>
             Effect.logWarning("session engine: hot claim failed — cold provision").pipe(
@@ -612,6 +617,7 @@ export class SessionProvisioning extends Context.Service<
     | SessionsRepo
     | ProjectsRepo
     | SessionProcessesRepo
+    | ComputePlacement
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionProvisioning,

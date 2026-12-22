@@ -43,6 +43,8 @@ import {
 } from "@mend/domain/workbench";
 import { JobRunner } from "@mend/jobs";
 import {
+  ComputePlacement,
+  LaunchRefusedError,
   SessionAgentLiveError,
   SessionLaunchSetupError,
   SessionMovedOnError,
@@ -172,6 +174,7 @@ const startWorld = (
     readonly provisionFailure?: GitError;
     readonly launchEntered?: Deferred.Deferred<void>;
     readonly launchFinished?: Deferred.Deferred<void>;
+    readonly placement?: Layer.Layer<ComputePlacement>;
   } = {},
 ) => {
   const effects: Array<string> = [];
@@ -213,6 +216,7 @@ const startWorld = (
             ),
         }),
         Layer.succeed(Budgets, budgets),
+        options.placement ?? ComputePlacement.layerServerOnly,
         Layer.mergeAll(
           Layer.mock(SessionListsRepo, {
             listUnsettledForOwner: (userId) =>
@@ -1372,5 +1376,42 @@ describe("setup sessions", () => {
       }).pipe(Effect.provide(world.layer)),
     );
     expect(world.effects).toContain(`engine.launch:${SESSION}:claude --resume`);
+  });
+
+  it("refuses createAs before provisioning a worktree when compute placement fails closed", async () => {
+    const world = startWorld({
+      placement: Layer.succeed(ComputePlacement, {
+        resolveForLaunch: () =>
+          Effect.fail(
+            new LaunchRefusedError({
+              reason: "compute-placement",
+              message:
+                "No paired computer is connected. Pair one in Settings → Compute (`mend node pair`), or choose Server (cloud) for this session.",
+            }),
+          ),
+        prefersHardware: () => Effect.succeed(true),
+      }),
+    });
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const start = yield* SessionStart;
+        return yield* start.createAs({ userId: "alice", credential: null }, PROJECT, {
+          harness: "codex",
+          label: null,
+          name: null,
+          base: null,
+          origin: "mend",
+        });
+      }).pipe(Effect.result, Effect.provide(world.layer)),
+    );
+    expect(result._tag).toBe("Failure");
+    if (result._tag === "Failure") {
+      expect(result.failure._tag).toBe("StoreFailure");
+      if (result.failure._tag === "StoreFailure") {
+        expect(result.failure.message).toContain("No paired computer is connected");
+        expect(result.failure.message).toContain("Server (cloud)");
+      }
+    }
+    expect(world.provisions).toHaveLength(0);
   });
 });

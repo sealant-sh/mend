@@ -1,10 +1,11 @@
-import type {
-  ComputeNode,
-  ComputePlacementTarget,
-  EffortLevel,
-  ModelPicker,
-  PermissionMode,
-  SpeedMode,
+import {
+  isHardwarePlacementTarget,
+  type ComputeNode,
+  type ComputePlacementTarget,
+  type EffortLevel,
+  type ModelPicker,
+  type PermissionMode,
+  type SpeedMode,
 } from "@mend/domain/workbench";
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -106,8 +107,10 @@ export interface Composer {
   readonly setLand: (land: boolean) => void;
   readonly target: WorktreeTarget;
   readonly pickTarget: (target: WorktreeTarget) => void;
-  /** Active (non-revoked) paired computers for this user; empty hides the compute picker. */
+  /** Active (non-revoked) paired computers for this user. */
   readonly computeNodes: ReadonlyArray<ComputeNode>;
+  /** True when the compute picker should appear in the composer (paired computers or local-by-default). */
+  readonly showComputePicker: boolean;
   /** Label for the default compute option (e.g. "Default (Server)" or "Default (Workstation)"). */
   readonly computeDefaultLabel: string;
   /** Label shown on the compute picker trigger. */
@@ -179,6 +182,8 @@ export function useComposer(place?: ComposerPlace): Composer {
   );
   const allComputeNodes = nodesRead.isPending || nodesRead.isError ? [] : nodesRead.data;
   const computeNodes = activeComputeNodes(allComputeNodes);
+  const accountPlacement =
+    placementRead.isPending || placementRead.isError ? null : placementRead.data.account;
   const effectivePlacement =
     placementRead.isPending || placementRead.isError ? null : placementRead.data.effective;
   const browserDevicePlacement =
@@ -189,6 +194,12 @@ export function useComposer(place?: ComposerPlace): Composer {
     placementOverride === null
       ? computeDefaultLabel
       : placementTargetLabel(placementOverride, allComputeNodes);
+  const showComputePicker =
+    computeNodes.length > 0 ||
+    isHardwarePlacementTarget(effectivePlacement?.target) ||
+    isHardwarePlacementTarget(accountPlacement?.target) ||
+    browserDevicePlacement !== null ||
+    placementOverride !== null;
 
   // The clone this browser started, while it runs and its project isn't listed yet.
   const viewer = useSuspenseQuery(signedInOptions(trpc)).data;
@@ -354,6 +365,7 @@ export function useComposer(place?: ComposerPlace): Composer {
     target,
     pickTarget: (value) => setTargetFor({ key: projectId, value }),
     computeNodes,
+    showComputePicker,
     computeDefaultLabel,
     computeLabel,
     placementOverride,

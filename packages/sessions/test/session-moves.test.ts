@@ -405,11 +405,12 @@ const makeMovesHarness = (opts: HarnessOptions = {}) => {
             if (req.kind === "server") {
               return Effect.succeed({ kind: "server" as const, fallbackNote: null });
             }
+            const nodeId = req.kind === "node" ? req.nodeId : (req.preferredNodeId ?? "node_pc_1");
             return Effect.succeed({
               kind: "node" as const,
               node: {
-                nodeId: req.nodeId,
-                name: req.nodeId === "node_pc_2" ? "workstation" : "yiannis-pc",
+                nodeId,
+                name: nodeId === "node_pc_2" ? "workstation" : "yiannis-pc",
                 runtime: req.runtime ?? "docker",
               },
             });
