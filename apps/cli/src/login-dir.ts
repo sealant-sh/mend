@@ -13,3 +13,37 @@ export const throwawayLoginDir = (parent: string, prefix: string): string => {
   fs.chmodSync(dir, 0o700);
   return dir;
 };
+
+/**
+ * What a provider's login process inherits: enough to run and open a browser, and none of the
+ * credentials in this shell (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`).
+ */
+const LAUNCH_KEYS = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "LANG",
+  "LC_ALL",
+  "TERM",
+  "BROWSER",
+  "DISPLAY",
+  "WAYLAND_DISPLAY",
+  "XDG_RUNTIME_DIR",
+  "DBUS_SESSION_BUS_ADDRESS",
+  "SystemRoot",
+];
+
+export const providerLaunchEnv = (
+  environment: Readonly<Record<string, string | undefined>>,
+): Record<string, string> => {
+  const env: Record<string, string> = {};
+  for (const key of LAUNCH_KEYS) {
+    const value = environment[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+};

@@ -9,6 +9,10 @@ person's laptop — and to sending only the Claude credential, never the third-p
 beside it. It closes the over-share this work found, states who refreshes what, and names the two
 platform halves it cannot do alone.
 
+Amended 2026-12-23: the dedicated grant is now a `claude setup-token` token, which never refreshes
+([ADR 0008](0008-one-refresher-for-provider-logins.md), decision log). `mend connect claude` no
+longer logs Claude in against a directory of Mend's own.
+
 Amended 2026-10-25 by [ADR 0018](0018-api-key-logins-and-organization-keys.md): an API key is a
 login a person chooses beside the grant, not only the fallback the open questions name.
 

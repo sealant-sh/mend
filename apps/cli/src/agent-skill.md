@@ -118,9 +118,10 @@ mend connect claude --timeout 10m --json
 ```
 
 Choose the requested provider, for example `mend connect codex --timeout 10m --json`. Show its
-authorize event and let the person sign in once. The provider CLI stores its credential privately
-and Mend imports it without printing it. For pi, connect Codex and use `mend connect pi --json` to
-save the local pi profile; follow the reported fix if no profile exists.
+authorize event and let the person sign in once. The provider CLI hands Mend its credential
+privately (for Claude, the token `claude setup-token` makes) and Mend imports it without printing
+it. For pi, connect Codex and use `mend connect pi --json` to save the local pi profile; follow the
+reported fix if no profile exists.
 
 If the person explicitly chooses an API key and gives its file location, pipe it directly without
 reading or printing it:

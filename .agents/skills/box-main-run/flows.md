@@ -2356,6 +2356,27 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   account on a Linux desktop so the checker's agent login stays untouched.
 - **Areas:** `apps/cli/src/antigravity-grant.ts`
 
+### provider-accounts.claude-setup-token
+
+- **Map:** provider-accounts.md `accounts-list`
+- **Needs:** no session; no turn; CLI
+- **Do:** On a disposable account, run `M connect claude` and `M connect claude --json` with a test
+  setup-token helper (`MEND_CLAUDE_BIN`) standing in for `claude`, plus piping its output to
+  `M connect claude --from-stdin`. Run once where the helper prints a setup token and once where it
+  finishes without printing one. Check `M accounts` and leftover temporary login directories.
+- **See:** The sign-in link appears once and neither the pasted code nor the token is printed.
+  Claude reads connected in `M accounts`, the machine's own Claude login is unchanged, and no
+  temporary login directory remains. `--json` emits one `authorize` event followed by `done` without
+  exposing the token. When the helper prints no token, Mend reports
+  `claude setup-token finished without printing a token` with the `--from-stdin` hint and leaves the
+  existing connected account unchanged.
+- **Mode:** `agent`
+- **Box-only:** no
+- **Not on the box:** connects a Claude login, so run against a disposable account to avoid touching
+  the checker's Claude login (SLNT-1219).
+- **Areas:** `apps/cli/src/claude-setup-token.ts`, `apps/cli/src/claude-grant.ts`,
+  `packages/sessions/src/harness-seeds.ts`
+
 ### git-access.read
 
 - **Map:** git-access.md `mode-choice`, `mend-key`, `key-card`, `project-override`

@@ -154,9 +154,16 @@ account selects it.
 
 ## Decision log
 
-- **Setup tokens instead (rejected).** `claude setup-token` never refreshes, but it is an API-style
-  credential: some models and features are unavailable on it, and interactive use differs from
-  Claude Code's own login. Owner decision, 2026-10-01.
+- **Setup tokens instead (rejected, then adopted for Claude).** `claude setup-token` never
+  refreshes, but it is an API-style credential: some models and features are unavailable on it, and
+  interactive use differs from Claude Code's own login. Owner decision, 2026-10-01. Revisited
+  2026-12-23: on Claude Code 2.1.347 a setup token ran `opus`, `sonnet`, `claude-fable-5-2`,
+  `claude-opus-5-6` and `claude-sonnet-5-6` in protocol (`stream-json`) mode, and the terminal
+  reached its prompt on the token alone. `mend connect claude` now makes one, so a Claude login has
+  no refresh token for anyone to race over and needs no server refresher (owner decision,
+  2026-12-23). `--use-my-login` still sends this machine's own grant, which works until its access
+  token expires. What the token cannot do, Claude Code says itself: Remote Control and `claude.ai`
+  connectors need a full login.
 - **Codex external auth (kept as an option).** `codex app-server` can run on client-supplied tokens
   and ask the client for new ones on a 401 (`account/chatgptAuthTokens/refresh`); tested and
   working. It is behind Codex's experimental API flag, so the file-and-push path stays the default.

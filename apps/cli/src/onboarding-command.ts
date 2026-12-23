@@ -11,6 +11,7 @@ import {
 } from "@mend/domain/workbench";
 import { matchProjectByCwd, normalizeProjectName } from "@mend/local-git/project-match";
 
+import { claudeSecretOf } from "./claude-setup-token.ts";
 import { needsInput, readinessResult, type CommandResult } from "./command-result.ts";
 import type { ApiCall } from "./pair.ts";
 import { piAgentDir, scanPiProfile } from "./pi-profile.ts";
@@ -239,7 +240,7 @@ export const connectJson = async (
         "mend",
       ),
       timeoutMs: timeout,
-      personalSecret: readCredential(provider),
+      personalSecret: provider === "codex" ? readCredential("codex") : null,
     });
     if (grant.kind === "result") return grant.result;
     loginSecret = grant.secret;
@@ -264,7 +265,11 @@ export const connectJson = async (
       "No provider credential was supplied.",
       `Pipe the credential into mend connect ${provider} --from-stdin --json.`,
     );
-  const narrowed = narrowCredential(provider, secret);
+  // A pasted `claude setup-token` output travels as its token alone.
+  const narrowed = narrowCredential(
+    provider,
+    provider === "claude" && !apiKey ? claudeSecretOf(secret) : secret,
+  );
   const account = await api<Account>("POST", "/me/sealant/accounts", {
     provider,
     secret: narrowed.secret,

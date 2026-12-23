@@ -29,7 +29,6 @@ import {
   narrowCredential,
   parseDuration,
   repositoryCloneUrlIssue,
-  sameGrant,
   storedSecretNameRefusal,
   unchosenLoginSummary,
   validatePiProfile,
@@ -89,15 +88,14 @@ import {
 } from "./attach-watch.ts";
 import { resolveBackgroundSessions } from "./background-sessions.ts";
 import { boatCommand } from "./boat.ts";
+import { claudeCli, claudeGrantDir, forgetGrant, readGrant } from "./claude-grant.ts";
 import {
-  claudeCli,
-  claudeGrantDir,
-  forgetGrant,
-  grantStatus,
-  personalClaudeDir,
-  readGrant,
-  runClaudeLogin,
-} from "./claude-grant.ts";
+  claudeSecretOf,
+  runSetupToken,
+  SETUP_TOKEN_PREFIX,
+  type SetupTokenFailure,
+  type SetupTokenOutcome,
+} from "./claude-setup-token.ts";
 import { readClipboardImage } from "./clipboard.ts";
 import { codexCli, codexGrant, personalCodexHome } from "./codex-grant.ts";
 import {
@@ -154,7 +152,7 @@ import { useHttp1 } from "./http-client.ts";
 import { importT3Command } from "./import-t3.ts";
 import { type Download, landCommand, pickSession, pullCommand } from "./landing.ts";
 import { followStart, startingLineOf, type StartOutcome } from "./launch-follow.ts";
-import { throwawayLoginDir } from "./login-dir.ts";
+import { providerLaunchEnv, throwawayLoginDir } from "./login-dir.ts";
 import { loginJson } from "./login-json.ts";
 import { loginCommand } from "./login.ts";
 import { mcpServersCommand, promptHidden } from "./mcp-servers.ts";
@@ -176,6 +174,7 @@ import {
 import { type ApiCall, pairCommand, qrCommand, type T3GatewayDto } from "./pair.ts";
 import { piAgentDir, piProfileLines, scanPiProfile } from "./pi-profile.ts";
 import { parseProjectRetentionArgs } from "./project-retention.ts";
+import { providerAuthorizeUrl } from "./provider-login.ts";
 import { isTerminalGone, leaveRawMode } from "./raw-mode.ts";
 import { missingRecipeLine, type ServiceDeclarationsDto } from "./recipe-refusals.ts";
 import { resourceLoadUpload } from "./resource-load.ts";
@@ -3825,111 +3824,65 @@ const doctorBundle = (config: CliConfig, args: ReadonlyArray<string>) =>
 const minuteOrUnknown = (at: Date | null): string =>
   at === null ? "unknown" : at.toISOString().slice(0, 16);
 
-/**
- * Why a grant is unusable even though Claude calls it logged in, or null when it is fine. Claude
- * reports `loggedIn` from what it stored, so a cleared refresh token or one past its own expiry
- * still reads healthy (ADR 0005, states 3 and 4).
- */
-const staleGrantReason = (secret: string): string | null => {
-  const facts = claudeGrantFacts(secret);
-  if (facts === null) return null;
-  if (!facts.hasRefreshToken) return "signed out";
-  return facts.refreshExpiresAt !== null && facts.refreshExpiresAt.getTime() <= Date.now()
-    ? `expired ${facts.refreshExpiresAt.toISOString().slice(0, 10)}`
-    : null;
+/** Why `mend connect claude` has no token, and what to do instead. */
+const SETUP_TOKEN_FAILURES: Record<SetupTokenFailure, string> = {
+  "not-started":
+    "claude: could not run claude setup-token — install Claude Code, set MEND_CLAUDE_BIN, " +
+    "or pipe a token: claude setup-token | mend connect claude --from-stdin",
+  "no-token":
+    "claude: claude setup-token finished without printing a token — " +
+    "run it yourself and pipe it: claude setup-token | mend connect claude --from-stdin",
+  "needs-terminal": "claude: the sign-in did not complete",
+  exited: "claude: the sign-in did not complete",
+  interrupted: "claude: the sign-in did not complete",
+  timeout: "claude: the sign-in did not complete",
 };
 
 /**
- * A Claude login of Mend's own (ADR 0005), made fresh on every connect (ADR 0008): the browser
- * login runs against a throwaway directory, the grant is read, and the directory is deleted. The
- * server is the login's only refresher from then on, so a kept copy would soon hold a spent
- * refresh token, and sending it again would replace a good login with a dead one (alpha
- * 2026-10-01). Returns the credential to send, or null after saying why it could not get one.
- *
- * The person's own login is probed before and after, because the one thing nobody has verified is
- * whether Anthropic lets one account hold two live grants. If the second login signs the first one
- * out, this is where a person finds out — from Mend, in plain words, rather than from a failure
- * hours later.
+ * A Claude token of Mend's own, from `claude setup-token` (claude-setup-token.ts): it lasts a year
+ * and never refreshes, so nothing races the person's own Claude login, which stays as it is.
+ * Claude runs against a throwaway `CLAUDE_CONFIG_DIR`, deleted afterwards, and its output goes to
+ * Mend, which shows the sign-in URL and keeps the token off the screen.
  */
-const claudeGrant = async (): Promise<string | null> => {
+const claudeSetupToken = async (): Promise<string> => {
   const cli = claudeCli();
   const home = mendCliHome();
-  const personal = personalClaudeDir();
-  const personalBefore = grantStatus(cli, personal);
   const dir = throwawayLoginDir(home, "claude-login-");
+  say("  Mend needs a Claude token of its own: claude setup-token makes one that lasts a year");
+  say(dim("  your own Claude login stays as it is"));
+  let shown = false;
+  let outcome: SetupTokenOutcome;
   try {
-    if (grantStatus(cli, dir) === null) {
-      fail(
-        "claude: could not run `claude auth status` — install Claude Code, set MEND_CLAUDE_BIN, " +
-          "or paste a credential: mend connect claude --from-stdin",
-      );
-      return null;
-    }
-    say("  Mend needs its own Claude login; it is sent to your server and not kept here");
-    say(dim("  your own Claude login stays as it is"));
-    if (!runClaudeLogin(cli, dir)) {
-      fail("claude: the login did not complete");
-      return null;
-    }
-    const status = grantStatus(cli, dir);
-    if (status === null || !status.loggedIn) {
-      fail("claude: the login completed but Claude still reports no grant in Mend's directory");
-      return null;
-    }
-    // Proof the isolation took effect: a Claude that ignored CLAUDE_CONFIG_DIR would report the
-    // person's directory here, and Mend would be about to send the very grant it set out to avoid.
-    if (
-      status.configDirectory !== null &&
-      path.resolve(status.configDirectory) !== path.resolve(dir)
-    ) {
-      fail(
-        `claude: this Claude read ${status.configDirectory} instead of ${dir}, so a separate grant is not possible — ` +
-          "connect the shared one deliberately with --use-my-login",
-      );
-      return null;
-    }
-    const read = readGrant(dir);
-    if (read.kind === "missing") {
-      const where =
-        read.triedService === null
-          ? read.triedPath
-          : `${read.triedPath} or the Keychain item ${read.triedService}`;
-      fail(`claude: logged in, but no credential to read — looked in ${where}`);
-      return null;
-    }
-    const why = staleGrantReason(read.secret);
-    if (why !== null) {
-      fail(`claude: the new login is already ${why}`);
-      return null;
-    }
-    const mine = localCredential("claude");
-    if (mine !== null && sameGrant(read.secret, mine)) {
-      fail(
-        "claude: that is the same grant this machine's Claude holds, so both sides would race on " +
-          "refresh — connect it deliberately with --use-my-login",
-      );
-      return null;
-    }
-
-    const personalAfter = grantStatus(cli, personal);
-    if (personalBefore?.loggedIn === true && personalAfter?.loggedIn === false) {
-      say(
-        `  your own Claude login was signed out by this one — this account allows one grant at a time. ` +
-          `Run \`claude auth login\` to get it back, and connect the shared grant with --use-my-login instead.`,
-      );
-    } else if (personalAfter?.loggedIn === true) {
-      say(dim("  your own Claude login still works · verified"));
-    }
-    // The copy an older CLI kept: never sent again, so nothing of it stays.
-    const kept = claudeGrantDir(home);
-    if (fs.existsSync(kept)) {
-      forgetGrant(kept);
-      say(dim(`  removed the copy an older mend kept in ${kept} · the server refreshes the login`));
-    }
-    return read.secret;
+    outcome = await runSetupToken({
+      bin: cli.bin,
+      env: { ...providerLaunchEnv(cli.env), CLAUDE_CONFIG_DIR: dir },
+      terminal: isTerminal(process.stdin),
+      platform: process.platform,
+      timeoutMs: null,
+      onProgress: (text) => {
+        if (shown) return;
+        const url = providerAuthorizeUrl("claude", text);
+        if (url === null) return;
+        shown = true;
+        // Claude holds the terminal in raw mode now: start each line at its first column.
+        say(`\r  sign in to Claude in your browser: ${url}`);
+        say(
+          `\r${dim("  if the page shows a code, paste it here and press Enter · it stays hidden")}`,
+        );
+      },
+    });
   } finally {
-    forgetGrant(dir);
+    // Before any `fail`, which exits the process.
+    fs.rmSync(dir, { recursive: true, force: true });
   }
+  if (outcome.kind === "failed") return fail(SETUP_TOKEN_FAILURES[outcome.reason]);
+  // The grant an older CLI kept: never sent again, so nothing of it stays.
+  const kept = claudeGrantDir(home);
+  if (fs.existsSync(kept)) {
+    forgetGrant(kept);
+    say(dim(`  removed the login an older mend kept in ${kept}`));
+  }
+  return outcome.token;
 };
 
 /**
@@ -4086,8 +4039,10 @@ const connectCommand = async (config: CliConfig, args: ReadonlyArray<string>) =>
     );
   }
   if (flags.includes("--from-stdin") || apiKey) {
-    secret = fs.readFileSync(0, "utf8").trim();
-    if (secret === "") return fail("nothing on stdin");
+    const pasted = fs.readFileSync(0, "utf8").trim();
+    if (pasted === "") return fail("nothing on stdin");
+    // `claude setup-token | mend connect claude --from-stdin` sends the token alone.
+    secret = provider === "claude" && !apiKey ? claudeSecretOf(pasted) : pasted;
   } else if (provider === "codex" && !flags.includes("--use-my-login")) {
     // A login of Mend's own, sent and not kept: the server is its only refresher
     // (docs/adr/0008-one-refresher-for-provider-logins.md).
@@ -4100,10 +4055,8 @@ const connectCommand = async (config: CliConfig, args: ReadonlyArray<string>) =>
     if (grant.kind === "failed") return fail(grant.reason);
     secret = grant.secret;
   } else if (provider === "claude" && !flags.includes("--use-my-login")) {
-    // A grant of Mend's own, so Mend's scheduled refresh never rotates the token this machine's
-    // Claude is holding (ADR 0005), made fresh and not kept (ADR 0008).
-    secret = await claudeGrant();
-    if (secret === null) return;
+    // A setup token of Mend's own: it never refreshes, so it never races this machine's Claude.
+    secret = await claudeSetupToken();
   } else if (provider === "antigravity" && !flags.includes("--use-my-login")) {
     const grant = antigravityGrant({
       cli: antigravityCli(),
@@ -4153,6 +4106,8 @@ const connectCommand = async (config: CliConfig, args: ReadonlyArray<string>) =>
   process.stdout.write(`${redactCredentials(accountLine(account))}\n`);
   if (apiKey && (provider === "claude" || provider === "codex"))
     say(dim(`  ${keySpendWords(provider)}`));
+  if (provider === "claude" && !apiKey && narrowed.secret.startsWith(SETUP_TOKEN_PREFIX))
+    say(dim("  a setup token: it lasts a year, then run mend connect claude again"));
   const facts = claudeGrantFacts(narrowed.secret);
   if (facts !== null) {
     say(

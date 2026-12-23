@@ -12,11 +12,11 @@ import { shellQuote } from "./workspace-files.ts";
  * argv (`sh -c <seed> sh <argv…>`). They run at every launch, over whatever the harness home holds
  * then: a restored capture, the user's own settings, the harness's own state files.
  *
- * Interactive Claude Code ignores the platform's env-injected credential during onboarding:
- * `claude -p` honors `CLAUDE_CODE_OAUTH_TOKEN`, but the TUI's first-run flow still demands a login
- * until `~/.claude.json` marks onboarding complete and `~/.claude/.credentials.json` exists. The
- * seed writes the credential only where none exists, so a real login is never clobbered (filed as
- * platform feedback: the claude injection should be file-kind, like codex's `auth.json`).
+ * Interactive Claude Code asks for a login on its first run until `~/.claude.json` marks onboarding
+ * complete. Once it does, Claude runs on `CLAUDE_CODE_OAUTH_TOKEN` from the environment, in the
+ * terminal and in protocol mode alike (verified on Claude Code 2.1.347: a home holding only the
+ * seeded files reaches the prompt). So the seed writes no `~/.claude/.credentials.json`. It used to
+ * write one around the token, naming a plan (`max`) nobody had read from the token.
  *
  * `~/.claude.json` and `~/.claude/settings.json` are MERGED, not guarded by existence: a restored
  * session brings back claude's own rewritten `.claude.json` (which knows nothing of these flags),
@@ -50,9 +50,8 @@ const SEED_JSON_HELPERS = [
 ].join("");
 
 const CLAUDE_SEED_PROGRAM = [
-  `const fs=require("fs"),os=require("os"),path=require("path"),crypto=require("crypto"),h=os.homedir(),t=process.env.CLAUDE_CODE_OAUTH_TOKEN;`,
+  `const fs=require("fs"),os=require("os"),path=require("path"),crypto=require("crypto"),h=os.homedir();`,
   `fs.mkdirSync(h+"/.claude",{recursive:true});`,
-  `if(t){try{fs.writeFileSync(h+"/.claude/.credentials.json",JSON.stringify({claudeAiOauth:{accessToken:t,refreshToken:"",expiresAt:9999999999999,scopes:["user:inference","user:profile"],subscriptionType:"max"}}),{mode:0o600,flag:"wx"})}catch{}}`,
   SEED_JSON_HELPERS,
   `merge(h+"/.claude.json",c=>{c.hasCompletedOnboarding=true;c.bypassPermissionsModeAccepted=true;`,
   `c.projects=c.projects&&typeof c.projects==="object"?c.projects:{};`,

@@ -24,8 +24,8 @@ describe("provider authorization in a shell", spawning, () => {
         `#!/bin/sh
 test -z "$ANTHROPIC_AUTH_TOKEN" || exit 9
 test -z "$OPENAI_API_KEY" || exit 9
-printf '%s\\n' 'private-output-sentinel' '${url}' 'ABCD-EFGHJ'
-${provider === "claude" ? `printf '%s' '{"claudeAiOauth":{"refreshToken":"private-refresh-sentinel"}}' > "$CLAUDE_CONFIG_DIR/.credentials.json"` : `printf '%s' '{"tokens":{"refresh_token":"private-refresh-sentinel"}}' > "$CODEX_HOME/auth.json"`}
+${provider === "claude" ? `[ "$1" = setup-token ] || exit 3\n[ -t 0 ] || exit 4\n` : ""}printf '%s\\n' 'private-output-sentinel' '${url}' 'ABCD-EFGHJ'
+${provider === "claude" ? `printf '\\n Your OAuth token (valid for 1 year):\\n\\n \\033[33msk-ant-oat01-private-refresh-sentinel\\033[39m\\n'` : `printf '%s' '{"tokens":{"refresh_token":"private-refresh-sentinel"}}' > "$CODEX_HOME/auth.json"`}
 `,
         { mode: 0o755 },
       );
