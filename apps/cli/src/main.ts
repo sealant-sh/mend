@@ -10,6 +10,7 @@ import { text as streamText } from "node:stream/consumers";
 import { ProjectPurgeReport, ProjectRemovalReport } from "@mend/api-contracts";
 import { RemovedProject, Project } from "@mend/domain/workbench";
 import {
+  AGENT_AUTH_KEYS,
   AMBIENT_REMOVED_GUIDANCE,
   agentMemoryPathOf,
   agentAuthRefreshToken,
@@ -4132,7 +4133,9 @@ const connectCommand = async (config: CliConfig, args: ReadonlyArray<string>) =>
     (provider === "pi" || provider === "opencode") &&
     agentAuthRefreshToken(provider, secret) === null
   )
-    return fail(agentAuthFailureWords(provider, "no-login"));
+    return fail(
+      `${provider}: no ChatGPT login in auth.json (no ${AGENT_AUTH_KEYS[provider]} entry with a refresh token)`,
+    );
   if (narrowed.kind === "narrowed" && narrowed.dropped.length > 0) {
     say(dim(`  keeping ${narrowed.dropped.join(", ")} on this machine`));
   }

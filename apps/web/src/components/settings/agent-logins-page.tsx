@@ -323,6 +323,11 @@ function LoginDialog({
                 On a computer where gh is signed in, run the command below. It sends gh's login to
                 Mend.
               </>
+            ) : provider === "pi" || provider === "opencode" ? (
+              <>
+                On your computer, run the command below. It prints a {service} sign-in link and
+                code, and passes the login to Mend when you finish.
+              </>
             ) : (
               <>
                 On your computer, run the command below. It opens {service}'s sign-in in your

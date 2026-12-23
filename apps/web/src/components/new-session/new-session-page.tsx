@@ -40,7 +40,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { SidebarToggle } from "#/components/app-sidebar";
 import { WorkspacesRefusedBanner } from "#/components/host-user-namespaces";
 import { CustomModel } from "#/components/model-actions";
-import { loginBlock } from "#/lib/new-session";
+import { agentOf, loginBlock } from "#/lib/new-session";
 import { keepToastsClear } from "#/lib/toast-clearance";
 
 import { ComposerResources } from "./composer-resources.tsx";
@@ -116,9 +116,9 @@ const blockOf = (composer: Composer) => {
   return loginBlock(composer.agent, of(composer.agent), others);
 };
 
-/** Whether no agent can start: the person skipped the agent login at setup. */
+/** Whether the picked agent can't start because the person holds no agent login at all. */
 const noLogins = (composer: Composer): boolean =>
-  composer.logins._tag === "known" && composer.logins.none;
+  composer.logins._tag === "known" && composer.logins.none && agentOf(composer.agent).loginNeeded;
 
 /** The line under the composer: why it can't send, what went wrong, or how to send. */
 export function Hint({
