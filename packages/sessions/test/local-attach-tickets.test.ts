@@ -183,6 +183,7 @@ const makeNode = (id: string, ownerUserId: string): ComputeNode =>
   new ComputeNode({
     id,
     ownerUserId,
+    scope: "personal",
     organizationId: ORG_A,
     name: "laptop",
     status: "online",

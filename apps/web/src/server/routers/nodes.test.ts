@@ -16,6 +16,7 @@ const nowIso = "2026-12-07T10:00:00.000Z";
 const sampleNode = {
   id: "node_1",
   ownerUserId: "user_1",
+  scope: "personal",
   organizationId: "org_1",
   name: "workstation",
   status: "online",
@@ -39,6 +40,7 @@ const sampleNode = {
 const samplePairing = {
   pairingId: "pair_1",
   ownerUserId: "user_1",
+  scope: "personal",
   organizationId: "org_1",
   name: "workstation",
   code: "one-time-code",
@@ -150,7 +152,10 @@ describe("nodes tRPC router", () => {
     expect(nodes).toHaveLength(1);
     expect(nodes[0]?.name).toBe("workstation");
 
-    const paired = await client.nodes.createPairing.mutate({ name: "workstation" });
+    const paired = await client.nodes.createPairing.mutate({
+      name: "workstation",
+      scope: "personal",
+    });
     expect(paired.code).toBe("one-time-code");
 
     const placement = await client.nodes.getPlacement.query({ deviceId: "web-1" });
@@ -172,7 +177,11 @@ describe("nodes tRPC router", () => {
 
     expect(api.requests).toEqual([
       { method: "GET", path: "/api/nodes", body: null },
-      { method: "POST", path: "/api/nodes/pairings", body: { name: "workstation" } },
+      {
+        method: "POST",
+        path: "/api/nodes/pairings",
+        body: { name: "workstation", scope: "personal" },
+      },
       { method: "GET", path: "/api/me/compute-placement?deviceId=web-1", body: null },
       {
         method: "PUT",

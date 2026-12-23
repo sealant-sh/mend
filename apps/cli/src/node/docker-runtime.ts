@@ -16,7 +16,7 @@ import {
   bulkCacheMountSpec,
   removeBulkCacheVolumeArgs,
 } from "./bulk-cache.ts";
-import { resolveScopedNodeStateDir } from "./config.ts";
+import { isNodeDraining, resolveScopedNodeStateDir } from "./config.ts";
 import {
   type ControlClientTls,
   generateControlTlsMaterial,
@@ -96,6 +96,19 @@ const HARNESS_LAUNCH_COMMANDS: Readonly<Record<string, string>> = {
 
 const CAPTURE_SOURCE_ONLY_ENV: ReadonlySet<string> = new Set(["SEALANT_CAPTURE_OWNER_MAP"]);
 
+const defaultMaxWorkspaces = (totalMemBytes: number): number => {
+  const gib = totalMemBytes / 1024 ** 3;
+  if (gib <= 8) return 1;
+  return Math.max(1, Math.min(32, Math.floor((gib - 4) / 4)));
+};
+
+const readCpuLoad1m = (): number => {
+  const [load1m] = os.loadavg();
+  return load1m !== undefined && Number.isFinite(load1m) && load1m >= 0
+    ? Math.round(load1m * 100) / 100
+    : 0;
+};
+
 export class NodeRuntimeError extends Schema.TaggedError<NodeRuntimeError>()("NodeRuntimeError", {
   code: Schema.NonEmptyString,
   message: Schema.String,
@@ -142,6 +155,8 @@ export interface DockerNodeRuntimeOptions {
   readonly rewriteLoopbackToHostGateway?: boolean;
   readonly resourceGatewayImage?: string;
   readonly resourceTunnelPlatform?: NodeJS.Platform;
+  /** Maximum concurrent workspaces this node should accept from Mend Cloud. */
+  readonly maxWorkspaces?: number;
 }
 
 export interface DockerNodeRuntime {
@@ -1538,6 +1553,70 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
   };
 
+  const readMemoryAvailableBytes = async (totalMemBytes: number): Promise<number> => {
+    if (os.platform() === "linux") {
+      try {
+        const meminfo = fs.readFileSync("/proc/meminfo", "utf8");
+        const match = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo);
+        if (match !== null) {
+          const kb = Number(match[1]);
+          if (Number.isFinite(kb) && kb >= 0) {
+            return Math.min(totalMemBytes, Math.floor(kb * 1024));
+          }
+        }
+      } catch {
+        // Fall through to os.freemem() below.
+      }
+    } else if (os.platform() === "darwin") {
+      try {
+        const res = await runner("vm_stat", [], { timeoutMs: 3_000, allowNonZero: true });
+        if (res.exitCode === 0) {
+          const pageSizeMatch = /page size of (\d+) bytes/i.exec(res.stdout);
+          const pageSize = pageSizeMatch !== null ? Number(pageSizeMatch[1]) : 4096;
+          const readPages = (label: string): number => {
+            const m = new RegExp(`^${label}:\\s+(\\d+)\\.$`, "m").exec(res.stdout);
+            return m !== null ? Number(m[1]) : 0;
+          };
+          const availablePages =
+            readPages("Pages free") +
+            readPages("Pages inactive") +
+            readPages("Pages speculative") +
+            readPages("Pages purgeable");
+          if (Number.isFinite(pageSize) && pageSize > 0 && availablePages > 0) {
+            return Math.min(totalMemBytes, Math.floor(availablePages * pageSize));
+          }
+        }
+      } catch {
+        // Fall through to os.freemem() below.
+      }
+    }
+    return Math.min(totalMemBytes, Math.max(0, Math.floor(os.freemem())));
+  };
+
+  const countActiveManagedContainers = async (): Promise<number> => {
+    try {
+      const res = await runner(
+        "docker",
+        [
+          "ps",
+          "-q",
+          "--filter",
+          `label=${NODE_MANAGED_LABEL}=true`,
+          "--filter",
+          `label=${NODE_ID_LABEL}=${options.nodeId}`,
+        ],
+        { timeoutMs: 5_000, allowNonZero: true },
+      );
+      if (res.exitCode !== 0) return 0;
+      return res.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0).length;
+    } catch {
+      return 0;
+    }
+  };
+
   const probeCapabilities = (): Effect.Effect<NodeCapabilitiesPayload> =>
     Effect.tryPromise({
       try: async (): Promise<NodeCapabilitiesPayload> => {
@@ -1563,29 +1642,47 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         } catch {
           dockerReachable = false;
         }
-        const cachedImageDigests = dockerReachable ? await readCachedImageDigests() : [];
+        const totalMem = dockerMem ?? Math.max(0, Math.floor(os.totalmem()));
+        const [cachedImageDigests, memoryAvailableBytes, activeWorkspaces] = await Promise.all([
+          dockerReachable ? readCachedImageDigests() : Promise.resolve([]),
+          readMemoryAvailableBytes(totalMem),
+          dockerReachable ? countActiveManagedContainers() : Promise.resolve(0),
+        ]);
+        const maxWorkspaces = options.maxWorkspaces ?? defaultMaxWorkspaces(totalMem);
         return {
           runtimes: dockerReachable ? ["docker"] : [],
           os: dockerOs ?? os.platform(),
           arch: normalizeArch(dockerArch ?? os.arch()),
           cpuCount: dockerCpus ?? Math.max(1, os.cpus().length),
-          memoryBytes: dockerMem ?? Math.max(0, Math.floor(os.totalmem())),
+          memoryBytes: totalMem,
           diskFreeBytes: diskFreeBytes(),
           cachedImageDigests,
           nodeAgentVersion: options.agentVersion,
+          memoryAvailableBytes,
+          cpuLoad1m: readCpuLoad1m(),
+          activeWorkspaces,
+          maxWorkspaces,
+          draining: isNodeDraining(options.stateDir, options.nodeId),
         };
       },
-      catch: () =>
-        ({
+      catch: () => {
+        const totalMem = Math.max(0, Math.floor(os.totalmem()));
+        return {
           runtimes: [],
           os: os.platform(),
           arch: normalizeArch(os.arch()),
           cpuCount: Math.max(1, os.cpus().length),
-          memoryBytes: Math.max(0, Math.floor(os.totalmem())),
+          memoryBytes: totalMem,
           diskFreeBytes: diskFreeBytes(),
           cachedImageDigests: [],
           nodeAgentVersion: options.agentVersion,
-        }) satisfies NodeCapabilitiesPayload,
+          memoryAvailableBytes: Math.min(totalMem, Math.max(0, Math.floor(os.freemem()))),
+          cpuLoad1m: readCpuLoad1m(),
+          activeWorkspaces: 0,
+          maxWorkspaces: options.maxWorkspaces ?? defaultMaxWorkspaces(totalMem),
+          draining: isNodeDraining(options.stateDir, options.nodeId),
+        } satisfies NodeCapabilitiesPayload;
+      },
     }).pipe(Effect.catch((fallback) => Effect.succeed(fallback)));
 
   interface InspectedLocalImage {

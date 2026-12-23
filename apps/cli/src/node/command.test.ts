@@ -129,6 +129,7 @@ describe("mend node CLI command", () => {
         reply = {
           pairingId: "pair_1",
           ownerUserId: "user_1",
+          scope: "personal",
           organizationId: "org_1",
           name: "my-pc",
           code: mintedCode,
@@ -139,6 +140,7 @@ describe("mend node CLI command", () => {
           {
             id: "node_live",
             ownerUserId: "user_1",
+            scope: "personal",
             organizationId: "org_1",
             name: "my-pc",
             status: "online",
@@ -164,6 +166,7 @@ describe("mend node CLI command", () => {
           node: {
             id: "node_live",
             ownerUserId: "user_1",
+            scope: "personal",
             organizationId: "org_1",
             name: "my-pc",
             status: "revoked",
@@ -208,12 +211,15 @@ describe("mend node CLI command", () => {
     };
 
     let pairOut = "";
-    const pairExit = await nodeCommand(["pair", "my-pc", "--config", configPath], {
-      ...boundary,
-      stdout: (t) => {
-        pairOut += t;
+    const pairExit = await nodeCommand(
+      ["pair", "my-pc", "--scope", "personal", "--config", configPath],
+      {
+        ...boundary,
+        stdout: (t) => {
+          pairOut += t;
+        },
       },
-    });
+    );
     expect(pairExit).toBe(0);
     expect(pairOut).toContain("my-pc");
     expect(pairOut).not.toContain(mintedToken);
@@ -271,6 +277,7 @@ describe("mend node CLI command", () => {
             node: {
               id: "node_offline",
               ownerUserId: "user_1",
+              scope: "personal",
               organizationId: "org_1",
               name: "offline-pc",
               status: "revoked",
@@ -387,6 +394,7 @@ describe("mend node CLI command", () => {
             node: {
               id: "node_custom_state",
               ownerUserId: "user_1",
+              scope: "personal",
               organizationId: "org_1",
               name: "custom-state-pc",
               status: "revoked",
@@ -418,5 +426,106 @@ describe("mend node CLI command", () => {
     expect(revokeExit).toBe(0);
     expect(sweptDirs).toContain(path.resolve(customStateDir));
     expect(fs.existsSync(configPath)).toBe(false);
+  });
+
+  it("refuses mend node pair without --scope in non-interactive mode (no default) and prompts interactively", async () => {
+    const dir = makeTempDir();
+    const configPath = path.join(dir, "node.json");
+    const stateDir = path.join(dir, "state");
+    let stderr = "";
+
+    // 1. No --scope and non-interactive prompt returns null -> refuses with no default.
+    const refusedExit = await nodeCommand(["pair", "studio-mac", "--config", configPath], {
+      connect: () => {
+        throw new Error("should not call API before scope is chosen");
+      },
+      defaultServerUrl: () => null,
+      stdout: () => {},
+      stderr: (t) => {
+        stderr += t;
+      },
+      promptScope: async () => null,
+    });
+    expect(refusedExit).toBe(1);
+    expect(stderr).toContain("--scope personal or --scope team");
+
+    // 2. Interactive prompt chooses team ("organization") -> sends explicit scope: "organization".
+    let postedBody: unknown = null;
+    const nowIso = "2026-12-07T10:00:00.000Z";
+    const okExit = await nodeCommand(["pair", "studio-mac", "--config", configPath], {
+      connect: () => ({
+        url: "https://mend.example.com",
+        api: async (method, route, body) => {
+          expect(method).toBe("POST");
+          expect(route).toBe("/nodes/pairings");
+          postedBody = body;
+          return JSON.parse(
+            JSON.stringify({
+              pairingId: "pair_team",
+              ownerUserId: "user_1",
+              scope: "organization",
+              organizationId: "org_1",
+              name: "studio-mac",
+              code: "team_code_123456",
+              expiresAt: nowIso,
+            }),
+          );
+        },
+      }),
+      defaultServerUrl: () => "https://mend.example.com",
+      stdout: () => {},
+      stderr: () => {},
+      promptScope: async () => "organization",
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            node: {
+              id: "node_team_1",
+              name: "studio-mac",
+              ownerUserId: "user_1",
+              scope: "organization",
+              organizationId: "org_1",
+            },
+            tokenId: "tok_team",
+            token: "secret_team_token",
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        ),
+    });
+    expect(okExit).toBe(0);
+    expect(postedBody).toEqual({ name: "studio-mac", scope: "organization" });
+    const saved = await Effect.runPromise(readNodeConfig(configPath));
+    expect(saved.scope).toBe("organization");
+
+    // 3. `mend node drain` and `mend node undrain` toggle draining state cleanly.
+    let drainOut = "";
+    expect(
+      await nodeCommand(["drain", "--config", configPath, "--state-dir", stateDir], {
+        connect: () => {
+          throw new Error("unused");
+        },
+        defaultServerUrl: () => null,
+        stdout: (t) => {
+          drainOut += t;
+        },
+        stderr: () => {},
+      }),
+    ).toBe(0);
+    expect(drainOut).toContain("is draining");
+
+    let undrainOut = "";
+    expect(
+      await nodeCommand(["undrain", "--config", configPath, "--state-dir", stateDir], {
+        connect: () => {
+          throw new Error("unused");
+        },
+        defaultServerUrl: () => null,
+        stdout: (t) => {
+          undrainOut += t;
+        },
+        stderr: () => {},
+      }),
+    ).toBe(0);
+    expect(undrainOut).toContain("accepting new sessions again");
   });
 });

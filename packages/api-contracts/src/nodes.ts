@@ -2,6 +2,7 @@ import { OrganizationId } from "@mend/domain";
 import {
   ComputeNode,
   ComputeNodePairing,
+  ComputeNodeScope,
   ComputePlacementPreference,
   ComputePlacementTarget,
   RevokedComputeNode,
@@ -13,11 +14,13 @@ import { NotFound } from "./accounts.ts";
 import { AuthMiddleware, PersonCredentialOnly } from "./common.ts";
 import { SealantUnavailable } from "./system.ts";
 
-/** Request body for minting a single-use pairing code for a paired personal compute node (ADR 0030). */
+/** Request body for minting a single-use pairing code for a paired compute node (ADR 0030). */
 export class CreateNodePairingRequest extends Schema.Class<CreateNodePairingRequest>(
   "CreateNodePairingRequest",
 )({
   name: Schema.String,
+  /** Explicit scope required on every pairing (never defaulted silently). */
+  scope: ComputeNodeScope,
   organizationId: Schema.optionalKey(Schema.NullOr(OrganizationId)),
   ttlSeconds: Schema.optionalKey(Schema.Int),
 }) {}

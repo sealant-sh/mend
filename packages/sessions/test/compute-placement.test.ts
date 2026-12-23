@@ -50,6 +50,7 @@ const makeNode = (overrides: Partial<ComputeNode> = {}): ComputeNode =>
   new ComputeNode({
     id: overrides.id ?? "node-1",
     ownerUserId: overrides.ownerUserId ?? "alice",
+    scope: overrides.scope ?? "personal",
     organizationId: overrides.organizationId === undefined ? ORG_A : overrides.organizationId,
     name: overrides.name ?? "yiannis-pc",
     status: overrides.status ?? "online",
@@ -141,7 +142,13 @@ describe("resolvePlacementFromState", () => {
       ok: true,
       placement: {
         kind: "node",
-        node: { nodeId: "node-1", name: "yiannis-pc", runtime: "host-vm" },
+        node: {
+          nodeId: "node-1",
+          name: "yiannis-pc",
+          runtime: "host-vm",
+          scope: "personal",
+          organizationId: ORG_A,
+        },
       },
     });
   });
@@ -227,10 +234,11 @@ describe("resolvePlacementFromState", () => {
     expect(out.ok).toBe(false);
   });
 
-  it("local placement picks the preferred online node, falls across other online nodes, and refuses cloud by default when all are offline", () => {
+  it("local placement strictly targets this computer (never spills onto extra or team machines) and refuses cloud by default", () => {
     const pc = makeNode({ id: "node-pc", name: "desktop-pc", status: "online" });
     const laptop = makeNode({
       id: "node-mbp",
+      ownerUserId: "sealant-alice",
       name: "macbook",
       status: "online",
       capabilities: new ComputeNodeCapabilities({
@@ -244,30 +252,20 @@ describe("resolvePlacementFromState", () => {
         nodeAgentVersion: "0.40.0",
       }),
     });
-
-    // Honors preferredNodeId when online (even if another node has host-vm)
-    expect(
-      resolvePlacementFromState({
-        sessionTarget: null,
-        preferenceTarget: { kind: "local", preferredNodeId: "node-mbp" },
-        nodes: [pc, laptop],
-        ownerIsActiveMember: true,
-        pairedNodesSupported: true,
-      }),
-    ).toEqual({
-      ok: true,
-      placement: { kind: "node", node: { nodeId: "node-mbp", name: "macbook", runtime: "docker" } },
+    const teamMac = makeNode({
+      id: "node-team",
+      ownerUserId: "bob",
+      scope: "organization",
+      name: "team-studio",
+      status: "online",
     });
 
-    // When preferredNodeId is offline, picks another online paired computer instead of failing or spilling to cloud
+    // Honors preferredNodeId when online (even when node.ownerUserId is in Sealant's ID space)
     expect(
       resolvePlacementFromState({
         sessionTarget: null,
         preferenceTarget: { kind: "local", preferredNodeId: "node-mbp" },
-        nodes: [
-          pc,
-          makeNode({ id: "node-mbp", name: "macbook", status: "offline", connected: false }),
-        ],
+        nodes: [pc, laptop, teamMac],
         ownerIsActiveMember: true,
         pairedNodesSupported: true,
       }),
@@ -275,20 +273,63 @@ describe("resolvePlacementFromState", () => {
       ok: true,
       placement: {
         kind: "node",
-        node: { nodeId: "node-pc", name: "desktop-pc", runtime: "host-vm" },
+        node: {
+          nodeId: "node-mbp",
+          name: "macbook",
+          runtime: "docker",
+          scope: "personal",
+          organizationId: ORG_A,
+        },
       },
     });
 
-    // When all paired computers are offline and fallbackToServer is omitted/false, refuses cloud
+    // When preferredNodeId is offline, strictly refuses (never spills onto other machines)
+    const preferredOffline = resolvePlacementFromState({
+      sessionTarget: null,
+      preferenceTarget: { kind: "local", preferredNodeId: "node-mbp" },
+      nodes: [
+        pc,
+        makeNode({ id: "node-mbp", name: "macbook", status: "offline", connected: false }),
+      ],
+      ownerIsActiveMember: true,
+      pairedNodesSupported: true,
+    });
+    expect(preferredOffline.ok).toBe(false);
+    if (!preferredOffline.ok) expect(preferredOffline.message).toContain("macbook is offline");
+
+    // Multiple personal computers with no preferredNodeId refuses instead of guessing
+    const ambiguousLocal = resolvePlacementFromState({
+      sessionTarget: null,
+      preferenceTarget: { kind: "local" },
+      nodes: [pc, laptop],
+      ownerIsActiveMember: true,
+      pairedNodesSupported: true,
+    });
+    expect(ambiguousLocal.ok).toBe(false);
+    if (!ambiguousLocal.ok) {
+      expect(ambiguousLocal.message).toContain("Pick which one is this computer");
+    }
+
+    // Team machines alone never satisfy a Local session
+    const teamOnlyLocal = resolvePlacementFromState({
+      sessionTarget: null,
+      preferenceTarget: { kind: "local" },
+      nodes: [teamMac],
+      ownerIsActiveMember: true,
+      pairedNodesSupported: true,
+    });
+    expect(teamOnlyLocal.ok).toBe(false);
+
+    // Single personal computer offline with fallback off refuses cloud
     const offline = resolvePlacementFromState({
       sessionTarget: null,
       preferenceTarget: { kind: "local" },
-      nodes: [makeNode({ id: "node-pc", status: "offline", connected: false })],
+      nodes: [makeNode({ id: "node-pc", name: "desktop-pc", status: "offline", connected: false })],
       ownerIsActiveMember: true,
       pairedNodesSupported: true,
     });
     expect(offline.ok).toBe(false);
-    if (!offline.ok) expect(offline.message).toContain("None of your paired computers are online");
+    if (!offline.ok) expect(offline.message).toContain("desktop-pc is offline");
 
     // Explicit opt-in to Server (cloud) on a session overrides local-by-default preference
     expect(
@@ -301,7 +342,7 @@ describe("resolvePlacementFromState", () => {
       }),
     ).toEqual({ ok: true, placement: { kind: "server", fallbackNote: null } });
 
-    // Explicit fallbackToServer: true falls back to server with a note when all computers are offline
+    // Explicit fallbackToServer: true falls back to server with a note when this computer is offline
     const fallback = resolvePlacementFromState({
       sessionTarget: null,
       preferenceTarget: { kind: "local", fallbackToServer: true },
@@ -311,7 +352,133 @@ describe("resolvePlacementFromState", () => {
     });
     expect(fallback.ok).toBe(true);
     if (fallback.ok && fallback.placement.kind === "server") {
-      expect(fallback.placement.fallbackNote).toContain("All paired computers are offline");
+      expect(fallback.placement.fallbackNote).toContain("running on server instead");
+    }
+  });
+
+  it("cloud placement pools personal extra machines + team machines, picks most free resources, honors excludeNodeId/draining/reservations, and falls back to server", () => {
+    const localPc = makeNode({
+      id: "node-pc",
+      name: "yiannis-pc",
+      scope: "personal",
+      capabilities: new ComputeNodeCapabilities({
+        os: "linux",
+        arch: "x86_64",
+        runtimes: ["docker"],
+        cpuCount: 32,
+        memoryBytes: 64 * 1024 ** 3,
+        memoryAvailableBytes: 56 * 1024 ** 3,
+        cpuLoad1m: 0.2,
+        activeWorkspaces: 0,
+        maxWorkspaces: 8,
+        diskFreeBytes: 500 * 1024 ** 3,
+        cachedImageDigests: [],
+        nodeAgentVersion: "0.40.0",
+      }),
+    });
+    const busyMbp = makeNode({
+      id: "node-mbp-1",
+      name: "mbp-1",
+      scope: "personal",
+      capabilities: new ComputeNodeCapabilities({
+        os: "darwin",
+        arch: "arm64",
+        runtimes: ["docker"],
+        cpuCount: 10,
+        memoryBytes: 32 * 1024 ** 3,
+        memoryAvailableBytes: 6 * 1024 ** 3,
+        cpuLoad1m: 7.5,
+        activeWorkspaces: 3,
+        maxWorkspaces: 4,
+        diskFreeBytes: 200 * 1024 ** 3,
+        cachedImageDigests: [],
+        nodeAgentVersion: "0.40.0",
+      }),
+    });
+    const freeTeamMbp = makeNode({
+      id: "node-mbp-2",
+      ownerUserId: "bob",
+      name: "mbp-2",
+      scope: "organization",
+      capabilities: new ComputeNodeCapabilities({
+        os: "darwin",
+        arch: "arm64",
+        runtimes: ["docker"],
+        cpuCount: 10,
+        memoryBytes: 32 * 1024 ** 3,
+        memoryAvailableBytes: 28 * 1024 ** 3,
+        cpuLoad1m: 0.5,
+        activeWorkspaces: 0,
+        maxWorkspaces: 4,
+        diskFreeBytes: 200 * 1024 ** 3,
+        cachedImageDigests: [],
+        nodeAgentVersion: "0.40.0",
+      }),
+    });
+
+    // Excludes the user's current local PC and picks the freer team MacBook over the busy MacBook
+    const first = resolvePlacementFromState({
+      sessionTarget: { kind: "cloud", excludeNodeId: "node-pc" },
+      preferenceTarget: null,
+      nodes: [localPc, busyMbp, freeTeamMbp],
+      ownerIsActiveMember: true,
+      pairedNodesSupported: true,
+    });
+    expect(first).toEqual({
+      ok: true,
+      placement: {
+        kind: "node",
+        node: {
+          nodeId: "node-mbp-2",
+          name: "mbp-2",
+          runtime: "docker",
+          scope: "organization",
+          organizationId: ORG_A,
+        },
+      },
+    });
+
+    // When mbp-2 is saturated by pending reservations, cloud placement spills onto mbp-1
+    const second = resolvePlacementFromState({
+      sessionTarget: { kind: "cloud", excludeNodeId: "node-pc" },
+      preferenceTarget: null,
+      nodes: [localPc, busyMbp, freeTeamMbp],
+      pendingReservationsByNodeId: { "node-mbp-2": 4 },
+      ownerIsActiveMember: true,
+      pairedNodesSupported: true,
+    });
+    expect(second).toEqual({
+      ok: true,
+      placement: {
+        kind: "node",
+        node: {
+          nodeId: "node-mbp-1",
+          name: "mbp-1",
+          runtime: "docker",
+          scope: "personal",
+          organizationId: ORG_A,
+        },
+      },
+    });
+
+    // When every cloud machine is draining, falls back cleanly to Mend server
+    const drainingMbp = makeNode({
+      ...freeTeamMbp,
+      capabilities: new ComputeNodeCapabilities({
+        ...freeTeamMbp.capabilities!,
+        draining: true,
+      }),
+    });
+    const drained = resolvePlacementFromState({
+      sessionTarget: { kind: "cloud", excludeNodeId: "node-pc" },
+      preferenceTarget: null,
+      nodes: [localPc, drainingMbp],
+      ownerIsActiveMember: true,
+      pairedNodesSupported: true,
+    });
+    expect(drained.ok).toBe(true);
+    if (drained.ok && drained.placement.kind === "server") {
+      expect(drained.placement.fallbackNote).toContain("busy or draining");
     }
   });
 });
@@ -554,7 +721,13 @@ describe("ComputePlacement service layer", () => {
       });
       expect(fromLaptop).toEqual({
         kind: "node",
-        node: { nodeId: "node-b", name: "laptop-pc", runtime: "host-vm" },
+        node: {
+          nodeId: "node-b",
+          name: "laptop-pc",
+          runtime: "host-vm",
+          scope: "personal",
+          organizationId: ORG_A,
+        },
       });
 
       const fromPhone = yield* placement.resolveForLaunch({
@@ -573,7 +746,13 @@ describe("ComputePlacement service layer", () => {
       });
       expect(withoutDevice).toEqual({
         kind: "node",
-        node: { nodeId: "node-a", name: "office-pc", runtime: "host-vm" },
+        node: {
+          nodeId: "node-a",
+          name: "office-pc",
+          runtime: "host-vm",
+          scope: "personal",
+          organizationId: ORG_A,
+        },
       });
     }),
   );

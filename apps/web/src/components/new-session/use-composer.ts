@@ -1,4 +1,5 @@
 import {
+  isCloudPlacementTarget,
   isHardwarePlacementTarget,
   type ComputeNode,
   type ComputePlacementTarget,
@@ -16,8 +17,11 @@ import { startSessionNow, type ProjectDto, queueSession, type SessionDefaultsDto
 import {
   activeComputeNodes,
   browserComputeDeviceId,
+  type BrowserLocalNodeChoice,
   defaultPlacementLabel,
   placementTargetLabel,
+  readBrowserLocalNodeChoice,
+  resolveLocalNodeId,
 } from "#/lib/compute-placement";
 import {
   type Agent,
@@ -107,9 +111,11 @@ export interface Composer {
   readonly setLand: (land: boolean) => void;
   readonly target: WorktreeTarget;
   readonly pickTarget: (target: WorktreeTarget) => void;
-  /** Active (non-revoked) paired computers for this user. */
+  /** Active (non-revoked) paired computers for this user and organization. */
   readonly computeNodes: ReadonlyArray<ComputeNode>;
-  /** True when the compute picker should appear in the composer (paired computers or local-by-default). */
+  /** Paired personal computer bound to this browser ("this computer"), or null. */
+  readonly localNodeId: string | null;
+  /** True when the compute picker should appear in the composer. */
   readonly showComputePicker: boolean;
   /** Label for the default compute option (e.g. "Default (Server)" or "Default (Workstation)"). */
   readonly computeDefaultLabel: string;
@@ -168,8 +174,10 @@ export function useComposer(place?: ComposerPlace): Composer {
   );
   const automation = useQuery(trpc.platform.automation.queryOptions());
   const [browserDeviceId, setBrowserDeviceId] = useState<string | null>(null);
+  const [localNodeChoice, setLocalNodeChoice] = useState<BrowserLocalNodeChoice>(null);
   useEffect(() => {
     setBrowserDeviceId(browserComputeDeviceId());
+    setLocalNodeChoice(readBrowserLocalNodeChoice());
   }, []);
   const nodesRead = useQuery(
     trpc.nodes.list.queryOptions(undefined, { staleTime: 30_000, retry: false }),
@@ -180,8 +188,10 @@ export function useComposer(place?: ComposerPlace): Composer {
       { staleTime: 30_000, retry: false },
     ),
   );
+  const viewer = useSuspenseQuery(signedInOptions(trpc)).data;
   const allComputeNodes = nodesRead.isPending || nodesRead.isError ? [] : nodesRead.data;
   const computeNodes = activeComputeNodes(allComputeNodes);
+  const localNodeId = resolveLocalNodeId(localNodeChoice, allComputeNodes);
   const accountPlacement =
     placementRead.isPending || placementRead.isError ? null : placementRead.data.account;
   const effectivePlacement =
@@ -189,20 +199,25 @@ export function useComposer(place?: ComposerPlace): Composer {
   const browserDevicePlacement =
     placementRead.isPending || placementRead.isError ? null : placementRead.data.device;
   const [placementOverride, setPlacementOverride] = useState<ComputePlacementTarget | null>(null);
-  const computeDefaultLabel = defaultPlacementLabel(effectivePlacement, allComputeNodes);
+  const computeDefaultLabel = defaultPlacementLabel(
+    effectivePlacement,
+    allComputeNodes,
+    localNodeId,
+  );
   const computeLabel =
     placementOverride === null
       ? computeDefaultLabel
-      : placementTargetLabel(placementOverride, allComputeNodes);
+      : placementTargetLabel(placementOverride, allComputeNodes, localNodeId);
   const showComputePicker =
     computeNodes.length > 0 ||
     isHardwarePlacementTarget(effectivePlacement?.target) ||
+    isCloudPlacementTarget(effectivePlacement?.target) ||
     isHardwarePlacementTarget(accountPlacement?.target) ||
+    isCloudPlacementTarget(accountPlacement?.target) ||
     browserDevicePlacement !== null ||
     placementOverride !== null;
 
   // The clone this browser started, while it runs and its project isn't listed yet.
-  const viewer = useSuspenseQuery(signedInOptions(trpc)).data;
   const attempt = useAdoptionAttempt(viewer.userId);
   const progressRead = useQuery({
     ...adoptionProgressOptions(trpc, attempt?.id ?? ""),
@@ -365,6 +380,7 @@ export function useComposer(place?: ComposerPlace): Composer {
     target,
     pickTarget: (value) => setTargetFor({ key: projectId, value }),
     computeNodes,
+    localNodeId,
     showComputePicker,
     computeDefaultLabel,
     computeLabel,
@@ -391,7 +407,20 @@ export function useComposer(place?: ComposerPlace): Composer {
     start: (text) => {
       if (queue.isPending || startingIn !== null || promptProblem(text) !== null) return;
       const autoLand = landing === null ? null : landing._tag === "pick" ? landing.land : null;
-      const effectiveOverride = placementOverride ?? browserDevicePlacement?.target ?? null;
+      const rawPlacement =
+        placementOverride ?? browserDevicePlacement?.target ?? accountPlacement?.target ?? null;
+      const effectiveOverride: ComputePlacementTarget | null =
+        rawPlacement === null
+          ? null
+          : rawPlacement.kind === "local" &&
+              rawPlacement.preferredNodeId === undefined &&
+              localNodeId !== null
+            ? { ...rawPlacement, preferredNodeId: localNodeId }
+            : rawPlacement.kind === "cloud" &&
+                rawPlacement.excludeNodeId === undefined &&
+                localNodeId !== null
+              ? { ...rawPlacement, excludeNodeId: localNodeId }
+              : (placementOverride ?? browserDevicePlacement?.target ?? null);
       const spec: StartSpec = {
         agent,
         prompt: text,

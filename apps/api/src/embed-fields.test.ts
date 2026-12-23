@@ -429,6 +429,7 @@ const FIELDS: Readonly<Record<string, ReadonlyArray<string>>> = {
   "Session.dotfiles.notApplied[]": ["reason", "source"],
   "Session.dotfiles.repository": ["ref", "url"],
   "Session.requestedPlacement": [
+    "excludeNodeId",
     "fallbackToServer",
     "kind",
     "nodeId",

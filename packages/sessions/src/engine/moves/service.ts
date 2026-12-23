@@ -77,21 +77,27 @@ const placementOfSession = (session: Session): MoveSessionPlacement =>
 const strictTargetOf = (target: ComputePlacementTarget): ComputePlacementTarget =>
   target.kind === "server"
     ? SERVER_COMPUTE_PLACEMENT
-    : target.kind === "local"
+    : target.kind === "cloud"
       ? {
-          kind: "local",
-          ...(target.preferredNodeId === undefined
-            ? {}
-            : { preferredNodeId: target.preferredNodeId }),
+          kind: "cloud",
+          ...(target.excludeNodeId === undefined ? {} : { excludeNodeId: target.excludeNodeId }),
           ...(target.runtime === undefined ? {} : { runtime: target.runtime }),
-          fallbackToServer: false,
         }
-      : {
-          kind: "node",
-          nodeId: target.nodeId,
-          ...(target.runtime === undefined ? {} : { runtime: target.runtime }),
-          fallbackToServer: false,
-        };
+      : target.kind === "local"
+        ? {
+            kind: "local",
+            ...(target.preferredNodeId === undefined
+              ? {}
+              : { preferredNodeId: target.preferredNodeId }),
+            ...(target.runtime === undefined ? {} : { runtime: target.runtime }),
+            fallbackToServer: false,
+          }
+        : {
+            kind: "node",
+            nodeId: target.nodeId,
+            ...(target.runtime === undefined ? {} : { runtime: target.runtime }),
+            fallbackToServer: false,
+          };
 
 const placementLabel = (placement: MoveSessionPlacement): string =>
   placement.kind === "server" ? "the server" : (placement.nodeName ?? placement.nodeId);

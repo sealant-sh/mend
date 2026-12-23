@@ -290,6 +290,9 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
                       runtime: "paired-node" as const,
                       nodeId: pairedNode.nodeId,
                       nodeRuntime: pairedNode.runtime,
+                      ...(pairedNode.scope === "organization" && pairedNode.organizationId != null
+                        ? { nodeOrganizationId: pairedNode.organizationId }
+                        : {}),
                     }
                   : input.runtime === null
                     ? {}

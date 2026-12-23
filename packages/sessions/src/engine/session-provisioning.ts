@@ -75,6 +75,7 @@ import {
 } from "@mend/db";
 import { SessionId, type SealantRunId, type SealantWorkspaceId } from "@mend/domain";
 import {
+  isCloudPlacementTarget,
   isHardwarePlacementTarget,
   type ServiceStartCause,
   type Worktree,
@@ -444,6 +445,7 @@ export class SessionProvisioning extends Context.Service<
     ) {
       const wantsHardware =
         isHardwarePlacementTarget(input.requestedPlacement) ||
+        isCloudPlacementTarget(input.requestedPlacement) ||
         (input.requestedPlacement == null &&
           input.ownerUserId !== null &&
           computePlacement.prefersHardware !== undefined &&

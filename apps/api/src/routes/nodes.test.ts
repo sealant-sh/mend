@@ -57,6 +57,7 @@ const sampleNode = (overrides: Partial<ComputeNode> = {}) =>
   new ComputeNode({
     id: overrides.id ?? "node-1",
     ownerUserId: overrides.ownerUserId ?? "alice",
+    scope: overrides.scope ?? "personal",
     organizationId: overrides.organizationId === undefined ? ORG_A : overrides.organizationId,
     name: overrides.name ?? "yiannis-pc",
     status: overrides.status ?? "online",
@@ -122,17 +123,32 @@ describe("NodesHandlers", () => {
           new ComputeNodePairing({
             pairingId: "pair-1",
             ownerUserId: userId,
+            scope: input.scope,
             organizationId: input.organizationId ?? null,
             name: input.name,
             code: "slnt_pair_testcode",
             expiresAt: new Date("2026-12-07T01:05:00Z"),
           }),
         ),
-      list: (userId) =>
-        Effect.succeed([...nodes.values()].filter((node) => node.ownerUserId === userId)),
-      get: (userId, nodeId) => {
+      list: (userId, options) =>
+        Effect.succeed(
+          [...nodes.values()].filter(
+            (node) =>
+              node.ownerUserId === userId ||
+              (node.scope === "organization" &&
+                options?.organizationId != null &&
+                node.organizationId === options.organizationId),
+          ),
+        ),
+      get: (userId, nodeId, options) => {
         const found = nodes.get(nodeId);
-        return found === undefined || found.ownerUserId !== userId
+        const allowed =
+          found !== undefined &&
+          (found.ownerUserId === userId ||
+            (found.scope === "organization" &&
+              options?.organizationId != null &&
+              found.organizationId === options.organizationId));
+        return !allowed
           ? Effect.fail(
               new SealantPlatformError({
                 code: "not-found",
@@ -143,9 +159,15 @@ describe("NodesHandlers", () => {
             )
           : Effect.succeed(found);
       },
-      revoke: (userId, nodeId) => {
+      revoke: (userId, nodeId, options) => {
         const found = nodes.get(nodeId);
-        if (found === undefined || found.ownerUserId !== userId) {
+        const allowed =
+          found !== undefined &&
+          (found.ownerUserId === userId ||
+            (found.scope === "organization" &&
+              options?.organizationId != null &&
+              found.organizationId === options.organizationId));
+        if (!allowed) {
           return Effect.fail(
             new SealantPlatformError({
               code: "not-found",
@@ -314,13 +336,13 @@ describe("NodesHandlers", () => {
             authorization: "Bearer alice-key",
             "content-type": "application/json",
           },
-          body: JSON.stringify({ name: "yiannis-pc" }),
+          body: JSON.stringify({ name: "yiannis-pc", scope: "personal" }),
         }),
       );
       expect(keyPair.status).toBe(403);
 
-      // Person credential creates a pairing scoped to active org
-      const paired = await web.handler(
+      // Omitting scope is refused with HTTP 400 (no silent default)
+      const missingScope = await web.handler(
         new Request("http://mend.local/api/nodes/pairings", {
           method: "POST",
           headers: {
@@ -330,11 +352,43 @@ describe("NodesHandlers", () => {
           body: JSON.stringify({ name: "yiannis-pc" }),
         }),
       );
+      expect(missingScope.status).toBe(400);
+
+      // Person credential creates a personal pairing scoped to active org
+      const paired = await web.handler(
+        new Request("http://mend.local/api/nodes/pairings", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer alice-person",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ name: "yiannis-pc", scope: "personal" }),
+        }),
+      );
       expect(paired.status).toBe(200);
       expect(await paired.json()).toMatchObject({
         name: "yiannis-pc",
+        scope: "personal",
         organizationId: ORG_A,
         code: "slnt_pair_testcode",
+      });
+
+      // Org owner can create an organization-scoped team pairing
+      const teamPaired = await web.handler(
+        new Request("http://mend.local/api/nodes/pairings", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer alice-person",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ name: "team-studio", scope: "organization" }),
+        }),
+      );
+      expect(teamPaired.status).toBe(200);
+      expect(await teamPaired.json()).toMatchObject({
+        name: "team-studio",
+        scope: "organization",
+        organizationId: ORG_A,
       });
 
       // Empty name rejected
@@ -345,7 +399,7 @@ describe("NodesHandlers", () => {
             authorization: "Bearer alice-person",
             "content-type": "application/json",
           },
-          body: JSON.stringify({ name: "   " }),
+          body: JSON.stringify({ name: "   ", scope: "personal" }),
         }),
       );
       expect(emptyName.status).toBe(400);

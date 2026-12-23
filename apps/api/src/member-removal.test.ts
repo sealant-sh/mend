@@ -419,6 +419,7 @@ const samplePairedNode = (id: string, organizationId: OrganizationId | null) =>
   new ComputeNode({
     id,
     ownerUserId: "carol",
+    scope: "personal",
     organizationId,
     name: id,
     status: "online",

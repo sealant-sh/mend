@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { ComputeNodeRuntime } from "@mend/domain/workbench";
+import { ComputeNodeRuntime, ComputeNodeScope } from "@mend/domain/workbench";
 import { Effect, Redacted, Schema } from "effect";
 
 const StoredNodeConfigJson = Schema.Struct({
@@ -11,9 +11,11 @@ const StoredNodeConfigJson = Schema.Struct({
   serverUrl: Schema.NonEmptyString,
   nodeId: Schema.NonEmptyString,
   nodeName: Schema.NonEmptyString,
+  scope: Schema.optionalKey(ComputeNodeScope),
   organizationId: Schema.NullOr(Schema.String),
   nodeToken: Schema.NonEmptyString,
   defaultRuntime: Schema.optionalKey(ComputeNodeRuntime),
+  maxSessions: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   stateDirs: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
 });
 
@@ -28,9 +30,11 @@ export interface StoredNodeConfig {
   readonly serverUrl: string;
   readonly nodeId: string;
   readonly nodeName: string;
+  readonly scope?: ComputeNodeScope;
   readonly organizationId: string | null;
   readonly nodeToken: Redacted.Redacted;
   readonly defaultRuntime?: ComputeNodeRuntime;
+  readonly maxSessions?: number;
   readonly stateDirs?: ReadonlyArray<string>;
 }
 
@@ -155,9 +159,11 @@ export const readNodeConfig = (
         serverUrl: value.serverUrl.replace(/\/+$/, ""),
         nodeId: value.nodeId,
         nodeName: value.nodeName,
+        ...(value.scope === undefined ? {} : { scope: value.scope }),
         organizationId: value.organizationId,
         nodeToken: Redacted.make(value.nodeToken),
         ...(value.defaultRuntime === undefined ? {} : { defaultRuntime: value.defaultRuntime }),
+        ...(value.maxSessions === undefined ? {} : { maxSessions: value.maxSessions }),
         ...(value.stateDirs === undefined ? {} : { stateDirs: value.stateDirs }),
       } satisfies StoredNodeConfig;
     },
@@ -194,9 +200,11 @@ export const writeNodeConfig = (
           serverUrl: config.serverUrl.replace(/\/+$/, ""),
           nodeId: config.nodeId,
           nodeName: config.nodeName,
+          ...(config.scope === undefined ? {} : { scope: config.scope }),
           organizationId: config.organizationId,
           nodeToken: Redacted.value(config.nodeToken),
           ...(config.defaultRuntime === undefined ? {} : { defaultRuntime: config.defaultRuntime }),
+          ...(config.maxSessions === undefined ? {} : { maxSessions: config.maxSessions }),
           ...(config.stateDirs === undefined || config.stateDirs.length === 0
             ? {}
             : { stateDirs: config.stateDirs }),
@@ -245,6 +253,47 @@ export const removeNodeConfig = (filePath: string): Effect.Effect<boolean, NodeC
         : new NodeConfigError({
             reason: "write-failed",
             message: `Could not remove node configuration at ${filePath}: ${cause instanceof Error ? cause.message : String(cause)}`,
+          }),
+  });
+
+/** Path to the drain marker file inside a node's scoped state directory. */
+export const nodeDrainMarkerPath = (stateDir: string, nodeId: string): string =>
+  path.join(resolveScopedNodeStateDir(stateDir, nodeId), "draining");
+
+/** True when this node has been marked draining (`mend node drain`). */
+export const isNodeDraining = (stateDir: string, nodeId: string): boolean => {
+  try {
+    return fs.existsSync(nodeDrainMarkerPath(stateDir, nodeId));
+  } catch {
+    return false;
+  }
+};
+
+/** Mark or unmark a node as draining so new cloud launches stop landing on it. */
+export const setNodeDraining = (
+  stateDir: string,
+  nodeId: string,
+  draining: boolean,
+): Effect.Effect<void, NodeConfigError> =>
+  Effect.try({
+    try: () => {
+      const marker = nodeDrainMarkerPath(stateDir, nodeId);
+      if (draining) {
+        ensurePrivateDir(path.dirname(marker));
+        fs.writeFileSync(marker, `${new Date().toISOString()}\n`, {
+          encoding: "utf8",
+          mode: 0o600,
+        });
+      } else if (fs.existsSync(marker)) {
+        fs.unlinkSync(marker);
+      }
+    },
+    catch: (cause) =>
+      cause instanceof NodeConfigError
+        ? cause
+        : new NodeConfigError({
+            reason: "write-failed",
+            message: `Could not update draining state: ${cause instanceof Error ? cause.message : String(cause)}`,
           }),
   });
 

@@ -1,7 +1,13 @@
 import * as os from "node:os";
 import * as path from "node:path";
+import * as readline from "node:readline";
 
-import { ComputeNode, ComputeNodePairing, RevokedComputeNode } from "@mend/domain/workbench";
+import {
+  ComputeNode,
+  ComputeNodePairing,
+  type ComputeNodeScope,
+  RevokedComputeNode,
+} from "@mend/domain/workbench";
 import { Effect, Fiber, Redacted, Result, Schema } from "effect";
 
 import { usageOf } from "../help.ts";
@@ -9,6 +15,7 @@ import type { ApiCall } from "../pair.ts";
 import { MendRequestError } from "../server-request.ts";
 import { isFlag, jsonWithoutCredentials, redactCredentials } from "../shared.ts";
 import {
+  isNodeDraining,
   NodeConfigError,
   readNodeConfig,
   redactNodeSecret,
@@ -16,6 +23,7 @@ import {
   resolveNodeConfigPath,
   resolveNodeStateDir,
   resolveScopedNodeStateDir,
+  setNodeDraining,
   type StoredNodeConfig,
   writeNodeConfig,
 } from "./config.ts";
@@ -41,12 +49,15 @@ export interface NodeCommandBoundary {
   readonly createRuntime?: (options: DockerNodeRuntimeOptions) => DockerNodeRuntime;
   /** Register SIGINT/SIGTERM cleanup; defaults to process signal listeners. */
   readonly onShutdownSignal?: (handler: () => void) => () => void;
+  /** Prompt the user explicitly for Personal vs. Team scope (no default). */
+  readonly promptScope?: () => Promise<ComputeNodeScope | null>;
 }
 
 type NodeCommandRequest =
   | {
       readonly _tag: "Pair";
       readonly name: string | null;
+      readonly scope: ComputeNodeScope | null;
       readonly code: string | null;
       readonly server: string | null;
       readonly configPath: string | null;
@@ -55,9 +66,17 @@ type NodeCommandRequest =
   | {
       readonly _tag: "Up";
       readonly runtime: "docker" | "host-vm" | null;
+      readonly maxSessions: number | null;
       readonly server: string | null;
       readonly configPath: string | null;
       readonly stateDir: string | null;
+    }
+  | {
+      readonly _tag: "Drain";
+      readonly draining: boolean;
+      readonly configPath: string | null;
+      readonly stateDir: string | null;
+      readonly json: boolean;
     }
   | {
       readonly _tag: "Status";
@@ -76,12 +95,23 @@ type NodeCommandRequest =
 
 const looksLikeUrl = (value: string): boolean => /^https?:\/\//i.test(value.trim());
 
+const parseScopeFlag = (value: string): ComputeNodeScope | null => {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "personal") return "personal";
+  if (normalized === "team" || normalized === "organization" || normalized === "org") {
+    return "organization";
+  }
+  return null;
+};
+
 const parseNodeArgs = (args: ReadonlyArray<string>): NodeCommandRequest => {
   const json = args.includes("--json");
   const words: Array<string> = [];
   let code: string | null = null;
   let server: string | null = null;
   let runtime: "docker" | "host-vm" | null = null;
+  let scope: ComputeNodeScope | null = null;
+  let maxSessions: number | null = null;
   let configPath: string | null = null;
   let stateDir: string | null = null;
 
@@ -92,6 +122,8 @@ const parseNodeArgs = (args: ReadonlyArray<string>): NodeCommandRequest => {
       arg === "--code" ||
       arg === "--server" ||
       arg === "--runtime" ||
+      arg === "--scope" ||
+      arg === "--max-sessions" ||
       arg === "--config" ||
       arg === "--state-dir"
     ) {
@@ -103,7 +135,27 @@ const parseNodeArgs = (args: ReadonlyArray<string>): NodeCommandRequest => {
       else if (arg === "--server") server = next.trim();
       else if (arg === "--config") configPath = next.trim();
       else if (arg === "--state-dir") stateDir = next.trim();
-      else if (arg === "--runtime") {
+      else if (arg === "--scope") {
+        const parsed = parseScopeFlag(next);
+        if (parsed === null) {
+          return {
+            _tag: "Invalid",
+            message: `--scope takes personal or team, not "${next}"`,
+            json,
+          };
+        }
+        scope = parsed;
+      } else if (arg === "--max-sessions") {
+        const parsed = Number(next);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 128) {
+          return {
+            _tag: "Invalid",
+            message: `--max-sessions takes a whole number between 1 and 128, not "${next}"`,
+            json,
+          };
+        }
+        maxSessions = parsed;
+      } else if (arg === "--runtime") {
         if (next !== "docker" && next !== "host-vm") {
           return {
             _tag: "Invalid",
@@ -123,13 +175,20 @@ const parseNodeArgs = (args: ReadonlyArray<string>): NodeCommandRequest => {
   switch (verb) {
     case undefined:
     case "status":
-      if (first !== undefined || code !== null || runtime !== null || server !== null) {
+      if (
+        first !== undefined ||
+        code !== null ||
+        runtime !== null ||
+        server !== null ||
+        scope !== null ||
+        maxSessions !== null
+      ) {
         return { _tag: "Invalid", message: usageOf("node status"), json };
       }
       return { _tag: "Status", configPath, stateDir, json };
 
     case "pair": {
-      if (runtime !== null || stateDir !== null || extra.length > 0) {
+      if (runtime !== null || stateDir !== null || maxSessions !== null || extra.length > 0) {
         return { _tag: "Invalid", message: usageOf("node pair"), json };
       }
       // Support both `mend node pair <server-url> <code>` and `mend node pair [name]` and flags.
@@ -143,6 +202,7 @@ const parseNodeArgs = (args: ReadonlyArray<string>): NodeCommandRequest => {
         return {
           _tag: "Pair",
           name: null,
+          scope,
           server: first.trim(),
           code: second.trim(),
           configPath,
@@ -155,6 +215,7 @@ const parseNodeArgs = (args: ReadonlyArray<string>): NodeCommandRequest => {
       return {
         _tag: "Pair",
         name: first?.trim() || null,
+        scope,
         code,
         server,
         configPath,
@@ -163,13 +224,34 @@ const parseNodeArgs = (args: ReadonlyArray<string>): NodeCommandRequest => {
     }
 
     case "up":
-      if (first !== undefined || code !== null || json) {
+      if (first !== undefined || code !== null || scope !== null || json) {
         return { _tag: "Invalid", message: usageOf("node up"), json };
       }
-      return { _tag: "Up", runtime, server, configPath, stateDir };
+      return { _tag: "Up", runtime, maxSessions, server, configPath, stateDir };
+
+    case "drain":
+    case "undrain":
+      if (
+        first !== undefined ||
+        code !== null ||
+        runtime !== null ||
+        server !== null ||
+        scope !== null ||
+        maxSessions !== null
+      ) {
+        return { _tag: "Invalid", message: usageOf(`node ${verb}`), json };
+      }
+      return { _tag: "Drain", draining: verb === "drain", configPath, stateDir, json };
 
     case "revoke":
-      if (second !== undefined || code !== null || runtime !== null || server !== null) {
+      if (
+        second !== undefined ||
+        code !== null ||
+        runtime !== null ||
+        server !== null ||
+        scope !== null ||
+        maxSessions !== null
+      ) {
         return { _tag: "Invalid", message: usageOf("node revoke"), json };
       }
       return { _tag: "Revoke", nodeId: first?.trim() || null, configPath, stateDir, json };
@@ -260,7 +342,60 @@ const defaultShutdownSignal: NonNullable<NodeCommandBoundary["onShutdownSignal"]
   };
 };
 
-/** `mend node [pair|up|status|revoke]` entrypoint (ADR 0030). */
+const defaultPromptScope = async (): Promise<ComputeNodeScope | null> => {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return null;
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const ask = (question: string): Promise<string | null> =>
+    new Promise((resolve) => {
+      let settled = false;
+      const onClose = () => {
+        if (!settled) {
+          settled = true;
+          resolve(null);
+        }
+      };
+      rl.once("close", onClose);
+      rl.question(question, (answer) => {
+        if (!settled) {
+          settled = true;
+          rl.off("close", onClose);
+          resolve(answer);
+        }
+      });
+    });
+  try {
+    process.stdout.write(
+      "Who can run sessions on this computer? (no default — pick one)\n" +
+        "  1) Personal — only your sessions\n" +
+        "  2) Team — shared with your organization for cloud sessions\n",
+    );
+    while (true) {
+      const answer = await ask("Choice [personal/team]: ");
+      if (answer === null) return null;
+      const trimmed = answer.trim().toLowerCase();
+      if (trimmed === "1" || trimmed === "p" || trimmed === "personal") return "personal";
+      if (
+        trimmed === "2" ||
+        trimmed === "t" ||
+        trimmed === "team" ||
+        trimmed === "org" ||
+        trimmed === "organization"
+      ) {
+        return "organization";
+      }
+      process.stdout.write("Please enter 1 (personal) or 2 (team).\n");
+    }
+  } finally {
+    rl.close();
+  }
+};
+
+const formatGiB = (bytes: number): string => `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+
+const scopeLabel = (scope: ComputeNodeScope | undefined): string =>
+  scope === "organization" ? "team" : "personal";
+
+/** `mend node [pair|up|drain|undrain|status|revoke]` entrypoint (ADR 0030). */
 export const nodeCommand = async (
   args: ReadonlyArray<string>,
   boundary: NodeCommandBoundary,
@@ -294,6 +429,23 @@ export const nodeCommand = async (
       let pairingCode = asked.code;
 
       if (pairingCode === null) {
+        let chosenScope = asked.scope;
+        if (chosenScope === null) {
+          if (asked.json) {
+            return fail(
+              "MissingNodeScope",
+              "pass --scope personal or --scope team (there is no default scope)",
+            );
+          }
+          const promptFn = boundary.promptScope ?? defaultPromptScope;
+          chosenScope = await promptFn();
+          if (chosenScope === null) {
+            return fail(
+              "MissingNodeScope",
+              "choose a scope by passing --scope personal or --scope team (there is no default scope)",
+            );
+          }
+        }
         let server: { readonly url: string; readonly api: ApiCall };
         try {
           server = boundary.connect();
@@ -307,7 +459,10 @@ export const nodeCommand = async (
         const nodeName = asked.name ?? boundary.hostname?.() ?? os.hostname();
         let rawMint: unknown;
         try {
-          rawMint = await server.api<unknown>("POST", "/nodes/pairings", { name: nodeName });
+          rawMint = await server.api<unknown>("POST", "/nodes/pairings", {
+            name: nodeName,
+            scope: chosenScope,
+          });
         } catch (error) {
           return fail(tagOf(error), error instanceof Error ? error.message : String(error));
         }
@@ -332,11 +487,14 @@ export const nodeCommand = async (
         return fail(exchanged.tag, exchanged.message, pairingCode);
       }
 
+      const resolvedScope: ComputeNodeScope =
+        exchanged.exchanged.node.scope ?? asked.scope ?? "personal";
       const stored: StoredNodeConfig = {
         version: 1,
         serverUrl: serverUrl.replace(/\/+$/, ""),
         nodeId: exchanged.exchanged.node.id,
         nodeName: exchanged.exchanged.node.name,
+        scope: resolvedScope,
         organizationId: exchanged.exchanged.node.organizationId,
         nodeToken: Redacted.make(exchanged.exchanged.token),
       };
@@ -358,6 +516,7 @@ export const nodeCommand = async (
             node: {
               id: stored.nodeId,
               name: stored.nodeName,
+              scope: resolvedScope,
               organizationId: stored.organizationId,
               serverUrl: stored.serverUrl,
             },
@@ -366,7 +525,7 @@ export const nodeCommand = async (
         );
       } else {
         boundary.stdout(
-          `✓ paired ${stored.nodeName} (${stored.nodeId}) with ${stored.serverUrl}\n` +
+          `✓ paired ${stored.nodeName} (${stored.nodeId} · ${scopeLabel(resolvedScope)}) with ${stored.serverUrl}\n` +
             `  credentials saved to ${configPath} (mode 0600)\n` +
             `  run mend node up to bring this computer online\n`,
         );
@@ -410,10 +569,12 @@ export const nodeCommand = async (
         }
       }
 
+      const maxWorkspaces = asked.maxSessions ?? loaded.success.maxSessions;
       const runtime = runtimeFactory({
         nodeId: config.nodeId,
         stateDir,
         agentVersion,
+        ...(maxWorkspaces === undefined ? {} : { maxWorkspaces }),
         imagePull: {
           serverUrl: config.serverUrl,
           nodeToken: config.nodeToken,
@@ -461,6 +622,39 @@ export const nodeCommand = async (
       );
 
       return outcome.outcome === "stopped" ? 0 : 1;
+    }
+
+    case "Drain": {
+      const configPath = resolveNodeConfigPath(asked.configPath, env);
+      const stateDir = resolveNodeStateDir(asked.stateDir, env);
+      const loaded = await Effect.runPromise(Effect.result(readNodeConfig(configPath)));
+      if (Result.isFailure(loaded)) {
+        return fail(tagOf(loaded.failure), loaded.failure.message);
+      }
+      const local = loaded.success;
+      const setRes = await Effect.runPromise(
+        Effect.result(setNodeDraining(stateDir, local.nodeId, asked.draining)),
+      );
+      if (Result.isFailure(setRes)) {
+        return fail(tagOf(setRes.failure), setRes.failure.message);
+      }
+      if (asked.json) {
+        boundary.stdout(
+          `${jsonWithoutCredentials({
+            version: 1,
+            nodeId: local.nodeId,
+            nodeName: local.nodeName,
+            draining: asked.draining,
+          })}\n`,
+        );
+      } else {
+        boundary.stdout(
+          asked.draining
+            ? `✓ ${local.nodeName} (${local.nodeId}) is draining · running sessions continue, no new cloud sessions will land here\n`
+            : `✓ ${local.nodeName} (${local.nodeId}) is accepting new sessions again\n`,
+        );
+      }
+      return 0;
     }
 
     case "Status": {
@@ -519,12 +713,21 @@ export const nodeCommand = async (
         lines.push("local pairing: not paired (run mend node pair)");
       } else {
         const remoteStatus = matchingRemote === null ? "unknown" : matchingRemote.status;
+        const drainingNote = isNodeDraining(stateDir, local.nodeId) ? " · draining" : "";
         lines.push(
-          `local node: ${local.nodeName} (${local.nodeId}) · ${remoteStatus} · ${local.serverUrl}`,
+          `local node: ${local.nodeName} (${local.nodeId}) · ${scopeLabel(matchingRemote?.scope ?? local.scope)} · ${remoteStatus}${drainingNote} · ${local.serverUrl}`,
         );
       }
+      const freeMemText =
+        caps.memoryAvailableBytes !== undefined
+          ? ` · ${formatGiB(caps.memoryAvailableBytes)} free`
+          : "";
+      const sessionsText =
+        caps.activeWorkspaces !== undefined && caps.maxWorkspaces !== undefined
+          ? ` · ${caps.activeWorkspaces}/${caps.maxWorkspaces} sessions`
+          : "";
       lines.push(
-        `local runtimes: ${caps.runtimes.length > 0 ? caps.runtimes.join(", ") : "none (Docker unreachable)"} · ${caps.os}/${caps.arch} · ${caps.cpuCount} CPU`,
+        `local runtimes: ${caps.runtimes.length > 0 ? caps.runtimes.join(", ") : "none (Docker unreachable)"} · ${caps.os}/${caps.arch} · ${caps.cpuCount} CPU${freeMemText}${sessionsText}`,
       );
       if (remoteNodes !== null && remoteNodes.length > 0) {
         lines.push("");
@@ -534,7 +737,23 @@ export const nodeCommand = async (
             node.capabilities !== null && node.capabilities.runtimes.length > 0
               ? node.capabilities.runtimes.join(",")
               : "-";
-          lines.push(`  ${node.id}  ${node.name}  ${node.status}  ${runtimes}`);
+          const loadParts: Array<string> = [];
+          if (node.capabilities?.memoryAvailableBytes !== undefined) {
+            loadParts.push(`${formatGiB(node.capabilities.memoryAvailableBytes)} free`);
+          }
+          if (
+            node.capabilities?.activeWorkspaces !== undefined &&
+            node.capabilities.maxWorkspaces !== undefined
+          ) {
+            loadParts.push(
+              `${node.capabilities.activeWorkspaces}/${node.capabilities.maxWorkspaces} sessions`,
+            );
+          }
+          if (node.capabilities?.draining === true) loadParts.push("draining");
+          const loadSuffix = loadParts.length > 0 ? `  (${loadParts.join(" · ")})` : "";
+          lines.push(
+            `  ${node.id}  ${node.name}  ${scopeLabel(node.scope)}  ${node.status}  ${runtimes}${loadSuffix}`,
+          );
         }
       } else if (remoteError !== null && local === null) {
         lines.push(`server: ${redactCredentials(remoteError)}`);

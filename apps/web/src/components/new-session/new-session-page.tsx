@@ -443,12 +443,19 @@ function DesktopComposer({ composer }: { readonly composer: Composer }) {
                         <PopoverContent align="start" className="w-72 gap-0 px-0 py-1">
                           <ComputeChoices
                             nodes={composer.computeNodes}
+                            localNodeId={composer.localNodeId}
                             defaultLabel={composer.computeDefaultLabel}
                             selected={composer.placementOverride}
                             size="default"
                             onPick={(next) => {
                               composer.pickPlacement(next);
-                              if (next === null || next.kind === "server") setOpen(null);
+                              if (
+                                next === null ||
+                                next.kind === "server" ||
+                                next.kind === "cloud"
+                              ) {
+                                setOpen(null);
+                              }
                             }}
                           />
                         </PopoverContent>
@@ -717,12 +724,15 @@ function PhoneComposer({ composer }: { readonly composer: Composer }) {
           >
             <ComputeChoices
               nodes={composer.computeNodes}
+              localNodeId={composer.localNodeId}
               defaultLabel={composer.computeDefaultLabel}
               selected={composer.placementOverride}
               size="touch"
               onPick={(next) => {
                 composer.pickPlacement(next);
-                if (next === null || next.kind === "server") setOpen(null);
+                if (next === null || next.kind === "server" || next.kind === "cloud") {
+                  setOpen(null);
+                }
               }}
             />
           </PhoneSheet>
