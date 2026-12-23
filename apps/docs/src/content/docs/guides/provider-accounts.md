@@ -14,8 +14,9 @@ your own platform identity.
 Each Mend user connects their own provider accounts. A session launches with the accounts of the
 user who started it. For each agent, the CLI signs the provider in again, as a login of Mend's own,
 so the logins your own Claude Code, Codex, opencode and pi hold are never shared with Mend. For
-GitHub, it sends `gh`'s token. [How Mend handles your logins](../../concepts/provider-logins/)
-explains what is kept, who uses it, and how it stays fresh.
+GitHub, it sends `gh`'s token. [Managing subscriptions](../../concepts/subscriptions/) and
+[How Mend handles your logins](../../concepts/provider-logins/) explain what is kept, who uses it,
+and how it stays fresh.
 
 ## See what is connected
 
@@ -326,9 +327,3 @@ starts with whatever is connected.
 
 `mend doctor` reports missing provider accounts as setup tasks rather than machine failures. Connect
 the account explicitly when sessions must start non-interactively.
-
-While Mend keeps a Claude grant of its own on this machine, `mend doctor` adds a `grant` line read
-from that copy: `Mend's own · expires <day>` while it is good, `expired <day>`, `signed out` for a
-cleared grant, or `unreadable`, each with `mend connect claude` beside it. After `--use-my-login`
-there is no such line. The web app does not report grant freshness, and a launch does not refuse a
-session whose grant is dead.
