@@ -751,16 +751,28 @@ const chatgptLogin = (provider: "pi" | "opencode"): Scenario => ({
   ),
   prepare: ({ root, env }) => {
     const executable = path.join(root, "bin", provider);
-    const entry = `{"type":"oauth","access":"a","refresh":"${privateValue}","expires":1,"accountId":"x"}`;
-    const write =
+    const entry = {
+      type: "oauth",
+      access: "a",
+      refresh: privateValue,
+      expires: 1,
+      accountId: "x",
+    };
+    // Avoid `mkdir` in the isolated PATH (`root/bin` only): run the stub with Node directly.
+    const script =
       provider === "pi"
-        ? `printf '%s' '{"openai-codex":${entry}}' > "$PI_CODING_AGENT_DIR/auth.json"`
-        : `mkdir -p "$XDG_DATA_HOME/opencode" && printf '%s' '{"openai":${entry}}' > "$XDG_DATA_HOME/opencode/auth.json"`;
-    const prompt =
-      provider === "pi"
-        ? "printf '%s\\n' 'Open https://auth.openai.com/codex/device and enter code: ABCD-EFGHJ'"
-        : "printf '%s\\n' 'Go to: https://auth.openai.com/codex/device' 'Enter code: ABCD-EFGHJ'";
-    fs.writeFileSync(executable, `#!/bin/sh\n${prompt}\n${write}\n`, { mode: 0o700 });
+        ? [
+            'console.log("Open https://auth.openai.com/codex/device and enter code: ABCD-EFGHJ");',
+            `require("node:fs").writeFileSync(process.env.PI_CODING_AGENT_DIR + "/auth.json", ${JSON.stringify(JSON.stringify({ "openai-codex": entry }))});`,
+          ].join("\n")
+        : [
+            'console.log("Go to: https://auth.openai.com/codex/device\\nEnter code: ABCD-EFGHJ");',
+            'const fs = require("node:fs");',
+            'const dir = process.env.XDG_DATA_HOME + "/opencode";',
+            "fs.mkdirSync(dir, { recursive: true });",
+            `fs.writeFileSync(dir + "/auth.json", ${JSON.stringify(JSON.stringify({ openai: entry }))});`,
+          ].join("\n");
+    fs.writeFileSync(executable, `#!${process.execPath}\n${script}\n`, { mode: 0o700 });
     env[provider === "pi" ? "MEND_PI_BIN" : "MEND_OPENCODE_BIN"] = executable;
     linkScript(root);
   },
