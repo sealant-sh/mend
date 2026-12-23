@@ -184,7 +184,7 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
     ],
     description: [
       "Sessions run on the platform, so the platform needs your provider login. It is stored under your own user and used only for your work. Nothing is shared with other users.",
-      "Claude, Codex and Antigravity get a login of Mend's own. They rotate their refresh token, so two copies of one login fight and the one that refreshes second is signed out, and Mend's server refreshes on a schedule. So this logs in through the provider's own flow and your own login stays as it is: Claude and Antigravity in the browser, Codex with a device code, all sent and not kept here. Run it again whenever Mend says a login needs reconnecting. GitHub sends gh's token.",
+      "Claude, Codex and Antigravity get a login of Mend's own, through the provider's own flow, sent and not kept here, so your own login stays as it is. Claude runs claude setup-token: you sign in in the browser, and Mend sends the token it prints, which lasts a year and is never refreshed. Codex and Antigravity rotate their refresh token, so two copies of one login fight and the one that refreshes second is signed out, and Mend's server refreshes on a schedule: Codex logs in with a device code, Antigravity in the browser. Run it again whenever Mend says a login needs reconnecting. GitHub sends gh's token.",
       "--api-key connects an Anthropic or OpenAI API key beside a subscription, read from stdin and never printed. A key is billed per token and has no plan limit, so set a spend limit on its Anthropic Console workspace or OpenAI project. Sessions spend your default login only and never move to another on their own; --default makes the key your default. Disconnecting a key leaves it valid at the provider until you revoke it there.",
       "--endpoint sends the key's requests to a compatible endpoint, such as a company gateway, instead of Anthropic's or OpenAI's API: an Anthropic-compatible one for Claude, an OpenAI-compatible one for Codex (its base URL, often ending in /v1). If the endpoint takes no key, pipe in any value. Reconnecting the key without --endpoint removes it. Your own logins name its host; nobody else sees it.",
       "In a per-person workspace each person's processes use their own GitHub login, in their own home: git over HTTPS to GitHub reads it through Mend's credential helper, and no GITHUB_TOKEN is set in the environment. A command that needs the token takes it for itself: GITHUB_TOKEN=$(/run/mend/bin/mend-git-credential token) <command>.",
@@ -208,14 +208,20 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
         flag: "--use-my-login",
         text: "claude, codex, antigravity: send the login this machine already uses; both sides then share it",
       },
-      { flag: "--from-stdin", text: "paste a credential instead of reading the provider's file" },
+      {
+        flag: "--from-stdin",
+        text: "paste a credential instead of reading the provider's file; claude keeps only the setup token in what you pipe",
+      },
       {
         flag: "--remove [<name>]",
         text: "disconnect the provider's chosen login, or the account of that name",
       },
     ],
     examples: [
-      { command: "mend connect claude", text: "a Claude login of Mend's own, through the browser" },
+      {
+        command: "mend connect claude",
+        text: "a Claude setup token of Mend's own, through the browser",
+      },
       {
         command: "mend connect executor",
         text: "consent at your organization’s Executor for tools in sessions",

@@ -159,8 +159,8 @@ mend accounts
 ```
 
 For Codex and GitHub, Mend reads the credential the provider's CLI created and sends it to your
-connected account. For Claude, `mend connect claude` signs in to a Claude login of Mend's own
-through the browser, so your own Claude login keeps working. Read
+connected account. For Claude, `mend connect claude` runs `claude setup-token` and sends the token
+it makes, so your own Claude login keeps working. Read
 [Connect provider accounts](/guides/provider-accounts/) for Claude, Codex, GitHub, replacement, and
 removal.
 

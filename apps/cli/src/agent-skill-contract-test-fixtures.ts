@@ -696,7 +696,7 @@ for (const provider of ["claude", "codex"]) {
             : "https://auth.openai.com/codex/device";
         const credential =
           provider === "claude"
-            ? `printf '%s' '{"claudeAiOauth":{"refreshToken":"${privateValue}"}}' > "$CLAUDE_CONFIG_DIR/.credentials.json"`
+            ? `printf '%s\\n' 'Your OAuth token (valid for 1 year):' 'sk-ant-oat01-${privateValue}'`
             : `printf '%s' '{"tokens":{"refresh_token":"${privateValue}"}}' > "$CODEX_HOME/auth.json"`;
         fs.writeFileSync(
           executable,
@@ -704,6 +704,15 @@ for (const provider of ["claude", "codex"]) {
           { mode: 0o700 },
         );
         env[provider === "claude" ? "MEND_CLAUDE_BIN" : "MEND_CODEX_BIN"] = executable;
+        // Without a terminal, `claude setup-token` runs under `script`: the real one joins the
+        // isolated PATH, and no provider comes with it.
+        if (provider === "claude") {
+          const script = (process.env["PATH"] ?? "")
+            .split(path.delimiter)
+            .map((dir) => path.join(dir, "script"))
+            .find((candidate) => fs.existsSync(candidate));
+          if (script !== undefined) fs.symlinkSync(script, path.join(root, "bin", "script"));
+        }
       },
       verify: (events, { calls }) => {
         expect(events[0]).toMatchObject({ event: "authorize", provider });

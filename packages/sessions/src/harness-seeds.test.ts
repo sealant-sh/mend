@@ -87,9 +87,8 @@ describe("claude onboarding seed", () => {
   it("seeds a fresh home and execs the argv", () => {
     const home = makeHome();
     expect(runSeed(CLAUDE_ONBOARDING_SEED, home)).toBe("ran 1\n");
-    const credential = path.join(home, ".claude", ".credentials.json");
-    expect(fs.statSync(credential).mode & 0o777).toBe(0o600);
-    expect(readJson(credential)).toMatchObject({ claudeAiOauth: { accessToken: "tok-123" } });
+    // Claude runs on CLAUDE_CODE_OAUTH_TOKEN itself: no credential file is made up around it.
+    expect(fs.existsSync(path.join(home, ".claude", ".credentials.json"))).toBe(false);
     expect(readJson(path.join(home, ".claude.json"))).toEqual({
       hasCompletedOnboarding: true,
       bypassPermissionsModeAccepted: true,
@@ -239,10 +238,7 @@ describe("claude onboarding seed", () => {
     runSeed(CLAUDE_ONBOARDING_SEED, home);
     expect(fs.readFileSync(settings, "utf8")).toBe(broken);
     expect(fs.readFileSync(state, "utf8")).toBe("[1, 2, 3]");
-    expect(fs.readdirSync(path.join(home, ".claude")).toSorted()).toEqual([
-      ".credentials.json",
-      "settings.json",
-    ]);
+    expect(fs.readdirSync(path.join(home, ".claude")).toSorted()).toEqual(["settings.json"]);
   });
 
   it("an unreadable file and a dangling symlink are left alone; a symlink's target is written in place", () => {

@@ -25,15 +25,16 @@ through the provider's own flow, and sends that login to your Mend server. It is
 not the one your laptop's Claude Code or Codex uses, so using Mend never signs your laptop out and
 your laptop never signs Mend out.
 
-- **Claude:** a browser login into a throwaway directory under `~/.config/mend`. Only the Claude
-  part of the file (`claudeAiOauth`) is sent, and the directory is deleted (on macOS, with its
-  Keychain item).
+- **Claude:** `claude setup-token`, Claude's browser sign-in for a token that lasts a year. Claude
+  runs against a throwaway directory under `~/.config/mend`, which is deleted, and Mend sends the
+  token it prints. Sessions get it as `CLAUDE_CODE_OAUTH_TOKEN`. Nothing refreshes it; when it ends,
+  you run `mend connect claude` again.
 - **Codex:** a device-code login (`codex login --device-auth`) into a throwaway directory under
   `~/.config/mend`. Its `auth.json` is sent and the directory is deleted.
 
-Your machine keeps no copy of either. The server refreshes the login from then on, so a kept copy
-would soon hold a spent refresh token, and sending it again would replace a good login with a dead
-one. Each `mend connect` is a fresh login. An older `mend` kept the Claude login in
+Your machine keeps no copy of either. The server refreshes the Codex login from then on, so a kept
+copy would soon hold a spent refresh token, and sending it again would replace a good login with a
+dead one. Each `mend connect` is a fresh login. An older `mend` kept a Claude login in
 `~/.config/mend/claude-grant`; `mend connect claude` removes it.
 
 The server stores the login encrypted (AES-256-GCM) in its database.

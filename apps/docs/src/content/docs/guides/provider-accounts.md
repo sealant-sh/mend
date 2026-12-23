@@ -57,15 +57,24 @@ mend connect codex --from-stdin < auth.json
 mend connect claude
 ```
 
-Claude Code rotates its refresh token on every refresh, so two copies of one login race and the one
-that refreshes second is signed out. Mend refreshes on a schedule. So `mend connect claude` runs
-Claude's own browser login against a throwaway directory, sends that grant and deletes the
-directory: this machine keeps no copy, because the server refreshes the login from then on. Your own
-Claude login under `$CLAUDE_CONFIG_DIR` or `~/.claude` stays as it is, and the command checks that
-it still works afterwards. Claude Code must be installed on this machine; `MEND_CLAUDE_BIN` points
-at another binary.
+`mend connect claude` runs `claude setup-token`, Claude's own browser sign-in for a long-lived
+token. Mend shows the sign-in link, takes the token Claude prints without showing it, and sends it
+to your server. The token lasts a year and is never refreshed, so nothing races your own Claude
+login, which stays as it is. Claude runs against a throwaway directory that is deleted afterwards.
+Claude Code must be installed on this machine; `MEND_CLAUDE_BIN` points at another binary. When you
+sign in on another machine, paste the code the page shows into the terminal and press Enter. It
+stays hidden as you type.
 
-Run it again when Mend says the login needs reconnecting. Every run is a fresh login.
+Run it again when the token ends or Mend says the login needs reconnecting.
+
+To make the token yourself, on any machine with Claude Code, pipe it in:
+
+```sh
+claude setup-token | mend connect claude --from-stdin
+```
+
+Mend keeps only the token from what Claude printed. You can also paste the token alone; when pasting
+interactively, finish with your terminal's EOF key.
 
 To send the login this machine already uses instead:
 
@@ -73,19 +82,9 @@ To send the login this machine already uses instead:
 mend connect claude --use-my-login
 ```
 
-Mend and this machine then share one grant, and whichever refreshes second is signed out. Either
-way, only the `claudeAiOauth` part of the credential file is sent; MCP tokens in the same file stay
-on this machine.
-
-Claude can also create a setup token for another machine. Pipe or paste it through standard input:
-
-```sh
-claude setup-token
-mend connect claude --from-stdin
-```
-
-`--from-stdin` reads until end of file. When pasting interactively, finish with your terminal's EOF
-key.
+Claude Code rotates that login's refresh token on every refresh, so Mend and this machine then share
+one grant, and whichever refreshes second is signed out. Only the `claudeAiOauth` part of the
+credential file is sent; MCP tokens in the same file stay on this machine.
 
 ## Connect an API key
 

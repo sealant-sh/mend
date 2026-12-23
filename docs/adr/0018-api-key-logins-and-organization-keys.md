@@ -14,12 +14,13 @@ endpoint (decision 11). Decision 2 (organization keys, never built) is withdrawn
 
 ## Amendment: a custom endpoint, 2026-11-08
 
-Yiannis moved a custom base URL into scope on 2026-11-08: "Add a way for api cli proxy users to use
-it in mend. We can combine that with the api keys work."
+Yiannis moved a custom base URL into scope on 2026-11-08, to be built with the API-key work.
 
 An API-key login for Claude or Codex may name a custom endpoint, the base URL of an
-Anthropic-compatible or OpenAI-compatible API such as a company gateway. That login's requests go
-there. Decision 11 below records how. Bedrock and Vertex stay out of scope. OpenRouter needs no
+Anthropic-compatible or OpenAI-compatible API gateway such as a company gateway or OpenRouter. It is
+for gateways that bill per token on an API account. It is not a way to route a consumer subscription
+through a proxy: a subscription reaches Mend only as the provider's own login. That login's requests
+go there. Decision 11 below records how. Bedrock and Vertex stay out of scope. OpenRouter needs no
 route of its own: its compatible endpoints are custom endpoints.
 
 ## Context
