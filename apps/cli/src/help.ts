@@ -2247,46 +2247,86 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
   {
     name: "node pair",
     section: "this machine",
-    summary: "pair this computer as a personal compute node",
+    summary: "pair this computer into your Mend cloud",
     synopsis: [
-      "[name] [--json]",
+      "[name] --scope <personal|team> [--json]",
       "<server-url> <code> [--json]",
       "--server <url> --code <code> [--json]",
     ],
     description: [
-      "Pairs this computer with your Mend server so your own sessions can run locally on its Docker daemon. When signed in with mend login, run mend node pair with an optional name to mint and exchange a pairing code automatically. When pairing from a code shown in Settings -> Compute, pass --server and --code (or both as positional arguments).",
+      "Add this computer to your own Mend cloud. Mend always asks whether the computer is Personal (only your sessions) or Team (shared with your organization for cloud sessions), with no default.",
+      "When signed in with mend login, run mend node pair with an optional name (and --scope personal or --scope team for non-interactive use). When pairing from a code shown in Settings -> Compute, pass --server and --code (or both as positional arguments).",
       "Saves the node token to ~/.config/mend/node.json with mode 0600 and never prints the token.",
     ],
     options: [
+      { flag: "--scope <personal|team>", text: "who can use this computer: personal or team" },
       { flag: "--server <url>", text: "Mend server URL when pairing with a code" },
       { flag: "--code <code>", text: "one-time pairing code minted in Settings -> Compute" },
       { flag: "--config <path>", text: "path to save node.json instead of the default XDG path" },
       { flag: "--json", text: "print the paired node metadata or error as JSON" },
     ],
     examples: [
-      { command: "mend node pair my-workstation", text: "pair this computer using your CLI login" },
+      {
+        command: "mend node pair my-workstation --scope personal",
+        text: "pair this computer for your own sessions",
+      },
+      {
+        command: "mend node pair studio-mac --scope team",
+        text: "pair a shared machine for your organization's cloud sessions",
+      },
       {
         command: "mend node pair --server https://mend.example.com --code abc123",
         text: "pair using a one-time code from the web app",
       },
     ],
-    see: ["node up", "node status", "node revoke"],
+    see: ["node up", "node drain", "node status", "node revoke"],
   },
   {
     name: "node up",
     section: "this machine",
     summary: "connect this paired computer to your Mend server",
-    synopsis: ["[--runtime <runtime>] [--server <url>]"],
+    synopsis: ["[--runtime <runtime>] [--max-sessions <n>] [--server <url>]"],
     description: [
-      "Connects this paired computer to your Mend server over an outbound WebSocket (sealant.node.v1) and runs workspaces assigned to it on your local Docker daemon. Reconnects automatically with backoff on transient disconnects while keeping running containers alive. Stops cleanly without reconnecting if the node is revoked.",
+      "Connects this paired computer to your Mend server over an outbound WebSocket (sealant.node.v1) and runs workspaces assigned to it on your local Docker daemon. Reports live free RAM, CPU load, and active sessions so Mend cloud routes new sessions to whichever machine has the most free resources. Reconnects automatically with backoff on transient disconnects while keeping running containers alive.",
     ],
     options: [
       { flag: "--runtime <runtime>", text: "local runtime to advertise: docker or host-vm" },
+      { flag: "--max-sessions <n>", text: "maximum concurrent sessions this computer accepts" },
       { flag: "--server <url>", text: "override the Mend server URL from node.json" },
       { flag: "--config <path>", text: "path to node.json instead of the default XDG path" },
       { flag: "--state-dir <path>", text: "directory for control sockets and staged secret files" },
     ],
-    see: ["node pair", "node status", "node revoke"],
+    see: ["node pair", "node drain", "node status", "node revoke"],
+  },
+  {
+    name: "node drain",
+    section: "this machine",
+    summary: "stop new cloud sessions from landing on this computer",
+    synopsis: ["[--json]"],
+    description: [
+      "Marks this computer as draining. Running sessions stay alive, and Mend cloud stops placing new sessions here until you run mend node undrain.",
+    ],
+    options: [
+      { flag: "--config <path>", text: "path to node.json instead of the default XDG path" },
+      { flag: "--state-dir <path>", text: "directory for control sockets and staged secret files" },
+      { flag: "--json", text: "print the draining status as JSON" },
+    ],
+    see: ["node undrain", "node status", "node up"],
+  },
+  {
+    name: "node undrain",
+    section: "this machine",
+    summary: "resume accepting new cloud sessions on this computer",
+    synopsis: ["[--json]"],
+    description: [
+      "Clears the draining flag on this computer so Mend cloud can route new sessions to it again.",
+    ],
+    options: [
+      { flag: "--config <path>", text: "path to node.json instead of the default XDG path" },
+      { flag: "--state-dir <path>", text: "directory for control sockets and staged secret files" },
+      { flag: "--json", text: "print the draining status as JSON" },
+    ],
+    see: ["node drain", "node status", "node up"],
   },
   {
     name: "node status",

@@ -405,7 +405,12 @@ const makeMovesHarness = (opts: HarnessOptions = {}) => {
             if (req.kind === "server") {
               return Effect.succeed({ kind: "server" as const, fallbackNote: null });
             }
-            const nodeId = req.kind === "node" ? req.nodeId : (req.preferredNodeId ?? "node_pc_1");
+            const nodeId =
+              req.kind === "node"
+                ? req.nodeId
+                : req.kind === "local"
+                  ? (req.preferredNodeId ?? "node_pc_1")
+                  : "node_pc_1";
             return Effect.succeed({
               kind: "node" as const,
               node: {

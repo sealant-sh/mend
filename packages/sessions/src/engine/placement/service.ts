@@ -1,17 +1,19 @@
 import { ComputePlacementRepo, OrganizationMembersRepo } from "@mend/db";
 import { type OrganizationId } from "@mend/domain";
 import {
+  isCloudPlacementTarget,
   isHardwarePlacementTarget,
   SERVER_COMPUTE_PLACEMENT,
   type Session,
 } from "@mend/domain/workbench";
 import { asSealantUser, SealantNodes } from "@mend/sealant";
 import { DeploymentConfig } from "@mend/store";
-import { Context, Effect, Layer, Result } from "effect";
+import { Clock, Context, Effect, Layer, Result } from "effect";
 
 import { CaptureRuntime } from "../../capture-runtime.ts";
 import { LaunchRefusedError } from "../refusals.ts";
 import { resolvePlacementFromState, type ResolvedComputePlacement } from "./resolve.ts";
+import { createPlacementReservationTracker } from "./scheduler.ts";
 
 export interface ResolveLaunchPlacementInput {
   readonly session: Pick<Session, "ownerUserId" | "requestedPlacement"> & {
@@ -54,6 +56,8 @@ export class ComputePlacement extends Context.Service<ComputePlacement, ComputeP
     const deployment = yield* DeploymentConfig;
     const captureRuntime = yield* CaptureRuntime;
     const captureEnabled = captureRuntime.enabled;
+    const clock = yield* Clock.Clock;
+    const reservations = createPlacementReservationTracker();
 
     const resolveForLaunch = Effect.fn("ComputePlacement.resolveForLaunch")(function* (
       input: ResolveLaunchPlacementInput,
@@ -69,7 +73,8 @@ export class ComputePlacement extends Context.Service<ComputePlacement, ComputeP
         }
         return { kind: "server", fallbackNote: null } satisfies ResolvedComputePlacement;
       }
-      // Strict single-owner v1: never place another org member's launch onto someone's personal PC.
+      // Personal nodes belong to one person; another member's launch never lands on someone else's
+      // personal computer (cloud sessions can still schedule onto org-scoped team machines).
       if (launcherUserId !== session.ownerUserId) {
         if (isHardwarePlacementTarget(session.requestedPlacement)) {
           return yield* new LaunchRefusedError({
@@ -118,10 +123,10 @@ export class ComputePlacement extends Context.Service<ComputePlacement, ComputeP
       }
 
       const nodesResult = yield* sealantNodes
-        .list(session.ownerUserId)
+        .list(session.ownerUserId, { organizationId })
         .pipe(asSealantUser(session.ownerUserId), Effect.result);
       if (Result.isFailure(nodesResult)) {
-        if (effective.fallbackToServer === true) {
+        if (effective.kind === "cloud" || effective.fallbackToServer === true) {
           yield* Effect.logWarning(
             "compute placement: paired node list failed · falling back to server",
           ).pipe(
@@ -129,13 +134,20 @@ export class ComputePlacement extends Context.Service<ComputePlacement, ComputeP
               sessionId: session.id ?? "pre-create",
               organizationId,
               nodeId:
-                effective.kind === "node" ? effective.nodeId : (effective.preferredNodeId ?? "any"),
+                effective.kind === "node"
+                  ? effective.nodeId
+                  : effective.kind === "local"
+                    ? (effective.preferredNodeId ?? "local")
+                    : "cloud",
               error: nodesResult.failure.message,
             }),
           );
           return {
             kind: "server",
-            fallbackNote: "Paired node status could not be checked · running on server instead.",
+            fallbackNote:
+              effective.kind === "cloud"
+                ? null
+                : "Paired node status could not be checked · running on server instead.",
           } satisfies ResolvedComputePlacement;
         }
         return yield* new LaunchRefusedError({
@@ -148,10 +160,12 @@ export class ComputePlacement extends Context.Service<ComputePlacement, ComputeP
       const orgScopedNodes = nodesResult.success.filter(
         (node) => node.organizationId === null || node.organizationId === organizationId,
       );
+      const nowMs = yield* clock.currentTimeMillis;
       const outcome = resolvePlacementFromState({
         sessionTarget: session.requestedPlacement,
         preferenceTarget,
         nodes: orgScopedNodes,
+        pendingReservationsByNodeId: reservations.snapshot(nowMs),
         ownerIsActiveMember,
         pairedNodesSupported,
         unsupportedReason,
@@ -162,12 +176,24 @@ export class ComputePlacement extends Context.Service<ComputePlacement, ComputeP
           message: outcome.message,
         });
       }
+      // Hold a short-lived placement reservation on real cloud launches so concurrent starts
+      // spread across machines before the next 20 s heartbeat reflects the new container.
+      if (
+        effective.kind === "cloud" &&
+        session.id !== undefined &&
+        outcome.placement.kind === "node"
+      ) {
+        reservations.reserve(outcome.placement.node.nodeId, nowMs);
+      }
       return outcome.placement;
     });
 
     const prefersHardware = Effect.fnUntraced(function* (userId: string) {
       const snapshot = yield* repo.forUser(userId, null);
-      return isHardwarePlacementTarget(snapshot.account?.target);
+      return (
+        isHardwarePlacementTarget(snapshot.account?.target) ||
+        isCloudPlacementTarget(snapshot.account?.target)
+      );
     });
 
     return ComputePlacement.of({ resolveForLaunch, prefersHardware });

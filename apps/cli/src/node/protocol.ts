@@ -1,4 +1,4 @@
-import { ComputeNodeRuntime } from "@mend/domain/workbench";
+import { ComputeNodeRuntime, ComputeNodeScope } from "@mend/domain/workbench";
 import { Schema } from "effect";
 
 /** Wire protocol version carried in every binary frame header on `/api/nodes/connect`. */
@@ -182,6 +182,11 @@ export const NodeCapabilitiesPayload = Schema.Struct({
   diskFreeBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   cachedImageDigests: Schema.Array(Schema.String),
   nodeAgentVersion: Schema.NonEmptyString,
+  memoryAvailableBytes: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  cpuLoad1m: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
+  activeWorkspaces: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  maxWorkspaces: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  draining: Schema.optionalKey(Schema.Boolean),
 });
 export type NodeCapabilitiesPayload = typeof NodeCapabilitiesPayload.Type;
 
@@ -378,6 +383,7 @@ export const NodeExchangeResponsePayload = Schema.Struct({
     id: Schema.NonEmptyString,
     name: Schema.NonEmptyString,
     ownerUserId: Schema.NonEmptyString,
+    scope: Schema.optionalKey(ComputeNodeScope),
     organizationId: Schema.NullOr(Schema.String),
   }),
   tokenId: Schema.optionalKey(Schema.NonEmptyString),

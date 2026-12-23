@@ -121,6 +121,7 @@ const makeNode = (status: "online" | "offline" | "revoked") =>
   new ComputeNode({
     id: "node_laptop",
     ownerUserId: OWNER_ID,
+    scope: "personal",
     organizationId: ORG,
     name: "work-laptop",
     status,

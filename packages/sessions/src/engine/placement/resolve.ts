@@ -2,14 +2,19 @@ import {
   SERVER_COMPUTE_PLACEMENT,
   type ComputeNode,
   type ComputeNodeRuntime,
+  type ComputeNodeScope,
   type ComputePlacementTarget,
 } from "@mend/domain/workbench";
+
+import { selectBestCloudNode } from "./scheduler.ts";
 
 /** A paired compute node chosen for a launch, with the runtime that launch will use. */
 export interface ResolvedPairedNode {
   readonly nodeId: string;
   readonly name: string;
   readonly runtime: ComputeNodeRuntime;
+  readonly scope?: ComputeNodeScope;
+  readonly organizationId?: string | null;
 }
 
 /** Where a launch runs: on the Mend server, or on a resolved paired compute node. */
@@ -30,8 +35,10 @@ export interface ResolvePlacementInput {
   readonly sessionTarget: ComputePlacementTarget | null;
   /** Stored user or device default preference, if any. */
   readonly preferenceTarget: ComputePlacementTarget | null;
-  /** Paired nodes owned by the session owner in this organization. */
+  /** Paired nodes visible to the session owner in this organization (personal + team). */
   readonly nodes: ReadonlyArray<ComputeNode>;
+  /** Short-lived in-flight cloud launch reservations per nodeId. */
+  readonly pendingReservationsByNodeId?: Readonly<Record<string, number>>;
   /** Whether the session owner is an active member of the project's organization. */
   readonly ownerIsActiveMember: boolean;
   /** Whether this server can reach paired nodes (capture mode + published session endpoint). */
@@ -146,6 +153,9 @@ export const resolvePlacementFromState = (
   if (!input.pairedNodesSupported) {
     const reason =
       input.unsupportedReason ?? "Paired nodes are not enabled on this Mend deployment.";
+    if (effective.kind === "cloud") {
+      return { ok: true, placement: { kind: "server", fallbackNote: null } };
+    }
     if (effective.fallbackToServer === true) {
       return {
         ok: true,
@@ -154,41 +164,139 @@ export const resolvePlacementFromState = (
     }
     return { ok: false, message: reason };
   }
-  if (effective.kind === "local") {
-    const activeNodes = input.nodes.filter((entry) => entry.revokedAt === null);
-    const onlineNodes = activeNodes.filter((entry) => entry.status === "online");
-    const chosen = selectBestOnlineNode(activeNodes, {
-      preferredNodeId: effective.preferredNodeId,
+  if (effective.kind === "cloud") {
+    const activeCloudNodes = input.nodes.filter(
+      (entry) =>
+        entry.revokedAt === null &&
+        (effective.excludeNodeId === undefined || entry.id !== effective.excludeNodeId),
+    );
+    const chosen = selectBestCloudNode(activeCloudNodes, input.pendingReservationsByNodeId ?? {}, {
+      excludeNodeId: effective.excludeNodeId,
       runtime: effective.runtime,
     });
     if (chosen !== null) {
-      const runtime = chooseRuntime(chosen, effective.runtime);
+      const runtime = chooseRuntime(chosen.node, effective.runtime);
+      if (runtime.ok) {
+        return {
+          ok: true,
+          placement: {
+            kind: "node",
+            node: {
+              nodeId: chosen.node.id,
+              name: chosen.node.name,
+              runtime: runtime.runtime,
+              scope: chosen.node.scope,
+              organizationId: chosen.node.organizationId,
+            },
+          },
+        };
+      }
+    }
+    const onlineCloudNodes = activeCloudNodes.filter((entry) => entry.status === "online");
+    const fallbackNote =
+      onlineCloudNodes.length > 0
+        ? "All Mend cloud machines are busy or draining · running on server instead."
+        : null;
+    return { ok: true, placement: { kind: "server", fallbackNote } };
+  }
+  if (effective.kind === "local") {
+    // Local sessions strictly run on the user's own hardware — never on a team machine,
+    // and never silently spilling onto another extra machine when this computer is known.
+    // `input.nodes` comes from Sealant's caller-scoped `list(ownerUserId, { organizationId })`,
+    // where every `scope === "personal"` entry belongs to the caller (its `ownerUserId` is the
+    // Sealant identity, which lives in a different ID space from Mend's user id).
+    const personalNodes = input.nodes.filter(
+      (entry) => entry.revokedAt === null && entry.scope === "personal",
+    );
+    const targetNode =
+      effective.preferredNodeId !== undefined
+        ? personalNodes.find((entry) => entry.id === effective.preferredNodeId)
+        : personalNodes.length === 1
+          ? personalNodes[0]
+          : undefined;
+
+    if (effective.preferredNodeId !== undefined) {
+      if (targetNode === undefined) {
+        if (effective.fallbackToServer === true) {
+          return {
+            ok: true,
+            placement: {
+              kind: "server",
+              fallbackNote: "This computer is no longer paired · running on server instead.",
+            },
+          };
+        }
+        return {
+          ok: false,
+          message:
+            "This computer is no longer paired. Pair it again in Settings → Compute, or choose Mend cloud for this session.",
+        };
+      }
+      if (targetNode.status !== "online") {
+        if (effective.fallbackToServer === true) {
+          return {
+            ok: true,
+            placement: {
+              kind: "server",
+              fallbackNote: `${targetNode.name} is offline · running on server instead.`,
+            },
+          };
+        }
+        return {
+          ok: false,
+          message: `${targetNode.name} is offline. Start \`mend node up\` on it, or choose Mend cloud for this session.`,
+        };
+      }
+      const runtime = chooseRuntime(targetNode, effective.runtime);
       if (!runtime.ok) return runtime;
       return {
         ok: true,
         placement: {
           kind: "node",
           node: {
-            nodeId: chosen.id,
-            name: chosen.name,
+            nodeId: targetNode.id,
+            name: targetNode.name,
             runtime: runtime.runtime,
+            scope: targetNode.scope,
+            organizationId: targetNode.organizationId,
           },
         },
       };
     }
-    // Runtime capability mismatch on online hardware fails closed even when fallback is on,
-    // matching ADR 0030's rule that an explicit `host-vm` request never silently downgrades.
-    if (onlineNodes.length > 0 && effective.runtime !== undefined) {
-      return {
-        ok: false,
-        message: `None of your online paired computers advertise the ${effective.runtime} runtime. Choose Auto runtime or Server (cloud) for this session.`,
-      };
-    }
-    if (onlineNodes.length > 0) {
+
+    if (personalNodes.length > 1) {
+      if (effective.fallbackToServer === true) {
+        return {
+          ok: true,
+          placement: {
+            kind: "server",
+            fallbackNote:
+              "Multiple personal computers are paired and none is marked as this computer · running on server instead.",
+          },
+        };
+      }
       return {
         ok: false,
         message:
-          "None of your online paired computers have an available container or VM runtime. Check `mend node status` or choose Server (cloud) for this session.",
+          "You have multiple personal computers paired. Pick which one is this computer in Settings → Compute, or choose Mend cloud to run on your freest machine.",
+      };
+    }
+
+    if (targetNode !== undefined && targetNode.status === "online") {
+      const runtime = chooseRuntime(targetNode, effective.runtime);
+      if (!runtime.ok) return runtime;
+      return {
+        ok: true,
+        placement: {
+          kind: "node",
+          node: {
+            nodeId: targetNode.id,
+            name: targetNode.name,
+            runtime: runtime.runtime,
+            scope: targetNode.scope,
+            organizationId: targetNode.organizationId,
+          },
+        },
       };
     }
     if (effective.fallbackToServer === true) {
@@ -197,18 +305,18 @@ export const resolvePlacementFromState = (
         placement: {
           kind: "server",
           fallbackNote:
-            activeNodes.length === 0
+            personalNodes.length === 0
               ? "No paired computer is connected · running on server instead."
-              : "All paired computers are offline · running on server instead.",
+              : `${targetNode?.name ?? "Your computer"} is offline · running on server instead.`,
         },
       };
     }
     return {
       ok: false,
       message:
-        activeNodes.length === 0
-          ? "No paired computer is connected. Pair one in Settings → Compute (`mend node pair`), or choose Server (cloud) for this session."
-          : "None of your paired computers are online. Start `mend node up` on one of them, or choose Server (cloud) for this session.",
+        personalNodes.length === 0
+          ? "No paired computer is connected. Pair one in Settings → Compute (`mend node pair`), or choose Mend cloud for this session."
+          : `${targetNode?.name ?? "Your computer"} is offline. Start \`mend node up\` on it, or choose Mend cloud for this session.`,
     };
   }
   const node = input.nodes.find(
@@ -255,6 +363,8 @@ export const resolvePlacementFromState = (
         nodeId: node.id,
         name: node.name,
         runtime: runtime.runtime,
+        scope: node.scope,
+        organizationId: node.organizationId,
       },
     },
   };

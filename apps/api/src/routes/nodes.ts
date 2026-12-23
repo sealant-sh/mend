@@ -73,6 +73,7 @@ export const NodesHandlers = HttpApiBuilder.group(MendApi, "nodes", (handlers) =
         }
 
         let organizationId: string | null = null;
+        let callerRole: "owner" | "member" | null = null;
         if (payload.organizationId !== undefined && payload.organizationId !== null) {
           const role = yield* organizations.roleOf(payload.organizationId, caller.user.id);
           if (role === null) {
@@ -81,14 +82,30 @@ export const NodesHandlers = HttpApiBuilder.group(MendApi, "nodes", (handlers) =
             });
           }
           organizationId = payload.organizationId;
+          callerRole = role;
         } else if (payload.organizationId === undefined) {
           const active = yield* organizations.activeMembership(signInOf(caller));
           organizationId = active?.organization.id ?? null;
+          callerRole = active?.role ?? null;
+        }
+
+        if (payload.scope === "organization") {
+          if (organizationId === null) {
+            return yield* new NodeRejected({
+              message: "Team machines require an active organization.",
+            });
+          }
+          if (callerRole !== "owner") {
+            return yield* new NodeRejected({
+              message: "Only organization owners can pair team machines.",
+            });
+          }
         }
 
         const pairing = yield* nodes
           .pair(caller.user.id, {
             name,
+            scope: payload.scope,
             organizationId,
             ...(payload.ttlSeconds === undefined ? {} : { ttlSeconds: payload.ttlSeconds }),
           })
@@ -105,8 +122,10 @@ export const NodesHandlers = HttpApiBuilder.group(MendApi, "nodes", (handlers) =
         const caller = yield* CurrentUser;
         const nodes = yield* SealantNodes;
         const organizations = yield* OrganizationMembersRepo;
+        const active = yield* organizations.activeMembership(signInOf(caller));
+        const activeOrgId = active?.organization.id ?? null;
         const allNodes = yield* nodes
-          .list(caller.user.id)
+          .list(caller.user.id, activeOrgId === null ? undefined : { organizationId: activeOrgId })
           .pipe(
             Effect.mapError(
               (error) => new SealantUnavailable({ code: error.code, message: error.message }),
@@ -114,9 +133,8 @@ export const NodesHandlers = HttpApiBuilder.group(MendApi, "nodes", (handlers) =
           );
         // An organization-scoped access key sees only nodes bound to its own organization.
         if (accessKeyIdOf(caller.credential) !== undefined) {
-          const active = yield* organizations.activeMembership(signInOf(caller));
-          if (active === null) return [];
-          return allNodes.filter((node) => node.organizationId === active.organization.id);
+          if (activeOrgId === null) return [];
+          return allNodes.filter((node) => node.organizationId === activeOrgId);
         }
         return allNodes;
       }),
@@ -126,12 +144,17 @@ export const NodesHandlers = HttpApiBuilder.group(MendApi, "nodes", (handlers) =
         const caller = yield* CurrentUser;
         const nodes = yield* SealantNodes;
         const organizations = yield* OrganizationMembersRepo;
+        const active = yield* organizations.activeMembership(signInOf(caller));
+        const activeOrgId = active?.organization.id ?? null;
         const found = yield* nodes
-          .get(caller.user.id, params.nodeId)
+          .get(
+            caller.user.id,
+            params.nodeId,
+            activeOrgId === null ? undefined : { organizationId: activeOrgId },
+          )
           .pipe(Effect.mapError(mapLookupError(params.nodeId)));
         if (accessKeyIdOf(caller.credential) !== undefined) {
-          const active = yield* organizations.activeMembership(signInOf(caller));
-          if (active === null || found.organizationId !== active.organization.id) {
+          if (activeOrgId === null || found.organizationId !== activeOrgId) {
             return yield* new NotFound({ id: params.nodeId });
           }
         }
@@ -148,8 +171,15 @@ export const NodesHandlers = HttpApiBuilder.group(MendApi, "nodes", (handlers) =
         const sessionChannelTokens = yield* SessionChannelTokensRepo;
         const userEvents = yield* UserEvents;
 
+        const active = yield* organizations.activeMembership(signInOf(caller));
+        const activeOrgId = active?.organization.id ?? null;
+        const scopeOpts =
+          activeOrgId !== null && active?.role === "owner"
+            ? { organizationId: activeOrgId }
+            : undefined;
+
         const revoked = yield* nodes
-          .revoke(caller.user.id, params.nodeId)
+          .revoke(caller.user.id, params.nodeId, scopeOpts)
           .pipe(Effect.mapError(mapLookupError(params.nodeId)));
 
         const revokedRows = yield* fencedPreservations

@@ -13,6 +13,7 @@ describe("SealantNodes", () => {
       const sampleWire = {
         id: "node-42",
         ownerUserId: "sealant-alice",
+        scope: "personal" as const,
         organizationId: "org-1",
         name: "workstation",
         status: "online" as const,
@@ -65,6 +66,7 @@ describe("SealantNodes", () => {
             Effect.as({
               pairingId: "pair-1",
               ownerUserId: "sealant-alice",
+              scope: options.scope ?? ("personal" as const),
               organizationId: options.organizationId ?? null,
               name: options.name,
               code: "slnt_pair_secret",
@@ -175,6 +177,7 @@ describe("SealantNodes", () => {
         const nodes = yield* SealantNodes;
         const pairing = yield* nodes.pair("alice", {
           name: "workstation",
+          scope: "personal",
           organizationId: "org-1",
         });
         expect(pairing.code).toBe("slnt_pair_secret");

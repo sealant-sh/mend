@@ -3,10 +3,16 @@ import {
   ComputeNode,
   ComputeNodeCapabilities,
   ComputeNodePairing,
+  type ComputeNodeScope,
   ComputeNodeTunnelStatus,
   RevokedComputeNode,
 } from "@mend/domain/workbench";
-import { ActingOwner, Nodes, type PairNodeOptions } from "@sealant/sdk/effect";
+import {
+  ActingOwner,
+  Nodes,
+  type NodeScopeOptions,
+  type PairNodeOptions,
+} from "@sealant/sdk/effect";
 import { Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
@@ -21,11 +27,17 @@ type RevokeNodeWire = Effect.Success<ReturnType<NodesService["revoke"]>>;
 type ComputeNodeTunnelWire = Effect.Success<ReturnType<NodesService["getTunnel"]>>;
 type CloseNodeTunnelWire = Effect.Success<ReturnType<NodesService["closeTunnel"]>>;
 
-/** Input for minting a single-use paired personal compute node pairing code (ADR 0030). */
+/** Input for minting a single-use paired compute node pairing code (ADR 0030). */
 export interface PairComputeNodeInput {
   readonly name: string;
+  readonly scope: ComputeNodeScope;
   readonly organizationId?: string | null;
   readonly ttlSeconds?: number;
+}
+
+/** Optional organization scope forwarded to Sealant node reads/revokes for team machines. */
+export interface ComputeNodeQueryOptions {
+  readonly organizationId?: string | null;
 }
 
 export type ComputeNodeLocalTicketKind = "tty" | "service" | "ssh";
@@ -143,19 +155,22 @@ export interface SealantNodesShape {
     userId: string,
     input: PairComputeNodeInput,
   ) => Effect.Effect<ComputeNodePairing, SealantPlatformError>;
-  /** List `userId`'s paired compute nodes merged with live connection status. */
+  /** List `userId`'s personal and (when `organizationId` is given) team compute nodes. */
   readonly list: (
     userId: string,
+    options?: ComputeNodeQueryOptions,
   ) => Effect.Effect<ReadonlyArray<ComputeNode>, SealantPlatformError>;
-  /** Inspect one paired compute node owned by `userId`. */
+  /** Inspect one paired compute node visible to `userId` (and optionally their organization). */
   readonly get: (
     userId: string,
     nodeId: string,
+    options?: ComputeNodeQueryOptions,
   ) => Effect.Effect<ComputeNode, SealantPlatformError>;
-  /** Revoke one paired compute node owned by `userId` and sever its live WSS (close code 4001). */
+  /** Revoke one paired compute node and sever its live WSS (close code 4001). */
   readonly revoke: (
     userId: string,
     nodeId: string,
+    options?: ComputeNodeQueryOptions,
   ) => Effect.Effect<RevokedComputeNode, SealantPlatformError>;
   /** List active paired-node WireGuard-over-WSS resource tunnels on `nodeId` owned by `userId`. */
   readonly listTunnels: (
@@ -248,6 +263,7 @@ const toComputeNode = (wire: ComputeNodeWire): Effect.Effect<ComputeNode, Sealan
     return new ComputeNode({
       id: wire.id,
       ownerUserId: wire.ownerUserId,
+      scope: wire.scope,
       organizationId: wire.organizationId,
       name: wire.name,
       status: wire.status,
@@ -270,6 +286,7 @@ const toComputeNodePairing = (
         new ComputeNodePairing({
           pairingId: wire.pairingId,
           ownerUserId: wire.ownerUserId,
+          scope: wire.scope,
           organizationId: wire.organizationId,
           name: wire.name,
           code: wire.code,
@@ -324,6 +341,11 @@ const toCloseComputeNodeTunnelResult = (wire: CloseNodeTunnelWire): CloseCompute
     pending: wire.pending,
   });
 
+const toScopeOptions = (options?: ComputeNodeQueryOptions): NodeScopeOptions | undefined =>
+  options?.organizationId === undefined || options.organizationId === null
+    ? undefined
+    : { organizationId: options.organizationId };
+
 const make: Effect.Effect<SealantNodesShape, never, Nodes | SealantClients> = Effect.gen(
   function* () {
     const nodes = yield* Nodes;
@@ -348,6 +370,7 @@ const make: Effect.Effect<SealantNodesShape, never, Nodes | SealantClients> = Ef
     ) {
       const options: PairNodeOptions = {
         name: input.name,
+        scope: input.scope,
         ...(input.organizationId === undefined ? {} : { organizationId: input.organizationId }),
         ...(input.ttlSeconds === undefined ? {} : { ttlSeconds: input.ttlSeconds }),
       };
@@ -355,18 +378,29 @@ const make: Effect.Effect<SealantNodesShape, never, Nodes | SealantClients> = Ef
       return yield* toComputeNodePairing(created);
     });
 
-    const list = Effect.fn("SealantNodes.list")(function* (userId: string) {
-      const wires = yield* asUser(userId, () => nodes.list());
+    const list = Effect.fn("SealantNodes.list")(function* (
+      userId: string,
+      options?: ComputeNodeQueryOptions,
+    ) {
+      const wires = yield* asUser(userId, () => nodes.list(toScopeOptions(options)));
       return yield* Effect.forEach(wires, toComputeNode);
     });
 
-    const get = Effect.fn("SealantNodes.get")(function* (userId: string, nodeId: string) {
-      const wire = yield* asUser(userId, () => nodes.get(nodeId));
+    const get = Effect.fn("SealantNodes.get")(function* (
+      userId: string,
+      nodeId: string,
+      options?: ComputeNodeQueryOptions,
+    ) {
+      const wire = yield* asUser(userId, () => nodes.get(nodeId, toScopeOptions(options)));
       return yield* toComputeNode(wire);
     });
 
-    const revoke = Effect.fn("SealantNodes.revoke")(function* (userId: string, nodeId: string) {
-      const wire = yield* asUser(userId, () => nodes.revoke(nodeId));
+    const revoke = Effect.fn("SealantNodes.revoke")(function* (
+      userId: string,
+      nodeId: string,
+      options?: ComputeNodeQueryOptions,
+    ) {
+      const wire = yield* asUser(userId, () => nodes.revoke(nodeId, toScopeOptions(options)));
       return yield* toRevokedComputeNode(wire);
     });
 

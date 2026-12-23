@@ -2,9 +2,13 @@ import { Effect, Schema } from "effect";
 
 import { Timestamp } from "../timestamp.ts";
 
-/** Local workspace runtime supported on a paired personal compute node (ADR 0030). */
+/** Local workspace runtime supported on a paired compute node (ADR 0030). */
 export const ComputeNodeRuntime = Schema.Literals(["docker", "host-vm"]);
 export type ComputeNodeRuntime = typeof ComputeNodeRuntime.Type;
+
+/** Who may run sessions on a paired compute node: only its owner or the whole organization. */
+export const ComputeNodeScope = Schema.Literals(["personal", "organization"]);
+export type ComputeNodeScope = typeof ComputeNodeScope.Type;
 
 /**
  * The blueprint env entry that tells a paired node which project a launch is for. Sealant names
@@ -29,12 +33,23 @@ export class ComputeNodeCapabilities extends Schema.Class<ComputeNodeCapabilitie
   diskFreeBytes: Schema.Int,
   cachedImageDigests: Schema.Array(Schema.String),
   nodeAgentVersion: Schema.String,
+  /** Live available RAM (bytes) reported on each heartbeat for free-resource scheduling. */
+  memoryAvailableBytes: Schema.optionalKey(Schema.Int),
+  /** Host 1-minute CPU load average reported on each heartbeat. */
+  cpuLoad1m: Schema.optionalKey(Schema.Number),
+  /** Number of Mend-managed workspaces currently running on this node. */
+  activeWorkspaces: Schema.optionalKey(Schema.Int),
+  /** Configured maximum concurrent workspaces accepted by this node. */
+  maxWorkspaces: Schema.optionalKey(Schema.Int),
+  /** When true, the node is draining and should not receive new cloud launches. */
+  draining: Schema.optionalKey(Schema.Boolean),
 }) {}
 
-/** A personal machine paired to one Mend user via Sealant (`mend node`, ADR 0030). */
+/** A machine paired to a Mend account or organization via Sealant (`mend node`, ADR 0030). */
 export class ComputeNode extends Schema.Class<ComputeNode>("ComputeNode")({
   id: Schema.String,
   ownerUserId: Schema.String,
+  scope: ComputeNodeScope,
   organizationId: Schema.NullOr(Schema.String),
   name: Schema.String,
   status: ComputeNodeStatus,
@@ -50,6 +65,7 @@ export class ComputeNode extends Schema.Class<ComputeNode>("ComputeNode")({
 export class ComputeNodePairing extends Schema.Class<ComputeNodePairing>("ComputeNodePairing")({
   pairingId: Schema.String,
   ownerUserId: Schema.String,
+  scope: ComputeNodeScope,
   organizationId: Schema.NullOr(Schema.String),
   name: Schema.String,
   code: Schema.String,
@@ -96,18 +112,26 @@ export class CloseComputeNodeTunnelResult extends Schema.Class<CloseComputeNodeT
 }) {}
 
 /**
- * Where a session's workspace runs (ADR 0030):
- * - `server`: the Mend server's default (cloud) compute.
- * - `local`: the owner's own paired hardware — prefers `preferredNodeId` when online, otherwise
- *   picks the best available online paired computer. `fallbackToServer` defaults to `false` so
- *   cloud/server sessions stay an explicit opt-in unless the owner turns fallback on.
- * - `node`: a specific personal paired compute node (`nodeId`), optionally pinning `docker` or
- *   `host-vm`, with `fallbackToServer` controlling whether an offline node falls back to the
- *   server (`true`, the legacy default) or fails closed (`false`, e.g. `--on <node>`).
+ * Where a session's workspace runs (ADR 0030 & Mend Cloud distributed compute):
+ * - `local`: strictly the hardware the user is working from at that moment (`preferredNodeId`,
+ *   or their sole personal machine). Never silently spills onto extra personal or team machines.
+ *   `fallbackToServer` defaults to `false` so cloud sessions stay an explicit choice.
+ * - `cloud`: the user's Mend cloud — pools all eligible online extra machines (Personal + Team
+ *   machines in the organization, excluding `excludeNodeId` when sitting at a local machine),
+ *   picking whichever machine has the most free resources, and falling back to the Mend server
+ *   when no paired cloud machine is available.
+ * - `server`: pinned specifically to the Mend server.
+ * - `node`: pinned to one specific paired compute node (`nodeId`), optionally pinning `docker` or
+ *   `host-vm`.
  */
 export const ComputePlacementTarget = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("server"),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("cloud"),
+    excludeNodeId: Schema.optionalKey(Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed())),
+    runtime: Schema.optionalKey(ComputeNodeRuntime),
   }),
   Schema.Struct({
     kind: Schema.Literal("local"),
@@ -126,11 +150,17 @@ export const ComputePlacementTarget = Schema.Union([
 ]);
 export type ComputePlacementTarget = typeof ComputePlacementTarget.Type;
 
-/** True when a placement target asks to run on the owner's paired hardware rather than the server. */
+/** True when a placement target asks to run on paired hardware (`local`, `node`, or `cloud`). */
 export const isHardwarePlacementTarget = (
   target: ComputePlacementTarget | null | undefined,
 ): target is Extract<ComputePlacementTarget, { readonly kind: "local" | "node" }> =>
   target?.kind === "local" || target?.kind === "node";
+
+/** True when a placement target asks for Mend cloud (extra machines + server). */
+export const isCloudPlacementTarget = (
+  target: ComputePlacementTarget | null | undefined,
+): target is Extract<ComputePlacementTarget, { readonly kind: "cloud" }> =>
+  target?.kind === "cloud";
 
 /** Persisted default compute placement for an account or a specific paired device. */
 export class ComputePlacementPreference extends Schema.Class<ComputePlacementPreference>(
@@ -143,7 +173,10 @@ export class ComputePlacementPreference extends Schema.Class<ComputePlacementPre
 /** Default placement when neither the session, device nor user configured a paired node. */
 export const SERVER_COMPUTE_PLACEMENT: ComputePlacementTarget = { kind: "server" };
 
-/** Default local-hardware placement: use any online paired computer, cloud is active opt-in. */
+/** Default Mend cloud placement: pick whichever cloud machine has the most free resources. */
+export const CLOUD_COMPUTE_PLACEMENT: ComputePlacementTarget = { kind: "cloud" };
+
+/** Default local-hardware placement: run strictly on this machine; cloud is an active choice. */
 export const LOCAL_COMPUTE_PLACEMENT: ComputePlacementTarget = {
   kind: "local",
   fallbackToServer: false,
