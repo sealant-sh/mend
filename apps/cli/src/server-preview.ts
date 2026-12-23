@@ -251,7 +251,14 @@ export const resolvePreview = (
         throw setupError("--preview-certificate and --preview-key need --preview-domain <domain>.");
       if (mend.edgeHost === undefined && request.files === undefined)
         return resolveExternal(domain, mend);
-      return resolveDomain(domain, request.files ?? saved, request.domain !== undefined, mend);
+      const savedFiles =
+        saved !== undefined &&
+        saved.certificate !== undefined &&
+        saved.key !== undefined &&
+        (request.domain === undefined || request.domain === saved.domain)
+          ? { certificate: saved.certificate, key: saved.key }
+          : undefined;
+      return resolveDomain(domain, request.files ?? savedFiles, request.domain !== undefined, mend);
     }
     case "Tailnet": {
       const saved = existing?.mode === "tailnet" ? existing : undefined;
@@ -271,7 +278,14 @@ const recheck = (preview: ServerPreview, mend: PreviewContext): ServerPreview =>
     case "external":
       return resolveExternal(preview.domain, mend);
     case "domain":
-      return resolveDomain(preview.domain, preview, false, mend);
+      return resolveDomain(
+        preview.domain,
+        preview.certificate !== undefined && preview.key !== undefined
+          ? { certificate: preview.certificate, key: preview.key }
+          : undefined,
+        false,
+        mend,
+      );
     case "tailnet":
       return resolveTailnet(preview, preview.ports, mend);
   }
@@ -313,11 +327,6 @@ const resolveDomain = (
         : `The edge serves previews under ${domain}; without the edge nothing does. Add --no-preview-domain to take them away with the edge.`,
     );
   }
-  if (files === undefined) {
-    throw setupError(
-      `--preview-domain needs --preview-certificate <file> and --preview-key <file>: a certificate for *.${domain} and its key. The packaged edge cannot issue a wildcard; issue one over DNS-01 elsewhere (docs/operations/preview-gateway.md).`,
-    );
-  }
   const problem = previewDomainProblem(
     domain,
     [{ host: mend.edgeHost, what: "the edge's host" }, ...mend.hosts],
@@ -327,10 +336,14 @@ const resolveDomain = (
   refuseGatewayPortTaken(mend);
   if (mend.exposure === "public" && !mend.declared.includes("preview-gateway")) {
     throw setupError(
-      `--exposure public with previews under ${domain} needs a statement Mend cannot observe, or Mend refuses to start. Check from another network that *.${domain} resolves to this machine's edge, that https://<label>.${domain} answers over the certificate you supplied and it chains to a public root, and that ${PREVIEW_PUBLISHED} answers nothing from another machine; then add --declare preview-gateway. To check before you state it, turn previews on under --exposure private first.`,
+      files === undefined
+        ? `--exposure public with previews under ${domain} needs --declare preview-gateway so Mend knows you confirmed *.${domain} points here and ${PREVIEW_PUBLISHED} is private.`
+        : `--exposure public with previews under ${domain} needs a statement Mend cannot observe, or Mend refuses to start. Check from another network that *.${domain} resolves to this machine's edge, that https://<label>.${domain} answers over the certificate you supplied and it chains to a public root, and that ${PREVIEW_PUBLISHED} answers nothing from another machine; then add --declare preview-gateway. To check before you state it, turn previews on under --exposure private first.`,
     );
   }
-  return { mode: "domain", domain, certificate: files.certificate, key: files.key };
+  return files === undefined
+    ? { mode: "domain", domain }
+    : { mode: "domain", domain, certificate: files.certificate, key: files.key };
 };
 
 const resolveTailnet = (
@@ -386,9 +399,11 @@ const readPem = (file: string): string | null => {
 
 const refused = (problem: string): PreviewCertificateCheck => ({ _tag: "Refused", problem });
 
-export const checkPreviewCertificate = (
-  preview: Pick<DomainPreview, "domain" | "certificate" | "key">,
-): PreviewCertificateCheck => {
+export const checkPreviewCertificate = (preview: {
+  readonly domain: string;
+  readonly certificate: string;
+  readonly key: string;
+}): PreviewCertificateCheck => {
   const certificatePem = readPem(preview.certificate);
   if (certificatePem === null)
     return refused(`${preview.certificate} cannot be read from this machine.`);
@@ -425,7 +440,7 @@ const RENEWAL = "mend server setup --yes";
 
 /** The supplied pair, loaded; refused when it cannot be, or expired and not already served. */
 const loadedCertificate = (
-  preview: DomainPreview,
+  preview: { readonly domain: string; readonly certificate: string; readonly key: string },
   served: PreviewPem | undefined,
 ): { readonly pem: PreviewPem; readonly until: string; readonly days: number } => {
   const loaded = checkPreviewCertificate(preview);
@@ -477,7 +492,14 @@ export const checkPreview = async (
   const preview = config.preview;
   const left = leftLines(before?.preview, preview);
   if (preview === undefined) return { pem: undefined, lines: left };
-  const certificate = preview.mode === "domain" ? loadedCertificate(preview, before?.pem) : null;
+  const hasCertFiles =
+    preview.mode === "domain" && preview.certificate !== undefined && preview.key !== undefined;
+  const certificate = hasCertFiles
+    ? loadedCertificate(
+        { domain: preview.domain, certificate: preview.certificate, key: preview.key },
+        before?.pem,
+      )
+    : null;
   if (
     before === undefined &&
     config.dockerEndpoint.startsWith("unix://") &&
@@ -488,7 +510,7 @@ export const checkPreview = async (
       `${PREVIEW_PUBLISHED} is already in use on this machine, so the preview gateway cannot be published there and Mend would not start. Free it, then run mend server setup again.`,
     );
   }
-  if (preview.mode !== "domain" || certificate === null) return { pem: undefined, lines: left };
+  if (!hasCertFiles || certificate === null) return { pem: undefined, lines: left };
   const { pem, until, days } = certificate;
   const line =
     days <= 0

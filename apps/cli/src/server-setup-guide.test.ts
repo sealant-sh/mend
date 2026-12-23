@@ -130,10 +130,22 @@ const flagsOf = (outcome: GuideOutcome): ReadonlyArray<string> => {
   return outcome.flags;
 };
 
+const { sshBind: _localSshBind, edgeHost: _localEdgeHost, ...LOCAL_BASE } = BOX;
+const LOCAL_SAVED: ServerConfig = {
+  ...LOCAL_BASE,
+  bind: "127.0.0.1",
+  appUrl: "http://localhost:3105",
+  allowedOrigins: [],
+  exposure: "loopback",
+  tenancy: "single",
+  declared: [],
+};
+
 describe("the guided server setup", () => {
   it("requests private HTTPS for both apps without host Tailscale, or for Mend alone", async () => {
     const observations = observe({ tailscale: async () => null });
-    const both = await converse(["4", "studio", "", "", "", "", ""], null, observations);
+    // access: 2 (Private over Tailscale) · name: studio · extras: Enter (T3 checked) · install: Enter
+    const both = await converse(["2", "studio", "", ""], null, observations);
     expect(resolveSetupSettings(null, flagsOf(both.outcome))).toMatchObject({
       tailscaleName: "studio",
       t3GatewayPort: 3120,
@@ -141,7 +153,8 @@ describe("the guided server setup", () => {
       bind: "127.0.0.1",
     });
     expect(both.transcript).toContain("studio-t3");
-    const web = await converse(["4", "", "n", "", "", "", ""], null, observations);
+    // access: 2 · name: Enter (mend) · extras: none · install: Enter
+    const web = await converse(["2", "", "none", ""], null, observations);
     expect(flagsOf(web.outcome)).toContain("--no-t3-gateway");
     expect(resolveSetupSettings(null, flagsOf(web.outcome)).t3GatewayPort).toBeUndefined();
   });
@@ -159,25 +172,25 @@ describe("the guided server setup", () => {
   });
 
   it("asks a fresh install its questions and derives the flags: this machine only", async () => {
-    // reach: enter (this machine) · T3: enter (no) · mirrors: keep · tenancy: one · apply
+    // access: Enter (This computer only) · extras: Enter (T3 checked) · install: Enter
     const { outcome, transcript } = await converse(
-      ["", "", "", "", "", ""],
+      ["", "", ""],
       null,
       observe({ tailscale: async () => null }),
     );
-    expect(flagsOf(outcome)).toEqual(["--exposure", "loopback"]);
-    expect(transcript).toContain("How will people reach this Mend?");
-    expect(transcript).toContain("Same as: mend server setup --exposure loopback");
-    expect(transcript).toContain("Setup will install:");
+    expect(flagsOf(outcome)).toEqual(["--exposure", "loopback", "--t3-gateway"]);
+    expect(transcript).toContain("How will you reach Mend?");
+    expect(transcript).toContain("Same as: mend server setup --exposure loopback --t3-gateway");
+    expect(transcript).toContain("Ready to install:");
     expect(transcript).not.toMatch(/bind/i);
   });
 
-  it("offers the tailnet: the MagicDNS name becomes the URL, the tailnet address the listener", async () => {
-    // reach: network · which network: 1 (Tailscale) · URL: enter · SSH: enter (over Tailscale) ·
-    // Serve origin: yes · T3: yes · mirrors: keep · tenancy: several · apply
+  it("offers the tailnet on re-run: the MagicDNS name becomes the URL, the tailnet address the listener", async () => {
+    // full setup · reach: network (2) · which network: 1 (Tailscale) · URL: enter · SSH: enter ·
+    // Serve origin: yes · T3: yes · mirrors: keep · tenancy: several · runtime: docker · apply
     const { outcome, transcript } = await converse(
-      ["2", "1", "", "", "y", "y", "", "2", "", "y"],
-      null,
+      ["3", "2", "1", "", "", "y", "y", "", "2", "", "y"],
+      LOCAL_SAVED,
     );
     const flags = flagsOf(outcome);
     expect(flags).toEqual([
@@ -189,6 +202,8 @@ describe("the guided server setup", () => {
       "https://mend-box.tailc79e49.ts.net:8443",
       "--exposure",
       "private",
+      "--tenancy",
+      "multi",
       "--t3-gateway",
     ]);
     expect(transcript).toContain(
@@ -197,26 +212,23 @@ describe("the guided server setup", () => {
     expect(transcript).toContain(
       "Observed: Tailscale Serve forwards https://mend-box.tailc79e49.ts.net:8443 to Mend's port here.",
     );
-    expect(resolveSetupSettings(null, flags)).toMatchObject({
+    expect(resolveSetupSettings(LOCAL_SAVED, flags)).toMatchObject({
       bind: "100.94.101.28",
       appUrl: "http://mend-box.tailc79e49.ts.net:3105",
       exposure: "private",
       t3GatewayPort: 3120,
     });
-    // The gateway, on the tailnet beside the web port, at the name Mend is reached by.
     expect(transcript).toContain(
       "It is published where Mend's web port is, on 100.94.101.28:3120: T3 Code reaches it at http://mend-box.tailc79e49.ts.net:3120, with no tunnel.",
-    );
-    expect(transcript).toContain(
-      "  T3 Code gateway  on, at http://mend-box.tailc79e49.ts.net:3120 (published on 100.94.101.28:3120)",
     );
     expect(transcript).not.toMatch(/ssh -L|tunnel you run/);
   });
 
-  it("says when tailscale did not answer, and still offers this machine's addresses", async () => {
+  it("says when tailscale did not answer on re-run, and still offers this machine's addresses", async () => {
+    // change a setting · reach (1) · network (2) · address (1) · URL · SSH · nothing else · apply
     const { outcome, transcript } = await converse(
-      ["2", "1", "", "", "", "", "", "", ""],
-      null,
+      ["2", "1", "2", "1", "", "", "", ""],
+      LOCAL_SAVED,
       observe({ tailscale: async () => null, localAddresses: () => ["192.168.1.20"] }),
     );
     expect(transcript).toContain("Observed: tailscale did not answer on this machine.");
@@ -230,76 +242,161 @@ describe("the guided server setup", () => {
     ]);
   });
 
-  it("guides a fresh public HTTPS install in one pass with DNS records and first operator account", async () => {
-    // reach: public · domain · SSH: enter · T3: yes · T3 on edge: yes · T3 host: default ·
-    // first operator name · email · mirrors: keep · tenancy: single · runtime: docker · apply
+  it("guides a fresh public HTTPS install in 6 steps with pre-checked extras, live DNS check, and admin password", async () => {
+    // access: 3 (Your own domain) · domain (pasted URL auto-stripped) · extras: Enter (all 3 checked) ·
+    // name · email · password · confirm · install: Enter
     const { outcome, transcript } = await converse(
       [
         "3",
-        "mend.example.com",
-        "",
-        "y",
-        "1",
+        "https://alpha.mend.run/",
         "",
         "Ada Lovelace",
         "ada@example.com",
-        "",
-        "",
-        "",
+        "correct-horse-battery",
+        "correct-horse-battery",
         "",
       ],
       null,
       observe({
         tailscale: async () => null,
-        localAddresses: () => ["203.0.113.7", "2001:db8::7"],
+        localAddresses: () => ["10.0.0.45"],
+        publicIp: async () => "49.12.133.97",
+        lookupHost: async () => ["49.12.133.97"],
       }),
     );
-    expect(transcript).toContain("Mend needs an operator account before opening ports 80 and 443");
-    expect(transcript).not.toContain("State what you have checked from outside the network now?");
-    expect(transcript).toContain("DNS records for your domain:");
-    expect(transcript).toContain("A  mend.example.com -> 203.0.113.7");
-    expect(transcript).toContain("AAAA  mend.example.com -> 2001:db8::7");
-    expect(transcript).toContain("A  t3.mend.example.com -> 203.0.113.7");
-    expect(transcript).toContain("Optional: A  *.previews.example.com -> 203.0.113.7");
-    expect(transcript).toContain("Firewall: open TCP 80 and 443.");
     expect(transcript).toContain(
-      "operator account  Ada Lovelace <ada@example.com> (created on localhost before HTTPS opens)",
+      "Point these DNS records at 49.12.133.97 (DNS only, not proxied):",
     );
+    expect(transcript).toContain("A  alpha.mend.run");
+    expect(transcript).toContain("A  t3.alpha.mend.run");
+    expect(transcript).toContain("A  *.previews.mend.run");
+    expect(transcript).toContain("Firewall: open TCP ports 80, 443, and 2222.");
+    expect(transcript).toContain("DNS points to this server (49.12.133.97).");
+    expect(transcript).toContain("Create your admin account first.");
+    expect(transcript).toContain("Ready to install:");
+    expect(transcript).toContain("Admin           Ada Lovelace <ada@example.com>");
+    // Password must never appear in the summary or Same as: command
+    const summarySection = transcript.slice(transcript.indexOf("Ready to install:"));
+    expect(summarySection).not.toContain("correct-horse-battery");
     expect(outcome).toMatchObject({
       _tag: "apply",
       flags: [
         "--edge",
-        "mend.example.com",
+        "alpha.mend.run",
+        "--ssh-bind",
+        "0.0.0.0",
         "--exposure",
         "public",
+        "--declare",
+        "workspace-ssh",
+        "--declare",
+        "preview-gateway",
         "--t3-gateway-origin",
-        "t3.mend.example.com",
+        "t3.alpha.mend.run",
+        "--preview-domain",
+        "previews.mend.run",
       ],
       bootstrapFlags: ["--exposure", "loopback", "--t3-gateway"],
-      firstAccount: { name: "Ada Lovelace", email: "ada@example.com" },
+      firstAccount: {
+        name: "Ada Lovelace",
+        email: "ada@example.com",
+        password: "correct-horse-battery",
+      },
+      publicIp: "49.12.133.97",
     });
   });
 
-  it("defaults fresh SSH sessions to remote access instead of localhost", async () => {
-    // Public IP on VPS -> defaults to choice 3 (public HTTPS)
-    const vps = await converse(
-      ["", "mend.example.com", "", "", "Ada", "ada@example.com", "", "", "", ""],
+  it("handles the live DNS check loop: re-check, change domain, and continue anyway", async () => {
+    let lookups = 0;
+    // First lookup fails (Cloudflare proxy IP), user picks 1 (Check DNS again), second lookup succeeds!
+    const rechecked = await converse(
+      [
+        "3",
+        "alpha.mend.run",
+        "1",
+        "1",
+        "Ada",
+        "ada@example.com",
+        "strong-password-1",
+        "strong-password-1",
+        "",
+      ],
       null,
-      observe({ tailscale: async () => null, localAddresses: () => ["203.0.113.7"] }),
-      { remoteSession: true },
+      observe({
+        tailscale: async () => null,
+        localAddresses: () => ["10.0.0.45"],
+        publicIp: async () => "49.12.133.97",
+        lookupHost: async () => {
+          lookups += 1;
+          return lookups <= 2 ? ["172.67.164.123"] : ["49.12.133.97"];
+        },
+      }),
     );
-    expect(vps.transcript).toContain("1-4 [3]: ");
-    expect(flagsOf(vps.outcome)).toContain("--edge");
+    expect(rechecked.transcript).toContain(
+      "alpha.mend.run currently points to 172.67.164.123 instead of 49.12.133.97.",
+    );
+    expect(rechecked.transcript).toContain("DNS points to this server (49.12.133.97).");
+    expect(rechecked.outcome).toMatchObject({ _tag: "apply" });
+    if (rechecked.outcome._tag === "apply") {
+      expect(rechecked.outcome.dnsPending).toBeUndefined();
+    }
 
-    // NAT VM with no host Tailscale -> defaults to choice 4 (managed Tailscale)
-    const nat = await converse(
-      ["", "mend", "", "", "", "", ""],
+    // User picks 3 (Change domain), then 2 (Continue anyway)
+    const continued = await converse(
+      [
+        "3",
+        "wrong.mend.run",
+        "1,2",
+        "3",
+        "beta.mend.run",
+        "2",
+        "Ada",
+        "ada@example.com",
+        "strong-password-1",
+        "strong-password-1",
+        "",
+      ],
       null,
-      observe({ tailscale: async () => null, localAddresses: () => ["10.0.0.51"] }),
+      observe({
+        tailscale: async () => null,
+        localAddresses: () => ["10.0.0.45"],
+        publicIp: async () => "49.12.133.97",
+        lookupHost: async () => null,
+      }),
+    );
+    expect(continued.transcript).toContain("wrong.mend.run has no DNS record yet.");
+    expect(continued.outcome).toMatchObject({
+      _tag: "apply",
+      dnsPending: true,
+      publicIp: "49.12.133.97",
+    });
+    expect(flagsOf(continued.outcome)).toContain("beta.mend.run");
+    expect(flagsOf(continued.outcome)).toContain("t3.beta.mend.run");
+  });
+
+  it("defaults fresh SSH sessions to custom domain instead of localhost", async () => {
+    // SSH session -> defaults to choice 3 (Your own domain)
+    const vps = await converse(
+      [
+        "",
+        "mend.example.com",
+        "none",
+        "Ada",
+        "ada@example.com",
+        "strong-password-1",
+        "strong-password-1",
+        "",
+      ],
+      null,
+      observe({
+        tailscale: async () => null,
+        localAddresses: () => ["203.0.113.7"],
+        lookupHost: async () => ["203.0.113.7"],
+      }),
       { remoteSession: true },
     );
-    expect(nat.transcript).toContain("1-4 [4]: ");
-    expect(flagsOf(nat.outcome)).toContain("--tailscale");
+    expect(vps.transcript).toContain("1-3 [3]: ");
+    expect(flagsOf(vps.outcome)).toContain("--edge");
 
     // DNS helper handles NAT (no public IP), apex domains, and exposed SSH
     const natDns = dnsGuideLines(
@@ -312,50 +409,41 @@ describe("the guided server setup", () => {
       [],
     );
     expect(natDns).toEqual([
-      "  A  example.com -> <this server's public IP> (Mend web and API; Caddy gets HTTPS on ports 80 and 443)",
-      "  Optional: A  t3.example.com -> <this server's public IP> (if you enable the T3 Code gateway on the edge later)",
-      "  Optional: A  *.<your-preview-domain> -> <this server's public IP> (live previews; wildcard HTTPS needs --preview-domain with --preview-certificate and --preview-key, or an external HTTPS proxy forwarding to 127.0.0.1:3130)",
-      "  Firewall: open TCP 80, 443 and 2222 (workspace SSH).",
+      "  A  example.com       ->  <your server public IP>  (Mend web app and API)",
+      "  Firewall: open TCP ports 80, 443, and 2222.",
     ]);
   });
 
-  it("never offers a public address as a private network: a public-only VPS installs on this machine", async () => {
+  it("never offers a public address as a private network on re-run", async () => {
     const vps = observe({
       tailscale: async () => null,
       localAddresses: () => ["203.0.113.5", "2a01:4f8::1"],
     });
-    // reach: network · (no network to choose) · T3 · mirrors · tenancy · apply
-    const { outcome, transcript } = await converse(["2", "", "", "", "", ""], null, vps);
+    // change · reach · network (2) · (no private address) · nothing else · apply
+    const { outcome, transcript } = await converse(["2", "1", "2", "", ""], LOCAL_SAVED, vps);
     expect(transcript).toContain(
       "Observed: 203.0.113.5 is a public address. Published there, Mend answers the internet, not a network you control who joins, so setup does not offer it here.",
     );
     expect(transcript).toContain("This machine has no address on a private network");
-    expect(transcript).toContain("join this machine to a tailnet (tailscale up)");
-    expect(transcript).not.toMatch(/ssh -L|tunnel/);
-    expect(transcript).toContain("or choose the public internet, with HTTPS");
-    expect(transcript).toContain("Setup installs Mend on this machine now.");
     expect(transcript).not.toContain("Which network do people reach it on?");
-    expect(transcript).not.toContain("0.0.0.0");
-    expect(flagsOf(outcome)).toEqual(["--exposure", "loopback"]);
+    expect(flagsOf(outcome)).toEqual([]);
   });
 
-  it("pre-selects the private address beside a public one, and does not offer every address", async () => {
+  it("pre-selects the private address beside a public one on re-run, and does not offer every address", async () => {
     const mixed = observe({
       tailscale: async () => null,
       localAddresses: () => ["203.0.113.5", "10.0.0.4"],
     });
-    // reach: network · which network: enter · URL: enter · SSH: enter · T3 · mirrors · tenancy ·
-    // apply
+    // change · reach · network · enter · enter · enter · nothing else · apply
     const { outcome, transcript } = await converse(
-      ["2", "", "", "", "", "", "", "", ""],
-      null,
+      ["2", "1", "2", "", "", "", "", ""],
+      LOCAL_SAVED,
       mixed,
     );
     expect(transcript).toContain("  1. on this network address, 10.0.0.4");
     expect(transcript).toContain("  1 [1]: ");
     expect(transcript).not.toContain("on this network address, 203.0.113.5");
     expect(transcript).not.toContain("on every address of this machine");
-    // Every address for SSH is said as what it includes.
     expect(transcript).toContain(
       "SSH on 0.0.0.0:2222, every address, and that includes 203.0.113.5, which the internet reaches",
     );
@@ -369,12 +457,12 @@ describe("the guided server setup", () => {
     ]);
   });
 
-  it("offers carrier-grade NAT space and the tailnet, and pre-selects the tailnet over a public address", async () => {
+  it("offers carrier-grade NAT space and the tailnet on re-run, and pre-selects the tailnet over a public address", async () => {
     const cgnat = observe({
       tailscale: async () => null,
       localAddresses: () => ["203.0.113.5", "100.70.1.2"],
     });
-    const carrier = await converse(["2", "", "", "", "", "", "", "", ""], null, cgnat);
+    const carrier = await converse(["2", "1", "2", "", "", "", "", ""], LOCAL_SAVED, cgnat);
     expect(flagsOf(carrier.outcome)).toEqual([
       "--bind",
       "100.70.1.2",
@@ -384,7 +472,7 @@ describe("the guided server setup", () => {
       "private",
     ]);
     // The default observations hold a public address, a LAN address and the tailnet.
-    const tailnet = await converse(["2", "", "", "", "n", "", "", "", "", ""], null);
+    const tailnet = await converse(["2", "1", "2", "", "", "", "n", "", ""], LOCAL_SAVED);
     expect(tailnet.transcript).toContain("  1. over Tailscale, as mend-box.tailc79e49.ts.net");
     expect(tailnet.transcript).toContain("  2. on this network address, 192.168.1.20");
     expect(tailnet.transcript).not.toContain("on this network address, 203.0.113.7");
@@ -418,7 +506,7 @@ describe("the guided server setup", () => {
     expect(flagsOf(outcome)).toEqual([]);
   });
 
-  it("a Funnel route is public: No by default under this machine, and not offered on a fresh install", async () => {
+  it("a Funnel route is public: No by default under this machine, and never added on a fresh install", async () => {
     const funnel = observe({
       tailscale: async () =>
         tailscaleFactsOf(
@@ -433,17 +521,9 @@ describe("the guided server setup", () => {
           }),
         ),
     });
-    const { tenancy: _t, declared: _d, edgeHost: _e, sshBind: _s, ...rest } = BOX;
-    const machine: ServerConfig = {
-      ...rest,
-      bind: "127.0.0.1",
-      appUrl: "http://localhost:3105",
-      allowedOrigins: [],
-      exposure: "loopback",
-    };
     // every question · reach: enter (this machine) · Funnel origin: enter · T3 · mirrors ·
-    // tenancy · apply
-    const rerun = await converse(["3", "", "", "", "", "", "", ""], machine, funnel);
+    // tenancy · runtime · apply
+    const rerun = await converse(["3", "", "", "", "", "", "", ""], LOCAL_SAVED, funnel);
     expect(rerun.transcript).toContain(
       "and Tailscale's settings have Funnel on for it: it is public, reached from the internet as well as your tailnet.",
     );
@@ -453,9 +533,8 @@ describe("the guided server setup", () => {
     );
     expect(flagsOf(rerun.outcome)).toEqual([]);
 
-    // Fresh: reach: enter · T3 · mirrors · tenancy · apply. No question about the Funnel origin.
-    const fresh = await converse(["", "", "", "", "", ""], null, funnel);
-    expect(fresh.transcript).toContain("Setup does not add a public origin to a fresh install");
+    // Fresh: access: enter · extras: none · install: enter. Never offers Funnel origin.
+    const fresh = await converse(["", "none", ""], null, funnel);
     expect(fresh.transcript).not.toContain("as a browser origin?");
     expect(flagsOf(fresh.outcome)).toEqual(["--exposure", "loopback"]);
   });
@@ -624,7 +703,7 @@ describe("the guided server setup", () => {
       PREVIEWED,
     );
     expect(transcript).toContain(
-      "  live previews    on, at https://<label>.previews.example.net through the edge, with /etc/mend/previews.crt",
+      "  live previews    on, at https://*.previews.example.net with /etc/mend/previews.crt",
     );
     const flags = flagsOf(outcome);
     expect(flags).toEqual(["--undeclare", "preview-gateway", "--no-preview-domain"]);
@@ -644,7 +723,7 @@ describe("the guided server setup", () => {
       preview: undefined,
     });
     expect(transcript).toContain(
-      "  live previews: on, at https://<label>.previews.example.net through the edge, with /etc/mend/previews.crt → off",
+      "  live previews: on, at https://*.previews.example.net with /etc/mend/previews.crt → off",
     );
   });
 
@@ -652,7 +731,7 @@ describe("the guided server setup", () => {
     expect(
       changeLines(settings(PREVIEWED), resolveSetupSettings(PREVIEWED, ["--no-preview-domain"])),
     ).toEqual([
-      "  live previews: on, at https://<label>.previews.example.net through the edge, with /etc/mend/previews.crt → off",
+      "  live previews: on, at https://*.previews.example.net with /etc/mend/previews.crt → off",
     ]);
   });
 
@@ -739,9 +818,8 @@ describe("the guided server setup", () => {
       3106: "something else listens there",
     };
     const { outcome, transcript } = await converse(
-      // reach: this machine · T3: no · mirrors: keep · one organization · port: 3106, then enter
-      // (the free one) · apply
-      ["", "", "", "", "", "3106", "", ""],
+      // access: this computer · extras: none · port: 3106, then enter (3107) · install: enter
+      ["", "none", "3106", "", ""],
       null,
       observe({
         tailscale: async () => null,
@@ -843,7 +921,7 @@ describe("the guided server setup", () => {
       "Observed: mend.example.com does not resolve from this machine.",
     );
     expect(entered.transcript).toContain(
-      "mend.example.com did not resolve from this machine, so the edge cannot get a certificate yet: Enter changes nothing. Point its DNS here first, or answer y to apply anyway.\nApply? [y/N] ",
+      "mend.example.com did not point to this server yet, so Caddy cannot get a certificate until DNS updates.\nApply changes? [y/N] ",
     );
     expect(entered.outcome).toEqual({ _tag: "stopped" });
     const forced = await converse(
@@ -912,7 +990,7 @@ describe("the guided server setup", () => {
     ]);
   });
 
-  it("offers an IPv6-only tailnet for the web and for SSH, bracketed in URLs (review 664-3)", async () => {
+  it("offers an IPv6-only tailnet for the web and for SSH on re-run, bracketed in URLs (review 664-3)", async () => {
     const v6 = observe({
       tailscale: async () =>
         tailscaleFactsOf(
@@ -924,11 +1002,10 @@ describe("the guided server setup", () => {
         ),
       localAddresses: () => ["fd7a:115c:a1e0::1"],
     });
-    // fresh · network · Tailscale (1) · URL: enter · SSH: over Tailscale (enter) · T3 · mirrors ·
-    // tenancy · apply
-    const fresh = await converse(["2", "1", "", "", "", "", "", "", ""], null, v6);
-    expect(fresh.transcript).toContain("1. over Tailscale, as fd7a:115c:a1e0::1");
-    expect(flagsOf(fresh.outcome)).toEqual([
+    // change · reach · network (2) · Tailscale (1) · URL: enter · SSH: over Tailscale · nothing else · apply
+    const moved = await converse(["2", "1", "2", "1", "", "", "", ""], LOCAL_SAVED, v6);
+    expect(moved.transcript).toContain("1. over Tailscale, as fd7a:115c:a1e0::1");
+    expect(flagsOf(moved.outcome)).toEqual([
       "--bind",
       "fd7a:115c:a1e0::1",
       "--url",
@@ -1060,8 +1137,22 @@ describe("the guide's flags round-trip", () => {
 
   it("the summary's command, parsed back, is the same settings", async () => {
     const { outcome, transcript } = await converse(
-      ["2", "1", "", "", "y", "y", "", "2", "", "y"],
+      [
+        "3",
+        "alpha.mend.run",
+        "",
+        "Ada",
+        "ada@example.com",
+        "strong-password-1",
+        "strong-password-1",
+        "",
+      ],
       null,
+      observe({
+        tailscale: async () => null,
+        localAddresses: () => ["203.0.113.7"],
+        lookupHost: async () => ["203.0.113.7"],
+      }),
     );
     const command = /Same as: (.*)/.exec(transcript)?.[1] ?? "";
     const flags = command.split(" ").slice(3);
@@ -1364,21 +1455,20 @@ const BOAT_SET_UP = {
 
 describe("where sessions run", () => {
   it("sets Boat up when it is picked: the two public addresses and resources, never a key", async () => {
-    // reach: this machine · T3, previews, mirrors: keep · runtime: Boat · the two addresses ·
-    // resources: yes · apply
+    // change · where sessions run (6th on loopback: reach, t3, mirrors, tenancy, origins, runtime) ·
+    // Boat (2) · two addresses · resources: yes · nothing else · apply
     const { outcome, transcript } = await converse(
       [
-        "1",
-        "",
-        "",
-        "",
+        "2",
+        "6",
         "2",
         "https://mend.example.com:8443",
         "https://mend.example.com:10000",
         "",
         "",
+        "",
       ],
-      null,
+      LOCAL_SAVED,
       observe({ tailscale: async () => null }),
     );
     expect(outcome, transcript).toMatchObject({ _tag: "apply" });
@@ -1394,7 +1484,7 @@ describe("where sessions run", () => {
       ]),
     );
     expect(flags).not.toContain("--boat-api-key-stdin");
-    expect(resolveSetupSettings(null, flags)).toMatchObject({
+    expect(resolveSetupSettings(LOCAL_SAVED, flags)).toMatchObject({
       sessionRuntime: "boat",
       boat: { resources: true },
       remoteEndpoints: REMOTE,
@@ -1405,32 +1495,27 @@ describe("where sessions run", () => {
   });
 
   it("keeps Docker by default, and turns Boat's resources off when asked", async () => {
-    const docker = await converse(
-      ["1", "", "", "", "", ""],
-      null,
-      observe({ tailscale: async () => null }),
-    );
+    const docker = await converse(["", "", ""], null, observe({ tailscale: async () => null }));
     expect(flagsOf(docker.outcome)).not.toContain("--session-runtime");
     const noResources = await converse(
       [
-        "1",
-        "",
-        "",
-        "",
+        "2",
+        "6",
         "2",
         "https://mend.example.com:8443",
         "mend.example.com:10000",
         "https://mend.example.com:10000",
         "n",
         "",
+        "",
       ],
-      null,
+      LOCAL_SAVED,
       observe({ tailscale: async () => null }),
     );
     expect(noResources.transcript).toContain("An https:// origin with no path");
     const flags = flagsOf(noResources.outcome);
     expect(flags).toContain("--no-boat-resources");
-    expect(resolveSetupSettings(null, flags).boat).toEqual({ resources: false });
+    expect(resolveSetupSettings(LOCAL_SAVED, flags).boat).toEqual({ resources: false });
   });
 
   it("offers both once Boat is set up: each organization chooses, new ones start on Docker", async () => {

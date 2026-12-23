@@ -104,8 +104,9 @@ import {
   postureEnvLines,
   postureEnvironment,
   PREVIEW_CADDY_SITE,
-  PREVIEW_CADDYFILE,
   PREVIEW_CADDYFILE_NAME,
+  PREVIEW_ON_DEMAND_CADDYFILE,
+  previewCaddyfileOf,
   PREVIEW_COMPOSE_FILE,
   publishedAddress,
   renderPostureOverlay,
@@ -207,8 +208,8 @@ import { ServerSetupError, setupError } from "./server-setup-error.ts";
 import {
   changeLines,
   chooseDockerEngine,
+  dnsGuideLines,
   type DockerEngine,
-  engineNote,
   GUIDE_INTRO,
   GUIDE_TITLE,
   type GuideIo,
@@ -436,6 +437,8 @@ export interface ServerSetupRuntime {
   readonly sshSession?: { readonly user: string; readonly host: string };
   /** Overrides `createFirstAccount` when bootstrapping the first operator before opening public HTTPS. */
   readonly createFirstAccount?: typeof createFirstAccount;
+  /** Outbound public IPv4 lookup for NAT/VM installs where local interfaces hold only private IPs. */
+  readonly detectPublicIp?: () => Promise<string | null>;
 }
 
 /** This machine's CLI sign-in, as `cli.json` holds it. */
@@ -2347,18 +2350,25 @@ const parseTailnetPreview = (fields: ReadonlyMap<string, unknown>): TailnetPrevi
 
 const parseDomainPreview = (fields: ReadonlyMap<string, unknown>): DomainPreview => {
   const domain = requiredString(fields, "domain");
-  const certificate = requiredString(fields, "certificate");
-  const key = requiredString(fields, "key");
+  const rawCertificate = fields.get("certificate");
+  const rawKey = fields.get("key");
+  if (parseEdgeHost(domain) !== domain) {
+    throw setupError("Server config is corrupt: preview needs a lowercase DNS name.");
+  }
+  if (rawCertificate === undefined && rawKey === undefined) {
+    return { mode: "domain", domain };
+  }
   if (
-    parseEdgeHost(domain) !== domain ||
-    parsePreviewFile(certificate) !== certificate ||
-    parsePreviewFile(key) !== key
+    typeof rawCertificate !== "string" ||
+    typeof rawKey !== "string" ||
+    parsePreviewFile(rawCertificate) !== rawCertificate ||
+    parsePreviewFile(rawKey) !== rawKey
   ) {
     throw setupError(
       "Server config is corrupt: preview needs a lowercase DNS name and two absolute paths.",
     );
   }
-  return { mode: "domain", domain, certificate, key };
+  return { mode: "domain", domain, certificate: rawCertificate, key: rawKey };
 };
 
 const envValue = (fields: ReadonlyMap<string, string>, key: string): string => {
@@ -2766,10 +2776,13 @@ const settleHostUserNamespaces = async (
   options: SetupOptions,
   context: string,
 ): Promise<string | null> => {
-  // The helper image is one every install pulls anyway; when it cannot be had, setup says what
-  // it says about that image later, and nothing about the kernel here.
+  // Suppress helper-image pull chatter during interactive guided prompts; scripts still see pull logs.
+  const probeRuntime =
+    runtime.prompter !== undefined && !options.yes
+      ? { ...runtime, writeLine: () => undefined }
+      : runtime;
   const helper = await inspectImage(
-    runtime,
+    probeRuntime,
     context,
     HOST_HELPER_IMAGE,
     "{{.Id}}",
@@ -2779,11 +2792,9 @@ const settleHostUserNamespaces = async (
   const observed = await observeHostUserNamespaces(runtime, context);
   if (observed === null || observed.allowed) return null;
   const fix = hostUserNamespacesFix(observed.setting);
-  const who = observed.setting.startsWith("kernel.apparmor_") ? "Ubuntu" : "This host's kernel";
+  const who = observed.setting.startsWith("kernel.apparmor_") ? "Ubuntu" : "This server";
   runtime.writeLine("");
-  runtime.writeLine(
-    `Sessions cannot start on this host yet: ${who} blocks the unprivileged user namespaces each workspace's Docker service needs.`,
-  );
+  runtime.writeLine(`${who} blocks Docker workspaces by default.`);
   const printFix = (why: string, how = "On the host, run:"): string => {
     runtime.writeLine(`${why} ${how} ${fix}`);
     runtime.writeLine("");
@@ -2791,34 +2802,37 @@ const settleHostUserNamespaces = async (
   };
   if (await rootlessDaemon(runtime, context)) {
     return printFix(
-      "Docker here runs rootless, so setup cannot change the host's kernel through it.",
+      "Docker here runs rootless, so setup cannot update this setting automatically.",
     );
   }
   let allow = options.allowUserns;
   if (allow === undefined && runtime.prompter !== undefined && !options.yes) {
     runtime.writeLine(
-      `Allowing them writes ${observed.setting} to ${HOST_USER_NAMESPACE_SYSCTL_FILE} on the Docker host and applies it now. It lifts that restriction for the whole host, not only for Mend.`,
+      "Allowing them updates a system setting on this server so sessions can run Docker inside workspaces. Running mend uninstall reverses it.",
     );
-    const answer = await askYesNo(runtime, "Allow them now?", true, (given) => !/^n/i.test(given));
+    const answer = await askYesNo(
+      runtime,
+      "Allow Docker workspaces on this server?",
+      true,
+      (given) => !/^n/i.test(given),
+    );
     if (answer === null) throw setupError("Stopped before setup changed anything.");
     allow = answer;
   }
   if (allow === false) return printFix("Left as it is (--no-allow-userns or your answer).");
   if (allow !== true) {
     // No one was asked (--yes, or no terminal): the way that stays undoable leads.
-    return printFix("Setup changes the host's kernel only when asked.", ALLOW_USERNS_RERUN);
+    return printFix("Setup updates this setting only when asked.", ALLOW_USERNS_RERUN);
   }
   const stopped = await allowHostUserNamespaces(runtime, context, observed.setting);
   if (stopped !== null) return printFix(`Setup could not apply it through Docker (${stopped}).`);
   const after = await observeHostUserNamespaces(runtime, context);
   if (after === null || !after.allowed) {
     return printFix(
-      `Setup wrote ${HOST_USER_NAMESPACE_SYSCTL_FILE}, but the kernel still refuses them.`,
+      `Setup wrote ${HOST_USER_NAMESPACE_SYSCTL_FILE}, but Docker workspaces are still blocked.`,
     );
   }
-  runtime.writeLine(
-    `Allowed: ${HOST_USER_NAMESPACE_SYSCTL_FILE} written on the Docker host and applied; observed: its kernel allows them now.`,
-  );
+  runtime.writeLine("Docker workspaces are now enabled.");
   runtime.writeLine("");
   return null;
 };
@@ -3550,11 +3564,16 @@ const previewFilesMatch = (
   switch (preview?.mode) {
     case undefined:
       return files.preview === undefined && edgeFiles.every((file) => file === undefined);
-    case "domain":
+    case "domain": {
+      const hasCertFiles = preview.certificate !== undefined && preview.key !== undefined;
       return (
         files.preview?.includes(PREVIEW_CADDY_SITE) === true &&
-        edgeFiles.every((file) => file !== undefined)
+        files.previewCaddyfile !== undefined &&
+        (hasCertFiles
+          ? files.previewCertificate !== undefined && files.previewKey !== undefined
+          : files.previewCertificate === undefined && files.previewKey === undefined)
       );
+    }
     case "external":
     case "tailnet":
       return (
@@ -3577,14 +3596,21 @@ const renderPreviewFiles = (
     case undefined:
       return {};
     case "domain":
-      return preview === undefined || pem === undefined
-        ? {}
-        : {
-            preview,
-            previewCaddyfile: PREVIEW_CADDYFILE,
-            previewCertificate: pem.certificate,
-            previewKey: pem.key,
-          };
+      if (preview === undefined) return {};
+      if (config.preview.certificate !== undefined && config.preview.key !== undefined) {
+        return pem === undefined
+          ? {}
+          : {
+              preview,
+              previewCaddyfile: previewCaddyfileOf(config.preview),
+              previewCertificate: pem.certificate,
+              previewKey: pem.key,
+            };
+      }
+      return {
+        preview,
+        previewCaddyfile: PREVIEW_ON_DEMAND_CADDYFILE,
+      };
     case "external":
     case "tailnet":
       return preview === undefined ? {} : { preview };
@@ -4817,10 +4843,12 @@ const readTailscale = async (runtime: ServerSetupRuntime): Promise<TailscaleFact
 const guideObservations = (runtime: ServerSetupRuntime): GuideObservations => {
   // One look at Tailscale per run: the guide and the previews' name read the same answer.
   let tailscale: Promise<TailscaleFacts | null> | undefined;
+  let publicIp: Promise<string | null> | undefined;
   return {
     tailscale: () => (tailscale ??= readTailscale(runtime)),
     lookupHost: runtime.lookupHost ?? (async () => null),
     localAddresses: runtime.localAddresses ?? (() => []),
+    publicIp: () => (publicIp ??= runtime.detectPublicIp?.() ?? Promise.resolve(null)),
     portTaken: runtime.portTaken ?? (async () => false),
     portHolder: (address, port, what) => portHolder(runtime, address, port, what),
   };
@@ -4984,9 +5012,6 @@ const settleDockerEngine = async (
   const [only, ...others] = observed.engines;
   if (only === undefined) return [];
   if (others.length === 0) {
-    io.write(
-      `Docker: Mend runs in ${only.context} (${engineNote(only)}), the one Docker engine here that answers.`,
-    );
     return only.context === observed.unasked ? [] : ["--context", only.context];
   }
   const preferred = preferredContext(
@@ -5141,26 +5166,10 @@ const guidedRun = async (
     const settled = await settleLeftovers(runtime, io, context.name);
     if (settled !== null) return settled;
   }
-  // The host's kernel before the first question (#695): a host that refuses user namespaces starts
-  // no Docker session, so that is the first thing the person decides. Its probe pulls only the few
-  // megabytes of busybox every install preloads anyway (HOST_HELPER_IMAGE). Sessions on Boat are
-  // not stopped by it, so it is not asked about for them; while Boat is set up and the guide can
-  // still choose it, the question waits until the answers say where sessions run.
   const saved = existing?.config ?? null;
   const settleKernel = () =>
     settleHostUserNamespaces({ ...runtime, prompter }, hostOptions, context.name);
-  const noDockerAlready = noDockerSessions(hostOptions, saved);
-  const guideMayChooseBoat =
-    !noDockerAlready &&
-    (saved?.boat !== undefined ||
-      hostOptions.boat.apiKeyStdin ||
-      hostOptions.boat.deploymentId !== undefined);
-  const askedFirst =
-    noDockerAlready || guideMayChooseBoat ? null : { reminder: await settleKernel() };
-  // This server's KVM, before the questions: a fresh install's answers start from the runtimes
-  // it chose (said here), and every install's runtime question offers host-vm where it passed.
-  // The guide takes no --version: it sets up the install's Mend, or this CLI's on a fresh one, and
-  // offers no host-vm where that Mend predates it.
+  // Silently probe KVM before the questions so fresh installs default to KVM + Docker when available.
   const hostVm =
     runtime.kvmDevice === undefined
       ? null
@@ -5170,8 +5179,6 @@ const guidedRun = async (
           offline: hostOptions.offline,
         });
   const chosen = existing === null ? hostVm : null;
-  if (chosen !== null && namesNoRuntime(hostOptions, null))
-    runtime.writeLine(hostVmChoiceLine(chosen));
   const observe = guideObservations(runtime);
   // Previews on the tailnet take their name from Tailscale here: looked at only when the answers
   // could turn them on, and read by the flags the answers become.
@@ -5200,14 +5207,10 @@ const guidedRun = async (
   if (outcome._tag === "refused") return { _tag: "error", message: outcome.message };
   if (outcome._tag === "stopped") return stopped();
   const args = [...outcome.flags, ...given];
-  const reminder =
-    askedFirst !== null
-      ? askedFirst.reminder
-      : guideMayChooseBoat && !noDockerSessions(parseSetupOptions(args), saved)
-        ? await settleKernel()
-        : null;
+  // Check Ubuntu user namespaces only after answers are confirmed and only when Docker workspaces are enabled.
+  const reminder = noDockerSessions(parseSetupOptions(args), saved) ? null : await settleKernel();
   // The answers are given: setup's own lines from here are its progress, below the guide.
-  ui?.outro("Applying the answers.");
+  ui?.outro("Installing Mend.");
   if (
     existing === null &&
     outcome.firstAccount !== undefined &&
@@ -5215,13 +5218,12 @@ const guidedRun = async (
   ) {
     const firstAccount = outcome.firstAccount;
     const bootstrapArgs = [...outcome.bootstrapFlags, ...given];
+    const quietRuntime: ServerSetupRuntime = { ...runtime, writeLine: () => undefined };
     return underLock(
       runtime.configDir,
       async (store) => {
-        runtime.writeLine(
-          "Step 1/2: Starting Mend on localhost to create the first operator account before opening HTTPS…",
-        );
-        await setupServer(bootstrapArgs, runtime, store, {
+        runtime.writeLine("Starting Mend and preparing storage...");
+        await setupServer(bootstrapArgs, quietRuntime, store, {
           askedAgainst: null,
           bootstrapForPublic: true,
           userNamespaces: { reminder },
@@ -5234,55 +5236,124 @@ const guidedRun = async (
           );
         const loopbackUrl = `http://127.0.0.1:${bootstrapped.config.appPort}`;
         const createAccount = runtime.createFirstAccount ?? createFirstAccount;
+        runtime.writeLine("Creating admin account...");
         let receipt: FirstAccountReceipt | null;
         try {
           receipt = await createAccount({
             url: loopbackUrl,
+            origin: bootstrapped.config.appUrl,
             email: firstAccount.email,
             name: firstAccount.name,
+            ...(firstAccount.password === undefined ? {} : { password: firstAccount.password }),
             configDir: runtime.configDir,
             timeoutMs: serverProcessDeadlines.ordinary,
           });
         } catch (cause) {
           throw setupError(
-            `Could not create the first operator account on localhost (${cause instanceof Error ? cause.message : String(cause)}). HTTPS was not opened so open registration is not exposed.`,
+            `Could not create the admin account locally (${cause instanceof Error ? cause.message : String(cause)}). Ports 80 and 443 were not opened so open registration is not exposed.`,
           );
         }
         if (receipt === null)
           throw setupError(
             "This server already has an account; HTTPS was not opened automatically. Run mend server setup again.",
           );
-        runtime.writeLine(
-          `Created operator account ${firstAccount.name} <${firstAccount.email}>; open registration is now closed.`,
-        );
-        runtime.writeLine("Step 2/2: Enabling HTTPS on your domain…");
+        runtime.writeLine("Enabling HTTPS with Caddy...");
         try {
-          await setupServer(args, runtime, store, {
+          await setupServer(args, quietRuntime, store, {
             finishPublicBootstrap: true,
             userNamespaces: { reminder },
             ...(hostVm === null ? {} : { hostVm }),
           });
         } catch (cause) {
           runtime.writeLine(
-            `First operator account ${firstAccount.email} was created and this CLI is signed in. Fix the issue above and re-run mend server setup, or run: mend operator reset-link ${firstAccount.email}`,
+            `Admin account ${firstAccount.email} was created and this CLI is signed in. Fix the issue above and run mend server setup again.`,
           );
           throw cause;
         }
         const finalInstall = storeValue(readServerInstallation(store));
-        const finalUrl = finalInstall?.config.appUrl ?? bootstrapped.config.appUrl;
+        const finalConfig = finalInstall?.config ?? bootstrapped.config;
+        const finalUrl = finalConfig.appUrl;
         runtime.repointCliLogin?.(runtime.configDir, finalUrl, { keepSignIn: true });
-        const parsedReset = new URL(receipt.webSetupUrl);
-        const publicResetUrl = new URL(
-          `${parsedReset.pathname}${parsedReset.search}${parsedReset.hash}`,
-          finalUrl,
-        ).toString();
+
+        const activeGen = storeValue(store.readActive());
+        const secrets = activeGen === null ? null : parseSecrets(activeGen.files.env);
+        const instance = secrets === null ? null : instanceIdOf(secrets.betterAuthSecret);
+
+        let httpsReady = false;
+        if (instance !== null && finalUrl.startsWith("https://")) {
+          if (outcome.dnsPending !== true) {
+            runtime.writeLine(`Checking ${finalUrl}...`);
+          }
+          const attempts = outcome.dnsPending === true ? 1 : 3;
+          for (let attempt = 0; attempt < attempts; attempt += 1) {
+            if (await answersAs(runtime, finalUrl, finalConfig.serverVersion, instance)) {
+              httpsReady = true;
+              break;
+            }
+            if (attempt + 1 < attempts) await runtime.sleep(2_000);
+          }
+        }
+
+        const t3Placement = t3GatewayPlacement(finalConfig);
         runtime.writeLine("");
-        runtime.writeLine(`Mend is live at ${finalUrl}`);
-        runtime.writeLine(
-          `Open this one-time link in your browser to set your password and sign in (expires ${receipt.expiresAt}):`,
-        );
-        runtime.writeLine(`  ${publicResetUrl}`);
-        runtime.writeLine(`Then on your laptop: mend login --url ${finalUrl}`);
+        if (httpsReady) {
+          runtime.writeLine(`Mend is running at ${finalUrl}`);
+          runtime.writeLine("");
+          runtime.writeLine(`  Web app        ${finalUrl}`);
+          if (t3Placement !== undefined) {
+            runtime.writeLine(`  T3 Code        ${t3Placement.url}`);
+          }
+          if (finalConfig.preview !== undefined && finalConfig.preview.mode !== "tailnet") {
+            runtime.writeLine(`  Live previews  https://*.${finalConfig.preview.domain}`);
+          }
+          runtime.writeLine(
+            receipt.passwordSet === true
+              ? `  Sign in        ${firstAccount.email} (use the password you chose)`
+              : `  Sign in        ${firstAccount.email}`,
+          );
+          runtime.writeLine(`  From laptop    mend login --url ${finalUrl}`);
+        } else {
+          const targetIp = outcome.publicIp ?? null;
+          const dnsLines = dnsGuideLines(
+            resolveSetupSettings(finalConfig, []),
+            targetIp === null ? [] : [targetIp],
+          );
+          const sshUser = runtime.sshSession?.user ?? "root";
+          const sshHost = targetIp ?? runtime.sshSession?.host ?? "<your-server-ip>";
+          runtime.writeLine("Mend is installed and waiting for DNS");
+          runtime.writeLine("");
+          runtime.writeLine("  Your admin account is created and open registration is closed.");
+          runtime.writeLine("  HTTPS certificates will start automatically once DNS updates.");
+          runtime.writeLine("");
+          runtime.writeLine(
+            `  Point these DNS records at ${targetIp ?? "<your server public IP>"} (DNS only, not proxied):`,
+          );
+          for (const line of dnsLines) runtime.writeLine(`  ${line}`);
+          runtime.writeLine("");
+          runtime.writeLine("  Until DNS updates, reach Mend over SSH port forwarding:");
+          runtime.writeLine(
+            `    ssh -L ${finalConfig.appPort}:127.0.0.1:${finalConfig.appPort} ${sshUser}@${sshHost}`,
+          );
+          runtime.writeLine(`    Then open http://localhost:${finalConfig.appPort}`);
+          runtime.writeLine("");
+          runtime.writeLine("  Check status anytime with: mend server status");
+        }
+        if (receipt.passwordSet !== true && receipt.webSetupUrl !== undefined) {
+          const parsedReset = new URL(receipt.webSetupUrl);
+          const publicResetUrl = new URL(
+            `${parsedReset.pathname}${parsedReset.search}${parsedReset.hash}`,
+            finalUrl,
+          ).toString();
+          runtime.writeLine("");
+          runtime.writeLine(
+            `Set your password with this one-time link (expires ${receipt.expiresAt ?? "soon"}):`,
+          );
+          runtime.writeLine(`  ${publicResetUrl}`);
+        }
+        if (reminder !== null) {
+          runtime.writeLine("");
+          runtime.writeLine(reminder);
+        }
       },
       { create: true },
     );
@@ -7103,6 +7174,23 @@ export const nodeServerRuntime = (): ServerSetupRuntime => {
       }
     },
     localAddresses: () => reachableAddressesOf(os.networkInterfaces()),
+    detectPublicIp: async () => {
+      const localPublic = reachableAddressesOf(os.networkInterfaces()).find(
+        (address) => net.isIPv4(address) && isPublicAddress(address),
+      );
+      if (localPublic !== undefined) return localPublic;
+      for (const endpoint of ["https://api.ipify.org", "https://ipv4.icanhazip.com"]) {
+        try {
+          const response = await fetch(endpoint, { signal: AbortSignal.timeout(2_000) });
+          if (!response.ok) continue;
+          const ip = (await response.text()).trim();
+          if (net.isIPv4(ip) && isPublicAddress(ip)) return ip;
+        } catch {
+          // Offline or blocked; try next endpoint or fall back cleanly to null.
+        }
+      }
+      return null;
+    },
     readStdin: async () => {
       const chunks: Array<Buffer> = [];
       for await (const chunk of process.stdin)

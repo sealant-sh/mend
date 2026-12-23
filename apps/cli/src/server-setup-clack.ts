@@ -56,16 +56,18 @@ export const clackGuideUi = (options: ClackGuideOptions = {}): GuideUi => {
       ("columns" in output && typeof output.columns === "number" ? output.columns : 80) - RAIL,
     );
   const clean = options.redact ?? ((text: string) => text);
+  /** Redact each line on its own so a URL with no path cannot swallow an email on a later line. */
+  const cleanLines = (text: string): string => text.split("\n").map(clean).join("\n");
   /** Lines for the rail: Clack puts the rail before each. */
-  const onRail = (text: string): Array<string> => [...wrapped(clean(text), width())];
+  const onRail = (text: string): Array<string> => [...wrapped(cleanLines(text), width())];
   /** A question: the lines it wraps onto sit under its first word. */
   const asked = (text: string): string =>
-    wrapped(clean(text), width()).join(`\n${" ".repeat(RAIL)}`);
+    wrapped(cleanLines(text), width()).join(`\n${" ".repeat(RAIL)}`);
   return {
     intro: (title) => clack.intro(clean(title), streams),
     outro: (message) => clack.outro(clean(message), streams),
     cancel: (message) => clack.cancel(clean(message), streams),
-    note: (title, lines) => clack.note(clean(lines.join("\n")), clean(title), streams),
+    note: (title, lines) => clack.note(lines.map(clean).join("\n"), clean(title), streams),
     message: (text) => clack.log.message(onRail(text), streams),
     info: (text) => clack.log.info(onRail(text).join("\n"), streams),
     warn: (text) => clack.log.warn(onRail(text).join("\n"), streams),
@@ -85,6 +87,24 @@ export const clackGuideUi = (options: ClackGuideOptions = {}): GuideUi => {
       const choice = choices[picked];
       return choice === undefined ? null : choice.value;
     },
+    multiselect: async (question, choices, initial) => {
+      const picked = await clack.multiselect<number>({
+        ...streams,
+        message: asked(question),
+        options: choices.map((choice, index) => ({
+          value: index,
+          label: clean(choice.label),
+          ...(choice.hint === undefined ? {} : { hint: clean(choice.hint) }),
+        })),
+        initialValues: [...initial],
+        required: false,
+      });
+      if (clack.isCancel(picked)) return null;
+      return picked.flatMap((index) => {
+        const choice = choices[index];
+        return choice === undefined ? [] : [choice.value];
+      });
+    },
     confirm: async (question, initial) => {
       const given = await clack.confirm({
         ...streams,
@@ -98,6 +118,14 @@ export const clackGuideUi = (options: ClackGuideOptions = {}): GuideUi => {
         ...streams,
         message: asked(question),
         ...(preferred === undefined ? {} : { placeholder: preferred, defaultValue: preferred }),
+        validate: (value) => validate(value ?? ""),
+      });
+      return clack.isCancel(given) ? null : given;
+    },
+    password: async (question, { validate }) => {
+      const given = await clack.password({
+        ...streams,
+        message: asked(question),
         validate: (value) => validate(value ?? ""),
       });
       return clack.isCancel(given) ? null : given;

@@ -1110,3 +1110,71 @@ describe("the gateway's layer", () => {
     }),
   );
 });
+
+describe("on-demand TLS ask endpoint", () => {
+  it.live("approves kept preview hosts and rejects unknown, forwarded or non-preview hosts", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { world } = yield* worldWithApp();
+        const validDomain = world.hostOf("web");
+
+        const approved = yield* Effect.promise(() =>
+          send(world.port, {
+            host: "mend:3130",
+            path: `/__mend/tls-ask?domain=${encodeURIComponent(validDomain)}`,
+          }),
+        );
+        expect(approved.status).toBe(200);
+        expect(approved.body).toBe("ok");
+
+        const unknownLabel = yield* Effect.promise(() =>
+          send(world.port, {
+            host: "mend:3130",
+            path: `/__mend/tls-ask?domain=${encodeURIComponent(`z${"z".repeat(25)}.preview.test`)}`,
+          }),
+        );
+        expect(unknownLabel.status).toBe(403);
+
+        const wrongSuffix = yield* Effect.promise(() =>
+          send(world.port, {
+            host: "mend:3130",
+            path: "/__mend/tls-ask?domain=evil.example.com",
+          }),
+        );
+        expect(wrongSuffix.status).toBe(403);
+
+        const forwarded = yield* Effect.promise(() =>
+          send(world.port, {
+            host: "mend:3130",
+            path: `/__mend/tls-ask?domain=${encodeURIComponent(validDomain)}`,
+            headers: { "x-forwarded-for": "203.0.113.10" },
+          }),
+        );
+        expect(forwarded.status).toBe(404);
+
+        const publicHost = yield* Effect.promise(() =>
+          send(world.port, {
+            host: validDomain,
+            path: `/__mend/tls-ask?domain=${encodeURIComponent(validDomain)}`,
+          }),
+        );
+        expect(publicHost.status).toBe(404);
+      }),
+    ),
+  );
+
+  it.live("rejects tls-ask when routing is not domain-https", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { world } = yield* worldWithApp({ routing: "tailnet" });
+        const denied = yield* Effect.promise(() =>
+          send(world.port, {
+            host: "127.0.0.1:3130",
+            path: "/__mend/tls-ask?domain=mend-preview.tail.ts.net",
+          }),
+        );
+        expect(denied.status).toBe(403);
+      }),
+    ),
+  );
+});

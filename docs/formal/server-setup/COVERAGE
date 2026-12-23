@@ -1,0 +1,18 @@
+# What the server setup model stands for. .agents/skills/server-setup/SKILL.md says how to keep it true.
+#
+# sync: initial model verified on tlx at both quick (220 states) and full (392 states) bounds
+# alongside all five mutants.
+sync 8809beeececa06bd23c9382b418bc125754b726b
+
+model ServerSetup.tla
+model MCServerSetup.tla
+model check.sh
+
+path apps/cli/src/server-setup-guide.ts
+path apps/cli/src/server-setup.ts
+path apps/cli/src/server-account.ts
+path apps/cli/src/server-edge.ts
+path apps/api/src/preview-gateway.ts
+
+budget-quick 2
+budget-full 5
