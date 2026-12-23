@@ -304,9 +304,9 @@ when the same session launches again. Agent memory is the only thing carried bet
 
 ## Your pi profile is the same in every project
 
-`mend connect pi` saves one profile per person, delivered to every pi session you start, in any
-project. A project's own `.pi/settings.json` in the repository still applies on top of it, as it
-does on your machine.
+`mend connect pi --profile` saves one profile per person, delivered to every pi session you start,
+in any project. A project's own `.pi/settings.json` in the repository still applies on top of it, as
+it does on your machine.
 
 A session that is already running keeps the profile it started with.
 

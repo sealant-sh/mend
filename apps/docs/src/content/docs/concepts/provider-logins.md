@@ -153,15 +153,16 @@ refresh is one tiny exchange. Codex and Antigravity refresh without a model requ
 
 ## pi and opencode
 
-pi and opencode run on your ChatGPT subscription through the Codex login you connected: there is no
-separate login to connect. When either starts, Mend writes that login into the tool's own
-`auth.json` in its own format, as the same copy that cannot refresh. In a per-person workspace the
-platform writes them into your home and refreshes them as it does the others. A login you make
+pi and opencode each run on a ChatGPT login of their own, connected with `mend connect pi` and
+`mend connect opencode` and kept apart from your Codex login. Each is its own grant, so the platform
+refreshes it on its own and connecting one never signs another out. When either starts, the platform
+writes its login into the tool's own `auth.json` as one entry (`openai-codex` for pi, `openai` for
+opencode), leaving the file's other entries alone, as a copy that cannot refresh. A login you make
 inside the session with `/login` is yours and is never replaced, and neither tool's login file is
-kept with the session. Neither needs a connected login to start: without a Codex account, a pi or
-opencode session starts with no ChatGPT login, and in a per-person workspace its line says so
-(`pi's ChatGPT login not written · no Codex account is connected`). Nobody else's login is written
-instead.
+kept with the session. Neither needs a connected login to start: without one, a pi or opencode
+session starts with no ChatGPT login, and in a per-person workspace its line says so
+(`pi's ChatGPT login not written · no pi login is connected · mend connect pi adds one`). Your Codex
+login is never used in its place, and nobody else's login is written instead.
 
 A Claude subscription cannot be used this way: Anthropic does not allow a Claude Pro or Max login in
 third-party agents. pi and opencode take an Anthropic API key typed into the tool's own `/login`.

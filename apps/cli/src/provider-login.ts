@@ -3,18 +3,24 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 
+import { type AgentAuthFailure, agentAuthGrantUnattended } from "./agent-auth-grant.ts";
 import { claudeCli } from "./claude-grant.ts";
 import { runSetupToken } from "./claude-setup-token.ts";
 import { codexCli, sameCodexLogin } from "./codex-grant.ts";
 import { writeCommandEvent, type CommandResult } from "./command-result.ts";
 import { providerLaunchEnv, throwawayLoginDir } from "./login-dir.ts";
+import { opencodeCli } from "./opencode-grant.ts";
+import { piCli } from "./pi-grant.ts";
 import { isTerminal } from "./terminal.ts";
 
 type ProviderGrant =
   | { readonly kind: "grant"; readonly secret: string }
   | { readonly kind: "result"; readonly result: CommandResult<never> };
 
-export const providerAuthorizeUrl = (provider: "claude" | "codex", text: string): string | null => {
+/** The providers whose sign-in `mend connect <provider> --json` runs itself. */
+export type LoginProvider = "claude" | "codex" | "pi" | "opencode";
+
+export const providerAuthorizeUrl = (provider: LoginProvider, text: string): string | null => {
   for (const [candidate] of stripVTControlCharacters(text).matchAll(/https:\/\/[^\s<>"]+/g)) {
     try {
       const url = new URL(candidate);
@@ -25,8 +31,9 @@ export const providerAuthorizeUrl = (provider: "claude" | "codex", text: string)
         url.pathname === "/oauth/authorize"
       )
         return url.href;
+      // Codex, pi and opencode all sign in to ChatGPT through OpenAI's device page.
       if (
-        provider === "codex" &&
+        provider !== "claude" &&
         url.hostname === "auth.openai.com" &&
         ["/codex/device", "/device"].includes(url.pathname)
       )
@@ -39,7 +46,7 @@ export const providerAuthorizeUrl = (provider: "claude" | "codex", text: string)
 };
 
 const refusal = (
-  provider: "claude" | "codex",
+  provider: LoginProvider,
   status: "timeout" | "failed",
   code: string,
   message: string,
@@ -50,18 +57,31 @@ const refusal = (
     error: {
       code,
       message,
-      fix: `Run mend connect ${provider} --json again, or pipe a key with --api-key.`,
+      fix:
+        provider === "pi" || provider === "opencode"
+          ? `Run mend connect ${provider} --json again, or pipe its auth.json with --from-stdin.`
+          : `Run mend connect ${provider} --json again, or pipe a key with --api-key.`,
     },
   },
 });
 
+/**
+ * The device code a ChatGPT sign-in shows: alone on its line (Codex), or after "code:" (pi's
+ * "enter code: ABCD-12345", opencode's "Enter code: ABCD-12345").
+ */
+export const deviceCodeIn = (text: string): string | undefined => {
+  const match = /^\s*([A-Z0-9]{4}-[A-Z0-9]{4,5})\s*$|code:\s*([A-Z0-9]{4}-[A-Z0-9]{4,5})\b/im.exec(
+    text,
+  );
+  return match?.[1] ?? match?.[2];
+};
+
 /** Say the sign-in URL once, as the one event a JSON caller may show the person. */
-const authorizeEvents = (provider: "claude" | "codex") => {
+const authorizeEvents = (provider: LoginProvider) => {
   let last = "";
   return (text: string) => {
     const url = providerAuthorizeUrl(provider, text);
-    const code =
-      provider === "codex" ? /^\s*([A-Z0-9]{4}-[A-Z0-9]{4,5})\s*$/m.exec(text)?.[1] : undefined;
+    const code = provider === "claude" ? undefined : deviceCodeIn(text);
     const event = JSON.stringify({ url, code });
     if (url === null || event === last) return;
     last = event;
@@ -135,14 +155,69 @@ const claudeSetupTokenLogin = async (input: {
   }
 };
 
+/** The JSON refusal for each way pi's or opencode's own sign-in can fail. */
+const agentAuthRefusal = (provider: "pi" | "opencode", reason: AgentAuthFailure): ProviderGrant => {
+  switch (reason) {
+    case "timeout":
+      return refusal(
+        provider,
+        "timeout",
+        "timeout",
+        "Provider sign-in reached its deadline. The login process was stopped.",
+      );
+    case "needs-terminal":
+      return refusal(
+        provider,
+        "failed",
+        "provider_login_needs_terminal",
+        `${provider}'s sign-in needs a terminal on this system. Run mend connect ${provider} in one.`,
+      );
+    case "no-login":
+      return refusal(
+        provider,
+        "failed",
+        "provider_login_missing",
+        "The provider did not save a ChatGPT login.",
+      );
+    case "same-as-mine":
+      return refusal(
+        provider,
+        "failed",
+        "provider_login_shared",
+        "The provider reused this machine's login. Use --use-my-login only with the person's explicit permission.",
+      );
+    case "not-started":
+    case "not-completed":
+    case "interrupted":
+      return refusal(
+        provider,
+        "failed",
+        "provider_login_failed",
+        "Provider sign-in did not complete. Check that the provider CLI is installed.",
+      );
+  }
+};
+
 export const providerLogin = async (input: {
-  readonly provider: "claude" | "codex";
+  readonly provider: LoginProvider;
   readonly parent: string;
   readonly timeoutMs: number;
-  /** This machine's own Codex login, so a sign-in that reused it is refused. */
+  /** This machine's own login for the provider, so a sign-in that reused it is refused. */
   readonly personalSecret: string | null;
 }): Promise<ProviderGrant> => {
   if (input.provider === "claude") return claudeSetupTokenLogin(input);
+  if (input.provider === "pi" || input.provider === "opencode") {
+    const provider = input.provider;
+    const grant = await agentAuthGrantUnattended({
+      cli: provider === "pi" ? piCli() : opencodeCli(),
+      personalAuthJson: input.personalSecret,
+      parent: input.parent,
+      timeoutMs: input.timeoutMs,
+      platform: process.platform,
+      onProgress: authorizeEvents(provider),
+    });
+    return grant.kind === "grant" ? grant : agentAuthRefusal(provider, grant.reason);
+  }
   const cli = codexCli();
   const home = throwawayLoginDir(input.parent, "codex-login-");
   const env = { ...providerLaunchEnv(cli.env), CODEX_HOME: home };

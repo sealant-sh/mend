@@ -70,8 +70,8 @@ export const UNKNOWN_IMAGE_REPORT: ImageLayoutReport = {
 
 /**
  * A provider whose login sealant writes into a home (decision 5): `pi` and `opencode` are the
- * ChatGPT logins sealant makes from one of the person's Codex accounts, as entries of each tool's
- * own `auth.json` (sealant#336).
+ * person's pi and opencode connected accounts, each a ChatGPT login of its own, written as one
+ * entry of each tool's own `auth.json` (sealant#336, sealant#823).
  */
 export type LoginProvider = WorkspaceCredentialSkip["provider"];
 
@@ -97,8 +97,7 @@ export type HomeLogins = Partial<Record<LoginProvider, true | string | null>>;
 
 /**
  * A provider a partial POST left out, and why (sealant#337): its account is missing, needs
- * reconnecting, or is not one the provider takes (a Codex account that is not a ChatGPT login,
- * named for pi or opencode), or its login file in the home cannot be written. sealant removed that
+ * reconnecting, or is not one the provider takes, or its login file in the home cannot be written. sealant removed that
  * provider's login from the home, as `null` would.
  */
 export type LoginSkip = WorkspaceCredentialSkip;

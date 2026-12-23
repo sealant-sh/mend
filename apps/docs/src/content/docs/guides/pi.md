@@ -8,14 +8,18 @@ sidebar:
 ---
 
 [pi](https://pi.dev) is shaped by what you add to it: extensions, packages, themes, prompt
-templates, settings. `mend connect pi` reads that setup from your machine and saves it as your **pi
-profile**. Every pi session you start receives it, so pi in a session works as it does on your
-laptop.
+templates, settings. `mend connect pi --profile` reads that setup from your machine and saves it as
+your **pi profile**. Every pi session you start receives it, so pi in a session works as it does on
+your laptop.
 
 ```sh
-mend connect pi --dry-run   # what would be sent, and what stays here
-mend connect pi             # send it
+mend connect pi --profile --dry-run   # what would be sent, and what stays here
+mend connect pi --profile             # send it
 ```
+
+`mend connect pi` without `--profile` connects pi's own ChatGPT login instead
+([Connect opencode and pi](/guides/provider-accounts/#connect-opencode-and-pi)). `--dir` and
+`--dry-run` mean the profile even without `--profile`, as they did before pi had a login of its own.
 
 The profile is yours alone: it goes into your own pi sessions, never anyone else's. Run the command
 again after you change your setup. A session already running keeps the profile it started with.
@@ -25,7 +29,7 @@ Start a pi session with `mend pi`, as you would `mend codex`
 
 ## What it carries
 
-`mend connect pi` reads pi's agent directory, `~/.pi/agent` or `$PI_CODING_AGENT_DIR`
+`mend connect pi --profile` reads pi's agent directory, `~/.pi/agent` or `$PI_CODING_AGENT_DIR`
 (`--dir <path>` reads another):
 
 - `extensions/`, `themes/` and `prompts/`, whole;
@@ -40,7 +44,7 @@ and git packages stay as declared.
 
 It leaves behind:
 
-- `auth.json`. pi runs on your ChatGPT login, the one `mend connect codex` made
+- `auth.json`. pi runs on its own ChatGPT login, the one `mend connect pi` connects
   ([provider logins](/concepts/provider-logins/#pi-and-opencode)).
 - `skills/`. Send skills with [`mend skills push`](/guides/skills/), which delivers them to every
   harness.
@@ -106,7 +110,8 @@ project's [workspace image](/guides/workspace-images/) to install it.
 ## Remove it
 
 ```sh
-mend connect pi --remove
+mend connect pi --profile --remove
 ```
 
-New pi sessions then start with pi's defaults.
+New pi sessions then start with pi's defaults. `mend connect pi --remove`, without `--profile`,
+disconnects pi's login instead.

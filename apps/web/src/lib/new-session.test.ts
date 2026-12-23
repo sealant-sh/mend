@@ -41,10 +41,11 @@ describe("agentLogin", () => {
     expect(agentLogin([account("claude", { isDefault: false })], "claude")).toBe("unchosen");
   });
 
-  it("runs opencode and pi on the Codex login", () => {
-    expect(agentLogin([account("codex")], "pi")).toBe("ready");
-    expect(agentLogin([account("codex")], "opencode")).toBe("ready");
-    expect(agentLogin([account("claude")], "pi")).toBe("none");
+  it("reads opencode's and pi's own logins, never the Codex one", () => {
+    expect(agentLogin([account("pi")], "pi")).toBe("ready");
+    expect(agentLogin([account("opencode")], "opencode")).toBe("ready");
+    expect(agentLogin([account("codex")], "pi")).toBe("none");
+    expect(agentLogin([account("codex")], "opencode")).toBe("none");
   });
 
   it("knows when the person holds no agent login at all", () => {
@@ -59,6 +60,12 @@ describe("loginBlock", () => {
     expect(loginBlock("claude", "ready", [])).toBeNull();
   });
 
+  it("lets opencode and pi start without a login of their own", () => {
+    for (const agent of ["opencode", "pi"] as const)
+      for (const login of ["none", "unchosen", "refused"] as const)
+        expect(loginBlock(agent, login, ["claude"])).toBeNull();
+  });
+
   it("names the missing login, and an agent that can start instead", () => {
     expect(loginBlock("codex", "none", ["claude"])).toEqual({
       title: "Codex can't start.",
@@ -66,7 +73,7 @@ describe("loginBlock", () => {
       action: "Add Codex login",
       hint: "You can start the session once Codex has a login.",
     });
-    expect(loginBlock("pi", "unchosen", [])?.action).toBe("Choose a Codex login");
+    expect(loginBlock("codex", "unchosen", [])?.action).toBe("Choose a Codex login");
     expect(loginBlock("claude", "refused", [])?.text).toBe(
       "Claude Code refused your login. Connect it again in your account settings.",
     );

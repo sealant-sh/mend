@@ -193,6 +193,25 @@ describe("Settings' login lines", () => {
     );
   });
 
+  it("says pi and opencode start without a login of their own, and reads the one connected", () => {
+    expect(loginLine("pi", { kind: "none" }, since)).toBe(
+      "Not connected. pi sessions start without it, on an API key or a sign-in inside the session.",
+    );
+    const opencode = account({
+      id: "o1",
+      provider: "opencode",
+      kind: "opencode-auth-json",
+      metadata: { accountId: "acct-7" },
+    });
+    expect(loginLine("opencode", agentLoginState([opencode], "opencode"), since)).toBe(
+      "acct-7 · subscription. Connected 3m ago.",
+    );
+    // A Codex login is not opencode's.
+    expect(agentLoginState([account({ id: "x1", provider: "codex" })], "opencode")).toEqual({
+      kind: "none",
+    });
+  });
+
   it("reads GitHub's login for gh", () => {
     const login = account({
       id: "g2",

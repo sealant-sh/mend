@@ -177,14 +177,15 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
     section: "start",
     summary: "send this machine's provider credential to the platform",
     synopsis: [
-      "<claude|codex|antigravity|github> [--use-my-login] [--from-stdin] [--remove [<name>]]",
+      "<claude|codex|antigravity|opencode|pi|github> [--use-my-login] [--from-stdin] [--remove [<name>]]",
       "<claude|codex> --api-key [--endpoint <url>] [--default] [--remove]",
-      "pi [--dir <path>] [--dry-run] [--remove]",
+      "pi --profile [--dir <path>] [--dry-run] [--remove]",
       "executor [--status | --remove] [--member] [--no-open]",
     ],
     description: [
       "Sessions run on the platform, so the platform needs your provider login. It is stored under your own user and used only for your work. Nothing is shared with other users.",
       "Claude, Codex and Antigravity get a login of Mend's own, through the provider's own flow, sent and not kept here, so your own login stays as it is. Claude runs claude setup-token: you sign in in the browser, and Mend sends the token it prints, which lasts a year and is never refreshed. Codex and Antigravity rotate their refresh token, so two copies of one login fight and the one that refreshes second is signed out, and Mend's server refreshes on a schedule: Codex logs in with a device code, Antigravity in the browser. Run it again whenever Mend says a login needs reconnecting. GitHub sends gh's token.",
+      "opencode and pi each get a ChatGPT login of their own the same way, with a device code: opencode auth login or pi auth login, run against a throwaway directory, and only the ChatGPT entry of the auth.json it writes is sent. It is separate from your Codex login and refreshed on its own. Their sessions also start without one, on an API key or a sign-in inside the session. pi --profile sends your pi setup instead (mend help connect pi).",
       "--api-key connects an Anthropic or OpenAI API key beside a subscription, read from stdin and never printed. A key is billed per token and has no plan limit, so set a spend limit on its Anthropic Console workspace or OpenAI project. Sessions spend your default login only and never move to another on their own; --default makes the key your default. Disconnecting a key leaves it valid at the provider until you revoke it there.",
       "--endpoint sends the key's requests to a compatible endpoint, such as a company gateway, instead of Anthropic's or OpenAI's API: an Anthropic-compatible one for Claude, an OpenAI-compatible one for Codex (its base URL, often ending in /v1). If the endpoint takes no key, pipe in any value. Reconnecting the key without --endpoint removes it. Your own logins name its host; nobody else sees it.",
       "In a per-person workspace each person's processes use their own GitHub login, in their own home: git over HTTPS to GitHub reads it through Mend's credential helper, and no GITHUB_TOKEN is set in the environment. A command that needs the token takes it for itself: GITHUB_TOKEN=$(/run/mend/bin/mend-git-credential token) <command>.",
@@ -206,11 +207,11 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
       { flag: "--default", text: "make the login you connect your default for the provider" },
       {
         flag: "--use-my-login",
-        text: "claude, codex, antigravity: send the login this machine already uses; both sides then share it",
+        text: "claude, codex, antigravity, opencode, pi: send the login this machine already uses; both sides then share it",
       },
       {
         flag: "--from-stdin",
-        text: "paste a credential instead of reading the provider's file; claude keeps only the setup token in what you pipe",
+        text: "paste a credential instead of reading the provider's file; claude keeps only the setup token in what you pipe, opencode and pi only the ChatGPT entry of auth.json",
       },
       {
         flag: "--remove [<name>]",
@@ -227,6 +228,7 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
         text: "consent at your organization’s Executor for tools in sessions",
       },
       { command: "mend connect codex", text: "a Codex login of Mend's own, with a device code" },
+      { command: "mend connect pi", text: "a ChatGPT login of pi's own, with a device code" },
       {
         command: "pbpaste | mend connect claude --api-key --default",
         text: "an Anthropic API key from the clipboard, made your default",
@@ -259,10 +261,10 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
     name: "connect status",
     agentContract: true,
     section: "start",
-    summary: "observe the selected Claude, Codex and pi logins",
+    summary: "observe the selected Claude, Codex, opencode and pi logins",
     synopsis: ["[--json]"],
     description: [
-      "Reports selected active provider logins. Pi uses the Codex login; its saved profile is reported separately. Exit 4 means a provider still needs a login or a selected default.",
+      "Reports selected active provider logins. opencode and pi each have a ChatGPT login of their own, and their sessions start without one, so theirs is reported as information; pi's saved profile is reported separately. Exit 4 means Claude or Codex still needs a login or a selected default.",
     ],
     options: [{ flag: "--json", text: "versioned provider facts without credential metadata" }],
     see: ["connect", "accounts"],
@@ -287,19 +289,41 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
     name: "connect pi",
     agentContract: true,
     section: "start",
-    summary: "send your pi setup to every pi session of yours",
-    synopsis: ["[--dir <path>] [--dry-run] [--remove]"],
+    summary: "connect pi's ChatGPT login, or send your pi setup with --profile",
+    synopsis: [
+      "[--use-my-login] [--from-stdin] [--default] [--remove [<name>]]",
+      "--profile [--dir <path>] [--dry-run] [--remove]",
+    ],
     description: [
+      "Without --profile, connects a ChatGPT login of pi's own, as mend connect does for every provider: pi auth login openai-codex --no-browser runs against a throwaway PI_CODING_AGENT_DIR, you sign in with a device code, and the openai-codex entry of the auth.json it writes is sent and not kept here. Your own pi login stays as it is. --remove disconnects it. pi sessions start without it too, on an API key or /login inside the session.",
+      "With --profile, or with --dir or --dry-run, which only the profile takes, it sends your pi setup instead:",
       "Reads pi's agent directory on this machine (~/.pi/agent, or $PI_CODING_AGENT_DIR) and saves it as your pi profile: extensions, themes, prompt templates, settings, mcp.json and keybindings. Every pi session you start receives it, and before pi starts the session installs the packages settings.json declares and what your extensions import. A package that fails to install is left out of that session, and the terminal says why.",
-      "Links are followed, so a setup a tool such as Home Manager links in is read as the files it points at. A package settings.json names by local path is copied into the profile. Your login stays here: pi runs on the ChatGPT login mend connect codex makes. Skills go with mend skills push. Run it again after you change your setup; sessions already running keep the profile they started with.",
+      "Links are followed, so a setup a tool such as Home Manager links in is read as the files it points at. A package settings.json names by local path is copied into the profile. auth.json never goes with it: pi's login is the one mend connect pi connects. Skills go with mend skills push. Run it again after you change your setup; sessions already running keep the profile they started with.",
     ],
     options: [
       { flag: "--json", text: "versioned result without profile contents or credentials" },
-      { flag: "--dir <path>", text: "read another agent directory" },
-      { flag: "--dry-run", text: "say what would be sent, and send nothing" },
-      { flag: "--remove", text: "delete the saved profile" },
+      { flag: "--timeout <duration>", text: "bound a JSON device-code login, default 10m" },
+      {
+        flag: "--use-my-login",
+        text: "send the openai-codex login this machine's pi already uses; both sides then share it",
+      },
+      {
+        flag: "--from-stdin",
+        text: "paste pi's auth.json instead; only its openai-codex entry is sent",
+      },
+      { flag: "--default", text: "make the login you connect your default pi login" },
+      { flag: "--profile", text: "send your pi setup, not a login" },
+      { flag: "--dir <path>", text: "with --profile: read another agent directory" },
+      { flag: "--dry-run", text: "with --profile: say what would be sent, and send nothing" },
+      {
+        flag: "--remove [<name>]",
+        text: "disconnect pi's chosen login, or the account of that name; with --profile, delete the saved profile",
+      },
     ],
-    examples: [{ command: "mend connect pi --dry-run", text: "what your pi profile would hold" }],
+    examples: [
+      { command: "mend connect pi", text: "a ChatGPT login of pi's own, with a device code" },
+      { command: "mend connect pi --profile --dry-run", text: "what your pi profile would hold" },
+    ],
     see: ["connect", "skills push"],
   },
   {
@@ -471,7 +495,7 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
     options: [
       {
         flag: "--harness <name>",
-        text: "require this server harness login, claude, codex, pi or antigravity; pi uses Codex",
+        text: "require this server harness login, claude, codex, pi or antigravity; pi starts without one, so it requires none",
       },
       project(),
       {

@@ -15,6 +15,8 @@ export const ConnectedAccountProvider = Schema.Literals([
   "codex",
   "github",
   "antigravity",
+  "pi",
+  "opencode",
 ]);
 export type ConnectedAccountProvider = typeof ConnectedAccountProvider.Type;
 
@@ -61,7 +63,8 @@ export class ConnectAccountInput extends Schema.Class<ConnectAccountInput>("Conn
     /**
      * Provider-shaped plaintext, forwarded verbatim: a Claude setup token or the
      * contents of `~/.claude/.credentials.json`; the contents of
-     * `~/.codex/auth.json`; an Anthropic or OpenAI API key; a GitHub token (`gh auth token`).
+     * `~/.codex/auth.json`; an Anthropic or OpenAI API key; a GitHub token (`gh auth token`); pi's
+     * or opencode's `auth.json`, narrowed to its ChatGPT entry (`narrowCredential`).
      */
     secret: Schema.String.check(Schema.isNonEmpty()),
     /** Claude and Codex: what `secret` is. Without it the platform reads the class off the secret. */
@@ -86,6 +89,8 @@ export class ConnectAccountInput extends Schema.Class<ConnectAccountInput>("Conn
         return { path: ["login"], issue: "GitHub takes a token, not an API key." };
       if (input.provider === "antigravity")
         return { path: ["login"], issue: "Antigravity takes a Google login, not an API key." };
+      if (input.provider === "pi" || input.provider === "opencode")
+        return { path: ["login"], issue: "This takes a ChatGPT login, not an API key." };
       return /\s/.test(input.secret)
         ? { path: ["secret"], issue: "An API key has no spaces or line breaks." }
         : undefined;

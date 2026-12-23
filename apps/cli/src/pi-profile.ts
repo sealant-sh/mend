@@ -382,7 +382,15 @@ const megabytes = (bytes: number): string =>
 
 const list = (items: ReadonlyArray<string>) => (items.length === 0 ? "none" : items.join(", "));
 
-/** What `mend connect pi` prints before it sends anything: what goes, and what stays. */
+/**
+ * Whether `mend connect pi <flags>` is about the pi profile rather than pi's ChatGPT login:
+ * `--profile`, or a flag only the profile takes (`--dir`, `--dry-run`), which is what
+ * `mend connect pi` meant before pi had a login of its own.
+ */
+export const isPiProfileCall = (flags: ReadonlyArray<string>): boolean =>
+  flags.includes("--profile") || flags.includes("--dir") || flags.includes("--dry-run");
+
+/** What `mend connect pi --profile` prints before it sends anything: what goes, and what stays. */
 export const piProfileLines = (scan: PiProfileScan): ReadonlyArray<string> => {
   return [
     `pi profile · ${scan.agentDir} · ${scan.files.length} files · ${megabytes(scan.bytes)}`,

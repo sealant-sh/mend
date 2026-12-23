@@ -723,10 +723,77 @@ for (const provider of ["claude", "codex"]) {
     },
   ]);
 }
+/** The isolated PATH gets the real `script`: pi's and opencode's sign-in run under it with no terminal. */
+const linkScript = (root: string) => {
+  const script = (process.env["PATH"] ?? "")
+    .split(path.delimiter)
+    .map((dir) => path.join(dir, "script"))
+    .find((candidate) => fs.existsSync(candidate));
+  if (script !== undefined) fs.symlinkSync(script, path.join(root, "bin", "script"));
+};
+
+/**
+ * A stub pi or opencode whose sign-in prints the device page and code, as each does, and writes
+ * its ChatGPT login where the throwaway directory says.
+ */
+const chatgptLogin = (provider: "pi" | "opencode"): Scenario => ({
+  ...success(
+    ["connect", provider, "--timeout", "5s"],
+    [
+      post("/api/me/sealant/accounts", {
+        id: "account",
+        provider,
+        name: "fixture",
+        status: "active",
+      }),
+    ],
+    { data: { provider, account: { id: "account" } } },
+  ),
+  prepare: ({ root, env }) => {
+    const executable = path.join(root, "bin", provider);
+    const entry = {
+      type: "oauth",
+      access: "a",
+      refresh: privateValue,
+      expires: 1,
+      accountId: "x",
+    };
+    // Avoid `mkdir` in the isolated PATH (`root/bin` only): run the stub with Node directly.
+    const script =
+      provider === "pi"
+        ? [
+            'console.log("Open https://auth.openai.com/codex/device and enter code: ABCD-EFGHJ");',
+            `require("node:fs").writeFileSync(process.env.PI_CODING_AGENT_DIR + "/auth.json", ${JSON.stringify(JSON.stringify({ "openai-codex": entry }))});`,
+          ].join("\n")
+        : [
+            'console.log("Go to: https://auth.openai.com/codex/device\\nEnter code: ABCD-EFGHJ");',
+            'const fs = require("node:fs");',
+            'const dir = process.env.XDG_DATA_HOME + "/opencode";',
+            "fs.mkdirSync(dir, { recursive: true });",
+            `fs.writeFileSync(dir + "/auth.json", ${JSON.stringify(JSON.stringify({ openai: entry }))});`,
+          ].join("\n");
+    fs.writeFileSync(executable, `#!${process.execPath}\n${script}\n`, { mode: 0o700 });
+    env[provider === "pi" ? "MEND_PI_BIN" : "MEND_OPENCODE_BIN"] = executable;
+    linkScript(root);
+  },
+  verify: (events, { calls }) => {
+    expect(events[0]).toMatchObject({
+      event: "authorize",
+      provider,
+      url: "https://auth.openai.com/codex/device",
+      code: "ABCD-EFGHJ",
+    });
+    expect(calls).toContainEqual(
+      expect.objectContaining({ method: "POST", url: "/api/me/sealant/accounts" }),
+    );
+  },
+});
+
 register("connect pi", [
+  chatgptLogin("pi"),
   {
     ...success(
-      ["connect", "pi"],
+      ["connect", "pi", "--profile"],
       [route("PUT", "/api/me/pi-profile", { profile: { revision: 1 }, changed: true })],
       { data: expect.any(Object) },
     ),
@@ -736,6 +803,7 @@ register("connect pi", [
     },
   },
 ]);
+register("connect opencode", [chatgptLogin("opencode")]);
 
 register(
   "doctor",
@@ -1256,6 +1324,7 @@ export const commandSuites = {
     "connect status",
     "connect claude",
     "connect codex",
+    "connect opencode",
     "connect pi",
     "doctor",
   ],

@@ -728,3 +728,121 @@ ${
     });
   },
 );
+
+/** A ChatGPT login entry of pi's or opencode's auth.json. */
+const chatgptLogin = (refresh: string) => ({
+  type: "oauth",
+  access: "eyJ.access.sig",
+  refresh,
+  expires: 1_900_000_000_000,
+  accountId: "acct-1",
+});
+
+describe("mend connect pi and opencode: a ChatGPT login of each tool's own", spawning, () => {
+  /** A Mend that records what each request sent, answering a connect with a pi account. */
+  const startRecording = async () => {
+    const calls: Array<{ readonly method: string; readonly url: string; readonly body: string }> =
+      [];
+    const fake = await startFakeMend((request, response) => {
+      let body = "";
+      request.on("data", (chunk: Buffer) => {
+        body += chunk.toString();
+      });
+      request.on("end", () => {
+        calls.push({ method: request.method ?? "", url: request.url ?? "", body });
+        if (request.url === "/api/me/pi-profile")
+          return json(response, { profile: { revision: 1 }, changed: true });
+        json(response, {
+          id: "account-1",
+          provider: "pi",
+          name: "default",
+          kind: "pi-auth-json",
+          status: "active",
+          metadata: {},
+          connectedAt: "2026-12-23T00:00:00.000Z",
+          lastUsedAt: null,
+        });
+      });
+    });
+    return { fake, calls };
+  };
+
+  it("sends only the ChatGPT entry of this machine's pi login, and keeps pi's other logins here", async () => {
+    const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "mend-connect-pi-"));
+    fs.writeFileSync(
+      path.join(agentDir, "auth.json"),
+      JSON.stringify({
+        "openai-codex": { ...chatgptLogin("pi-refresh"), extra: "never-sent" },
+        anthropic: { type: "api_key", key: "sk-ant-private" },
+      }),
+    );
+    const { fake, calls } = await startRecording();
+    try {
+      const cli = startCli(fake.url, ["connect", "pi", "--use-my-login"], {
+        PI_CODING_AGENT_DIR: agentDir,
+      });
+      expect((await cli.exited).code, cli.stderr()).toBe(0);
+      const connect = calls.find((call) => call.url === "/api/me/sealant/accounts");
+      const sent: { readonly provider: string; readonly secret: string } = JSON.parse(
+        connect?.body ?? "{}",
+      );
+      expect(sent.provider).toBe("pi");
+      expect(JSON.parse(sent.secret)).toEqual({ "openai-codex": chatgptLogin("pi-refresh") });
+      expect(cli.stdout() + cli.stderr()).toContain("keeping anthropic on this machine");
+      expect(cli.stdout() + cli.stderr()).toContain("mend connect pi --profile");
+      expect(calls.some((call) => call.url === "/api/me/pi-profile")).toBe(false);
+    } finally {
+      await fake.close();
+      fs.rmSync(agentDir, { recursive: true, force: true });
+    }
+  });
+
+  it("still sends the pi profile with --profile, or with --dry-run as before, and never a login", async () => {
+    const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "mend-connect-pi-profile-"));
+    fs.writeFileSync(path.join(agentDir, "settings.json"), "{}");
+    fs.writeFileSync(
+      path.join(agentDir, "auth.json"),
+      JSON.stringify({ "openai-codex": chatgptLogin("pi-refresh") }),
+    );
+    const { fake, calls } = await startRecording();
+    try {
+      const dryRun = startCli(fake.url, ["connect", "pi", "--dry-run"], {
+        PI_CODING_AGENT_DIR: agentDir,
+      });
+      expect((await dryRun.exited).code, dryRun.stderr()).toBe(0);
+      expect(dryRun.stdout()).toContain("pi profile ·");
+      expect(calls).toEqual([]);
+      const saved = startCli(fake.url, ["connect", "pi", "--profile"], {
+        PI_CODING_AGENT_DIR: agentDir,
+      });
+      expect((await saved.exited).code, saved.stderr()).toBe(0);
+      expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual(["PUT /api/me/pi-profile"]);
+      expect(calls[0]?.body).not.toContain("pi-refresh");
+    } finally {
+      await fake.close();
+      fs.rmSync(agentDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses an API key, and a pasted auth.json with no ChatGPT login, before sending anything", async () => {
+    const { fake, calls } = await startRecording();
+    try {
+      const key = startCli(fake.url, ["connect", "opencode", "--api-key"], {}, undefined, "sk-1");
+      expect((await key.exited).code).toBe(1);
+      expect(key.stderr()).toContain("takes a ChatGPT login, not an API key");
+      const pasted = startCli(
+        fake.url,
+        ["connect", "opencode", "--from-stdin"],
+        {},
+        undefined,
+        JSON.stringify({ anthropic: { type: "api", key: "sk-ant-private" } }),
+      );
+      expect((await pasted.exited).code).toBe(1);
+      expect(pasted.stderr()).toContain("no openai entry with a refresh token");
+      expect(pasted.stdout() + pasted.stderr()).not.toContain("sk-ant-private");
+      expect(calls).toEqual([]);
+    } finally {
+      await fake.close();
+    }
+  });
+});

@@ -128,10 +128,21 @@ export const platformShape = (
         starts: harness,
       };
     case "opencode":
-    case "pi":
-      // Baked into the unified image with every other agent CLI (sealant 0.39): the shell's shape,
-      // its credential ladder included, until each brings logins of its own.
-      return { ...platformShape("shell"), starts: harness };
+    case "pi": {
+      // Baked into the unified image with every other agent CLI (sealant 0.39): the shell's
+      // shape, with the tool's own ChatGPT login (its own connected account, sealant#823) tried
+      // on every rung first. Without one the tool still starts, on an API key or a /login of
+      // its own, so the login is optional and a refusal of it drops it from every later rung.
+      const shell = platformShape("shell");
+      return {
+        ...shell,
+        credentialAttempts: shell.credentialAttempts.flatMap((credentials) => [
+          { ...credentials, [harness]: true },
+          credentials,
+        ]),
+        starts: harness,
+      };
+    }
     default:
       return {
         harness: opencode(),

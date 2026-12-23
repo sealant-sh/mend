@@ -126,16 +126,6 @@ const metadataNumber = (
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
 };
 
-/** The connected account whose login a provider's file in a home is made from. */
-const ACCOUNT_PROVIDER_OF: Readonly<Record<LoginProvider, string>> = {
-  claude: "claude",
-  codex: "codex",
-  github: "github",
-  antigravity: "antigravity",
-  pi: "codex",
-  opencode: "codex",
-};
-
 /**
  * The login each provider's process reads in a home, from sealant's receipts. A provider holds one
  * placement, except Claude, whose keys sit beside its subscription's file: there the receipt of
@@ -150,9 +140,7 @@ export const placedLoginsOf = (
   for (const provider of LOGIN_PROVIDERS) {
     const held = receipts.filter((receipt) => receipt.provider === provider);
     const receipt =
-      held.length === 1
-        ? held[0]
-        : held.find((one) => one.accountId === chosen(ACCOUNT_PROVIDER_OF[provider]));
+      held.length === 1 ? held[0] : held.find((one) => one.accountId === chosen(provider));
     if (receipt !== undefined) {
       // Only a subscription's own native model list is authoritative. A key can point elsewhere.
       placed[provider] =

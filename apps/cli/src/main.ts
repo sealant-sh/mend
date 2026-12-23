@@ -10,8 +10,10 @@ import { text as streamText } from "node:stream/consumers";
 import { ProjectPurgeReport, ProjectRemovalReport } from "@mend/api-contracts";
 import { RemovedProject, Project } from "@mend/domain/workbench";
 import {
+  AGENT_AUTH_KEYS,
   AMBIENT_REMOVED_GUIDANCE,
   agentMemoryPathOf,
+  agentAuthRefreshToken,
   agentStartingFacts,
   type AgentStartingProcess,
   boatKeyLine,
@@ -40,6 +42,7 @@ import { MEND_TOML, LEGACY_MEND_TOML, selectMendToml } from "@mend/sessions/reci
 import { Schema } from "effect";
 
 import { accessKeysCommand } from "./access-keys.ts";
+import { agentAuthFailureWords, agentAuthGrant } from "./agent-auth-grant.ts";
 import {
   conversationHistory,
   interruptConversation,
@@ -163,6 +166,7 @@ import { nodeCommand } from "./node/command.ts";
 import { tryResolveLocalLoopbackTarget } from "./node/loopback-client.ts";
 import { runSshProxyCommand } from "./node/loopback-ssh-proxy.ts";
 import { adoptJson, connectJson, gitCheckCommand } from "./onboarding-command.ts";
+import { opencodeCli, personalOpencodeAuthPath } from "./opencode-grant.ts";
 import {
   folderCommand,
   inviteCommand,
@@ -172,7 +176,8 @@ import {
   sessionShareCommand,
 } from "./organization.ts";
 import { type ApiCall, pairCommand, qrCommand, type T3GatewayDto } from "./pair.ts";
-import { piAgentDir, piProfileLines, scanPiProfile } from "./pi-profile.ts";
+import { personalPiAuthPath, piCli } from "./pi-grant.ts";
+import { isPiProfileCall, piAgentDir, piProfileLines, scanPiProfile } from "./pi-profile.ts";
 import { parseProjectRetentionArgs } from "./project-retention.ts";
 import { providerAuthorizeUrl } from "./provider-login.ts";
 import { isTerminalGone, leaveRawMode } from "./raw-mode.ts";
@@ -3615,7 +3620,7 @@ const secretsCommand = async (config: CliConfig, args: ReadonlyArray<string>) =>
 
 // ─── connect / accounts: the user's own provider credentials ────────────────
 
-type ConnectedAccountProvider = "claude" | "codex" | "github" | "antigravity";
+type ConnectedAccountProvider = "claude" | "codex" | "github" | "antigravity" | "pi" | "opencode";
 
 interface ConnectedAccountWire {
   readonly id: string;
@@ -3650,7 +3655,12 @@ const sealantIdentityOf = (wire: SealantIdentityWire): SealantIdentityDto => ({
 });
 
 const isProvider = (value: string | undefined): value is ConnectedAccountProvider =>
-  value === "claude" || value === "codex" || value === "github" || value === "antigravity";
+  value === "claude" ||
+  value === "codex" ||
+  value === "github" ||
+  value === "antigravity" ||
+  value === "pi" ||
+  value === "opencode";
 
 const readIfExists = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null);
 
@@ -3671,6 +3681,10 @@ const localCredential = (provider: ConnectedAccountProvider): string | null => {
       );
     case "antigravity":
       return readIfExists(antigravityTokenPath(home));
+    case "pi":
+      return readIfExists(personalPiAuthPath());
+    case "opencode":
+      return readIfExists(personalOpencodeAuthPath());
     case "github": {
       // Unbounded on purpose: `mend connect github` may be waiting on a person typing their
       // keyring password at its unlock prompt.
@@ -3731,6 +3745,8 @@ const accountsLines = async (config: CliConfig): Promise<ReadonlyArray<string>> 
     "claude",
     "codex",
     "antigravity",
+    "opencode",
+    "pi",
     "github",
   ];
   return [
@@ -3901,8 +3917,8 @@ interface PiProfileDto {
 }
 
 /**
- * `mend connect pi`: this machine's pi setup, as the profile every pi session of yours receives
- * (pi-profile.ts). Not a login: pi runs on the ChatGPT login `mend connect codex` makes.
+ * `mend connect pi --profile`: this machine's pi setup, as the profile every pi session of yours
+ * receives (pi-profile.ts). Not a login: that is `mend connect pi` without `--profile`.
  */
 const connectPi = async (config: CliConfig, flags: ReadonlyArray<string>) => {
   if (flags.includes("--remove")) {
@@ -3973,14 +3989,17 @@ const connectCommand = async (config: CliConfig, args: ReadonlyArray<string>) =>
       say: (text) => process.stdout.write(text + "\n"),
       open: openExecutorConsent,
     });
-  if (providerArg === "pi") return connectPi(config, flags);
+  if (providerArg === "pi" && isPiProfileCall(flags)) return connectPi(config, flags);
   if (!isProvider(providerArg)) {
     return fail(usageOf("connect"));
   }
   const provider = providerArg;
   if (
     !process.stdin.isTTY &&
-    (provider === "claude" || provider === "codex") &&
+    (provider === "claude" ||
+      provider === "codex" ||
+      provider === "pi" ||
+      provider === "opencode") &&
     !flags.some(
       (flag) =>
         flag === "--from-stdin" ||
@@ -4033,6 +4052,11 @@ const connectCommand = async (config: CliConfig, args: ReadonlyArray<string>) =>
   if (apiKey && provider === "antigravity") {
     return fail("antigravity: Antigravity takes a Google login, not an API key");
   }
+  if (apiKey && (provider === "pi" || provider === "opencode")) {
+    return fail(
+      `${provider}: takes a ChatGPT login, not an API key · an API key goes in ${provider} itself, inside the session`,
+    );
+  }
   if (apiKey && process.stdin.isTTY) {
     return fail(
       `${provider}: --api-key reads the key from stdin, so it never shows on screen → pipe it in from a password manager or the clipboard`,
@@ -4066,6 +4090,16 @@ const connectCommand = async (config: CliConfig, args: ReadonlyArray<string>) =>
     });
     if (grant.kind === "failed") return fail(grant.reason);
     secret = grant.secret;
+  } else if ((provider === "pi" || provider === "opencode") && !flags.includes("--use-my-login")) {
+    // A ChatGPT login of the tool's own, sent and not kept: sealant is its only refresher.
+    const grant = await agentAuthGrant({
+      cli: provider === "pi" ? piCli() : opencodeCli(),
+      personalAuthJson: localCredential(provider),
+      say,
+      parent: mendCliHome(),
+    });
+    if (grant.kind === "failed") return fail(agentAuthFailureWords(provider, grant.reason));
+    secret = grant.secret;
   } else {
     secret = localCredential(provider);
     if (secret === null) {
@@ -4076,10 +4110,14 @@ const connectCommand = async (config: CliConfig, args: ReadonlyArray<string>) =>
             ? "`codex login` first, or: mend connect codex --from-stdin < auth.json"
             : provider === "antigravity"
               ? "`agy` first, or: mend connect antigravity --from-stdin < ~/.gemini/antigravity-cli/antigravity-oauth-token"
-              : "`claude auth login` first, or: mend connect claude --from-stdin";
+              : provider === "pi"
+                ? "`pi auth login openai-codex` first, or: mend connect pi --from-stdin < ~/.pi/agent/auth.json"
+                : provider === "opencode"
+                  ? "`opencode auth login` first, or: mend connect opencode --from-stdin < ~/.local/share/opencode/auth.json"
+                  : "`claude auth login` first, or: mend connect claude --from-stdin";
       return fail(`${provider}: no credential on this machine — ${where}`);
     }
-    if (provider === "claude" || provider === "codex" || provider === "antigravity") {
+    if (provider !== "github") {
       say(
         dim(
           "  --use-my-login: Mend and this machine will share one login, and whichever refreshes second is signed out",
@@ -4088,8 +4126,16 @@ const connectCommand = async (config: CliConfig, args: ReadonlyArray<string>) =>
     }
   }
   // Only the Claude grant travels; the MCP refresh tokens beside it stay on this machine
-  // (docs/adr/0005-claude-credentials-and-a-grant-of-mends-own.md).
+  // (docs/adr/0005-claude-credentials-and-a-grant-of-mends-own.md). Of pi's and opencode's
+  // auth.json, only the ChatGPT entry travels; the person's other logins there stay here.
   const narrowed = narrowCredential(provider, secret);
+  if (
+    (provider === "pi" || provider === "opencode") &&
+    agentAuthRefreshToken(provider, secret) === null
+  )
+    return fail(
+      `${provider}: no ChatGPT login in auth.json (no ${AGENT_AUTH_KEYS[provider]} entry with a refresh token)`,
+    );
   if (narrowed.kind === "narrowed" && narrowed.dropped.length > 0) {
     say(dim(`  keeping ${narrowed.dropped.join(", ")} on this machine`));
   }
@@ -4106,6 +4152,8 @@ const connectCommand = async (config: CliConfig, args: ReadonlyArray<string>) =>
   process.stdout.write(`${redactCredentials(accountLine(account))}\n`);
   if (apiKey && (provider === "claude" || provider === "codex"))
     say(dim(`  ${keySpendWords(provider)}`));
+  if (provider === "pi")
+    say(dim("  your pi setup is separate: mend connect pi --profile sends it"));
   if (provider === "claude" && !apiKey && narrowed.secret.startsWith(SETUP_TOKEN_PREFIX))
     say(dim("  a setup token: it lasts a year, then run mend connect claude again"));
   const facts = claudeGrantFacts(narrowed.secret);

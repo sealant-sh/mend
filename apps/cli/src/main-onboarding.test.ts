@@ -130,7 +130,7 @@ describe("agent onboarding through a non-TTY shell", spawning, () => {
     }
   });
 
-  it("reports pi's login separately from its saved profile and refuses an unchosen default", async () => {
+  it("reports pi's own login separately from its saved profile and refuses an unchosen default", async () => {
     const fake = await startFakeMend((request, response) => {
       if (request.url === "/api/me/pi-profile") return json(response, { profile: { revision: 2 } });
       json(response, {
@@ -138,6 +138,7 @@ describe("agent onboarding through a non-TTY shell", spawning, () => {
           { id: "c1", provider: "claude", name: "work", isDefault: false, status: "active" },
           { id: "c2", provider: "claude", name: "home", isDefault: false, status: "active" },
           { id: "x", provider: "codex", name: "chosen", isDefault: true, status: "active" },
+          { id: "p", provider: "pi", name: "default", isDefault: true, status: "active" },
         ],
       });
     });
@@ -151,9 +152,17 @@ describe("agent onboarding through a non-TTY shell", spawning, () => {
           providers: [
             { provider: "claude", connected: false, selection: "unchosen" },
             { provider: "codex", connected: true },
+            // No opencode login: its sessions start without one, so it is not unfinished.
+            { provider: "opencode", connected: false, selection: "none" },
             { provider: "pi", connected: true, profileSaved: true },
           ],
         },
+        items: [
+          { id: "claude", state: "todo" },
+          { id: "codex", state: "ok" },
+          { id: "opencode", state: "info", fix: "mend connect opencode --json" },
+          { id: "pi", state: "ok" },
+        ],
       });
     } finally {
       await fake.close();

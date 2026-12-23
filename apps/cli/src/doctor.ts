@@ -990,7 +990,7 @@ export const doctorCommand = async (
       ? { macPowerSettings: readMacPowerSettings, macLid: readMacLid }
       : {}),
   });
-  const provider = options?.harness === "pi" ? "codex" : (options?.harness ?? null);
+  const provider = options?.harness ?? null;
   const harnessReady = diagnostics.some(
     (check) =>
       (check.label === "claude" || check.label === "codex" || check.label === "antigravity") &&
@@ -1002,7 +1002,8 @@ export const doctorCommand = async (
     "sealant",
     "workspaces",
     ...BOAT_LABELS,
-    ...(provider === null ? [] : [provider]),
+    // pi starts without a login of its own (on an API key or its own /login), so it needs none.
+    ...(provider === null || provider === "pi" ? [] : [provider]),
   ]);
   const checks: Array<Check> = diagnostics.map((check) =>
     required.has(check.label) || check.state === "ok" ? check : { ...check, state: "info" },

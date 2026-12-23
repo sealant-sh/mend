@@ -137,8 +137,9 @@ Preconditions:
   `.nth(2)` actions as positional, using the provider order in Gotchas. A refused credential shows
   an alert (`app.getByRole("alert")`).
 - **Refused usage.** Run `mend connect gitlab`. Stderr reads
-  `mend: usage: mend connect <claude|codex|github> [--use-my-login] [--from-stdin] [--remove]` and
-  `       mend connect pi [--dir <path>] [--dry-run] [--remove]`; exit `1`.
+  `mend: usage: mend connect <claude|codex|antigravity|opencode|pi|github> [--use-my-login] [--from-stdin] [--remove [<name>]]`,
+  then the `--api-key`, `mend connect pi --profile [--dir <path>] [--dry-run] [--remove]` and
+  `executor` lines; exit `1`.
 - **Proof.** Save `await page.locator("body").ariaSnapshot()` and a screenshot of the
   `Connected accounts` section before and after each web action, and
   `await app.locator("body").ariaSnapshot()` with a screenshot of the desktop's section before and

@@ -19,14 +19,17 @@ import { createCookieStore } from "./cookie-store.ts";
  * own automation and is sent with every session so it records what was picked.
  */
 
-/** The agents the composer offers, in the menu's order, with the login each runs on. */
+/**
+ * The agents the composer offers, in the menu's order, with the login each runs on. opencode and
+ * pi each have a ChatGPT login of their own (`mend connect opencode`, `mend connect pi`), and start
+ * without one too, on an API key or a sign-in inside the session, so theirs never blocks a start.
+ */
 export const AGENTS = [
-  { id: "claude", label: "Claude Code", login: "claude" },
-  { id: "codex", label: "Codex", login: "codex" },
-  { id: "antigravity", label: "Antigravity", login: "antigravity" },
-  // opencode and pi run on the ChatGPT login Mend writes for Codex.
-  { id: "opencode", label: "opencode", login: "codex" },
-  { id: "pi", label: "pi", login: "codex" },
+  { id: "claude", label: "Claude Code", login: "claude", loginNeeded: true },
+  { id: "codex", label: "Codex", login: "codex", loginNeeded: true },
+  { id: "antigravity", label: "Antigravity", login: "antigravity", loginNeeded: true },
+  { id: "opencode", label: "opencode", login: "opencode", loginNeeded: false },
+  { id: "pi", label: "pi", login: "pi", loginNeeded: false },
 ] as const;
 
 export type Agent = (typeof AGENTS)[number]["id"];
@@ -36,6 +39,8 @@ const LOGIN_LABELS: Readonly<Record<LoginProvider, string>> = {
   claude: "Claude Code",
   codex: "Codex",
   antigravity: "Antigravity",
+  opencode: "opencode",
+  pi: "pi",
 };
 
 const isAgent = (value: string | null): value is Agent =>
@@ -96,7 +101,7 @@ export const loginBlock = (
   readonly action: string;
   readonly hint: string;
 } | null => {
-  if (login === "ready") return null;
+  if (login === "ready" || !agentOf(agent).loginNeeded) return null;
   const name = agentOf(agent).label;
   const loginName = LOGIN_LABELS[agentOf(agent).login];
   const other = others.map((id) => agentOf(id).label)[0];
