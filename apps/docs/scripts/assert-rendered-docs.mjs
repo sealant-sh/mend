@@ -167,3 +167,15 @@ assert.ok(
   !releaseNotesPage.includes("Not released yet"),
   "Release notes must not call a shipped release unreleased",
 );
+
+const subscriptionsPage = await readPage("concepts/subscriptions");
+for (const words of [
+  'id="per-provider-summary"',
+  'id="one-refresher-per-login"',
+  "claude setup-token",
+  "mend connect opencode",
+  "mend connect pi",
+  "AES-256-GCM",
+]) {
+  assert.ok(subscriptionsPage.includes(words), `Managing subscriptions page must explain ${words}`);
+}

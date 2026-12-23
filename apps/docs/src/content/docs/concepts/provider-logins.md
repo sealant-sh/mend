@@ -136,20 +136,22 @@ refresh token stays in one place: your Mend server's store.
 
 ## How it stays fresh
 
-Your Mend server refreshes each login on a schedule, well before it expires, by running the official
-CLI in a private directory:
+Your Mend server keeps rotating logins fresh by running each provider's official CLI in a private
+directory:
 
-- **Claude** about an hour before its access token expires (it lives about eight hours);
-- **Codex** a day before (its token lives about ten days);
-- **Antigravity** within twenty minutes of expiry (its Google token lives an hour), with
-  `agy models`.
+- **Claude** uses a one-year token from `claude setup-token` and is never refreshed. Run
+  `mend connect claude` again when it expires.
+- **Codex**, **opencode**, and **pi** refresh on a schedule before their access tokens expire, each
+  as its own grant.
+- **Antigravity** refreshes on demand: before launching a workspace or placing a home, and while an
+  active workspace or held home uses that login (within five minutes of its one-hour expiry), with
+  `agy models`. Idle Antigravity logins are not refreshed in the background.
 
-One refresh runs per login at a time. When it is done, the server writes the new copy into every
-session that is running on that login. Claude Code and Codex both pick up a replaced login file on
-their own, so a running session carries on without a restart.
+One refresh runs per login at a time. When it finishes, the server writes the new copy into every
+running workspace that uses that login. Active sessions pick up the refreshed access token without a
+restart. None of these refreshes sends a model request.
 
-Keeping Claude fresh spends a trivial slice of your subscription: the CLI refreshes on use, so each
-refresh is one tiny exchange. Codex and Antigravity refresh without a model request.
+See [Managing subscriptions](/concepts/subscriptions/) for the full summary across providers.
 
 ## pi and opencode
 
@@ -279,5 +281,7 @@ refreshes second is signed out, and your laptop refreshes whenever you use it. P
 
 ## See also
 
+- [Managing subscriptions](/concepts/subscriptions/) for a per-provider overview of storage,
+  refresh, and delivery.
 - [Connect provider accounts](/guides/provider-accounts/) for the commands.
 - [Organizations and members](/organizations/overview/) for shared control.

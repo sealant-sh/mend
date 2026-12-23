@@ -51,6 +51,7 @@ export default defineConfig({
             { label: "Services through Executor", slug: "guides/executor" },
             { label: "Use your own MCP servers", slug: "guides/mcp-servers" },
             { label: "How Mend handles your logins", slug: "concepts/provider-logins" },
+            { label: "Managing subscriptions", slug: "concepts/subscriptions" },
             { label: "Adopt a project", slug: "getting-started/adopt-project" },
             { label: "Start a session", slug: "getting-started/first-session" },
             { label: "Hand off local work", slug: "guides/hand-off-local-work" },
