@@ -18,13 +18,13 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import {
   AGENT_FACTS,
-  AGENTS,
   type Agent,
   agentLoginState,
   type AgentLoginState,
   arrivedToast,
   connectCommand,
   isKeyAgent,
+  LOGIN_AGENTS,
   loginArrived,
   loginLine,
 } from "#/lib/agent-login";
@@ -86,7 +86,7 @@ export function AgentLoginsPage() {
         title="Agent logins"
         description="Mend keeps your subscriptions and API keys. Each message uses the login of the person who sent it."
       >
-        {AGENTS.map((agent) => (
+        {LOGIN_AGENTS.map((agent) => (
           <LoginRow
             key={agent}
             provider={agent}
@@ -96,16 +96,6 @@ export function AgentLoginsPage() {
             phone={phone}
           />
         ))}
-        <SettingRow
-          label="opencode"
-          description="It uses your Claude Code and Codex logins."
-          control={<span className="text-row text-muted-foreground">No login of its own</span>}
-        />
-        <SettingRow
-          label="pi"
-          description="It runs on your Codex login."
-          control={<span className="text-row text-muted-foreground">No login of its own</span>}
-        />
         <SelectedOnlyRow />
       </SettingSection>
       <SettingSection
@@ -136,11 +126,13 @@ const PROVIDER_NAMES: Readonly<Record<ConnectedAccount["provider"], string>> = {
   claude: AGENT_FACTS.claude.name,
   codex: AGENT_FACTS.codex.name,
   antigravity: AGENT_FACTS.antigravity.name,
+  opencode: AGENT_FACTS.opencode.name,
+  pi: AGENT_FACTS.pi.name,
   github: "GitHub",
 };
 
 /**
- * One login: Claude Code, Codex, or GitHub's for gh. What it is, and Connect or Replace, which
+ * One login: an agent's (Claude Code, Codex, Antigravity, opencode, pi), or GitHub's for gh. What it is, and Connect or Replace, which
  * open the dialog with the command to run; Disconnect removes it at once.
  */
 function LoginRow({

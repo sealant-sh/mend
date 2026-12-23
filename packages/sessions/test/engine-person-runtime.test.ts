@@ -28,7 +28,7 @@ import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Deferred, Duration, Effect, Fiber, Layer, Queue } from "effect";
 import { describe, expect } from "vitest";
 
-import { PI_PERSON_SEED } from "../src/harness-seeds.ts";
+import { PI_SEED } from "../src/harness-seeds.ts";
 import {
   BOOTSTRAP_WAIT_BOUND_MS,
   DOTFILES_APPLY_BOUND_MS,
@@ -969,12 +969,10 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
         });
         const piStarts = run.spawned.filter((argv) => argv.includes("pi"));
         expect(piStarts).toHaveLength(2);
-        for (const argv of piStarts) expect(argv[2]).toBe(PI_PERSON_SEED);
-        // The launcher's create wrote the rest; each person's pi asks sealant once, pi's login named.
-        expect(posts.map((post) => [post.onBehalfOf, post.logins.pi])).toEqual([
-          ["user-fixture", true],
-          [MARIA, true],
-        ]);
+        for (const argv of piStarts) expect(argv[2]).toBe(PI_SEED);
+        // The launcher's create wrote pi's own login with the rest (sealant#823); the joiner's pi
+        // asks sealant once, pi's login named.
+        expect(posts.map((post) => [post.onBehalfOf, post.logins.pi])).toEqual([[MARIA, true]]);
       }),
   );
 
@@ -1706,7 +1704,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
             }),
         });
         expect(summary).toContain(
-          "pi's ChatGPT login not written · the Codex account is not a ChatGPT login",
+          "pi's ChatGPT login not written · your pi account cannot be placed here",
         );
       }),
   );

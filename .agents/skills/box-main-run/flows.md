@@ -2377,6 +2377,30 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Areas:** `apps/cli/src/claude-setup-token.ts`, `apps/cli/src/claude-grant.ts`,
   `packages/sessions/src/harness-seeds.ts`
 
+### provider-accounts.pi-opencode-login
+
+- **Map:** provider-accounts.md `accounts-list`
+- **Needs:** no session; no turn; CLI and web
+- **Do:** On a disposable account, run `M connect pi` and `M connect opencode`, each with a test
+  helper (`MEND_PI_BIN`, `MEND_OPENCODE_BIN`) standing in for the tool: it prints the device page
+  and code and writes a ChatGPT login beside another provider's into the throwaway `auth.json`. Run
+  `M connect pi --json` once too. Then `M accounts`, `M connect pi --profile --dry-run`, and
+  Settings → Agent logins and Git. Disconnect opencode there and pi with `M connect pi --remove`.
+- **See:** The device page and code appear once; no token is printed. `M accounts` lists `opencode`
+  and `pi` connected, separately from `codex`, and the CLI says it kept the other provider's login
+  on this machine. `--json` emits one `authorize` event with the code, then `done`. The
+  `--profile --dry-run` prints the `pi profile ·` summary and connects nothing. Settings lists
+  opencode and pi rows with Connect…, Replace login… and Disconnect; disconnected, each reads
+  `Not connected. … sessions start without it, on an API key or a sign-in inside the session.` No
+  temporary login directory remains, and the machine's own pi and opencode logins are unchanged.
+- **Mode:** `agent`
+- **Box-only:** no
+- **Not on the box:** connects logins, so run against a disposable account with test helpers, never
+  the real pi or opencode against the checker's logins.
+- **Areas:** `apps/cli/src/agent-auth-grant.ts`, `apps/cli/src/pi-grant.ts`,
+  `apps/cli/src/opencode-grant.ts`, `apps/web/src/lib/agent-login.ts`,
+  `apps/web/src/components/settings/agent-logins-page.tsx`
+
 ### git-access.read
 
 - **Map:** git-access.md `mode-choice`, `mend-key`, `key-card`, `project-override`

@@ -279,8 +279,14 @@ export default async ({ page, web, capture, note, registerSecret }) => {
       throw new Error(`the page says "${banned}"`);
   const claudeNone = await rowLine("Claude Code");
   if (!claudeNone?.startsWith("Not connected.")) throw new Error(`Claude Code reads ${claudeNone}`);
+  // pi and opencode have a login of their own, and start without one.
+  const piNone = await rowLine("pi");
+  if (!piNone?.includes("start without it")) throw new Error(`pi reads ${piNone}`);
+  const opencodeNone = await rowLine("opencode");
+  if (!opencodeNone?.includes("start without it"))
+    throw new Error(`opencode reads ${opencodeNone}`);
   note(
-    `/settings/git-access → ${path()}: 'Agent logins and Git', 'Only you', the sidebar on it; Claude Code '${claudeNone}'; opencode and pi 'No login of its own'; no sign-in button, setup token, credentials file or auth.json`,
+    `/settings/git-access → ${path()}: 'Agent logins and Git', 'Only you', the sidebar on it; Claude Code '${claudeNone}'; pi '${piNone}'; opencode '${opencodeNone}'; no sign-in button, setup token, credentials file or auth.json`,
   );
   await shots("agent-logins-none", true, "Agent logins");
 

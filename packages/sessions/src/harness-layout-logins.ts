@@ -410,10 +410,7 @@ export const makeLayoutLogins = (
         env: personProcessEnv(deps.harnessHome, identity, input.sessionId, deps.origin),
         logins: loginsIn.get(workspaceId)?.people.get(identity.accountId)?.placed ?? {},
         loginsLeftOut: leftOut.flatMap((skip) => {
-          const words = loginLeftOutWords(
-            skip,
-            loginsIn.get(workspaceId)?.people.get(identity.accountId)?.placed.codex,
-          );
+          const words = loginLeftOutWords(skip);
           return words === null ? [] : [words];
         }),
       };

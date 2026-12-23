@@ -120,8 +120,10 @@ mend connect claude --timeout 10m --json
 Choose the requested provider, for example `mend connect codex --timeout 10m --json`. Show its
 authorize event and let the person sign in once. The provider CLI hands Mend its credential
 privately (for Claude, the token `claude setup-token` makes) and Mend imports it without printing
-it. For pi, connect Codex and use `mend connect pi --json` to save the local pi profile; follow the
-reported fix if no profile exists.
+it. pi and opencode each take a ChatGPT login of their own, separate from Codex's, with a device
+code: `mend connect pi --timeout 10m --json` or `mend connect opencode --timeout 10m --json`. Their
+sessions also start without one. To save the local pi setup as the person's pi profile, run
+`mend connect pi --profile --json`; follow the reported fix if no profile exists.
 
 If the person explicitly chooses an API key and gives its file location, pipe it directly without
 reading or printing it:

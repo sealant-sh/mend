@@ -25,9 +25,7 @@ import {
   HARNESS_UPDATES_OFF_ENV,
   NO_PAGER_ENV,
   OPENCODE_CAPTURED_SEED,
-  OPENCODE_PERSON_SEED,
   OPENCODE_SEED,
-  PI_PERSON_SEED,
   PI_SEED,
   withCodexMemory,
   launchesCodex,
@@ -1011,12 +1009,12 @@ describe("pi and opencode seeds in a person's home (docs/adr/0016, decision 5)",
     return { home, saved: path.join(harnessHome, "people", "maria-1") };
   };
 
-  it("write no ChatGPT login of their own: sealant wrote it (sealant#336), and every link stays a link", () => {
+  it("write no ChatGPT login of their own: sealant writes it (sealant#823), and every link stays a link", () => {
     const { home, saved } = mariasHome();
     // A Codex login in her home, as sealant writes it: the person seeds never copy it.
     codexCopy(home, 1_800_000_000);
-    expect(runToolSeed(OPENCODE_PERSON_SEED, home)).toBe("ran\n");
-    expect(runToolSeed(PI_PERSON_SEED, home)).toBe("ran\n");
+    expect(runToolSeed(OPENCODE_CAPTURED_SEED, home)).toBe("ran\n");
+    expect(runToolSeed(PI_SEED, home)).toBe("ran\n");
     expect(fs.existsSync(path.join(home, ".mend/opencode/auth.json"))).toBe(false);
     expect(fs.existsSync(path.join(home, ".pi/agent/auth.json"))).toBe(false);
     // pi's settings stay a link into P, and nothing names a provider without a login.
@@ -1034,8 +1032,8 @@ describe("pi and opencode seeds in a person's home (docs/adr/0016, decision 5)",
     const login = { type: "oauth", access: "a", refresh: "core-copy", expires: 1, accountId: "x" };
     write(path.join(home, ".pi/agent/auth.json"), JSON.stringify({ "openai-codex": login }));
     write(path.join(home, ".mend/opencode/auth.json"), JSON.stringify({ openai: login }));
-    expect(runToolSeed(PI_PERSON_SEED, home)).toBe("ran\n");
-    expect(runToolSeed(OPENCODE_PERSON_SEED, home)).toBe("ran\n");
+    expect(runToolSeed(PI_SEED, home)).toBe("ran\n");
+    expect(runToolSeed(OPENCODE_CAPTURED_SEED, home)).toBe("ran\n");
     expect(readJson(path.join(saved, ".pi/agent/settings.json"))).toEqual({
       defaultProvider: "openai-codex",
     });
@@ -1049,129 +1047,83 @@ describe("pi and opencode seeds in a person's home (docs/adr/0016, decision 5)",
     });
     // A provider the person chose stays theirs.
     write(path.join(saved, ".pi/agent/settings.json"), JSON.stringify({ defaultProvider: "x" }));
-    runToolSeed(PI_PERSON_SEED, home);
+    runToolSeed(PI_SEED, home);
     expect(readJson(path.join(saved, ".pi/agent/settings.json"))).toEqual({
       defaultProvider: "x",
     });
   });
 
-  it("are what a person executor's pi and opencode start behind, and only there", () => {
-    expect(withHarnessSetup("pi", ["pi"], { person: true, mcp: NONE })[2]).toBe(PI_PERSON_SEED);
-    expect(
-      withHarnessSetup("opencode", ["opencode"], { captured: true, person: true, mcp: NONE })[2],
-    ).toBe(OPENCODE_PERSON_SEED);
-    expect(withHarnessSetup("pi", ["pi"], { captured: true, mcp: NONE })[2]).toBe(PI_SEED);
-    expect(withHarnessSetup("opencode", ["opencode"], { captured: true, mcp: NONE })[2]).toBe(
+  it("keep opencode's MCP logins out of saved state in a person's executor, which is always a capture launch", () => {
+    expect(withHarnessSetup("opencode", ["opencode"], { person: true, mcp: NONE })[2]).toBe(
       OPENCODE_CAPTURED_SEED,
     );
-    expect(OPENCODE_PERSON_SEED).toContain("mcp-auth.json");
-    for (const seed of [PI_PERSON_SEED, OPENCODE_PERSON_SEED]) {
+    for (const seed of [PI_SEED, OPENCODE_SEED, OPENCODE_CAPTURED_SEED]) {
       expect(seed).not.toContain(".codex/auth.json");
     }
   });
 });
 
-describe("pi and opencode seeds: the ChatGPT login from the Codex copy", () => {
-  it("writes pi's openai-codex login from the Codex copy, a copy that cannot refresh", () => {
+describe("pi and opencode seeds: no login made from Codex's (sealant#823)", () => {
+  it("never turn the Codex login into pi's or opencode's, and the harness still runs", () => {
     const home = makeHome();
-    const access = codexCopy(home, 1_800_000_000);
+    codexCopy(home, 1_800_000_000);
     expect(runToolSeed(PI_SEED, home)).toBe("ran\n");
+    expect(runToolSeed(OPENCODE_SEED, home)).toBe("ran\n");
+    expect(fs.existsSync(path.join(home, ".pi", "agent", "auth.json"))).toBe(false);
+    expect(fs.existsSync(path.join(home, ".local", "share", "opencode", "auth.json"))).toBe(false);
+    // Without a ChatGPT login of its own, neither names a provider or model it cannot run on.
+    expect(fs.existsSync(path.join(home, ".pi", "agent", "settings.json"))).toBe(false);
+    expect(fs.existsSync(path.join(home, ".local", "state", "opencode", "model.json"))).toBe(false);
+  });
+
+  it("with pi's own login, defaults pi to it unless the user chose a provider, and leave the login alone", () => {
+    const home = makeHome();
+    const own = { type: "oauth", access: "mine", refresh: "real", expires: 1, accountId: "x" };
     const auth = path.join(home, ".pi", "agent", "auth.json");
-    expect(readJson(auth)).toEqual({
-      "openai-codex": {
-        type: "oauth",
-        access,
-        refresh: COPY_REFRESH_TOKEN,
-        expires: 1_800_000_000_000,
-        accountId: "acct-1",
-      },
-    });
-    expect(fs.statSync(auth).mode & 0o777).toBe(0o600);
-    // pi's own default is Google: with no choice of the user's, it runs on this login.
+    write(auth, JSON.stringify({ "openai-codex": own, anthropic: { type: "api_key", key: "k" } }));
+    runToolSeed(PI_SEED, home);
     expect(readJson(path.join(home, ".pi", "agent", "settings.json"))).toEqual({
       defaultProvider: "openai-codex",
     });
-  });
-
-  it("writes opencode's openai login under its data directory", () => {
-    const home = makeHome();
-    const access = codexCopy(home, 1_800_000_000);
-    expect(runToolSeed(OPENCODE_SEED, home)).toBe("ran\n");
-    expect(readJson(path.join(home, ".local", "share", "opencode", "auth.json"))).toMatchObject({
-      openai: { type: "oauth", access, refresh: COPY_REFRESH_TOKEN },
+    expect(readJson(auth)).toEqual({
+      "openai-codex": own,
+      anthropic: { type: "api_key", key: "k" },
     });
-  });
-
-  it("never replaces a login made in the session, nor a provider the user chose", () => {
-    const home = makeHome();
-    codexCopy(home, 1_800_000_000);
-    const own = {
-      type: "oauth",
-      access: "mine",
-      refresh: "real-refresh",
-      expires: 1,
-      accountId: "x",
-    };
-    write(path.join(home, ".pi", "agent", "auth.json"), JSON.stringify({ "openai-codex": own }));
     write(
       path.join(home, ".pi", "agent", "settings.json"),
       JSON.stringify({ defaultProvider: "anthropic" }),
     );
     runToolSeed(PI_SEED, home);
-    expect(readJson(path.join(home, ".pi", "agent", "auth.json"))).toEqual({ "openai-codex": own });
     expect(readJson(path.join(home, ".pi", "agent", "settings.json"))).toEqual({
       defaultProvider: "anthropic",
     });
   });
-
-  it("replaces its own earlier copy with the newer one, and keeps other providers", () => {
-    const home = makeHome();
-    write(
-      path.join(home, ".pi", "agent", "auth.json"),
-      JSON.stringify({
-        "openai-codex": {
-          type: "oauth",
-          access: "old",
-          refresh: COPY_REFRESH_TOKEN,
-          expires: 1,
-          accountId: "a",
-        },
-        anthropic: { type: "api_key", key: "sk-ant" },
-      }),
-    );
-    const access = codexCopy(home, 1_900_000_000);
-    runToolSeed(PI_SEED, home);
-    expect(readJson(path.join(home, ".pi", "agent", "auth.json"))).toMatchObject({
-      "openai-codex": { access, expires: 1_900_000_000_000 },
-      anthropic: { type: "api_key", key: "sk-ant" },
-    });
-  });
-
-  it("writes nothing without a Codex login, and the harness still runs", () => {
-    const home = makeHome();
-    expect(runToolSeed(PI_SEED, home)).toBe("ran\n");
-    expect(runToolSeed(OPENCODE_SEED, home)).toBe("ran\n");
-    expect(fs.existsSync(path.join(home, ".pi", "agent", "auth.json"))).toBe(false);
-    expect(fs.existsSync(path.join(home, ".local", "share", "opencode", "auth.json"))).toBe(false);
-    expect(fs.existsSync(path.join(home, ".local", "state", "opencode", "model.json"))).toBe(false);
-  });
 });
 
 const modelFile = (home: string) => path.join(home, ".local", "state", "opencode", "model.json");
+
+/** opencode's own ChatGPT login, as sealant writes the person's opencode account. */
+const opencodeLogin = (home: string) =>
+  write(
+    path.join(home, ".local", "share", "opencode", "auth.json"),
+    JSON.stringify({
+      openai: { type: "oauth", access: "a", refresh: "r", expires: 1, accountId: "x" },
+    }),
+  );
 
 describe("opencode's seed: the model it opens on", () => {
   const [providerID, modelID] = OPENCODE_DEFAULT_MODEL.split("/");
 
   it("names the ChatGPT login's model as the last used one, so the git token's Copilot is not opencode's pick", () => {
     const home = makeHome();
-    codexCopy(home, 1_800_000_000);
+    opencodeLogin(home);
     expect(runToolSeed(OPENCODE_SEED, home)).toBe("ran\n");
     expect(readJson(modelFile(home))).toEqual({ recent: [{ providerID, modelID }] });
   });
 
   it("fills an empty list and keeps every other key opencode wrote", () => {
     const home = makeHome();
-    codexCopy(home, 1_800_000_000);
+    opencodeLogin(home);
     write(
       modelFile(home),
       JSON.stringify({
@@ -1190,7 +1142,7 @@ describe("opencode's seed: the model it opens on", () => {
 
   it("keeps a model picked in opencode, and a file it cannot read as an object", () => {
     const home = makeHome();
-    codexCopy(home, 1_800_000_000);
+    opencodeLogin(home);
     const picked = JSON.stringify({ recent: [{ providerID: "anthropic", modelID: "opus" }] });
     write(modelFile(home), picked);
     runToolSeed(OPENCODE_SEED, home);

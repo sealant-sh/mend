@@ -34,13 +34,20 @@ export const isChosenDefault = (account: {
 }): boolean => account.isDefault ?? account.name === "default";
 
 export const isCredentialProvider = (value: string): value is CredentialProvider =>
-  value === "claude" || value === "codex" || value === "github" || value === "antigravity";
+  value === "claude" ||
+  value === "codex" ||
+  value === "github" ||
+  value === "antigravity" ||
+  value === "pi" ||
+  value === "opencode";
 
 export const CREDENTIAL_PROVIDER_LABELS: Readonly<Record<CredentialProvider, string>> = {
   claude: "Claude",
   codex: "Codex",
   github: "GitHub",
   antigravity: "Antigravity",
+  pi: "pi",
+  opencode: "opencode",
 };
 
 export interface UnchosenLoginSummary {

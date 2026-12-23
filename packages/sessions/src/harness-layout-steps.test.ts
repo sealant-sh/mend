@@ -1730,21 +1730,28 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
       expect(result?.logins.claude).toEqual(keyIn("/home/alice"));
     });
 
-    it("says pi's ChatGPT login was left out because the Codex login is a key, naming the key", () => {
-      const skip = {
-        provider: "pi",
-        reason: "connected-account-unsupported",
-        message: "not a ChatGPT login",
-      } as const;
-      expect(loginLeftOutWords(skip, { kind: "api-key", suffix: "c3d4" })).toBe(
-        "pi's ChatGPT login not written · it takes a ChatGPT login, and yours is Codex · API key ····c3d4 · billed per token",
+    it("says pi's or opencode's ChatGPT login was left out, with the command that connects it", () => {
+      expect(
+        loginLeftOutWords({
+          provider: "pi",
+          reason: "connected-account-missing",
+          message: "no pi account",
+        }),
+      ).toBe(
+        "pi's ChatGPT login not written · no pi login is connected · mend connect pi adds one",
       );
-      expect(loginLeftOutWords(skip, { kind: "subscription" })).toBe(
-        "pi's ChatGPT login not written · the Codex account is not a ChatGPT login",
+      expect(
+        loginLeftOutWords({
+          provider: "opencode",
+          reason: "connected-account-invalid",
+          message: "reconnect",
+        }),
+      ).toBe(
+        "opencode's ChatGPT login not written · your opencode login needs reconnecting · mend connect opencode",
       );
-      expect(loginLeftOutWords(skip)).toBe(
-        "pi's ChatGPT login not written · the Codex account is not a ChatGPT login",
-      );
+      expect(
+        loginLeftOutWords({ provider: "codex", reason: "connected-account-missing", message: "" }),
+      ).toBeNull();
     });
   });
 
@@ -1848,11 +1855,11 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
     ]);
   });
 
-  it("a pi or opencode join names its ChatGPT login for sealant to write, in the same one call (sealant#336)", async () => {
+  it("a pi or opencode join names its own login for sealant to write, in the same one call (sealant#823)", async () => {
     for (const harness of ["pi", "opencode"] as const) {
       const core = coreCalls();
-      // Maria's Codex account is not a ChatGPT login: sealant leaves pi's or opencode's out.
-      core.answer = () => skipped(harness, "connected-account-unsupported");
+      // Maria has connected no pi or opencode login: sealant leaves it out.
+      core.answer = () => skipped(harness, "connected-account-missing");
       const result = await withPersonExecutor(core, ({ steps, execs }) =>
         Effect.gen(function* () {
           const started = yield* start(steps, "user-maria", harness);
@@ -1865,7 +1872,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
       ]);
       // An open workbench: nothing it leaves out refuses it, and the line says what was left out.
       expect(result.started?.loginsLeftOut).toEqual([
-        `${harness}'s ChatGPT login not written · the Codex account is not a ChatGPT login`,
+        `${harness}'s ChatGPT login not written · no ${harness} login is connected · mend connect ${harness} adds one`,
       ]);
       // Mend writes no ChatGPT copy of its own into her home.
       expect(result.execs.some((exec) => exec.script.includes("openai"))).toBe(false);

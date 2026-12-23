@@ -9,7 +9,7 @@ import { loginChoiceOf } from "@mend/domain/workbench";
  */
 
 /** The agents a person connects a login for. GitHub is a credential, not an agent. */
-export type Agent = "claude" | "codex" | "antigravity";
+export type Agent = "claude" | "codex" | "antigravity" | "pi" | "opencode";
 
 /** The agents that also take a direct API key beside a subscription login. */
 export type KeyAgent = "claude" | "codex";
@@ -17,7 +17,14 @@ export type KeyAgent = "claude" | "codex";
 export const isKeyAgent = (agent: Agent | null): agent is KeyAgent =>
   agent === "claude" || agent === "codex";
 
+/** The agents the Agent login setup step offers: each needs its login to start a session. */
 export const AGENTS: ReadonlyArray<Agent> = ["claude", "codex", "antigravity"];
+
+/**
+ * The agents Settings → Agent logins lists. pi and opencode each take a ChatGPT login of their own
+ * (`mend connect pi`, `mend connect opencode`), and start without one too.
+ */
+export const LOGIN_AGENTS: ReadonlyArray<Agent> = [...AGENTS, "opencode", "pi"];
 
 interface AgentFacts {
   /** The agent's name, as the composer and the setup steps say it. */
@@ -28,6 +35,8 @@ interface AgentFacts {
   readonly account: string;
   /** Who issues and bills the agent's API keys (or signs the login in). */
   readonly issuer: string;
+  /** Whether its sessions need this login to start; pi and opencode start without one. */
+  readonly loginNeeded: boolean;
 }
 
 interface KeyAgentFacts extends AgentFacts {
@@ -44,6 +53,7 @@ export const KEY_AGENT_FACTS: Readonly<Record<KeyAgent, KeyAgentFacts>> = {
     service: "Claude",
     account: "Claude account",
     issuer: "Anthropic",
+    loginNeeded: true,
     console: {
       words: "the",
       link: "Anthropic Console",
@@ -57,6 +67,7 @@ export const KEY_AGENT_FACTS: Readonly<Record<KeyAgent, KeyAgentFacts>> = {
     service: "ChatGPT",
     account: "ChatGPT account",
     issuer: "OpenAI",
+    loginNeeded: true,
     console: {
       words: "your",
       link: "OpenAI dashboard",
@@ -74,6 +85,21 @@ export const AGENT_FACTS: Readonly<Record<Agent, AgentFacts>> = {
     service: "Google",
     account: "Google account",
     issuer: "Google",
+    loginNeeded: true,
+  },
+  opencode: {
+    name: "opencode",
+    service: "ChatGPT",
+    account: "ChatGPT account",
+    issuer: "OpenAI",
+    loginNeeded: false,
+  },
+  pi: {
+    name: "pi",
+    service: "ChatGPT",
+    account: "ChatGPT account",
+    issuer: "OpenAI",
+    loginNeeded: false,
   },
 };
 
@@ -237,7 +263,9 @@ export const loginLine = (
   const facts = AGENT_FACTS[provider];
   switch (login.kind) {
     case "none":
-      return `Not connected. ${facts.name} sessions can't start until you connect a login.`;
+      return facts.loginNeeded
+        ? `Not connected. ${facts.name} sessions can't start until you connect a login.`
+        : `Not connected. ${facts.name} sessions start without it, on an API key or a sign-in inside the session.`;
     case "connected":
       return login.key
         ? `${facts.issuer} API key. Saved ${since(login.account.connectedAt)}.`

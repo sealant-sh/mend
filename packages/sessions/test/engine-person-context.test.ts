@@ -669,7 +669,10 @@ describe("per-person harness homes (docs/adr/0016)", () => {
 
   it("steps a person launch's create past an optional account sealant refuses, missing or needing reconnecting, and stops at the harness's own, as a join does (review of mend#671)", async () => {
     type AccountState = Partial<
-      Record<"claude" | "codex" | "antigravity" | "github", "missing" | "invalid">
+      Record<
+        "claude" | "codex" | "antigravity" | "github" | "pi" | "opencode",
+        "missing" | "invalid"
+      >
     >;
     // oxlint-disable-next-line unicorn/consistent-function-scoping -- Keep this scenario helper beside the assertions that use it.
     const launchWith = (harness: string, state: AccountState) => {
@@ -687,7 +690,14 @@ describe("per-person harness homes (docs/adr/0016)", () => {
               : never
           ) => {
             asked.push(options.credentials);
-            for (const provider of ["claude", "codex", "antigravity", "github"] as const) {
+            for (const provider of [
+              "claude",
+              "codex",
+              "antigravity",
+              "github",
+              "pi",
+              "opencode",
+            ] as const) {
               if (options.credentials?.[provider] === undefined) continue;
               const standing = state[provider];
               if (standing === "missing") {
@@ -822,7 +832,16 @@ describe("per-person harness homes (docs/adr/0016)", () => {
         github: "missing",
         antigravity: "missing",
       }),
-    ).toMatchObject({ outcome: "launched", created: [undefined] });
+    ).toMatchObject({ outcome: "launched", created: [{ pi: true }] });
+    // pi's own login is optional too (sealant#823): without one, pi starts on the rest.
+    expect(await launchWith("pi", { pi: "missing" })).toMatchObject({
+      outcome: "launched",
+      created: [{ antigravity: true, claude: true, codex: true, github: true }],
+    });
+    expect(await launchWith("opencode", {})).toMatchObject({
+      outcome: "launched",
+      created: [{ antigravity: true, claude: true, codex: true, github: true, opencode: true }],
+    });
   }, 60_000);
 
   it("a person launch sends its capture owner map; a shared launch sends none (sealant#333)", async () => {

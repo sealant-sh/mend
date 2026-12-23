@@ -1,20 +1,21 @@
 ---
 title: Connect provider accounts
 description:
-  Connect Claude, Codex, and GitHub credentials, subscriptions or API keys, to the user who launches
-  Mend sessions.
+  Connect Claude, Codex, Antigravity, opencode, pi and GitHub credentials, subscriptions or API
+  keys, to the user who launches Mend sessions.
 sidebar:
   order: 1
 ---
 
 Signing in to Mend and connecting a provider are separate steps. `mend login` authenticates the CLI
-to your Mend server. `mend connect` attaches Claude, Codex, or GitHub to your own platform identity.
+to your Mend server. `mend connect` attaches Claude, Codex, Antigravity, opencode, pi or GitHub to
+your own platform identity.
 
 Each Mend user connects their own provider accounts. A session launches with the accounts of the
-user who started it. For Claude and Codex, the CLI signs the provider in again, as a login of Mend's
-own, so your own Claude Code and Codex logins are never shared with Mend. For GitHub, it sends
-`gh`'s token. [How Mend handles your logins](../../concepts/provider-logins/) explains what is kept,
-who uses it, and how it stays fresh.
+user who started it. For each agent, the CLI signs the provider in again, as a login of Mend's own,
+so the logins your own Claude Code, Codex, opencode and pi hold are never shared with Mend. For
+GitHub, it sends `gh`'s token. [How Mend handles your logins](../../concepts/provider-logins/)
+explains what is kept, who uses it, and how it stays fresh.
 
 ## See what is connected
 
@@ -22,8 +23,8 @@ who uses it, and how it stays fresh.
 mend accounts
 ```
 
-The command lists Claude, Codex, and GitHub for the signed-in Mend user. It shows account metadata,
-not credential values.
+The command lists Claude, Codex, Antigravity, opencode, pi and GitHub for the signed-in Mend user.
+It shows account metadata, not credential values.
 
 ## Connect Codex
 
@@ -85,6 +86,40 @@ mend connect claude --use-my-login
 Claude Code rotates that login's refresh token on every refresh, so Mend and this machine then share
 one grant, and whichever refreshes second is signed out. Only the `claudeAiOauth` part of the
 credential file is sent; MCP tokens in the same file stay on this machine.
+
+## Connect opencode and pi
+
+opencode and pi each run on a ChatGPT login of their own, separate from your Codex login. Mend keeps
+each one fresh on its own, so connecting one never signs another out.
+
+```sh
+mend connect opencode
+mend connect pi
+```
+
+Each runs the tool's own device-code sign-in in a throwaway directory: `opencode auth login` with a
+throwaway `HOME`, `pi auth login openai-codex --no-browser` with a throwaway `PI_CODING_AGENT_DIR`.
+Open the link it prints, enter the code, and approve. Only the ChatGPT entry of the `auth.json` it
+writes (`openai` for opencode, `openai-codex` for pi) is sent; the directory is then deleted, and
+your own opencode and pi logins stay as they are. The tool must be installed on this machine;
+`MEND_OPENCODE_BIN` or `MEND_PI_BIN` points at another binary.
+
+To send the login this machine already uses (`~/.local/share/opencode/auth.json`, or
+`~/.pi/agent/auth.json`), or a file of your own:
+
+```sh
+mend connect pi --use-my-login
+mend connect opencode --from-stdin < auth.json
+```
+
+Either way only the ChatGPT entry travels, and the CLI says which other logins it kept on this
+machine. With `--use-my-login` the tool here and Mend share one login, and whichever refreshes
+second is signed out.
+
+opencode and pi sessions also start without a connected login: the session line says it was not
+written, and you can use an API key or the tool's own sign-in inside the session. `mend connect pi`
+connects pi's login; your pi setup is sent separately with `mend connect pi --profile`. Read
+[Your pi setup](/guides/pi/).
 
 ## Connect an API key
 
@@ -201,11 +236,11 @@ reason. Read [Land a change](/guides/land-a-change/).
 
 ## Connect from the web
 
-**Settings → Agent logins and Git** lists your Claude Code, Codex and GitHub logins. **Connect…**
-shows the command to run on your own computer (`mend connect claude`, `mend connect codex`,
-`mend connect github`) and waits for the login to arrive; for Claude Code and Codex it also takes an
-API key with **Use an API key instead**. The web app takes no pasted credential files. The same page
-holds **Selected agent's login only**.
+**Settings → Agent logins and Git** lists your Claude Code, Codex, Antigravity, opencode, pi and
+GitHub logins. **Connect…** shows the command to run on your own computer (`mend connect claude`,
+`mend connect pi`, `mend connect github` and so on) and waits for the login to arrive; for Claude
+Code and Codex it also takes an API key with **Use an API key instead**. The web app takes no pasted
+credential files. The same page holds **Selected agent's login only**.
 
 ## Replace or remove an account
 
@@ -217,9 +252,9 @@ Remove one with:
 mend connect codex --remove
 ```
 
-Use `claude`, `codex`, or `github` as the provider. It removes your default login. Add `--api-key`
-to remove your key instead. The command fails rather than pretending to remove an account that is
-not connected.
+Use `claude`, `codex`, `antigravity`, `opencode`, `pi` or `github` as the provider. It removes your
+default login. Add `--api-key` to remove your key instead. The command fails rather than pretending
+to remove an account that is not connected.
 
 Removing an account stops Mend refreshing it and giving it to new workspaces. A copy already in a
 running workspace (your own session's, or your other agent's login in it) works until its access
@@ -253,7 +288,8 @@ own logins, written into their own home in the workspace:
   (or Codex). The session line reads `launch refused · …`. A login that needs reconnecting says
   `Your Claude login needs reconnecting. Reconnect Claude to start a session here.`, and a steered
   turn `Connect Claude to steer this session.`, each with the same way to connect. Nobody else's
-  login is used instead. pi and opencode need no connected login to start.
+  login is used instead. pi and opencode need no connected login to start: each gets its own when
+  you have connected one.
 
 Every act is recorded with who did it. Read [Organizations](/organizations/overview/).
 

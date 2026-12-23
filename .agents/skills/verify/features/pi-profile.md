@@ -1,11 +1,11 @@
 # pi profile
 
 pi is shaped by what a person adds to it: extensions, themes, prompt templates, packages, settings.
-`mend connect pi` reads that setup from pi's agent directory on the person's machine and saves it as
-their pi profile. Every pi session they start then receives it: before pi starts, the session
-installs what the extensions and declared packages need, merges the settings, and copies `mcp.json`
-and `keybindings.json` into place, printing a `mend:` line for each step. The profile is the
-person's alone. Their login is not part of it: pi runs on the ChatGPT login `mend connect codex`
+`mend connect pi --profile` reads that setup from pi's agent directory on the person's machine and
+saves it as their pi profile. Every pi session they start then receives it: before pi starts, the
+session installs what the extensions and declared packages need, merges the settings, and copies
+`mcp.json` and `keybindings.json` into place, printing a `mend:` line for each step. The profile is
+the person's alone. Their login is not part of it: pi runs on the ChatGPT login `mend connect codex`
 makes.
 
 ## Sub-features
@@ -22,7 +22,9 @@ makes.
 
 ## How to get to it (user POV)
 
-- CLI: `mend connect pi [--dir <path>] [--dry-run] [--remove]`.
+- CLI: `mend connect pi --profile [--dir <path>] [--dry-run] [--remove]`. `--dir` and `--dry-run`
+  mean the profile without `--profile`; `mend connect pi` alone connects pi's ChatGPT login
+  (provider-accounts.md).
 - CLI: `mend pi ["prompt"] [--name <worktree>] … [--project <p>]` starts a pi session that receives
   the profile (the same command as `mend codex`; see [Start a session](./start-session.md)).
 - Web: the Sessions composer's agent menu at `/` and a project's worktree session menu at
@@ -45,7 +47,7 @@ Preconditions:
   `mkdir -p <scratch>/pi-agent/prompts`,
   `printf 'Say hello.\n' > <scratch>/pi-agent/prompts/verify.md`, and
   `printf '{"theme":"dark","lastChangelogVersion":"0"}\n' > <scratch>/pi-agent/settings.json`.
-- No profile is saved: `mend connect pi --remove` prints `pi: no profile saved` (or
+- No profile is saved: `mend connect pi --profile --remove` prints `pi: no profile saved` (or
   `pi: profile removed`, after which the next run prints `pi: no profile saved`).
 - For the session steps, `mend connect codex` has been run against this instance.
 
@@ -53,8 +55,8 @@ Preconditions:
   `pi profile · <scratch>/pi-agent · 2 files · 1 KB`, `  extensions  none`, `  themes      0`,
   `  prompts     1`, `  packages    none`, `  settings    theme` and `  --dry-run: nothing sent`.
   Exit code `0`. `lastChangelogVersion` is not among the settings.
-- **Save.** Run `mend connect pi --dir <scratch>/pi-agent`. Stdout is the same summary, then
-  `pi       profile saved · revision <n> · new pi sessions receive it`. Exit code `0`.
+- **Save.** Run `mend connect pi --profile --dir <scratch>/pi-agent`. Stdout is the same summary,
+  then `pi       profile saved · revision <n> · new pi sessions receive it`. Exit code `0`.
 - **Unchanged.** Run it again. The last line reads
   `pi       profile unchanged · revision <n> · new pi sessions receive it`, with the same `<n>`.
 - **Changed.** Run `printf 'Say bye.\n' > <scratch>/pi-agent/prompts/bye.md` and save again. The
@@ -79,21 +81,21 @@ Preconditions:
   prompt and press Enter. Over the API (`via: "api"`) one new session has harness `pi`. No profile
   is saved in that world unless the run saves one there, so the profile checks above stay on the CLI
   path.
-- **Remove.** Run `mend connect pi --remove`. Stdout is `pi: profile removed`. Run it again: stdout
-  is `pi: no profile saved`. Stop the session with `mend stop <id8>`.
+- **Remove.** Run `mend connect pi --profile --remove`. Stdout is `pi: profile removed`. Run it
+  again: stdout is `pi: no profile saved`. Stop the session with `mend stop <id8>`.
 - **Proof.** Keep every `mend connect pi` transcript with exit codes, the `mend pi --detach`
   transcript, and the `mend shell` capture (`tmux capture-pane -p`) with the delivered files.
 
 ## Gotchas
 
-- Without `--dir`, `mend connect pi` reads the real `~/.pi/agent` (or `$PI_CODING_AGENT_DIR`). A
-  verification run passes `--dir` so it never uploads the operator's own setup, which can include
-  `mcp.json` with keys in it.
+- Without `--dir`, `mend connect pi --profile` reads the real `~/.pi/agent` (or
+  `$PI_CODING_AGENT_DIR`). A verification run passes `--dir` so it never uploads the operator's own
+  setup, which can include `mcp.json` with keys in it.
 - No command or page shows the saved profile. The server answers `GET /me/pi-profile`, but no client
   reads it, and `mend accounts` does not list it. The only read is the revision a save prints.
   Product gap.
-- `mend connect pi` never sends `auth.json`, `skills/` or `AGENTS.md`: the summary lists them under
-  `left here` when present. Skills go with `mend skills push`.
+- `mend connect pi --profile` never sends `auth.json`, `skills/` or `AGENTS.md`: the summary lists
+  them under `left here` when present. Skills go with `mend skills push`.
 - A running pi session keeps the profile it started with. Start a new session after a save.
 - The session prints `mend:` lines only for steps that do something (an install, a refused
   replacement). A profile with no packages and no extension dependencies prints none, so the shell

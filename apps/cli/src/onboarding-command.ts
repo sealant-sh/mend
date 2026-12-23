@@ -2,6 +2,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import {
+  agentAuthRefreshToken,
+  AGENT_AUTH_KEYS,
   type LoginClass,
   loginChoiceOf,
   narrowCredential,
@@ -14,7 +16,7 @@ import { matchProjectByCwd, normalizeProjectName } from "@mend/local-git/project
 import { claudeSecretOf } from "./claude-setup-token.ts";
 import { needsInput, readinessResult, type CommandResult } from "./command-result.ts";
 import type { ApiCall } from "./pair.ts";
-import { piAgentDir, scanPiProfile } from "./pi-profile.ts";
+import { isPiProfileCall, piAgentDir, scanPiProfile } from "./pi-profile.ts";
 import { providerLogin } from "./provider-login.ts";
 import { cwdFacts, endpointOption, gitOriginUrl, takeFlagValue } from "./shared.ts";
 
@@ -29,7 +31,7 @@ interface Project {
 
 interface Account {
   readonly id: string;
-  readonly provider: "claude" | "codex" | "github";
+  readonly provider: "claude" | "codex" | "github" | "antigravity" | "pi" | "opencode";
   readonly name: string;
   readonly status: "active" | "invalid" | "archived";
   readonly isDefault: boolean;
@@ -96,14 +98,18 @@ export const resolveOnboardingProject = async (
     : (projects.find((p) => p.id === explicit || p.name === explicit) ?? null);
 };
 
-/** Report selected logins; pi uses the Codex login and has a separately saved profile. */
+/**
+ * Report selected logins. pi and opencode each have a ChatGPT login of their own, which their
+ * sessions do without when it is missing, so theirs is information, never unfinished; pi's profile
+ * is saved separately.
+ */
 export const connectStatusJson = async (api: ApiCall): Promise<CommandResult<unknown>> => {
   const identity = await api<{ readonly accounts: ReadonlyArray<Account> }>("GET", "/me/sealant");
   const profile = await api<{ readonly profile: { readonly revision: number } | null }>(
     "GET",
     "/me/pi-profile",
   );
-  const selected = (provider: "claude" | "codex") => {
+  const selected = (provider: "claude" | "codex" | "pi" | "opencode") => {
     const choice = loginChoiceOf(identity.accounts, provider);
     return {
       provider,
@@ -115,23 +121,27 @@ export const connectStatusJson = async (api: ApiCall): Promise<CommandResult<unk
       selection: choice._tag,
     };
   };
-  const claude = selected("claude");
-  const codex = selected("codex");
   const providers = [
-    claude,
-    codex,
-    { provider: "pi", connected: codex.connected, profileSaved: profile.profile !== null },
+    selected("claude"),
+    selected("codex"),
+    selected("opencode"),
+    { ...selected("pi"), profileSaved: profile.profile !== null },
   ];
   return readinessResult(
     { providers },
-    providers.map((p) => ({
-      id: p.provider,
-      state: p.connected ? "ok" : "todo",
-      detail: p.connected
-        ? "A selected login is connected."
-        : "No active selected login was observed.",
-      fix: p.connected ? null : `mend connect ${p.provider === "pi" ? "codex" : p.provider} --json`,
-    })),
+    providers.map((p) => {
+      const optional = p.provider === "pi" || p.provider === "opencode";
+      return {
+        id: p.provider,
+        state: p.connected ? "ok" : optional ? "info" : "todo",
+        detail: p.connected
+          ? "A selected login is connected."
+          : optional
+            ? "No active selected login was observed. Its sessions start without one, on an API key or a sign-in inside the session."
+            : "No active selected login was observed.",
+        fix: p.connected ? null : `mend connect ${p.provider} --json`,
+      };
+    }),
   );
 };
 
@@ -139,11 +149,13 @@ export const connectStatusJson = async (api: ApiCall): Promise<CommandResult<unk
 export const connectJson = async (
   api: ApiCall,
   args: ReadonlyArray<string>,
-  readCredential: (provider: "claude" | "codex" | "github" | "antigravity") => string | null,
+  readCredential: (
+    provider: "claude" | "codex" | "github" | "antigravity" | "pi" | "opencode",
+  ) => string | null,
 ): Promise<CommandResult<unknown>> => {
   const [provider, ...flags] = args;
   if (provider === "status") return connectStatusJson(api);
-  if (provider === "pi") {
+  if (provider === "pi" && isPiProfileCall(flags)) {
     if (flags.includes("--remove"))
       return {
         status: "done",
@@ -153,7 +165,8 @@ export const connectJson = async (
     if ("error" in scan)
       return usage("The pi profile could not be read.", "Pass --dir <pi-agent-directory>.");
     const issue = validatePiProfile(scan.files);
-    if (issue !== null) return usage(issue, "Fix the pi profile and retry mend connect pi --json.");
+    if (issue !== null)
+      return usage(issue, "Fix the pi profile and retry mend connect pi --profile --json.");
     if (flags.includes("--dry-run"))
       return { status: "done", data: { files: scan.files.map((f) => f.path), sent: false } };
     const saved = await api<{
@@ -169,11 +182,13 @@ export const connectJson = async (
     provider !== "claude" &&
     provider !== "codex" &&
     provider !== "github" &&
-    provider !== "antigravity"
+    provider !== "antigravity" &&
+    provider !== "pi" &&
+    provider !== "opencode"
   )
     return usage(
       "Choose a provider.",
-      "Run mend connect <claude|codex|antigravity|github|pi> --json or mend connect status --json.",
+      "Run mend connect <claude|codex|antigravity|opencode|pi|github> --json, mend connect pi --profile --json, or mend connect status --json.",
     );
   const apiKey = flags.includes("--api-key");
   if (apiKey && provider === "github")
@@ -185,6 +200,11 @@ export const connectJson = async (
     return usage(
       "Antigravity takes a Google login, not an API key.",
       "Run mend connect antigravity --use-my-login --json or pipe antigravity-oauth-token with --from-stdin.",
+    );
+  if (apiKey && (provider === "pi" || provider === "opencode"))
+    return usage(
+      `${provider === "pi" ? "pi" : "opencode"} takes a ChatGPT login, not an API key.`,
+      `Run mend connect ${provider} --json for a sign-in of its own, or pipe its auth.json with --from-stdin. An API key goes in ${provider} itself, inside the session.`,
     );
   const endpoint = endpointOption(flags);
   if (endpoint.kind === "refused")
@@ -226,7 +246,10 @@ export const connectJson = async (
     );
   let loginSecret: string | null = null;
   if (
-    (provider === "claude" || provider === "codex") &&
+    (provider === "claude" ||
+      provider === "codex" ||
+      provider === "pi" ||
+      provider === "opencode") &&
     !flags.some((flag) => ["--from-stdin", "--api-key", "--use-my-login"].includes(flag))
   ) {
     const timeout = parseDuration(takeFlagValue(flags, "--timeout") ?? "10m");
@@ -240,7 +263,7 @@ export const connectJson = async (
         "mend",
       ),
       timeoutMs: timeout,
-      personalSecret: provider === "codex" ? readCredential("codex") : null,
+      personalSecret: provider === "claude" ? null : readCredential(provider),
     });
     if (grant.kind === "result") return grant.result;
     loginSecret = grant.secret;
@@ -264,6 +287,14 @@ export const connectJson = async (
     return needsInput(
       "No provider credential was supplied.",
       `Pipe the credential into mend connect ${provider} --from-stdin --json.`,
+    );
+  if (
+    (provider === "pi" || provider === "opencode") &&
+    agentAuthRefreshToken(provider, secret) === null
+  )
+    return usage(
+      `No ChatGPT login was found: auth.json has no ${AGENT_AUTH_KEYS[provider]} entry with a refresh token.`,
+      `Run mend connect ${provider} --json for a sign-in of its own.`,
     );
   // A pasted `claude setup-token` output travels as its token alone.
   const narrowed = narrowCredential(

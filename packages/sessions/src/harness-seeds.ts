@@ -354,44 +354,10 @@ export const codexSystemConfigScript = (file: string = CODEX_SYSTEM_CONFIG): str
 export const COPY_REFRESH_TOKEN = "sealant-copy-cannot-refresh";
 
 /**
- * The ChatGPT login pi and opencode run on: the Codex login the platform injected
- * (`$HOME/.codex/auth.json`, already a copy that cannot refresh), written into the tool's own
- * `auth.json` in its own shape — `{type: "oauth", access, refresh, expires, accountId}` under
- * `openai-codex` (pi) or `openai` (opencode). Both read it as their ChatGPT subscription login
- * (verified 2026-10-01: pi `auth check` reads it `ready`, opencode lists it as OpenAI oauth).
- *
- * The entry is written only when it is absent or is an earlier copy (its refresh token is the
- * placeholder), so a login the user made inside the session is never replaced. It is written in
- * place, as the process's user, through whatever link holds the file (docs/adr/0016, decision 5):
- * a rename would replace a link with a regular file, and put the login into saved state where the
- * link led out of it (opencode's `auth.json` in a person's saved data directory). The expiry is the
- * access token's own; a session that outlives it gets the platform's newer copy at its next launch
- * or resume. pi's default provider becomes `openai-codex` only when the user has chosen none.
- *
- * Shared executors only: in a person's executor sealant writes these logins (`PI_PERSON_SEED`).
- *
- * `argv[1]` is the auth file, `argv[2]` the entry's key, `argv[3]` pi's settings file or "".
- */
-const CHATGPT_LOGIN_PROGRAM = [
-  `const fs=require("fs"),path=require("path"),[file,key,settings]=process.argv.slice(1);`,
-  `let codex;try{codex=JSON.parse(fs.readFileSync(require("os").homedir()+"/.codex/auth.json","utf8"))}catch{process.exit(0)}`,
-  `const t=codex&&codex.tokens;if(!t||typeof t.access_token!=="string"||typeof t.account_id!=="string")process.exit(0);`,
-  `let exp;try{exp=JSON.parse(Buffer.from(t.access_token.split(".")[1].replace(/-/g,"+").replace(/_/g,"/"),"base64").toString()).exp}catch{}`,
-  `if(typeof exp!=="number")process.exit(0);`,
-  `function read(p){try{const v=JSON.parse(fs.readFileSync(p,"utf8"));return v!==null&&typeof v==="object"&&!Array.isArray(v)?v:null}catch(e){return e.code==="ENOENT"?{}:null}}`,
-  `function put(p,v){fs.mkdirSync(path.dirname(p),{recursive:true,mode:0o700});fs.writeFileSync(p,JSON.stringify(v,null,2),{mode:0o600})}`,
-  `const auth=read(file);if(auth===null)process.exit(0);`,
-  `const prior=auth[key];if(prior&&typeof prior==="object"&&prior.refresh!==${JSON.stringify(COPY_REFRESH_TOKEN)})process.exit(0);`,
-  `auth[key]={type:"oauth",access:t.access_token,refresh:${JSON.stringify(COPY_REFRESH_TOKEN)},expires:exp*1000,accountId:t.account_id};put(file,auth);`,
-  `if(settings){const s=read(settings);if(s!==null&&!s.defaultProvider){s.defaultProvider=key;put(settings,s)}}`,
-].join("");
-
-/**
- * pi's default provider in a person's executor, where sealant writes pi's ChatGPT login into their
- * home (the `openai-codex` entry of `auth.json`, sealant#336) and leaves `defaultProvider` to Mend:
- * `openai-codex` when pi holds that login and the person chose none, as `CHATGPT_LOGIN_PROGRAM`
- * does beside the copy it writes. Written in place, as the process's user; a file that is not a
- * JSON object is left as it is.
+ * pi's default provider: sealant writes pi's ChatGPT login (the person's pi connected account) as
+ * the `openai-codex` entry of `auth.json` (sealant#823) and leaves `defaultProvider` to Mend:
+ * `openai-codex` when pi holds that login, whoever made it, and the person chose none. Written in
+ * place, as the process's user; a file that is not a JSON object is left as it is.
  *
  * `argv[1]` is pi's `auth.json`, `argv[2]` its settings file.
  */
@@ -411,8 +377,8 @@ const PI_DEFAULT_PROVIDER_PROGRAM = [
  * to the first provider it sees (opencode 1.18.34, `tui/src/context/local.tsx`). That fallback is
  * GitHub Copilot in a workspace, from the git token, and Copilot refuses it.
  *
- * Written only when opencode holds an `openai` login (the one `CHATGPT_LOGIN_PROGRAM` wrote, or the
- * user's own) and the file names no recent model: a model picked in opencode stays, and every
+ * Written only when opencode holds an `openai` login (the person's opencode connected account,
+ * which sealant writes, or one they made in opencode) and the file names no recent model: a model picked in opencode stays, and every
  * other key in the file is kept. A file that is not a JSON object is left alone.
  *
  * `argv[1]` is opencode's `auth.json`, `argv[2]` its `model.json`, `argv[3]` the model.
@@ -459,37 +425,24 @@ export const OPENCODE_MCP_AUTH_SEED =
 /** opencode's model step (`OPENCODE_MODEL_PROGRAM`), after its login is in place. */
 const OPENCODE_MODEL_STEP = `node -e '${OPENCODE_MODEL_PROGRAM}' "\${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json" "\${XDG_STATE_HOME:-$HOME/.local/state}/opencode/model.json" '${OPENCODE_DEFAULT_MODEL}' 2>/dev/null; `;
 
-/** opencode's seed up to its MCP logins, which a capture launch adds (`OPENCODE_CAPTURED_SEED`). */
-const OPENCODE_SEED_HEAD =
-  `node -e '${CHATGPT_LOGIN_PROGRAM}' "\${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json" openai "" 2>/dev/null; ` +
-  OPENCODE_MODEL_STEP;
-
 /**
  * opencode's and pi's seeds: no first-run questions to answer (opencode's permissions ride the
- * launch's environment, pi's project trust its `--approve`). Each writes the ChatGPT login it runs
- * on (`CHATGPT_LOGIN_PROGRAM`) and turns off its own update check, which a workspace's image owns:
- * sealant installs each harness at build time. opencode's then names the model it opens on when
- * nothing else does (`OPENCODE_MODEL_PROGRAM`), and in capture mode keeps its MCP logins out of
- * saved state (`OPENCODE_CAPTURED_SEED`). pi's first sets up the person's pi profile, when one
- * was delivered (`PI_PROFILE_PROGRAM`), so the login's default provider defers to theirs.
+ * launch's environment, pi's project trust its `--approve`). Neither writes a login: sealant
+ * writes each tool's own ChatGPT login (the person's pi or opencode connected account, sealant#823)
+ * into its `auth.json`, at the create in a shared executor and by a put into the person's home in
+ * theirs, and without one the tool starts signed out of ChatGPT, for an API key or its own
+ * `/login`. Each turns off its own update check, which a workspace's image owns: sealant installs
+ * each harness at build time. opencode's names the model it opens on when nothing else does
+ * (`OPENCODE_MODEL_PROGRAM`), and in capture mode keeps its MCP logins out of saved state
+ * (`OPENCODE_CAPTURED_SEED`). pi's first sets up the person's pi profile, when one was delivered
+ * (`PI_PROFILE_PROGRAM`), then makes `openai-codex` its default provider when it holds that login
+ * and the profile chose none (`PI_DEFAULT_PROVIDER_PROGRAM`).
  */
-export const OPENCODE_SEED = OPENCODE_SEED_HEAD + `export OPENCODE_DISABLE_AUTOUPDATE=1; exec "$@"`;
+export const OPENCODE_SEED =
+  OPENCODE_MODEL_STEP + `export OPENCODE_DISABLE_AUTOUPDATE=1; exec "$@"`;
 export const OPENCODE_CAPTURED_SEED =
-  OPENCODE_SEED_HEAD + OPENCODE_MCP_AUTH_SEED + `export OPENCODE_DISABLE_AUTOUPDATE=1; exec "$@"`;
-export const PI_SEED =
-  `node -e '${PI_PROFILE_PROGRAM}' "\${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"; ` +
-  `node -e '${CHATGPT_LOGIN_PROGRAM}' "\${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/auth.json" openai-codex "\${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/settings.json" 2>/dev/null; ` +
-  `export PI_SKIP_VERSION_CHECK=1; exec "$@"`;
-
-/**
- * opencode's and pi's seeds in a person's executor (docs/adr/0016, decision 5): sealant writes their
- * ChatGPT logins into the person's home (`put({ pi, opencode })`, sealant#336) and removes them at
- * a release, so these write no copy of their own. The rest is as above; a person executor is
- * always a capture launch.
- */
-export const OPENCODE_PERSON_SEED =
   OPENCODE_MODEL_STEP + OPENCODE_MCP_AUTH_SEED + `export OPENCODE_DISABLE_AUTOUPDATE=1; exec "$@"`;
-export const PI_PERSON_SEED =
+export const PI_SEED =
   `node -e '${PI_PROFILE_PROGRAM}' "\${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"; ` +
   `node -e '${PI_DEFAULT_PROVIDER_PROGRAM}' "\${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/auth.json" "\${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/settings.json" 2>/dev/null; ` +
   `export PI_SKIP_VERSION_CHECK=1; exec "$@"`;
@@ -662,7 +615,7 @@ export const withoutCodexShellSnapshot = (argv: ReadonlyArray<string>): Readonly
  * `command` behind its harness's seed; a harness without one runs as it is. `captured`: a capture
  * launch, whose harness home the next session in the worktree materialises (opencode keeps its MCP
  * logins out of it then, `OPENCODE_CAPTURED_SEED`). `person`: a process of a person-layout
- * executor, whose ChatGPT logins sealant writes (`PI_PERSON_SEED`, `OPENCODE_PERSON_SEED`). `mcp`:
+ * executor, which is always a capture launch (docs/adr/0016, decision 5). `mcp`:
  * the person's own MCP servers (`withMendMcp`).
  */
 export const withHarnessSetup = (
@@ -687,16 +640,10 @@ export const withHarnessSetup = (
   }
   if (harness === "opencode") {
     const seed =
-      options.person === true
-        ? OPENCODE_PERSON_SEED
-        : options.captured === true
-          ? OPENCODE_CAPTURED_SEED
-          : OPENCODE_SEED;
+      options.person === true || options.captured === true ? OPENCODE_CAPTURED_SEED : OPENCODE_SEED;
     return ["sh", "-c", seed, "sh", ...argv];
   }
-  if (harness === "pi") {
-    return ["sh", "-c", options.person === true ? PI_PERSON_SEED : PI_SEED, "sh", ...argv];
-  }
+  if (harness === "pi") return ["sh", "-c", PI_SEED, "sh", ...argv];
   if (harness === "antigravity") return ["sh", "-c", ANTIGRAVITY_SEED, "sh", ...argv];
   return argv;
 };

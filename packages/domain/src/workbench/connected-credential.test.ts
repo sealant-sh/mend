@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { claudeGrantFacts, narrowCredential, sameGrant } from "./connected-credential.ts";
+import {
+  agentAuthRefreshToken,
+  claudeGrantFacts,
+  narrowCredential,
+  sameAgentLogin,
+  sameGrant,
+} from "./connected-credential.ts";
 
 /** The document Claude Code writes, as a developer machine holds it. */
 const document = (overrides: Record<string, unknown> = {}) =>
@@ -117,5 +123,61 @@ describe("sameGrant", () => {
   it("is false when either side carries no refresh token to compare", () => {
     expect(sameGrant(document(), "sk-ant-oat01-setup-token")).toBe(false);
     expect(sameGrant("{}", "{}")).toBe(false);
+  });
+});
+
+/** pi's and opencode's ChatGPT login entry, as each tool writes it. */
+const chatgpt = (refresh: string) => ({
+  type: "oauth",
+  access: "eyJ.access.sig",
+  refresh,
+  expires: 1_900_000_000_000,
+  accountId: "acct-1",
+});
+/** pi's file as a person's machine holds it: the ChatGPT login beside their other providers'. */
+const piFile = (refresh = "pi-refresh") =>
+  JSON.stringify({
+    "openai-codex": { ...chatgpt(refresh), note: "a field sealant does not read" },
+    anthropic: { type: "api_key", key: "sk-ant-private" },
+    google: { type: "oauth", refresh: "google-refresh" },
+  });
+
+describe("pi's and opencode's auth.json", () => {
+  it("sends pi's openai-codex entry alone, and keeps the person's other logins on the machine", () => {
+    const result = narrowCredential("pi", piFile());
+    expect(result.kind).toBe("narrowed");
+    expect(JSON.parse(result.secret)).toEqual({ "openai-codex": chatgpt("pi-refresh") });
+    expect(result.secret).not.toContain("sk-ant-private");
+    expect(result.secret).not.toContain("google-refresh");
+    expect(result.kind === "narrowed" ? result.dropped : null).toEqual(["anthropic", "google"]);
+  });
+
+  it("reads opencode's ChatGPT login from its openai entry, not pi's key", () => {
+    const opencode = JSON.stringify({
+      openai: chatgpt("oc-refresh"),
+      "openai-codex": chatgpt("x"),
+    });
+    expect(JSON.parse(narrowCredential("opencode", opencode).secret)).toEqual({
+      openai: chatgpt("oc-refresh"),
+    });
+    expect(agentAuthRefreshToken("opencode", opencode)).toBe("oc-refresh");
+  });
+
+  it("leaves a file without the entry untouched, for sealant to refuse in its own words", () => {
+    const keyOnly = JSON.stringify({ anthropic: { type: "api_key", key: "k" } });
+    expect(narrowCredential("pi", keyOnly)).toEqual({ kind: "unchanged", secret: keyOnly });
+    expect(agentAuthRefreshToken("pi", keyOnly)).toBeNull();
+    // An API key stored under the ChatGPT entry's name has nothing to refresh.
+    expect(
+      agentAuthRefreshToken("pi", JSON.stringify({ "openai-codex": { type: "api_key" } })),
+    ).toBeNull();
+  });
+
+  it("knows one ChatGPT login in two files, whatever else each holds", () => {
+    expect(
+      sameAgentLogin("pi", piFile("same"), JSON.stringify({ "openai-codex": chatgpt("same") })),
+    ).toBe(true);
+    expect(sameAgentLogin("pi", piFile("a"), piFile("b"))).toBe(false);
+    expect(sameAgentLogin("pi", "{}", "{}")).toBe(false);
   });
 });

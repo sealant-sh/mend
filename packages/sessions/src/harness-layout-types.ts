@@ -11,14 +11,12 @@ import {
   type HarnessLayout,
   type HarnessLayoutSource,
   type LinuxIdentity,
-  loginWords,
 } from "@mend/domain/workbench";
 import {
   type HeldHome,
   type LoginProvider,
   type LoginSkip,
   PersonLayoutPlatform,
-  type PlacedLogin,
   type PlacedLogins,
   type ProcessUser,
   SealantPlatformError,
@@ -141,9 +139,9 @@ export type PrepareOutcome =
  * chose "Give my sessions only the selected agent's login" (`selectedOnly`, amendment of
  * 2026-10-10). A shell, a Service, pi and opencode are open workbenches (the create's own ladder
  * for them names every provider), so nothing is required of them, and the setting does not narrow
- * them. pi and opencode also take the ChatGPT login sealant makes for each from the person's Codex
- * account (sealant#336), in place of the copy Mend's seed made. Whose logins they are is never a
- * question here: every write names the person whose process it is (`onBehalfOf`).
+ * them. pi and opencode also take the person's own pi or opencode login (each its own connected
+ * account, sealant#823), when they have connected one. Whose logins they are is never a question
+ * here: every write names the person whose process it is (`onBehalfOf`).
  */
 export interface LoginNeed {
   readonly required: ReadonlyArray<LoginProvider>;
@@ -217,34 +215,29 @@ export const loginRefusal = (provider: LoginProvider, reason: LoginRefusalReason
   }
 };
 
-/**
- * Where a person connects the account a refusal names: the web's settings or the CLI. pi's and
- * opencode's ChatGPT logins are made from the person's Codex account (sealant#336).
- */
+/** Where a person connects the account a refusal names: the web's settings or the CLI. */
 export const connectWay = (provider: LoginProvider): string =>
-  `Connect it in Settings → Connected accounts, or run mend connect ${
-    provider === "pi" || provider === "opencode" ? "codex" : provider
-  }.`;
-
-const CHATGPT_SKIP_WORDS: Readonly<Record<LoginRefusalReason, string>> = {
-  "connected-account-missing": "no Codex account is connected",
-  "connected-account-invalid": "the Codex login needs reconnecting",
-  "connected-account-unsupported": "the Codex account is not a ChatGPT login",
-  "login-file-unusable": "its login file in your home is not a plain file of yours",
-};
+  `Connect it in Settings → Connected accounts, or run mend connect ${provider}.`;
 
 /**
  * The session line when sealant left pi's or opencode's ChatGPT login out of a person's put
- * (sealant#336/#337): what was observed, never a verdict, and, when the Codex login it would be
- * made from is a key, which key (docs/adr/0018, decision 5). Null for any other provider, whose
- * absence an open workbench does not need said.
+ * (sealant#337): what was observed, never a verdict, with the command that connects one. Null for
+ * any other provider, whose absence an open workbench does not need said.
  */
-export const loginLeftOutWords = (skip: LoginSkip, codex?: PlacedLogin): string | null => {
+export const loginLeftOutWords = (skip: LoginSkip): string | null => {
   if (skip.provider !== "pi" && skip.provider !== "opencode") return null;
   const what = `${PROVIDER_NAMES[skip.provider]} login not written`;
-  return skip.reason === "connected-account-unsupported" && codex?.kind === "api-key"
-    ? `${what} · it takes a ChatGPT login, and yours is ${loginWords("codex", { kind: "api-key", suffix: codex.suffix }, "added-it")}`
-    : `${what} · ${CHATGPT_SKIP_WORDS[skip.reason]}`;
+  const connect = `mend connect ${skip.provider}`;
+  switch (skip.reason) {
+    case "connected-account-missing":
+      return `${what} · no ${skip.provider} login is connected · ${connect} adds one`;
+    case "connected-account-invalid":
+      return `${what} · your ${skip.provider} login needs reconnecting · ${connect}`;
+    case "connected-account-unsupported":
+      return `${what} · your ${skip.provider} account cannot be placed here`;
+    case "login-file-unusable":
+      return `${what} · its login file in your home is not a plain file of yours`;
+  }
 };
 
 export const isLoginNotWritten = (error: unknown): error is LaunchStepFailedError =>
@@ -308,7 +301,7 @@ export const isAuthenticationFailure = (error: string | null): boolean =>
 export const loginsOfCreate = (
   credentials: WorkspaceCredentialsOptions | undefined,
 ): ReadonlyArray<LoginProvider> =>
-  (["claude", "codex", "antigravity", "github"] as const).filter(
+  (["claude", "codex", "antigravity", "github", "pi", "opencode"] as const).filter(
     (provider) => credentials?.[provider] !== undefined && credentials[provider] !== false,
   );
 

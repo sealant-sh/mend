@@ -218,6 +218,58 @@ describe("SessionEngine", () => {
     );
   });
 
+  it.each(["pi", "opencode"] as const)(
+    "asks for %s's own login at create, and starts without it when none is connected",
+    async (harness) => {
+      const created: CreateOptions[] = [];
+      // sealant names the refused account (sealant#335): this person connected no such login.
+      const refuseOwnLogin = (credentials: CreateOptions["credentials"]) =>
+        credentials?.[harness] === undefined
+          ? false
+          : new SealantPlatformError({
+              code: "connected-account-missing",
+              status: 404,
+              message: `no ${harness} account is connected`,
+              provider: harness,
+              cause: null,
+            });
+      await withEngine(
+        (world, tmp) =>
+          Effect.gen(function* () {
+            const project = yield* setup(tmp, world);
+            const session = yield* (yield* SessionCreateActions).provision({
+              projectId: project.id,
+              harness,
+              label: null,
+              name: null,
+              ownerUserId: "user-fixture",
+              start: { kind: "base", base: null },
+            });
+            yield* (yield* LaunchActions).launch(session.id, [harness]);
+            // The first create asks for the tool's own login, never Codex's in its place...
+            expect(created[0]?.credentials).toEqual({
+              claude: true,
+              codex: true,
+              antigravity: true,
+              github: true,
+              [harness]: true,
+            });
+            // ...and once sealant says none is connected, no later create asks for it again.
+            expect(created.slice(1).length).toBeGreaterThan(0);
+            for (const later of created.slice(1))
+              expect(later.credentials?.[harness]).toBeUndefined();
+            expect(created.at(-1)?.credentials).toEqual({
+              claude: true,
+              codex: true,
+              antigravity: true,
+              github: true,
+            });
+          }),
+        { sealantLayer: sealantLaunchLayer(created, refuseOwnLogin) },
+      );
+    },
+  );
+
   it("refuses to launch into an existing worktree whose store holds a login or token, and mounts nothing", async () => {
     // Review 5 of mend#640, R5-1: a join returns the worktree without `Store.createWorktree`, so
     // the store gate alone let an older server's credential reach the workspace's mounts.
