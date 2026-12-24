@@ -958,4 +958,51 @@ describe.skipIf(postgres.skip)("Mend's MCP server over the session channel", () 
       }
     });
   });
+
+  it("answers a 2026-07-28 server/discover probe with -32022 so Codex falls back to stateful initialize", async () => {
+    await withChannel(async ({ address, tokens, helper }) => {
+      const harness = startMendMcp(helper, {
+        MEND_SESSION_ENDPOINT: `http://${address}`,
+        MEND_SESSION_ID: ALICE_SESSION,
+        MEND_SESSION_TOKEN: tokens.alice,
+      });
+      harness.send(
+        rpc("server/discover", {
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { name: "codex-mcp-client", version: "0.177.4" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        }),
+      );
+      await harness.read(1);
+      harness.send(
+        rpc("initialize", {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "codex-mcp-client", version: "0.177.4" },
+        }),
+      );
+      harness.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+      harness.send(rpc("tools/list", {}));
+      await harness.read(3);
+      const run = await harness.end();
+      expect(run.code).toBe(0);
+      expect(run.stdout[0]).toMatchObject({
+        error: { code: -32022 },
+      });
+      expect(run.stdout[1]).toMatchObject({
+        result: { serverInfo: { name: "mend" }, protocolVersion: "2025-11-25" },
+      });
+      expect(run.stdout[2]).toMatchObject({
+        result: {
+          tools: expect.arrayContaining([
+            expect.objectContaining({ name: "feature_map_save" }),
+            expect.objectContaining({ name: "feature_map_set_architecture" }),
+            expect.objectContaining({ name: "feature_map_finish" }),
+          ]),
+        },
+      });
+    });
+  });
 });
