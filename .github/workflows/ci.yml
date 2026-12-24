@@ -753,7 +753,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        area: [standby-discard, turn-dispatch]
+        area: [server-setup, standby-discard, turn-dispatch]
     runs-on:
       ${{ inputs.runner == 'box' && fromJSON('["self-hosted","box","linux","x64"]') ||
       'ubuntu-24.04' }}
