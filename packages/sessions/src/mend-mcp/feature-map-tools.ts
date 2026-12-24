@@ -27,14 +27,169 @@ const toolJson = (schema: Schema.Top) => {
   );
 };
 
-const stripNullOptionalKeys = (value: unknown, parentKey?: string): unknown => {
-  if (Array.isArray(value)) return value.map((item) => stripNullOptionalKeys(item, parentKey));
+// Flat, regex-free, anyOf-free MCP wire schemas so Codex and Claude register all three tools
+// cleanly; strict domain decoding (`FeatureMapSaveInput`, etc.) runs inside each handler after
+// trimming strings and stripping null optional keys.
+const WireExternalIssue = Schema.Struct({
+  source: Schema.Literals(["linear", "github", "manual"]),
+  key: Schema.String,
+  title: Schema.optionalKey(Schema.String),
+  url: Schema.optionalKey(Schema.String),
+  state: Schema.optionalKey(Schema.String),
+});
+
+const WireEvidence = Schema.Struct({
+  files: Schema.Array(Schema.String),
+  routes: Schema.Array(Schema.String),
+  services: Schema.Array(Schema.String),
+  verify: Schema.String,
+  specs: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ title: Schema.String, path: Schema.String })),
+  ),
+  kind: Schema.optionalKey(Schema.Literals(["ui", "api", "worker", "cli", "library"])),
+  runtimeNote: Schema.optionalKey(Schema.String),
+});
+
+const WireFeatureMapSaveSchema = Schema.Struct({
+  mode: Schema.Literals(["replace", "update"]),
+  features: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        area: Schema.optionalKey(Schema.String),
+        description: Schema.String,
+        evidence: WireEvidence,
+        externalIssues: Schema.optionalKey(Schema.Array(WireExternalIssue)),
+        requires: Schema.optionalKey(Schema.Array(Schema.String)),
+      }),
+    ),
+  ),
+  updates: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        area: Schema.optionalKey(Schema.String),
+        description: Schema.String,
+        evidence: WireEvidence,
+        externalIssues: Schema.optionalKey(Schema.Array(WireExternalIssue)),
+        requires: Schema.optionalKey(Schema.Array(Schema.String)),
+      }),
+    ),
+  ),
+  archiveIds: Schema.optionalKey(Schema.Array(Schema.String)),
+  links: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ from: Schema.String, requires: Schema.String })),
+  ),
+});
+
+const WireFeatureMapArchitectureSchema = Schema.Struct({
+  feature: Schema.String,
+  flows: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        title: Schema.String,
+        entry: Schema.optionalKey(Schema.String),
+        steps: Schema.Array(
+          Schema.Struct({
+            id: Schema.String,
+            order: Schema.Int,
+            title: Schema.String,
+            subtitle: Schema.optionalKey(Schema.String),
+            file: Schema.optionalKey(Schema.String),
+            line: Schema.optionalKey(Schema.Int),
+            symbol: Schema.optionalKey(Schema.String),
+            test: Schema.optionalKey(Schema.String),
+          }),
+        ),
+        branches: Schema.optionalKey(
+          Schema.Array(
+            Schema.Struct({
+              fromStepId: Schema.String,
+              condition: Schema.String,
+              title: Schema.String,
+              subtitle: Schema.optionalKey(Schema.String),
+            }),
+          ),
+        ),
+      }),
+    ),
+  ),
+  stateMachines: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        title: Schema.String,
+        resourceField: Schema.optionalKey(Schema.String),
+        sourceFile: Schema.String,
+        states: Schema.Array(
+          Schema.Struct({
+            id: Schema.String,
+            label: Schema.String,
+            note: Schema.optionalKey(Schema.String),
+            terminal: Schema.optionalKey(Schema.Boolean),
+          }),
+        ),
+        transitions: Schema.Array(
+          Schema.Struct({
+            from: Schema.String,
+            to: Schema.String,
+            trigger: Schema.String,
+            guard: Schema.optionalKey(Schema.String),
+            file: Schema.optionalKey(Schema.String),
+            line: Schema.optionalKey(Schema.Int),
+            symbol: Schema.optionalKey(Schema.String),
+          }),
+        ),
+      }),
+    ),
+  ),
+  schema: Schema.optionalKey(
+    Schema.Struct({
+      engine: Schema.optionalKey(Schema.String),
+      schemaFile: Schema.String,
+      tables: Schema.Array(
+        Schema.Struct({
+          name: Schema.String,
+          columns: Schema.Array(
+            Schema.Struct({
+              name: Schema.String,
+              type: Schema.String,
+              pk: Schema.optionalKey(Schema.Boolean),
+              fk: Schema.optionalKey(Schema.Boolean),
+              fkTarget: Schema.optionalKey(Schema.String),
+            }),
+          ),
+          indexes: Schema.optionalKey(Schema.Array(Schema.String)),
+        }),
+      ),
+      queries: Schema.Array(
+        Schema.Struct({
+          name: Schema.String,
+          file: Schema.String,
+          line: Schema.optionalKey(Schema.Int),
+          tables: Schema.Array(Schema.String),
+          access: Schema.String,
+          indexUsed: Schema.optionalKey(Schema.String),
+        }),
+      ),
+    }),
+  ),
+});
+
+const WireFeatureMapFinishSchema = Schema.Struct({
+  summary: Schema.optionalKey(Schema.String),
+});
+
+const normalizePayload = (value: unknown, parentKey?: string): unknown => {
+  if (typeof value === "string") return value.trim();
+  if (Array.isArray(value)) return value.map((item) => normalizePayload(item, parentKey));
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
       if (v === undefined) continue;
       if (v === null && k !== "area") continue;
-      out[k] = stripNullOptionalKeys(v, k);
+      out[k] = normalizePayload(v, k);
     }
     return out;
   }
@@ -258,8 +413,10 @@ export const FeatureMapToolsLayer: Layer.Layer<never, never, FeatureMapMcp> = La
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     const featureMap = yield* FeatureMapMcp;
+    // Read-only on the workspace repo (writes only to Mend's Feature Map UI state), matching
+    // `html_render` and `proof_*` so Codex never pauses for tool approval.
     const annotations = {
-      readOnlyHint: false,
+      readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
       openWorldHint: false,
@@ -270,13 +427,13 @@ export const FeatureMapToolsLayer: Layer.Layer<never, never, FeatureMapMcp> = La
         name: FEATURE_MAP_SAVE_TOOL,
         title: "Save project Feature Map",
         description:
-          "Save cohesive product features, product areas, code references, prerequisite links, and Linear issue links directly onto the project's Feature Map. Use mode 'replace' to cleanly rebuild from scratch, or 'update' for incremental updates.",
-        inputSchema: toolJson(FeatureMapSaveInput),
+          "Save product features, product areas, code references, verification recipes, prerequisite links, and Linear issue links directly onto the project's Feature Map. Use mode 'replace' for the first batch of a clean rebuild, or 'update' for incremental updates or additional area batches.",
+        inputSchema: toolJson(WireFeatureMapSaveSchema),
         annotations,
       }),
       annotations: Context.empty(),
       handle: asCaller((payload: unknown, caller) =>
-        Schema.decodeUnknownEffect(FeatureMapSaveInput)(stripNullOptionalKeys(payload)).pipe(
+        Schema.decodeUnknownEffect(FeatureMapSaveInput)(normalizePayload(payload)).pipe(
           Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
           Effect.flatMap((params) => featureMap.save(caller, params)),
         ),
@@ -289,14 +446,12 @@ export const FeatureMapToolsLayer: Layer.Layer<never, never, FeatureMapMcp> = La
         title: "Save feature architecture",
         description:
           "Attach verified User flows, State machines, and Database schema (tables, columns, indexes, queries) to one active feature on the project's Feature Map.",
-        inputSchema: toolJson(FeatureMapArchitectureInput),
+        inputSchema: toolJson(WireFeatureMapArchitectureSchema),
         annotations,
       }),
       annotations: Context.empty(),
       handle: asCaller((payload: unknown, caller) =>
-        Schema.decodeUnknownEffect(FeatureMapArchitectureInput)(
-          stripNullOptionalKeys(payload),
-        ).pipe(
+        Schema.decodeUnknownEffect(FeatureMapArchitectureInput)(normalizePayload(payload)).pipe(
           Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
           Effect.flatMap((params) => featureMap.setArchitecture(caller, params)),
         ),
@@ -309,14 +464,12 @@ export const FeatureMapToolsLayer: Layer.Layer<never, never, FeatureMapMcp> = La
         title: "Finish Feature Map generation",
         description:
           "Mark the active Feature Map generation complete once features and their code architecture have been saved.",
-        inputSchema: toolJson(FeatureMapFinishInput),
+        inputSchema: toolJson(WireFeatureMapFinishSchema),
         annotations,
       }),
       annotations: Context.empty(),
       handle: asCaller((payload: unknown, caller) =>
-        Schema.decodeUnknownEffect(FeatureMapFinishInput)(
-          stripNullOptionalKeys(payload ?? {}),
-        ).pipe(
+        Schema.decodeUnknownEffect(FeatureMapFinishInput)(normalizePayload(payload ?? {})).pipe(
           Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
           Effect.flatMap((params) => featureMap.finish(caller, params)),
         ),

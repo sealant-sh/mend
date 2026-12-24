@@ -303,10 +303,12 @@ describe("feature discovery", () => {
     };
 
     const prompt = discoveryPrompt(base, { fullRescan: true, linear });
+    expect(prompt).toContain("Phase 0 — Interview the repository completely");
     expect(prompt).toContain('mode: "replace"');
     expect(prompt).toContain("feature_map_save");
     expect(prompt).toContain("feature_map_set_architecture");
     expect(prompt).toContain("feature_map_finish");
+    expect(prompt).toContain("Phase 3 — Coverage self-audit");
     expect(prompt).toContain("linear` MCP server");
     expect(prompt).toContain("Checkout v2");
     expect(prompt).toContain("UP-42");
@@ -560,7 +562,33 @@ describe("feature discovery", () => {
     );
     expect(arch1Repeat.map.discovery).toMatchObject({ archDone: 1, archTotal: 2 });
 
-    const finished = applyFeatureMapFinish(arch1Repeat.map);
+    // Adding a second area batch via mode: "update" during the same replace run keeps
+    // previousMap and archDone intact while updating archTotal and mappedCount.
+    const batch2 = applyFeatureMapSave(
+      arch1Repeat.map,
+      {
+        mode: "update",
+        features: [
+          {
+            name: "Invoices",
+            area: "Billing",
+            description: "Generate and download monthly invoices.",
+            evidence: { ...evidence, files: ["src/invoices.ts"], kind: "ui" },
+          },
+        ],
+      },
+      { sessionId: scan.session, commit, uid, now: 218 },
+    );
+    expect(Schema.is(FeatureMap)(batch2.map)).toBe(true);
+    expect(batch2.map.previousMap?.features).toHaveLength(2);
+    expect(batch2.map.discovery).toMatchObject({
+      mappedCount: 3,
+      archDone: 1,
+      archTotal: 3,
+      archCompletedIds: [checkout.id],
+    });
+
+    const finished = applyFeatureMapFinish(batch2.map);
     expect(Schema.is(FeatureMap)(finished)).toBe(true);
     expect(finished.discovery).toBeNull();
     expect(finished.reviewedCommit).toBe(commit);
