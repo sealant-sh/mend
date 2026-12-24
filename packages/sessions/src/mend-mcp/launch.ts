@@ -7,6 +7,9 @@ import {
   PROOF_VIDEO_STOP_TOOL,
   PROOF_RUN_LOG_TOOL,
   PROOF_MISSING_TOOL,
+  FEATURE_MAP_SAVE_TOOL,
+  FEATURE_MAP_ARCHITECTURE_TOOL,
+  FEATURE_MAP_FINISH_TOOL,
 } from "@mend/domain/workbench";
 
 import { mapAgentCommand } from "../agent-command.ts";
@@ -34,6 +37,9 @@ const CLAUDE_TOOLS_ALLOWED = `--allowedTools=${[
   PROOF_VIDEO_STOP_TOOL,
   PROOF_RUN_LOG_TOOL,
   PROOF_MISSING_TOOL,
+  FEATURE_MAP_SAVE_TOOL,
+  FEATURE_MAP_ARCHITECTURE_TOOL,
+  FEATURE_MAP_FINISH_TOOL,
   "executor_skills",
   "executor_search",
   "executor_describe",

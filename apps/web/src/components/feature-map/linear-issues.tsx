@@ -32,7 +32,6 @@ export function LinearIssuesDialog({
   onStartChange,
   onOpenFeature,
   onOpenChange,
-  onRebuildMap,
 }: {
   readonly open: boolean;
   readonly projectId: ProjectId;
@@ -46,7 +45,6 @@ export function LinearIssuesDialog({
   readonly onStartChange: (issue: LinearIssue, linkedFeatureIds: readonly string[]) => void;
   readonly onOpenFeature: (featureId: string) => void;
   readonly onOpenChange: (changeId: string, featureId?: string) => void;
-  readonly onRebuildMap?: () => void;
 }) {
   const trpc = useTRPC();
   const [search, setSearch] = useState("");
@@ -133,30 +131,15 @@ export function LinearIssuesDialog({
         )
       }
       footer={
-        <div className="flex w-full flex-wrap items-center justify-between gap-2">
+        <div className="flex w-full items-center justify-between gap-2">
           <span className="text-meta text-muted-foreground">
             {issuesQuery.status === "success"
               ? `${visibleIssues.length} of ${allIssues.length} issues`
               : ""}
           </span>
-          <div className="flex flex-wrap items-center gap-2">
-            {editable && mapping && onRebuildMap ? (
-              <Button
-                type="button"
-                variant="default"
-                disabled={busy}
-                onClick={() => {
-                  onClose();
-                  onRebuildMap();
-                }}
-              >
-                {map.discovery ? "Review discovery" : "Rebuild map with Linear…"}
-              </Button>
-            ) : null}
-            <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
-              Close
-            </Button>
-          </div>
+          <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+            Close
+          </Button>
         </div>
       }
     >

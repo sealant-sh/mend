@@ -30,6 +30,7 @@ import {
   MEND_MCP_PATH,
   McpCallerUnavailableError,
 } from "../src/mend-mcp/caller.ts";
+import { FeatureMapMcp } from "../src/mend-mcp/feature-map-tools.ts";
 import { ProofCaptures } from "../src/mend-mcp/proof-captures.ts";
 import { MendMcp } from "../src/mend-mcp/server.ts";
 import { SessionPages } from "../src/mend-mcp/session-pages.ts";
@@ -84,6 +85,7 @@ const channelLayer = (options: { readonly idle?: Duration.Input } = {}) =>
       Layer.provide(registry),
       // The screen tools' own tests drive a real `Screens` (`mend-mcp-screens.test.ts`).
       Layer.provide(Layer.mock(ProofCaptures)({})),
+      Layer.provide(Layer.mock(FeatureMapMcp)({})),
       Layer.provide(Layer.mock(ExecutorCallRelay)({})),
       Layer.provide(AccessPoliciesStandardLayer),
       Layer.provide(Layer.mock(Screens)({})),
@@ -402,9 +404,12 @@ describe.skipIf(postgres.skip)("Mend's MCP server over the session channel", () 
           ...["skills", "search", "describe", "call", "execute", "resume"].map((name) => ({
             name: `executor_${name}`,
           })),
+          { name: "feature_map_save" },
+          { name: "feature_map_set_architecture" },
+          { name: "feature_map_finish" },
         ],
       });
-      expect(decodeAny(list.body).result).toMatchObject({ tools: { length: 14 } });
+      expect(decodeAny(list.body).result).toMatchObject({ tools: { length: 17 } });
 
       const published = resultOf(await client.render(PAGE, "call-1"));
       expect(published.isError).toBe(false);

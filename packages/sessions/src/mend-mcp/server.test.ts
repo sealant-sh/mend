@@ -13,6 +13,7 @@ import { Screens } from "../screen/screens.ts";
 import { SessionChannelRegistry } from "../session-channel.ts";
 import { asCaller, MEND_MCP_PATH } from "./caller.ts";
 import { EXECUTOR_TOOLS_OFF_MESSAGE } from "./executor-tools.ts";
+import { FeatureMapMcp } from "./feature-map-tools.ts";
 import { ProofCaptures } from "./proof-captures.ts";
 import { MendMcp, mendMcpServing } from "./server.ts";
 import { SessionPages } from "./session-pages.ts";
@@ -103,6 +104,7 @@ describe("Mend's MCP server", () => {
         Effect.provide(
           extended.pipe(
             Layer.provide(Layer.mock(ProofCaptures)({})),
+            Layer.provide(Layer.mock(FeatureMapMcp)({})),
             Layer.provide(Layer.mock(ExecutorCallRelay)({})),
             Layer.provide(SessionChannelRegistry.layer),
             Layer.provide(Layer.succeed(Greetings, { to: (name) => `Hello ${name}` })),
@@ -131,6 +133,9 @@ describe("Mend's MCP server", () => {
           ...["skills", "search", "describe", "call", "execute", "resume"].map((name) => ({
             name: `executor_${name}`,
           })),
+          { name: "feature_map_save" },
+          { name: "feature_map_set_architecture" },
+          { name: "feature_map_finish" },
           { name: "greet" },
         ],
       },
@@ -186,6 +191,7 @@ describe("Mend's MCP server", () => {
         Effect.provide(
           mendMcpServing(MEND_TOOLKITS).pipe(
             Layer.provide(Layer.mock(ProofCaptures)({})),
+            Layer.provide(Layer.mock(FeatureMapMcp)({})),
             Layer.provide(
               Layer.mock(ExecutorCallRelay)({
                 relay: (caller, tool) =>
@@ -236,6 +242,7 @@ describe("Mend's MCP server", () => {
       | ProofCaptures
       | ExecutorCallRelay
       | AccessPolicies
+      | FeatureMapMcp
       | Greetings
     >();
     expectTypeOf<Extract<Layer.Services<typeof SessionEngineLayer>, MendMcp>>().toBeNever();

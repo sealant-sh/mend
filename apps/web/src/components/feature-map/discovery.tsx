@@ -1,21 +1,20 @@
 import {
-  applyDiscovery,
+  applyFeatureMapFinish,
   beginDiscovery,
-  discoveryIssue,
-  discoveryReply,
-  evidenceLines,
   githubFileUrl,
-  reviewDiscovery,
+  restorePreviousFeatureMap,
   type DiscoveryLinearContext,
-  type FeatureMapSnapshot,
   type FeatureMap,
+  type FeatureMapSnapshot,
   type LinearProjectMapping,
 } from "@mend/domain/workbench";
 import { Button } from "@mend/ui/components/ui/button";
 import { NativeSelect } from "@mend/ui/components/ui/native-select";
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Spinner } from "@mend/ui/components/ui/spinner";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { ExternalLinkIcon, RotateCcwIcon, XIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 import { Overlay } from "#/components/projects/overlay";
 import { startSessionNow, type ProjectDetailDto } from "#/lib/api";
@@ -32,12 +31,16 @@ interface Props {
   busy: boolean;
   error: string;
   linearMapping?: LinearProjectMapping | null;
-  initialFullRescan?: boolean;
   run: (task: () => Promise<void>) => Promise<boolean>;
   persist: (map: FeatureMap, base: FeatureMapSnapshot) => Promise<FeatureMapSnapshot>;
   close: () => void;
 }
 
+/**
+ * Compact launch dialog for unified Feature Map generation (cohesive features + user flows +
+ * state machines + database schemas + Linear links). Closes immediately on start so the user
+ * watches the canvas populate live through `GenerationStatusBar`.
+ */
 export function Discovery({
   detail,
   viewer,
@@ -45,7 +48,6 @@ export function Discovery({
   busy,
   error,
   linearMapping = null,
-  initialFullRescan = false,
   run,
   persist,
   close,
@@ -54,49 +56,36 @@ export function Discovery({
   const client = useQueryClient();
   const { project } = detail;
   const { map } = snapshot;
-  const scan = map.discovery;
-  const [agent, choose] = useState<"codex" | "claude">("codex");
-  const canChooseScope = map.features.length > 0 && Boolean(map.reviewedCommit);
-  const [fullRescan, setFullRescan] = useState(initialFullRescan || !canChooseScope);
-  const [includeLinear, setIncludeLinear] = useState(Boolean(linearMapping));
-  const session = detail.sessions.find((s) => s.id === scan?.session);
-  const sessionId = session?.id;
-  const history = useQuery(
-    queryOptions({
-      queryKey: ["feature-discovery", viewer, project.id, sessionId],
-      enabled: !!sessionId,
-      retry: false,
-      refetchInterval: (q) =>
-        q.state.data && reviewDiscovery(map, q.state.data).rows ? false : 5000,
-      queryFn: async () => {
-        if (!sessionId) return null;
-        const page = { id: sessionId, cursor: null };
-        const options = { staleTime: 0, retry: false };
-        const { turns } = await client.fetchQuery(
-          trpc.sessions.historyTurns.queryOptions({ ...page, limit: 1 }, options),
-        );
-        return discoveryReply(turns, () =>
-          client.fetchQuery(
-            trpc.sessions.historyItems.queryOptions({ ...page, limit: 12 }, options),
-          ),
-        );
-      },
-    }),
+  const activeFeatures = map.features.filter((f) => !f.archived);
+  const hasExisting = activeFeatures.length > 0;
+  const canUpdate = hasExisting && Boolean(map.reviewedCommit);
+  const hasUnmappedLegacy = activeFeatures.some(
+    (f) => !f.evidence?.files.length || !f.architecture,
   );
-  const reply = history.data;
-  const result = reply ? reviewDiscovery(map, reply) : null;
-  const branch = scan?.branch ?? project.defaultBranch;
+  const [mode, setMode] = useState<"replace" | "update">(
+    !canUpdate || hasUnmappedLegacy ? "replace" : "update",
+  );
+  const [includeLinear, setIncludeLinear] = useState(Boolean(linearMapping));
+  const [agent, choose] = useState<"codex" | "claude">("codex");
+  const branch = project.defaultBranch;
 
   function launch() {
     void run(async () => {
-      const request = scan ?? { key: uid(), owner: viewer, harness: agent, branch, session: null };
+      const request = {
+        key: uid(),
+        owner: viewer,
+        harness: agent,
+        branch,
+        session: null,
+        mode,
+        phase: "mapping" as const,
+      };
       const identity = await client.fetchQuery(
         trpc.platform.sealantIdentity.queryOptions(undefined, { retry: false }),
       );
-      if (agentLogin(identity.accounts, request.harness) !== "ready")
-        throw new Error(
-          "Connect " + request.harness + " in Settings → Agent logins before starting.",
-        );
+      if (agentLogin(identity.accounts, request.harness) !== "ready") {
+        throw new Error(`Connect ${request.harness} in Settings → Agent logins before generating.`);
+      }
       let linear: DiscoveryLinearContext | null = null;
       if (includeLinear && linearMapping) {
         const [issuesData, projectsData] = await Promise.all([
@@ -148,73 +137,35 @@ export function Discovery({
               { prompt },
             ),
         },
-        { fullRescan, linear },
+        { mode, linear },
       );
-      await client.invalidateQueries({
-        queryKey: trpc.projects.detail.queryKey({ id: project.id }),
-      });
-    });
-  }
-  function finish(data: FeatureMap) {
-    void run(async () => {
-      await persist(data, snapshot);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: trpc.projects.detail.queryKey({ id: project.id }) }),
+        client.invalidateQueries({
+          queryKey: trpc.projects.featureMap.queryKey({ id: project.id }),
+        }),
+      ]);
       close();
     });
   }
 
-  const startLabel = busy
-    ? "Starting…"
-    : scan
-      ? "Resume start"
-      : fullRescan && includeLinear && linearMapping
-        ? "Rebuild map with Linear"
-        : fullRescan && canChooseScope
-          ? "Start full rescan"
-          : "Start discovery";
-
   return (
     <Overlay
       open
-      title={
-        scan
-          ? "Review discovery"
-          : fullRescan && includeLinear && linearMapping && canChooseScope
-            ? "Rebuild feature map with Linear"
-            : map.features.length
-              ? "Refresh features"
-              : "Discover features"
-      }
-      size="lg"
+      title="Generate feature map"
+      size="md"
       fullHeightOnPhone
       onOpenChange={(open) => {
-        if (!open) close();
+        if (!open && !busy) close();
       }}
       footer={
         <>
-          {scan && (
-            <Button
-              variant="ghost"
-              disabled={busy}
-              onClick={() => {
-                if (
-                  window.confirm(
-                    "Discard this review? The session stays in the project and any running turn continues.",
-                  )
-                )
-                  finish({ ...map, discovery: null });
-              }}
-            >
-              Discard review
-            </Button>
-          )}
-          <Button variant="outline" onClick={close}>
-            Close
+          <Button variant="outline" disabled={busy} onClick={close}>
+            Cancel
           </Button>
-          {!scan?.session && (!scan || scan.owner === viewer) && (
-            <Button disabled={busy} onClick={launch}>
-              {startLabel}
-            </Button>
-          )}
+          <Button disabled={busy} onClick={launch}>
+            {busy ? "Starting…" : "Generate feature map"}
+          </Button>
         </>
       }
     >
@@ -223,279 +174,323 @@ export function Discovery({
           {error}
         </p>
       )}
-      <div className="grid gap-1">
-        <strong className="wrap-anywhere">
-          {project.name} · <code>{branch}</code>
-        </strong>
-        {map.reviewedCommit && !fullRescan && (
-          <p>
-            Compare with the last review at <code>{map.reviewedCommit.slice(0, 10)}</code>.
-          </p>
-        )}
-      </div>
-      {!scan ? (
-        <>
-          <p>
-            Start a session with your agent login in a new worktree. Mend asks the agent to read the
-            code without editing it. Automatic landing is off.
-          </p>
-          <p>
-            Review suggested features, area updates, Linear links, archives and prerequisites before
-            sharing them with the project. Existing feature names and workflows stay in place.
-          </p>
-          {canChooseScope && (
-            <fieldset className="grid gap-2 border-t pt-3">
-              <legend className="text-meta font-medium text-foreground">Scan scope</legend>
-              <div className="flex items-start gap-2.5 text-row">
-                <input
-                  id="discovery-scope-incremental"
-                  type="radio"
-                  name="discovery-scope"
-                  className="mt-1"
-                  checked={!fullRescan}
-                  onChange={() => setFullRescan(false)}
-                />
-                <label htmlFor="discovery-scope-incremental" className="grid gap-0.5">
-                  <strong className="font-medium">Incremental refresh</strong>
-                  <span className="text-meta text-muted-foreground">
-                    Inspect changes since <code>{map.reviewedCommit?.slice(0, 10)}</code> and check
-                    existing entries.
-                  </span>
-                </label>
-              </div>
-              <div className="flex items-start gap-2.5 text-row">
-                <input
-                  id="discovery-scope-full"
-                  type="radio"
-                  name="discovery-scope"
-                  className="mt-1"
-                  checked={fullRescan}
-                  onChange={() => setFullRescan(true)}
-                />
-                <label htmlFor="discovery-scope-full" className="grid gap-0.5">
-                  <strong className="font-medium">Rebuild whole map</strong>
-                  <span className="text-meta text-muted-foreground">
-                    Re-read the whole repository from scratch, reorganize product areas, attach
-                    issues and catch anything missed.
-                  </span>
-                </label>
-              </div>
-            </fieldset>
-          )}
-          {linearMapping ? (
-            <div className="flex items-start gap-2.5 border-t pt-3 text-row">
-              <input
-                id="discovery-include-linear"
-                type="checkbox"
-                className="mt-1"
-                checked={includeLinear}
-                onChange={(e) => setIncludeLinear(e.target.checked)}
-              />
-              <label htmlFor="discovery-include-linear" className="grid gap-0.5">
-                <strong className="font-medium">
-                  Use Linear projects and issues ({linearMapping.teamName} · {linearMapping.teamKey}
-                  {linearMapping.linearProjectName ? ` · ${linearMapping.linearProjectName}` : ""})
-                </strong>
-                <span className="text-meta text-muted-foreground">
-                  Feeds live Linear projects and issues into the prompt and enables read-only lookup
-                  through the organization&apos;s <code>linear</code> MCP server.
-                </span>
-              </label>
-            </div>
-          ) : (
-            <p className="text-meta text-muted-foreground">
-              Map a Linear team in{" "}
-              <Link
-                to="/projects/$projectId/settings/general"
-                params={{ projectId: project.id }}
-                className="underline underline-offset-2"
-              >
-                Project settings → General
-              </Link>{" "}
-              to rebuild the map with Linear projects and issues.
-            </p>
-          )}
-          <label htmlFor="discovery-agent" className="grid gap-1">
-            Agent
-            <NativeSelect
-              id="discovery-agent"
-              value={agent}
-              onChange={(e) => choose(e.target.value === "claude" ? "claude" : "codex")}
-            >
-              <option value="codex">Codex</option>
-              <option value="claude">Claude</option>
-            </NativeSelect>
-          </label>
-        </>
-      ) : !scan.session ? (
-        <p>
-          {busy
-            ? "Starting the session…"
-            : scan.owner === viewer
-              ? "Resume the original start if the connection closed."
-              : "Another project member started discovery. Waiting for the session."}
-        </p>
-      ) : !session ? (
-        <p>
-          Waiting for the project to list this session. If it was removed, discard the review to
-          start again.
-        </p>
-      ) : (
-        <>
-          <Link {...sessionLink(session.id)} target="_blank" className="text-primary">
-            Open session · {session.status} · {session.baseSha.slice(0, 10)}
-          </Link>
-          {history.isError ? (
-            <p role="alert">
-              {history.error.message}{" "}
-              <Button variant="outline" onClick={() => void history.refetch()}>
-                Retry
-              </Button>
-            </p>
-          ) : history.isPending ? (
-            <p>Reading the session…</p>
-          ) : !reply ? (
-            <p>No suggestions yet. Open the session to check progress or answer a question.</p>
-          ) : result?.error ? (
-            <p role="alert">{result.error}</p>
-          ) : (
-            result?.rows && (
-              <Suggestions
-                key={JSON.stringify([snapshot.revision, reply])}
-                map={map}
-                origin={project.originUrl ?? null}
-                commit={session.baseSha}
-                rows={result.rows}
-                skipped={result.skipped}
-                busy={busy}
-                apply={(selected) =>
-                  finish(applyDiscovery(map, reply, selected, session.baseSha, uid))
-                }
-              />
-            )
-          )}
-        </>
+      <p className="text-row text-muted-foreground">
+        Scans <strong>{project.name}</strong> (<code>{branch}</code>) read-only to map cohesive
+        product areas, features, user flows, state machines, and database schemas directly onto this
+        canvas.
+      </p>
+      {canUpdate && (
+        <fieldset className="grid gap-2 border-t pt-3">
+          <legend className="text-meta font-medium text-foreground">Mode</legend>
+          <div className="flex items-start gap-2.5 text-row">
+            <input
+              id="generate-mode-replace"
+              type="radio"
+              name="generate-mode"
+              className="mt-1"
+              checked={mode === "replace"}
+              onChange={() => setMode("replace")}
+            />
+            <label htmlFor="generate-mode-replace" className="grid gap-0.5">
+              <strong className="font-medium">Rebuild from scratch</strong>
+              <span className="text-meta text-muted-foreground">
+                Replaces the current map cleanly with product-level features and full architecture.
+                Keeps a one-click Undo backup.
+              </span>
+            </label>
+          </div>
+          <div className="flex items-start gap-2.5 text-row">
+            <input
+              id="generate-mode-update"
+              type="radio"
+              name="generate-mode"
+              className="mt-1"
+              checked={mode === "update"}
+              onChange={() => setMode("update")}
+            />
+            <label htmlFor="generate-mode-update" className="grid gap-0.5">
+              <strong className="font-medium">Update from recent changes</strong>
+              <span className="text-meta text-muted-foreground">
+                Keeps existing features and updates what changed since{" "}
+                <code>{map.reviewedCommit?.slice(0, 10)}</code>.
+              </span>
+            </label>
+          </div>
+        </fieldset>
       )}
+      {linearMapping ? (
+        <div className="flex items-start gap-2.5 border-t pt-3 text-row">
+          <input
+            id="generate-include-linear"
+            type="checkbox"
+            className="mt-1"
+            checked={includeLinear}
+            onChange={(e) => setIncludeLinear(e.target.checked)}
+          />
+          <label htmlFor="generate-include-linear" className="grid gap-0.5">
+            <strong className="font-medium">
+              Include Linear ({linearMapping.teamName} · {linearMapping.teamKey}
+              {linearMapping.linearProjectName ? ` · ${linearMapping.linearProjectName}` : ""})
+            </strong>
+            <span className="text-meta text-muted-foreground">
+              Uses live Linear projects, issues, and the read-only <code>linear</code> MCP server to
+              organize product areas and attach tickets.
+            </span>
+          </label>
+        </div>
+      ) : (
+        <p className="border-t pt-3 text-meta text-muted-foreground">
+          Want Linear projects and issues included? Map a team in{" "}
+          <Link
+            to="/projects/$projectId/settings/general"
+            params={{ projectId: project.id }}
+            className="underline underline-offset-2"
+          >
+            Project settings → General
+          </Link>
+          .
+        </p>
+      )}
+      <label htmlFor="discovery-agent" className="grid gap-1 border-t pt-3 text-meta font-medium">
+        Agent
+        <NativeSelect
+          id="discovery-agent"
+          value={agent}
+          onChange={(e) => choose(e.target.value === "claude" ? "claude" : "codex")}
+        >
+          <option value="codex">Codex</option>
+          <option value="claude">Claude</option>
+        </NativeSelect>
+      </label>
     </Overlay>
   );
 }
 
-function Suggestions({
-  origin,
-  commit,
-  map,
-  rows,
-  skipped,
-  apply,
+/**
+ * Non-blocking live progress bar & one-click Undo banner rendered right above the Feature Map
+ * canvas. Automatically reconciles if the generation session finishes without calling
+ * `feature_map_finish`.
+ */
+export function GenerationStatusBar({
+  detail,
+  snapshot,
+  linearMapping,
+  editable,
   busy,
+  run,
+  persist,
+  onRetry,
 }: {
-  origin: string | null;
-  commit: string;
-  map: FeatureMap;
-  rows: NonNullable<ReturnType<typeof reviewDiscovery>["rows"]>;
-  skipped: number;
-  apply: (keys: string[]) => void;
-  busy: boolean;
+  readonly detail: ProjectDetailDto;
+  readonly snapshot: FeatureMapSnapshot;
+  readonly linearMapping: LinearProjectMapping | null;
+  readonly editable: boolean;
+  readonly busy: boolean;
+  readonly run: (task: () => Promise<void>) => Promise<boolean>;
+  readonly persist: (map: FeatureMap, base: FeatureMapSnapshot) => Promise<FeatureMapSnapshot>;
+  readonly onRetry: () => void;
 }) {
-  const [selected, set] = useState<string[]>([]);
-  const issue = discoveryIssue(map, rows, selected);
-  const additions = rows.filter((r) => r.proposal._tag === "Add").map((r) => r.key);
-  const allKeys = rows.map((r) => r.key);
-  return (
-    <div className="grid min-w-0 shrink-0 gap-4">
-      <p>
-        {rows.length
-          ? "Select the changes to share. Links add prerequisites between features. Updates refresh the description, area, code references and linked issues. Archived features keep their history."
-          : "No changes to review."}{" "}
-        {skipped > 0 && "Skipped " + skipped + " known, dismissed or unavailable entries."}
-      </p>
-      {rows.length > 1 && (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" onClick={() => set(allKeys)}>
-            Select all ({allKeys.length})
-          </Button>
-          {additions.length > 0 && additions.length < allKeys.length && (
-            <Button
-              variant="outline"
-              onClick={() => set([...new Set([...selected, ...additions])])}
+  const trpc = useTRPC();
+  const { project } = detail;
+  const { map } = snapshot;
+  const scan = map.discovery ?? null;
+  const session = scan?.session ? detail.sessions.find((s) => s.id === scan.session) : undefined;
+  const sessionId = session?.id;
+
+  // Fetch the latest turn status when a generation session is active.
+  const latestTurnQuery = useQuery({
+    ...trpc.sessions.historyTurns.queryOptions({
+      id: sessionId ?? "",
+      cursor: null,
+      limit: 1,
+    }),
+    enabled: Boolean(scan && sessionId),
+    retry: false,
+    refetchInterval: 4000,
+  });
+
+  const turnStatusUnknown = latestTurnQuery.isPending || latestTurnQuery.isError;
+  const latestTurn = turnStatusUnknown
+    ? undefined
+    : latestTurnQuery.data.turns.toSorted((a, b) => b.ordinal - a.ordinal).at(0);
+  const turnFinished =
+    latestTurn !== undefined && latestTurn.status !== "running" && latestTurn.status !== "queued";
+  const sessionStopped =
+    session !== undefined &&
+    (session.status === "stopped" || session.status === "failed" || session.status === "completed");
+  const endedWithoutFinish = Boolean(scan && sessionId && (turnFinished || sessionStopped));
+  const wroteFeatures = Boolean(
+    scan && (scan.phase === "architecture" || (scan.mappedCount ?? 0) > 0),
+  );
+
+  // Auto-finalize if the turn completed cleanly after already saving features via MCP.
+  const autoClearedKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (!editable || !scan || !endedWithoutFinish || !wroteFeatures) return;
+    if (latestTurn?.status === "failed") return;
+    if (autoClearedKey.current === scan.key) return;
+    autoClearedKey.current = scan.key;
+    void run(async () => {
+      await persist(applyFeatureMapFinish(map), snapshot);
+    });
+  }, [
+    editable,
+    endedWithoutFinish,
+    latestTurn?.status,
+    map,
+    persist,
+    run,
+    scan,
+    snapshot,
+    wroteFeatures,
+  ]);
+
+  if (scan) {
+    const failedEarly = endedWithoutFinish && (!wroteFeatures || latestTurn?.status === "failed");
+    const archTotal = scan.archTotal ?? scan.mappedCount ?? 0;
+    const archDone = Math.min(scan.archDone ?? 0, archTotal);
+    const pct =
+      scan.phase === "architecture" && archTotal > 0
+        ? Math.max(12, Math.min(100, Math.round((archDone / archTotal) * 100)))
+        : 0;
+
+    return (
+      <div
+        role="status"
+        className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b bg-card px-4 py-2.5 text-row"
+      >
+        {failedEarly ? (
+          <span className="min-w-0 flex-1 text-destructive">
+            Feature map generation ended before finishing.
+          </span>
+        ) : (
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
+            <span className="inline-flex items-center gap-2 font-medium text-foreground">
+              <Spinner aria-hidden className="size-3.5" />
+              {scan.phase === "architecture"
+                ? `Tracing user flows, state machines & DB schemas (${archDone}/${archTotal})…`
+                : `Generating feature map · Reading ${project.name}${linearMapping ? ` and Linear (${linearMapping.teamName})` : ""}…`}
+            </span>
+            {scan.phase === "architecture" && archTotal > 0 && (
+              <div aria-hidden className="h-1.5 w-32 overflow-hidden rounded-full bg-muted">
+                <div
+                  className="h-full rounded-full bg-primary transition-all duration-300"
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            )}
+          </div>
+        )}
+        <div className="flex shrink-0 items-center gap-2">
+          {session && (
+            <Link
+              {...sessionLink(session.id)}
+              target="_blank"
+              className="inline-flex items-center gap-1 text-meta text-muted-foreground hover:text-foreground"
             >
-              Select all additions
+              Logs
+              <ExternalLinkIcon className="size-3" aria-hidden />
+            </Link>
+          )}
+          {editable && failedEarly && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  await persist(applyFeatureMapFinish(map), snapshot);
+                  onRetry();
+                })
+              }
+            >
+              Retry
             </Button>
           )}
-          {selected.length > 0 && (
-            <Button variant="ghost" onClick={() => set([])}>
-              Clear
+          {editable && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  await persist(applyFeatureMapFinish(map), snapshot);
+                })
+              }
+            >
+              {failedEarly ? "Dismiss" : "Cancel"}
             </Button>
           )}
         </div>
-      )}
-      {rows.map(({ key, proposal: p, title, previous, previousArea, proposedArea }) => (
-        <label key={key} className="flex items-start gap-3 border-t py-3 wrap-anywhere">
-          <input
-            type="checkbox"
-            className="mt-1"
-            checked={selected.includes(key)}
-            onChange={(e) =>
-              set(e.target.checked ? [...selected, key] : selected.filter((k) => k !== key))
-            }
-          />
-          <span className="grid min-w-0 gap-1">
-            <strong>
-              {p._tag} · {title}
-            </strong>
-            {p._tag !== "Add" && <span>{p.reason}</span>}
-            {p._tag === "Update" && proposedArea !== undefined && proposedArea !== previousArea && (
-              <span className="text-meta text-muted-foreground">
-                Area · {previousArea ?? "Unassigned"} → {proposedArea ?? "Unassigned"}
-              </span>
-            )}
-            {p._tag === "Link" && <SourceFiles origin={origin} commit={commit} files={p.files} />}
-            {previous && (
-              <span className="text-muted-foreground">
-                Current · {previous.description || "No description"}
-                {previous.evidence && " · " + evidenceLines(previous.evidence).join(" · ")}
-              </span>
-            )}
-            {"evidence" in p && (
-              <>
-                <span>{p.description}</span>
-                {p.externalIssues && p.externalIssues.length > 0 && (
-                  <span className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    {p.externalIssues.map((ext) => (
-                      <span
-                        key={`${ext.source}:${ext.key}`}
-                        className="rounded border px-1.5 py-0.5 font-mono text-meta text-muted-foreground"
-                      >
-                        {ext.key}
-                        {ext.state ? ` · ${ext.state}` : ""}
-                      </span>
-                    ))}
-                  </span>
-                )}
-                <SourceFiles origin={origin} commit={commit} files={p.evidence.files} />
-                {evidenceLines(p.evidence, false).map((line) => (
-                  <span className="text-meta text-muted-foreground" key={line}>
-                    {line}
-                  </span>
-                ))}
-              </>
-            )}
-          </span>
-        </label>
-      ))}
-      {issue && (
-        <p role="alert" className="text-destructive">
-          {issue}
-        </p>
-      )}
-      <Button
-        disabled={busy || !!issue || (!!rows.length && !selected.length)}
-        onClick={() => apply(selected)}
+      </div>
+    );
+  }
+
+  if (map.previousMap) {
+    const active = map.features.filter((f) => !f.archived);
+    const flowCount = active.reduce((sum, f) => sum + (f.architecture?.flows?.length ?? 0), 0);
+    const stateCount = active.reduce(
+      (sum, f) => sum + (f.architecture?.stateMachines?.length ?? 0),
+      0,
+    );
+    const dbCount = active.filter((f) => f.architecture?.schema).length;
+    const summaryParts = [
+      `${active.length} ${active.length === 1 ? "feature" : "features"}`,
+      ...(flowCount > 0 ? [`${flowCount} ${flowCount === 1 ? "flow" : "flows"}`] : []),
+      ...(stateCount > 0
+        ? [`${stateCount} ${stateCount === 1 ? "state machine" : "state machines"}`]
+        : []),
+      ...(dbCount > 0 ? [`${dbCount} DB ${dbCount === 1 ? "schema" : "schemas"}`] : []),
+    ];
+
+    return (
+      <div
+        role="status"
+        className="flex flex-wrap items-center justify-between gap-2 border-b bg-card px-4 py-2 text-row"
       >
-        {rows.length ? "Apply selected (" + selected.length + ")" : "Mark as reviewed"}
-      </Button>
-    </div>
-  );
+        <span className="text-muted-foreground">
+          <strong className="font-medium text-foreground">Feature map updated</strong> ·{" "}
+          {summaryParts.join(" · ")}
+        </span>
+        {editable && (
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  await persist(restorePreviousFeatureMap(map), snapshot);
+                })
+              }
+            >
+              <RotateCcwIcon className="size-3.5" aria-hidden />
+              Undo
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Dismiss update banner"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  await persist({ ...map, previousMap: null }, snapshot);
+                })
+              }
+            >
+              <XIcon className="size-3.5" aria-hidden />
+            </Button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return null;
 }
 
 export function SourceFiles({
@@ -528,7 +523,7 @@ export function SourceFiles({
                 href={url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-info underline"
+                className="underline underline-offset-2"
               >
                 {file}
               </a>

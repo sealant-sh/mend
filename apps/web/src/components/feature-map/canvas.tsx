@@ -75,10 +75,19 @@ interface Props {
   create: (area: string | null, feature?: string) => void;
   settings: () => void;
   links: () => void;
-  discover: () => void;
   history: () => void;
   link: (f: MapFeature, target: MapFeature) => void;
   move: (f: MapFeature, area: string | null, before?: string) => void;
+}
+
+function archTagsFor(f: MapFeature): readonly string[] {
+  const arch = f.architecture;
+  if (!arch) return [];
+  const tags: string[] = [];
+  if (arch.flows?.length) tags.push("Flows");
+  if (arch.stateMachines?.length) tags.push("State");
+  if (arch.schema) tags.push("DB");
+  return tags;
 }
 
 export function Canvas({
@@ -101,7 +110,6 @@ export function Canvas({
   create,
   settings,
   links,
-  discover,
   history,
   link,
   move,
@@ -163,6 +171,7 @@ export function Canvas({
     return !!(
       f.archived ||
       f.repositories?.length ||
+      archTagsFor(f).length > 0 ||
       bugs > 0 ||
       ext > 0 ||
       work?.activeChanges.length ||
@@ -308,19 +317,14 @@ export function Canvas({
           </Button>
         )}
         {editable && (
-          <>
-            <Button variant="outline" onClick={discover}>
-              Review suggestions
-            </Button>
-            <Button
-              variant="outline"
-              aria-label="Manage areas"
-              title="Manage areas"
-              onClick={settings}
-            >
-              <SlidersHorizontalIcon />
-            </Button>
-          </>
+          <Button
+            variant="outline"
+            aria-label="Manage areas"
+            title="Manage areas"
+            onClick={settings}
+          >
+            <SlidersHorizontalIcon />
+          </Button>
         )}
       </div>
     </div>
@@ -387,7 +391,7 @@ export function Canvas({
               {map.features.length
                 ? "Try another name."
                 : editable
-                  ? "Discover features from code, review setup suggestions or add a feature with New."
+                  ? "Click Generate feature map to map this codebase, or add a feature with New."
                   : "This project has no features yet."}
             </p>
           </div>
@@ -533,6 +537,9 @@ export function Canvas({
                                     )}
                                     {extIssues.length > 0 && (
                                       <span className="font-mono">{extIssues[0]?.key}</span>
+                                    )}
+                                    {archTagsFor(f).length > 0 && (
+                                      <span>{archTagsFor(f).join(" · ")}</span>
                                     )}
                                     {work && work.waitingDownstream.length > 0 && (
                                       <span>Blocks {work.waitingDownstream.length}</span>

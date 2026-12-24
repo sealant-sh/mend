@@ -2,6 +2,10 @@ import { Schema } from "effect";
 
 import { ProofRunLog, ProofVideoChapter } from "./proof-artifact.ts";
 
+export const FEATURE_MAP_SAVE_TOOL = "feature_map_save";
+export const FEATURE_MAP_ARCHITECTURE_TOOL = "feature_map_set_architecture";
+export const FEATURE_MAP_FINISH_TOOL = "feature_map_finish";
+
 const name = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(240));
 const text = Schema.String.check(Schema.isMaxLength(24000));
 const id = Schema.String.check(Schema.isUUID());
@@ -290,6 +294,15 @@ export type MapBug = typeof Bug.Type;
 export type MapStep = typeof Stage.Type;
 export type MapAssignment = typeof Assignment.Type;
 
+const Area = Schema.Struct({ id, name });
+const PreviousFeatureMap = Schema.Struct({
+  at: timestamp,
+  reviewedCommit: Schema.optionalKey(commit),
+  areas: Schema.Array(Area),
+  features: Schema.Array(Feature),
+});
+export type PreviousFeatureMap = typeof PreviousFeatureMap.Type;
+
 const unique = (values: readonly string[]) => new Set(values).size === values.length;
 const FeatureMapData = Schema.Struct({
   reviewedCommit: Schema.optionalKey(commit),
@@ -301,10 +314,18 @@ const FeatureMapData = Schema.Struct({
         branch: name,
         harness: Schema.Literals(["codex", "claude"]),
         session: Schema.NullOr(id),
+        mode: Schema.optionalKey(Schema.Literals(["replace", "update"])),
+        phase: Schema.optionalKey(Schema.Literals(["mapping", "architecture"])),
+        mappedCount: Schema.optionalKey(nonNegInt),
+        archDone: Schema.optionalKey(nonNegInt),
+        archTotal: Schema.optionalKey(nonNegInt),
+        archCompletedIds: Schema.optionalKey(ids),
+        summary: Schema.optionalKey(text),
       }),
     ),
   ),
-  areas: Schema.Array(Schema.Struct({ id, name })),
+  previousMap: Schema.optionalKey(Schema.NullOr(PreviousFeatureMap)),
+  areas: Schema.Array(Area),
   features: Schema.Array(Feature),
   // Reserve display numbers for removed plans without keeping the contents of the plan.
   changeOrder: Schema.optionalKey(ids),
