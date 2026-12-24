@@ -46,6 +46,7 @@ export * from "./client.ts";
 export * from "./project-retention.ts";
 
 export * from "./doppler.ts";
+export * from "./linear.ts";
 
 export * from "./proof-artifacts.ts";
 

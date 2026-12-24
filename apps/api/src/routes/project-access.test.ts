@@ -194,6 +194,13 @@ const UNSCOPED: ReadonlySet<string> = new Set([
   "boatKey.fullCheck",
   "boatKey.chooseWallet",
   "boatKey.disconnect",
+  // The caller's organization's Linear connection; owner, member and other-organization boundaries:
+  // linear.test.ts.
+  "linear.orgStatus",
+  "linear.connect",
+  "linear.disconnect",
+  "linear.teams",
+  "linear.teamProjects",
   // The caller's organization's Access policies: members read, Organization Owners write and
   // revoke (access-policies.test.ts).
   "accessPolicies.list",
@@ -452,6 +459,16 @@ const CASES: ReadonlyArray<AccessCase> = [
       id: ids(target).project,
     }),
   },
+  project("project-read", "GET", "/linear")("linear.projectMapping"),
+  project("project-read", "GET", "/linear/issues")("linear.projectIssues"),
+  project("project-manage", "PUT", "/linear", {
+    teamId: "team-up",
+    teamKey: "UP",
+    teamName: "UP Engineering",
+    linearProjectId: null,
+    linearProjectName: null,
+  })("linear.saveProjectMapping"),
+  project("project-manage", "DELETE", "/linear")("linear.removeProjectMapping"),
   // ── Machine settings and the retired queue: the operator's ──
   fixed(
     "operator",
@@ -1384,6 +1401,10 @@ const ADMITTED: Readonly<
   },
   "doppler.use": { status: 500, calls: ["doppler.connection"] },
   "doppler.removeMapping": { status: 500, calls: ["doppler.removeMapping"] },
+  "linear.projectMapping": { status: 500, calls: ["linear.connection"] },
+  "linear.projectIssues": { status: 500, calls: ["linear.connection"] },
+  "linear.saveProjectMapping": { status: 500, calls: ["linear.connection"] },
+  "linear.removeProjectMapping": { status: 500, calls: ["linear.removeProjectMapping"] },
   "agentMemory.list": { status: 500, calls: ["agentMemory.list"] },
   "agentMemory.file": { status: 500, calls: ["agentMemory.read"] },
   "agentMemory.remove": { status: 500, calls: ["agentMemory.remove"] },

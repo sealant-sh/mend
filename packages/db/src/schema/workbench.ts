@@ -4172,3 +4172,33 @@ export const fencedNodePreservations = pgTable(
   },
   (table) => [index("fenced_node_preservations_session_idx").on(table.sessionId, table.status)],
 );
+
+/** Organization-level Linear API key, encrypted with SecretCipher, never returned by HTTP. */
+export const organizationLinearConnections = pgTable("organization_linear_connections", {
+  organizationId: text()
+    .$type<OrganizationId>()
+    .primaryKey()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  sealedToken: text().notNull(),
+  workspaceName: text(),
+  workspaceUrlKey: text(),
+  updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Maps a Mend project to one Linear team (and optional Linear project) in its organization. */
+export const projectLinearMappings = pgTable("project_linear_mappings", {
+  projectId: text()
+    .$type<ProjectId>()
+    .primaryKey()
+    .references(() => projects.id, { onDelete: "cascade" }),
+  organizationId: text()
+    .$type<OrganizationId>()
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  teamId: text().notNull(),
+  teamKey: text().notNull(),
+  teamName: text().notNull(),
+  linearProjectId: text(),
+  linearProjectName: text(),
+  updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+});

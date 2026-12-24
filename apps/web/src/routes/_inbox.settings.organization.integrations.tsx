@@ -19,6 +19,7 @@ export const Route = createFileRoute("/_inbox/settings/organization/integrations
         ? queryClient.ensureQueryData(trpc.slack.app.queryOptions())
         : queryClient.ensureQueryData(trpc.slack.me.queryOptions()),
       queryClient.prefetchQuery(trpc.executor.configuration.queryOptions()),
+      queryClient.prefetchQuery(trpc.linear.orgStatus.queryOptions()),
     ]);
   },
   component: IntegrationsPage,

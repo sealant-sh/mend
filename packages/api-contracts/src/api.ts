@@ -19,6 +19,7 @@ import { githubGroup } from "./github.ts";
 import { handoffsGroup } from "./handoffs.ts";
 import { harnessModelsGroup } from "./harness-models.ts";
 import { landingsGroup } from "./landing.ts";
+import { linearGroup } from "./linear.ts";
 import { localTicketsGroup } from "./local-tickets.ts";
 import { projectLocalWorktreesGroup } from "./local-worktrees.ts";
 import { mcpAppsGroup } from "./mcp-apps.ts";
@@ -97,6 +98,7 @@ export const MendApi = HttpApi.make("mend")
   .add(savedLayoutsGroup)
   .add(mcpServersGroup)
   .add(dopplerGroup)
+  .add(linearGroup)
   .add(executorGroup)
   .add(harnessModelsGroup)
   .add(issuesGroup)

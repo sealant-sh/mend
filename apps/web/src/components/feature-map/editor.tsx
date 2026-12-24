@@ -5,6 +5,7 @@ import type {
   FeatureMap,
   FeatureMapSnapshot,
   FeatureSpec,
+  LinearIssue,
   MapBug,
   MapChange,
   MapFeature,
@@ -28,6 +29,8 @@ import { useTRPC } from "#/lib/trpc";
 import { FilePicker } from "./attachments.tsx";
 import {
   createsCycle,
+  externalIssueFromLinear,
+  linearChangeGoal,
   progress,
   suggestedLinks,
   isOpen,
@@ -67,10 +70,12 @@ type Mode =
 export interface FormRequest {
   mode: Mode;
   feature?: string;
+  features?: readonly string[];
   area?: string | null;
   bug?: string;
   change?: string;
   worktree?: string;
+  linearIssue?: LinearIssue;
 }
 export interface EditorProps {
   request: FormRequest;
@@ -78,6 +83,7 @@ export interface EditorProps {
   project: string;
   storageKey: string;
   setups: readonly { id: string; name: string }[];
+  linearIssues?: readonly LinearIssue[];
   by: string;
   rows: readonly ProjectSessionRow[];
   error: string;
@@ -121,6 +127,7 @@ export function Editor({
   project,
   storageKey,
   setups,
+  linearIssues,
   by,
   rows,
   error,
@@ -164,16 +171,22 @@ export function Editor({
   const [addingArea, addArea] = useState(false);
   const [areaName, renameArea] = useState("");
   const linkedRow = rows.find((r) => r.worktreeId === request.worktree);
+  const seedLinear = request.mode === "New change" ? request.linearIssue : undefined;
   const [name, setName] = useState(
     request.mode === "Edit feature"
       ? (feature?.name ?? "")
-      : (editing?.title ?? plan?.title ?? linkedRow?.title ?? ""),
+      : (editing?.title ??
+          plan?.title ??
+          (seedLinear ? `${seedLinear.identifier}: ${seedLinear.title}` : undefined) ??
+          linkedRow?.title ??
+          ""),
   );
   const [body, describe] = useState(
     request.mode === "Edit feature"
       ? (feature?.description ?? "")
       : (editing?.description ??
           plan?.goal ??
+          (seedLinear ? linearChangeGoal(seedLinear) : undefined) ??
           (report && request.mode === "New change"
             ? "Fix " +
               report.title +
@@ -203,7 +216,9 @@ export function Editor({
       ? (feature?.externalIssues ?? [])
       : request.mode === "Edit plan"
         ? (plan?.externalIssues ?? [])
-        : [],
+        : seedLinear
+          ? [externalIssueFromLinear(seedLinear)]
+          : [],
   );
   const [issueKey, setIssueKey] = useState("");
   const [issueTitle, setIssueTitle] = useState("");
@@ -212,7 +227,13 @@ export function Editor({
   const [useCustom, custom] = useState(request.mode === "Edit feature" && !!feature?.workflow);
   const [editedSteps, customized] = useState(false);
   const [features, link] = useState<readonly string[]>(
-    plan?.features ?? report?.features ?? (feature ? [feature.id] : []),
+    plan?.features ??
+      report?.features ??
+      (request.features && request.features.length > 0
+        ? request.features
+        : feature
+          ? [feature.id]
+          : []),
   );
   const [steps, setSteps] = useState(() => plan?.steps ?? workflowFor(feature));
   const [remember, rememberWorkflow] = useState(false);
@@ -389,6 +410,38 @@ export function Editor({
             </Button>
           </div>
         ))}
+        {linearIssues && linearIssues.length > 0 ? (
+          <NativeSelect
+            aria-label="Pick a Linear issue"
+            size="field"
+            className="w-full"
+            value=""
+            onChange={(event) => {
+              const picked = linearIssues.find((item) => item.id === event.target.value);
+              if (!picked) return;
+              if (extIssues.length >= 20) return warn("Attach at most 20 external issues.");
+              const ref = externalIssueFromLinear(picked);
+              if (
+                extIssues.some(
+                  (x) => x.source === "linear" && x.key.toUpperCase() === ref.key.toUpperCase(),
+                )
+              ) {
+                return warn("That issue is already linked.");
+              }
+              setExtIssues([...extIssues, ref]);
+              touch(true);
+              warn("");
+            }}
+          >
+            <option value="">Link an issue from Linear…</option>
+            {linearIssues.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.identifier} · {item.title}
+                {item.stateName ? ` (${item.stateName})` : ""}
+              </option>
+            ))}
+          </NativeSelect>
+        ) : null}
         <div className="grid gap-2 sm:grid-cols-[120px_1fr]">
           <Input
             aria-label="Issue key"

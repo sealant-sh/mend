@@ -6243,4 +6243,28 @@ export const migrations = {
       appearance jsonb NOT NULL
     )`;
   }),
+  "0256_linear_integration": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE organization_linear_connections (
+      organization_id text PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+      sealed_token text NOT NULL,
+      workspace_name text,
+      workspace_url_key text,
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )`;
+    yield* sql`CREATE TABLE project_linear_mappings (
+      project_id text PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+      organization_id text NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      team_id text NOT NULL,
+      team_key text NOT NULL,
+      team_name text NOT NULL,
+      linear_project_id text,
+      linear_project_name text,
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )`;
+    yield* sql`CREATE INDEX project_linear_mappings_org_idx ON project_linear_mappings (organization_id)`;
+    yield* sql`CREATE TRIGGER project_linear_mappings_project_retention
+      BEFORE INSERT OR UPDATE OR DELETE ON project_linear_mappings
+      FOR EACH ROW EXECUTE FUNCTION project_retention_admit_content()`;
+  }),
 };

@@ -330,6 +330,28 @@ export const describeAudit = (entry: AuditEntryView, names: AuditNames): string 
           : `the Boat organization ${walletName ?? String(event.data["wallet"])}`;
       return `Pointed ${event.data["key"] === "own" ? "their own" : `${organization}'s`} Boat key at ${wallet}`;
     }
+    case "linear.connected": {
+      const workspace = text(event.data["workspaceName"]);
+      return workspace
+        ? `Connected ${organization} to Linear (${workspace})`
+        : `Connected ${organization} to Linear`;
+    }
+    case "linear.replaced": {
+      const workspace = text(event.data["workspaceName"]);
+      return workspace
+        ? `Replaced ${organization}'s Linear API key (${workspace})`
+        : `Replaced ${organization}'s Linear API key`;
+    }
+    case "linear.disconnected":
+      return `Disconnected ${organization} from Linear`;
+    case "linear.project_mapped": {
+      const team = text(event.data["teamKey"]) ?? text(event.data["teamName"]);
+      const linearProject = text(event.data["linearProjectName"]);
+      const target = linearProject && team ? `${team} / ${linearProject}` : (team ?? "Linear");
+      return `Connected ${subject} to Linear team ${target}`;
+    }
+    case "linear.project_unmapped":
+      return `Removed the Linear team connection from ${subject}`;
     default:
       // An action this page doesn't know yet (a newer server): say what the server called it.
       return `${event.action.replaceAll(/[._]/g, " ")} (${event.subjectType} ${event.subjectId})`;

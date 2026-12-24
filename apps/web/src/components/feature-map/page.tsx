@@ -20,7 +20,7 @@ import {
 } from "@mend/ui/components/ui/dropdown-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@mend/ui/components/ui/tabs";
 import { cn } from "@mend/ui/lib/utils";
-import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Schema } from "effect";
 import {
@@ -54,12 +54,15 @@ import { ChangeMachinery } from "./change-machinery.tsx";
 import { WalkthroughSideSheet } from "./change-sheets.tsx";
 import { Discovery, SourceFiles } from "./discovery.tsx";
 import { Editor, type Destination, type FeatureTab, type FormRequest } from "./editor.tsx";
+import { LinearIssuesDialog } from "./linear-issues.tsx";
 import {
+  attachLinearIssueToFeature,
   busyTarget,
   changeLinks,
   bugDate,
   deletePlan,
   createsCycle,
+  enrichExternalIssues,
   featureKind,
   featureRuntimeLabel,
   featureSpecs,
@@ -136,7 +139,18 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const [walkthroughSeek, setWalkthroughSeek] = useState<SeekRequest | null>(null);
   const [showLinkedIssues, setShowLinkedIssues] = useState(false);
+  const [linearOpen, setLinearOpen] = useState(false);
   const [canvasView, setCanvasView] = useState<CanvasView>(INITIAL_CANVAS_VIEW);
+  const linearQuery = useQuery({
+    ...trpc.linear.projectIssues.queryOptions({ projectId: project.id }),
+    staleTime: 60_000,
+  });
+  const linearData = linearQuery.isPending || linearQuery.isError ? null : linearQuery.data;
+  const linearIssues = linearData?.issues ?? [];
+  const linearByKey = new Map(
+    linearIssues.map((item) => [item.identifier.toUpperCase(), item] as const),
+  );
+  const hasLinearMapping = Boolean(linearData?.connected && linearData.mapping);
   const feature = map.features.find(
     (f) => f.id === (location.feature ?? current?.change.features[0]),
   );
@@ -174,11 +188,14 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   const workContext = feature ? featureWorkContext(map, feature.id, all) : undefined;
   const specs = feature ? featureSpecs(feature) : [];
   const runtimeLabel = feature ? featureRuntimeLabel(feature) : null;
-  const externalIssues = current
-    ? issuesForChange(current.change, current.linked, detail)
-    : feature
-      ? issuesForFeature(feature, relevant, detail)
-      : [];
+  const externalIssues = enrichExternalIssues(
+    current
+      ? issuesForChange(current.change, current.linked, detail)
+      : feature
+        ? issuesForFeature(feature, relevant, detail)
+        : [],
+    linearByKey,
+  );
   const changeScopes = useChangeScopes(current ? [current] : siblings, feature?.evidence?.files);
   const archOverlay = overlayActiveWorkOnArchitecture(
     arch,
@@ -627,6 +644,18 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           </div>
         )}
         <div className="flex shrink-0 flex-wrap items-center gap-2 max-lg:w-full max-lg:justify-end">
+          {!inDetail && hasLinearMapping && (
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() => {
+                setError("");
+                setLinearOpen(true);
+              }}
+            >
+              Linear ({linearIssues.length})
+            </Button>
+          )}
           {!inDetail && editable && (
             <Button
               variant="outline"
@@ -737,6 +766,18 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           )}
           {inDetail && feature && !current && !priority && (
             <>
+              {hasLinearMapping && (
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    setError("");
+                    setLinearOpen(true);
+                  }}
+                >
+                  Linear ({linearIssues.length})
+                </Button>
+              )}
               <Button variant="outline" onClick={history}>
                 History
               </Button>
@@ -822,6 +863,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           detail={detail}
           defaultBranch={project.defaultBranch}
           repoNamesById={repoNamesById}
+          linearByKey={linearByKey}
           peeked={peeked}
           changes={all}
           sessions={rows}
@@ -1899,9 +1941,43 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           )}
         </Overlay>
       )}
+      {linearOpen && (
+        <LinearIssuesDialog
+          open
+          projectId={project.id}
+          map={map}
+          changes={all}
+          editable={editable}
+          busy={busy}
+          error={error}
+          onClose={() => {
+            setLinearOpen(false);
+            setError("");
+          }}
+          onAttachFeature={(featureId, linearIssue) =>
+            void run(async () => {
+              await persist(attachLinearIssueToFeature(map, featureId, linearIssue), snapshot);
+            })
+          }
+          onStartChange={(linearIssue, linkedFeatureIds) => {
+            const targetFeatures =
+              linkedFeatureIds.length > 0 ? linkedFeatureIds : feature ? [feature.id] : [];
+            edit({
+              mode: "New change",
+              linearIssue,
+              ...(targetFeatures.length > 0 ? { features: targetFeatures } : {}),
+            });
+          }}
+          onOpenFeature={(featureId) => go({ feature: featureId })}
+          onOpenChange={(changeId, featureId) =>
+            go({ change: changeId, ...(featureId ? { feature: featureId } : {}) })
+          }
+        />
+      )}
       {editor && (
         <Editor
           {...editor}
+          linearIssues={linearIssues}
           setups={detail.sessions
             .filter((s) => s.purpose === "setup")
             .toSorted((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())

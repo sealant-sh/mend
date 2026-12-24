@@ -1,4 +1,9 @@
-import type { FeatureMap, FeatureMapSnapshot, MapFeature } from "@mend/domain/workbench";
+import type {
+  FeatureMap,
+  FeatureMapSnapshot,
+  LinearIssue,
+  MapFeature,
+} from "@mend/domain/workbench";
 import { Button } from "@mend/ui/components/ui/button";
 import { Input } from "@mend/ui/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@mend/ui/components/ui/tooltip";
@@ -18,6 +23,7 @@ import type { ProjectDetailDto } from "#/lib/api";
 import type { ProjectSessionRow } from "#/lib/project-sessions";
 
 import {
+  enrichExternalIssues,
   featureWorkContext,
   isOpen,
   issuesForFeature,
@@ -56,6 +62,7 @@ interface Props {
   peeked: MapFeature | undefined;
   defaultBranch: string;
   repoNamesById: ReadonlyMap<string, string>;
+  linearByKey?: ReadonlyMap<string, LinearIssue>;
   editable: boolean;
   changes: readonly Progress[];
   sessions: readonly ProjectSessionRow[];
@@ -81,6 +88,7 @@ export function Canvas({
   peeked,
   defaultBranch,
   repoNamesById,
+  linearByKey,
   changes,
   sessions,
   editable,
@@ -136,10 +144,13 @@ export function Canvas({
       (f) =>
         [
           f.id,
-          issuesForFeature(
-            f,
-            changes.filter((p) => p.change.features.includes(f.id)),
-            detail,
+          enrichExternalIssues(
+            issuesForFeature(
+              f,
+              changes.filter((p) => p.change.features.includes(f.id)),
+              detail,
+            ),
+            linearByKey ?? new Map(),
           ),
         ] as const,
     ),

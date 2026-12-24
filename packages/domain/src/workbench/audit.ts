@@ -61,6 +61,12 @@ export const AuditAction = Schema.Literals([
   "slack.session_started",
   "slack.channel_default_set",
   "slack.channel_default_cleared",
+  // Organization → Integrations → Linear. The key is never recorded.
+  "linear.connected",
+  "linear.replaced",
+  "linear.disconnected",
+  "linear.project_mapped",
+  "linear.project_unmapped",
   // docs/adr/0007-landing.md, "What Mend records and shows": the owner's credentials pushed, and
   // `gh` spoke as them.
   "change.landed",
