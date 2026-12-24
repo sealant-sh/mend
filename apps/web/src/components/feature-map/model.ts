@@ -11,6 +11,7 @@ import type {
   FeatureArchitecture,
   FeatureMap,
   FeatureStateMachine,
+  LinearIssue,
   MapBug,
   MapChange,
   MapFeature,
@@ -217,6 +218,79 @@ export function issuesForChange(
     excludeGithubNumbers: prNumbers,
   });
   return mergeExternalIssues(change.externalIssues, extracted);
+}
+
+/** Convert a live Linear issue into a Feature Map external issue reference. */
+export function externalIssueFromLinear(issue: LinearIssue): ExternalIssue {
+  return {
+    source: "linear",
+    key: issue.identifier.toUpperCase(),
+    title: issue.title,
+    url: issue.url,
+    ...(issue.stateName ? { state: issue.stateName } : {}),
+  };
+}
+
+/** Enrich linked or extracted Linear issues with live title, URL, and state from Linear. */
+export function enrichExternalIssues(
+  issues: readonly ExternalIssue[],
+  linearByKey: ReadonlyMap<string, LinearIssue>,
+): readonly ExternalIssue[] {
+  if (linearByKey.size === 0) return issues;
+  return issues.map((issue) => {
+    if (issue.source !== "linear") return issue;
+    const live = linearByKey.get(issue.key.toUpperCase());
+    if (!live) return issue;
+    return {
+      ...issue,
+      title: live.title,
+      url: live.url,
+      ...(live.stateName ? { state: live.stateName } : {}),
+    };
+  });
+}
+
+/** Build an initial change goal from a live Linear issue. */
+export function linearChangeGoal(issue: LinearIssue): string {
+  const header = [`Linear issue ${issue.identifier}: ${issue.title}`, issue.url];
+  const meta = [
+    issue.stateName ? `State: ${issue.stateName}` : null,
+    issue.priorityLabel && issue.priorityLabel !== "No priority"
+      ? `Priority: ${issue.priorityLabel}`
+      : null,
+    issue.assigneeName ? `Assignee: ${issue.assigneeName}` : null,
+    issue.labels.length > 0 ? `Labels: ${issue.labels.join(", ")}` : null,
+  ].filter((part): part is string => part !== null);
+  const parts = [header.join("\n")];
+  if (meta.length > 0) parts.push(meta.join(" · "));
+  const body = issue.description?.trim();
+  if (body) parts.push(body);
+  return parts.join("\n\n");
+}
+
+/** Attach a live Linear issue to a feature on the map without duplicating existing links. */
+export function attachLinearIssueToFeature(
+  map: FeatureMap,
+  featureId: string,
+  issue: LinearIssue,
+): FeatureMap {
+  const nextRef = externalIssueFromLinear(issue);
+  return {
+    ...map,
+    features: map.features.map((feature) => {
+      if (feature.id !== featureId) return feature;
+      const existing = feature.externalIssues ?? [];
+      const idx = existing.findIndex(
+        (item) => item.source === "linear" && item.key.toUpperCase() === nextRef.key,
+      );
+      if (idx >= 0) {
+        const updated = existing.map((item, i) => (i === idx ? { ...item, ...nextRef } : item));
+        return { ...feature, externalIssues: updated };
+      }
+      if (existing.length >= 20) return feature;
+      return { ...feature, externalIssues: [...existing, nextRef] };
+    }),
+  };
 }
 
 /** Collect manual + auto-extracted Linear/GitHub issues across a feature and its linked changes. */

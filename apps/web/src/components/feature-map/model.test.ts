@@ -19,11 +19,14 @@ import type { ProjectSessionRow } from "#/lib/project-sessions";
 
 import {
   assignment,
+  attachLinearIssueToFeature,
   checkRevisionIssue,
   checkTargetChanged,
   closingCheckRange,
   deriveChangeVerification,
+  enrichExternalIssues,
   groupStateTransitions,
+  linearChangeGoal,
   partitionFeatureIssues,
   selectPrimaryCheckArtifact,
   shortId,
@@ -1035,5 +1038,81 @@ describe("feature map follow-up", () => {
       { id: "3", kind: "command", label: "pnpm test", detail: "completed" },
       { id: "4", kind: "tool", label: "search_code", detail: "campaigns.ends_at" },
     ]);
+  });
+
+  it("enriches linked Linear issues, builds a change goal, and attaches without duplicating", () => {
+    const live = {
+      id: "lin-1",
+      identifier: "UP-42",
+      title: "Fix billing sync",
+      description: "Reconcile daily invoices against Stripe.",
+      url: "https://linear.app/up/issue/UP-42",
+      stateName: "In Progress",
+      stateType: "started",
+      priority: 2,
+      priorityLabel: "High",
+      assigneeName: "Yiannis",
+      labels: ["billing"],
+      updatedAt: "2026-12-24T12:00:00.000Z",
+    };
+    const byKey = new Map([["UP-42", live]]);
+    expect(
+      enrichExternalIssues(
+        [
+          { source: "linear", key: "up-42" },
+          { source: "github", key: "#88", title: "GH issue" },
+        ],
+        byKey,
+      ),
+    ).toEqual([
+      {
+        source: "linear",
+        key: "up-42",
+        title: "Fix billing sync",
+        url: "https://linear.app/up/issue/UP-42",
+        state: "In Progress",
+      },
+      { source: "github", key: "#88", title: "GH issue" },
+    ]);
+
+    const goal = linearChangeGoal(live);
+    expect(goal).toContain("Linear issue UP-42: Fix billing sync");
+    expect(goal).toContain("https://linear.app/up/issue/UP-42");
+    expect(goal).toContain("Priority: High · Assignee: Yiannis · Labels: billing");
+    expect(goal).toContain("Reconcile daily invoices against Stripe.");
+
+    const base: FeatureMap = {
+      ...emptyFeatureMap,
+      features: [
+        {
+          id: "f-billing",
+          name: "Billing",
+          description: "Invoices",
+          area: null,
+          requires: [],
+          preset: "Single session",
+          archived: false,
+          release: "",
+          source: null,
+          updatedAt: 0,
+        },
+      ],
+    };
+    const once = attachLinearIssueToFeature(base, "f-billing", live);
+    expect(once.features[0]?.externalIssues).toEqual([
+      {
+        source: "linear",
+        key: "UP-42",
+        title: "Fix billing sync",
+        url: "https://linear.app/up/issue/UP-42",
+        state: "In Progress",
+      },
+    ]);
+    const twice = attachLinearIssueToFeature(once, "f-billing", {
+      ...live,
+      stateName: "In Review",
+    });
+    expect(twice.features[0]?.externalIssues).toHaveLength(1);
+    expect(twice.features[0]?.externalIssues?.[0]?.state).toBe("In Review");
   });
 });

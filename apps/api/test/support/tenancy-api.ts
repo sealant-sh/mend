@@ -16,6 +16,7 @@ import {
   ProofArtifactsRepo,
   McpAppsRepo,
   DopplerRepo,
+  LinearRepo,
   GithubLoginsRepo,
   ProjectNameTakenError,
   AccessKeysRepo,
@@ -302,6 +303,7 @@ import { ScreenWatch } from "../../src/screen-watch.ts";
 import { DopplerApi } from "../../src/services/doppler.ts";
 import { GithubApi } from "../../src/services/github-api.ts";
 import { HostEnvironment } from "../../src/services/host-environment.ts";
+import { LinearApi } from "../../src/services/linear.ts";
 import { SessionStart } from "../../src/session-start.ts";
 import { SessionStarts } from "../../src/session-starts.ts";
 import { SessionSteering } from "../../src/session-steering.ts";
@@ -637,6 +639,8 @@ export const createTenancyApi = async (
       readonly slackDefaults?: Layer.PartialEffectful<SlackDefaultsRepo["Service"]>;
       readonly doppler?: Layer.PartialEffectful<DopplerRepo["Service"]>;
       readonly dopplerApi?: Layer.PartialEffectful<DopplerApi["Service"]>;
+      readonly linear?: Layer.PartialEffectful<LinearRepo["Service"]>;
+      readonly linearApi?: Layer.PartialEffectful<LinearApi["Service"]>;
       readonly githubLogins?: Layer.PartialEffectful<GithubLoginsRepo["Service"]>;
       readonly userEvents?: Layer.PartialEffectful<UserEvents["Service"]>;
       readonly eventPublisher?: Layer.PartialEffectful<EventPublisher["Service"]>;
@@ -1459,6 +1463,8 @@ export const createTenancyApi = async (
       ),
       recording(DopplerRepo, "doppler", options.implement?.doppler ?? {}, calls),
       recording(DopplerApi, "dopplerApi", options.implement?.dopplerApi ?? {}, calls),
+      recording(LinearRepo, "linear", options.implement?.linear ?? {}, calls),
+      recording(LinearApi, "linearApi", options.implement?.linearApi ?? {}, calls),
       recording(GithubLoginsRepo, "githubLogins", options.implement?.githubLogins ?? {}, calls),
       recording(GithubApi, "githubApi", options.implement?.githubApi ?? {}, calls),
       recording(SecretFilesRepo, "secretFiles", options.implement?.secretFiles ?? {}, calls),

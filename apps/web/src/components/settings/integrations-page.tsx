@@ -1,3 +1,4 @@
+import { linearTokenIssue } from "@mend/domain/workbench";
 import { InlineAlert } from "@mend/ui/components/banner";
 import { CopyField } from "@mend/ui/components/copy-field";
 import { Segmented } from "@mend/ui/components/segmented";
@@ -31,7 +32,7 @@ import { useTRPC } from "#/lib/trpc";
 import { useViewer } from "#/lib/use-viewer";
 
 import { Overlay } from "../projects/overlay.tsx";
-import { SlackMark } from "./brand-marks.tsx";
+import { LinearMark, SlackMark } from "./brand-marks.tsx";
 import { SharedExecutorServices } from "./executor-services.tsx";
 import { SettingRow } from "./setting-row.tsx";
 import { settingsLink } from "./settings-links.tsx";
@@ -48,6 +49,7 @@ const useRefresh = () => {
     Promise.all([
       queryClient.invalidateQueries(trpc.slack.pathFilter()),
       queryClient.invalidateQueries(trpc.executor.pathFilter()),
+      queryClient.invalidateQueries(trpc.linear.pathFilter()),
       queryClient.invalidateQueries(trpc.organization.audit.pathFilter()),
     ]);
 };
@@ -70,8 +72,8 @@ export function IntegrationsPage() {
       page="o-integrations"
       intro={
         <>
-          {organizationName}'s Slack app and Executor. Everyone in {organizationName} shares them;
-          you link your own accounts in{" "}
+          {organizationName}'s Slack app, Linear workspace, and Executor. Everyone in{" "}
+          {organizationName} shares them; you link your own accounts in{" "}
           <Link {...settingsLink("a-apps")} className="underline underline-offset-2">
             Connected apps
           </Link>
@@ -80,6 +82,7 @@ export function IntegrationsPage() {
       }
     >
       {owner ? <OwnerSlack /> : <MemberSlack />}
+      <LinearSection owner={owner} />
       <ExecutorSection owner={owner} />
     </SettingsPage>
   );
@@ -1331,6 +1334,303 @@ function RemoveExecutorDialog({
       {manage.isError ? (
         <p role="alert" className="text-row text-destructive">
           {failureWords(manage.error, "Executor wasn't removed. Try again.")}
+        </p>
+      ) : null}
+    </Overlay>
+  );
+}
+
+// --- Linear ---------------------------------------------------------------------------------------
+
+function LinearSection({ owner }: { readonly owner: boolean }) {
+  const trpc = useTRPC();
+  const phone = usePhone();
+  const { organizationName } = useViewer();
+  const status = useQuery(trpc.linear.orgStatus.queryOptions());
+  const [dialog, setDialog] = useState<"connect" | "replace" | "disconnect" | null>(null);
+  const close = () => setDialog(null);
+
+  if (status.isPending) {
+    return (
+      <AppHeader mark={<LinearMark />} name="Linear" line="Checking whether Linear is connected…" />
+    );
+  }
+  if (status.isError) {
+    return (
+      <AppHeader
+        mark={<LinearMark />}
+        name="Linear"
+        line={failureWords(status.error, "Mend couldn't read the Linear connection.")}
+        control={
+          <Button
+            type="button"
+            variant="outline"
+            size={touch(phone)}
+            onClick={() => void status.refetch()}
+          >
+            Try again
+          </Button>
+        }
+      />
+    );
+  }
+
+  const connected = status.data.connected;
+  const workspace = status.data.workspaceName;
+  if (!connected) {
+    return (
+      <>
+        <AppHeader
+          mark={<LinearMark />}
+          name="Linear"
+          line={
+            owner
+              ? "Not connected. Connect a Linear API key so projects can pull live Linear issues into the Feature Map and start changes from tickets."
+              : `${organizationName} hasn't connected Linear. An owner connects it here.`
+          }
+          control={
+            owner ? (
+              <Button type="button" size={touch(phone)} onClick={() => setDialog("connect")}>
+                Connect Linear…
+              </Button>
+            ) : undefined
+          }
+        />
+        {owner ? (
+          <ConnectLinearDialog replacing={false} open={dialog === "connect"} onClose={close} />
+        ) : null}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <AppHeader
+        mark={<LinearMark />}
+        name="Linear"
+        line={
+          workspace
+            ? `Connected to ${workspace}. Choose a Linear team inside each project's General settings to pull issues into its Feature Map.`
+            : "Connected. Choose a Linear team inside each project's General settings to pull issues into its Feature Map."
+        }
+        note={
+          <>
+            <LockIcon aria-hidden />
+            <span>The API key is sealed at rest and never shown again.</span>
+          </>
+        }
+        control={
+          owner ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size={touch(phone)}
+                onClick={() => setDialog("replace")}
+              >
+                Replace key…
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size={touch(phone)}
+                onClick={() => setDialog("disconnect")}
+              >
+                Disconnect…
+              </Button>
+            </>
+          ) : undefined
+        }
+      />
+      {owner ? (
+        <>
+          <ConnectLinearDialog replacing open={dialog === "replace"} onClose={close} />
+          <DisconnectLinearDialog
+            workspaceName={workspace}
+            open={dialog === "disconnect"}
+            onClose={close}
+          />
+        </>
+      ) : null}
+    </>
+  );
+}
+
+function ConnectLinearDialog({
+  replacing,
+  open,
+  onClose,
+}: {
+  readonly replacing: boolean;
+  readonly open: boolean;
+  readonly onClose: () => void;
+}) {
+  const trpc = useTRPC();
+  const refresh = useRefresh();
+  const [token, setToken] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const connect = useMutation(trpc.linear.connect.mutationOptions());
+
+  const close = () => {
+    if (connect.isPending) return;
+    setToken("");
+    setProblem(null);
+    connect.reset();
+    onClose();
+  };
+
+  const submit = async () => {
+    const issue = linearTokenIssue(token);
+    if (issue !== null) {
+      setProblem(issue);
+      return;
+    }
+    setProblem(null);
+    try {
+      const saved = await connect.mutateAsync({ token: token.trim() });
+      await refresh();
+      toast.add({ description: `Connected Linear (${saved.workspaceName}).` });
+      setToken("");
+      connect.reset();
+      onClose();
+    } catch {
+      // Displayed below.
+    }
+  };
+
+  return (
+    <Overlay
+      open={open}
+      onOpenChange={(next) => (next ? undefined : close())}
+      size="sm"
+      title={replacing ? "Replace Linear API key" : "Connect Linear"}
+      description="Create a personal API key in Linear under Settings → Security & access → Personal API keys, then paste it here. Mend checks the key against Linear before saving it."
+      footer={
+        <>
+          <Button type="button" variant="outline" disabled={connect.isPending} onClick={close}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            disabled={connect.isPending || token.trim() === ""}
+            onClick={() => void submit()}
+          >
+            {connect.isPending ? <Spinner aria-hidden /> : null}
+            {connect.isPending ? "Checking key…" : replacing ? "Replace key" : "Connect Linear"}
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-3">
+        <div className="grid gap-1.5">
+          <Label htmlFor="linear-api-key">Linear API key</Label>
+          <Input
+            id="linear-api-key"
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="lin_api_…"
+            value={token}
+            onChange={(event) => {
+              setToken(event.target.value);
+              if (problem !== null) setProblem(null);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !connect.isPending && token.trim() !== "") {
+                event.preventDefault();
+                void submit();
+              }
+            }}
+          />
+          <p className="text-meta text-muted-foreground">
+            Open{" "}
+            <a
+              href="https://linear.app/settings/api"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline underline-offset-2"
+            >
+              linear.app/settings/api
+            </a>{" "}
+            to create a key.
+          </p>
+        </div>
+        {problem !== null ? (
+          <p role="alert" className="text-row text-destructive">
+            {problem}
+          </p>
+        ) : null}
+        {connect.isError ? (
+          <p role="alert" className="text-row text-destructive">
+            {failureWords(
+              connect.error,
+              "Mend couldn't connect Linear. Check the key and try again.",
+            )}
+          </p>
+        ) : null}
+      </div>
+    </Overlay>
+  );
+}
+
+function DisconnectLinearDialog({
+  workspaceName,
+  open,
+  onClose,
+}: {
+  readonly workspaceName: string | null;
+  readonly open: boolean;
+  readonly onClose: () => void;
+}) {
+  const trpc = useTRPC();
+  const refresh = useRefresh();
+  const disconnect = useMutation(trpc.linear.disconnect.mutationOptions());
+
+  const close = () => {
+    if (disconnect.isPending) return;
+    disconnect.reset();
+    onClose();
+  };
+
+  const confirm = async () => {
+    try {
+      await disconnect.mutateAsync();
+      await refresh();
+      toast.add({ description: "Disconnected Linear." });
+      disconnect.reset();
+      onClose();
+    } catch {
+      // Displayed below.
+    }
+  };
+
+  return (
+    <Overlay
+      open={open}
+      onOpenChange={(next) => (next ? undefined : close())}
+      size="sm"
+      title={workspaceName ? `Disconnect ${workspaceName}?` : "Disconnect Linear?"}
+      description="Mend deletes the saved Linear API key and clears every project's Linear team mapping in this organization. Issues already linked on feature maps stay as links."
+      footer={
+        <>
+          <Button type="button" variant="outline" disabled={disconnect.isPending} onClick={close}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            disabled={disconnect.isPending}
+            onClick={() => void confirm()}
+          >
+            {disconnect.isPending ? <Spinner aria-hidden /> : null}
+            {disconnect.isPending ? "Disconnecting…" : "Disconnect"}
+          </Button>
+        </>
+      }
+    >
+      {disconnect.isError ? (
+        <p role="alert" className="text-row text-destructive">
+          {failureWords(disconnect.error, "Linear wasn't disconnected. Try again.")}
         </p>
       ) : null}
     </Overlay>

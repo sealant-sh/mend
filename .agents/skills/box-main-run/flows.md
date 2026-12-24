@@ -899,6 +899,35 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `apps/web/src/routes/_inbox.settings.organization.integrations.tsx`,
   `apps/web/src/routes/_inbox.executor.service-callback.tsx`, `apps/web/src/lib/integrations.ts`
 
+### organization.new-web-linear
+
+- **Map:** Organization → Integrations Linear connection, Project → General Linear team mapping,
+  Feature map live Linear issues, feature attachment, and pre-filled New change
+- **Needs:** no session; no turn; web; a Linear personal API key when verifying against a live
+  Linear workspace (without one, verify the Not connected states and key validation refusal)
+- **Do:** Open a project's Settings → General and check the Linear section reads Not connected with
+  a link to Organization → Integrations. Open Settings → Organization → Integrations, click Connect
+  Linear…, submit a key without the `lin_api_` prefix (and an invalid `lin_api_` key) and confirm an
+  inline alert appears with nothing saved. When a real Linear API key is available, connect it, map
+  the project to a Linear team (and optional Linear project) in Project → General, open the
+  project's Feature map, open Linear (N), attach an issue to a feature, open Start change… to check
+  the pre-filled title/goal/linked issue, check the Audit log entries, then disconnect Linear in
+  Organization → Integrations.
+- **See:** Not connected state before setup, inline validation refusal on invalid keys, and when
+  connected: Connected to <workspace> with no key shown, persisted team mapping, Linear (N) in the
+  Feature map with live-enriched issues and pre-filled New change, Audit log entries, and clean
+  reset after disconnect.
+- **Mode:** `agent`
+- **Box-only:** no
+- **Areas:** `apps/web/src/components/settings/integrations-page.tsx`,
+  `apps/web/src/components/settings/project-linear-section.tsx`,
+  `apps/web/src/components/feature-map/linear-issues.tsx`,
+  `apps/web/src/components/feature-map/page.tsx`, `apps/web/src/components/feature-map/editor.tsx`,
+  `apps/web/src/components/feature-map/canvas.tsx`, `apps/web/src/components/feature-map/model.ts`,
+  `apps/web/src/server/routers/linear.ts`, `apps/api/src/routes/linear.ts`,
+  `apps/api/src/services/linear.ts`, `packages/api-contracts/src/linear.ts`,
+  `packages/db/src/repos/linear.ts`, `packages/domain/src/workbench/linear.ts`
+
 ### settings.new-web-workspace-image
 
 - **Map:** workspace-images.md `image-organization-default`, `image-packages`,

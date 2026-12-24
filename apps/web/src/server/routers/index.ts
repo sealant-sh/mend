@@ -12,6 +12,7 @@ import { githubRouter } from "./github.ts";
 import { harnessesRouter } from "./harnesses.ts";
 import { landingsRouter } from "./landings.ts";
 import { layoutsRouter } from "./layouts.ts";
+import { linearRouter } from "./linear.ts";
 import { mcpServersRouter } from "./mcp-servers.ts";
 import { memoryRouter } from "./memory.ts";
 import { nodesRouter } from "./nodes.ts";
@@ -60,6 +61,7 @@ export const appRouter = router({
   harnesses: harnessesRouter,
   landings: landingsRouter,
   layouts: layoutsRouter,
+  linear: linearRouter,
   mcpServers: mcpServersRouter,
   memory: memoryRouter,
   nodes: nodesRouter,

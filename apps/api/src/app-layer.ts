@@ -104,6 +104,7 @@ import {
   SavedLayoutsRepo,
   McpServersRepo,
   DopplerRepo,
+  LinearRepo,
   GithubLoginsRepo,
   ExecutorInstancesRepo,
   NodeRevocationsRepo,
@@ -378,6 +379,7 @@ import { ScreenWatch } from "./screen-watch.ts";
 import { DopplerApi } from "./services/doppler.ts";
 import { GithubApi } from "./services/github-api.ts";
 import { HostEnvironment } from "./services/host-environment.ts";
+import { LinearApi } from "./services/linear.ts";
 import { nameSession } from "./session-naming.ts";
 import { SessionStart } from "./session-start.ts";
 import { SessionStarts } from "./session-starts.ts";
@@ -499,6 +501,7 @@ const RepositoriesLayer = Layer.mergeAll(
   SavedLayoutsRepo.layer,
   McpServersRepo.layer,
   DopplerRepo.layer,
+  LinearRepo.layer,
   GithubLoginsRepo.layer,
   ExecutorReposLayer,
   ExecutorInstancesRepo.layer,
@@ -1164,6 +1167,7 @@ const IdentityLayer = Layer.mergeAll(
     ),
     SlackApi.layer,
     DopplerApi.layer,
+    LinearApi.layer,
     GithubApi.layer,
   ),
 );
