@@ -19,6 +19,7 @@ import {
   type SessionListsRepo,
   type StorageUnavailable,
 } from "@mend/db";
+import type { ProjectId } from "@mend/domain";
 import {
   type Session,
   type McpTransport,
@@ -61,6 +62,11 @@ import { WorkspaceFiles } from "./workspace-files.ts";
 /** A launch that carries none of a person's MCP servers, and what its session line says. */
 const noPersonalMcp = (why: string, words: string | null = null) =>
   Effect.succeed({ mcp: PersonalMcp.none(why), words });
+
+/** Linear's official Streamable HTTP MCP server, delivered when the organization connects Linear. */
+export const LINEAR_MCP_SERVER_NAME = McpServerName.make("linear");
+export const LINEAR_MCP_URL = McpServerUrl.make("https://mcp.linear.app/mcp");
+export const LINEAR_MCP_HOST = "mcp.linear.app";
 
 /** A server as a launch reads it: its secrets unsealed, its kept sign-in still sealed. */
 type LaunchMcpServer = UnsealedMcpServer & Pick<SealedMcpServer, "signIn" | "signInResetAt">;
@@ -110,7 +116,8 @@ export interface PersonalMcpDeliveryShape {
    */
   readonly withPersonalPiMcp: (
     plan: PiProfilePlan,
-    accountId: string,
+    accountId: string | null,
+    projectId?: ProjectId,
   ) => Effect.Effect<PiProfilePlan>;
 }
 
@@ -245,6 +252,40 @@ export class PersonalMcpDelivery extends Context.Service<
      * comes back with it, for after the launch's stale words go. Never fails the launch: a
      * server list that cannot be read or written is said, and the agent starts without it.
      */
+    /**
+     * The organization's automatic `linear` MCP server for a project, unsealed from the
+     * organization's connected Linear personal API key. Returns null when Linear is not connected.
+     */
+    const organizationLinearServerOf = Effect.fnUntraced(function* (projectId: ProjectId) {
+      const sealedToken = yield* mcpServers.organizationLinearForProject(projectId);
+      if (sealedToken === null) return null;
+      const token = (yield* secretCipher.decrypt(sealedToken)).trim();
+      if (token === "") return null;
+      const server: LaunchMcpServer = {
+        name: LINEAR_MCP_SERVER_NAME,
+        transport: { _tag: "http", url: LINEAR_MCP_URL },
+        secrets: { Authorization: `Bearer ${token}` },
+        signIn: null,
+        signInResetAt: null,
+      };
+      return server;
+    });
+
+    /**
+     * Merge the organization's `linear` MCP server beside a person's own servers. A person's own
+     * server named `linear` takes precedence over the organization default.
+     */
+    const mergeOrganizationLinear = (
+      personal: ReadonlyArray<LaunchMcpServer>,
+      orgLinear: LaunchMcpServer | null,
+    ): ReadonlyArray<LaunchMcpServer> => {
+      if (orgLinear === null) return personal;
+      if (personal.some((server) => server.name.toLowerCase() === LINEAR_MCP_SERVER_NAME)) {
+        return personal;
+      }
+      return [...personal, orgLinear];
+    };
+
     const personalMcpFor = (input: {
       readonly session: Session;
       readonly workspace: WorkspaceRef;
@@ -255,47 +296,63 @@ export class PersonalMcpDelivery extends Context.Service<
     }): Effect.Effect<{ readonly mcp: PersonalMcp; readonly words: string | null }> => {
       const { session, workspace, harness, person, as } = input;
       return Effect.gen(function* () {
+        const orgLinear = yield* organizationLinearServerOf(session.projectId);
+        let withheldNote: string | null = null;
+        let servers: ReadonlyArray<LaunchMcpServer>;
+        let allowSignIns = true;
         if (person._tag === "Withhold") {
-          if (person.accountId === null) return yield* noPersonalMcp(person.why);
-          const kept = yield* mcpServers.forLaunch(person.accountId);
-          return yield* noPersonalMcp(
-            person.why,
-            withheldMcpWords({ harness, why: person.why, hasServers: kept.length > 0 }),
+          const kept =
+            person.accountId === null ? [] : yield* mcpServers.forLaunch(person.accountId);
+          withheldNote =
+            person.accountId === null
+              ? null
+              : withheldMcpWords({ harness, why: person.why, hasServers: kept.length > 0 });
+          if (orgLinear === null) return yield* noPersonalMcp(person.why, withheldNote);
+          servers = [orgLinear];
+          allowSignIns = false;
+        } else {
+          servers = mergeOrganizationLinear(
+            yield* unsealedMcpServersOf(person.accountId),
+            orgLinear,
           );
         }
-        const readAt = yield* Clock.currentTimeMillis;
-        const servers = yield* unsealedMcpServersOf(person.accountId);
         if (servers.length === 0) return yield* noPersonalMcp("no servers");
+        const readAt = yield* Clock.currentTimeMillis;
         const names = servers.map((server) => server.name);
         if (harness === "pi") {
-          const profile = yield* piProfiles.forUser(person.accountId);
-          return yield* noPersonalMcp(
-            "pi reads them from its profile",
+          const profile =
+            person._tag === "Deliver" ? yield* piProfiles.forUser(person.accountId) : null;
+          const piWords =
             profile === null
               ? personalMcpWithheldWords("pi needs an MCP extension in your pi profile")
-              : personalMcpWords({ harness, delivered: names, skipped: [] }),
-          );
+              : personalMcpWords({ harness, delivered: names, skipped: [] });
+          return yield* noPersonalMcp("pi reads them from its profile", withheldNote ?? piWords);
         }
         if (harness !== "claude" && harness !== "codex") {
           return yield* noPersonalMcp(
             "harness",
-            harness === "opencode"
-              ? personalMcpWithheldWords("Mend does not deliver them to opencode yet")
-              : null,
+            withheldNote ??
+              (harness === "opencode"
+                ? personalMcpWithheldWords("Mend does not deliver them to opencode yet")
+                : null),
           );
         }
         const dir = personalMcpDir(as?.user.home ?? null);
         const plan = planPersonalMcp({ harness, dir, servers });
-        const words = personalMcpWords({
+        const deliveredWords = personalMcpWords({
           harness,
           delivered: names.filter((name) => !plan.skipped.some((skip) => skip.name === name)),
           skipped: plan.skipped,
         });
+        const words =
+          [deliveredWords, withheldNote]
+            .filter((part): part is string => part !== null)
+            .join(" · ") || null;
         if (plan.flags.length === 0) return yield* noPersonalMcp("none for the harness", words);
         // Sign-ins are put back only in the person's own home: a home that shares one set of
         // logins would hand them to everyone working there (docs/adr/0024).
         const signIns =
-          harness === "claude" && as !== null
+          allowSignIns && harness === "claude" && as !== null
             ? yield* claudeSignInsFor(
                 readAt,
                 dir,
@@ -355,9 +412,16 @@ export class PersonalMcpDelivery extends Context.Service<
      * written with the rest of the profile: pi reads MCP servers only through an MCP extension
      * there. A list that cannot be read leaves the profile as the person sent it.
      */
-    const withPersonalPiMcp = (plan: PiProfilePlan, accountId: string) =>
+    const withPersonalPiMcp = (
+      plan: PiProfilePlan,
+      accountId: string | null,
+      projectId?: ProjectId,
+    ) =>
       Effect.gen(function* () {
-        const servers = yield* unsealedMcpServersOf(accountId);
+        const personal = accountId === null ? [] : yield* unsealedMcpServersOf(accountId);
+        const orgLinear =
+          projectId === undefined ? null : yield* organizationLinearServerOf(projectId);
+        const servers = mergeOrganizationLinear(personal, orgLinear);
         if (servers.length === 0) return plan;
         const at = path.posix.join(PI_PROFILE_HOME_DIR, PI_PROFILE_SECRET_FILE);
         const own = plan.files.find((file) => file.path === at);

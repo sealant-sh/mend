@@ -259,4 +259,125 @@ describe("feature discovery", () => {
     expect(current.map).toMatchObject({ defaultModel: "custom", discovery: scan, features: [] });
     await expect(beginDiscovery(current, request, actions)).rejects.toThrow("Discovery changed");
   });
+
+  it("supports full rescans with Linear projects/issues, area realignment and Linear issue linking", () => {
+    const base = applyDiscovery(initial, reply(add), ["add:checkout"], commit, uid);
+    const existing = base.features[0];
+    if (!existing) throw new Error("Missing feature");
+
+    const linear = {
+      teamKey: "UP",
+      teamName: "Product",
+      projectName: "Launch",
+      projects: [{ name: "Checkout v2", state: "started" }],
+      issues: [
+        {
+          identifier: "UP-42",
+          title: "Support card payments",
+          stateName: "In Progress",
+          stateType: "started",
+          priorityLabel: "High",
+          labels: ["payments"],
+          url: "https://linear.app/up/issue/UP-42",
+        },
+        {
+          identifier: "UP-51",
+          title: "Add subscription invoices",
+          stateName: "Todo",
+          stateType: "unstarted",
+          priorityLabel: "Medium",
+          labels: ["billing"],
+          url: "https://linear.app/up/issue/UP-51",
+        },
+      ],
+    };
+
+    const prompt = discoveryPrompt(base, { fullRescan: true, linear });
+    expect(prompt).toContain("Full rescan requested");
+    expect(prompt).toContain("linear MCP server");
+    expect(prompt).toContain("Checkout v2");
+    expect(prompt).toContain("UP-42");
+    expect(prompt).not.toContain("git diff --name-status");
+
+    const mapWithManual = {
+      ...base,
+      discovery: scan,
+      features: [
+        {
+          ...existing,
+          externalIssues: [{ source: "github" as const, key: "#99", title: "GH issue" }],
+        },
+      ],
+    };
+    const report = reply(
+      {
+        _tag: "Update",
+        id: existing.id,
+        reason: "Move under Checkout v2 and link UP-42",
+        area: "Checkout v2",
+        description: "Pay by card or wallet",
+        externalIssues: [
+          {
+            source: "linear",
+            key: "up-42",
+            title: "Support card payments",
+            url: "https://linear.app/up/issue/UP-42",
+            state: "In Progress",
+          },
+        ],
+        evidence,
+      },
+      {
+        _tag: "Add",
+        name: "Invoices",
+        area: "Billing",
+        description: "Download subscription invoices",
+        externalIssues: [
+          {
+            source: "linear",
+            key: "UP-51",
+            title: "Add subscription invoices",
+            url: "https://linear.app/up/issue/UP-51",
+            state: "Todo",
+          },
+        ],
+        evidence,
+      },
+    );
+    const reviewed = reviewDiscovery(mapWithManual, report);
+    expect(reviewed.error).toBeUndefined();
+    expect(reviewed.rows?.[0]?.previousArea).toBe("Payments");
+    expect(reviewed.rows?.[0]?.proposedArea).toBe("Checkout v2");
+
+    const applied = applyDiscovery(
+      mapWithManual,
+      report,
+      reviewed.rows?.map((r) => r.key) ?? [],
+      "b".repeat(40),
+      uid,
+    );
+    expect(Schema.is(FeatureMap)(applied)).toBe(true);
+    const updatedFeature = applied.features.find((f) => f.id === existing.id);
+    const addedFeature = applied.features.find((f) => f.name === "Invoices");
+    expect(applied.areas.find((a) => a.id === updatedFeature?.area)?.name).toBe("Checkout v2");
+    expect(updatedFeature?.externalIssues).toEqual([
+      { source: "github", key: "#99", title: "GH issue" },
+      {
+        source: "linear",
+        key: "UP-42",
+        title: "Support card payments",
+        url: "https://linear.app/up/issue/UP-42",
+        state: "In Progress",
+      },
+    ]);
+    expect(addedFeature?.externalIssues).toEqual([
+      {
+        source: "linear",
+        key: "UP-51",
+        title: "Add subscription invoices",
+        url: "https://linear.app/up/issue/UP-51",
+        state: "Todo",
+      },
+    ]);
+  });
 });

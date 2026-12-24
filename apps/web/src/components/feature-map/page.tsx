@@ -104,6 +104,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   const editable = detail.capabilities.manage;
   const { map } = snapshot;
   const [discovering, discover] = useState(false);
+  const [discoveryPreset, setDiscoveryPreset] = useState<"default" | "linear-rebuild">("default");
   const [scanningArch, setScanningArch] = useState(false);
   const [editor, setEditor] = useState<{
     request: FormRequest;
@@ -662,6 +663,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
               disabled={busy}
               onClick={() => {
                 setError("");
+                setDiscoveryPreset("default");
                 discover(true);
               }}
             >
@@ -837,10 +839,13 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           snapshot={snapshot}
           busy={busy}
           error={error}
+          linearMapping={linearData?.connected ? linearData.mapping : null}
+          initialFullRescan={discoveryPreset === "linear-rebuild"}
           run={run}
           persist={persist}
           close={() => {
             discover(false);
+            setDiscoveryPreset("default");
             setError("");
           }}
         />
@@ -1972,6 +1977,11 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           onOpenChange={(changeId, featureId) =>
             go({ change: changeId, ...(featureId ? { feature: featureId } : {}) })
           }
+          onRebuildMap={() => {
+            setError("");
+            setDiscoveryPreset("linear-rebuild");
+            discover(true);
+          }}
         />
       )}
       {editor && (

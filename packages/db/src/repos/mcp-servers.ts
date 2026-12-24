@@ -1,4 +1,4 @@
-import { McpServerId } from "@mend/domain";
+import { McpServerId, type ProjectId } from "@mend/domain";
 import {
   MCP_SERVER_LIMITS,
   McpServer,
@@ -14,7 +14,8 @@ import * as Context from "effect/Context";
 
 import { MendDB, type MendDatabase } from "../client.ts";
 import { failTransientStorage, type StorageUnavailable } from "../errors.ts";
-import { mcpServers } from "../schema/workbench.ts";
+import { mcpServers, organizationLinearConnections, projects } from "../schema/workbench.ts";
+import { projectListed } from "./projects.ts";
 
 /** A save breaks a limit; the message says which, and repeats nothing submitted. */
 export class McpServerInvalidError extends Schema.TaggedError<McpServerInvalidError>()(
@@ -100,6 +101,13 @@ export class McpServersRepo extends Context.Service<
     readonly forLaunch: (
       userId: string,
     ) => Effect.Effect<ReadonlyArray<SealedMcpServer>, StorageUnavailable>;
+    /**
+     * Sealed Linear personal API key for the organization owning `projectId`, used to deliver the
+     * organization's `linear` MCP server automatically into sessions; null when not connected.
+     */
+    readonly organizationLinearForProject: (
+      projectId: ProjectId,
+    ) => Effect.Effect<string | null, StorageUnavailable>;
     /** One server as saved, for a change to build on; null when there is none by that name. */
     readonly savedOf: (userId: string, name: McpServerName) => Effect.Effect<SavedMcpServer | null>;
     /** Create the server by name, or replace the one saved under it. */
@@ -141,6 +149,18 @@ export class McpServersRepo extends Context.Service<
             signInResetAt: row.signInResetAt,
           }));
       }, failTransientStorage("McpServersRepo.forLaunch"));
+
+      const organizationLinearForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const [row] = yield* db
+          .select({ sealedToken: organizationLinearConnections.sealedToken })
+          .from(projects)
+          .innerJoin(
+            organizationLinearConnections,
+            eq(organizationLinearConnections.organizationId, projects.organizationId),
+          )
+          .where(and(eq(projects.id, projectId), projectListed));
+        return row?.sealedToken ?? null;
+      }, failTransientStorage("McpServersRepo.organizationLinearForProject"));
 
       const savedOf = Effect.fnUntraced(function* (userId: string, name: McpServerName) {
         const [row] = yield* db
@@ -273,7 +293,16 @@ export class McpServersRepo extends Context.Service<
         return forgotten === undefined ? null : toServer(forgotten);
       });
 
-      return { list, forLaunch, savedOf, save, remove, keepSignIn, forgetSignIn };
+      return {
+        list,
+        forLaunch,
+        organizationLinearForProject,
+        savedOf,
+        save,
+        remove,
+        keepSignIn,
+        forgetSignIn,
+      };
     }),
   );
 }

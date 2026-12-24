@@ -901,18 +901,21 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 ### organization.new-web-linear
 
-- **Map:** Organization → Integrations Linear connection, Project → General Linear team mapping,
-  Feature map live Linear issues, feature attachment, and pre-filled New change
+- **Map:** Organization → Integrations Linear connection, Account → MCP servers organization
+  `linear` server row, Project → General Linear team mapping, Feature map live Linear issues,
+  Linear-aware full map rebuild, feature attachment, and pre-filled New change
 - **Needs:** no session; no turn; web; a Linear personal API key when verifying against a live
   Linear workspace (without one, verify the Not connected states and key validation refusal)
 - **Do:** Open a project's Settings → General and check the Linear section reads Not connected with
   a link to Organization → Integrations. Open Settings → Organization → Integrations, click Connect
   Linear…, submit a key without the `lin_api_` prefix (and an invalid `lin_api_` key) and confirm an
-  inline alert appears with nothing saved. When a real Linear API key is available, connect it, map
+  inline alert appears with nothing saved. When a real Linear API key is available, connect it,
+  check Settings → Account → MCP servers shows the automatic `linear` organization server row, map
   the project to a Linear team (and optional Linear project) in Project → General, open the
-  project's Feature map, open Linear (N), attach an issue to a feature, open Start change… to check
-  the pre-filled title/goal/linked issue, check the Audit log entries, then disconnect Linear in
-  Organization → Integrations.
+  project's Feature map, open Linear (N), verify Rebuild map with Linear… opens Discovery with Full
+  rescan and Linear projects/issues selected, attach an issue to a feature, open Start change… to
+  check the pre-filled title/goal/linked issue, check the Audit log entries, then disconnect Linear
+  in Organization → Integrations.
 - **See:** Not connected state before setup, inline validation refusal on invalid keys, and when
   connected: Connected to <workspace> with no key shown, persisted team mapping, Linear (N) in the
   Feature map with live-enriched issues and pre-filled New change, Audit log entries, and clean

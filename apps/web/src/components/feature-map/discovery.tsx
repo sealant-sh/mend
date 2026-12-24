@@ -6,8 +6,10 @@ import {
   evidenceLines,
   githubFileUrl,
   reviewDiscovery,
+  type DiscoveryLinearContext,
   type FeatureMapSnapshot,
   type FeatureMap,
+  type LinearProjectMapping,
 } from "@mend/domain/workbench";
 import { Button } from "@mend/ui/components/ui/button";
 import { NativeSelect } from "@mend/ui/components/ui/native-select";
@@ -29,18 +31,34 @@ interface Props {
   snapshot: FeatureMapSnapshot;
   busy: boolean;
   error: string;
+  linearMapping?: LinearProjectMapping | null;
+  initialFullRescan?: boolean;
   run: (task: () => Promise<void>) => Promise<boolean>;
   persist: (map: FeatureMap, base: FeatureMapSnapshot) => Promise<FeatureMapSnapshot>;
   close: () => void;
 }
 
-export function Discovery({ detail, viewer, snapshot, busy, error, run, persist, close }: Props) {
+export function Discovery({
+  detail,
+  viewer,
+  snapshot,
+  busy,
+  error,
+  linearMapping = null,
+  initialFullRescan = false,
+  run,
+  persist,
+  close,
+}: Props) {
   const trpc = useTRPC();
   const client = useQueryClient();
   const { project } = detail;
   const { map } = snapshot;
   const scan = map.discovery;
   const [agent, choose] = useState<"codex" | "claude">("codex");
+  const canChooseScope = map.features.length > 0 && Boolean(map.reviewedCommit);
+  const [fullRescan, setFullRescan] = useState(initialFullRescan || !canChooseScope);
+  const [includeLinear, setIncludeLinear] = useState(Boolean(linearMapping));
   const session = detail.sessions.find((s) => s.id === scan?.session);
   const sessionId = session?.id;
   const history = useQuery(
@@ -79,20 +97,59 @@ export function Discovery({ detail, viewer, snapshot, busy, error, run, persist,
         throw new Error(
           "Connect " + request.harness + " in Settings → Agent logins before starting.",
         );
-      await beginDiscovery(snapshot, request, {
-        save: (base, data) => persist(data, base),
-        read: () =>
+      let linear: DiscoveryLinearContext | null = null;
+      if (includeLinear && linearMapping) {
+        const [issuesData, projectsData] = await Promise.all([
           client.fetchQuery(
-            trpc.projects.featureMap.queryOptions({ id: project.id }, { staleTime: 0 }),
+            trpc.linear.projectIssues.queryOptions(
+              { projectId: project.id, includeCompleted: true },
+              { staleTime: 0, retry: false },
+            ),
           ),
-        start: (prompt) =>
-          startSessionNow(
-            request.key,
-            { _tag: "project", projectId: project.id, base: branch, autoLand: false },
-            request.harness,
-            { prompt },
-          ),
-      });
+          client
+            .fetchQuery(
+              trpc.linear.teamProjects.queryOptions(
+                { teamId: linearMapping.teamId },
+                { staleTime: 0, retry: false },
+              ),
+            )
+            .catch(() => ({ projects: [] })),
+        ]);
+        linear = {
+          teamKey: linearMapping.teamKey,
+          teamName: linearMapping.teamName,
+          projectName: linearMapping.linearProjectName,
+          projects: projectsData.projects.map((p) => ({ name: p.name, state: p.state })),
+          issues: issuesData.issues.map((issue) => ({
+            identifier: issue.identifier,
+            title: issue.title,
+            stateName: issue.stateName,
+            stateType: issue.stateType,
+            priorityLabel: issue.priorityLabel,
+            labels: issue.labels,
+            url: issue.url,
+          })),
+        };
+      }
+      await beginDiscovery(
+        snapshot,
+        request,
+        {
+          save: (base, data) => persist(data, base),
+          read: () =>
+            client.fetchQuery(
+              trpc.projects.featureMap.queryOptions({ id: project.id }, { staleTime: 0 }),
+            ),
+          start: (prompt) =>
+            startSessionNow(
+              request.key,
+              { _tag: "project", projectId: project.id, base: branch, autoLand: false },
+              request.harness,
+              { prompt },
+            ),
+        },
+        { fullRescan, linear },
+      );
       await client.invalidateQueries({
         queryKey: trpc.projects.detail.queryKey({ id: project.id }),
       });
@@ -105,11 +162,27 @@ export function Discovery({ detail, viewer, snapshot, busy, error, run, persist,
     });
   }
 
+  const startLabel = busy
+    ? "Starting…"
+    : scan
+      ? "Resume start"
+      : fullRescan && includeLinear && linearMapping
+        ? "Rebuild map with Linear"
+        : fullRescan && canChooseScope
+          ? "Start full rescan"
+          : "Start discovery";
+
   return (
     <Overlay
       open
       title={
-        scan ? "Review discovery" : map.features.length ? "Refresh features" : "Discover features"
+        scan
+          ? "Review discovery"
+          : fullRescan && includeLinear && linearMapping && canChooseScope
+            ? "Rebuild feature map with Linear"
+            : map.features.length
+              ? "Refresh features"
+              : "Discover features"
       }
       size="lg"
       fullHeightOnPhone
@@ -139,7 +212,7 @@ export function Discovery({ detail, viewer, snapshot, busy, error, run, persist,
           </Button>
           {!scan?.session && (!scan || scan.owner === viewer) && (
             <Button disabled={busy} onClick={launch}>
-              {busy ? "Starting…" : scan ? "Resume start" : "Start discovery"}
+              {startLabel}
             </Button>
           )}
         </>
@@ -154,7 +227,7 @@ export function Discovery({ detail, viewer, snapshot, busy, error, run, persist,
         <strong className="wrap-anywhere">
           {project.name} · <code>{branch}</code>
         </strong>
-        {map.reviewedCommit && (
+        {map.reviewedCommit && !fullRescan && (
           <p>
             Compare with the last review at <code>{map.reviewedCommit.slice(0, 10)}</code>.
           </p>
@@ -167,9 +240,81 @@ export function Discovery({ detail, viewer, snapshot, busy, error, run, persist,
             code without editing it. Automatic landing is off.
           </p>
           <p>
-            Review suggested features, updates, archives and links before sharing them with the
-            project. Existing names, workflows and links stay in place.
+            Review suggested features, area updates, Linear links, archives and prerequisites before
+            sharing them with the project. Existing feature names and workflows stay in place.
           </p>
+          {canChooseScope && (
+            <fieldset className="grid gap-2 border-t pt-3">
+              <legend className="text-meta font-medium text-foreground">Scan scope</legend>
+              <div className="flex items-start gap-2.5 text-row">
+                <input
+                  id="discovery-scope-incremental"
+                  type="radio"
+                  name="discovery-scope"
+                  className="mt-1"
+                  checked={!fullRescan}
+                  onChange={() => setFullRescan(false)}
+                />
+                <label htmlFor="discovery-scope-incremental" className="grid gap-0.5">
+                  <strong className="font-medium">Incremental refresh</strong>
+                  <span className="text-meta text-muted-foreground">
+                    Inspect changes since <code>{map.reviewedCommit?.slice(0, 10)}</code> and check
+                    existing entries.
+                  </span>
+                </label>
+              </div>
+              <div className="flex items-start gap-2.5 text-row">
+                <input
+                  id="discovery-scope-full"
+                  type="radio"
+                  name="discovery-scope"
+                  className="mt-1"
+                  checked={fullRescan}
+                  onChange={() => setFullRescan(true)}
+                />
+                <label htmlFor="discovery-scope-full" className="grid gap-0.5">
+                  <strong className="font-medium">Rebuild whole map</strong>
+                  <span className="text-meta text-muted-foreground">
+                    Re-read the whole repository from scratch, reorganize product areas, attach
+                    issues and catch anything missed.
+                  </span>
+                </label>
+              </div>
+            </fieldset>
+          )}
+          {linearMapping ? (
+            <div className="flex items-start gap-2.5 border-t pt-3 text-row">
+              <input
+                id="discovery-include-linear"
+                type="checkbox"
+                className="mt-1"
+                checked={includeLinear}
+                onChange={(e) => setIncludeLinear(e.target.checked)}
+              />
+              <label htmlFor="discovery-include-linear" className="grid gap-0.5">
+                <strong className="font-medium">
+                  Use Linear projects and issues ({linearMapping.teamName} · {linearMapping.teamKey}
+                  {linearMapping.linearProjectName ? ` · ${linearMapping.linearProjectName}` : ""})
+                </strong>
+                <span className="text-meta text-muted-foreground">
+                  Feeds live Linear projects and issues into the prompt and enables read-only lookup
+                  through the organization&apos;s <code>linear</code> MCP server.
+                </span>
+              </label>
+            </div>
+          ) : (
+            <p className="text-meta text-muted-foreground">
+              Map a Linear team in{" "}
+              <Link
+                to="/projects/$projectId/settings/general"
+                params={{ projectId: project.id }}
+                className="underline underline-offset-2"
+              >
+                Project settings → General
+              </Link>{" "}
+              to rebuild the map with Linear projects and issues.
+            </p>
+          )}
           <label htmlFor="discovery-agent" className="grid gap-1">
             Agent
             <NativeSelect
@@ -255,24 +400,36 @@ function Suggestions({
   const [selected, set] = useState<string[]>([]);
   const issue = discoveryIssue(map, rows, selected);
   const additions = rows.filter((r) => r.proposal._tag === "Add").map((r) => r.key);
+  const allKeys = rows.map((r) => r.key);
   return (
     <div className="grid min-w-0 shrink-0 gap-4">
       <p>
         {rows.length
-          ? "Select the changes to share. Links add prerequisites between features. Updates replace the description and code references. Archived features keep their history."
+          ? "Select the changes to share. Links add prerequisites between features. Updates refresh the description, area, code references and linked issues. Archived features keep their history."
           : "No changes to review."}{" "}
         {skipped > 0 && "Skipped " + skipped + " known, dismissed or unavailable entries."}
       </p>
-      {additions.length > 1 && (
-        <Button
-          className="justify-self-start"
-          variant="outline"
-          onClick={() => set([...new Set([...selected, ...additions])])}
-        >
-          Select all additions
-        </Button>
+      {rows.length > 1 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" onClick={() => set(allKeys)}>
+            Select all ({allKeys.length})
+          </Button>
+          {additions.length > 0 && additions.length < allKeys.length && (
+            <Button
+              variant="outline"
+              onClick={() => set([...new Set([...selected, ...additions])])}
+            >
+              Select all additions
+            </Button>
+          )}
+          {selected.length > 0 && (
+            <Button variant="ghost" onClick={() => set([])}>
+              Clear
+            </Button>
+          )}
+        </div>
       )}
-      {rows.map(({ key, proposal: p, title, previous }) => (
+      {rows.map(({ key, proposal: p, title, previous, previousArea, proposedArea }) => (
         <label key={key} className="flex items-start gap-3 border-t py-3 wrap-anywhere">
           <input
             type="checkbox"
@@ -287,6 +444,11 @@ function Suggestions({
               {p._tag} · {title}
             </strong>
             {p._tag !== "Add" && <span>{p.reason}</span>}
+            {p._tag === "Update" && proposedArea !== undefined && proposedArea !== previousArea && (
+              <span className="text-meta text-muted-foreground">
+                Area · {previousArea ?? "Unassigned"} → {proposedArea ?? "Unassigned"}
+              </span>
+            )}
             {p._tag === "Link" && <SourceFiles origin={origin} commit={commit} files={p.files} />}
             {previous && (
               <span className="text-muted-foreground">
@@ -297,6 +459,19 @@ function Suggestions({
             {"evidence" in p && (
               <>
                 <span>{p.description}</span>
+                {p.externalIssues && p.externalIssues.length > 0 && (
+                  <span className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {p.externalIssues.map((ext) => (
+                      <span
+                        key={`${ext.source}:${ext.key}`}
+                        className="rounded border px-1.5 py-0.5 font-mono text-meta text-muted-foreground"
+                      >
+                        {ext.key}
+                        {ext.state ? ` · ${ext.state}` : ""}
+                      </span>
+                    ))}
+                  </span>
+                )}
                 <SourceFiles origin={origin} commit={commit} files={p.evidence.files} />
                 {evidenceLines(p.evidence, false).map((line) => (
                   <span className="text-meta text-muted-foreground" key={line}>

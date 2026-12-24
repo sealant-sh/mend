@@ -38,6 +38,7 @@ import {
   policyMirrorsOf,
   providerHostsFor,
 } from "./access-policy.ts";
+import { LINEAR_MCP_HOST } from "./engine/provisioning/personal-mcp.ts";
 
 /** Session states whose workspace may be running. */
 const LIVE = new Set(["starting", "running", "waiting", "idle"]);
@@ -233,6 +234,10 @@ export class AccessPolicyEnforcement extends Context.Service<
               if (host !== null) hosts.add(host);
             }
           }
+          const orgLinear = yield* mcpServers
+            .organizationLinearForProject(projectId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (orgLinear !== null) hosts.add(LINEAR_MCP_HOST);
           return [...hosts];
         });
 

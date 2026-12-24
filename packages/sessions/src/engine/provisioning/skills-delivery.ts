@@ -302,7 +302,7 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
       const profile =
         saved === null ? null : planPiProfile({ digest: saved.profile.digest, files: saved.files });
       const plan =
-        profile === null || mcpOf === null ? profile : yield* withPersonalPiMcp(profile, mcpOf);
+        profile === null ? profile : yield* withPersonalPiMcp(profile, mcpOf, project.id);
       if (capture === null) {
         const outcomes = yield* materializePiProfile(
           harnessHomePathOf(project.storePath, session.id),
