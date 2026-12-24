@@ -335,20 +335,28 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 ### adopt-project.feature-discovery
 
-- **Map:** Projects → Feature map → Discover features
+- **Map:** Projects → Feature map → Generate feature map
 - **Needs:** web, a disposable project with source code, a connected Codex login
-- **Do:** Start discovery without a setup file. Reopen the map, review the results and apply one
-  addition. Where the source shows a prerequisite, inspect its cited files and accept both endpoints
-  and the link. Follow Requires and Required by. Open the code references. Edit its name. Refresh
-  features and inspect the new session's opening message. Discard the review. Stop both sessions.
-- **See:** No feature appears before acceptance. The selected feature has a file and verification
-  instructions. Only selected links appear on the map. Refresh names the previous commit. The edited
-  name survives. Neither session lands.
+- **Do:** Click **Generate feature map** without a setup file (verify there is no competing **Review
+  suggestions** toolbar button). Launch the scan and confirm the launch dialog closes immediately
+  and a non-blocking progress strip appears above the canvas (no "open session" modal). Wait for the
+  session to stream features and code architecture live onto the canvas via Mend's
+  `feature_map_save`, `feature_map_set_architecture`, and `feature_map_finish` MCP tools. Open a
+  generated feature to confirm its code evidence and architecture tabs (User flows, State machine,
+  Database schema as applicable). Confirm the session's final chat reply is a concise plain-English
+  summary with no raw JSON dump. Test **Undo** on the post-generation banner when a previous map
+  existed, or edit a feature name, then start an **Update from recent changes** run and confirm the
+  new session's opening message names the previous commit. Cancel and stop the scan sessions.
+- **See:** One **Generate feature map** button, live canvas updates with architecture badges, clean
+  summary reply (no raw JSON wall), working **Undo**, and incremental update naming the previous
+  commit. Neither session edits repo files or lands.
 - **Mode:** `agent`
 - **Cap:** 7 min
 - **Box-only:** yes
 - **Areas:** `apps/web/src/components/feature-map/discovery.tsx`,
-  `packages/domain/src/workbench/feature-discovery.ts`
+  `apps/web/src/components/feature-map/canvas.tsx`, `apps/web/src/components/feature-map/page.tsx`,
+  `packages/domain/src/workbench/feature-discovery.ts`,
+  `packages/sessions/src/mend-mcp/feature-map-tools.ts`
 
 ### adopt-project.feature-architecture
 
@@ -912,8 +920,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   inline alert appears with nothing saved. When a real Linear API key is available, connect it,
   check Settings → Account → MCP servers shows the automatic `linear` organization server row, map
   the project to a Linear team (and optional Linear project) in Project → General, open the
-  project's Feature map, open Linear (N), verify Rebuild map with Linear… opens Discovery with Full
-  rescan and Linear projects/issues selected, attach an issue to a feature, open Start change… to
+  project's Feature map, verify **Generate feature map** opens with Linear context pre-selected (and
+  Linear (N) has no duplicate rebuild button), attach an issue to a feature, open Start change… to
   check the pre-filled title/goal/linked issue, check the Audit log entries, then disconnect Linear
   in Organization → Integrations.
 - **See:** Not connected state before setup, inline validation refusal on invalid keys, and when

@@ -5,4 +5,5 @@ export * from "./session-pages.ts";
 export * from "./toolkits.ts";
 export * from "./launch.ts";
 
+export * from "./feature-map-tools.ts";
 export * from "./proof-captures.ts";

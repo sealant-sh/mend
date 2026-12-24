@@ -86,7 +86,20 @@ function EnabledProjectFeatures({ projectId }: { readonly projectId: string }) {
   const snapshot = useSuspenseQuery(
     trpc.projects.featureMap.queryOptions(
       { id: projectId },
-      { refetchInterval: (q) => (q.state.data?.map.changes.some((c) => c.run) ? 2500 : 15000) },
+      {
+        refetchInterval: (q) => {
+          const m = q.state.data?.map;
+          if (!m) return 15000;
+          if (
+            m.discovery ||
+            m.features.some((f) => f.architectureScan) ||
+            m.changes.some((c) => c.run)
+          ) {
+            return 2500;
+          }
+          return 15000;
+        },
+      },
     ),
   ).data;
   return (

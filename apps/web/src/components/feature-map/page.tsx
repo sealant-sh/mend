@@ -52,7 +52,7 @@ import { Canvas, INITIAL_CANVAS_VIEW, type CanvasView } from "./canvas.tsx";
 import { ChangeCheckIn, ChangePrimaryAction } from "./change-checkin.tsx";
 import { ChangeMachinery } from "./change-machinery.tsx";
 import { WalkthroughSideSheet } from "./change-sheets.tsx";
-import { Discovery, SourceFiles } from "./discovery.tsx";
+import { Discovery, GenerationStatusBar, SourceFiles } from "./discovery.tsx";
 import { Editor, type Destination, type FeatureTab, type FormRequest } from "./editor.tsx";
 import { LinearIssuesDialog } from "./linear-issues.tsx";
 import {
@@ -104,7 +104,6 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   const editable = detail.capabilities.manage;
   const { map } = snapshot;
   const [discovering, discover] = useState(false);
-  const [discoveryPreset, setDiscoveryPreset] = useState<"default" | "linear-rebuild">("default");
   const [scanningArch, setScanningArch] = useState(false);
   const [editor, setEditor] = useState<{
     request: FormRequest;
@@ -660,18 +659,13 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           {!inDetail && editable && (
             <Button
               variant="outline"
-              disabled={busy}
+              disabled={busy || Boolean(map.discovery)}
               onClick={() => {
                 setError("");
-                setDiscoveryPreset("default");
                 discover(true);
               }}
             >
-              {map.discovery
-                ? "Review discovery"
-                : map.features.length
-                  ? "Refresh features"
-                  : "Discover features"}
+              {map.discovery ? "Generating…" : "Generate feature map"}
             </Button>
           )}
           {inDetail && current && !inSessionsView && (
@@ -832,7 +826,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           )}
         </div>
       </header>
-      {editable && discovering && (
+      {editable && discovering && !map.discovery && (
         <Discovery
           detail={detail}
           viewer={viewer.userId}
@@ -840,12 +834,10 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           busy={busy}
           error={error}
           linearMapping={linearData?.connected ? linearData.mapping : null}
-          initialFullRescan={discoveryPreset === "linear-rebuild"}
           run={run}
           persist={persist}
           close={() => {
             discover(false);
-            setDiscoveryPreset("default");
             setError("");
           }}
         />
@@ -856,6 +848,19 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
         </p>
       )}
       <div className={cn("flex min-h-0 flex-1 flex-col", inDetail && "hidden")}>
+        <GenerationStatusBar
+          detail={detail}
+          snapshot={snapshot}
+          linearMapping={linearData?.connected ? linearData.mapping : null}
+          editable={editable}
+          busy={busy}
+          run={run}
+          persist={persist}
+          onRetry={() => {
+            setError("");
+            discover(true);
+          }}
+        />
         <Canvas
           map={{
             ...map,
@@ -882,7 +887,6 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           settings={() => edit({ mode: "Manage areas" })}
           create={(area, id) => edit({ mode: "New", area, ...(id ? { feature: id } : {}) })}
           links={() => edit({ mode: "Dependencies", ...(peeked ? { feature: peeked.id } : {}) })}
-          discover={() => edit({ mode: "Review suggestions" })}
           history={() => go({ history: true })}
           move={(f, area, before) => {
             if (!f.archived) move(map.features.find((v) => v.id === f.id) ?? f, area, before);
@@ -1588,7 +1592,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                             />
                           ) : (
                             <span className="text-muted-foreground">
-                              Run Refresh features to map source files.
+                              Run Generate feature map to map source files.
                             </span>
                           )}
                         </dd>
@@ -1977,11 +1981,6 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           onOpenChange={(changeId, featureId) =>
             go({ change: changeId, ...(featureId ? { feature: featureId } : {}) })
           }
-          onRebuildMap={() => {
-            setError("");
-            setDiscoveryPreset("linear-rebuild");
-            discover(true);
-          }}
         />
       )}
       {editor && (

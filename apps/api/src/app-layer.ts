@@ -30,6 +30,7 @@ import {
   MendDB,
   ChangePassesRepo,
   type ProjectsRepo,
+  ProjectSettingsRepo,
   ProjectReposLayer,
   SessionsRepo,
   SessionReposLayer,
@@ -221,6 +222,7 @@ import {
   DEFAULT_LOCAL_TICKET_TTL_MS,
   LocalAttachTickets,
   LocalAttachTicketsPolicy,
+  FeatureMapMcp,
   ProofCaptures,
   CaptureChannel,
   CaptureGitVerifier,
@@ -633,9 +635,13 @@ const MendMcpLayer: Layer.Layer<
   | BlobStore
   | AccessPolicies
   | ConversationTurnsRepo
+  | SessionsRepo
+  | WorktreesRepo
+  | ProjectSettingsRepo
 > = MendMcp.layer.pipe(
   Layer.provide(SessionPagesLayer),
   Layer.provide(ProofCaptures.layer),
+  Layer.provide(FeatureMapMcp.layer),
   Layer.provide(SessionChannelRegistryLayer),
 );
 // A worker-only process builds no `Screens`, and still serves the channel of every session it
@@ -643,9 +649,15 @@ const MendMcpLayer: Layer.Layer<
 const MendMcpWorkerLayer: Layer.Layer<
   MendMcp,
   Config.ConfigError,
-  SessionPagesRepo | ExecutorCallRelay | AccessPolicies
+  | SessionPagesRepo
+  | ExecutorCallRelay
+  | AccessPolicies
+  | SessionsRepo
+  | WorktreesRepo
+  | ProjectSettingsRepo
 > = MendMcp.layerWithoutScreens.pipe(
   Layer.provide(SessionPagesLayer),
+  Layer.provide(FeatureMapMcp.layer),
   Layer.provide(SessionChannelRegistryLayer),
 );
 // The session-workspace authority (identity-keyed port over Store + ProjectsRepo) and the

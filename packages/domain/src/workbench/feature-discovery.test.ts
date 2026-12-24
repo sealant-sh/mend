@@ -3,9 +3,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   applyDiscovery,
+  applyFeatureMapArchitecture,
+  applyFeatureMapFinish,
+  applyFeatureMapSave,
   beginDiscovery,
   discoveryPrompt,
   discoveryReply,
+  restorePreviousFeatureMap,
   reviewDiscovery,
 } from "./feature-discovery.ts";
 import { featureHref } from "./feature-links.ts";
@@ -242,7 +246,7 @@ describe("feature discovery", () => {
       },
       read: async () => current,
       start: async () => {
-        expect(current.map.discovery).toEqual(request);
+        expect(current.map.discovery).toEqual({ ...request, mode: "replace", phase: "mapping" });
         throw new Error("offline");
       },
     };
@@ -256,8 +260,14 @@ describe("feature discovery", () => {
         return { id: scan.session };
       },
     });
-    expect(current.map).toMatchObject({ defaultModel: "custom", discovery: scan, features: [] });
-    await expect(beginDiscovery(current, request, actions)).rejects.toThrow("Discovery changed");
+    expect(current.map).toMatchObject({
+      defaultModel: "custom",
+      discovery: { ...scan, mode: "replace", phase: "mapping" },
+      features: [],
+    });
+    await expect(beginDiscovery(current, request, actions)).rejects.toThrow(
+      "Feature map generation changed",
+    );
   });
 
   it("supports full rescans with Linear projects/issues, area realignment and Linear issue linking", () => {
@@ -293,8 +303,11 @@ describe("feature discovery", () => {
     };
 
     const prompt = discoveryPrompt(base, { fullRescan: true, linear });
-    expect(prompt).toContain("Full rescan requested");
-    expect(prompt).toContain("linear MCP server");
+    expect(prompt).toContain('mode: "replace"');
+    expect(prompt).toContain("feature_map_save");
+    expect(prompt).toContain("feature_map_set_architecture");
+    expect(prompt).toContain("feature_map_finish");
+    expect(prompt).toContain("linear` MCP server");
     expect(prompt).toContain("Checkout v2");
     expect(prompt).toContain("UP-42");
     expect(prompt).not.toContain("git diff --name-status");
@@ -379,5 +392,183 @@ describe("feature discovery", () => {
         state: "Todo",
       },
     ]);
+  });
+
+  it("streams features + architecture live via MCP helpers, preserves referenced rows on replace, and supports 1-click Undo", () => {
+    const oldAreaId = uid();
+    const staleId = uid();
+    const linkedId = uid();
+    const changeId = uid();
+    const preExisting: FeatureMap = {
+      ...emptyFeatureMap,
+      reviewedCommit: "1".repeat(40),
+      areas: [{ id: oldAreaId, name: "Legacy" }],
+      features: [
+        {
+          id: staleId,
+          name: "Stale micro-feature",
+          area: oldAreaId,
+          requires: [],
+          release: "",
+          source: null,
+          preset: "Single session",
+          description: "From old .mend/features.md",
+          updatedAt: 100,
+        },
+        {
+          id: linkedId,
+          name: "Referenced legacy feature",
+          area: oldAreaId,
+          requires: [],
+          release: "",
+          source: null,
+          preset: "Single session",
+          description: "Still linked to a change",
+          updatedAt: 100,
+        },
+      ],
+      changes: [
+        {
+          id: changeId,
+          title: "Fix legacy flow",
+          goal: "Keep working",
+          features: [linkedId],
+          worktree: null,
+          steps: [],
+          attempts: [],
+          updatedAt: 100,
+        },
+      ],
+      discovery: { ...scan, mode: "replace", phase: "mapping" },
+    };
+
+    const saved = applyFeatureMapSave(
+      preExisting,
+      {
+        mode: "replace",
+        features: [
+          {
+            name: "Checkout",
+            area: "Payments",
+            description: "Cart, payment intent, and order confirmation.",
+            evidence: { ...evidence, kind: "ui" },
+          },
+          {
+            name: "Refunds",
+            area: "Payments",
+            description: "Refund settled orders and notify customers.",
+            evidence: { ...evidence, files: ["src/refunds.ts"], kind: "api" },
+            requires: ["Checkout"],
+          },
+        ],
+        links: [{ from: "Checkout", requires: "Refunds" }], // cycle -> ignored
+      },
+      { sessionId: scan.session, commit, uid, now: 200 },
+    );
+
+    expect(Schema.is(FeatureMap)(saved.map)).toBe(true);
+    expect(saved.mappedCount).toBe(2);
+    expect(saved.map.features.find((f) => f.id === staleId)).toBeUndefined();
+    expect(saved.map.features.find((f) => f.id === linkedId)?.archived).toBe(true);
+    const active = saved.map.features.filter((f) => !f.archived);
+    expect(active.map((f) => f.name)).toEqual(["Checkout", "Refunds"]);
+    const checkout = active[0];
+    const refunds = active[1];
+    if (!checkout || !refunds) throw new Error("Missing saved features");
+    expect(refunds.requires).toEqual([checkout.id]);
+    expect(checkout.requires).toEqual([]);
+    expect(saved.map.discovery).toMatchObject({
+      phase: "architecture",
+      mappedCount: 2,
+      archDone: 0,
+      archTotal: 2,
+    });
+    expect(saved.map.previousMap?.features).toHaveLength(2);
+
+    const arch1 = applyFeatureMapArchitecture(
+      saved.map,
+      {
+        feature: "Checkout",
+        flows: [
+          {
+            id: "checkout-flow",
+            title: "Complete checkout",
+            entry: "POST /buy",
+            steps: [
+              {
+                id: "create-order",
+                order: 1,
+                title: "Create order",
+                file: "src/checkout.ts",
+                line: 12,
+                symbol: "buy",
+              },
+            ],
+          },
+        ],
+        stateMachines: [
+          {
+            id: "order-status",
+            title: "Order lifecycle",
+            resourceField: "orders.status",
+            sourceFile: "src/checkout.ts",
+            states: [{ id: "pending", label: "Pending" }],
+            transitions: [
+              {
+                from: "pending",
+                to: "pending",
+                trigger: "retry",
+                file: "src/checkout.ts",
+                line: 20,
+                symbol: "retryOrder",
+              },
+            ],
+          },
+        ],
+        schema: {
+          schemaFile: "src/schema.sql",
+          tables: [
+            {
+              name: "orders",
+              columns: [{ name: "id", type: "uuid", pk: true }],
+              indexes: [],
+            },
+          ],
+          queries: [],
+        },
+      },
+      { sessionId: scan.session, commit, now: 210 },
+    );
+    expect(Schema.is(FeatureMap)(arch1.map)).toBe(true);
+    expect(arch1.featureName).toBe("Checkout");
+    expect(arch1.map.discovery).toMatchObject({ archDone: 1, archTotal: 2 });
+    const mappedCheckout = arch1.map.features.find((f) => f.id === checkout.id);
+    expect(mappedCheckout?.architecture?.flows).toHaveLength(1);
+    expect(mappedCheckout?.architecture?.stateMachines).toHaveLength(1);
+    expect(mappedCheckout?.architecture?.schema?.tables).toHaveLength(1);
+
+    // Calling architecture twice for the same feature does not double-count archDone
+    const arch1Repeat = applyFeatureMapArchitecture(
+      arch1.map,
+      {
+        feature: checkout.id,
+        ...(mappedCheckout?.architecture?.flows
+          ? { flows: mappedCheckout.architecture.flows }
+          : {}),
+      },
+      { sessionId: scan.session, commit, now: 215 },
+    );
+    expect(arch1Repeat.map.discovery).toMatchObject({ archDone: 1, archTotal: 2 });
+
+    const finished = applyFeatureMapFinish(arch1Repeat.map);
+    expect(Schema.is(FeatureMap)(finished)).toBe(true);
+    expect(finished.discovery).toBeNull();
+    expect(finished.reviewedCommit).toBe(commit);
+
+    const undone = restorePreviousFeatureMap(finished);
+    expect(Schema.is(FeatureMap)(undone)).toBe(true);
+    expect(undone.features.map((f) => f.id)).toEqual([staleId, linkedId]);
+    expect(undone.reviewedCommit).toBe("1".repeat(40));
+    expect(undone.previousMap).toBeNull();
   });
 });
