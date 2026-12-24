@@ -137,25 +137,40 @@ export function Discovery({
           })),
         };
       }
-      await beginDiscovery(
-        snapshot,
-        request,
-        {
-          save: (base, data) => persist(data, base),
-          read: () =>
-            client.fetchQuery(
-              trpc.projects.featureMap.queryOptions({ id: project.id }, { staleTime: 0 }),
-            ),
-          start: (prompt) =>
-            startSessionNow(
-              request.key,
-              { _tag: "project", projectId: project.id, base: branch, autoLand: false },
-              request.harness,
-              { prompt },
-            ),
-        },
-        { mode, linear },
-      );
+      const readLatestMap = () =>
+        client.fetchQuery(
+          trpc.projects.featureMap.queryOptions({ id: project.id }, { staleTime: 0 }),
+        );
+      try {
+        await beginDiscovery(
+          snapshot,
+          request,
+          {
+            save: (base, data) => persist(data, base),
+            read: readLatestMap,
+            start: (prompt) =>
+              startSessionNow(
+                request.key,
+                { _tag: "project", projectId: project.id, base: branch, autoLand: false },
+                request.harness,
+                { prompt },
+              ),
+          },
+          { mode, linear },
+        );
+      } catch (err) {
+        // Release an unattached reservation (e.g. nonexistent branch) so the user can fix the
+        // branch name and retry inside the dialog without getting stuck on a stale lock.
+        try {
+          const latest = await readLatestMap();
+          if (latest.map.discovery?.key === request.key && latest.map.discovery.session === null) {
+            await persist(applyFeatureMapFinish(latest.map), latest);
+          }
+        } catch {
+          // Best-effort cleanup; surface the original launch error below.
+        }
+        throw err;
+      }
       await Promise.all([
         client.invalidateQueries({ queryKey: trpc.projects.detail.queryKey({ id: project.id }) }),
         client.invalidateQueries({
