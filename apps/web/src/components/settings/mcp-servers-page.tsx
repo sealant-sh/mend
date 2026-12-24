@@ -21,7 +21,8 @@ import { Spinner } from "@mend/ui/components/ui/spinner";
 import { Switch } from "@mend/ui/components/ui/switch";
 import { toast } from "@mend/ui/components/ui/toast";
 import { cn } from "@mend/ui/lib/utils";
-import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { EllipsisIcon, LogOutIcon, PencilIcon, PlugIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 
@@ -36,6 +37,7 @@ import { SheetHandle, SheetItem } from "../sheet-item.tsx";
 import { ExecutorServicesSection } from "./executor-services.tsx";
 import { McpServerDialog } from "./mcp-server-dialog.tsx";
 import { SettingRow, SettingSection } from "./setting-row.tsx";
+import { settingsLink } from "./settings-links.tsx";
 import { SettingsPage } from "./settings-page.tsx";
 
 /** What a dialog on this page is open for, if any. */
@@ -55,6 +57,9 @@ export function McpServersPage() {
   const trpc = useTRPC();
   const phone = usePhone();
   const { servers, limits } = useSuspenseQuery(trpc.mcpServers.list.queryOptions()).data;
+  const personalLinearOverride = servers.some(
+    (s) => s.enabled && s.name.toLowerCase() === "linear",
+  );
   const [open, setOpen] = useState<Open | null>(null);
   const full = servers.length >= limits.servers;
   const add = (
@@ -114,6 +119,10 @@ export function McpServersPage() {
         ) : null}
         {phone && servers.length > 0 ? <div className="mt-4 px-4">{add}</div> : null}
       </SettingSection>
+      <OrganizationLinearServerSection
+        personalLinearOverride={personalLinearOverride}
+        phone={phone}
+      />
       <ExecutorServicesSection />
       <McpServerDialog
         open={open?.kind === "add" || open?.kind === "edit"}
@@ -124,6 +133,96 @@ export function McpServersPage() {
       <RemoveServer server={open?.kind === "remove" ? open.server : null} onClose={close} />
       <ForgetSignIn server={open?.kind === "forget" ? open.server : null} onClose={close} />
     </SettingsPage>
+  );
+}
+
+function OrganizationLinearServerSection({
+  personalLinearOverride,
+  phone,
+}: {
+  readonly personalLinearOverride: boolean;
+  readonly phone: boolean;
+}) {
+  const trpc = useTRPC();
+  const linearStatus = useQuery({
+    ...trpc.linear.orgStatus.queryOptions(),
+    retry: false,
+  });
+
+  if (linearStatus.isPending) {
+    return (
+      <SettingSection
+        title="Organization servers"
+        description="Checking organization integrations…"
+      >
+        <div role="status" className="flex items-center gap-2 py-3 text-row text-muted-foreground">
+          <Spinner aria-hidden />
+          <span>Checking organization Linear integration…</span>
+        </div>
+      </SettingSection>
+    );
+  }
+  if (linearStatus.isError) {
+    return (
+      <SettingSection
+        title="Organization servers"
+        description="Provided automatically by your organization's connected integrations."
+      >
+        <SettingRow
+          label="linear"
+          description={failureWords(
+            linearStatus.error,
+            "Mend couldn't check the organization's Linear integration.",
+          )}
+          control={
+            <Button
+              type="button"
+              variant="outline"
+              size={phone ? "touch" : "default"}
+              onClick={() => void linearStatus.refetch()}
+            >
+              Try again
+            </Button>
+          }
+        />
+      </SettingSection>
+    );
+  }
+  if (!linearStatus.data.connected) return null;
+
+  const workspace = linearStatus.data.workspaceName;
+  return (
+    <SettingSection
+      title="Organization servers"
+      description="Provided automatically by your organization's connected integrations. A personal server with the same name takes precedence."
+    >
+      <SettingRow
+        label="linear"
+        description={
+          <span className="break-words">
+            https://mcp.linear.app/mcp · {workspace ? `Linear (${workspace})` : "Linear"} ·
+            Authorization from organization API key.{" "}
+            {personalLinearOverride
+              ? "Overridden by your personal linear server above."
+              : "Active in new Claude, Codex and pi sessions."}
+          </span>
+        }
+        control={
+          <Link
+            {...settingsLink("o-integrations")}
+            className={cn(
+              buttonVariants({
+                variant: "outline",
+                size: phone ? "touch" : "default",
+              }),
+              "text-foreground",
+            )}
+          >
+            Manage…
+          </Link>
+        }
+      />
+    </SettingSection>
   );
 }
 

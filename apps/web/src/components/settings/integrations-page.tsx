@@ -1385,7 +1385,7 @@ function LinearSection({ owner }: { readonly owner: boolean }) {
           name="Linear"
           line={
             owner
-              ? "Not connected. Connect a Linear API key so projects can pull live Linear issues into the Feature Map and start changes from tickets."
+              ? "Not connected. Connect a Linear API key to give every session the linear MCP server, pull live issues into the Feature Map, and start changes from tickets."
               : `${organizationName} hasn't connected Linear. An owner connects it here.`
           }
           control={
@@ -1410,8 +1410,8 @@ function LinearSection({ owner }: { readonly owner: boolean }) {
         name="Linear"
         line={
           workspace
-            ? `Connected to ${workspace}. Choose a Linear team inside each project's General settings to pull issues into its Feature Map.`
-            : "Connected. Choose a Linear team inside each project's General settings to pull issues into its Feature Map."
+            ? `Connected to ${workspace}. The linear MCP server is active in new Claude, Codex and pi sessions. Choose a Linear team inside each project's General settings to sync issues into its Feature Map.`
+            : "Connected. The linear MCP server is active in new Claude, Codex and pi sessions. Choose a Linear team inside each project's General settings to sync issues into its Feature Map."
         }
         note={
           <>

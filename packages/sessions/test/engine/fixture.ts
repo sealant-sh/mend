@@ -1634,9 +1634,12 @@ export const secretFilesLayerOf = (
 export const mcpServersLayerOf = (
   forLaunch: McpServersRepo["Service"]["forLaunch"] = () => Effect.succeed([]),
   keepSignIn: McpServersRepo["Service"]["keepSignIn"] = () => Effect.die("not in test"),
+  organizationLinearForProject: McpServersRepo["Service"]["organizationLinearForProject"] = () =>
+    Effect.succeed(null),
 ): Layer.Layer<McpServersRepo> =>
   Layer.succeed(McpServersRepo, {
     forLaunch,
+    organizationLinearForProject,
     // A Restricted launch reads the person's servers for the hosts it allows them.
     list: () => Effect.succeed([]),
     savedOf: (userId, name) =>

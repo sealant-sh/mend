@@ -29,6 +29,7 @@ const GITHUB_TOKEN = "ghp_0123456789abcdefSECRETvalue";
 const FIGMA_HEADER = "Bearer figma_0123456789SECRETheader";
 const TAVILY_KEY = "tvly-FAKEKEY-0123456789";
 const TAVILY_URL = `https://mcp.tavily.com/mcp/?tavilyApiKey=${TAVILY_KEY}`;
+const LINEAR_API_KEY = "lin_api_0123456789abcdefLINEARsecret";
 
 const sealed = (
   name: string,
@@ -85,6 +86,7 @@ const launch = async (input: {
   readonly protocol: boolean;
   readonly onceShared?: boolean;
   readonly servers?: ReadonlyArray<SealedMcpServer>;
+  readonly orgLinearToken?: string | null;
 }): Promise<Launched> => {
   const spawned: Array<ReadonlyArray<string>> = [];
   const execs: Array<ReadonlyArray<string>> = [];
@@ -124,8 +126,16 @@ const launch = async (input: {
     {
       captured: makeMemoryCaptureStore(),
       tokenEvents,
-      mcpServersLayer: mcpServersLayerOf((accountId) =>
-        Effect.succeed(accountId === "user-fixture" ? (input.servers ?? OWNERS_SERVERS) : []),
+      mcpServersLayer: mcpServersLayerOf(
+        (accountId) =>
+          Effect.succeed(accountId === "user-fixture" ? (input.servers ?? OWNERS_SERVERS) : []),
+        undefined,
+        () =>
+          Effect.succeed(
+            input.orgLinearToken === undefined || input.orgLinearToken === null
+              ? null
+              : `sealed:${input.orgLinearToken}`,
+          ),
       ),
       protocolHostLayer: recordingProtocolHostLayer([], []),
       sealantLayer: lifecycleLayer(created, {
@@ -161,7 +171,7 @@ const noValueReachesThePlatform = (launched: Launched) => {
     ...launched.spawned.map((argv) => argv.join("\u0000")),
     ...launched.created.map((options) => JSON.stringify(options)),
   ].join("\n");
-  for (const secret of [GITHUB_TOKEN, FIGMA_HEADER, TAVILY_KEY]) {
+  for (const secret of [GITHUB_TOKEN, FIGMA_HEADER, TAVILY_KEY, LINEAR_API_KEY]) {
     for (const form of secretForms(new TextEncoder().encode(secret))) {
       expect(everything).not.toContain(form);
     }
@@ -288,5 +298,93 @@ describe("a person's own MCP servers in an executor that shares one home (docs/a
   it("still gives them to a once-shared terminal: typing in the owner's terminal is 7a's exception", async () => {
     const launched = await launch({ harness: "claude", protocol: false, onceShared: true });
     expect(agentArgv(launched, "claude")).toContain("--mcp-config=/run/mend/mcp/claude.json");
+  }, 30_000);
+
+  it("delivers the organization's Linear MCP server to Claude and Codex without exposing the key on argv", async () => {
+    const claudeLaunch = await launch({
+      harness: "claude",
+      protocol: true,
+      servers: [],
+      orgLinearToken: LINEAR_API_KEY,
+    });
+    expect(agentArgv(claudeLaunch, "claude")).toContain("--mcp-config=/run/mend/mcp/claude.json");
+    expect(JSON.parse(claudeLaunch.written.get("/run/mend/mcp/claude.json") ?? "")).toEqual({
+      mcpServers: {
+        linear: {
+          type: "http",
+          url: "https://mcp.linear.app/mcp",
+          headers: { Authorization: `Bearer ${LINEAR_API_KEY}` },
+        },
+      },
+    });
+    expect(summaryOf(claudeLaunch)).toContain("MCP servers · linear");
+    noValueReachesThePlatform(claudeLaunch);
+
+    const codexLaunch = await launch({
+      harness: "codex",
+      protocol: true,
+      servers: [],
+      orgLinearToken: LINEAR_API_KEY,
+    });
+    const codexArgv = agentArgv(codexLaunch, "codex");
+    expect(
+      codexArgv.some(
+        (arg) => arg.includes("mcp_servers.linear=") && arg.includes("https://mcp.linear.app/mcp"),
+      ),
+    ).toBe(true);
+    expect(
+      JSON.parse(codexLaunch.written.get("/run/mend/mcp/codex/linear.headers.json") ?? ""),
+    ).toEqual({
+      Authorization: `Bearer ${LINEAR_API_KEY}`,
+    });
+    expect(summaryOf(codexLaunch)).toContain("MCP servers · linear");
+    noValueReachesThePlatform(codexLaunch);
+  }, 60_000);
+
+  it("lets a person's own linear MCP server override the organization's Linear connection", async () => {
+    const personalLinear = sealed(
+      "linear",
+      { _tag: "http", url: McpServerUrl.make("https://mcp.linear.app/mcp/readonly") },
+      { Authorization: "Bearer lin_api_personal_override" },
+    );
+    const launched = await launch({
+      harness: "claude",
+      protocol: true,
+      servers: [personalLinear],
+      orgLinearToken: LINEAR_API_KEY,
+    });
+    expect(JSON.parse(launched.written.get("/run/mend/mcp/claude.json") ?? "")).toEqual({
+      mcpServers: {
+        linear: {
+          type: "http",
+          url: "https://mcp.linear.app/mcp/readonly",
+          headers: { Authorization: "Bearer lin_api_personal_override" },
+        },
+      },
+    });
+  }, 30_000);
+
+  it("still delivers the organization's Linear MCP server in a once-shared conversation while withholding personal servers", async () => {
+    const launched = await launch({
+      harness: "claude",
+      protocol: true,
+      onceShared: true,
+      orgLinearToken: LINEAR_API_KEY,
+    });
+    expect(agentArgv(launched, "claude")).toContain("--mcp-config=/run/mend/mcp/claude.json");
+    expect(JSON.parse(launched.written.get("/run/mend/mcp/claude.json") ?? "")).toEqual({
+      mcpServers: {
+        linear: {
+          type: "http",
+          url: "https://mcp.linear.app/mcp",
+          headers: { Authorization: `Bearer ${LINEAR_API_KEY}` },
+        },
+      },
+    });
+    expect(summaryOf(launched)).toContain("MCP servers · linear");
+    expect(summaryOf(launched)).toContain(
+      "MCP servers not delivered: this workspace shares one home, and the session is under shared control",
+    );
+    noValueReachesThePlatform(launched);
   }, 30_000);
 });
