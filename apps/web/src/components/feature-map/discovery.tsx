@@ -8,6 +8,14 @@ import {
   type FeatureMapSnapshot,
   type LinearProjectMapping,
 } from "@mend/domain/workbench";
+import {
+  Autocomplete,
+  AutocompleteContent,
+  AutocompleteEmpty,
+  AutocompleteInput,
+  AutocompleteItem,
+  AutocompleteList,
+} from "@mend/ui/components/ui/autocomplete";
 import { Button } from "@mend/ui/components/ui/button";
 import { NativeSelect } from "@mend/ui/components/ui/native-select";
 import { Spinner } from "@mend/ui/components/ui/spinner";
@@ -67,7 +75,16 @@ export function Discovery({
   );
   const [includeLinear, setIncludeLinear] = useState(Boolean(linearMapping));
   const [agent, choose] = useState<"codex" | "claude">("codex");
-  const branch = project.defaultBranch;
+  const [branchInput, setBranchInput] = useState(project.defaultBranch);
+  const branchesQuery = useQuery({
+    ...trpc.projects.branches.queryOptions({ id: project.id }),
+    retry: false,
+  });
+  const branchNames =
+    branchesQuery.isPending || branchesQuery.isError
+      ? [project.defaultBranch]
+      : branchesQuery.data.map((item) => item.name);
+  const branch = branchInput.trim() || project.defaultBranch;
 
   function launch() {
     void run(async () => {
@@ -120,25 +137,40 @@ export function Discovery({
           })),
         };
       }
-      await beginDiscovery(
-        snapshot,
-        request,
-        {
-          save: (base, data) => persist(data, base),
-          read: () =>
-            client.fetchQuery(
-              trpc.projects.featureMap.queryOptions({ id: project.id }, { staleTime: 0 }),
-            ),
-          start: (prompt) =>
-            startSessionNow(
-              request.key,
-              { _tag: "project", projectId: project.id, base: branch, autoLand: false },
-              request.harness,
-              { prompt },
-            ),
-        },
-        { mode, linear },
-      );
+      const readLatestMap = () =>
+        client.fetchQuery(
+          trpc.projects.featureMap.queryOptions({ id: project.id }, { staleTime: 0 }),
+        );
+      try {
+        await beginDiscovery(
+          snapshot,
+          request,
+          {
+            save: (base, data) => persist(data, base),
+            read: readLatestMap,
+            start: (prompt) =>
+              startSessionNow(
+                request.key,
+                { _tag: "project", projectId: project.id, base: branch, autoLand: false },
+                request.harness,
+                { prompt },
+              ),
+          },
+          { mode, linear },
+        );
+      } catch (err) {
+        // Release an unattached reservation (e.g. nonexistent branch) so the user can fix the
+        // branch name and retry inside the dialog without getting stuck on a stale lock.
+        try {
+          const latest = await readLatestMap();
+          if (latest.map.discovery?.key === request.key && latest.map.discovery.session === null) {
+            await persist(applyFeatureMapFinish(latest.map), latest);
+          }
+        } catch {
+          // Best-effort cleanup; surface the original launch error below.
+        }
+        throw err;
+      }
       await Promise.all([
         client.invalidateQueries({ queryKey: trpc.projects.detail.queryKey({ id: project.id }) }),
         client.invalidateQueries({
@@ -251,17 +283,49 @@ export function Discovery({
           .
         </p>
       )}
-      <label htmlFor="discovery-agent" className="grid gap-1 border-t pt-3 text-meta font-medium">
-        Agent
-        <NativeSelect
-          id="discovery-agent"
-          value={agent}
-          onChange={(e) => choose(e.target.value === "claude" ? "claude" : "codex")}
-        >
-          <option value="codex">Codex</option>
-          <option value="claude">Claude</option>
-        </NativeSelect>
-      </label>
+      <div className="grid gap-3 border-t pt-3 sm:grid-cols-2">
+        <div className="grid gap-1">
+          <label htmlFor="discovery-branch" className="text-meta font-medium">
+            Branch
+          </label>
+          <Autocomplete items={branchNames} value={branchInput} onValueChange={setBranchInput}>
+            <AutocompleteInput
+              id="discovery-branch"
+              placeholder={project.defaultBranch}
+              disabled={busy}
+              className="w-full font-mono"
+            />
+            <AutocompleteContent>
+              <AutocompleteEmpty>
+                {branchesQuery.isPending
+                  ? "Reading branches…"
+                  : branchesQuery.isError
+                    ? "Branches didn't load. Mend tries what you typed."
+                    : "No branch matches. Mend tries what you typed."}
+              </AutocompleteEmpty>
+              <AutocompleteList>
+                {(item: string) => (
+                  <AutocompleteItem key={item} value={item} className="font-mono">
+                    {item}
+                  </AutocompleteItem>
+                )}
+              </AutocompleteList>
+            </AutocompleteContent>
+          </Autocomplete>
+        </div>
+        <label htmlFor="discovery-agent" className="grid gap-1 text-meta font-medium">
+          Agent
+          <NativeSelect
+            id="discovery-agent"
+            value={agent}
+            disabled={busy}
+            onChange={(e) => choose(e.target.value === "claude" ? "claude" : "codex")}
+          >
+            <option value="codex">Codex</option>
+            <option value="claude">Claude</option>
+          </NativeSelect>
+        </label>
+      </div>
     </Overlay>
   );
 }
@@ -369,7 +433,7 @@ export function GenerationStatusBar({
               <Spinner aria-hidden className="size-3.5" />
               {scan.phase === "architecture"
                 ? `Tracing user flows, state machines & DB schemas (${archDone}/${archTotal})…`
-                : `Generating feature map · Reading ${project.name}${linearMapping ? ` and Linear (${linearMapping.teamName})` : ""}…`}
+                : `Generating feature map · Reading ${project.name} (${scan.branch})${linearMapping ? ` and Linear (${linearMapping.teamName})` : ""}…`}
             </span>
             {scan.phase === "architecture" && archTotal > 0 && (
               <div aria-hidden className="h-1.5 w-32 overflow-hidden rounded-full bg-muted">

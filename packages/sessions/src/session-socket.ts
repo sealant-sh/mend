@@ -676,11 +676,19 @@ const mcp = () => {
 
   const post = (message, extra, fresh, call) =>
     new Promise((resolve, reject) => {
+      const metaVersion =
+        isObject(message) &&
+        isObject(message.params) &&
+        isObject(message.params._meta) &&
+        typeof message.params._meta["io.modelcontextprotocol/protocolVersion"] === "string"
+          ? message.params._meta["io.modelcontextprotocol/protocolVersion"]
+          : null;
+      const versionHeader = metaVersion ?? (fresh ? null : protocolVersion);
       const headers = Object.assign(
         { "content-type": "application/json", accept: "application/json, text/event-stream" },
         PROCESS_HEADERS,
         fresh || mcpSession === null ? {} : { "mcp-session-id": mcpSession },
-        fresh || protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion },
+        versionHeader === null ? {} : { "mcp-protocol-version": versionHeader },
         extra,
       );
       const options = transportOptions("POST", ROUTE, headers);
@@ -801,10 +809,12 @@ const mcp = () => {
       let answer;
       if (opening) {
         initialize = message;
-        const answered = send(message, {}, true, call);
+        const answered = send(message, {}, true, call).then((res) => {
+          if (res.status === 200) adopt(res);
+          return res;
+        });
         initialized = answered.then(() => {}, () => {});
         answer = await answered;
-        if (answer.status === 200) adopt(answer);
       } else {
         await initialized;
         const used = mcpSession;
