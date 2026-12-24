@@ -404,9 +404,12 @@ describe.skipIf(postgres.skip)("Mend's MCP server over the session channel", () 
           ...["skills", "search", "describe", "call", "execute", "resume"].map((name) => ({
             name: `executor_${name}`,
           })),
+          { name: "feature_map_save" },
+          { name: "feature_map_set_architecture" },
+          { name: "feature_map_finish" },
         ],
       });
-      expect(decodeAny(list.body).result).toMatchObject({ tools: { length: 14 } });
+      expect(decodeAny(list.body).result).toMatchObject({ tools: { length: 17 } });
 
       const published = resultOf(await client.render(PAGE, "call-1"));
       expect(published.isError).toBe(false);
