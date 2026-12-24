@@ -11,14 +11,17 @@ import { createFirstAccount } from "./server-account.ts";
 const { json, startFakeMend } = mainTestFixtures();
 
 describe("first-account setup using existing registration, device and recovery routes", () => {
-  it("creates an account without a supplied password, saves a device sign-in, and returns only the web link", async () => {
+  it("creates an account without a supplied password, sends Origin, saves a device sign-in, and returns only the web link", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "mend-first-account-"));
     const calls: Array<string> = [];
+    const origins: Array<string | undefined> = [];
     let generatedPassword = "";
     const fake = await startFakeMend((request, response) => {
       calls.push(`${request.method} ${request.url}`);
+      if (request.method === "POST") origins.push(request.headers.origin);
       if (request.url === "/api/instance") return json(response, { users: "none" });
       if (request.url === "/api/auth/sign-up/email") {
+        expect(request.headers.origin).toBe("http://localhost:3105");
         let body = "";
         request.on("data", (chunk: Buffer) => {
           body += chunk.toString();
@@ -44,6 +47,7 @@ describe("first-account setup using existing registration, device and recovery r
     try {
       const receipt = await createFirstAccount({
         url: fake.url,
+        origin: "http://localhost:3105",
         email: "mira@example.invalid",
         name: "Mira",
         configDir: home,
@@ -51,10 +55,16 @@ describe("first-account setup using existing registration, device and recovery r
       });
       expect(receipt).toMatchObject({
         signedIn: true,
+        passwordSet: false,
         account: { id: "mira" },
         organization: { id: "org" },
         webSetupUrl: `${fake.url}/reset#one-time-link`,
       });
+      expect(origins).toEqual([
+        "http://localhost:3105",
+        "http://localhost:3105",
+        "http://localhost:3105",
+      ]);
       expect(generatedPassword.length).toBeGreaterThan(32);
       const config = path.join(home, "cli.json");
       expect(JSON.parse(fs.readFileSync(config, "utf8"))).toMatchObject({
@@ -75,6 +85,63 @@ describe("first-account setup using existing registration, device and recovery r
         "GET /api/organization",
         "POST /api/me/devices",
         "POST /api/operator/password-resets",
+      ]);
+    } finally {
+      await fake.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("creates an account with an operator-chosen password without minting a reset link", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "mend-first-account-pw-"));
+    const calls: Array<string> = [];
+    let receivedPassword = "";
+    const fake = await startFakeMend((request, response) => {
+      calls.push(`${request.method} ${request.url}`);
+      if (request.url === "/api/instance") return json(response, { users: "none" });
+      if (request.url === "/api/auth/sign-up/email") {
+        expect(request.headers.origin).toBe(fake.url);
+        let body = "";
+        request.on("data", (chunk: Buffer) => {
+          body += chunk.toString();
+        });
+        request.on("end", () => {
+          const value = JSON.parse(body);
+          receivedPassword = value.password;
+          json(response, {
+            token: "private-session",
+            user: { id: "mira", email: "mira@example.invalid", name: "Mira" },
+          });
+        });
+        return;
+      }
+      if (request.url === "/api/organization")
+        return json(response, { organization: { id: "org", name: "Mira" } });
+      if (request.url === "/api/me/devices")
+        return json(response, { token: "private-device", device: { id: "device" } });
+      throw new Error(`unexpected ${request.url}`);
+    });
+    try {
+      const receipt = await createFirstAccount({
+        url: fake.url,
+        email: "mira@example.invalid",
+        name: "Mira",
+        password: "chosen-operator-password-123",
+        configDir: home,
+        timeoutMs: 5000,
+      });
+      expect(receipt).toEqual({
+        account: { id: "mira", email: "mira@example.invalid", name: "Mira" },
+        organization: { id: "org", name: "Mira" },
+        signedIn: true,
+        passwordSet: true,
+      });
+      expect(receivedPassword).toBe("chosen-operator-password-123");
+      expect(calls).toEqual([
+        "GET /api/instance",
+        "POST /api/auth/sign-up/email",
+        "GET /api/organization",
+        "POST /api/me/devices",
       ]);
     } finally {
       await fake.close();

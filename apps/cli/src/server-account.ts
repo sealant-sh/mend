@@ -8,8 +8,10 @@ import { loginIdentity, type AccountReceipt } from "./login-json.ts";
 
 export interface FirstAccountReceipt extends AccountReceipt {
   readonly signedIn: true;
-  readonly webSetupUrl: string;
-  readonly expiresAt: string;
+  /** True when the operator chose a password during setup; false when a reset link was minted. */
+  readonly passwordSet?: boolean;
+  readonly webSetupUrl?: string;
+  readonly expiresAt?: string;
 }
 
 const object = (value: unknown): Record<string, unknown> => {
@@ -24,12 +26,17 @@ const text = (value: unknown): string => {
 
 export const createFirstAccount = async (input: {
   readonly url: string;
+  /** Origin header matching Mend's trusted APP_URL (defaults to `url`'s origin). */
+  readonly origin?: string;
   readonly email: string;
   readonly name: string;
+  /** Operator-chosen password. When omitted, a random password is generated and a reset link is minted. */
+  readonly password?: string;
   readonly configDir: string;
   readonly timeoutMs: number;
 }): Promise<FirstAccountReceipt | null> => {
   const signal = AbortSignal.timeout(input.timeoutMs);
+  const requestOrigin = input.origin ?? new URL(input.url).origin;
   const instance = await fetch(`${input.url}/api/instance`, { signal });
   if (!instance.ok) throw await responseRefusal(instance, "GET /instance");
   if (object(await instance.json())["users"] !== "none") return null;
@@ -39,6 +46,7 @@ export const createFirstAccount = async (input: {
       signal,
       headers: {
         "content-type": "application/json",
+        origin: requestOrigin,
         ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
       },
       body: JSON.stringify(body),
@@ -46,11 +54,11 @@ export const createFirstAccount = async (input: {
     if (!response.ok) throw await responseRefusal(response, `POST ${route}`);
     return object(await response.json());
   };
-  // The password is never returned, logged or persisted. The person sets theirs through recovery.
+  // The password is never returned, logged or persisted.
   const registered = await post("/auth/sign-up/email", {
     email: input.email,
     name: input.name,
-    password: randomBytes(48).toString("base64url"),
+    password: input.password ?? randomBytes(48).toString("base64url"),
   });
   const session = text(registered["token"]);
   const user = object(registered["user"]);
@@ -67,6 +75,14 @@ export const createFirstAccount = async (input: {
     { mode: 0o600 },
   );
   fs.chmodSync(configPath, 0o600);
+  if (input.password !== undefined) {
+    return {
+      account,
+      organization,
+      signedIn: true,
+      passwordSet: true,
+    };
+  }
   const reset = await post("/operator/password-resets", { email: input.email }, token);
   const resetPath = text(reset["path"]);
   if (!resetPath.startsWith("/reset#")) throw new Error("Invalid recovery path");
@@ -74,6 +90,7 @@ export const createFirstAccount = async (input: {
     account,
     organization,
     signedIn: true,
+    passwordSet: false,
     webSetupUrl: `${input.url}${resetPath}`,
     expiresAt: text(reset["expiresAt"]),
   };

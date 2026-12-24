@@ -654,6 +654,7 @@ jobs:
       fail-fast: false
       matrix:
         area:
+          - server-setup
           - standby-discard
           - turn-dispatch
     runs-on:
@@ -752,7 +753,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci-images.mjs postgres
       - run: pnpm install --frozen-lockfile
-      # As in ci.yml: the apt wrapper runs as root so its timeout can stop apt-get (SLNT-1094).
       - name: Install Chromium's and Firefox's system packages for the preview browsers
         run:
           sudo scripts/ci-bounded.sh "Chromium's and Firefox's system packages (apt-get)" 4 3 --

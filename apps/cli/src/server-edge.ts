@@ -128,9 +128,9 @@ export interface ServerPosture {
 /**
  * Live previews (docs/adr/0017).
  *
- * - `domain`: the edge serves each preview at `https://<label>.<domain>`. A wildcard certificate
- *   needs ACME DNS-01, which the packaged Caddy image cannot do, so the operator supplies one
- *   issued elsewhere.
+ * - `domain`: the edge serves each preview at `https://<label>.<domain>`. By default Caddy obtains
+ *   each preview's certificate automatically using on-demand TLS gated by Mend's `/__mend/tls-ask`
+ *   endpoint. Operators may also supply a wildcard certificate (`certificate` and `key`).
  * - `external`: the operator's HTTPS proxy serves the wildcard and holds the key.
  * - `tailnet` (decision 6): `tailscale serve` on this machine serves each preview at
  *   `https://<hostname>:<port>`, one port each from `ports`, under one Tailscale Service. No edge,
@@ -148,8 +148,9 @@ export interface ExternalPreview {
 export interface DomainPreview {
   readonly mode: "domain";
   readonly domain: string;
-  readonly certificate: string;
-  readonly key: string;
+  /** Absent when Caddy obtains per-preview certificates automatically via on-demand TLS. */
+  readonly certificate?: string;
+  readonly key?: string;
 }
 
 export interface TailnetPreview {
@@ -429,19 +430,25 @@ export const renderPreviewOverlay = (posture: ServerPosture): string | undefined
   if (preview === undefined) return undefined;
   switch (preview.mode) {
     case "external":
+      return domainPreviewOverlay("external", false);
     case "domain":
-      return domainPreviewOverlay(preview.mode);
+      return domainPreviewOverlay(
+        "domain",
+        preview.certificate !== undefined && preview.key !== undefined,
+      );
     case "tailnet":
       return TAILNET_PREVIEW_OVERLAY;
   }
 };
 
-const domainPreviewOverlay = (mode: "domain" | "external"): string =>
+const domainPreviewOverlay = (mode: "domain" | "external", hasCertificateFiles: boolean): string =>
   [
     "# Written by mend server setup --preview-domain: live previews (docs/adr/0017), each at",
     mode === "external"
       ? "# https://<label>.<domain>, served by your own HTTPS proxy."
-      : "# https://<label>.<domain>, served by the edge with setup's copy of the certificate you supplied.",
+      : hasCertificateFiles
+        ? "# https://<label>.<domain>, served by the edge with setup's copy of the certificate you supplied."
+        : "# https://<label>.<domain>, served by the edge with automatic per-preview HTTPS.",
     "# The gateway's port is published on this machine's loopback only. mend server setup",
     "# --no-preview-domain removes it.",
     "services:",
@@ -460,11 +467,15 @@ const domainPreviewOverlay = (mode: "domain" | "external"): string =>
           "  edge:",
           "    environment:",
           `      MEND_PREVIEW_DOMAIN: ${required("MEND_PREVIEW_DOMAIN")}`,
-          `    group_add: ["${storeFileGroup()}"]`,
+          ...(hasCertificateFiles ? [`    group_add: ["${storeFileGroup()}"]`] : []),
           "    volumes:",
           `      - ./${PREVIEW_CADDYFILE_NAME}:${PREVIEW_CADDY_SITE}:ro`,
-          `      - ./${PREVIEW_CERTIFICATE_COPY_NAME}:${PREVIEW_CERTIFICATE_TARGET}:ro`,
-          `      - ./${PREVIEW_KEY_COPY_NAME}:${PREVIEW_KEY_TARGET}:ro`,
+          ...(hasCertificateFiles
+            ? [
+                `      - ./${PREVIEW_CERTIFICATE_COPY_NAME}:${PREVIEW_CERTIFICATE_TARGET}:ro`,
+                `      - ./${PREVIEW_KEY_COPY_NAME}:${PREVIEW_KEY_TARGET}:ro`,
+              ]
+            : []),
         ]),
     "",
   ].join("\n");
@@ -518,7 +529,38 @@ export const PREVIEW_CADDYFILE = [
   "",
 ].join("\n");
 
-/** The overlay files a generation holds beside `compose.yaml`, in the order Compose merges them. */
+export const PREVIEW_ON_DEMAND_CADDYFILE = [
+  "# Written by mend server setup --preview-domain: live previews (docs/adr/0017), one host each",
+  "# under the preview domain, with automatic per-preview HTTPS gated by Mend's tls-ask endpoint.",
+  "*.{$MEND_PREVIEW_DOMAIN} {",
+  "\ttls {",
+  "\t\ton_demand",
+  "\t}",
+  "",
+  `\treverse_proxy mend:${PREVIEW_GATEWAY_PORT} {`,
+  "\t\t# Event streams, hot reload and downloads go out as they arrive.",
+  "\t\tflush_interval -1",
+  "\t\ttransport http {",
+  "\t\t\t# A request held for a stopped preview waits for it to start.",
+  "\t\t\tresponse_header_timeout 10m",
+  "\t\t}",
+  "\t}",
+  "",
+  "\t# No uri, no Location and no Referer: the sign-in exchange carries a ticket in its query,",
+  "\t# and an app's own paths and queries are its own. uri-free is the Caddyfile's snippet; Caddy's",
+  "\t# error lines about these requests go to its default log, which holds neither.",
+  "\tlog preview {",
+  "\t\toutput stdout",
+  "\t\timport uri-free",
+  "\t}",
+  "}",
+  "",
+].join("\n");
+
+export const previewCaddyfileOf = (preview: DomainPreview): string =>
+  preview.certificate !== undefined && preview.key !== undefined
+    ? PREVIEW_CADDYFILE
+    : PREVIEW_ON_DEMAND_CADDYFILE;
 export const composeOverlays = (
   posture: ServerPosture & {
     readonly mirrors?: ServerMirrors;
@@ -621,7 +663,9 @@ const previewDeclaredLines = (preview: ServerPreview | undefined): ReadonlyArray
       ];
     case "domain":
       return [
-        `previews · https://<label>.${preview.domain} · served by the edge with setup's copy of ${preview.certificate} · the gateway's port published on ${PREVIEW_PUBLISHED} only`,
+        preview.certificate !== undefined
+          ? `previews · https://<label>.${preview.domain} · served by the edge with setup's copy of ${preview.certificate} · the gateway's port published on ${PREVIEW_PUBLISHED} only`
+          : `previews · https://<label>.${preview.domain} · served by Caddy with automatic HTTPS per preview · the gateway's port published on ${PREVIEW_PUBLISHED} only`,
       ];
     case "tailnet":
       return [

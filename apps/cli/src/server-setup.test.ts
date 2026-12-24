@@ -1849,12 +1849,10 @@ describe("mend server setup", () => {
     expect(privilegedRuns(control)).toEqual([]);
     // The command written by hand has no marker, so mend uninstall would leave it (RC 761).
     const said = control.lines.indexOf(
-      `Setup changes the host's kernel only when asked. ${USERNS_RERUN} ${USERNS_FIX}`,
+      `Setup updates this setting only when asked. ${USERNS_RERUN} ${USERNS_FIX}`,
     );
     expect(said).toBeGreaterThan(0);
-    expect(control.lines[said - 1]).toBe(
-      "Sessions cannot start on this host yet: Ubuntu blocks the unprivileged user namespaces each workspace's Docker service needs.",
-    );
+    expect(control.lines[said - 1]).toBe("Ubuntu blocks Docker workspaces by default.");
     expect(said).toBeLessThan(control.lines.indexOf("Downloading release assets for Mend 0.23.0"));
     expect(control.lines.at(-1)).toBe(USERNS_UNASKED_REMINDER);
     const probe = control.commands.find(([, args]) => args.includes("--entrypoint"));
@@ -1877,13 +1875,11 @@ describe("mend server setup", () => {
     expect(await serverCommand(["setup", "--exposure", "loopback"], runtime)).toEqual({
       _tag: "ok",
     });
-    expect(prompts).toEqual(["Allow them now? [Y/n] "]);
+    expect(prompts).toEqual(["Allow Docker workspaces on this server? [Y/n] "]);
     expect(control.lines).toContain(
-      "Allowing them writes kernel.apparmor_restrict_unprivileged_userns = 0 to /etc/sysctl.d/60-mend-rootless-docker.conf on the Docker host and applies it now. It lifts that restriction for the whole host, not only for Mend.",
+      "Allowing them updates a system setting on this server so sessions can run Docker inside workspaces. Running mend uninstall reverses it.",
     );
-    const allowed = control.lines.indexOf(
-      "Allowed: /etc/sysctl.d/60-mend-rootless-docker.conf written on the Docker host and applied; observed: its kernel allows them now.",
-    );
+    const allowed = control.lines.indexOf("Docker workspaces are now enabled.");
     expect(allowed).toBeGreaterThan(0);
     expect(allowed).toBeLessThan(
       control.lines.indexOf("Downloading release assets for Mend 0.23.0"),
@@ -2019,7 +2015,9 @@ describe("mend server setup", () => {
       });
       expect(result).toEqual({ _tag: "ok" });
       expect(control.lines).toContain("Where can sessions run?");
-      const asked = transcript.findIndex((line) => line.startsWith("Allow them now?"));
+      const asked = transcript.findIndex((line) =>
+        line.startsWith("Allow Docker workspaces on this server?"),
+      );
       if (choice === "boat") {
         expect(asked).toBe(-1);
         expect(
@@ -2034,7 +2032,7 @@ describe("mend server setup", () => {
             ),
           ).toBe("docker,boat");
         // Asked once the answers keep sessions on Docker, after the guide's questions.
-        expect(asked).toBe(transcript.findIndex((line) => line.startsWith("Apply?")) + 1);
+        expect(asked).toBe(transcript.findIndex((line) => line.startsWith("Apply changes?")) + 1);
         expect(control.lines.at(-1)).toBe(USERNS_REMINDER);
       }
     },
@@ -2050,7 +2048,7 @@ describe("mend server setup", () => {
     });
     expect(privilegedRuns(rootless)).toEqual([]);
     expect(rootless.lines).toContain(
-      `Docker here runs rootless, so setup cannot change the host's kernel through it. On the host, run: ${USERNS_FIX}`,
+      `Docker here runs rootless, so setup cannot update this setting automatically. On the host, run: ${USERNS_FIX}`,
     );
 
     const failed = makeRuntime({ hostKernel: UBUNTU_REFUSES, allowStatus: 1 });
@@ -4008,8 +4006,15 @@ describe("mend server setup", () => {
         "--preview-domain needs the edge",
       ],
       [
-        ["--edge", "mend.example.test", "--preview-domain", "previews.example.net"],
-        "needs --preview-certificate <file> and --preview-key <file>",
+        [
+          "--edge",
+          "mend.example.test",
+          "--exposure",
+          "public",
+          "--preview-domain",
+          "previews.example.net",
+        ],
+        "--declare preview-gateway",
       ],
       [
         ["--edge", "mend.example.test", "--preview-domain", "example.test", ...certified],
@@ -4714,8 +4719,8 @@ describe("mend server setup, guided and unasked", () => {
     const transcript: Array<string> = [];
     const result = await serverCommand(["setup"], {
       ...control.runtime,
-      // reach: this machine · T3: no · mirrors: keep · one organization · apply
-      prompter: scriptedPrompter(["1", "", "", "", "", ""], transcript),
+      // access: this computer · extras: none · install: yes
+      prompter: scriptedPrompter(["1", "none", ""], transcript),
     });
     expect(result).toEqual({ _tag: "ok" });
     expect(serverJson(control.runtime.configDir)).toMatchObject({
@@ -4726,7 +4731,7 @@ describe("mend server setup, guided and unasked", () => {
     expect(control.lines).toContain("Same as: mend server setup --exposure loopback");
     expect(control.lines).toContain("Mend 0.23.0 is reachable at http://localhost:3105");
     expect(control.lines).not.toContain("This run changes:");
-    expect(transcript.at(-1)).toBe("Apply? [Y/n] ");
+    expect(transcript.at(-1)).toBe("Install Mend now? [Y/n] ");
   });
 
   it("offers to remove an earlier install's leftovers before the first question, and goes on after a yes", async () => {
@@ -4736,8 +4741,8 @@ describe("mend server setup, guided and unasked", () => {
     const transcript: Array<string> = [];
     const result = await serverCommand(["setup"], {
       ...control.runtime,
-      // remove: yes · reach: this machine · T3: no · mirrors: keep · one organization · apply
-      prompter: scriptedPrompter(["y", "1", "", "", "", "", ""], transcript),
+      // remove: yes · access: this computer · extras: none · install: yes
+      prompter: scriptedPrompter(["y", "1", "none", ""], transcript),
     });
     expect(result).toEqual({ _tag: "ok" });
     expect(transcript[0]).toBe("Remove it now? [y/N] y");
@@ -4854,6 +4859,7 @@ describe("mend server setup, guided and unasked", () => {
       hostKernel: UBUNTU_REFUSES,
       hostKernelAllowed: UBUNTU_ALLOWS,
       missingImages: [HOST_HELPER_IMAGE],
+      gatewayLabel: "1",
     });
     const drawn: Array<string> = [];
     let open = false;
@@ -4880,6 +4886,13 @@ describe("mend server setup, guided and unasked", () => {
         drawn.push(`select ${question}`);
         return options[initial]?.value ?? null;
       },
+      multiselect: async (question, options, initial) => {
+        drawn.push(`multiselect ${question}`);
+        return initial.flatMap((index) => {
+          const opt = options[index];
+          return opt === undefined ? [] : [opt.value];
+        });
+      },
       confirm: async (question, initial) => {
         drawn.push(`confirm ${question}`);
         return initial;
@@ -4903,11 +4916,12 @@ describe("mend server setup, guided and unasked", () => {
     expect(result).toEqual({ _tag: "ok" });
     expect(serverJson(control.runtime.configDir)).toMatchObject({ exposure: "loopback" });
     expect(drawn[0]).toBe("intro Mend server setup");
-    expect(drawn).toContain("message Pulling " + HOST_HELPER_IMAGE);
-    expect(drawn).toContain("confirm Allow them now?");
-    expect(drawn).toContain("note Setup will install");
-    expect(drawn).toContain("confirm Apply?");
-    expect(drawn.at(-1)).toBe("outro Applying the answers.");
+    expect(drawn).not.toContain("message Pulling " + HOST_HELPER_IMAGE);
+    expect(drawn).toContain("multiselect Extras to include");
+    expect(drawn).toContain("note Ready to install");
+    expect(drawn).toContain("confirm Install Mend now?");
+    expect(drawn).toContain("confirm Allow Docker workspaces on this server?");
+    expect(drawn.at(-1)).toBe("outro Installing Mend.");
     // The helper's pull ran while the guide talked, its progress kept off the rail.
     expect(shownWhileOpen).toEqual([]);
     expect(control.commands.some(([, args]) => args.includes("pull"))).toBe(true);
@@ -4942,16 +4956,16 @@ describe("mend server setup, guided and unasked", () => {
     expect(fs.existsSync(path.join(control.runtime.configDir, "active"))).toBe(false);
   });
 
-  it("asks about the host's user namespaces before the guide's first question, pulling only the helper, and not again (RC 761)", async () => {
+  it("asks about Ubuntu Docker workspaces only after answers are confirmed, pulling only the helper, and not again", async () => {
     const control = makeRuntime({ hostKernel: UBUNTU_REFUSES, hostKernelAllowed: UBUNTU_ALLOWS });
     const transcript: Array<string> = [];
-    const scripted = scriptedPrompter(["", "1", "", "", "", "", ""], transcript);
+    const scripted = scriptedPrompter(["1", "none", "", ""], transcript);
     let imageWorkBeforeQuestion: ReadonlyArray<ReadonlyArray<string>> | null = null;
     const result = await serverCommand(["setup"], {
       ...control.runtime,
-      // allow · reach: this machine · T3: no · mirrors: keep · one organization · apply
+      // access: this computer · extras: none · install: yes · allow Docker workspaces: yes
       prompter: async (prompt) => {
-        if (prompt === "Allow them now? [Y/n] ") {
+        if (prompt === "Allow Docker workspaces on this server? [Y/n] ") {
           imageWorkBeforeQuestion = control.commands
             .map(([, args]) => args)
             .filter((args) => args[2] === "image" || args[2] === "pull" || args[2] === "run");
@@ -4960,10 +4974,11 @@ describe("mend server setup, guided and unasked", () => {
       },
     });
     expect(result).toEqual({ _tag: "ok" });
-    expect(transcript[0]).toBe("Allow them now? [Y/n] ");
-    expect(transcript[1]).toContain("1-4 [1]: 1");
-    expect(transcript.filter((line) => line.startsWith("Allow them now?"))).toHaveLength(1);
-    expect(transcript.at(-1)).toBe("Apply? [Y/n] ");
+    expect(transcript[0]).toContain("1-3 [1]: 1");
+    expect(transcript.at(-1)).toBe("Allow Docker workspaces on this server? [Y/n] ");
+    expect(
+      transcript.filter((line) => line.startsWith("Allow Docker workspaces on this server?")),
+    ).toHaveLength(1);
     // Before the question: the helper image and its probe, nothing of the release.
     expect(imageWorkBeforeQuestion).not.toBeNull();
     for (const args of imageWorkBeforeQuestion ?? []) expect(args).toContain(HOST_HELPER_IMAGE);
@@ -5284,12 +5299,12 @@ describe("mend server setup beside another server (the RC on a Mac with two Dock
     const transcript: Array<string> = [];
     const result = await serverCommand(["setup", "--context", "orbstack"], {
       ...control.runtime,
-      // reach: this machine · T3: no · mirrors: keep · one organization · apply
-      prompter: scriptedPrompter(["1", "", "", "", "", ""], transcript),
+      // access: this computer · extras: none · install: yes
+      prompter: scriptedPrompter(["1", "none", ""], transcript),
     });
     expect(result).toEqual({ _tag: "ok" });
-    expect(transcript[0]).toContain("1-4 [1]: 1");
-    expect(transcript.at(-1)).toBe("Apply? [Y/n] ");
+    expect(transcript[0]).toContain("1-3 [1]: 1");
+    expect(transcript.at(-1)).toBe("Install Mend now? [Y/n] ");
     expect(serverJson(control.runtime.configDir)).toMatchObject({ dockerContext: "orbstack" });
     // The equivalent command picks the same engine.
     expect(control.lines).toContain(
@@ -5359,21 +5374,18 @@ describe("mend server setup beside another server (the RC on a Mac with two Dock
     .map((row) => JSON.stringify(row))
     .join("\n")}\n`;
   const TWO_ANSWER = { "desktop-linux": "Docker Desktop", orbstack: "OrbStack" } as const;
-  it("one Docker engine answers: no question, and the guide says which one", async () => {
+  it("one Docker engine answers: no question, runs quietly", async () => {
     const control = makeRuntime();
     const transcript: Array<string> = [];
     expect(
       await serverCommand(["setup"], {
         ...control.runtime,
-        // reach: this machine · T3: no · mirrors: keep · one organization · apply
-        prompter: scriptedPrompter(["1", "", "", "", "", ""], transcript),
+        // access: this computer · extras: none · install: yes
+        prompter: scriptedPrompter(["1", "none", ""], transcript),
       }),
     ).toEqual({ _tag: "ok" });
     expect(control.lines).not.toContain("Which Docker should Mend run in?");
-    expect(transcript[0]).toContain("1-4 [1]: 1");
-    expect(control.lines).toContain(
-      "Docker: Mend runs in default (Docker Engine on Ubuntu 24.04.1 LTS · socket /var/run/docker.sock · nothing of Mend's here yet), the one Docker engine here that answers.",
-    );
+    expect(transcript[0]).toContain("1-3 [1]: 1");
     expect(
       control.lines.indexOf(
         "Mend server setup. A few questions; enter takes the answer in brackets.",
@@ -5393,8 +5405,8 @@ describe("mend server setup beside another server (the RC on a Mac with two Dock
     expect(
       await serverCommand(["setup"], {
         ...control.runtime,
-        // engine: OrbStack · reach: this machine · T3: no · mirrors: keep · one organization · apply
-        prompter: scriptedPrompter(["2", "1", "", "", "", "", ""], transcript),
+        // engine: OrbStack · access: this computer · extras: none · install: yes
+        prompter: scriptedPrompter(["2", "1", "none", ""], transcript),
       }),
     ).toEqual({ _tag: "ok" });
     expect(transcript[0]).toBe("  1 or 2 [1]: 2");
@@ -5431,7 +5443,7 @@ describe("mend server setup beside another server (the RC on a Mac with two Dock
     expect(
       await serverCommand(["setup"], {
         ...control.runtime,
-        prompter: scriptedPrompter(["", "1", "", "", "", "", ""], transcript),
+        prompter: scriptedPrompter(["", "1", "none", ""], transcript),
       }),
     ).toEqual({ _tag: "ok" });
     expect(serverJson(control.runtime.configDir)).toMatchObject({
@@ -5452,7 +5464,7 @@ describe("mend server setup beside another server (the RC on a Mac with two Dock
     expect(
       await serverCommand(["setup"], {
         ...control.runtime,
-        prompter: scriptedPrompter(["1", "", "", "", "", ""], []),
+        prompter: scriptedPrompter(["1", "none", ""], []),
       }),
     ).toEqual({ _tag: "ok" });
     expect(control.lines).not.toContain("Which Docker should Mend run in?");
@@ -5515,11 +5527,11 @@ describe("mend server setup beside another server (the RC on a Mac with two Dock
     expect(
       await serverCommand(["setup", "--context", "orbstack"], {
         ...named.runtime,
-        prompter: scriptedPrompter(["1", "", "", "", "", ""], transcript),
+        prompter: scriptedPrompter(["1", "none", ""], transcript),
       }),
     ).toEqual({ _tag: "ok" });
     expect(named.lines).not.toContain("Which Docker should Mend run in?");
-    expect(transcript[0]).toContain("1-4 [1]: 1");
+    expect(transcript[0]).toContain("1-3 [1]: 1");
     expect(serverJson(named.runtime.configDir)).toMatchObject({ dockerContext: "orbstack" });
 
     const variable = makeRuntime(engines);
@@ -5527,7 +5539,7 @@ describe("mend server setup beside another server (the RC on a Mac with two Dock
       await serverCommand(["setup"], {
         ...variable.runtime,
         dockerContextVariable: "orbstack",
-        prompter: scriptedPrompter(["1", "", "", "", "", ""], []),
+        prompter: scriptedPrompter(["1", "none", ""], []),
       }),
     ).toEqual({ _tag: "ok" });
     expect(variable.lines).not.toContain("Which Docker should Mend run in?");
@@ -6063,15 +6075,11 @@ describe("mend server setup chooses where sessions run by this server's KVM (spe
     const transcript: Array<string> = [];
     const result = await serverCommand(["setup"], {
       ...runtime,
-      prompter: scriptedPrompter(["1", "", "", "", "", "", ""], transcript),
+      prompter: scriptedPrompter(["1", "none", ""], transcript),
     });
     expect(result, transcript.join("\n")).toEqual({ _tag: "ok" });
-    expect(control.lines).toContain(PASSED_LINE);
     expect(control.lines).toContain(
-      "  5. This server's KVM or Docker · each organization's owner chooses; new organizations start on host-vm, a virtual machine of its own per workspace",
-    );
-    expect(control.lines).toContain(
-      "  sessions run     Docker or this server's KVM, each organization chooses (new organizations: this server's KVM)",
+      "  Workspaces      Docker or this server's KVM, each organization chooses (new organizations: this server's KVM)",
     );
     expect(serverJson(runtime.configDir)).toMatchObject({
       sessionRuntime: "host-vm",
@@ -6144,22 +6152,24 @@ describe("mend server setup chooses where sessions run by this server's KVM (spe
     const transcript: Array<string> = [];
     const result = await serverCommand(["setup"], {
       ...runtime,
-      prompter: scriptedPrompter(["1", "", "", "", "", "", ""], transcript),
+      prompter: scriptedPrompter(["1", "none", ""], transcript),
     });
     expect(result, transcript.join("\n")).toEqual({ _tag: "ok" });
-    expect(control.lines).toContain(
-      `Observed: Mend 0.36.0 predates host-vm (the first Mend with it is ${HOST_VM_MEND}) — ${DOCKER_ONLY}`,
-    );
     expect(selfTests(calls)).toEqual([]);
     expect(control.lines.some((line) => line.includes("KVM or Docker"))).toBe(false);
     expect(serverJson(runtime.configDir)).toMatchObject({ sessionRuntime: "docker" });
     expect(fs.existsSync(activeFile(runtime.configDir, HOST_VM_COMPOSE_FILE))).toBe(false);
   });
 
-  it("bootstraps a fresh public HTTPS install in one pass: localhost -> operator -> Caddy HTTPS -> reset link", async () => {
-    const control = makeRuntime({ cliVersion: "0.38.0" });
-    const created: Array<{ readonly url: string; readonly email: string; readonly name: string }> =
-      [];
+  it("bootstraps a fresh public HTTPS install cleanly with password, Origin, quiet progress, and live URL", async () => {
+    const control = makeRuntime({ cliVersion: "0.38.0", gatewayLabel: "1" });
+    const created: Array<{
+      readonly url: string;
+      readonly origin: string | undefined;
+      readonly email: string;
+      readonly name: string;
+      readonly password: string | undefined;
+    }> = [];
     const repointed: Array<{ readonly url: string; readonly keepSignIn: boolean | undefined }> = [];
     const transcript: Array<string> = [];
     const result = await serverCommand(["setup"], {
@@ -6167,40 +6177,117 @@ describe("mend server setup chooses where sessions run by this server's KVM (spe
       sshSession: { user: "root", host: "203.0.113.7" },
       localAddresses: () => ["203.0.113.7"],
       lookupHost: async () => ["203.0.113.7"],
+      probeSsh: async () => [],
       prompter: scriptedPrompter(
-        ["", "mend.example.com", "", "", "Ada Lovelace", "ada@example.com", "", "", "", ""],
+        [
+          "",
+          "alpha.mend.run",
+          "",
+          "Ada Lovelace",
+          "ada@example.com",
+          "my-admin-pass-123",
+          "my-admin-pass-123",
+          "",
+        ],
         transcript,
       ),
       repointCliLogin: (_dir, url, opts) => repointed.push({ url, keepSignIn: opts?.keepSignIn }),
       createFirstAccount: async (input) => {
-        created.push({ url: input.url, email: input.email, name: input.name });
+        created.push({
+          url: input.url,
+          origin: input.origin,
+          email: input.email,
+          name: input.name,
+          password: input.password,
+        });
         return {
           account: { id: "u-1", email: input.email, name: input.name },
           organization: { id: "o-1", name: "Default", slug: "default" },
           signedIn: true,
-          webSetupUrl: `${input.url}/reset#one-time-token`,
-          expiresAt: "2026-12-21T21:00:00.000Z",
+          passwordSet: true,
         };
       },
     });
     expect(result, transcript.join("\n")).toEqual({ _tag: "ok" });
     expect(created).toEqual([
-      { url: "http://127.0.0.1:3105", email: "ada@example.com", name: "Ada Lovelace" },
+      {
+        url: "http://127.0.0.1:3105",
+        origin: "http://localhost:3105",
+        email: "ada@example.com",
+        name: "Ada Lovelace",
+        password: "my-admin-pass-123",
+      },
     ]);
-    expect(repointed).toEqual([{ url: "https://mend.example.com", keepSignIn: true }]);
+    expect(repointed).toEqual([{ url: "https://alpha.mend.run", keepSignIn: true }]);
     expect(serverJson(control.runtime.configDir)).toMatchObject({
-      edgeHost: "mend.example.com",
-      appUrl: "https://mend.example.com",
+      edgeHost: "alpha.mend.run",
+      appUrl: "https://alpha.mend.run",
       exposure: "public",
+      t3GatewayOrigin: "t3.alpha.mend.run",
+      preview: { mode: "domain", domain: "previews.mend.run" },
     });
-    expect(control.lines).toContain("Mend is live at https://mend.example.com");
-    expect(control.lines).toContain("  https://mend.example.com/reset#one-time-token");
+    expect(control.lines).toContain("Starting Mend and preparing storage...");
+    expect(control.lines).toContain("Creating admin account...");
+    expect(control.lines).toContain("Enabling HTTPS with Caddy...");
+    expect(control.lines).toContain("Mend is running at https://alpha.mend.run");
+    expect(control.lines).toContain("  Web app        https://alpha.mend.run");
+    expect(control.lines).toContain("  T3 Code        https://t3.alpha.mend.run");
+    expect(control.lines).toContain("  Live previews  https://*.previews.mend.run");
     expect(control.lines).toContain(
-      "Then on your laptop: mend login --url https://mend.example.com",
+      "  Sign in        ada@example.com (use the password you chose)",
     );
-    expect(control.lines).not.toContain(
-      "Open http://localhost:3105, create the first account, then run: mend login --url http://localhost:3105",
+    expect(control.lines).toContain("  From laptop    mend login --url https://alpha.mend.run");
+    // Internal loopback bootstrap chatter must never leak after installation starts
+    const afterStart = control.lines.slice(
+      control.lines.indexOf("Starting Mend and preparing storage..."),
     );
+    expect(afterStart.join("\n")).not.toContain("http://localhost:3105");
+    expect(afterStart.join("\n")).not.toContain("http://127.0.0.1:3120");
+    expect(control.lines.join("\n")).not.toContain("my-admin-pass-123");
+  });
+
+  it("reports honestly when continuing before DNS points to this server", async () => {
+    const control = makeRuntime({
+      cliVersion: "0.38.0",
+      gatewayLabel: "1",
+      unreachable: ["https://alpha.mend.run"],
+    });
+    const transcript: Array<string> = [];
+    const result = await serverCommand(["setup"], {
+      ...control.runtime,
+      sshSession: { user: "root", host: "10.0.0.45" },
+      localAddresses: () => ["10.0.0.45"],
+      detectPublicIp: async () => "49.12.133.97",
+      lookupHost: async () => null,
+      probeSsh: async () => [],
+      prompter: scriptedPrompter(
+        [
+          "",
+          "alpha.mend.run",
+          "",
+          "2",
+          "Ada Lovelace",
+          "ada@example.com",
+          "my-admin-pass-123",
+          "my-admin-pass-123",
+          "",
+        ],
+        transcript,
+      ),
+      createFirstAccount: async (input) => ({
+        account: { id: "u-1", email: input.email, name: input.name },
+        organization: { id: "o-1", name: "Default", slug: "default" },
+        signedIn: true,
+        passwordSet: true,
+      }),
+    });
+    expect(result, transcript.join("\n")).toEqual({ _tag: "ok" });
+    expect(control.lines).toContain("Mend is installed and waiting for DNS");
+    expect(control.lines).toContain(
+      "  Point these DNS records at 49.12.133.97 (DNS only, not proxied):",
+    );
+    expect(control.lines).toContain("    ssh -L 3105:127.0.0.1:3105 root@49.12.133.97");
+    expect(control.lines).not.toContain("Mend is running at https://alpha.mend.run");
   });
 
   it("refuses to open public HTTPS if localhost operator bootstrap fails", async () => {
@@ -6212,7 +6299,16 @@ describe("mend server setup chooses where sessions run by this server's KVM (spe
       localAddresses: () => ["203.0.113.7"],
       lookupHost: async () => ["203.0.113.7"],
       prompter: scriptedPrompter(
-        ["", "mend.example.com", "", "", "Ada Lovelace", "ada@example.com", "", "", "", ""],
+        [
+          "",
+          "mend.example.com",
+          "none",
+          "Ada Lovelace",
+          "ada@example.com",
+          "my-admin-pass-123",
+          "my-admin-pass-123",
+          "",
+        ],
         transcript,
       ),
       createFirstAccount: async () => {
@@ -6221,7 +6317,7 @@ describe("mend server setup chooses where sessions run by this server's KVM (spe
     });
     expect(result._tag).toBe("error");
     if (result._tag === "error") {
-      expect(result.message).toContain("HTTPS was not opened");
+      expect(result.message).toContain("Ports 80 and 443 were not opened");
     }
     expect(serverJson(control.runtime.configDir)).toMatchObject({
       appUrl: "http://localhost:3105",

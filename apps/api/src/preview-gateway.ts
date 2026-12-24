@@ -57,7 +57,7 @@ import {
   type PreviewAnswer,
   refusalAnswer,
 } from "./preview-requests.ts";
-import { cookiePolicyOf, type PreviewRouting } from "./preview-routing.ts";
+import { cookiePolicyOf, reachedPreviewOrigin, type PreviewRouting } from "./preview-routing.ts";
 import { makeStartWaves, routeOf, type WaveOutcome } from "./preview-start-wave.ts";
 import { startingPage } from "./preview-starting-page.ts";
 import { PreviewTargets } from "./preview-targets.ts";
@@ -93,6 +93,26 @@ const statusAnswer = (state: "starting" | "ready" | "failed", line: string) =>
 
 const FAILED = answer(500, "The preview gateway could not answer this request.");
 const PIPELINED = answer(400, "Bad request.", { connection: "close" });
+const TLS_ASK_PATH = "/__mend/tls-ask";
+const INTERNAL_TLS_ASK_HOSTS = new Set(["mend", "127.0.0.1", "localhost", "[::1]"]);
+
+const isInternalTlsAskRequest = (
+  request: Extract<Downstream, { readonly kind: "http" }>["request"],
+): URL | null => {
+  const url = URL.parse(request.url ?? "", "http://mend");
+  if (url === null || url.pathname !== TLS_ASK_PATH) return null;
+  if (
+    request.headers["x-forwarded-for"] !== undefined ||
+    request.headers["x-forwarded-host"] !== undefined ||
+    request.headers["forwarded"] !== undefined
+  ) {
+    return null;
+  }
+  const rawHost = request.headers.host;
+  if (typeof rawHost !== "string" || rawHost.trim() === "") return null;
+  const host = rawHost.trim().toLowerCase().replace(/:\d+$/, "");
+  return INTERNAL_TLS_ASK_HOSTS.has(host) ? url : null;
+};
 
 const ceilingPage = (limits: PreviewGatewayLimits, name: keyof PreviewGatewayLimits) =>
   budgetPage(ceilingMessage(limits[name], LIMIT_WORDS[name]), CEILING_RETRY_SECONDS);
@@ -202,7 +222,7 @@ export const PreviewGatewayLayer: Layer.Layer<
     const clock = yield* Clock.Clock;
     const identity = yield* PreviewIdentity;
     const run = Effect.runCallbackWith(yield* capturedServices<PreviewIdentity | PreviewConfig>());
-    const { appUrl } = yield* PreviewConfig;
+    const { appUrl, routing: previewRouting } = yield* PreviewConfig;
     const backOf = (preview: PreviewViewer["preview"]) =>
       `${appUrl}/projects/${encodeURIComponent(preview.projectId)}`;
     const pools = yield* makePreviewPools(settings.limits.forwards, identity.canViewProject);
@@ -479,6 +499,50 @@ export const PreviewGatewayLayer: Layer.Layer<
         }
         busy.add(socket);
         downstream.response.once("close", () => busy.delete(socket));
+        const tlsAskUrl = isInternalTlsAskRequest(downstream.request);
+        if (tlsAskUrl !== null) {
+          const replyAsk = (status: number, body: string) => {
+            if (downstream.response.writableEnded) return;
+            downstream.response.writeHead(status, {
+              "content-type": "text/plain; charset=utf-8",
+              "cache-control": "no-store",
+            });
+            downstream.response.end(body);
+          };
+          if (downstream.request.method !== "GET") {
+            replyAsk(405, "Method not allowed.");
+            return;
+          }
+          const domain = tlsAskUrl.searchParams.get("domain")?.trim().toLowerCase() ?? "";
+          if (
+            domain === "" ||
+            domain.includes(":") ||
+            previewRouting?.mode !== "domain-https" ||
+            identity.hasKeptPreview === undefined
+          ) {
+            replyAsk(403, "denied");
+            return;
+          }
+          const authority =
+            previewRouting.port === 443 ? domain : `${domain}:${previewRouting.port}`;
+          const origin = reachedPreviewOrigin(previewRouting, authority);
+          if (origin === null) {
+            replyAsk(403, "denied");
+            return;
+          }
+          let askSettled = false;
+          const interruptAsk = run(identity.hasKeptPreview(origin), {
+            onExit: (exit) => {
+              askSettled = true;
+              if (Exit.isSuccess(exit) && exit.value) replyAsk(200, "ok");
+              else replyAsk(403, "denied");
+            },
+          });
+          downstream.response.once("close", () => {
+            if (!askSettled) interruptAsk();
+          });
+          return;
+        }
       } else {
         rawSockets.add(downstream.socket);
         downstream.socket.on("error", () => downstream.socket.destroy());

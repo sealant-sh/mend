@@ -12,6 +12,7 @@ import {
   runGuide,
 } from "./server-setup-guide.ts";
 import { nodeServerRuntime, resolveSetupSettings, type ServerConfig } from "./server-setup.ts";
+import { redactCredentials } from "./shared.ts";
 
 const DOWN = "\u001b[B";
 /** A 24-bit or 256-colour escape: a colour of its own, not the terminal's palette. */
@@ -186,6 +187,55 @@ describe("the guide drawn with Clack", () => {
     // No 24-bit or 256-colour escapes: only the terminal's own palette, which its theme sets.
     expect(term.raw()).not.toMatch(TRUE_OR_256_COLOUR);
   });
+
+  it("redacts each line of a note independently so a URL on one line never swallows an email on the next", () => {
+    const input = new PassThrough();
+    open.push(input);
+    let drawn = "";
+    const output = new Writable({
+      write(chunk: Buffer | string, _encoding, done) {
+        drawn += chunk.toString();
+        done();
+      },
+    });
+    const ui = clackGuideUi({ input, output, redact: redactCredentials });
+    ui.note("Ready to install", [
+      "Domain          https://alpha.mend.run",
+      "T3 Code         https://t3.alpha.mend.run",
+      "Admin           Yiannis Panagidis <ypanagidis@gmail.com>",
+      "Secret leak     https://oauth2:secret-token@example.com/repo.git",
+    ]);
+    const shown = stripVTControlCharacters(drawn);
+    expect(shown).toContain("https://t3.alpha.mend.run");
+    expect(shown).toContain("Yiannis Panagidis <ypanagidis@gmail.com>");
+    expect(shown).not.toContain("https://gmail.com>");
+    expect(shown).not.toContain("secret-token");
+    expect(shown).toContain("https://example.com/repo.git");
+  });
+
+  it("supports multiselect with pre-checked defaults and masked password input", async () => {
+    const multi = opened();
+    const picked = multi.ui.multiselect?.(
+      "Extras to include",
+      [
+        { label: "T3 Code", hint: "t3.alpha.mend.run", value: "t3" },
+        { label: "Workspace SSH", hint: "port 2222", value: "ssh" },
+        { label: "Live previews", hint: "*.previews.mend.run", value: "previews" },
+      ],
+      [0, 1, 2],
+    );
+    // Toggle off the first option (T3 Code) with Space, then confirm with Enter.
+    multi.press(" ", ENTER);
+    expect(await picked).toEqual(["ssh", "previews"]);
+
+    const pw = opened();
+    const secret = pw.ui.password?.("Your password", {
+      validate: (value) => (value.length < 8 ? "At least 8 chars" : undefined),
+    });
+    pw.press(..."my-secret-password", ENTER);
+    expect(await secret).toBe("my-secret-password");
+    expect(pw.text()).not.toContain("my-secret-password");
+  });
 });
 
 /** A private install served over https by Tailscale, without previews. */
@@ -240,8 +290,11 @@ const drivenGuide = async (
     ...term.ui,
     select: (question, options, initial) =>
       answering(() => term.ui.select(question, options, initial))(),
+    multiselect: (question, options, initial) =>
+      answering(() => term.ui.multiselect!(question, options, initial))(),
     confirm: answering(term.ui.confirm),
     text: answering(term.ui.text),
+    password: (question, options) => answering(() => term.ui.password!(question, options))(),
   };
   const io: GuideIo = {
     write: (line) => ui.message(line),
@@ -262,16 +315,13 @@ const drivenGuide = async (
 };
 
 describe("the guided server setup on a terminal that draws", () => {
-  it("installs fresh on Enter alone: arrow-key choices and Yes / No, no typed brackets", async () => {
-    // reach · T3 gateway · keep mirrors · tenancy · where sessions run · apply
-    const { outcome, shown, raw } = await drivenGuide(
-      [[ENTER], [ENTER], [ENTER], [ENTER], [ENTER], [ENTER]],
-      null,
-    );
-    expect(outcome).toEqual({ _tag: "apply", flags: ["--exposure", "loopback"] });
+  it("installs fresh on Enter alone: arrow-key choices, pre-checked extras and Yes / No", async () => {
+    // access (This computer only) · extras (T3 Code pre-checked) · Install Mend now?
+    const { outcome, shown, raw } = await drivenGuide([[ENTER], [ENTER], [ENTER]], null);
+    expect(outcome).toEqual({ _tag: "apply", flags: ["--exposure", "loopback", "--t3-gateway"] });
     expect(shown).toContain("Mend server setup");
-    expect(shown).toContain("Setup will install");
-    expect(shown).toContain("Same as: mend server setup --exposure loopback");
+    expect(shown).toContain("Ready to install");
+    expect(shown).toContain("Same as: mend server setup --exposure loopback --t3-gateway");
     expect(shown).not.toMatch(/\[Y\/n\]|\[y\/N\]|\d-\d \[\d\]/);
     expect(raw).not.toMatch(TRUE_OR_256_COLOUR);
   });

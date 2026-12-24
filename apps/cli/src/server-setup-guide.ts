@@ -215,11 +215,12 @@ const previewFlagsFor = (
       return samePreview(before, after) ? [] : ["--preview-domain", after.domain];
     case "domain": {
       const was = before?.mode === "domain" ? before : undefined;
+      const hasCert = after.certificate !== undefined && after.key !== undefined;
       return [
         ...(after.domain === was?.domain ? [] : ["--preview-domain", after.domain]),
-        ...(after.certificate === was?.certificate && after.key === was.key
-          ? []
-          : ["--preview-certificate", after.certificate, "--preview-key", after.key]),
+        ...(hasCert && (after.certificate !== was?.certificate || after.key !== was?.key)
+          ? ["--preview-certificate", after.certificate, "--preview-key", after.key]
+          : []),
       ];
     }
     case "tailnet": {
@@ -445,9 +446,11 @@ const previewsOf = (settings: SetupSettings): string => {
     case undefined:
       return "off";
     case "external":
-      return `on, at https://<label>.${preview.domain} through your HTTPS proxy`;
+      return `on, at https://*.${preview.domain} through your HTTPS proxy`;
     case "domain":
-      return `on, at https://<label>.${preview.domain} through the edge, with ${preview.certificate}`;
+      return preview.certificate !== undefined
+        ? `on, at https://*.${preview.domain} with ${preview.certificate}`
+        : `on, at https://*.${preview.domain} (automatic HTTPS)`;
     case "tailnet":
       return `on, at https://${preview.hostname}:<port> through tailscale serve, a port each from ${writePreviewPorts(preview.ports)}`;
   }
@@ -691,6 +694,8 @@ export interface GuideObservations {
   readonly lookupHost: (host: string) => Promise<ReadonlyArray<string> | null>;
   /** This machine's own addresses, loopback excluded. */
   readonly localAddresses: () => ReadonlyArray<string>;
+  /** Outbound public IPv4 address (for servers behind NAT such as Proxmox or cloud VMs). */
+  readonly publicIp?: () => Promise<string | null>;
   /** Whether something on this machine already holds the port, on 127.0.0.1 unless given. */
   readonly portTaken: (port: number, address?: string) => Promise<boolean>;
   /**
@@ -732,6 +737,11 @@ export interface GuideUi {
     options: ReadonlyArray<GuideOption<T>>,
     initial: number,
   ) => Promise<T | null>;
+  readonly multiselect?: <T>(
+    question: string,
+    options: ReadonlyArray<GuideOption<T>>,
+    initial: ReadonlyArray<number>,
+  ) => Promise<ReadonlyArray<T> | null>;
   readonly confirm: (question: string, initial: boolean) => Promise<boolean | null>;
   /**
    * A typed answer. `preferred` is what Enter takes; `validate` returns the refusal to show under
@@ -741,6 +751,12 @@ export interface GuideUi {
     question: string,
     options: {
       readonly preferred: string | undefined;
+      readonly validate: (input: string) => string | undefined;
+    },
+  ) => Promise<string | null>;
+  readonly password?: (
+    question: string,
+    options: {
       readonly validate: (input: string) => string | undefined;
     },
   ) => Promise<string | null>;
@@ -825,6 +841,7 @@ export interface GuideContext {
 export interface GuideFirstAccount {
   readonly name: string;
   readonly email: string;
+  readonly password?: string;
 }
 
 export type GuideOutcome =
@@ -834,6 +851,10 @@ export type GuideOutcome =
       /** Loopback bootstrap flags run before creating `firstAccount` on a fresh public install. */
       readonly bootstrapFlags?: ReadonlyArray<string>;
       readonly firstAccount?: GuideFirstAccount;
+      /** True when the user continued before DNS pointed to this server. */
+      readonly dnsPending?: boolean;
+      /** Detected public IPv4 used in DNS guidance, when available. */
+      readonly publicIp?: string | null;
     }
   | { readonly _tag: "stopped" }
   | { readonly _tag: "refused"; readonly message: string };
@@ -949,6 +970,95 @@ const typed = async <T>(
     if ("value" in parsed) return parsed.value;
     io.write(`  ${parsed.refused}`);
   }
+};
+
+/** Multi-select prompt with pre-checked defaults; fallback accepts Enter (defaults), "none", or numbers. */
+const multiChoose = async <T>(
+  io: GuideIo,
+  question: string,
+  choices: ReadonlyArray<Choice<T>>,
+  initialIndices: ReadonlyArray<number>,
+): Promise<ReadonlyArray<T>> => {
+  if (io.ui?.multiselect !== undefined) {
+    const picked = await io.ui.multiselect(
+      question,
+      choices.map((choice) => ({
+        label: choice.label,
+        ...(choice.detail === "" ? {} : { hint: choice.detail }),
+        value: choice.value,
+      })),
+      initialIndices,
+    );
+    if (picked === null) throw new GuideStopped();
+    return picked;
+  }
+  io.write("");
+  io.write(question);
+  choices.forEach((choice, index) => {
+    const mark = initialIndices.includes(index) ? "x" : " ";
+    io.write(
+      `  [${mark}] ${index + 1}. ${choice.label}${choice.detail === "" ? "" : ` (${choice.detail})`}`,
+    );
+  });
+  const defaultValues = initialIndices.flatMap((index) => {
+    const choice = choices[index];
+    return choice === undefined ? [] : [choice.value];
+  });
+  for (;;) {
+    const given = await answer(
+      io,
+      "  Select numbers separated by commas, 'none', or Enter to keep checked: ",
+    );
+    if (given === "") return defaultValues;
+    if (given.toLowerCase() === "none") return [];
+    const parts = given
+      .split(/[,\s]+/)
+      .map((part) => part.trim())
+      .filter((part) => part !== "");
+    if (parts.length > 0 && parts.every((part) => /^\d+$/.test(part))) {
+      const indices = [...new Set(parts.map((part) => Number(part) - 1))];
+      if (indices.every((index) => index >= 0 && index < choices.length)) {
+        return indices.flatMap((index) => {
+          const choice = choices[index];
+          return choice === undefined ? [] : [choice.value];
+        });
+      }
+    }
+    io.write(`  "${given}" is not a valid selection.`);
+  }
+};
+
+/** A masked password prompt; falls back to `typed` on non-Clack test streams. */
+const typedPassword = async (
+  io: GuideIo,
+  question: string,
+  validate: (input: string) => string | undefined,
+): Promise<string> => {
+  if (io.ui?.password !== undefined) {
+    for (;;) {
+      const given = await io.ui.password(question.trim(), { validate });
+      if (given === null) throw new GuideStopped();
+      const problem = validate(given);
+      if (problem === undefined) return given;
+      io.ui.warn(problem);
+    }
+  }
+  for (;;) {
+    const given = await answer(io, `${question}: `);
+    const problem = validate(given);
+    if (problem === undefined) return given;
+    io.write(`  ${problem}`);
+  }
+};
+
+/** Parse a user-entered domain, stripping any pasted `https://` scheme or trailing path. */
+export const parseDomainInput = (input: string): string | null => {
+  const cleaned = input
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/.*$/, "")
+    .trim();
+  return parseEdgeHost(cleaned);
 };
 
 // ─── the Docker engine ──────────────────────────────────────────────────────
@@ -1099,6 +1209,25 @@ const tailscaleOnce = (observe: GuideObservations): (() => Promise<TailscaleFact
   return () => (facts ??= observe.tailscale());
 };
 
+/** Memoized: one outbound public IPv4 lookup per run, falling back to local public interfaces. */
+const publicIpOnce = (observe: GuideObservations): (() => Promise<string | null>) => {
+  let detected: Promise<string | null> | undefined;
+  return () =>
+    (detected ??= (async () => {
+      const localPublic = observe
+        .localAddresses()
+        .find((address) => net.isIPv4(address) && isPublicAddress(address));
+      if (localPublic !== undefined) return localPublic;
+      if (observe.publicIp === undefined) return null;
+      try {
+        const ip = await observe.publicIp();
+        return ip !== null && net.isIPv4(ip) && isPublicAddress(ip) ? ip : null;
+      } catch {
+        return null;
+      }
+    })());
+};
+
 /** The address the tailnet reaches this machine at: IPv4 when it has one, else IPv6. */
 const tailnetAddress = (tailscale: TailscaleFacts | null): string | null =>
   tailscale?.running === true ? (tailscale.ipv4 ?? tailscale.ipv6) : null;
@@ -1123,6 +1252,7 @@ interface Asked {
   readonly io: GuideIo;
   readonly context: GuideContext;
   readonly tailscale: () => Promise<TailscaleFacts | null>;
+  readonly publicIp: () => Promise<string | null>;
   readonly fresh: boolean;
   /**
    * Edge domains observed not to resolve from this machine while the person answered. An edge on
@@ -1131,6 +1261,10 @@ interface Asked {
   readonly unresolved: Set<string>;
   /** Operator account details collected on a fresh public install so registration closes before HTTPS opens. */
   firstAccount?: GuideFirstAccount;
+  /** True when the user chose "Continue anyway" before DNS pointed to this server. */
+  dnsPending?: boolean;
+  /** Detected public IPv4 address for this server, if known. */
+  detectedPublicIp?: string | null;
 }
 
 const toThisMachine = (settings: SetupSettings): SetupSettings => ({
@@ -1160,8 +1294,8 @@ const publicIpv6AddressesHere = (asked: Asked): ReadonlyArray<string> =>
     .localAddresses()
     .filter((address) => net.isIPv6(address) && isPublicAddress(address));
 
-/** A sibling preview domain beside `edgeHost` that neither holds nor sits under `edgeHost`. */
-const suggestedPreviewDomain = (edgeHost: string): string => {
+/** A sibling preview domain beside `edgeHost` that neither holds nor sits under `edgeHost`, or null for apex domains. */
+export const defaultPreviewDomainFor = (edgeHost: string): string | null => {
   const parts = edgeHost.split(".");
   if (parts.length >= 3) {
     const prefix = parts[0] === "previews" ? "preview" : "previews";
@@ -1169,12 +1303,12 @@ const suggestedPreviewDomain = (edgeHost: string): string => {
     const overlap = previewDomainOverlap(candidate, edgeHost);
     if (overlap === null || overlap.kind === "same-site") return candidate;
   }
-  return "<your-preview-domain>";
+  return null;
 };
 
 /**
- * DNS records and firewall ports required for an edge-hosted custom domain install: Mend itself,
- * the T3 Code gateway when enabled (or as an optional record), and wildcard live previews.
+ * DNS records and firewall ports required for a custom-domain install: Mend itself,
+ * T3 Code when enabled, and wildcard live previews when enabled.
  */
 export const dnsGuideLines = (
   settings: SetupSettings,
@@ -1183,34 +1317,22 @@ export const dnsGuideLines = (
 ): ReadonlyArray<string> => {
   const edgeHost = settings.edgeHost;
   if (edgeHost === undefined) return [];
-  const target = publicIpv4s[0] ?? "<this server's public IP>";
-  const lines: Array<string> = [
-    `  A  ${edgeHost} -> ${target} (Mend web and API; Caddy gets HTTPS on ports 80 and 443)`,
-  ];
+  const target = publicIpv4s[0] ?? "<your server public IP>";
+  const records: Array<readonly [string, string]> = [[edgeHost, "Mend web app and API"]];
+  if (settings.t3GatewayOrigin !== undefined) records.push([settings.t3GatewayOrigin, "T3 Code"]);
+  if (settings.preview !== undefined && settings.preview.mode !== "tailnet")
+    records.push([`*.${settings.preview.domain}`, "Live previews"]);
+  const hostWidth = Math.max(...records.map(([host]) => host.length), 16) + 2;
+  const lines: Array<string> = records.map(
+    ([host, note]) => `  A  ${host.padEnd(hostWidth)}->  ${target}  (${note})`,
+  );
   if (publicIpv6s[0] !== undefined)
     lines.push(`  AAAA  ${edgeHost} -> ${publicIpv6s[0]} (optional IPv6)`);
-  if (settings.t3GatewayOrigin !== undefined) {
-    lines.push(
-      `  A  ${settings.t3GatewayOrigin} -> ${target} (T3 Code gateway; Caddy gets HTTPS automatically)`,
-    );
-  } else if (settings.t3GatewayPort === undefined) {
-    lines.push(
-      `  Optional: A  t3.${edgeHost} -> ${target} (if you enable the T3 Code gateway on the edge later)`,
-    );
-  }
-  if (settings.preview !== undefined && settings.preview.mode !== "tailnet") {
-    lines.push(`  A  *.${settings.preview.domain} -> ${target} (live previews)`);
-  } else {
-    const previewDomain = suggestedPreviewDomain(edgeHost);
-    lines.push(
-      `  Optional: A  *.${previewDomain} -> ${target} (live previews; wildcard HTTPS needs --preview-domain with --preview-certificate and --preview-key, or an external HTTPS proxy forwarding to 127.0.0.1:3130)`,
-    );
-  }
   const sshExposed = settings.sshBind !== undefined && !isLoopbackAddress(settings.sshBind);
   lines.push(
     sshExposed
-      ? `  Firewall: open TCP 80, 443 and ${settings.sshPort} (workspace SSH).`
-      : "  Firewall: open TCP 80 and 443.",
+      ? `  Firewall: open TCP ports 80, 443, and ${settings.sshPort}.`
+      : "  Firewall: open TCP ports 80 and 443.",
   );
   return lines;
 };
@@ -1577,24 +1699,402 @@ const offerServeOrigins = async (asked: Asked, settings: SetupSettings): Promise
 };
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+$/;
+const MIN_PASSWORD_LENGTH = 8;
 
-const askFirstAccount = async (asked: Asked, edgeHost: string): Promise<GuideFirstAccount> => {
+const askFirstAccount = async (asked: Asked): Promise<GuideFirstAccount> => {
   const { io } = asked;
   io.write("");
   sayLines(io, [
-    `Mend needs an operator account before opening ports 80 and 443 so nobody else can register first. Setup creates this account on localhost, brings up HTTPS on ${edgeHost}, and prints a one-time link to set your password.`,
+    "Create your admin account first. Setup registers it locally before opening ports 80 and 443, so nobody else can claim the server.",
   ]);
-  const name = await typed(io, "Your name (first operator account)", undefined, (input) =>
-    input.trim() === ""
-      ? { refused: "Enter a display name for the first operator account." }
-      : { value: input.trim() },
+  const name = await typed(io, "Your name", undefined, (input) =>
+    input.trim() === "" ? { refused: "Enter your name." } : { value: input.trim() },
   );
   const email = await typed(io, "Your email", undefined, (input) =>
     EMAIL_RE.test(input.trim())
       ? { value: input.trim() }
       : { refused: `"${input}" is not a valid email address.` },
   );
-  return { name, email };
+  const password = await typedPassword(io, "Your password", (input) =>
+    input.length < MIN_PASSWORD_LENGTH
+      ? `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`
+      : undefined,
+  );
+  await typedPassword(io, "Confirm password", (input) =>
+    input !== password ? "Passwords do not match." : undefined,
+  );
+  return { name, email, password };
+};
+
+const askDomainName = (
+  io: GuideIo,
+  question: string,
+  preferred: string | undefined,
+): Promise<string> =>
+  typed(io, question, preferred, (input) => {
+    const host = parseDomainInput(input);
+    return host === null ? { refused: "Enter a domain like mend.example.com." } : { value: host };
+  });
+
+const askPreviewDomainName = (
+  io: GuideIo,
+  edgeHost: string,
+  preferred: string | undefined,
+): Promise<string> =>
+  typed(io, "Domain for live previews", preferred, (input) => {
+    const host = parseDomainInput(input);
+    if (host === null) return { refused: "Enter a domain like previews.example.net." };
+    const overlap = previewDomainOverlap(host, edgeHost);
+    if (overlap !== null && overlap.kind !== "same-site") {
+      return {
+        refused: `${host} overlaps with ${edgeHost}. Use a sibling subdomain or a separate domain.`,
+      };
+    }
+    return { value: host };
+  });
+
+type FreshExtra = "t3" | "ssh" | "previews";
+
+/** Build fresh-install public settings from domain and chosen extras. */
+const applyFreshPublicExtras = (
+  base: SetupSettings,
+  domain: string,
+  extras: ReadonlySet<FreshExtra>,
+  previewDomain: string | null,
+): SetupSettings => {
+  const hasT3 = extras.has("t3");
+  const hasSsh = extras.has("ssh");
+  const hasPreviews = extras.has("previews") && previewDomain !== null;
+  let declared = without(without(base.declared, "workspace-ssh"), "preview-gateway");
+  if (hasSsh) declared = withItem(declared, "workspace-ssh");
+  if (hasPreviews) declared = withItem(declared, "preview-gateway");
+  return settled({
+    ...base,
+    bind: isLoopbackAddress(base.bind) ? base.bind : LOOPBACK,
+    edgeHost: domain,
+    appUrl: `https://${domain}`,
+    exposure: "public",
+    sshBind: hasSsh ? "0.0.0.0" : undefined,
+    t3GatewayPort: hasT3 ? (base.t3GatewayPort ?? DEFAULT_T3_GATEWAY_PORT) : undefined,
+    t3GatewayOrigin: hasT3 ? `t3.${domain}` : undefined,
+    t3GatewayUrl: undefined,
+    preview: hasPreviews ? { mode: "domain", domain: previewDomain } : undefined,
+    declared,
+  });
+};
+
+const showDnsRecords = (
+  io: GuideIo,
+  settings: SetupSettings,
+  publicIp: string | null,
+  publicIpv6s: ReadonlyArray<string>,
+): void => {
+  const target = publicIp ?? "<your server public IP>";
+  const records = dnsGuideLines(settings, publicIp === null ? [] : [publicIp], publicIpv6s);
+  io.write("");
+  sayLines(io, [`Point these DNS records at ${target} (DNS only, not proxied):`, ...records]);
+};
+
+const hostPointsHere = (
+  resolved: ReadonlyArray<string> | null,
+  expectedTargets: ReadonlyArray<string>,
+): boolean => {
+  if (resolved === null || resolved.length === 0) return false;
+  if (expectedTargets.length === 0) return true;
+  return resolved.some((address) => expectedTargets.includes(address));
+};
+
+/**
+ * Step 4 of fresh custom-domain setup: print exact DNS records, check live DNS, and if not
+ * pointing here yet let the user re-check, continue anyway, or change the domain in place.
+ */
+const checkDnsLoop = async (
+  asked: Asked,
+  base: SetupSettings,
+  initialDomain: string,
+  extras: ReadonlySet<FreshExtra>,
+  initialPreviewDomain: string | null,
+  customPreviewDomain: boolean,
+): Promise<SetupSettings> => {
+  const { io } = asked;
+  const publicIp = await asked.publicIp();
+  asked.detectedPublicIp = publicIp;
+  const publicIpv6s = publicIpv6AddressesHere(asked);
+  const expectedTargets =
+    publicIp !== null ? [publicIp, ...publicIpv6s] : asked.context.observe.localAddresses();
+
+  let domain = initialDomain;
+  let previewDomain = initialPreviewDomain;
+  let candidate = applyFreshPublicExtras(base, domain, extras, previewDomain);
+  showDnsRecords(io, candidate, publicIp, publicIpv6s);
+
+  for (;;) {
+    const hostsToCheck = [
+      domain,
+      ...(candidate.t3GatewayOrigin === undefined ? [] : [candidate.t3GatewayOrigin]),
+    ];
+    const results = await Promise.all(
+      hostsToCheck.map(async (host) => ({
+        host,
+        resolved: await asked.context.observe.lookupHost(host),
+      })),
+    );
+    const mismatches = results.filter(({ resolved }) => !hostPointsHere(resolved, expectedTargets));
+    if (mismatches.length === 0) {
+      asked.unresolved.delete(domain);
+      asked.dnsPending = false;
+      sayObserved(
+        io,
+        publicIp !== null
+          ? `DNS points to this server (${publicIp}).`
+          : `DNS for ${domain} is ready.`,
+      );
+      return candidate;
+    }
+
+    const detailLines = mismatches.map(({ host, resolved }) => {
+      if (resolved === null || resolved.length === 0) {
+        return `${host} has no DNS record yet.`;
+      }
+      return publicIp !== null
+        ? `${host} currently points to ${resolved.join(", ")} instead of ${publicIp}.`
+        : `${host} currently points to ${resolved.join(", ")}.`;
+    });
+    sayLines(
+      io,
+      [...detailLines, "Make sure each record is set to DNS only, not proxied."],
+      "warn",
+    );
+
+    const action = await choose(
+      io,
+      "DNS is not pointing to this server yet. What would you like to do?",
+      [
+        {
+          label: "Check DNS again",
+          detail: "run the lookup again after updating your DNS records",
+          value: "recheck" as const,
+        },
+        {
+          label: "Continue anyway",
+          detail: "install now; HTTPS starts automatically once DNS updates",
+          value: "continue" as const,
+        },
+        {
+          label: "Change domain",
+          detail: "enter a different domain name",
+          value: "change" as const,
+        },
+      ],
+      0,
+    );
+    if (action === "recheck") continue;
+    if (action === "continue") {
+      asked.unresolved.add(domain);
+      asked.dnsPending = true;
+      return candidate;
+    }
+    domain = await askDomainName(io, "Your domain", domain);
+    if (extras.has("previews") && !customPreviewDomain) {
+      previewDomain =
+        defaultPreviewDomainFor(domain) ??
+        (await askPreviewDomainName(io, domain, previewDomain ?? undefined));
+    }
+    candidate = applyFreshPublicExtras(base, domain, extras, previewDomain);
+    showDnsRecords(io, candidate, publicIp, publicIpv6s);
+  }
+};
+
+/**
+ * Clean 6-step fresh install flow:
+ * 1. Access (This computer only / Private over Tailscale / Your own domain)
+ * 2. Domain (custom domain only)
+ * 3. Extras (all pre-checked, user can untick)
+ * 4. Live DNS check loop (custom domain only)
+ * 5. Admin account with masked password (custom domain only)
+ * 6. Review and quiet install (handled in runGuide + guidedRun)
+ */
+const walkFresh = async (asked: Asked, settings: SetupSettings): Promise<SetupSettings> => {
+  const { io } = asked;
+  const preferredAccess = asked.context.remoteSession === true ? 2 : 0;
+  const access = await choose(
+    io,
+    "How will you reach Mend?",
+    [
+      {
+        label: "This computer only",
+        detail: `Open http://localhost:${settings.appPort} on this computer`,
+        value: "machine" as const,
+      },
+      {
+        label: "Private over Tailscale",
+        detail: "Private HTTPS on your tailnet. No domain needed",
+        value: "managed" as const,
+      },
+      {
+        label: "Your own domain (HTTPS)",
+        detail: "Automatic HTTPS with Caddy on ports 80 and 443",
+        value: "public" as const,
+      },
+    ],
+    preferredAccess,
+  );
+
+  if (access === "machine") {
+    const picked = await multiChoose<FreshExtra>(
+      io,
+      "Extras to include",
+      [
+        {
+          label: "T3 Code",
+          detail: `http://127.0.0.1:${settings.t3GatewayPort ?? DEFAULT_T3_GATEWAY_PORT}`,
+          value: "t3",
+        },
+      ],
+      [0],
+    );
+    const local = toThisMachine(settings);
+    return settled({
+      ...local,
+      t3GatewayPort: picked.includes("t3")
+        ? (settings.t3GatewayPort ?? DEFAULT_T3_GATEWAY_PORT)
+        : undefined,
+    });
+  }
+
+  if (access === "managed") {
+    sayLines(io, [
+      "Turn on MagicDNS and HTTPS certificates in Tailscale. After setup starts, sign in once for Mend and once more if you include T3 Code.",
+    ]);
+    const name = await typed(io, "Tailscale device name", "mend", (input) =>
+      validTailscaleName(input) ? { value: input } : { refused: nameProblem },
+    );
+    const picked = await multiChoose<FreshExtra>(
+      io,
+      "Extras to include",
+      [
+        {
+          label: "T3 Code",
+          detail: `${name}-t3 on Tailscale`,
+          value: "t3",
+        },
+      ],
+      [0],
+    );
+    return settled({
+      ...toThisMachine(settings),
+      bind: LOOPBACK,
+      exposure: "private",
+      tailscaleName: name,
+      t3GatewayUrl: undefined,
+      t3GatewayPort: picked.includes("t3")
+        ? (settings.t3GatewayPort ?? DEFAULT_T3_GATEWAY_PORT)
+        : undefined,
+    });
+  }
+
+  // Step 2: Domain
+  const domain = await askDomainName(io, "Your domain", settings.edgeHost);
+  const derivedPreview = defaultPreviewDomainFor(domain);
+  const previewHint =
+    derivedPreview !== null
+      ? `*.${derivedPreview} with automatic HTTPS`
+      : "choose a preview domain with automatic HTTPS";
+
+  // Step 3: Extras (all 3 pre-checked by default)
+  const pickedExtras = await multiChoose<FreshExtra>(
+    io,
+    "Extras to include",
+    [
+      {
+        label: "T3 Code",
+        detail: `t3.${domain}`,
+        value: "t3",
+      },
+      {
+        label: "Workspace SSH",
+        detail: `port ${settings.sshPort} for VS Code and mend ssh`,
+        value: "ssh",
+      },
+      {
+        label: "Live previews",
+        detail: previewHint,
+        value: "previews",
+      },
+    ],
+    [0, 1, 2],
+  );
+  const extras = new Set<FreshExtra>(pickedExtras);
+  let previewDomain: string | null = null;
+  let customPreviewDomain = false;
+  if (extras.has("previews")) {
+    if (derivedPreview !== null) {
+      previewDomain = derivedPreview;
+    } else {
+      previewDomain = await askPreviewDomainName(io, domain, undefined);
+      customPreviewDomain = true;
+    }
+  }
+
+  // Step 4: Live DNS check loop
+  const configured = await checkDnsLoop(
+    asked,
+    settings,
+    domain,
+    extras,
+    previewDomain,
+    customPreviewDomain,
+  );
+
+  // Step 5: Admin account (masked password)
+  asked.firstAccount = await askFirstAccount(asked);
+  return configured;
+};
+
+/** Clean, plain-English summary rows for the fresh-install "Ready to install" box. */
+const freshSummaryLines = (
+  settings: SetupSettings,
+  firstAccount: GuideFirstAccount | undefined,
+): ReadonlyArray<string> => {
+  const rows: Array<readonly [string, string]> = [];
+  if (settings.tailscaleName !== undefined) {
+    rows.push(["Access", `Private over Tailscale (${settings.tailscaleName})`]);
+  } else if (settings.edgeHost !== undefined) {
+    rows.push(["Domain", `https://${settings.edgeHost}`]);
+  } else if (isLoopbackAddress(settings.bind)) {
+    rows.push(["Access", `This computer only (${settings.appUrl})`]);
+  } else {
+    rows.push(["Access", `${settings.appUrl} (listening on ${settings.bind})`]);
+  }
+  const t3Placement = t3PlacementOf(settings);
+  if (t3Placement === undefined) {
+    rows.push(["T3 Code", "off"]);
+  } else if (settings.tailscaleName !== undefined) {
+    rows.push(["T3 Code", `${settings.tailscaleName}-t3 on Tailscale`]);
+  } else {
+    rows.push(["T3 Code", t3Placement.url]);
+  }
+  if (settings.preview !== undefined) {
+    rows.push([
+      "Live previews",
+      settings.preview.mode === "tailnet"
+        ? `https://${settings.preview.hostname}:<port>`
+        : `https://*.${settings.preview.domain}`,
+    ]);
+  }
+  if (settings.edgeHost !== undefined || sshBeyondThisMachine(settings)) {
+    rows.push([
+      "Workspace SSH",
+      sshBeyondThisMachine(settings) ? `port ${settings.sshPort}` : "this computer only",
+    ]);
+  }
+  if (firstAccount !== undefined) {
+    rows.push(["Admin", `${firstAccount.name} <${firstAccount.email}>`]);
+  }
+  rows.push(["Workspaces", sessionsRunOf(settings)]);
+  rows.push(["Caches", mirrorsOf(settings.mirrors)]);
+  const width = 16;
+  return rows.map(([label, value]) => `  ${label.padEnd(width)}${value}`);
 };
 
 const defaultFreshReachIndex = async (asked: Asked): Promise<number> => {
@@ -2151,10 +2651,7 @@ const walk = async (asked: Asked, settings: SetupSettings): Promise<SetupSetting
   next = await askT3(asked, next);
   next = await askPreviews(asked, next);
   if (next.exposure === "public" && asked.fresh) {
-    asked.firstAccount = await askFirstAccount(
-      asked,
-      next.edgeHost ?? new URL(next.appUrl).hostname,
-    );
+    asked.firstAccount = await askFirstAccount(asked);
   } else if (next.exposure === "public") {
     asked.io.write("");
     asked.io.write(
@@ -2376,6 +2873,7 @@ export const runGuide = async (io: GuideIo, context: GuideContext): Promise<Guid
     io,
     context,
     tailscale: tailscaleOnce(context.observe),
+    publicIp: publicIpOnce(context.observe),
     fresh: context.saved === null,
     unresolved: new Set(),
   };
@@ -2386,7 +2884,7 @@ export const runGuide = async (io: GuideIo, context: GuideContext): Promise<Guid
         if (io.ui === undefined) io.write(GUIDE_INTRO);
         else io.ui.intro(GUIDE_TITLE);
       }
-      target = await walk(asked, base);
+      target = await walkFresh(asked, base);
     } else {
       if (io.ui === undefined) {
         io.write(`Currently: ${headlineOf(base)}.`);
@@ -2404,12 +2902,16 @@ export const runGuide = async (io: GuideIo, context: GuideContext): Promise<Guid
         "What would you like to do?",
         [
           {
-            label: "keep it as it is",
-            detail: "setup checks this install and starts it again",
+            label: "Check and restart",
+            detail: "verify this install and start it again",
             value: "keep" as const,
           },
-          { label: "change something", detail: "pick it, answer, done", value: "change" as const },
-          { label: "go through every question", detail: "", value: "walk" as const },
+          {
+            label: "Change a setting",
+            detail: "pick one setting and update it",
+            value: "change" as const,
+          },
+          { label: "Run full setup again", detail: "", value: "walk" as const },
         ],
         0,
       );
@@ -2431,27 +2933,19 @@ export const runGuide = async (io: GuideIo, context: GuideContext): Promise<Guid
     if (!sameSettings(resolved, target))
       return {
         _tag: "refused",
-        message: `Setup could not say these answers as flags: ${setupCommandOf(flags)} would set something else. Nothing changed; please report this.`,
+        message: `Setup could not express these answers as flags: ${setupCommandOf(flags)} would set something else. Nothing changed.`,
       };
     const changes = changeLines(base, target);
     const command = `Same as: ${setupCommandOf(flags, context.given)}`;
-    const accountLine =
-      asked.firstAccount === undefined
-        ? []
-        : [
-            `  operator account  ${asked.firstAccount.name} <${asked.firstAccount.email}> (created on localhost before HTTPS opens)`,
-          ];
-    const dnsLines = dnsGuideLines(
-      target,
-      publicAddressesHere(asked),
-      publicIpv6AddressesHere(asked),
-    );
+    const detectedIp = asked.detectedPublicIp ?? (await asked.publicIp());
+    const dnsIpv4s = detectedIp !== null ? [detectedIp] : publicAddressesHere(asked);
+    const dnsLines =
+      context.saved === null ? [] : dnsGuideLines(target, dnsIpv4s, publicIpv6AddressesHere(asked));
     const dnsBlock = dnsLines.length === 0 ? [] : ["", "DNS records for your domain:", ...dnsLines];
     if (io.ui !== undefined) {
       if (context.saved === null)
-        io.ui.note("Setup will install", [
-          ...trimmed([...settingsLines(target), ...accountLine]),
-          ...dnsBlock.map((line) => line.trimStart()),
+        io.ui.note("Ready to install", [
+          ...trimmed(freshSummaryLines(target, asked.firstAccount)),
           "",
           command,
         ]);
@@ -2471,9 +2965,8 @@ export const runGuide = async (io: GuideIo, context: GuideContext): Promise<Guid
     } else {
       io.write("");
       if (context.saved === null) {
-        io.write("Setup will install:");
-        for (const line of [...settingsLines(target), ...accountLine]) io.write(line);
-        for (const line of dnsBlock) io.write(line);
+        io.write("Ready to install:");
+        for (const line of freshSummaryLines(target, asked.firstAccount)) io.write(line);
       } else if (changes.length === 0)
         io.write("Nothing changes: setup checks this install and starts it as it is.");
       else {
@@ -2483,21 +2976,24 @@ export const runGuide = async (io: GuideIo, context: GuideContext): Promise<Guid
       }
       io.write(command);
     }
-    // An edge whose domain did not resolve here would start without a certificate: Enter keeps
-    // the install as it is, and the reason is said beside the question.
-    const unresolvedEdge =
-      target.edgeHost !== undefined && asked.unresolved.has(target.edgeHost)
+    const unresolvedRerunEdge =
+      context.saved !== null &&
+      target.edgeHost !== undefined &&
+      asked.unresolved.has(target.edgeHost)
         ? target.edgeHost
         : null;
-    if (unresolvedEdge !== null)
+    if (unresolvedRerunEdge !== null)
       sayLines(
         io,
         [
-          `${unresolvedEdge} did not resolve from this machine, so the edge cannot get a certificate yet: Enter changes nothing. Point its DNS here first, or ${io.ui === undefined ? "answer y" : "choose Yes"} to apply anyway.`,
+          `${unresolvedRerunEdge} did not point to this server yet, so Caddy cannot get a certificate until DNS updates.`,
         ],
         "warn",
       );
-    if (!(await yesNo(io, "Apply?", unresolvedEdge === null))) return { _tag: "stopped" };
+    const confirmQuestion = context.saved === null ? "Install Mend now?" : "Apply changes?";
+    if (!(await yesNo(io, confirmQuestion, unresolvedRerunEdge === null))) {
+      return { _tag: "stopped" };
+    }
     if (asked.firstAccount === undefined) return { _tag: "apply", flags };
     const bootstrapTarget = settled(toThisMachine({ ...target, allowedOrigins: [] }));
     return {
@@ -2505,6 +3001,8 @@ export const runGuide = async (io: GuideIo, context: GuideContext): Promise<Guid
       flags,
       bootstrapFlags: flagsFor(base, bootstrapTarget),
       firstAccount: asked.firstAccount,
+      ...(asked.dnsPending === true ? { dnsPending: true } : {}),
+      ...(detectedIp === undefined ? {} : { publicIp: detectedIp }),
     };
   } catch (cause) {
     if (cause instanceof GuideStopped) return { _tag: "stopped" };

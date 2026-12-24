@@ -72,6 +72,7 @@ test("COVERAGE is read strictly: a sync commit, the model's files and the code i
   );
   const real = readCoverages(fileURLToPath(new URL("../../", import.meta.url)));
   assert.deepEqual(real.map((coverage) => coverage.area).toSorted(), [
+    "server-setup",
     "standby-discard",
     "turn-dispatch",
   ]);

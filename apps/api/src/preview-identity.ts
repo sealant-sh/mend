@@ -137,6 +137,8 @@ export class PreviewIdentity extends Context.Service<
       organizationId: OrganizationId,
       projectId: ProjectId,
     ) => Effect.Effect<boolean>;
+    /** Whether a kept preview currently owns `origin` (used by Caddy on-demand TLS `ask`). */
+    readonly hasKeptPreview?: (origin: PreviewOrigin) => Effect.Effect<boolean>;
   }
 >()("@mend/api-server/PreviewIdentity") {
   static readonly layer: Layer.Layer<
@@ -480,7 +482,13 @@ export class PreviewIdentity extends Context.Service<
           Effect.catch(() => Effect.succeed(false)),
         );
 
-      return { issueTicket, exchangeTicket, withViewer, canViewProject };
+      const hasKeptPreview = (origin: PreviewOrigin): Effect.Effect<boolean> =>
+        previewAt(origin).pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        );
+
+      return { issueTicket, exchangeTicket, withViewer, canViewProject, hasKeptPreview };
     }),
   );
 }

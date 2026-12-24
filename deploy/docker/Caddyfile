@@ -31,6 +31,9 @@
 }
 
 {
+	on_demand_tls {
+		ask http://mend:3130/__mend/tls-ask
+	}
 	servers {
 		protocols h1 h2
 	}
