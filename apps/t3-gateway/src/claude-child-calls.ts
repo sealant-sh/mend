@@ -23,12 +23,22 @@ const taskOf = Schema.decodeUnknownOption(
 );
 type Ending = { readonly status: "failed" | "interrupted"; readonly at: DateTime.Utc };
 
+/** Items inside a sub-agent that are not calls: text runs, and nested agents with their own card. */
+const NOT_A_CALL: ReadonlySet<OrchestrationV2TurnItem["type"]> = new Set([
+  "assistant_message",
+  "reasoning",
+  "user_message",
+  "subagent",
+  "notification",
+]);
+
 /**
- * T3 v0.1.2 ends unresolved child calls when their native agent ends. Missing results are
- * failures, even after a successful agent; a stopped agent interrupts them. This is a view of
+ * T3 ends every unresolved child call when its native agent ends: commands, file reads and edits,
+ * searches, MCP calls. Missing results are failures, even after a successful agent; a stopped
+ * agent interrupts them. This is a view of
  * the retained record, so both live reads and reopened threads get the same settlement.
  */
-export const settleClaudeChildCommands = (
+export const settleClaudeChildCalls = (
   items: ReadonlyArray<MendItem>,
   turns: ReadonlyArray<MendTurn>,
   projected: ReadonlyArray<OrchestrationV2TurnItem>,
@@ -77,7 +87,7 @@ export const settleClaudeChildCommands = (
   const turnsById = new Map(turns.map((turn) => [turn.id, turn]));
   const records = new Map(items.map((item) => [item.id, item]));
   return projected.map((item) => {
-    if (item.type !== "command_execution" || item.status !== "running") return item;
+    if (NOT_A_CALL.has(item.type) || item.status !== "running") return item;
     const record = records.get(item.id);
     const child = childOf(record?.data);
     if (record === undefined || Option.isNone(child)) return item;

@@ -844,6 +844,8 @@ export class FakeWorkbench {
       readonly title?: string | null;
       readonly data?: unknown;
       readonly status?: FakeItem["status"];
+      /** The harness's own id; Claude uses the tool-use id. */
+      readonly providerItemId?: string;
     },
   ): FakeItem {
     const items = this.items.get(turn.sessionId) ?? [];
@@ -854,7 +856,7 @@ export class FakeWorkbench {
       processId: `process-${turn.sessionId}`,
       turnId: turn.id,
       seq: ++this.seq,
-      providerItemId: this.nextId("provider-item"),
+      providerItemId: input.providerItemId ?? this.nextId("provider-item"),
       kind: input.kind,
       status: input.status ?? "completed",
       title: input.title ?? null,
