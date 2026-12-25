@@ -130,10 +130,18 @@ export default async ({ page, web, capture, note }) => {
     note("verify-fixture's image and install settings put back");
   };
   try {
+    // An image this stack has not built yet, so the launch builds one and reports its steps.
     if (original?.mode === "family") {
       const os = ["ubuntu", "fedora", "arch"].find((each) => each !== original.os);
       await setImage({ ...original, os });
       note(`verify-fixture's image moved from ${original.os} to ${os}, so the launch builds one`);
+    } else if (original?.mode === "custom") {
+      await setImage({ ...original, packages: [...original.packages, "tree"] });
+      note(
+        `verify-fixture's custom image (${original.baseImage}) gains the package tree, so the launch builds one`,
+      );
+    } else {
+      note(`verify-fixture's image is ${JSON.stringify(original)}: no build forced`);
     }
     await setInstall("sleep 8 && echo installed", true);
     await drive();
