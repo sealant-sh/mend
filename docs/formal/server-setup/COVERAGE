@@ -1,8 +1,11 @@
 # What the server setup model stands for. .agents/skills/server-setup/SKILL.md says how to keep it true.
 #
 # sync: initial model verified on tlx at both quick (220 states) and full (392 states) bounds
-# alongside all five mutants.
-sync 8809beeececa06bd23c9382b418bc125754b726b
+# alongside all five mutants. Moved to d7b549f6e (SLNT-1743): its server-setup.ts hunks are
+# `mend server logs` (--follow, --service) and the runtime's interruption, outside the model;
+# the drift from 8809beeece is #2224's squash of the commits the model was written against. Full
+# bounds re-run: code 392 states, every mutant violated as expected.
+sync d7b549f6edd85bc86e0d80c23fe959dfa1913bd4
 
 model ServerSetup.tla
 model MCServerSetup.tla
