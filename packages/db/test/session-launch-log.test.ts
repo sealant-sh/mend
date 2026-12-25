@@ -104,10 +104,10 @@ describe.skipIf(postgres.skip)("a session's launch log in Postgres", () => {
         yield* log.appendLaunchLog(SESSION, step(2));
         yield* log.beginLaunchLog(OTHER, launchLogStarted());
         yield* log.appendLaunchLog(OTHER, step(9));
-        const first = yield* log.launchLogOf(SESSION);
+        const before = yield* log.launchLogOf(SESSION);
         yield* log.beginLaunchLog(SESSION, launchLogStarted());
         yield* log.appendLaunchLog(SESSION, step(3));
-        return [first, yield* log.launchLogOf(SESSION), yield* log.launchLogOf(OTHER)] as const;
+        return [before, yield* log.launchLogOf(SESSION), yield* log.launchLogOf(OTHER)] as const;
       }),
     );
     expect(first.map((entry) => [entry.seq, entry.words, entry.detail])).toEqual([
@@ -134,13 +134,13 @@ describe.skipIf(postgres.skip)("a session's launch log in Postgres", () => {
         // A new session reads `starting`: the failure goes in.
         yield* log.beginLaunchLog(SESSION, launchLogStarted());
         yield* log.appendLaunchLogWhileStarting(SESSION, launchLogFailed("launch failed: x"));
-        const failedWhileStarting = yield* log.launchLogOf(SESSION);
+        const whileStarting = yield* log.launchLogOf(SESSION);
         // Once the agent runs, a later failure is the session's, not the launch's.
         yield* lifecycle.setStatus(OTHER, "running", SessionStatus.literals);
         yield* log.appendLaunchLogWhileStarting(OTHER, launchLogFailed("agent exited"));
         return [
           yield* log.launchLogOf(CAPPED),
-          failedWhileStarting,
+          whileStarting,
           yield* log.launchLogOf(OTHER),
         ] as const;
       }),

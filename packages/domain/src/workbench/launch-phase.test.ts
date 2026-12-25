@@ -123,7 +123,11 @@ describe("the steps after the image's last build step", () => {
       words: LAUNCH_INSTALLING,
       stage: "installing",
     });
-    expect(launchPhaseOf(LAUNCH_STARTING_AGENT)?.stage).toBe("starting-agent");
+    expect(launchPhaseOf(LAUNCH_STARTING_AGENT)).toEqual({
+      kind: "booting",
+      words: LAUNCH_STARTING_AGENT,
+      stage: "starting-agent",
+    });
   });
 
   it("takes them off the summary like every other phase, leaving what stands in front", () => {
