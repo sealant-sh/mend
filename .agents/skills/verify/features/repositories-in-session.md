@@ -21,6 +21,10 @@ files are saved with the main worktree, so its own change stays at its start and
 - `repo-review-line` shows the `repositories ·` line on the review page.
 - `repo-removal-hold` makes a worktree that holds an added repository refuse removal until it is
   forced.
+- `repo-linked-at-launch` adds each of the project's linked projects (Settings → General →
+  `Linked projects`) as a repository when a session starts in a captured workspace, as
+  `mend repo add` would, named as the link is. A later session in the same worktree takes over the
+  earlier session's repository instead of adding it again.
 
 ## How to get to it (user POV)
 
@@ -30,6 +34,8 @@ files are saved with the main worktree, so its own change stays at its start and
   web or desktop terminal, or by asking the agent.
 - Web: the session page's `Repositories` card (`/sessions/<id>`), and the `repositories ·` line
   under the review page's header (`/changes/<id>`).
+- Web: a project's Settings → General, `Linked projects`: a link there adds the repository to the
+  project's next captured sessions at launch, with no command (`repo-linked-at-launch`).
 - CLI on the user's machine: no `mend repo` command. `mend worktrees rm` names added repositories in
   its refusal.
 - TUI, desktop, mobile, VS Code, Slack: no entry point beyond their terminals into the workspace.
@@ -92,6 +98,19 @@ Preconditions:
   `This worktree holds 1 repository added with mend repo add, saved only with it · <path>/<other> on mend/<worktree> · Mend cannot see whether it holds commits or edits that are not on origin, and removal deletes it. Push what you need from a session in this worktree before removal, or pass force=true to remove it anyway.`,
   then `  mend worktrees rm <worktree> --project <project> --force removes it anyway`. Exit code
   `1`.
+- **Linked at launch (`repo-linked-at-launch`, captured server).** On `<project>`'s Settings →
+  General choose `Link project…`, Project `<other>`, Mounted as `linked`, then `Link project`. Run
+  `mend run --project <project> -- sleep 1800` in a new PTY and note `<id2>`, `<id2-8>` and
+  `<worktree2>`. Without running any `mend repo add`, open `mend shell <id2-8>` in tmux session
+  `linked` and run `mend repo list` until its row reads `ready` (the clone runs after the agent
+  starts). The row reads `linked`, `/workspace/repos/linked`, `mend/<worktree2>`,
+  `ready · saved with the main repository`; `git -C /workspace/repos/linked status -sb` shows
+  `## mend/<worktree2>`; `grep -A4 "Mend repositories" ~/.codex/AGENTS.md` names
+  `/workspace/repos/linked`. The session page's `Repositories` card shows `/workspace/repos/linked`.
+  If it was broken, the list reads `no repositories beside /workspace/repo · …` and the card is
+  absent. Clean up: `exit` the shell, `mend stop <id2-8>`, choose `Unlink <other>` on General, wait
+  for the stop to settle, then `mend worktrees rm <worktree2> --project <project> --force` and
+  `mend worktrees rm <worktree2> --project <other>`.
 - **Proof.** Capture the session page's `Repositories` card while `adding`, if observed, and once
   `ready`, and the review page's header with the `repositories ·` line (`ariaSnapshot()` and
   screenshots). Keep the tmux transcript (`tmux capture-pane -p -S - -t repo`) and the
@@ -101,8 +120,11 @@ Preconditions:
 
 - `mend repo` exists only inside a workspace. On the user's machine `mend repo add` answers
   `mend: unknown command "repo" · mend help lists them`. `help.ts` does not list it, and nothing on
-  the web, TUI, desktop or mobile adds a repository: the in-workspace helper is the only entry
-  point.
+  the web, TUI, desktop or mobile adds a repository to a running session: the in-workspace helper is
+  the only entry point. A project's `Linked projects` adds them to sessions that start afterwards.
+- A linked repository that cannot be added (no origin, a private project linked from a shared one, a
+  clone that fails) leaves no row, or a `failed` one, and the session starts anyway. The reason is
+  in the server log, `session engine: linked project not added`.
 - The session page shows the `Repositories` card only while the session holds a repository added
   with `mend repo add`. A session that holds none has no card at all, not an empty one: there is
   nothing to read until the add.
