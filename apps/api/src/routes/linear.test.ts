@@ -75,9 +75,18 @@ describe("organization Linear integration API", () => {
           teamProjects: (_credential, teamId) =>
             Effect.succeed(
               teamId === "team-up"
-                ? [{ id: "proj-core", name: "Core Platform", state: "started" }]
+                ? [{ id: "proj-core", name: "Core Platform", state: "started", description: null }]
                 : [],
             ),
+          initiatives: () =>
+            Effect.succeed([
+              {
+                id: "init-1",
+                name: "Self-serve onboarding",
+                status: "Active",
+                description: "Faster first setup.",
+              },
+            ]),
           issues: (_credential, input) =>
             Effect.succeed(
               input.includeCompleted
@@ -198,7 +207,15 @@ describe("organization Linear integration API", () => {
     );
     expect(teamProjects.status).toBe(200);
     expect(await teamProjects.json()).toEqual({
-      projects: [{ id: "proj-core", name: "Core Platform", state: "started" }],
+      projects: [{ id: "proj-core", name: "Core Platform", state: "started", description: null }],
+      initiatives: [
+        {
+          id: "init-1",
+          name: "Self-serve onboarding",
+          status: "Active",
+          description: "Faster first setup.",
+        },
+      ],
     });
 
     // Before mapping, projectIssues returns connected=true, mapping=null, issues=[].

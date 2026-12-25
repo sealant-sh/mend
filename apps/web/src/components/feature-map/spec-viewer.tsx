@@ -136,6 +136,7 @@ export function SpecViewerDialog({
 
 const SOURCE_LABEL: Record<ExternalIssue["source"], string> = {
   linear: "Linear",
+  jira: "Jira",
   github: "GitHub",
   manual: "Issue",
 };

@@ -4202,3 +4202,35 @@ export const projectLinearMappings = pgTable("project_linear_mappings", {
   linearProjectName: text(),
   updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
 });
+
+/** Organization-level Jira Cloud credentials, token encrypted with SecretCipher, never returned by HTTP. */
+export const organizationJiraConnections = pgTable("organization_jira_connections", {
+  organizationId: text()
+    .$type<OrganizationId>()
+    .primaryKey()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  siteUrl: text().notNull(),
+  siteName: text(),
+  email: text().notNull(),
+  accountName: text(),
+  sealedToken: text().notNull(),
+  updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Maps a Mend project to one Jira project/space (and optional Epic) in its organization. */
+export const projectJiraMappings = pgTable("project_jira_mappings", {
+  projectId: text()
+    .$type<ProjectId>()
+    .primaryKey()
+    .references(() => projects.id, { onDelete: "cascade" }),
+  organizationId: text()
+    .$type<OrganizationId>()
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  jiraProjectId: text().notNull(),
+  jiraProjectKey: text().notNull(),
+  jiraProjectName: text().notNull(),
+  jiraEpicKey: text(),
+  jiraEpicSummary: text(),
+  updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+});

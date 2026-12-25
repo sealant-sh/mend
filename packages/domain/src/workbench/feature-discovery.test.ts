@@ -599,4 +599,111 @@ describe("feature discovery", () => {
     expect(undone.reviewedCommit).toBe("1".repeat(40));
     expect(undone.previousMap).toBeNull();
   });
+
+  it("includes Linear initiatives/projects and Jira spaces/epics/issues in Phase 0 and accepts jira externalIssues", () => {
+    const prompt = discoveryPrompt(emptyFeatureMap, {
+      mode: "replace",
+      linear: {
+        teamKey: "ENG",
+        teamName: "Engineering",
+        projectName: null,
+        initiatives: [
+          {
+            name: "Self-serve onboarding",
+            status: "Active",
+            description: "Make fresh server installs take under 2 minutes.",
+          },
+        ],
+        projects: [
+          {
+            name: "Billing V2",
+            state: "started",
+            description: "Usage-based invoices and Stripe webhooks.",
+          },
+        ],
+        issues: [
+          {
+            identifier: "ENG-42",
+            title: "Add invoice export",
+            stateName: "In Progress",
+            stateType: "started",
+            priorityLabel: "High",
+            labels: ["billing"],
+            url: "https://linear.app/acme/issue/ENG-42",
+          },
+        ],
+      },
+      jira: {
+        siteName: "Acme Jira",
+        siteUrl: "https://acme.atlassian.net",
+        projectKey: "PLAT",
+        projectName: "Platform",
+        epicKey: "PLAT-10",
+        epicSummary: "Workspace isolation",
+        projects: [{ key: "PLAT", name: "Platform", projectTypeKey: "software" }],
+        epics: [{ key: "PLAT-10", summary: "Workspace isolation", statusName: "In Progress" }],
+        issues: [
+          {
+            key: "PLAT-77",
+            title: "Allowlist mcp.atlassian.com in egress guard",
+            issueType: "Story",
+            statusName: "In Progress",
+            priorityName: "High",
+            epicKey: "PLAT-10",
+            epicSummary: "Workspace isolation",
+            labels: ["security"],
+            components: ["network"],
+            url: "https://acme.atlassian.net/browse/PLAT-77",
+          },
+        ],
+      },
+    });
+
+    expect(prompt).toContain("Interview Linear alongside the codebase");
+    expect(prompt).toContain("Linear initiatives:");
+    expect(prompt).toContain("Self-serve onboarding");
+    expect(prompt).toContain("Interview Jira alongside the codebase");
+    expect(prompt).toContain("Jira spaces/projects:");
+    expect(prompt).toContain("Jira epics:");
+    expect(prompt).toContain("PLAT-10");
+    expect(prompt).toContain("PLAT-77");
+    expect(prompt).toContain('read-only tools on the "linear" MCP server');
+    expect(prompt).toContain('read-only tools on the "jira" MCP server');
+    expect(prompt).toContain("source: 'jira'");
+
+    const saved = applyFeatureMapSave(
+      initial,
+      {
+        mode: "replace",
+        features: [
+          {
+            name: "Egress guard",
+            area: "Platform",
+            description: "Restricts outbound workspace traffic to allowlisted hosts.",
+            evidence,
+            externalIssues: [
+              {
+                source: "jira",
+                key: "PLAT-77",
+                title: "Allowlist mcp.atlassian.com in egress guard",
+                url: "https://acme.atlassian.net/browse/PLAT-77",
+                state: "In Progress",
+              },
+            ],
+          },
+        ],
+      },
+      { sessionId: scan.session, commit, uid, now: 300 },
+    );
+    expect(Schema.is(FeatureMap)(saved.map)).toBe(true);
+    expect(saved.map.features[0]?.externalIssues).toEqual([
+      {
+        source: "jira",
+        key: "PLAT-77",
+        title: "Allowlist mcp.atlassian.com in egress guard",
+        url: "https://acme.atlassian.net/browse/PLAT-77",
+        state: "In Progress",
+      },
+    ]);
+  });
 });

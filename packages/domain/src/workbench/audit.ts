@@ -67,6 +67,12 @@ export const AuditAction = Schema.Literals([
   "linear.disconnected",
   "linear.project_mapped",
   "linear.project_unmapped",
+  // Organization → Integrations → Jira. The API token is never recorded.
+  "jira.connected",
+  "jira.replaced",
+  "jira.disconnected",
+  "jira.project_mapped",
+  "jira.project_unmapped",
   // docs/adr/0007-landing.md, "What Mend records and shows": the owner's credentials pushed, and
   // `gh` spoke as them.
   "change.landed",

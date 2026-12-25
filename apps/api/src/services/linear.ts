@@ -1,5 +1,10 @@
 import { LinearRejected, LinearUnavailable } from "@mend/api-contracts";
-import type { LinearIssue, LinearProject, LinearTeam } from "@mend/domain/workbench";
+import type {
+  LinearInitiative,
+  LinearIssue,
+  LinearProject,
+  LinearTeam,
+} from "@mend/domain/workbench";
 import { Effect, Layer, Redacted, Schema } from "effect";
 import * as Context from "effect/Context";
 
@@ -52,11 +57,25 @@ const TeamProjectsData = Schema.Struct({
             id: Schema.String,
             name: Schema.String,
             state: Schema.NullOr(Schema.String),
+            description: Schema.optionalKey(Schema.NullOr(Schema.String)),
           }),
         ),
       }),
     }),
   ),
+});
+
+const InitiativesData = Schema.Struct({
+  initiatives: Schema.Struct({
+    nodes: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        name: Schema.String,
+        status: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        description: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  }),
 });
 
 const IssueNode = Schema.Struct({
@@ -124,7 +143,21 @@ const TEAM_PROJECTS_QUERY = `
           id
           name
           state
+          description
         }
+      }
+    }
+  }
+`;
+
+const INITIATIVES_QUERY = `
+  query MendLinearInitiatives {
+    initiatives(first: 50) {
+      nodes {
+        id
+        name
+        status
+        description
       }
     }
   }
@@ -233,6 +266,9 @@ export class LinearApi extends Context.Service<
       token: Redacted.Redacted,
       teamId: string,
     ) => Effect.Effect<ReadonlyArray<LinearProject>, LinearRejected | LinearUnavailable>;
+    readonly initiatives: (
+      token: Redacted.Redacted,
+    ) => Effect.Effect<ReadonlyArray<LinearInitiative>>;
     readonly issues: (
       token: Redacted.Redacted,
       input: {
@@ -273,6 +309,29 @@ export class LinearApi extends Context.Service<
         Effect.map((data) =>
           (data.team?.projects.nodes ?? []).toSorted((a, b) => a.name.localeCompare(b.name)),
         ),
+      ),
+    initiatives: (token) =>
+      graphql(
+        token,
+        INITIATIVES_QUERY,
+        {},
+        InitiativesData,
+        "Linear could not list initiatives.",
+      ).pipe(
+        Effect.map((data) =>
+          data.initiatives.nodes
+            .map(
+              (node): LinearInitiative => ({
+                id: node.id,
+                name: node.name,
+                status: node.status ?? null,
+                description: node.description ?? null,
+              }),
+            )
+            .toSorted((a, b) => a.name.localeCompare(b.name)),
+        ),
+        // Initiatives are optional (not enabled on every Linear plan); degrade gracefully.
+        Effect.orElseSucceed(() => []),
       ),
     issues: (token, { teamId, linearProjectId, includeCompleted }) => {
       const filter: Record<string, unknown> = {

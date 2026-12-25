@@ -31,7 +31,7 @@ const toolJson = (schema: Schema.Top) => {
 // cleanly; strict domain decoding (`FeatureMapSaveInput`, etc.) runs inside each handler after
 // trimming strings and stripping null optional keys.
 const WireExternalIssue = Schema.Struct({
-  source: Schema.Literals(["linear", "github", "manual"]),
+  source: Schema.Literals(["linear", "jira", "github", "manual"]),
   key: Schema.String,
   title: Schema.optionalKey(Schema.String),
   url: Schema.optionalKey(Schema.String),

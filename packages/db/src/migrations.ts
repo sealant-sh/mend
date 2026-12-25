@@ -6267,4 +6267,30 @@ export const migrations = {
       BEFORE INSERT OR UPDATE OR DELETE ON project_linear_mappings
       FOR EACH ROW EXECUTE FUNCTION project_retention_admit_content()`;
   }),
+  "0257_jira_integration": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE organization_jira_connections (
+      organization_id text PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+      site_url text NOT NULL,
+      site_name text,
+      email text NOT NULL,
+      account_name text,
+      sealed_token text NOT NULL,
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )`;
+    yield* sql`CREATE TABLE project_jira_mappings (
+      project_id text PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+      organization_id text NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      jira_project_id text NOT NULL,
+      jira_project_key text NOT NULL,
+      jira_project_name text NOT NULL,
+      jira_epic_key text,
+      jira_epic_summary text,
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )`;
+    yield* sql`CREATE INDEX project_jira_mappings_org_idx ON project_jira_mappings (organization_id)`;
+    yield* sql`CREATE TRIGGER project_jira_mappings_project_retention
+      BEFORE INSERT OR UPDATE OR DELETE ON project_jira_mappings
+      FOR EACH ROW EXECUTE FUNCTION project_retention_admit_content()`;
+  }),
 };

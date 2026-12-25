@@ -201,6 +201,13 @@ const UNSCOPED: ReadonlySet<string> = new Set([
   "linear.disconnect",
   "linear.teams",
   "linear.teamProjects",
+  // The caller's organization's Jira connection; owner, member and other-organization boundaries:
+  // jira.test.ts.
+  "jira.orgStatus",
+  "jira.connect",
+  "jira.disconnect",
+  "jira.projects",
+  "jira.epics",
   // The caller's organization's Access policies: members read, Organization Owners write and
   // revoke (access-policies.test.ts).
   "accessPolicies.list",
@@ -469,6 +476,16 @@ const CASES: ReadonlyArray<AccessCase> = [
     linearProjectName: null,
   })("linear.saveProjectMapping"),
   project("project-manage", "DELETE", "/linear")("linear.removeProjectMapping"),
+  project("project-read", "GET", "/jira")("jira.projectMapping"),
+  project("project-read", "GET", "/jira/issues")("jira.projectIssues"),
+  project("project-manage", "PUT", "/jira", {
+    jiraProjectId: "10001",
+    jiraProjectKey: "PLAT",
+    jiraProjectName: "Platform",
+    jiraEpicKey: null,
+    jiraEpicSummary: null,
+  })("jira.saveProjectMapping"),
+  project("project-manage", "DELETE", "/jira")("jira.removeProjectMapping"),
   // ── Machine settings and the retired queue: the operator's ──
   fixed(
     "operator",
@@ -1405,6 +1422,10 @@ const ADMITTED: Readonly<
   "linear.projectIssues": { status: 500, calls: ["linear.connection"] },
   "linear.saveProjectMapping": { status: 500, calls: ["linear.connection"] },
   "linear.removeProjectMapping": { status: 500, calls: ["linear.removeProjectMapping"] },
+  "jira.projectMapping": { status: 500, calls: ["jira.connection"] },
+  "jira.projectIssues": { status: 500, calls: ["jira.connection"] },
+  "jira.saveProjectMapping": { status: 500, calls: ["jira.connection"] },
+  "jira.removeProjectMapping": { status: 500, calls: ["jira.removeProjectMapping"] },
   "agentMemory.list": { status: 500, calls: ["agentMemory.list"] },
   "agentMemory.file": { status: 500, calls: ["agentMemory.read"] },
   "agentMemory.remove": { status: 500, calls: ["agentMemory.remove"] },

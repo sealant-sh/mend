@@ -54,8 +54,10 @@ import { ChangeMachinery } from "./change-machinery.tsx";
 import { WalkthroughSideSheet } from "./change-sheets.tsx";
 import { Discovery, GenerationStatusBar, SourceFiles } from "./discovery.tsx";
 import { Editor, type Destination, type FeatureTab, type FormRequest } from "./editor.tsx";
+import { JiraIssuesDialog } from "./jira-issues.tsx";
 import { LinearIssuesDialog } from "./linear-issues.tsx";
 import {
+  attachJiraIssueToFeature,
   attachLinearIssueToFeature,
   busyTarget,
   changeLinks,
@@ -140,6 +142,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   const [walkthroughSeek, setWalkthroughSeek] = useState<SeekRequest | null>(null);
   const [showLinkedIssues, setShowLinkedIssues] = useState(false);
   const [linearOpen, setLinearOpen] = useState(false);
+  const [jiraOpen, setJiraOpen] = useState(false);
   const [canvasView, setCanvasView] = useState<CanvasView>(INITIAL_CANVAS_VIEW);
   const linearQuery = useQuery({
     ...trpc.linear.projectIssues.queryOptions({ projectId: project.id }),
@@ -151,6 +154,14 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
     linearIssues.map((item) => [item.identifier.toUpperCase(), item] as const),
   );
   const hasLinearMapping = Boolean(linearData?.connected && linearData.mapping);
+  const jiraQuery = useQuery({
+    ...trpc.jira.projectIssues.queryOptions({ projectId: project.id }),
+    staleTime: 60_000,
+  });
+  const jiraData = jiraQuery.isPending || jiraQuery.isError ? null : jiraQuery.data;
+  const jiraIssues = jiraData?.issues ?? [];
+  const jiraByKey = new Map(jiraIssues.map((item) => [item.key.toUpperCase(), item] as const));
+  const hasJiraMapping = Boolean(jiraData?.connected && jiraData.mapping);
   const feature = map.features.find(
     (f) => f.id === (location.feature ?? current?.change.features[0]),
   );
@@ -195,6 +206,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
         ? issuesForFeature(feature, relevant, detail)
         : [],
     linearByKey,
+    jiraByKey,
   );
   const changeScopes = useChangeScopes(current ? [current] : siblings, feature?.evidence?.files);
   const archOverlay = overlayActiveWorkOnArchitecture(
@@ -656,6 +668,18 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
               Linear ({linearIssues.length})
             </Button>
           )}
+          {!inDetail && hasJiraMapping && (
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() => {
+                setError("");
+                setJiraOpen(true);
+              }}
+            >
+              Jira ({jiraIssues.length})
+            </Button>
+          )}
           {!inDetail && editable && (
             <Button
               variant="outline"
@@ -774,6 +798,18 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                   Linear ({linearIssues.length})
                 </Button>
               )}
+              {hasJiraMapping && (
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    setError("");
+                    setJiraOpen(true);
+                  }}
+                >
+                  Jira ({jiraIssues.length})
+                </Button>
+              )}
               <Button variant="outline" onClick={history}>
                 History
               </Button>
@@ -834,6 +870,8 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           busy={busy}
           error={error}
           linearMapping={linearData?.connected ? linearData.mapping : null}
+          jiraMapping={jiraData?.connected ? jiraData.mapping : null}
+          jiraSite={jiraData?.connected ? { name: jiraData.siteName, url: jiraData.siteUrl } : null}
           run={run}
           persist={persist}
           close={() => {
@@ -852,6 +890,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           detail={detail}
           snapshot={snapshot}
           linearMapping={linearData?.connected ? linearData.mapping : null}
+          jiraMapping={jiraData?.connected ? jiraData.mapping : null}
           editable={editable}
           busy={busy}
           run={run}
@@ -874,6 +913,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           defaultBranch={project.defaultBranch}
           repoNamesById={repoNamesById}
           linearByKey={linearByKey}
+          jiraByKey={jiraByKey}
           peeked={peeked}
           changes={all}
           sessions={rows}
@@ -1983,10 +2023,44 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           }
         />
       )}
+      {jiraOpen && (
+        <JiraIssuesDialog
+          open
+          projectId={project.id}
+          map={map}
+          changes={all}
+          editable={editable}
+          busy={busy}
+          error={error}
+          onClose={() => {
+            setJiraOpen(false);
+            setError("");
+          }}
+          onAttachFeature={(featureId, jiraIssue) =>
+            void run(async () => {
+              await persist(attachJiraIssueToFeature(map, featureId, jiraIssue), snapshot);
+            })
+          }
+          onStartChange={(jiraIssue, linkedFeatureIds) => {
+            const targetFeatures =
+              linkedFeatureIds.length > 0 ? linkedFeatureIds : feature ? [feature.id] : [];
+            edit({
+              mode: "New change",
+              jiraIssue,
+              ...(targetFeatures.length > 0 ? { features: targetFeatures } : {}),
+            });
+          }}
+          onOpenFeature={(featureId) => go({ feature: featureId })}
+          onOpenChange={(changeId, featureId) =>
+            go({ change: changeId, ...(featureId ? { feature: featureId } : {}) })
+          }
+        />
+      )}
       {editor && (
         <Editor
           {...editor}
           linearIssues={linearIssues}
+          jiraIssues={jiraIssues}
           setups={detail.sessions
             .filter((s) => s.purpose === "setup")
             .toSorted((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())

@@ -41,15 +41,25 @@ export const LinearTeamsResponse = Schema.Struct({
 });
 export type LinearTeamsResponse = typeof LinearTeamsResponse.Type;
 
+export const LinearInitiative = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  status: Schema.NullOr(Schema.String),
+  description: Schema.NullOr(Schema.String),
+});
+export type LinearInitiative = typeof LinearInitiative.Type;
+
 export const LinearProject = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   state: Schema.NullOr(Schema.String),
+  description: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type LinearProject = typeof LinearProject.Type;
 
 export const LinearProjectsResponse = Schema.Struct({
   projects: Schema.Array(LinearProject),
+  initiatives: Schema.optionalKey(Schema.Array(LinearInitiative)),
 });
 export type LinearProjectsResponse = typeof LinearProjectsResponse.Type;
 

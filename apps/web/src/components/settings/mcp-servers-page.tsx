@@ -60,6 +60,7 @@ export function McpServersPage() {
   const personalLinearOverride = servers.some(
     (s) => s.enabled && s.name.toLowerCase() === "linear",
   );
+  const personalJiraOverride = servers.some((s) => s.enabled && s.name.toLowerCase() === "jira");
   const [open, setOpen] = useState<Open | null>(null);
   const full = servers.length >= limits.servers;
   const add = (
@@ -119,8 +120,9 @@ export function McpServersPage() {
         ) : null}
         {phone && servers.length > 0 ? <div className="mt-4 px-4">{add}</div> : null}
       </SettingSection>
-      <OrganizationLinearServerSection
+      <OrganizationIntegrationServersSection
         personalLinearOverride={personalLinearOverride}
+        personalJiraOverride={personalJiraOverride}
         phone={phone}
       />
       <ExecutorServicesSection />
@@ -136,11 +138,13 @@ export function McpServersPage() {
   );
 }
 
-function OrganizationLinearServerSection({
+function OrganizationIntegrationServersSection({
   personalLinearOverride,
+  personalJiraOverride,
   phone,
 }: {
   readonly personalLinearOverride: boolean;
+  readonly personalJiraOverride: boolean;
   readonly phone: boolean;
 }) {
   const trpc = useTRPC();
@@ -148,8 +152,12 @@ function OrganizationLinearServerSection({
     ...trpc.linear.orgStatus.queryOptions(),
     retry: false,
   });
+  const jiraStatus = useQuery({
+    ...trpc.jira.orgStatus.queryOptions(),
+    retry: false,
+  });
 
-  if (linearStatus.isPending) {
+  if (linearStatus.isPending || jiraStatus.isPending) {
     return (
       <SettingSection
         title="Organization servers"
@@ -157,17 +165,38 @@ function OrganizationLinearServerSection({
       >
         <div role="status" className="flex items-center gap-2 py-3 text-row text-muted-foreground">
           <Spinner aria-hidden />
-          <span>Checking organization Linear integration…</span>
+          <span>Checking organization integrations…</span>
         </div>
       </SettingSection>
     );
   }
-  if (linearStatus.isError) {
-    return (
-      <SettingSection
-        title="Organization servers"
-        description="Provided automatically by your organization's connected integrations."
-      >
+
+  const linearConnected = linearStatus.status === "success" && linearStatus.data.connected;
+  const jiraConnected = jiraStatus.status === "success" && jiraStatus.data.connected;
+  const hasError = linearStatus.isError || jiraStatus.isError;
+  if (!linearConnected && !jiraConnected && !hasError) return null;
+
+  const manageLink = (
+    <Link
+      {...settingsLink("o-integrations")}
+      className={cn(
+        buttonVariants({
+          variant: "outline",
+          size: phone ? "touch" : "default",
+        }),
+        "text-foreground",
+      )}
+    >
+      Manage…
+    </Link>
+  );
+
+  return (
+    <SettingSection
+      title="Organization servers"
+      description="Provided automatically by your organization's connected integrations. A personal server with the same name takes precedence."
+    >
+      {linearStatus.isError ? (
         <SettingRow
           label="linear"
           description={failureWords(
@@ -185,43 +214,58 @@ function OrganizationLinearServerSection({
             </Button>
           }
         />
-      </SettingSection>
-    );
-  }
-  if (!linearStatus.data.connected) return null;
-
-  const workspace = linearStatus.data.workspaceName;
-  return (
-    <SettingSection
-      title="Organization servers"
-      description="Provided automatically by your organization's connected integrations. A personal server with the same name takes precedence."
-    >
-      <SettingRow
-        label="linear"
-        description={
-          <span className="break-words">
-            https://mcp.linear.app/mcp · {workspace ? `Linear (${workspace})` : "Linear"} ·
-            Authorization from organization API key.{" "}
-            {personalLinearOverride
-              ? "Overridden by your personal linear server above."
-              : "Active in new Claude, Codex and pi sessions."}
-          </span>
-        }
-        control={
-          <Link
-            {...settingsLink("o-integrations")}
-            className={cn(
-              buttonVariants({
-                variant: "outline",
-                size: phone ? "touch" : "default",
-              }),
-              "text-foreground",
-            )}
-          >
-            Manage…
-          </Link>
-        }
-      />
+      ) : linearConnected ? (
+        <SettingRow
+          label="linear"
+          description={
+            <span className="break-words">
+              https://mcp.linear.app/mcp ·{" "}
+              {linearStatus.data.workspaceName
+                ? `Linear (${linearStatus.data.workspaceName})`
+                : "Linear"}{" "}
+              · Authorization from organization API key.{" "}
+              {personalLinearOverride
+                ? "Overridden by your personal linear server above."
+                : "Active in new Claude, Codex and pi sessions."}
+            </span>
+          }
+          control={manageLink}
+        />
+      ) : null}
+      {jiraStatus.isError ? (
+        <SettingRow
+          label="jira"
+          description={failureWords(
+            jiraStatus.error,
+            "Mend couldn't check the organization's Jira integration.",
+          )}
+          control={
+            <Button
+              type="button"
+              variant="outline"
+              size={phone ? "touch" : "default"}
+              onClick={() => void jiraStatus.refetch()}
+            >
+              Try again
+            </Button>
+          }
+        />
+      ) : jiraConnected ? (
+        <SettingRow
+          label="jira"
+          description={
+            <span className="break-words">
+              https://mcp.atlassian.com/v2/mcp ·{" "}
+              {jiraStatus.data.siteName ? `Jira (${jiraStatus.data.siteName})` : "Jira"} · Basic
+              authorization from organization API token.{" "}
+              {personalJiraOverride
+                ? "Overridden by your personal jira server above."
+                : "Active in new Claude, Codex and pi sessions."}
+            </span>
+          }
+          control={manageLink}
+        />
+      ) : null}
     </SettingSection>
   );
 }

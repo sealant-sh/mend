@@ -1,6 +1,7 @@
 import type {
   FeatureMap,
   FeatureMapSnapshot,
+  JiraIssue,
   LinearIssue,
   MapFeature,
 } from "@mend/domain/workbench";
@@ -63,6 +64,7 @@ interface Props {
   defaultBranch: string;
   repoNamesById: ReadonlyMap<string, string>;
   linearByKey?: ReadonlyMap<string, LinearIssue>;
+  jiraByKey?: ReadonlyMap<string, JiraIssue>;
   editable: boolean;
   changes: readonly Progress[];
   sessions: readonly ProjectSessionRow[];
@@ -98,6 +100,7 @@ export function Canvas({
   defaultBranch,
   repoNamesById,
   linearByKey,
+  jiraByKey,
   changes,
   sessions,
   editable,
@@ -159,6 +162,7 @@ export function Canvas({
               detail,
             ),
             linearByKey ?? new Map(),
+            jiraByKey ?? new Map(),
           ),
         ] as const,
     ),
