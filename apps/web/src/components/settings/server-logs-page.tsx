@@ -221,7 +221,7 @@ function Lines({
         >
           <SelectTrigger
             aria-label="Process"
-            className={cn("w-44 max-lg:flex-1", phone ? "h-11" : "h-8")}
+            className={cn("w-48 max-lg:flex-1", phone ? "h-11" : "h-8")}
           >
             <SelectValue>
               {(value: string) => PROCESS_CHOICES.find((each) => each.value === value)?.label}
@@ -244,7 +244,7 @@ function Lines({
         >
           <SelectTrigger
             aria-label="Level"
-            className={cn("w-44 max-lg:flex-1", phone ? "h-11" : "h-8")}
+            className={cn("w-48 max-lg:flex-1", phone ? "h-11" : "h-8")}
           >
             <SelectValue>
               {(value: string) => LEVEL_CHOICES.find((each) => each.value === value)?.label}
@@ -264,7 +264,7 @@ function Lines({
           placeholder="Search lines"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          className={cn("min-w-36 flex-1 max-lg:basis-full", phone ? "h-11" : "h-8")}
+          className={cn("min-w-32 flex-1 max-lg:basis-full", phone ? "h-11" : "h-8")}
         />
         <div className="flex items-center gap-1 max-lg:w-full max-lg:*:flex-1">
           <Button
