@@ -395,7 +395,7 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
       '["prompt"] [--name <worktree>] [--worktree <existing>] [--model <id>] [--effort <level>] [--base <ref>] [--ask] [--fast] [--detach|-d] [--foreground] [--no-tunnel] [--land|--no-land] [--project <p>]',
     ],
     description: [
-      "With --detach --conversation --json, claude, codex and pi start a conversation without attaching or asking for a worktree name. The receipt includes the session id, worktree, branch and web link. Use mend wait --turn to observe the turn. opencode and antigravity have no conversation mode yet.",
+      "With --detach --conversation --json, claude, codex, antigravity (or agy) and pi start a conversation without attaching or asking for a worktree name. The receipt includes the session id, worktree, branch and web link. Use mend wait --turn to observe the turn. opencode has no conversation mode yet.",
       "mend codex, mend claude, mend opencode, mend pi and mend antigravity (or mend agy) are the same command with a different harness. The session runs in a workspace on the platform, in its own git worktree, and everything it does is recorded. This terminal attaches to it.",
       "The worktree's name is asked first. --name skips the ask; an existing name joins that worktree as a new session. --worktree joins only and fails if the name is unknown. A quoted prompt becomes the first message.",
       "When another person's session is running in the worktree you join, the launch says so before the session starts: you share its workspace, everything you run runs as you, on your own logins, and either of you can read the other's files, logins included.",
