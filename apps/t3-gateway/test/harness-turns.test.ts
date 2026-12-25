@@ -170,13 +170,11 @@ describe("a harness turn in the thread projection", () => {
   });
 
   it("never says the harness started a turn on its own", () => {
-    const shown = [
-      ...projection.turnItems.flatMap((item) =>
-        item.type === "user_message" || item.type === "notification"
-          ? [item.type === "user_message" ? item.text : item.summary]
-          : [],
-      ),
-    ];
+    const shown = projection.turnItems.flatMap((item) =>
+      item.type === "user_message" || item.type === "notification"
+        ? [item.type === "user_message" ? item.text : item.summary]
+        : [],
+    );
     assert.isFalse(shown.some((text) => text.includes("on its own")));
     // The message keeps the turn's record, marked as a notification as native T3 marks a wake.
     const marked = projection.messages.filter((message) => message.notification !== undefined);
