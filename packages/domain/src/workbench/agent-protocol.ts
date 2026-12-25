@@ -359,6 +359,8 @@ export const AgentTaskData = Schema.Struct({
   durationMs: Schema.NullOr(Schema.Int),
   /** The tool call that started it (Claude's background `Agent` call), when the harness says. */
   toolUseId: Schema.optional(Schema.NullOr(Schema.String)),
+  /** What it is doing now, as the harness last said (Claude's `task_progress` description). */
+  progress: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type AgentTaskData = typeof AgentTaskData.Type;
 

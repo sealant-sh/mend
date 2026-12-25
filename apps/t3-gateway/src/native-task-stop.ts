@@ -27,7 +27,7 @@ export const nativeTaskStopTarget = (
     return new NativeWorkStopRefused("This native task is no longer running.");
   if (agent.nativeTaskRef?.nativeId == null)
     return new NativeWorkStopRefused("This task has no live provider task id.");
-  if (agent.driver !== "claude")
+  if (agent.driver !== "claudeAgent")
     return new NativeWorkStopRefused("Mend cannot stop this provider's native child yet.");
   return { kind: "task", id: agent.nativeTaskRef.nativeId };
 };

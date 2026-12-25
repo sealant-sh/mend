@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import type { AgentEvent, AgentTaskData } from "@mend/domain/workbench";
 import { Effect, Queue, Stream } from "effect";
 
+import { foldTaskLine } from "../src/claude-tasks.ts";
 import {
   AgentTurnBusyError,
   ClaudeAdapter,
@@ -364,4 +365,27 @@ describe("ClaudeAdapter background tasks", () => {
       }),
     ),
   );
+});
+
+describe("a background agent's progress", () => {
+  it("keeps what Claude last said the agent is doing", () => {
+    const begun = foldTaskLine(undefined, "task_started", {
+      task_id: "agent-1",
+      task_type: "local_agent",
+      description: "Inspect the code",
+    });
+    const reading = foldTaskLine(begun ?? undefined, "task_progress", {
+      task_id: "agent-1",
+      description: "Reading index.ts",
+      usage: { total_tokens: 10, tool_uses: 1, duration_ms: 5 },
+    });
+    expect(reading?.progress).toBe("Reading index.ts");
+    expect(reading?.description).toBe("Inspect the code");
+    // A progress line that says nothing new keeps the last one.
+    const quiet = foldTaskLine(reading ?? undefined, "task_progress", {
+      task_id: "agent-1",
+      description: "  ",
+    });
+    expect(quiet?.progress).toBe("Reading index.ts");
+  });
 });
