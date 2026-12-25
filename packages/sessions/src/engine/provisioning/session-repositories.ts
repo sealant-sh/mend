@@ -110,6 +110,10 @@ export const refuseUnsupportedProject = (project: Project) =>
     ),
   );
 
+/** A refusal of `mend repo add` for the session, in the person's words. */
+const refusal = (sessionId: SessionId) => (reason: RepositoryAddError["reason"], message: string) =>
+  new RepositoryAddError({ sessionId, reason, message });
+
 /** The repositories a session holds beside its own (ADR 0011): listed, added from another project, and linked again after a restore. */
 export interface SessionRepositoryLinksShape {
   /**
@@ -328,10 +332,6 @@ export class SessionRepositoryLinks extends Context.Service<
         Effect.annotateLogs({ sessionId: session.id, repository: row.name, reason }),
       );
     });
-
-    const refusal =
-      (sessionId: SessionId) => (reason: RepositoryAddError["reason"], message: string) =>
-        new RepositoryAddError({ sessionId, reason, message });
 
     const addRepository = Effect.fn("SessionEngine.addRepository")(function* (
       sessionId: SessionId,
