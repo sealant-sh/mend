@@ -6,10 +6,12 @@
 //   pnpm verify drive cli --recipe .agents/skills/verify/recipes/composer-setup.json
 //   pnpm verify drive web --recipe build-boot-log
 //
-// It starts one Codex session in verify-fixture and reads the log while it starts, at desktop and
-// 390px, light and dark. Then it gives the project a custom image whose base cannot be pulled,
-// starts a second session, which fails before its agent runs, and reads that log. It puts the
-// project's image back at the end.
+// It gives verify-fixture another OS family (so the launch builds a new workspace image) and an
+// install command, starts one Codex session and reads the log while it starts, at desktop and
+// 390px, light and dark: the build's steps with their instructions, what follows the last one, the
+// install and the agent starting. Then it gives the project a custom image whose base cannot be
+// pulled, starts a second session, which fails before its agent runs, and reads that log. It puts
+// the project's image and install settings back at the end.
 //
 // On a build without the log there is no `Build and boot log` under the starting line, or it reads
 // `Nothing logged yet.` / `The log didn't load.` on a session that has launched.
@@ -97,68 +99,121 @@ export default async ({ page, web, capture, note }) => {
   );
   if (project === undefined) throw new Error("no verify-fixture project on this stack");
   const original = project.workspaceImage;
-
-  // 1. A session that starts: the log sits closed under the starting line, and opens on its steps.
-  const first = await startFromHome(page, web, `Change nothing. Reply with done. (${STAMP})`);
-  note(`started session ${first}`);
-  await visible(page.getByText(/^Getting the session ready/)).waitFor({ timeout: 60_000 });
-  await trigger().waitFor();
-  if ((await trigger().getAttribute("aria-expanded")) !== "false")
-    throw new Error("the Build and boot log was open before anyone opened it");
-  await both("starting-closed-desktop");
-  await trigger().click();
-  await visible(log().getByText("Launch started")).waitFor({ timeout: 30_000 });
-  await both("starting-open-desktop");
-  note(`desktop rows while starting: ${JSON.stringify(await rows())}`);
-  await page.setViewportSize(PHONE);
-  await settled();
-  // The phone layout has its own tile: open its log too if it starts closed.
-  if ((await trigger().getAttribute("aria-expanded")) === "false") await trigger().click();
-  await visible(log().getByText("Launch started")).waitFor({ timeout: 30_000 });
-  await both("starting-open-phone");
-  const sideways = await page.evaluate(
-    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
-  );
-  note(`phone 390px: sideways scroll ${sideways ? "present" : "none"}`);
-  await page.setViewportSize(DESKTOP);
-  await settled();
-  // While it starts the list grows by itself (refetched every few seconds).
-  const seen = new Set(await rows().catch(() => []));
-  for (let look = 0; look < 40; look++) {
-    if ((await trigger().count()) === 0) break;
-    for (const row of await rows().catch(() => [])) {
-      if (!seen.has(row)) note(`new row while starting: ${row}`);
-      seen.add(row);
-    }
-    await page.waitForTimeout(3_000);
-  }
-  const startedAs = await client(page, "sessions.detail", { id: first }).catch(() => null);
-  note(`first session now reads ${startedAs?.session?.status ?? "unknown"}`);
-  const logged = await client(page, "sessions.launchLog", { id: first });
-  note(
-    `first session's log, as the API answers it: ${JSON.stringify(logged.map((entry) => [entry.seq, entry.words, entry.detail]))}`,
-  );
-  await both("after-start-desktop");
-
-  // 2. A start that fails: a custom base nobody can pull. The log still opens and ends with Failed.
-  await client(
-    page,
-    "projects.setWorkspaceImage",
-    {
-      id: project.id,
-      request: {
-        workspaceImage: {
-          mode: "custom",
-          baseImage: MISSING_BASE,
-          packages: [],
-          setupCommands: [],
-          services: original.services,
-        },
-      },
-    },
-    "mutate",
-  );
+  const originalInstall = {
+    command: project.installCommand ?? null,
+    enabled: project.installEnabled ?? true,
+  };
+  const setImage = (workspaceImage) =>
+    client(
+      page,
+      "projects.setWorkspaceImage",
+      { id: project.id, request: { workspaceImage } },
+      "mutate",
+    );
+  const setInstall = async (installCommand, installEnabled) => {
+    await client(
+      page,
+      "projects.setInstallCommand",
+      { id: project.id, request: { installCommand } },
+      "mutate",
+    );
+    await client(
+      page,
+      "projects.setInstallEnabled",
+      { id: project.id, request: { installEnabled } },
+      "mutate",
+    );
+  };
+  const restore = async () => {
+    await setImage(original);
+    await setInstall(originalInstall.command, originalInstall.enabled);
+    note("verify-fixture's image and install settings put back");
+  };
   try {
+    if (original?.mode === "family") {
+      const os = ["ubuntu", "fedora", "arch"].find((each) => each !== original.os);
+      await setImage({ ...original, os });
+      note(`verify-fixture's image moved from ${original.os} to ${os}, so the launch builds one`);
+    }
+    await setInstall("sleep 8 && echo installed", true);
+    await drive();
+  } finally {
+    await page.setViewportSize(DESKTOP);
+    await restore();
+  }
+  return undefined;
+
+  async function drive() {
+    // 1. A session that starts: the log sits closed under the starting line, and opens on its steps.
+    const first = await startFromHome(page, web, `Change nothing. Reply with done. (${STAMP})`);
+    note(`started session ${first}`);
+    await visible(page.getByText(/^Getting the session ready/)).waitFor({ timeout: 60_000 });
+    await trigger().waitFor();
+    if ((await trigger().getAttribute("aria-expanded")) !== "false")
+      throw new Error("the Build and boot log was open before anyone opened it");
+    await both("starting-closed-desktop");
+    await trigger().click();
+    await visible(log().getByText("Launch started")).waitFor({ timeout: 30_000 });
+    await both("starting-open-desktop");
+    note(`desktop rows while starting: ${JSON.stringify(await rows())}`);
+    await page.setViewportSize(PHONE);
+    await settled();
+    // The phone layout has its own tile: open its log too if it starts closed.
+    if ((await trigger().getAttribute("aria-expanded")) === "false") await trigger().click();
+    await visible(log().getByText("Launch started")).waitFor({ timeout: 30_000 });
+    await both("starting-open-phone");
+    const sideways = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    );
+    note(`phone 390px: sideways scroll ${sideways ? "present" : "none"}`);
+    await page.setViewportSize(DESKTOP);
+    await settled();
+    // While it starts the list grows by itself (refetched every few seconds). Capture the first
+    // build step, the words after the last one, and the install as they appear.
+    const seen = new Set(await rows().catch(() => []));
+    const shot = new Set();
+    const line = () =>
+      visible(page.getByText(/^Getting the session ready/))
+        .innerText()
+        .catch(() => "");
+    let lastLine = "";
+    for (let look = 0; look < 400; look++) {
+      if ((await trigger().count()) === 0) break;
+      const now = await line();
+      if (now !== lastLine && now !== "") note(`starting line: ${now}`);
+      lastLine = now;
+      for (const row of await rows().catch(() => [])) {
+        if (!seen.has(row)) note(`new row while starting: ${row}`);
+        seen.add(row);
+      }
+      for (const [name, pattern] of [
+        ["building", /Step \d+ of \d+/],
+        ["after-last-step", /Finishing the workspace image|Preparing the microVM disk/],
+        ["installing", /Installing dependencies/],
+      ]) {
+        if (!shot.has(name) && [...seen].some((row) => pattern.test(row))) {
+          shot.add(name);
+          await both(`starting-${name}-desktop`);
+        }
+      }
+      await page.waitForTimeout(3_000);
+    }
+    const startedAs = await client(page, "sessions.detail", { id: first }).catch(() => null);
+    note(`first session now reads ${startedAs?.session?.status ?? "unknown"}`);
+    const logged = await client(page, "sessions.launchLog", { id: first });
+    note(
+      `first session's log, as the API answers it: ${JSON.stringify(logged.map((entry) => [entry.seq, entry.words, entry.detail]))}`,
+    );
+    await both("after-start-desktop");
+
+    // 2. A start that fails: a custom base nobody can pull. The log still opens and ends with Failed.
+    await setImage({
+      mode: "custom",
+      baseImage: MISSING_BASE,
+      packages: [],
+      setupCommands: [],
+      services: original.services,
+    });
     const second = await startFromHome(page, web, `Change nothing. Reply with failed. (${STAMP})`);
     note(`started session ${second} on ${MISSING_BASE}`);
     await visible(page.getByText(/didn't start$/)).waitFor({ timeout: 900_000 });
@@ -166,19 +221,17 @@ export default async ({ page, web, capture, note }) => {
     await visible(log().getByText("Failed", { exact: true })).waitFor({ timeout: 30_000 });
     await both("failed-open-desktop");
     note(`failed start's rows: ${JSON.stringify(await rows())}`);
+    const secondLog = await client(page, "sessions.launchLog", { id: second });
+    // The first session got its agent running; the second never did, so a row that says so
+    // would be the first session's.
+    const borrowed = secondLog.filter((entry) => entry.words === "Starting the agent");
+    note(
+      `second session's log: ${JSON.stringify(secondLog.map((entry) => entry.words))}; rows of the first session's in it: ${borrowed.length}`,
+    );
     await page.setViewportSize(PHONE);
     await settled();
     if ((await trigger().getAttribute("aria-expanded")) === "false") await trigger().click();
     await visible(log().getByText("Failed", { exact: true })).waitFor({ timeout: 30_000 });
     await both("failed-open-phone");
-  } finally {
-    await page.setViewportSize(DESKTOP);
-    await client(
-      page,
-      "projects.setWorkspaceImage",
-      { id: project.id, request: { workspaceImage: original } },
-      "mutate",
-    );
-    note("verify-fixture's image put back");
   }
 };
