@@ -1,5 +1,6 @@
 import { changeLinks, createsCycle, isOpen, shortId } from "@mend/domain/feature-map-model";
 import {
+  FEATURE_MAP_HARNESSES,
   isUnstartedPlan,
   type FeatureMap,
   type FeatureMapSnapshot,
@@ -18,7 +19,7 @@ import { Actions, Choice, Field, Links, Options } from "@/components/feature-map
 import { Panel, PanelRow } from "@/components/panel";
 import { Screen, ScreenHeader, SectionLabel } from "@/components/screen";
 import { BodyText, UiText } from "@/components/typography";
-import type { MapActions } from "@/data/feature-map";
+import { AGENT_NAMES, type MapActions } from "@/data/feature-map";
 import { chooseFromLibrary, prepareImage } from "@/data/image-attach";
 import { useHarnessModels, type ProjectDetailDto } from "@/data/live";
 import { uuidV4 } from "@/data/random";
@@ -104,9 +105,10 @@ function Steps({
                     />
                     <Options
                       label="Agent"
-                      values={["codex", "claude"] as const}
+                      values={FEATURE_MAP_HARNESSES}
                       value={a.harness}
                       change={(harness) => edit({ harness, model: "" })}
+                      labelOf={(harness) => AGENT_NAMES[harness]}
                     />
                     <Field
                       label="Model (optional)"

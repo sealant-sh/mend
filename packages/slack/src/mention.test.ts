@@ -84,7 +84,7 @@ describe("parsing a mention", () => {
         value: "extreme",
         reason: "not one of low, medium, high, xhigh, max, ultra, persistent",
       },
-      { option: "harness", value: "vim", reason: "not one of claude, codex" },
+      { option: "harness", value: "vim", reason: "not one of claude, codex, antigravity" },
       { option: "branch", value: "", reason: "no value" },
     ]);
     expect(parsed.prompt).toBe("do it");
@@ -188,6 +188,23 @@ describe("parsing a mention", () => {
     expect(parse("<@UMEND> with gpt-5.5 and with claude, tidy").options).toMatchObject({
       model: { value: "gpt-5.5", form: "natural" },
       harness: { value: "claude", form: "natural" },
+    });
+  });
+
+  it("reads Antigravity by name and by its own models, never by its Claude or GPT ones", () => {
+    expect(parse("<@UMEND> with antigravity, tidy the README").options).toMatchObject({
+      harness: { value: "antigravity", form: "natural" },
+    });
+    expect(parse("<@UMEND> with gemini-4-neon, tidy the README").options).toMatchObject({
+      model: { value: "gemini-4-neon", form: "natural" },
+      harness: { value: "antigravity", form: "natural" },
+    });
+    const borrowed = parse("<@UMEND> with claude-opus-5-5, tidy the README");
+    expect(borrowed.options.harness).toBeNull();
+    expect(borrowed.options.model).toBeNull();
+    expect(parse("<@UMEND> harness=antigravity model=claude-opus-5-5 tidy").options).toMatchObject({
+      harness: { value: "antigravity", form: "inline" },
+      model: { value: "claude-opus-5-5", form: "inline" },
     });
   });
 

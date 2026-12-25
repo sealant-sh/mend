@@ -4,21 +4,22 @@ import {
   discoveryReply,
   reviewArchitecture,
   type FeatureMap,
+  type FeatureMapHarness,
   type FeatureMapSnapshot,
   type MapFeature,
 } from "@mend/domain/workbench";
 import { Button } from "@mend/ui/components/ui/button";
-import { NativeSelect } from "@mend/ui/components/ui/native-select";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { Overlay } from "#/components/projects/overlay";
 import { startSessionNow, type ProjectDetailDto } from "#/lib/api";
-import { agentLogin } from "#/lib/new-session";
+import { agentLogin, agentOf } from "#/lib/new-session";
 import { sessionLink } from "#/lib/session-sheet";
 import { useTRPC } from "#/lib/trpc";
 
+import { FeatureMapAgentSelect } from "./agent-select.tsx";
 import { resolveArchitectureCommit, uid } from "./model.ts";
 
 interface Props {
@@ -50,7 +51,7 @@ export function ArchitectureScanDialog({
   const { project } = detail;
   const { map } = snapshot;
   const scan = feature.architectureScan ?? null;
-  const [agent, choose] = useState<"codex" | "claude">("codex");
+  const [agent, choose] = useState<FeatureMapHarness>("codex");
   const session = detail.sessions.find((s) => s.id === scan?.session);
   const sessionId = scan?.session ?? undefined;
   const previousCommit = resolveArchitectureCommit(feature.architecture, detail.sessions);
@@ -84,7 +85,9 @@ export function ArchitectureScanDialog({
     void run(async () => {
       const identity = await client.fetchQuery(trpc.platform.sealantIdentity.queryOptions());
       if (agentLogin(identity.accounts, agent) !== "ready")
-        throw new Error(`Connect ${agent} in Settings → Agent logins before mapping architecture.`);
+        throw new Error(
+          `Connect ${agentOf(agent).label} in Settings → Agent logins before mapping architecture.`,
+        );
       const request =
         scan && !scan.session
           ? scan
@@ -206,15 +209,12 @@ export function ArchitectureScanDialog({
         {!scan || !scan.session ? (
           <label htmlFor="arch-scan-agent" className="grid gap-1.5 text-meta">
             Agent
-            <NativeSelect
+            <FeatureMapAgentSelect
               id="arch-scan-agent"
               aria-label="Agent"
               value={agent}
-              onChange={(e) => choose(e.target.value === "claude" ? "claude" : "codex")}
-            >
-              <option value="codex">Codex</option>
-              <option value="claude">Claude</option>
-            </NativeSelect>
+              choose={choose}
+            />
           </label>
         ) : history.isPending ? (
           <p role="status" className="text-muted-foreground">

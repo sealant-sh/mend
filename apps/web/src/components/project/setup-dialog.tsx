@@ -19,6 +19,7 @@ import { Overlay } from "../projects/overlay.tsx";
 const SETUP_AGENTS = [
   { id: "claude", label: "Claude Code", login: "Your Claude login", letter: "C" },
   { id: "codex", label: "Codex", login: "Your Codex login", letter: "X" },
+  { id: "antigravity", label: "Antigravity", login: "Your Antigravity login", letter: "A" },
 ] as const;
 
 type SetupAgent = (typeof SETUP_AGENTS)[number]["id"];

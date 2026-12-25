@@ -43,7 +43,7 @@ const world = async () => {
 };
 
 describe("setup from adoption or the command palette", () => {
-  it.each(["claude", "codex"])(
+  it.each(["claude", "codex", "antigravity"])(
     "yes and %s create purpose setup, show the row and use the tracked terminal launch",
     async (agent) => {
       const f = await world();
