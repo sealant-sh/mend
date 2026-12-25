@@ -815,6 +815,34 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `apps/web/src/server/routers/operator.ts`, `apps/api/src/exposure.ts`, `apps/api/src/tenancy.ts`,
   `packages/api-contracts/src/operator.ts`
 
+### settings.new-web-server-logs
+
+- **Map:** operator.md `server-logs`, `server-logs-cli`
+- **Needs:** no session; no turn; web; the server's operator and a second account that isn't one;
+  for the CLI step, root on the box (`MEND_VERIFY_BOX_SSH`)
+- **Do:** Drive the recipe `server-logs`: Logs under "Operators of this server" follows the lines
+  the Mend container's processes print (mend-api, mend-web, sealant-api, sealant-worker, the SSH
+  gateway, the supervisor's own `[bundle] ready`), newest at the bottom, with no bearer token in any
+  line. Workspaces starting lists each launch under way in every organization with its words
+  ("Building the workspace image, step 24 of 24 · 11 min"), and Show its lines narrows the lines to
+  it. The Process filter (Worker and microVMs, Mend API, Sealant API, SSH gateway, Web, T3 Code
+  gateway) reads that process alone; Level and Search narrow what is shown; Pause holds the view
+  ("Paused · N new lines") until Follow; Copy and Download take the lines that match. A server that
+  keeps no output says so; a stream that fails shows Try again. Someone who isn't an operator has no
+  Logs in the sidebar, is sent to Profile, and the stream answers them 404. Then, on the box as
+  root, `mend server logs --service worker --tail 20` prints the worker's last lines and
+  `mend server logs -f --service api` keeps printing until Ctrl+C, leaving no `bundle-logs.mjs`
+  running in the Mend container afterwards.
+- **See:** each step's note in the recipe's `steps.log`, and its captures; the CLI transcripts; no
+  key, token or connection secret in any picture, log or note.
+- **Mode:** `scripted` (recipes/server-logs.mjs), then the CLI by hand
+- **Box-only:** no (the CLI step is)
+- **Areas:** `apps/web/src/components/settings/server-logs-page.tsx`,
+  `apps/web/src/routes/_inbox.settings.server-logs.tsx`, `apps/web/src/lib/server-logs.ts`,
+  `apps/api/src/server-logs.ts`, `apps/api/src/routes/server-log-stream.ts`,
+  `packages/api-contracts/src/server-log-events.ts`, `scripts/bundle-log-capture.mjs`,
+  `scripts/bundle-logs.mjs`, `scripts/process-supervisor.mjs`
+
 ### organization.new-web-folders
 
 - **Map:** references-folders.md `folder-web`, `ref-refresh-remove`

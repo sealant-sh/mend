@@ -63,7 +63,10 @@ const startServer = Effect.fn(function* (dir: string | null) {
     read: async (
       user: string,
       query = "",
-      until: (data: { readonly t: string }) => boolean = () => false,
+      until: (data: {
+        readonly t: string;
+        readonly line?: { readonly message: string };
+      }) => boolean = () => false,
     ) => {
       const controller = new AbortController();
       const response = await fetch(

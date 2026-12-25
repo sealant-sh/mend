@@ -416,8 +416,13 @@ const READS: Readonly<Record<string, Reads>> = {
   "server-setup.ts mirrorStatusLines": CHILD,
   "server-setup.ts serverStatus": CHILD,
   "server-setup.ts manageServer": {
-    pages: ["server logs", "server start", "server restart"],
-    childArgv: ["--no-color", "--timeout"],
+    pages: ["server start", "server restart"],
+    childArgv: ["--timeout"],
+  },
+  "server-setup.ts parseServerLogsArgs": { pages: ["server logs"] },
+  "server-setup.ts serverLogs": {
+    pages: ["server logs"],
+    childArgv: ["--no-color", "--tail", "--follow", "--service", "--cursor", "-T"],
   },
   "doppler.ts dopplerCommand": { pages: ["doppler use"] },
   "doppler.ts readDopplerLocalConfig": CHILD,
