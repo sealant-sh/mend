@@ -67,9 +67,9 @@ export const launchPhaseReading = (
   const booting = { words: onHostVm ? LAUNCH_BOOTING_MICROVM : LAUNCH_BOOTING, entry: null };
   if (phase.name === "queued") return { words: LAUNCH_QUEUED, entry: null };
   if (phase.name === "boot" || observed.runtimeReported) return booting;
-  const build = phase.imageBuild ?? null;
-  const step = build?.step;
-  const steps = build?.steps;
+  const imageBuild = phase.imageBuild ?? null;
+  const step = imageBuild?.step;
+  const steps = imageBuild?.steps;
   if (
     step !== undefined &&
     steps !== undefined &&
@@ -79,8 +79,8 @@ export const launchPhaseReading = (
     return { words: onHostVm ? LAUNCH_PREPARING_DISK : LAUNCH_FINISHING_IMAGE, entry: null };
   }
   return {
-    words: launchBuildingWords(build),
-    entry: step === undefined ? null : launchLogBuildStep({ ...build, step }),
+    words: launchBuildingWords(imageBuild),
+    entry: step === undefined ? null : launchLogBuildStep({ ...imageBuild, step }),
   };
 };
 
@@ -268,11 +268,11 @@ const build = Effect.gen(function* () {
           const { phase, runtimeReported } = progress.value;
           const now = clock.currentTimeMillisUnsafe();
           if (phase !== null) {
-            const build = phase.imageBuild;
+            const imageBuild = phase.imageBuild;
             const key =
-              build === undefined
+              imageBuild === undefined
                 ? null
-                : `${build.step ?? ""}/${build.steps ?? ""}@${build.progressAt}`;
+                : `${imageBuild.step ?? ""}/${imageBuild.steps ?? ""}@${imageBuild.progressAt}`;
             if (key !== progressKey) {
               progressKey = key;
               progressSeenAt = now;
