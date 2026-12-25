@@ -24,13 +24,20 @@ describe("the build and boot log's rows", () => {
         words: "Dependency install exited with code 1",
         detail: null,
       },
-      { seq: 4, at: at(31), kind: "failed", words: "Failed", detail: "launch failed: x" },
+      {
+        seq: 4,
+        at: at(31),
+        kind: "failed",
+        words: "Failed",
+        detail: "launch failed: x\n#0 building with docker\n#1 load build definition",
+      },
     ]);
     expect(rows.map((row) => [row.elapsed, row.words, row.detail, row.failed])).toEqual([
       ["0:00", "Launch started", null, false],
       ["0:06", "Step 1 of 24", "FROM base", false],
       ["0:30", "Dependency install exited with code 1", null, false],
-      ["0:31", "Failed", "launch failed: x", true],
+      // A long reason shows its first line; the banner holds the rest.
+      ["0:31", "Failed", "launch failed: x …", true],
     ]);
     expect(launchLogRows([])).toEqual([]);
   });

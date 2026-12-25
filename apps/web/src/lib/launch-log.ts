@@ -20,6 +20,16 @@ export interface LaunchLogRow {
   readonly failed: boolean;
 }
 
+/**
+ * A detail as one row shows it: its first line, with `…` when it has more. A failed start's reason
+ * can run to a build's whole output; the banner above the conversation holds all of it.
+ */
+const firstLineOf = (detail: string | null): string | null => {
+  if (detail === null) return null;
+  const [first = "", ...rest] = detail.split("\n");
+  return rest.some((line) => line.trim() !== "") ? `${first.trimEnd()} …` : first;
+};
+
 /** The log's rows, each timed from the launch's first entry. */
 export const launchLogRows = (
   entries: ReadonlyArray<Pick<LaunchLogEntry, "seq" | "at" | "kind" | "words" | "detail">>,
@@ -30,7 +40,7 @@ export const launchLogRows = (
     seq: entry.seq,
     elapsed: elapsedSince(start, entry.at),
     words: entry.words,
-    detail: entry.detail,
+    detail: firstLineOf(entry.detail),
     failed: entry.kind === "failed",
   }));
 };
