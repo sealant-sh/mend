@@ -22,6 +22,15 @@ an organization lands in that organization's audit log, where its owners read it
 - `operator-audit` records each act in the organization's audit log.
 - `instance-defaults` shows the operator, and only the operator, the `instance · operator` defaults
   on `/settings`.
+- `server-logs`: Settings → Server → Logs (`/settings/server-logs`) follows what the Mend
+  container's processes print, secrets removed, with a process, a level and a search filter, Pause,
+  Copy and Download, and the workspaces starting now in every organization (Show its lines narrows
+  to one launch). Anyone but the operator is sent to Profile; `GET /api/operator/logs/stream`
+  answers them 404 and an access key 403. Recipe: `recipes/server-logs.mjs`.
+- `server-logs-cli`: on the server,
+  `mend server logs --service <worker|api|sealant-api|web|ssh|t3|supervisor>` prints one process's
+  kept lines, `--follow` (`-f`) keeps printing until Ctrl+C, and `--service all` (the default) is
+  every container's log as before.
 
 ## How to get to it (user POV)
 

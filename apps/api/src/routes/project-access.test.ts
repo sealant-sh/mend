@@ -525,6 +525,7 @@ const CASES: ReadonlyArray<AccessCase> = [
   // ── Operator recovery: organizations are named and recovered, never read ──
   fixed("operator", "GET", "/api/operator/organizations", "operator")("operator.organizations"),
   fixed("operator", "GET", "/api/operator/gate", "operator")("operator.gate"),
+  fixed("operator", "GET", "/api/operator/launches", "operator")("operator.launches"),
   fixed("operator", "GET", "/api/operator/exposure", "operator")("operator.exposure"),
   fixed("operator", "POST", "/api/operator/organizations", "operator", { name: "Globex" })(
     "operator.createOrganization",
@@ -1212,6 +1213,7 @@ const ADMITTED: Readonly<
   "runs.detail": { status: 500, calls: ["runs.byId"] },
   "operator.organizations": { status: 500, calls: ["organizations.listWithCounts"] },
   "operator.gate": { status: 200, calls: [], body: [] },
+  "operator.launches": { status: 200, calls: ["sessions.listActive"], body: [] },
   "operator.exposure": { status: 200, calls: [], body: { declared: "loopback", items: [] } },
   "operator.createOrganization": {
     status: 422,
