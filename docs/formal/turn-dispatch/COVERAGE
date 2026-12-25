@@ -359,7 +359,12 @@
 # 16312ada06 asks Codex to leave saved turns out of the thread/resume reply. The adapter
 # still binds the same thread before any turn. No turn is claimed, sent or settled by this
 # request, so no model action changes. Full run at 16312ada06: every row as expected.
-sync 16312ada06a3dbadcc0511edf3f2b5758db3e07a
+# a2992799f2 (SLNT-1742) moves Codex's fallback words for a turn it opened on its own
+# (CODEX_HARNESS_TURN_REASON) from codex.ts into @mend/domain, which codex.ts now imports. The
+# harness-turn.started event, its reason and when it is published are unchanged. No turn is
+# claimed, sent, bound or settled differently, so no model action changes. Full tlx run at
+# a2992799f2 (4 workers): every row as expected, counts as check.sh pins.
+sync a2992799f27d572452ad7f7c107084d8032cd74f
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla
