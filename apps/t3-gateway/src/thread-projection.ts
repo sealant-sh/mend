@@ -41,6 +41,7 @@ import { settleClaudeChildCommands } from "./claude-child-commands.ts";
 import { claudeTaskListsOf } from "./claude-task-progress.ts";
 import { compactionOf } from "./compaction.ts";
 import { inheritedProjectionOf } from "./fork-history.ts";
+import { harnessTurnNotification } from "./harness-turn-notice.ts";
 import { wordsOf } from "./images.ts";
 import { inheritedMcpAppsOf, withMcpApp } from "./mcp-app-projection.ts";
 import {
@@ -602,9 +603,12 @@ const turnEntries = (
       images.map((sent) => ({ name: sent.image.name, path: sent.path })),
     );
   const attachments = images.map((sent) => attachmentOf(sent.image));
+  // A turn the harness opened itself has no one's words to show: like native T3's background
+  // wake, its message carries a notification and its timeline entry is a notification row.
+  const notification = fromHarness ? harnessTurnNotification(turn.input) : undefined;
 
   out.messages.push({
-    createdBy: fromHarness ? "system" : "user",
+    createdBy: fromHarness ? "agent" : "user",
     creationSource: fromHarness ? "provider" : "web",
     id: userMessageId,
     threadId,
@@ -612,13 +616,14 @@ const turnEntries = (
     nodeId: turnNodeIdOf(turn.id),
     role: fromHarness ? "system" : "user",
     text: words,
+    ...(notification === undefined ? {} : { notification }),
     ...(context === undefined ? {} : { context }),
     attachments,
     streaming: false,
     createdAt: created,
     updatedAt: created,
   });
-  out.items.push({
+  const inputItem = {
     id: userItemIdOf(runId),
     threadId,
     runId,
@@ -633,15 +638,22 @@ const turnEntries = (
     startedAt: created,
     completedAt: created,
     updatedAt: created,
-    createdBy: fromHarness ? "system" : "user",
-    creationSource: fromHarness ? "provider" : "web",
-    type: "user_message",
-    messageId: userMessageId,
-    inputIntent: "turn_start",
-    text: words,
-    ...(context === undefined ? {} : { context }),
-    attachments,
-  });
+  } as const;
+  out.items.push(
+    notification === undefined
+      ? {
+          ...inputItem,
+          createdBy: "user",
+          creationSource: "web",
+          type: "user_message",
+          messageId: userMessageId,
+          inputIntent: "turn_start",
+          text: words,
+          ...(context === undefined ? {} : { context }),
+          attachments,
+        }
+      : { ...inputItem, type: "notification", ...notification },
+  );
 
   type Entry =
     | {

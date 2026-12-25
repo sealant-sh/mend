@@ -1,4 +1,9 @@
-import { turnSelectionOf, turnSelectionRefusal, type TurnSelection } from "@mend/domain/workbench";
+import {
+  CLAUDE_HARNESS_TURN_REASON,
+  turnSelectionOf,
+  turnSelectionRefusal,
+  type TurnSelection,
+} from "@mend/domain/workbench";
 import type {
   AgentApprovalDecision,
   AgentEvent,
@@ -96,9 +101,6 @@ const protocolError = (operation: string, message: string, cause: unknown): Agen
  * that opened it, so a replay of the same output names the same turn.
  */
 export const CLAUDE_HARNESS_TURN_PREFIX = "harness:";
-
-/** What a turn Claude opened on its own is answering, when no task notification said. */
-const HARNESS_TURN_REASON = "Claude started a turn on its own";
 
 /** A monitor ends on its own within this (Claude caps `timeout_ms` at 30 minutes). */
 const MONITOR_MAX_MS = 30 * 60_000;
@@ -678,7 +680,7 @@ export const ClaudeAdapter: AgentAdapter = {
             blockIds.clear();
             if (effect.cause !== "harness") return Effect.void;
             lastTurnId = effect.turnId;
-            const reason = notificationReason ?? HARNESS_TURN_REASON;
+            const reason = notificationReason ?? CLAUDE_HARNESS_TURN_REASON;
             notificationReason = null;
             return publish({
               _tag: "harness-turn.started",

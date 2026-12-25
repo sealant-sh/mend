@@ -586,6 +586,26 @@ export const isHarnessSetupMessage = (text: string): boolean => {
 };
 
 /**
+ * The input Mend records for a turn Claude opened on its own when no task notification said why
+ * (a wakeup or a cron firing, a monitor reporting). It is the turn's record, never a message: no
+ * client shows it as one.
+ */
+export const CLAUDE_HARNESS_TURN_REASON = "Claude started a turn on its own";
+
+/**
+ * The input Mend records for a turn Codex opened on its own (a goal continuing, a queued prompt,
+ * the mailbox). Like Claude's, it is the turn's record, never a message.
+ */
+export const CODEX_HARNESS_TURN_REASON = "Codex started a turn on its own";
+
+/**
+ * Whether a harness turn's input says nothing beyond "the harness started it": the fallback
+ * words above, rather than a task notification's summary ("Agent \"x\" completed").
+ */
+export const isUnexplainedHarnessTurn = (input: string): boolean =>
+  input === CLAUDE_HARNESS_TURN_REASON || input === CODEX_HARNESS_TURN_REASON;
+
+/**
  * The harnesses that run as a conversation (protocol mode): the ones `composeProtocolArgv` can
  * start. A client whose sessions are conversations (the web, the phone) asks for one for these;
  * every other harness, and any start that names no mode, runs in a terminal.

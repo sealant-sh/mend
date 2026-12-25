@@ -1,4 +1,9 @@
-import { turnSelectionOf, turnSelectionRefusal, type TurnSelection } from "@mend/domain/workbench";
+import {
+  CODEX_HARNESS_TURN_REASON,
+  turnSelectionOf,
+  turnSelectionRefusal,
+  type TurnSelection,
+} from "@mend/domain/workbench";
 import type {
   AgentApprovalDecision,
   AgentEvent,
@@ -109,12 +114,6 @@ const turnFailure = (failure: CodexRpcFailure): AgentProtocolError | AgentTurnDe
       return protocolError("response", failure.message, failure.error);
   }
 };
-
-/**
- * Prefix of a turn Codex opened itself (a goal continuing, a queued prompt, the mailbox): the rest
- * is Codex's own turn id.
- */
-export const CODEX_HARNESS_TURN_REASON = "Codex started a turn on its own";
 
 /**
  * Codex counts as settled this long after its last `turn/completed` or `item/completed` with no

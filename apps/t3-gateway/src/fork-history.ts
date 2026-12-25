@@ -1,4 +1,4 @@
-import type { SessionHistoryView } from "@mend/domain/workbench";
+import { isUnexplainedHarnessTurn, type SessionHistoryView } from "@mend/domain/workbench";
 import {
   MessageId,
   RunId,
@@ -107,7 +107,10 @@ export function inheritedProjectionOf(
         item,
       });
     };
-    add("input", { type: "user_message", text: turn.input });
+    // Inherited turns keep no origin; a turn the harness opened has only Mend's fallback words,
+    // which are no one's message.
+    if (!isUnexplainedHarnessTurn(turn.input))
+      add("input", { type: "user_message", text: turn.input });
     for (const item of turn.items)
       if (item.text !== null)
         add(item.id, {
