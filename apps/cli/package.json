@@ -68,6 +68,7 @@
     "@mend/workspace-ssh": "workspace:*",
     "@sealant/runtime-client": "catalog:",
     "@sealant/runtime-protocol": "catalog:",
+    "@sealant/sdk": "catalog:",
     "@types/node": "catalog:",
     "@types/qrcode": "catalog:",
     "@types/react": "catalog:",

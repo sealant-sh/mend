@@ -9,6 +9,7 @@ import type { ApiCall } from "../pair.ts";
 import { nodeCommand } from "./command.ts";
 import { readNodeConfig } from "./config.ts";
 import type { DockerNodeRuntime } from "./docker-runtime.ts";
+import type { HostVmAvailability } from "./host-vm-runtime.ts";
 
 const tempDirs: Array<string> = [];
 
@@ -22,6 +23,13 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+/** A computer without KVM: `up` and `status` probe host-vm, and must never run Docker here. */
+const noHostVm = async (): Promise<HostVmAvailability> => ({
+  available: false,
+  observed: "/dev/kvm unavailable",
+  remedy: "turn on virtualization",
 });
 
 const stubRuntime = (): DockerNodeRuntime => ({
@@ -194,6 +202,7 @@ describe("mend node CLI command", () => {
       stdout: () => {},
       stderr: () => {},
       createRuntime: stubRuntime,
+      probeHostVm: noHostVm,
       fetchImpl: async () =>
         new Response(
           JSON.stringify({
@@ -373,6 +382,7 @@ describe("mend node CLI command", () => {
         stdout: () => {},
         stderr: () => {},
         createRuntime: stubRuntime,
+        probeHostVm: noHostVm,
         onShutdownSignal: (onStop) => {
           queueMicrotask(onStop);
           return () => {};

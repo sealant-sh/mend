@@ -26,10 +26,43 @@ member who wants shared control of a session running there is asked to move it t
   on your computer reaches them over an encrypted tunnel, by the same names a session on the server
   uses. A server without the gateway refuses to start such a session on a paired computer.
 
-A paired computer runs workspaces on Docker today. `mend node up --runtime host-vm` is refused with
-`host-vm is not available on this computer yet; run mend node up --runtime docker`. For a virtual
-machine of its own per workspace, run the session on a server that offers
-[`host-vm`](/operate/host-vm/).
+- For sessions in a virtual machine of their own (`host-vm`), a Linux computer with KVM and Docker
+  Engine 28 or later. Nothing else to install: Cloud Hypervisor ships inside the VM runner image,
+  which `mend node up` downloads the first time it checks.
+
+## Docker and host-vm on your computer
+
+A paired computer runs each session on one of two runtimes:
+
+| Runtime   | What a session runs in                                                                    |
+| --------- | ----------------------------------------------------------------------------------------- |
+| `docker`  | A container on this computer. Containers share the computer's Linux kernel                |
+| `host-vm` | A virtual machine of its own, with its own Linux kernel and disks, on this computer's KVM |
+
+`mend node up` checks host-vm when it starts: that `/dev/kvm` is there, that the VM runner's own
+self-test passes (KVM, TUN, nftables, Landlock and Cloud Hypervisor), and that Docker can give a
+workspace network a gateway with no address on the computer. It offers host-vm beside Docker only
+when every check passed, and says what failed otherwise:
+
+```text
+mend node: host-vm unavailable: /dev/kvm unavailable. Offering docker only; to offer host-vm, turn on virtualization (VT-x or AMD-V) in the firmware and load kvm_intel or kvm_amd, then run mend node up again.
+```
+
+When the computer offers both, a new session on it starts on `host-vm` unless you choose `docker`.
+**Settings → Compute** sets the runtime for paired computers, and **Move session** asks for one. A
+session that asks for `host-vm`, or whose Access policy needs a VM of its own, never runs on Docker
+instead: the computer refuses it with the reason.
+
+A host-vm session on a paired computer:
+
+- boots from the project's workspace image, which the computer turns into a read-only disk once per
+  image, and keeps its work on a disk of its own (20 GB at most, using only what it writes);
+- reaches the internet through an egress proxy of its own, never this computer's private networks;
+- needs 10 GB free where the computer keeps its state before it starts.
+
+It does not yet run sessions linked to project resources such as `@db`, or sessions whose Access
+policy restricts the network or brokers project secrets. The computer refuses those, and they run on
+Docker on the computer or on the server. A paired Mac runs Docker only for now.
 
 ## Pair a computer
 
@@ -74,12 +107,17 @@ workspaces as they are. When the computer is revoked, it stops and does not reco
 
 | Option                | What it does                                                                     |
 | --------------------- | -------------------------------------------------------------------------------- |
-| `--runtime <runtime>` | The runtime this computer offers: `docker` or `host-vm` (refused for now)        |
+| `--runtime <runtime>` | Offer only this runtime, `docker` or `host-vm`; both, as available, by default   |
 | `--server <url>`      | Use this server address instead of the one saved in `node.json`                  |
 | `--config <path>`     | Read `node.json` from this path                                                  |
 | `--state-dir <path>`  | Where to keep control sockets and staged secret files; `MEND_NODE_STATE_DIR` too |
 
-The state directory defaults to `~/.local/state/mend/node`, or `$XDG_STATE_HOME/mend/node`.
+The state directory defaults to `~/.local/state/mend/node`, or `$XDG_STATE_HOME/mend/node`. It also
+holds host-vm's disks: `vm-images/` (one read-only disk per workspace image) and `vm-data/` (one per
+session, owned by the VM runner's user). Put it on a filesystem with room for them.
+
+With `--runtime host-vm`, `mend node up` refuses to start when this computer cannot run it, and says
+what is missing.
 
 `mend node up` loads each project's workspace image from your server and names it `mend-node/…` in
 the computer's Docker. It keeps the image across restarts, removes an older image of a project once
@@ -91,16 +129,18 @@ a newer one has run and no container uses it, and never removes an image it did 
 mend node status
 ```
 
-`mend node`, with no subcommand, runs the same check. It prints this computer's pairing, what Docker
-on this computer can run, and, when you are signed in, each of your paired computers with its
-status:
+`mend node`, with no subcommand, runs the same check. It prints this computer's pairing, the
+runtimes it can run, each with what stopped it when it cannot, and, when you are signed in, each of
+your paired computers with its status:
 
 ```text
 local node: my-workstation (node_…) · online · https://mend.example.com
-local runtimes: docker · linux/x64 · 16 CPU
+local runtimes: docker, host-vm · linux/x64 · 16 CPU
+  docker: available
+  host-vm: available (a virtual machine of its own per session, on this computer's KVM)
 
 paired computers:
-  node_…  my-workstation  online  docker
+  node_…  my-workstation  online  docker,host-vm
 ```
 
 `--json` prints the same as JSON. **Settings → Compute** lists the same computers with their status,
@@ -199,14 +239,14 @@ computer again, pair it again with a new code.
 
 ## Commands
 
-| Command                                            | What it does                                                  |
-| -------------------------------------------------- | ------------------------------------------------------------- |
-| `mend node pair [name]`                            | Pair this computer, using your CLI login                      |
-| `mend node pair --server <url> --code <code>`      | Pair with a code from **Settings → Compute**                  |
-| `mend node up [--runtime docker] [--server <url>]` | Connect this computer and run the workspaces assigned to it   |
-| `mend node status [--json]`                        | Show this computer's pairing, its runtimes and your computers |
-| `mend node revoke [node-id] [--json]`              | Revoke a paired computer                                      |
-| `mend move <session> --to server\|<computer>`      | Move a running session                                        |
-| `mend takeover <session> [--yes] [--json]`         | Continue an offline computer's session on the server          |
+| Command                                          | What it does                                                  |
+| ------------------------------------------------ | ------------------------------------------------------------- |
+| `mend node pair [name]`                          | Pair this computer, using your CLI login                      |
+| `mend node pair --server <url> --code <code>`    | Pair with a code from **Settings → Compute**                  |
+| `mend node up [--runtime <rt>] [--server <url>]` | Connect this computer and run the workspaces assigned to it   |
+| `mend node status [--json]`                      | Show this computer's pairing, its runtimes and your computers |
+| `mend node revoke [node-id] [--json]`            | Revoke a paired computer                                      |
+| `mend move <session> --to server\|<computer>`    | Move a running session                                        |
+| `mend takeover <session> [--yes] [--json]`       | Continue an offline computer's session on the server          |
 
 The [CLI reference](/reference/cli/#local-compute-commands) lists every option.

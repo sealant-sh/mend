@@ -540,36 +540,49 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   (`POST /sessions/:id/takeover`, `mend takeover`, offline takeover banner and `Continue on server?`
   confirmation), wake-up `409`/`SIGSTOP` non-destructive preservation and recovery UI
   (`Unsaved edits from <computer>` with `Export as branch` and `Discard…`), offline fallback or
-  refusal, and revoking a paired computer
-- **Needs:** local Docker daemon; no turn; web + CLI
+  refusal, revoking a paired computer, and `host-vm` on a paired computer (`SLNT-1741`:
+  `mend node up` checks KVM and the VM runner's self-test and offers `host-vm` beside `docker`, each
+  session in a virtual machine of its own behind its own egress proxy)
+- **Needs:** local Docker daemon; no turn; web + CLI; `/dev/kvm` on the paired computer for the
+  host-vm part
 - **Do:** On `/settings/compute`, verify the empty state (`No paired computers yet`,
   `Pair computer…`, `Local and Mend cloud defaults`, and no Compute picker on `/`). Open
   `Pair computer…` and confirm neither `Personal` nor `Team` is pre-selected (`Create pairing code`
   stays disabled until a scope is explicitly chosen; non-owners see `Team` disabled). Mint a pairing
   code in `Pair a computer`, run `mend node pair --server <url> --code <code>` (checking mode `0600`
   `node.json` and no secret printed; confirm non-interactive `mend node pair` without `--scope`
-  refuses with no default), then start `mend node up` and check `mend node status --json`. Verify
-  the computer appears under `Your Mend cloud machines` with `Personal · Online` (or
-  `Team · Online`) and live `Resources` (`<X.X> GB free · <active>/<max> sessions`) on
-  `/settings/compute`, bind `This computer`, toggle `Run sessions on my hardware by default`, check
-  `mend node drain` / `mend node undrain` (`Draining` status skips new `Mend cloud` launches while
-  keeping running sessions alive), and open `/` to verify the Compute picker beside
-  Project/Agent/Worktree (`Default (…)`, `Local (<computer>)`, `Mend cloud` with live pool summary,
-  individual machines, and `Mend server only`). Launch a `Mend cloud` session and confirm it picks
-  the freest online non-draining machine (excluding `This computer`), and verify a `Local` session
-  stays strictly on `This computer` and refuses with a plain-English error when offline (with
-  `Fall back to server` off). Launch a `run` session targeting that paired computer, verify the
-  container runs on the local Docker daemon, captured files round-trip back to Mend, and
-  `/sessions/<id>` shows `<name> · docker` in the header (and `Server · paired computer offline` on
-  fallback when offline). While the paired session is running locally, verify loopback fast-path
-  tickets (`POST /api/sessions/:id/local-ticket`) attach `/tty` (preserving durable PTY recording),
-  forward a TCP Service over `/service`, and open Remote-SSH over `mend ssh proxy` (`--check` exit
-  `0` locally and `1` remotely) while rejecting replayed/expired/wrong-target tickets and
-  terminating open local SSH on key removal or lease expiry, with seamless server fallback when the
-  loopback listener is absent. Move the running session from the paired computer to the server and
-  back (`mend move <id> --to server --force`, `mend move <id> --to <computer> --force`, and the
-  web/phone `Move session?` dialog in session actions and Workspace Details). A `run` session's
-  command counts as a running turn, so a move without `--force` refuses with
+  refuses with no default), then start `mend node up` and check `mend node status --json`.
+  `mend node status` prints a line per runtime: on a computer with `/dev/kvm`,
+  `host-vm: available (a virtual machine of its own per session, on this computer's KVM)` and
+  `local runtimes: docker, host-vm`; without it,
+  `host-vm: unavailable: /dev/kvm unavailable. To use it, …`, and `mend node up --runtime host-vm`
+  refuses to start with `host-vm is not available on this computer: /dev/kvm unavailable. …`. Where
+  host-vm is available, pick `Host VM` under `Runtime on paired computer` on `/settings/compute`,
+  launch a `run` session on that computer, and verify `/sessions/<id>` shows `<name> · host-vm`,
+  `docker ps` on the computer shows the session's runner and its `<runner>-proxy`, a file it writes
+  is captured back to Mend, and stopping the session leaves no runner, proxy, network or `vm-data/`
+  disk behind (the base disk under `vm-images/` stays). Verify the computer appears under
+  `Your Mend cloud machines` with `Personal · Online` (or `Team · Online`) and live `Resources`
+  (`<X.X> GB free · <active>/<max> sessions`) on `/settings/compute`, bind `This computer`, toggle
+  `Run sessions on my hardware by default`, check `mend node drain` / `mend node undrain`
+  (`Draining` status skips new `Mend cloud` launches while keeping running sessions alive), and open
+  `/` to verify the Compute picker beside Project/Agent/Worktree (`Default (…)`,
+  `Local (<computer>)`, `Mend cloud` with live pool summary, individual machines, and
+  `Mend server only`). Launch a `Mend cloud` session and confirm it picks the freest online
+  non-draining machine (excluding `This computer`), and verify a `Local` session stays strictly on
+  `This computer` and refuses with a plain-English error when offline (with `Fall back to server`
+  off). Launch a `run` session targeting that paired computer, verify the container runs on the
+  local Docker daemon, captured files round-trip back to Mend, and `/sessions/<id>` shows
+  `<name> · docker` in the header (and `Server · paired computer offline` on fallback when offline).
+  While the paired session is running locally, verify loopback fast-path tickets
+  (`POST /api/sessions/:id/local-ticket`) attach `/tty` (preserving durable PTY recording), forward
+  a TCP Service over `/service`, and open Remote-SSH over `mend ssh proxy` (`--check` exit `0`
+  locally and `1` remotely) while rejecting replayed/expired/wrong-target tickets and terminating
+  open local SSH on key removal or lease expiry, with seamless server fallback when the loopback
+  listener is absent. Move the running session from the paired computer to the server and back
+  (`mend move <id> --to server --force`, `mend move <id> --to <computer> --force`, and the web/phone
+  `Move session?` dialog in session actions and Workspace Details). A `run` session's command counts
+  as a running turn, so a move without `--force` refuses with
   `An agent turn is still running. Wait for it to finish, or interrupt it and move now. Pass --force to interrupt and move now.`:
   that is Mend's answer, not a failure; note it and move with `--force` (on 8 to 10 Dec Sol stopped
   there). Confirm that files and conversation continuity survive with incremented lease epochs,
@@ -592,7 +605,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   (`Revoke…` -> `Revoke computer`) and verify `mend node up` closes on `4001` and exits cleanly
   without reconnecting, while the row shows `Revoked`.
 - **See:** Compute settings empty, online, and revoked states (light, dark, and 390px phone); New
-  session Compute picker; session header `<name> · docker`; Move session dialog and Workspace
+  session Compute picker; session header `<name> · docker`, and `<name> · host-vm` with the
+  `mend node status` runtime lines where the computer has KVM; Move session dialog and Workspace
   Details Compute row (light, dark, and 390px phone); offline takeover banner, `Continue on server?`
   confirmation overlay, and wake-up preservation recovery banner + `Discard unsaved edits?` dialog
   (light, dark, and 390px phone); captured worktree file round-trip across `PC <-> server` moves and
