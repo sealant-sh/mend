@@ -86,6 +86,12 @@ export const lineTime = (time: string): string => {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`;
 };
 
+/** Effect's pretty logger's own time, level and fiber at the start of a line: the row shows both. */
+const PRETTY_PREFIX = /^\[\d{2}:\d{2}:\d{2}\.\d{3}\] [A-Z]+ \(#\d+\)[^:\n]*: /;
+
+/** What a row shows of a line: what was printed, without a time and level the row already shows. */
+export const shownMessage = (message: string): string => message.replace(PRETTY_PREFIX, "");
+
 /** The lines as text, one per line as they were printed, for Copy and Download. */
 export const linesText = (lines: ReadonlyArray<ServerLogLine>): string =>
   lines.map((line) => `${line.time} ${line.service} ${line.level} ${line.message}`).join("\n");

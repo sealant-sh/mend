@@ -9,6 +9,7 @@ import {
   linesText,
   matchesLine,
   servicesOfChoice,
+  shownMessage,
   withServerLogEvents,
 } from "./server-logs.ts";
 
@@ -106,5 +107,13 @@ describe("words", () => {
     );
     expect(servicesOfChoice("all")).toBeUndefined();
     expect(servicesOfChoice("worker")).toEqual(["sealant-worker"]);
+  });
+
+  it("drops the pretty logger's own time and level from a row, and nothing else", () => {
+    expect(shownMessage("[23:16:18.125] INFO (#3806): Sent HTTP response {")).toBe(
+      "Sent HTTP response {",
+    );
+    expect(shownMessage("[09:37:17.579] WARN (#1) label=0ms: hello")).toBe("hello");
+    expect(shownMessage("[bundle] ready: Mend web")).toBe("[bundle] ready: Mend web");
   });
 });

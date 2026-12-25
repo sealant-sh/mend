@@ -1,8 +1,11 @@
 // Settings → Server → Logs in the web app (SLNT-1743): `/settings/server-logs`, for the server's
 // operators.
 //
+//   pnpm verify drive cli --recipe .agents/skills/verify/recipes/server-logs-session.json
 //   pnpm verify drive web --recipe server-logs
 //
+// The CLI batch first starts a `mend run` session, so Sealant's worker prints lines about a real
+// workspace; without one the recipe says so, and the launch filter shows "No lines match".
 // Feature ids: operator.md `server-logs` (what the bundle's processes print, live, with a process,
 // a level and words to look for; Pause, Copy, Download; the workspaces starting now, each a way to
 // narrow the lines to its launch).
@@ -218,13 +221,16 @@ export default async ({ page, web, capture, note, typeSecret, registerSecret }) 
   await visible(status().getByText(/^Following/)).waitFor({ timeout: 30_000 });
 
   // --- A workspace starting: narrow the lines to its launch ----------------------------------
-  const named = (await linesShown())
-    .map((row) => /workspaceId[=:]\s*"?([A-Za-z0-9_.:-]{4,})/.exec(row)?.[1])
-    .find((id) => id !== undefined);
+  // A real session's workspace: the worker printed lines about it when it launched.
+  const sessions = await operator("GET", "/api/sessions");
+  const launched = (Array.isArray(sessions.body) ? sessions.body : []).find(
+    (row) => typeof row.sealantWorkspaceId === "string",
+  );
+  const named = launched?.sealantWorkspaceId;
   const workspaceId = named ?? "ws-verify-none";
   await rewriteLaunches([
     {
-      sessionId: "session-verify-launch",
+      sessionId: launched?.id ?? "session-verify-launch",
       workspaceId,
       organizationName: "Verify",
       phase: "building the workspace image · step 24/24",
@@ -238,7 +244,12 @@ export default async ({ page, web, capture, note, typeSecret, registerSecret }) 
   const narrowed = await linesShown();
   expect(
     "only lines about the launch, or none match",
-    narrowed.every((row) => row.includes(workspaceId) || row.includes("No lines match")),
+    narrowed.every(
+      (row) =>
+        row.includes(workspaceId) ||
+        (launched !== undefined && row.includes(launched.id)) ||
+        row.includes("No lines match"),
+    ),
     narrowed.slice(0, 3),
   );
   note(
