@@ -3,6 +3,7 @@ import {
   ExposureReport,
   NotFound,
   OneTimeLink,
+  OperatorLaunch,
   OrganizationRejected,
   OrganizationSummary,
   CurrentUser,
@@ -13,10 +14,12 @@ import {
   OrganizationsRepo,
   OrganizationInvitationsRepo,
   OrganizationMembersRepo,
+  ProjectsRepo,
+  SessionListsRepo,
   UsersRepo,
 } from "@mend/db";
 import type { OrganizationId } from "@mend/domain";
-import { organizationNameIssue } from "@mend/domain/workbench";
+import { launchPhaseOf, organizationNameIssue } from "@mend/domain/workbench";
 import { handedLinkPath } from "@mend/network";
 import { Clock, Effect, Layer } from "effect";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
@@ -69,6 +72,42 @@ export const OperatorHandlers = HttpApiBuilder.group(MendApi, "operator", (handl
         yield* operator;
         const gate = yield* (yield* TenancyConfig).gate;
         return gate;
+      }),
+    )
+    .handle("launches", () =>
+      Effect.gen(function* () {
+        yield* operator;
+        const starting = (yield* (yield* SessionListsRepo).listActive()).filter(
+          (session) => session.status === "starting",
+        );
+        if (starting.length === 0) return [];
+        const names = new Map(
+          (yield* (yield* OrganizationsRepo).listWithCounts()).map(
+            ({ organization }) => [organization.id, organization.name] as const,
+          ),
+        );
+        const projects = yield* ProjectsRepo;
+        const organizationOf = new Map<string, string | null>();
+        for (const projectId of new Set(starting.map((session) => session.projectId))) {
+          const project = yield* projects
+            .byId(projectId)
+            .pipe(Effect.catchTag("ProjectNotFoundError", () => Effect.succeed(null)));
+          organizationOf.set(
+            projectId,
+            project === null ? null : (names.get(project.organizationId) ?? null),
+          );
+        }
+        // The launch's own words only: the rest of a summary can carry the session's content.
+        return starting.map(
+          (session) =>
+            new OperatorLaunch({
+              sessionId: session.id,
+              workspaceId: session.sealantWorkspaceId,
+              organizationName: organizationOf.get(session.projectId) ?? null,
+              phase: launchPhaseOf(session.summary)?.words ?? null,
+              since: session.createdAt.toISOString(),
+            }),
+        );
       }),
     )
     .handle("organizations", () =>

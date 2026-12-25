@@ -5105,7 +5105,7 @@ _mend() {
           setup) compadd -- --yes --version --assets-dir --offline --context --port --ssh-port --bind --url --origin --docker-socket ;;
           upgrade) compadd -- --version --assets-dir --offline --from-preview ;;
           start|restart) compadd -- --offline ;;
-          logs) compadd -- --tail ;;
+          logs) compadd -- --tail --follow --service ;;
         esac
       fi
       ;;
@@ -5162,7 +5162,7 @@ const BASH_COMPLETIONS = `_mend() {
           setup) options="--yes --version --assets-dir --offline --context --port --ssh-port --bind --url --origin --docker-socket" ;;
           upgrade) options="--version --assets-dir --offline --from-preview" ;;
           start|restart) options="--offline" ;;
-          logs) options="--tail" ;;
+          logs) options="--tail --follow --service" ;;
         esac
       fi
       COMPREPLY=( $(compgen -W "$options" -- "$cur") )

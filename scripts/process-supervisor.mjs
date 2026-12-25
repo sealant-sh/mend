@@ -30,8 +30,16 @@ export class ProcessSupervisor {
   #children = new Map();
   #failureResolve;
   #stopping = false;
+  #capture;
 
-  constructor() {
+  /**
+   * @param {{ capture?: { sink: (name: string) => { stdout: (chunk: Buffer) => void, stderr: (chunk: Buffer) => void, end: () => void } } }} [options]
+   *   `capture` keeps a copy of what each child prints (scripts/bundle-log-capture.mjs). A child's
+   *   output is then piped through the supervisor and written on to its own stdout and stderr
+   *   byte for byte, so the container's log reads as it did with inherited output.
+   */
+  constructor({ capture } = {}) {
+    this.#capture = capture;
     this.failure = new Promise((resolve) => {
       this.#failureResolve = resolve;
     });
@@ -122,12 +130,15 @@ export class ProcessSupervisor {
     const exited = new Promise((resolve) => {
       resolveExit = resolve;
     });
+    const capture = specification.stdio === undefined ? this.#capture : undefined;
     const child = spawn(command, arguments_, {
       cwd: specification.cwd,
       env: specification.env,
-      stdio: specification.stdio ?? "inherit",
+      stdio:
+        specification.stdio ?? (capture === undefined ? "inherit" : ["inherit", "pipe", "pipe"]),
       detached: process.platform !== "win32",
     });
+    if (capture !== undefined) teeOutput(child, capture.sink(specification.name));
     const tracked = { name: specification.name, child, exited, fatalOnExit };
     this.#children.set(child.pid ?? Symbol(specification.name), tracked);
 
@@ -198,6 +209,36 @@ export class ProcessSupervisor {
   }
 }
 
+/**
+ * A child's stdout and stderr, written on to the supervisor's own as they arrive and handed to the
+ * capture's sink. The sink is told the output ended once both streams have closed.
+ */
+const teeOutput = (child, sink) => {
+  let open = 2;
+  const closed = () => {
+    open -= 1;
+    if (open === 0) sink.end();
+  };
+  for (const [stream, target, keep] of [
+    [child.stdout, process.stdout, sink.stdout],
+    [child.stderr, process.stderr, sink.stderr],
+  ]) {
+    if (stream === null) {
+      closed();
+      continue;
+    }
+    stream.on("data", (chunk) => {
+      target.write(chunk);
+      try {
+        keep(chunk);
+      } catch (error) {
+        process.stderr.write(`[supervisor] could not keep a log line: ${String(error)}\n`);
+      }
+    });
+    stream.once("close", closed);
+  }
+};
+
 const signalGroup = (child, signal) => {
   if (child.pid === undefined) return;
   try {
@@ -209,8 +250,8 @@ const signalGroup = (child, signal) => {
 };
 
 /** Run a configured process set until one child exits or the parent receives SIGINT/SIGTERM. */
-export const supervise = async (start, { shutdownGraceMs = 15_000 } = {}) => {
-  const supervisor = new ProcessSupervisor();
+export const supervise = async (start, { shutdownGraceMs = 15_000, capture } = {}) => {
+  const supervisor = new ProcessSupervisor({ capture });
   let terminating = false;
 
   const terminate = async (exitCode, signal) => {

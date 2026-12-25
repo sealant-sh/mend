@@ -66,6 +66,8 @@ export type PersonAutomationDto = Outputs["platform"]["automation"];
 export type PersonSettingsDto = PersonAutomationDto["own"];
 export type SessionDefaultsDto = Outputs["platform"]["sessionDefaults"];
 export type MachineDto = Outputs["platform"]["machine"];
+/** A session starting now, as the operator's Logs page lists it. */
+export type OperatorLaunchDto = Outputs["operator"]["launches"][number];
 export type InstanceDto = Outputs["platform"]["instance"];
 
 export type ProjectDto = Outputs["projects"]["list"][number];

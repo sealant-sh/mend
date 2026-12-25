@@ -236,6 +236,22 @@ export class ExposureReport extends Schema.Class<ExposureReport>("ExposureReport
   items: Schema.Array(ExposureGateItem),
 }) {}
 
+/**
+ * A workspace being launched now, in any organization, for the operator's Logs page: what the
+ * operator needs to find its lines (the workspace and session ids) and where the launch has got,
+ * in the launch's own words. Nothing of the session's content: no title, prompt or project.
+ */
+export class OperatorLaunch extends Schema.Class<OperatorLaunch>("OperatorLaunch")({
+  sessionId: Schema.String,
+  /** Sealant's workspace id, once the launch has one. */
+  workspaceId: Schema.NullOr(Schema.String),
+  organizationName: Schema.NullOr(Schema.String),
+  /** Where the launch has got (`building the workspace image · step 3/12`); null before a phase. */
+  phase: Schema.NullOr(Schema.String),
+  /** ISO-8601: when the session was created. */
+  since: Schema.String,
+}) {}
+
 export const operatorGroup = HttpApiGroup.make("operator")
   .add(
     // What was declared, and every gate item with how it was established.
@@ -248,6 +264,13 @@ export const operatorGroup = HttpApiGroup.make("operator")
     // Every gate item with what was observed and what would satisfy it.
     HttpApiEndpoint.get("gate", "/operator/gate", {
       success: Schema.Array(MultiModeGateItem),
+      error: NotFound,
+    }),
+  )
+  .add(
+    // Every session starting now, in every organization, newest first.
+    HttpApiEndpoint.get("launches", "/operator/launches", {
+      success: Schema.Array(OperatorLaunch),
       error: NotFound,
     }),
   )
