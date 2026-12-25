@@ -83,6 +83,31 @@ import {
 
 const ownerStart = { kind: "person", userId: "user-fixture" } as const;
 
+/** A project link from the fixture project to `core` (ADR 0001), as Settings → General makes. */
+const linkedToCore = (name: string) =>
+  Layer.succeed(ProjectLinksRepo, {
+    create: () => Effect.die("not in test"),
+    byId: (id) => Effect.fail(new ProjectLinkNotFoundError({ linkId: id })),
+    listForProject: (projectId) =>
+      Effect.succeed(
+        projectId === ProjectId.make("proj-1")
+          ? [
+              new ProjectLink({
+                id: ProjectLinkId.make("link-core"),
+                projectId,
+                linkedProjectId: ProjectId.make("proj-core"),
+                name,
+                worktreeName: "main",
+                createdAt: now(),
+                updatedAt: now(),
+              }),
+            ]
+          : [],
+      ),
+    listAllForProject: () => Effect.succeed([]),
+    remove: () => Effect.void,
+  });
+
 /**
  * What the TestClock cases wait on, beyond the shared clock's signals (`world.sessions`, the
  * lists a fake appends to, the PTY watcher's looks, the channel's checkpoint waits, each driven
@@ -1420,31 +1445,6 @@ describe("SessionEngine capture mode", () => {
         );
       }),
   );
-
-  /** A project link from the fixture project to `core` (ADR 0001), as Settings → General makes. */
-  const linkedToCore = (name: string) =>
-    Layer.succeed(ProjectLinksRepo, {
-      create: () => Effect.die("not in test"),
-      byId: (id) => Effect.fail(new ProjectLinkNotFoundError({ linkId: id })),
-      listForProject: (projectId) =>
-        Effect.succeed(
-          projectId === ProjectId.make("proj-1")
-            ? [
-                new ProjectLink({
-                  id: ProjectLinkId.make("link-core"),
-                  projectId,
-                  linkedProjectId: ProjectId.make("proj-core"),
-                  name,
-                  worktreeName: "main",
-                  createdAt: now(),
-                  updatedAt: now(),
-                }),
-              ]
-            : [],
-        ),
-      listAllForProject: () => Effect.succeed([]),
-      remove: () => Effect.void,
-    });
 
   it.effect(
     "adds a linked project as a repository of a captured session at launch, through the same path as mend repo add, and tells the agent where it is (docs/adr/0011, Linked projects)",
