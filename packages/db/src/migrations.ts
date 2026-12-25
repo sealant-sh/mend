@@ -6292,6 +6292,7 @@ export const migrations = {
     yield* sql`CREATE TRIGGER project_jira_mappings_project_retention
       BEFORE INSERT OR UPDATE OR DELETE ON project_jira_mappings
       FOR EACH ROW EXECUTE FUNCTION project_retention_admit_content()`;
+  }),
   // A session's launch log (`LaunchLogEntry`): what Mend saw of its latest launch, step by step.
   // Written by whichever process runs the launch (a worker under MEND_MODE=worker) and read by the
   // API, so it lives here rather than in memory. A new launch clears the session's rows first.
