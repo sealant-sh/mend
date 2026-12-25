@@ -19,6 +19,7 @@ import { usePhone } from "#/lib/phone";
 import { failureWords } from "#/lib/refusal";
 import {
   elapsedWords,
+  failureSentence,
   type LaunchFilter,
   LEVEL_CHOICES,
   type LevelChoice,
@@ -321,7 +322,7 @@ function Lines({
         body={
           state.failure !== null ? (
             <div className="flex flex-col items-start gap-2">
-              <p>Mend couldn't read the logs. {state.failure}</p>
+              <p>{failureSentence(state.failure)}</p>
               <Button type="button" variant="outline" size="sm" onClick={retry}>
                 Try again
               </Button>
@@ -339,11 +340,13 @@ function Lines({
       />
       <p className="flex flex-wrap justify-between gap-x-4 pt-2 text-meta text-muted-foreground max-lg:px-4">
         <span role="status">
-          {frozen === null
-            ? state.caughtUp
-              ? "Following"
-              : "Reading"
-            : `Paused · ${arrived} new ${arrived === 1 ? "line" : "lines"}`}
+          {state.failure !== null || state.unavailable !== null
+            ? "Stopped"
+            : frozen === null
+              ? state.caughtUp
+                ? "Following"
+                : "Reading"
+              : `Paused · ${arrived} new ${arrived === 1 ? "line" : "lines"}`}
           {matching.length > shown.length
             ? ` · showing the last ${shown.length} of ${matching.length} lines`
             : ""}

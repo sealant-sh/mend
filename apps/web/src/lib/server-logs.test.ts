@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   EMPTY_SERVER_LOG,
   elapsedWords,
+  failureSentence,
   LINES_KEPT,
   launchWords,
   linesText,
@@ -115,5 +116,14 @@ describe("words", () => {
     );
     expect(shownMessage("[09:37:17.579] WARN (#1) label=0ms: hello")).toBe("hello");
     expect(shownMessage("[bundle] ready: Mend web")).toBe("[bundle] ready: Mend web");
+  });
+
+  it("says why the stream stopped in plain words", () => {
+    expect(failureSentence("the event stream was refused with status 403")).toBe(
+      "Mend couldn't read the logs: the server refused (403). Only its operators can read them.",
+    );
+    expect(failureSentence("the event stream stopped unexpectedly")).toBe(
+      "Mend couldn't read the logs. Check your connection.",
+    );
   });
 });

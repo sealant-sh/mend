@@ -93,7 +93,7 @@ export default async ({ page, web, capture, note, typeSecret, registerSecret }) 
   const operator = apiOf(page);
   const log = () => visible(page.getByRole("log", { name: "Server logs" }));
   const status = () =>
-    visible(page.getByRole("status").filter({ hasText: /Following|Paused|Reading/ }));
+    visible(page.getByRole("status").filter({ hasText: /Following|Paused|Reading|Stopped/ }));
   const linesShown = () =>
     log().evaluate((element) =>
       [...element.querySelectorAll(":scope > div")].map((row) => row.textContent ?? ""),
@@ -274,7 +274,10 @@ export default async ({ page, web, capture, note, typeSecret, registerSecret }) 
   await page.unrouteAll({ behavior: "ignoreErrors" });
   await page.route("**/api/operator/logs/stream**", (route) => route.fulfill({ status: 403 }));
   await open("/settings/server-logs");
-  await visible(log().getByText(/Mend couldn't read the logs/)).waitFor();
+  await visible(
+    log().getByText(/Mend couldn't read the logs: the server refused \(403\)/),
+  ).waitFor();
+  await visible(status().getByText(/^Stopped/)).waitFor();
   await shot("logs-failed-desktop-light");
   await page.unrouteAll({ behavior: "ignoreErrors" });
   await visible(log().getByRole("button", { name: "Try again" })).click();

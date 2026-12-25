@@ -203,6 +203,20 @@ export const useServerLog = (
   return { state, retry: () => setAttempt((count) => count + 1) };
 };
 
+/** Why the stream stopped, in words for the page: the server's answer when it refused. */
+export const failureSentence = (failure: string): string => {
+  const status = /status (\d{3})/.exec(failure)?.[1];
+  if (status === "401")
+    return "Mend couldn't read the logs: your sign-in has ended. Sign in again.";
+  if (status === "403" || status === "404")
+    return `Mend couldn't read the logs: the server refused (${status}). Only its operators can read them.`;
+  if (status === "429")
+    return "Mend couldn't read the logs: too many log streams are open on this server. Close one.";
+  return status === undefined
+    ? "Mend couldn't read the logs. Check your connection."
+    : `Mend couldn't read the logs: the server answered ${status}.`;
+};
+
 /** A launch's words as the page shows them: `Building the workspace image, step 24 of 24`. */
 export const launchWords = (words: string | null): string => {
   if (words === null) return "Starting";
