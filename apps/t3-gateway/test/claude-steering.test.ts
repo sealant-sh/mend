@@ -157,13 +157,21 @@ describe("Claude steering through the gateway and real adapter", () => {
           assert.lengthOf(posts(mend, "/steer"), 1);
           assert.lengthOf(posts(mend, "/turns"), 0);
 
-          // A later init with no prompt really is Claude's own turn and keeps its label.
+          // A later init with no prompt really is Claude's own turn: a notification row, as native
+          // T3 shows a background wake, never a user bubble.
           yield* push({ type: "system", subtype: "init", uuid: "unprompted" });
           const own = yield* projectionWhen(rpc, (projection) => projection.runs.length === 2);
+          const ownRun = own.runs.find((run) => run.id !== turn.id)?.id;
           assert.isTrue(
-            own.messages.some(
-              (item) => item.role === "system" && item.text === "Claude started a turn on its own",
+            own.turnItems.some(
+              (item) =>
+                item.type === "notification" &&
+                item.runId === ownRun &&
+                item.summary === "Background activity updated",
             ),
+          );
+          assert.isFalse(
+            own.turnItems.some((item) => item.type === "user_message" && item.runId === ownRun),
           );
         }).pipe(Effect.scoped, Effect.provide(gatewayTestLayer(mend.url)));
       }),
