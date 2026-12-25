@@ -1143,6 +1143,7 @@ export const createTenancyWorld = async (
       SessionLaunchRecordsRepo,
       "sessions",
       {
+        launchLogOf: () => Effect.succeed([]),
         ...implement.sessionLaunchRecords,
       },
       calls,
