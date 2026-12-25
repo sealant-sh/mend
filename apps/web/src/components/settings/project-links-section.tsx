@@ -18,11 +18,16 @@ import { SettingSection } from "./setting-row.tsx";
 
 const GRID = "grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)_7rem]";
 const READ_GRID = "grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)]";
+/** Captured workspaces give each session a worktree of its own, so there is no Worktree column. */
+const CAPTURED_GRID = "grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_7rem]";
+const CAPTURED_READ_GRID = "grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]";
 
 /**
  * Linked projects on a project's General page (Doop "Settings · Project · checkout-api · General";
  * references-folders.md `link-project`): other projects whose worktree the project's sessions get,
- * read-write, at `/workspace/repos/<name>`. Commits there are the linked project's own change. The
+ * read-write, at `/workspace/repos/<name>`. Commits there are the linked project's own change. A
+ * co-located server binds the link's worktree; a captured one clones the linked project into each
+ * new session on a worktree of the session's own (docs/adr/0011, "Linked projects"). The
  * person who added the project and the organization's owners link and unlink (`manage`); everyone
  * else reads the list. Each part loads apart, so the rest of General shows if this list can't.
  */
@@ -69,7 +74,8 @@ export function ProjectLinksSection({
       Link project…
     </Button>
   );
-  const grid = manage ? GRID : READ_GRID;
+  const captured = mountDelivery === "sources";
+  const grid = captured ? (manage ? CAPTURED_GRID : CAPTURED_READ_GRID) : manage ? GRID : READ_GRID;
   const note = capturedNote("links", mountDelivery, project.name);
   return (
     <SettingSection
@@ -115,7 +121,7 @@ export function ProjectLinksSection({
           >
             <span role="columnheader">Project</span>
             <span role="columnheader">Mounted at</span>
-            <span role="columnheader">Worktree</span>
+            {captured ? null : <span role="columnheader">Worktree</span>}
             {manage ? (
               <span role="columnheader">
                 <span className="sr-only">Actions</span>
@@ -136,15 +142,19 @@ export function ProjectLinksSection({
                     {nameOf(link.linkedProjectId)}
                   </span>
                   <span className="block font-mono text-meta break-all text-muted-foreground lg:hidden">
-                    {linkPath(link.name)} · {link.worktreeName}
+                    {captured
+                      ? linkPath(link.name)
+                      : `${linkPath(link.name)} · ${link.worktreeName}`}
                   </span>
                 </span>
                 <span role="cell" className="font-mono text-meta break-all max-lg:hidden">
                   {linkPath(link.name)}
                 </span>
-                <span role="cell" className="font-mono text-meta max-lg:hidden">
-                  {link.worktreeName}
-                </span>
+                {captured ? null : (
+                  <span role="cell" className="font-mono text-meta max-lg:hidden">
+                    {link.worktreeName}
+                  </span>
+                )}
                 {manage ? (
                   <span role="cell" className="flex justify-end">
                     <Button
@@ -178,6 +188,7 @@ export function ProjectLinksSection({
         <LinkProjectDialog
           project={project}
           candidates={candidates}
+          captured={captured}
           open={linking}
           onClose={() => setLinking(false)}
         />
@@ -187,17 +198,20 @@ export function ProjectLinksSection({
 }
 
 /**
- * Link project…: which project, the directory it appears in (its own name unless changed), and
- * which of its worktrees (the default branch's unless named).
+ * Link project…: which project, the directory it appears in (its own name unless changed), and,
+ * on a co-located server, which of its worktrees (the default branch's unless named). A captured
+ * server gives each session a worktree of its own, so it asks for none.
  */
 function LinkProjectDialog({
   project,
   candidates,
+  captured,
   open,
   onClose,
 }: {
   readonly project: ProjectDto;
   readonly candidates: ReadonlyArray<ProjectDto>;
+  readonly captured: boolean;
   readonly open: boolean;
   readonly onClose: () => void;
 }) {
@@ -208,7 +222,7 @@ function LinkProjectDialog({
   const [name, setName] = useState("");
   const [worktree, setWorktree] = useState("");
   const linked = candidates.find((candidate) => candidate.id === linkedId) ?? null;
-  const request = linkRequest(linked, name, worktree);
+  const request = linkRequest(linked, name, captured ? "" : worktree);
   const link = useMutation(
     trpc.projects.addLink.mutationOptions({
       onSuccess: async (saved) => {
@@ -237,7 +251,11 @@ function LinkProjectDialog({
         if (!next) close();
       }}
       title="Link project"
-      description={`Its worktree appears in ${project.name}'s next sessions, and the agent can change it. Commits there are that project's own change, reviewed there.`}
+      description={
+        captured
+          ? `Mend clones it into ${project.name}'s next sessions, each on a branch of its own, and the agent can change it. Commits there are that project's own change, reviewed there.`
+          : `Its worktree appears in ${project.name}'s next sessions, and the agent can change it. Commits there are that project's own change, reviewed there.`
+      }
       size="md"
       footer={
         <>
@@ -312,18 +330,20 @@ function LinkProjectDialog({
             .
           </p>
         </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor="link-project-worktree">Worktree</Label>
-          <Input
-            id="link-project-worktree"
-            value={worktree}
-            placeholder="The default branch's"
-            autoComplete="off"
-            spellCheck={false}
-            className={`font-mono ${field}`}
-            onChange={(event) => setWorktree(event.target.value)}
-          />
-        </div>
+        {captured ? null : (
+          <div className="grid gap-1.5">
+            <Label htmlFor="link-project-worktree">Worktree</Label>
+            <Input
+              id="link-project-worktree"
+              value={worktree}
+              placeholder="The default branch's"
+              autoComplete="off"
+              spellCheck={false}
+              className={`font-mono ${field}`}
+              onChange={(event) => setWorktree(event.target.value)}
+            />
+          </div>
+        )}
         {link.isError ? (
           <p role="alert" className="text-row text-destructive">
             Mend didn&apos;t link the project.{" "}

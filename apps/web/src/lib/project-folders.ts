@@ -165,7 +165,7 @@ export const capturedNote = (
     case "server-folders":
       return `Sessions here run in captured workspaces, which don't get server folders, so sessions in ${projectName} start without them.`;
     case "links":
-      return `Sessions here run in captured workspaces, which don't get linked projects, so sessions in ${projectName} start without them.`;
+      return `Sessions here run in captured workspaces. When a session in ${projectName} starts, Mend clones each linked project into it on a branch of the session's own. The session lists them under Repositories.`;
   }
 };
 

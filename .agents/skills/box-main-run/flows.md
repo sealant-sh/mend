@@ -168,10 +168,10 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
    `references-folders.folder-cli`. Each restores what it changes, so lane A's saved data keeps none
    of it.
 9. `organization.visibility-who-sees`, `repositories-in-session.add-second`,
-   `references-folders.select-link`, `organization.roles-roundtrip`, `organization.join-refused`,
-   `operator.owner-grant-restore`, in that order and one at a time within a lane: several change
-   `<land>`, `<second>` or a role, and each runs only after the one before it in its lane has put
-   that back.
+   `repositories-in-session.linked-at-launch`, `references-folders.select-link`,
+   `organization.roles-roundtrip`, `organization.join-refused`, `operator.owner-grant-restore`, in
+   that order and one at a time within a lane: several change `<land>`, `<second>` or a role, and
+   each runs only after the one before it in its lane has put that back.
 10. The new web's sessions, most with a real Codex turn, in any order:
     `start-session.new-web-instant-start` (Boat), `adopt-project.new-web-project-page`,
     `session-page.new-web-checks`, `session-page.new-web-record`, `session-page.new-web-screen`,
@@ -3037,12 +3037,15 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `<second>`, `/workspace/repos/main-run-link` and `main`, with the button `Unlink <second>`;
   `mend: A project mounts this folder. Deselect it there first.`, exit `1`; `EXTRAS.txt` lists
   `a.txt` under `main-run-sel-<sha8>`, the reference's top level under
-  `/workspace/ref/main-run-ref`, and either `main-run-link` under `/workspace/repos` or
-  `/workspace/repos` missing (missing when `Linked projects` says
-  `Sessions here run in captured workspaces, which don't get linked projects, …`; record which);
-  after the restore, `<land>`'s pages read `Default has no folders yet.`,
-  `Default has no references yet.` and `No linked projects.`, `M folder list` has no
-  `main-run-sel-<sha8>`, and `M worktrees --project <land>` has no `main-run-extras-<sha8>`.
+  `/workspace/ref/main-run-ref`, and either `main-run-link` under `/workspace/repos` (co-located)
+  or, when `Linked projects` says
+  `Sessions here run in captured workspaces. When a session in <land> starts, Mend clones each linked project into it …`,
+  `main-run-link` present or `/workspace/repos` missing (the clone of `<second>` runs after the
+  command starts, and a Boat workspace can't reach the box's git service, SLNT-1102:
+  `repositories-in-session.linked-at-launch` proves the delivery; record which); after the restore,
+  `<land>`'s pages read `Default has no folders yet.`, `Default has no references yet.` and
+  `No linked projects.`, `M folder list` has no `main-run-sel-<sha8>`, and
+  `M worktrees --project <land>` has no `main-run-extras-<sha8>`.
 - **Mode:** `agent`
 - **Box-only:** `boat`
 - **Areas:** `apps/web/src/components/settings/project-links-section.tsx`,
@@ -3440,6 +3443,38 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Box-only:** `boat`
 - **Areas:** `apps/cli/src/`, `packages/sessions/`, `packages/store/`, `apps/api/src/`,
   `apps/web/src/`
+
+### repositories-in-session.linked-at-launch
+
+- **Map:** repositories-in-session.md `repo-linked-at-launch`; references-folders.md `link-project`
+- **Needs:** Boat; no turn; CLI in tmux and web (the owner's browser); `<p>` and `boat-check-arch`,
+  both on GitHub, as `repositories-in-session.add-second` uses them (SLNT-1102). Runs after
+  `add-second` in group 9, which has removed its worktrees.
+- **Do:** On `<p>`'s Settings · General, in `Linked projects`, choose `Link project…`, Project
+  `boat-check-arch`, Mounted as `main-run-linked`, then `Link project`. In tmux,
+  `M run --project <p> --name main-run-linked-<sha8> -- sleep 1800`; record `<id8>`. `M shell <id8>`
+  in a second tmux session, and without any `mend repo add` run `mend repo list` every 10 s until
+  the `main-run-linked` row reads `ready` or `failed` (up to 5 minutes), then
+  `git -C /workspace/repos/main-run-linked status -sb`. Read the session page's `Repositories` card.
+  `exit` the shell, `M stop <id8>`, choose `Unlink boat-check-arch` on General, and wait in
+  `M sessions --project <p> --all --json` until the session is settled and its capture done.
+  Restore: `M worktrees rm main-run-linked-<sha8> --project <p> --force`, then
+  `M worktrees rm main-run-linked-<sha8> --project boat-check-arch`.
+- **See:** the `Linked projects` note
+  `Sessions here run in captured workspaces. When a session in <p> starts, Mend clones each linked project into it on a branch of the session's own. The session lists them under Repositories.`,
+  and the dialog with no `Worktree` field; the row `boat-check-arch`,
+  `/workspace/repos/main-run-linked` and `Unlink boat-check-arch`, with no worktree column;
+  `mend repo list` showing `main-run-linked`, `/workspace/repos/main-run-linked`,
+  `mend/main-run-linked-<sha8>`, then `ready · saved with the main repository`;
+  `## mend/main-run-linked-<sha8>`; the card's `/workspace/repos/main-run-linked` row. Broken looks
+  like `no repositories beside /workspace/repo · …` and no card. After the restore,
+  `No linked projects.` on General, and neither `M worktrees --project <p>` nor
+  `M worktrees --project boat-check-arch` lists `main-run-linked-<sha8>`.
+- **Mode:** `agent`
+- **Box-only:** `boat`
+- **Areas:** `packages/sessions/src/engine/provisioning/session-repositories.ts`,
+  `packages/sessions/src/engine/launches/fresh-workspace-setup.ts`,
+  `apps/web/src/components/settings/project-links-section.tsx`
 
 ### worktrees.refresh-handoffs
 

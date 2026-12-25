@@ -115,7 +115,9 @@ describe("capturedNote", () => {
     expect(capturedNote("server-folders", "sources", "checkout-api")).toMatch(
       /sessions in checkout-api start without them/,
     );
-    expect(capturedNote("links", "sources", "checkout-api")).toMatch(/don't get linked projects/);
+    expect(capturedNote("links", "sources", "checkout-api")).toBe(
+      "Sessions here run in captured workspaces. When a session in checkout-api starts, Mend clones each linked project into it on a branch of the session's own. The session lists them under Repositories.",
+    );
   });
 });
 

@@ -1,8 +1,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { type AgentMemoryRepo, type AgentMemoryHomes } from "@mend/db";
 import {
+  ProjectLinkNotFoundError,
+  ProjectLinksRepo,
+  type AgentMemoryRepo,
+  type AgentMemoryHomes,
+} from "@mend/db";
+import {
+  ProjectId,
+  ProjectLinkId,
   SealantRunId,
   SealantWorkspaceId,
   SessionId,
@@ -10,7 +17,7 @@ import {
   SecretFileId,
   WorktreeId,
 } from "@mend/domain";
-import { Project, Session, SessionProcess, SecretFile } from "@mend/domain/workbench";
+import { Project, ProjectLink, Session, SessionProcess, SecretFile } from "@mend/domain/workbench";
 import {
   CaptureGitVerifier,
   type GitVerification,
@@ -54,6 +61,7 @@ import {
   secretFilesLayerOf,
   servedSocketApis,
   setup,
+  setupSibling,
   withEngine,
   withPreparedEngineEffect,
 } from "./engine/fixture.ts";
@@ -2055,4 +2063,93 @@ describe("SessionEngine capture mode", () => {
         );
       }),
   );
+
+  it("a later session in a worktree takes over the linked repository an earlier session added: the same worktree of the linked project, never a second one (docs/adr/0011, Linked projects)", async () => {
+    const created: Array<CreateOptions> = [];
+    const execCalls: ReadonlyArray<string>[] = [];
+    const memory = makeMemoryCaptureStore();
+    let executorDead = false;
+    await withEngine(
+      (world, tmp) =>
+        Effect.gen(function* () {
+          const project = yield* setup(tmp, world);
+          const core = yield* setupSibling(tmp, world, "core", project.originUrl ?? "");
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const first = yield* sessionCreateActions.provision({
+            projectId: project.id,
+            harness: "codex",
+            label: null,
+            name: "shared",
+            ownerUserId: "user-fixture",
+            start: { kind: "base", base: null },
+          });
+          yield* launchActions.launch(first.id, ["codex"]);
+          const [held] = yield* sessionCreateActions.listRepositories(first.id);
+          expect(held?.name).toBe("sdk");
+
+          // The first executor dies and its lease lapses; the next session in the worktree gets
+          // a fresh executor, materialised from the worktree's captures, nested files included.
+          const realNow = memory.clock.now;
+          memory.clock.now = () => realNow() + 10 * 60 * 1000;
+          executorDead = true;
+          const second = yield* sessionCreateActions.provisionSessionIn(first.worktreeId, {
+            harness: "codex",
+            label: null,
+            ownerUserId: "user-fixture",
+          });
+          yield* launchActions.launch(second.id, ["codex"]);
+          expect(created).toHaveLength(2);
+          const [taken] = yield* sessionCreateActions.listRepositories(second.id);
+          expect(taken?.name).toBe("sdk");
+          expect(taken?.path).toBe("/workspace/repos/sdk");
+          expect(taken?.worktreeId).toBe(held?.worktreeId);
+          expect(
+            [...world.worktrees.values()].filter((worktree) => worktree.projectId === core.id),
+          ).toHaveLength(1);
+          // Relinked from what came back, never cloned again: at most the first session's clone.
+          expect(
+            execCalls.filter((argv) => argv.join("\n").includes("git clone --quiet")).length,
+          ).toBeLessThanOrEqual(1);
+          memory.clock.now = realNow;
+        }),
+      {
+        captured: memory,
+        projectLinksLayer: Layer.succeed(ProjectLinksRepo, {
+          create: () => Effect.die("not in test"),
+          byId: (id) => Effect.fail(new ProjectLinkNotFoundError({ linkId: id })),
+          listForProject: (projectId) =>
+            Effect.succeed(
+              projectId === ProjectId.make("proj-1")
+                ? [
+                    new ProjectLink({
+                      id: ProjectLinkId.make("link-core"),
+                      projectId,
+                      linkedProjectId: ProjectId.make("proj-core"),
+                      name: "sdk",
+                      worktreeName: "main",
+                      createdAt: now(),
+                      updatedAt: now(),
+                    }),
+                  ]
+                : [],
+            ),
+          listAllForProject: () => Effect.succeed([]),
+          remove: () => Effect.void,
+        }),
+        sealantLayer: sealantLaunchLayer(
+          created,
+          undefined,
+          undefined,
+          undefined,
+          goneUntilReplaced(() => executorDead, created),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          execCalls,
+        ),
+      },
+    );
+  });
 });

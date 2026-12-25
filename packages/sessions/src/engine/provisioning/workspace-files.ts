@@ -268,15 +268,25 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
       proofScreen = false,
       purpose: SessionPurpose | null = null,
     ) {
-      const readyRepositories = repositories.filter((row) => row.state === "ready");
+      // A repository still `adding` is a linked project's clone that started at this launch: the
+      // agent learns it is on its way rather than finding an empty path.
+      const shownRepositories = repositories.filter(
+        (row) => row.state === "ready" || row.state === "adding",
+      );
       const repositoriesSection =
         `## Mend repositories\n\n` +
-        (readyRepositories.length === 0
+        (shownRepositories.length === 0
           ? ""
           : `Repositories of other projects added to this session, each a worktree of its ` +
             `project on a branch of its own. Commits there are that repository's own change, ` +
             `never part of this session's change:\n\n` +
-            readyRepositories.map((row) => `- ${row.path} · branch ${row.branch}`).join("\n") +
+            shownRepositories
+              .map((row) =>
+                row.state === "ready"
+                  ? `- ${row.path} · branch ${row.branch}`
+                  : `- ${row.path} · branch ${row.branch} · still being cloned; \`mend repo list\` shows when it is ready`,
+              )
+              .join("\n") +
             `\n\n`) +
         `Need another repository of the store beside this one? \`mend repo add <project>\` ` +
         `puts it at /workspace/repos/<project> on its own branch. \`mend repo projects\` lists ` +
