@@ -37,7 +37,7 @@ import type * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { settleClaudeChildCommands } from "./claude-child-commands.ts";
+import { settleClaudeChildCalls } from "./claude-child-calls.ts";
 import { claudeTaskListsOf } from "./claude-task-progress.ts";
 import { compactionOf } from "./compaction.ts";
 import { inheritedProjectionOf } from "./fork-history.ts";
@@ -253,7 +253,7 @@ const itemStatusOf = (status: string): OrchestrationV2TurnItemStatus => {
  * - a sub-agent launch (Claude's Agent, Task or Workflow tool; a Codex collaboration call), whose
  *   card follows the agent;
  * - a call made inside a sub-agent (`parentToolUseId`), settled when its agent ends
- *   (`settleClaudeChildCommands`);
+ *   (`settleClaudeChildCalls`);
  * - a Codex command: unified exec can return while its PTY runs on, and Codex ends the item when
  *   the process exits, even after a later turn started.
  */
@@ -1401,7 +1401,7 @@ export const threadProjectionOf = (
   const native = nativeTaskProjectionOf(source, items, recordedItems);
   const turnItems =
     source.session.harness === "claude"
-      ? settleClaudeChildCommands(items, turns, native.turnItems)
+      ? settleClaudeChildCalls(items, turns, native.turnItems)
       : native.turnItems;
   const graph = turnGraphOf(source);
   const thread = appThreadOf(source);
