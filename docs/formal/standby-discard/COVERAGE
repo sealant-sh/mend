@@ -598,7 +598,7 @@
 # re-plan, adoption, retirement, drain, discard, Stop order or session-process write. Every
 # full tlx row matched the expected result, including 129,386,795 states for code in 218
 # seconds on four workers.
-# 347f3aeb67 (SLNT-1744) gives a launch's steps words and a launch log. Its covered hunks are in
+# d1cdd52aa7 (SLNT-1744, rebased onto a9c279c4e) gives a launch's steps words and a launch log. Its covered hunks are in
 # fresh-launch.ts and retained-launch.ts (the log starts over as the launch begins, and the line
 # says `starting the agent` before the agent starts), cold-executors.ts (the phase watch is told
 # the launch's runtime), launch-setup.ts (`installing dependencies` while Mend's install runs, and
@@ -608,7 +608,7 @@
 # session_launch_events rows only. No hot-pool row, standby claim, re-plan, adoption, retirement,
 # drain, discard, Stop order or session-process write changed. Every full tlx row matched the
 # expected result, including 129,386,795 states for code in 276 seconds on four workers.
-sync 347f3aeb67258e59ce1535b7966332bc6d93e696
+sync d1cdd52aa7bfff6e23a5b3b4180de5dfda1f08a0
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
