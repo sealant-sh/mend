@@ -351,6 +351,11 @@ export interface ServerSetupRuntime {
   /** Print one progress or result line. */
   readonly writeLine: (line: string) => void;
   /**
+   * An abort signal for Ctrl+C (SIGINT) and SIGTERM while a command follows something without
+   * end (`mend server logs --follow`); `release` stops listening. Absent: following is refused.
+   */
+  readonly interruption?: () => { readonly signal: AbortSignal; readonly release: () => void };
+  /**
    * Whether /dev/kvm is on this machine. Present, setup chooses where a fresh install's sessions
    * run when nothing names it (`settleHostVm`): host-vm and Docker where the Mend it sets up has
    * host-vm and this server's KVM passes the vm-runner self-test, Docker alone otherwise. Absent: setup never looks, and an install that
@@ -7019,6 +7024,159 @@ const sessionStatusLines = async (
   return lines;
 };
 
+/** `mend server logs --service`: the bundle's processes each name reads, `all` the containers. */
+export const SERVER_LOG_SERVICES = {
+  all: null,
+  worker: ["sealant-worker"],
+  api: ["mend-api"],
+  "sealant-api": ["sealant-api", "sealant-migrate"],
+  web: ["mend-web"],
+  ssh: ["sealant-ssh-gateway"],
+  t3: ["mend-t3-gateway"],
+  supervisor: ["supervisor"],
+} as const satisfies Record<string, ReadonlyArray<string> | null>;
+type ServerLogService = keyof typeof SERVER_LOG_SERVICES;
+
+const isServerLogService = (value: string): value is ServerLogService =>
+  Object.hasOwn(SERVER_LOG_SERVICES, value);
+
+const SERVER_LOGS_USAGE = `usage: mend server logs [--tail N] [--follow] [--service ${Object.keys(SERVER_LOG_SERVICES).join("|")}], where N is 1..1000`;
+
+/** How often `--follow --service` reads what the bundle kept since its last read. */
+const SERVER_LOG_FOLLOW_MS = 1_000;
+/** What `scripts/bundle-logs.mjs` writes its cursor after. */
+const SERVER_LOG_CURSOR = "mend-log-cursor ";
+/** A follow with no end: the longest deadline a process may have. */
+const FOLLOW_DEADLINE_MS = 2_147_483_647;
+
+export interface ServerLogsOptions {
+  readonly tail: number;
+  readonly follow: boolean;
+  readonly service: ServerLogService;
+}
+
+/** `mend server logs`' arguments; a string says what was wrong. */
+export const parseServerLogsArgs = (args: ReadonlyArray<string>): ServerLogsOptions | string => {
+  let tail = 100;
+  let follow = false;
+  let service: ServerLogService = "all";
+  const seen = new Set<string>();
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    const flag = arg === "-f" ? "--follow" : arg;
+    if (seen.has(flag)) return `${flag} is given twice. ${SERVER_LOGS_USAGE}`;
+    seen.add(flag);
+    if (flag === "--follow") {
+      follow = true;
+      continue;
+    }
+    if (flag === "--tail") {
+      const value = args[index + 1];
+      index += 1;
+      if (value === undefined || !/^\d+$/.test(value)) return SERVER_LOGS_USAGE;
+      tail = Number(value);
+      if (tail < 1 || tail > 1000) return SERVER_LOGS_USAGE;
+      continue;
+    }
+    if (flag === "--service") {
+      const value = args[index + 1];
+      index += 1;
+      if (value === undefined || !isServerLogService(value)) return SERVER_LOGS_USAGE;
+      service = value;
+      continue;
+    }
+    return SERVER_LOGS_USAGE;
+  }
+  return { tail, follow, service };
+};
+
+/**
+ * `mend server logs`: the installation's container logs (`--service all`, the default), or what
+ * the Mend bundle kept of one of its processes (`--service worker` and the rest), which it reads in
+ * the Mend container (`scripts/bundle-logs.mjs`). `--follow` keeps printing until Ctrl+C: Compose
+ * follows the containers itself; a process's records are read again every second, so nothing is
+ * left running in the container once it stops.
+ */
+const serverLogs = async (
+  args: ReadonlyArray<string>,
+  runtime: ServerSetupRuntime,
+  installation: ServerInstallation,
+): Promise<void> => {
+  const options = parseServerLogsArgs(args);
+  if (typeof options === "string") throw setupError(options);
+  const interruption = options.follow ? runtime.interruption?.() : undefined;
+  if (options.follow && interruption === undefined)
+    throw setupError(
+      "This terminal cannot be interrupted, so mend server logs cannot follow here.",
+    );
+  try {
+    const services = SERVER_LOG_SERVICES[options.service];
+    if (services === null) {
+      const logs = ["logs", "--no-color", "--tail", String(options.tail)];
+      if (interruption === undefined) {
+        const output = await composeCommand(runtime, installation, logs);
+        runtime.writeLine(output.stdout.trimEnd());
+        if (output.stderr !== "") runtime.writeLine(output.stderr.trimEnd());
+        return;
+      }
+      // Compose prints as the containers do; Ctrl+C ends it, and that is not a failure.
+      const output = await runtime.run(
+        "docker",
+        serverComposeArgs(composeTarget(installation), [...logs, "--follow"]),
+        { timeoutMs: FOLLOW_DEADLINE_MS, stdout: "inherit", signal: interruption.signal },
+      );
+      if (!interruption.signal.aborted && (output.status !== 0 || output.error !== undefined))
+        throw commandFailure("Docker Compose logs failed", output);
+      return;
+    }
+    const read = async (extra: ReadonlyArray<string>) => {
+      const output = await runtime.run(
+        "docker",
+        serverComposeArgs(composeTarget(installation), [
+          "exec",
+          "-T",
+          "mend",
+          "node",
+          "/app/scripts/bundle-logs.mjs",
+          "--service",
+          services.join(","),
+          ...extra,
+        ]),
+        { timeoutMs: serverProcessDeadlines.ordinary },
+      );
+      if (output.status !== 0 || output.error !== undefined) {
+        if (/Cannot find module|ERR_MODULE_NOT_FOUND/.test(output.stderr))
+          throw setupError(
+            "This Mend keeps no per-process logs. Upgrade it with mend server upgrade, or read every container with mend server logs --service all.",
+          );
+        throw commandFailure("Reading the Mend container's process logs failed", output);
+      }
+      const cursorLine = output.stderr
+        .split("\n")
+        .find((line) => line.startsWith(SERVER_LOG_CURSOR));
+      if (output.stdout !== "") runtime.writeLine(output.stdout.trimEnd());
+      return cursorLine?.slice(SERVER_LOG_CURSOR.length) ?? null;
+    };
+    let cursor = await read(["--tail", String(options.tail)]);
+    if (interruption === undefined) return;
+    while (!interruption.signal.aborted) {
+      await Promise.race([
+        runtime.sleep(SERVER_LOG_FOLLOW_MS),
+        new Promise((resolve) =>
+          interruption.signal.addEventListener("abort", resolve, { once: true }),
+        ),
+      ]);
+      if (interruption.signal.aborted) break;
+      cursor =
+        cursor === null
+          ? await read(["--tail", String(options.tail)])
+          : ((await read(["--cursor", cursor])) ?? cursor);
+    }
+  } finally {
+    interruption?.release();
+  }
+};
+
 const manageServer = async (
   command: string,
   args: ReadonlyArray<string>,
@@ -7041,29 +7199,7 @@ const manageServer = async (
   if (ownership._tag === "error") throw setupError(ownership.error.message);
   const secrets = parseSecrets(identity);
   if (command === "upgrade") return upgradeServer(args, runtime, store, installation);
-  if (command === "logs") {
-    let tail = 100;
-    if (args.length > 0) tail = args.length === 2 && args[0] === "--tail" ? Number(args[1]) : NaN;
-    if (
-      !Number.isInteger(tail) ||
-      tail < 1 ||
-      tail > 1000 ||
-      (args[1] !== undefined && !/^\d+$/.test(args[1]))
-    ) {
-      throw setupError(
-        "usage: mend server logs [--tail N], where N is 1..1000. Follow is not supported.",
-      );
-    }
-    const output = await composeCommand(runtime, installation, [
-      "logs",
-      "--no-color",
-      "--tail",
-      String(tail),
-    ]);
-    runtime.writeLine(output.stdout.trimEnd());
-    if (output.stderr !== "") runtime.writeLine(output.stderr.trimEnd());
-    return;
-  }
+  if (command === "logs") return serverLogs(args, runtime, installation);
   if (
     args.length !== 0 &&
     !(
@@ -7119,6 +7255,19 @@ export const nodeServerRuntime = (): ServerSetupRuntime => {
     ...(macVmdBundlePath === undefined || macVmdBundlePath === "" ? {} : { macVmdBundlePath }),
     cliVersion: cliVersion(),
     run: (command, args, options) => runServerProcess(command, args, environment, options),
+    interruption: () => {
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+      return {
+        signal: controller.signal,
+        release: () => {
+          process.removeListener("SIGINT", stop);
+          process.removeListener("SIGTERM", stop);
+        },
+      };
+    },
     fetchText: async (url, timeoutMs, headers) => {
       try {
         const response = await fetch(url, {

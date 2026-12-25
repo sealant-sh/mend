@@ -13,6 +13,7 @@ import {
   LayersIcon,
   LinkIcon,
   LockIcon,
+  LogsIcon,
   MonitorSmartphoneIcon,
   PlugIcon,
   SailboatIcon,
@@ -83,6 +84,8 @@ export const settingsLink = (id: SettingsPageId, projectId?: string): LinkProps 
       return { to: "/settings/organization/members" };
     case "s-server":
       return { to: "/settings/server" };
+    case "s-logs":
+      return { to: "/settings/server-logs" };
     case "p-general":
       return projectPage("/projects/$projectId/settings/general", id, projectId);
     case "p-workspace":
@@ -146,4 +149,5 @@ export const SETTINGS_ICONS: Partial<Record<SettingsPageId, ReactNode>> = {
   "p-folders": <FolderIcon />,
   "p-only-you": <UserRoundIcon />,
   "s-server": <ServerIcon />,
+  "s-logs": <LogsIcon />,
 };

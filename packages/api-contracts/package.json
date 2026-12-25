@@ -11,7 +11,8 @@
     "./conversation-events": "./src/conversation-events.ts",
     "./sse": "./src/sse.ts",
     "./tty-cursor": "./src/tty-cursor.ts",
-    "./process-log-events": "./src/process-log-events.ts"
+    "./process-log-events": "./src/process-log-events.ts",
+    "./server-log-events": "./src/server-log-events.ts"
   },
   "scripts": {
     "lint": "OXLINT_TSGOLINT_PATH=../../node_modules/.bin/tsrs-lint oxlint --type-aware .",

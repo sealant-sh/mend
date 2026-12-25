@@ -220,6 +220,7 @@ export const PROCEDURE_PHRASES: Readonly<Record<string, string>> = {
 
   "operator.organizations": "list server organizations",
   "operator.gate": "load multi mode gate",
+  "operator.launches": "list starting workspaces",
 
   "organization.current": "load current organization",
   "organization.resourceArchives": "list resource archives",

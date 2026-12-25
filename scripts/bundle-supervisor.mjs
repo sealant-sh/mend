@@ -12,6 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 
+import { BUNDLE_LOG_DIR, createLogCapture, secretValuesOf } from "./bundle-log-capture.mjs";
 import { supervise } from "./process-supervisor.mjs";
 
 const READY_FILE = "/run/mend-bundle/ready";
@@ -512,7 +513,27 @@ const baseSpecification = (name, command, environment = {}) => ({
   ),
 });
 
-const startBundle = async (supervisor) => {
+/**
+ * What the supervisor says itself: on its stdout or stderr, as before, and kept beside the
+ * processes' own lines (`supervisor` in Settings → Server → Logs) when output is captured.
+ */
+const sayer = (capture) => ({
+  info: (line) => {
+    console.log(line);
+    capture?.note("supervisor", "info", line);
+  },
+  error: (line) => {
+    console.error(line);
+    capture?.note("supervisor", "error", line);
+  },
+});
+
+/**
+ * @param {import("./process-supervisor.mjs").ProcessSupervisor} supervisor
+ * @param {{ internalNodeBridgeToken: string, capture?: ReturnType<typeof createLogCapture> }} options
+ */
+const startBundle = async (supervisor, { internalNodeBridgeToken, capture }) => {
+  const say = sayer(capture);
   const configuration = await parseConfiguration();
   // Sealant's job queue lives in its Postgres database (pg-boss) and workspace images stay in the
   // host Docker Engine (no registry env means the local Engine store), so the Sealant processes
@@ -521,12 +542,7 @@ const startBundle = async (supervisor) => {
     DATABASE_URL: configuration.sealantDatabaseUrl,
     SEALANT_CREDENTIALS_KEY: configuration.credentialsKey,
   };
-  // Per-boot shared secret for the internal worker <-> API paired-node bridge and OCI image proxy
-  // (ADR 0030). Both processes live on loopback inside this bundle container.
-  const internalNodeBridgeToken =
-    process.env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN?.trim() || randomBytes(32).toString("hex");
-
-  console.log("[bundle] applying Sealant 0.41.0-next.1056 migrations from its published API image");
+  say.info("[bundle] applying Sealant 0.41.0-next.1056 migrations from its published API image");
   await supervisor.run(
     baseSpecification("sealant-migrate", ["node", "/opt/sealant/api/dist/migrate.js"], {
       DATABASE_URL: configuration.sealantDatabaseUrl,
@@ -534,7 +550,7 @@ const startBundle = async (supervisor) => {
     }),
   );
 
-  console.log("[bundle] starting the Sealant API and worker");
+  say.info("[bundle] starting the Sealant API and worker");
   await supervisor.start(
     baseSpecification("sealant-api", ["node", "/opt/sealant/api/dist/index.js"], {
       ...sealantEnvironment,
@@ -572,7 +588,7 @@ const startBundle = async (supervisor) => {
   );
   await supervisor.waitFor("Sealant API", () => httpResponds("http://127.0.0.1:4000/healthz"));
 
-  console.log("[bundle] starting the SSH gateway and Mend");
+  say.info("[bundle] starting the SSH gateway and Mend");
   await supervisor.start(
     baseSpecification("sealant-ssh-gateway", ["node", "/opt/sealant/ssh-gateway/dist/index.js"], {
       SSH_GATEWAY_HOST: "0.0.0.0",
@@ -605,6 +621,8 @@ const startBundle = async (supervisor) => {
       SEALANT_SERVICE_KEY: configuration.serviceKey,
       APP_URL: configuration.appUrl,
       BETTER_AUTH_SECRET: configuration.betterAuthSecret,
+      // What the bundle's processes printed, for its operators (Settings → Server → Logs).
+      ...(capture === undefined ? {} : { MEND_BUNDLE_LOG_DIR: capture.dir }),
     }),
   );
   // Alpha measured 83 s from Mend's start to its first health answer on 0.30.0, and the 90 s
@@ -629,18 +647,19 @@ const startBundle = async (supervisor) => {
     ),
   ]);
   await writeFile(READY_FILE, `${new Date().toISOString()}\n`, { mode: 0o644 });
-  console.log("[bundle] ready: Mend web and the Sealant API, worker and SSH gateway");
+  say.info("[bundle] ready: Mend web and the Sealant API, worker and SSH gateway");
 
   // After Mend is ready, and never in its way: the gateway is kept running on its own, and its
   // exit never stops the bundle.
   const t3Gateway = t3GatewaySpecification(process.env);
   if (t3Gateway !== null) {
-    console.log(
+    say.info(
       `[bundle] starting the t3code gateway on 3120 (MEND_T3_GATEWAY_ENABLED), as uid ${T3_GATEWAY_UID} in ${T3_GATEWAY_ROOT}`,
     );
     try {
       // Before every start, the restarts too: its root checked, its state directory made its own.
       await supervisor.keepRunning(t3Gateway, {
+        log: say.error,
         beforeStart: async () => {
           await verifyT3GatewayRoot();
           await prepareT3GatewayState();
@@ -648,10 +667,32 @@ const startBundle = async (supervisor) => {
       });
     } catch (error) {
       // Never in Mend's way: a gateway that cannot even be prepared is reported, and Mend runs on.
-      console.error(`[bundle] the t3code gateway was not started: ${String(error)}`);
+      say.error(`[bundle] the t3code gateway was not started: ${String(error)}`);
     }
   }
 };
 
 // Imported by the packaging tests for previewSealantdEnvironment; only the entry point supervises.
-if (import.meta.main) await supervise(startBundle, { shutdownGraceMs: 20_000 });
+if (import.meta.main) {
+  // Per-boot shared secret for the internal worker <-> API paired-node bridge and OCI image proxy
+  // (ADR 0030). Both processes live on loopback inside this bundle container.
+  const internalNodeBridgeToken =
+    process.env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN?.trim() || randomBytes(32).toString("hex");
+  // Every secret the processes are started with, and the token made here, never reach the copy.
+  let capture;
+  try {
+    capture = createLogCapture({
+      dir: BUNDLE_LOG_DIR,
+      secrets: [...secretValuesOf(process.env), internalNodeBridgeToken],
+    });
+  } catch (error) {
+    // The logs page then says nothing is kept; Mend starts as it did before.
+    console.error(
+      `[bundle] process output is not kept for Settings → Server → Logs: ${String(error)}`,
+    );
+  }
+  await supervise((supervisor) => startBundle(supervisor, { internalNodeBridgeToken, capture }), {
+    shutdownGraceMs: 20_000,
+    capture,
+  });
+}

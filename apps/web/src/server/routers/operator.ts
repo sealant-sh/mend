@@ -11,4 +11,6 @@ export const operatorRouter = router({
   organizations: procedure.query(({ ctx }) => run(ctx, (api) => api.operator.organizations())),
   /** Each item of the multi mode gate as observed now, with what would satisfy it. */
   gate: procedure.query(({ ctx }) => run(ctx, (api) => api.operator.gate())),
+  /** Every session starting now, in every organization: the Logs page's launches. */
+  launches: procedure.query(({ ctx }) => run(ctx, (api) => api.operator.launches())),
 });

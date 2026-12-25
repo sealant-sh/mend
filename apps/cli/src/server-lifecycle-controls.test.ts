@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { lifecycleTestFixtures } from "./server-lifecycle-test-fixtures.ts";
-import { serverCommand } from "./server-setup.ts";
+import { parseServerLogsArgs, serverCommand } from "./server-setup.ts";
 
 const { cleanups, fixture } = lifecycleTestFixtures();
 
@@ -90,8 +90,81 @@ describe("server lifecycle", { timeout: 30_000 }, () => {
     },
   );
 
+  it("reads one of the Mend container's processes as the bundle kept it", async () => {
+    const f = await fixture();
+    expect(await f.setup()).toEqual({ _tag: "ok" });
+    const count = f.calls().length;
+    expect(await serverCommand(["logs", "--service", "worker", "--tail", "5"], f.runtime)).toEqual({
+      _tag: "ok",
+    });
+    expect(
+      f
+        .calls()
+        .slice(count)
+        .some(
+          (call) =>
+            call.command.join(" ") ===
+            "exec -T mend node /app/scripts/bundle-logs.mjs --service sealant-worker --tail 5",
+        ),
+    ).toBe(true);
+    expect(f.lines).toContain("2026-12-25T10:00:00.000Z sealant-worker info kept fixture line");
+  });
+
+  it("follows every container through Compose, and refuses where it cannot be interrupted", async () => {
+    const f = await fixture();
+    expect(await f.setup()).toEqual({ _tag: "ok" });
+    const count = f.calls().length;
+    const controller = new AbortController();
+    const interruptible = {
+      ...f.runtime,
+      interruption: () => ({ signal: controller.signal, release: () => undefined }),
+    };
+    expect(await serverCommand(["logs", "--follow"], interruptible)).toEqual({ _tag: "ok" });
+    expect(
+      f
+        .calls()
+        .slice(count)
+        .some((call) => call.command.join(" ") === "logs --no-color --tail 100 --follow"),
+    ).toBe(true);
+    const { interruption: _interruption, ...uninterruptible } = f.runtime;
+    expect(await serverCommand(["logs", "--follow"], uninterruptible)).toMatchObject({
+      _tag: "error",
+      message: expect.stringContaining("cannot follow"),
+    });
+  });
+
+  it("follows a process, reading on from its cursor, until interrupted", async () => {
+    const f = await fixture();
+    expect(await f.setup()).toEqual({ _tag: "ok" });
+    const controller = new AbortController();
+    let sleeps = 0;
+    const runtime = {
+      ...f.runtime,
+      interruption: () => ({ signal: controller.signal, release: () => undefined }),
+      sleep: async () => {
+        sleeps += 1;
+        if (sleeps === 2) controller.abort();
+      },
+    };
+    const count = f.calls().length;
+    expect(await serverCommand(["logs", "-f", "--service", "api"], runtime)).toEqual({
+      _tag: "ok",
+    });
+    const reads = f
+      .calls()
+      .slice(count)
+      .map((call) => call.command.join(" "))
+      .filter((command) => command.includes("bundle-logs.mjs"));
+    expect(reads).toEqual([
+      "exec -T mend node /app/scripts/bundle-logs.mjs --service mend-api --tail 100",
+      'exec -T mend node /app/scripts/bundle-logs.mjs --service mend-api --cursor {"fixture":{"ino":1,"offset":10}}',
+    ]);
+  });
+
   it.each([
-    ["logs", "--follow"],
+    ["logs", "--follow", "--follow"],
+    ["logs", "--service", "nope"],
+    ["logs", "--service"],
     ["logs", "--tail", "0"],
     ["logs", "--tail", "1001"],
     ["logs", "--tail", "1e2"],
@@ -114,5 +187,23 @@ describe("server lifecycle", { timeout: 30_000 }, () => {
         ),
     ).toBe(true);
     expect(f.files()).toEqual(before);
+  });
+});
+
+describe("mend server logs arguments", () => {
+  it("reads --tail, --follow or -f, and --service", () => {
+    expect(parseServerLogsArgs([])).toEqual({ tail: 100, follow: false, service: "all" });
+    expect(parseServerLogsArgs(["-f", "--service", "worker", "--tail", "20"])).toEqual({
+      tail: 20,
+      follow: true,
+      service: "worker",
+    });
+    expect(parseServerLogsArgs(["--follow", "--service", "all"])).toEqual({
+      tail: 100,
+      follow: true,
+      service: "all",
+    });
+    for (const args of [["--tail", "1001"], ["--service", "postgres"], ["-f", "--follow"], ["x"]])
+      expect(typeof parseServerLogsArgs(args)).toBe("string");
   });
 });

@@ -28,9 +28,10 @@ const labels = (viewer: SettingsViewer) =>
   );
 
 describe("who sees which settings pages", () => {
-  it("lists every page for an owner except the Server", () => {
-    expect(labels(owner)).toHaveLength(SETTINGS_PAGES.length - 1);
+  it("lists every page for an owner except the Server's", () => {
+    expect(labels(owner)).toHaveLength(SETTINGS_PAGES.length - 2);
     expect(labels(owner)).not.toContain("s-server");
+    expect(labels(owner)).not.toContain("s-logs");
   });
 
   it("hides the organization's Projects and Audit log from a member", () => {
@@ -41,6 +42,7 @@ describe("who sees which settings pages", () => {
 
   it("shows an operator who isn't an owner the Server, and still no owner page", () => {
     expect(labels(operator)).toContain("s-server");
+    expect(labels(operator)).toContain("s-logs");
     expect(labels(operator)).not.toContain("o-projects");
     expect(labels(operator)).not.toContain("o-audit");
   });
@@ -78,6 +80,7 @@ describe("who sees which settings pages", () => {
       "p-folders",
       "p-only-you",
       "s-server",
+      "s-logs",
     ]);
   });
 });
@@ -90,6 +93,7 @@ describe("addresses", () => {
     expect(settingsPathOf(settingsPage("o-image"))).toBe("/settings/organization/workspace-image");
     expect(settingsPathOf(settingsPage("p-secrets"), "p1")).toBe("/projects/p1/settings/secrets");
     expect(settingsPathOf(settingsPage("s-server"))).toBe("/settings/server");
+    expect(settingsPathOf(settingsPage("s-logs"))).toBe("/settings/server-logs");
   });
 
   it("reads every page back from its own address", () => {
@@ -137,6 +141,7 @@ describe("audience line and breadcrumb", () => {
     expect(crumbs("o-general")).toEqual(["Northwind", "General"]);
     expect(crumbs("p-services")).toEqual(["checkout-api", "Services"]);
     expect(crumbs("s-server")).toEqual(["Server"]);
+    expect(crumbs("s-logs")).toEqual(["Server", "Logs"]);
   });
 
   it("links each part of the breadcrumb that names a page", () => {
@@ -148,6 +153,7 @@ describe("audience line and breadcrumb", () => {
     expect(opens("o-general")).toEqual([null, null]);
     expect(opens("p-services")).toEqual(["project", null]);
     expect(opens("s-server")).toEqual([null]);
+    expect(opens("s-logs")).toEqual(["s-server", null]);
   });
 });
 
