@@ -10,6 +10,7 @@ import { foldersRouter } from "./folders.ts";
 import { gitRouter } from "./git.ts";
 import { githubRouter } from "./github.ts";
 import { harnessesRouter } from "./harnesses.ts";
+import { jiraRouter } from "./jira.ts";
 import { landingsRouter } from "./landings.ts";
 import { layoutsRouter } from "./layouts.ts";
 import { linearRouter } from "./linear.ts";
@@ -59,6 +60,7 @@ export const appRouter = router({
   git: gitRouter,
   github: githubRouter,
   harnesses: harnessesRouter,
+  jira: jiraRouter,
   landings: landingsRouter,
   layouts: layoutsRouter,
   linear: linearRouter,

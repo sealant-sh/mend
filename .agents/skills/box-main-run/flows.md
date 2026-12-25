@@ -940,6 +940,41 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `apps/api/src/services/linear.ts`, `packages/api-contracts/src/linear.ts`,
   `packages/db/src/repos/linear.ts`, `packages/domain/src/workbench/linear.ts`
 
+### organization.new-web-jira
+
+- **Map:** Organization → Integrations Jira connection, Account → MCP servers organization `jira`
+  server row, Project → General Jira project/epic mapping, Feature map live Jira issues, Jira-aware
+  map generation, feature attachment, and pre-filled New change
+- **Needs:** no session; no turn; web; a Jira Cloud site URL, Atlassian email, and API token when
+  verifying against a live Jira workspace (without one, verify the Not connected states and
+  credential/URL validation refusal)
+- **Do:** Open a project's Settings → General and check the Jira section reads Not connected with a
+  link to Organization → Integrations. Open Settings → Organization → Integrations, click Connect
+  Jira…, submit a non-HTTPS or localhost site URL (and an invalid token) and confirm an inline alert
+  appears with nothing saved. When live Jira Cloud credentials are available, connect them, check
+  Settings → Account → MCP servers shows the automatic `jira` organization server row, map the
+  project to a Jira project/space (and optional Epic) in Project → General, open the project's
+  Feature map, verify **Generate feature map** opens with Jira context pre-selected and a full-width
+  Agent Select dropdown, open **Jira (N)**, attach an issue to a feature, open Start change… to
+  check the pre-filled title/goal/linked issue, check the Audit log entries, then disconnect Jira in
+  Organization → Integrations.
+- **See:** Not connected states with Settings links, inline validation alerts without saving,
+  connected Jira status and automatic `jira` MCP server row, project/epic mapping, Feature map with
+  live-enriched Jira issues and pre-filled New change, Audit log entries, and clean reset after
+  disconnect.
+- **Mode:** `agent`
+- **Box-only:** no
+- **Areas:** `apps/web/src/components/settings/integrations-page.tsx`,
+  `apps/web/src/components/settings/mcp-servers-page.tsx`,
+  `apps/web/src/components/settings/project-jira-section.tsx`,
+  `apps/web/src/components/feature-map/jira-issues.tsx`,
+  `apps/web/src/components/feature-map/page.tsx`, `apps/web/src/components/feature-map/editor.tsx`,
+  `apps/web/src/components/feature-map/canvas.tsx`, `apps/web/src/components/feature-map/model.ts`,
+  `apps/web/src/components/feature-map/discovery.tsx`, `apps/web/src/server/routers/jira.ts`,
+  `apps/api/src/routes/jira.ts`, `apps/api/src/services/jira.ts`,
+  `packages/api-contracts/src/jira.ts`, `packages/db/src/repos/jira.ts`,
+  `packages/domain/src/workbench/jira.ts`
+
 ### settings.new-web-workspace-image
 
 - **Map:** workspace-images.md `image-organization-default`, `image-packages`,

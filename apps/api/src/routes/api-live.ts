@@ -92,6 +92,7 @@ import { FoldersHandlers } from "./folders.ts";
 import { GithubHandlers } from "./github.ts";
 import { HandoffsHandlers } from "./handoffs.ts";
 import { HarnessModelsHandlers } from "./harness-models.ts";
+import { JiraHandlers } from "./jira.ts";
 import { LandingsHandlers } from "./landing.ts";
 import { LinearHandlers } from "./linear.ts";
 import { LocalTicketsHandlers } from "./local-tickets.ts";
@@ -907,6 +908,7 @@ export const MendApiLayer = HttpApiBuilder.layer(MendApi)
         SavedLayoutsHandlers,
         McpServersHandlers,
         DopplerHandlers,
+        JiraHandlers,
         LinearHandlers,
         ExecutorHandlers,
         HarnessModelsHandlers,

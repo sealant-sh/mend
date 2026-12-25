@@ -1,4 +1,4 @@
-import { linearTokenIssue } from "@mend/domain/workbench";
+import { jiraConnectionIssue, linearTokenIssue } from "@mend/domain/workbench";
 import { InlineAlert } from "@mend/ui/components/banner";
 import { CopyField } from "@mend/ui/components/copy-field";
 import { Segmented } from "@mend/ui/components/segmented";
@@ -32,7 +32,7 @@ import { useTRPC } from "#/lib/trpc";
 import { useViewer } from "#/lib/use-viewer";
 
 import { Overlay } from "../projects/overlay.tsx";
-import { LinearMark, SlackMark } from "./brand-marks.tsx";
+import { JiraMark, LinearMark, SlackMark } from "./brand-marks.tsx";
 import { SharedExecutorServices } from "./executor-services.tsx";
 import { SettingRow } from "./setting-row.tsx";
 import { settingsLink } from "./settings-links.tsx";
@@ -49,6 +49,7 @@ const useRefresh = () => {
     Promise.all([
       queryClient.invalidateQueries(trpc.slack.pathFilter()),
       queryClient.invalidateQueries(trpc.executor.pathFilter()),
+      queryClient.invalidateQueries(trpc.jira.pathFilter()),
       queryClient.invalidateQueries(trpc.linear.pathFilter()),
       queryClient.invalidateQueries(trpc.organization.audit.pathFilter()),
     ]);
@@ -72,7 +73,7 @@ export function IntegrationsPage() {
       page="o-integrations"
       intro={
         <>
-          {organizationName}'s Slack app, Linear workspace, and Executor. Everyone in{" "}
+          {organizationName}'s Slack app, Linear workspace, Jira site, and Executor. Everyone in{" "}
           {organizationName} shares them; you link your own accounts in{" "}
           <Link {...settingsLink("a-apps")} className="underline underline-offset-2">
             Connected apps
@@ -83,6 +84,7 @@ export function IntegrationsPage() {
     >
       {owner ? <OwnerSlack /> : <MemberSlack />}
       <LinearSection owner={owner} />
+      <JiraSection owner={owner} />
       <ExecutorSection owner={owner} />
     </SettingsPage>
   );
@@ -1631,6 +1633,369 @@ function DisconnectLinearDialog({
       {disconnect.isError ? (
         <p role="alert" className="text-row text-destructive">
           {failureWords(disconnect.error, "Linear wasn't disconnected. Try again.")}
+        </p>
+      ) : null}
+    </Overlay>
+  );
+}
+
+// --- Jira -----------------------------------------------------------------------------------------
+
+function JiraSection({ owner }: { readonly owner: boolean }) {
+  const trpc = useTRPC();
+  const phone = usePhone();
+  const { organizationName } = useViewer();
+  const status = useQuery(trpc.jira.orgStatus.queryOptions());
+  const [dialog, setDialog] = useState<"connect" | "replace" | "disconnect" | null>(null);
+  const close = () => setDialog(null);
+
+  if (status.isPending) {
+    return <AppHeader mark={<JiraMark />} name="Jira" line="Checking whether Jira is connected…" />;
+  }
+  if (status.isError) {
+    return (
+      <AppHeader
+        mark={<JiraMark />}
+        name="Jira"
+        line={failureWords(status.error, "Mend couldn't read the Jira connection.")}
+        control={
+          <Button
+            type="button"
+            variant="outline"
+            size={touch(phone)}
+            onClick={() => void status.refetch()}
+          >
+            Try again
+          </Button>
+        }
+      />
+    );
+  }
+
+  const connected = status.data.connected;
+  const siteName = status.data.siteName;
+  const siteUrl = status.data.siteUrl;
+  const email = status.data.email;
+  if (!connected) {
+    return (
+      <>
+        <AppHeader
+          mark={<JiraMark />}
+          name="Jira"
+          line={
+            owner
+              ? "Not connected. Connect a Jira Cloud site and API token to give every session the jira MCP server, pull live issues into the Feature Map, and start changes from tickets."
+              : `${organizationName} hasn't connected Jira. An owner connects it here.`
+          }
+          control={
+            owner ? (
+              <Button type="button" size={touch(phone)} onClick={() => setDialog("connect")}>
+                Connect Jira…
+              </Button>
+            ) : undefined
+          }
+        />
+        {owner ? (
+          <ConnectJiraDialog
+            replacing={false}
+            initialSiteUrl=""
+            initialEmail=""
+            open={dialog === "connect"}
+            onClose={close}
+          />
+        ) : null}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <AppHeader
+        mark={<JiraMark />}
+        name="Jira"
+        line={
+          siteName
+            ? `Connected to ${siteName}${email ? ` as ${email}` : ""}. The jira MCP server is active in new Claude, Codex and pi sessions. Choose a Jira project inside each project's General settings to sync issues into its Feature Map.`
+            : "Connected. The jira MCP server is active in new Claude, Codex and pi sessions. Choose a Jira project inside each project's General settings to sync issues into its Feature Map."
+        }
+        note={
+          <>
+            <LockIcon aria-hidden />
+            <span>The API token is sealed at rest and never shown again.</span>
+          </>
+        }
+        control={
+          owner ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size={touch(phone)}
+                onClick={() => setDialog("replace")}
+              >
+                Replace credentials…
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size={touch(phone)}
+                onClick={() => setDialog("disconnect")}
+              >
+                Disconnect…
+              </Button>
+            </>
+          ) : undefined
+        }
+      />
+      {owner ? (
+        <>
+          <ConnectJiraDialog
+            replacing
+            initialSiteUrl={siteUrl ?? ""}
+            initialEmail={email ?? ""}
+            open={dialog === "replace"}
+            onClose={close}
+          />
+          <DisconnectJiraDialog
+            siteName={siteName}
+            open={dialog === "disconnect"}
+            onClose={close}
+          />
+        </>
+      ) : null}
+    </>
+  );
+}
+
+function ConnectJiraDialog({
+  replacing,
+  initialSiteUrl,
+  initialEmail,
+  open,
+  onClose,
+}: {
+  readonly replacing: boolean;
+  readonly initialSiteUrl: string;
+  readonly initialEmail: string;
+  readonly open: boolean;
+  readonly onClose: () => void;
+}) {
+  const trpc = useTRPC();
+  const refresh = useRefresh();
+  const [siteUrl, setSiteUrl] = useState(initialSiteUrl);
+  const [email, setEmail] = useState(initialEmail);
+  const [token, setToken] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const connect = useMutation(trpc.jira.connect.mutationOptions());
+
+  const close = () => {
+    if (connect.isPending) return;
+    setSiteUrl(initialSiteUrl);
+    setEmail(initialEmail);
+    setToken("");
+    setProblem(null);
+    connect.reset();
+    onClose();
+  };
+
+  const submit = async () => {
+    const issue = jiraConnectionIssue({ siteUrl, email, token });
+    if (issue !== null) {
+      setProblem(issue);
+      return;
+    }
+    setProblem(null);
+    try {
+      const saved = await connect.mutateAsync({
+        siteUrl: siteUrl.trim(),
+        email: email.trim(),
+        token: token.trim(),
+      });
+      await refresh();
+      toast.add({ description: `Connected Jira (${saved.siteName}).` });
+      setToken("");
+      connect.reset();
+      onClose();
+    } catch {
+      // Displayed below.
+    }
+  };
+
+  return (
+    <Overlay
+      open={open}
+      onOpenChange={(next) => (next ? undefined : close())}
+      size="sm"
+      title={replacing ? "Replace Jira credentials" : "Connect Jira"}
+      description="Create an API token in your Atlassian account settings, then enter your Jira Cloud site URL, Atlassian email, and token here. Mend checks them against Jira before saving."
+      footer={
+        <>
+          <Button type="button" variant="outline" disabled={connect.isPending} onClick={close}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            disabled={
+              connect.isPending ||
+              siteUrl.trim() === "" ||
+              email.trim() === "" ||
+              token.trim() === ""
+            }
+            onClick={() => void submit()}
+          >
+            {connect.isPending ? <Spinner aria-hidden /> : null}
+            {connect.isPending
+              ? "Checking Jira…"
+              : replacing
+                ? "Replace credentials"
+                : "Connect Jira"}
+          </Button>
+        </>
+      }
+    >
+      <form
+        noValidate
+        className="grid gap-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!connect.isPending && siteUrl.trim() && email.trim() && token.trim()) {
+            void submit();
+          }
+        }}
+      >
+        <div className="grid gap-1.5">
+          <Label htmlFor="jira-site-url">Jira site URL</Label>
+          <Input
+            id="jira-site-url"
+            type="url"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="https://your-team.atlassian.net"
+            value={siteUrl}
+            onChange={(event) => {
+              setSiteUrl(event.target.value);
+              if (problem !== null) setProblem(null);
+            }}
+          />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="jira-account-email">Atlassian account email</Label>
+          <Input
+            id="jira-account-email"
+            type="email"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="you@company.com"
+            value={email}
+            onChange={(event) => {
+              setEmail(event.target.value);
+              if (problem !== null) setProblem(null);
+            }}
+          />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="jira-api-token">Atlassian API token</Label>
+          <Input
+            id="jira-api-token"
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="ATATT3x…"
+            value={token}
+            onChange={(event) => {
+              setToken(event.target.value);
+              if (problem !== null) setProblem(null);
+            }}
+          />
+          <p className="text-meta text-muted-foreground">
+            Open{" "}
+            <a
+              href="https://id.atlassian.com/manage-profile/security/api-tokens"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline underline-offset-2"
+            >
+              id.atlassian.com/manage-profile/security/api-tokens
+            </a>{" "}
+            to create a token.
+          </p>
+        </div>
+        {problem !== null ? (
+          <p role="alert" className="text-row text-destructive">
+            {problem}
+          </p>
+        ) : null}
+        {connect.isError ? (
+          <p role="alert" className="text-row text-destructive">
+            {failureWords(
+              connect.error,
+              "Mend couldn't connect Jira. Check the site URL, email, and API token and try again.",
+            )}
+          </p>
+        ) : null}
+      </form>
+    </Overlay>
+  );
+}
+
+function DisconnectJiraDialog({
+  siteName,
+  open,
+  onClose,
+}: {
+  readonly siteName: string | null;
+  readonly open: boolean;
+  readonly onClose: () => void;
+}) {
+  const trpc = useTRPC();
+  const refresh = useRefresh();
+  const disconnect = useMutation(trpc.jira.disconnect.mutationOptions());
+
+  const close = () => {
+    if (disconnect.isPending) return;
+    disconnect.reset();
+    onClose();
+  };
+
+  const confirm = async () => {
+    try {
+      await disconnect.mutateAsync();
+      await refresh();
+      toast.add({ description: "Disconnected Jira." });
+      disconnect.reset();
+      onClose();
+    } catch {
+      // Displayed below.
+    }
+  };
+
+  return (
+    <Overlay
+      open={open}
+      onOpenChange={(next) => (next ? undefined : close())}
+      size="sm"
+      title={siteName ? `Disconnect ${siteName}?` : "Disconnect Jira?"}
+      description="Mend deletes the saved Jira API token and clears every project's Jira mapping in this organization. Issues already linked on feature maps stay as links."
+      footer={
+        <>
+          <Button type="button" variant="outline" disabled={disconnect.isPending} onClick={close}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            disabled={disconnect.isPending}
+            onClick={() => void confirm()}
+          >
+            {disconnect.isPending ? <Spinner aria-hidden /> : null}
+            {disconnect.isPending ? "Disconnecting…" : "Disconnect"}
+          </Button>
+        </>
+      }
+    >
+      {disconnect.isError ? (
+        <p role="alert" className="text-row text-destructive">
+          {failureWords(disconnect.error, "Jira wasn't disconnected. Try again.")}
         </p>
       ) : null}
     </Overlay>

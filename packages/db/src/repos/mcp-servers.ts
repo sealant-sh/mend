@@ -14,7 +14,12 @@ import * as Context from "effect/Context";
 
 import { MendDB, type MendDatabase } from "../client.ts";
 import { failTransientStorage, type StorageUnavailable } from "../errors.ts";
-import { mcpServers, organizationLinearConnections, projects } from "../schema/workbench.ts";
+import {
+  mcpServers,
+  organizationJiraConnections,
+  organizationLinearConnections,
+  projects,
+} from "../schema/workbench.ts";
 import { projectListed } from "./projects.ts";
 
 /** A save breaks a limit; the message says which, and repeats nothing submitted. */
@@ -108,6 +113,16 @@ export class McpServersRepo extends Context.Service<
     readonly organizationLinearForProject: (
       projectId: ProjectId,
     ) => Effect.Effect<string | null, StorageUnavailable>;
+    /**
+     * Sealed Jira Cloud credentials for the organization owning `projectId`, used to deliver the
+     * organization's `jira` MCP server automatically into sessions; null when not connected.
+     */
+    readonly organizationJiraForProject: (
+      projectId: ProjectId,
+    ) => Effect.Effect<
+      { readonly siteUrl: string; readonly email: string; readonly sealedToken: string } | null,
+      StorageUnavailable
+    >;
     /** One server as saved, for a change to build on; null when there is none by that name. */
     readonly savedOf: (userId: string, name: McpServerName) => Effect.Effect<SavedMcpServer | null>;
     /** Create the server by name, or replace the one saved under it. */
@@ -161,6 +176,22 @@ export class McpServersRepo extends Context.Service<
           .where(and(eq(projects.id, projectId), projectListed));
         return row?.sealedToken ?? null;
       }, failTransientStorage("McpServersRepo.organizationLinearForProject"));
+
+      const organizationJiraForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const [row] = yield* db
+          .select({
+            siteUrl: organizationJiraConnections.siteUrl,
+            email: organizationJiraConnections.email,
+            sealedToken: organizationJiraConnections.sealedToken,
+          })
+          .from(projects)
+          .innerJoin(
+            organizationJiraConnections,
+            eq(organizationJiraConnections.organizationId, projects.organizationId),
+          )
+          .where(and(eq(projects.id, projectId), projectListed));
+        return row ?? null;
+      }, failTransientStorage("McpServersRepo.organizationJiraForProject"));
 
       const savedOf = Effect.fnUntraced(function* (userId: string, name: McpServerName) {
         const [row] = yield* db
@@ -297,6 +328,7 @@ export class McpServersRepo extends Context.Service<
         list,
         forLaunch,
         organizationLinearForProject,
+        organizationJiraForProject,
         savedOf,
         save,
         remove,

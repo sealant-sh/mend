@@ -116,8 +116,12 @@ export const LinearHandlers = HttpApiBuilder.group(MendApi, "linear", (handlers)
           return yield* new LinearRejected({ message: "Select a Linear team first." });
         }
         const { token } = yield* orgToken(viewer.organizationId);
-        const projects = yield* (yield* LinearApi).teamProjects(token, teamId);
-        return { projects };
+        const linearApi = yield* LinearApi;
+        const [projects, initiatives] = yield* Effect.all([
+          linearApi.teamProjects(token, teamId),
+          linearApi.initiatives(token).pipe(Effect.orElseSucceed(() => [])),
+        ]);
+        return { projects, initiatives };
       }),
     )
     .handle("projectMapping", ({ params }) =>

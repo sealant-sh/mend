@@ -3,9 +3,11 @@ import {
   beginDiscovery,
   githubFileUrl,
   restorePreviousFeatureMap,
+  type DiscoveryJiraContext,
   type DiscoveryLinearContext,
   type FeatureMap,
   type FeatureMapSnapshot,
+  type JiraProjectMapping,
   type LinearProjectMapping,
 } from "@mend/domain/workbench";
 import {
@@ -17,7 +19,13 @@ import {
   AutocompleteList,
 } from "@mend/ui/components/ui/autocomplete";
 import { Button } from "@mend/ui/components/ui/button";
-import { NativeSelect } from "@mend/ui/components/ui/native-select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@mend/ui/components/ui/select";
 import { Spinner } from "@mend/ui/components/ui/spinner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -39,6 +47,8 @@ interface Props {
   busy: boolean;
   error: string;
   linearMapping?: LinearProjectMapping | null;
+  jiraMapping?: JiraProjectMapping | null;
+  jiraSite?: { readonly name: string | null; readonly url: string | null } | null;
   run: (task: () => Promise<void>) => Promise<boolean>;
   persist: (map: FeatureMap, base: FeatureMapSnapshot) => Promise<FeatureMapSnapshot>;
   close: () => void;
@@ -46,7 +56,7 @@ interface Props {
 
 /**
  * Compact launch dialog for unified Feature Map generation (cohesive features + user flows +
- * state machines + database schemas + Linear links). Closes immediately on start so the user
+ * state machines + database schemas + Linear/Jira links). Closes immediately on start so the user
  * watches the canvas populate live through `GenerationStatusBar`.
  */
 export function Discovery({
@@ -56,6 +66,8 @@ export function Discovery({
   busy,
   error,
   linearMapping = null,
+  jiraMapping = null,
+  jiraSite = null,
   run,
   persist,
   close,
@@ -74,6 +86,7 @@ export function Discovery({
     !canUpdate || hasUnmappedLegacy ? "replace" : "update",
   );
   const [includeLinear, setIncludeLinear] = useState(Boolean(linearMapping));
+  const [includeJira, setIncludeJira] = useState(Boolean(jiraMapping));
   const [agent, choose] = useState<"codex" | "claude">("codex");
   const [branchInput, setBranchInput] = useState(project.defaultBranch);
   const branchesQuery = useQuery({
@@ -119,13 +132,22 @@ export function Discovery({
                 { staleTime: 0, retry: false },
               ),
             )
-            .catch(() => ({ projects: [] })),
+            .catch(() => ({ projects: [], initiatives: [] })),
         ]);
         linear = {
           teamKey: linearMapping.teamKey,
           teamName: linearMapping.teamName,
           projectName: linearMapping.linearProjectName,
-          projects: projectsData.projects.map((p) => ({ name: p.name, state: p.state })),
+          initiatives: (projectsData.initiatives ?? []).map((item) => ({
+            name: item.name,
+            status: item.status,
+            description: item.description,
+          })),
+          projects: projectsData.projects.map((p) => ({
+            name: p.name,
+            state: p.state,
+            description: p.description ?? null,
+          })),
           issues: issuesData.issues.map((issue) => ({
             identifier: issue.identifier,
             title: issue.title,
@@ -133,6 +155,58 @@ export function Discovery({
             stateType: issue.stateType,
             priorityLabel: issue.priorityLabel,
             labels: issue.labels,
+            url: issue.url,
+          })),
+        };
+      }
+      let jira: DiscoveryJiraContext | null = null;
+      if (includeJira && jiraMapping) {
+        const [issuesData, epicsData, projectsData] = await Promise.all([
+          client.fetchQuery(
+            trpc.jira.projectIssues.queryOptions(
+              { projectId: project.id, includeCompleted: true },
+              { staleTime: 0, retry: false },
+            ),
+          ),
+          client
+            .fetchQuery(
+              trpc.jira.epics.queryOptions(
+                { projectKey: jiraMapping.jiraProjectKey },
+                { staleTime: 0, retry: false },
+              ),
+            )
+            .catch(() => ({ epics: [] })),
+          client
+            .fetchQuery(trpc.jira.projects.queryOptions(undefined, { staleTime: 0, retry: false }))
+            .catch(() => ({ projects: [] })),
+        ]);
+        jira = {
+          siteName: issuesData.siteName ?? jiraSite?.name ?? null,
+          siteUrl: issuesData.siteUrl ?? jiraSite?.url ?? null,
+          projectKey: jiraMapping.jiraProjectKey,
+          projectName: jiraMapping.jiraProjectName,
+          epicKey: jiraMapping.jiraEpicKey,
+          epicSummary: jiraMapping.jiraEpicSummary,
+          projects: projectsData.projects.map((p) => ({
+            key: p.key,
+            name: p.name,
+            projectTypeKey: p.projectTypeKey,
+          })),
+          epics: epicsData.epics.map((epic) => ({
+            key: epic.key,
+            summary: epic.summary,
+            statusName: epic.statusName,
+          })),
+          issues: issuesData.issues.map((issue) => ({
+            key: issue.key,
+            title: issue.title,
+            issueType: issue.issueType,
+            statusName: issue.statusName,
+            priorityName: issue.priorityName,
+            epicKey: issue.epicKey,
+            epicSummary: issue.epicSummary,
+            labels: issue.labels,
+            components: issue.components,
             url: issue.url,
           })),
         };
@@ -156,7 +230,7 @@ export function Discovery({
                 { prompt },
               ),
           },
-          { mode, linear },
+          { mode, linear, jira },
         );
       } catch (err) {
         // Release an unattached reservation (e.g. nonexistent branch) so the user can fix the
@@ -250,29 +324,54 @@ export function Discovery({
           </div>
         </fieldset>
       )}
-      {linearMapping ? (
-        <div className="flex items-start gap-2.5 border-t pt-3 text-row">
-          <input
-            id="generate-include-linear"
-            type="checkbox"
-            className="mt-1"
-            checked={includeLinear}
-            onChange={(e) => setIncludeLinear(e.target.checked)}
-          />
-          <label htmlFor="generate-include-linear" className="grid gap-0.5">
-            <strong className="font-medium">
-              Include Linear ({linearMapping.teamName} · {linearMapping.teamKey}
-              {linearMapping.linearProjectName ? ` · ${linearMapping.linearProjectName}` : ""})
-            </strong>
-            <span className="text-meta text-muted-foreground">
-              Uses live Linear projects, issues, and the read-only <code>linear</code> MCP server to
-              organize product areas and attach tickets.
-            </span>
-          </label>
+      {linearMapping || jiraMapping ? (
+        <div className="grid gap-3 border-t pt-3">
+          {linearMapping && (
+            <div className="flex items-start gap-2.5 text-row">
+              <input
+                id="generate-include-linear"
+                type="checkbox"
+                className="mt-1"
+                checked={includeLinear}
+                onChange={(e) => setIncludeLinear(e.target.checked)}
+              />
+              <label htmlFor="generate-include-linear" className="grid gap-0.5">
+                <strong className="font-medium">
+                  Include Linear ({linearMapping.teamName} · {linearMapping.teamKey}
+                  {linearMapping.linearProjectName ? ` · ${linearMapping.linearProjectName}` : ""})
+                </strong>
+                <span className="text-meta text-muted-foreground">
+                  Uses live Linear initiatives, projects, issues, and the read-only{" "}
+                  <code>linear</code> MCP server to organize product areas and attach tickets.
+                </span>
+              </label>
+            </div>
+          )}
+          {jiraMapping && (
+            <div className="flex items-start gap-2.5 text-row">
+              <input
+                id="generate-include-jira"
+                type="checkbox"
+                className="mt-1"
+                checked={includeJira}
+                onChange={(e) => setIncludeJira(e.target.checked)}
+              />
+              <label htmlFor="generate-include-jira" className="grid gap-0.5">
+                <strong className="font-medium">
+                  Include Jira ({jiraMapping.jiraProjectName} · {jiraMapping.jiraProjectKey}
+                  {jiraMapping.jiraEpicKey ? ` · ${jiraMapping.jiraEpicKey}` : ""})
+                </strong>
+                <span className="text-meta text-muted-foreground">
+                  Uses live Jira spaces, epics, issues, and the read-only <code>jira</code> MCP
+                  server to organize product areas and attach tickets.
+                </span>
+              </label>
+            </div>
+          )}
         </div>
       ) : (
         <p className="border-t pt-3 text-meta text-muted-foreground">
-          Want Linear projects and issues included? Map a team in{" "}
+          Want Linear or Jira projects, epics, and issues included? Map a tracker in{" "}
           <Link
             to="/projects/$projectId/settings/general"
             params={{ projectId: project.id }}
@@ -313,18 +412,24 @@ export function Discovery({
             </AutocompleteContent>
           </Autocomplete>
         </div>
-        <label htmlFor="discovery-agent" className="grid gap-1 text-meta font-medium">
-          Agent
-          <NativeSelect
-            id="discovery-agent"
+        <div className="grid gap-1">
+          <label htmlFor="discovery-agent" className="text-meta font-medium">
+            Agent
+          </label>
+          <Select
             value={agent}
             disabled={busy}
-            onChange={(e) => choose(e.target.value === "claude" ? "claude" : "codex")}
+            onValueChange={(value) => choose(value === "claude" ? "claude" : "codex")}
           >
-            <option value="codex">Codex</option>
-            <option value="claude">Claude</option>
-          </NativeSelect>
-        </label>
+            <SelectTrigger id="discovery-agent" className="h-9 w-full">
+              <SelectValue>{agent === "claude" ? "Claude" : "Codex"}</SelectValue>
+            </SelectTrigger>
+            <SelectContent align="start" alignItemWithTrigger={false}>
+              <SelectItem value="codex">Codex</SelectItem>
+              <SelectItem value="claude">Claude</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
       </div>
     </Overlay>
   );
@@ -339,6 +444,7 @@ export function GenerationStatusBar({
   detail,
   snapshot,
   linearMapping,
+  jiraMapping = null,
   editable,
   busy,
   run,
@@ -348,6 +454,7 @@ export function GenerationStatusBar({
   readonly detail: ProjectDetailDto;
   readonly snapshot: FeatureMapSnapshot;
   readonly linearMapping: LinearProjectMapping | null;
+  readonly jiraMapping?: JiraProjectMapping | null;
   readonly editable: boolean;
   readonly busy: boolean;
   readonly run: (task: () => Promise<void>) => Promise<boolean>;
@@ -433,7 +540,16 @@ export function GenerationStatusBar({
               <Spinner aria-hidden className="size-3.5" />
               {scan.phase === "architecture"
                 ? `Tracing user flows, state machines & DB schemas (${archDone}/${archTotal})…`
-                : `Generating feature map · Reading ${project.name} (${scan.branch})${linearMapping ? ` and Linear (${linearMapping.teamName})` : ""}…`}
+                : `Generating feature map · Reading ${project.name} (${scan.branch})${
+                    linearMapping || jiraMapping
+                      ? ` and ${[
+                          linearMapping ? `Linear (${linearMapping.teamName})` : null,
+                          jiraMapping ? `Jira (${jiraMapping.jiraProjectKey})` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" + ")}`
+                      : ""
+                  }…`}
             </span>
             {scan.phase === "architecture" && archTotal > 0 && (
               <div aria-hidden className="h-1.5 w-32 overflow-hidden rounded-full bg-muted">

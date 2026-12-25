@@ -25,6 +25,7 @@ import { useTRPC } from "#/lib/trpc";
 import { useProjectSettings } from "#/lib/use-project-settings";
 
 import { RemoveProject } from "../projects/remove-project.tsx";
+import { ProjectJiraSection } from "./project-jira-section.tsx";
 import { ProjectLinearSection } from "./project-linear-section.tsx";
 import { ProjectLinksSection } from "./project-links-section.tsx";
 import { SettingRow, SettingSection } from "./setting-row.tsx";
@@ -93,6 +94,7 @@ export function ProjectGeneralPage({ projectId }: { readonly projectId: string }
         mountDelivery={detail.mountDelivery}
       />
       <ProjectLinearSection project={project} canChange={capabilities.manage} />
+      <ProjectJiraSection project={project} canChange={capabilities.manage} />
       {capabilities.manage ? (
         <SettingSection title="Setup session">
           <SettingRow

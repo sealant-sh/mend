@@ -68,6 +68,11 @@ export const LINEAR_MCP_SERVER_NAME = McpServerName.make("linear");
 export const LINEAR_MCP_URL = McpServerUrl.make("https://mcp.linear.app/mcp");
 export const LINEAR_MCP_HOST = "mcp.linear.app";
 
+/** Atlassian's official remote Streamable HTTP MCP server, delivered when the organization connects Jira. */
+export const JIRA_MCP_SERVER_NAME = McpServerName.make("jira");
+export const JIRA_MCP_URL = McpServerUrl.make("https://mcp.atlassian.com/v2/mcp");
+export const JIRA_MCP_HOST = "mcp.atlassian.com";
+
 /** A server as a launch reads it: its secrets unsealed, its kept sign-in still sealed. */
 type LaunchMcpServer = UnsealedMcpServer & Pick<SealedMcpServer, "signIn" | "signInResetAt">;
 
@@ -120,6 +125,20 @@ export interface PersonalMcpDeliveryShape {
     projectId?: ProjectId,
   ) => Effect.Effect<PiProfilePlan>;
 }
+
+/**
+ * Merge the organization's automatic integration MCP servers (`linear`, `jira`) beside a
+ * person's own servers. A person's own server with the same name takes precedence.
+ */
+const mergeOrganizationServers = (
+  personal: ReadonlyArray<LaunchMcpServer>,
+  orgServers: ReadonlyArray<LaunchMcpServer>,
+): ReadonlyArray<LaunchMcpServer> => {
+  if (orgServers.length === 0) return personal;
+  const personalNames = new Set(personal.map((server) => server.name.toLowerCase()));
+  const additions = orgServers.filter((server) => !personalNames.has(server.name.toLowerCase()));
+  return additions.length === 0 ? personal : [...personal, ...additions];
+};
 
 /** A person's MCP servers in a launch: unsealed, their sign-ins kept, and written where the harness reads them. */
 export class PersonalMcpDelivery extends Context.Service<
@@ -272,19 +291,33 @@ export class PersonalMcpDelivery extends Context.Service<
     });
 
     /**
-     * Merge the organization's `linear` MCP server beside a person's own servers. A person's own
-     * server named `linear` takes precedence over the organization default.
+     * The organization's automatic `jira` MCP server for a project, unsealed from the
+     * organization's connected Jira Cloud email and API token. Returns null when Jira is not connected.
      */
-    const mergeOrganizationLinear = (
-      personal: ReadonlyArray<LaunchMcpServer>,
-      orgLinear: LaunchMcpServer | null,
-    ): ReadonlyArray<LaunchMcpServer> => {
-      if (orgLinear === null) return personal;
-      if (personal.some((server) => server.name.toLowerCase() === LINEAR_MCP_SERVER_NAME)) {
-        return personal;
-      }
-      return [...personal, orgLinear];
-    };
+    const organizationJiraServerOf = Effect.fnUntraced(function* (projectId: ProjectId) {
+      const saved = yield* mcpServers.organizationJiraForProject(projectId);
+      if (saved === null) return null;
+      const email = saved.email.trim();
+      const token = (yield* secretCipher.decrypt(saved.sealedToken)).trim();
+      if (email === "" || token === "") return null;
+      const basic = Buffer.from(`${email}:${token}`).toString("base64");
+      const server: LaunchMcpServer = {
+        name: JIRA_MCP_SERVER_NAME,
+        transport: { _tag: "http", url: JIRA_MCP_URL },
+        secrets: { Authorization: `Basic ${basic}` },
+        signIn: null,
+        signInResetAt: null,
+      };
+      return server;
+    });
+
+    const organizationServersOf = Effect.fnUntraced(function* (projectId: ProjectId) {
+      const [orgLinear, orgJira] = yield* Effect.all([
+        organizationLinearServerOf(projectId),
+        organizationJiraServerOf(projectId),
+      ]);
+      return [orgLinear, orgJira].filter((server): server is LaunchMcpServer => server !== null);
+    });
 
     const personalMcpFor = (input: {
       readonly session: Session;
@@ -296,7 +329,7 @@ export class PersonalMcpDelivery extends Context.Service<
     }): Effect.Effect<{ readonly mcp: PersonalMcp; readonly words: string | null }> => {
       const { session, workspace, harness, person, as } = input;
       return Effect.gen(function* () {
-        const orgLinear = yield* organizationLinearServerOf(session.projectId);
+        const orgServers = yield* organizationServersOf(session.projectId);
         let withheldNote: string | null = null;
         let servers: ReadonlyArray<LaunchMcpServer>;
         let allowSignIns = true;
@@ -307,13 +340,13 @@ export class PersonalMcpDelivery extends Context.Service<
             person.accountId === null
               ? null
               : withheldMcpWords({ harness, why: person.why, hasServers: kept.length > 0 });
-          if (orgLinear === null) return yield* noPersonalMcp(person.why, withheldNote);
-          servers = [orgLinear];
+          if (orgServers.length === 0) return yield* noPersonalMcp(person.why, withheldNote);
+          servers = orgServers;
           allowSignIns = false;
         } else {
-          servers = mergeOrganizationLinear(
+          servers = mergeOrganizationServers(
             yield* unsealedMcpServersOf(person.accountId),
-            orgLinear,
+            orgServers,
           );
         }
         if (servers.length === 0) return yield* noPersonalMcp("no servers");
@@ -419,9 +452,8 @@ export class PersonalMcpDelivery extends Context.Service<
     ) =>
       Effect.gen(function* () {
         const personal = accountId === null ? [] : yield* unsealedMcpServersOf(accountId);
-        const orgLinear =
-          projectId === undefined ? null : yield* organizationLinearServerOf(projectId);
-        const servers = mergeOrganizationLinear(personal, orgLinear);
+        const orgServers = projectId === undefined ? [] : yield* organizationServersOf(projectId);
+        const servers = mergeOrganizationServers(personal, orgServers);
         if (servers.length === 0) return plan;
         const at = path.posix.join(PI_PROFILE_HOME_DIR, PI_PROFILE_SECRET_FILE);
         const own = plan.files.find((file) => file.path === at);

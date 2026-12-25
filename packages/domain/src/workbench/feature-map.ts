@@ -76,7 +76,7 @@ export const FeatureSpec = Schema.Struct({
 export type FeatureSpec = typeof FeatureSpec.Type;
 export const FeatureKind = Schema.Literals(["ui", "api", "worker", "cli", "library"]);
 export type FeatureKind = typeof FeatureKind.Type;
-export const ExternalIssueSource = Schema.Literals(["linear", "github", "manual"]);
+export const ExternalIssueSource = Schema.Literals(["linear", "jira", "github", "manual"]);
 export type ExternalIssueSource = typeof ExternalIssueSource.Type;
 export const ExternalIssue = Schema.Struct({
   source: ExternalIssueSource,

@@ -5,6 +5,7 @@ import type {
   FeatureMap,
   FeatureMapSnapshot,
   FeatureSpec,
+  JiraIssue,
   LinearIssue,
   MapBug,
   MapChange,
@@ -29,7 +30,9 @@ import { useTRPC } from "#/lib/trpc";
 import { FilePicker } from "./attachments.tsx";
 import {
   createsCycle,
+  externalIssueFromJira,
   externalIssueFromLinear,
+  jiraChangeGoal,
   linearChangeGoal,
   progress,
   suggestedLinks,
@@ -76,6 +79,7 @@ export interface FormRequest {
   change?: string;
   worktree?: string;
   linearIssue?: LinearIssue;
+  jiraIssue?: JiraIssue;
 }
 export interface EditorProps {
   request: FormRequest;
@@ -84,6 +88,7 @@ export interface EditorProps {
   storageKey: string;
   setups: readonly { id: string; name: string }[];
   linearIssues?: readonly LinearIssue[];
+  jiraIssues?: readonly JiraIssue[];
   by: string;
   rows: readonly ProjectSessionRow[];
   error: string;
@@ -128,6 +133,7 @@ export function Editor({
   storageKey,
   setups,
   linearIssues,
+  jiraIssues,
   by,
   rows,
   error,
@@ -172,12 +178,14 @@ export function Editor({
   const [areaName, renameArea] = useState("");
   const linkedRow = rows.find((r) => r.worktreeId === request.worktree);
   const seedLinear = request.mode === "New change" ? request.linearIssue : undefined;
+  const seedJira = request.mode === "New change" ? request.jiraIssue : undefined;
   const [name, setName] = useState(
     request.mode === "Edit feature"
       ? (feature?.name ?? "")
       : (editing?.title ??
           plan?.title ??
           (seedLinear ? `${seedLinear.identifier}: ${seedLinear.title}` : undefined) ??
+          (seedJira ? `${seedJira.key}: ${seedJira.title}` : undefined) ??
           linkedRow?.title ??
           ""),
   );
@@ -187,6 +195,7 @@ export function Editor({
       : (editing?.description ??
           plan?.goal ??
           (seedLinear ? linearChangeGoal(seedLinear) : undefined) ??
+          (seedJira ? jiraChangeGoal(seedJira) : undefined) ??
           (report && request.mode === "New change"
             ? "Fix " +
               report.title +
@@ -218,7 +227,9 @@ export function Editor({
         ? (plan?.externalIssues ?? [])
         : seedLinear
           ? [externalIssueFromLinear(seedLinear)]
-          : [],
+          : seedJira
+            ? [externalIssueFromJira(seedJira)]
+            : [],
   );
   const [issueKey, setIssueKey] = useState("");
   const [issueTitle, setIssueTitle] = useState("");
@@ -438,6 +449,38 @@ export function Editor({
               <option key={item.id} value={item.id}>
                 {item.identifier} · {item.title}
                 {item.stateName ? ` (${item.stateName})` : ""}
+              </option>
+            ))}
+          </NativeSelect>
+        ) : null}
+        {jiraIssues && jiraIssues.length > 0 ? (
+          <NativeSelect
+            aria-label="Pick a Jira issue"
+            size="field"
+            className="w-full"
+            value=""
+            onChange={(event) => {
+              const picked = jiraIssues.find((item) => item.id === event.target.value);
+              if (!picked) return;
+              if (extIssues.length >= 20) return warn("Attach at most 20 external issues.");
+              const ref = externalIssueFromJira(picked);
+              if (
+                extIssues.some(
+                  (x) => x.source === "jira" && x.key.toUpperCase() === ref.key.toUpperCase(),
+                )
+              ) {
+                return warn("That issue is already linked.");
+              }
+              setExtIssues([...extIssues, ref]);
+              touch(true);
+              warn("");
+            }}
+          >
+            <option value="">Link an issue from Jira…</option>
+            {jiraIssues.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.key} · {item.title}
+                {item.statusName ? ` (${item.statusName})` : ""}
               </option>
             ))}
           </NativeSelect>

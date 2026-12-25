@@ -30,6 +30,9 @@ const FIGMA_HEADER = "Bearer figma_0123456789SECRETheader";
 const TAVILY_KEY = "tvly-FAKEKEY-0123456789";
 const TAVILY_URL = `https://mcp.tavily.com/mcp/?tavilyApiKey=${TAVILY_KEY}`;
 const LINEAR_API_KEY = "lin_api_0123456789abcdefLINEARsecret";
+const JIRA_EMAIL = "alice@acme.example";
+const JIRA_API_TOKEN = "ATATT3x_0123456789abcdefJIRAsecret";
+const JIRA_BASIC_AUTH = `Basic ${Buffer.from(`${JIRA_EMAIL}:${JIRA_API_TOKEN}`).toString("base64")}`;
 
 const sealed = (
   name: string,
@@ -87,6 +90,11 @@ const launch = async (input: {
   readonly onceShared?: boolean;
   readonly servers?: ReadonlyArray<SealedMcpServer>;
   readonly orgLinearToken?: string | null;
+  readonly orgJira?: {
+    readonly siteUrl: string;
+    readonly email: string;
+    readonly token: string;
+  } | null;
 }): Promise<Launched> => {
   const spawned: Array<ReadonlyArray<string>> = [];
   const execs: Array<ReadonlyArray<string>> = [];
@@ -135,6 +143,16 @@ const launch = async (input: {
             input.orgLinearToken === undefined || input.orgLinearToken === null
               ? null
               : `sealed:${input.orgLinearToken}`,
+          ),
+        () =>
+          Effect.succeed(
+            input.orgJira === undefined || input.orgJira === null
+              ? null
+              : {
+                  siteUrl: input.orgJira.siteUrl,
+                  email: input.orgJira.email,
+                  sealedToken: `sealed:${input.orgJira.token}`,
+                },
           ),
       ),
       protocolHostLayer: recordingProtocolHostLayer([], []),
@@ -386,5 +404,79 @@ describe("a person's own MCP servers in an executor that shares one home (docs/a
       "MCP servers not delivered: this workspace shares one home, and the session is under shared control",
     );
     noValueReachesThePlatform(launched);
+  }, 30_000);
+
+  it("delivers the organization's Jira MCP server to Claude and Codex with Basic auth without exposing the token on argv", async () => {
+    const orgJira = {
+      siteUrl: "https://acme.atlassian.net",
+      email: JIRA_EMAIL,
+      token: JIRA_API_TOKEN,
+    };
+    const claudeLaunch = await launch({
+      harness: "claude",
+      protocol: true,
+      servers: [],
+      orgJira,
+    });
+    expect(agentArgv(claudeLaunch, "claude")).toContain("--mcp-config=/run/mend/mcp/claude.json");
+    expect(JSON.parse(claudeLaunch.written.get("/run/mend/mcp/claude.json") ?? "")).toEqual({
+      mcpServers: {
+        jira: {
+          type: "http",
+          url: "https://mcp.atlassian.com/v2/mcp",
+          headers: { Authorization: JIRA_BASIC_AUTH },
+        },
+      },
+    });
+    expect(summaryOf(claudeLaunch)).toContain("MCP servers · jira");
+    expect(agentArgv(claudeLaunch, "claude").join("\u0000")).not.toContain(JIRA_API_TOKEN);
+
+    const codexLaunch = await launch({
+      harness: "codex",
+      protocol: true,
+      servers: [],
+      orgJira,
+    });
+    const codexArgv = agentArgv(codexLaunch, "codex");
+    expect(
+      codexArgv.some(
+        (arg) =>
+          arg.includes("mcp_servers.jira=") && arg.includes("https://mcp.atlassian.com/v2/mcp"),
+      ),
+    ).toBe(true);
+    expect(
+      JSON.parse(codexLaunch.written.get("/run/mend/mcp/codex/jira.headers.json") ?? ""),
+    ).toEqual({
+      Authorization: JIRA_BASIC_AUTH,
+    });
+    expect(summaryOf(codexLaunch)).toContain("MCP servers · jira");
+    expect(codexArgv.join("\u0000")).not.toContain(JIRA_API_TOKEN);
+  }, 60_000);
+
+  it("lets a person's own jira MCP server override the organization's Jira connection", async () => {
+    const personalJira = sealed(
+      "jira",
+      { _tag: "http", url: McpServerUrl.make("https://mcp.atlassian.com/v1/mcp") },
+      { Authorization: "Bearer jira_personal_override" },
+    );
+    const launched = await launch({
+      harness: "claude",
+      protocol: true,
+      servers: [personalJira],
+      orgJira: {
+        siteUrl: "https://acme.atlassian.net",
+        email: JIRA_EMAIL,
+        token: JIRA_API_TOKEN,
+      },
+    });
+    expect(JSON.parse(launched.written.get("/run/mend/mcp/claude.json") ?? "")).toEqual({
+      mcpServers: {
+        jira: {
+          type: "http",
+          url: "https://mcp.atlassian.com/v1/mcp",
+          headers: { Authorization: "Bearer jira_personal_override" },
+        },
+      },
+    });
   }, 30_000);
 });

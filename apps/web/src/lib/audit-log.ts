@@ -352,6 +352,28 @@ export const describeAudit = (entry: AuditEntryView, names: AuditNames): string 
     }
     case "linear.project_unmapped":
       return `Removed the Linear team connection from ${subject}`;
+    case "jira.connected": {
+      const site = text(event.data["siteName"]) ?? text(event.data["siteUrl"]);
+      return site
+        ? `Connected ${organization} to Jira (${site})`
+        : `Connected ${organization} to Jira`;
+    }
+    case "jira.replaced": {
+      const site = text(event.data["siteName"]) ?? text(event.data["siteUrl"]);
+      return site
+        ? `Replaced ${organization}'s Jira credentials (${site})`
+        : `Replaced ${organization}'s Jira credentials`;
+    }
+    case "jira.disconnected":
+      return `Disconnected ${organization} from Jira`;
+    case "jira.project_mapped": {
+      const key = text(event.data["jiraProjectKey"]) ?? text(event.data["jiraProjectName"]);
+      const epic = text(event.data["jiraEpicKey"]);
+      const target = epic && key ? `${key} / ${epic}` : (key ?? "Jira");
+      return `Connected ${subject} to Jira project ${target}`;
+    }
+    case "jira.project_unmapped":
+      return `Removed the Jira project connection from ${subject}`;
     default:
       // An action this page doesn't know yet (a newer server): say what the server called it.
       return `${event.action.replaceAll(/[._]/g, " ")} (${event.subjectType} ${event.subjectId})`;
