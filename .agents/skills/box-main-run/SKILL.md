@@ -136,14 +136,15 @@ lane, groups run in the order below.
   `per-person-homes.two-people`; with no Boat on lane A they are `not run · no Boat copy`.
 - **Lane B**, never Boat: groups 5 and 11.
 - **Lane C**, Boat when `BOAT_COPIES` is 2 or more: group 9 in its order, its Boat flows
-  (`repositories-in-session.add-second`, `references-folders.select-link`) among the others
-  (`organization.visibility-who-sees`, `organization.roles-roundtrip`, `organization.join-refused`,
-  `operator.owner-grant-restore`); then group 10, whose Boat flows are
-  `start-session.new-web-instant-start` and `start-session.stop-queued` (Opus's, with
-  `start-session.new-web-stream-recovers`: both restart Mend, so they run between two of the lane's
-  subagent runs, never beside one); then group 14 (`live-copy.changed-files`, in `verify-fixture`)
-  and group 15 (`acp.embed-frame`, in `verify-fixture`); then group 16 (`acp.paseo-panel` and
-  `bb-plugin.real-bb`, in a subagent run of their own); then group 12, last.
+  (`repositories-in-session.add-second`, `repositories-in-session.linked-at-launch`,
+  `references-folders.select-link`) among the others (`organization.visibility-who-sees`,
+  `organization.roles-roundtrip`, `organization.join-refused`, `operator.owner-grant-restore`); then
+  group 10, whose Boat flows are `start-session.new-web-instant-start` and
+  `start-session.stop-queued` (Opus's, with `start-session.new-web-stream-recovers`: both restart
+  Mend, so they run between two of the lane's subagent runs, never beside one); then group 14
+  (`live-copy.changed-files`, in `verify-fixture`) and group 15 (`acp.embed-frame`, in
+  `verify-fixture`); then group 16 (`acp.paseo-panel` and `bb-plugin.real-bb`, in a subagent run of
+  their own); then group 12, last.
 - **Lane C without Boat** (`BOAT_COPIES` below 2, or every Boat slot held by other checks when it
   booted: its `copy.json` reads `"boat": false`): it runs groups 9, 10, 14, 15 and 12 but their Boat
   flows, and those and group 16 run on lane A after A's own groups, in their order. Groups 14 and 15

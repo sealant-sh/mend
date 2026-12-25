@@ -3,11 +3,17 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { WorktreesRepo, type AgentMemoryRepo } from "@mend/db";
+import {
+  ProjectLinkNotFoundError,
+  ProjectLinksRepo,
+  WorktreesRepo,
+  type AgentMemoryRepo,
+} from "@mend/db";
 import {
   defaultWorkspaceImage,
   OrganizationId,
   ProjectId,
+  ProjectLinkId,
   SealantRunId,
   SealantWorkspaceId,
   SessionId,
@@ -15,7 +21,13 @@ import {
   Sha,
   WorktreeId,
 } from "@mend/domain";
-import { Project, RepositoryCloneUrl, Session, SessionProcess } from "@mend/domain/workbench";
+import {
+  Project,
+  ProjectLink,
+  RepositoryCloneUrl,
+  Session,
+  SessionProcess,
+} from "@mend/domain/workbench";
 import { SealantPlatformError } from "@mend/sealant";
 import {
   HARNESS_HOME_MOUNT_PATH,
@@ -38,7 +50,7 @@ import {
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, WorkspaceCaptureStatus } from "@sealant/sdk";
-import { Deferred, Duration, Effect, Fiber, Tracer } from "effect";
+import { Deferred, Duration, Effect, Fiber, Layer, Tracer } from "effect";
 import { describe, expect } from "vitest";
 
 import { SESSION_HELPER_SCRIPT } from "../src/session-socket.ts";
@@ -70,6 +82,31 @@ import {
 } from "./engine/fixture.ts";
 
 const ownerStart = { kind: "person", userId: "user-fixture" } as const;
+
+/** A project link from the fixture project to `core` (ADR 0001), as Settings → General makes. */
+const linkedToCore = (name: string) =>
+  Layer.succeed(ProjectLinksRepo, {
+    create: () => Effect.die("not in test"),
+    byId: (id) => Effect.fail(new ProjectLinkNotFoundError({ linkId: id })),
+    listForProject: (projectId) =>
+      Effect.succeed(
+        projectId === ProjectId.make("proj-1")
+          ? [
+              new ProjectLink({
+                id: ProjectLinkId.make("link-core"),
+                projectId,
+                linkedProjectId: ProjectId.make("proj-core"),
+                name,
+                worktreeName: "main",
+                createdAt: now(),
+                updatedAt: now(),
+              }),
+            ]
+          : [],
+      ),
+    listAllForProject: () => Effect.succeed([]),
+    remove: () => Effect.void,
+  });
 
 /**
  * What the TestClock cases wait on, beyond the shared clock's signals (`world.sessions`, the
@@ -1404,6 +1441,128 @@ describe("SessionEngine capture mode", () => {
             captured: makeMemoryCaptureStore(),
             logs,
             sealantLayer: lifecycleLayer(created, { execCalls }),
+          },
+        );
+      }),
+  );
+
+  it.effect(
+    "adds a linked project as a repository of a captured session at launch, through the same path as mend repo add, and tells the agent where it is (docs/adr/0011, Linked projects)",
+    () =>
+      Effect.gen(function* () {
+        const created: Array<CreateOptions> = [];
+        const clock = yield* makeLaunchClock;
+        const execCalls = clock.watched<ReadonlyArray<string>>([]);
+        const logs = clock.watched<string>([]);
+        yield* withPreparedEngineEffect(
+          (world, tmp) =>
+            Effect.gen(function* () {
+              const project = yield* setup(tmp, world);
+              const core = yield* setupSibling(tmp, world, "core", project.originUrl ?? "");
+              return { project, core };
+            }),
+          (_world, _tmp, { project, core }) =>
+            Effect.gen(function* () {
+              const engine = yield* engineServices;
+              const worktrees = yield* WorktreesRepo;
+              const session = yield* engine.sessionCreate.provision({
+                projectId: project.id,
+                harness: "codex",
+                label: null,
+                name: "fix-login",
+                ownerUserId: "user-fixture",
+                start: { kind: "base", base: null },
+              });
+              yield* engine.launches.launch(session.id, ["codex"]);
+
+              // The link's name is the directory; the worktree is the session's own, by name.
+              const [row] = yield* engine.sessionCreate.listRepositories(session.id);
+              expect(row?.name).toBe("sdk");
+              expect(row?.path).toBe("/workspace/repos/sdk");
+              expect(row?.projectId).toBe(core.id);
+              expect(row?.branch).toBe("mend/fix-login");
+              expect((yield* worktrees.byName(core.id, "fix-login"))?.id).toBe(row?.worktreeId);
+
+              yield* clock.untilChanged(
+                () => logs.some((line) => line.includes("session engine: repository added")),
+                "the linked repository to settle",
+              );
+              const script = execCalls.map((argv) => argv.join("\n")).join("\n");
+              expect(script).toContain(
+                `git clone --quiet --no-checkout -- '${core.originUrl}' '/workspace/repo/.mend/repos/sdk'`,
+              );
+              expect(script).toContain(
+                `ln -sfn '/workspace/repo/.mend/repos/sdk' '/workspace/repos/sdk'`,
+              );
+              // The note names the repository: ready, or on its way while the clone runs.
+              expect(script).toContain("/workspace/repos/sdk · branch mend/fix-login");
+              expect(
+                (yield* engine.sessionCreate.listRepositories(session.id)).map((entry) => [
+                  entry.name,
+                  entry.state,
+                ]),
+              ).toEqual([["sdk", "ready"]]);
+              // Held already: nothing to add by hand, and no second row.
+              expect(yield* engine.sessionCreate.addableProjects(session.id)).toEqual([]);
+            }),
+          {
+            captured: makeMemoryCaptureStore(),
+            sealantLayer: lifecycleLayer(created, { execCalls }),
+            projectLinksLayer: linkedToCore("sdk"),
+            logs,
+          },
+        );
+      }),
+  );
+
+  it.effect(
+    "names the linked project's worktree after the session too when the linked project already has a worktree of the session's worktree's name",
+    () =>
+      Effect.gen(function* () {
+        const created: Array<CreateOptions> = [];
+        const clock = yield* makeLaunchClock;
+        const execCalls = clock.watched<ReadonlyArray<string>>([]);
+        yield* withPreparedEngineEffect(
+          (world, tmp) =>
+            Effect.gen(function* () {
+              const project = yield* setup(tmp, world);
+              const core = yield* setupSibling(tmp, world, "core", project.originUrl ?? "");
+              return { project, core };
+            }),
+          (_world, _tmp, { project, core }) =>
+            Effect.gen(function* () {
+              const engine = yield* engineServices;
+              const worktrees = yield* WorktreesRepo;
+              // core's own work, in a worktree that happens to share the name.
+              yield* engine.sessionCreate.provision({
+                projectId: core.id,
+                harness: "codex",
+                label: null,
+                name: "fix-login",
+                ownerUserId: "user-fixture",
+                start: { kind: "base", base: null },
+              });
+              const own = yield* worktrees.byName(core.id, "fix-login");
+              const session = yield* engine.sessionCreate.provision({
+                projectId: project.id,
+                harness: "codex",
+                label: null,
+                name: "fix-login",
+                ownerUserId: "user-fixture",
+                start: { kind: "base", base: null },
+              });
+              yield* engine.launches.launch(session.id, ["codex"]);
+              const [row] = yield* engine.sessionCreate.listRepositories(session.id);
+              const expected = `fix-login-${session.id.slice(0, 8)}`;
+              expect(row?.name).toBe("core");
+              expect(row?.branch).toBe(`mend/${expected}`);
+              expect(row?.worktreeId).not.toBe(own?.id);
+              expect((yield* worktrees.byName(core.id, expected))?.id).toBe(row?.worktreeId);
+            }),
+          {
+            captured: makeMemoryCaptureStore(),
+            sealantLayer: lifecycleLayer(created, { execCalls }),
+            projectLinksLayer: linkedToCore("core"),
           },
         );
       }),

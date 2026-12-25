@@ -108,7 +108,17 @@ the transport's own words: a session's git access is bound to the main project's
 
 ## Linked projects
 
-A project can still declare linked projects in its settings. On a capture-mode server that
-declaration is a shortcut for adding the repository at launch, which is on its way. Until then the
-declaration changes nothing in a captured workspace, and the agent is no longer told about a
-directory it cannot see.
+A project's linked projects, under **Linked projects** on its **General** settings page, are added
+for you. On a capture-mode server, each new session in the project gets every linked project as a
+repository when it starts, as if you had run `mend repo add <project> --as <name>` in it. The
+repository's worktree is named after the session's worktree. When the linked project already has a
+worktree of that name, Mend adds the first eight characters of the session's id to the name. The
+agent starts without waiting for the clone. Its note names the repository, and `mend repo list`
+shows when it is ready.
+
+A later session in the same worktree takes over the repository an earlier session added, with its
+files as they were saved. A link Mend cannot add, such as a private project linked from a shared
+one, is skipped and the reason is in the server log. The session still starts.
+
+Unlinking a project changes only sessions that start afterwards: a session keeps the repositories it
+holds.

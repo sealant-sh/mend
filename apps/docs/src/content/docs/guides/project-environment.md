@@ -140,10 +140,13 @@ page. Sessions find one at:
 /workspace/repos/<name>
 ```
 
-Mend binds one of the linked project's worktrees at launch (the default branch's unless you name
-one). Commits there are the linked project's own change and review on its side. A link is skipped
-when the session's owner cannot see the linked project. Captured workspaces do not receive linked
-projects.
+On a co-located server, Mend binds one of the linked project's worktrees at launch (the default
+branch's unless you name one). In captured workspaces, Mend clones the linked project into each new
+session instead, as if you had run `mend repo add` there, on a worktree of the session's own. The
+session lists it under **Repositories**. See
+[Repositories in a session](/guides/repositories-in-a-session/#linked-projects). Either way, commits
+there are the linked project's own change and review on its side. A link is skipped when the
+session's owner cannot see the linked project.
 
 ## Dotfiles
 

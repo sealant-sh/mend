@@ -128,14 +128,14 @@ export class FreshWorkspaceSetups extends Context.Service<
     const { peopleLiveIn } = yield* PersonDeliveries;
     const { deliverToPerson, scrubOpencodeAs } = yield* PersonHomeDeliveries;
     const { personDeliveryLock } = yield* DotfilesBootstraps;
-    const { bindLinkedProjects } = yield* LinkedProjects;
+    const { bindLinkedProjects, resolveLinkedProjects } = yield* LinkedProjects;
     const { timeLaunchStep } = yield* LaunchSteps;
     const { applyGitAuthor, applyDefaultShellProfile, relocateHarnessHome } = yield* WorkspaceFiles;
     const { evictReservedSecretFiles, deliverSecretFiles } = yield* SecretFilesDelivery;
     const { deliverSkillsToWorkspace, deliverPiProfile } = yield* SkillsDelivery;
     const { handOverAgentMemory, deliverAgentMemory } = yield* AgentMemoryDelivery;
     const { carryCodexConversations, withholdCodexThreads } = yield* ConversationCarries;
-    const { relinkRepositories } = yield* SessionRepositoryLinks;
+    const { relinkRepositories, addLinkedRepositories } = yield* SessionRepositoryLinks;
     const { settleSession } = yield* ProcessWatch;
     const { acceptExecutor, holdUnrecorded } = yield* ColdExecutors;
     const { restoreHarnessState } = yield* HarnessStateRestores;
@@ -368,11 +368,29 @@ export class FreshWorkspaceSetups extends Context.Service<
       // Repositories added in an earlier launch (docs/adr/0011): their files came back with the
       // worktree, their links did not. A relink that cannot run costs the links, never the launch.
       const noRepositories: ReadonlyArray<SessionRepositoryRow> = [];
-      const repositories = yield* relinkRepositories(session, workspace).pipe(
+      const relinked = yield* relinkRepositories(session, workspace).pipe(
         timeLaunchStep(sessionId, "repository-links"),
         // A platform error or a store that did not answer is not the launch's to fail on.
         warnOnFailure("session engine: repositories were not relinked", sessionId, noRepositories),
       );
+      // A captured workspace mounts nothing, so its project's linked projects are added as
+      // repositories instead (docs/adr/0011 "Linked projects"). Their clones run in the engine's
+      // lifetime: the agent starts without waiting, and the note names them as on their way.
+      const repositories =
+        capture === null
+          ? relinked
+          : yield* resolveLinkedProjects(project, ownerUserId).pipe(
+              Effect.flatMap((links) =>
+                links.length === 0
+                  ? Effect.succeed(relinked)
+                  : addLinkedRepositories(
+                      session,
+                      workspace,
+                      links.map(({ link, linked }) => ({ name: link.name, linked })),
+                    ),
+              ),
+              timeLaunchStep(sessionId, "linked-repositories"),
+            );
       // Prepare resources before the note observes them, including tables first adopted on launch.
       const resourceEnv = yield* resourceEnvOf(session, workspace, ownerUserId, true).pipe(
         timeLaunchStep(sessionId, "resources"),
