@@ -1,4 +1,8 @@
-import type { OrganizationSettingsRepo, SessionLifecycleRepo } from "@mend/db";
+import type {
+  OrganizationSettingsRepo,
+  SessionLifecycleRepo,
+  SessionLaunchRecordsRepo,
+} from "@mend/db";
 import {
   SessionsRepo,
   HotWorkspacesRepo,
@@ -7,7 +11,14 @@ import {
   UserAgentLoginsRepo,
 } from "@mend/db";
 import { SessionId, type ProjectId, type WorktreeId } from "@mend/domain";
-import { type Session, type Project } from "@mend/domain/workbench";
+import {
+  type Session,
+  type Project,
+  LAUNCH_INSTALLING,
+  launchLogInstalled,
+  launchLogInstalling,
+  launchLogInstallUnfinished,
+} from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
   type ProcessUser,
@@ -114,7 +125,7 @@ export class CaptureLaunchSetup extends Context.Service<
     const worktreesRepo = yield* WorktreesRepo;
     const sessionRepo = yield* SessionRepository;
     const { capture } = yield* SessionPrincipals;
-    const { resourceEnvOf } = yield* SessionWords;
+    const { resourceEnvOf, sayLaunchPhase, noteLaunchLog } = yield* SessionWords;
 
     // ── Capture mode (ADR-0002) ─────────────────────────────────────────────────
     /**
@@ -336,6 +347,8 @@ export class CaptureLaunchSetup extends Context.Service<
             command,
           }),
         );
+        // Said on the session line while it runs: on a cold machine it can take minutes.
+        yield* sayLaunchPhase(session.id, LAUNCH_INSTALLING, launchLogInstalling(command));
         // The install gets the worktree's resources, as every process in it does: a postinstall
         // that migrates finds its database.
         const installEnv = yield* resourceEnvOf(session, workspace, null, false);
@@ -350,7 +363,11 @@ export class CaptureLaunchSetup extends Context.Service<
               ...(user === undefined ? {} : { user }),
             }),
           npmMirror,
-        ).pipe(Effect.annotateLogs({ sessionId: session.id, platform, command }));
+        ).pipe(
+          Effect.annotateLogs({ sessionId: session.id, platform, command }),
+          Effect.tapError(() => noteLaunchLog(session.id, launchLogInstallUnfinished())),
+        );
+        yield* noteLaunchLog(session.id, launchLogInstalled(outcome.exitCode));
         yield* Effect.logInfo(
           dependencyInstallDoneLine(outcome.exitCode, outcome.fetchRetries),
         ).pipe(
@@ -423,6 +440,7 @@ export class CaptureLaunchSetup extends Context.Service<
   static readonly layer: Layer.Layer<
     CaptureLaunchSetup,
     never,
+    | SessionLaunchRecordsRepo
     | HotWorkspacesRepo
     | SessionRepository
     | SessionScopeRegistry

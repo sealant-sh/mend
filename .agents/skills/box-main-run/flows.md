@@ -1800,7 +1800,10 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   recipe `instant-start` for the same steps against a stack, with a refused start and the phone
   width.
 - **See:** the session's page opens at once at `/sessions/starting-…` with the message,
-  `Getting the session ready`, and a Starting row under Running; the composer is open and reads
+  `Getting the session ready`, and a Starting row under Running; under that line a closed
+  `Build and boot log`, which opened lists the launch's steps, each with a time from `0:00` (at
+  least `Launch started` and, once the workspace is up, `Starting the agent`), never a server log
+  line; the composer is open and reads
   `Codex is starting. What you send now goes to it once it's ready.`, never `runs in a terminal`;
   the address moves to the session's id in place; the second and third messages wait
   (`Waits for Codex to start.`) and both are sent after the opening turn, in order, within the
@@ -1817,6 +1820,7 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Areas:** `apps/web/src/lib/start-session.ts`, `apps/web/src/lib/pending-starts.ts`,
   `apps/web/src/components/new-session/instant-start.ts`,
   `apps/web/src/components/session/starting-session.tsx`, `apps/web/src/lib/starting-line.ts`,
+  `apps/web/src/components/session/launch-log.tsx`, `apps/web/src/lib/launch-log.ts`,
   `apps/web/src/lib/project-starts.ts`, `apps/web/src/lib/session-title.ts`,
   `apps/api/src/session-naming.ts`
 

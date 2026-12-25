@@ -119,7 +119,7 @@ export {
   type ConversationLiveEvent,
   makeConversationFeed,
 } from "./engine/conversation-feed.ts";
-export { launchPhaseWords } from "./engine/session-words.ts";
+export { launchPhaseReading } from "./engine/session-words.ts";
 export { personExecPrefix } from "./engine/executors.ts";
 export { linkedProjectMountPath } from "./engine/provisioning/workspace-inputs.ts";
 export { EXECUTOR_RETIRED, STOPPED_LOST_SIGHT, STOPPED_NOT_MEMBER } from "./engine/recovery.ts";

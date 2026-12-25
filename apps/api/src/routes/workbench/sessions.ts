@@ -64,6 +64,7 @@ import { moveHandler } from "./sessions/moves.ts";
 import {
   addServiceHandler,
   declarationsHandler,
+  launchLogHandler,
   listProcessesHandler,
   listRecipesHandler,
   listServicesHandler,
@@ -206,6 +207,7 @@ export const SessionsHandlers = HttpApiBuilder.group(MendApi, "sessions", (handl
     .handle("listAgentRequests", listAgentRequestsHandler)
     .handle("respondAgentRequest", respondAgentRequestHandler)
     .handle("listProcesses", listProcessesHandler)
+    .handle("launchLog", launchLogHandler)
     .handle("openShell", openShellHandler)
     .handle("stopShell", stopShellHandler)
     .handle("renameShell", renameShellHandler)

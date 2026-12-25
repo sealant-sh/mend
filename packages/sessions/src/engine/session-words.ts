@@ -1,15 +1,24 @@
 import type { OrganizationSettingsRepo, SessionNotFoundError } from "@mend/db";
-import { SessionsRepo, SessionLifecycleRepo } from "@mend/db";
-import { SessionId, type SealantWorkspaceId } from "@mend/domain";
+import { SessionsRepo, SessionLifecycleRepo, SessionLaunchRecordsRepo } from "@mend/db";
+import { SessionId, type SealantWorkspaceId, type SessionRuntime } from "@mend/domain";
 import {
   withoutLaunchPhase,
   withoutAgentStarting,
   LAUNCH_BOOTING,
+  LAUNCH_BOOTING_MICROVM,
+  LAUNCH_FINISHING_IMAGE,
   LAUNCH_PREPARING,
+  LAUNCH_PREPARING_DISK,
   type Session,
+  type NewLaunchLogEntry,
   resourceStatusLine,
   LAUNCH_QUEUED,
   launchBuildingWords,
+  launchLogBuildStep,
+  launchLogCreating,
+  launchLogOfPhase,
+  launchLogStarted,
+  launchPhaseOf,
   HOST_DOCKER_STOPPED,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
@@ -25,13 +34,55 @@ import { ResourceRuntime } from "../resources/runtime.ts";
 import { SessionPrincipals } from "./principals.ts";
 import type { SessionScopeRegistry } from "./session-scope-registry.ts";
 
-/** sealant's launch phase (sealant#342) as the session line says it. */
-export const launchPhaseWords = (phase: WorkspacePhase): string =>
-  phase.name === "queued"
-    ? LAUNCH_QUEUED
-    : phase.name === "image-build"
-      ? launchBuildingWords(phase.imageBuild ?? null)
-      : LAUNCH_BOOTING;
+/** What a launch's runtime changes in its words: a `host-vm` launch boots a microVM. */
+export type LaunchRuntime = SessionRuntime | null;
+
+/** A launch phase as the session line says it, and the launch log entry it makes when it is new. */
+export interface LaunchPhaseReading {
+  readonly words: string;
+  /** Null: the entry the words themselves make (`launchLogOfPhase`). */
+  readonly entry: NewLaunchLogEntry | null;
+}
+
+/**
+ * sealant's launch phase (sealant#342) as the session line says it, with what Mend infers from it
+ * where sealant reports nothing of its own:
+ * - the build at its last step and quiet for `lastStepQuiet` (`quietFor`), with no runtime yet: on
+ *   `host-vm` sealant is turning the image into the microVM's disk inside the same build job
+ *   (`preparing the microVM disk`); elsewhere the image is being finished;
+ * - a runtime reported while the launch still builds or boots: the runtime has started and not
+ *   answered yet (`booting the microVM` on `host-vm`).
+ */
+export const launchPhaseReading = (
+  phase: WorkspacePhase,
+  observed: {
+    readonly runtime: LaunchRuntime;
+    readonly runtimeReported: boolean;
+    /** How long Mend has seen the build's progress unchanged. */
+    readonly quietFor: Duration.Duration;
+    readonly lastStepQuiet: Duration.Duration;
+  },
+): LaunchPhaseReading => {
+  const onHostVm = observed.runtime === "host-vm";
+  const booting = { words: onHostVm ? LAUNCH_BOOTING_MICROVM : LAUNCH_BOOTING, entry: null };
+  if (phase.name === "queued") return { words: LAUNCH_QUEUED, entry: null };
+  if (phase.name === "boot" || observed.runtimeReported) return booting;
+  const build = phase.imageBuild ?? null;
+  const step = build?.step;
+  const steps = build?.steps;
+  if (
+    step !== undefined &&
+    steps !== undefined &&
+    step >= steps &&
+    Duration.isGreaterThanOrEqualTo(observed.quietFor, observed.lastStepQuiet)
+  ) {
+    return { words: onHostVm ? LAUNCH_PREPARING_DISK : LAUNCH_FINISHING_IMAGE, entry: null };
+  }
+  return {
+    words: launchBuildingWords(build),
+    entry: step === undefined ? null : launchLogBuildStep({ ...build, step }),
+  };
+};
 
 /** Every summary a launch that did not start leaves begins with this. */
 const LAUNCH_SUMMARY_PREFIX = "launch ";
@@ -85,6 +136,7 @@ const STALE_ON_START_PREFIXES = [
 /** What the service yields itself, its sibling services included. */
 type SessionWordsRequirementsNoDeps =
   | SealantPlatformServices
+  | SessionLaunchRecordsRepo
   | ResourceRuntime
   | CaptureDrainPolicy
   | SessionsRepo
@@ -93,6 +145,7 @@ type SessionWordsRequirementsNoDeps =
 /** The infrastructure the composition root provides. */
 type SessionWordsRequirements =
   | SealantPlatformServices
+  | SessionLaunchRecordsRepo
   | ResourceRuntime
   | CaptureDrainPolicy
   | SessionsRepo
@@ -113,6 +166,7 @@ const build = Effect.gen(function* () {
 
   const sessions = yield* SessionsRepo;
   const sessionLifecycle = yield* SessionLifecycleRepo;
+  const launchLog = yield* SessionLaunchRecordsRepo;
   const sealantWorkspaces = yield* SealantWorkspaces;
   const { capture } = yield* SessionPrincipals;
 
@@ -156,9 +210,13 @@ const build = Effect.gen(function* () {
    * for the worktree's previous executor, building the workspace image, booting. Replaces what
    * the launch said last; whatever else the summary says stays in front of it. A session that
    * reads anything but `starting` (a resume of a settled one, a stop that landed meanwhile)
-   * keeps its own words.
+   * keeps its own words. New words go in the launch log too: `entry`, else the one the words make.
    */
-  const sayLaunchPhase = Effect.fnUntraced(function* (sessionId: SessionId, words: string) {
+  const sayLaunchPhase = Effect.fnUntraced(function* (
+    sessionId: SessionId,
+    words: string,
+    entry: NewLaunchLogEntry | null = null,
+  ) {
     const current = yield* sessions
       .byId(sessionId)
       .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
@@ -167,21 +225,39 @@ const build = Effect.gen(function* () {
     }
     const before = withoutLaunchPhase(current.summary);
     const next = before === null ? words : `${before} · ${words}`;
-    if (next !== current.summary) yield* sessionLifecycle.setSummary(sessionId, next);
+    if (next === current.summary) return;
+    yield* sessionLifecycle.setSummary(sessionId, next);
+    if (launchPhaseOf(current.summary)?.words === words) return;
+    const phase = launchPhaseOf(words);
+    const logged = entry ?? (phase === null ? null : launchLogOfPhase(phase));
+    if (logged !== null) yield* launchLog.appendLaunchLog(sessionId, logged);
   });
 
+  /** A launch begins: the session's launch log starts over with it. */
+  const beginLaunchLog = (sessionId: SessionId): Effect.Effect<void> =>
+    launchLog.beginLaunchLog(sessionId, launchLogStarted());
+
+  /** A step of the launch that is not a phase of the session line, while it still starts. */
+  const noteLaunchLog = (sessionId: SessionId, entry: NewLaunchLogEntry): Effect.Effect<void> =>
+    launchLog.appendLaunchLogWhileStarting(sessionId, entry);
+
   /**
-   * While a cold create gets ready: `booting` at once, and `building the workspace image …`
-   * once the platform has reported no executor for `imageBuildAfter` (sealant launches the runtime
-   * only after it has built or found the image); `booting` again once an executor exists.
+   * While a cold create gets ready: `booting` at once, then sealant's own launch phase as
+   * `launchPhaseReading` says it. On a platform that reports no phase, `preparing the workspace`
+   * once there has been no executor for `imageBuildAfter` (sealant launches the runtime only
+   * after it has built or found the image), and `booting` again once an executor exists.
    * Best-effort: a look that fails says nothing new, and the create never waits on it.
    */
   const watchLaunchPhase =
-    (sessionId: SessionId) =>
+    (sessionId: SessionId, runtime: LaunchRuntime) =>
     (workspaceId: string): Effect.Effect<void> =>
       Effect.gen(function* () {
         const since = clock.currentTimeMillisUnsafe();
-        yield* sayLaunchPhase(sessionId, LAUNCH_BOOTING);
+        yield* sayLaunchPhase(sessionId, LAUNCH_BOOTING, launchLogCreating());
+        // The build's progress as Mend last saw it change, by Mend's own clock: sealant's
+        // `progressAt` is another machine's.
+        let progressKey: string | null = null;
+        let progressSeenAt = since;
         while (true) {
           yield* Effect.sleep(drainPolicy.createPhaseInterval);
           // sealant's own launch phase (sealant#342): queued, building the image (step N/M), or
@@ -190,15 +266,36 @@ const build = Effect.gen(function* () {
           const progress = yield* sealantWorkspaces.launchProgress(workspaceId).pipe(Effect.option);
           if (Option.isNone(progress)) continue;
           const { phase, runtimeReported } = progress.value;
+          const now = clock.currentTimeMillisUnsafe();
           if (phase !== null) {
-            yield* sayLaunchPhase(sessionId, launchPhaseWords(phase));
+            const build = phase.imageBuild;
+            const key =
+              build === undefined
+                ? null
+                : `${build.step ?? ""}/${build.steps ?? ""}@${build.progressAt}`;
+            if (key !== progressKey) {
+              progressKey = key;
+              progressSeenAt = now;
+            }
+            const reading = launchPhaseReading(phase, {
+              runtime,
+              runtimeReported,
+              quietFor: Duration.millis(now - progressSeenAt),
+              lastStepQuiet: drainPolicy.lastStepQuietAfter,
+            });
+            yield* sayLaunchPhase(sessionId, reading.words, reading.entry);
             continue;
           }
           const building =
-            !runtimeReported &&
-            clock.currentTimeMillisUnsafe() - since >=
-              Duration.toMillis(drainPolicy.imageBuildAfter);
-          yield* sayLaunchPhase(sessionId, building ? LAUNCH_PREPARING : LAUNCH_BOOTING);
+            !runtimeReported && now - since >= Duration.toMillis(drainPolicy.imageBuildAfter);
+          yield* sayLaunchPhase(
+            sessionId,
+            building
+              ? LAUNCH_PREPARING
+              : runtime === "host-vm" && runtimeReported
+                ? LAUNCH_BOOTING_MICROVM
+                : LAUNCH_BOOTING,
+          );
         }
       }).pipe(
         Effect.catchCause((cause) =>
@@ -344,6 +441,8 @@ const build = Effect.gen(function* () {
   return {
     resourceEnvOf,
     sayLaunchPhase,
+    beginLaunchLog,
+    noteLaunchLog,
     clearAgentStartingWords,
     launchLoginOfWorkspace,
     remoteSshResetLine,
@@ -363,7 +462,15 @@ export interface SessionWordsShape {
     launcher: string | null,
     say: boolean,
   ) => Effect.Effect<Readonly<Record<string, string>>>;
-  readonly sayLaunchPhase: (sessionId: SessionId, words: string) => Effect.Effect<void>;
+  readonly sayLaunchPhase: (
+    sessionId: SessionId,
+    words: string,
+    entry?: NewLaunchLogEntry | null,
+  ) => Effect.Effect<void>;
+  /** A launch begins: its log starts over (`SessionLaunchRecordsRepo.beginLaunchLog`). */
+  readonly beginLaunchLog: (sessionId: SessionId) => Effect.Effect<void>;
+  /** A launch step that is not a phase of the session line, logged while the session starts. */
+  readonly noteLaunchLog: (sessionId: SessionId, entry: NewLaunchLogEntry) => Effect.Effect<void>;
   readonly clearAgentStartingWords: (
     sessionId: SessionId,
   ) => Effect.Effect<void, SessionNotFoundError>;
@@ -381,7 +488,10 @@ export interface SessionWordsShape {
     from: string,
     to: string,
   ) => Effect.Effect<void, SessionNotFoundError>;
-  readonly watchLaunchPhase: (sessionId: SessionId) => (workspaceId: string) => Effect.Effect<void>;
+  readonly watchLaunchPhase: (
+    sessionId: SessionId,
+    runtime: LaunchRuntime,
+  ) => (workspaceId: string) => Effect.Effect<void>;
   readonly clearStaleStartSummary: (
     sessionId: SessionId,
   ) => Effect.Effect<void, SessionNotFoundError>;

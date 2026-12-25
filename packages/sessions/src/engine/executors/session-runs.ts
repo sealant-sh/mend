@@ -1,4 +1,4 @@
-import type { OrganizationSettingsRepo } from "@mend/db";
+import type { OrganizationSettingsRepo, SessionLaunchRecordsRepo } from "@mend/db";
 import {
   type SessionOutcome,
   type NewSessionRun,
@@ -341,6 +341,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
   static readonly layer: Layer.Layer<
     SessionRunWrites,
     never,
+    | SessionLaunchRecordsRepo
     | SealantPlatformServices
     | ResourceRuntime
     | CaptureDrainPolicy

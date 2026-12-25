@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import {
   LAUNCH_BOOTING,
+  LAUNCH_BOOTING_MICROVM,
+  LAUNCH_FINISHING_IMAGE,
+  LAUNCH_INSTALLING,
   LAUNCH_PREPARING,
+  LAUNCH_PREPARING_DISK,
+  LAUNCH_STARTING_AGENT,
   LAUNCH_QUEUED,
   LAUNCH_WAITING_SAVING,
   launchBuildingWords,
@@ -13,7 +18,11 @@ import {
 
 describe("launch phase words", () => {
   it("reads the phase at the end of a summary, and what stands in front of it", () => {
-    expect(launchPhaseOf(LAUNCH_BOOTING)).toEqual({ kind: "booting", words: "booting" });
+    expect(launchPhaseOf(LAUNCH_BOOTING)).toEqual({
+      kind: "booting",
+      words: "booting",
+      stage: "workspace",
+    });
     expect(launchPhaseOf(`dotfiles not applied · ${LAUNCH_PREPARING}`)).toEqual({
       kind: "preparing",
       words: LAUNCH_PREPARING,
@@ -80,11 +89,53 @@ describe("sealant's launch phase on the line (sealant#342)", () => {
     expect(launchPhaseOf(`dotfiles not applied · ${building}`)).toEqual({
       kind: "building",
       words: building,
+      stage: "steps",
     });
     expect(withoutLaunchPhase(`dotfiles not applied · ${building}`)).toBe("dotfiles not applied");
     // What older servers said still reads as preparing.
     expect(
       launchPhaseOf("building the workspace image (first launch after an update, ~8 min)")?.kind,
     ).toBe("preparing");
+  });
+});
+
+describe("the steps after the image's last build step", () => {
+  it("reads each back as the phase a surface that names only the kind already knew", () => {
+    // A surface that knows only `booting` and `building` (the CLI's row) reads them as it did
+    // before they had words of their own.
+    expect(launchPhaseOf(LAUNCH_PREPARING_DISK)).toEqual({
+      kind: "building",
+      words: LAUNCH_PREPARING_DISK,
+      stage: "preparing-disk",
+    });
+    expect(launchPhaseOf(LAUNCH_FINISHING_IMAGE)).toEqual({
+      kind: "building",
+      words: LAUNCH_FINISHING_IMAGE,
+      stage: "finishing-image",
+    });
+    expect(launchPhaseOf(LAUNCH_BOOTING_MICROVM)).toEqual({
+      kind: "booting",
+      words: LAUNCH_BOOTING_MICROVM,
+      stage: "microvm",
+    });
+    expect(launchPhaseOf(`resources · ready · ${LAUNCH_INSTALLING}`)).toEqual({
+      kind: "booting",
+      words: LAUNCH_INSTALLING,
+      stage: "installing",
+    });
+    expect(launchPhaseOf(LAUNCH_STARTING_AGENT)?.stage).toBe("starting-agent");
+  });
+
+  it("takes them off the summary like every other phase, leaving what stands in front", () => {
+    for (const words of [
+      LAUNCH_PREPARING_DISK,
+      LAUNCH_FINISHING_IMAGE,
+      LAUNCH_BOOTING_MICROVM,
+      LAUNCH_INSTALLING,
+      LAUNCH_STARTING_AGENT,
+    ]) {
+      expect(withoutLaunchPhase(`dotfiles not applied · ${words}`)).toBe("dotfiles not applied");
+      expect(withoutLaunchPhase(words)).toBeNull();
+    }
   });
 });
