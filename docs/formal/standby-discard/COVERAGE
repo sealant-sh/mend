@@ -598,7 +598,16 @@
 # re-plan, adoption, retirement, drain, discard, Stop order or session-process write. Every
 # full tlx row matched the expected result, including 129,386,795 states for code in 218
 # seconds on four workers.
-sync 646ef5cf26df1373cb1739942a82d70680470f99
+# b7604949fd is the SLNT-1746 branch on main after #2228. Its only covered hunk is in
+# fresh-workspace-setup.ts: on a captured server, after the launch relinks the session's
+# repositories, it adds the project's linked projects as session repositories
+# (resolveLinkedProjects, then SessionRepositoryLinks.addLinkedRepositories: a worktree of the
+# linked project, a session_repositories row, and a clone in the engine's lifetime). It runs after
+# the standby is adopted or the cold executor accepted, and touches no hot-pool row, standby claim,
+# re-plan, adoption, retirement, drain, discard, Stop order or session-process write, so no action
+# models it. Every full tlx row matched the expected result, including 129,386,795 states for code
+# in 286 seconds on four workers.
+sync b7604949fd45be926014b2ad077f2f3a3c98543e
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
