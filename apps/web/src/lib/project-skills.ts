@@ -13,7 +13,7 @@ import {
 } from "./skills.ts";
 
 /**
- * Whose skills a page shows: the person's own (`/skills`), or a project's (the project's Skills
+ * Whose skills a page shows: the person's own (`/settings/skills`), or a project's (the project's Skills
  * tab). The list, the reading view, the editor, New skill and Remove skill take one of these, so the
  * same pieces serve both; this module holds what differs: who may change them, their links, and
  * their words. Kept apart from the components so each can be tested alone.
@@ -80,16 +80,16 @@ export const whoCanChangeWords = (
 
 // ─── Links ──────────────────────────────────────────────────────────────────
 
-/** Where the owner's skills are listed: `/skills`, or the project's Skills tab. */
+/** Where the owner's skills are listed: `/settings/skills`, or the project's Skills tab. */
 export const skillsHome = (owner: SkillOwner) =>
   owner.kind === "you"
-    ? ({ to: "/skills" } as const)
+    ? ({ to: "/settings/skills" } as const)
     : ({ to: "/projects/$projectId/skills", params: { projectId: owner.projectId } } as const);
 
 /** A skill's own address, with the file and edit search it carries. */
 export const skillAt = (owner: SkillOwner, skillId: string, search: SkillSearch = {}) =>
   owner.kind === "you"
-    ? ({ to: "/skills/$skillId", params: { skillId }, search } as const)
+    ? ({ to: "/settings/skills/$skillId", params: { skillId }, search } as const)
     : ({
         to: "/projects/$projectId/skills/$skillId",
         params: { projectId: owner.projectId, skillId },

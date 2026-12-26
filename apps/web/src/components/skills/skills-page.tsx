@@ -24,6 +24,7 @@ import {
   PlusIcon,
   SearchIcon,
   SparklesIcon,
+  UserRoundIcon,
   XIcon,
 } from "lucide-react";
 import { Fragment, useState } from "react";
@@ -41,11 +42,9 @@ import {
   twinRowWords,
 } from "#/lib/skills";
 import { useTRPC } from "#/lib/trpc";
-import { useInbox } from "#/lib/use-inbox";
 import { useSkillTwins } from "#/lib/use-skill-twins";
 
-import { SidebarToggle } from "../app-sidebar.tsx";
-import { PhoneTabBar } from "../phone-inbox.tsx";
+import { PhoneHeader } from "../workspace/phone-header.tsx";
 import { NewSkill } from "./new-skill.tsx";
 
 /** The words under the page's title, on a desktop and on a phone. */
@@ -55,18 +54,18 @@ const PHONE_INTRO =
   "Your skills go into every session you start, in every project. Only you can see them.";
 
 /**
- * Skills (Doop "Skills · a skill open", "Phone · Skills"): the person's own skills, to search,
- * open, create, edit and remove. It holds the list; the open skill (`/skills/<id>`) is its outlet,
- * the panel on the right on a desk and its own screen on a phone. Editing a skill (`?edit=1`)
- * replaces the whole page with the editor.
+ * Settings → Account → Skills (Doop "Skills · a skill open", "Phone · Skills"): the person's own
+ * skills, to search, open, create, edit and remove. It holds the list; the open skill
+ * (`/settings/skills/<id>`) is its outlet, the panel on the right on a desk and its own screen on a
+ * phone. Editing a skill (`?edit=1`) replaces the whole page with the editor. Like every settings
+ * page it starts with the breadcrumb on a desk and a phone header with Back to Settings.
  */
 export function SkillsPage() {
   const trpc = useTRPC();
   const phone = usePhone();
   const skills = useQuery(trpc.skills.list.queryOptions());
-  const open = useMatch({ from: "/_inbox/skills/$skillId", shouldThrow: false });
+  const open = useMatch({ from: "/_inbox/settings/skills/$skillId", shouldThrow: false });
   const twins = useSkillTwins(skills.status === "success" ? skills.data : undefined);
-  const inbox = useInbox();
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
 
@@ -74,51 +73,57 @@ export function SkillsPage() {
 
   const openId = open?.params.skillId;
   const none = skills.status === "success" && skills.data.length === 0;
-  const waiting = inbox.status === "success" ? inbox.view.groups.waiting.length : 0;
 
   return (
-    <div
-      className={cn(
-        "flex min-w-0 flex-col max-lg:min-h-dvh lg:min-h-0 lg:flex-1",
-        // Room for the tab bar, which only the list has.
-        openId === undefined && "max-lg:pb-14",
-      )}
-    >
-      <header
-        className={cn(
-          "flex h-header shrink-0 items-center gap-3 border-b bg-background pr-2.5 pl-3 max-lg:h-auto max-lg:border-0 max-lg:pt-3 max-lg:pr-1 max-lg:pb-1 max-lg:pl-4",
-          openId !== undefined && "max-lg:hidden",
-        )}
-      >
-        <span className="flex items-center gap-3 max-lg:hidden">
-          <SidebarToggle />
-          <span aria-hidden className="h-4 w-px shrink-0 bg-border" />
-        </span>
-        <h1 className="flex-1 text-prose font-semibold max-lg:text-2xl max-lg:tracking-tight">
-          Skills
-        </h1>
-        {none ? null : (
-          <>
-            <Button className="max-lg:hidden" onClick={() => setCreating(true)}>
-              New skill…
-            </Button>
+    <div className="flex min-w-0 flex-col max-lg:min-h-dvh lg:min-h-0 lg:flex-1">
+      <PhoneHeader
+        title="Skills"
+        sub="Account"
+        back={{ link: { to: "/settings" }, label: "Settings" }}
+        actions={
+          none ? null : (
             <Button
               variant="ghost"
               size="icon-touch"
               aria-label="New skill"
-              className="lg:hidden"
               onClick={() => setCreating(true)}
             >
               <PlusIcon aria-hidden className="size-6" />
             </Button>
-          </>
-        )}
+          )
+        }
+        className={cn("lg:hidden", openId !== undefined && "hidden")}
+      />
+      <header className="flex h-header shrink-0 items-center gap-3 border-b bg-background pr-2.5 pl-6 max-lg:hidden">
+        <nav aria-label="Breadcrumb" className="min-w-0 flex-1 text-prose text-muted-foreground">
+          <ol className="flex min-w-0 items-center gap-2">
+            <li>
+              <Link
+                to="/settings"
+                className="outline-none hover:text-foreground focus-visible:rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                Settings
+              </Link>
+            </li>
+            <li aria-hidden className="text-faint">
+              /
+            </li>
+            <li>Account</li>
+            <li aria-hidden className="text-faint">
+              /
+            </li>
+            <li aria-current="page" className="truncate font-semibold text-foreground">
+              Skills
+            </li>
+          </ol>
+        </nav>
+        {none ? null : <Button onClick={() => setCreating(true)}>New skill…</Button>}
       </header>
       <div className="flex min-h-0 flex-1">
         <section
           aria-label="Your skills"
           className={cn(
-            "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto lg:px-8 lg:pt-6 lg:pb-12",
+            "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto max-lg:pt-3 lg:px-8 lg:pt-6 lg:pb-12",
             openId !== undefined && "max-lg:hidden",
           )}
         >
@@ -126,9 +131,14 @@ export function SkillsPage() {
             <NoSkills phone={phone} onCreate={() => setCreating(true)} />
           ) : (
             <div className={cn("w-full", openId === undefined && "lg:max-w-[880px]")}>
-              <p className="mb-4 max-w-xl text-prose text-muted-foreground max-lg:hidden">
-                {INTRO}
-              </p>
+              <div className="mb-5 max-lg:hidden">
+                <h1 className="text-page font-semibold tracking-tight">Skills</h1>
+                <p className="mt-1.5 flex items-center gap-1.5 text-row text-muted-foreground">
+                  <UserRoundIcon aria-hidden className="size-3.5 shrink-0" />
+                  Only you
+                </p>
+                <p className="mt-1 max-w-xl text-prose text-pretty text-foreground-2">{INTRO}</p>
+              </div>
               <SearchField
                 query={query}
                 onChange={setQuery}
@@ -151,11 +161,6 @@ export function SkillsPage() {
           </div>
         )}
       </div>
-      {openId === undefined ? (
-        <div className="lg:hidden">
-          <PhoneTabBar active="skills" badge={waiting} />
-        </div>
-      ) : null}
       <NewSkill
         open={creating}
         onOpenChange={setCreating}
@@ -397,7 +402,7 @@ function YourSkillRow({
       skill={skill}
       query={query}
       open={open}
-      link={{ to: "/skills/$skillId", params: { skillId: skill.id } }}
+      link={{ to: "/settings/skills/$skillId", params: { skillId: skill.id } }}
       side={side}
       phoneNote={twins.length > 0 ? { words: side, replaces: true } : null}
     />

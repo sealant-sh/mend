@@ -35,7 +35,6 @@ import {
 } from "lucide-react";
 import { useRef, useState } from "react";
 
-import { SidebarToggle } from "#/components/app-sidebar";
 import { useProjectSessionRows } from "#/components/project/use-project-session-rows";
 import { Overlay } from "#/components/projects/overlay";
 import { RichText } from "#/components/session/rich-text";
@@ -573,10 +572,13 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   }
   return (
     <div className="flex min-w-0 flex-1 flex-col text-row max-lg:[&_button]:min-h-11 max-lg:[&_select]:min-h-11 max-lg:[&_input]:min-h-11 lg:min-h-0">
-      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 max-lg:py-2 lg:h-header lg:flex-nowrap">
-        <span className="max-lg:hidden">
-          <SidebarToggle />
-        </span>
+      <header
+        className={cn(
+          "flex shrink-0 flex-wrap items-center gap-2 border-b px-4 max-lg:py-2 lg:h-header lg:flex-nowrap",
+          // The project's frame names the project and the tab; with nothing to do here, no row.
+          !inDetail && !hasLinearMapping && !hasJiraMapping && !editable && "hidden",
+        )}
+      >
         {inDetail ? (
           <div className="flex min-w-0 flex-1 items-center gap-1.5 max-lg:w-full max-lg:basis-full">
             {current ? (
@@ -651,17 +653,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
             )}
           </div>
         ) : (
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <Link
-              className="truncate text-muted-foreground hover:text-foreground"
-              to="/projects/$projectId"
-              params={{ projectId: project.id }}
-            >
-              {project.name}
-            </Link>
-            <span className="text-faint">/</span>
-            <h1 className="min-w-0 flex-1 truncate font-semibold">Feature map</h1>
-          </div>
+          <div className="min-w-0 flex-1" />
         )}
         <div className="flex shrink-0 flex-wrap items-center gap-2 max-lg:w-full max-lg:justify-end">
           {!inDetail && hasLinearMapping && (

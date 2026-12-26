@@ -267,7 +267,7 @@ export default async ({ page, web, capture: captureOnce, note }) => {
     await page.goto(`${web}/skills/${skill.id}?file=notes.md&edit=1`);
     await hydrated();
     await visible(page.getByRole("button", { name: /^Save/ })).waitFor({ timeout: 20_000 });
-    note("/skills/<id>?file=notes.md&edit=1 opens the editor");
+    note("/skills/<id>?file=notes.md&edit=1 redirects into Settings and opens the editor");
     await capture("skill-edit-address-light");
   } finally {
     await call("skills.remove", { skillId: skill.id }, "mutate").catch(() => undefined);

@@ -15,6 +15,7 @@ export type SettingsPageId =
   | "a-compute"
   | "a-dotfiles"
   | "a-mcp"
+  | "a-skills"
   | "a-notifications"
   | "a-automation"
   | "a-apps"
@@ -76,6 +77,7 @@ export const SETTINGS_PAGES: ReadonlyArray<SettingsPage> = [
   entry("a-compute", "account", "Compute", "compute"),
   entry("a-dotfiles", "account", "Dotfiles", "dotfiles"),
   entry("a-mcp", "account", "MCP servers", "mcp-servers"),
+  entry("a-skills", "account", "Skills", "skills"),
   entry("a-notifications", "account", "Notifications", "notifications"),
   entry("a-automation", "account", "Your automation", "automation"),
   entry("a-apps", "account", "Connected apps", "connected-apps"),
@@ -175,10 +177,16 @@ export const pageAt = (
     return found === undefined || projectId === undefined ? null : { page: found, projectId };
   }
   const found = SETTINGS_PAGES.find(
-    (candidate) => candidate.group !== "project" && `/settings/${candidate.slug}` === path,
+    (candidate) =>
+      candidate.group !== "project" &&
+      (`/settings/${candidate.slug}` === path ||
+        (NESTED.has(candidate.id) && path.startsWith(`/settings/${candidate.slug}/`))),
   );
   return found === undefined ? null : { page: found };
 };
+
+/** Pages with addresses under their own: Skills opens one skill at `/settings/skills/<id>`. */
+const NESTED: ReadonlySet<SettingsPageId> = new Set(["a-skills"]);
 
 /** Whether an address is one of Settings' own: the settings frame replaces the app's sidebar there. */
 export const isSettingsPath = (pathname: string): boolean =>

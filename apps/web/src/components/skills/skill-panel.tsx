@@ -186,7 +186,7 @@ function SkillReader({
     </Link>
   ) : yours !== undefined ? (
     <Link
-      to="/skills/$skillId"
+      to="/settings/skills/$skillId"
       params={{ skillId: yours.id }}
       className="text-info hover:underline"
     >

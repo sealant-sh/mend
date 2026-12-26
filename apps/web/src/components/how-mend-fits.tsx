@@ -799,9 +799,9 @@ function SidebarScreen({ names, phone }: ScreenProps) {
               <GroupTable />
             </span>
           </li>
-          <Callout n={5} name="Projects, Skills, Settings">
-            Skills are instructions Mend copies into every session you start. Settings holds your
-            account, and these screens again.
+          <Callout n={5} name="Projects and Settings">
+            Settings holds your account, your skills, and these screens again. Skills are
+            instructions Mend copies into every session you start.
           </Callout>
         </ol>
         <p className={CAPTION}>{sidebarCaption(names, true)}</p>
@@ -820,7 +820,6 @@ function SidebarScreen({ names, phone }: ScreenProps) {
           </Part>
           <Part name="Search">Find a session or a project. The pencil starts a new session.</Part>
           <Part name="Projects">Every project you can open in {org}.</Part>
-          <Part name="Skills">Instructions Mend copies into every session you start.</Part>
           <Part name="Filters">
             Which sessions the list shows: one project or all, yours or everyone's.
           </Part>
@@ -832,7 +831,10 @@ function SidebarScreen({ names, phone }: ScreenProps) {
               Snoozed and Done start folded.
             </p>
           </div>
-          <Part name="Settings">Your account, this browser, your projects and {org}.</Part>
+          <Part name="Settings">
+            Your account, this browser, your projects and {org}. Your skills are here too: the
+            instructions Mend copies into every session you start.
+          </Part>
           <Part name="Account menu">Sign out, or open these screens again.</Part>
         </div>
       </div>

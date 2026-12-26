@@ -154,11 +154,13 @@ The sheet's geometry has tokens: `p-sheet-inset` (8px), `w-sidebar` (268px), `h-
   `border-sheet-border` and `shadow-sheet`.
 - **The sidebar** sits on the desk and is the only inbox; the desktop home is just the New session
   composer. In order: the organization switcher; search with the New session button beside it;
-  Projects and Skills; a filter line ("All projects", "Mine"); the inbox, grouped as Waiting on you,
-  To review, Running, Snoozed and Done, each with a count (the first two open, the rest folded);
-  Settings and the account at the bottom. A row is a title and one muted line (project, what it is
-  waiting on, age). The open session's row has the `selection` fill. Collapsed, the sidebar is a
-  48px rail of lump glyphs.
+  Projects; a filter line ("All projects", "Mine"); the inbox, grouped as Waiting on you, To review,
+  Running, Snoozed and Done, each with a count (the first two open, the rest folded); Settings and
+  the account at the bottom. A row is a title and one muted line (project, what it is waiting on,
+  age). The open session's row has the `selection` fill. Collapsed, the sidebar is a 48px rail of
+  lump glyphs. Nothing scoped to one project goes in the sidebar: a project's feature map is its
+  first tab, and your skills are in Settings → Account. The phone's tab bar is Inbox, Projects and
+  Settings.
 - **The workspace header.** On every session screen the sheet is the workspace. Its 52px header,
   with a hairline under it, holds the sidebar toggle, project / worktree, the branch in mono, the
   layout button, "Open in VS Code" and the workspace's "…" menu. It has no status word: a session's

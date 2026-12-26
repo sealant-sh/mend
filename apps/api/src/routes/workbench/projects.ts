@@ -34,7 +34,7 @@ import {
   HotWorkspacesRepo,
 } from "@mend/db";
 import { ProjectId, workspaceImagesEqual, type WorktreeId } from "@mend/domain";
-import { shortId } from "@mend/domain/feature-map-model";
+import { isOpen, shortId } from "@mend/domain/feature-map-model";
 import {
   AMBIENT_REMOVED_GUIDANCE,
   repositoryCloneUrlIssue,
@@ -719,6 +719,8 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
             projectId,
             projectName: nameById.get(projectId) ?? "",
             featureCount: map.features.filter((f) => !f.archived).length,
+            openBugs: map.bugs.filter(isOpen).length,
+            generating: Boolean(map.discovery),
             changes: map.changes.map((change) => {
               const primaryFeatureId = change.features[0] ?? null;
               const primaryFeature = primaryFeatureId ? featureById.get(primaryFeatureId) : null;

@@ -134,11 +134,17 @@ export const FeatureMapChangeSummary = Schema.Struct({
 });
 export type FeatureMapChangeSummary = typeof FeatureMapChangeSummary.Type;
 
-/** One project's feature count and active/recorded changes for the sidebar inbox. */
+/**
+ * One project's feature map at a glance: its feature count, open bugs, whether a map is being
+ * generated, and its active and recorded changes (the inbox's map rows, the Projects page's
+ * Feature map column, the project picker on the map).
+ */
 export const ProjectFeatureMapSummary = Schema.Struct({
   projectId: ProjectId,
   projectName: Schema.String,
   featureCount: Schema.Int,
+  openBugs: Schema.Int,
+  generating: Schema.Boolean,
   changes: Schema.Array(FeatureMapChangeSummary),
 });
 export type ProjectFeatureMapSummary = typeof ProjectFeatureMapSummary.Type;

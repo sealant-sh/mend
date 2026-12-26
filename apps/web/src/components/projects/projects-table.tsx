@@ -28,6 +28,7 @@ import type { ReactNode } from "react";
 
 import type { ProjectDto } from "#/lib/api";
 import type { CloneState } from "#/lib/clone-state";
+import { featureCountWords, type FeatureMapSummary, openBugWords } from "#/lib/feature-map-summary";
 import { openSessionsWords, repositoryWords, visibleToWords } from "#/lib/projects";
 import { ABOVE_ROW_LINK, LINK_ROW, ROW_LINK } from "#/lib/row-link";
 
@@ -60,6 +61,15 @@ export interface CloneEntry {
   readonly onOpen: () => void;
 }
 
+/**
+ * The Feature map column, while Feature map is on in this browser: each project's map once the
+ * maps are read. Off, the table has no such column.
+ */
+export type FeatureMapColumn =
+  | { readonly state: "reading" }
+  | { readonly state: "failed" }
+  | { readonly state: "read"; readonly byProject: ReadonlyMap<string, FeatureMapSummary> };
+
 const openWords = (open: number | null | undefined): string =>
   open === undefined ? "" : open === null ? "Not known" : String(open);
 
@@ -72,16 +82,21 @@ export function ProjectsTable({
   entries,
   clone,
   organizationName,
+  featureMaps = null,
 }: {
   readonly entries: ReadonlyArray<ProjectEntry>;
   readonly clone: CloneEntry | null;
   readonly organizationName: string;
+  readonly featureMaps?: FeatureMapColumn | null;
 }) {
   return (
     <Table aria-label="Projects" className="text-prose">
       <TableHeader>
         <TableRow className="hover:bg-transparent">
           <TableHead className="h-10 pl-0 font-normal text-muted-foreground">Project</TableHead>
+          {featureMaps === null ? null : (
+            <TableHead className="px-3 font-normal text-muted-foreground">Feature map</TableHead>
+          )}
           <TableHead className="px-3 font-normal text-muted-foreground">Visible to</TableHead>
           <TableHead className="px-3 font-normal text-muted-foreground">Open sessions</TableHead>
           <TableHead className="px-3 font-normal text-muted-foreground">Default branch</TableHead>
@@ -92,9 +107,14 @@ export function ProjectsTable({
         </TableRow>
       </TableHeader>
       <TableBody className="[&_tr:last-child]:border-b">
-        {clone === null ? null : <CloneTableRow clone={clone} />}
+        {clone === null ? null : <CloneTableRow clone={clone} mapColumn={featureMaps !== null} />}
         {entries.map((entry) => (
-          <ProjectRow key={entry.project.id} entry={entry} organizationName={organizationName} />
+          <ProjectRow
+            key={entry.project.id}
+            entry={entry}
+            organizationName={organizationName}
+            featureMaps={featureMaps}
+          />
         ))}
       </TableBody>
     </Table>
@@ -106,9 +126,11 @@ const CELL = "h-14.5 px-3";
 export function ProjectRow({
   entry,
   organizationName,
+  featureMaps = null,
 }: {
   readonly entry: ProjectEntry;
   readonly organizationName: string;
+  readonly featureMaps?: FeatureMapColumn | null;
 }) {
   const { project, open, addedBy, actions } = entry;
   return (
@@ -129,6 +151,11 @@ export function ProjectRow({
             {repositoryWords(project)}
           </span>
         </TableCell>
+        {featureMaps === null ? null : (
+          <TableCell className={CELL}>
+            <FeatureMapCell projectId={project.id} column={featureMaps} />
+          </TableCell>
+        )}
         <TableCell className={CELL}>
           {visibleToWords(project.visibility, organizationName)}
         </TableCell>
@@ -160,7 +187,55 @@ export function ProjectRow({
   );
 }
 
-function CloneTableRow({ clone }: { readonly clone: CloneEntry }) {
+/**
+ * A project's map in the Feature map column: its feature count, which opens the map, over its open
+ * bugs; "Generating" while one is being made; "No feature map yet" when it has none.
+ */
+function FeatureMapCell({
+  projectId,
+  column,
+}: {
+  readonly projectId: string;
+  readonly column: FeatureMapColumn;
+}) {
+  if (column.state === "reading") return null;
+  if (column.state === "failed") return <span className="text-muted-foreground">Not known</span>;
+  const summary = column.byProject.get(projectId);
+  if (summary === undefined)
+    return <span className="text-muted-foreground">No feature map yet</span>;
+  const bugs = openBugWords(summary.openBugs);
+  return (
+    <span className="grid">
+      <Link
+        to="/projects/$projectId/features"
+        params={{ projectId }}
+        className={cn(
+          "w-fit font-medium text-info outline-none hover:underline focus-visible:rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50",
+          ABOVE_ROW_LINK,
+        )}
+      >
+        {summary.generating ? "Generating" : featureCountWords(summary.featureCount)}
+      </Link>
+      {summary.generating ? (
+        summary.featureCount === 0 ? null : (
+          <span className="text-meta text-muted-foreground">
+            {featureCountWords(summary.featureCount)} so far
+          </span>
+        )
+      ) : bugs === null ? null : (
+        <span className="text-meta text-muted-foreground">{bugs}</span>
+      )}
+    </span>
+  );
+}
+
+function CloneTableRow({
+  clone,
+  mapColumn,
+}: {
+  readonly clone: CloneEntry;
+  readonly mapColumn: boolean;
+}) {
   const failed = clone.state._tag === "Failed";
   return (
     <TableRow>
@@ -176,6 +251,7 @@ function CloneTableRow({ clone }: { readonly clone: CloneEntry }) {
           {clone.source}
         </span>
       </TableCell>
+      {mapColumn ? <TableCell className={CELL} /> : null}
       <TableCell className={cn(CELL, "text-muted-foreground")} />
       <TableCell className={cn(CELL, failed ? "text-destructive" : "text-muted-foreground")}>
         {failed

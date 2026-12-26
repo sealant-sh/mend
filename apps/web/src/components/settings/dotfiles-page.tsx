@@ -47,7 +47,7 @@ export function DotfilesPage() {
         <>
           Your dotfiles and secret files follow you into every session you start, in every project
           and organization. So do your skills, which are on the{" "}
-          <Link to="/skills" className="text-info underline-offset-4 hover:underline">
+          <Link to="/settings/skills" className="text-info underline-offset-4 hover:underline">
             Skills page
           </Link>
           .

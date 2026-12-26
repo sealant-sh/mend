@@ -14,7 +14,7 @@ import { fenceInfoLanguage } from "./code-fences.ts";
 import type { SkillSearch } from "./skill-search.ts";
 
 /**
- * The rules and words of the Skills pages (`/skills`, `/skills/<id>`), kept apart from the
+ * The rules and words of the Skills pages (`/settings/skills`, `/settings/skills/<id>`), kept apart from the
  * components so each can be tested alone. Copied from the old app's `components/skills/model.ts`
  * and `components/skill-editor/model.ts`, with what the new pages add: search, each field's own
  * error, the front matter New skill fills in, and the lines that say when a skill changed and where

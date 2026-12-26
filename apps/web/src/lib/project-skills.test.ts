@@ -96,7 +96,7 @@ describe("links", () => {
   const owner = ownerFor({ manage: true, viewer: "grace" });
 
   it("lists a project's skills on its tab, and yours on /skills", () => {
-    expect(skillsHome(YOU)).toEqual({ to: "/skills" });
+    expect(skillsHome(YOU)).toEqual({ to: "/settings/skills" });
     expect(skillsHome(owner)).toEqual({
       to: "/projects/$projectId/skills",
       params: { projectId: "p1" },

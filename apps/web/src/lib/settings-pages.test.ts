@@ -51,7 +51,7 @@ describe("who sees which settings pages", () => {
     expect(labels({ role: "owner", operator: true })).toHaveLength(SETTINGS_PAGES.length);
   });
 
-  it("names the 25 pages of the canvas's settings sidebar, in its order", () => {
+  it("names every page of the settings sidebar, in its order", () => {
     expect(SETTINGS_PAGES.map((page) => page.id)).toEqual([
       "a-profile",
       "a-logins",
@@ -59,6 +59,7 @@ describe("who sees which settings pages", () => {
       "a-compute",
       "a-dotfiles",
       "a-mcp",
+      "a-skills",
       "a-notifications",
       "a-automation",
       "a-apps",
@@ -106,6 +107,9 @@ describe("addresses", () => {
     expect(pageAt("/settings/profile/")?.page.id).toBe("a-profile");
     expect(pageAt("/settings")).toBeNull();
     expect(pageAt("/settings/nothing-here")).toBeNull();
+    // Skills opens one skill under its own address; no other page does.
+    expect(pageAt("/settings/skills/k1")?.page.id).toBe("a-skills");
+    expect(pageAt("/settings/profile/k1")).toBeNull();
   });
 
   it("knows Settings' own addresses, a project's included", () => {

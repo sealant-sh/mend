@@ -55,9 +55,10 @@ List a library with `mend skills`, or `mend skills --project [p]` for a project'
 
 ## Manage skills in the web app
 
-**Skills** in the web app's sidebar opens your library. **New skill** asks for a name, a description
-and the `SKILL.md` contents. Opening a skill lets you edit its description and files, add a file by
-its path in the bundle (for example `references/notes.md`), and remove the skill.
+**Settings → Skills** in the web app opens your library (old `/skills` links land there). **New
+skill** asks for a name, a description and the `SKILL.md` contents. Opening a skill lets you edit
+its description and files, add a file by its path in the bundle (for example `references/notes.md`),
+and remove the skill.
 
 A project's skills live on its **Skills** tab, with the same controls as your library. When you
 adopt a repository that carries `.agents/skills/<name>/SKILL.md`, Mend imports those bundles into

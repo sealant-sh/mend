@@ -91,7 +91,7 @@ export function SkillsTab({ projectId }: { readonly projectId: string }) {
             <p className="max-w-2xl px-3.5 pt-4 text-row text-muted-foreground max-lg:px-4 max-lg:text-prose">
               Your own skills also go into the sessions you start here. When one of yours has the
               same name as a skill here, this project's skill is used.{" "}
-              <Link to="/skills" className="text-info hover:underline max-lg:hidden">
+              <Link to="/settings/skills" className="text-info hover:underline">
                 Your skills
               </Link>
             </p>

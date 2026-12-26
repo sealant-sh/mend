@@ -528,7 +528,7 @@ export default async ({ page, web, capture, note }) => {
 
   // Every other empty state the stack shows, each measured the same way.
   for (const [path, name] of [
-    ["/skills", "your-skills"],
+    ["/settings/skills", "your-skills"],
     [`/projects/${fresh.id}/worktrees`, "project-worktrees"],
     [`/projects/${fresh.id}/resources`, "project-resources"],
     ["/settings/mcp-servers", "settings-mcp-servers"],
