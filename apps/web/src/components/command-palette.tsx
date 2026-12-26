@@ -12,12 +12,18 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { createContext, type ReactNode, use, useMemo, useState } from "react";
 
+import {
+  type FeatureMapSummary,
+  featureMapWords,
+  summariesByProject,
+} from "#/lib/feature-map-summary";
 import { usePhone } from "#/lib/phone";
 import { repositoryWords } from "#/lib/projects";
 import {
   countWords,
   type SearchAction,
   type SearchActionId,
+  type SearchFeatureMap,
   type SearchHit,
   searchResults,
   sessionStatus,
@@ -25,6 +31,7 @@ import {
 import { useKeys, useSearchShortcut } from "#/lib/search-keys";
 import { sessionLink } from "#/lib/session-sheet";
 import { useTRPC } from "#/lib/trpc";
+import { showFeatureMap } from "#/lib/ui-prefs";
 import type { InboxState } from "#/lib/use-inbox";
 
 import { PhoneSearch } from "./phone-search.tsx";
@@ -126,6 +133,15 @@ function useSearchModel(inbox: InboxState, phone: boolean, close: () => void): S
   const [query, setQuery] = useState("");
   const projects = useQuery(trpc.projects.list.queryOptions());
   const skills = useQuery(trpc.skills.list.queryOptions());
+  // Each project's feature map is a result too, while Feature map is on in this browser.
+  const featureMapEnabled = showFeatureMap.use();
+  const summaries = useQuery(
+    trpc.projects.featureMapSummary.queryOptions(undefined, {
+      staleTime: 30_000,
+      retry: false,
+      enabled: featureMapEnabled,
+    }),
+  );
 
   const actions: ReadonlyArray<SearchAction> = [
     { id: "new-session", name: "New session" },
@@ -150,6 +166,13 @@ function useSearchModel(inbox: InboxState, phone: boolean, close: () => void): S
         repository: repositoryWords(project),
       })) ?? [],
     skills: skills.data?.map((skill) => ({ id: skill.id, name: skill.name })) ?? [],
+    featureMaps: featureMapEnabled
+      ? featureMapSources(
+          projects.data ?? [],
+          // Until the maps are read, or if they couldn't be, a result names the map alone.
+          summaries.isPending || summaries.isError ? undefined : summariesByProject(summaries.data),
+        )
+      : [],
     actions,
   };
   const results = searchResults(sources, query, phone ? RECENT.phone : RECENT.desk);
@@ -194,11 +217,30 @@ function useSearchModel(inbox: InboxState, phone: boolean, close: () => void): S
       case "project":
         return void navigate({ to: "/projects/$projectId", params: { projectId: hit.project.id } });
       case "skill":
-        return void navigate({ to: "/skills/$skillId", params: { skillId: hit.skill.id } });
+        return void navigate({
+          to: "/settings/skills/$skillId",
+          params: { skillId: hit.skill.id },
+        });
+      case "feature-map":
+        return void navigate({
+          to: "/projects/$projectId/features",
+          params: { projectId: hit.map.projectId },
+        });
     }
   };
   return { query, setQuery, results, notes, choose };
 }
+
+/** "checkout-api feature map", with what the map holds, for every project the person can open. */
+const featureMapSources = (
+  projects: ReadonlyArray<{ readonly id: string; readonly name: string }>,
+  summaries: ReadonlyMap<string, FeatureMapSummary> | undefined,
+): ReadonlyArray<SearchFeatureMap> =>
+  projects.map((project) => ({
+    projectId: project.id,
+    name: `${project.name} feature map`,
+    ...(summaries === undefined ? {} : { detail: featureMapWords(summaries.get(project.id)) }),
+  }));
 
 /** The palette on the desk: 512px over the page, 128px from the top. */
 function DeskPalette({

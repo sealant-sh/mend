@@ -9,6 +9,7 @@ import {
 import {
   FolderIcon,
   FolderPlusIcon,
+  MapIcon,
   MessageSquareIcon,
   PanelLeftIcon,
   SearchXIcon,
@@ -100,6 +101,8 @@ export const hitName = (hit: SearchHit): string => {
       return hit.project.name;
     case "skill":
       return hit.skill.name;
+    case "feature-map":
+      return hit.map.name;
   }
 };
 
@@ -113,6 +116,8 @@ export const hitIcon = (hit: SearchHit): ReactNode => {
       return <FolderIcon />;
     case "skill":
       return <SparklesIcon />;
+    case "feature-map":
+      return <MapIcon />;
   }
 };
 
@@ -122,13 +127,15 @@ const ACTION_ICONS: Readonly<Record<SearchActionId, ReactNode>> = {
   "toggle-sidebar": <PanelLeftIcon />,
 };
 
-/** The muted words beside a result: a session's project, a project's repository. */
+/** The muted words beside a result: a session's project, a project's repository, a map's size. */
 export const hitContext = (hit: SearchHit): string | undefined => {
   switch (hit.kind) {
     case "session":
       return hit.row.project.name;
     case "project":
       return hit.project.repository;
+    case "feature-map":
+      return hit.map.detail;
     case "action":
     case "skill":
       return undefined;

@@ -57,8 +57,8 @@ Preconditions:
   followed by the line `    Verify skill for Mend's map.`
 - **CLI refusal.** Run `mend skills push --dir <scratch>/missing`. Stderr is
   `mend: <scratch>/missing is not a readable directory`. Exit code `1`.
-- **Web library.** Run `await page.goto("<web>/skills")`. The heading `Your skill library` is
-  visible and a link whose name starts with `verify-cli-skill`
+- **Web library.** Run `await page.goto("<web>/settings/skills")` (`/skills` redirects there). The
+  heading `Your skill library` is visible and a link whose name starts with `verify-cli-skill`
   (`page.getByRole("link", { name: /^verify-cli-skill/ })`) is listed.
 - **Web create.** Run `await page.getByRole("button", { name: "New skill" }).click()`, then
   `await page.getByRole("textbox", { name: "name (lowercase, dashes — becomes the directory name)" }).fill("verify-web-skill")`

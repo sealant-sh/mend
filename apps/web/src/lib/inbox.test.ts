@@ -628,6 +628,8 @@ describe("collapseMapChanges", () => {
         projectId: ProjectId.make("web"),
         projectName: "web",
         featureCount: 3,
+        openBugs: 0,
+        generating: false,
         changes: [
           {
             id: "change-15",
@@ -674,6 +676,8 @@ describe("collapseMapChanges", () => {
         projectId: ProjectId.make("web"),
         projectName: "web",
         featureCount: 1,
+        openBugs: 0,
+        generating: false,
         changes: [
           {
             id: "change-18",

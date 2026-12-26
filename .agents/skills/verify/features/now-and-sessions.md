@@ -7,11 +7,11 @@ completed change nobody has commented on, or a review follow-up not yet sent). `
 person's own and never move anyone else's inbox. One filter line narrows it: a project picker, a
 removable chip per active filter (`Mine` by default), and `Filter` (started by, agent, branch). With
 no session open, the page shows `What should an agent work on?` over the composer. An icon rail on
-every page links Sessions, Projects, Skills and Settings, with an amber dot on Sessions while
-something needs you; it expands to show labels and projects. The same facts reach the terminal as
-`mend sessions` (also `mend status`) and `mend projects`, with stable JSON for integrations; the
-phone's Now tab and the desktop's inbox rail are the same list on those devices. Everything updates
-live, without a reload.
+every page links Sessions, Projects and Settings (Skills are in Settings), with an amber dot on
+Sessions while something needs you; it expands to show labels and projects. The same facts reach the
+terminal as `mend sessions` (also `mend status`) and `mend projects`, with stable JSON for
+integrations; the phone's Now tab and the desktop's inbox rail are the same list on those devices.
+Everything updates live, without a reload.
 
 ## Sub-features
 

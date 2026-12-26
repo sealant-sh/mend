@@ -23,7 +23,6 @@ import {
   InboxIcon,
   SearchIcon,
   SettingsIcon,
-  SparklesIcon,
   SquarePenIcon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -459,19 +458,18 @@ function DiffStats({ changeId }: { readonly changeId: string }) {
   );
 }
 
-/** The phone's bottom navigation (Doop "Phone tab bar"): Inbox, Projects, Skills, Settings. */
+/** The phone's bottom navigation (Doop "Phone tab bar"): Inbox, Projects, Settings. Skills are in Settings. */
 export function PhoneTabBar({
   active,
   badge,
 }: {
-  readonly active: "inbox" | "projects" | "skills" | "settings";
+  readonly active: "inbox" | "projects" | "settings";
   /** The Waiting on you count on Inbox; 0 shows none. */
   readonly badge: number;
 }) {
   const tabs = [
     { key: "inbox", link: { to: "/" }, label: "Inbox", icon: <InboxIcon /> },
     { key: "projects", link: { to: "/projects" }, label: "Projects", icon: <FolderIcon /> },
-    { key: "skills", link: { to: "/skills" }, label: "Skills", icon: <SparklesIcon /> },
     { key: "settings", link: { to: "/settings" }, label: "Settings", icon: <SettingsIcon /> },
   ] as const;
   return (
@@ -479,7 +477,7 @@ export function PhoneTabBar({
       aria-label="Tabs"
       className="fixed inset-x-0 bottom-0 z-20 border-t border-border bg-background pb-[env(safe-area-inset-bottom)]"
     >
-      <div className="grid h-14 grid-cols-4">
+      <div className="grid h-14 grid-cols-3">
         {tabs.map((tab) => (
           <Link
             key={tab.key}

@@ -296,38 +296,46 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 ### adopt-project.feature-map
 
-- **Map:** Settings → Appearance → Experimental (Feature map toggle) → Sidebar → Feature map →
-  Feature Overview / Change Check-in / Inspect sessions and diff
+- **Map:** Settings → Appearance → Experimental (Feature map toggle) → Projects → a project's
+  Feature map tab → Feature Overview / Change Check-in / Inspect sessions and diff
 - **Needs:** an editable project, web, no agent turn
-- **Do:** First verify that by default Feature map is hidden in the sidebar and on the project's
-  tabs, and the session inbox lists normal session rows. Open Settings → Appearance → Experimental
-  and turn on the Feature map switch. Confirm Feature map now appears in the top-level sidebar
-  (noting the non-archived feature count) and on the project's tabs. Open Feature map from the
-  sidebar, create an area and feature with long names and a Markdown link. Click the feature card to
-  open the floating quick-peek card, hover or focus the long names, then click Open feature (or
-  double-click) to open the full-sheet Feature Overview (`Active changes`, `Unassigned issues` with
-  `Show linked issues` toggle, and `Agent context`) and `Code & checks` tab. Open the Markdown link.
-  Report a bug, then save a workflow from Fix bug. Save another plan on that feature. Open the first
-  plan to check the Change Check-in sheet (status, Verification rows for Tests / Independent review
-  / Live or Runtime check, `Inspect sessions and diff` sub-view, `⋯` menu, and bottom floating
-  steer/question card). Confirm sessions belonging to the Change collapse into a single Change row
-  in the inbox sidebar (`shortId` in mono) that links back to Change Check-in, and opening a session
-  from the Change shows `< Back to change`. Return to Feature map, zoom and search, open the feature
-  again, resolve the report with a note, reopen it from History, and reload at phone width.
-- **See:** With the Experimental Feature map switch off (the default), neither the sidebar nor the
-  project tabs show Feature map, and the inbox lists ordinary session rows. Turning the switch on in
-  Settings → Appearance reveals `Feature map` in the sidebar with its count and collapses Change
-  sessions into one row linking to Change Check-in. The 2D wrapped map fills the sheet, clicking a
-  card shows the quick-peek card without a bottom split, and opening the feature shows the clean
-  Feature Overview (`Active changes`, `Unassigned issues`, `Agent context`) without the old 4-pane
-  layout. Both plans survive without starting sessions. Change Check-in shows factual verification
-  rows, opens `Inspect sessions and diff` cleanly, and fits phone width without sideways scrolling.
-  Only the first change lists the bug; its original report and resolution survive reopening.
+- **Do:** First verify that by default Feature map is hidden on the project's tabs and the Projects
+  page, and the session inbox lists normal session rows. Open Settings → Appearance → Experimental
+  and turn on the Feature map switch. Confirm the sidebar still has no Feature map entry, Projects
+  gains a Feature map column (features and open bugs, `Generating`, or `No feature map yet`), and
+  the project's first tab is Feature map with its non-archived feature count. Open the tab: the
+  project's header and tabs stay. Open the project name in the header: the picker lists projects
+  with a map first and opens another project's map on the same tab. Press Ctrl K, type the project's
+  name and open `<project> feature map`. Back on the first map, create an area and feature with long
+  names and a Markdown link. Click the feature card to open the floating quick-peek card, hover or
+  focus the long names, then click Open feature (or double-click) to open the full-sheet Feature
+  Overview (`Active changes`, `Unassigned issues` with `Show linked issues` toggle, and
+  `Agent context`) and `Code & checks` tab. Open the Markdown link. Report a bug, then save a
+  workflow from Fix bug. Save another plan on that feature. Open the first plan to check the Change
+  Check-in sheet (status, Verification rows for Tests / Independent review / Live or Runtime check,
+  `Inspect sessions and diff` sub-view, `⋯` menu, and bottom floating steer/question card). Confirm
+  sessions belonging to the Change collapse into a single Change row in the inbox sidebar (`shortId`
+  in mono) that links back to Change Check-in, and opening a session from the Change shows
+  `< Back to change`. Return to Feature map, zoom and search, open the feature again, resolve the
+  report with a note, reopen it from History, and reload at phone width.
+- **See:** With the Experimental Feature map switch off (the default), neither the project tabs nor
+  the Projects page show Feature map, and the inbox lists ordinary session rows. The sidebar never
+  shows Feature map. Turning the switch on in Settings → Appearance adds the project tab with its
+  count, the Projects column and the ⌘K results, keeps the project header and tabs on the map, and
+  collapses Change sessions into one row linking to Change Check-in. The 2D wrapped map fills the
+  sheet, clicking a card shows the quick-peek card without a bottom split, and opening the feature
+  shows the clean Feature Overview (`Active changes`, `Unassigned issues`, `Agent context`) without
+  the old 4-pane layout. Both plans survive without starting sessions. Change Check-in shows factual
+  verification rows, opens `Inspect sessions and diff` cleanly, and fits phone width without
+  sideways scrolling. Only the first change lists the bug; its original report and resolution
+  survive reopening.
 - **Mode:** `agent`
 - **Cap:** 5 min
 - **Box-only:** no
 - **Areas:** `apps/web/src/components/feature-map/`,
   `apps/web/src/routes/_inbox.projects.$projectId.features.tsx`,
+  `apps/web/src/routes/_inbox.projects.$projectId.tsx`, `apps/web/src/components/project/`,
+  `apps/web/src/components/projects/projects-table.tsx`, `apps/web/src/lib/feature-map-summary.ts`,
   `apps/web/src/components/app-sidebar.tsx`, `apps/web/src/components/phone-inbox.tsx`,
   `apps/web/src/lib/inbox.ts`, `apps/web/src/lib/use-inbox.ts`,
   `apps/api/src/routes/workbench/projects.ts`, `packages/domain/src/workbench/feature-map.ts`,
@@ -2625,13 +2633,16 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 - **Map:** skills.md `skills-list`, `skills-push-project` (the listing)
 - **Needs:** no session; no turn; CLI and web; `<p>`
-- **Do:** `M skills`, `M skills --project <p>`; open `/skills`.
-- **See:** the library entries or `no skills in your library — …`; the same for `<p>`; on `/skills`
-  the heading `Skills` and the region `Your skills`, reading `No skills yet` when the CLI listed
-  none or the CLI's names as its rows.
+- **Do:** `M skills`, `M skills --project <p>`; open Settings → Skills, then the old `/skills`.
+- **See:** the library entries or `no skills in your library — …`; the same for `<p>`; `/skills`
+  lands on `/settings/skills`, under the Settings sidebar with Skills marked, the heading `Skills`
+  and the region `Your skills`, reading `No skills yet` when the CLI listed none or the CLI's names
+  as its rows.
 - **Mode:** `agent`
 - **Box-only:** no
-- **Areas:** `apps/cli/src/`, `apps/web/src/routes/_inbox.skills.index.tsx`, `apps/api/src/`
+- **Areas:** `apps/cli/src/`, `apps/web/src/routes/_inbox.skills.index.tsx`,
+  `apps/web/src/routes/_inbox.settings.skills.tsx`, `apps/web/src/lib/settings-pages.ts`,
+  `apps/api/src/`
 
 ### skills.new-web-skills
 
@@ -2645,7 +2656,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   project the recipe made are removed at its end.
 - **Mode:** `scripted` (recipes/skills.mjs)
 - **Box-only:** no
-- **Areas:** `apps/web/src/components/skills/`, `apps/web/src/routes/_inbox.skills.tsx`,
+- **Areas:** `apps/web/src/components/skills/`, `apps/web/src/routes/_inbox.settings.skills.tsx`,
+  `apps/web/src/routes/_inbox.settings.skills.$skillId.tsx`,
   `apps/web/src/routes/_inbox.skills.$skillId.tsx`, `apps/web/src/lib/skills.ts`,
   `apps/web/src/lib/skill-removal.ts`, `apps/web/src/lib/use-skill-twins.ts`
 

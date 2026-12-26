@@ -119,6 +119,29 @@ describe("searchResults", () => {
   });
 });
 
+describe("feature maps", () => {
+  const withMaps: SearchSources = {
+    ...sources,
+    featureMaps: [
+      { projectId: "p1", name: "checkout-api feature map", detail: "24 features · 1 open bug" },
+      { projectId: "p2", name: "landing-site feature map", detail: "No feature map yet" },
+    ],
+  };
+
+  it("finds a project's feature map by the project's name or by 'feature map'", () => {
+    const byProject = searchResults(withMaps, "checkout", 4);
+    const group = byProject.groups.find((each) => each.heading === "Feature maps");
+    expect(group === undefined ? [] : names(group.hits)).toEqual(["feature-map:p1"]);
+    const byWord = searchResults(withMaps, "feature map", 4);
+    expect(byWord.groups.find((each) => each.heading === "Feature maps")?.hits).toHaveLength(2);
+  });
+
+  it("lists no feature maps while Feature map is off", () => {
+    const results = searchResults(sources, "checkout", 4);
+    expect(results.groups.map((group) => group.heading)).not.toContain("Feature maps");
+  });
+});
+
 describe("words", () => {
   it("counts results", () => {
     expect(countWords(0)).toBe("0 results");

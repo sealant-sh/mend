@@ -1,6 +1,8 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
-/** `/skills` with no skill open: the list alone (`_inbox.skills.tsx`). */
+/** `/skills`, from before Skills moved into Settings: links and bookmarks land on its new page. */
 export const Route = createFileRoute("/_inbox/skills/")({
-  component: () => null,
+  beforeLoad: () => {
+    throw redirect({ to: "/settings/skills", replace: true });
+  },
 });

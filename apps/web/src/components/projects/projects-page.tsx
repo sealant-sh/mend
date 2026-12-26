@@ -18,6 +18,7 @@ import { useEffect, useEffectEvent, useState } from "react";
 
 import { clonePercent } from "#/lib/adoptions";
 import type { ProjectDto } from "#/lib/api";
+import { summariesByProject } from "#/lib/feature-map-summary";
 import { lastProject } from "#/lib/new-session";
 import { usePhone } from "#/lib/phone";
 import {
@@ -29,6 +30,7 @@ import {
 } from "#/lib/projects";
 import { signedInOptions } from "#/lib/sign-in";
 import { useTRPC } from "#/lib/trpc";
+import { showFeatureMap } from "#/lib/ui-prefs";
 import { useClone } from "#/lib/use-clone";
 import { useInbox } from "#/lib/use-inbox";
 
@@ -36,6 +38,7 @@ import { PhoneTabBar } from "../phone-inbox.tsx";
 import { AddProject } from "./add-project.tsx";
 import {
   type CloneEntry,
+  type FeatureMapColumn,
   type ProjectActions,
   type ProjectEntry,
   ProjectsList,
@@ -63,6 +66,14 @@ export function ProjectsPage() {
   const viewer = useSuspenseQuery(signedInOptions(trpc)).data;
   const membersRead = useQuery(trpc.organization.members.queryOptions());
   const sessions = useQuery(trpc.sessions.listActive.queryOptions());
+  const featureMapEnabled = showFeatureMap.use();
+  const summaries = useQuery(
+    trpc.projects.featureMapSummary.queryOptions(undefined, {
+      staleTime: 30_000,
+      retry: false,
+      enabled: featureMapEnabled,
+    }),
+  );
   const inbox = useInbox();
   const clone = useClone(viewer.userId);
   const [query, setQuery] = useState("");
@@ -107,6 +118,14 @@ export function ProjectsPage() {
     },
     remove: setRemoving,
   };
+  // While Feature map is on, a column says what each project's map holds.
+  const featureMapColumn: FeatureMapColumn | null = !featureMapEnabled
+    ? null
+    : summaries.isPending
+      ? { state: "reading" }
+      : summaries.isError
+        ? { state: "failed" }
+        : { state: "read", byProject: summariesByProject(summaries.data) };
   const entries: ReadonlyArray<ProjectEntry> = projects
     .filter((project) => matchesFilter(project, filter) && matchesQuery(project, query))
     .map((project) => ({
@@ -259,6 +278,7 @@ export function ProjectsPage() {
                       entries={entries}
                       clone={cloneEntry}
                       organizationName={organizationName}
+                      featureMaps={featureMapColumn}
                     />
                   </div>
                   <div className="lg:hidden">

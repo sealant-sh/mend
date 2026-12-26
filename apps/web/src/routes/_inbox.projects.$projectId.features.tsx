@@ -11,7 +11,6 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { MapIcon } from "lucide-react";
 
-import { SidebarToggle } from "#/components/app-sidebar";
 import type { Destination } from "#/components/feature-map/editor";
 import { FeatureMapPage } from "#/components/feature-map/page";
 import { useTRPC } from "#/lib/trpc";
@@ -43,11 +42,6 @@ function ProjectFeatures() {
   if (!featureMapEnabled) {
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-background">
-        <header className="flex h-header shrink-0 items-center gap-2 border-b px-3 max-lg:hidden">
-          <SidebarToggle />
-          <span aria-hidden className="h-4 w-px shrink-0 bg-border" />
-          <h1 className="text-prose font-semibold">Feature map</h1>
-        </header>
         <Empty className="mx-auto max-w-md flex-1">
           <EmptyHeader>
             <EmptyMedia variant="icon">

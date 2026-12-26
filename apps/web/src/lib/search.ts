@@ -25,6 +25,14 @@ export interface SearchProject {
   readonly repository: string;
 }
 
+/** A project's feature map, while Feature map is on in this browser: "checkout-api feature map". */
+export interface SearchFeatureMap {
+  readonly projectId: string;
+  readonly name: string;
+  /** What the map holds, beside its name: "24 features", "Generating", "No feature map yet". */
+  readonly detail?: string;
+}
+
 export interface SearchSkill {
   readonly id: string;
   readonly name: string;
@@ -35,6 +43,8 @@ export interface SearchSources {
   readonly sessions: ReadonlyArray<InboxRow>;
   readonly projects: ReadonlyArray<SearchProject>;
   readonly skills: ReadonlyArray<SearchSkill>;
+  /** Empty while Feature map is off in this browser. */
+  readonly featureMaps?: ReadonlyArray<SearchFeatureMap>;
   readonly actions: ReadonlyArray<SearchAction>;
 }
 
@@ -44,6 +54,7 @@ export type SearchHit = { readonly key: string; readonly indices: ReadonlyArray<
   | { readonly kind: "session"; readonly row: InboxRow }
   | { readonly kind: "project"; readonly project: SearchProject }
   | { readonly kind: "skill"; readonly skill: SearchSkill }
+  | { readonly kind: "feature-map"; readonly map: SearchFeatureMap }
 );
 
 export interface SearchGroup {
@@ -58,11 +69,11 @@ export interface SearchResults {
 }
 
 /** How many of each kind are listed for a query: type more to find the rest. */
-const LISTED = { action: 4, session: 8, project: 5, skill: 5 } as const;
+const LISTED = { action: 4, session: 8, project: 5, map: 5, skill: 5 } as const;
 
 /**
  * The palette's groups. With nothing typed: the most recent `recent` sessions, then the actions.
- * With a query: Actions, Sessions, Projects and Skills that match it, best first, each group
+ * With a query: Actions, Sessions, Projects, Feature maps and Skills that match it, best first, each group
  * left out when nothing in it matches.
  */
 export const searchResults = (
@@ -99,6 +110,17 @@ export const searchResults = (
           key: `project:${item.id}`,
           indices: match.indices,
           project: item,
+        })),
+    },
+    {
+      heading: "Feature maps",
+      hits: fuzzyFilter(sources.featureMaps ?? [], query, (map) => map.name)
+        .slice(0, LISTED.map)
+        .map(({ item, match }) => ({
+          kind: "feature-map" as const,
+          key: `feature-map:${item.projectId}`,
+          indices: match.indices,
+          map: item,
         })),
     },
     {

@@ -21,6 +21,7 @@ import {
   ServerIcon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
+  SparklesIcon,
   SquareTerminalIcon,
   SunMoonIcon,
   UserRoundIcon,
@@ -47,6 +48,8 @@ export const settingsLink = (id: SettingsPageId, projectId?: string): LinkProps 
       return { to: "/settings/agent-logins" };
     case "a-mcp":
       return { to: "/settings/mcp-servers" };
+    case "a-skills":
+      return { to: "/settings/skills" };
     case "a-notifications":
       return { to: "/settings/notifications" };
     case "a-automation":
@@ -125,6 +128,7 @@ export const SETTINGS_ICONS: Partial<Record<SettingsPageId, ReactNode>> = {
   "a-compute": <LaptopIcon />,
   "a-dotfiles": <FileCodeIcon />,
   "a-mcp": <PlugIcon />,
+  "a-skills": <SparklesIcon />,
   "a-notifications": <BellIcon />,
   "a-automation": <WorkflowIcon />,
   "a-apps": <LinkIcon />,

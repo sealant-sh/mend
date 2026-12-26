@@ -74,6 +74,7 @@ export type WorkspaceImageDto = NonNullable<ProjectDto["workspaceImage"]>;
 export type AutomationChoiceDto = ProjectDto["autoTour"];
 export type GitAuthModeDto = ProjectDto["gitAuthMode"];
 export type ProjectDetailDto = Outputs["projects"]["detail"];
+export type FeatureMapSummaryDto = Outputs["projects"]["featureMapSummary"][number];
 export type SessionDto = Outputs["sessions"]["listActive"][number];
 /** Where one person keeps a session in their inbox: snoozed until a time, or settled. */
 export type SessionInboxMarkDto = Outputs["sessions"]["inboxMarks"][number];

@@ -20,6 +20,7 @@ import { useMinute } from "#/lib/use-inbox";
 import { SidebarToggle } from "../app-sidebar.tsx";
 import { RemoveProject } from "../projects/remove-project.tsx";
 import { PhoneHeader } from "../workspace/phone-header.tsx";
+import { FeatureMapSwitcher } from "./feature-map-switcher.tsx";
 import {
   copyAddressOf,
   OpenShellMenu,
@@ -52,6 +53,8 @@ export const projectTabs = (
     readonly skills: number | undefined;
     readonly resources?: number | undefined;
     readonly showFeatureMap?: boolean;
+    /** The map's feature count, once read; a project with no map yet shows none. */
+    readonly features?: number | undefined;
   },
 ): ReadonlyArray<ProjectTab> => {
   const id = detail.project.id;
@@ -59,7 +62,7 @@ export const projectTabs = (
     label: "Feature map",
     link: { to: "/projects/$projectId/features", params: { projectId: id } },
     path: `/projects/${id}/features`,
-    count: undefined,
+    count: counts.features,
   };
   return [
     ...(counts.showFeatureMap === true ? [featureMapTab] : []),
@@ -234,12 +237,27 @@ export function ProjectFrame({
   const organizationName = viewer.organization.name;
   // A count not read yet, or that couldn't be read, shows nothing; the Skills tab says why.
   const featureMapEnabled = showFeatureMap.use();
+  const summaries = useQuery(
+    trpc.projects.featureMapSummary.queryOptions(undefined, {
+      staleTime: 30_000,
+      retry: false,
+      enabled: featureMapEnabled,
+    }),
+  );
+  const mapSummary =
+    summaries.isPending || summaries.isError
+      ? undefined
+      : summaries.data.find((summary) => summary.projectId === project.id);
+  const onMap = useLocation({
+    select: (place) => /^\/projects\/[^/]+\/features\/?$/.test(place.pathname),
+  });
   const sessions = useProjectSessionRows(detail);
   const tabs = projectTabs(detail, {
     openSessions: sessions.filter((row) => row.open).length,
     skills: skills.isPending || skills.isError ? undefined : skills.data.length,
     resources: resources.isPending || resources.isError ? undefined : resourceCount(resources.data),
     showFeatureMap: featureMapEnabled,
+    features: mapSummary?.featureCount,
   });
   const actions: ProjectActions = {
     setUp: () => onSetupOpenChange(true),
@@ -269,7 +287,11 @@ export function ProjectFrame({
             <span aria-hidden className="shrink-0 text-faint">
               /
             </span>
-            <span className="min-w-0 truncate font-medium">{project.name}</span>
+            {onMap && featureMapEnabled ? (
+              <FeatureMapSwitcher projectId={project.id} projectName={project.name} />
+            ) : (
+              <span className="min-w-0 truncate font-medium">{project.name}</span>
+            )}
           </h1>
           <OpenShellMenu detail={detail} />
           <Button onClick={newSession}>New session</Button>
@@ -281,7 +303,8 @@ export function ProjectFrame({
         project={project}
         organizationName={organizationName}
         extra={addedWords(project, now)}
-        className="shrink-0 border-b px-5 py-3 max-lg:hidden"
+        // The map needs the room; the project's facts are a tab away.
+        className={cn("shrink-0 border-b px-5 py-3 max-lg:hidden", onMap && "hidden")}
       />
       <div
         className={cn(

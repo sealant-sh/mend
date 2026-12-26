@@ -1,4 +1,5 @@
-// Your skills in the web app (route PR 31, SLNT-1133): /skills and /skills/<id>.
+// Your skills in the web app (route PR 31, SLNT-1133; in Settings since SLNT-1761): /settings/skills
+// and /settings/skills/<id>; the old /skills addresses redirect there.
 //
 //   pnpm verify drive web --recipe skills
 //
@@ -123,11 +124,12 @@ export default async ({ page, web, capture, note }) => {
       return route.fulfill({ response, json: Array.isArray(body) ? body.map(empty) : empty(body) });
     });
   }
-  // The sidebar's Skills opens the page.
+  // Settings → Skills opens the page; the main sidebar has no Skills of its own.
+  await open("/settings");
   await visible(page.getByRole("link", { name: "Skills", exact: true })).click();
   await heading("No skills yet").waitFor();
-  if (new URL(page.url()).pathname !== "/skills")
-    throw new Error(`the sidebar's Skills went to ${page.url()}`);
+  if (new URL(page.url()).pathname !== "/settings/skills")
+    throw new Error(`Settings' Skills went to ${page.url()}`);
   await text("mend skills push").waitFor();
   await both(`${before.length > 0 ? "fixture-" : ""}none-yet-desktop`);
   await page.setViewportSize(PHONE);
@@ -286,7 +288,7 @@ export default async ({ page, web, capture, note }) => {
     },
     "mutate",
   );
-  await go("/skills");
+  await go("/settings/skills");
   await refresh();
   await text(`${projectName} uses its own`).waitFor();
   await row(names.twin).click();
@@ -300,7 +302,7 @@ export default async ({ page, web, capture, note }) => {
   );
 
   // skills-list: search filters the list and marks each match; no matches; Clear search.
-  await go("/skills");
+  await go("/settings/skills");
   const search = page.getByRole("searchbox", { name: "Search your skills" });
   await search.fill("flaky");
   await text(/^1 of \d+ match "flaky"$/).waitFor();
@@ -381,7 +383,7 @@ export default async ({ page, web, capture, note }) => {
     .browser()
     .newContext({ viewport: DESKTOP, storageState: await page.context().storageState() });
   const second = await other.newPage();
-  await open(`/skills/${flaky.skill.id}?edit=1`, second);
+  await open(`/settings/skills/${flaky.skill.id}?edit=1`, second);
   const otherDescription = visible(second.getByLabel("Description", { exact: true }));
   await otherDescription.fill("How to chase a test that fails some of the time. Saved elsewhere.");
   await button("Save skill", second).click();
@@ -420,7 +422,7 @@ export default async ({ page, web, capture, note }) => {
     throw new Error("Discard changes asked");
 
   // skills-web-remove: the "…" menu, the confirmation, the toast.
-  await go(`/skills/${doomed.skill.id}`);
+  await go(`/settings/skills/${doomed.skill.id}`);
   await heading(names.removed).waitFor();
   // The header's own Remove skill button, beside Edit skill (SLNT-1229).
   await both("header-desktop");
@@ -437,7 +439,7 @@ export default async ({ page, web, capture, note }) => {
     throw new Error("the removed skill is still listed");
   await both("removed-desktop");
   // Removed elsewhere first: the dialog says so and offers only Close.
-  await go(`/skills/${twin.skill.id}`);
+  await go(`/settings/skills/${twin.skill.id}`);
   await heading(names.twin).waitFor();
   await visible(page.getByRole("button", { name: "Remove skill", exact: true })).click();
   // The removal elsewhere goes to the server just before the dialog's own, so the click never
@@ -481,7 +483,7 @@ export default async ({ page, web, capture, note }) => {
       : "removed elsewhere: the open page heard of it first and says This skill isn't here., the dialog gone",
   );
   // A removed skill's address says it isn't here, with a way back.
-  await go(`/skills/${twin.skill.id}`);
+  await go(`/settings/skills/${twin.skill.id}`);
   await text("This skill isn't here.").waitFor();
   await both("gone-desktop");
   note("skills-web-remove: asked first, toast, gone from the list; removed elsewhere says so");
@@ -499,7 +501,7 @@ export default async ({ page, web, capture, note }) => {
     await route.continue().catch(() => undefined);
   });
   await go("/");
-  await go("/skills");
+  await go("/settings/skills");
   await text("Loading…").waitFor();
   await both("loading-desktop");
   release();
@@ -527,7 +529,7 @@ export default async ({ page, web, capture, note }) => {
     });
   });
   await go("/");
-  await go("/skills");
+  await go("/settings/skills");
   await text("Couldn't load your skills.").waitFor();
   await text("The verify recipe failed this read on purpose.").waitFor();
   await both("couldnt-load-desktop");
@@ -541,7 +543,7 @@ export default async ({ page, web, capture, note }) => {
 
   // The phone: the list with the tab bar, a skill on its own screen, its actions, the editor, New skill.
   await page.setViewportSize(PHONE);
-  await go("/skills");
+  await go("/settings/skills");
   await row(names.edited).waitFor();
   await both("list-phone");
   await row(names.edited).click();
@@ -561,7 +563,7 @@ export default async ({ page, web, capture, note }) => {
   await visible(page.getByRole("button", { name: "Cancel" })).click();
   await button("Discard changes").click();
   await heading(names.edited).waitFor();
-  await go("/skills");
+  await go("/settings/skills");
   await visible(page.getByRole("button", { name: "New skill" })).click();
   await dialog().getByLabel("Name", { exact: true }).fill(`pr-descriptions-${suffix}`);
   await dialog().getByRole("button", { name: "Create skill", exact: true }).click();

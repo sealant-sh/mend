@@ -65,11 +65,6 @@ export interface InboxView {
   readonly now: Date;
   /** Who is signed in: only a session's owner renames it. */
   readonly viewerId: string;
-  /** Feature map summary across visible projects for the sidebar's Feature map link and count. */
-  readonly featureMap: {
-    readonly totalFeatures: number;
-    readonly defaultProjectId: string | null;
-  };
   /** Reads the rows and the marks again. */
   readonly refresh: () => void;
 }
@@ -153,19 +148,6 @@ export const useInbox = (): InboxState => {
     });
     return featureMapEnabled ? collapseMapChanges(raw, featureMaps ?? []) : raw;
   }, [visibleRows, visibleMarks, now, roster, featureMapEnabled, featureMaps]);
-  const featureMap = useMemo(() => {
-    if (!featureMapEnabled) return { totalFeatures: 0, defaultProjectId: null };
-    const list = featureMaps ?? [];
-    const filtered =
-      filters.projectId === null ? list : list.filter((m) => m.projectId === filters.projectId);
-    const totalFeatures = filtered.reduce((sum, m) => sum + m.featureCount, 0);
-    const preferred =
-      filters.projectId ??
-      list.find((m) => m.featureCount > 0)?.projectId ??
-      list[0]?.projectId ??
-      null;
-    return { totalFeatures, defaultProjectId: preferred };
-  }, [featureMapEnabled, featureMaps, filters.projectId]);
   const groups = useMemo(
     () => groupRows(all.filter((row) => matchesFilters(row, filters, me))),
     [all, filters, me],
@@ -200,7 +182,6 @@ export const useInbox = (): InboxState => {
       filters,
       now,
       viewerId: me,
-      featureMap,
       refresh: () => {
         void inbox.refetch();
         void marks.refetch();

@@ -242,14 +242,13 @@ export default async ({ page, web, capture, note }) => {
   await capture("row-open-desktop-light");
   for (const [name, path] of [
     ["Projects", "/projects"],
-    ["Skills", "/skills"],
     ["Settings", "/settings"],
     ["New session", "/"],
   ]) {
     const href = await page.getByRole("link", { name, exact: true }).first().getAttribute("href");
     if (href !== path) throw new Error(`${name} links to ${href}`);
   }
-  note("Projects, Skills, Settings and New session link to /projects, /skills, /settings and /");
+  note("Projects, Settings and New session link to /projects, /settings and /");
   // Opening a page changes only the sheet: one sidebar, the item marked, the filters as they were.
   for (const name of ["Projects", "Settings"]) {
     const link = page.getByRole("link", { name, exact: true }).first();

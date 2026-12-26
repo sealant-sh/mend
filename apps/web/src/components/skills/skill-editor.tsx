@@ -41,7 +41,7 @@ import { CodeLines, SkillPreview } from "./code-lines.tsx";
 import { FieldNote } from "./new-skill.tsx";
 
 /**
- * Editing a skill (`/skills/<id>?edit=1`; Doop "Skills · editing a skill", "add a file", "saved
+ * Editing a skill (`/settings/skills/<id>?edit=1`; Doop "Skills · editing a skill", "add a file", "saved
  * elsewhere first", "leave with unsaved changes"). It replaces the reading view: the description,
  * the files with what changed in each, and Save skill, which makes the next revision. Save sends
  * the revision the draft started from, so a revision saved elsewhere first refuses it and the page

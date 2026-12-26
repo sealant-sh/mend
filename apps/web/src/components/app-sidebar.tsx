@@ -40,11 +40,9 @@ import {
   ChevronRightIcon,
   FolderIcon,
   InboxIcon,
-  MapIcon,
   PanelLeftIcon,
   SearchIcon,
   SettingsIcon,
-  SparklesIcon,
   SquarePenIcon,
   WifiOffIcon,
 } from "lucide-react";
@@ -82,7 +80,7 @@ import { rowActions } from "#/lib/row-actions";
 import { useKeys } from "#/lib/search-keys";
 import { sessionLink } from "#/lib/session-sheet";
 import { type ShownRow, useSidebarMoves } from "#/lib/sidebar-moves";
-import { inboxFolds, showFeatureMap } from "#/lib/ui-prefs";
+import { inboxFolds } from "#/lib/ui-prefs";
 import { type InboxState, type InboxView } from "#/lib/use-inbox";
 import { useRowActions } from "#/lib/use-row-actions";
 
@@ -96,7 +94,7 @@ import { RenameField, RowContextMenuContent, RowMenuButton } from "./row-actions
 
 /**
  * The app's left sidebar on the desk (Doop "App sidebar", "Sidebar group", "Sidebar row"): the
- * organization, search and New session, Projects and Skills, the inbox's filters and its five
+ * organization, search and New session, Projects, the inbox's filters and its five
  * groups, then Settings and the account. It is the only inbox: every list of a person's sessions
  * lives here, grouped by what they need.
  *
@@ -111,13 +109,11 @@ export const SIDEBAR_WIDTH = "264px";
 export const SIDEBAR_RAIL_WIDTH = "48px";
 
 /** Which item of the sidebar's navigation the open page is, from its path. */
-export type SidebarArea = "inbox" | "feature-map" | "projects" | "skills" | "settings";
+export type SidebarArea = "inbox" | "projects" | "settings";
 
 export const areaOf = (pathname: string): SidebarArea => {
-  if (/^\/projects\/[^/]+\/features(?:\/|$)/.test(pathname)) return "feature-map";
   if (pathname.startsWith("/projects")) return "projects";
-  if (pathname.startsWith("/skills")) return "skills";
-  if (pathname.startsWith("/settings")) return "settings";
+  if (pathname.startsWith("/settings") || pathname.startsWith("/skills")) return "settings";
   return "inbox";
 };
 
@@ -290,10 +286,6 @@ function ExpandedSidebar({
   openChangeId,
 }: SidebarParts) {
   const host = useServerHost();
-  const featureMapEnabled = showFeatureMap.use();
-  const featureMap = inbox.status === "success" ? inbox.view.featureMap : undefined;
-  const featureMapProjectId = featureMap?.defaultProjectId ?? null;
-  const featureCount = featureMap?.totalFeatures ?? 0;
   return (
     <>
       <SidebarHeader className="gap-0 p-0">
@@ -313,41 +305,8 @@ function ExpandedSidebar({
           </Link>
         </div>
         <SidebarMenu aria-label="Pages">
-          {featureMapEnabled ? (
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                isActive={area === "feature-map"}
-                className={navClass}
-                render={
-                  featureMapProjectId ? (
-                    <Link
-                      to="/projects/$projectId/features"
-                      params={{ projectId: featureMapProjectId }}
-                      aria-current={area === "feature-map" ? "page" : undefined}
-                    />
-                  ) : (
-                    <Link
-                      to="/projects"
-                      aria-current={area === "feature-map" ? "page" : undefined}
-                    />
-                  )
-                }
-              >
-                <MapIcon />
-                <span>Feature map</span>
-                {featureCount > 0 ? (
-                  <span className="ml-auto text-meta font-medium text-muted-foreground">
-                    {featureCount}
-                  </span>
-                ) : null}
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          ) : null}
           <NavItem to="projects" icon={<FolderIcon />} active={area === "projects"}>
             Projects
-          </NavItem>
-          <NavItem to="skills" icon={<SparklesIcon />} active={area === "skills"}>
-            Skills
           </NavItem>
         </SidebarMenu>
       </SidebarHeader>
@@ -374,7 +333,7 @@ function ExpandedSidebar({
 
 /**
  * The sidebar folded to its 48px rail (Doop "App sidebar", state=collapsed): the organization's
- * mark, New session, the inbox as a flyout with the count waiting on you, Projects and Skills,
+ * mark, New session, the inbox as a flyout with the count waiting on you, Projects,
  * then one glyph per session the full sidebar lists in its open groups, Settings and you. Each
  * control names itself in a tooltip.
  */
@@ -388,11 +347,9 @@ function SidebarRailNav({
   openChangeId,
 }: SidebarParts) {
   const folds = inboxFolds.use();
-  const featureMapEnabled = showFeatureMap.use();
   const view = inbox.status === "success" ? inbox.view : undefined;
   const sessions = view === undefined ? [] : railRows(view.groups, folds, openId);
   const waiting = view?.groups.waiting.length ?? 0;
-  const featureMapProjectId = view?.featureMap.defaultProjectId ?? null;
   return (
     <TooltipProvider>
       <nav aria-label="Sidebar rail" className="flex min-h-0 flex-1 flex-col items-center">
@@ -411,29 +368,8 @@ function SidebarRailNav({
             openChangeId={openChangeId}
             waiting={waiting}
           />
-          {featureMapEnabled ? (
-            <RailItem
-              label="Feature map"
-              active={area === "feature-map"}
-              render={
-                featureMapProjectId ? (
-                  <Link
-                    to="/projects/$projectId/features"
-                    params={{ projectId: featureMapProjectId }}
-                  />
-                ) : (
-                  <Link to="/projects" />
-                )
-              }
-            >
-              <MapIcon />
-            </RailItem>
-          ) : null}
           <RailItem label="Projects" active={area === "projects"} render={<Link to="/projects" />}>
             <FolderIcon />
-          </RailItem>
-          <RailItem label="Skills" active={area === "skills"} render={<Link to="/skills" />}>
-            <SparklesIcon />
           </RailItem>
         </SidebarMenu>
         <span aria-hidden className="my-3.5 h-px w-4 shrink-0 bg-sidebar-border" />
@@ -717,7 +653,7 @@ function NavItem({
   active,
   children,
 }: {
-  readonly to: "projects" | "skills" | "settings";
+  readonly to: "projects" | "settings";
   readonly icon: ReactNode;
   readonly active: boolean;
   readonly children: string;
