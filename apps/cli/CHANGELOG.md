@@ -1,5 +1,76 @@
 # @sealant/mend
 
+## 0.39.0
+
+### Minor Changes
+
+- d19b956: `mend connect claude` now runs `claude setup-token`. You sign in to Claude in the
+  browser, and Mend sends the token Claude prints without showing it on screen. The token lasts a
+  year and is never refreshed, so it can't race the Claude login on your machine, which stays as it
+  is. When you sign in on another machine, paste the code the page shows and press Enter.
+  `mend connect claude --json` does the same and emits the sign-in link as its `authorize` event.
+  `claude setup-token | mend connect claude --from-stdin` sends only the token from what Claude
+  printed, and `--use-my-login` still sends this machine's own login.
+- 2c5c6e0: pi and opencode each run on a ChatGPT login of their own instead of a copy of your Codex
+  login. `mend connect pi` and `mend connect opencode` run the tool's own device-code sign-in in a
+  throwaway directory and send only the ChatGPT entry of the `auth.json` it writes, so your own pi
+  and opencode logins stay as they are and Codex is never signed out by them. `--use-my-login`,
+  `--from-stdin`, `--remove` and `--json` work as for the other providers, and `mend accounts` and
+  Settings → Agent logins and Git list both. pi and opencode sessions still start without one, on an
+  API key or a sign-in inside the session.
+
+  Your pi setup now goes with `mend connect pi --profile`. `--dir` and `--dry-run` still mean the
+  profile, but `mend connect pi --remove` now disconnects pi's login: remove the profile with
+  `mend connect pi --profile --remove`.
+
+- a9c279c: Add organization-level Jira Cloud integration (mirroring Linear): connect a Jira site,
+  email, and sealed API token in Organization → Integrations to automatically deliver the `jira` MCP
+  server (`https://mcp.atlassian.com/v2/mcp`, with `mcp.atlassian.com` egress allowlisted) into
+  Claude, Codex, and pi sessions, map each project to a Jira project/space and optional Epic in
+  Project settings → General, browse and attach live Jira issues or start changes from them on the
+  Feature Map, and deepen Feature Map discovery to interview Linear
+  Initiatives/Projects/Cycles/Issues and Jira Spaces/Epics/Components/Issues in Phase 0. Also fixes
+  the Agent selector in Generate feature map to use a full-width Sheet Select dropdown.
+- dfafecd: Add native organization-level Linear integration: connect a Linear API key in
+  Organization → Integrations, map a Linear team and optional Linear project per Mend project in
+  Project → General, enrich Feature Map issues with live Linear titles and states, attach Linear
+  issues to features, and start new changes pre-filled from Linear tickets.
+- 30a612f: Automatically deliver the organization's connected Linear API key as the `linear` MCP
+  server (`https://mcp.linear.app/mcp`) in Claude, Codex, and pi sessions (and allow
+  `mcp.linear.app` in Restricted workspaces), and add a Linear-aware full Feature Map rebuild flow
+  that feeds live Linear projects and issues into discovery, allows area realignment, and attaches
+  matching Linear issues directly to discovered and updated features.
+- 727dcf3: Add distributed compute ("Your Own Mend Cloud"): explicit Personal vs. Team scope when
+  pairing machines (no default), live free-resource telemetry and `mend node drain`/`undrain` in the
+  node daemon, free-resource Mend Cloud scheduling with 45-second placement reservations, and strict
+  Local (this computer only) vs. Mend cloud selection in Settings and the composer.
+- 8b78617: Redesign `mend server setup` into a 6-step guided installer with pre-checked extras (T3
+  Code, Workspace SSH, and Live previews), outbound public IP detection, a live DNS check loop,
+  masked admin password creation with Better Auth `Origin` header support, automatic Caddy on-demand
+  HTTPS for live previews gated by `/__mend/tls-ask`, and a TLA+ formal model in
+  `docs/formal/server-setup/`.
+- c81edb5: Unify Feature Map discovery and code architecture mapping into one **Generate feature
+  map** flow backed by structured Mend MCP tools (`feature_map_save`,
+  `feature_map_set_architecture`, `feature_map_finish`). Features, user flows, state machines,
+  database schemas, and Linear issue links now stream live onto the Feature Map canvas with
+  one-click Undo and no raw JSON chat walls or separate per-feature scans.
+
+### Patch Changes
+
+- bd384dc: Add a Branch selector to Generate feature map, rewrite the discovery prompt to interview
+  every app/route/router/worker without an arbitrary 10–30 feature cap (with user-POV verification
+  recipes and a coverage self-audit), preserve architecture progress across batched saves, simplify
+  `feature_map_*` MCP wire schemas with `readOnlyHint: true`, and fix the `mend mcp` stdio bridge's
+  `MCP-Protocol-Version` forwarding on MCP `2026-07-28` `server/discover` probes so Codex 0.177.4+
+  registers all Mend MCP tools natively.
+- 58e3233: Add a "Run sessions on my hardware by default" toggle in Settings → Compute
+  (`kind: "local"`), picking your best online paired computer automatically without spilling over to
+  the cloud server unless you explicitly enable fallback or choose Server (cloud) in the composer.
+- 50c6fd8: Let `mend server setup` complete a fresh custom-domain HTTPS install in one pass by
+  creating the first operator account on localhost before opening ports 80 and 443 and printing a
+  one-time HTTPS password-setup link, show every DNS A record needed for Mend, T3 Code, and live
+  previews, and default SSH sessions to remote access with an `ssh -L` hint when loopback is chosen.
+
 ## 0.38.0
 
 ### Minor Changes
