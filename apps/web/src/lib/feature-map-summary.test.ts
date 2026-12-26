@@ -1,3 +1,4 @@
+import { ProjectId } from "@mend/domain";
 import { describe, expect, it } from "vitest";
 
 import { featureMapWords, summariesByProject } from "./feature-map-summary.ts";
@@ -5,7 +6,7 @@ import { featureMapWords, summariesByProject } from "./feature-map-summary.ts";
 const summary = (
   over: Partial<Parameters<typeof featureMapWords>[0] & object> = {},
 ): Parameters<typeof featureMapWords>[0] & object => ({
-  projectId: "p1",
+  projectId: ProjectId.make("p1"),
   projectName: "checkout-api",
   featureCount: 24,
   openBugs: 0,
