@@ -5,7 +5,7 @@ import type {
   AgentRequest as DomainRequest,
   ConversationTurn as DomainTurn,
 } from "@mend/domain/workbench";
-import { parseDuration } from "@mend/domain/workbench";
+import { CONVERSATION_HARNESSES, parseDuration } from "@mend/domain/workbench";
 
 import { needsInput, type CommandResult } from "./command-result.ts";
 import { resolveOnboardingProject } from "./onboarding-command.ts";
@@ -189,6 +189,12 @@ const itemView = (item: AgentItem) => ({
   updatedAt: item.updatedAt,
 });
 
+/** The harnesses a shell starts as a conversation: every protocol harness, and pi. */
+const SHELL_CONVERSATION_HARNESSES: ReadonlySet<string> = new Set([
+  ...CONVERSATION_HARNESSES,
+  "pi",
+]);
+
 export const launchConversation = async (
   boundary: ConversationBoundary,
   harness: string,
@@ -201,8 +207,11 @@ export const launchConversation = async (
       "A shell conversation launch requires --conversation and --detach.",
       `Run mend ${harness} --detach --conversation --json "<prompt>".`,
     );
-  if (!["claude", "codex", "pi"].includes(harness))
-    return usage("This harness has no conversation mode.", "Choose claude, codex or pi.");
+  if (!SHELL_CONVERSATION_HARNESSES.has(harness))
+    return usage(
+      "This harness has no conversation mode.",
+      "Choose claude, codex, antigravity or pi.",
+    );
   const project = await resolveOnboardingProject(boundary.api, parsed.project);
   if (project === null && parsed.project !== null)
     return {

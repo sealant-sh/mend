@@ -3,8 +3,10 @@ import {
   beginDiscovery,
   githubFileUrl,
   restorePreviousFeatureMap,
+  FEATURE_MAP_HARNESSES,
   type DiscoveryJiraContext,
   type DiscoveryLinearContext,
+  type FeatureMapHarness,
   type FeatureMap,
   type FeatureMapSnapshot,
   type JiraProjectMapping,
@@ -34,7 +36,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { Overlay } from "#/components/projects/overlay";
 import { startSessionNow, type ProjectDetailDto } from "#/lib/api";
-import { agentLogin } from "#/lib/new-session";
+import { agentLogin, agentOf } from "#/lib/new-session";
 import { sessionLink } from "#/lib/session-sheet";
 import { useTRPC } from "#/lib/trpc";
 
@@ -87,7 +89,7 @@ export function Discovery({
   );
   const [includeLinear, setIncludeLinear] = useState(Boolean(linearMapping));
   const [includeJira, setIncludeJira] = useState(Boolean(jiraMapping));
-  const [agent, choose] = useState<"codex" | "claude">("codex");
+  const [agent, choose] = useState<FeatureMapHarness>("codex");
   const [branchInput, setBranchInput] = useState(project.defaultBranch);
   const branchesQuery = useQuery({
     ...trpc.projects.branches.queryOptions({ id: project.id }),
@@ -114,7 +116,9 @@ export function Discovery({
         trpc.platform.sealantIdentity.queryOptions(undefined, { retry: false }),
       );
       if (agentLogin(identity.accounts, request.harness) !== "ready") {
-        throw new Error(`Connect ${request.harness} in Settings → Agent logins before generating.`);
+        throw new Error(
+          `Connect ${agentOf(request.harness).label} in Settings → Agent logins before generating.`,
+        );
       }
       let linear: DiscoveryLinearContext | null = null;
       if (includeLinear && linearMapping) {
@@ -419,14 +423,20 @@ export function Discovery({
           <Select
             value={agent}
             disabled={busy}
-            onValueChange={(value) => choose(value === "claude" ? "claude" : "codex")}
+            onValueChange={(value) => {
+              const harness = FEATURE_MAP_HARNESSES.find((each) => each === value);
+              if (harness !== undefined) choose(harness);
+            }}
           >
             <SelectTrigger id="discovery-agent" className="h-9 w-full">
-              <SelectValue>{agent === "claude" ? "Claude" : "Codex"}</SelectValue>
+              <SelectValue>{agentOf(agent).label}</SelectValue>
             </SelectTrigger>
             <SelectContent align="start" alignItemWithTrigger={false}>
-              <SelectItem value="codex">Codex</SelectItem>
-              <SelectItem value="claude">Claude</SelectItem>
+              {FEATURE_MAP_HARNESSES.map((harness) => (
+                <SelectItem key={harness} value={harness}>
+                  {agentOf(harness).label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>

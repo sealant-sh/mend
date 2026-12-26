@@ -89,28 +89,49 @@ const OPENCODE_MCP_LAUNCH =
   `{ echo "mend: OpenCode's inline config could not be read; not starting OpenCode" >&2; exit 1; }; ` +
   `export OPENCODE_CONFIG_CONTENT="$config"; exec "$@"`;
 
+/**
+ * The key in Antigravity's `mcp_config.json` naming the person's servers Mend put there, so the
+ * next launch takes out the ones removed since, or withheld from it. agy keeps keys it does not
+ * know (agy 1.6.3).
+ */
+export const ANTIGRAVITY_MEND_DELIVERED_KEY = "mendDelivered";
+
 // Antigravity reads global MCP servers from `~/.gemini/config/mcp_config.json` (which sealantd
-// leaves out of captures). Merge the `mend` entry into that file before exec, preserving any
-// user-configured servers and refusing to overwrite an unreadable or malformed file.
+// leaves out of captures), and `agy acp` starts them at `session/new` with its own environment
+// (agy 1.6.3). Before exec, merge in the `mend` entry and the person's servers from the file `$1`
+// names (none when empty), take out the ones an earlier launch delivered, and keep every server
+// the person configured. A person's Mend server wins a name, as the explicit and newer source. A
+// file that cannot be read is left alone, and the agent starts without either.
 const ANTIGRAVITY_MCP_PROGRAM = `
 const fs=require("fs"),os=require("os"),path=require("path");
 const file=path.join(os.homedir(),".gemini","config","mcp_config.json");
+const isObject=(value)=>value!==null&&typeof value==="object"&&!Array.isArray(value);
+const MEND=${JSON.stringify(MEND_MCP_SERVER)},KEY=${JSON.stringify(ANTIGRAVITY_MEND_DELIVERED_KEY)};
 let config={};
 try{
-  const raw=fs.readFileSync(file,"utf8");
-  const parsed=JSON.parse(raw);
-  if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))process.exit(0);
+  const parsed=JSON.parse(fs.readFileSync(file,"utf8"));
+  if(!isObject(parsed))process.exit(0);
   config=parsed;
 }catch(e){if(e.code!=="ENOENT")process.exit(0);}
-const servers=config.mcpServers&&typeof config.mcpServers==="object"&&!Array.isArray(config.mcpServers)?config.mcpServers:{};
-const next={...config,mcpServers:{...servers,${JSON.stringify(MEND_MCP_SERVER)}:{command:${JSON.stringify(MEND_HELPER_PATH)},args:["mcp"]}}};
+const servers=isObject(config.mcpServers)?{...config.mcpServers}:{};
+for(const name of Array.isArray(config[KEY])?config[KEY]:[])if(typeof name==="string"&&name!==MEND)delete servers[name];
+let personal={};
+if(process.argv[1]){
+  try{const own=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(isObject(own)&&isObject(own.mcpServers))personal=own.mcpServers;}catch(e){}
+}
+const delivered=Object.keys(personal).filter((name)=>name!==MEND);
+for(const name of delivered)servers[name]=personal[name];
+servers[MEND]={command:${JSON.stringify(MEND_HELPER_PATH)},args:["mcp"]};
+const next={...config,mcpServers:servers};
+delete next[KEY];
+if(delivered.length>0)next[KEY]=delivered;
 fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
 const tmp=file+".mend-"+process.pid;
 fs.writeFileSync(tmp,JSON.stringify(next,null,2)+"\\n",{mode:0o600});
 fs.renameSync(tmp,file);
 `;
 
-const ANTIGRAVITY_MCP_LAUNCH = `node -e '${ANTIGRAVITY_MCP_PROGRAM}' 2>/dev/null || true; exec "$@"`;
+const ANTIGRAVITY_MCP_LAUNCH = `node -e '${ANTIGRAVITY_MCP_PROGRAM}' "$1" 2>/dev/null || true; shift; exec "$@"`;
 
 /** Each group is added whole unless the command line already has it. */
 const mendMcpGroups = (harness: string): ReadonlyArray<ReadonlyArray<string>> =>
@@ -144,7 +165,14 @@ export const withMendMcp = (
     const [head, ...rest] = command;
     if (head === undefined) return command;
     if (head === "opencode") return ["sh", "-c", OPENCODE_MCP_LAUNCH, "mend-opencode", ...command];
-    if (head === "agy") return ["sh", "-c", ANTIGRAVITY_MCP_LAUNCH, "mend-antigravity", ...command];
+    if (head === "agy") {
+      // The person's servers ride as a path to their file, never as values (`planPersonalMcp`).
+      const own =
+        personal._tag === "Delivered" && personal.harness === "antigravity"
+          ? (personal.flags[0] ?? "")
+          : "";
+      return ["sh", "-c", ANTIGRAVITY_MCP_LAUNCH, "mend-antigravity", own, ...command];
+    }
     const personalGroups =
       personal._tag === "Delivered" && personal.harness === head && personal.flags.length > 0
         ? [personal.flags]

@@ -18,15 +18,16 @@ land like any other change.
 
 ## Start a setup session
 
-- **Web:** after adoption, choose a connected Claude or Codex login and press **Set up this
-  project**. Later, use **Set up this project** beside **Open a shell** or in the project menu.
-- **CLI:** run `mend setup-session [claude|codex]` in an adopted checkout. With no agent, it uses
-  Codex. Add `--note "Focus on browser sign-in"` for your own instructions, or `--project <name>`
-  from elsewhere. It starts a terminal session and attaches it. `mend adopt` asks on a terminal:
+- **Web:** after adoption, choose a connected Claude, Codex or Antigravity login and press **Set up
+  this project**. Later, use **Set up this project** beside **Open a shell** or in the project menu.
+- **CLI:** run `mend setup-session [claude|codex|antigravity]` in an adopted checkout (`agy` works
+  for `antigravity`). With no agent, it uses Codex. Add `--note "Focus on browser sign-in"` for your
+  own instructions, or `--project <name>` from elsewhere. It starts a terminal session and attaches
+  it. `mend adopt` asks on a terminal:
   `Set up this project with codex? It uses your own codex login. [y/N]`. Only `y` or `yes` starts
   one. Scripts are never asked, and implicit adoption by `mend claude` or `mend codex` never asks.
-- **Phone:** after adoption, choose Claude or Codex, then **Set up this project**. The same action
-  stays on the project screen. The session opens in conversation mode.
+- **Phone:** after adoption, choose Claude, Codex or Antigravity, then **Set up this project**. The
+  same action stays on the project screen. The session opens in conversation mode.
 - **VS Code:** after **Adopt a repository** or **Adopt this repository**, choose **Set up this
   project**, then your agent. Later, run **Mend: Set up this project** from the command palette.
 
@@ -59,12 +60,12 @@ running.
 In the web app, open **Projects**, choose the project and select **Feature map**. Anyone who can see
 the project can read the map. Project managers can edit it.
 
-**Discover features** works even if you have never run setup. In the web or mobile app, choose Codex
-or Claude and select **Start discovery**. This uses your agent login and starts an ordinary session
-in a new worktree from the project's default branch with automatic landing off. Mend asks the agent
-to inspect tracked code without editing it. The prompt includes the existing feature names, short
-descriptions, source files, prerequisites and dismissed names. You can follow the session or return
-to **Review discovery** later.
+**Discover features** works even if you have never run setup. In the web or mobile app, choose
+Codex, Claude Code or Antigravity and select **Start discovery**. This uses your agent login and
+starts an ordinary session in a new worktree from the project's default branch with automatic
+landing off. Mend asks the agent to inspect tracked code without editing it. The prompt includes the
+existing feature names, short descriptions, source files, prerequisites and dismissed names. You can
+follow the session or return to **Review discovery** later.
 
 A **Link** suggestion explains why one feature requires another and cites the files behind it. For
 GitHub projects, open a file to read the code at the commit the agent inspected. Select both
@@ -140,13 +141,14 @@ and lets you link an existing worktree. The live check section shows the selecte
 available captures. A newer checkpoint makes an earlier capture stale. A capture records what was
 observed and cannot establish that every scenario passed. Use **Review result** to record coverage
 and confirm each reproduction independently. An opted-in bug closes only when its reproduction is
-checked on a passing review. A feature check starts in a separate worktree from the release ref or
-the default branch. A change check uses that change’s worktree. Opening a live preview leaves the
-check alone. If a service is missing, choose **Configure preview** and enter its name, HTTP port and
-optional start command. Mend continues the requested action when the service is reachable. A check
-can also run without a browser preview. A change to the project environment, workspace image,
-install settings or the tested bug report makes a previous result stale. Mend keeps that result and
-its original date in history.
+checked on a passing review. A live check runs on the first agent you have a working login for:
+Codex, then Claude Code, then Antigravity. Mend names it before the check starts. A feature check
+starts in a separate worktree from the release ref or the default branch. A change check uses that
+change’s worktree. Opening a live preview leaves the check alone. If a service is missing, choose
+**Configure preview** and enter its name, HTTP port and optional start command. Mend continues the
+requested action when the service is reachable. A check can also run without a browser preview. A
+change to the project environment, workspace image, install settings or the tested bug report makes
+a previous result stale. Mend keeps that result and its original date in history.
 
 An entry in `.mend/features.md` might say:
 

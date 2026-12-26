@@ -190,6 +190,43 @@ describe("planPersonalMcp for Codex", () => {
   });
 });
 
+describe("planPersonalMcp for Antigravity", () => {
+  it("names one file holding every server as agy writes it, values included", () => {
+    const plan = planPersonalMcp({
+      harness: "antigravity",
+      dir: DIR,
+      servers: [
+        server("figma", http("https://mcp.figma.com/mcp"), { Authorization: "Bearer f" }),
+        server("local", stdio("npx", ["-y", "demo"]), { TOKEN: "t" }),
+        server("open", http("https://open.example.com/mcp")),
+      ],
+    });
+    expect(plan.flags).toEqual([`${DIR}/antigravity.json`]);
+    expect(plan.skipped).toEqual([]);
+    expect(plan.files.map((file) => file.path)).toEqual([`${DIR}/antigravity.json`]);
+    expect(JSON.parse(plan.files[0]?.content ?? "")).toEqual({
+      mcpServers: {
+        figma: {
+          serverUrl: "https://mcp.figma.com/mcp",
+          headers: { Authorization: "Bearer f" },
+        },
+        local: { command: "npx", args: ["-y", "demo"], env: { TOKEN: "t" } },
+        open: { serverUrl: "https://open.example.com/mcp" },
+      },
+    });
+  });
+
+  it("skips an SSE server, which agy cannot reach, and plans nothing when none is left", () => {
+    expect(
+      planPersonalMcp({
+        harness: "antigravity",
+        dir: DIR,
+        servers: [server("slack", sse("https://slack.example.com/sse"))],
+      }),
+    ).toEqual({ flags: [], files: [], skipped: [{ name: "slack", why: "SSE" }] });
+  });
+});
+
 describe("planPersonalMcp", () => {
   it("never puts a secret value on argv, for any harness or transport", () => {
     let seed = 7;
@@ -217,9 +254,9 @@ describe("planPersonalMcp", () => {
             : sse(`https://s${index}.example.com/sse`);
       return server(`s${index}`, transport, secrets);
     });
-    for (const harness of ["claude", "codex", "pi", "opencode"]) {
+    for (const harness of ["claude", "codex", "pi", "opencode", "antigravity"]) {
       const plan = planPersonalMcp({ harness, dir: DIR, servers });
-      const argv = withMendMcp([harness], {
+      const argv = withMendMcp([harness === "antigravity" ? "agy" : harness], {
         _tag: "Delivered",
         harness,
         flags: plan.flags,

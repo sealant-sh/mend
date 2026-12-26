@@ -103,18 +103,21 @@ export function Options<T extends string>({
   values,
   value,
   change,
+  labelOf = (v) => v,
 }: {
   label: string;
   values: readonly T[];
   value: T;
   change: (s: T) => void;
+  /** What a value says; the value itself unless given. */
+  labelOf?: (v: T) => string;
 }) {
   return (
     <View style={{ gap: 6 }}>
       <UiText weight="medium">{label}</UiText>
       <Actions>
         {values.map((v) => (
-          <Choice key={v} label={v} selected={value === v} toggle={() => change(v)} />
+          <Choice key={v} label={labelOf(v)} selected={value === v} toggle={() => change(v)} />
         ))}
       </Actions>
     </View>

@@ -11,6 +11,13 @@ const text = Schema.String.check(Schema.isMaxLength(24000));
 const id = Schema.String.check(Schema.isUUID());
 const ids = Schema.Array(id);
 const timestamp = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+/**
+ * The agents a feature map starts sessions on: each runs as a conversation with Mend's MCP tools
+ * (`feature_map_save`, the proof tools). Codex first, the default where one is picked for you.
+ */
+export const FEATURE_MAP_HARNESSES = ["codex", "claude", "antigravity"] as const;
+export const FeatureMapHarness = Schema.Literals(FEATURE_MAP_HARNESSES);
+export type FeatureMapHarness = typeof FeatureMapHarness.Type;
 const FileRef = Schema.Struct({
   id,
   name,
@@ -31,7 +38,7 @@ const files = Schema.optionalKey(Schema.Array(FileRef).check(Schema.isMaxLength(
 const Assignment = Schema.Struct({
   id,
   name,
-  harness: Schema.Literals(["codex", "claude"]),
+  harness: FeatureMapHarness,
   model: Schema.String,
   prompt: text,
 });
@@ -188,7 +195,7 @@ export const ArchitectureScan = Schema.Struct({
   key: id,
   owner: name,
   branch: name,
-  harness: Schema.Literals(["codex", "claude"]),
+  harness: FeatureMapHarness,
   session: Schema.NullOr(id),
 });
 export type ArchitectureScan = typeof ArchitectureScan.Type;
@@ -312,7 +319,7 @@ const FeatureMapData = Schema.Struct({
         key: id,
         owner: name,
         branch: name,
-        harness: Schema.Literals(["codex", "claude"]),
+        harness: FeatureMapHarness,
         session: Schema.NullOr(id),
         mode: Schema.optionalKey(Schema.Literals(["replace", "update"])),
         phase: Schema.optionalKey(Schema.Literals(["mapping", "architecture"])),

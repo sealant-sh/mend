@@ -43,6 +43,53 @@ const reply = (...changes: unknown[]) => JSON.stringify({ changes });
 
 const open = (href: string) => featureHref("git@github.com:team/orders.git", "dev", href);
 
+describe("the agents a feature map runs on", () => {
+  it("keeps Antigravity as the discovery, architecture scan and workflow agent, and nothing unknown", () => {
+    const feature = {
+      id: uid(),
+      name: "Checkout",
+      description: "",
+      area: null,
+      requires: [],
+      release: "",
+      source: null,
+      updatedAt: 1,
+      preset: "Single session",
+      architectureScan: {
+        key: uid(),
+        owner: "alex",
+        branch: "main",
+        harness: "antigravity",
+        session: null,
+      },
+      workflow: [
+        {
+          id: uid(),
+          name: "Session",
+          sessions: [
+            {
+              id: uid(),
+              name: "Session",
+              harness: "antigravity",
+              model: "gemini-4-neon",
+              prompt: "",
+            },
+          ],
+        },
+      ],
+    };
+    const map = {
+      ...emptyFeatureMap,
+      discovery: { ...scan, harness: "antigravity" },
+      features: [feature],
+    };
+    expect(Schema.is(FeatureMap)(map)).toBe(true);
+    expect(Schema.is(FeatureMap)({ ...map, discovery: { ...scan, harness: "opencode" } })).toBe(
+      false,
+    );
+  });
+});
+
 describe("feature discovery", () => {
   it("only adds explicitly reviewed, supported links and never creates missing features or cycles", () => {
     const link = {

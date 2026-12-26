@@ -92,7 +92,7 @@ GitHub's last observed state. `--check --json` only discovers an existing pull r
 ## Setup sessions
 
 ```sh
-mend setup-session [claude|codex] [--note <text>] [--project <p>]
+mend setup-session [claude|codex|antigravity] [--note <text>] [--project <p>]
 ```
 
 Studies the adopted repository and proposes `.mend/` files in a new worktree, using your own agent

@@ -77,10 +77,13 @@ export interface MentionVocabulary {
 
 /**
  * The harnesses that run in protocol mode, the one mode Slack starts, with their catalogued
- * models. Claude also takes the family aliases its CLI accepts.
+ * models. Claude also takes the family aliases its CLI accepts. Antigravity's Claude and GPT
+ * models are left out of `with <model>`, which would otherwise move a request that names
+ * `claude-opus-5-5` onto Antigravity without saying so; `harness=antigravity model=…` still
+ * reaches them.
  */
 export const DEFAULT_MENTION_VOCABULARY: MentionVocabulary = {
-  harnesses: ["claude", "codex"],
+  harnesses: ["claude", "codex", "antigravity"],
   models: {
     claude: [
       ...new Set([
@@ -91,6 +94,9 @@ export const DEFAULT_MENTION_VOCABULARY: MentionVocabulary = {
       ]),
     ],
     codex: (HARNESS_MODEL_SEED.codex ?? []).map((model) => model.id),
+    antigravity: (HARNESS_MODEL_SEED.antigravity ?? [])
+      .map((model) => model.id)
+      .filter((id) => !/^(?:claude|gpt)-/.test(id)),
   },
   projects: [],
 };

@@ -190,22 +190,22 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
     `adopt-project.feature-architecture`, the remaining `adopt-project.*` except
     `adopt-project.new-web-project-page`, `settings.new-web-*` but `settings.new-web-agent-logins`,
     `organization.new-web-*` but group 12's four, `sign-in.new-web-*` but the two that run a real
-    `mend login`, `attach-resume.antigravity-mode-switch`, `session-page.new-web-shared-workspace`,
-    `session-page.new-web-preview`, `session-page.new-web-server-preview`,
-    `session-page.new-web-checkpoint-lines`, `session-stop.*`, `start-session.new-web-code-colours`,
-    the `review-change.new-web-*` reads but the second look, `land-change.new-web-land`,
-    `skills.new-web-*`, `search.new-web-search`, `agent-memory.new-web-only-you`, the
-    `project-settings.new-web-*`, `workspace-images.new-web-project` and
-    `references-folders.new-web-project` flows, the other `now-and-sessions.new-web-*`,
-    `worktrees.new-web-*` and `resources.new-web-resources`, and the two handoff flows
-    `handoff.t3-import` and `worktrees.refresh-handoffs` (lane B's copy is thrown away, so the 26
-    histories t3-import imports and the worktree names both take never reach lane A's saved data; in
-    no group until 13 Dec, SLNT-1718); then yours, `sign-in.new-web-setup-revisit` and
-    `sign-in.new-web-authorize-account` (SKILL.md, step 5), after every flow that counts the
-    organization's members: `setup-revisit` leaves the person it joins a member of Default (a trial
-    on 22 Nov then read `Default · 3 members`); then `settings.new-web-agent-logins`, which replaces
-    and disconnects the copy's logins on purpose, so nothing after it needs one; then
-    `doctor.bundle-web` last.
+    `mend login`, `attach-resume.antigravity-mode-switch`, `start-session.antigravity-llm-features`,
+    `session-page.new-web-shared-workspace`, `session-page.new-web-preview`,
+    `session-page.new-web-server-preview`, `session-page.new-web-checkpoint-lines`,
+    `session-stop.*`, `start-session.new-web-code-colours`, the `review-change.new-web-*` reads but
+    the second look, `land-change.new-web-land`, `skills.new-web-*`, `search.new-web-search`,
+    `agent-memory.new-web-only-you`, the `project-settings.new-web-*`,
+    `workspace-images.new-web-project` and `references-folders.new-web-project` flows, the other
+    `now-and-sessions.new-web-*`, `worktrees.new-web-*` and `resources.new-web-resources`, and the
+    two handoff flows `handoff.t3-import` and `worktrees.refresh-handoffs` (lane B's copy is thrown
+    away, so the 26 histories t3-import imports and the worktree names both take never reach lane
+    A's saved data; in no group until 13 Dec, SLNT-1718); then yours,
+    `sign-in.new-web-setup-revisit` and `sign-in.new-web-authorize-account` (SKILL.md, step 5),
+    after every flow that counts the organization's members: `setup-revisit` leaves the person it
+    joins a member of Default (a trial on 22 Nov then read `Default · 3 members`); then
+    `settings.new-web-agent-logins`, which replaces and disconnects the copy's logins on purpose, so
+    nothing after it needs one; then `doctor.bundle-web` last.
 12. The organization's own pages, with no session, last on their lane and in this order:
     `organization.new-web-create-leave`, `organization.new-web-general`,
     `organization.new-web-members`, `organization.new-web-operator-create`, then
@@ -338,16 +338,16 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Map:** Projects → Feature map → Generate feature map
 - **Needs:** web, a disposable project with source code, a connected Codex login
 - **Do:** Click **Generate feature map** without a setup file (verify there is no competing **Review
-  suggestions** toolbar button, and the dialog lets you pick a **Branch** and **Agent**). Launch the
-  scan and confirm the launch dialog closes immediately and a non-blocking progress strip appears
-  above the canvas (no "open session" modal). Wait for the session to stream features and code
-  architecture live onto the canvas via Mend's `feature_map_save`, `feature_map_set_architecture`,
-  and `feature_map_finish` MCP tools. Open a generated feature to confirm its code evidence and
-  architecture tabs (User flows, State machine, Database schema as applicable). Confirm the
-  session's final chat reply is a concise plain-English summary with no raw JSON dump. Test **Undo**
-  on the post-generation banner when a previous map existed, or edit a feature name, then start an
-  **Update from recent changes** run and confirm the new session's opening message names the
-  previous commit. Cancel and stop the scan sessions.
+  suggestions** toolbar button, and the dialog lets you pick a **Branch** and an **Agent**: Codex,
+  Claude Code or Antigravity). Launch the scan and confirm the launch dialog closes immediately and
+  a non-blocking progress strip appears above the canvas (no "open session" modal). Wait for the
+  session to stream features and code architecture live onto the canvas via Mend's
+  `feature_map_save`, `feature_map_set_architecture`, and `feature_map_finish` MCP tools. Open a
+  generated feature to confirm its code evidence and architecture tabs (User flows, State machine,
+  Database schema as applicable). Confirm the session's final chat reply is a concise plain-English
+  summary with no raw JSON dump. Test **Undo** on the post-generation banner when a previous map
+  existed, or edit a feature name, then start an **Update from recent changes** run and confirm the
+  new session's opening message names the previous commit. Cancel and stop the scan sessions.
 - **See:** One **Generate feature map** button, live canvas updates with architecture badges, clean
   summary reply (no raw JSON wall), working **Undo**, and incremental update naming the previous
   commit. Neither session edits repo files or lands.
@@ -1670,6 +1670,30 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Mode:** `agent`
 - **Box-only:** `boat`, `real-agent-turn`
 - **Areas:** `packages/agent-protocol/src/antigravity.ts`, `apps/t3-gateway/src/server-config.ts`
+
+### start-session.antigravity-llm-features
+
+- **Map:** start-session.md `start-antigravity-conversation`; Projects → Feature map → Generate
+  feature map; Settings → MCP servers
+- **Needs:** real turn (antigravity); web; the owner's Antigravity login; `<arch>`
+- **Do:** In Settings → MCP servers, add an HTTP server `agy-check` at `https://example.com/mcp`
+  with a header `X-Check: <scratch name>`. On `<arch>`'s Feature map, open **Generate feature map**
+  and read the **Agent** menu, then pick **Antigravity** and generate. Open the session from the
+  progress strip and wait for it to finish. Open **Set up this project** on `<arch>` and read its
+  agents (cancel it). On a feature, open **Edit workflow** and read a session's **Agent** menu
+  (cancel). Remove `agy-check` when done.
+- **See:** the Agent menus offer Codex, Claude Code and Antigravity, and the setup dialog offers
+  Antigravity when its login is connected; the generation session runs `antigravity` in conversation
+  mode, its line says `MCP servers · agy-check`, and features stream onto the canvas through
+  `feature_map_save` until `feature_map_finish` ends the strip. No picture or log holds the header's
+  value.
+- **Waiting on:** SLNT-1276 · the box's data holds no Antigravity login, so the session does not
+  start. Until then, run it on a local stack with an Antigravity login connected.
+- **Mode:** `agent`
+- **Box-only:** `real-agent-turn`
+- **Areas:** `apps/web/src/components/feature-map/agent-select.tsx`,
+  `packages/sessions/src/mend-mcp/personal.ts`, `packages/sessions/src/mend-mcp/launch.ts`,
+  `packages/sessions/src/engine/provisioning/personal-mcp.ts`
 
 ### start-session.new-web-steer-taken
 

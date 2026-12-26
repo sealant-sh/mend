@@ -6,6 +6,8 @@ import {
   evidenceLines,
   githubFileUrl,
   reviewDiscovery,
+  FEATURE_MAP_HARNESSES,
+  type FeatureMapHarness,
   type FeatureMapSnapshot,
   type FeatureMap,
 } from "@mend/domain/workbench";
@@ -19,7 +21,7 @@ import { Choice, Options } from "@/components/feature-map/controls";
 import { Panel, PanelRow } from "@/components/panel";
 import { Screen, ScreenHeader } from "@/components/screen";
 import { BodyText } from "@/components/typography";
-import { hasLogin, type MapActions } from "@/data/feature-map";
+import { AGENT_NAMES, hasLogin, type MapActions } from "@/data/feature-map";
 import type { ProjectDetailDto } from "@/data/live";
 import { usePairing } from "@/data/pairing-scope";
 import { uuidV4 } from "@/data/random";
@@ -44,7 +46,7 @@ export function Discovery({
   const { project } = detail;
   const { map } = snapshot;
   const scan = map.discovery;
-  const [agent, choose] = useState<"Codex" | "Claude">("Codex");
+  const [agent, choose] = useState<FeatureMapHarness>("codex");
   const session = detail.sessions.find((s) => s.id === scan?.session);
   const branch = scan?.branch ?? project.defaultBranch;
   const history = useQuery({
@@ -68,12 +70,12 @@ export function Discovery({
       const request = scan ?? {
         key: uuidV4(),
         owner: viewer,
-        harness: agent === "Claude" ? ("claude" as const) : ("codex" as const),
+        harness: agent,
         branch,
         session: null,
       };
       if (!hasLogin(await actions.accounts(), request.harness))
-        throw new Error("Connect " + request.harness + " before starting discovery.");
+        throw new Error("Connect " + AGENT_NAMES[request.harness] + " before starting discovery.");
       await beginDiscovery(snapshot, request, {
         save: actions.save,
         read: actions.read,
@@ -129,9 +131,10 @@ export function Discovery({
           </BodyText>
           <Options
             label="Agent"
-            values={["Codex", "Claude"] as const}
+            values={FEATURE_MAP_HARNESSES}
             value={agent}
             change={choose}
+            labelOf={(harness) => AGENT_NAMES[harness]}
           />
         </>
       ) : !scan.session ? (

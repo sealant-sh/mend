@@ -132,13 +132,19 @@ export function Evidence({
                 label={request ? "Retry live check" : "Run live check"}
                 disabled={actions.busy}
                 onPress={() =>
-                  ask("Run a live check?", "Codex will check " + target + " using your login.", [
-                    { text: "Cancel", style: "cancel" },
-                    {
-                      text: "Run check",
-                      onPress: () => actions.run(() => check.start(actions, current, service[0])),
-                    },
-                  ])
+                  ask(
+                    "Run a live check?",
+                    "Your first connected agent (Codex, Claude Code, then Antigravity) checks " +
+                      target +
+                      " on your login.",
+                    [
+                      { text: "Cancel", style: "cancel" },
+                      {
+                        text: "Run check",
+                        onPress: () => actions.run(() => check.start(actions, current, service[0])),
+                      },
+                    ],
+                  )
                 }
               />
             </>
