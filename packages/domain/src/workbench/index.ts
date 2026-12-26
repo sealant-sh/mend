@@ -64,6 +64,7 @@ export * from "./follow-up-instruction.ts";
 export * from "./harness-launch.ts";
 export * from "./hot-workspace.ts";
 export * from "./landing.ts";
+export * from "./launch-log.ts";
 export * from "./launch-phase.ts";
 export * from "./landing-description.ts";
 export * from "./model-catalog.ts";

@@ -37,6 +37,11 @@ export const leaseWaitWords = (holder: {
   return `${LAUNCH_WAITING_PREFIX} is not answering`;
 };
 export const LAUNCH_BOOTING = "booting";
+/**
+ * A launch on `host-vm` whose microVM has started and not answered yet: sealant has recorded its
+ * runtime instance (`runtimeReported`) while the launch is still not ready.
+ */
+export const LAUNCH_BOOTING_MICROVM = "booting the microVM";
 /** The platform has the launch queued for a worker (sealant's launch phase `queued`, sealant#342). */
 export const LAUNCH_QUEUED = "queued · waiting for a worker";
 /** The platform builds the workspace image (sealant's launch phase `image-build`, sealant#342). */
@@ -56,6 +61,20 @@ export const launchBuildingWords = (
     : `${LAUNCH_BUILDING_PREFIX} · step ${step}/${steps}`;
 };
 /**
+ * After the last build step, before the runtime starts: on `host-vm` sealant turns the built image
+ * into the microVM's disk inside the same build job, so the phase stays `image-build` at step N/N
+ * and the build writes nothing for minutes (2026-12 incident: about 3 minutes after step 24/24).
+ * Mend infers it from that quiet (`launchQuietAfterLastStep`); sealant reports no phase of its own
+ * for it yet.
+ */
+export const LAUNCH_PREPARING_DISK = "preparing the microVM disk";
+/** The same quiet after the last build step, on a runtime that is not `host-vm` (or not known). */
+export const LAUNCH_FINISHING_IMAGE = "finishing the workspace image";
+/** Mend's own dependency install in the new workspace, before the agent starts. */
+export const LAUNCH_INSTALLING = "installing dependencies";
+/** The workspace is ready and set up: the agent's process is being started. */
+export const LAUNCH_STARTING_AGENT = "starting the agent";
+/**
  * No executor yet, a while into the create, on a platform that reports no launch phase (before
  * sealant 0.39.0-next.706): what was observed and what it usually means, never that an image is
  * being built.
@@ -68,6 +87,10 @@ const LAUNCH_BUILDING_IMAGE_LEGACY =
 const LAUNCH_PHASE_PREFIXES = [
   LAUNCH_WAITING_PREFIX,
   LAUNCH_BOOTING,
+  LAUNCH_PREPARING_DISK,
+  LAUNCH_FINISHING_IMAGE,
+  LAUNCH_INSTALLING,
+  LAUNCH_STARTING_AGENT,
   LAUNCH_QUEUED,
   LAUNCH_PREPARING,
   LAUNCH_BUILDING_IMAGE_LEGACY,
@@ -92,14 +115,27 @@ export const withoutLaunchPhase = (summary: string | null): string | null => {
   return phase.at === 0 ? null : summary.slice(0, phase.at);
 };
 
+/**
+ * The finer step of a `booting` launch: the workspace (or its microVM on `host-vm`) is starting,
+ * Mend installs the project's dependencies in it, or the agent's process is being started. One
+ * kind for all of them, so a surface that names only the kind still reads them as booting, as it
+ * did before they had words of their own.
+ */
+export type LaunchBootStage = "workspace" | "microvm" | "installing" | "starting-agent";
+/**
+ * The finer step of a `building` launch: its build steps, or the quiet after the last one while
+ * the image is finished (on `host-vm`, turned into the microVM's disk).
+ */
+export type LaunchBuildStage = "steps" | "finishing-image" | "preparing-disk";
+
 export type LaunchPhase =
   /** The worktree's previous executor has not ended (saving, not answering, not confirmed). */
   | { readonly kind: "waiting-previous"; readonly words: string }
-  | { readonly kind: "booting"; readonly words: string }
+  | { readonly kind: "booting"; readonly words: string; readonly stage: LaunchBootStage }
   /** The platform has the launch queued for a worker. */
   | { readonly kind: "queued"; readonly words: string }
   /** The platform builds the workspace image, with its step when the builder reports one. */
-  | { readonly kind: "building"; readonly words: string }
+  | { readonly kind: "building"; readonly words: string; readonly stage: LaunchBuildStage }
   /** No runtime yet, on a platform that reports no phase: it may be building the image. */
   | { readonly kind: "preparing"; readonly words: string };
 
@@ -108,15 +144,22 @@ export const launchPhaseOf = (summary: string | null): LaunchPhase | null => {
   if (summary === null) return null;
   const phase = phaseWordsOf(summary);
   if (phase === null) return null;
-  if (phase.words.startsWith(LAUNCH_WAITING_PREFIX)) {
-    return { kind: "waiting-previous", words: phase.words };
+  const { words } = phase;
+  if (words.startsWith(LAUNCH_WAITING_PREFIX)) return { kind: "waiting-previous", words };
+  if (words.startsWith(LAUNCH_BOOTING_MICROVM)) return { kind: "booting", words, stage: "microvm" };
+  if (words.startsWith(LAUNCH_BOOTING)) return { kind: "booting", words, stage: "workspace" };
+  if (words.startsWith(LAUNCH_INSTALLING)) return { kind: "booting", words, stage: "installing" };
+  if (words.startsWith(LAUNCH_STARTING_AGENT)) {
+    return { kind: "booting", words, stage: "starting-agent" };
   }
-  if (phase.words.startsWith(LAUNCH_BOOTING)) return { kind: "booting", words: phase.words };
-  if (phase.words.startsWith(LAUNCH_QUEUED)) return { kind: "queued", words: phase.words };
-  if (phase.words === LAUNCH_BUILDING_IMAGE_LEGACY)
-    return { kind: "preparing", words: phase.words };
-  if (phase.words.startsWith(LAUNCH_BUILDING_PREFIX)) {
-    return { kind: "building", words: phase.words };
+  if (words.startsWith(LAUNCH_PREPARING_DISK)) {
+    return { kind: "building", words, stage: "preparing-disk" };
   }
-  return { kind: "preparing", words: phase.words };
+  if (words.startsWith(LAUNCH_FINISHING_IMAGE)) {
+    return { kind: "building", words, stage: "finishing-image" };
+  }
+  if (words.startsWith(LAUNCH_QUEUED)) return { kind: "queued", words };
+  if (words === LAUNCH_BUILDING_IMAGE_LEGACY) return { kind: "preparing", words };
+  if (words.startsWith(LAUNCH_BUILDING_PREFIX)) return { kind: "building", words, stage: "steps" };
+  return { kind: "preparing", words };
 };

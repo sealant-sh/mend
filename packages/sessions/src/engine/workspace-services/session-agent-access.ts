@@ -6,6 +6,7 @@ import {
   DopplerRepo,
   type OrganizationSettingsRepo,
   type SessionLifecycleRepo,
+  type SessionLaunchRecordsRepo,
 } from "@mend/db";
 import { type SessionId, type ProjectId } from "@mend/domain";
 import {
@@ -264,6 +265,7 @@ export class SessionAgentAccess extends Context.Service<
   static readonly layer: Layer.Layer<
     SessionAgentAccess,
     never,
+    | SessionLaunchRecordsRepo
     | DopplerRepo
     | SecretCipher
     | (

@@ -16,6 +16,7 @@ export * from "./sessions.ts";
 export * from "./session-lists.ts";
 export * from "./session-lifecycle.ts";
 export * from "./session-launch-records.ts";
+export * from "./session-launch-log.ts";
 export * from "./session-capture-drains.ts";
 export * from "./session-capture-observations.ts";
 export * from "./session-executor-evidence.ts";

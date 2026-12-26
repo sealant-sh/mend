@@ -23,9 +23,10 @@ import { MendDB } from "../../client.ts";
 import { notifyEvent } from "../../events.ts";
 import { agentSessions } from "../../schema/workbench.ts";
 import { notifyIn } from "./internal.ts";
+import { makeSessionLaunchLog, type SessionLaunchLogShape } from "./session-launch-log.ts";
 
-/** What each launch recorded on its session: the run and workspace, the workspace's TTL, the image, dotfiles, Boat key, mounts, harness, model and mode, and the native ingest cursor. */
-export interface SessionLaunchRecordsRepoShape {
+/** What each launch recorded on its session: the run and workspace, the workspace's TTL, the image, dotfiles, Boat key, mounts, harness, model and mode, the native ingest cursor, and the launch log. */
+export interface SessionLaunchRecordsRepoShape extends SessionLaunchLogShape {
   /** The session's run (null: a workspace held with no agent, which has none) and workspace. */
   readonly setSealantIds: (
     id: SessionId,
@@ -94,7 +95,7 @@ export interface SessionLaunchRecordsRepoShape {
   readonly setExecutorStartedAt: (id: SessionId, at: Date) => Effect.Effect<void>;
 }
 
-/** What each launch recorded on its session: the run and workspace, the workspace's TTL, the image, dotfiles, Boat key, mounts, harness, model and mode, and the native ingest cursor. */
+/** What each launch recorded on its session: the run and workspace, the workspace's TTL, the image, dotfiles, Boat key, mounts, harness, model and mode, the native ingest cursor, and the launch log. */
 export class SessionLaunchRecordsRepo extends Context.Service<
   SessionLaunchRecordsRepo,
   SessionLaunchRecordsRepoShape
@@ -307,6 +308,7 @@ export class SessionLaunchRecordsRepo extends Context.Service<
         .pipe(Effect.orDie);
     });
     return SessionLaunchRecordsRepo.of({
+      ...makeSessionLaunchLog(db),
       setSealantIds,
       recordWorkspaceTtlRenewal,
       recordWorkspaceTtlRenewalFailure,

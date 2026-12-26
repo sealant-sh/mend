@@ -10,6 +10,7 @@ import {
 } from "@mend/api-contracts";
 import {
   WorktreesRepo,
+  SessionLaunchRecordsRepo,
   SessionProcessesRepo,
   ServicesRepo,
   SessionsRepo,
@@ -54,6 +55,18 @@ export const listProcessesHandler = HttpApiBuilder.handler(
       const processes = yield* SessionProcessesRepo;
       yield* (yield* ProjectAccess).session(params.id);
       return yield* processes.listForSession(params.id);
+    }),
+);
+
+/** The session's launch log, under the same rule as reading the session: one it can't see is 404. */
+export const launchLogHandler = HttpApiBuilder.handler(
+  MendApi,
+  "sessions",
+  "launchLog",
+  ({ params }) =>
+    Effect.gen(function* () {
+      yield* (yield* ProjectAccess).session(params.id);
+      return yield* (yield* SessionLaunchRecordsRepo).launchLogOf(params.id);
     }),
 );
 

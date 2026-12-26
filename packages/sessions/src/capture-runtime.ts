@@ -137,6 +137,13 @@ export interface CaptureDrainPolicyShape {
   readonly imageBuildAfter: Duration.Duration;
   /** Between two looks at a create's executor while it gets ready. */
   readonly createPhaseInterval: Duration.Duration;
+  /**
+   * How long an image build may sit at its last step with no new output before the session line
+   * says the image is being finished (on `host-vm`, turned into the microVM's disk). sealant does
+   * that inside the build job and reports no phase for it (2026-12: about 3 minutes after step
+   * 24/24 with nothing new on the line).
+   */
+  readonly lastStepQuietAfter: Duration.Duration;
   /** How long a launch's harness warm-up may run before it is abandoned (`harnessWarmupArgv`). */
   readonly harnessWarmupTimeout: Duration.Duration;
   /**
@@ -165,6 +172,7 @@ const DEFAULT_DRAIN_POLICY: CaptureDrainPolicyShape = {
   leaseWaitInterval: Duration.seconds(5),
   imageBuildAfter: Duration.seconds(20),
   createPhaseInterval: Duration.seconds(5),
+  lastStepQuietAfter: Duration.seconds(15),
   harnessWarmupTimeout: HARNESS_WARMUP_TIMEOUT,
   standbyRetryInterval: Duration.seconds(2),
 };

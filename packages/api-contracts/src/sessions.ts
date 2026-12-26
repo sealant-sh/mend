@@ -12,6 +12,7 @@ import {
   ComputeNodeRuntime,
   ComputePlacementTarget,
   HistoryAdmissionRefusedError,
+  LaunchLogEntry,
   PullRequestState,
   WorktreeGitRefused,
 } from "@mend/domain/workbench";
@@ -1148,6 +1149,15 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
         AgentRequestResolved,
         RemovalInProgress,
       ],
+    }),
+  )
+  .add(
+    // The session's launch log (`LaunchLogEntry`): what Mend saw of its latest launch, step by
+    // step. Only this session's own launch; read under the same rule as the session.
+    HttpApiEndpoint.get("launchLog", "/sessions/:id/launch-log", {
+      params: { id: SessionId },
+      success: Schema.Array(LaunchLogEntry),
+      error: NotFound,
     }),
   )
   .add(

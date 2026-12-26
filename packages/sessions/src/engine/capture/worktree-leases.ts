@@ -4,6 +4,7 @@ import type {
   SessionCaptureDrainsRepo,
   SessionExecutorEvidenceRepo,
   SessionListsRepo,
+  SessionLaunchRecordsRepo,
 } from "@mend/db";
 import {
   SessionExecutorsRepo,
@@ -666,6 +667,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
   static readonly layer: Layer.Layer<
     WorktreeLeases,
     never,
+    | SessionLaunchRecordsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
