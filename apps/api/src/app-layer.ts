@@ -373,6 +373,7 @@ import {
 } from "./routes/node-transport.ts";
 import { PreviewAuthRoutes } from "./routes/preview-auth.ts";
 import { ProcessLogStreamRoutes } from "./routes/process-log-stream.ts";
+import { ServerLogStreamRoutes } from "./routes/server-log-stream.ts";
 import { TerminalProjects, UrlBearers } from "./routes/upgrade-tickets.ts";
 import { WebSocketRoutes } from "./routes/websocket.ts";
 import { ScreenRecorderLayer } from "./screen-recorder.ts";
@@ -816,6 +817,7 @@ const ServerLayer = Layer.unwrap(
         EventsRoutes,
         ConversationStreamRoutes,
         ProcessLogStreamRoutes,
+        ServerLogStreamRoutes,
         WebSocketRoutes,
         NodeTransportRoutes,
         PreviewAuthRoutes,

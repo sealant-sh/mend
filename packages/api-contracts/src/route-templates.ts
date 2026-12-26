@@ -113,6 +113,7 @@ export const MEND_API_ROUTE_TEMPLATES: ReadonlyArray<string> = [
   "/api/nodes/pairings",
   "/api/operator/exposure",
   "/api/operator/gate",
+  "/api/operator/launches",
   "/api/operator/organizations",
   "/api/operator/organizations/:id/invitations",
   "/api/operator/organizations/:id/members",

@@ -1,0 +1,10 @@
+[
+  {
+    "name": "01-session",
+    "run": [
+      "sh",
+      "-c",
+      "mend run --project verify-fixture --name logs-$(date +%s) --detach --json -- sleep 1800 | sed -n 's/.*\"sessionId\": *\"\\([0-9a-f]\\{8\\}\\).*/session \\1/p'"
+    ]
+  }
+]

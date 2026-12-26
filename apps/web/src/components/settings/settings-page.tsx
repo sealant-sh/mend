@@ -38,6 +38,7 @@ const CRUMB_LINK =
 /** Where a part of the breadcrumb goes: the organization's General page, or the project's page. */
 const crumbLink = (crumb: SettingsCrumb, projectId: string | undefined): LinkProps | null => {
   if (crumb.opens === "o-general") return settingsLink("o-general");
+  if (crumb.opens === "s-server") return settingsLink("s-server");
   if (crumb.opens === "project" && projectId !== undefined)
     return { to: "/projects/$projectId", params: { projectId } };
   return null;

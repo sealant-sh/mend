@@ -143,9 +143,22 @@ Mend container is running, it asks `/api/health` and expects the exact pinned ve
 | `No Mend server is configured. Run mend server setup explicitly to install one.`                           | This machine has no installation.                                           |
 
 `mend server logs` prints the last lines of every container in the installation, 1 to 1000 per
-service (default 100). It has no follow mode. The Mend container supervises the Mend API and web
-tier and the pinned Sealant API, worker and SSH gateway, so all of their start-up lines and refusals
-are there.
+service (default 100). The Mend container supervises the Mend API and web tier and the pinned
+Sealant API, worker and SSH gateway, so all of their start-up lines and refusals are there.
+
+To read one of those processes on its own, name it with `--service`: `worker` (Sealant's worker,
+which builds workspace images and boots microVMs), `api` (Mend's API), `sealant-api`, `web`, `ssh`
+(the SSH gateway), `t3` (the T3 Code gateway) or `supervisor`. Add `--follow` (`-f`) to keep
+printing new lines until Ctrl+C:
+
+```sh
+mend server logs --service worker --follow
+```
+
+Mend removes secrets from these lines before it keeps them, and keeps about the last 4 MB of each
+process since the container last started. Operators read the same lines, live, in the web app under
+Settings → Server → Logs, with a filter for the process, the level and words to look for, and the
+workspaces starting now.
 
 A second server command while one runs reports
 `Server is busy: <dir> is locked (<owner>). Wait for the owning command. Never remove a live lock.`

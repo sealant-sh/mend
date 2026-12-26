@@ -309,6 +309,13 @@ else if (args.includes("image")) {
     out(
       `mend ${state.appRunning ? "running" : "exited"}\npostgres ${state.postgresRunning ? "running" : "exited"}${withGarage ? `\ngarage ${state.postgresRunning ? "running" : "exited"}` : ""}${withEdge || state.edgeRunning ? `\nedge ${state.edgeRunning ? "running" : "exited"}` : ""}`,
     );
+} else if (command[0] === "exec" && command.includes("/app/scripts/bundle-logs.mjs")) {
+  // What the bundle kept of a process: one record, and the cursor to read on from.
+  if (!state.appRunning) fail();
+  const service = command[command.indexOf("--service") + 1];
+  if (!command.includes("--cursor"))
+    out(`2026-12-25T10:00:00.000Z ${service} info kept fixture line`);
+  process.stderr.write('mend-log-cursor {"fixture":{"ino":1,"offset":10}}\n');
 } else if (command[0] === "exec" && command.includes("edge")) {
   // `mend server status` asks Caddy's data for the host's certificate: a path when it holds one,
   // else what `ls` says of a glob that matched nothing.

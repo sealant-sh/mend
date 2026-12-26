@@ -26,6 +26,8 @@ export interface ServerProcessOptions {
   readonly stdoutFile?: string;
   /** Show the child's stdout on the terminal instead of capturing it, so long pulls render Docker's own progress. */
   readonly stdout?: "inherit";
+  /** Ends the child's process group when it aborts (Ctrl+C on `mend server logs --follow`). */
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -125,12 +127,17 @@ export const runServerProcess = (
         failure ??= `Process timed out after ${timeoutMs}ms`;
         terminate();
       }, timeoutMs);
+      // Asked to stop: the group ends, and the caller reads that as the end it asked for.
+      const onAbort = (): void => terminate();
+      if (options.signal?.aborted === true) terminate();
+      else options.signal?.addEventListener("abort", onAbort, { once: true });
       // Even spawn errors emit close. Cleanup must not race a still-running Docker command.
       child.once("error", (error) => {
         failure ??= error.message;
       });
       child.once("close", (status) => {
         globalThis.clearTimeout(timer);
+        options.signal?.removeEventListener("abort", onAbort);
         try {
           if (fd !== undefined) fs.fsyncSync(fd);
         } catch {
