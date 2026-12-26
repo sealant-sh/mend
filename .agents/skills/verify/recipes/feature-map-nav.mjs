@@ -200,6 +200,7 @@ export default async ({ page, web, capture, note }) => {
     const projectTabs = page
       .getByRole("navigation", { name: `${mapped.name} project` })
       .filter({ visible: true });
+    await projectTabs.getByRole("link", { name: /^Feature map/ }).first().waitFor();
     const tabNames = (await projectTabs.getByRole("link").allTextContents()).map((t) => t.trim());
     if (tabNames[0] !== "Feature map3")
       throw new Error(`the project's tabs read ${JSON.stringify(tabNames)}`);
