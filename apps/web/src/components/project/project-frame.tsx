@@ -294,7 +294,10 @@ export function ProjectFrame({
             )}
           </h1>
           <OpenShellMenu detail={detail} />
-          <Button onClick={newSession}>New session</Button>
+          {/* On the map, its New… is the view's one primary action. */}
+          <Button variant={onMap && featureMapEnabled ? "outline" : "default"} onClick={newSession}>
+            New session
+          </Button>
           <ProjectMenu detail={detail} actions={actions} />
         </div>
         <TabLine name={project.name} tabs={tabs} className="px-5" />

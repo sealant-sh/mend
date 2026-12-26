@@ -123,7 +123,7 @@ export function SkillsPage() {
         <section
           aria-label="Your skills"
           className={cn(
-            "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto lg:px-8 lg:pt-6 lg:pb-12",
+            "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto max-lg:pt-3 lg:px-8 lg:pt-6 lg:pb-12",
             openId !== undefined && "max-lg:hidden",
           )}
         >
