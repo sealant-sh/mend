@@ -48,6 +48,7 @@ import { AgentTurn, type PagesById } from "./agent-turn";
 import { CheckpointLine } from "./checkpoint-line";
 import { messageInputId, SessionComposer } from "./composer";
 import { ExecutorCalls } from "./executor-calls";
+import { LaunchLog } from "./launch-log";
 import { RequestLine } from "./request-card";
 import { RestoreLine } from "./restore-line";
 import type { SessionFacts } from "./session-facts";
@@ -276,7 +277,8 @@ export function YouMessage({
 /**
  * Where a session's start has got to, under what was sent to it (Doop "Starting failed"): its first
  * message and anything sent since are the server's own turns from the moment Mend took the start
- * (SLNT-1237). A start that failed says so in the banner above as well.
+ * (SLNT-1237). A start that failed says so in the banner above as well. Its build and boot log sits
+ * under it, closed, for a launch that takes long or failed.
  */
 function StartingLine({ facts }: { readonly facts: SessionFacts }) {
   const failed = startFailed(facts);
@@ -292,6 +294,7 @@ function StartingLine({ facts }: { readonly facts: SessionFacts }) {
             label={failed ? `${facts.agent} didn't start` : startingLine(phase)}
           />
         </div>
+        <LaunchLog sessionId={facts.session.id} starting={starting} />
       </ConversationItem>
     </>
   );

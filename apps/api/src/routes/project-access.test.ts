@@ -966,6 +966,7 @@ const CASES: ReadonlyArray<AccessCase> = [
     "sessions.respondAgentRequest",
   ),
   session("project-read", "GET", "/processes")("sessions.listProcesses"),
+  session("project-read", "GET", "/launch-log")("sessions.launchLog"),
   session("steer", "POST", "/shell")("sessions.openShell"),
   child("steer", "process", "POST", "/api/processes", "/stop")("sessions.stopShell"),
   child("steer", "process", "POST", "/api/processes", "/label", { label: "tools" })(
@@ -1553,6 +1554,7 @@ const ADMITTED: Readonly<
   "sessions.listAgentRequests": { status: 500, calls: ["conversation.listRequests"] },
   "sessions.respondAgentRequest": { status: 500, calls: ["engine.respondRequest"] },
   "sessions.listProcesses": { status: 200, calls: [] },
+  "sessions.launchLog": { status: 200, calls: ["sessions.launchLogOf"], body: [] },
   "sessions.openShell": { status: 500, calls: ["engine.openShell"] },
   "sessions.stopShell": { status: 500, calls: ["engine.stopShell"] },
   "sessions.renameShell": { status: 500, calls: ["engine.renameShell"] },

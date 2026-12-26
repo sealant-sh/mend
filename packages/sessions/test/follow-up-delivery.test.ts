@@ -22,6 +22,7 @@ import {
   SessionCaptureDrainsRepo,
   SessionExecutorEvidenceRepo,
   SessionExecutorsRepo,
+  sessionLaunchLogMemory,
 } from "@mend/db";
 import {
   AgentTurnId,
@@ -592,6 +593,7 @@ const testLayer = (world: TestWorld) => {
       listSettledUnclassified: () => Effect.succeed([]),
     }),
     Layer.succeed(SessionLaunchRecordsRepo, {
+      ...sessionLaunchLogMemory(),
       setSealantIds: () => Effect.die("not in test"),
       recordWorkspaceTtlRenewal: () => Effect.die("not in test"),
       recordWorkspaceTtlRenewalFailure: () => Effect.die("not in test"),

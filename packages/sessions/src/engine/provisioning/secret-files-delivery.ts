@@ -13,6 +13,7 @@ import {
   type SessionExecutorsRepo,
   type SessionListsRepo,
   type SessionLifecycleRepo,
+  type SessionLaunchRecordsRepo,
 } from "@mend/db";
 import {
   type Session,
@@ -408,6 +409,7 @@ export class SecretFilesDelivery extends Context.Service<
   static readonly layer: Layer.Layer<
     SecretFilesDelivery,
     never,
+    | SessionLaunchRecordsRepo
     | UserGitAuthorRepo
     | SessionChannelTokensRepo
     | SecretFilesRepo

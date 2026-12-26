@@ -24,6 +24,7 @@ import {
   ConversationItemsRepo,
   ConversationRequestsRepo,
   ConversationTerminalTurnsRepo,
+  sessionLaunchLogMemory,
 } from "@mend/db";
 import { ClientMessageId } from "@mend/domain";
 import {
@@ -637,6 +638,7 @@ const sessionsLayer = Layer.mergeAll(
     listSettledUnclassified: () => Effect.succeed([]),
   }),
   Layer.succeed(SessionLaunchRecordsRepo, {
+    ...sessionLaunchLogMemory(),
     setSealantIds: () => Effect.die("not in test"),
     recordWorkspaceTtlRenewal: () => Effect.void,
     recordWorkspaceTtlRenewalFailure: () => Effect.void,

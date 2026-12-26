@@ -144,6 +144,18 @@ Sealant reports it: `queued · waiting for a worker`, `building the workspace im
 then `booting`. A first launch after an update can take many minutes. When a build stops making
 progress or runs past its limit, the session says so, with the step it was on.
 
+After the last build step there can be more to do before the workspace runs. On a MicroVM
+(`host-vm`), Sealant turns the built image into the microVM's disk, which can take a few minutes the
+first time. Once the last step has written nothing for about 15 seconds, the session says
+`preparing the microVM disk` (on other runtimes, `finishing the workspace image`), then
+`booting the microVM` once the microVM has started, and `installing dependencies` while Mend runs
+the project's install.
+
+Under the session's starting line, **Build and boot log** lists each step of its latest launch with
+how long into the launch it came: the wait for a machine, each build step with its instruction, the
+disk, the boot, the install, the agent starting and, if the start failed, why. It holds only what
+Mend saw of this session's own workspace, and anyone who can see the session can open it.
+
 A session whose image build fails ends `failed`, with the build's reason, and its worktree is free
 for the next launch: no workspace ran, so there is nothing to save. A session you stop while its
 image builds reads `stopped`, and the build failing afterwards does not change that.

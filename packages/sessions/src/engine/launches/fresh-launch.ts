@@ -74,6 +74,7 @@ import {
 import { SessionId } from "@mend/domain";
 import {
   agentStartingWords,
+  LAUNCH_STARTING_AGENT,
   type Session,
   type HistoryAdmissionRefusedError,
 } from "@mend/domain/workbench";
@@ -308,7 +309,8 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     const removalFences = yield* RemovalFencesRepo;
     const importedConversations = yield* ImportedConversationsRepo;
     const { capture } = yield* SessionPrincipals;
-    const { noteLaunchWords, clearStaleStartSummary } = yield* SessionWords;
+    const { noteLaunchWords, clearStaleStartSummary, beginLaunchLog, sayLaunchPhase } =
+      yield* SessionWords;
     const { noteExecutorResource } = yield* ExecutorEndWrites;
     const { relaunching, endPlannedLaunch } = yield* LaunchRegistry;
     const { stoppedDuringLaunch } = yield* SessionGates;
@@ -330,6 +332,8 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
       requested: LaunchPlan,
       unrecorded: UnrecordedExecutor,
     ) {
+      // This launch's log replaces the last one's, from its first wait on.
+      yield* beginLaunchLog(sessionId);
       const admitted = yield* admit(sessionId, requested);
       const claimed = yield* claim(sessionId, admitted);
       if (claimed.kind === "joined") return claimed.session;
@@ -397,6 +401,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
         startAs,
         dependencyInstallSkipped,
       } = setUp;
+      yield* sayLaunchPhase(sessionId, LAUNCH_STARTING_AGENT);
       const {
         opencodeAtLaunch,
         personal,

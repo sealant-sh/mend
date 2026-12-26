@@ -294,7 +294,9 @@ export class ColdExecutors extends Context.Service<ColdExecutors, ColdExecutorsS
             }),
           abandon: abandonExecutor,
           launchId: key,
-          watchCreate: watchLaunchPhase(sessionId),
+          // A paired node runs its own runtime; elsewhere the worktree's (`host-vm` boots a
+          // microVM, which the launch's words name).
+          watchCreate: watchLaunchPhase(sessionId, pairedNode?.runtime ?? sessionRuntime),
           ...(waking ? {} : { warmHarness: session.harness }),
           ...(capture === null
             ? {}

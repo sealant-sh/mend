@@ -70,6 +70,7 @@ import {
 import { SessionId } from "@mend/domain";
 import {
   agentStartingWords,
+  LAUNCH_STARTING_AGENT,
   type Session,
   type HistoryAdmissionRefusedError,
 } from "@mend/domain/workbench";
@@ -223,7 +224,8 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     const protocolTurns = yield* ProtocolTurns;
     const removalFences = yield* RemovalFencesRepo;
     const importedConversations = yield* ImportedConversationsRepo;
-    const { noteLaunchWords, clearStaleStartSummary } = yield* SessionWords;
+    const { noteLaunchWords, clearStaleStartSummary, beginLaunchLog, sayLaunchPhase } =
+      yield* SessionWords;
     const { stoppedDuringLaunch } = yield* SessionGates;
     const { renewWorkspaceLease } = yield* ExecutorWiring;
     const { claudePlanFileFor } = yield* ConversationStarts;
@@ -240,7 +242,10 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     /** Start the next coding-agent run without replacing a workspace retained by live leases. */
     const launchInRetainedWorkspaceBody = Effect.fn("SessionEngine.launchInRetainedWorkspace")(
       function* (sessionId: SessionId, plan: LaunchPlan, retained: RetainedLaunch = {}) {
+        // The workspace is already up: this launch's log is its start and its agent's.
+        yield* beginLaunchLog(sessionId);
         const prepared = yield* prepare(sessionId, plan, retained);
+        yield* sayLaunchPhase(sessionId, LAUNCH_STARTING_AGENT);
         const started = yield* start(sessionId, plan, retained, prepared);
         const { protocolStart, protocolAuthor } = plan;
         const {

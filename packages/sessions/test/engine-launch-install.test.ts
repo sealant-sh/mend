@@ -65,6 +65,18 @@ describe("automatic install", () => {
                 line.includes("dependency install skipped · automatic install off"),
               ),
             ).toBe(!installEnabled);
+            // The build and boot log says the install ran, with its command, and that it ended.
+            const log = yield* world.launchLog.launchLogOf(session.id);
+            const steps = log.map((entry) => [entry.words, entry.detail]);
+            if (installEnabled) {
+              const from = steps.findIndex(([words]) => words === "Installing dependencies");
+              expect(steps.slice(from, from + 2)).toEqual([
+                ["Installing dependencies", INSTALL],
+                ["Dependencies installed", null],
+              ]);
+            } else {
+              expect(steps.map(([words]) => words)).not.toContain("Installing dependencies");
+            }
           }),
         {
           captured: memory,

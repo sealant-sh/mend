@@ -55,6 +55,7 @@ import {
   type SessionExecutorsRepo,
   type SessionListsRepo,
   type ConversationTurnsRepo,
+  type SessionLaunchRecordsRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -304,6 +305,7 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
   static readonly layer: Layer.Layer<
     ConversationWaits,
     never,
+    | SessionLaunchRecordsRepo
     | ProtocolHost
     | EventPublisher
     | (

@@ -193,6 +193,7 @@ import type {
   ProtocolLaunchOptions,
   AgentWait,
   SessionControlKind,
+  LaunchLogKind,
   SessionExtraMount,
   PreviewPhase,
   PreviewPreparationNote,
@@ -627,6 +628,23 @@ export const sessionControlEvents = pgTable(
     createdAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [index("session_control_events_session_idx").on(table.sessionId, table.createdAt)],
+);
+
+/** A session's launch log: one row per step of its latest launch (`LaunchLogEntry`). */
+export const sessionLaunchEvents = pgTable(
+  "session_launch_events",
+  {
+    sessionId: text()
+      .$type<SessionId>()
+      .notNull()
+      .references(() => agentSessions.id, { onDelete: "cascade" }),
+    seq: integer().notNull(),
+    at: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+    kind: text().$type<LaunchLogKind>().notNull(),
+    words: text().notNull(),
+    detail: text(),
+  },
+  (table) => [primaryKey({ columns: [table.sessionId, table.seq] })],
 );
 
 /**

@@ -20,7 +20,11 @@ import {
   SessionProcess,
   validateProjectEnvironmentName,
   LAUNCH_BOOTING,
+  LAUNCH_BOOTING_MICROVM,
+  LAUNCH_FINISHING_IMAGE,
   LAUNCH_PREPARING,
+  LAUNCH_PREPARING_DISK,
+  LAUNCH_QUEUED,
 } from "@mend/domain/workbench";
 import { SealantPlatformError } from "@mend/sealant";
 import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
@@ -467,6 +471,14 @@ describe("SessionEngine", () => {
           expect(settled?.status).toBe("failed");
           expect(settled?.summary).toContain(platformMessage);
           expect(settled?.summary).not.toContain("Sealant chart");
+          // The build and boot log ends with the failure, in the words the session line says.
+          const log = yield* world.launchLog.launchLogOf(session.id);
+          expect(log.at(0)?.words).toBe("Launch started");
+          expect(log.at(-1)).toMatchObject({
+            kind: "failed",
+            words: "Failed",
+            detail: settled?.summary,
+          });
         }),
       {
         sealantLayer: sealantLaunchLayer(
@@ -1062,6 +1074,123 @@ describe("SessionEngine", () => {
         );
       }),
   );
+
+  for (const runtime of ["host-vm", "docker"] as const) {
+    it.effect(
+      `a cold ${runtime} launch says what follows the image's last build step, and logs each step it saw`,
+      () =>
+        Effect.gen(function* () {
+          // 2026-12: a cold host-vm launch read "building the workspace image, step 24 of 24" for
+          // three minutes while sealant turned the image into the microVM's disk, inside the same
+          // build job and with no output of its own.
+          const created: CreateOptions[] = [];
+          const answered = yield* Deferred.make<void>();
+          let phase: WorkspacePhase = { name: "queued" };
+          let runtimeReported = false;
+          const { world, tmp, untilChanged } = yield* signalledFixture("mend-launch-test-");
+          const createPhaseInterval = Duration.millis(10);
+          const lastStepQuietAfter = Duration.millis(30);
+          const watchedCreates = sealantPlatformFrom(
+            Effect.gen(function* () {
+              const client = yield* sealantPlatform;
+              return {
+                ...client,
+                launchProgress: () => Effect.sync(() => ({ phase, runtimeReported })),
+                createWorkspace: (options, launch, watch) =>
+                  client.createWorkspace(options, launch).pipe(
+                    Effect.tap((workspace) =>
+                      Effect.gen(function* () {
+                        if (watch === undefined) return;
+                        const watcher = yield* Effect.forkChild(watch(workspace.id));
+                        yield* Deferred.await(answered);
+                        yield* Fiber.interrupt(watcher);
+                      }),
+                    ),
+                  ),
+              };
+            }),
+          ).pipe(Layer.provide(lifecycleLayer(created)));
+          const onHostVm = runtime === "host-vm";
+          yield* withPreparedEngineEffect(
+            (_world, dir) => setup(dir, world),
+            (_world, _dir, project) =>
+              Effect.gen(function* () {
+                const sessionCreateActions = yield* SessionCreateActions;
+                const launchActions = yield* LaunchActions;
+                const session = yield* sessionCreateActions.provision({
+                  projectId: project.id,
+                  harness: "codex",
+                  label: null,
+                  name: null,
+                  ownerUserId: "user-fixture",
+                  start: { kind: "base", base: null },
+                });
+                const launching = yield* launchActions
+                  .launch(session.id, ["codex"])
+                  .pipe(Effect.forkChild({ startImmediately: true }));
+                const summary = () => world.sessions.get(session.id)?.summary;
+                yield* untilChanged(() => summary() === LAUNCH_BOOTING, "the create is accepted");
+                const nextLook = (expected: string, label: string) =>
+                  Effect.gen(function* () {
+                    yield* TestClock.adjust(createPhaseInterval);
+                    yield* untilChanged(() => summary() === expected, label);
+                  });
+                yield* nextLook(LAUNCH_QUEUED, "queued");
+                const progressAt = new Date(0).toISOString();
+                phase = {
+                  name: "image-build",
+                  imageBuild: { step: 23, steps: 24, stepName: "RUN pnpm install", progressAt },
+                };
+                yield* nextLook("building the workspace image · step 23/24", "step 23");
+                const lastAt = new Date(1).toISOString();
+                phase = {
+                  name: "image-build",
+                  imageBuild: { step: 24, steps: 24, stepName: "LABEL a=b", progressAt: lastAt },
+                };
+                yield* nextLook("building the workspace image · step 24/24", "the last step");
+                // The last step's output goes quiet: past `lastStepQuietAfter` the line says what
+                // sealant does next, never the last step for minutes.
+                const looks =
+                  Duration.toMillis(lastStepQuietAfter) / Duration.toMillis(createPhaseInterval);
+                for (let look = 1; look < looks; look++) {
+                  yield* TestClock.adjust(createPhaseInterval);
+                }
+                yield* nextLook(
+                  onHostVm ? LAUNCH_PREPARING_DISK : LAUNCH_FINISHING_IMAGE,
+                  "after the last step",
+                );
+                expect(world.sessions.get(session.id)?.status).toBe("starting");
+                // sealant records the runtime once it starts, before it answers.
+                runtimeReported = true;
+                yield* nextLook(onHostVm ? LAUNCH_BOOTING_MICROVM : LAUNCH_BOOTING, "booting");
+                yield* Deferred.succeed(answered, undefined);
+                const launched = yield* Fiber.join(launching);
+                expect(launched.status).toBe("running");
+                expect(summary() ?? null).toBe("codex is starting on the new machine");
+
+                const log = yield* world.launchLog.launchLogOf(session.id);
+                expect(log.map((entry) => [entry.words, entry.detail])).toEqual([
+                  ["Launch started", null],
+                  ["Creating the workspace", null],
+                  ["Waiting for a free machine", null],
+                  ["Step 23 of 24", "RUN pnpm install"],
+                  ["Step 24 of 24", "LABEL a=b"],
+                  [onHostVm ? "Preparing the microVM disk" : "Finishing the workspace image", null],
+                  [onHostVm ? "Booting the microVM" : "Booting the workspace", null],
+                  ["Starting the agent", null],
+                ]);
+                expect(log.map((entry) => entry.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+              }),
+            {
+              fixture: { world, tmp },
+              sealantLayer: watchedCreates,
+              drainPolicy: { createPhaseInterval, lastStepQuietAfter },
+              sessionRuntime: runtime,
+            },
+          );
+        }),
+    );
+  }
 
   it("launches Claude stream-json with one provider session id", async () => {
     const created: CreateOptions[] = [];

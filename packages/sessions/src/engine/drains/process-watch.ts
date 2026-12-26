@@ -40,7 +40,6 @@ import type {
   CaptureRetentionRepo,
   SessionExecutorsRepo,
   SessionCaptureDrainsRepo,
-  SessionLaunchRecordsRepo,
   SessionListsRepo,
   SessionCaptureObservationsRepo,
   SessionExecutorEvidenceRepo,
@@ -53,6 +52,7 @@ import {
   type SessionNotFoundError,
   SessionRunsRepo,
   SessionLifecycleRepo,
+  SessionLaunchRecordsRepo,
   SessionsRepo,
   SessionProcessesRepo,
   SessionProcessObservationsRepo,
@@ -71,6 +71,7 @@ import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import {
   isLiveAgentProcess,
   isAgentProcessKind,
+  launchLogFailed,
   type SessionProcess,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
@@ -176,6 +177,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
     | SessionLifecycleRepo
+    | SessionLaunchRecordsRepo
     | SessionsRepo
     | ConversationDispatchRepo
     | ConversationTerminalTurnsRepo
@@ -189,6 +191,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     const conversationTerminalTurns = yield* ConversationTerminalTurnsRepo;
     const protocolHost = yield* ProtocolHost;
     const sessionLifecycle = yield* SessionLifecycleRepo;
+    const launchRecords = yield* SessionLaunchRecordsRepo;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const processObservations = yield* SessionProcessObservationsRepo;
@@ -216,6 +219,10 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
       outcome: SessionOutcome,
       summary: string | null,
     ) {
+      // A launch that ends before its agent runs ends its log with the reason.
+      if (outcome === "failed" && summary !== null) {
+        yield* launchRecords.appendLaunchLogWhileStarting(sessionId, launchLogFailed(summary));
+      }
       yield* sessionLifecycle.settle(sessionId, outcome, summary);
       yield* endWaitingOfSettled(sessionId, outcome);
       yield* settleRunsOfSettled(sessionId);
@@ -573,6 +580,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
     | SessionLifecycleRepo
+    | SessionLaunchRecordsRepo
     | SessionsRepo
     | ConversationDispatchRepo
     | ConversationTerminalTurnsRepo

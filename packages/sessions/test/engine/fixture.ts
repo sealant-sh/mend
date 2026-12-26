@@ -114,6 +114,8 @@ import {
   SessionRepositoriesRepo,
   SessionControlEventsRepo,
   StoreRefsRepo,
+  sessionLaunchLogMemory,
+  type SessionLaunchLogShape,
 } from "@mend/db";
 import {
   defaultWorkspaceImage,
@@ -1875,6 +1877,8 @@ export interface World {
   readonly clock: { now: () => Date };
   readonly projects: Map<string, Project>;
   readonly sessions: Map<string, Session>;
+  /** Each session's launch log (`SessionLaunchRecordsRepo`'s), in memory. */
+  readonly launchLog: SessionLaunchLogShape;
   readonly sessionRuns: Map<string, SessionRun>;
   readonly processes: Map<string, SessionProcess>;
   readonly services: Map<string, Service>;
@@ -2002,12 +2006,16 @@ const newerObservation = <T extends { readonly position?: CapturePosition | null
     : prior;
 
 /** Create an isolated in-memory engine repository world. */
-export const makeWorld = (): World => ({
+const makeWorldWith = (
+  sessions: Map<string, Session>,
+  launchLog: SessionLaunchLogShape,
+): World => ({
   newProjectImage: { image: null },
   removedProjects: new Set(),
   clock: { now },
   projects: new Map(),
-  sessions: new Map(),
+  sessions,
+  launchLog,
   sessionRuns: new Map(),
   processes: new Map(),
   services: new Map(),
@@ -2055,6 +2063,14 @@ export const makeWorld = (): World => ({
   executorLaunches: new Map(),
   executorCreates: new Map(),
 });
+
+export const makeWorld = (): World => {
+  const sessions = new Map<string, Session>();
+  return makeWorldWith(
+    sessions,
+    sessionLaunchLogMemory((id) => sessions.get(id)?.status === "starting"),
+  );
+};
 
 /**
  * A session line as it reads once its agent has drawn: these worlds' records carry no output, so a
@@ -3383,6 +3399,7 @@ export const sessionsLayer = (
         ),
     }),
     Layer.succeed(SessionLaunchRecordsRepo, {
+      ...world.launchLog,
       setSealantIds: (id, sealantRunId, sealantWorkspaceId, executorNode) =>
         Effect.sync(() => {
           const existing = world.sessions.get(id);
@@ -4331,6 +4348,7 @@ export const testDrainPolicy = (
     leaseWaitInterval: Duration.millis(10),
     imageBuildAfter: Duration.millis(40),
     createPhaseInterval: Duration.millis(10),
+    lastStepQuietAfter: Duration.millis(30),
     harnessWarmupTimeout: Duration.seconds(60),
     standbyRetryInterval: Duration.zero,
     ...overrides,

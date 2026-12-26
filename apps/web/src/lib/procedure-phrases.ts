@@ -418,6 +418,7 @@ export const PROCEDURE_PHRASES: Readonly<Record<string, string>> = {
   "sessions.openShell": "open session shell",
   "sessions.stopShell": "stop session shell",
   "sessions.renameShell": "rename shell",
+  "sessions.launchLog": "load session launch log",
   "sessions.pages": "load session pages",
   "sessions.processes": "list session processes",
   "sessions.recipes": "list session recipes",
