@@ -83,6 +83,8 @@ RUN /tmp/t3-gateway-root.sh /opt/mend-t3-gateway && rm /tmp/t3-gateway-root.sh
 COPY --from=mend-build /app/apps/t3-gateway/dist/bin.js /app/apps/t3-gateway/dist/find-parse-worker.js /opt/mend-t3-gateway/app/
 COPY scripts/process-supervisor.mjs scripts/process-supervisor.mjs
 COPY scripts/bundle-supervisor.mjs scripts/bundle-supervisor.mjs
+COPY scripts/bundle-log-capture.mjs scripts/bundle-log-capture.mjs
+COPY scripts/bundle-logs.mjs scripts/bundle-logs.mjs
 COPY scripts/bundle-health.mjs scripts/bundle-health.mjs
 
 COPY --from=sealant-api /app/dist /opt/sealant/api/dist

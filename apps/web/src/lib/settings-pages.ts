@@ -35,7 +35,8 @@ export type SettingsPageId =
   | "p-secrets"
   | "p-folders"
   | "p-only-you"
-  | "s-server";
+  | "s-server"
+  | "s-logs";
 
 /** The sidebar's groups, in its order. */
 export type SettingsGroup = "account" | "organization" | "project" | "server";
@@ -96,6 +97,7 @@ export const SETTINGS_PAGES: ReadonlyArray<SettingsPage> = [
   entry("p-folders", "project", "Folders and references", "folders"),
   entry("p-only-you", "project", "Only you", "only-you"),
   entry("s-server", "server", "Server", "server"),
+  entry("s-logs", "server", "Logs", "server-logs"),
 ];
 
 /**
@@ -224,14 +226,17 @@ export const groupName = (group: SettingsGroup, names: SettingsNames): string =>
 export interface SettingsCrumb {
   readonly key: "group" | "project" | "page";
   readonly label: string;
-  /** The organization's name opens its General page, a project's name the project. */
-  readonly opens: "o-general" | "project" | null;
+  /**
+   * The organization's name opens its General page, a project's name the project, and Server the
+   * Server page.
+   */
+  readonly opens: "o-general" | "s-server" | "project" | null;
 }
 
 /**
  * The breadcrumb above a page, after "Settings": its group, then the page. A project's page names
- * the project in the group's place ("Settings / checkout-api / General"); the Server group has one
- * page, so it isn't said twice. A part that names a page you can go to says which (`opens`):
+ * the project in the group's place ("Settings / checkout-api / General"); the Server page is the
+ * Server group's own, so it isn't said twice ("Settings / Server", "Settings / Server / Logs"). A part that names a page you can go to says which (`opens`):
  * Account is only a group.
  */
 export const crumbsOf = (
@@ -239,7 +244,10 @@ export const crumbsOf = (
   names: SettingsNames,
 ): ReadonlyArray<SettingsCrumb> => {
   const last = { key: "page", label: page.label, opens: null } as const;
-  if (page.group === "server") return [last];
+  if (page.id === "s-server") return [last];
+  if (page.group === "server") {
+    return [{ key: "group", label: groupName("server", names), opens: "s-server" }, last];
+  }
   if (page.group === "project") {
     return [{ key: "project", label: names.project ?? "Project", opens: "project" }, last];
   }

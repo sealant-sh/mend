@@ -815,6 +815,31 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `apps/web/src/server/routers/operator.ts`, `apps/api/src/exposure.ts`, `apps/api/src/tenancy.ts`,
   `packages/api-contracts/src/operator.ts`
 
+### settings.new-web-server-logs
+
+- **Map:** operator.md `server-logs`
+- **Needs:** no session; no turn; web; the server's operator and a second account that isn't one
+- **Do:** Drive the recipe `server-logs`: Logs under "Operators of this server" follows the lines
+  the Mend container's processes print (mend-api, mend-web, sealant-api, sealant-worker, the SSH
+  gateway), newest at the bottom, with no bearer token in any line. Workspaces starting lists each
+  launch under way in every organization with its words ("Building the workspace image, step 24 of
+  24 · 11 min"), and Show its lines narrows the lines to it. The Process filter (Worker and
+  microVMs, Mend API, Sealant API, SSH gateway, Web, T3 Code gateway, Supervisor) reads that process
+  alone, Supervisor with its `[bundle] ready` line; Level and Search narrow what is shown; Pause
+  holds the view ("Paused · N new lines") until Follow; Copy and Download take the lines that match.
+  A server that keeps no output says so; a stream that fails shows Try again. Someone who isn't an
+  operator has no Logs in the sidebar, is sent to Profile, and the stream answers them 404. The CLI
+  side is `server.status-logs`.
+- **See:** each step's note in the recipe's `steps.log`, and its captures; no key, token or
+  connection secret in any picture, log or note.
+- **Mode:** `scripted` (recipes/server-logs.mjs)
+- **Box-only:** no
+- **Areas:** `apps/web/src/components/settings/server-logs-page.tsx`,
+  `apps/web/src/routes/_inbox.settings.server-logs.tsx`, `apps/web/src/lib/server-logs.ts`,
+  `apps/api/src/server-logs.ts`, `apps/api/src/routes/server-log-stream.ts`,
+  `packages/api-contracts/src/server-log-events.ts`, `scripts/bundle-log-capture.mjs`,
+  `scripts/bundle-logs.mjs`, `scripts/process-supervisor.mjs`
+
 ### organization.new-web-folders
 
 - **Map:** references-folders.md `folder-web`, `ref-refresh-remove`
@@ -4483,9 +4508,11 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 ### server.status-logs
 
-- **Map:** server.md `server-status`, `server-logs`
+- **Map:** server.md `server-status`, `server-logs`; operator.md `server-logs-cli`
 - **Needs:** no session; no turn; the box's host CLI over `MEND_VERIFY_BOX_SSH`
-- **Do:** On the box host, `mend server status` and `mend server logs --tail 20`. Change nothing.
+- **Do:** On the box host, `mend server status` and `mend server logs --tail 20`, then
+  `mend server logs --service worker --tail 20` and `mend server logs -f --service api` stopped with
+  Ctrl+C after a few seconds. Change nothing.
 - **See:** On an install with managed Tailscale, status also lists the web and any T3 device with
   its assigned HTTPS address and container state. Leave the box's network settings alone.
   `Pinned Mend <version> at …`, the `exposure · declared …` line, `tenancy · declared multi` (multi
@@ -4499,10 +4526,13 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `boat images · once an hour the worker removes … · sealant's default, not set on this install` on
   lane A (the copy `vm save` saves) and
   `boat images · the worker removes none, … · set on this install (--no-boat-image-retention)` on
-  any other Boat copy.
+  any other Boat copy. `--service worker` prints at most 20 lines, each
+  `<ISO time> sealant-worker <level> <message>`, exit `0`; `-f --service api` prints `mend-api`
+  lines and keeps printing until Ctrl+C, exit `0`, and afterwards no `bundle-logs.mjs` process is
+  left in the Mend container (`docker exec <mend container> ps`).
 - **Mode:** `agent`
 - **Box-only:** no
-- **Areas:** `apps/cli/src/` (server), `scripts/preview-deploy.sh`
+- **Areas:** `apps/cli/src/` (server), `scripts/preview-deploy.sh`, `scripts/bundle-logs.mjs`
 
 ### telemetry.web-trace
 

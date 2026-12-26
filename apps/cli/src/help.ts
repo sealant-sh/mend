@@ -3070,12 +3070,26 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
   {
     name: "server logs",
     section: "this machine",
-    summary: "print a bounded tail of the installation's container logs",
-    synopsis: ["[--tail <n>]"],
-    description: [
-      "Reads logs without changing the configuration or data. No follow mode; output capture is also byte-bounded. Treat container logs as private before sharing them.",
+    summary: "print or follow the server's logs, or one Mend process's",
+    synopsis: [
+      "[--tail <n>] [--follow] [--service <all|worker|api|sealant-api|web|ssh|t3|supervisor>]",
     ],
-    options: [{ flag: "--tail <n>", text: "lines per service, 1..1000. Default: 100" }],
+    description: [
+      "Reads logs without changing the configuration or data. With no --service, or --service all, it prints every container's log, as docker compose logs does. Output is byte-bounded unless it follows.",
+      "--service reads one of the processes the Mend container runs, as Mend kept it: worker (Sealant's worker, which builds workspace images and boots microVMs), api (Mend's API), sealant-api (Sealant's API and its migrations), web, ssh (the SSH gateway), t3 (the T3 Code gateway) or supervisor (what starts them). Mend removes secrets before it keeps a line, and keeps about the last 4 MB of each process, from the container's last start. Operators can read the same lines in Settings → Server → Logs.",
+      "--follow keeps printing new lines until Ctrl+C. Treat logs as private before sharing them.",
+    ],
+    options: [
+      {
+        flag: "--tail <n>",
+        text: "lines per container, or of the process, to print first, 1..1000. Default: 100",
+      },
+      { flag: "--follow, -f", text: "keep printing new lines until Ctrl+C" },
+      {
+        flag: "--service <name>",
+        text: "one process of the Mend container, or all containers. Default: all",
+      },
+    ],
     see: ["server status"],
   },
   {

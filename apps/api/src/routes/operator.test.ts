@@ -11,21 +11,29 @@ import {
   UsersRepo,
   type NewAuditEvent,
   OrganizationSettingsRepo,
+  ProjectNotFoundError,
+  ProjectsRepo,
   SessionEmbedsRepo,
+  SessionListsRepo,
 } from "@mend/db";
 import {
   defaultWorkspaceImage,
   InvitationId,
   newOrganizationSettings,
   OrganizationId,
+  ProjectId,
+  SealantWorkspaceId,
+  SessionId,
+  WorktreeId,
 } from "@mend/domain";
-import { Invitation, Organization, OrganizationMember } from "@mend/domain/workbench";
+import { Invitation, Organization, OrganizationMember, Session } from "@mend/domain/workbench";
 import { TestClock, layer } from "@mend/test-ci/effect-vitest";
 import { Clock, Context, Effect, Layer, Option } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { afterAll, beforeEach, describe, expect } from "vitest";
 
+import { makeProject, makeSession } from "../../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "../access.ts";
 import { ExposureConfig, type ExposureOutcome } from "../exposure.ts";
 import { RemovalFenceLayer } from "../removal-refusal.ts";
@@ -58,6 +66,32 @@ const accounts = new Map([
 ]);
 const writes: Array<string> = [];
 const audited: Array<NewAuditEvent> = [];
+
+/** Live sessions on the instance: one starting in Acme, one running in Acme. */
+const ACME_PROJECT = ProjectId.make("project-acme");
+const acmeProject = makeProject({
+  id: ACME_PROJECT,
+  organizationId: ACME,
+  visibility: "private",
+  createdByUserId: "sam",
+  storePath: "/store/project-acme/repo.git",
+});
+const liveSession = (id: string, status: Session["status"], summary: string | null) =>
+  new Session({
+    ...makeSession(SessionId.make(id), ACME_PROJECT, WorktreeId.make("worktree-acme"), "sam"),
+    status,
+    summary,
+    sealantWorkspaceId: SealantWorkspaceId.make(`ws-${id}`),
+    createdAt: NOW,
+  });
+const liveSessions = [
+  liveSession(
+    "starting-one",
+    "starting",
+    "fix the login bug · building the workspace image · step 24/24",
+  ),
+  liveSession("running-one", "running", "editing src/auth.ts"),
+];
 
 const authLayer = Layer.succeed(Auth, {
   handler: () => Effect.succeed(new Response(null, { status: 404 })),
@@ -137,6 +171,21 @@ const dependencies = Layer.mergeAll(
           return renamed;
         }),
       create: () => Effect.sync(() => (writes.push("create"), acme)),
+      listWithCounts: () =>
+        Effect.sync(() =>
+          [...organizationRows.values()].map((organization) => ({
+            organization,
+            memberCount: 1,
+            ownerCount: 1,
+          })),
+        ),
+    }),
+    Layer.mock(SessionListsRepo, { listActive: () => Effect.succeed(liveSessions) }),
+    Layer.mock(ProjectsRepo, {
+      byId: (id) =>
+        id === ACME_PROJECT
+          ? Effect.succeed(acmeProject)
+          : Effect.fail(new ProjectNotFoundError({ projectId: id })),
     }),
     Layer.mock(OrganizationInvitationsRepo, {
       createInvitation: (input) =>
@@ -276,6 +325,23 @@ layer(all)("operator routes", (it) => {
           writes: [],
           audited: [],
         });
+      }),
+    );
+
+    it.effect("lists starting sessions with only their launch words, to the operator alone", () =>
+      Effect.gen(function* () {
+        expect((yield* call("sam", "GET", "/operator/launches")).status).toBe(404);
+        const response = yield* call("alice", "GET", "/operator/launches");
+        expect(response.status).toBe(200);
+        expect(yield* Effect.promise(() => response.json())).toEqual([
+          {
+            sessionId: "starting-one",
+            workspaceId: "ws-starting-one",
+            organizationName: "Acme",
+            phase: "building the workspace image · step 24/24",
+            since: NOW.toISOString(),
+          },
+        ]);
       }),
     );
 
