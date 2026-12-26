@@ -1,36 +1,44 @@
 # References, folders and linked projects
 
-Beside its worktree, a session can see three kinds of extra material, each chosen per project on the
-Setup tab. References are read-only clones of upstream repositories that belong to the organization;
+Beside its worktree, a session can see three kinds of extra material, each chosen per project in its
+settings. References are read-only clones of upstream repositories that belong to the organization;
 a selected one appears at `/workspace/ref/<name>`. Folders are directories Mend keeps for the
 organization, created and filled by owners in Settings or with `mend folder`; a selected one appears
 at `/workspace/home/<name>`, read-only unless the project lets sessions write. Linked projects are
-other adopted projects whose worktree a session reads and writes at `/workspace/repos/<name>`. On a
+other adopted projects whose worktree a session reads and writes at `/workspace/repos/<name>`: a
+co-located server binds the link's worktree, and a captured one adds the linked project to each new
+session as a repository (repositories-in-session.md `repo-linked-at-launch`). On a
 single-organization install the operator also has `Mounted folders`, host paths mapped into
 sessions. None of these is part of the reviewed change.
 
 ## Sub-features
 
-- `ref-add` adds a reference (name, URL, optional ref) from a project's Setup tab; it is selected
-  for that project.
+- `ref-add` adds a reference (name, URL, optional ref) on the organization's Folders and references
+  page.
 - `ref-select` checks or unchecks a reference for a project's next sessions.
 - `ref-refresh-remove` fetches a reference again, or removes it from the organization.
 - `folder-cli` lists, creates, fills and removes organization folders with `mend folder`.
 - `folder-web` creates a folder, uploads files or a directory, deletes files and removes the folder
   in `Settings → Folders`.
 - `folder-select` selects a folder for a project, and `sessions may write` for it.
-- `link-project` links another adopted project, with an optional worktree name, and removes the
-  link.
+- `link-project` links another adopted project, with an optional worktree name (co-located servers
+  only), and removes the link.
 - `host-mounts` maps a server path into sessions (`Mounted folders`; operator of a single install
   only).
 - `extras-delivery` shows the selected material inside the next launched workspace.
 
 ## How to get to it (user POV)
 
-- Web: a project's Setup tab, sections `References` (anchor `#references`), `Folders` (`#folders`),
-  `Mounted folders` (`#mounts`, operator of a single install only) and `Linked projects` (`#links`).
-- Web: `/settings`, panel `Folders` (anchor `#folders`): `New folder` for owners, each folder's file
-  list, `Add files…`, `Add a folder…`, `Delete`, `Remove…`.
+- Web: Settings → a project → Folders and references (`/projects/<id>/settings/folders`): the
+  organization's folders with each one's access, `References` with a switch each, and
+  `Server folders` (operator of a single install only). Old `#folders`, `#mounts` and `#references`
+  anchors open it.
+- Web: Settings → a project → General (`/projects/<id>/settings/general`), section
+  `Linked projects`: `Link project…`, each link's row, `Unlink <project>`. Reached from the
+  project's `…` menu, `Project settings`. The old `#links` anchor opens it.
+- Web: Settings → the organization → Folders and references (`/settings/organization/folders`):
+  `New folder` for owners, each folder's files, and the organization's references (`Add reference…`,
+  `Fetch again`, `Remove reference…`).
 - CLI: `mend folder list`, `mend folder create <name>`, `mend folder push <name> <dir> [--replace]`,
   `mend folder rm <name>`. References, folder selection and links have no CLI.
 - TUI, desktop, mobile, VS Code, Slack: no surface.
@@ -96,15 +104,19 @@ Preconditions:
   `<ref-url>`, and leave `ref (optional)` empty. Choose `add reference`. It reads `cloning…`, then
   the form closes and a row shows the checked checkbox `verify-ref`, buttons `refresh` and `remove`,
   and a line with the short head sha and `fetched <date>`.
-- **Link a project.** In `section("Linked projects")` choose `+ link a project…`. In the form's
-  combobox pick `<other>` (`selectOption({ label: "<other>" })`), fill `name (api)` = `verify-link`,
-  leave `worktree (blank = the default branch's)` empty, and choose `link project`. A row reads
-  `verify-link read-write` with the line `<other> · worktree <worktree>` and a `remove` button.
+- **Link a project.** On `<project>`'s Settings → General, in `section("Linked projects")` choose
+  `Link project…`. In the dialog pick `<other>` under `Project`, fill `Mounted as` = `verify-link`,
+  and choose `Link project`. A co-located server's dialog also has `Worktree` (blank: the default
+  branch's); a captured one has none. The row reads `<other>` and `/workspace/repos/verify-link`,
+  plus the worktree on a co-located server, with the button `Unlink <other>`. On a captured server
+  the section's note reads
+  `Sessions here run in captured workspaces. When a session in <project> starts, Mend clones each linked project into it on a branch of the session's own. The session lists them under Repositories.`
 - **Delivery in capture mode.** Run
   `mend run --project <project> -- sh -c 'set -e; test -f /workspace/home/verify-fixtures/a.txt; test -f /workspace/home/verify-fixtures/sub/b.txt; test -d /workspace/ref/verify-ref; ls -R /workspace/home/verify-fixtures > EXTRAS.txt; ls /workspace/ref/verify-ref >> EXTRAS.txt'`.
   Exit code `0`. The change adds `EXTRAS.txt` listing `a.txt`, `sub` and `b.txt` and the top level
-  of `<ref-url>`. Report linked-project delivery unreachable in capture mode; this command makes no
-  `/workspace/repos` check.
+  of `<ref-url>`. The linked project arrives as a repository the session adds at launch, cloned
+  while the command runs, so this command makes no `/workspace/repos` check:
+  repositories-in-session.md `repo-linked-at-launch` drives it.
 - **Delivery on a co-located server with bind mounts.** Run
   `mend run --project <project> -- sh -c 'set -e; test -f /workspace/home/verify-fixtures/a.txt; test -f /workspace/home/verify-fixtures/sub/b.txt; test -d /workspace/ref/verify-ref; test -d /workspace/repos/verify-link; ls -R /workspace/home/verify-fixtures > EXTRAS.txt; ls /workspace/ref/verify-ref >> EXTRAS.txt; ls /workspace/repos >> EXTRAS.txt'`.
   Exit code `0`. `EXTRAS.txt` also lists `verify-link`. Both commands fail on a missing required
@@ -148,10 +160,10 @@ Preconditions:
 - `sessions may write` repeats once per selected folder with the same name. Scope it to the folder's
   row.
 - In capture mode (the default store) a folder or reference arrives as a copy: writes to
-  `/workspace/home/<name>` stay in that workspace and never reach the folder. Linked projects and
-  host mounts are not delivered to captured workspaces at all, although `Linked projects` shows no
-  note saying so (`Folders` does). Report the link and host-mount delivery unreachable in capture
-  mode.
+  `/workspace/home/<name>` stay in that workspace and never reach the folder. Host mounts are not
+  delivered to captured workspaces at all (`Server folders` says so): report that delivery
+  unreachable in capture mode. Linked projects arrive as repositories the session adds at launch,
+  cloned from the linked project's origin (repositories-in-session.md `repo-linked-at-launch`).
 - The organization's folders are on Settings → Organization → Folders and references
   (`apps/web/src/components/settings/folders-page.tsx`, `recipes/settings-folders.mjs`): the tables
   `Folders` and `References`, and `New folder`. (The old app's `Add files…` and `Add a folder…` were

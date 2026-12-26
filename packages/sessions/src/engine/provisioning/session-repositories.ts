@@ -110,6 +110,10 @@ export const refuseUnsupportedProject = (project: Project) =>
     ),
   );
 
+/** A refusal of `mend repo add` for the session, in the person's words. */
+const refusal = (sessionId: SessionId) => (reason: RepositoryAddError["reason"], message: string) =>
+  new RepositoryAddError({ sessionId, reason, message });
+
 /** The repositories a session holds beside its own (ADR 0011): listed, added from another project, and linked again after a restore. */
 export interface SessionRepositoryLinksShape {
   /**
@@ -140,6 +144,20 @@ export interface SessionRepositoryLinksShape {
     SessionRepositoryRow,
     SessionNotFoundError | RepositoryAddError | SessionRepositoryError
   >;
+  /**
+   * A captured workspace's linked projects (docs/adr/0011 "Linked projects"): each link the
+   * session does not hold yet is added as a repository at launch, through the same path as
+   * `mend repo add`, as the session's owner, on a worktree of its own named after the session's.
+   * A repository an earlier session of the same worktree added for the linked project is
+   * taken over instead: its files came back with the worktree's captures. Best-effort per link:
+   * a refusal is logged and that link skipped, never a failed launch. Answers the session's
+   * repositories afterwards, the new ones still `adding`.
+   */
+  readonly addLinkedRepositories: (
+    session: Session,
+    workspace: WorkspaceRef,
+    links: ReadonlyArray<{ readonly name: string; readonly linked: Project }>,
+  ) => Effect.Effect<readonly SessionRepositoryRow[]>;
   /** The origins of the repositories a session holds beside its own (ADR 0011). */
   readonly sessionRepositoryOrigins: (sessionId: SessionId) => Effect.Effect<string[]>;
 }
@@ -325,9 +343,38 @@ export class SessionRepositoryLinks extends Context.Service<
       actor?: string | null,
     ) {
       const session = yield* sessions.byId(sessionId);
+      return yield* addRepositoryTo(
+        session,
+        input,
+        actor,
+        workspaceForSupportingProcess(session).pipe(
+          Effect.mapError(() =>
+            refusal(sessionId)(
+              "not-live",
+              "this session has no live workspace to add a repository to",
+            ),
+          ),
+        ),
+      );
+    });
+
+    /**
+     * `mend repo add` for a session whose workspace `live` names: the channel's add resolves the
+     * session's live workspace, a launch hands over the one it is setting up.
+     */
+    const addRepositoryTo = Effect.fnUntraced(function* (
+      session: Session,
+      input: {
+        readonly project: string;
+        readonly name: string | null;
+        readonly worktree: string | null;
+      },
+      actor: string | null | undefined,
+      live: Effect.Effect<WorkspaceRef, RepositoryAddError>,
+    ) {
+      const sessionId = session.id;
       const project = yield* projects.byId(session.projectId);
-      const refuse = (reason: RepositoryAddError["reason"], message: string) =>
-        new RepositoryAddError({ sessionId, reason, message });
+      const refuse = refusal(sessionId);
       const viewer = yield* viewerOf(actor ?? session.ownerUserId, project.organizationId);
       if (viewer === null) {
         return yield* refuse(
@@ -395,11 +442,7 @@ export class SessionRepositoryLinks extends Context.Service<
         );
       }
       // The files go into the live workspace: without one there is nowhere to put them.
-      const workspace = yield* workspaceForSupportingProcess(session).pipe(
-        Effect.mapError(() =>
-          refuse("not-live", "this session has no live workspace to add a repository to"),
-        ),
-      );
+      const workspace = yield* live;
       // Last before the worktree is made, so the window in which another add could make the
       // same worktree is the one between this read and the create, and the create's unique
       // constraint on the name is the backstop. Joining an existing worktree would clone the
@@ -566,11 +609,120 @@ export class SessionRepositoryLinks extends Context.Service<
       return yield* sessionRepositories.listForSession(session.id);
     });
 
+    /**
+     * The linked project's repository an earlier session of this session's worktree holds, if
+     * any: its nested files ride that worktree's captures, so this session has them already.
+     */
+    const earlierRepositoryOf = Effect.fnUntraced(function* (session: Session, linked: Project) {
+      for (const row of yield* sessionRepositories.listForProject(linked.id)) {
+        if (row.sessionId === session.id) continue;
+        const holder = yield* sessions
+          .byId(row.sessionId)
+          .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
+        if (holder?.worktreeId === session.worktreeId) return row;
+      }
+      return null;
+    });
+
+    const addLinkedRepositories = Effect.fn("SessionEngine.addLinkedRepositories")(function* (
+      session: Session,
+      workspace: WorkspaceRef,
+      links: ReadonlyArray<{ readonly name: string; readonly linked: Project }>,
+    ) {
+      const held = yield* sessionRepositories.listForSession(session.id);
+      const wanted = links.filter(
+        ({ name, linked }) => !held.some((row) => row.projectId === linked.id || row.name === name),
+      );
+      if (wanted.length === 0) return held;
+      const skipped = (link: { readonly name: string; readonly linked: Project }, reason: string) =>
+        Effect.logWarning("session engine: linked project not added").pipe(
+          Effect.annotateLogs({
+            sessionId: session.id,
+            link: link.name,
+            project: link.linked.name,
+            reason,
+          }),
+        );
+      const toAdd: Array<{ readonly name: string; readonly linked: Project }> = [];
+      let tookOver = false;
+      for (const link of wanted) {
+        const earlier = yield* earlierRepositoryOf(session, link.linked);
+        if (earlier === null) {
+          toAdd.push(link);
+          continue;
+        }
+        // Adding it again would be refused (its worktree is taken) and would clone over the work
+        // the earlier session left there. The relink below settles the row from the files.
+        yield* sessionRepositories
+          .create({
+            sessionId: session.id,
+            projectId: earlier.projectId,
+            worktreeId: earlier.worktreeId,
+            name: earlier.name,
+            path: earlier.path,
+            branch: earlier.branch,
+            baseSha: earlier.baseSha,
+            baseRef: earlier.baseRef,
+            capture: earlier.capture,
+            source: earlier.source,
+            addedByUserId: session.ownerUserId,
+          })
+          .pipe(
+            Effect.tap(() => {
+              tookOver = true;
+              return Effect.logInfo("session engine: linked project taken over").pipe(
+                Effect.annotateLogs({
+                  sessionId: session.id,
+                  repository: earlier.name,
+                  fromSession: earlier.sessionId,
+                }),
+              );
+            }),
+            Effect.catch(() =>
+              skipped(link, `this session already has a repository named ${earlier.name}`),
+            ),
+          );
+      }
+      if (tookOver) {
+        yield* relinkRepositories(session, workspace).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("session engine: linked repositories were not relinked").pipe(
+              Effect.annotateLogs({ sessionId: session.id, error: error.message }),
+            ),
+          ),
+        );
+      }
+      for (const link of toAdd) {
+        const add = (worktree: string | null) =>
+          addRepositoryTo(
+            session,
+            { project: link.linked.name, name: link.name, worktree },
+            session.ownerUserId,
+            Effect.succeed(workspace),
+          );
+        yield* add(null).pipe(
+          // The linked project has a worktree of that name already, its own work: nobody typed
+          // the name here, so the session's id makes it the session's own instead of skipping.
+          Effect.catchIf(
+            (error) => error._tag === "RepositoryAddError" && error.reason === "worktree-taken",
+            () =>
+              worktreesRepo.byId(session.worktreeId).pipe(
+                Effect.orDie,
+                Effect.flatMap((own) => add(`${own.name}-${session.id.slice(0, 8)}`)),
+              ),
+          ),
+          Effect.catch((error) => skipped(link, error.message || error._tag)),
+        );
+      }
+      return yield* sessionRepositories.listForSession(session.id);
+    });
+
     return SessionRepositoryLinks.of({
       relinkRepositories,
       listRepositories,
       addableProjects,
       addRepository,
+      addLinkedRepositories,
       sessionRepositoryOrigins,
     });
   });

@@ -176,6 +176,18 @@ session of the project. Until that lands, capture mode stops recording linked pr
 session as extra mounts, so the agent's note no longer names a directory that does not exist. The
 co-located store keeps its bind for one release, as it keeps everything else.
 
+Built 2026-12-26 (`SessionRepositoryLinks.addLinkedRepositories`, called from a fresh launch's
+workspace setup in capture mode). Three details the decision above left open:
+
+- A later session in the same worktree takes over the row an earlier session made for the linked
+  project (same worktree, name and path) instead of adding it again: the nested files came back with
+  the main worktree's captures, and a second add would be refused as `worktree-taken`.
+- When the linked project already has a worktree named after the session's, the add retries once
+  with the session id's first eight characters appended. Nobody typed that name, so a refusal would
+  only drop the link.
+- The clone runs in the engine's lifetime, as `mend repo add`'s does. The agent starts without
+  waiting, and the workspace note lists an `adding` repository as still being cloned.
+
 ## Considered options
 
 - **A second capture root in sealantd first, ship nothing until then.** Right shape, wrong order:

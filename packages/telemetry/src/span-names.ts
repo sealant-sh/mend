@@ -154,6 +154,10 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   ],
   // session
   "SessionEngine.addRepository": ["mend.session.add_repository", "add repository to session"],
+  "SessionEngine.addLinkedRepositories": [
+    "mend.session.add_linked_repositories",
+    "add linked projects at launch",
+  ],
   "SessionEngine.attachRun": ["mend.session.attach_run", "attach sealant run to session"],
   "SessionEngine.backfillNativeHistory": [
     "mend.session.backfill_history",
