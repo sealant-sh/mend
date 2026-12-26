@@ -142,6 +142,15 @@ export default async ({ page, web, capture, note }) => {
 
     // --- Off, the default -------------------------------------------------------------------
     await page.setViewportSize(DESKTOP);
+    // The switch is kept per browser: a browser an earlier run turned it on in is put back.
+    await open("/settings/appearance");
+    const featureSwitch = visible(page.getByRole("switch", { name: "Feature map" }));
+    if ((await featureSwitch.getAttribute("aria-checked")) === "true") {
+      await featureSwitch.click();
+      await page.waitForFunction(
+        () => document.querySelector('[role="switch"][aria-checked="true"]') === null,
+      );
+    }
     await open("/projects");
     const offNames = await pagesNames();
     if (offNames.some((name) => /Feature map|Skills/.test(name ?? "")))
