@@ -608,8 +608,8 @@
 # session_launch_events rows only. No hot-pool row, standby claim, re-plan, adoption, retirement,
 # drain, discard, Stop order or session-process write changed. Every full tlx row matched the
 # expected result, including 129,386,795 states for code in 276 seconds on four workers.
-# 4bf9061861 is the SLNT-1746 branch rebased onto main after #2235, whose covered changes the
-# entry above accounts for. Its only covered hunk is in
+# 43ecb8490d is the SLNT-1746 branch rebased onto main after #2236 (#2232 and #2236 touched no
+# covered file; #2235's covered changes the entry above accounts for). Its only covered hunk is in
 # fresh-workspace-setup.ts: on a captured server, after the launch relinks the session's
 # repositories, it adds the project's linked projects as session repositories
 # (resolveLinkedProjects, then SessionRepositoryLinks.addLinkedRepositories: a worktree of the
@@ -618,7 +618,7 @@
 # re-plan, adoption, retirement, drain, discard, Stop order or session-process write, so no action
 # models it. Every full tlx row matched the expected result, including 129,386,795 states for code
 # in 257 seconds on four workers.
-sync 4bf9061861860687a420d7c2def58d63dc7616ac
+sync 43ecb8490d93d67e55fe233cd3429b9b6d745e92
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
