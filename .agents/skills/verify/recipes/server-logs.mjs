@@ -142,11 +142,6 @@ export default async ({ page, web, capture, note, typeSecret, registerSecret }) 
   );
   note(`following: ${first.length} lines from ${[...processes].filter(Boolean).join(", ")}`);
   expect(
-    "the supervisor's own ready line",
-    first.some((row) => row.includes("[bundle] ready")),
-    first.slice(0, 5),
-  );
-  expect(
     "no line carries a bearer token",
     first.every((row) => !/Bearer [A-Za-z0-9._~+/=-]{8,}/.test(row)),
     first.filter((row) => row.includes("Bearer")),
@@ -175,13 +170,13 @@ export default async ({ page, web, capture, note, typeSecret, registerSecret }) 
     );
 
   // --- Filters -------------------------------------------------------------------------------
-  await visible(page.getByRole("searchbox", { name: "Search lines" })).fill("[bundle] ready");
+  await visible(page.getByRole("searchbox", { name: "Search lines" })).fill("http.status");
   await settled();
   const searched = await linesShown();
   expect(
     "search keeps only matching lines",
-    searched.length >= 1 && searched.every((row) => row.includes("[bundle] ready")),
-    searched,
+    searched.length >= 1 && searched.every((row) => row.includes("http.status")),
+    searched.slice(0, 3),
   );
   await visible(page.getByRole("searchbox", { name: "Search lines" })).fill("");
   await pick("Level", "Warnings and errors");
@@ -217,6 +212,16 @@ export default async ({ page, web, capture, note, typeSecret, registerSecret }) 
   expect("a .log file", /^mend-server-logs-.*\.log$/.test(file), file);
   note(`Pause holds the view (status says Paused); Download saved ${file}`);
   await visible(page.getByRole("button", { name: "Follow" })).click();
+  // The supervisor's own lines: on a busy server the newest lines of all are the API's requests.
+  await pick("Process", "Supervisor");
+  await visible(status().getByText(/^Following/)).waitFor({ timeout: 30_000 });
+  const supervisor = await linesShown();
+  expect(
+    "the supervisor's own ready line",
+    supervisor.some((row) => row.includes("[bundle] ready")),
+    supervisor.slice(0, 5),
+  );
+  note(`Supervisor: ${supervisor.length} lines, the bundle's ready line among them`);
   await pick("Process", "All processes");
   await visible(status().getByText(/^Following/)).waitFor({ timeout: 30_000 });
 

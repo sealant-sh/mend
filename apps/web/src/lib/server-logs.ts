@@ -15,7 +15,15 @@ const STREAM_IDLE = "50 seconds";
 export const LINES_KEPT = 5_000;
 
 /** The process filter: which of the bundle's processes the page reads. */
-export type ProcessChoice = "all" | "worker" | "mend-api" | "sealant-api" | "ssh" | "web" | "t3";
+export type ProcessChoice =
+  | "all"
+  | "worker"
+  | "mend-api"
+  | "sealant-api"
+  | "ssh"
+  | "web"
+  | "t3"
+  | "supervisor";
 
 export const PROCESS_CHOICES: ReadonlyArray<{
   readonly value: ProcessChoice;
@@ -30,6 +38,8 @@ export const PROCESS_CHOICES: ReadonlyArray<{
   { value: "ssh", label: "SSH gateway", services: ["sealant-ssh-gateway"] },
   { value: "web", label: "Web", services: ["mend-web"] },
   { value: "t3", label: "T3 Code gateway", services: ["mend-t3-gateway"] },
+  // What starts the others: when each started, and when one ended and was started again.
+  { value: "supervisor", label: "Supervisor", services: ["supervisor"] },
 ];
 
 export const servicesOfChoice = (
