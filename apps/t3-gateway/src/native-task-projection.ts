@@ -11,6 +11,7 @@ import {
 import { Option, Schema } from "effect";
 
 import type { MendItem } from "./mend-workbench.ts";
+import { harnessProvider } from "./server-config.ts";
 import { appThreadOf, turnNodeIdOf, utc, type ThreadSource } from "./shell.ts";
 
 const decodeTask = Schema.decodeUnknownOption(AgentTaskData);
@@ -23,6 +24,16 @@ const text = (value: unknown): string | undefined =>
 /** Missing or invalid provider counters stay absent in T3. */
 const count = (value: number | null): number | undefined =>
   value !== null && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+/** A Claude tool result as text: a string, or the text blocks of its content array. */
+const resultText = (value: unknown): string | undefined => {
+  if (typeof value === "string") return text(value);
+  if (!Array.isArray(value)) return undefined;
+  const parts = value.flatMap((part) => {
+    const block = object(part);
+    return block["type"] === "text" && typeof block["text"] === "string" ? [block["text"]] : [];
+  });
+  return text(parts.join("\n\n"));
+};
 const active = (status: OrchestrationV2Subagent["status"]): boolean =>
   status === "running" || status === "waiting" || status === "pending";
 
@@ -67,8 +78,10 @@ const codexStatusOf = (state: unknown): OrchestrationV2Subagent["status"] => {
     case "failed":
       return "failed";
     case "shutdown":
-    case "notFound":
       return "cancelled";
+    // Native T3 reads a child Codex no longer knows as failed, not stopped.
+    case "notFound":
+      return "failed";
     case "pendingInit":
       return "pending";
     case "interrupted":
@@ -100,7 +113,11 @@ export const nativeTaskProjectionOf = (
       return id === undefined ? [] : [[id, item] as const];
     }),
   );
-  const driver = ProviderDriverKind.make(source.session.harness);
+  // T3 names the driver as its own provider does (`claudeAgent`, not Mend's `claude`): the card's
+  // logo keys on it, and so will the Lineage panel's Stop once a card has a child thread.
+  const driver =
+    harnessProvider(source.session.harness)?.driver ??
+    ProviderDriverKind.make(source.session.harness);
   const hidden = new Set<string>();
   const cards = new Map<
     string,
@@ -190,6 +207,10 @@ export const nativeTaskProjectionOf = (
     correlated.add(anchor.id);
     if (anchor !== item) hidden.add(item.id);
     const input = object(object(anchor.data)["input"]);
+    // A foreground Agent call's tool result is the agent's answer, as native T3 shows it. A
+    // background call's result only says the agent started, so its notification summary stands.
+    const answer =
+      input["run_in_background"] === true ? undefined : resultText(object(anchor.data)["result"]);
     const agent = make(
       item,
       anchor,
@@ -197,15 +218,17 @@ export const nativeTaskProjectionOf = (
       taskStatusOf(task),
       text(input["prompt"]) ?? "",
       text(task.description) ?? anchor.title,
-      task.error ?? task.summary,
+      task.error ?? answer ?? task.summary,
     );
     if (agent === null) continue;
+    // What it is doing now while it runs; never Mend's one-line task text with its token count.
+    const progress = active(agent.status) ? text(task.progress) : undefined;
     cards.set(`claude:${task.taskId}`, {
       itemId: anchor.id,
       agent: {
         ...agent,
         ...(task.taskType === "local_workflow" ? { workflow: workflowOf(task) } : {}),
-        ...(text(item.text) === undefined ? {} : { progress: item.text ?? undefined }),
+        ...(progress === undefined ? {} : { progress }),
       },
     });
   }
@@ -228,7 +251,7 @@ export const nativeTaskProjectionOf = (
         status,
         text(input["prompt"]) ?? "",
         text(input["description"]) ?? item.title,
-        item.text,
+        resultText(data["result"]) ?? item.text,
       );
       if (agent !== null) cards.set(`tool:${item.id}`, { itemId: item.id, agent });
     }

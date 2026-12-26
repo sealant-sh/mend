@@ -179,7 +179,9 @@ export const foldTaskLine = (
       return previous === undefined ? base : { ...previous, status: "running" };
     case "task_progress": {
       const progress = workflowProgress(message["workflow_progress"]);
-      return withUsage(progress === null ? base : { ...base, ...progress }, message["usage"]);
+      const doing = stringField(message, "description")?.trim() ?? "";
+      const said = doing.length === 0 ? base : { ...base, progress: doing };
+      return withUsage(progress === null ? said : { ...said, ...progress }, message["usage"]);
     }
     case "task_updated": {
       const patch = Option.getOrNull(decodeTaskPatch(message["patch"]));

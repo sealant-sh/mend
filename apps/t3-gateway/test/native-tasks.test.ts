@@ -371,3 +371,151 @@ describe("native tasks in T3", () => {
     }),
   );
 });
+
+const agentTask = (fields: {
+  readonly status: string;
+  readonly summary?: string;
+  readonly progress?: string;
+}) => ({
+  taskId: "agent-task",
+  taskType: "local_agent",
+  workflow: null,
+  description: "Inspect the code",
+  status: fields.status,
+  summary: fields.summary ?? null,
+  error: null,
+  phases: [],
+  agents: [],
+  totalTokens: 8707,
+  toolUses: 3,
+  durationMs: 1200,
+  toolUseId: "agent-tool",
+  ...(fields.progress === undefined ? {} : { progress: fields.progress }),
+});
+
+// Ordinary use: someone asks Claude to explore the code with an Agent, watches the card while it
+// works, and reads the agent's answer once it is done, as native T3 shows them.
+describe("a Claude agent card in T3", () => {
+  for (const background of [false, true]) {
+    it.live(`reads like native T3's for a ${background ? "background" : "foreground"} agent`, () =>
+      Effect.gen(function* () {
+        const mend = yield* startFakeMend;
+        const turn = setup(mend, "claude");
+        const launchData = {
+          type: "tool_use",
+          id: "agent-tool",
+          name: "Agent",
+          input: {
+            description: "Inspect the code",
+            prompt: "Find the entrypoint",
+            ...(background ? { run_in_background: true } : {}),
+          },
+        };
+        const launch = mend.workbench.addItem(turn, {
+          kind: "tool-call",
+          title: "Agent",
+          status: "in-progress",
+          providerItemId: "agent-tool",
+          data: launchData,
+        });
+        const recorded = mend.workbench.addItem(turn, {
+          kind: "task",
+          status: "in-progress",
+          text: "Inspect the code · 8707 tokens · running",
+          data: agentTask({ status: "running", progress: "Reading index.ts" }),
+        });
+        const read = mend.workbench.addItem(turn, {
+          kind: "tool-call",
+          title: "Read",
+          status: "in-progress",
+          data: {
+            type: "tool_use",
+            id: "read-1",
+            name: "Read",
+            input: { file_path: "index.ts" },
+            parentToolUseId: "agent-tool",
+          },
+        });
+        yield* gateway(
+          mend,
+          ":memory:",
+          Effect.gen(function* () {
+            const { rpc } = yield* pairAndConnect(mend, background ? "AGENT-BG" : "AGENT-FG");
+            const running = yield* rpc[methods.getThreadProjection]({ threadId });
+            const card = running.subagents[0];
+            // T3 keys the Claude logo and the Lineage panel's Stop on its own driver name.
+            assert.strictEqual(card?.driver, "claudeAgent");
+            assert.strictEqual(card?.nativeTaskRef?.driver, "claudeAgent");
+            assert.strictEqual(card?.progress, "Reading index.ts");
+            assert.strictEqual(
+              running.turnItems.find((row) => row.id === launch.id)?.type,
+              "subagent",
+            );
+            assert.strictEqual(
+              running.turnItems.find((row) => row.id === read.id)?.status,
+              "running",
+            );
+
+            mend.workbench.updateItem(launch, {
+              status: "completed",
+              data: {
+                ...launchData,
+                result: background
+                  ? "Async agent launched successfully."
+                  : [{ type: "text", text: "The entrypoint is index.ts" }],
+              },
+            });
+            mend.workbench.updateItem(recorded, {
+              status: "completed",
+              data: agentTask({
+                status: "completed",
+                summary: "Inspected the code",
+                progress: "Reading index.ts",
+              }),
+            });
+            const done = yield* projectionWhen(
+              rpc,
+              (value) => value.subagents[0]?.status === "completed",
+            );
+            const ended = done.subagents[0];
+            // A foreground agent's answer is its tool result; a background call's result only
+            // says it started, so the notification summary stands.
+            assert.strictEqual(
+              ended?.result,
+              background ? "Inspected the code" : "The entrypoint is index.ts",
+            );
+            assert.isUndefined(ended?.progress);
+            // A child call with no result when its agent ends failed, as native T3 ends it.
+            assert.strictEqual(done.turnItems.find((row) => row.id === read.id)?.status, "failed");
+          }),
+        );
+      }),
+    );
+  }
+
+  it.live("reads a Codex child Codex no longer knows as failed", () =>
+    Effect.gen(function* () {
+      const mend = yield* startFakeMend;
+      const turn = setup(mend);
+      mend.workbench.addItem(turn, {
+        kind: "tool-call",
+        data: {
+          type: "collabAgentToolCall",
+          tool: "spawnAgent",
+          prompt: "Read the code",
+          receiverThreadIds: ["child-1"],
+          agentsStates: { "child-1": { status: "notFound", message: null } },
+        },
+      });
+      yield* gateway(
+        mend,
+        ":memory:",
+        Effect.gen(function* () {
+          const { rpc } = yield* pairAndConnect(mend, "CODEX-NOT-FOUND");
+          const projection = yield* rpc[methods.getThreadProjection]({ threadId });
+          assert.strictEqual(projection.subagents[0]?.status, "failed");
+        }),
+      );
+    }),
+  );
+});
