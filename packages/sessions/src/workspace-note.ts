@@ -1,7 +1,8 @@
 /**
  * The workspace note: what rides beside the repo (references, linked repositories, folders) and
  * how to run Services, written into each harness's global memory file in the workspace `$HOME`
- * (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`) at every launch, claim and resume.
+ * (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, …) at every launch, claim
+ * and resume.
  *
  * Those files belong to the user and the agent as much as to Mend: people keep instructions in
  * them, and agents append to them. They live in the durable harness root, so a capture restores
@@ -71,12 +72,21 @@ export const LEGACY_NOTE = {
 /**
  * The harness memory files the note goes into, relative to `$HOME`. opencode needs none of its
  * own: without `~/.config/opencode/AGENTS.md` it reads Claude Code's `~/.claude/CLAUDE.md`.
+ * Antigravity reads `~/.gemini/GEMINI.md` as its global rules (agy 1.6.3).
  */
 export const WORKSPACE_NOTE_FILES = [
   ".claude/CLAUDE.md",
   ".codex/AGENTS.md",
   ".pi/agent/AGENTS.md",
+  ".gemini/GEMINI.md",
 ] as const;
+
+/** The variable a harness reads its config directory from, where it has one. */
+const CONFIG_DIR_ENV: Readonly<Record<string, string>> = {
+  ".claude": "CLAUDE_CONFIG_DIR",
+  ".codex": "CODEX_HOME",
+  ".pi/agent": "PI_CODING_AGENT_DIR",
+};
 
 /**
  * The note's first section: where Mend's web app is (`MEND_ORIGIN`, the server's `APP_URL`, in
@@ -200,14 +210,8 @@ export const workspaceNoteExec = (
   const home = environment?.["HOME"];
   const files = WORKSPACE_NOTE_FILES.map((file) => {
     const relative = file.slice(0, file.lastIndexOf("/"));
-    const configured =
-      environment?.[
-        relative === ".claude"
-          ? "CLAUDE_CONFIG_DIR"
-          : relative === ".codex"
-            ? "CODEX_HOME"
-            : "PI_CODING_AGENT_DIR"
-      ];
+    const variable = CONFIG_DIR_ENV[relative];
+    const configured = variable === undefined ? undefined : environment?.[variable];
     const directory = configured ?? (home === undefined ? null : `${home}/${relative}`);
     return {
       directory: directory === null ? `"$HOME/${relative}"` : shellQuote(directory),

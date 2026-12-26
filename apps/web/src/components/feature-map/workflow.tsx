@@ -10,6 +10,7 @@ import { useState } from "react";
 
 import { useTRPC } from "#/lib/trpc";
 
+import { FeatureMapAgentSelect } from "./agent-select.tsx";
 import { assignment, step, stepsFor } from "./model.ts";
 
 export function Workflow({
@@ -163,19 +164,11 @@ export function Workflow({
                         />
                       </>
                     )}
-                    <NativeSelect
+                    <FeatureMapAgentSelect
                       aria-label="Agent"
                       value={a.harness}
-                      onChange={(e) =>
-                        update({
-                          harness: e.target.value === "claude" ? "claude" : "codex",
-                          model: "",
-                        })
-                      }
-                    >
-                      <option value="codex">Codex</option>
-                      <option value="claude">Claude Code</option>
-                    </NativeSelect>
+                      choose={(harness) => update({ harness, model: "" })}
+                    />
                     <NativeSelect
                       aria-label="Model"
                       className="min-w-28 flex-1"

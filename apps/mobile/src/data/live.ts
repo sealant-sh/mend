@@ -42,7 +42,7 @@ export interface ProjectDto {
 export const PROTOCOL_HARNESSES = ["claude", "codex", "antigravity"] as const;
 
 /** The agents a setup session runs on: the ones the web's setup dialog offers too. */
-export const SETUP_HARNESSES = ["claude", "codex"] as const;
+export const SETUP_HARNESSES = ["claude", "codex", "antigravity"] as const;
 
 export interface WorktreeDto {
   readonly id: string;

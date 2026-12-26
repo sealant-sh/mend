@@ -72,6 +72,42 @@ describe("shell conversation commands without a terminal", spawning, () => {
   });
 
   it.each([
+    ["antigravity", "antigravity"],
+    ["agy", "antigravity"],
+  ])("launches %s as an Antigravity conversation", async (command, harness) => {
+    const writes: Array<{ url: string | undefined; body: unknown }> = [];
+    const fake = await startFakeMend(async (req, res) => {
+      if (req.url === "/api/projects") return json(res, [{ id: "project", name: "mend" }]);
+      let body = "";
+      for await (const chunk of req) body += String(chunk);
+      writes.push({ url: req.url, body: JSON.parse(body) });
+      json(res, session);
+    });
+    try {
+      const cli = startCli(fake.url, [
+        command,
+        "--project",
+        "mend",
+        "--detach",
+        "--conversation",
+        "--json",
+        "fix login",
+      ]);
+      expect(await cli.exited, cli.stderr()).toEqual({ kind: "exit", code: 0 });
+      expect(JSON.parse(cli.stdout())).toMatchObject({ v: 1, status: "done" });
+      expect(writes).toEqual([
+        {
+          url: "/api/projects/project/sessions",
+          body: { harness, label: null, name: null, base: null },
+        },
+        { url: `/api/sessions/${id}/launch`, body: { mode: "protocol", prompt: "fix login" } },
+      ]);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it.each([
     ["history", "--json"],
     ["wait", "--turn", "--json"],
     ["respond", "--json"],

@@ -1,7 +1,15 @@
 /** The CLI's default agent, also the first launch command in its help catalog. */
 const DEFAULT_SETUP_AGENT = "codex";
 
-type SetupAgent = "claude" | "codex";
+type SetupAgent = "claude" | "codex" | "antigravity";
+
+/** The agents a setup session runs on, as typed; `agy` is Antigravity's own command. */
+const SETUP_AGENT_WORDS: Readonly<Record<string, SetupAgent>> = {
+  claude: "claude",
+  codex: "codex",
+  antigravity: "antigravity",
+  agy: "antigravity",
+};
 
 /** Only named agents and a personal note reach the structured launch path. */
 export const parseSetupSessionArgs = (
@@ -26,13 +34,13 @@ export const parseSetupSessionArgs = (
         return { kind: "error", message: `${word} needs a value` };
       if (word === "--note") note = value;
       else launchArgs.push(word, value);
-    } else if (!named && (word === "claude" || word === "codex")) {
-      agent = word;
+    } else if (!named && word !== undefined && Object.hasOwn(SETUP_AGENT_WORDS, word)) {
+      agent = SETUP_AGENT_WORDS[word] ?? agent;
       named = true;
     } else
       return {
         kind: "error",
-        message: "mend setup-session [claude|codex] [--note <text>] [--project <p>]",
+        message: "mend setup-session [claude|codex|antigravity] [--note <text>] [--project <p>]",
       };
   }
   return { kind: "start", agent, launchArgs, note };

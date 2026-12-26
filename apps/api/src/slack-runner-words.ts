@@ -559,7 +559,11 @@ export const pickable = (list: ReadonlyArray<Project>) =>
   list.map((project) => ({ id: project.id, name: project.name }));
 
 /** The harnesses Mend checks a connected account for; others run without one. */
-export const CREDENTIALED_HARNESSES: ReadonlySet<string> = new Set(["claude", "codex"]);
+export const CREDENTIALED_HARNESSES: ReadonlySet<string> = new Set([
+  "claude",
+  "codex",
+  "antigravity",
+]);
 
 export interface SlackRunnerOptions {
   /** Envelopes one install may deliver per minute, per worker process; 0 turns it off. */

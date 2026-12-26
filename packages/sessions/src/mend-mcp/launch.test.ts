@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { conversationArgv } from "../conversation-home.ts";
 import { MEND_HELPER_PATH, MEND_PI_MCP_EXTENSION_PATH } from "../session-socket.ts";
-import { mendMcpFlags, withMendMcp } from "./launch.ts";
+import { ANTIGRAVITY_MEND_DELIVERED_KEY, mendMcpFlags, withMendMcp } from "./launch.ts";
 
 const NONE = PersonalMcp.none("no servers");
 
@@ -236,7 +236,7 @@ describe("withMendMcp", () => {
         cfgFile,
         JSON.stringify({ mcpServers: { theirs: { command: "npx", args: ["-y", "demo"] } } }),
       );
-      const result = spawnSync("sh", ["-c", script, "mend-antigravity", "echo", "started"], {
+      const result = spawnSync("sh", ["-c", script, "mend-antigravity", "", "echo", "started"], {
         encoding: "utf8",
         env: { PATH: process.env.PATH, HOME: home },
       });
@@ -247,6 +247,62 @@ describe("withMendMcp", () => {
           theirs: { command: "npx", args: ["-y", "demo"] },
           mend: { command: MEND_HELPER_PATH, args: ["mcp"] },
         },
+      });
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("hands Antigravity the person's servers by their file, and takes back the ones gone since", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "mend-agy-personal-"));
+    try {
+      const cfgFile = path.join(home, ".gemini", "config", "mcp_config.json");
+      fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
+      const theirs = { command: "npx", args: ["-y", "demo"] };
+      fs.writeFileSync(cfgFile, JSON.stringify({ mcpServers: { theirs }, other: 1 }));
+      const own = path.join(home, ".mend", "mcp", "antigravity.json");
+      fs.mkdirSync(path.dirname(own), { recursive: true });
+      const linear = {
+        serverUrl: "https://mcp.linear.app/mcp",
+        headers: { Authorization: "Bearer lin" },
+      };
+      fs.writeFileSync(own, JSON.stringify({ mcpServers: { linear, mend: { command: "x" } } }));
+      const delivered: PersonalMcp = {
+        _tag: "Delivered",
+        harness: "antigravity",
+        flags: [own],
+        signIns: null,
+      };
+      const run = (personal: PersonalMcp) => {
+        const argv = withMendMcp(["agy", "acp", "--stdio"], personal);
+        // No value rides argv: only the file's path.
+        expect(argv.join(" ")).not.toContain("Bearer lin");
+        const [command = "", ...args] = argv.map((arg) => (arg === "agy" ? "echo" : arg));
+        const result = spawnSync(command, args, {
+          encoding: "utf8",
+          env: { PATH: process.env.PATH, HOME: home },
+        });
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout.trim()).toBe("acp --stdio");
+        return JSON.parse(fs.readFileSync(cfgFile, "utf8"));
+      };
+      const mend = { command: MEND_HELPER_PATH, args: ["mcp"] };
+      expect(run(delivered)).toEqual({
+        other: 1,
+        mcpServers: { theirs, linear, mend },
+        [ANTIGRAVITY_MEND_DELIVERED_KEY]: ["linear"],
+      });
+      expect(fs.statSync(cfgFile).mode & 0o777).toBe(0o600);
+      // Delivered again, nothing doubles; a launch that carries none takes them back out.
+      expect(run(delivered).mcpServers).toEqual({ theirs, linear, mend });
+      expect(run(PersonalMcp.none("no servers"))).toEqual({
+        other: 1,
+        mcpServers: { theirs, mend },
+      });
+      // Another harness's delivery never reaches agy.
+      expect(run({ ...delivered, harness: "claude" })).toEqual({
+        other: 1,
+        mcpServers: { theirs, mend },
       });
     } finally {
       fs.rmSync(home, { recursive: true, force: true });

@@ -361,7 +361,7 @@ export class PersonalMcpDelivery extends Context.Service<
               : personalMcpWords({ harness, delivered: names, skipped: [] });
           return yield* noPersonalMcp("pi reads them from its profile", withheldNote ?? piWords);
         }
-        if (harness !== "claude" && harness !== "codex") {
+        if (harness !== "claude" && harness !== "codex" && harness !== "antigravity") {
           return yield* noPersonalMcp(
             "harness",
             withheldNote ??

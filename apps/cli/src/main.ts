@@ -5096,7 +5096,7 @@ _mend() {
     return
   fi
   case $words[2] in
-    setup-session) compadd -- claude codex --note --project ;;
+    setup-session) compadd -- claude codex antigravity agy --note --project ;;
     server)
       if (( CURRENT == 3 )); then
         compadd setup status start stop restart logs upgrade
@@ -5151,7 +5151,7 @@ const BASH_COMPLETIONS = `_mend() {
   fi
   case \${COMP_WORDS[1]} in
     setup-session)
-      COMPREPLY=( $(compgen -W "claude codex --note --project" -- "$cur") )
+      COMPREPLY=( $(compgen -W "claude codex antigravity agy --note --project" -- "$cur") )
       ;;
     server)
       local options=""

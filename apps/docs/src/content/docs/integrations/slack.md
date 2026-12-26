@@ -117,18 +117,20 @@ words:
 @mend project="billing api" add a --dry-run flag
 ```
 
-| Option    | Plain form                     | Meaning                                                     |
-| --------- | ------------------------------ | ----------------------------------------------------------- |
-| `project` | `in <project>`                 | The project, by name or by repository (`acme/api`)          |
-| `branch`  | `from <branch>`, `on <branch>` | The base branch; the project's default otherwise            |
-| `harness` | `with claude`, `with codex`    | The harness; the app's **Default harness** otherwise        |
-| `model`   | `with opus`                    | The harness's model                                         |
-| `effort`  | `with high effort`             | The harness's effort                                        |
-| `autopr`  | none                           | `autopr=true` or `autopr=false`: whether this request lands |
+| Option    | Plain form                                      | Meaning                                                     |
+| --------- | ----------------------------------------------- | ----------------------------------------------------------- |
+| `project` | `in <project>`                                  | The project, by name or by repository (`acme/api`)          |
+| `branch`  | `from <branch>`, `on <branch>`                  | The base branch; the project's default otherwise            |
+| `harness` | `with claude`, `with codex`, `with antigravity` | The harness; the app's **Default harness** otherwise        |
+| `model`   | `with opus`                                     | The harness's model                                         |
+| `effort`  | `with high effort`                              | The harness's effort                                        |
+| `autopr`  | none                                            | `autopr=true` or `autopr=false`: whether this request lands |
 
 An inline option wins over a plain one, and a later duplicate wins over an earlier one. What is left
-is the prompt. Slack sessions run the `claude` or `codex` harness in protocol mode. The owner sets
-the app's **Default agent** on **Settings → Integrations**; it starts as `claude`.
+is the prompt. Slack sessions run the `claude`, `codex` or `antigravity` harness in protocol mode.
+`with <model>` names Antigravity by its Gemini models; for its Claude or GPT models, write
+`harness=antigravity model=<model>`. The owner sets the app's **Default agent** on **Settings →
+Integrations**; it starts as `claude`.
 
 A direct message to the app works the same way without the `@mend`.
 

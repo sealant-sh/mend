@@ -17,7 +17,12 @@ import {
 } from "@mend/domain/workbench";
 import { skipToken, useQuery } from "@tanstack/react-query";
 
-import { hasLogin, type Activity, type ChangeProgress, type MapActions } from "@/data/feature-map";
+import {
+  firstReadyAgent,
+  type Activity,
+  type ChangeProgress,
+  type MapActions,
+} from "@/data/feature-map";
 import type { ProjectDetailDto } from "@/data/live";
 import { usePairing } from "@/data/pairing-scope";
 import { uuidV4 } from "@/data/random";
@@ -182,8 +187,9 @@ export function useCheck(
 
   async function start(actions: MapActions, current: ChangeProgress | undefined, service?: string) {
     if (!subject || !target) return;
-    if (!hasLogin(await actions.accounts(), "codex"))
-      throw new Error("Connect Codex before running a live check.");
+    const harness = firstReadyAgent(await actions.accounts());
+    if (harness === null)
+      throw new Error("Connect Codex, Claude Code or Antigravity before running a live check.");
     const resume =
       request &&
       !request.session &&
@@ -206,7 +212,7 @@ export function useCheck(
         snapshot,
         checksFor(snapshot.map, subject.id, (list) => [...list, check]),
       );
-    const session = { harness: "codex", mode: "protocol", label: "Live check", autoLand: false };
+    const session = { harness, mode: "protocol", label: "Live check", autoLand: false };
     const result = await machine.write<{ id: string }>("POST", "/session-starts", {
       key: check.key,
       target: change?.worktree

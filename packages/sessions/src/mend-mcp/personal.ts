@@ -3,7 +3,8 @@
  * harness is given. Pure; the engine reads, unseals and writes (`personalMcpFor`).
  *
  * No value ever rides argv, which sealant keeps for good and other users can read: Claude gets a file
- * path, Codex a path or a URL, and every value is in a file written 0600 as the process's user.
+ * path, Codex a path or a URL, Antigravity's launch a file path, and every value is in a file
+ * written 0600 as the process's user.
  */
 import {
   mcpServerNameIssue,
@@ -88,6 +89,10 @@ export type PersonalMcp =
       readonly _tag: "Delivered";
       /** The command these flags are for; any other command gets none of them. */
       readonly harness: string;
+      /**
+       * Claude's and Codex's own flags. Antigravity takes none: its one entry is the file its
+       * launch merges into `~/.gemini/config/mcp_config.json` (`withMendMcp`).
+       */
       readonly flags: ReadonlyArray<string>;
       /** Claude: the kept sign-ins to put back before it starts (`withClaudeSignIns`), if any. */
       readonly signIns: string | null;
@@ -121,6 +126,19 @@ const claudeEntry = (server: UnsealedMcpServer) =>
     : {
         type: server.transport._tag,
         url: server.transport.url,
+        ...(isNonEmpty(server.secrets) ? { headers: server.secrets } : {}),
+      };
+
+/** Antigravity's `mcp_config.json` entry, as `agy mcp add` writes one (agy 1.6.3). */
+const antigravityEntry = (server: UnsealedMcpServer) =>
+  server.transport._tag === "stdio"
+    ? {
+        command: server.transport.command,
+        args: server.transport.args,
+        ...(isNonEmpty(server.secrets) ? { env: server.secrets } : {}),
+      }
+    : {
+        serverUrl: server.transport.url,
         ...(isNonEmpty(server.secrets) ? { headers: server.secrets } : {}),
       };
 
@@ -197,6 +215,9 @@ const codexServer = (dir: string, server: UnsealedMcpServer): CodexServer => {
  * - Codex: one `--config=mcp_servers.<name>={…}` a server. A stdio server runs `/bin/sh` on a script
  *   that exports its env; an HTTP server's headers come from a file its helper prints. SSE is
  *   skipped: Codex has no SSE transport.
+ * - Antigravity: one file holding every server with its values, which its launch merges into
+ *   `~/.gemini/config/mcp_config.json` beside the person's own (`withMendMcp`). SSE is skipped:
+ *   agy takes stdio and HTTP only.
  * - pi and opencode: nothing on argv (pi's come through its profile, `piMcpJsonWith`).
  *
  * A server whose name or variable names could not be written safely is skipped, never quoted
@@ -241,6 +262,22 @@ export const planPersonalMcp = (input: {
       files.push(...planned.files);
     }
     return { flags, files, skipped };
+  }
+  if (input.harness === "antigravity") {
+    const config = `${input.dir}/antigravity.json`;
+    const reached = servers.filter((server) => {
+      if (server.transport._tag === "sse") skipped.push({ name: server.name, why: "SSE" });
+      return server.transport._tag !== "sse";
+    });
+    if (reached.length === 0) return { ...NO_PLAN, skipped };
+    const mcpServers = Object.fromEntries(
+      reached.map((server) => [server.name, antigravityEntry(server)]),
+    );
+    return {
+      flags: [config],
+      files: [{ path: config, content: JSON.stringify({ mcpServers }) }],
+      skipped,
+    };
   }
   return { ...NO_PLAN, skipped };
 };

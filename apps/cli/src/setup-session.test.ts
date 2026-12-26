@@ -22,9 +22,16 @@ describe("setup-session arguments and adoption consent", () => {
       launchArgs: ["--project", "app"],
       note: "-- this is my note",
     });
+    expect(parseSetupSessionArgs(["agy"])).toEqual({
+      kind: "start",
+      agent: "antigravity",
+      launchArgs: [],
+      note: null,
+    });
     for (const args of [
       ["shell"],
       ["codex", "claude"],
+      ["agy", "codex"],
       ["--note"],
       ["--note", ""],
       ["--worktree", "existing"],
@@ -88,12 +95,14 @@ describe("setup-session CLI", spawning, () => {
     const bash = startCli("http://127.0.0.1:1", ["completions", "bash"]);
     await Promise.all([zsh.closed, bash.closed]);
     expect(zsh.stdout()).toContain("'setup-session:set up this project with your agent'");
-    expect(zsh.stdout()).toContain("setup-session) compadd -- claude codex --note --project");
+    expect(zsh.stdout()).toContain(
+      "setup-session) compadd -- claude codex antigravity agy --note --project",
+    );
     expect(bash.stdout()).toContain("adopt setup-session codex");
-    expect(bash.stdout()).toContain('compgen -W "claude codex --note --project"');
+    expect(bash.stdout()).toContain('compgen -W "claude codex antigravity agy --note --project"');
   });
 
-  it.each(["claude", "codex"])(
+  it.each(["claude", "codex", "antigravity"])(
     "creates a setup session with %s, sends only the note and attaches its terminal",
     async (agent) => {
       const writes: Array<{ route: string; body: unknown }> = [];

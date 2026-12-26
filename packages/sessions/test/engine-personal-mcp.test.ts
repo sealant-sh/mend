@@ -85,7 +85,7 @@ interface Launched {
 
 /** One launch of `harness` in a fresh executor that shares one home, by the session's owner. */
 const launch = async (input: {
-  readonly harness: "claude" | "codex";
+  readonly harness: "claude" | "codex" | "antigravity";
   readonly protocol: boolean;
   readonly onceShared?: boolean;
   readonly servers?: ReadonlyArray<SealedMcpServer>;
@@ -358,6 +358,32 @@ describe("a person's own MCP servers in an executor that shares one home (docs/a
     expect(summaryOf(codexLaunch)).toContain("MCP servers · linear");
     noValueReachesThePlatform(codexLaunch);
   }, 60_000);
+
+  it("hands an Antigravity conversation the owner's servers and the organization's Linear by one file", async () => {
+    const launched = await launch({
+      harness: "antigravity",
+      protocol: true,
+      orgLinearToken: LINEAR_API_KEY,
+    });
+    const argv = agentArgv(launched, "agy");
+    expect(argv).toContain("/run/mend/mcp/antigravity.json");
+    expect(argv.slice(argv.indexOf("agy"))).toEqual(["agy", "acp", "--stdio"]);
+    expect(JSON.parse(launched.written.get("/run/mend/mcp/antigravity.json") ?? "")).toEqual({
+      mcpServers: {
+        github: { command: "npx", args: ["-y", "server-github"], env: { GITHUB_TOKEN } },
+        figma: { serverUrl: "https://mcp.figma.com/mcp", headers: { Authorization: FIGMA_HEADER } },
+        tavily: { serverUrl: TAVILY_URL },
+        linear: {
+          serverUrl: "https://mcp.linear.app/mcp",
+          headers: { Authorization: `Bearer ${LINEAR_API_KEY}` },
+        },
+      },
+    });
+    noValueReachesThePlatform(launched);
+    expect(summaryOf(launched)).toContain(
+      "MCP servers · github, figma, tavily, linear · not for Antigravity: slack (SSE)",
+    );
+  }, 30_000);
 
   it("lets a person's own linear MCP server override the organization's Linear connection", async () => {
     const personalLinear = sealed(

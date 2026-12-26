@@ -26,7 +26,7 @@ export function SetupSessionPanel({
           A setup session studies the repository and proposes .mend/ files for you to review. It
           uses your own agent login. Writing these files starts no commands, Services or resources.
         </BodyText>
-        <View style={{ flexDirection: "row", gap: 8 }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
           {SETUP_HARNESSES.map((candidate) => (
             <EvButton
               key={candidate}

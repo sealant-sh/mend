@@ -23,7 +23,7 @@ export class SetupSessions {
     const bound = await this.client.bind();
     const consent = await vscode.window.showInformationMessage(CONSENT, ACTION, NOT_NOW);
     if (consent !== ACTION) return;
-    const agent = await vscode.window.showQuickPick(["claude", "codex"], {
+    const agent = await vscode.window.showQuickPick(["claude", "codex", "antigravity"], {
       title: ACTION,
       placeHolder: "Choose the agent whose own login this session uses",
       ignoreFocusOut: true,

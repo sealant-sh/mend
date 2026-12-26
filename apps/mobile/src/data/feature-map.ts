@@ -1,9 +1,11 @@
 import { loginChoiceOf, type ProviderAccount } from "@mend/domain/default-login";
 import { progress, reconcile, sortChanges, type MapSession } from "@mend/domain/feature-map-model";
 import {
+  FEATURE_MAP_HARNESSES,
   FeatureMapSnapshot,
   FeatureMap,
   splitMapFiles,
+  type FeatureMapHarness,
   type MapChange,
 } from "@mend/domain/workbench";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -96,6 +98,17 @@ export const hasLogin = (accounts: readonly ProviderAccount[], agent: string) =>
   const login = loginChoiceOf(accounts, agent);
   return login._tag === "chosen" && login.account.status === "active";
 };
+
+/** The feature map's agents by the names the composer uses. */
+export const AGENT_NAMES: Readonly<Record<FeatureMapHarness, string>> = {
+  codex: "Codex",
+  claude: "Claude Code",
+  antigravity: "Antigravity",
+};
+
+/** The first feature map agent, in its own order, whose login is ready; null when none is. */
+export const firstReadyAgent = (accounts: readonly ProviderAccount[]): FeatureMapHarness | null =>
+  FEATURE_MAP_HARNESSES.find((harness) => hasLogin(accounts, harness)) ?? null;
 
 export function useFeatureMap(id: string) {
   const { machine } = usePairing();

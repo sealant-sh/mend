@@ -2,7 +2,7 @@
 title: Use your own MCP servers
 description:
   Add the MCP servers you use, such as Figma or a GitHub server with your token, once, and every
-  Claude, Codex or pi session you start gets them.
+  Claude, Codex, Antigravity or pi session you start gets them.
 ---
 
 Your MCP servers are yours: you add each one once, and every session you start gets the ones that
@@ -57,12 +57,13 @@ one, after you change them.
 
 ## What each agent gets
 
-| Agent    | Your servers                                                                                                                                               |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude   | Every server: stdio, HTTP and SSE.                                                                                                                         |
-| Codex    | stdio and HTTP servers. Codex has no SSE transport, so SSE servers are left out, and so is a server whose URL may carry a key.                             |
-| pi       | Every server, through your [pi profile](/guides/pi/). pi reads MCP servers only through an MCP extension in that profile. Without a profile, pi gets none. |
-| opencode | None yet.                                                                                                                                                  |
+| Agent       | Your servers                                                                                                                                                                                                                                      |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude      | Every server: stdio, HTTP and SSE.                                                                                                                                                                                                                |
+| Codex       | stdio and HTTP servers. Codex has no SSE transport, so SSE servers are left out, and so is a server whose URL may carry a key.                                                                                                                    |
+| pi          | Every server, through your [pi profile](/guides/pi/). pi reads MCP servers only through an MCP extension in that profile. Without a profile, pi gets none.                                                                                        |
+| Antigravity | stdio and HTTP servers, merged into `~/.gemini/config/mcp_config.json` beside the ones you added with `agy mcp add`. agy has no SSE transport, so SSE servers are left out. A server you remove or turn off is taken out again at the next start. |
+| opencode    | None yet.                                                                                                                                                                                                                                         |
 
 When a session starts, its line says what it got, for example:
 

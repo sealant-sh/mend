@@ -89,6 +89,22 @@ describe("workspace note", () => {
     expect(after.mtimeMs).toBe(before.mtimeMs);
   });
 
+  it("gives Antigravity the note in its global rules, beside the person's own", () => {
+    const home = makeHome();
+    const gemini = path.join(home, ".gemini", "GEMINI.md");
+    write(gemini, "Always answer in British English.\n");
+    expect(runNote(home, BODY).get(gemini)?.outcome).toBe("appended");
+    expect(fs.readFileSync(gemini, "utf8")).toBe(
+      `Always answer in British English.\n\n${workspaceNoteBlock(BODY)}`,
+    );
+    const elsewhere = makeHome();
+    const [command = "", ...args] = workspaceNoteExec(BODY, { HOME: elsewhere });
+    expect(spawnSync(command, args, { encoding: "utf8", env: process.env }).status).toBe(0);
+    expect(fs.readFileSync(path.join(elsewhere, ".gemini", "GEMINI.md"), "utf8")).toBe(
+      workspaceNoteBlock(BODY),
+    );
+  });
+
   it("replaces only the block: text before and after it stays byte for byte", () => {
     const home = makeHome();
     for (const file of [claude(home), codex(home)]) {
@@ -357,6 +373,7 @@ describe("workspace note", () => {
       ".claude/CLAUDE.md",
       ".codex/AGENTS.md",
       ".pi/agent/AGENTS.md",
+      ".gemini/GEMINI.md",
     ]);
   });
 });

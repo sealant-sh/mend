@@ -1,4 +1,5 @@
 import {
+  FEATURE_MAP_HARNESSES,
   FeatureMap,
   featureHref,
   isUnstartedPlan,
@@ -39,7 +40,7 @@ import { useProjectSessionRows } from "#/components/project/use-project-session-
 import { Overlay } from "#/components/projects/overlay";
 import { RichText } from "#/components/session/rich-text";
 import { type ProjectDetailDto, startSessionNow, stopSession, readSessionStart } from "#/lib/api";
-import { agentLogin } from "#/lib/new-session";
+import { agentLogin, agentOf } from "#/lib/new-session";
 import { sessionLink } from "#/lib/session-sheet";
 import { signedInOptions } from "#/lib/sign-in";
 import { useTRPC } from "#/lib/trpc";
@@ -443,16 +444,23 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
     };
   };
   function check(service?: string) {
-    if (
-      !subject ||
-      !target ||
-      !window.confirm("Run a live check on " + target + " using your Codex login?")
-    )
-      return;
+    if (!subject || !target) return;
     void run(async () => {
       const identity = await loadAgentIdentity();
-      if (agentLogin(identity.accounts, "codex") !== "ready")
-        throw new Error("Connect Codex in Settings → Agent logins before running a live check.");
+      // The first agent whose login is ready runs it, in the feature map's own order.
+      const harness = FEATURE_MAP_HARNESSES.find(
+        (each) => agentLogin(identity.accounts, each) === "ready",
+      );
+      if (harness === undefined)
+        throw new Error(
+          "Connect Codex, Claude Code or Antigravity in Settings → Agent logins before running a live check.",
+        );
+      if (
+        !window.confirm(
+          "Run a live check on " + target + " using your " + agentOf(harness).label + " login?",
+        )
+      )
+        return;
       const prior = subject.checks?.at(-1);
       const resume =
         prior &&
@@ -481,7 +489,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
         current?.change.worktree
           ? { _tag: "worktree", worktreeId: current.change.worktree, autoLand: false }
           : { _tag: "project", projectId: project.id, base: target, autoLand: false },
-        "codex",
+        harness,
         {
           prompt: [
             "Run a live check for " +
