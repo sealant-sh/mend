@@ -5,6 +5,7 @@ import * as readline from "node:readline";
 import {
   ComputeNode,
   ComputeNodePairing,
+  type ComputeNodeRuntime,
   type ComputeNodeScope,
   RevokedComputeNode,
 } from "@mend/domain/workbench";
@@ -30,9 +31,15 @@ import {
 import { runNodeDaemon } from "./daemon.ts";
 import {
   createDockerNodeRuntime,
+  defaultCommandRunner,
   type DockerNodeRuntime,
   type DockerNodeRuntimeOptions,
 } from "./docker-runtime.ts";
+import {
+  createHostVmNodeExecutor,
+  type HostVmAvailability,
+  probeNodeHostVm,
+} from "./host-vm-runtime.ts";
 import { NodeExchangeResponsePayload } from "./protocol.ts";
 
 export interface NodeCommandBoundary {
@@ -47,6 +54,8 @@ export interface NodeCommandBoundary {
   readonly fetchImpl?: typeof fetch;
   readonly env?: NodeJS.ProcessEnv;
   readonly createRuntime?: (options: DockerNodeRuntimeOptions) => DockerNodeRuntime;
+  /** Whether this computer can run host-vm workspaces (`probeNodeHostVm` by default). */
+  readonly probeHostVm?: () => Promise<HostVmAvailability>;
   /** Register SIGINT/SIGTERM cleanup; defaults to process signal listeners. */
   readonly onShutdownSignal?: (handler: () => void) => () => void;
   /** Prompt the user explicitly for Personal vs. Team scope (no default). */
@@ -392,6 +401,16 @@ const defaultPromptScope = async (): Promise<ComputeNodeScope | null> => {
 
 const formatGiB = (bytes: number): string => `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 
+/** A VM's boot, base disk conversion excluded: the runner, the guest kernel and sealantd. */
+const HOST_VM_READINESS_TIMEOUT_MS = 180_000;
+
+/** host-vm when this run of the node neither probed nor offers it. */
+const NOT_OFFERED: HostVmAvailability = {
+  available: false,
+  observed: "host-vm is not offered (mend node up --runtime docker)",
+  remedy: "run mend node up without --runtime docker",
+};
+
 const scopeLabel = (scope: ComputeNodeScope | undefined): string =>
   scope === "organization" ? "team" : "personal";
 
@@ -405,6 +424,20 @@ export const nodeCommand = async (
   const fetchImpl = boundary.fetchImpl ?? fetch;
   const runtimeFactory = boundary.createRuntime ?? createDockerNodeRuntime;
   const agentVersion = boundary.agentVersion ?? "0.36.0";
+  const probeHostVm =
+    boundary.probeHostVm ??
+    (() => probeNodeHostVm({ platform: process.platform, runner: defaultCommandRunner }));
+  /**
+   * What a runtime gets for host-vm: the executor always (a revoke or a later stop must remove the
+   * VMs and disks a run left, whatever this run offers), and `availability` as last observed.
+   */
+  const hostVmOption = (
+    availability: HostVmAvailability,
+  ): NonNullable<DockerNodeRuntimeOptions["hostVm"]> => ({
+    availability: () => availability,
+    createExecutor: (roots) =>
+      createHostVmNodeExecutor({ ...roots, readinessTimeoutMs: HOST_VM_READINESS_TIMEOUT_MS }),
+  });
 
   const fail = (tag: string, message: string, secret?: string | null): 1 => {
     const clean = redactCredentials(redactNodeSecret(message, secret));
@@ -545,12 +578,26 @@ export const nodeCommand = async (
           ? loaded.success
           : { ...loaded.success, serverUrl: asked.server.replace(/\/+$/, "") };
 
-      if (asked.runtime === "host-vm") {
-        return fail(
-          "UnsupportedRuntime",
-          "host-vm is not available on this computer yet; run mend node up --runtime docker",
-        );
+      // host-vm is probed once, here (the first probe pulls the VM runner image): the heartbeat
+      // advertises what it observed. `--runtime docker` offers Docker alone and never probes.
+      let hostVm: HostVmAvailability = NOT_OFFERED;
+      if (asked.runtime !== "docker") {
+        boundary.stdout("mend node: checking host-vm (KVM and the VM runner's self-test)…\n");
+        hostVm = await probeHostVm();
+        if (!hostVm.available) {
+          if (asked.runtime === "host-vm") {
+            return fail(
+              "HostVmUnavailable",
+              `host-vm is not available on this computer: ${hostVm.observed}. To use it, ${hostVm.remedy}.`,
+            );
+          }
+          boundary.stdout(
+            `mend node: host-vm unavailable: ${hostVm.observed}. Offering docker only; to offer host-vm, ${hostVm.remedy}.\n`,
+          );
+        }
       }
+      const offered: ReadonlyArray<ComputeNodeRuntime> | undefined =
+        asked.runtime === null ? undefined : [asked.runtime];
 
       // Record the resolved stateDir in node.json so a later `mend node revoke` invoked without
       // repeating `--state-dir` still sweeps staged secrets, TLS keys, and control dirs here.
@@ -574,6 +621,8 @@ export const nodeCommand = async (
         nodeId: config.nodeId,
         stateDir,
         agentVersion,
+        ...(offered === undefined ? {} : { runtimes: offered }),
+        hostVm: hostVmOption(hostVm),
         ...(maxWorkspaces === undefined ? {} : { maxWorkspaces }),
         imagePull: {
           serverUrl: config.serverUrl,
@@ -663,12 +712,32 @@ export const nodeCommand = async (
       const loaded = await Effect.runPromise(Effect.result(readNodeConfig(configPath)));
       const local = Result.isSuccess(loaded) ? loaded.success : null;
 
+      const hostVm = await probeHostVm();
       const runtime = runtimeFactory({
         nodeId: local?.nodeId ?? "probe",
         stateDir,
         agentVersion,
+        hostVm: hostVmOption(hostVm),
       });
       const caps = await Effect.runPromise(runtime.probeCapabilities());
+      const dockerReachable = caps.runtimes.includes("docker");
+      const runtimeReport = [
+        {
+          runtime: "docker",
+          available: dockerReachable,
+          ...(dockerReachable
+            ? {}
+            : { observed: "Docker is not reachable", remedy: "start Docker" }),
+        },
+        hostVm.available
+          ? { runtime: "host-vm", available: true, backend: hostVm.backend }
+          : {
+              runtime: "host-vm",
+              available: false,
+              observed: hostVm.observed,
+              remedy: hostVm.remedy,
+            },
+      ];
 
       let remoteNodes: ReadonlyArray<ComputeNode> | null = null;
       let remoteError: string | null = null;
@@ -701,6 +770,7 @@ export const nodeCommand = async (
                     configPath,
                   },
             capabilities: caps,
+            runtimes: runtimeReport,
             remote: matchingRemote,
             nodes: remoteNodes,
           })}\n`,
@@ -728,6 +798,14 @@ export const nodeCommand = async (
           : "";
       lines.push(
         `local runtimes: ${caps.runtimes.length > 0 ? caps.runtimes.join(", ") : "none (Docker unreachable)"} · ${caps.os}/${caps.arch} · ${caps.cpuCount} CPU${freeMemText}${sessionsText}`,
+      );
+      lines.push(
+        `  docker: ${dockerReachable ? "available" : "unavailable: Docker is not reachable. Start Docker."}`,
+      );
+      lines.push(
+        hostVm.available
+          ? "  host-vm: available (a virtual machine of its own per session, on this computer's KVM)"
+          : `  host-vm: unavailable: ${hostVm.observed}. To use it, ${hostVm.remedy}.`,
       );
       if (remoteNodes !== null && remoteNodes.length > 0) {
         lines.push("");
@@ -802,6 +880,8 @@ export const nodeCommand = async (
             nodeId: local.nodeId,
             stateDir,
             agentVersion,
+            // Its VMs' disks belong to the runner's uid: only the executor can remove them.
+            hostVm: hostVmOption(NOT_OFFERED),
           });
           const errors = await Effect.runPromise(runtime.stopAllManagedContainers());
           aggregatedErrors.push(...errors);

@@ -8,7 +8,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Duplex } from "node:stream";
 
-import { NODE_IMAGE_PROJECT_ENV } from "@mend/domain/workbench";
+import { type ComputeNodeRuntime, NODE_IMAGE_PROJECT_ENV } from "@mend/domain/workbench";
+import { HOST_VM_LABEL } from "@sealant/sdk/host-vm/runner";
 import { Effect, Redacted, Schema, type Scope } from "effect";
 
 import {
@@ -29,6 +30,7 @@ import {
   isHomeCredentialProvider,
   isHomeScriptSuccessExit,
 } from "./home-credentials.ts";
+import type { HostVmAvailability, HostVmNodeExecutor } from "./host-vm-runtime.ts";
 import {
   type LoadedImage,
   loadedImageReference,
@@ -73,6 +75,8 @@ const NODE_ID_LABEL = "mend.node.node_id";
 const NODE_RUN_ID_LABEL = "mend.node.run_id";
 const NODE_WORKSPACE_ID_LABEL = "mend.node.workspace_id";
 const NODE_CUSTOM_SSH_USER_LABEL = "mend.node.custom_ssh_user";
+/** The Mend host a VM's capture relay serves, so a restarted daemon can serve it again. */
+const NODE_CAPTURE_HOST_LABEL = "mend.node.capture_host";
 const RECOVERY_MARKER_NAME = ".sealantd-recovery";
 const SEALANTD_EXIT_NOTHING_TO_SAVE = 74;
 
@@ -157,6 +161,24 @@ export interface DockerNodeRuntimeOptions {
   readonly resourceTunnelPlatform?: NodeJS.Platform;
   /** Maximum concurrent workspaces this node should accept from Mend Cloud. */
   readonly maxWorkspaces?: number;
+  /**
+   * The runtimes this computer offers, each only while it is available: both by default, one
+   * when `mend node up --runtime` names it.
+   */
+  readonly runtimes?: ReadonlyArray<ComputeNodeRuntime>;
+  /** Runs host-vm workspaces; absent, the node offers Docker only. */
+  readonly hostVm?: {
+    /** What the last probe observed (`probeNodeHostVm`); the heartbeat never probes. */
+    readonly availability: () => HostVmAvailability;
+    /** The executor, over this pairing's state and control-scope roots. */
+    readonly createExecutor: (roots: {
+      readonly nodeStateRoot: string;
+      readonly controlsRoot: string;
+      /** Where each VM's egress proxy keeps its admin socket: short, like `controlsRoot`. */
+      readonly proxiesRoot: string;
+      readonly runner: CommandRunner;
+    }) => HostVmNodeExecutor;
+  };
 }
 
 export interface DockerNodeRuntime {
@@ -297,9 +319,22 @@ const assertOwnedPrivateRoot = (dirPath: string): "present" | "missing" => {
   return "present";
 };
 
+/**
+ * A host-vm runner's control scope: made by sealant's storage for the runner's uid and this user's
+ * group, setgid, closed to everyone else (2770). This user reaches the runner's `control.sock`
+ * through that group; nobody outside it reaches anything there.
+ */
+const isSharedVmControlScope = (stat: fs.Stats): boolean =>
+  stat.isDirectory() &&
+  typeof process.getgid === "function" &&
+  stat.gid === process.getgid() &&
+  (stat.mode & 0o2000) !== 0 &&
+  (stat.mode & 0o007) === 0;
+
 const assertNotSymlinkIfPresent = (
   targetPath: string,
   requireOwnedUid: boolean,
+  options: { readonly allowSharedVmScope?: boolean } = {},
 ): "present" | "missing" => {
   let stat: fs.Stats;
   try {
@@ -317,7 +352,12 @@ const assertNotSymlinkIfPresent = (
       message: `Refusing to use symbolic link path '${targetPath}'.`,
     });
   }
-  if (requireOwnedUid && typeof process.getuid === "function" && stat.uid !== process.getuid()) {
+  if (
+    requireOwnedUid &&
+    typeof process.getuid === "function" &&
+    stat.uid !== process.getuid() &&
+    !(options.allowSharedVmScope === true && isSharedVmControlScope(stat))
+  ) {
     throw new NodeRuntimeError({
       code: "adapter-unavailable",
       message: `Refusing to use path '${targetPath}' owned by another user (uid ${String(stat.uid)}).`,
@@ -1077,6 +1117,151 @@ const launchProject = (runtimeCfg: Record<string, unknown>): string | undefined 
   asString(asStringRecord(runtimeCfg["env"])[NODE_IMAGE_PROJECT_ENV]);
 
 /**
+ * A VM runner's control scope, derived from its name as a container's is: short, so
+ * `<scope>/capture.sock` stays inside the Unix socket path limit.
+ */
+const vmControlScope = (name: string): string =>
+  `s-${crypto.createHash("sha256").update(name).digest("hex").slice(0, 12)}`;
+
+/** The prefix of every VM runner's name: a resource id with it names a VM, not a container. */
+const VM_RUNNER_PREFIX = "mend-vm-";
+
+/**
+ * A run's VM runner: short and derived from the run, as a container's name is, so its proxy's
+ * admin socket (`<proxies root>/<name>-proxy/proxy-admin.sock`) stays inside sun_path.
+ */
+const vmRunnerName = (runId: string): string =>
+  `${VM_RUNNER_PREFIX}${crypto.createHash("sha256").update(runId).digest("hex").slice(0, 12)}`;
+
+/** How long a VM's guest has to power off when stopped (the runner's `--shutdown-grace-secs`). */
+const HOST_VM_SHUTDOWN_GRACE_MS = 20_000;
+
+/**
+ * A host-vm workspace's boot environment, in the order a Docker workspace's `-e` flags take
+ * (later wins): `bootEnv` holds every lane, `recoveryBootEnv` only what a recovery boot reads (no
+ * clone auth, platform env or connected-account env). What a container gets from its mounts the
+ * guest decides itself: it dials the capture relay over vsock (`capture.sock` in the control
+ * scope), sets its own `MEND_SESSION_ENDPOINT` onto `session.sock`, and receives its secrets in
+ * the staged launch file, never as a file a variable points at.
+ */
+export const hostVmBootEnv = (input: {
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly blueprint: Readonly<Record<string, unknown>>;
+}): {
+  readonly bootEnv: Readonly<Record<string, string>>;
+  readonly recoveryBootEnv: Readonly<Record<string, string>>;
+} => {
+  const { params, blueprint } = input;
+  const runtimeCfg = isRecord(blueprint["runtime"]) ? blueprint["runtime"] : {};
+  const sources = isRecord(blueprint["sources"]) ? blueprint["sources"] : undefined;
+  const source = isRecord(sources?.["workspace"]) ? sources["workspace"] : undefined;
+  const sourceKind = asString(source?.["kind"]);
+  const plain: Array<readonly [string, string]> = [];
+  const secret: Array<readonly [string, string]> = [];
+
+  for (const [k, v] of Object.entries(asStringRecord(runtimeCfg["userEnv"]))) {
+    if (k !== NODE_IMAGE_PROJECT_ENV) plain.push([k, v]);
+  }
+  if (sourceKind === "capture" && source !== undefined) {
+    const endpoint = asString(source["endpoint"]);
+    if (endpoint === undefined) {
+      throw new NodeRuntimeError({
+        code: "invalid-launch",
+        message: "Capture workspace source is missing endpoint.",
+      });
+    }
+    plain.push(["SEALANT_WORKSPACE_SOURCE", "capture"], ["SEALANT_CAPTURE_ENDPOINT", endpoint]);
+    const launchId = asString(params["launchId"]);
+    if (launchId !== undefined) plain.push(["SEALANT_CAPTURE_LAUNCH_ID", launchId]);
+    const worktreeId = asString(source["worktreeId"]);
+    if (worktreeId !== undefined) plain.push(["SEALANT_CAPTURE_WORKTREE_ID", worktreeId]);
+    const harnessHome = asString(source["harnessHome"]);
+    if (harnessHome !== undefined) plain.push(["SEALANT_CAPTURE_HARNESS_HOME", harnessHome]);
+    // The node's relay speaks plain HTTP on capture.sock and carries the TLS itself.
+    plain.push(["SEALANT_CAPTURE_ALLOW_PLAINTEXT", "true"]);
+    const transport = isRecord(source["transport"]) ? source["transport"] : undefined;
+    const channelCaPem = asString(transport?.["channelCaPem"]);
+    if (channelCaPem !== undefined) plain.push(["SEALANT_CAPTURE_CA_PEM", channelCaPem]);
+    const objectCaPem = asString(transport?.["objectCaPem"]);
+    if (objectCaPem !== undefined) plain.push(["SEALANT_CAPTURE_OBJECT_CA_PEM", objectCaPem]);
+    const finalDeadline = shutdownFinalDeadlineMs(HOST_VM_SHUTDOWN_GRACE_MS);
+    if (finalDeadline !== undefined) {
+      plain.push(["SEALANT_SHUTDOWN_FINAL_DEADLINE_MS", String(finalDeadline)]);
+    }
+  } else if (sourceKind === "git" && source !== undefined) {
+    const repoUrl = asString(source["url"]);
+    if (repoUrl !== undefined) plain.push(["SEALANT_WORKSPACE_REPO_URL", repoUrl]);
+    const repoRef = asString(source["ref"]);
+    if (repoRef !== undefined) plain.push(["SEALANT_WORKSPACE_REPO_REF", repoRef]);
+    const cloneAuth = isRecord(params["workspaceCloneAuth"])
+      ? params["workspaceCloneAuth"]
+      : undefined;
+    if (cloneAuth?.["type"] === "http-token") {
+      const username = asString(cloneAuth["username"]);
+      const token = asString(cloneAuth["token"]);
+      if (username !== undefined) secret.push(["SEALANT_WORKSPACE_HTTP_USERNAME", username]);
+      if (token !== undefined) secret.push(["SEALANT_WORKSPACE_HTTP_TOKEN", token]);
+    }
+  }
+  const workspaceRoot = asString(runtimeCfg["workspaceRoot"]);
+  if (workspaceRoot !== undefined) plain.push(["SEALANT_WORKSPACE_ROOT", workspaceRoot]);
+  const workingDirectory = asString(runtimeCfg["workingDirectory"]);
+  if (workingDirectory !== undefined) plain.push(["SEALANT_WORKING_DIRECTORY", workingDirectory]);
+  plain.push(["SEALANT_CONTROL_SOCKET", "/run/sealant/control.sock"]);
+  plain.push(["SEALANT_OCI_RUNTIME", asString(runtimeCfg["ociRuntime"]) ?? "runc"]);
+  const harness = isRecord(blueprint["harness"]) ? blueprint["harness"] : undefined;
+  const harnessId = asString(harness?.["id"]);
+  const launchCmd = harnessId === undefined ? undefined : HARNESS_LAUNCH_COMMANDS[harnessId];
+  if (harnessId !== undefined && launchCmd !== undefined) {
+    plain.push(
+      ["SEALANT_HARNESS_BANNER", `Starting ${harnessId} workspace`],
+      ["SEALANT_HARNESS_LAUNCH_COMMAND", launchCmd],
+    );
+  }
+  const captureHarnessHome =
+    sourceKind === "capture" ? asString(source?.["harnessHome"]) : undefined;
+  for (const [k, v] of Object.entries(asStringRecord(runtimeCfg["env"]))) {
+    if (CAPTURE_SOURCE_ONLY_ENV.has(k) || k === NODE_IMAGE_PROJECT_ENV) continue;
+    if (captureHarnessHome !== undefined && k === "SEALANT_CAPTURE_HARNESS_HOME") continue;
+    plain.push([k, v]);
+  }
+  const telemetry = isRecord(params["telemetry"]) ? params["telemetry"] : undefined;
+  const telemetryEnv: ReadonlyArray<readonly [string, string | undefined]> = [
+    ["SEALANT_TRACEPARENT", asString(telemetry?.["traceparent"])],
+    ["SEALANT_TRACESTATE", asString(telemetry?.["tracestate"])],
+    ["SEALANT_SENTRY_DSN", asString(telemetry?.["sentryDsn"])],
+    ["SEALANT_SENTRY_ENVIRONMENT", asString(telemetry?.["environment"])],
+    ["SEALANT_SENTRY_RELEASE", asString(telemetry?.["release"])],
+  ];
+  for (const [k, v] of telemetryEnv) {
+    if (v !== undefined) plain.push([k, v]);
+  }
+  for (const [k, v] of Object.entries(asStringRecord(params["platformEnv"]))) secret.push([k, v]);
+  for (const [k, v] of Object.entries(asStringRecord(params["credentialEnv"]))) secret.push([k, v]);
+  // The guest's own dockerd: the runner adds DOCKER_HOST; nothing else may point Docker elsewhere.
+  const tooling = isRecord(blueprint["tooling"]) ? blueprint["tooling"] : undefined;
+  const services = isRecord(tooling?.["services"]) ? tooling["services"] : undefined;
+  const docker = isRecord(services?.["docker"]) ? services["docker"] : undefined;
+  const last: Array<readonly [string, string]> = [];
+  if (docker?.["enabled"] === true) {
+    last.push(
+      ["DOCKER_CONTEXT", ""],
+      ["DOCKER_TLS_CERTDIR", ""],
+      ["DOCKER_TLS_VERIFY", ""],
+      ["DOCKER_CERT_PATH", ""],
+    );
+  }
+  // The capture owner map after every lane, so nothing overrides it.
+  if (sourceKind === "capture" && source !== undefined) {
+    last.push(["SEALANT_CAPTURE_OWNER_MAP", encodeCaptureOwnerMap(source["ownerMap"])]);
+  }
+  return {
+    bootEnv: Object.fromEntries([...plain, ...secret, ...last]),
+    recoveryBootEnv: Object.fromEntries([...plain, ...last]),
+  };
+};
+
+/**
  * Create a local Docker runtime executor implementing the node side of Sealant's
  * `PairedNodeRuntimeAdapter` RPC, control/forward stream, and exit-watch contracts.
  */
@@ -1119,6 +1304,21 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
   const captureRelayByContainer = new Map<string, CaptureSocketRelay>();
   const controlWssPortByContainer = new Map<string, number>();
   const controlClientTlsByScope = new Map<string, ControlClientTls>();
+  // A VM proxy's admin socket, `<root>/mend-vm-<12>-proxy/proxy-admin.sock`, under the same limit.
+  const preferredProxiesRoot = path.join(nodeStateRoot, "p");
+  const proxiesRoot =
+    Buffer.byteLength(
+      path.join(preferredProxiesRoot, "mend-vm-0123456789ab-proxy", "proxy-admin.sock"),
+      "utf8",
+    ) <= MAX_UNIX_SOCKET_PATH_BYTES
+      ? preferredProxiesRoot
+      : path.join(os.tmpdir(), `mnp-${tmpScopeHash}`);
+  const vmExecutor = options.hostVm?.createExecutor({
+    nodeStateRoot,
+    controlsRoot,
+    proxiesRoot,
+    runner,
+  });
   const resourceTunnel = createResourceTunnelManager({
     nodeId: options.nodeId,
     nodeStateRoot,
@@ -1149,6 +1349,9 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         readonly controlScope: string;
         readonly runId: string | undefined;
         readonly customSshUser: boolean;
+        /** A host-vm runner: its name is the workspace's resource id. */
+        readonly hostVm: boolean;
+        readonly captureHost: string | undefined;
       };
 
   /**
@@ -1167,7 +1370,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         [
           "inspect",
           "--format",
-          `{{.Id}}\t{{.Name}}\t{{.State.Running}}\t{{index .Config.Labels "${NODE_MANAGED_LABEL}"}}\t{{index .Config.Labels "${NODE_ID_LABEL}"}}\t{{index .Config.Labels "${NODE_RUN_ID_LABEL}"}}\t{{index .Config.Labels "${CONTROL_SCOPE_LABEL}"}}\t{{index .Config.Labels "${NODE_CUSTOM_SSH_USER_LABEL}"}}`,
+          `{{.Id}}\t{{.Name}}\t{{.State.Running}}\t{{index .Config.Labels "${NODE_MANAGED_LABEL}"}}\t{{index .Config.Labels "${NODE_ID_LABEL}"}}\t{{index .Config.Labels "${NODE_RUN_ID_LABEL}"}}\t{{index .Config.Labels "${CONTROL_SCOPE_LABEL}"}}\t{{index .Config.Labels "${NODE_CUSTOM_SSH_USER_LABEL}"}}\t{{index .Config.Labels "${HOST_VM_LABEL}"}}\t{{index .Config.Labels "${NODE_CAPTURE_HOST_LABEL}"}}`,
           "--",
           idOrName,
         ],
@@ -1179,8 +1382,18 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       if (isNoSuchContainer(msg)) return { status: "missing" };
       throw new NodeRuntimeError({ code: "adapter-unavailable", message: msg });
     }
-    const [rawId, rawName, runningStr, managedRaw, nodeIdRaw, runIdRaw, scopeRaw, customSshRaw] =
-      stdout.split("\t");
+    const [
+      rawId,
+      rawName,
+      runningStr,
+      managedRaw,
+      nodeIdRaw,
+      runIdRaw,
+      scopeRaw,
+      customSshRaw,
+      hostVmRaw,
+      captureHostRaw,
+    ] = stdout.split("\t");
     const id = normalizeInspectField(rawId);
     const name = normalizeInspectField(rawName).replace(/^\//, "");
     if (id.length === 0) return { status: "missing" };
@@ -1189,6 +1402,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     const labelRunId = normalizeInspectField(runIdRaw);
     const labelScope = normalizeInspectField(scopeRaw);
     const customSshUser = normalizeInspectField(customSshRaw) === "true";
+    const captureHost = normalizeInspectField(captureHostRaw);
     if (
       managed !== "true" ||
       labelNodeId !== options.nodeId ||
@@ -1207,6 +1421,8 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       controlScope,
       runId: labelRunId.length > 0 ? labelRunId : undefined,
       customSshUser,
+      hostVm: normalizeInspectField(hostVmRaw) === "1",
+      captureHost: captureHost.length > 0 ? captureHost : undefined,
     };
   };
 
@@ -1617,6 +1833,25 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
   };
 
+  /** Whether this node was told to offer `runtime` (`mend node up --runtime`); both by default. */
+  const offers = (runtime: ComputeNodeRuntime): boolean =>
+    options.runtimes === undefined || options.runtimes.includes(runtime);
+  /** host-vm as the last probe saw it, or why it is not offered. */
+  const hostVmAvailability = (): HostVmAvailability =>
+    options.hostVm?.availability() ?? {
+      available: false,
+      observed: "host-vm was not probed on this computer",
+      remedy: "run mend node up again",
+    };
+  /** What the node advertises: host-vm runs its runner on Docker, so nothing without Docker. */
+  const offeredRuntimes = (dockerReachable: boolean): Array<ComputeNodeRuntime> => {
+    if (!dockerReachable) return [];
+    const runtimes: Array<ComputeNodeRuntime> = [];
+    if (offers("docker")) runtimes.push("docker");
+    if (offers("host-vm") && hostVmAvailability().available) runtimes.push("host-vm");
+    return runtimes;
+  };
+
   const probeCapabilities = (): Effect.Effect<NodeCapabilitiesPayload> =>
     Effect.tryPromise({
       try: async (): Promise<NodeCapabilitiesPayload> => {
@@ -1650,7 +1885,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         ]);
         const maxWorkspaces = options.maxWorkspaces ?? defaultMaxWorkspaces(totalMem);
         return {
-          runtimes: dockerReachable ? ["docker"] : [],
+          runtimes: offeredRuntimes(dockerReachable),
           os: dockerOs ?? os.platform(),
           arch: normalizeArch(dockerArch ?? os.arch()),
           cpuCount: dockerCpus ?? Math.max(1, os.cpus().length),
@@ -2321,7 +2556,9 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     const rootState = assertOwnedPrivateRoot(controlsRoot);
     if (rootState === "missing") return null;
     const controlDir = path.join(controlsRoot, controlScope);
-    if (assertNotSymlinkIfPresent(controlDir, true) === "missing") return null;
+    if (assertNotSymlinkIfPresent(controlDir, true, { allowSharedVmScope: true }) === "missing") {
+      return null;
+    }
     const socketPath = path.join(controlDir, "control.sock");
     if (assertNotSymlinkIfPresent(socketPath, false) === "missing") return null;
     return socketPath;
@@ -2371,11 +2608,39 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
   };
 
+  /**
+   * Runs a credential script in a workspace, `stdin` on its standard input: `docker exec` in a
+   * container (as root when `asRoot`), or over its control socket in a VM (as sealantd's user).
+   */
+  type CredentialExec = (
+    script: string,
+    stdin: string,
+    asRoot: boolean,
+    signal?: AbortSignal,
+  ) => Promise<{ readonly exitCode: number; readonly detail: string }>;
+
+  const containerCredentialExec =
+    (containerId: string): CredentialExec =>
+    async (script, stdin, asRoot, signal) => {
+      const res = await runner(
+        "docker",
+        ["exec", "-i", ...(asRoot ? ["-u", "0"] : []), containerId, "sh", "-c", script],
+        {
+          input: stdin,
+          timeoutMs: 15_000,
+          allowNonZero: true,
+          ...(signal === undefined ? {} : { signal }),
+        },
+      );
+      return { exitCode: res.exitCode, detail: res.stderr.trim() };
+    };
+
   const injectCredentialFiles = async (
     containerId: string,
     containerName: string,
     rawFiles: unknown,
     signal?: AbortSignal,
+    exec: CredentialExec = containerCredentialExec(containerId),
   ): Promise<void> => {
     if (!Array.isArray(rawFiles) || rawFiles.length === 0) return;
     for (const entry of rawFiles) {
@@ -2426,20 +2691,11 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
             contentBase64.length === 0 || contentBase64.endsWith("\n")
               ? contentBase64
               : `${contentBase64}\n`;
-          const res = await runner(
-            "docker",
-            ["exec", "-i", "-u", "0", containerId, "sh", "-c", script],
-            {
-              input: stdin,
-              timeoutMs: 15_000,
-              allowNonZero: true,
-              ...(signal === undefined ? {} : { signal }),
-            },
-          );
+          const res = await exec(script, stdin, true, signal);
           if (!isHomeScriptSuccessExit(res.exitCode)) {
             throw new Error(
-              res.stderr.trim().length > 0
-                ? res.stderr.trim()
+              res.detail.length > 0
+                ? res.detail
                 : `home credential script exited with status ${String(res.exitCode)}`,
             );
           }
@@ -2453,11 +2709,14 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       }
       try {
         const script = buildPlainCredentialFileScript(filePath, mode);
-        await runner("docker", ["exec", "-i", containerId, "sh", "-c", script], {
-          input: contentBase64,
-          timeoutMs: 15_000,
-          ...(signal === undefined ? {} : { signal }),
-        });
+        const res = await exec(script, contentBase64, false, signal);
+        if (res.exitCode !== 0) {
+          throw new Error(
+            res.detail.length > 0
+              ? res.detail
+              : `credential file script exited with status ${String(res.exitCode)}`,
+          );
+        }
       } catch (error) {
         throw new NodeRuntimeError({
           code: "credential-file-injection-failed",
@@ -2501,6 +2760,309 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
   };
 
+  /** Each VM runner's labels, kept beside its disks so a recovery restores them after a prune. */
+  const vmRunnersRoot = path.join(nodeStateRoot, "vm-runners");
+  const decodeRunnerLabels = Schema.decodeUnknownOption(
+    Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+  );
+  const recordVmRunner = (name: string, labels: Readonly<Record<string, string>>): void => {
+    ensurePrivateDir(nodeStateRoot);
+    ensurePrivateDir(vmRunnersRoot);
+    fs.writeFileSync(path.join(vmRunnersRoot, `${name}.json`), `${JSON.stringify(labels)}\n`, {
+      mode: 0o600,
+    });
+  };
+  const recordedVmRunner = (name: string): Readonly<Record<string, string>> | undefined => {
+    try {
+      const text = fs.readFileSync(path.join(vmRunnersRoot, `${name}.json`), "utf8");
+      const decoded = decodeRunnerLabels(text);
+      return decoded._tag === "Some" ? decoded.value : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const forgetVmRunner = (name: string): void => {
+    fs.rmSync(path.join(vmRunnersRoot, `${name}.json`), { force: true });
+  };
+  /** Whether a resource id names a VM runner (a name), not a container (its id). */
+  const isVmResourceName = (resourceId: string): boolean =>
+    vmExecutor !== undefined && resourceId.startsWith(VM_RUNNER_PREFIX);
+
+  /** Serve a VM's capture.sock and session.sock again, for a runner whose labels name its host. */
+  const ensureVmCaptureRelay = async (name: string, controlScope: string): Promise<void> => {
+    if (captureRelayByContainer.has(name) || options.imagePull === undefined) return;
+    const captureHost = recordedVmRunner(name)?.[NODE_CAPTURE_HOST_LABEL];
+    if (captureHost === undefined) return;
+    if (revoked || shuttingDown) {
+      throw new NodeRuntimeError({
+        code: revoked ? "node-revoked" : "adapter-unavailable",
+        message: "Cannot restore a VM's capture relay while the node is revoked or shutting down.",
+      });
+    }
+    const controlDir = path.join(controlsRoot, controlScope);
+    if (!fs.existsSync(controlDir)) return;
+    const relay = await startCaptureSocketRelay({
+      socketPath: path.join(controlDir, "capture.sock"),
+      sessionSocketPath: path.join(controlDir, "session.sock"),
+      captureHost,
+      serverUrl: options.imagePull.serverUrl,
+    });
+    captureRelayByContainer.set(name, relay);
+  };
+
+  const hostVmExecutor = (): HostVmNodeExecutor => {
+    if (vmExecutor === undefined) {
+      throw new NodeRuntimeError({
+        code: "unsupported-runtime",
+        message: "This computer does not run host-vm workspaces.",
+      });
+    }
+    return vmExecutor;
+  };
+
+  const handleHostVmStop = async (
+    name: string,
+    params: Readonly<Record<string, unknown>>,
+  ): Promise<unknown> => {
+    const phaseRaw = asString(params["phase"]);
+    const phase = phaseRaw === "end" || phaseRaw === "remove" ? phaseRaw : undefined;
+    const controlScope = vmControlScope(name);
+    // The relay stays up through a planned stop: the guest's final flush goes through it.
+    const outcome = await hostVmExecutor().stop({
+      name,
+      controlScope,
+      phase,
+      fence: params["fence"] === true,
+    });
+    if (phase !== "end") {
+      await closeCaptureRelay(name);
+      controlScopeByContainer.delete(name);
+      containerNameByContainer.delete(name);
+      forgetVmRunner(name);
+      void removeSupersededImages();
+    }
+    return { outcome };
+  };
+
+  const handleHostVmRecover = async (
+    name: string,
+    params: Readonly<Record<string, unknown>>,
+  ): Promise<unknown> => {
+    const controlScope = vmControlScope(name);
+    const recorded = recordedVmRunner(name);
+    const runId = asString(params["runId"]) ?? recorded?.[NODE_RUN_ID_LABEL];
+    const labels: Record<string, string> = {
+      ...recorded,
+      [NODE_MANAGED_LABEL]: "true",
+      [NODE_ID_LABEL]: options.nodeId,
+      [CONTROL_SCOPE_LABEL]: controlScope,
+      ...(runId === undefined ? {} : { [NODE_RUN_ID_LABEL]: runId }),
+    };
+    // A recovery's whole point is the final capture: its relay is up before the guest boots.
+    await ensureVmCaptureRelay(name, controlScope);
+    return hostVmExecutor().recover({
+      name,
+      controlScope,
+      ...(runId === undefined ? {} : { runId }),
+      labels,
+      secretEnv: asStringRecord(params["secretEnv"]),
+    });
+  };
+
+  /**
+   * A host-vm launch: the workspace image becomes the VM's base disk, and the runner boots it
+   * behind its own egress proxy (`host-vm-runtime.ts`). The runner's name is the resource id, so
+   * a recovery, which starts a fresh runner, keeps it. Refuses what a VM on a paired computer does
+   * not do yet, never running it on Docker instead.
+   */
+  const handleHostVmLaunch = async (
+    params: Readonly<Record<string, unknown>>,
+    blueprint: Readonly<Record<string, unknown>>,
+    publication: Readonly<Record<string, unknown>>,
+    signal: AbortSignal,
+  ): Promise<unknown> => {
+    const executor = vmExecutor;
+    const availability = hostVmAvailability();
+    if (executor === undefined || !offers("host-vm") || !availability.available) {
+      throw new NodeRuntimeError({
+        code: "unsupported-runtime",
+        message: !offers("host-vm")
+          ? "This computer runs Docker workspaces only (mend node up --runtime docker), and never runs a host-vm workspace on Docker instead."
+          : availability.available
+            ? "This computer does not offer host-vm, and never runs a host-vm workspace on Docker instead."
+            : `This computer cannot run host-vm workspaces: ${availability.observed}. To run them here, ${availability.remedy}. It never runs a host-vm workspace on Docker instead.`,
+      });
+    }
+    if (params["resourceTunnel"] !== undefined) {
+      throw new NodeRuntimeError({
+        code: "runtime-requirement-unsupported",
+        message:
+          "A host-vm workspace on a paired computer cannot reach project resources yet. Run this session on Docker on this computer, or on the server.",
+      });
+    }
+    const networkPolicy = isRecord(blueprint["networkPolicy"])
+      ? blueprint["networkPolicy"]
+      : undefined;
+    const brokered = Array.isArray(blueprint["brokeredSecrets"])
+      ? blueprint["brokeredSecrets"]
+      : [];
+    if (networkPolicy?.["mode"] === "restricted" || brokered.length > 0) {
+      throw new NodeRuntimeError({
+        code: "runtime-requirement-unsupported",
+        message:
+          "A host-vm workspace on a paired computer runs the standard network policy only, and this session's access policy restricts its network or brokers project secrets. Run it on the server.",
+      });
+    }
+    const runId = asString(params["runId"]);
+    if (runId === undefined) {
+      throw new NodeRuntimeError({
+        code: "invalid-launch",
+        message: "A host-vm launch needs its run id: the VM's disks are named by it.",
+      });
+    }
+    const workspaceId = asString(params["workspaceId"]);
+    const runtimeCfg = isRecord(blueprint["runtime"]) ? blueprint["runtime"] : {};
+    const sources = isRecord(blueprint["sources"]) ? blueprint["sources"] : undefined;
+    const workspaceSource = isRecord(sources?.["workspace"]) ? sources["workspace"] : undefined;
+    const holdsCaptures = asString(workspaceSource?.["kind"]) === "capture";
+    const name = vmRunnerName(runId);
+    // The same short scope a container gets: `<scope>/capture.sock` stays inside sun_path.
+    const controlScope = vmControlScope(name);
+
+    const existing = await verifyOwnedContainer(name, runId, signal);
+    if (existing.status === "foreign") {
+      throw new NodeRuntimeError({
+        code: "container-name-conflict",
+        message: `Container name '${name}' belongs to a container not owned by this node and run.`,
+      });
+    }
+    const docker = await verifyOwnedContainer(buildContainerName(prefix, runId), runId, signal);
+    if (docker.status === "owned") {
+      throw new NodeRuntimeError({
+        code: "container-name-conflict",
+        message: `Run '${runId}' already has a Docker workspace on this computer.`,
+      });
+    }
+    const digest = publicationDigest(publication);
+    if (digest === undefined) {
+      throw new NodeRuntimeError({
+        code: "invalid-launch",
+        message: "A host-vm launch needs the workspace image's digest.",
+      });
+    }
+    const imageRef = await ensureImageAvailable(publication, signal);
+    if (signal.aborted || revoked || shuttingDown) {
+      throw new NodeRuntimeError({
+        code: revoked ? "node-revoked" : "adapter-unavailable",
+        message: revoked
+          ? "Launch aborted because node was revoked."
+          : "Launch aborted because node daemon is shutting down.",
+      });
+    }
+
+    // The guest dials capture over vsock, which the runner bridges to this scope's capture.sock:
+    // the node serves it whatever the endpoint, before the guest boots.
+    let captureHost: string | undefined;
+    let relay: CaptureSocketRelay | undefined;
+    if (holdsCaptures) {
+      const endpoint = asString(workspaceSource?.["endpoint"]);
+      if (endpoint === undefined || options.imagePull === undefined) {
+        throw new NodeRuntimeError({
+          code: "invalid-launch",
+          message:
+            endpoint === undefined
+              ? "Capture workspace source is missing endpoint."
+              : "A host-vm capture workspace needs this node's server connection for its capture relay.",
+        });
+      }
+      captureHost = new URL(endpoint).host;
+      if (!captureRelayByContainer.has(name)) {
+        ensurePrivateDir(nodeStateRoot);
+        ensurePrivateDir(controlsRoot);
+        const controlDir = path.join(controlsRoot, controlScope);
+        // Made here so the relay can bind before the runner exists; sealant's storage then hands
+        // the scope to the runner's uid and this user's group (2770).
+        if (!fs.existsSync(controlDir)) fs.mkdirSync(controlDir, { mode: 0o700 });
+        relay = await startCaptureSocketRelay({
+          socketPath: path.join(controlDir, "capture.sock"),
+          sessionSocketPath: path.join(controlDir, "session.sock"),
+          captureHost,
+          serverUrl: options.imagePull.serverUrl,
+        });
+      }
+    }
+
+    const { bootEnv, recoveryBootEnv } = hostVmBootEnv({ params, blueprint });
+    const tooling = isRecord(blueprint["tooling"]) ? blueprint["tooling"] : undefined;
+    const services = isRecord(tooling?.["services"]) ? tooling["services"] : undefined;
+    const dockerService = isRecord(services?.["docker"]) && services["docker"]["enabled"] === true;
+    const customSshUser =
+      holdsCaptures && encodeCaptureOwnerMap(workspaceSource?.["ownerMap"]).length > 0;
+    const labels: Record<string, string> = {
+      [NODE_MANAGED_LABEL]: "true",
+      [NODE_ID_LABEL]: options.nodeId,
+      [NODE_RUN_ID_LABEL]: runId,
+      ...(workspaceId === undefined ? {} : { [NODE_WORKSPACE_ID_LABEL]: workspaceId }),
+      [CONTROL_SCOPE_LABEL]: controlScope,
+      ...(captureHost === undefined ? {} : { [NODE_CAPTURE_HOST_LABEL]: captureHost }),
+      ...(customSshUser ? { [NODE_CUSTOM_SSH_USER_LABEL]: "true" } : {}),
+    };
+    try {
+      await executor.launch(
+        {
+          name,
+          controlScope,
+          runId,
+          labels,
+          image: { digest, reference: imageRef },
+          bootEnv,
+          recoveryBootEnv,
+          secretEnv: asStringRecord(params["secretEnv"]),
+          dockerService,
+          holdsCaptures,
+        },
+        signal,
+      );
+    } catch (error) {
+      if (relay !== undefined) {
+        await relay.close().catch(() => undefined);
+        // The scope was made here for the relay; the executor left only its sockets.
+        fs.rmSync(path.join(controlsRoot, controlScope), { recursive: true, force: true });
+      }
+      throw error;
+    }
+    controlScopeByContainer.set(name, controlScope);
+    containerNameByContainer.set(name, name);
+    if (relay !== undefined) captureRelayByContainer.set(name, relay);
+    recordVmRunner(name, labels);
+
+    try {
+      await injectCredentialFiles(
+        name,
+        name,
+        params["credentialFiles"],
+        signal,
+        async (script, stdin) => {
+          const res = await executor.exec(controlScope, script, stdin);
+          return { exitCode: res.exitCode, detail: res.output.trim() };
+        },
+      );
+    } catch (error) {
+      if (!holdsCaptures) {
+        await executor
+          .stop({ name, controlScope, phase: undefined, fence: true })
+          .catch(() => undefined);
+        await closeCaptureRelay(name);
+        controlScopeByContainer.delete(name);
+        containerNameByContainer.delete(name);
+        forgetVmRunner(name);
+      }
+      throw error;
+    }
+    recordImageRun(digest, launchProject(runtimeCfg));
+    return { resourceId: name, reference: name, status: "ready", controlScope };
+  };
+
   const handleLaunchInner = async (
     params: Readonly<Record<string, unknown>>,
     signal: AbortSignal,
@@ -2517,11 +3079,17 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     const networkPolicy = isRecord(blueprint["networkPolicy"])
       ? blueprint["networkPolicy"]
       : undefined;
-    if (requestedRuntime === "host-vm" || networkPolicy?.["requireVmIsolation"] === true) {
+    // An explicit host-vm request, or a policy that requires a VM, never runs on Docker. A launch
+    // that names no runtime runs on Docker, unless this computer offers host-vm alone.
+    const wantsVm =
+      requestedRuntime === "host-vm" || networkPolicy?.["requireVmIsolation"] === true;
+    const runtime: ComputeNodeRuntime =
+      wantsVm || (requestedRuntime === undefined && !offers("docker")) ? "host-vm" : "docker";
+    if (runtime === "docker" && !offers("docker")) {
       throw new NodeRuntimeError({
         code: "unsupported-runtime",
         message:
-          "This computer advertises Docker only and refuses to downgrade host-vm isolation to Docker.",
+          "This computer runs host-vm workspaces only (mend node up --runtime host-vm). Choose host-vm for this session, or restart the node without --runtime.",
       });
     }
     const sources = isRecord(blueprint["sources"]) ? blueprint["sources"] : undefined;
@@ -2534,6 +3102,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         message: "A paired node workspace cannot bind directories from the control-plane server.",
       });
     }
+    if (runtime === "host-vm") return handleHostVmLaunch(params, blueprint, publication, signal);
 
     const runtimeCfg = isRecord(blueprint["runtime"]) ? blueprint["runtime"] : {};
     const workingDirectory = asString(runtimeCfg["workingDirectory"]) ?? "/workspace";
@@ -3062,6 +3631,8 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       });
     }
     const owned = await requireOwnedContainer(resourceId, "stop");
+    if (owned?.hostVm === true) return handleHostVmStop(owned.name, params);
+    if (owned === null && isVmResourceName(resourceId)) return handleHostVmStop(resourceId, params);
     if (owned === null) {
       const staleName = containerNameByContainer.get(resourceId);
       const staleScope = controlScopeByContainer.get(resourceId);
@@ -3157,6 +3728,9 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       return { state: "missing", detail: "Missing resourceId." };
     }
     const owned = await requireOwnedContainer(resourceId, "inspect");
+    // A VM runner removed after it ended leaves its data disk: the executor says so.
+    if (owned?.hostVm === true) return hostVmExecutor().inspect(owned.name);
+    if (owned === null && isVmResourceName(resourceId)) return hostVmExecutor().inspect(resourceId);
     if (owned === null) return { state: "missing" };
     let state;
     try {
@@ -3198,6 +3772,10 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     const resourceId = asString(params["resourceId"]);
     if (resourceId === undefined) return { outcome: "missing" };
     const owned = await requireOwnedContainer(resourceId, "recover");
+    if (owned?.hostVm === true) return handleHostVmRecover(owned.name, params);
+    if (owned === null && isVmResourceName(resourceId)) {
+      return handleHostVmRecover(resourceId, params);
+    }
     if (owned === null) return { outcome: "missing" };
     let state;
     try {
@@ -3274,8 +3852,10 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     query,
   ) => {
     if (query.runId !== undefined && query.runId.length > 0) {
-      const containerName = buildContainerName(prefix, query.runId);
-      const owned = await verifyOwnedContainer(containerName, query.runId);
+      let owned = await verifyOwnedContainer(buildContainerName(prefix, query.runId), query.runId);
+      if (!(owned.status === "owned" && owned.running) && vmExecutor !== undefined) {
+        owned = await verifyOwnedContainer(vmRunnerName(query.runId), query.runId);
+      }
       if (owned.status === "owned" && owned.running) {
         return {
           resourceId: owned.id,
@@ -3322,11 +3902,14 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
   const handleLocate = async (params: Readonly<Record<string, unknown>>): Promise<unknown> => {
     const runId = asString(params["runId"]);
     if (runId === undefined) return null;
-    const containerName = buildContainerName(prefix, runId);
-    const owned = await verifyOwnedContainer(containerName, runId);
+    let owned = await verifyOwnedContainer(buildContainerName(prefix, runId), runId);
+    if (owned.status !== "owned" && vmExecutor !== undefined) {
+      owned = await verifyOwnedContainer(vmRunnerName(runId), runId);
+    }
     if (owned.status !== "owned") return null;
     return {
-      resourceId: owned.id,
+      // A VM runner is known by its name, which a recovery keeps.
+      resourceId: owned.hostVm ? owned.name : owned.id,
       reference: owned.name,
       controlScope: owned.controlScope,
     };
@@ -3602,6 +4185,14 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           message: `Owned container '${input.resourceId}' was not found.`,
         });
       }
+      if (owned.hostVm) {
+        // The guest sits behind its runner on an internal network: ports reach it through
+        // sealantd's own forwards over the control socket, never a container address.
+        return yield* new NodeRuntimeError({
+          code: "forward-target-unavailable",
+          message: `Host VM '${owned.name}' has no container address to forward to; forward through its control socket.`,
+        });
+      }
       const ip = yield* Effect.tryPromise({
         try: async () => {
           const res = await runner(
@@ -3655,7 +4246,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
             "--filter",
             "event=die",
             "--format",
-            '{{.Actor.ID}}\t{{index .Actor.Attributes "exitCode"}}',
+            `{{.Actor.ID}}\t{{index .Actor.Attributes "exitCode"}}\t{{index .Actor.Attributes "${HOST_VM_LABEL}"}}\t{{index .Actor.Attributes "name"}}`,
           ],
           { stdio: ["ignore", "pipe", "ignore"], shell: false },
         );
@@ -3670,7 +4261,12 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
             const line = buffer.slice(0, newline).trim();
             buffer = buffer.slice(newline + 1);
             if (line.length === 0) continue;
-            const [resourceId, exitCodeRaw] = line.split("\t");
+            const [containerId, exitCodeRaw, hostVmRaw, nameRaw] = line.split("\t");
+            // A VM runner is known by its name, which a recovery keeps.
+            const resourceId =
+              hostVmRaw?.trim() === "1" && nameRaw !== undefined && nameRaw.trim().length > 0
+                ? nameRaw.trim()
+                : containerId;
             if (resourceId === undefined || resourceId.length === 0) continue;
             const parsedCode = Number(exitCodeRaw);
             onExit({
@@ -3754,7 +4350,10 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         if (checked.success.status !== "owned" || !checked.success.running) continue;
         const owned = checked.success;
         const restored = yield* Effect.tryPromise({
-          try: () => ensureCaptureRelayForContainer(owned.id, owned.controlScope),
+          try: () =>
+            owned.hostVm
+              ? ensureVmCaptureRelay(owned.name, owned.controlScope)
+              : ensureCaptureRelayForContainer(owned.id, owned.controlScope),
           catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
         }).pipe(Effect.result);
         if (restored._tag === "Failure") {
@@ -3781,6 +4380,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
   const stopAllManagedContainers: DockerNodeRuntime["stopAllManagedContainers"] = () =>
     Effect.gen(function* () {
       const errors: Array<string> = [];
+      const vmNames: Array<string> = [];
       yield* Effect.promise(async () => {
         revoked = true;
         shuttingDown = true;
@@ -3839,6 +4439,12 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           }
           const name = owned.name;
           const scope = owned.controlScope;
+          if (owned.hostVm) {
+            // Its proxy, networks and disks go with it, below.
+            vmNames.push(name);
+            await closeCaptureRelay(name);
+            continue;
+          }
           try {
             await runner("docker", ["rm", "-f", "-v", owned.id], { timeoutMs: 15_000 });
           } catch (error) {
@@ -3862,6 +4468,13 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           }
         }
       });
+
+      // Every VM: runner, proxy, networks and the disks the runner's uid owns, which this user
+      // cannot delete itself, BEFORE sweeping nodeStateRoot. Disks a crashed launch left count.
+      if (vmExecutor !== undefined) {
+        const vmErrors = yield* Effect.promise(() => vmExecutor.removeAll(vmNames));
+        errors.push(...vmErrors);
+      }
 
       // Tear down all resource tunnel sidecars, per-run networks (now that workspaces detached),
       // and staged tunnel directories BEFORE sweeping nodeStateRoot.

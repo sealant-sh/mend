@@ -2318,9 +2318,13 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
     synopsis: ["[--runtime <runtime>] [--max-sessions <n>] [--server <url>]"],
     description: [
       "Connects this paired computer to your Mend server over an outbound WebSocket (sealant.node.v1) and runs workspaces assigned to it on your local Docker daemon. Reports live free RAM, CPU load, and active sessions so Mend cloud routes new sessions to whichever machine has the most free resources. Reconnects automatically with backoff on transient disconnects while keeping running containers alive.",
+      "On Linux with KVM it also offers host-vm: each session in a virtual machine of its own, booted on this computer's KVM behind its own egress proxy. It checks KVM and the VM runner's self-test at start (the first check downloads the runner image) and offers only what passed. With no --runtime it offers both; --runtime host-vm refuses to start, saying what is missing, when this computer cannot run it.",
     ],
     options: [
-      { flag: "--runtime <runtime>", text: "local runtime to advertise: docker or host-vm" },
+      {
+        flag: "--runtime <runtime>",
+        text: "offer only this runtime: docker or host-vm (both, as available, by default)",
+      },
       { flag: "--max-sessions <n>", text: "maximum concurrent sessions this computer accepts" },
       { flag: "--server <url>", text: "override the Mend server URL from node.json" },
       { flag: "--config <path>", text: "path to node.json instead of the default XDG path" },

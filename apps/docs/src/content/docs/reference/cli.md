@@ -653,20 +653,20 @@ mend takeover <session> [--yes] [--json]
 These run your own sessions on a computer you pair with the server. Read
 [Run sessions on your own computer](/operate/local-compute/).
 
-| Command            | What it does                                                                                                                                                                                         |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mend node pair`   | Pair this computer. Signed in with `mend login`, it makes and uses a one-time code itself; `--server` and `--code` use a code from **Settings → Compute**. Saves the token to `node.json`, mode 0600 |
-| `mend node up`     | Connect this computer to the server over an outbound WebSocket and run the workspaces assigned to it on its Docker. Reconnects after a dropped connection; stops when the computer is revoked        |
-| `mend node status` | Show this computer's pairing, what its Docker can run, and each of your paired computers. `mend node` alone runs it                                                                                  |
-| `mend node revoke` | Revoke a paired computer and close its connection. With no id, revokes this computer, stops its workspaces, removes the images it loaded and deletes `node.json`                                     |
-| `mend move`        | Save a final capture, stop the workspace, and resume the same conversation on the server or on one of your paired computers. Also `mend session move`                                                |
-| `mend takeover`    | Continue the session of an offline paired computer on the server, from its last saved capture. Also `mend session takeover` and `mend move <session> --takeover`                                     |
+| Command            | What it does                                                                                                                                                                                                                                           |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `mend node pair`   | Pair this computer. Signed in with `mend login`, it makes and uses a one-time code itself; `--server` and `--code` use a code from **Settings → Compute**. Saves the token to `node.json`, mode 0600                                                   |
+| `mend node up`     | Connect this computer to the server over an outbound WebSocket and run the workspaces assigned to it, on Docker or, with KVM, in a virtual machine of their own (`host-vm`). Reconnects after a dropped connection; stops when the computer is revoked |
+| `mend node status` | Show this computer's pairing, the runtimes it can run (with what stopped each one it cannot), and each of your paired computers. `mend node` alone runs it                                                                                             |
+| `mend node revoke` | Revoke a paired computer and close its connection. With no id, revokes this computer, stops its workspaces, removes the images it loaded and deletes `node.json`                                                                                       |
+| `mend move`        | Save a final capture, stop the workspace, and resume the same conversation on the server or on one of your paired computers. Also `mend session move`                                                                                                  |
+| `mend takeover`    | Continue the session of an offline paired computer on the server, from its last saved capture. Also `mend session takeover` and `mend move <session> --takeover`                                                                                       |
 
 | Option               | Commands                      | What it does                                                                                                       |
 | -------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `--config <path>`    | `node`                        | Where `node.json` is, instead of `~/.config/mend/node.json`; `MEND_NODE_CONFIG` too                                |
 | `--state-dir <path>` | `node up`, `node status`      | Where control sockets and staged secret files go, instead of `~/.local/state/mend/node`; `MEND_NODE_STATE_DIR` too |
-| `--runtime <kind>`   | `node up`, `move`             | `docker` or `host-vm`. A paired computer runs `docker` only for now, and refuses `host-vm`                         |
+| `--runtime <kind>`   | `node up`, `move`             | `docker` or `host-vm`. `node up` offers only that one; without it, every runtime this computer can run             |
 | `--to <target>`      | `move`                        | `server`, or a paired computer's name or id                                                                        |
 | `--force`            | `move`                        | Interrupt an agent turn that is running, instead of refusing the move                                              |
 | `--takeover`         | `move`                        | Do what `mend takeover` does                                                                                       |

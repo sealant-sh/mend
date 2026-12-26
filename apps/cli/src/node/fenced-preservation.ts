@@ -55,6 +55,8 @@ export interface OwnedContainerSummary {
   readonly name: string;
   readonly running: boolean;
   readonly controlScope: string | null;
+  /** A host-vm runner: its work is on the VM's data disk, not in a container layer. */
+  readonly hostVm?: boolean;
 }
 
 export interface FencedPreservationDeps {
@@ -420,6 +422,7 @@ export const createFencedPreservationManager = (deps: FencedPreservationDeps) =>
             name: checked.name,
             running: checked.running,
             controlScope: checked.controlScope,
+            ...(checked.hostVm === true ? { hostVm: true } : {}),
           };
         }
       }
@@ -529,6 +532,13 @@ export const createFencedPreservationManager = (deps: FencedPreservationDeps) =>
     }
 
     await stopPreservingLayer(container);
+
+    if (container.hostVm === true) {
+      // A stale VM is stopped, and its data disk kept for the server's next stop or recovery.
+      // Its edits are on that disk, which a container-layer inspection cannot read, so nothing is
+      // preserved here.
+      return { outcome: "not-found", hasUnsavedChanges: false };
+    }
 
     const inspected = await inspectStoppedContainer(container.id, baseCommitSha);
     // Only auto-delete when inspection conclusively proved CLEAN and the server does not need
