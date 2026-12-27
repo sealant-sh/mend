@@ -432,6 +432,7 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
                 rows.filter((process) => memberIds.has(process.sessionId)),
               ),
               pullRequest: facts?.pullRequest ?? null,
+              pullRequests: facts?.pullRequests ?? [],
             });
           }),
           capabilities: new ProjectCapabilities({

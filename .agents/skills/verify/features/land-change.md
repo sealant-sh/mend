@@ -25,6 +25,12 @@ but does not land; Slack lands automatically or from a button in the thread.
   `Refresh pull request`).
 - `land-session-line` shows the latest landing fact on the session page, with the way to the Land
   panel.
+- `land-across-repositories` lands each repository of a worktree of several on its own (SLNT-1786):
+  one dialog with a row for each, what landed and what didn't when one push is refused, each pull
+  request naming the others and the worktree's Linear issue, the glyph's one colour for them all and
+  the tab's list, and the same from `mend land`. Recipes `land-across-repositories.json` and
+  `land-across-sessions.json` (CLI) and `land-across-repositories` (web), over the GitHub stand-in
+  `scripts/github-standin.sh`.
 - `land-automatic` decides per session whether Mend lands after a completed turn
   (`Land when a turn completes`, `--land`, `--no-land`).
 - `land-desktop` lands from the desktop's Land sheet, opened from a session tab or the Pinned

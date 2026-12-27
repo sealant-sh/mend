@@ -1,12 +1,19 @@
 import {
+  PullRequestAvailabilityView,
+  RepositoryLandingView,
+  WorktreeLandingView,
+} from "@mend/api-contracts";
+import {
   ConversationTurnsRepo,
   AuditEventsRepo,
   ChangeLandingsRepo,
   SessionGitOpsRepo,
   SessionListsRepo,
   type SessionGitOpRow,
+  WorktreeChangesRepo,
   WorktreesRepo,
   ProjectRepositories,
+  CheckpointsRepo,
 } from "@mend/db";
 import type { OrganizationId, WorktreeId } from "@mend/domain";
 import { capturedServices } from "@mend/domain/captured-services";
@@ -19,6 +26,7 @@ import {
   type LandingFact,
   landingFacts,
   gitRemoteLocation,
+  issueRelations,
   latestDecidedTurn as latestDecidedTurnOf,
   lastPushTo,
   nextLandingBranch,
@@ -26,7 +34,15 @@ import {
   type ProjectRepository,
   type Worktree,
 } from "@mend/domain/workbench";
-import { LandingGit, LandingStepError, type LandInput, pullRequestBase } from "@mend/landing";
+import {
+  acrossWorktreeOf,
+  LandingGit,
+  LandingStepError,
+  type LandInput,
+  pullRequestAvailability,
+  pullRequestBase,
+  wentTo,
+} from "@mend/landing";
 import { WorktreeReads } from "@mend/sessions";
 import {
   AgentBridge,
@@ -39,6 +55,7 @@ import {
 import { Clock, Effect, Result } from "effect";
 
 import { ProjectAccess } from "./access.ts";
+import { worktreeIssueOf } from "./worktree-issue.ts";
 
 /**
  * What the API knows about a change's landings (docs/adr/0007-landing.md, "What Mend records and
@@ -189,6 +206,11 @@ export interface LandingObservation {
   readonly remoteFailure: string | null;
   /** The branch the next landing pushes when the owner names none. */
   readonly nextBranch: string;
+  /** Files changed since the last push; null before one, or when it could not be read. */
+  readonly changedSinceLanding: number | null;
+  /** The branch its pull request merges into. */
+  readonly base: string;
+  readonly originUrl: string | null;
 }
 
 /** The ref commands of every push the worktree's sessions made through the transport. */
@@ -218,9 +240,19 @@ export const observeLandings = Effect.fn("observeLandings")(function* (input: {
           Effect.map((read) => read.value.length),
           Effect.orElseSucceed(() => null),
         );
-  const sessions = yield* (yield* SessionListsRepo).listForWorktree(worktree.id);
+  const repository = yield* (yield* ProjectRepositories).ofWorktree(worktree.id);
+  const across = yield* acrossWorktreeOf(
+    { changes: yield* WorktreeChangesRepo, landings: yield* ChangeLandingsRepo },
+    change,
+  );
+  const sessions = yield* (yield* SessionListsRepo).listForWorktree(across.lead.worktreeId);
   const gitOps = yield* SessionGitOpsRepo;
-  const ops = yield* Effect.forEach(sessions, (session) => gitOps.listForSession(session.id));
+  const everyOp = yield* Effect.forEach(sessions, (session) => gitOps.listForSession(session.id));
+  // A worktree of several repositories pushes to each: only this one's pushes are its facts.
+  const ops =
+    across.name === null
+      ? everyOp
+      : everyOp.map((each) => each.filter((op) => wentTo(op, repository)));
   const conversations = yield* ConversationTurnsRepo;
   const turns = yield* Effect.forEach(sessions, (session) =>
     conversations.listTurns(session.id).pipe(Effect.orDie),
@@ -231,7 +263,6 @@ export const observeLandings = Effect.fn("observeLandings")(function* (input: {
     .flat()
     .filter((op) => op.kind === "push" && op.exitCode === 0)
     .toSorted((left, right) => right.startedAt.getTime() - left.startedAt.getTime());
-  const repository = yield* (yield* ProjectRepositories).ofWorktree(worktree.id);
   const nextBranch = nextLandingBranch({
     requested: null,
     landings,
@@ -268,6 +299,9 @@ export const observeLandings = Effect.fn("observeLandings")(function* (input: {
   return {
     landings,
     nextBranch,
+    changedSinceLanding: since,
+    base: pullRequestBase(worktree.baseRef, repository.defaultBranch),
+    originUrl: repository.originUrl,
     facts: landingFacts({
       landings,
       originCommitsUnseen: remote?.unseen ?? null,
@@ -279,6 +313,93 @@ export const observeLandings = Effect.fn("observeLandings")(function* (input: {
     remote,
     remoteFailure,
   } satisfies LandingObservation;
+});
+
+/**
+ * Every repository of a change's worktree with what it has to land (docs/adr/0032): what the Land
+ * dialog lists. Null when the worktree is one repository.
+ */
+export const observeWorktree = Effect.fn("observeWorktree")(function* (input: {
+  readonly change: Change;
+  readonly project: Project;
+}) {
+  const { change, project } = input;
+  const across = yield* (yield* WorktreeChangesRepo).acrossWorktree(change.worktreeId);
+  const lead = across[0];
+  if (lead === undefined || !across.some(({ name }) => name !== null)) return null;
+  const worktrees = yield* WorktreesRepo;
+  const checkpoints = yield* CheckpointsRepo;
+  const reads = yield* WorktreeReads;
+  const places = yield* Effect.forEach(
+    across,
+    (each) =>
+      Effect.gen(function* () {
+        const worktree = yield* worktrees
+          .byId(each.change.worktreeId)
+          .pipe(Effect.catchTag("WorktreeNotFoundError", () => Effect.succeed(null)));
+        if (worktree === null) return [];
+        const observed = yield* observeLandings({
+          change: each.change,
+          project,
+          worktree,
+          probeAs: null,
+        });
+        const newest = yield* checkpoints.latestForWorktree(worktree.id);
+        const counts =
+          newest === null
+            ? null
+            : yield* reads
+                .diffFileFacts(project.id, worktree.id, worktree.baseSha, newest.sha)
+                .pipe(
+                  Effect.map(({ value }) => ({
+                    files: value.length,
+                    additions: value.reduce((sum, file) => sum + file.additions, 0),
+                    deletions: value.reduce((sum, file) => sum + file.deletions, 0),
+                  })),
+                  Effect.orElseSucceed(() => null),
+                );
+        return [{ ...each, name: each.name ?? worktree.name, worktree, observed, counts }];
+      }),
+    { concurrency: "unbounded" },
+  ).pipe(Effect.map((found) => found.flat()));
+  const issue = yield* worktreeIssueOf({
+    projectId: project.id,
+    worktreeId: lead.change.worktreeId,
+  });
+  const relations =
+    issue === null
+      ? null
+      : issueRelations(
+          places.map(({ change: { id }, observed, counts }) => ({
+            changeId: id,
+            landings: observed.landings,
+            lands: (counts?.files ?? 1) > 0,
+          })),
+          issue,
+        );
+  return new WorktreeLandingView({
+    name: places[0]?.worktree.name ?? "",
+    issue,
+    repositories: places.map(({ change: { id }, repositoryId, name, observed, counts }) => {
+      const availability = pullRequestAvailability(observed.originUrl);
+      return new RepositoryLandingView({
+        repositoryId,
+        name,
+        changeId: id,
+        branch: observed.nextBranch,
+        base: observed.base,
+        change: counts,
+        changedSinceLanding: observed.changedSinceLanding,
+        landings: observed.landings,
+        pullRequest: new PullRequestAvailabilityView(
+          availability.available
+            ? { available: true, reason: null }
+            : { available: false, reason: availability.reason },
+        ),
+        relation: relations?.get(id) ?? null,
+      });
+    }),
+  });
 });
 
 // ─── Worktree removal ───────────────────────────────────────────────────────

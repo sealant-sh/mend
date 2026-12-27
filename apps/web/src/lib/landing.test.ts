@@ -53,6 +53,8 @@ const landing = (overrides: Partial<ChangeLandingDto> = {}): ChangeLandingDto =>
   outcome: "pushed",
   message: null,
   userId: "alice",
+  togetherId: null,
+  issue: null,
   createdAt: new Date("2026-09-24T11:50:00Z"),
   ...overrides,
 });
@@ -468,6 +470,6 @@ describe("the conversation's landing marks", () => {
       "Added to pull request #412",
     ]);
     expect(marks[0]?.sha).toBe("3f2a1c0");
-    expect(marks[0]?.pullRequest?.url).toBe(openPullRequest.url);
+    expect(marks[0]?.pullRequests[0]?.url).toBe(openPullRequest.url);
   });
 });

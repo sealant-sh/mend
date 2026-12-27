@@ -10,6 +10,7 @@ import {
   ImportedThreadState,
   AutomationChoice,
   ChangePullRequest,
+  WorktreePullRequest,
   RequestedGitAuthMode,
   GitAuthorSource,
   Person,
@@ -188,6 +189,8 @@ export class SessionAnnotation extends Schema.Class<SessionAnnotation>("SessionA
   pullRequest: Schema.NullOr(ChangePullRequest).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(null)),
   ),
+  /** The newest of each repository of the worktree (docs/adr/0032); absent from older servers. */
+  pullRequests: Schema.optionalKey(Schema.Array(WorktreePullRequest)),
 }) {}
 
 /**
@@ -210,6 +213,8 @@ export class WorktreeAnnotation extends Schema.Class<WorktreeAnnotation>("Worktr
   pullRequest: Schema.NullOr(ChangePullRequest).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(null)),
   ),
+  /** The newest of each repository of the worktree (docs/adr/0032); absent from older servers. */
+  pullRequests: Schema.optionalKey(Schema.Array(WorktreePullRequest)),
 }) {}
 
 /** A project and its visible workbench history. */

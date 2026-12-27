@@ -12,6 +12,8 @@ import {
   PullRequestAvailabilityView,
   PullRequestCheckView,
   PullRequestStepFailed,
+  LandWorktreeReport,
+  RepositoryLandingResult,
   RemoteBranchObservation,
   SessionGitOpView,
   StoreFailure,
@@ -37,7 +39,7 @@ import {
   pullRequestAvailability,
 } from "@mend/landing";
 import { NetworkConfig } from "@mend/network";
-import { Clock, Effect, Layer } from "effect";
+import { Clock, Effect, Layer, Result } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
@@ -50,8 +52,10 @@ import {
   auditLanding,
   changeOwnerOfWorktree,
   observeLandings,
+  observeWorktree,
   landingPushFor,
 } from "../landing-state.ts";
+import { OwnerLanding } from "../owner-landing.ts";
 import { configuredOriginForRequest } from "./devices.ts";
 import { withSignerContext } from "./workbench.ts";
 
@@ -169,7 +173,8 @@ const landingsView = (
       worktree,
       probeAs: probe && refused === null ? caller.user.id : null,
     });
-    const { originUrl } = yield* (yield* ProjectRepositories).ofProject(project);
+    const { originUrl } = observed;
+    const several = yield* observeWorktree({ change, project });
     const availability = pullRequestAvailability(originUrl);
     const media =
       availability.available && proofs
@@ -202,6 +207,7 @@ const landingsView = (
           : { available: false, reason: availability.reason },
       ),
       nextBranch: observed.nextBranch,
+      ...(several === null ? {} : { worktree: several }),
     });
   });
 
@@ -275,6 +281,46 @@ export const LandingsHandlers = HttpApiBuilder.group(MendApi, "landings", (handl
         return new LandingReportView({
           landing: report.landing,
           pullRequest: report.pullRequest,
+        });
+      }),
+    )
+    .handle("landWorktree", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const session = yield* (yield* ProjectAccess).session(params.id);
+        const caller = yield* CurrentUser;
+        const owner = yield* changeOwnerOfWorktree(session.worktreeId);
+        if (owner === null || owner !== caller.user.id) {
+          return yield* notAllowed(ONLY_THE_OWNER);
+        }
+        const branch = payload.branch?.trim() ?? "";
+        const landed = yield* (yield* OwnerLanding)
+          .landWorktree({
+            session,
+            project: yield* projectOf(session),
+            ownerUserId: caller.user.id,
+            trigger: "manual",
+            webOrigin: yield* webOriginOfRequest,
+            branch: branch === "" ? null : branch,
+            pullRequest: payload.pullRequest,
+            title: payload.title,
+            ...(payload.repositories === null ? {} : { repositories: payload.repositories }),
+          })
+          .pipe(Effect.mapError(notStartedAs(params.id)));
+        return new LandWorktreeReport({
+          repositories: landed.map(
+            ({ name, changeId, result }) =>
+              new RepositoryLandingResult({
+                name: name ?? session.worktree,
+                changeId,
+                report: Result.isSuccess(result)
+                  ? new LandingReportView({
+                      landing: result.success.landing,
+                      pullRequest: result.success.pullRequest,
+                    })
+                  : null,
+                notStarted: Result.isFailure(result) ? result.failure.message : null,
+              }),
+          ),
         });
       }),
     )

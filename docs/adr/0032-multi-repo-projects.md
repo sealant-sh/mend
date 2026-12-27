@@ -5,8 +5,8 @@ against `mend` at `bd384dc2e`, `sealantd` at `fdf417e`. Builds on
 [ADR 0002](0002-session-capture-store.md) (capture store, worktree leases),
 [ADR 0007](0007-landing.md) (landing) and [ADR 0011](0011-repositories-in-a-session.md)
 (repositories in a session). Depends on `sealantd` ADR-0016 (repository roots). Phase 1, the data
-model, phase 2, the repositories of a project, phase 3, sessions across repositories, and phase 4,
-review, are built; no other phase is.
+model, phase 2, the repositories of a project, phase 3, sessions across repositories, phase 4,
+review, and phase 5, landing, are built; phase 6, the Feature Map, isn't.
 
 ## Context
 
@@ -262,7 +262,7 @@ Phases 1 and 2 can land before phase 0. Phase 3 can't.
 ### What phase 3 leaves out
 
 - Turn checkpoints, the Change view and landing cover the set's first repository until phases 4
-  and 5. (Phase 4 is built: only landing does now.)
+  and 5. (Both are built.)
 - Forks and rollbacks of a conversation are refused in a worktree with a root: both restore one
   repository's files to a turn's boundary, and the others would stay ahead of the conversation.
 - A worktree has one preview and one set of resources. The first repository, in order, to declare a
@@ -290,6 +290,35 @@ Phases 1 and 2 can land before phase 0. Phase 3 can't.
 - Going back to a checkpoint puts back every repository's files to that moment.
 - The terminal dashboard, the phone and VS Code still review the first repository's change.
 - Forks and rollbacks of a conversation are still refused in a worktree with a root.
+
+### Phase 5 as built
+
+- `POST /sessions/:id/land-worktree` lands each repository of the session's worktree in the
+  project's order, one after the other, each through ADR 0007's landing with its own origin, git
+  access, base and `change_landings` row. The rows made together share `together_id`, which is how
+  the conversation says what they came to in one line. `POST /sessions/:id/land` still lands the
+  first repository, for clients that know one.
+- They land one moment: the first takes the worktree's checkpoint and the others land what they held
+  at its `set_ordinal`, unless one's captures moved on since, and then it takes a new one.
+- A repository with no change is left out. One whose last landing has everything answers
+  `nothing new since the last landing`, which is no failure beside others that landed.
+- The line naming the siblings has markers of its own inside Mend's section of the description.
+  After each landing Mend reads the worktree's other open pull requests and writes only that line
+  where it is out of date. One it can't write is logged, and the next landing tries it again. A
+  closed pull request is not named, and one from a fork is never written to.
+- Nothing stored which Linear issue a worktree is for, so Mend works it out: the issue attached to
+  its change on the Feature Map, else a `linear.app` link in the request, else a key of the team the
+  project is mapped to, in the title, the branch or the request. Any other key is ignored, because
+  "Fixes" closes an issue. How a pull request names the issue is kept on its landing (`issue_key`,
+  `issue_relation`), and later landings repeat it. A person can also leave the issue out.
+- "Fixes" goes in the first pull request that really opened: when the first repository's push is
+  refused, the next one says it.
+- A conflict is what GitHub's `mergeable` said when Mend last asked (`pr_conflict`). Mend still
+  never polls GitHub.
+- Only worktrees of several repositories name siblings and an issue. A project of one repository
+  lands as it did.
+- The phone, VS Code, the t3code gateway and `mend agent` still land and show the first repository's
+  change.
 
 ## Considered options
 

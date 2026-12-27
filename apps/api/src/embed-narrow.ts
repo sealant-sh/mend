@@ -118,10 +118,11 @@ const narrowRestore = (restore: CheckpointRestore, scope: EmbedScope): Checkpoin
     ? restore
     : new CheckpointRestore({ ...restore, sessionId: null });
 
-/** The change's landings, naming no other session as its landing session or a landing's. */
+/** The change's landings, naming no other session as its landing session or a landing's.
+ * Landing is Mend's own window's, so what every other repository has to land is left out. */
 export const narrowLandings = (view: ChangeLandingsView, scope: EmbedScope): ChangeLandingsView =>
   new ChangeLandingsView({
-    ...view,
+    ...Struct.omit(view, ["worktree"]),
     sessionId: view.sessionId === scope.sessionId ? view.sessionId : null,
     landings: view.landings.map((landing) => narrowLanding(landing, scope)),
   });
@@ -132,7 +133,7 @@ export const narrowLandings = (view: ChangeLandingsView, scope: EmbedScope): Cha
  */
 export const narrowDetail = (detail: SessionDetail, scope: EmbedScope): SessionDetail =>
   new SessionDetail({
-    ...detail,
+    ...Struct.omit(detail, ["repositoryLandings"]),
     change: detail.change === null ? null : narrowChange(detail.change, scope),
     checkpoints: detail.checkpoints.map((checkpoint) => narrowCheckpoint(checkpoint, scope)),
     landings: detail.landings.map((landing) => narrowLanding(landing, scope)),

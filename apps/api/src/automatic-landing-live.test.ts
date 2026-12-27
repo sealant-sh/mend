@@ -17,6 +17,8 @@ import {
   WorktreeChangesRepo,
   WorktreesRepo,
   type NewAuditEvent,
+  LinearRepo,
+  ProjectSettingsRepo,
 } from "@mend/db";
 import { oneCheckout, repositoryOf } from "@mend/db/testing";
 import {
@@ -34,7 +36,7 @@ import {
 } from "@mend/domain";
 import { AgentTurn, Change, ChangeLanding, Project, Worktree } from "@mend/domain/workbench";
 import { RequestIntentReader } from "@mend/inference";
-import { Landing, type LandInput } from "@mend/landing";
+import { Landing, type LandInput, LandingPullRequests } from "@mend/landing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import {
   WorkspaceGitHooks,
@@ -300,9 +302,22 @@ const makeWorld = Effect.fn(function* (events: Events, startup: boolean) {
         Effect.succeed(slots.find((slot) => slot.worktree.id === id)?.session.ownerUserId ?? null),
     }),
     Layer.mock(WorktreeChangesRepo, {
-      byWorktree: (id) =>
-        Effect.succeed(slots.find((slot) => slot.worktree.id === id)?.change ?? null),
+      acrossWorktree: (id) =>
+        Effect.succeed(
+          slots
+            .filter((slot) => slot.worktree.id === id)
+            .map((slot) => ({
+              change: slot.change,
+              repositoryId: repositoryOf(slot.project).id,
+              name: null,
+              baseRef: null,
+            })),
+        ),
     }),
+    // A worktree of one repository names no sibling and no issue.
+    Layer.mock(LandingPullRequests, {}),
+    Layer.mock(LinearRepo, {}),
+    Layer.mock(ProjectSettingsRepo, {}),
     Layer.mock(ChangeLandingsRepo, { listForChange: () => Effect.succeed([]) }),
     Layer.mock(SlackThreadsRepo, {}),
     Layer.mock(SlackInstallsRepo, {}),
@@ -370,6 +385,8 @@ const makeWorld = Effect.fn(function* (events: Events, startup: boolean) {
               createdAt: new Date(),
             }),
             pullRequest: { _tag: "off" as const },
+            moment: null,
+            siblings: [],
           };
         }),
     }),

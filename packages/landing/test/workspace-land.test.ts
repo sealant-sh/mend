@@ -104,6 +104,8 @@ describe("mend land: who it lands for (docs/adr/0007, Who lands)", () => {
 const report = (row: ChangeLanding, pullRequest: LandingReport["pullRequest"]): LandingReport => ({
   landing: row,
   pullRequest,
+  moment: null,
+  siblings: [],
 });
 
 describe("mend land: what it prints", () => {

@@ -26,6 +26,7 @@ import {
   type SlackProofTurnContext,
   type SlackThreadSession,
 } from "@mend/db";
+import { oneChange } from "@mend/db/testing";
 import { defaultWorkspaceImage } from "@mend/domain";
 import {
   AgentItemId,
@@ -662,7 +663,10 @@ const world = (options: WorldOptions = {}) => {
           Effect.sync(() => state.items.filter((entry) => entry.turnId === turnId)),
       }),
     ),
-    Layer.mock(WorktreeChangesRepo, { byWorktree: () => Effect.sync(() => state.change) }),
+    Layer.mock(WorktreeChangesRepo, {
+      byWorktree: () => Effect.sync(() => state.change),
+      acrossWorktree: () => Effect.sync(() => oneChange(state.change)),
+    }),
     Layer.mock(ChangePassesRepo, { listForChange: () => Effect.sync(() => state.passes) }),
     Layer.mock(ChangeLandingsRepo, { listForChange: () => Effect.sync(() => state.landings) }),
     Layer.mock(ChangeToursRepo, { byChange: () => Effect.sync(() => state.tour) }),

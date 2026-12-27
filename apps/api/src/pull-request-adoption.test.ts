@@ -1,4 +1,5 @@
 import { AuditEventsRepo, type NewAuditEvent, ProjectsRepo, WorktreeChangesRepo } from "@mend/db";
+import { oneChange } from "@mend/db/testing";
 import { defaultWorkspaceImage } from "@mend/domain";
 import {
   ChangeId,
@@ -49,7 +50,11 @@ const adoptedLanding = new ChangeLanding({
   createdAt: NOW,
 });
 
-const world = (adoption: Adoption, currentChange: ChangeId | null = CHANGE) => {
+const world = (
+  adoption: Adoption,
+  currentChange: ChangeId | null = CHANGE,
+  later: ChangeId | null = null,
+) => {
   const lookedUp: Array<WorktreeId> = [];
   const enqueued: Array<JobSpec> = [];
   const adopts: Array<AdoptInput> = [];
@@ -65,22 +70,32 @@ const world = (adoption: Adoption, currentChange: ChangeId | null = CHANGE) => {
       adoptPullRequest: (input) => Effect.sync(() => (adopts.push(input), adoption)),
     }),
     Layer.mock(WorktreeChangesRepo, {
-      byWorktree: (worktreeId) =>
+      acrossWorktree: (worktreeId) =>
         Effect.sync(() => {
           lookedUp.push(worktreeId);
-          return currentChange === null || worktreeId !== WORKTREE
-            ? null
-            : new Change({
-                id: currentChange,
-                projectId: PROJECT,
-                worktreeId: WORKTREE,
-                sessionId: event.sessionId,
-                branch: "mend/update-deps",
-                baseSha: Sha.make("a".repeat(40)),
-                headSha: null,
-                createdAt: NOW,
-                updatedAt: NOW,
-              });
+          if (currentChange === null || worktreeId !== WORKTREE) return [];
+          const own = new Change({
+            id: currentChange,
+            projectId: PROJECT,
+            worktreeId: WORKTREE,
+            sessionId: event.sessionId,
+            branch: "mend/update-deps",
+            baseSha: Sha.make("a".repeat(40)),
+            headSha: null,
+            createdAt: NOW,
+            updatedAt: NOW,
+          });
+          if (later === null) return oneChange(own);
+          // The project's second repository, in the same worktree.
+          const web = new Change({
+            ...own,
+            id: later,
+            worktreeId: WorktreeId.make("worktree-web"),
+          });
+          return [...oneChange(own), ...oneChange(web)].map((each, index) => ({
+            ...each,
+            name: index === 0 ? "api" : "web",
+          }));
         }),
     }),
     Layer.mock(ProjectsRepo, {
@@ -151,6 +166,23 @@ describe("PullRequestAdoptionLayer", () => {
     // The job itself looks in the background.
     await w.run(w.workers.get(ADOPT_PULL_REQUEST_JOB)?.({ changeId: CHANGE }) ?? Effect.void);
     expect(w.adopts).toEqual([{ changeId: CHANGE, background: true }]);
+  });
+
+  it("looks in every repository of the worktree, whichever the agent pushed", async () => {
+    const web = ChangeId.make("change-web");
+    const w = world({ _tag: "none" }, CHANGE, web);
+    await w.run(
+      Effect.gen(function* () {
+        const hooks = yield* WorkspaceGitHooks;
+        yield* hooks.branchesPushed(event);
+        yield* hooks.agentEnded(event);
+      }),
+    );
+    expect(w.enqueued.map(({ payload }) => payload)).toEqual([
+      { changeId: CHANGE },
+      { changeId: web },
+    ]);
+    expect(w.adopts.map(({ changeId }) => changeId)).toEqual([CHANGE, web]);
   });
 
   it("looks at once when an agent ends, and audits what it adopted", async () => {

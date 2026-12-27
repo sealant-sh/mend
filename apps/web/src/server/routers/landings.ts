@@ -1,4 +1,4 @@
-import { LandRequest } from "@mend/api-contracts";
+import { LandRequest, LandWorktreeRequest } from "@mend/api-contracts";
 import { ChangeId, ChangeLandingId, SessionId } from "@mend/domain";
 import { Schema } from "effect";
 
@@ -24,6 +24,11 @@ export const landingsRouter = router({
     .input(input(Schema.Struct({ id: SessionId, request: LandRequest })))
     .mutation(({ ctx, input: i }) =>
       run(ctx, (api) => api.landings.land({ params: { id: i.id }, payload: i.request })),
+    ),
+  landWorktree: procedure
+    .input(input(Schema.Struct({ id: SessionId, request: LandWorktreeRequest })))
+    .mutation(({ ctx, input: i }) =>
+      run(ctx, (api) => api.landings.landWorktree({ params: { id: i.id }, payload: i.request })),
     ),
   checkGitHub: procedure
     .input(input(Schema.Struct({ id: ChangeId })))

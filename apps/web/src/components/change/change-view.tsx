@@ -432,7 +432,6 @@ function ReviewBody({
     detail,
     changeId,
     review: own,
-    repository: listed?.[0]?.name ?? null,
     sessions,
   });
   const tourRead = useQuery(trpc.changes.tour.queryOptions({ id: changeId }));

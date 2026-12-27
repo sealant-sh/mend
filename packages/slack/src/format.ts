@@ -11,6 +11,7 @@ import {
   type ChangeLanding,
   type DecidedTurn,
   type NotLandedReason,
+  type RepositoryLandings,
   type SlackProjectSource,
   type SlackSessionState,
 } from "@mend/domain/workbench";
@@ -697,6 +698,8 @@ export const landingLine = (
  */
 export const landingStatusLines = (input: {
   readonly landings: ReadonlyArray<ChangeLanding>;
+  /** Each repository's own landings, in a worktree of several; `landings` are then all of them. */
+  readonly repositories?: ReadonlyArray<Pick<RepositoryLandings, "name" | "landings">>;
   readonly latestTurn: DecidedTurn | null;
 }): ReadonlyArray<string> => {
   const [latest, ...earlier] = input.landings;
@@ -712,7 +715,17 @@ export const landingStatusLines = (input: {
       ? [landingFactLine(fact, new Date(0))]
       : [],
   );
-  return [...(latest === undefined ? [] : [landingLine(latest, earlier)]), ...turnLines];
+  // A worktree of several repositories says how each one's latest landing went (docs/adr/0032).
+  const landed =
+    input.repositories === undefined
+      ? latest === undefined
+        ? []
+        : [landingLine(latest, earlier)]
+      : input.repositories.flatMap(({ name, landings }) => {
+          const [newest, ...before] = landings;
+          return newest === undefined ? [] : [`${name} · ${landingLine(newest, before)}`];
+        });
+  return [...landed, ...turnLines];
 };
 
 /** A completed turn's change that did not land, which the owner can land from the thread. */

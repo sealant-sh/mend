@@ -13,7 +13,7 @@ import {
 } from "@mend/db";
 import { repositoryOf } from "@mend/db/testing";
 import { Sha, WorktreeId } from "@mend/domain";
-import { ProjectRepository } from "@mend/domain/workbench";
+import { ProjectRepository, Session } from "@mend/domain/workbench";
 import { CapturesBehindError, ChangeActions, LaunchActions } from "@mend/sessions";
 import {
   BlobStore,
@@ -768,12 +768,60 @@ describe("the captured adapter over real Git and retained capture objects", () =
   );
 });
 
+// A worktree of several repositories lands one moment of all of them (docs/adr/0032).
+const checkpointAt = (
+  f: Parameters<Parameters<typeof withCapturedFixture>[0]>[0],
+  moment?: number,
+  session = f.world.session,
+) =>
+  f.provide(
+    Effect.gen(function* () {
+      return yield* (yield* LandingGit).checkpoint({ ...f.world, session }, "user-mark", moment);
+    }),
+  );
+
 /**
  * Every landing's step 1 — the Land panel, Slack's button, `mend land`, a completed turn — goes
  * through this adapter, so the capture barrier lives here: nothing is read, committed or pushed
  * from a head the executor's captures have not caught up with.
  */
 describe("a capture-backed landing's checkpoint", () => {
+  effectIt.live("lands what it held when the repository before it landed, with no new one", () =>
+    withCapturedFixture((f) =>
+      Effect.gen(function* () {
+        const taken = yield* checkpointAt(f, 1);
+        expect(taken.checkpoint.id).toBe(f.first.checkpoint.id);
+        expect(taken.agentHead).toBe(f.first.agentHead);
+        expect(f.requests()).toEqual([]);
+      }),
+    ),
+  );
+
+  effectIt.live("takes a new one when the agent has moved on since", () =>
+    withCapturedFixture((f) =>
+      Effect.gen(function* () {
+        const later = yield* f.addCapture();
+        f.planCheckpoints([{ taken: later, head: later }]);
+        f.observeCapture(later);
+        const taken = yield* checkpointAt(f, 1);
+        expect(taken.checkpoint.id).toBe(later.checkpoint.id);
+        expect(f.requests()).toEqual(["user-mark"]);
+      }),
+    ),
+  );
+
+  effectIt.live("lands a later repository's own checkpoint of the moment the first answers", () =>
+    withCapturedFixture((f) =>
+      Effect.gen(function* () {
+        const first = new Session({ ...f.world.session, worktreeId: WorktreeId.make("wt-first") });
+        const taken = yield* checkpointAt(f, undefined, first);
+        expect(taken.checkpoint.worktreeId).toBe(f.world.worktree.id);
+        expect(taken.checkpoint.id).toBe(f.first.checkpoint.id);
+        expect(f.requests()).toEqual(["user-mark"]);
+      }),
+    ),
+  );
+
   it("waits for the executor's captures and lands nothing while they are behind", async () => {
     const world = makeWorld();
     const asked: string[] = [];

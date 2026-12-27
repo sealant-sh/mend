@@ -10,6 +10,7 @@ import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { SessionsRepo } from "../src/repos/agent-sessions/index.ts";
 import { CaptureChainsRepo } from "../src/repos/capture-store/index.ts";
+import { ChangeLandingsRepo } from "../src/repos/change-landings.ts";
 import { CheckpointsRepo, type NewCheckpoint } from "../src/repos/checkpoints.ts";
 import { ProjectRepositories } from "../src/repos/project-repositories.ts";
 import { RemovalFencesRepo } from "../src/repos/removal-fences.ts";
@@ -38,6 +39,7 @@ const repos = Layer.mergeAll(
   StoreRefsRepo.layer,
   CheckpointsRepo.layer,
   WorktreeChangesRepo.layer,
+  ChangeLandingsRepo.layer,
 ).pipe(Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratch))));
 const manage = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(admin), Effect.scoped));
@@ -53,12 +55,14 @@ const run = <A, E>(
     | StoreRefsRepo
     | CheckpointsRepo
     | WorktreeChangesRepo
+    | ChangeLandingsRepo
     | SqlClient.SqlClient
   >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(repos), Effect.scoped));
 
 const BASE = Sha.make("a".repeat(40));
 const TIP = Sha.make("b".repeat(40));
+const OWNER = "dana";
 const SHOP = ProjectId.make("shop");
 const API = ProjectRepositoryId.make("shop");
 const WEB = ProjectRepositoryId.make("shop-web");
@@ -461,5 +465,77 @@ describe.skipIf(postgres.skip)("a worktree across a project's repositories", () 
     expect(seen.counted).toMatchObject({ changeId: seen.own, fileCount: 2, openComments: 1 });
     // One repository is the workspace itself, and has no folder to name.
     expect(seen.alone.map(({ name }) => name)).toEqual([null]);
+  });
+
+  it("answers every repository's newest pull request, with what its landing said of it", async () => {
+    const seen = await run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO "user" (id, name, email) VALUES (${OWNER}, 'Dana', 'dana@example.com')`;
+        const changes = yield* WorktreeChangesRepo;
+        const landings = yield* ChangeLandingsRepo;
+        const { first, web } = yield* spread("landed");
+        const own = yield* changes.ensureForWorktree(SHOP, first.id, first.branch, BASE);
+        const later = yield* changes.ensureForWorktree(SHOP, web.id, web.branch, TIP);
+        const land = (changeId: typeof own.id, number: number, conflict: boolean) =>
+          landings.record({
+            changeId,
+            sessionId: SessionId.make("s-landed"),
+            projectId: SHOP,
+            checkpoint: null,
+            commitSha: null,
+            remoteBranch: "mend/landed",
+            oneOff: false,
+            trigger: "manual",
+            userId: OWNER,
+            togetherId: "together-1",
+            issue: { key: "CHK-212", relation: number === 1 ? "fixes" : "part-of" },
+            result: {
+              outcome: "pull-request",
+              pushedSha: TIP,
+              pullRequest: {
+                number,
+                url: `https://github.com/acme/repo/pull/${number}`,
+                state: "open",
+                title: null,
+                observedAt: new Date("2026-12-27T09:00:00Z"),
+                ...(conflict ? { conflict } : {}),
+              },
+            },
+          });
+        // Landed out of order: the answer is in the project's.
+        const second = yield* land(later.id, 2, true);
+        yield* land(own.id, 1, false);
+        const [row] = yield* changes.annotationsForSessions([SessionId.make("s-landed")]);
+        const settled = yield* landings.observePullRequest(second.id, {
+          number: 2,
+          url: "https://github.com/acme/repo/pull/2",
+          state: "merged",
+          title: null,
+          observedAt: new Date("2026-12-27T10:00:00Z"),
+        });
+        return { row, second, settled };
+      }),
+    );
+    expect(seen.row?.pullRequest?.number).toBe(1);
+    expect(seen.row?.pullRequests).toEqual([
+      { repository: "api", number: 1, url: "https://github.com/acme/repo/pull/1", state: "open" },
+      {
+        repository: "web",
+        number: 2,
+        url: "https://github.com/acme/repo/pull/2",
+        state: "open",
+        conflict: true,
+      },
+    ]);
+    expect(seen.second).toMatchObject({
+      togetherId: "together-1",
+      issue: { key: "CHK-212", relation: "part-of" },
+      pullRequest: { conflict: true },
+    });
+    // What a landing said is kept; only what GitHub last answered moves.
+    expect(seen.settled?.issue).toEqual({ key: "CHK-212", relation: "part-of" });
+    expect(seen.settled?.pullRequest).toMatchObject({ state: "merged" });
+    expect(seen.settled?.pullRequest?.conflict).toBeUndefined();
   });
 });

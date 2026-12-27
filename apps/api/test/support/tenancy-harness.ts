@@ -918,6 +918,7 @@ export const createTenancyWorld = async (
     pendingFollowUp: false,
     fileCount: 2,
     pullRequest: null,
+    pullRequests: [],
   });
   const checkouts = memoryCheckouts({
     rows: worktrees,

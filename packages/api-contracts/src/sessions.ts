@@ -16,6 +16,7 @@ import {
   HistoryAdmissionRefusedError,
   LaunchLogEntry,
   PullRequestState,
+  WorktreePullRequest,
   WorktreeGitRefused,
 } from "@mend/domain/workbench";
 import {
@@ -740,6 +741,11 @@ export const SessionInboxAnnotation = Schema.Struct({
    * glyph colour; null when the change has none; absent from older servers.
    */
   pullRequestState: Schema.optionalKey(Schema.NullOr(PullRequestState)),
+  /**
+   * Every pull request of the worktree, one for each repository that has one (docs/adr/0032): the
+   * glyph's colour reads them together and its tab lists them. Absent from older servers.
+   */
+  pullRequests: Schema.optionalKey(Schema.Array(WorktreePullRequest)),
 });
 export type SessionInboxAnnotation = typeof SessionInboxAnnotation.Type;
 

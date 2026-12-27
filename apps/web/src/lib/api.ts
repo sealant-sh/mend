@@ -197,6 +197,12 @@ export type ChangeLandingsDto = Outputs["landings"]["forChange"];
 export type ChangeLandingDto = ChangeLandingsDto["landings"][number];
 export type LandingFactDto = ChangeLandingsDto["facts"][number];
 export type LandingReportDto = Outputs["landings"]["land"];
+/** How landing each repository of a worktree went (docs/adr/0032). */
+export type LandWorktreeReportDto = Outputs["landings"]["landWorktree"];
+/** One of a worktree's pull requests, as a row or a tab names it. */
+export type WorktreePullRequestDto = NonNullable<
+  NonNullable<SessionInboxRowDto["annotation"]>["pullRequests"]
+>[number];
 export type PullRequestCheckDto = Outputs["landings"]["checkGitHub"];
 export type PullRequestStepDto = LandingReportDto["pullRequest"];
 

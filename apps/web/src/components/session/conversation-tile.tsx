@@ -25,6 +25,7 @@ import { type ConversationView, conversationQuery, heldConversation } from "#/li
 import { conversationBody, type ConversationRow, workingOn } from "#/lib/conversation-rows";
 import { useConversationStream } from "#/lib/conversation-stream";
 import { activityDetail } from "#/lib/inbox";
+import { acrossMarks } from "#/lib/land-across";
 import { landingMarks } from "#/lib/landing";
 import {
   editMessage,
@@ -538,7 +539,12 @@ export function ConversationTile({
     withRestores(
       withLandings(
         withCheckpoints(body.rows, checkpointMarks(turns, turnFiles)),
-        landingMarks(facts.detail.landings, facts.detail.checkpoints, facts.session.id),
+        facts.detail.repositoryLandings === undefined
+          ? landingMarks(facts.detail.landings, facts.detail.checkpoints, facts.session.id)
+          : acrossMarks(facts.detail.repositoryLandings, facts.session.id).map((mark) => ({
+              ...mark,
+              sha: null,
+            })),
         !conversation.hasNextPage,
       ),
       restoreMarks(facts.detail.restores, facts.viewerId, facts.nameOf),
@@ -668,15 +674,24 @@ export function ConversationTile({
                 <ConversationItem key={entry.key} messageId={entry.key}>
                   <ConversationMarker
                     label={entry.mark.label}
-                    sha={entry.mark.sha}
-                    {...(entry.mark.pullRequest === null
+                    // What became of several repositories can be longer than a line.
+                    {...(entry.mark.sha === null
+                      ? { className: "whitespace-normal" }
+                      : { sha: entry.mark.sha })}
+                    {...(entry.mark.pullRequests.length === 0
                       ? {}
                       : {
-                          link: (
-                            <a href={entry.mark.pullRequest.url} target="_blank" rel="noreferrer">
-                              View pull request
+                          link: entry.mark.pullRequests.map(({ label, url }, index) => (
+                            <a
+                              key={url}
+                              href={url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className={index === 0 ? undefined : "ml-2"}
+                            >
+                              {label}
                             </a>
-                          ),
+                          )),
                         })}
                   />
                 </ConversationItem>

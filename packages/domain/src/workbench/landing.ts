@@ -53,6 +53,11 @@ export const LandedPullRequest = Schema.Struct({
   /** Its title as `gh` last reported it; null when recorded before Mend kept it. */
   title: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
   observedAt: Timestamp,
+  /**
+   * GitHub last said it can't merge without someone resolving a conflict. Absent when it said
+   * otherwise, hadn't worked it out yet, or was asked before Mend kept it.
+   */
+  conflict: Schema.optionalKey(Schema.Boolean),
 });
 export type LandedPullRequest = typeof LandedPullRequest.Type;
 
@@ -65,6 +70,18 @@ export const ChangePullRequest = Schema.Struct({
   adopted: Schema.Boolean,
 });
 export type ChangePullRequest = typeof ChangePullRequest.Type;
+
+/**
+ * How a pull request's body names the Linear issue its worktree is for (docs/adr/0032, "Issue
+ * trackers"): Linear closes the issue when the pull request that `fixes` it merges, so only one of
+ * a worktree's says so and the others are `part-of` it. `none` leaves the issue out.
+ */
+export const IssueRelation = Schema.Literals(["fixes", "part-of", "none"]);
+export type IssueRelation = typeof IssueRelation.Type;
+
+/** The Linear issue a landing named, and how. */
+export const LandedIssue = Schema.Struct({ key: Schema.String, relation: IssueRelation });
+export type LandedIssue = typeof LandedIssue.Type;
 
 /**
  * One landing of a change ("What Mend records and shows"). The checkpoint is what was landed; a
@@ -116,8 +133,41 @@ export class ChangeLanding extends Schema.Class<ChangeLanding>("ChangeLanding")(
   message: Schema.NullOr(Schema.String),
   /** The change's owner (`Worktree.changeOwnerUserId`), whose key pushed and who speaks on GitHub. */
   userId: Schema.String,
+  /**
+   * What the landings of one worktree's repositories made together share (docs/adr/0032); null for
+   * a landing made on its own, and from older servers.
+   */
+  togetherId: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+    Schema.withConstructorDefault(Effect.succeed(null)),
+  ),
+  /** The issue the pull request's body names; null when the worktree has none. */
+  issue: Schema.NullOr(LandedIssue).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+    Schema.withConstructorDefault(Effect.succeed(null)),
+  ),
   createdAt: Timestamp,
 }) {}
+
+/** One repository's landings in a worktree of several, newest first (docs/adr/0032). */
+export const RepositoryLandings = Schema.Struct({
+  /** The repository's name, which is also its folder in the workspace. */
+  name: Schema.String,
+  changeId: ChangeId,
+  landings: Schema.Array(ChangeLanding),
+});
+export type RepositoryLandings = typeof RepositoryLandings.Type;
+
+/** One of a worktree's pull requests, as a list row or a session's tab names it. */
+export const WorktreePullRequest = Schema.Struct({
+  /** The repository's name; null in a worktree of one. */
+  repository: Schema.NullOr(Schema.String),
+  number: Schema.Int,
+  url: Schema.String,
+  state: PullRequestState,
+  conflict: Schema.optionalKey(Schema.Boolean),
+});
+export type WorktreePullRequest = typeof WorktreePullRequest.Type;
 
 // ─── Request intent ─────────────────────────────────────────────────────────
 

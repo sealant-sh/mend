@@ -29,6 +29,14 @@ GitHub write rights, rather than ownership of the change. It starts no agent tur
 session owner's credentials and changes no local worktree. The caller's account and rights are
 checked again when they press Merge. Mend does not delete the source branch or bypass protection.
 
+## Amendment: a worktree of several repositories, 2026-12-27
+
+A worktree of a multi-repo project has a change in each repository
+([ADR 0032](0032-multi-repo-projects.md), "Landing across repositories"). Everything below is about
+one change, and stays so: each repository lands on its own, and one that fails stops no other. What
+is added is around it: one dialog for all of them, a line in each description naming the others, and
+how each names the worktree's Linear issue.
+
 ## Context
 
 Nothing on `main` gets a change out of Mend. No surface commits, pushes, opens a pull request,

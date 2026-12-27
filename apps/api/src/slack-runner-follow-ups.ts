@@ -14,7 +14,7 @@ import {
   skippedImage,
   turnImages,
 } from "@mend/slack";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 
 import type { SlackRunnerContext } from "./slack-runner-context.ts";
 import type { makeSlackRunnerStarts } from "./slack-runner-starts.ts";
@@ -239,7 +239,7 @@ export const makeSlackRunnerFollowUps = (
     }
     yield* whisper(token, at, landingUnderWay);
     const landed = yield* ownerLanding
-      .land({
+      .landWorktree({
         session,
         project,
         ownerUserId: link.userId,
@@ -250,24 +250,30 @@ export const makeSlackRunnerFollowUps = (
     if (landed._tag === "Failure") {
       return yield* whisper(token, at, notLanded(landed.failure.message));
     }
-    const { landing, pullRequest } = landed.success;
-    const how =
-      pullRequest._tag === "opened" || pullRequest._tag === "updated" ? pullRequest._tag : null;
-    yield* whisper(
-      token,
-      at,
-      landedMessage(
-        [
-          landingLine(landing, [], how),
-          pullRequest._tag === "opened" || pullRequest._tag === "updated"
-            ? pullRequestMediaLine(pullRequest.media)
-            : null,
-        ]
-          .filter((part) => part !== null)
-          .join("\n"),
-        landing.pullRequest?.url ?? null,
-      ),
-    );
+    const said = landed.success.map(({ name, result }) => {
+      const repository = name === null ? "" : `${name} · `;
+      if (Result.isFailure(result)) {
+        return { lines: [`${repository}${result.failure.message}`], ran: false, url: null };
+      }
+      const { landing, pullRequest } = result.success;
+      const how =
+        pullRequest._tag === "opened" || pullRequest._tag === "updated" ? pullRequest : null;
+      const media = how === null ? null : pullRequestMediaLine(how.media);
+      return {
+        lines: [
+          `${repository}${landingLine(landing, [], how?._tag ?? null)}`,
+          ...(media === null ? [] : [media]),
+        ],
+        ran: true,
+        url: landing.pullRequest?.url ?? null,
+      };
+    });
+    const words = said.flatMap(({ lines }) => lines).join("\n");
+    // Nothing ran: every repository says why.
+    if (said.every(({ ran }) => !ran)) return yield* whisper(token, at, notLanded(words));
+    const urls = said.flatMap(({ url }) => (url === null ? [] : [url]));
+    // One pull request has a button; several are named by their repository's line.
+    yield* whisper(token, at, landedMessage(words, urls.length === 1 ? (urls[0] ?? null) : null));
   });
 
   return { followUp, landFromThread };

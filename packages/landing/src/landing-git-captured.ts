@@ -1,6 +1,6 @@
 import { CaptureRetentionRepo, CheckpointsRepo, StoreRefsRepo, CaptureChainsRepo } from "@mend/db";
 import { Sha } from "@mend/domain";
-import type { Checkpoint } from "@mend/domain/workbench";
+import { type Checkpoint, checkpointAt, setOrdinalOf } from "@mend/domain/workbench";
 import { derivedPackPrefix, ensureCaptureCache, ChangeActions } from "@mend/sessions";
 import {
   BlobStore,
@@ -148,10 +148,35 @@ export const LandingGitCapturedLayer: Layer.Layer<
       // Unknown is not caught up. The agent's head is read from the very capture the checkpoint
       // was derived from; a capture registered in between is read again, and a head that keeps
       // moving refuses the landing rather than pair one capture's tree with another's branch.
-      checkpoint: (scope, trigger) =>
+      //
+      // In a worktree of several repositories that checkpoint is one in each at one moment: the
+      // engine answers the first's, and another repository lands its own of the same moment
+      // (docs/adr/0032). One landing right after them lands at `moment`, with no new checkpoint,
+      // while its head is still the capture it was taken from.
+      checkpoint: (scope, trigger, moment) =>
         Effect.gen(function* () {
+          const heldAt = (at: number) =>
+            Effect.gen(function* () {
+              const checkpoint = checkpointAt(
+                yield* checkpoints.listForWorktree(scope.worktree.id),
+                at,
+              );
+              if (checkpoint === null) return null;
+              const captureId = yield* checkpoints.captureIdOf(checkpoint.id, scope.worktree.id);
+              return { checkpoint, captureId };
+            });
+          if (moment !== undefined) {
+            const held = yield* heldAt(moment);
+            const ready = yield* ensureOf(scope, "checkpoint");
+            if (held !== null && held.captureId === ready.head.id) {
+              return {
+                checkpoint: held.checkpoint,
+                agentHead: yield* agentHeadOf(ready.manifest),
+              };
+            }
+          }
           for (let attempt = 1; ; attempt += 1) {
-            const taken = yield* changeActions.landingCheckpoint(scope.session.id, trigger).pipe(
+            const asked = yield* changeActions.landingCheckpoint(scope.session.id, trigger).pipe(
               Effect.tapError((error) =>
                 error._tag === "GitError" || error._tag === "CapturesBehindError"
                   ? Effect.void
@@ -172,6 +197,16 @@ export const LandingGitCapturedLayer: Layer.Layer<
                 ),
               ),
             );
+            const taken =
+              scope.worktree.id === scope.session.worktreeId
+                ? asked
+                : yield* heldAt(setOrdinalOf(asked.checkpoint));
+            if (taken === null) {
+              return yield* stepError(
+                "checkpoint",
+                "this repository isn't in the worktree yet · nothing landed · start the session again",
+              );
+            }
             const ready = yield* ensureOf(scope, "checkpoint");
             if (taken.captureId === null || ready.head.id === taken.captureId) {
               return {

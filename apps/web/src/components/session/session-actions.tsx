@@ -45,7 +45,7 @@ import { usePhone } from "#/lib/phone";
 import { failureWords } from "#/lib/refusal";
 import { rowActions } from "#/lib/row-actions";
 import { sessionDetailQuery } from "#/lib/session-queries";
-import { STATUS_WORDS } from "#/lib/session-sheet";
+import { pullRequestsOf, STATUS_WORDS } from "#/lib/session-sheet";
 import {
   actorOf,
   deletedToast,
@@ -103,7 +103,7 @@ export interface DeleteTarget {
 
 /** The Delete dialog's subject, from the session's detail and its inbox row. */
 const deleteTargetOf = (detail: SessionDetailDto, row: InboxRow | null): DeleteTarget => {
-  const pullRequest = detail.landings.find((landing) => landing.pullRequest !== null)?.pullRequest;
+  const pullRequests = pullRequestsOf(detail);
   return {
     sessionId: detail.session.id,
     title: sessionTitleOf(row, detail.session.label),
@@ -113,9 +113,14 @@ const deleteTargetOf = (detail: SessionDetailDto, row: InboxRow | null): DeleteT
       branch: detail.session.branch,
       checkpoints: detail.checkpoints.filter((checkpoint) => checkpoint.ordinal > 0).length,
       pullRequest:
-        pullRequest === undefined || pullRequest === null
+        pullRequests.length === 0
           ? null
-          : `#${pullRequest.number} ${pullRequest.state}`,
+          : pullRequests
+              .map(
+                ({ repository, number, state }) =>
+                  `${repository === null ? "" : `${repository} `}#${number} ${state}`,
+              )
+              .join(", "),
     }),
   };
 };

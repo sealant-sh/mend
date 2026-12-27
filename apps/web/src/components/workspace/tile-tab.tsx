@@ -17,6 +17,8 @@ export type TileTabKind =
       readonly pr: LumpPr;
       /** The session's status in words, for screen readers: "Waiting on you". */
       readonly statusWords: string;
+      /** The worktree's pull requests in words, listed while a pointer or focus rests on the tab. */
+      readonly pullRequests?: ReadonlyArray<string>;
     }
   | {
       readonly kind: "view";
@@ -84,62 +86,75 @@ export function TileTab({
       className,
     ),
   };
+  const pullRequests = tab.kind === "session" ? (tab.pullRequests ?? []) : [];
+  const trigger = (
+    <TabsTrigger
+      value={value}
+      data-size={size}
+      // A session tab's name carries its status, which the lump only draws.
+      aria-label={tab.kind === "session" ? `${label}, ${tab.statusWords}` : undefined}
+      aria-description={pullRequests.length === 0 ? undefined : pullRequests.join(", ")}
+      aria-keyshortcuts={keyShortcuts}
+      onPointerDown={onPointerDown}
+      onKeyDown={onKeyDown}
+      onPointerEnter={onIntent}
+      onFocus={onIntent}
+      className={cn(
+        // The kit's trigger, reset to the canvas's tab: no pill, a 2px underline inset 10px.
+        "h-full min-w-0 flex-1 touch-none gap-1.75 rounded-none border-0 px-2.5 py-0 text-control font-medium text-muted-foreground tabular-nums",
+        "hover:text-foreground data-active:bg-transparent data-active:text-foreground dark:data-active:border-transparent dark:data-active:bg-transparent",
+        "after:inset-x-2.5! after:bottom-[-1px]! after:h-0.5 after:rounded-full after:bg-[var(--tile-accent,var(--color-ring))] data-active:after:opacity-100",
+        "focus-visible:ring-inset",
+        closable && "pr-7",
+        // The phone strip scrolls sideways and clips what hangs below it: the underline sits inside.
+        touch && "h-11 touch-auto text-lead after:bottom-0!",
+      )}
+    >
+      {tab.kind === "session" ? (
+        <Lump status={tab.status} pr={tab.pr} moving className={touch ? "size-3.75" : "size-3.5"} />
+      ) : (
+        <span
+          aria-hidden
+          className={cn(
+            "flex shrink-0 text-muted-foreground",
+            touch ? "[&_svg]:size-4" : "[&_svg]:size-3.5",
+          )}
+        >
+          {tab.icon}
+        </span>
+      )}
+      <span className={cn("min-w-0 leading-tight", !touch && "truncate")}>{label}</span>
+      {tab.kind === "view" && tab.added !== undefined ? (
+        <span className="font-mono text-2xs font-normal text-success">
+          +{tab.added.toLocaleString("en")}
+        </span>
+      ) : null}
+      {tab.kind === "view" && tab.removed !== undefined ? (
+        <span className="-ml-0.75 font-mono text-2xs font-normal text-destructive">
+          −{tab.removed.toLocaleString("en")}
+        </span>
+      ) : null}
+      {tab.kind === "view" && tab.fact !== undefined ? (
+        <span className="font-mono text-2xs font-normal text-muted-foreground">{tab.fact}</span>
+      ) : null}
+    </TabsTrigger>
+  );
   const parts = (
     <>
-      <TabsTrigger
-        value={value}
-        data-size={size}
-        // A session tab's name carries its status, which the lump only draws.
-        aria-label={tab.kind === "session" ? `${label}, ${tab.statusWords}` : undefined}
-        aria-keyshortcuts={keyShortcuts}
-        onPointerDown={onPointerDown}
-        onKeyDown={onKeyDown}
-        onPointerEnter={onIntent}
-        onFocus={onIntent}
-        className={cn(
-          // The kit's trigger, reset to the canvas's tab: no pill, a 2px underline inset 10px.
-          "h-full min-w-0 flex-1 touch-none gap-1.75 rounded-none border-0 px-2.5 py-0 text-control font-medium text-muted-foreground tabular-nums",
-          "hover:text-foreground data-active:bg-transparent data-active:text-foreground dark:data-active:border-transparent dark:data-active:bg-transparent",
-          "after:inset-x-2.5! after:bottom-[-1px]! after:h-0.5 after:rounded-full after:bg-[var(--tile-accent,var(--color-ring))] data-active:after:opacity-100",
-          "focus-visible:ring-inset",
-          closable && "pr-7",
-          // The phone strip scrolls sideways and clips what hangs below it: the underline sits inside.
-          touch && "h-11 touch-auto text-lead after:bottom-0!",
-        )}
-      >
-        {tab.kind === "session" ? (
-          <Lump
-            status={tab.status}
-            pr={tab.pr}
-            moving
-            className={touch ? "size-3.75" : "size-3.5"}
-          />
-        ) : (
-          <span
-            aria-hidden
-            className={cn(
-              "flex shrink-0 text-muted-foreground",
-              touch ? "[&_svg]:size-4" : "[&_svg]:size-3.5",
-            )}
-          >
-            {tab.icon}
-          </span>
-        )}
-        <span className={cn("min-w-0 leading-tight", !touch && "truncate")}>{label}</span>
-        {tab.kind === "view" && tab.added !== undefined ? (
-          <span className="font-mono text-2xs font-normal text-success">
-            +{tab.added.toLocaleString("en")}
-          </span>
-        ) : null}
-        {tab.kind === "view" && tab.removed !== undefined ? (
-          <span className="-ml-0.75 font-mono text-2xs font-normal text-destructive">
-            −{tab.removed.toLocaleString("en")}
-          </span>
-        ) : null}
-        {tab.kind === "view" && tab.fact !== undefined ? (
-          <span className="font-mono text-2xs font-normal text-muted-foreground">{tab.fact}</span>
-        ) : null}
-      </TabsTrigger>
+      {pullRequests.length === 0 ? (
+        trigger
+      ) : (
+        <Tooltip>
+          <TooltipTrigger render={trigger} />
+          <TooltipContent>
+            <ul className="grid gap-0.5">
+              {pullRequests.map((words) => (
+                <li key={words}>{words}</li>
+              ))}
+            </ul>
+          </TooltipContent>
+        </Tooltip>
+      )}
       {closable ? (
         <Tooltip>
           <TooltipTrigger

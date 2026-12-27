@@ -15,7 +15,7 @@ import {
 } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { ArrowUpRightIcon, GitPullRequestIcon } from "lucide-react";
-import { type ReactNode, useId, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useId, useState } from "react";
 
 import { QueryError } from "#/components/route-screens";
 import { RichText } from "#/components/session/rich-text";
@@ -25,9 +25,11 @@ import {
   type ReviewDiffDto,
   type SessionDetailDto,
   type SessionInboxRowDto,
+  type WorktreePullRequestDto,
 } from "#/lib/api";
-import { readDraft, subscribeDrafts, writeDraft } from "#/lib/drafts";
 import { useEmbed } from "#/lib/embed-grant";
+import { acrossToolbar, pullRequestLabel } from "#/lib/land-across";
+import { useLandDraft } from "#/lib/land-draft";
 import {
   checkLine,
   defaultPullRequestTitle,
@@ -60,6 +62,7 @@ import { signedInOptions } from "#/lib/sign-in";
 import { useTRPC } from "#/lib/trpc";
 
 import { Overlay } from "../projects/overlay.tsx";
+import { LandAcrossDialog } from "./land-across-dialog.tsx";
 
 /**
  * Landing in the Change view (docs/adr/0007-landing.md; Doop page 4 "Session · Land dialog",
@@ -78,8 +81,6 @@ export interface LandPlace {
   readonly changeId: string;
   /** The review of this change's own repository. */
   readonly review: ReviewDiffDto;
-  /** The one repository landed here, when the worktree has several; null when it has one. */
-  readonly repository: string | null;
   /** The sessions working in this workspace, from the inbox. */
   readonly sessions: ReadonlyArray<SessionInboxRowDto>;
 }
@@ -111,6 +112,30 @@ function LandedLine({ landing }: { readonly landing: ToolbarLanding }) {
           {pullRequestWords(landing.pullRequest)}
         </a>
       )}
+    </span>
+  );
+}
+
+/** Each repository's pull request and its state, a link to each. */
+function LandedPullRequests({
+  pullRequests,
+}: {
+  readonly pullRequests: ReadonlyArray<WorktreePullRequestDto>;
+}) {
+  return (
+    <span className="inline-flex flex-wrap items-baseline justify-end gap-x-2.5">
+      <GitPullRequestIcon aria-hidden className="size-3.5 shrink-0 translate-y-0.5" />
+      {pullRequests.map((pullRequest) => (
+        <a
+          key={pullRequest.url}
+          href={pullRequest.url}
+          target="_blank"
+          rel="noreferrer"
+          className="font-medium text-info hover:underline"
+        >
+          {pullRequestLabel(pullRequest)}
+        </a>
+      ))}
     </span>
   );
 }
@@ -164,6 +189,51 @@ export function useChangeLanding(place: LandPlace): ChangeLanding {
       ),
       band: null,
       dialog: null,
+    };
+  }
+
+  // A worktree of several repositories lands each of them, from a dialog of its own.
+  const several = read.isSuccess ? read.data.worktree : undefined;
+  if (read.isSuccess && several !== undefined) {
+    const { pullRequests, action } = acrossToolbar(several, read.data.land);
+    const again = action === "land-again";
+    return {
+      note: pullRequests.length === 0 ? null : <LandedPullRequests pullRequests={pullRequests} />,
+      action:
+        action === null ? null : (
+          <Button
+            variant="outline"
+            className={cn("max-lg:h-11", pullRequests.length > 0 && "@max-3xl/change:hidden")}
+            onClick={() => setOpen(true)}
+          >
+            {action === "land" ? "Land…" : again ? "Land again…" : "What landed"}
+          </Button>
+        ),
+      band:
+        pullRequests.length === 0 ? null : (
+          <div className="hidden shrink-0 flex-col gap-3 border-b px-4 py-3 text-row text-muted-foreground @max-3xl/change:flex">
+            <span className="[&>span]:justify-start">
+              <LandedPullRequests pullRequests={pullRequests} />
+            </span>
+            <Button
+              variant="outline"
+              className="h-11 w-full text-foreground"
+              onClick={() => setOpen(true)}
+            >
+              {again ? "Land again…" : "What landed"}
+            </Button>
+          </div>
+        ),
+      dialog: (
+        <LandAcrossDialog
+          open={open}
+          onClose={() => setOpen(false)}
+          worktree={several}
+          owner={read.data.land}
+          detail={place.detail}
+          sessions={place.sessions}
+        />
+      ),
     };
   }
 
@@ -294,18 +364,13 @@ const dialogDescription = (view: ChangeLandingsDto, place: LandPlace): string =>
     const owner = view.land ? "" : " Only the change's owner lands it.";
     return `${line ?? "Nothing has landed yet."}${owner}`;
   }
-  // Landing covers one repository (docs/adr/0032): said, so nobody takes it for all of them.
-  const only =
-    place.repository === null
-      ? ""
-      : ` This lands ${place.repository} only. Push the worktree's other repositories from the session.`;
   if (mode === "update") {
     const recorded = pullRequestToUpdate(view.landings);
-    return `Mend pushes the change as it is now to the same branch, so pull request #${recorded?.number ?? ""} picks it up. It doesn't merge the pull request.${only}`;
+    return `Mend pushes the change as it is now to the same branch, so pull request #${recorded?.number ?? ""} picks it up. It doesn't merge the pull request.`;
   }
   return github
-    ? `Mend pushes the branch to origin and opens a pull request on GitHub. It doesn't merge the pull request.${only}`
-    : `Mend pushes the branch to origin.${only}`;
+    ? "Mend pushes the branch to origin and opens a pull request on GitHub. It doesn't merge the pull request."
+    : "Mend pushes the branch to origin.";
 };
 
 function LandBody({
@@ -329,44 +394,6 @@ function LandBody({
     );
   return <LandForm view={read.data} place={place} onClose={onClose} />;
 }
-
-/** A stored draft, read back; anything else is an empty one. */
-interface LandDraft {
-  /** Null while the title is as Mend would write it. */
-  readonly title: string | null;
-  readonly body: string;
-}
-
-const parseLandDraft = (stored: string): LandDraft => {
-  if (stored === "") return { title: null, body: "" };
-  try {
-    const value: unknown = JSON.parse(stored);
-    if (typeof value === "object" && value !== null && "title" in value && "body" in value) {
-      const { title, body } = value;
-      if ((typeof title === "string" || title === null) && typeof body === "string")
-        return { title, body };
-    }
-  } catch {
-    // A draft that no longer parses is no draft.
-  }
-  return { title: null, body: "" };
-};
-
-/** The title and description, kept as a draft so closing the dialog or a reload keeps them. */
-const useLandDraft = (key: string) => {
-  const stored = useSyncExternalStore(
-    subscribeDrafts,
-    () => readDraft(key),
-    () => "",
-  );
-  const draft = parseLandDraft(stored);
-  return {
-    draft,
-    setDraft: (next: LandDraft) =>
-      writeDraft(key, next.title === null && next.body === "" ? "" : JSON.stringify(next)),
-    clear: () => writeDraft(key, ""),
-  };
-};
 
 const errorWords = (cause: unknown): string =>
   failureWords(cause, "Mend didn't answer. Try again.");

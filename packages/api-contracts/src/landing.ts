@@ -1,8 +1,17 @@
-import { ChangeId, ChangeLandingId, SessionGitOpId, SessionId, Sha, Timestamp } from "@mend/domain";
+import {
+  ChangeId,
+  ChangeLandingId,
+  ProjectRepositoryId,
+  SessionGitOpId,
+  SessionId,
+  Sha,
+  Timestamp,
+} from "@mend/domain";
 import {
   PullRequestMediaReport,
   PullRequestMediaItem,
   ChangeLanding,
+  IssueRelation,
   LandedPullRequest,
   LandingFact,
   RecordedGitAuthMode,
@@ -86,6 +95,83 @@ export class PullRequestAvailabilityView extends Schema.Class<PullRequestAvailab
   reason: Schema.NullOr(Schema.String),
 }) {}
 
+/** What one repository of a worktree has to land, and where it would go (docs/adr/0032). */
+export class RepositoryLandingView extends Schema.Class<RepositoryLandingView>(
+  "RepositoryLandingView",
+)({
+  repositoryId: ProjectRepositoryId,
+  /** The repository's name, which is also its folder in the workspace. */
+  name: Schema.String,
+  changeId: ChangeId,
+  /** The branch its next landing pushes. */
+  branch: Schema.String,
+  /** The branch its pull request merges into. */
+  base: Schema.String,
+  /** The change against its base, as of the newest checkpoint; null when it could not be read. */
+  change: Schema.NullOr(
+    Schema.Struct({ files: Schema.Int, additions: Schema.Int, deletions: Schema.Int }),
+  ),
+  /** Files changed since its last landing; null before one, or when it could not be read. */
+  changedSinceLanding: Schema.NullOr(Schema.Int),
+  /** Newest first. */
+  landings: Schema.Array(ChangeLanding),
+  pullRequest: PullRequestAvailabilityView,
+  /** How its next pull request names the worktree's issue; null when there is none to name. */
+  relation: Schema.NullOr(IssueRelation),
+}) {}
+
+/** Landing a worktree of several repositories: each one, and the issue they are for. */
+export class WorktreeLandingView extends Schema.Class<WorktreeLandingView>("WorktreeLandingView")({
+  /** The worktree's name. */
+  name: Schema.String,
+  /** The Linear issue the worktree is for, such as `CHK-212`; null when none is linked. */
+  issue: Schema.NullOr(Schema.String),
+  /** In the project's order. */
+  repositories: Schema.Array(RepositoryLandingView),
+}) {}
+
+/** One repository to land. */
+export const RepositoryLandRequest = Schema.Struct({
+  changeId: ChangeId,
+  /** Null opens with the session's label and keeps a title edited since. */
+  title: Schema.NullOr(Schema.String),
+  /** Null names the issue as Mend would: "Fixes" in the first pull request, "Part of" in others. */
+  relation: Schema.NullOr(IssueRelation),
+});
+export type RepositoryLandRequest = typeof RepositoryLandRequest.Type;
+
+/** Land a worktree's repositories, each on its own. */
+export const LandWorktreeRequest = Schema.Struct({
+  /** Null lands every repository with a change. */
+  repositories: Schema.NullOr(
+    Schema.Array(RepositoryLandRequest).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  ),
+  /** The branch each is pushed to; null keeps each one's own. */
+  branch: Schema.NullOr(Schema.String),
+  /** False pushes only. */
+  pullRequest: Schema.Boolean,
+  /** The title for a repository that names none of its own. */
+  title: Schema.NullOr(Schema.String),
+});
+export type LandWorktreeRequest = typeof LandWorktreeRequest.Type;
+
+/** How one repository's landing went: it ran, with what it reported, or did not start and why. */
+export class RepositoryLandingResult extends Schema.Class<RepositoryLandingResult>(
+  "RepositoryLandingResult",
+)({
+  name: Schema.String,
+  changeId: ChangeId,
+  /** Null when it did not start. */
+  report: Schema.NullOr(LandingReportView),
+  /** Why it did not start; null when it ran. */
+  notStarted: Schema.NullOr(Schema.String),
+}) {}
+
+export class LandWorktreeReport extends Schema.Class<LandWorktreeReport>("LandWorktreeReport")({
+  /** The repositories asked for, in the project's order; with none named, those with a change. */
+  repositories: Schema.Array(RepositoryLandingResult),
+}) {}
+
 /** A change's landing record with the facts observed about it (the review page's Land panel). */
 export class ChangeLandingsView extends Schema.Class<ChangeLandingsView>("ChangeLandingsView")({
   media: Schema.optionalKey(Schema.Array(PullRequestMediaItem)),
@@ -116,6 +202,8 @@ export class ChangeLandingsView extends Schema.Class<ChangeLandingsView>("Change
   nextBranch: Schema.NullOr(Schema.String).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(null)),
   ),
+  /** Every repository of the worktree, when it has several (docs/adr/0032). */
+  worktree: Schema.optionalKey(WorktreeLandingView),
 }) {}
 
 /**
@@ -229,6 +317,15 @@ export const landingsGroup = HttpApiGroup.make("landings")
       payload: LandRequest,
       success: LandingReportView,
       // An ARRAY, not Schema.Union: the union collapses per-member httpApiStatus to 500.
+      error: [NotFound, LandingNotAllowed, LandingNotStarted, RemovalInProgress],
+    }),
+  )
+  .add(
+    // Each repository of the session's worktree, on its own: one that fails stops no other.
+    HttpApiEndpoint.post("landWorktree", "/sessions/:id/land-worktree", {
+      params: { id: SessionId },
+      payload: LandWorktreeRequest,
+      success: LandWorktreeReport,
       error: [NotFound, LandingNotAllowed, LandingNotStarted, RemovalInProgress],
     }),
   )

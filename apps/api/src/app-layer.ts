@@ -1130,8 +1130,6 @@ const WorkerLayer = Layer.mergeAll(
   Layer.provide(
     Layer.mergeAll(SessionNamer.layer, ThreadProjectReader.layer, RequestIntentReader.layer),
   ),
-  // Landing as a session's owner, for automatic landing and Slack's "Push and open pull request".
-  Layer.provide(OwnerLanding.layer),
   Layer.provide(liveToolsLayer),
   // start_run: the one tool that reaches the run machinery.
   Layer.provide(startRunToolLayer),
@@ -1493,6 +1491,8 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
   return overPlatform(
     Layer.empty.pipe(
       Layer.provide(ServingLayer),
+      // Landing a worktree as its owner, for the Land dialog's route and the workers alike.
+      Layer.provide(OwnerLanding.layer),
       Layer.provide(SessionServicesLayer),
       Layer.provide(LandingStepsLayer),
       Layer.provide(AccessLayer),

@@ -283,6 +283,7 @@ import { LIVE_STATES } from "../../src/live-states.ts";
 import { MachineBoatReport } from "../../src/machine-boat.ts";
 import { MemberRemoval } from "../../src/member-removal.ts";
 import { NodeRevoker } from "../../src/node-revocation.ts";
+import { OwnerLanding } from "../../src/owner-landing.ts";
 import { PageViewTokens } from "../../src/page-view-tokens.ts";
 import { type PreviewSetup, PreviewSetupConfig } from "../../src/preview-config.ts";
 import { PreviewIdentity } from "../../src/preview-identity.ts";
@@ -1715,6 +1716,7 @@ export const createTenancyApi = async (
       ),
     ),
   ).pipe(
+    Layer.provideMerge(OwnerLanding.layer),
     Layer.provideMerge(ProjectAccess.layer),
     Layer.provideMerge(connections),
     Layer.provideMerge(budgetsLayer),

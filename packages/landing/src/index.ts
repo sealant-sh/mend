@@ -1,3 +1,4 @@
+export * from "./across.ts";
 export * from "./automatic.ts";
 export * from "./description.ts";
 export * from "./gh.ts";

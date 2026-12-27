@@ -14,7 +14,7 @@ import {
   WorktreeChangesRepo,
   WorktreesRepo,
 } from "@mend/db";
-import { ProjectRepositoriesTest, repositoryOf } from "@mend/db/testing";
+import { oneCheckout, ProjectRepositoriesTest, repositoryOf } from "@mend/db/testing";
 import { defaultWorkspaceImage } from "@mend/domain";
 import {
   ChangeId,
@@ -271,10 +271,21 @@ export const makeWorld = (options: WorldOptions = {}) => {
     Layer.mock(ProjectsRepo, {
       byId: () => Effect.succeed(project),
     }),
-    Layer.mock(WorktreesRepo, { byId: () => Effect.succeed(worktree) }),
+    Layer.mock(WorktreesRepo, {
+      byId: () => Effect.succeed(worktree),
+      checkoutsOf: () =>
+        Effect.succeed({
+          ...oneCheckout(worktree),
+          checkouts: [{ worktree, repository: repositoryOf(project) }],
+        }),
+    }),
     Layer.mock(WorktreeChangesRepo, {
       byWorktree: () => Effect.succeed(change),
       byId: () => Effect.succeed(change),
+      acrossWorktree: () =>
+        Effect.succeed([
+          { change, repositoryId: repositoryOf(project).id, name: null, baseRef: worktree.baseRef },
+        ]),
     }),
     Layer.mock(ChangeToursRepo, { byChange: () => Effect.succeed(tour) }),
     Layer.mock(UsersRepo, { byId: (id) => Effect.succeed(users.get(id) ?? null) }),

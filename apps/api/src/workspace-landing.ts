@@ -7,7 +7,7 @@ import {
   WorktreesRepo,
 } from "@mend/db";
 import type { SessionId } from "@mend/domain";
-import { workspaceLandLines, workspaceLandRefusal } from "@mend/landing";
+import { worktreeLandLines, workspaceLandRefusal } from "@mend/landing";
 import { NetworkConfig } from "@mend/network";
 import { WorkspaceGitHooks, type WorkspaceLandOutcome } from "@mend/sessions";
 import { Cause, Effect, Layer, Result } from "effect";
@@ -86,7 +86,7 @@ export const makeWorkspaceLanding: Effect.Effect<
       .pipe(Effect.catchTag("ProjectNotFoundError", () => Effect.succeed(null)));
     if (project === null) return refused("not landed · the project is gone");
     const landed = yield* lander
-      .land({
+      .landWorktree({
         session,
         project,
         ownerUserId: owner,
@@ -96,9 +96,14 @@ export const makeWorkspaceLanding: Effect.Effect<
       .pipe(Effect.result);
     // A landing that did not start says why in the landing's own words.
     if (Result.isFailure(landed)) return refused(landed.failure.message);
-    const outcome = workspaceLandLines(landed.success);
+    const outcome = worktreeLandLines(landed.success);
     yield* Effect.logInfo(`workspace landing: ${outcome.lines[0] ?? ""}`).pipe(
-      Effect.annotateLogs({ sessionId, landingId: landed.success.landing.id }),
+      Effect.annotateLogs({
+        sessionId,
+        landingIds: landed.success.flatMap(({ result }) =>
+          Result.isSuccess(result) ? [result.success.landing.id] : [],
+        ),
+      }),
     );
     return outcome;
   });

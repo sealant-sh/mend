@@ -17,6 +17,7 @@ import {
 import { type ChangeLandingId, SessionId } from "@mend/domain";
 import {
   type AgentTurn,
+  type Change,
   type NotLandedReason,
   notLandedLine,
   type Project,
@@ -110,6 +111,9 @@ const decidedAs = (decision: HeldBack): Decided =>
 
 /** A change Mend could not bring up to the turn: neither landed nor called empty. */
 const NOT_CAPTURED: ChangeFacts = { captured: false, empty: false, newSinceLanding: false };
+
+/** A repository at its base. */
+const EMPTY: ChangeFacts = { captured: true, empty: true, newSinceLanding: false };
 
 const ended = (turn: AgentTurn): boolean => turn.status !== "queued" && turn.status !== "running";
 
@@ -234,19 +238,16 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
         return reading;
       });
 
-    /** What the worktree holds against its base and against the change's last landing. */
-    const changeOf = (session: Session) =>
+    /** What one repository holds against its base and against its change's last landing. */
+    const changeIn = (session: Session, change: Change) =>
       Effect.gen(function* () {
-        const worktree = yield* worktrees.byId(session.worktreeId);
-        const change = yield* changes.byWorktree(worktree.id);
-        const empty: ChangeFacts = { captured: true, empty: true, newSinceLanding: false };
-        if (change === null) return empty;
+        const worktree = yield* worktrees.byId(change.worktreeId);
         const sinceBase = yield* reads.changedFiles(
           session.projectId,
           worktree.id,
           worktree.baseSha,
         );
-        if (sinceBase.value.length === 0) return empty;
+        if (sinceBase.value.length === 0) return EMPTY;
         const lastPush = (yield* landings.listForChange(change.id)).find(
           (landed) => landed.pushedSha !== null,
         );
@@ -259,6 +260,21 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
           captured: true,
           empty: false,
           newSinceLanding: sinceLanding.value.length > 0,
+        } satisfies ChangeFacts;
+      });
+
+    /**
+     * What the worktree holds, across every repository of it (docs/adr/0032): empty when each is,
+     * and new when any is.
+     */
+    const changeOf = (session: Session) =>
+      Effect.gen(function* () {
+        const across = yield* changes.acrossWorktree(session.worktreeId);
+        const facts = yield* Effect.forEach(across, ({ change }) => changeIn(session, change));
+        return {
+          captured: facts.every(({ captured }) => captured),
+          empty: facts.every(({ empty }) => empty),
+          newSinceLanding: facts.some(({ newSinceLanding }) => newSinceLanding),
         } satisfies ChangeFacts;
       });
 
@@ -303,16 +319,17 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
      */
     const nothingNew = (session: Session, turn: AgentTurn) =>
       Effect.gen(function* () {
-        const change = yield* changes.byWorktree(session.worktreeId);
         const since = turn.startedAt ?? turn.createdAt;
-        const landedDuringTurn =
-          change !== null &&
-          (yield* landings.listForChange(change.id)).some((landed) => landed.createdAt >= since);
+        const across = yield* changes.acrossWorktree(session.worktreeId);
+        const made = yield* Effect.forEach(across, ({ change }) =>
+          landings.listForChange(change.id),
+        );
+        const landedDuringTurn = made.flat().some((landed) => landed.createdAt >= since);
         return landedDuringTurn ? skippedFor("landed during the turn") : notLanded("nothing-new");
       });
 
     /**
-     * Land the change as its owner, with the owner's credentials, and audit it. A request to land
+     * Land the change, in every repository that has one, as its owner, with the owner's credentials, and audit it. A request to land
      * is the owner's own landing (`manual`); otherwise it is `automatic`. A landing that did not
      * start says why, unless a landing made during the turn (`mend land`) already answered it.
      */
@@ -326,7 +343,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
       Effect.gen(function* () {
         const install = yield* installOf(session);
         const started = yield* lander
-          .land({
+          .landWorktree({
             session,
             project,
             ownerUserId: owner,
@@ -334,8 +351,18 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
             webOrigin: install?.webOrigin ?? network.appUrl,
           })
           .pipe(Effect.result);
-        if (Result.isSuccess(started)) return attempted(started.success.landing.id);
-        const refusal = started.failure;
+        // Each repository landed on its own: the turn names the first that ran, and says nothing
+        // landed only when none did.
+        const results = Result.isSuccess(started)
+          ? started.success.map(({ result }) => result)
+          : [];
+        const ran = results.find(Result.isSuccess);
+        if (ran !== undefined) return attempted(ran.success.landing.id);
+        const refusals = Result.isSuccess(started)
+          ? results.filter(Result.isFailure).map(({ failure }) => failure)
+          : [started.failure];
+        const refusal = refusals.find(({ reason }) => reason !== "nothing-new") ?? refusals[0];
+        if (refusal === undefined) return notLanded("no-change");
         switch (refusal.reason) {
           case "nothing-new":
             return yield* nothingNew(session, turn);

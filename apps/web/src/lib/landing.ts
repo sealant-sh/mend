@@ -507,7 +507,7 @@ export interface LandingMark {
   readonly label: string;
   readonly sha: string;
   readonly at: string;
-  readonly pullRequest: { readonly url: string } | null;
+  readonly pullRequests: ReadonlyArray<{ readonly label: string; readonly url: string }>;
 }
 
 /**
@@ -552,7 +552,8 @@ export const landingMarks = (
         label,
         sha: landing.pushedSha.slice(0, 7),
         at: new Date(landing.createdAt).toISOString(),
-        pullRequest: pullRequest === null ? null : { url: pullRequest.url },
+        pullRequests:
+          pullRequest === null ? [] : [{ label: "View pull request", url: pullRequest.url }],
       },
     ];
   });

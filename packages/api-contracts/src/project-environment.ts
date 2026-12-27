@@ -16,6 +16,7 @@ import {
   PERMISSION_MODES,
   SPEED_MODES,
   ChangeLanding,
+  RepositoryLandings,
   Checkpoint,
   ComputePlacementTarget,
   DiffDigest,
@@ -460,6 +461,11 @@ export class SessionDetail extends Schema.Class<SessionDetail>("SessionDetail")(
    * the pull request as `gh` last reported it. Older servers omit it.
    */
   landings: Schema.Array(ChangeLanding).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
+  /**
+   * Every repository's landings in a worktree of several, the first one's included, in the
+   * project's order (docs/adr/0032). Absent for a worktree of one, and from older servers.
+   */
+  repositoryLandings: Schema.optionalKey(Schema.Array(RepositoryLandings)),
   /**
    * Each time someone put the worktree's files back to a checkpoint (SLNT-1259), oldest first.
    * Older servers omit it.

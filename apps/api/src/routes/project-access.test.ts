@@ -1215,6 +1215,12 @@ const CASES: ReadonlyArray<AccessCase> = [
   child("project-read", "change", "GET", "/api/changes", "/passes")("sessionChanges.passes"),
   // ── Landing (docs/adr/0007-landing.md) ──
   session("land", "POST", "/land", {})("landings.land"),
+  session("land", "POST", "/land-worktree", {
+    repositories: null,
+    branch: null,
+    pullRequest: true,
+    title: null,
+  })("landings.landWorktree"),
   session("project-read", "GET", "/landings")("landings.forSession"),
   child("project-read", "change", "GET", "/api/changes", "/landings")("landings.forChange"),
   child("project-read", "change", "GET", "/api/changes", "/bundle")("landings.bundle"),
@@ -1864,6 +1870,7 @@ const ADMITTED: Readonly<
   "sessionChanges.suggest": { status: 500, calls: ["changePasses.queue"] },
   "sessionChanges.passes": { status: 500, calls: ["changePasses.listForChange"] },
   "landings.land": { status: 500, calls: ["landing.land"] },
+  "landings.landWorktree": { status: 500, calls: ["landing.land"] },
   "landings.forSession": { status: 500, calls: ["changes.byWorktree", "landings.listForChange"] },
   "landings.forChange": { status: 500, calls: ["landings.listForChange"] },
   "landings.bundle": { status: 500, calls: ["landing.bundle"] },

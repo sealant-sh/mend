@@ -89,8 +89,14 @@ export const PullRequestAdoptionLayer: Layer.Layer<
           Effect.asVoid,
         );
 
-    const changeOf = (worktreeId: WorktreeId) =>
-      changes.byWorktree(worktreeId).pipe(Effect.map((change) => change?.id ?? null));
+    /**
+     * The changes a look covers: every repository of the worktree (docs/adr/0032). A push names a
+     * remote and a turn names URLs, so each look finds its own repository's or nothing.
+     */
+    const changesOf = (worktreeId: WorktreeId) =>
+      changes
+        .acrossWorktree(worktreeId)
+        .pipe(Effect.map((across) => across.map(({ change }) => change.id)));
 
     yield* jobs.work(ADOPT_PULL_REQUEST_JOB, (payload) =>
       decodeJob(payload).pipe(
@@ -105,20 +111,20 @@ export const PullRequestAdoptionLayer: Layer.Layer<
 
     yield* hooks.register({
       branchesPushed: (event) =>
-        changeOf(event.worktreeId).pipe(
-          Effect.flatMap((changeId) =>
-            changeId === null
-              ? Effect.void
-              : jobs
-                  .enqueue({
-                    name: ADOPT_PULL_REQUEST_JOB,
-                    payload: { changeId },
-                    idempotencyKey: `${ADOPT_PULL_REQUEST_JOB}:${changeId}`,
-                    startAfterSeconds: AFTER_PUSH_SECONDS,
-                    // A look that found nothing is not a failure; a gh that failed is logged.
-                    retryLimit: 0,
-                  })
-                  .pipe(Effect.asVoid),
+        changesOf(event.worktreeId).pipe(
+          Effect.flatMap(
+            Effect.forEach(
+              (changeId) =>
+                jobs.enqueue({
+                  name: ADOPT_PULL_REQUEST_JOB,
+                  payload: { changeId },
+                  idempotencyKey: `${ADOPT_PULL_REQUEST_JOB}:${changeId}`,
+                  startAfterSeconds: AFTER_PUSH_SECONDS,
+                  // A look that found nothing is not a failure; a gh that failed is logged.
+                  retryLimit: 0,
+                }),
+              { discard: true },
+            ),
           ),
           catchUnlessInterrupted((cause) =>
             Effect.logWarning("landing: the look after a push could not be queued").pipe(
@@ -127,15 +133,16 @@ export const PullRequestAdoptionLayer: Layer.Layer<
           ),
         ),
       agentEnded: (event) =>
-        changeOf(event.worktreeId).pipe(
-          Effect.flatMap((changeId) => (changeId === null ? Effect.void : adopt(changeId))),
+        changesOf(event.worktreeId).pipe(
+          Effect.flatMap(Effect.forEach((changeId) => adopt(changeId), { discard: true })),
         ),
       pullRequestOpened: (event) =>
-        changeOf(event.worktreeId).pipe(
-          Effect.flatMap((changeId) =>
-            changeId === null
-              ? Effect.void
-              : adopt(changeId, { urls: event.urls, since: event.since }),
+        changesOf(event.worktreeId).pipe(
+          Effect.flatMap(
+            Effect.forEach(
+              (changeId) => adopt(changeId, { urls: event.urls, since: event.since }),
+              { discard: true },
+            ),
           ),
         ),
     });

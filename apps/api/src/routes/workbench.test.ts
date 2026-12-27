@@ -320,6 +320,7 @@ const changesLayer = (world: TestWorld): Layer.Layer<WorktreeChangesRepo> =>
           sessionId,
           changeId: null,
           pullRequest: null,
+          pullRequests: [],
           openComments: 0,
           totalComments: 0,
           pendingFollowUp: false,

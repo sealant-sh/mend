@@ -79,7 +79,7 @@ from and its line counts, then its files. A repository with nothing changed is o
   that changed and a client that didn't. The tour steps from one repository to another, and each
   draft comment belongs to one repository.
 - **Going back to a checkpoint** puts the files of every repository back.
-- **Land…** covers the project's first repository.
+- **Land…** [lands each repository](/guides/land-a-change/#land-several-repositories) with a change.
 
 The terminal dashboard, the phone app and VS Code review the first repository's change only.
 

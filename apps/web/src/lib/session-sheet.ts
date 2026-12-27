@@ -1,6 +1,11 @@
+import {
+  pullRequestsState,
+  recordedPullRequest,
+  worktreePullRequests,
+} from "@mend/domain/workbench";
 import type { LumpPr, LumpStatus } from "@mend/ui/components/lump";
 
-import type { SessionDetailDto, SessionStatusDto } from "./api.ts";
+import type { SessionDetailDto, SessionStatusDto, WorktreePullRequestDto } from "./api.ts";
 import type { RestoreMark } from "./checkpoint-restores.ts";
 import type { ConversationRow } from "./conversation-rows.ts";
 import type { CheckpointMark } from "./turn-checkpoints.ts";
@@ -29,19 +34,23 @@ export const lumpStatusOf = (status: SessionStatusDto): LumpStatus => {
   }
 };
 
-/** The lump's colour: the change's newest pull request as `gh` last reported it. */
-export const lumpPrOf = (landings: SessionDetailDto["landings"]): LumpPr => {
-  const pullRequest = landings.find((landing) => landing.pullRequest !== null)?.pullRequest;
-  switch (pullRequest?.state) {
-    case "open":
-      return "open";
-    case "merged":
-      return "merged";
-    case "closed":
-    case undefined:
-      return "none";
-  }
+/**
+ * The worktree's pull requests, one for each repository that has one, from the session's detail:
+ * what the lump's colour reads together and its tab lists.
+ */
+export const pullRequestsOf = (
+  detail: Pick<SessionDetailDto, "landings" | "repositoryLandings">,
+): ReadonlyArray<WorktreePullRequestDto> => {
+  if (detail.repositoryLandings !== undefined)
+    return worktreePullRequests(detail.repositoryLandings);
+  const pullRequest = recordedPullRequest(detail.landings);
+  return pullRequest === null ? [] : [{ ...pullRequest, repository: null }];
 };
+
+/** The lump's colour: the worktree's pull requests as `gh` last reported them. */
+export const lumpPrOf = (
+  detail: Pick<SessionDetailDto, "landings" | "repositoryLandings">,
+): LumpPr => pullRequestsState(pullRequestsOf(detail));
 
 /** A session's status as the tab says it to a screen reader: the words the inbox rows use. */
 export const STATUS_WORDS: Readonly<Record<SessionStatusDto, string>> = {
@@ -79,9 +88,11 @@ export const messageTime = (at: Date, now: Date): string => {
 export interface LandingEntryMark {
   readonly key: string;
   readonly label: string;
-  readonly sha: string;
+  /** Null for a landing of several repositories, which pushed a commit in each. */
+  readonly sha: string | null;
   readonly at: string;
-  readonly pullRequest: { readonly url: string } | null;
+  /** Its pull requests, each a link in these words. */
+  readonly pullRequests: ReadonlyArray<{ readonly label: string; readonly url: string }>;
 }
 
 /**

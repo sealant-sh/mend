@@ -1,8 +1,12 @@
 import { ProofArtifactsRepo, PullRequestProofUploadsRepo } from "@mend/db";
 import type { ChangeId } from "@mend/domain";
 import type { SessionId } from "@mend/domain";
-import type { PullRequestMediaItem, PullRequestMediaReport } from "@mend/domain/workbench";
-import type { LandedPullRequest } from "@mend/domain/workbench";
+import {
+  type LandedPullRequest,
+  type PullRequestMediaItem,
+  type PullRequestMediaReport,
+  withSiblings,
+} from "@mend/domain/workbench";
 import { BlobStore } from "@mend/store";
 import { Clock, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
@@ -170,6 +174,16 @@ export class PullRequests extends Context.Service<
     readonly find: (
       input: FindInput,
     ) => Effect.Effect<PullRequestView | null, PullRequestStepError>;
+    /**
+     * Name `siblings` in the pull request's body as the worktree's others (docs/adr/0032), and
+     * change nothing else there; a body that names them already is not written.
+     */
+    readonly link: (input: {
+      readonly target: PullRequestWorkspaceTarget;
+      readonly repository: GitHubRepository;
+      readonly number: number;
+      readonly siblings: ReadonlyArray<string>;
+    }) => Effect.Effect<void, PullRequestStepError>;
     /** The pull request's number, URL and state as `gh` reports them now. */
     readonly observe: (input: {
       readonly target: PullRequestWorkspaceTarget;
@@ -192,72 +206,52 @@ export class PullRequests extends Context.Service<
         workspaces.within(input.target, (workspace) =>
           Effect.gen(function* () {
             const target = yield* openTarget(workspace, input);
-            const bodyDirectory = `/tmp/mend-pull-request-${crypto.randomUUID()}`;
             const body =
               input.body === null
                 ? mergeDescription(target?.body ?? null, input.section)
                 : ownerDescription(input.body, input.section);
-            const acquire = ghOk(
-              workspace,
-              createDirectoryArgv(bodyDirectory),
-              "creating the description directory",
-            ).pipe(Effect.as(bodyDirectory));
-            return yield* Effect.acquireUseRelease(
-              acquire,
-              (directory) =>
-                Effect.gen(function* () {
-                  const bodyFile = `${directory}/body.md`;
-                  const written = yield* workspace.exec(writeFileArgv(bodyFile, body));
-                  if (written.exitCode !== 0) {
-                    return yield* failure(`writing the description · ${ghWords(written)}`);
-                  }
-                  if (target !== null) {
-                    yield* ghOk(
-                      workspace,
-                      editArgv({
-                        repository: input.repository,
-                        number: target.number,
-                        title: input.titleGiven ? input.title : null,
-                        bodyFile,
-                      }),
-                      "gh pr edit",
-                    );
-                    const updated = yield* view(workspace, input.repository, target.number);
-                    return {
-                      action: "updated" as const,
-                      pullRequest: landed(updated, yield* observedAt),
-                      workspace: workspace.kind,
-                    };
-                  }
-                  const created = yield* ghOk(
+            return yield* withBodyFile(workspace, body, (bodyFile) =>
+              Effect.gen(function* () {
+                if (target !== null) {
+                  yield* ghOk(
                     workspace,
-                    createArgv({
+                    editArgv({
                       repository: input.repository,
-                      head: input.head,
-                      base: input.base,
-                      title: input.title,
+                      number: target.number,
+                      title: input.titleGiven ? input.title : null,
                       bodyFile,
                     }),
-                    "gh pr create",
+                    "gh pr edit",
                   );
-                  const url = createdUrl(created.stdout);
-                  if (url === null) {
-                    return yield* failure("gh pr create · it printed no pull request URL");
-                  }
-                  const opened = yield* view(workspace, input.repository, url);
+                  const updated = yield* view(workspace, input.repository, target.number);
                   return {
-                    action: "opened" as const,
-                    pullRequest: landed(opened, yield* observedAt),
+                    action: "updated" as const,
+                    pullRequest: landed(updated, yield* observedAt),
                     workspace: workspace.kind,
                   };
-                }),
-              (directory) =>
-                // The writer never mkdirs: after removal a late open fails, or writes an unlinked fd.
-                workspace
-                  .exec(removeDirectoryArgv(directory))
-                  .pipe(
-                    Effect.ignore({ log: "Warn", message: "pull requests: exec failed; skipped" }),
-                  ),
+                }
+                const created = yield* ghOk(
+                  workspace,
+                  createArgv({
+                    repository: input.repository,
+                    head: input.head,
+                    base: input.base,
+                    title: input.title,
+                    bodyFile,
+                  }),
+                  "gh pr create",
+                );
+                const url = createdUrl(created.stdout);
+                if (url === null) {
+                  return yield* failure("gh pr create · it printed no pull request URL");
+                }
+                const opened = yield* view(workspace, input.repository, url);
+                return {
+                  action: "opened" as const,
+                  pullRequest: landed(opened, yield* observedAt),
+                  workspace: workspace.kind,
+                };
+              }),
             ).pipe(
               Effect.flatMap((published) =>
                 Effect.map(
@@ -330,9 +324,38 @@ export class PullRequests extends Context.Service<
           ),
       );
 
+      const link = Effect.fn("PullRequests.link")(
+        (input: {
+          readonly target: PullRequestWorkspaceTarget;
+          readonly repository: GitHubRepository;
+          readonly number: number;
+          readonly siblings: ReadonlyArray<string>;
+        }) =>
+          workspaces.within(input.target, (workspace) =>
+            Effect.gen(function* () {
+              const current = yield* view(workspace, input.repository, input.number);
+              const body = withSiblings(current.body, input.siblings);
+              if (body === current.body || current.state !== "open") return;
+              yield* withBodyFile(workspace, body, (bodyFile) =>
+                ghOk(
+                  workspace,
+                  editArgv({
+                    repository: input.repository,
+                    number: input.number,
+                    title: null,
+                    bodyFile,
+                  }),
+                  "gh pr edit",
+                ),
+              );
+            }),
+          ),
+      );
+
       return {
         publish,
         find,
+        link,
         observe,
         proofItems: (changeId, repository) =>
           proof
@@ -376,6 +399,32 @@ const ghOk = (
       ),
     );
 
+/** `body` in a file of the workspace's for `use`, gone again after it. */
+const withBodyFile = <A>(
+  workspace: PullRequestWorkspace,
+  body: string,
+  use: (bodyFile: string) => Effect.Effect<A, PullRequestStepError>,
+): Effect.Effect<A, PullRequestStepError> => {
+  const directory = `/tmp/mend-pull-request-${crypto.randomUUID()}`;
+  return Effect.acquireUseRelease(
+    ghOk(workspace, createDirectoryArgv(directory), "creating the description directory"),
+    () =>
+      Effect.gen(function* () {
+        const bodyFile = `${directory}/body.md`;
+        const written = yield* workspace.exec(writeFileArgv(bodyFile, body));
+        if (written.exitCode !== 0) {
+          return yield* failure(`writing the description · ${ghWords(written)}`);
+        }
+        return yield* use(bodyFile);
+      }),
+    () =>
+      // The writer never mkdirs: after removal a late open fails, or writes an unlinked fd.
+      workspace
+        .exec(removeDirectoryArgv(directory))
+        .pipe(Effect.ignore({ log: "Warn", message: "pull requests: exec failed; skipped" })),
+  );
+};
+
 const view = (
   workspace: PullRequestWorkspace,
   repository: GitHubRepository,
@@ -398,6 +447,7 @@ const landed = (pullRequest: PullRequestView, at: Date): LandedPullRequest => ({
   state: pullRequest.state,
   title: pullRequest.title,
   observedAt: at,
+  ...(pullRequest.conflict ? { conflict: true } : {}),
 });
 
 /** The open pull request an update targets, or null when the landing opens a new one. */

@@ -6366,4 +6366,21 @@ export const migrations = {
     yield* sql`CREATE UNIQUE INDEX checkpoints_worktree_set_ordinal_idx
       ON checkpoints (worktree_id, set_ordinal)`;
   }),
+  /**
+   * Landing every repository of a worktree (docs/adr/0032, phase 5): which landings were made
+   * together, how each pull request names the worktree's Linear issue, and whether GitHub last saw
+   * a conflict in it.
+   */
+  "0263_landings_across_repositories": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`ALTER TABLE change_landings
+      ADD COLUMN together_id text,
+      ADD COLUMN issue_key text,
+      ADD COLUMN issue_relation text,
+      ADD COLUMN pr_conflict boolean NOT NULL DEFAULT false,
+      ADD CONSTRAINT change_landings_issue_relation_check
+        CHECK (issue_relation IN ('fixes', 'part-of', 'none')),
+      ADD CONSTRAINT change_landings_issue_check
+        CHECK ((issue_key IS NULL) = (issue_relation IS NULL))`;
+  }),
 };

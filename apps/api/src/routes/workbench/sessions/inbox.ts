@@ -27,7 +27,7 @@ import {
   ProjectsRepo,
   SessionRepositoriesRepo,
 } from "@mend/db";
-import type { SessionId } from "@mend/domain";
+import type { SessionId, WorktreeId } from "@mend/domain";
 import {
   Session,
   type Project,
@@ -40,6 +40,7 @@ import {
   worktreeTitle,
   isAgentProcessKind,
   holdsWorkspace,
+  pullRequestsState,
 } from "@mend/domain/workbench";
 import {
   LaunchActions,
@@ -74,6 +75,16 @@ const newestOf = (times: ReadonlyArray<Date | null>): Date | null =>
     (latest, time) => (time === null || (latest !== null && latest >= time) ? latest : time),
     null,
   );
+
+/**
+ * The one state a client that knows a single pull request shows for a worktree's several: the
+ * glyph's rule (docs/adr/0032), with a conflict read as the open pull request it is.
+ */
+const shownState = (pullRequests: SessionAnnotationRow["pullRequests"]) => {
+  if (pullRequests.length === 0) return null;
+  const state = pullRequestsState(pullRequests);
+  return state === "conflict" ? "open" : state === "none" ? "closed" : state;
+};
 
 /**
  * Inbox rows for `sessions`, from Mend's own rows alone: one statement per table for all of them,
@@ -168,7 +179,8 @@ const inboxRowsOf = (input: {
                 liveServices: live.get(session.id) ?? 0,
                 currentAgent: agent === null ? null : { kind: agent.kind },
                 fileCount: annotation.fileCount,
-                pullRequestState: annotation.pullRequest?.state ?? null,
+                pullRequestState: shownState(annotation.pullRequests),
+                pullRequests: annotation.pullRequests,
               },
         ask: askOf.get(session.id) ?? null,
         sharedControlAsks: (controlAsks.get(session.id) ?? []).map(
@@ -351,6 +363,19 @@ export const listActiveHandler = HttpApiBuilder.handler(
     }),
 );
 
+/** Every repository's landings, for a worktree of several (docs/adr/0032). */
+const repositoryLandingsOf = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
+  const landings = yield* ChangeLandingsRepo;
+  const across = yield* (yield* WorktreeChangesRepo).acrossWorktree(worktreeId);
+  if (!across.some(({ name }) => name !== null)) return {};
+  const repositoryLandings = yield* Effect.forEach(across, ({ change, name }) =>
+    landings
+      .listForChange(change.id)
+      .pipe(Effect.map((rows) => ({ name: name ?? "", changeId: change.id, landings: rows }))),
+  );
+  return { repositoryLandings };
+});
+
 export const detailHandler = HttpApiBuilder.handler(
   MendApi,
   "sessions",
@@ -411,6 +436,7 @@ export const detailHandler = HttpApiBuilder.handler(
         change,
         repositories,
         landings: change === null ? [] : yield* landings.listForChange(change.id),
+        ...(yield* repositoryLandingsOf(session.worktreeId)),
         restores: yield* checkpoints.restoresForWorktree(session.worktreeId),
         processes: rows,
         currentAgent: currentAgentProcess(rows),
