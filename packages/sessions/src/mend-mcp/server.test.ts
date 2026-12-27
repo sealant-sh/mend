@@ -13,6 +13,7 @@ import { Screens } from "../screen/screens.ts";
 import { SessionChannelRegistry } from "../session-channel.ts";
 import { asCaller, MEND_MCP_PATH } from "./caller.ts";
 import { EXECUTOR_TOOLS_OFF_MESSAGE } from "./executor-tools.ts";
+import { FeatureCatalogues } from "./feature-catalogues.ts";
 import { FeatureInterviews } from "./feature-interviews.ts";
 import { FeatureMapMcp } from "./feature-map-tools.ts";
 import { ProofCaptures } from "./proof-captures.ts";
@@ -106,6 +107,7 @@ describe("Mend's MCP server", () => {
           extended.pipe(
             Layer.provide(Layer.mock(ProofCaptures)({})),
             Layer.provide(Layer.mock(FeatureMapMcp)({})),
+            Layer.provide(Layer.mock(FeatureCatalogues)({})),
             Layer.provide(Layer.mock(FeatureInterviews)({})),
             Layer.provide(Layer.mock(ExecutorCallRelay)({})),
             Layer.provide(SessionChannelRegistry.layer),
@@ -140,6 +142,8 @@ describe("Mend's MCP server", () => {
           { name: "feature_map_propose_outline" },
           { name: "feature_map_save" },
           { name: "feature_map_set_architecture" },
+          { name: "feature_map_set_api" },
+          { name: "feature_map_set_queries" },
           { name: "feature_map_finish" },
           { name: "greet" },
         ],
@@ -197,6 +201,7 @@ describe("Mend's MCP server", () => {
           mendMcpServing(MEND_TOOLKITS).pipe(
             Layer.provide(Layer.mock(ProofCaptures)({})),
             Layer.provide(Layer.mock(FeatureMapMcp)({})),
+            Layer.provide(Layer.mock(FeatureCatalogues)({})),
             Layer.provide(Layer.mock(FeatureInterviews)({})),
             Layer.provide(
               Layer.mock(ExecutorCallRelay)({
@@ -249,6 +254,7 @@ describe("Mend's MCP server", () => {
       | ExecutorCallRelay
       | AccessPolicies
       | FeatureMapMcp
+      | FeatureCatalogues
       | FeatureInterviews
       | Greetings
     >();

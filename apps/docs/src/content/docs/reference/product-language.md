@@ -242,13 +242,17 @@ session declares. See [Resources](/guides/resources/).
 
 ## Feature map
 
-| Term                   | Availability | Meaning                                                                                                                              |
-| ---------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Feature map**        | Current      | A project's features, grouped into areas, with the code, flows, state machines and tables behind each one                            |
-| **Area**               | Current      | A named group of features on the map                                                                                                 |
-| **Outline**            | Current      | The areas and features an agent proposes before it maps anything. A person changes it and accepts it                                 |
-| **Map charter**        | Current      | The answers people gave about how to organise the map: scope, slicing, feature size, APIs and queries. Every later update follows it |
-| **Re-grill structure** | Current      | Running the interview again from the charter's answers, then rebuilding the map                                                      |
+| Term                   | Availability | Meaning                                                                                                                                          |
+| ---------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Feature map**        | Current      | A project's features, grouped into areas, with the code, flows, state machines and tables behind each one                                        |
+| **Area**               | Current      | A named group of features on the map                                                                                                             |
+| **Outline**            | Current      | The areas and features an agent proposes before it maps anything. A person changes it and accepts it                                             |
+| **Map charter**        | Current      | The answers people gave about how to organise the map: scope, slicing, feature size, APIs and queries. Every later update follows it             |
+| **Re-grill structure** | Current      | Running the interview again from the charter's answers, then rebuilding the map                                                                  |
+| **APIs**               | Current      | The map's view of the project's API operations, from specs the repository keeps or documents the agent writes from code. Exported as OpenAPI 3.1 |
+| **API surface**        | Current      | One API the map lists: a linked spec, or one router's generated document                                                                         |
+| **Queries**            | Current      | The map's view of the project's database queries, each with its statement, tables, features and source line                                      |
+| **Mend's read**        | Current      | A note on a query: what the agent read in the code, with the call site or a command that would show it. Never a verdict                          |
 
 Write "Mend asks" or "the agent asks" for the interview's questions. They are ordinary questions of
 a session, not a kind of their own. See [Generate a feature map](/guides/feature-map/).

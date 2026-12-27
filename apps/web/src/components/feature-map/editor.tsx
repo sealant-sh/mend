@@ -45,7 +45,7 @@ import {
 } from "./model.ts";
 import { Workflow } from "./workflow.tsx";
 
-export type FeatureTab = "overview" | "flows" | "state" | "schema" | "code";
+export type FeatureTab = "overview" | "flows" | "state" | "schema" | "apis" | "queries" | "code";
 export type Destination = {
   feature?: string | undefined;
   tab?: FeatureTab | undefined;

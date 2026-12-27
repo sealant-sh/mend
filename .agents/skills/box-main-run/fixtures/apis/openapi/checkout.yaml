@@ -1,0 +1,121 @@
+openapi: 3.0.3
+info:
+  title: Checkout API
+  version: 1.4.0
+servers:
+  - url: https://api.shop.example
+security:
+  - apiKey: []
+tags:
+  - name: Orders
+  - name: Refunds
+paths:
+  /v1/orders:
+    get:
+      operationId: listOrders
+      tags: [Orders]
+      summary: List a shopper's orders with their refunds.
+      parameters:
+        - name: customer_id
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50, maximum: 100 }
+      responses:
+        "200":
+          description: The orders, newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Order" }
+  /v1/refunds:
+    post:
+      operationId: createRefund
+      tags: [Refunds]
+      summary: Create a refund for all or part of an order.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewRefund" }
+      responses:
+        "201":
+          description: Refund created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Refund" }
+        "409":
+          description: A refund for this order is already in progress
+        "422":
+          description: Amount is more than the order has left
+  /v1/refunds/{id}:
+    get:
+      operationId: getRefund
+      tags: [Refunds]
+      summary: Read one refund.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The refund
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Refund" }
+        "404":
+          description: No refund has this id
+components:
+  securitySchemes:
+    apiKey:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+  schemas:
+    NewRefund:
+      type: object
+      required: [order_id]
+      properties:
+        order_id:
+          type: string
+          format: uuid
+          description: The order to refund.
+        amount:
+          type: integer
+          nullable: true
+          minimum: 0
+          exclusiveMinimum: true
+          description: Minor units. Leave out to refund the rest.
+        reason:
+          type: string
+          enum: [duplicate, fraudulent, requested_by_customer]
+        line_items:
+          type: array
+          description: Items to restock.
+          items:
+            type: object
+            required: [sku, quantity]
+            properties:
+              sku: { type: string }
+              quantity: { type: integer, minimum: 1 }
+    Refund:
+      allOf:
+        - $ref: "#/components/schemas/NewRefund"
+        - type: object
+          required: [id, status]
+          properties:
+            id: { type: string, format: uuid }
+            status: { type: string, enum: [requested, approved, paid] }
+    Order:
+      type: object
+      required: [id, total]
+      properties:
+        id: { type: string, format: uuid }
+        total: { type: integer, description: Minor units. }
+        refunds:
+          type: array
+          items: { $ref: "#/components/schemas/Refund" }

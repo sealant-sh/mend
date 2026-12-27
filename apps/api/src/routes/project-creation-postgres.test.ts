@@ -15,6 +15,7 @@ import {
   OrganizationReposLayer,
   ProjectRepositories,
   ProjectsRepo,
+  FeatureCatalogueRepo,
   ProjectReposLayer,
   ResourcesRepo,
   ServiceForwardsRepo,
@@ -138,6 +139,7 @@ const databaseLayer = (startupParameters?: Readonly<Record<string, string>>) =>
     ),
   );
 const repos = Layer.mergeAll(
+  FeatureCatalogueRepo.layer,
   ProjectReposLayer,
   ProjectRepositories.layer,
   OrganizationSettingsRepo.layer,

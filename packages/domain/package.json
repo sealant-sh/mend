@@ -8,6 +8,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./feature-interview": "./src/workbench/feature-interview.ts",
+    "./feature-catalogue": "./src/workbench/feature-catalogue.ts",
+    "./openapi": "./src/workbench/openapi.ts",
     "./feature-map-model": "./src/workbench/feature-map-model.ts",
     "./workbench": "./src/workbench/index.ts",
     "./host-user-namespaces": "./src/workbench/host-user-namespaces.ts",

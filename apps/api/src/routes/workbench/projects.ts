@@ -81,6 +81,14 @@ import {
 } from "../organization-settings.ts";
 import { projectContents, projectRawFile } from "../project-file-reads.ts";
 import {
+  exportFeatureMapApis,
+  featureCatalogue,
+  featureMapApis,
+  featureMapOperation,
+  featureMapQueries,
+  featureMapQuery,
+} from "./feature-catalogue.ts";
+import {
   asLaunching,
   detectInstallIn,
   ensureKeyFor,
@@ -767,6 +775,14 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
         return { saved: written.ok };
       }),
     )
+    .handle("featureMapApis", ({ params }) => featureMapApis(params.id))
+    .handle("featureMapOperation", ({ params }) => featureMapOperation(params.id, params.operation))
+    .handle("exportFeatureMapApis", ({ params, query }) =>
+      exportFeatureMapApis(params.id, query.format ?? "json"),
+    )
+    .handle("featureMapQueries", ({ params, query }) => featureMapQueries(params.id, query))
+    .handle("featureMapQuery", ({ params }) => featureMapQuery(params.id, params.query))
+    .handle("featureCatalogue", ({ params }) => featureCatalogue(params.id, params.feature))
     .handle("saveFeatureMap", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);

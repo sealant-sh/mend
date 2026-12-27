@@ -2,7 +2,7 @@
 title: Generate a feature map
 description:
   Let an agent read a project, answer a few questions about how to organise it, change the outline,
-  and get a map of its features.
+  and get a map of its features, APIs and database queries.
 sidebar:
   order: 1.6
 ---
@@ -30,7 +30,8 @@ a new worktree, with automatic landing off. The agent reads the code and never e
 3. **Outline.** The agent proposes areas and features. Drag a feature to another area, double-click
    a name to change it, or use a row's menu to move, merge, split or remove it. You can also say
    what to change. Nothing is mapped until you choose **Start mapping**.
-4. **Mapping.** The agent maps the areas you accepted. Features appear on the map as they are saved.
+4. **Mapping.** The agent maps the areas you accepted. Features appear on the map as they are saved,
+   and then the APIs and queries your answers chose.
 
 The questions belong to the session, so you can answer them wherever you can answer an agent: beside
 the map, in the session, under **Waiting on you**, on your phone, in T3 Code or in Slack. Answering
@@ -38,6 +39,41 @@ in one place settles the question everywhere. **Open session** goes to the sessi
 
 **Cancel generation…** in the panel's menu stops the session. If you cancel before mapping starts,
 the map and its charter stay as they were.
+
+## APIs
+
+**APIs**, beside **Map** in the map's toolbar, lists the project's API operations by tag. Open one
+to see its parameters, request and response fields, how it is authenticated, the feature it belongs
+to and the line its handler is on. **Copy curl** copies a request with variables such as `$API_KEY`
+in place of your credentials, and **Copy schema** copies the operation as a small OpenAPI document.
+
+Each API comes from one of two places, as your answer about APIs settled:
+
+- **A spec the repository keeps.** Mend reads the file at the mapped commit. An OpenAPI 3.0 or
+  Swagger 2.0 file is shown as 3.1. Mend never changes the file.
+- **The code.** For tRPC, Express, Hono, Effect HttpApi, GraphQL or gRPC with no spec, the agent
+  writes an OpenAPI 3.1 document from the routers and validators.
+
+**Export OpenAPI 3.1…** downloads every API as one document, as YAML or JSON. The document stays in
+Mend until you export it. Mend never commits it to your repository.
+
+Each operation also carries two extensions. `x-mend-feature` is the feature's id on the map, and
+`x-mend-source` is the handler as `file:line`.
+
+## Queries
+
+**Queries** lists the project's database queries with their engine, layer (Drizzle, Prisma, raw SQL
+and so on), operation, tables and features. Narrow the list by any of these. The address keeps the
+filters, so you can share it. Open a query to see its statement, its line in the code and the API
+operations it runs under.
+
+Some queries have a note under **Mend's read**, such as a query that runs once per row of another. A
+note says what the agent read in the code and where, or gives a command that would show it. It is
+something to look at, not a finding: Mend doesn't run the command or measure the query.
+
+A feature's own operations and queries are in its **APIs** and **Queries** tabs.
+
+**Update from recent changes** reads again only the APIs and queries that changed.
 
 ## The map charter
 

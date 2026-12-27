@@ -13,6 +13,8 @@ import {
   FEATURE_MAP_READING_TOOL,
   FEATURE_MAP_ASK_TOOL,
   FEATURE_MAP_OUTLINE_TOOL,
+  FEATURE_MAP_API_TOOL,
+  FEATURE_MAP_QUERIES_TOOL,
 } from "@mend/domain/workbench";
 
 import { mapAgentCommand } from "../agent-command.ts";
@@ -46,6 +48,8 @@ const CLAUDE_TOOLS_ALLOWED = `--allowedTools=${[
   FEATURE_MAP_READING_TOOL,
   FEATURE_MAP_ASK_TOOL,
   FEATURE_MAP_OUTLINE_TOOL,
+  FEATURE_MAP_API_TOOL,
+  FEATURE_MAP_QUERIES_TOOL,
   "executor_skills",
   "executor_search",
   "executor_describe",

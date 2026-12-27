@@ -11,6 +11,7 @@ import {
   type SkillBundleInput,
   type SkillOwner,
   AuditEventsRepo,
+  FeatureCatalogueRepo,
   HotWorkspacesRepo,
   ImportedConversationsRepo,
   InstanceRolesRepo,
@@ -406,6 +407,7 @@ type ProjectRouteServices =
   | Removal
   | RemovedProjects
   | TenancyConfig
+  | FeatureCatalogueRepo
   | ResourceStatusReads;
 
 type UnusedProjectRouteServices = Exclude<
@@ -428,6 +430,7 @@ const unusedProjectRouteLayers: Layer.Layer<UnusedProjectRouteServices> = Layer.
   Layer.mock(ProjectCreation, {}),
   Adoptions.layer.pipe(Layer.provide(makeEventPublisherMemory().layer)),
   Layer.mock(AuditEventsRepo, {}),
+  Layer.mock(FeatureCatalogueRepo, {}),
   Layer.mock(OrganizationSettingsRepo, {
     sessionRuntime: () => Effect.succeed(null),
     get: () => Effect.succeed(newOrganizationSettings(defaultWorkspaceImage)),

@@ -9,6 +9,8 @@ export const FEATURE_MAP_FINISH_TOOL = "feature_map_finish";
 export const FEATURE_MAP_READING_TOOL = "feature_map_reading";
 export const FEATURE_MAP_ASK_TOOL = "feature_map_ask";
 export const FEATURE_MAP_OUTLINE_TOOL = "feature_map_propose_outline";
+export const FEATURE_MAP_API_TOOL = "feature_map_set_api";
+export const FEATURE_MAP_QUERIES_TOOL = "feature_map_set_queries";
 
 const name = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(240));
 const text = Schema.String.check(Schema.isMaxLength(24000));
@@ -427,6 +429,19 @@ export const DISCOVERY_PHASES = [
   "architecture",
 ] as const;
 
+/**
+ * How much the APIs and Queries views hold. The specs and queries themselves are read through
+ * their own routes: every viewer of the map polls this document, so it keeps only the counts.
+ */
+export const FeatureCatalogueCounts = Schema.Struct({
+  /** The commit the latest of them were read at. */
+  commit,
+  operations: nonNegInt,
+  queries: nonNegInt,
+  tables: nonNegInt,
+});
+export type FeatureCatalogueCounts = typeof FeatureCatalogueCounts.Type;
+
 const PreviousFeatureMap = Schema.Struct({
   at: timestamp,
   reviewedCommit: Schema.optionalKey(commit),
@@ -464,6 +479,7 @@ const FeatureMapData = Schema.Struct({
   ),
   previousMap: Schema.optionalKey(Schema.NullOr(PreviousFeatureMap)),
   charter: Schema.optionalKey(Charter),
+  catalogue: Schema.optionalKey(FeatureCatalogueCounts),
   areas: Schema.Array(Area),
   features: Schema.Array(Feature),
   // Reserve display numbers for removed plans without keeping the contents of the plan.

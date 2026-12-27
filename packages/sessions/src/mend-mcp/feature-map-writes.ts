@@ -1,4 +1,4 @@
-import { ProjectSettingsRepo, SessionsRepo } from "@mend/db";
+import { ProjectSettingsRepo, SessionsRepo, WorktreesRepo } from "@mend/db";
 import type { ProjectId, SessionId } from "@mend/domain";
 import {
   applyInterviewAnswer,
@@ -9,12 +9,32 @@ import {
 import { type AgentRequest, FeatureMap } from "@mend/domain/workbench";
 import { Clock, Effect, Schema } from "effect";
 
+import type { Caller } from "./caller.ts";
+
 /** A map is one document under a revision, so a write someone else's landed before is made again. */
 const MAX_ATTEMPTS = 6;
 
 export type FeatureMapWrite<A> =
   | { readonly ok: true; readonly output: A }
   | { readonly ok: false; readonly error: string };
+
+/** The project a calling session works in and the commit it reads: its worktree's base. */
+export const callerCommit = Effect.fnUntraced(function* (caller: Pick<Caller, "sessionId">) {
+  const session = yield* (yield* SessionsRepo)
+    .byId(caller.sessionId)
+    .pipe(Effect.catch(() => Effect.succeed(null)));
+  if (session === null) return { error: "Session not found." } as const;
+  const worktree = yield* (yield* WorktreesRepo)
+    .byId(session.worktreeId)
+    .pipe(Effect.catch(() => Effect.succeed(null)));
+  if (worktree === null || !worktree.baseSha)
+    return { error: "Could not resolve this session's base commit." } as const;
+  return {
+    projectId: session.projectId,
+    commit: worktree.baseSha,
+    sessionId: session.id,
+  } as const;
+});
 
 /** Change a project's feature map, over whatever was saved meanwhile. `error` changes nothing. */
 export const writeFeatureMap = Effect.fn("writeFeatureMap")(function* <A>(

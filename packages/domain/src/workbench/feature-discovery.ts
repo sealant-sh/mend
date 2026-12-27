@@ -4,10 +4,12 @@ import { createsCycle } from "./feature-map-model.ts";
 import {
   CHARTER_TOPICS,
   ExternalIssue,
+  FEATURE_MAP_API_TOOL,
   FEATURE_MAP_ARCHITECTURE_TOOL,
   FEATURE_MAP_ASK_TOOL,
   FEATURE_MAP_FINISH_TOOL,
   FEATURE_MAP_OUTLINE_TOOL,
+  FEATURE_MAP_QUERIES_TOOL,
   FEATURE_MAP_QUESTION_LIMIT,
   FEATURE_MAP_READING_TOOL,
   FEATURE_MAP_SAVE_TOOL,
@@ -531,6 +533,24 @@ export function restorePreviousFeatureMap(map: FeatureMap): FeatureMap {
 const stillWaiting = (tool: string) =>
   `If a call to "${tool}" times out or fails before it is answered, call it again with the same input: Mend keeps the question open and you get the answer it was given.`;
 
+/** How the APIs and queries are saved, once the features they belong to are. */
+const catalogueInstructions = (map: FeatureMap, mode: "replace" | "update"): readonly string[] => {
+  const { charter } = map;
+  const settled = mode === "replace" || charter !== undefined;
+  return [
+    mode === "replace"
+      ? `Then catalogue the project's APIs with "${FEATURE_MAP_API_TOOL}" and its database queries with "${FEATURE_MAP_QUERIES_TOOL}", exactly as the "APIs" and "Queries" answers settled. The features come first, because both name them.`
+      : `Then bring the project's APIs and database queries up to date with "${FEATURE_MAP_API_TOOL}" and "${FEATURE_MAP_QUERIES_TOOL}".${map.catalogue ? ` They were last read at ${map.catalogue.commit}: save only the surfaces and queries that changed since, and take out what the code no longer has.` : " Nothing is catalogued yet, so read all of them."}`,
+    `- APIs: one "${FEATURE_MAP_API_TOOL}" call per surface ${settled ? "in the charter's `apis`" : "the code serves"}, with \`surface\` as its \`name\`, \`kind\`, \`source\` and \`mode\`. Leave out a surface nobody chose${settled ? "" : ", such as a vendored client or an example"}.`,
+    '  * `mode: "link"` when the repository keeps the spec: give its tracked path as `source` and leave `openapi` out. Mend reads the file at this commit, upgrades it to OpenAPI 3.1 when it is older, and never changes it. Give each operation\'s `feature` and handler (`source`, `file:line`) in `operations`, naming it by its `operationId` or as `POST /v1/refunds`. When the spec spans several files, put them into one document and send that as `openapi`.',
+    '  * `mode: "generate"` for tRPC, Effect HttpApi, Express, Hono, GraphQL and gRPC: write an OpenAPI 3.1 document from the code and send it in `openapi` as JSON or YAML text. Every operation has an `operationId`, one tag, a one-line `summary`, its parameters, its request and response schemas (shared ones in `components`), its `security`, `x-mend-feature` (the feature\'s exact name) and `x-mend-source` (`file:line` of the handler). Take the schemas from the validators and types in the code. Never guess a field.',
+    "  * RPC surfaces: the `operationId` is the procedure's own name (`admin.refunds.approve`), and the path and method are the ones it is really called at. GraphQL operations share one address, so give each its own path as `/graphql#refundCreate`.",
+    '  * A large surface goes in several calls: the first replaces it, the next add to it with `mode: "update"`. Mend refuses an operation whose handler is not a tracked file. Correct those and send only them.',
+    `- Queries: every query of the engines and layers ${settled ? "the charter's `queries` names, less what it excludes" : "the code uses, less migrations, seeds and tests"}, in calls of at most 200.${mode === "replace" ? ' The first call has `mode: "replace"`, the rest `mode: "update"`.' : ""} \`name\` is the function or constant that holds it. \`engine\` is the database (\`postgres\`, \`mysql\`, \`sqlite\`, \`bigquery\`), and \`layer\` is how it is written (\`drizzle\`, \`prisma\`, \`kysely\`, \`raw sql\`). \`statement\` is the SQL with its values as parameters, or the ORM snippet as written. \`features\` are exact feature names. \`operations\` are the API operations it runs under.`,
+    '  * `notes` only where the code shows something worth a person\'s look: a query inside a loop, a filter on a column no index covers, a read with no limit. Say what you read and where, not a verdict: "listOrders calls this once per order, so a page of 50 orders runs it 50 times", never "this is slow". Each note has the call site in `source` (`file:line`) or a command that would show it in `check`. Never run a check against a database yourself.',
+  ];
+};
+
 export function discoveryPrompt(map: FeatureMap, options?: DiscoveryOptions) {
   const mode: "replace" | "update" =
     options?.mode ??
@@ -621,7 +641,7 @@ export function discoveryPrompt(map: FeatureMap, options?: DiscoveryOptions) {
 
   const scopeInstructions =
     mode === "replace"
-      ? [...interviewInstructions, ...featureBar]
+      ? [...interviewInstructions, ...featureBar, ...catalogueInstructions(map, mode)]
       : [
           `Phase 1 — Update the existing feature map and save it with "${FEATURE_MAP_SAVE_TOOL}" (mode: "update").`,
           `Review git diff --name-status ${map.reviewedCommit ?? "HEAD"} HEAD and the affected code. Add any new distinct user-facing capabilities in \`features\` (never squashing unrelated routes or integrations together), refresh changed or unlinked existing features in \`updates\` (by UUID, with optional \`area\` and \`externalIssues\`), archive confirmed removals in \`archiveIds\`, and add missing prerequisite \`links\`.`,
@@ -636,6 +656,7 @@ export function discoveryPrompt(map: FeatureMap, options?: DiscoveryOptions) {
                 `This map has no charter. Keep the areas and the feature size it already has, and do not ask anything.`,
               ]),
           "Current catalogue: " + JSON.stringify(catalogue),
+          ...catalogueInstructions(map, mode),
         ];
 
   const linearLines = linear
@@ -757,6 +778,8 @@ export function discoveryPrompt(map: FeatureMap, options?: DiscoveryOptions) {
       ? [FEATURE_MAP_READING_TOOL, FEATURE_MAP_ASK_TOOL, FEATURE_MAP_OUTLINE_TOOL]
       : []),
     FEATURE_MAP_SAVE_TOOL,
+    FEATURE_MAP_API_TOOL,
+    FEATURE_MAP_QUERIES_TOOL,
     FEATURE_MAP_ARCHITECTURE_TOOL,
     FEATURE_MAP_FINISH_TOOL,
   ];
@@ -792,11 +815,11 @@ export function discoveryPrompt(map: FeatureMap, options?: DiscoveryOptions) {
       "` once per active feature (passing `feature` as the exact feature name) with:",
     "  * `flows`: every distinct user or API journey (up to 6 per feature) with its real `entry`, ordered `steps` (`id`, `order`, `title`, real `file`, 1-based `line`, `symbol`), and real `branches` (`fromStepId`, `condition`, `title`, `subtitle` for validation errors, empty states, permissions, retries, or alternate paths). Omit only for purely headless workers/libraries with no interactive journey.",
     "  * `stateMachines`: every real status column, job lifecycle, approval/review workflow, or state enum (`id`, `title`, `resourceField`, `sourceFile`, `states` with `id`/`label`/`terminal`, `transitions` with `from`, `to`, `trigger`, optional `guard`, `file`, `line`, `symbol`).",
-    "  * `schema`: real database schema (`schemaFile`, every `table` the feature reads or writes with `name`/`columns`/`indexes`, and real `queries` with `name`, `file`, `line`, `tables`, `access`, and `indexUsed` only when statically proven).",
+    "  * `schema`: real database schema (`schemaFile`, every `table` the feature reads or writes with `name`/`columns`/`indexes`, and real `queries` with `name`, `file`, `line`, `tables`, `access`, and `indexUsed` only when statically proven). Mend lists the queries you catalogued for the feature here, so name a query the same in both.",
     "- Cite only real tracked file paths verified with `git ls-files`, real symbol names, and 1-based line numbers. Never invent tables, columns, states, or routes. Every tool call updates the Feature Map live for the user.",
     `${mode === "replace" ? "Phase 6" : "Phase 3"} — Coverage self-audit and finish via "${FEATURE_MAP_FINISH_TOOL}".`,
     `- Before finishing, cross-check your saved features against what you read (every app, UI route, API router, worker, and schema file${mode === "replace" ? ", less what the answers left out" : ""}). If any real user-facing route, router domain, integration, or worker was missed, add it with "${FEATURE_MAP_SAVE_TOOL}" (mode: "update") and trace its architecture with "${FEATURE_MAP_ARCHITECTURE_TOOL}".`,
-    `- Once complete, call "${FEATURE_MAP_FINISH_TOOL}" with a short summary, then write a concise plain-English summary in your final message reporting total areas, features, flows, state machines, tables, ${linkedTrackerReport}, and any scaffolding/demo routes deliberately excluded. NEVER paste raw JSON into your chat reply.`,
+    `- Once complete, call "${FEATURE_MAP_FINISH_TOOL}" with a short summary, then write a concise plain-English summary in your final message reporting total areas, features, flows, state machines, tables, API operations, queries, ${linkedTrackerReport}, and any scaffolding/demo routes deliberately excluded. NEVER paste raw JSON into your chat reply.`,
   ].join("\n");
 }
 

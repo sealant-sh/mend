@@ -8,7 +8,7 @@ import {
   EmptyTitle,
 } from "@mend/ui/components/ui/empty";
 import { useSuspenseQuery } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, Outlet, useLocation } from "@tanstack/react-router";
 import { MapIcon } from "lucide-react";
 
 import type { Destination } from "#/components/feature-map/editor";
@@ -23,6 +23,8 @@ export const Route = createFileRoute("/_inbox/projects/$projectId/features")({
     raw["tab"] === "flows" ||
     raw["tab"] === "state" ||
     raw["tab"] === "schema" ||
+    raw["tab"] === "apis" ||
+    raw["tab"] === "queries" ||
     raw["tab"] === "code"
       ? { tab: raw["tab"] }
       : {}),
@@ -39,6 +41,9 @@ export const Route = createFileRoute("/_inbox/projects/$projectId/features")({
 function ProjectFeatures() {
   const { projectId } = Route.useParams();
   const featureMapEnabled = showFeatureMap.use();
+  const catalogue = useLocation({
+    select: (place) => /\/features\/(?:apis|queries)(?:\/|$)/.test(place.pathname),
+  });
   if (!featureMapEnabled) {
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -67,7 +72,8 @@ function ProjectFeatures() {
       </div>
     );
   }
-  return <EnabledProjectFeatures projectId={projectId} />;
+  // The APIs and Queries views are addresses of their own under the map, each in its own chunk.
+  return catalogue ? <Outlet /> : <EnabledProjectFeatures projectId={projectId} />;
 }
 
 function EnabledProjectFeatures({ projectId }: { readonly projectId: string }) {

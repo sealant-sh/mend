@@ -49,7 +49,8 @@ the owner has far more Codex capacity than Claude (17 Nov).
 For the flows that use the fixtures `fixtures.sh` makes: `<git>` is `git://<git host>`, the box's
 git service; `<land>` is the project `main-run-land` (from `<git>/land.git`, branch `main`);
 `<second>` is the project `main-run-second` (from `<git>/second.git`, branch `main`); `<arch>` is
-the project `main-run-arch` (from `<git>/arch.git`, branch `main`); `M2` is the CLI signed in as
+the project `main-run-arch` (from `<git>/arch.git`, branch `main`); `<apis>` is the project
+`main-run-apis` (from `<git>/apis.git`, branch `main`); `M2` is the CLI signed in as
 `main-run-second@example.test`, used like `M` (never `mend login` or `mend logout` it); `<git dir>`
 is the directory on the box that holds the bare repositories (`/srv/mend-git`). "The owner's
 browser" is the saved sign-in other flows use; "the second browser" is the second account's saved
@@ -105,6 +106,11 @@ goes with their copies.
   (`app.py`), a state machine (`orders.py`) and a schema (`schema.sql`, `db.py`), for
   `adopt-project.feature-architecture`. `fixtures.sh` pushes it and adopts it. `M projects` lists
   it.
+- **The shop project** `<apis>`, adopted by the owner from `<git>/apis.git`: a small shop
+  (`.agents/skills/box-main-run/fixtures/apis`) with an OpenAPI 3.0 spec for its Express handlers
+  (`openapi/checkout.yaml`), a tRPC router with no spec (`src/trpc/admin.ts`) and Postgres queries
+  through Drizzle and in SQL (`src/db`), for `adopt-project.feature-catalogue`. `fixtures.sh` pushes
+  it and adopts it. `M projects` lists it.
 - **The second account** `main-run-second@example.test`, a member of Default, with its CLI config
   (`M2`, in `~/.local/share/mend-boat-check-2/cli`) and its password file beside it, joined and
   signed in by `fixtures.sh` through its own browser. `M members` lists it as `member`. It has no
@@ -186,8 +192,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 11. The rest of the new web, on a copy without Boat: `start-session.memory-limit` first (a real
     turn, which needs the copy's own login); then, in any order, every flow no other group names:
     `adopt-project.feature-map`, `adopt-project.feature-discovery`,
-    `adopt-project.feature-interview`, `adopt-project.feature-links`,
-    `adopt-project.feature-update`, `adopt-project.feature-workflow`,
+    `adopt-project.feature-interview`, `adopt-project.feature-catalogue`,
+    `adopt-project.feature-links`, `adopt-project.feature-update`, `adopt-project.feature-workflow`,
     `adopt-project.feature-architecture`, the remaining `adopt-project.*` except
     `adopt-project.new-web-project-page`, `settings.new-web-*` but `settings.new-web-agent-logins`,
     `organization.new-web-*` but group 12's four, `sign-in.new-web-*` but the two that run a real
@@ -407,6 +413,42 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `packages/domain/src/workbench/feature-interview.ts`,
   `packages/sessions/src/mend-mcp/feature-interviews.ts`,
   `packages/sessions/src/mend-mcp/feature-map-writes.ts`
+
+### adopt-project.feature-catalogue
+
+- **Map:** Projects → Feature map → APIs, Queries, and a feature's APIs and Queries tabs
+- **Needs:** real turn; web, `<apis>`, a connected Codex login
+- **Do:** Turn on Feature map in this browser if it is off. On `<apis>`'s Feature map click
+  **Generate feature map**, choose Rebuild from scratch when it is offered, and start it on Codex.
+  Take the recommended answer to every question and choose **Start mapping** on the outline. On the
+  APIs question, an answer that links `openapi/checkout.yaml` and generates the tRPC router is the
+  one to pick, whatever is recommended. While it maps, switch to **APIs** and **Queries** in the
+  map's toolbar. When it is done, open **APIs**: open `POST /v1/refunds`, then its Responses and
+  Examples, follow its feature and come back, choose **Copy curl** and paste it into a scratch file.
+  Find `approve` and open it. Choose **Export OpenAPI 3.1…**, once as YAML and once as JSON. Open
+  **Queries**: narrow it by table to `refunds`, then by operation, open `refundsByOrder` and follow
+  the API operation under it. Open the feature it belongs to and its **APIs** and **Queries** tabs.
+  Look at both views at 390px. Reload an operation's address.
+- **See:** The toolbar shows Map, APIs and Queries with their counts, under the project's own tabs,
+  and Feature map stays the open tab. APIs groups the operations by tag, each group saying where it
+  is from: `openapi/checkout.yaml`, or Generated from tRPC. `POST /v1/refunds` lists `order_id` as
+  required and `amount` as `integer or null`, names its feature, and its handler is a line of
+  `src/api/refunds.ts`. The tRPC procedure reads RPC, with its own name. The curl has the
+  `X-Api-Key` header with `$API_KEY`. Both files say `openapi: 3.1`, hold the operations of both
+  surfaces, and `<apis>`'s own spec still says 3.0.3 (`git show main:openapi/checkout.yaml` in
+  `<git dir>/apis.git`). `refundsByOrder` shows its Drizzle snippet and `src/db/refunds.ts` with a
+  line. What Mend read about it names a call site or a check, never a verdict. The filters are in
+  the address. Each link lands on what it names. At 390px a view shows its list or the open one,
+  with a way back, and nothing scrolls sideways.
+- **Mode:** `agent`
+- **Cap:** 15 min
+- **Box-only:** yes
+- **Areas:** `apps/web/src/components/feature-map/catalogue/`,
+  `apps/api/src/routes/workbench/feature-catalogue.ts`,
+  `packages/domain/src/workbench/feature-catalogue.ts`, `packages/domain/src/workbench/openapi.ts`,
+  `packages/sessions/src/mend-mcp/feature-catalogues.ts`,
+  `packages/sessions/src/mend-mcp/feature-catalogue-tools.ts`,
+  `packages/sessions/src/mend-mcp/openapi-input.ts`
 
 ### adopt-project.feature-architecture
 
