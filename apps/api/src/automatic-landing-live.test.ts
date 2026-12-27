@@ -18,7 +18,7 @@ import {
   WorktreesRepo,
   type NewAuditEvent,
 } from "@mend/db";
-import { repositoryOf } from "@mend/db/testing/project-repositories";
+import { repositoryOf } from "@mend/db/testing";
 import {
   AgentTurnId,
   ChangeId,

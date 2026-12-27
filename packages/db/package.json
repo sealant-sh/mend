@@ -6,8 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./testing": "./test/postgres.ts",
-    "./testing/project-repositories": "./test/project-repositories-fixture.ts"
+    "./testing": "./test/testing.ts"
   },
   "scripts": {
     "bench:session-live-people": "vitest run --config vitest.performance.config.ts",

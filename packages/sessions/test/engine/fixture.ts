@@ -119,7 +119,7 @@ import {
   sessionLaunchLogMemory,
   type SessionLaunchLogShape,
 } from "@mend/db";
-import { ProjectRepositoriesTest } from "@mend/db/testing/project-repositories";
+import { ProjectRepositoriesTest } from "@mend/db/testing";
 import {
   defaultWorkspaceImage,
   type WorkspaceImage,

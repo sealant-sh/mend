@@ -54,7 +54,7 @@ import {
   WorktreeNotFoundError,
   WorktreesRepo,
 } from "@mend/db";
-import { ProjectRepositoriesTest } from "@mend/db/testing/project-repositories";
+import { ProjectRepositoriesTest } from "@mend/db/testing";
 import { defaultWorkspaceImage } from "@mend/domain";
 import {
   AgentRequestId,

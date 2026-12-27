@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { repositoryOf } from "@mend/db/testing/project-repositories";
+import { repositoryOf } from "@mend/db/testing";
 import { OrganizationId, ProjectId } from "@mend/domain";
 import { Project } from "@mend/domain/workbench";
 import {

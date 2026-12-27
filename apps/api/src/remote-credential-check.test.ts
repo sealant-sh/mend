@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { ProjectRepositories, ProjectsRepo, ReferencesRepo } from "@mend/db";
-import { repositoryOf } from "@mend/db/testing/project-repositories";
+import { repositoryOf } from "@mend/db/testing";
 import { OrganizationId, ProjectId, ReferenceId } from "@mend/domain";
 import { Reference } from "@mend/domain/workbench";
 import { Effect, Layer } from "effect";

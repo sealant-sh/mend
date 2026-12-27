@@ -9,7 +9,7 @@ import {
   WorktreesRepo,
   ProjectRepositories,
 } from "@mend/db";
-import { repositoryOf } from "@mend/db/testing/project-repositories";
+import { repositoryOf } from "@mend/db/testing";
 import { Sha, type WorktreeId } from "@mend/domain";
 import { Worktree } from "@mend/domain/workbench";
 import {

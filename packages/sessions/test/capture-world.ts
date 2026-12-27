@@ -22,7 +22,7 @@ import {
   WorktreesRepo,
   type StoreRef,
 } from "@mend/db";
-import { ProjectRepositoriesTest } from "@mend/db/testing/project-repositories";
+import { ProjectRepositoriesTest } from "@mend/db/testing";
 import { defaultWorkspaceImage } from "@mend/domain";
 import { OrganizationId, ProjectId, Sha, WorktreeId } from "@mend/domain";
 import { Project, Worktree } from "@mend/domain/workbench";

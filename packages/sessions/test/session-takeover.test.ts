@@ -21,7 +21,7 @@ import {
   type ChainHead,
   type WorktreeLease,
 } from "@mend/db";
-import { ProjectRepositoriesTest } from "@mend/db/testing/project-repositories";
+import { ProjectRepositoriesTest } from "@mend/db/testing";
 import {
   defaultWorkspaceImage,
   OrganizationId,

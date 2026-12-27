@@ -14,7 +14,7 @@ import {
   WorktreeChangesRepo,
   WorktreesRepo,
 } from "@mend/db";
-import { ProjectRepositoriesTest, repositoryOf } from "@mend/db/testing/project-repositories";
+import { ProjectRepositoriesTest, repositoryOf } from "@mend/db/testing";
 import { defaultWorkspaceImage } from "@mend/domain";
 import {
   ChangeId,

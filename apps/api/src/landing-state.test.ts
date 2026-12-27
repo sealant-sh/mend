@@ -1,5 +1,5 @@
 import { ChangeLandingsRepo, ProjectRepositories } from "@mend/db";
-import { repositoryOf } from "@mend/db/testing/project-repositories";
+import { repositoryOf } from "@mend/db/testing";
 import {
   ChangeId,
   ChangeLandingId,
