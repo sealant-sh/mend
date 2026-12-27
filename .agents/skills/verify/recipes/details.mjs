@@ -11,7 +11,9 @@
 // the branch and base, "None yet" for the pull request, the Checks group's empty line, the
 // running `web` Service, the two sessions with their owner, agent and status, and shared control:
 // who holds it, whose login a steered turn spends (`who-pays`), and the switch for everyone an
-// older client turned on, turned off from the row. Then Details opened from another session's
+// older client turned on, turned off from the row. Under each session its closed `Build and boot
+// log` (SLNT-1744), which opens on that session's own steps while it runs and, last, after the
+// second session stopped and the page loaded again. Then Details opened from another session's
 // tile "+".
 //
 // A local stack has no pull request, handoff, second repository, agent model, checks, per-person
@@ -379,6 +381,52 @@ export default async ({ page, web, capture: captureOnce, note }) => {
   await page.setViewportSize(DESKTOP);
   await settled();
 
+  // Each running session's build and boot log, closed until it is opened. The rows are listed in
+  // the inbox's order, so each log is found under its session's title.
+  const logOf = (title) => {
+    const row = group("Sessions in this workspace")
+      .locator("div")
+      .filter({ has: page.getByText(title, { exact: true }) })
+      .filter({ has: page.getByRole("button", { name: "Build and boot log" }) })
+      .last();
+    return {
+      trigger: row.getByRole("button", { name: "Build and boot log" }),
+      steps: row.getByRole("list", { name: "Build and boot log" }).getByRole("listitem"),
+    };
+  };
+  const readLog = async (title, when) => {
+    const { trigger, steps } = logOf(title);
+    if ((await trigger.getAttribute("aria-expanded")) !== "false")
+      throw new Error(`${title}: its Build and boot log was open before anyone opened it`);
+    await trigger.click();
+    await steps.getByText("Launch started").waitFor({ timeout: 30_000 });
+    const read = (await steps.allInnerTexts()).map((step) => step.replace(/\s+/g, " ").trim());
+    note(`${title}, ${when}: Build and boot log ${JSON.stringify(read)}`);
+    return read;
+  };
+  const closeLog = (title) => logOf(title).trigger.click();
+  const whileRunning = await readLog(TITLE_B, "running");
+  await readLog(TITLE_A, "running");
+  await logOf(TITLE_B).trigger.scrollIntoViewIfNeeded();
+  await shoot("boot-log-running");
+  await page.setViewportSize(PHONE);
+  await settled();
+  // The phone layout can draw its own copy of the view, with its logs closed again.
+  for (const title of [TITLE_A, TITLE_B])
+    if ((await logOf(title).trigger.getAttribute("aria-expanded")) === "false")
+      await logOf(title).trigger.click();
+  await logOf(TITLE_B).steps.first().waitFor();
+  await logOf(TITLE_B).trigger.scrollIntoViewIfNeeded();
+  await shoot("phone-boot-log-running");
+  const height = (await logOf(TITLE_B).trigger.boundingBox())?.height ?? 0;
+  const sideways = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  note(`390px: the log's button is ${height}px high, sideways scroll ${sideways}`);
+  for (const title of [TITLE_A, TITLE_B]) await closeLog(title);
+  await page.setViewportSize(DESKTOP);
+  await settled();
+
   // "Shared with 1 other session" takes the keyboard to the sessions in the workspace.
   await group("Workspace").getByRole("button", { name: "Shared with 1 other session" }).click();
   const focused = await page.evaluate(() => document.activeElement?.textContent ?? "");
@@ -497,4 +545,51 @@ export default async ({ page, web, capture: captureOnce, note }) => {
   await group("Workspace").getByText("None yet").waitFor({ timeout: 30_000 });
   note("pull request read failed: This didn't load. · Try again read it again: None yet");
   await page.unroute("**/trpc/**");
+
+  // B stopped, and the page loaded again: its log still reads the same.
+  await client(async (trpc, id) => trpc.sessions.stop.mutate({ id }), B.id);
+  let ended = null;
+  for (let tries = 0; tries < 120; tries += 1) {
+    ended = (await client(async (trpc, id) => trpc.sessions.detail.query({ id }), B.id)).session;
+    if (["stopped", "completed", "failed"].includes(ended.status)) break;
+    await page.waitForTimeout(1_000);
+  }
+  note(`B after Stop: ${ended?.status}`);
+  await page.goto(`${web}/sessions/${B.id}/details`);
+  await hydrated();
+  await logOf(TITLE_B).trigger.waitFor({ timeout: 30_000 });
+  const afterStop = await readLog(TITLE_B, `${ended?.status}, after a reload`);
+  if (JSON.stringify(afterStop) !== JSON.stringify(whileRunning))
+    throw new Error("the stopped session's log reads otherwise than while it ran");
+  await logOf(TITLE_B).trigger.scrollIntoViewIfNeeded();
+  await shoot("boot-log-stopped");
+  await page.setViewportSize(PHONE);
+  await settled();
+  if ((await logOf(TITLE_B).trigger.getAttribute("aria-expanded")) === "false")
+    await logOf(TITLE_B).trigger.click();
+  await logOf(TITLE_B).steps.first().waitFor();
+  await logOf(TITLE_B).trigger.scrollIntoViewIfNeeded();
+  await shoot("phone-boot-log-stopped");
+
+  // A session from before Mend kept a log (its read answers with no steps) says there is none.
+  await page.setViewportSize(DESKTOP);
+  await page.route("**/trpc/**sessions.launchLog**", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const paths = new URL(route.request().url()).pathname.split("/trpc/")[1].split(",");
+    const answers = [body].flat();
+    paths.forEach((path, index) => {
+      const data = answers[index]?.result?.data;
+      if (path === "sessions.launchLog" && data !== undefined)
+        answers[index] = { result: { data: { json: [] } } };
+    });
+    await route.fulfill({ response, json: Array.isArray(body) ? answers : answers[0] });
+  });
+  await page.goto(`${web}/sessions/${B.id}/details`);
+  await hydrated();
+  await logOf(TITLE_B).trigger.click();
+  await page.getByText("Mend has no log of this session's start.").first().waitFor();
+  note("a session with no log kept: Mend has no log of this session's start.");
+  await shoot("fixture-boot-log-none", ["light"]);
+  await page.unroute("**/trpc/**sessions.launchLog**");
 };

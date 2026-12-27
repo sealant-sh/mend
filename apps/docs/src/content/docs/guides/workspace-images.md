@@ -156,6 +156,10 @@ how long into the launch it came: the wait for a machine, each build step with i
 disk, the boot, the install, the agent starting and, if the start failed, why. It holds only what
 Mend saw of this session's own workspace, and anyone who can see the session can open it.
 
+Once the session has started, the log is in its **Details** tab, under the session's name in
+**Sessions in this workspace**. It stays there while the session runs and after it stops. Starting
+the session again replaces it with the new launch's log.
+
 A session whose image build fails ends `failed`, with the build's reason, and its worktree is free
 for the next launch: no workspace ran, so there is nothing to save. A session you stop while its
 image builds reads `stopped`, and the build failing afterwards does not change that.
