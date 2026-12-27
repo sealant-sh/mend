@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { SessionListsRepo, SessionCaptureDrainsRepo, WorktreesRepo } from "@mend/db";
+import { oneCheckout } from "@mend/db/testing";
 import { ProjectId, SealantWorkspaceId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import { Session, Worktree } from "@mend/domain/workbench";
 import { SealantPrincipal } from "@mend/sealant";
@@ -165,7 +166,10 @@ const withWrites = <A, E>(
             return Effect.succeed(options.mode === "local" ? root : undefined);
           },
         }),
-        Layer.mock(WorktreesRepo, { byId: () => Effect.succeed(worktree) }),
+        Layer.mock(WorktreesRepo, {
+          byId: () => Effect.succeed(worktree),
+          checkoutsOf: () => Effect.succeed(oneCheckout(worktree)),
+        }),
         Layer.mergeAll(
           Layer.mock(SessionListsRepo, {
             listForWorktree: () => Effect.succeed(options.mode === "offline" ? [] : [session]),

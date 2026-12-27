@@ -191,7 +191,7 @@ export const makeSessionContext = (channel: ChannelDeps, scope: CaptureScope) =>
    */
   const checkRow = (row: CaptureRow, manifest: CaptureManifest) =>
     Effect.gen(function* () {
-      const verification = boundUnexplained(row, yield* verifier.verify(scope.projectId, manifest));
+      const verification = boundUnexplained(row, yield* verifier.verify(worktreeId, manifest));
       if (verification.outcome === "unverified") {
         yield* Effect.logWarning(
           verification.transient === true

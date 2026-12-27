@@ -1,5 +1,6 @@
 import { it } from "@effect/vitest";
 import { StoreRefsRepo } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing";
 import { BlobStore, packIdxKeyOf, landedRefOf } from "@mend/store";
 import { Deferred, Effect, Fiber } from "effect";
 import { expect } from "vitest";
@@ -55,7 +56,7 @@ for (const failure of failures) {
             expect(retried.commitSha).toBe(retried.head);
             expect(f.inventory()).toHaveLength(beforeRows.length + 1);
             const ref = yield* (yield* StoreRefsRepo).get(
-              f.world.project.id,
+              repositoryOf(f.world.project).id,
               landedRefOf(f.world.worktree.id),
             );
             expect(ref).toMatchObject({ sha: retried.head, version: 1 });
@@ -97,7 +98,7 @@ it.live("a competing landed-ref CAS retains the winner and refuses the losing re
         Effect.gen(function* () {
           const refs = yield* StoreRefsRepo;
           return yield* refs.set(
-            f.world.project.id,
+            repositoryOf(f.world.project).id,
             landedRefOf(f.world.worktree.id),
             f.base,
             null,
@@ -115,7 +116,7 @@ it.live("a competing landed-ref CAS retains the winner and refuses the losing re
         yield* f.provide(
           Effect.gen(function* () {
             return yield* (yield* StoreRefsRepo).get(
-              f.world.project.id,
+              repositoryOf(f.world.project).id,
               landedRefOf(f.world.worktree.id),
             );
           }),

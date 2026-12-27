@@ -255,7 +255,7 @@ export const makeSealChecks = (session: SessionContext) => {
         const restoreTree =
           tree === undefined
             ? new Map<string, RestoreTreePath>()
-            : yield* verifier.treeObjects(scope.projectId, manifest, tree);
+            : yield* verifier.treeObjects(worktreeId, manifest, tree);
         if (restoreTree === null) {
           return {
             problems: [],

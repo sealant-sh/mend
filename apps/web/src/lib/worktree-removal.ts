@@ -52,7 +52,13 @@ export const removalRefusalOf = (cause: unknown): WorktreeRemovalRefusal | null 
   const refusal = removalRefusalDataOf(cause);
   if (refusal === null || refusal.scope !== "worktree") return null;
   const files = refusal.blockers.flatMap((blocker) =>
-    blocker._tag === "Unlanded" && "files" in blocker.standing ? blocker.standing.files : [],
+    blocker._tag === "Unlanded" && "files" in blocker.standing
+      ? blocker.standing.files.map((file) =>
+          blocker.repository === undefined
+            ? file
+            : { ...file, path: `${blocker.repository}/${file.path}` },
+        )
+      : [],
   );
   return {
     words: words === "" ? "The worktree was not removed." : words,
@@ -234,6 +240,10 @@ const savingReason = (blocker: Blocker<"Saving">, context: RefusalContext): Refu
 const orAnyway = (first: string, forceable: boolean, need = "it") =>
   forceable ? `${first}, or remove it anyway if you don't need ${need}.` : `${first}.`;
 
+/** A reason about one repository of a worktree of several says which. */
+const inRepository = (repository: string | undefined, reason: RefusalReason): RefusalReason =>
+  repository === undefined ? reason : { ...reason, title: `${repository}: ${reason.title}` };
+
 const unlandedReason = (
   blocker: Blocker<"Unlanded">,
   context: RefusalContext,
@@ -313,7 +323,7 @@ const reasonOf = (
         body: "A Service setup is running in this worktree, or ended without Mend seeing it end. Stop the session's Services, then remove the worktree.",
       };
     case "Unlanded":
-      return unlandedReason(blocker, context, refusal.forceable);
+      return inRepository(blocker.repository, unlandedReason(blocker, context, refusal.forceable));
     case "NestedRepositories":
       return nestedReason(blocker, refusal.forceable);
     case "RemovalUnderway":

@@ -8,6 +8,7 @@ import { Switch } from "@mend/ui/components/ui/switch";
 import { Textarea } from "@mend/ui/components/ui/textarea";
 import { toast } from "@mend/ui/components/ui/toast";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { MinusIcon, PlusIcon, XIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
@@ -20,8 +21,6 @@ import { useTRPC } from "#/lib/trpc";
 import { useProjectSettings } from "#/lib/use-project-settings";
 import {
   addPackages,
-  customCommandLine,
-  customCommandValue,
   customUnavailable,
   draftOf,
   draftProblem,
@@ -45,6 +44,7 @@ import {
 import { Overlay } from "../projects/overlay.tsx";
 import { ProjectAccessPolicySection } from "./project-access-policy-section.tsx";
 import { SettingRow, SettingSection } from "./setting-row.tsx";
+import { settingsLink } from "./settings-links.tsx";
 import { SettingsPage } from "./settings-page.tsx";
 
 /** A machine value shown, not edited: Geist Mono on a muted line. */
@@ -514,10 +514,9 @@ function ImageEditor({
 // --- Dependencies -------------------------------------------------------------------------------
 
 /**
- * Automatic install and the custom command (automatic-install.md). The switch saves at once; the
- * command saves with Save or Enter, and a blank one goes back to the command Mend finds from the
- * lockfile. On a server where sessions run beside the store, the setting changes nothing a session
- * sees, and the section says so.
+ * Automatic install (automatic-install.md). The switch saves at once, for every repository of the
+ * project; each one's command is on the Repositories page. On a server where sessions run beside
+ * the store, the setting changes nothing a session sees, and the section says so.
  */
 function DependenciesSection({
   project,
@@ -531,41 +530,13 @@ function DependenciesSection({
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const phone = usePhone();
-  const detection = useQuery(trpc.projects.installDetection.queryOptions({ id: project.id }));
-  const [typed, setTyped] = useState<string | null>(null);
-  const refresh = () =>
-    queryClient.invalidateQueries(trpc.projects.detail.queryFilter({ id: project.id }));
   const enabled = useMutation(
-    trpc.projects.setInstallEnabled.mutationOptions({ onSettled: refresh }),
-  );
-  const command = useMutation(
-    trpc.projects.setInstallCommand.mutationOptions({
-      onSuccess: async (saved) => {
-        await refresh();
-        setTyped(null);
-        toast.add({
-          description:
-            saved.installCommand === null
-              ? `New sessions in ${project.name} run the command Mend finds from the lockfile.`
-              : `Saved the custom command. New sessions in ${project.name} run it.`,
-        });
-      },
+    trpc.projects.setInstallEnabled.mutationOptions({
+      onSettled: () =>
+        queryClient.invalidateQueries(trpc.projects.detail.queryFilter({ id: project.id })),
     }),
   );
   const on = enabled.isPending ? enabled.variables.request.installEnabled : project.installEnabled;
-  const saved = project.installCommand ?? "";
-  const value = typed ?? saved;
-  const dirty = typed !== null && customCommandValue(typed) !== project.installCommand;
-  const found = detection.status === "success" ? detection.data : null;
-  const size = phone ? "touch" : "default";
-  const cancel = () => {
-    setTyped(null);
-    command.reset();
-  };
-  const submit = () => {
-    if (!dirty || command.isPending) return;
-    command.mutate({ id: project.id, request: { installCommand: customCommandValue(value) } });
-  };
   return (
     <SettingSection
       title="Dependencies"
@@ -579,7 +550,7 @@ function DependenciesSection({
       ) : null}
       <SettingRow
         label="Automatic install"
-        description={installSwitchLine(on, project.installCommand)}
+        description={installSwitchLine(on)}
         note={
           enabled.isError ? (
             <span role="alert" className="text-destructive">
@@ -606,71 +577,16 @@ function DependenciesSection({
         }
       />
       {on ? (
-        <SettingRow
-          layout="stack"
-          label="Custom command"
-          labelFor="install-command"
-          description={
-            detection.status === "error" && project.installCommand === null
-              ? `Mend couldn't read the lockfile on ${project.defaultBranch}. ${failureWords(detection.error, "It finds the command when a session starts.")}`
-              : customCommandLine(project.installCommand, found)
-          }
-          note={
-            command.isError ? (
-              <span role="alert" className="text-destructive">
-                Mend didn&apos;t save the command.{" "}
-                {failureWords(command.error, "Check your connection and try again.")}
-              </span>
-            ) : null
-          }
-          control={
-            <Input
-              id="install-command"
-              value={value}
-              readOnly={!manage}
-              placeholder={found?.command ?? "Found from the lockfile when a session starts"}
-              autoComplete="off"
-              spellCheck={false}
-              className={`w-96 font-mono text-meta max-lg:w-full ${phone ? "h-11" : "h-9"}`}
-              onChange={(event) => {
-                setTyped(event.target.value);
-                command.reset();
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") submit();
-                if (event.key === "Escape") cancel();
-              }}
-            />
-          }
-        />
-      ) : null}
-      {on && dirty ? (
-        <div
-          role="group"
-          aria-label="Unsaved custom command"
-          className="flex items-center gap-3 border-b border-border py-3 max-lg:flex-col max-lg:items-stretch max-lg:px-4"
-        >
-          <p className="min-w-0 flex-1 text-row text-muted-foreground">
-            {customCommandValue(value) === null
-              ? `New sessions in ${project.name} run the command Mend finds from the lockfile after you save.`
-              : `New sessions in ${project.name} run this after you save.`}
-          </p>
-          <div className="flex gap-2 max-lg:*:flex-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size={size}
-              disabled={command.isPending}
-              onClick={cancel}
-            >
-              Cancel
-            </Button>
-            <Button type="button" size={size} disabled={command.isPending} onClick={submit}>
-              {command.isPending ? <Spinner aria-hidden /> : null}
-              {command.isPending ? "Saving…" : "Save"}
-            </Button>
-          </div>
-        </div>
+        <p className="border-b border-border py-3 text-row text-pretty text-muted-foreground max-lg:px-4">
+          Change a repository&apos;s install command in{" "}
+          <Link
+            {...settingsLink("p-repositories", project.id)}
+            className="text-foreground underline underline-offset-2"
+          >
+            Repositories
+          </Link>
+          .
+        </p>
       ) : null}
     </SettingSection>
   );

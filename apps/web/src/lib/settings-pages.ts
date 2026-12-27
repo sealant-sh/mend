@@ -369,7 +369,7 @@ const OLD_PROJECT_ANCHORS: Readonly<Record<string, ProjectHome>> = {
   links: { page: "p-general" },
   environment: { page: "p-workspace" },
   "hot-sessions": { page: "p-workspace" },
-  "install-command": { page: "p-workspace" },
+  "install-command": { page: "p-repositories" },
   services: { page: "p-services" },
   variables: { page: "p-secrets" },
   secrets: { page: "p-secrets" },

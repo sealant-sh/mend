@@ -33,13 +33,15 @@ export interface AddableProject {
  * last line already there.
  */
 const excludeNested =
+  // A worktree of several repositories has a plain folder there, with no status to keep it out of.
+  `if git -C /workspace/repo rev-parse --git-dir >/dev/null 2>&1; then ` +
   `exclude="$(git -C /workspace/repo rev-parse --path-format=absolute --git-path info/exclude)" && ` +
   `mkdir -p "$(dirname "$exclude")" && ` +
   `{ [ ! -f "$exclude" ] || sed -i '/^\\.mend\\/$/d' "$exclude"; } && ` +
   `for pattern in ${[NESTED_REPOSITORIES_EXCLUDE, REPOSITORY_READY_EXCLUDE].map(shellQuote).join(" ")}; do ` +
   `grep -qxF -- "$pattern" "$exclude" 2>/dev/null || { ` +
   `[ ! -s "$exclude" ] || [ -z "$(tail -c1 "$exclude")" ] || printf '\\n' >> "$exclude"; ` +
-  `printf '%s\\n' "$pattern" >> "$exclude"; }; done`;
+  `printf '%s\\n' "$pattern" >> "$exclude"; }; done; fi`;
 
 /** Where Mend keeps what it adds inside the worktree, and the ready marks beside it. */
 const MEND_DIR = "/workspace/repo/.mend";

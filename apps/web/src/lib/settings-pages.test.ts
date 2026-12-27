@@ -234,7 +234,7 @@ describe("a project's old settings addresses", () => {
   it.each([
     ["#visibility", "/projects/p1/settings/general"],
     ["#links", "/projects/p1/settings/general"],
-    ["#install-command", "/projects/p1/settings/workspace"],
+    ["#install-command", "/projects/p1/settings/repositories"],
     ["#services", "/projects/p1/settings/services"],
     ["#cluster-bindings", "/projects/p1/settings/secrets"],
     ["#references", "/projects/p1/settings/folders"],

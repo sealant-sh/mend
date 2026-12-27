@@ -12,6 +12,7 @@ import {
   WorktreeNotFoundError,
   WorktreesRepo,
 } from "@mend/db";
+import { type LaterRepositories, projectRepositoriesTest } from "@mend/db/testing";
 import {
   OrganizationId,
   PreviewId,
@@ -60,7 +61,7 @@ const CONFIG =
   '[service.web]\ncommand = "pnpm dev"\nport = 3000\nbrowserScheme = "http"\n[preview]\nservice = "web"\nfixed = true';
 const LABEL = PreviewLabel.make("aaaaaaaaaaaaaaaaaaaaaaaaaa");
 
-const world = Effect.fn(function* () {
+const world = Effect.fn(function* (later: LaterRepositories = new Map()) {
   const calls: string[] = [];
   const state: {
     local: Worktree | null;
@@ -163,6 +164,9 @@ const world = Effect.fn(function* () {
         Layer.mock(ProjectsRepo, {
           byId: () => Effect.succeed(project),
         }),
+        projectRepositoriesTest(later).pipe(
+          Layer.provide(Layer.mock(ProjectsRepo, { byId: () => Effect.succeed(project) })),
+        ),
         Layer.mock(ProjectServiceRecipesRepo, { listForProject: () => Effect.succeed([]) }),
         Layer.mock(WorktreesRepo, {
           byId: (id) =>

@@ -1,3 +1,4 @@
+import type { WorktreesRepo } from "@mend/db";
 import {
   SessionLaunchRecordsRepo,
   type OrganizationSettingsRepo,
@@ -413,6 +414,7 @@ export class DotfilesBootstraps extends Context.Service<
   static readonly layer: Layer.Layer<
     DotfilesBootstraps,
     never,
+    | WorktreesRepo
     | (
         | SessionLaunchRecordsRepo
         | SealantPlatformServices

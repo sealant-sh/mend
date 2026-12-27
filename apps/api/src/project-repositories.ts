@@ -26,6 +26,7 @@ import { Effect } from "effect";
 
 import { ProjectAccess } from "./access.ts";
 import { removeAdoptedCloneUnlessRecorded } from "./adopted-clone.ts";
+import { importAdoptedProjectSkills } from "./adoption-skills.ts";
 import { type AdoptionReporter, Adoptions } from "./adoptions.ts";
 import {
   detectInstallIn,
@@ -109,6 +110,21 @@ export const addRepository = Effect.fn("mend.project.add_repository")(function* 
         subjectId: project.id,
         data: { name, project: project.name },
       });
+      // Its skills join the project's library, where every session finds them.
+      yield* importAdoptedProjectSkills({
+        projectId: project.id,
+        storePath: adopted.storePath,
+        headSha: adopted.headSha,
+        keepExisting: true,
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Added repository skills import failed; keeping repository").pipe(
+            Effect.annotateLogs({ projectId: project.id, repositoryId: id, error: String(error) }),
+          ),
+        ),
+      );
+      // Ready workspaces were laid out without it.
+      yield* rewarmHotSessions(project.id);
       return yield* entryOf(added, { worktrees: 0, sessions: 0 });
     });
   if (request.adoptionId === undefined)
@@ -133,8 +149,8 @@ export const addRepository = Effect.fn("mend.project.add_repository")(function* 
 });
 
 /**
- * Changes what a person sets on one repository. New sessions start from the first repository's
- * default branch and run its install command, so ready workspaces warmed for the old values go.
+ * Changes what a person sets on one repository. New sessions start from its default branch, in a
+ * directory of its name, so ready workspaces warmed for the old values go.
  */
 export const updateRepository = Effect.fnUntraced(function* (
   project: Project,
@@ -179,8 +195,9 @@ export const updateRepository = Effect.fnUntraced(function* (
       Effect.catchTag("RepositoryNameTakenError", (error) => Effect.fail(nameTaken(error.name))),
     );
   if (updated === null) return yield* new NotFound({ id: repositoryId });
+  if (updated.defaultBranch !== current.defaultBranch || updated.name !== current.name)
+    yield* rewarmHotSessions(project.id);
   if (all[0]?.id === repositoryId) {
-    if (updated.defaultBranch !== current.defaultBranch) yield* rewarmHotSessions(project.id);
     if (request.installCommand !== undefined && project.installEnabled)
       yield* queueInstall({ id: project.id, updatedAt: updated.updatedAt });
   }

@@ -186,13 +186,13 @@ export class ServiceRecipes extends Context.Service<ServiceRecipes, ServiceRecip
   static readonly make: Effect.Effect<
     ServiceRecipesShape,
     never,
-    PreviewUrls | ProjectServiceRecipesRepo | SessionRepository | WorkspaceFiles | SessionsRepo
+    PreviewUrls | SessionRepository | WorkspaceFiles | SessionsRepo
   > = Effect.gen(function* () {
     const previewUrls = yield* PreviewUrls;
     const sessions = yield* SessionsRepo;
-    const projectRecipes = yield* ProjectServiceRecipesRepo;
     const sessionRepo = yield* SessionRepository;
-    const { workspaceForSupportingProcess, readWorkspaceMendToml } = yield* WorkspaceFiles;
+    const { workspaceForSupportingProcess, readWorkspaceMendToml, projectRecipesFor } =
+      yield* WorkspaceFiles;
 
     /**
      * The copy of a session's worktree Mend reads: beside this process when the deployment
@@ -212,14 +212,17 @@ export class ServiceRecipes extends Context.Service<ServiceRecipes, ServiceRecip
       const copy = yield* worktreeCopyOf(session);
       return copy._tag === "Host"
         ? yield* readMendToml(copy.path)
-        : yield* readWorkspaceMendToml(copy.workspace);
+        : yield* readWorkspaceMendToml(copy.workspace, session.worktreeId);
     });
 
     const declarationsOf = Effect.fnUntraced(function* (session: Session) {
       const file = yield* mendTomlOf(session).pipe(
         Effect.catchTag("SessionNotLiveError", () => Effect.succeed(EMPTY_MEND_TOML)),
       );
-      return resolveDeclarations(file, yield* projectRecipes.listForProject(session.projectId));
+      return resolveDeclarations(
+        file,
+        yield* projectRecipesFor(session.projectId, session.worktreeId, file),
+      );
     });
 
     const listServiceRecipes = (sessionId: SessionId) =>
@@ -273,7 +276,7 @@ export class ServiceRecipes extends Context.Service<ServiceRecipes, ServiceRecip
     ) {
       const declared = resolveDeclarations(
         file,
-        yield* projectRecipes.listForProject(session.projectId),
+        yield* projectRecipesFor(session.projectId, session.worktreeId, file),
       );
       const refusals = declared.refused.filter((refusal) => refusal.name === name);
       // The in-workspace helper prints this message as is, so it carries the file's notices.
@@ -308,7 +311,7 @@ export class ServiceRecipes extends Context.Service<ServiceRecipes, ServiceRecip
   static readonly layerNoDeps: Layer.Layer<
     ServiceRecipes,
     never,
-    PreviewUrls | ProjectServiceRecipesRepo | SessionRepository | WorkspaceFiles | SessionsRepo
+    PreviewUrls | SessionRepository | WorkspaceFiles | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServiceRecipes,

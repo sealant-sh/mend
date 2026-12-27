@@ -23,6 +23,7 @@ import {
   FolderGit2Icon,
   GitBranchIcon,
   GitBranchPlusIcon,
+  GitPullRequestArrowIcon,
   LayersIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -33,6 +34,12 @@ import { age } from "#/lib/inbox";
 import { type Agent, agentLoginWord, agentOf, type WorktreeTarget } from "#/lib/new-session";
 import { runningWorkspaces, sessionCount } from "#/lib/shared-workspace";
 import { signedInOptions } from "#/lib/sign-in";
+import {
+  nameList,
+  startingBranches,
+  type StartingRepository,
+  startsFromParts,
+} from "#/lib/starts-from";
 import { useTRPC } from "#/lib/trpc";
 
 import { type Clone, COMPOSER_AGENTS, type Composer } from "./use-composer.ts";
@@ -116,11 +123,14 @@ export function ProjectChoices({
 export function WorktreeChoices({
   project,
   target,
+  repositories,
   onPick,
   size,
   now,
 }: {
   readonly project: ProjectDto;
+  /** The project's repositories, when it has several (`Composer.repositories`). */
+  readonly repositories: ReadonlyArray<StartingRepository> | null;
   readonly target: WorktreeTarget;
   readonly onPick: (target: WorktreeTarget) => void;
   readonly size: Size;
@@ -151,7 +161,7 @@ export function WorktreeChoices({
         type="button"
         role="menuitemradio"
         aria-checked={target._tag === "new"}
-        onClick={() => onPick({ _tag: "new" })}
+        onClick={() => onPick(target._tag === "new" ? target : { _tag: "new" })}
         className={cn(
           "flex w-full items-center gap-2.5 rounded-sm text-left outline-none hover:bg-muted focus-visible:bg-muted [&_svg]:size-4 [&_svg]:shrink-0",
           size === "touch"
@@ -161,7 +171,13 @@ export function WorktreeChoices({
       >
         <GitBranchPlusIcon aria-hidden className="text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate">
-          New worktree from <span className="font-mono">{project.defaultBranch}</span>
+          {repositories === null ? (
+            <>
+              New worktree from <span className="font-mono">{project.defaultBranch}</span>
+            </>
+          ) : (
+            "New worktree"
+          )}
         </span>
         <CheckIcon aria-hidden className={cn(target._tag !== "new" && "invisible")} />
       </button>
@@ -274,7 +290,104 @@ export function WorktreeChoices({
           )}
         </CommandList>
       </Command>
+      {repositories === null ? null : (
+        <p
+          className={cn(
+            "mt-1 border-t border-border pt-2 text-muted-foreground",
+            size === "touch" ? "px-5 pb-2 text-sm" : "px-3 pb-1 text-meta leading-normal",
+          )}
+        >
+          Every worktree has a checkout of {nameList(repositories.map(({ name }) => name))}.
+        </p>
+      )}
     </div>
+  );
+}
+
+/**
+ * Where a new worktree of several repositories starts: each one's default branch, or one branch
+ * found by name, with the repositories that have it when not all do.
+ */
+export function StartChoices({
+  repositories,
+  start,
+  onPick,
+  size,
+}: {
+  readonly repositories: ReadonlyArray<StartingRepository>;
+  readonly start: string | null;
+  readonly onPick: (start: string | null) => void;
+  readonly size: Size;
+}) {
+  const unread = repositories.filter(({ branches }) => branches === null);
+  return (
+    <Command loop>
+      <CommandInput placeholder="Find a branch" className={searchClass(size)} />
+      <CommandList className={size === "touch" ? "max-h-[60dvh]" : undefined}>
+        <CommandEmpty>No repository has that branch.</CommandEmpty>
+        <CommandGroup>
+          <CommandItem
+            value="default"
+            keywords={["default branch"]}
+            data-checked={start === null}
+            onSelect={() => onPick(null)}
+            className={itemClass(size)}
+          >
+            <GitPullRequestArrowIcon aria-hidden className="text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate">Each repository's default branch</span>
+          </CommandItem>
+          {startingBranches(repositories).map((branch) => (
+            <CommandItem
+              key={branch.name}
+              value={`branch:${branch.name}`}
+              keywords={[branch.name]}
+              data-checked={start === branch.name}
+              onSelect={() => onPick(branch.name)}
+              className={itemClass(size)}
+            >
+              <GitBranchIcon aria-hidden className="text-muted-foreground" />
+              <span className="min-w-0 flex-1 truncate font-mono">{branch.name}</span>
+              {branch.only.length === 0 ? null : (
+                <span className="shrink-0 text-meta text-muted-foreground">
+                  {branch.only.join(", ")}
+                </span>
+              )}
+            </CommandItem>
+          ))}
+        </CommandGroup>
+        {unread.length === 0 ? null : (
+          <p role="status" className="px-2 py-1.5 text-meta text-muted-foreground">
+            Mend hasn't read the branches of {nameList(unread.map(({ name }) => name))}.
+          </p>
+        )}
+      </CommandList>
+    </Command>
+  );
+}
+
+/** Where a new worktree's repositories start, and that they share its branch. */
+export function StartsFrom({
+  repositories,
+  start,
+}: {
+  readonly repositories: ReadonlyArray<StartingRepository>;
+  readonly start: string | null;
+}) {
+  return (
+    <>
+      <p>
+        {startsFromParts(repositories, start).map((part) =>
+          "branch" in part ? (
+            <span key={part.branch} className="font-mono text-xs text-foreground">
+              {part.branch}
+            </span>
+          ) : (
+            part.text
+          ),
+        )}
+      </p>
+      <p>Each repository gets a new branch of the same name.</p>
+    </>
   );
 }
 

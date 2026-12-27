@@ -15,7 +15,7 @@ import {
   WorktreesRepo,
   ProjectRepositories,
 } from "@mend/db";
-import { Sha, type ProjectId } from "@mend/domain";
+import { type ProjectId, type ProjectRepositoryId, Sha } from "@mend/domain";
 import {
   handoffWorktreeName,
   type Project,
@@ -51,6 +51,7 @@ import { LAUNCH_ANSWER_WINDOW } from "./session-start.ts";
 export interface HandoffQueryInput {
   readonly harness: string;
   readonly hold: "true" | "false";
+  readonly repository?: ProjectRepositoryId | undefined;
 }
 
 type HandoffError = ProjectRefusal | HandoffRefused | BudgetExceeded | StoreFailure;
@@ -119,9 +120,18 @@ export const makeHandoffStart: Effect.Effect<
           ),
         );
 
-  const admissible = Effect.fnUntraced(function* (project: Project) {
+  /** The repository a handoff is of: the one named, else the project's first. */
+  const repositoryFor = Effect.fnUntraced(function* (
+    project: Project,
+    named: ProjectRepositoryId | undefined,
+  ) {
+    if (named === undefined) return yield* projectRepositories.ofProject(project);
+    const found = (yield* projectRepositories.listOf(project.id)).find(({ id }) => id === named);
+    return found ?? (yield* new NotFound({ id: named }));
+  });
+
+  const admissible = Effect.fnUntraced(function* ({ storePath }: ProjectRepository) {
     yield* capturedStore;
-    const { storePath } = yield* projectRepositories.ofProject(project);
     const reason = yield* unsupportedRepositoryReason(storePath).pipe(
       Effect.catchTag("GitError", () => Effect.succeed(null)),
     );
@@ -130,7 +140,7 @@ export const makeHandoffStart: Effect.Effect<
 
   const termsAs = Effect.fnUntraced(function* (caller: SignIn, projectId: ProjectId) {
     const project = yield* access.projectAs(caller, projectId);
-    yield* admissible(project);
+    yield* admissible(yield* projectRepositories.ofProject(project));
     return terms;
   });
 
@@ -172,8 +182,11 @@ export const makeHandoffStart: Effect.Effect<
       );
     });
 
-  const admit = Effect.fnUntraced(function* (project: Project, userId: string, bytes: Uint8Array) {
-    const repository = yield* projectRepositories.ofProject(project);
+  const admit = Effect.fnUntraced(function* (
+    repository: ProjectRepository,
+    userId: string,
+    bytes: Uint8Array,
+  ) {
     return yield* storeRemotes
       .admitHandoff(repository.storePath, repository.defaultBranch, bytes, {
         freshen: freshenFor(repository, userId),
@@ -287,7 +300,10 @@ export const makeHandoffStart: Effect.Effect<
 
   const takenNames = Effect.fnUntraced(function* (projectId: ProjectId) {
     const rows = yield* worktrees.listForProject(projectId);
-    const refs = yield* storeRefs.list(projectId);
+    // The new worktree takes its branch in every repository the project has.
+    const refs = (yield* Effect.forEach(yield* projectRepositories.listOf(projectId), ({ id }) =>
+      storeRefs.list(id),
+    )).flat();
     const taken = new Set([
       ...rows.map((row) => row.name),
       ...refs
@@ -299,6 +315,7 @@ export const makeHandoffStart: Effect.Effect<
 
   const provision = Effect.fn("HandoffStart.provision")(function* (
     project: Project,
+    repository: ProjectRepository,
     userId: string,
     query: HandoffQueryInput,
     admitted: AdmittedHandoff,
@@ -319,7 +336,13 @@ export const makeHandoffStart: Effect.Effect<
           harness: query.harness,
           label: null,
           name,
-          start: { kind: "handoff", admitted, ownerUserId: userId, previous },
+          start: {
+            kind: "handoff",
+            admitted,
+            ownerUserId: userId,
+            previous,
+            repositoryId: repository.id,
+          },
           ownerUserId: userId,
           origin: "mend",
         })
@@ -360,6 +383,7 @@ export const makeHandoffStart: Effect.Effect<
 
   const receive = Effect.fnUntraced(function* (
     project: Project,
+    repository: ProjectRepository,
     userId: string,
     query: HandoffQueryInput,
     bytes: Uint8Array,
@@ -372,15 +396,15 @@ export const makeHandoffStart: Effect.Effect<
         return yield* replay(project, earlier, earlier.handoff, userId, query);
       }
       // Bytes that only name another account's W are verified before anything is said of it.
-      yield* admit(project, userId, bytes);
+      yield* admit(repository, userId, bytes);
       return yield* foreign;
     }
     yield* requireSessionRoom(userId, project.organizationId).pipe(
       Effect.provideService(Budgets, budgets),
       Effect.provideService(SessionListsRepo, sessionLists),
     );
-    const admitted = yield* admit(project, userId, bytes);
-    const made = yield* provision(project, userId, query, admitted);
+    const admitted = yield* admit(repository, userId, bytes);
+    const made = yield* provision(project, repository, userId, query, admitted);
     if (made === null) {
       const raced = yield* worktrees.byHandoffCheckpoint(project.id, admitted.snapshot);
       if (raced === null || raced.handoff === null) {
@@ -391,13 +415,8 @@ export const makeHandoffStart: Effect.Effect<
       if (raced.handoff.ownerUserId !== userId) return yield* foreign;
       return yield* replay(project, raced, raced.handoff, userId, query);
     }
-    const worktree = yield* worktrees
-      .byId(made.session.worktreeId)
-      .pipe(
-        Effect.catchTag("WorktreeNotFoundError", () =>
-          Effect.fail(new NotFound({ id: project.id })),
-        ),
-      );
+    const worktree = yield* worktrees.byHandoffCheckpoint(project.id, admitted.snapshot);
+    if (worktree === null) return yield* new NotFound({ id: project.id });
     yield* audit.record({
       organizationId: project.organizationId,
       actorUserId: userId,
@@ -424,7 +443,8 @@ export const makeHandoffStart: Effect.Effect<
   ) {
     const userId = caller.userId;
     const project = yield* access.projectAs(caller, projectId);
-    yield* admissible(project);
+    const repository = yield* repositoryFor(project, query.repository);
+    yield* admissible(repository);
     const header = parseBundleHeader(bytes)?.refs[0]?.sha;
     const snapshot = header === undefined ? null : Sha.make(header);
     // One receipt of a W per account at a time, whatever bytes carry it: the database dedupes on
@@ -445,19 +465,21 @@ export const makeHandoffStart: Effect.Effect<
     const deferred = Deferred.makeUnsafe<HandoffReceived, HandoffError>();
     inFlight.set(key, deferred);
     yield* detach(
-      budgets.withHandoffSlot(userId, receive(project, userId, query, bytes, snapshot)).pipe(
-        Effect.flatMap((received) =>
-          received === null
-            ? budgetExceeded("accountHandoffsInFlight", budgets.limits)
-            : Effect.succeed(received),
+      budgets
+        .withHandoffSlot(userId, receive(project, repository, userId, query, bytes, snapshot))
+        .pipe(
+          Effect.flatMap((received) =>
+            received === null
+              ? budgetExceeded("accountHandoffsInFlight", budgets.limits)
+              : Effect.succeed(received),
+          ),
+          Effect.onExit((exit) =>
+            Effect.sync(() => {
+              inFlight.delete(key);
+              Deferred.doneUnsafe(deferred, exit);
+            }),
+          ),
         ),
-        Effect.onExit((exit) =>
-          Effect.sync(() => {
-            inFlight.delete(key);
-            Deferred.doneUnsafe(deferred, exit);
-          }),
-        ),
-      ),
     );
     return yield* Deferred.await(deferred);
   });

@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
+import type { WorktreesRepo } from "@mend/db";
 import {
   SessionListsRepo,
   AgentMemoryRepo,
@@ -35,6 +36,7 @@ import {
   type Project,
   type Session,
   type HistoryAdmissionRefusedError,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
@@ -395,7 +397,7 @@ export class AgentMemoryDelivery extends Context.Service<
         if (capture === null) return;
         const owner = session.ownerUserId;
         // Pending until a caught-up flush of this executor places it and its capture is saved.
-        const epoch = (yield* capture.chains.leaseOf(session.worktreeId))?.epoch ?? null;
+        const epoch = (yield* capture.chains.leaseOf(sessionRootOf(session)))?.epoch ?? null;
         const recordHome =
           epoch === null
             ? Effect.logWarning(
@@ -527,6 +529,7 @@ export class AgentMemoryDelivery extends Context.Service<
   static readonly layer: Layer.Layer<
     AgentMemoryDelivery,
     never,
+    | WorktreesRepo
     | SealantPlatformServices
     | SessionChannelTokensRepo
     | UserGitAuthorRepo

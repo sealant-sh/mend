@@ -69,14 +69,17 @@ export interface CaptureChainsRepoShape {
   ) => Effect.Effect<{ readonly lostAck: boolean }, CaptureConflictError>;
   /**
    * The holder ended (its termination observed, or its final capture registered): the next
-   * claimer may take the worktree at once. Clears the holder, so a lapse and a release differ.
+   * claimer may take the worktree at once. Clears the holder, so a lapse and a release differ. An
+   * executor holds a set's root and every checkout under one launch, so the root's release ends
+   * that launch's leases on the checkouts with it.
    */
   readonly release: (worktreeId: WorktreeId, epoch: number) => Effect.Effect<boolean>;
   /**
    * Unplanned offline takeover (ADR 0030 §5.C, SLNT-1589): bump the epoch and sync
    * `worktree_chain.head_epoch` in one atomic CAS statement (`WHERE epoch = $expectedEpoch`),
    * clearing the stale holder with an expired timestamp so the server takeover launch can claim
-   * immediately and any waking stale executor receives `409`.
+   * immediately and any waking stale executor receives `409`. A root's takes the checkouts the same
+   * executor holds with it, as `release` does.
    */
   readonly fence: (
     worktreeId: WorktreeId,
@@ -384,8 +387,24 @@ export class CaptureChainsRepo extends Context.Service<CaptureChainsRepo, Captur
           reason,
         });
       });
+      /** The leases of a root's checkouts that the executor holding the root at `epoch` holds. */
+      const leasesHeldWith = (worktreeId: WorktreeId, epoch: number) => sql`
+        SELECT c.worktree_id, c.epoch
+          FROM worktree_leases r
+          JOIN worktrees root ON root.id = r.worktree_id AND root.repository_id IS NULL
+          JOIN worktrees w ON w.set_id = root.set_id AND w.repository_id IS NOT NULL
+          JOIN worktree_leases c ON c.worktree_id = w.id
+         WHERE r.worktree_id = ${worktreeId} AND r.epoch = ${epoch}
+           AND c.executor_id = r.executor_id
+           AND c.launch_id IS NOT DISTINCT FROM r.launch_id`;
       const release = Effect.fnUntraced(function* (worktreeId: WorktreeId, epoch: number) {
         const rows = yield* sql<{ readonly worktreeId: string }>`
+        WITH held AS (${leasesHeldWith(worktreeId, epoch)}),
+        checkouts AS (
+          UPDATE worktree_leases l
+             SET expires_at = now(), executor_id = NULL, launch_id = NULL
+            FROM held WHERE l.worktree_id = held.worktree_id AND l.epoch = held.epoch
+        )
         UPDATE worktree_leases
            SET expires_at = now(), executor_id = NULL, launch_id = NULL
          WHERE worktree_id = ${worktreeId} AND epoch = ${epoch}
@@ -399,6 +418,17 @@ export class CaptureChainsRepo extends Context.Service<CaptureChainsRepo, Captur
               if (yield* worktreeHistoryBlocked(sql, worktreeId)) {
                 return yield* new WorktreeLeasedError({ worktreeId });
               }
+              yield* sql`
+              WITH held AS (${leasesHeldWith(worktreeId, expectedEpoch)}),
+              l AS (
+                UPDATE worktree_leases c
+                   SET executor_id = NULL, launch_id = NULL, epoch = c.epoch + 1,
+                       expires_at = now() - interval '1 second'
+                  FROM held WHERE c.worktree_id = held.worktree_id AND c.epoch = held.epoch
+                 RETURNING c.worktree_id, c.epoch
+              )
+              UPDATE worktree_chain ch SET head_epoch = l.epoch
+                FROM l WHERE ch.worktree_id = l.worktree_id`;
               const rows = yield* sql<{ readonly epoch: number }>`
               WITH l AS (
                 UPDATE worktree_leases

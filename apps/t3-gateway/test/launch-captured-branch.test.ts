@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { CaptureChainsRepo, StoreRefsRepo } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing";
 import { Sha } from "@mend/domain";
 import { Worktree } from "@mend/domain/workbench";
 import { SessionRepository, SessionRepositoryCapturedLayer, startFromBase } from "@mend/sessions";
@@ -112,7 +113,7 @@ describe("native launch from a captured branch", () => {
               });
               // Stale retained refs must not override the source's newest saved tip.
               yield* (yield* StoreRefsRepo).set(
-                world.project.id,
+                repositoryOf(world.project).id,
                 `refs/heads/${BRANCH}`,
                 Sha.make(world.baseSha),
                 null,
@@ -155,7 +156,7 @@ describe("native launch from a captured branch", () => {
                   Effect.gen(function* () {
                     const repo = yield* SessionRepository;
                     const made = yield* repo.createWorktree(
-                      world.project.id,
+                      repositoryOf(world.project),
                       { id, directory: input.name ?? id, branch: `mend/wt/${id}` },
                       startFromBase(input.base),
                       null,

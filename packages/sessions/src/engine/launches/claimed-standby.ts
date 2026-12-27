@@ -1,6 +1,6 @@
 import { SessionsRepo, HotWorkspacesRepo } from "@mend/db";
 import { SealantWorkspaceId } from "@mend/domain";
-import { captureStatusLine } from "@mend/domain/workbench";
+import { captureStatusLine, sessionRootOf } from "@mend/domain/workbench";
 import type { HotWorkspace } from "@mend/domain/workbench";
 import { withSealantRequestPriority, PersonLayoutPlatform } from "@mend/sealant";
 import { Effect, Fiber, Clock, Context, Layer } from "effect";
@@ -200,7 +200,7 @@ export class ClaimedStandbyStarts extends Context.Service<
         // launch's is, never carried over from the standby's.
         hold.launchLayout = yield* decideLayout(sessionId, admitted, fallbackKey, null);
         hold.launchClaim = yield* capture.chains
-          .claim(session.worktreeId, sessionId, LAUNCH_CLAIM_TTL_SECONDS, fallbackKey)
+          .claim(sessionRootOf(session), sessionId, LAUNCH_CLAIM_TTL_SECONDS, fallbackKey)
           .pipe(
             Effect.mapError(
               () =>

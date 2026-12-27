@@ -832,7 +832,7 @@ describe("landing from a runner cache", () => {
         yield* blobs.put(packIdxKeyOf(packKey), idx);
         const runner = yield* GitOpsRunner;
         const cache = yield* runner.ensure({
-          projectId: "proj-r",
+          repositoryId: "proj-r",
           manifest,
           storeRefs: { "refs/heads/main": baseSha },
         });
@@ -951,7 +951,7 @@ describe("landing from a runner cache", () => {
         yield* blobs.put(packIdxKeyOf(derivedKey), written.derived.idx);
         const runner = yield* GitOpsRunner;
         const cache = yield* runner.ensure({
-          projectId: "proj-r",
+          repositoryId: "proj-r",
           manifest: manifest2,
           storeRefs: { "refs/heads/main": baseSha, "refs/mend/landed/wt-r": written.sha },
           extraPacks: [derivedKey],

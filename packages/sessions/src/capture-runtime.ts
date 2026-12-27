@@ -356,14 +356,72 @@ export const capturePositionOf = (report: object): CapturePosition | null => {
 };
 
 /**
- * A flush or status answer as Mend reads it (`CaptureReading`). The SDK types what sealantd
+ * A flush or status answer as Mend reads it (`CaptureReading`), over every root it lists. The SDK types what sealantd
  * reported when it was cut; `pendingBytes`, `pendingBulk`, `bulkDirty`, `refused`, `complete`,
  * `incompleteReason` (sealantd's `incomplete_reason`) and a failing snap (`lastSnapError`,
  * `snapFailingSinceUnixMs`, `snapsFailed`, `unreadable`, `unreadablePaths`) are read when the
  * answer carries them (a newer sealantd behind the same SDK) and are null otherwise
  * (PLATFORM-FEEDBACK.md 2026-09-27).
  */
-export const readCaptureReport = (report: WorkspaceCaptureStatus): CaptureReading => ({
+export const readCaptureReport = (report: WorkspaceCaptureStatus): CaptureReading =>
+  withCheckoutHealth(
+    readRootReport(report),
+    (report.roots ?? []).flatMap((root) =>
+      root.name === "" ? [] : [{ name: root.name, reading: readRootReport(root.status) }],
+    ),
+  );
+
+/**
+ * A worktree with several repositories: the answer sums what is left over every root and says
+ * complete for all of them, but a failing snap or an unreadable path is on its own root alone. A
+ * save that would leave out a repository's file is no more caught up than one leaving out the
+ * main root's, so the first root with a problem speaks for the worktree, by the repository's name.
+ */
+const withCheckoutHealth = (
+  main: CaptureReading,
+  checkouts: ReadonlyArray<{ readonly name: string; readonly reading: CaptureReading }>,
+): CaptureReading => {
+  if (checkouts.length === 0) return main;
+  const failing =
+    main.snapError !== null
+      ? null
+      : (checkouts.find(({ reading }) => reading.snapError !== null) ?? null);
+  const all = [main, ...checkouts.map(({ reading }) => reading)];
+  const total = (amountOf: (reading: CaptureReading) => number | null) => {
+    const counts = all.flatMap((reading) => amountOf(reading) ?? []);
+    return counts.length === 0 ? null : counts.reduce((sum, count) => sum + count, 0);
+  };
+  const snaps = all.flatMap((reading) => reading.snaps ?? []);
+  return {
+    ...main,
+    ...(failing === null
+      ? {}
+      : {
+          snapError: `${failing.name}: ${failing.reading.snapError}`,
+          snapFailingSince: failing.reading.snapFailingSince,
+        }),
+    snapsFailed: total((reading) => reading.snapsFailed),
+    unreadable: total((reading) => reading.unreadable),
+    unreadablePaths: [
+      ...main.unreadablePaths,
+      ...checkouts.flatMap(({ name, reading }) =>
+        reading.unreadablePaths.map((path) => `${name}/${path}`),
+      ),
+    ],
+    ...(snaps.length === 0
+      ? {}
+      : {
+          snaps: (["small", "bulk"] as const).flatMap((known) => {
+            const own = snaps.filter((snap) => snap.class === known);
+            return own.length === 0
+              ? []
+              : [{ class: known, failing: own.some((snap) => snap.failing) }];
+          }),
+        }),
+  };
+};
+
+const readRootReport = (report: Omit<WorkspaceCaptureStatus, "roots">): CaptureReading => ({
   pending: report.pending,
   pendingBytes: "pendingBytes" in report ? reportedCount(report.pendingBytes) : null,
   pendingBulk: "pendingBulk" in report ? reportedCount(report.pendingBulk) : null,

@@ -1,6 +1,6 @@
 import type { ProjectWorkspaceImageSaveResult } from "@mend/api-contracts";
 import { WorkspaceImage } from "@mend/domain";
-import { matchProjectByCwd } from "@mend/local-git/project-match";
+import { type LaterRepositoryLike, matchProjectByCwd } from "@mend/local-git/project-match";
 import { Schema } from "effect";
 
 import {
@@ -17,6 +17,7 @@ interface ListedProject {
   readonly id: string;
   readonly name: string;
   readonly originUrl: string | null;
+  readonly laterRepositories?: ReadonlyArray<LaterRepositoryLike>;
   readonly defaultBranch: string;
   readonly storePath: string;
   readonly workspaceImage: unknown;

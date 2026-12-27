@@ -140,6 +140,7 @@ import { CapturedHomes } from "../executors/captured-homes.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { SessionRunWrites } from "../executors/session-runs.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
+import { repositoryJoinedWords, WorktreeCreation } from "../executors/worktree-creation.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
@@ -335,9 +336,10 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     ) {
       // This launch's log replaces the last one's, from its first wait on.
       yield* beginLaunchLog(sessionId);
-      const admitted = yield* admit(sessionId, requested);
-      const claimed = yield* claim(sessionId, admitted);
+      const asked = yield* admit(sessionId, requested);
+      const claimed = yield* claim(sessionId, asked);
       if (claimed.kind === "joined") return claimed.session;
+      const admitted = { ...asked, session: claimed.session };
       const { claimedEntry, adopted, coldLaunchKey } = claimed;
       const { session, repository, correlationId } = admitted;
       const { protocolStart, protocolAuthor } = admitted.plan;
@@ -536,6 +538,9 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
             message: "session engine: note launch words failed; skipped",
           }),
         );
+      }
+      for (const { name, from } of claimed.joined) {
+        yield* noteLaunchWords(sessionId, repositoryJoinedWords(name, from));
       }
       if (hold.setupSkippedFrom !== null) {
         yield* noteLaunchWords(sessionId, setupSkippedWords(hold.setupSkippedFrom));
@@ -819,6 +824,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
           PersonDeliveries.layer,
           PersonDotfiles.layer,
           LinkedProjects.layer,
+          WorktreeCreation.layer,
           Standbys.layer,
           WorktreeLeases.layer,
           DrainRegistry.layer,

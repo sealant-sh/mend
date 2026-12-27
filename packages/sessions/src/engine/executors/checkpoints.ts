@@ -10,6 +10,7 @@ import type {
   SessionExecutorsRepo,
   SessionListsRepo,
   SessionLaunchRecordsRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import {
   whileAdmittedOrRefused,
@@ -450,6 +451,7 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
   static readonly layer: Layer.Layer<
     Checkpoints,
     never,
+    | ProjectRepositories
     | SessionLaunchRecordsRepo
     | SessionRepository
     | SessionScopeRegistry

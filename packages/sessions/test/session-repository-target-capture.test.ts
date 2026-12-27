@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { CaptureChainsRepo, StoreRefsRepo } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing";
 import { Sha } from "@mend/domain";
 import { Worktree } from "@mend/domain/workbench";
 import { WORKTREE_TREE_REF, INDEX_TREE_REF, packIdxKeyOf, sha256Hex, git } from "@mend/store";
@@ -92,7 +93,7 @@ it.each(
             });
             if (retained !== "missing")
               yield* refs.set(
-                world.project.id,
+                repositoryOf(world.project).id,
                 `refs/heads/${branch}`,
                 retained === "stale" ? Sha.make(world.baseSha) : head,
                 null,
@@ -102,7 +103,7 @@ it.each(
             ).toBe("Failure");
             const childId = newWorktreeId();
             const creation = repo.createWorktree(
-              world.project.id,
+              repositoryOf(world.project),
               { id: childId, directory: childId, branch: `mend/wt/${childId}` },
               start === "target"
                 ? {
@@ -117,7 +118,7 @@ it.each(
               expect((yield* Effect.result(creation))._tag).toBe("Failure");
               expect(
                 yield* refs.get(
-                  world.project.id,
+                  repositoryOf(world.project).id,
                   start === "target" ? "refs/heads/feature/child" : `refs/heads/mend/wt/${childId}`,
                 ),
               ).toBeNull();

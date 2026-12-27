@@ -19,6 +19,11 @@ Inherit. The organization's `Defaults · <organization>` panel holds only `Where
 - `settings-remove` removes the project from listed projects while retaining its files and history.
 - `settings-repositories` lists the project's Git repositories, adds one from a URL or from another
   project's store, edits one, and removes one (refused over live sessions and unlanded changes).
+- `settings-sessions-across` is what several repositories do to a session: a checkout of each in
+  `/workspace/repo/<repository>`, on one branch name, with the agent in the folder around them; the
+  composer's `Start from` and its line under the task; a repository added later joining at the next
+  session; each repository's own Services. Recipes `sessions-across-repositories.json` (CLI) and
+  `sessions-across-repositories` (web).
 - `settings-retention` restores a removed project or purges it with name confirmation.
 - `settings-own-automation` lets each person turn their own switches `On` or `Off` (Settings →
   Sessions, Review, Landing); `GET /api/me/automation` answers `{ own, effective }`, the same plain

@@ -1,5 +1,10 @@
 import { Banner } from "@mend/ui/components/banner";
-import { ComposerCard, PromptInput, PromptInputModel } from "@mend/ui/components/prompt-input";
+import {
+  ComposerCard,
+  PromptInput,
+  PromptInputBreak,
+  PromptInputModel,
+} from "@mend/ui/components/prompt-input";
 import { Button, buttonVariants } from "@mend/ui/components/ui/button";
 import {
   DropdownMenu,
@@ -31,6 +36,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   GitBranchIcon,
+  GitPullRequestArrowIcon,
   KeyRoundIcon,
   LaptopIcon,
   XIcon,
@@ -51,6 +57,8 @@ import {
   AgentSheetBody,
   agentPickWords,
   ProjectChoices,
+  StartChoices,
+  StartsFrom,
   WorktreeChoices,
 } from "./pickers.tsx";
 import { type Clone, COMPOSER_AGENTS, type Composer, useComposer } from "./use-composer.ts";
@@ -313,9 +321,28 @@ export const sendBlocked = (composer: Composer): boolean =>
 function DesktopComposer({ composer }: { readonly composer: Composer }) {
   const { project, clone } = composer;
   const place = placeOf(composer);
-  const [open, setOpen] = useState<"project" | "worktree" | "compute" | null>(null);
-  const toggle = (picker: "project" | "worktree" | "compute") => (next: boolean) =>
+  const { repositories } = composer;
+  const [open, setOpen] = useState<"project" | "worktree" | "start" | "compute" | null>(null);
+  const toggle = (picker: "project" | "worktree" | "start" | "compute") => (next: boolean) =>
     setOpen(next ? picker : null);
+  // Beside the project with one repository; under where the session works with several.
+  const agentPick = (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <PromptInputModel
+            aria-label={`Agent and model: ${agentPickWords(composer)}`}
+            className={cn(noLogins(composer) && "text-muted-foreground")}
+          >
+            <span className="truncate">{agentPickWords(composer)}</span>
+          </PromptInputModel>
+        }
+      />
+      <DropdownMenuContent width="lg" className="max-h-[min(var(--available-height),32rem)]">
+        <AgentMenuItems composer={composer} />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
   return (
     <div className="flex min-h-0 flex-1 flex-col max-lg:hidden">
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border pr-5 pl-3">
@@ -352,14 +379,33 @@ function DesktopComposer({ composer }: { readonly composer: Composer }) {
                 onSubmit={composer.start}
                 blocked={sendBlocked(composer)}
                 submitLabel={composer.starting ? "Starting…" : "Start session"}
+                {...(repositories === null || composer.target._tag === "existing"
+                  ? {}
+                  : {
+                      note: (
+                        <StartsFrom
+                          repositories={repositories}
+                          start={composer.target.start ?? null}
+                        />
+                      ),
+                    })}
+                twoRows={repositories !== null}
                 model={
-                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
+                  <div
+                    className={
+                      repositories === null
+                        ? "flex min-w-0 flex-1 flex-wrap items-center gap-0.5"
+                        : "contents"
+                    }
+                  >
                     <Popover open={open === "project"} onOpenChange={toggle("project")}>
                       <PopoverTrigger
                         render={
-                          <PromptInputModel aria-label={`Project: ${place.name}`}>
+                          <PromptInputModel
+                            aria-label={`Project: ${projectWords(composer, place.name)}`}
+                          >
                             <FolderGit2Icon aria-hidden className="size-4 text-muted-foreground" />
-                            <span className="truncate">{place.name}</span>
+                            <span className="truncate">{projectWords(composer, place.name)}</span>
                           </PromptInputModel>
                         }
                       />
@@ -376,24 +422,7 @@ function DesktopComposer({ composer }: { readonly composer: Composer }) {
                         />
                       </PopoverContent>
                     </Popover>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger
-                        render={
-                          <PromptInputModel
-                            aria-label={`Agent and model: ${agentPickWords(composer)}`}
-                            className={cn(noLogins(composer) && "text-muted-foreground")}
-                          >
-                            <span className="truncate">{agentPickWords(composer)}</span>
-                          </PromptInputModel>
-                        }
-                      />
-                      <DropdownMenuContent
-                        width="lg"
-                        className="max-h-[min(var(--available-height),32rem)]"
-                      >
-                        <AgentMenuItems composer={composer} />
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                    {repositories === null ? agentPick : null}
                     {project === undefined ? (
                       // A project still cloning has no worktrees yet: the session gets a new one.
                       <PromptInputModel aria-label="Worktree: New worktree" disabled>
@@ -410,10 +439,15 @@ function DesktopComposer({ composer }: { readonly composer: Composer }) {
                             </PromptInputModel>
                           }
                         />
-                        <PopoverContent align="start" className="w-90 gap-0 px-0 py-1">
+                        <PopoverContent
+                          align="start"
+                          side="bottom"
+                          className="w-90 gap-0 px-0 py-1"
+                        >
                           <WorktreeChoices
                             project={project}
                             target={composer.target}
+                            repositories={repositories}
                             size="default"
                             now={new Date()}
                             onPick={(target) => {
@@ -423,6 +457,47 @@ function DesktopComposer({ composer }: { readonly composer: Composer }) {
                           />
                         </PopoverContent>
                       </Popover>
+                    )}
+                    {repositories === null || composer.target._tag === "existing" ? null : (
+                      <Popover open={open === "start"} onOpenChange={toggle("start")}>
+                        <PopoverTrigger
+                          render={
+                            <PromptInputModel aria-label={`Start from: ${startWords(composer)}`}>
+                              <GitPullRequestArrowIcon
+                                aria-hidden
+                                className="size-4 text-muted-foreground"
+                              />
+                              <span className="truncate">
+                                Start from{" "}
+                                {composer.target.start === undefined ? (
+                                  "default branches"
+                                ) : (
+                                  <span className="font-mono text-xs font-normal">
+                                    {composer.target.start}
+                                  </span>
+                                )}
+                              </span>
+                            </PromptInputModel>
+                          }
+                        />
+                        <PopoverContent align="start" side="bottom" className="w-80 p-0">
+                          <StartChoices
+                            repositories={repositories}
+                            start={composer.target.start ?? null}
+                            size="default"
+                            onPick={(start) => {
+                              composer.pickTarget(newTarget(start));
+                              setOpen(null);
+                            }}
+                          />
+                        </PopoverContent>
+                      </Popover>
+                    )}
+                    {repositories === null ? null : (
+                      <>
+                        <PromptInputBreak />
+                        {agentPick}
+                      </>
                     )}
                     {!composer.showComputePicker ? null : (
                       <Popover open={open === "compute"} onOpenChange={toggle("compute")}>
@@ -481,6 +556,19 @@ function DesktopComposer({ composer }: { readonly composer: Composer }) {
     </div>
   );
 }
+
+/** "checkout · 3 repositories", or the project's name alone when it has one. */
+const projectWords = (composer: Composer, name: string): string =>
+  composer.repositories === null ? name : `${name} · ${composer.repositories.length} repositories`;
+
+const newTarget = (start: string | null): Composer["target"] =>
+  start === null ? { _tag: "new" } : { _tag: "new", start };
+
+/** The branch a new worktree starts from, or that each repository starts at its own. */
+const startWords = (composer: Composer): string =>
+  composer.target._tag === "new" && composer.target.start !== undefined
+    ? composer.target.start
+    : "default branches";
 
 /** "New worktree", or the picked worktree's branch. */
 function worktreeWords(composer: Composer): string {
@@ -555,9 +643,11 @@ function PhoneSheet({
 }
 
 function PhoneComposer({ composer }: { readonly composer: Composer }) {
-  const { project } = composer;
+  const { project, repositories } = composer;
   const place = placeOf(composer);
-  const [open, setOpen] = useState<"project" | "agent" | "worktree" | "compute" | null>(null);
+  const [open, setOpen] = useState<"project" | "agent" | "worktree" | "start" | "compute" | null>(
+    null,
+  );
   const close = (next: boolean) => {
     if (!next) setOpen(null);
   };
@@ -619,7 +709,7 @@ function PhoneComposer({ composer }: { readonly composer: Composer }) {
             <PhoneRow
               icon={<FolderGit2Icon aria-hidden />}
               label="Project"
-              value={place.name}
+              value={projectWords(composer, place.name)}
               {...(composer.onClone && composer.clone !== null
                 ? {
                     meta:
@@ -643,13 +733,26 @@ function PhoneComposer({ composer }: { readonly composer: Composer }) {
               value={
                 composer.target._tag === "existing"
                   ? composer.target.branch
-                  : place.defaultBranch === null
+                  : place.defaultBranch === null || repositories !== null
                     ? "New worktree"
                     : `New worktree from ${place.defaultBranch}`
               }
               disabled={project === undefined}
               onOpen={() => setOpen("worktree")}
             />
+            {repositories === null || composer.target._tag === "existing" ? null : (
+              <>
+                <PhoneRow
+                  icon={<GitPullRequestArrowIcon aria-hidden />}
+                  label="Start from"
+                  value={startWords(composer)}
+                  onOpen={() => setOpen("start")}
+                />
+                <div className="border-t border-border px-4 py-3 text-sm text-muted-foreground">
+                  <StartsFrom repositories={repositories} start={composer.target.start ?? null} />
+                </div>
+              </>
+            )}
             {!composer.showComputePicker ? null : (
               <PhoneRow
                 icon={<LaptopIcon aria-hidden />}
@@ -699,7 +802,9 @@ function PhoneComposer({ composer }: { readonly composer: Composer }) {
             title="Worktree"
             description={
               composer.target._tag === "new"
-                ? "Mend makes a new branch for this session."
+                ? repositories === null
+                  ? "Mend makes a new branch for this session."
+                  : "Mend makes a new branch for this session in each repository."
                 : "The session starts in this worktree, beside any sessions already there."
             }
           >
@@ -707,6 +812,7 @@ function PhoneComposer({ composer }: { readonly composer: Composer }) {
               <WorktreeChoices
                 project={project}
                 target={composer.target}
+                repositories={repositories}
                 size="touch"
                 now={new Date()}
                 onPick={(target) => {
@@ -714,6 +820,21 @@ function PhoneComposer({ composer }: { readonly composer: Composer }) {
                   setOpen(null);
                 }}
               />
+            )}
+          </PhoneSheet>
+          <PhoneSheet open={open === "start"} onOpenChange={close} title="Start from">
+            {repositories === null || composer.target._tag === "existing" ? null : (
+              <div className="px-4">
+                <StartChoices
+                  repositories={repositories}
+                  start={composer.target.start ?? null}
+                  size="touch"
+                  onPick={(start) => {
+                    composer.pickTarget(newTarget(start));
+                    setOpen(null);
+                  }}
+                />
+              </div>
             )}
           </PhoneSheet>
           <PhoneSheet

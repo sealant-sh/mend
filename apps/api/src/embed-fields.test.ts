@@ -403,6 +403,7 @@ const FIELDS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "removalRequestedAt",
     "requestedPlacement",
     "resourceStatusLines",
+    "rootWorktreeId",
     "sealantRunId",
     "sealantSessionId",
     "sealantWorkspaceId",

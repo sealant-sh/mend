@@ -1,0 +1,130 @@
+[
+  {
+    "name": "01-adopt",
+    "run": ["mend", "adopt", "https://github.com/octocat/Hello-World", "--name", "across"]
+  },
+  {
+    "name": "02-one-repository",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "across",
+      "--name",
+      "across-early",
+      "--",
+      "sh",
+      "-c",
+      "echo at $(git rev-parse --show-toplevel); echo early > early.txt"
+    ]
+  },
+  {
+    "name": "03-add",
+    "run": [
+      "mend",
+      "project",
+      "repo",
+      "add",
+      "https://github.com/octocat/Spoon-Knife",
+      "--project",
+      "across"
+    ]
+  },
+  {
+    "name": "04-both",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "across",
+      "--name",
+      "across-both",
+      "--",
+      "sh",
+      "-c",
+      "pwd; ls; cat AGENTS.md; echo CLAUDE.md links to $(readlink CLAUDE.md); git status 2>&1 | head -1\nfor r in hello-world spoon-knife; do echo $r on $(git -C $r branch --show-current) at $(git -C $r log -1 --format=%h); done\necho hello > hello-world/said.txt; echo spoon > spoon-knife/said.txt; echo beside > beside.txt\ncd spoon-knife; git add said.txt; git -c user.name=verify -c user.email=verify@example.test commit -qm 'say spoon'\nprintf '%s' 'require(\"http\").createServer((q, s) => s.end(process.cwd())).listen(4321)' > serve.js\nmkdir -p .mend; printf '[service.site]\\ncommand = \"node serve.js\"\\nport = 4321\\n' > .mend/mend.toml; git status --short"
+    ]
+  },
+  {
+    "name": "05-kept",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "across",
+      "--worktree",
+      "across-both",
+      "--",
+      "sh",
+      "-c",
+      "cat hello-world/said.txt spoon-knife/said.txt beside.txt; git -C spoon-knife log -1 --format=%s; git -C hello-world status --short; git -C spoon-knife status --short"
+    ]
+  },
+  {
+    "name": "06-service",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "across",
+      "--worktree",
+      "across-both",
+      "--",
+      "sh",
+      "-c",
+      "mend service; mend service spoon-knife/site --wait; node -e 'fetch(\"http://127.0.0.1:4321\").then((r) => r.text()).then((t) => console.log(\"answers from\", t))'; mend service stop spoon-knife/site"
+    ]
+  },
+  {
+    "name": "07-joined",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "across",
+      "--worktree",
+      "across-early",
+      "--",
+      "sh",
+      "-c",
+      "ls; cat hello-world/early.txt; git -C spoon-knife branch --show-current"
+    ]
+  },
+  {
+    "name": "08-start-from",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "across",
+      "--name",
+      "across-from",
+      "--base",
+      "test",
+      "--",
+      "sh",
+      "-c",
+      "for r in hello-world spoon-knife; do echo $r on $(git -C $r branch --show-current) at $(git -C $r log -1 --format='%h %s'); done"
+    ]
+  },
+  {
+    "name": "09-remove-refused",
+    "run": [
+      "sh",
+      "-c",
+      "for i in $(seq 1 40); do out=$(mend worktrees rm across-both --project across 2>&1); code=$?; case \"$out\" in *\"not ended\"*|*\"is live\"*|*saving*) sleep 3 ;; *) break ;; esac; done; echo \"$out\"; exit $code"
+    ]
+  },
+  {
+    "name": "10-remove-forced",
+    "run": ["mend", "worktrees", "rm", "across-both", "--project", "across", "--force"]
+  },
+  {
+    "name": "11-codex-login",
+    "run": [
+      "sh",
+      "-c",
+      "printf %s '{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"id_token\":\"mendVerifyFake-codex-id-token-000000000000\",\"access_token\":\"mendVerifyFake-codex-access-token-000000000000\",\"refresh_token\":\"mendVerifyFake-codex-refresh-token-000000000000\",\"account_id\":\"mend-verify-fake-account\"},\"last_refresh\":\"2026-01-01T00:00:00Z\"}' | mend connect codex --from-stdin"
+    ]
+  }
+]

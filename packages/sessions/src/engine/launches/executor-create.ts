@@ -65,7 +65,7 @@ import {
   type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
-import { isLiveProcess } from "@mend/domain/workbench";
+import { isLiveProcess, sessionRootOf } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
   asSealantUser,
@@ -273,7 +273,7 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
             workspaceFound = fence.workspaceId;
           } else if (fence.kind === "cancelled") {
             yield* sessionExecutors.clearExecutorCreate(sessionId, key);
-            const lease = yield* capture.chains.leaseOf(session.worktreeId);
+            const lease = yield* capture.chains.leaseOf(sessionRootOf(session));
             // A lease bound to this very key is this create's, and the fence says nothing was
             // or will be made under it: released whatever the previous executor reads. The row's
             // own executor's lease (or an unbound one) only once that executor's end is read;
@@ -297,7 +297,7 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
               if (ofTheRowsExecutor && session.sealantWorkspaceId !== null) {
                 yield* owedBeforeRelease(session.sealantWorkspaceId);
               }
-              yield* capture.chains.release(session.worktreeId, lease.epoch);
+              yield* capture.chains.release(sessionRootOf(session), lease.epoch);
             }
             yield* Effect.logInfo(
               releasable

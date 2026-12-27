@@ -15,6 +15,7 @@ import type {
   SessionCaptureDrainsRepo,
   SessionLifecycleRepo,
   SessionsRepo,
+  WorktreesRepo,
 } from "@mend/db";
 import {
   SessionListsRepo,
@@ -36,6 +37,7 @@ import {
   type SessionProcess,
   captureBehindReason,
   CAPTURE_HEALTH_UNREPORTED,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -296,7 +298,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
         );
         if (!(yield* caughtUp)) return null;
       }
-      const head = (yield* capture.chains.headOf(session.worktreeId))?.head ?? null;
+      const head = (yield* capture.chains.headOf(sessionRootOf(session)))?.head ?? null;
       if (head === null) return [];
       const manifest = yield* capture.blobs
         .get(head.manifestKey)
@@ -362,7 +364,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
       if (shape.liveTranscript === null && shape.stateFile === undefined) return null;
       const head =
         captureId === null
-          ? ((yield* capture.chains.headOf(session.worktreeId))?.head ?? null)
+          ? ((yield* capture.chains.headOf(sessionRootOf(session)))?.head ?? null)
           : yield* capture.chains.captureById(captureId);
       if (head === null) {
         return yield* new HarnessStateIOError({
@@ -488,6 +490,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
   static readonly layer: Layer.Layer<
     CapturedHomes,
     never,
+    | WorktreesRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

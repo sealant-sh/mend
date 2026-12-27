@@ -3,8 +3,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   addPackages,
-  customCommandLine,
-  customCommandValue,
   customUnavailable,
   draftOf,
   draftProblem,
@@ -114,36 +112,9 @@ describe("what the runtime can run", () => {
 });
 
 describe("Dependencies", () => {
-  const detection = {
-    ref: "origin/main",
-    read: true,
-    command: "pnpm install --frozen-lockfile",
-    from: "pnpm-lock.yaml",
-  };
-
-  it("says what Mend found on the default branch, or the custom command", () => {
-    expect(customCommandLine(null, detection)).toBe(
-      "Mend found pnpm install --frozen-lockfile from pnpm-lock.yaml on main and runs it. Type a command to replace it.",
-    );
-    expect(customCommandLine("make deps", detection)).toBe(
-      "Mend runs this instead of the command it found from the lockfile.",
-    );
-    expect(customCommandLine(null, { ...detection, command: null, from: null })).toMatch(
-      /^Mend found no lockfile it knows on main/,
-    );
-    expect(customCommandLine(null, { ...detection, read: false })).toMatch(
-      /^Mend couldn't read main/,
-    );
-  });
-
-  it("sends a blank field as no custom command", () => {
-    expect(customCommandValue("  ")).toBeNull();
-    expect(customCommandValue(" make deps ")).toBe("make deps");
-  });
-
-  it("says when install is off, and that the custom command is kept", () => {
-    expect(installSwitchLine(false, "make deps")).toMatch(/keeps your custom command/);
-    expect(installSwitchLine(false, null)).not.toMatch(/custom command/);
+  it("says what the switch does to every repository's install", () => {
+    expect(installSwitchLine(true)).toMatch(/each repository's install command/);
+    expect(installSwitchLine(false)).toMatch(/keeps the install commands you set/);
   });
 });
 

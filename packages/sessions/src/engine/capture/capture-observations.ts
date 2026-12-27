@@ -5,6 +5,8 @@ import type {
   SessionExecutorsRepo,
   SessionLifecycleRepo,
   SessionListsRepo,
+  ProjectRepositories,
+  WorktreesRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -24,6 +26,7 @@ import {
   captureSnapDetailOf,
   captureIncompleteReasonOf,
   captureUnsavedWordsOf,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -189,7 +192,12 @@ export class CaptureObservations extends Context.Service<
         return null;
       }
       const report = outcome.success.value;
-      const reading = sealRefusedOver(session.worktreeId, readCaptureReport(report), kind);
+      const reading = sealRefusedOver(
+        sessionRootOf(session),
+        readCaptureReport(report),
+        kind,
+        report.roots,
+      );
       // Published before anything else is done with it: a log is never what decides whether a
       // received answer becomes the executor's evidence.
       yield* recordReading(session, workspace.id, reading, kind, fence);
@@ -286,7 +294,7 @@ export class CaptureObservations extends Context.Service<
       fence: EvidenceFence,
     ) {
       if (capture === null) return;
-      const head = yield* capture.chains.headOf(session.worktreeId);
+      const head = yield* capture.chains.headOf(sessionRootOf(session));
       const observedAt = new Date(clock.currentTimeMillisUnsafe());
       const failing = captureSnapFailing(reading)
         ? {
@@ -358,7 +366,7 @@ export class CaptureObservations extends Context.Service<
                   incompleteReason === null
                     ? null
                     : (captureSnapDetailOf(reading) ??
-                      sealUnfinishedDetail(session.worktreeId, reading)),
+                      sealUnfinishedDetail(sessionRootOf(session), reading)),
               }),
         },
         position,
@@ -518,7 +526,7 @@ export class CaptureObservations extends Context.Service<
         }
         if (
           claimEpoch !== null &&
-          answer.worktreeId === session.worktreeId &&
+          answer.worktreeId === sessionRootOf(session) &&
           answer.reading.epoch === claimEpoch
         ) {
           return "session" as const;
@@ -554,6 +562,8 @@ export class CaptureObservations extends Context.Service<
   static readonly layer: Layer.Layer<
     CaptureObservations,
     never,
+    | WorktreesRepo
+    | ProjectRepositories
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

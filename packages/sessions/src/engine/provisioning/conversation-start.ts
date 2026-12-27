@@ -1,4 +1,5 @@
 import { rewriteNativeConversation } from "@mend/agent-protocol";
+import type { WorktreesRepo } from "@mend/db";
 import {
   SessionListsRepo,
   SharedConversationsRepo,
@@ -668,6 +669,7 @@ export class ConversationStarts extends Context.Service<
   static readonly layer: Layer.Layer<
     ConversationStarts,
     never,
+    | WorktreesRepo
     | SessionLaunchRecordsRepo
     | SealantPlatformServices
     | ImportedConversationsRepo

@@ -1,4 +1,4 @@
-import { SessionLaunchRecordsRepo } from "@mend/db";
+import { SessionLaunchRecordsRepo, WorktreesRepo } from "@mend/db";
 import { SealantWorkspaceId } from "@mend/domain";
 import {
   type HarnessLayout,
@@ -9,12 +9,15 @@ import {
   type WorkspaceRef,
   type SealantPlatformServices,
   SealantWorkspaces,
+  SealantProcesses,
 } from "@mend/sealant";
 import { Effect, Context, Layer, type Scope } from "effect";
 
 import { processUserOf } from "../../harness-layout.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
 import { personPlacesOf } from "../../person-deliveries.ts";
+import { placedCheckouts } from "../../placed-checkouts.ts";
+import { worktreeNote, worktreeNoteExec } from "../../worktree-note.ts";
 import { standbyLaunchIdOf } from "../capture.ts";
 import { CaptureLaunchSetup } from "../capture/launch-setup.ts";
 import { ProcessWatch } from "../drains/process-watch.ts";
@@ -96,6 +99,7 @@ export class FreshWorkspaceSetups extends Context.Service<
   static readonly make: Effect.Effect<
     FreshWorkspaceSetupsShape,
     never,
+    | WorktreesRepo
     | Scope.Scope
     | SealantPlatformServices
     | SessionLaunchRecordsRepo
@@ -122,6 +126,8 @@ export class FreshWorkspaceSetups extends Context.Service<
     const sealantWorkspaces = yield* SealantWorkspaces;
     const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const { capture } = yield* SessionPrincipals;
+    const worktrees = yield* WorktreesRepo;
+    const sealantProcesses = yield* SealantProcesses;
     const { noteLaunchWords, resourceEnvOf, remoteSshResetLine } = yield* SessionWords;
     const { installDependenciesIfNeeded } = yield* CaptureLaunchSetup;
     const { layoutSteps } = yield* ExecutorLayouts;
@@ -414,6 +420,29 @@ export class FreshWorkspaceSetups extends Context.Service<
             })
           : null;
 
+      // The project's own context, in the folder its repositories sit in. As the launcher where
+      // they have a user of their own, so their agent can add to the file.
+      if (session.rootWorktreeId !== null) {
+        yield* placedCheckouts(worktrees, session.worktreeId).pipe(
+          Effect.flatMap((checkouts) =>
+            sealantProcesses.exec(
+              workspace.id,
+              worktreeNoteExec(worktreeNote(project.name, checkouts)),
+              startAs === null ? undefined : { user: startAs.user },
+            ),
+          ),
+          Effect.flatMap((written) =>
+            written.exitCode === 0
+              ? Effect.void
+              : Effect.logWarning("session engine: the worktree note was not written").pipe(
+                  Effect.annotateLogs({ sessionId, stderr: written.stderr.trim().slice(-400) }),
+                ),
+          ),
+          timeLaunchStep(sessionId, "worktree-note"),
+          warnOnFailure("session engine: the worktree note was not written", sessionId, undefined),
+        );
+      }
+
       // Capture mode: the dependency tree for THIS executor's platform, before the harness.
       // Said on the session line once the launch starts, like `setupSkippedFrom`.
       let dependencyInstallSkipped: string | null = null;
@@ -460,6 +489,7 @@ export class FreshWorkspaceSetups extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     FreshWorkspaceSetups,
     never,
+    | WorktreesRepo
     | SealantPlatformServices
     | SessionLaunchRecordsRepo
     | SessionPrincipals

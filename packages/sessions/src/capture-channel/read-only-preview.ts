@@ -12,6 +12,7 @@ import {
   readerFormatOf,
 } from "./manifest-format.ts";
 import { refuseOtherLaunch } from "./plan-get.ts";
+import { requireRepositoriesRead, withRepositories } from "./plan-repositories.ts";
 import { LEASE_EXPIRES_IN_SECS, PRESIGN_TTL_SECONDS } from "./policy.ts";
 import type { ReadOnlyPreviewScope } from "./scopes.ts";
 import type { ChannelDeps } from "./session-context.ts";
@@ -43,6 +44,8 @@ const readOnlyRefused = <A>(): Effect.Effect<A, CaptureRouteError> =>
 export const makeReadOnlyPreviewApi = (
   channel: ChannelDeps,
   scope: ReadOnlyPreviewScope,
+  /** Planned beside a root, whose own plan carries what travels once per workspace. */
+  besideRoot = false,
 ): SessionCaptureApi => {
   const {
     chains,
@@ -79,7 +82,7 @@ export const makeReadOnlyPreviewApi = (
       ),
     );
 
-  const planGet = Effect.fnUntraced(function* (input: PlanGetRequest) {
+  const planOwn = Effect.fnUntraced(function* (input: PlanGetRequest) {
     if (
       input.worktree_id !== undefined &&
       input.worktree_id !== null &&
@@ -98,8 +101,10 @@ export const makeReadOnlyPreviewApi = (
     // Strictly read-only: read `headOf` without checking or claiming `worktree_leases`.
     const chain = yield* chains.headOf(scope.worktreeId);
     const head = chain?.head ?? null;
-    const beside = yield* sources.forProject(scope.projectId, scope.worktreeId, scope.epoch);
-    const origin = yield* remotes.forProject(scope.projectId);
+    const beside = besideRoot
+      ? []
+      : yield* sources.forProject(scope.projectId, scope.worktreeId, scope.epoch);
+    const origin = scope.checkouts === undefined ? yield* remotes.ofWorktree(scope.worktreeId) : [];
     const manifestFormat = answeredFormat(policy.manifestFormat, reads);
 
     if (head === null) {
@@ -160,6 +165,22 @@ export const makeReadOnlyPreviewApi = (
     } satisfies PlanGetResponse;
   });
 
+  const { checkouts, onPlanned: _observer, ...own } = scope;
+  const planGet: SessionCaptureApi["planGet"] =
+    checkouts === undefined
+      ? planOwn
+      : Effect.fnUntraced(function* (input: PlanGetRequest) {
+          yield* requireRepositoriesRead(input);
+          const root = yield* planOwn(input);
+          const { worktree_id: _root, ...asked } = input;
+          return yield* withRepositories(root, checkouts, (checkout) =>
+            makeReadOnlyPreviewApi(
+              channel,
+              { ...own, worktreeId: checkout.worktreeId },
+              true,
+            ).planGet(asked),
+          );
+        });
   return {
     planGet,
     uploadUrls: () => readOnlyRefused(),

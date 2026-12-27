@@ -126,6 +126,7 @@ import {
   ComputePlacementRepo,
   type ProjectRepositories,
 } from "@mend/db";
+import type { LaterRepositories, MemoryPlace } from "@mend/db/testing";
 import {
   AuditEventId,
   type DotfilesRepository,
@@ -569,6 +570,8 @@ export const createTenancyApi = async (
       readonly organizationSettings?: Layer.PartialEffectful<OrganizationSettingsRepo["Service"]>;
       readonly settings?: Layer.PartialEffectful<SettingsRepo["Service"]>;
       readonly projectRepositories?: Partial<ProjectRepositories["Service"]>;
+      readonly laterRepositories?: LaterRepositories;
+      readonly worktreePlaces?: Map<string, MemoryPlace>;
       readonly pullRequests?: Layer.PartialEffectful<ProjectPullRequests["Service"]>;
       readonly history?: Layer.PartialEffectful<SessionHistoryRepo["Service"]>;
       readonly rollbacks?: Layer.PartialEffectful<SessionRollbacksRepo["Service"]>;
@@ -716,6 +719,12 @@ export const createTenancyApi = async (
       ...(options.implement?.projectRepositories === undefined
         ? {}
         : { projectRepositories: options.implement.projectRepositories }),
+      ...(options.implement?.laterRepositories === undefined
+        ? {}
+        : { laterRepositories: options.implement.laterRepositories }),
+      ...(options.implement?.worktreePlaces === undefined
+        ? {}
+        : { worktreePlaces: options.implement.worktreePlaces }),
       ...(options.implement?.projectSettings === undefined
         ? {}
         : { projectSettings: options.implement.projectSettings }),

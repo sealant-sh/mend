@@ -15,6 +15,12 @@ import { Schema } from "effect";
  * is on disk either way).
  */
 export interface HotFingerprintInputs {
+  /**
+   * The project's repositories, when it has several: a standby lays each out from its first boot,
+   * so it serves only a worktree of exactly those. Omitted with one, so its standbys hash as they
+   * did.
+   */
+  readonly repositories?: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   /** Standbys must match the worktree's runtime choice; null or omitted keeps sealant selection. */
   readonly runtime?: "docker" | "host-vm" | "boat" | null;
   /**
@@ -125,6 +131,9 @@ export const hotFingerprint = (
   standby: { readonly layout: "shared" } | { readonly layout: "person"; readonly imageKey: string },
 ): string => {
   const canonical = {
+    ...(inputs.repositories === undefined
+      ? {}
+      : { repositories: byName(inputs.repositories).map(({ id, name }) => ({ id, name })) }),
     ...(inputs.runtime == null ? {} : { runtime: inputs.runtime }),
     ...(inputs.boatAccountId == null ? {} : { boatAccountId: inputs.boatAccountId }),
     // Absent under Standard and without Brokered secrets, so a standby made before Access
@@ -208,6 +217,18 @@ export const hotFingerprint = (
 
 /** The placeholder name a standby's base plan is answered under, until its replan. */
 export const standbyWorktreeAlias = (hotWorkspaceId: string): string => `standby-${hotWorkspaceId}`;
+
+/**
+ * The placeholder one repository of a standby is planned under, for a project with several. It is
+ * part of bucket keys, which take a `.` and few other separators; a standby's id holds none.
+ */
+export const standbyCheckoutAlias = (hotWorkspaceId: string, repositoryId: string): string =>
+  `${standbyWorktreeAlias(hotWorkspaceId)}.${repositoryId}`;
+
+/** Whether a request named a standby's own placeholder, or one of its repositories'. */
+export const isStandbyAliasOf = (hotWorkspaceId: string, named: string): boolean =>
+  named === standbyWorktreeAlias(hotWorkspaceId) ||
+  named.startsWith(`${standbyWorktreeAlias(hotWorkspaceId)}.`);
 
 /** A standby's synthetic epoch: its creation time in ms; replaced by the claim's at replan. */
 export const standbyEpochOf = (createdAt: Date): number => createdAt.getTime();

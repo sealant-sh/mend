@@ -463,14 +463,22 @@ const makeMemory: Effect.Effect<
     projectSessions: () => Effect.map(read, (current) => [...current.sessions.values()]),
     handoffTerms: () =>
       Effect.succeed(new HandoffTerms({ bundleBytes: 64 * 1024 * 1024, fileBytes: 1024 * 1024 })),
-    handOff: (projectId, harness, bundle, hold = true) =>
+    handOff: ({ id: projectId, repositoryId }, harness, bundle, hold = true) =>
       Effect.gen(function* () {
         yield* signedIn;
         yield* update((current) => void (current.handoffsEntered += 1));
         const gate = (yield* read).handoffGate;
         if (gate !== null) yield* Deferred.await(gate);
         const snapshot = snapshotOf(bundle);
-        yield* record({ _tag: "handOff", projectId, harness, hold, snapshot, bundle });
+        yield* record({
+          _tag: "handOff",
+          projectId,
+          ...(repositoryId === undefined ? {} : { repositoryId }),
+          harness,
+          hold,
+          snapshot,
+          bundle,
+        });
         const fault = (yield* read).handoffFaults.shift();
         if (fault !== undefined && fault !== "lost") return yield* fault;
         const made = yield* answerHandoff(harness, snapshot);

@@ -4,7 +4,7 @@ import * as path from "node:path";
 
 import { GIT_BUNDLE_CONTENT_TYPE } from "@mend/api-contracts";
 import type { StoreRef } from "@mend/db";
-import { ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
+import { ProjectId, ProjectRepositoryId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import {
   HandoffCutAt,
   HandoffMachine,
@@ -13,6 +13,7 @@ import {
   Session,
   Worktree,
   type WorktreeHandoff,
+  ProjectRepository,
 } from "@mend/domain/workbench";
 import { SealantPlatformError } from "@mend/sealant";
 import { HandoffReplayedError, WorktreeNameTakenError } from "@mend/sessions";
@@ -61,6 +62,10 @@ interface Seen {
     harness: string;
     owner: string | null;
   }>;
+  /** The repository each handoff was of. */
+  readonly repositories: Array<string>;
+  /** The store and default branch each bundle was admitted against. */
+  readonly admissions: Array<string>;
   readonly sessionsIn: Array<string>;
   readonly holds: Array<string>;
   readonly audits: Array<string>;
@@ -76,6 +81,22 @@ interface Seen {
   readonly holdGates: Array<Deferred.Deferred<void>>;
   holdFails: boolean;
 }
+
+/** The shared project's second repository. */
+const WEB = new ProjectRepository({
+  id: ProjectRepositoryId.make("repository-web"),
+  projectId: sharedA.project,
+  name: "web",
+  originUrl: "https://gitlab.com/acme/web",
+  storePath: "/store/shared-a/web/repo.git",
+  defaultBranch: "trunk",
+  adoptedSha: null,
+  gitAuthMode: "mend-key",
+  installCommand: null,
+  position: 1,
+  createdAt: NOW,
+  updatedAt: NOW,
+});
 
 const unlaunched = (id: SessionId, worktreeId: WorktreeId, owner: string): Session =>
   new Session({
@@ -108,6 +129,7 @@ const worldWith = async (
         harness: input.harness,
         owner: input.ownerUserId,
       });
+      if (input.start.kind === "handoff") seen.repositories.push(String(input.start.repositoryId));
       const gate = seen.provisionGates.shift();
       if (gate !== undefined) yield* Deferred.await(gate);
       if (input.start.kind !== "handoff")
@@ -165,14 +187,17 @@ const worldWith = async (
       return gate === undefined ? Effect.void : Deferred.await(gate);
     }),
     implement: {
+      laterRepositories: new Map([[sharedA.project, [WEB]]]),
       store: {
         freshenBase: (_storePath, baseRef) =>
           Effect.sync(() => {
             seen.freshens.push(baseRef);
             return skippedFreshen("no credential in this test");
           }),
-        admitHandoff: (_storePath, defaultBranch, bytes, options) =>
-          realStore.admitHandoff(world.storePath, defaultBranch, bytes, options),
+        admitHandoff: (storePath, defaultBranch, bytes, options) => {
+          seen.admissions.push(`${storePath} ${defaultBranch}`);
+          return realStore.admitHandoff(world.storePath, defaultBranch, bytes, options);
+        },
       },
       storeRefs: { list: () => Effect.succeed(seen.refs) },
       engine: {
@@ -249,6 +274,8 @@ const worldWith = async (
 
 const freshSeen = (): Seen => ({
   provisions: [],
+  repositories: [],
+  admissions: [],
   sessionsIn: [],
   holds: [],
   audits: [],
@@ -279,7 +306,7 @@ const post = (
   );
 
 const branchRef = (name: string, sha: string): StoreRef => ({
-  projectId: sharedA.project,
+  repositoryId: ProjectRepositoryId.make(sharedA.project),
   name: `refs/heads/mend/${name}`,
   sha: Sha.make(sha),
   version: 1,
@@ -540,6 +567,28 @@ describe("POST /projects/:id/handoffs", () => {
       owner: "alice",
     });
     expect(seen.holds).toEqual(["session-handoff-1"]);
+  });
+
+  it("hands off into the repository named, from its own default branch", async () => {
+    const seen = freshSeen();
+    api = await worldWith({}, seen);
+    // The checkout's `main` is the branch this repository calls trunk.
+    sh(world.storePath, ["branch", "trunk", "main"]);
+    const bundle = buildHandoffBundle(world.checkout, { machine: "dana-mbp" });
+    const named = `harness=claude&hold=false&repository=${WEB.id}`;
+    const response = await post(api, "alice", bundle.bytes, named);
+    expect(response.status).toBe(200);
+    expect(seen.repositories).toEqual([WEB.id]);
+    expect(seen.admissions).toEqual([`${WEB.storePath} trunk`]);
+
+    const unknown = await post(
+      api,
+      "alice",
+      bundle.bytes,
+      "harness=claude&hold=false&repository=repository-other",
+    );
+    expect(unknown.status).toBe(404);
+    expect(seen.provisions).toHaveLength(1);
   });
 
   it("names no earlier handoff when the taken name is someone else's, another branch's, or no handoff at all", async () => {

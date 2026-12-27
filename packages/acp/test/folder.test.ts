@@ -214,7 +214,7 @@ const killedMidUpload = (
       captured.bundle,
     );
     const made = options.received
-      ? Option.some(yield* mend.handOff(PROJECT, "codex", captured.bundle))
+      ? Option.some(yield* mend.handOff({ id: PROJECT }, "codex", captured.bundle))
       : Option.none();
     return { snapshot: captured.snapshot, made };
   }).pipe(Effect.provide(processIn(stateDirectory)));

@@ -15,6 +15,7 @@ import {
   type PackRow,
   type StoreRef,
 } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing";
 import { Sha, type WorktreeId } from "@mend/domain";
 import type { Checkpoint } from "@mend/domain/workbench";
 import { ChangeActions, LaunchActions } from "@mend/sessions";
@@ -127,7 +128,7 @@ function createFixture(options: { readonly leftovers?: boolean; readonly detache
     } | null = null;
     const seedRef = (name: string, sha: Sha) =>
       refRows.set(keyOf(world.project.id, name), {
-        projectId: world.project.id,
+        repositoryId: repositoryOf(world.project).id,
         name,
         sha,
         version: 1,
@@ -246,19 +247,24 @@ function createFixture(options: { readonly leftovers?: boolean; readonly detache
       readonly head: CapturedSnapshot;
     }> = [];
     let attempt = 0;
+    const refsIn = (repositoryId: string) =>
+      Object.fromEntries(
+        [...refRows.values()]
+          .filter((row) => row.repositoryId === repositoryId)
+          .map((row) => [row.name, row.sha]),
+      );
     const refsService: Parameters<typeof StoreRefsRepo.of>[0] = {
-      list: (projectId) =>
-        Effect.sync(() => [...refRows.values()].filter((row) => row.projectId === projectId)),
-      get: (projectId, name) => Effect.sync(() => refRows.get(keyOf(projectId, name)) ?? null),
-      refsMap: (projectId) =>
-        Effect.sync(() =>
-          Object.fromEntries(
-            [...refRows.values()]
-              .filter((row) => row.projectId === projectId)
-              .map((row) => [row.name, row.sha]),
-          ),
-        ),
-      set: (projectId, name, sha, seenVersion) =>
+      list: (repositoryId) =>
+        Effect.sync(() => [...refRows.values()].filter((row) => row.repositoryId === repositoryId)),
+      get: (repositoryId, name) =>
+        Effect.sync(() => refRows.get(keyOf(repositoryId, name)) ?? null),
+      refsMap: (repositoryId) => Effect.sync(() => refsIn(repositoryId)),
+      ofWorktree: () =>
+        Effect.sync(() => {
+          const { id } = repositoryOf(world.project);
+          return { repositoryId: id, refs: refsIn(id) };
+        }),
+      set: (repositoryId, name, sha, seenVersion) =>
         Effect.gen(function* () {
           const pause = name === landedRefOf(world.worktree.id) ? gate : null;
           if (pause) {
@@ -266,19 +272,25 @@ function createFixture(options: { readonly leftovers?: boolean; readonly detache
             yield* Deferred.succeed(pause.entered, undefined);
             yield* Deferred.await(pause.release);
           }
-          const old = refRows.get(keyOf(projectId, name));
+          const old = refRows.get(keyOf(repositoryId, name));
           if ((old?.version ?? null) !== seenVersion)
-            return yield* new StoreRefConflictError({ projectId, name, seenVersion });
-          const row = { projectId, name, sha, version: (old?.version ?? 0) + 1, updatedAt: DATE };
-          refRows.set(keyOf(projectId, name), row);
+            return yield* new StoreRefConflictError({ repositoryId, name, seenVersion });
+          const row = {
+            repositoryId,
+            name,
+            sha,
+            version: (old?.version ?? 0) + 1,
+            updatedAt: DATE,
+          };
+          refRows.set(keyOf(repositoryId, name), row);
           events.push(`ref:${name}`);
           return row;
         }),
-      remove: (projectId, name, seenVersion) =>
+      remove: (repositoryId, name, seenVersion) =>
         Effect.suspend(() => {
-          if (refRows.get(keyOf(projectId, name))?.version !== seenVersion)
-            return Effect.fail(new StoreRefConflictError({ projectId, name, seenVersion }));
-          refRows.delete(keyOf(projectId, name));
+          if (refRows.get(keyOf(repositoryId, name))?.version !== seenVersion)
+            return Effect.fail(new StoreRefConflictError({ repositoryId, name, seenVersion }));
+          refRows.delete(keyOf(repositoryId, name));
           return Effect.void;
         }),
     };

@@ -5,7 +5,7 @@ import * as path from "node:path";
 
 import { dopplerTokenIssue } from "@mend/domain/workbench";
 import { originMatches } from "@mend/local-git/origin";
-import { matchProjectByCwd } from "@mend/local-git/project-match";
+import { type LaterRepositoryLike, matchProjectByCwd } from "@mend/local-git/project-match";
 import { Redacted, Schema } from "effect";
 import { parse } from "yaml";
 
@@ -93,6 +93,7 @@ interface Project {
   readonly id: string;
   readonly name: string;
   readonly originUrl: string | null;
+  readonly laterRepositories?: ReadonlyArray<LaterRepositoryLike>;
   readonly storePath: string;
 }
 

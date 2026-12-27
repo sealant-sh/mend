@@ -231,7 +231,7 @@ export const observeLandings = Effect.fn("observeLandings")(function* (input: {
     .flat()
     .filter((op) => op.kind === "push" && op.exitCode === 0)
     .toSorted((left, right) => right.startedAt.getTime() - left.startedAt.getTime());
-  const repository = yield* (yield* ProjectRepositories).ofProject(project);
+  const repository = yield* (yield* ProjectRepositories).ofWorktree(worktree.id);
   const nextBranch = nextLandingBranch({
     requested: null,
     landings,
@@ -298,7 +298,8 @@ export const changeStandingOf = Effect.fnUntraced(function* (input: {
   readonly userId: string;
 }) {
   const { project, worktree } = input;
-  const repository = yield* (yield* ProjectRepositories).ofProject(project);
+  // The change is the repository's the worktree is a checkout of: its own origin has it, or not.
+  const repository = yield* (yield* ProjectRepositories).ofWorktree(worktree.id);
   const reads = yield* WorktreeReads;
   const sinceBase = (yield* reads.changedFiles(project.id, worktree.id, worktree.baseSha)).value;
   if (sinceBase.length === 0) return { _tag: "at-base" } satisfies ChangeStanding;

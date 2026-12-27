@@ -22,6 +22,7 @@ export const LaunchLogKind = Schema.Literals([
   "preparing",
   "booting",
   "booting-microvm",
+  "repository-joined",
   "installing",
   "installed",
   "install-failed",
@@ -91,19 +92,38 @@ export const launchLogBuildStep = (progress: {
     progress.stepName ?? null,
   );
 
-/** The install Mend runs in the new workspace, with its command. */
-export const launchLogInstalling = (command: string): NewLaunchLogEntry =>
-  entry("installing", "Installing dependencies", command);
+/** A repository added to the project since the worktree was made, which has it from this launch on. */
+export const launchLogRepositoryJoined = (name: string, from: string): NewLaunchLogEntry =>
+  entry("repository-joined", `${name} joined this worktree`, `from ${from}`);
+
+/**
+ * The install Mend runs in the new workspace, with its command. `repository` names whose it is in a
+ * worktree of several.
+ */
+export const launchLogInstalling = (
+  command: string,
+  repository: string | null = null,
+): NewLaunchLogEntry =>
+  entry("installing", `Installing dependencies${inRepository(repository)}`, command);
+
+const inRepository = (repository: string | null) =>
+  repository === null ? "" : ` in ${repository}`;
 
 /** How the install ended: its exit code when it was not 0. */
-export const launchLogInstalled = (exitCode: number | null): NewLaunchLogEntry =>
+export const launchLogInstalled = (
+  exitCode: number | null,
+  repository: string | null = null,
+): NewLaunchLogEntry =>
   exitCode === 0 || exitCode === null
-    ? entry("installed", "Dependencies installed")
-    : entry("install-failed", `Dependency install exited with code ${exitCode}`);
+    ? entry("installed", `Dependencies installed${inRepository(repository)}`)
+    : entry(
+        "install-failed",
+        `Dependency install${inRepository(repository)} exited with code ${exitCode}`,
+      );
 
 /** The install did not run to its end: the workspace did not answer the command. */
-export const launchLogInstallUnfinished = (): NewLaunchLogEntry =>
-  entry("install-failed", "Dependency install did not finish");
+export const launchLogInstallUnfinished = (repository: string | null = null): NewLaunchLogEntry =>
+  entry("install-failed", `Dependency install${inRepository(repository)} did not finish`);
 
 /** The launch did not start; `words` are the ones the session line ended with. */
 export const launchLogFailed = (words: string): NewLaunchLogEntry =>

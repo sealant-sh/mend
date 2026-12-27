@@ -13,6 +13,7 @@ import {
   WorktreesRepo,
   type CaptureRow,
 } from "@mend/db";
+import { oneCheckout } from "@mend/db/testing";
 import {
   OrganizationId,
   PreviewId,
@@ -119,6 +120,25 @@ const waitUntil = (check: () => boolean, label: string, maxSteps = 200) =>
     }
   });
 
+const pairedWorktree = new Worktree({
+  id: WORKTREE_ID,
+  projectId: PROJECT_ID,
+  name: "paired-wt",
+  directory: "paired-wt",
+  branch: "feature/paired",
+  baseSha: Sha.make("a".repeat(40)),
+  baseRef: "main",
+  handoff: null,
+  changeOwnerUserId: "alice",
+  changeOwnerProven: true,
+  createdAt: new Date("2026-12-07T00:00:00Z"),
+  updatedAt: new Date("2026-12-07T00:00:00Z"),
+});
+const pairedWorktreeRepo = Layer.mock(WorktreesRepo, {
+  byId: () => Effect.succeed(pairedWorktree),
+  checkoutsOf: () => Effect.succeed(oneCheckout(pairedWorktree)),
+});
+
 describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
   it.effect(
     "serves head capture via plan.get without touching worktree_leases and refuses every write route with 403 read-only-preview",
@@ -156,7 +176,7 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
               CaptureUploadPolicy.layerDefaults,
               Layer.mock(CaptureGitVerifier, {}),
               Layer.mock(CaptureSources, { forProject: () => Effect.succeed([]) }),
-              Layer.mock(CaptureRemotes, { forProject: () => Effect.succeed([]) }),
+              Layer.mock(CaptureRemotes, { ofWorktree: () => Effect.succeed([]) }),
             ),
           ),
         );
@@ -479,25 +499,7 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
                 }),
               ),
           }),
-          Layer.mock(WorktreesRepo, {
-            byId: () =>
-              Effect.succeed(
-                new Worktree({
-                  id: WORKTREE_ID,
-                  projectId: PROJECT_ID,
-                  name: "paired-wt",
-                  directory: "paired-wt",
-                  branch: "feature/paired",
-                  baseSha: Sha.make("a".repeat(40)),
-                  baseRef: "main",
-                  handoff: null,
-                  changeOwnerUserId: "alice",
-                  changeOwnerProven: true,
-                  createdAt: new Date("2026-12-07T00:00:00Z"),
-                  updatedAt: new Date("2026-12-07T00:00:00Z"),
-                }),
-              ),
-          }),
+          pairedWorktreeRepo,
           Layer.mock(PreviewsRepo, {
             readForWorktree: () => Effect.succeed([]),
             ensureNamed: () => Effect.succeed(PREVIEW_ID),
@@ -745,25 +747,7 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
                 }),
               ),
           }),
-          Layer.mock(WorktreesRepo, {
-            byId: () =>
-              Effect.succeed(
-                new Worktree({
-                  id: WORKTREE_ID,
-                  projectId: PROJECT_ID,
-                  name: "paired-wt",
-                  directory: "paired-wt",
-                  branch: "feature/paired",
-                  baseSha: Sha.make("a".repeat(40)),
-                  baseRef: "main",
-                  handoff: null,
-                  changeOwnerUserId: "alice",
-                  changeOwnerProven: true,
-                  createdAt: new Date("2026-12-07T00:00:00Z"),
-                  updatedAt: new Date("2026-12-07T00:00:00Z"),
-                }),
-              ),
-          }),
+          pairedWorktreeRepo,
           Layer.mock(PreviewsRepo, {
             readForWorktree: () => Effect.succeed([]),
             ensureNamed: () =>
@@ -1068,25 +1052,7 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
                 }),
               ),
           }),
-          Layer.mock(WorktreesRepo, {
-            byId: () =>
-              Effect.succeed(
-                new Worktree({
-                  id: WORKTREE_ID,
-                  projectId: PROJECT_ID,
-                  name: "paired-wt",
-                  directory: "paired-wt",
-                  branch: "feature/paired",
-                  baseSha: Sha.make("a".repeat(40)),
-                  baseRef: "main",
-                  handoff: null,
-                  changeOwnerUserId: "alice",
-                  changeOwnerProven: true,
-                  createdAt: new Date("2026-12-07T00:00:00Z"),
-                  updatedAt: new Date("2026-12-07T00:00:00Z"),
-                }),
-              ),
-          }),
+          pairedWorktreeRepo,
           Layer.mock(PreviewsRepo, {
             readForWorktree: () => Effect.succeed([]),
             ensureNamed: () => Effect.succeed(PREVIEW_ID),

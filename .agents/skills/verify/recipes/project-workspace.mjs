@@ -14,7 +14,7 @@
 // What is real and what is rewritten:
 // - Real: a project the recipe creates (no repository); the image saved with bash and a package,
 //   refused for a package Sealant can't find, and started again from the organization's image; the
-//   custom command saved, cleared and kept while install is off; the ready-workspace count raised
+//   install command saved and cleared on Repositories, and kept while install is off; the ready-workspace count raised
 //   and lowered, with what the server reports.
 // - Rewritten: the ready workspaces' status while they start again after an image save and when
 //   one fails (a stack has no session in the project this week, so it keeps none ready), the page
@@ -98,7 +98,6 @@ export default async ({ page, web, capture, note }) => {
     );
     await settled();
   };
-  const text = (words) => visible(page.getByText(words, { exact: true }));
   const button = (name) => visible(page.getByRole("button", { name, exact: true }));
   const toastSays = (words) =>
     visible(page.getByRole("region", { name: /Notifications/ }).getByText(words)).waitFor({
@@ -232,7 +231,7 @@ export default async ({ page, web, capture, note }) => {
     await paint("light");
     await page.setViewportSize(DESKTOP);
     await settled();
-    for (const anchor of ["environment", "install-command", "hot-sessions"]) {
+    for (const anchor of ["environment", "hot-sessions"]) {
       await page.goto(`${web}/projects/${project.id}/configuration#${anchor}`);
       await page.waitForURL((url) => url.pathname === home, {
         timeout: 60_000,
@@ -240,9 +239,7 @@ export default async ({ page, web, capture, note }) => {
     }
     await hydrated();
     await heading("Workspace");
-    note(
-      "old /projects/<id>/configuration#environment, #install-command and #hot-sessions land here",
-    );
+    note("old /projects/<id>/configuration#environment and #hot-sessions land here");
 
     // --- image-rejections -----------------------------------------------------------------------
     await button("Edit image…").click();
@@ -328,44 +325,47 @@ export default async ({ page, web, capture, note }) => {
     await noToasts();
 
     // --- install-custom, install-switch -----------------------------------------------------------
-    const field = visible(page.getByLabel("Custom command", { exact: true }));
-    await field.fill("pnpm install --frozen-lockfile && pnpm db:generate");
-    await text(`New sessions in ${name} run this after you save.`).waitFor();
-    await shot("workspace-unsaved-command-desktop-light");
-    await button("Save").click();
-    await toastSays(`Saved the custom command. New sessions in ${name} run it.`);
+    const editInstall = async (command) => {
+      await visible(page.getByRole("button", { name: /, actions$/ })).click();
+      await visible(page.getByRole("menuitem", { name: "Edit repository…" })).click();
+      const field = visible(page.getByLabel("Install command", { exact: true }));
+      await field.fill(command);
+      await button("Save").click();
+      await toastSays(/ was saved\.$/);
+      await noToasts();
+    };
+    await visible(page.getByText(/^Change a repository's install command in Repositories\.$/))
+      .getByRole("link", { name: "Repositories" })
+      .click();
+    await page.waitForURL((url) => url.pathname === home.replace(/workspace$/, "repositories"));
+    await editInstall("pnpm install --frozen-lockfile && pnpm db:generate");
     expect(
       "the server holds the command",
       (await detail(project.id)).project.installCommand ===
         "pnpm install --frozen-lockfile && pnpm db:generate",
       "",
     );
-    await text("Mend runs this instead of the command it found from the lockfile.").waitFor();
-    note("install-custom: saved, and the line says Mend runs it instead of the detected one");
-    await shot("workspace-command-saved-desktop-light");
-    await open(home);
-    expect(
-      "the command after a reload",
-      (await field.inputValue()) === "pnpm install --frozen-lockfile && pnpm db:generate",
-      await field.inputValue(),
+    await visible(page.getByText(/pnpm install --frozen-lockfile && pnpm db:generate/)).waitFor();
+    note(
+      "install-custom: the Workspace page's link opens Repositories, where the command is saved",
     );
-    note("after a reload the custom command is still in the field");
+    await shot("repositories-command-saved-desktop-light");
+    await open(home);
     await visible(page.getByRole("switch", { name: "Automatic install" })).click();
-    await visible(page.getByText(/Mend keeps your custom command\.$/)).waitFor();
+    await visible(page.getByText(/Mend keeps the install commands you set\.$/)).waitFor();
     expect(
       "install off, command kept",
       (await detail(project.id)).project.installEnabled === false,
       "",
     );
-    note("install-switch: off; the field is gone and the line says the command is kept");
+    note("install-switch: off; the line says the commands are kept");
     await visible(page.getByRole("switch", { name: "Automatic install" })).click();
-    await field.waitFor();
-    await field.fill("");
-    await button("Save").click();
-    await toastSays(`New sessions in ${name} run the command Mend finds from the lockfile.`);
+    await visible(page.getByText(/^Mend runs each repository's install command\./)).waitFor();
+    await open(home.replace(/workspace$/, "repositories"));
+    await editInstall("");
     expect("the command cleared", (await detail(project.id)).project.installCommand === null, "");
     note("install-detected: a blank command goes back to the one Mend finds from the lockfile");
-    await noToasts();
+    await open(home);
 
     // --- hot-count, hot-status ------------------------------------------------------------------
     await button("One more ready workspace").click();
@@ -619,16 +619,13 @@ export default async ({ page, web, capture, note }) => {
       "",
     );
     expect(
-      "no switch, no +/− and a read-only command for a reader",
+      "no switch and no +/− for a reader",
       (await page.getByRole("switch").count()) === 0 &&
-        (await page.getByRole("button", { name: "One more ready workspace" }).count()) === 0 &&
-        (await visible(page.getByLabel("Custom command", { exact: true })).getAttribute(
-          "readonly",
-        )) !== null,
+        (await page.getByRole("button", { name: "One more ready workspace" }).count()) === 0,
       "",
     );
     note(
-      "as a reader (capabilities.manage false): who can change it; On instead of the switch, a read-only command, the count without +/−",
+      "as a reader (capabilities.manage false): who can change it; On instead of the switch, the count without +/−",
     );
     await noToasts();
     await shot("workspace-reader-desktop-light");

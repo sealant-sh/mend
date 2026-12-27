@@ -4,12 +4,13 @@ import {
   SessionListsRepo,
   SessionCaptureDrainsRepo,
   SessionsRepo,
+  WorktreesRepo,
   SessionExecutorsRepo,
 } from "@mend/db";
 import type { CaptureSavedObservation } from "@mend/db";
 import type { CaptureUnsavedObservation } from "@mend/db";
 import { SessionId, type WorktreeId, SealantWorkspaceId } from "@mend/domain";
-import { type Session, type CapturePosition } from "@mend/domain/workbench";
+import { type Session, type CapturePosition, sessionRootOf } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { DeploymentConfig } from "@mend/store";
 import { Effect, Context, Layer } from "effect";
@@ -80,6 +81,7 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
     | SessionExecutorsRepo
     | SessionListsRepo
     | SessionsRepo
+    | WorktreesRepo
   > = Effect.gen(function* () {
     const sessionExecutorEvidence = yield* SessionExecutorEvidenceRepo;
     const sessionLists = yield* SessionListsRepo;
@@ -87,6 +89,7 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
     const sessions = yield* SessionsRepo;
     const sessionExecutors = yield* SessionExecutorsRepo;
     const { capture } = yield* SessionPrincipals;
+    const worktrees = yield* WorktreesRepo;
 
     /** Nothing asked and unpublished: the evidence kept is all that was received. */
     const evidenceSettled = (workspaceId: string) =>
@@ -119,7 +122,7 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
       workspaceId: SealantWorkspaceId,
     ) {
       if (capture === null) return null;
-      const lease = yield* capture.chains.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(sessionRootOf(session));
       if (lease === null || lease.executorId === null || lease.executorId.startsWith("mend:")) {
         return null;
       }
@@ -218,6 +221,33 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
     });
 
     /**
+     * Whether every repository of the worktree is sealed by the executor that ended. sealantd ends
+     * each root's chain with a seal of its own, and one executor holds them all under one launch: a
+     * checkout whose lease still names that launch, with no standing seal or a capture after it,
+     * holds work that may exist nowhere else. A completion is attested for the workspace, never
+     * for the root alone.
+     */
+    const checkoutsSealed = Effect.fnUntraced(function* (
+      session: Session,
+      launchId: string,
+      executorId: string,
+    ) {
+      if (capture === null || session.rootWorktreeId === null) return true;
+      const { checkouts } = yield* worktrees.checkoutsOf(session.rootWorktreeId).pipe(Effect.orDie);
+      for (const { worktree } of checkouts) {
+        const lease = yield* capture.chains.leaseOf(worktree.id);
+        // Joined the project since: this executor never had it.
+        if (lease === null || lease.executorId !== executorId || lease.launchId !== launchId)
+          continue;
+        const seal = yield* capture.seals.sealedCompletion(worktree.id, launchId, lease.epoch);
+        if (seal === null || seal.epoch !== lease.epoch) return false;
+        const chain = yield* capture.chains.headOf(worktree.id);
+        if (chain !== null && chain.headEpoch === lease.epoch && chain.headN > seal.n) return false;
+      }
+      return true;
+    });
+
+    /**
      * The store's sealed record (`CaptureSeals`) of the executor in `workspaceId`'s completed
      * final flush, bound to that executor and its epoch, with no capture registered after it
      * under that epoch. Null otherwise.
@@ -235,16 +265,17 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
       const launch = yield* sessionExecutors.executorLaunchOf(SessionId.make(executor.executorId));
       if (launch === null || launch.workspaceId !== workspaceId) return null;
       const seal = yield* capture.seals.sealedCompletion(
-        session.worktreeId,
+        sessionRootOf(session),
         launch.launchId,
         executor.epoch,
       );
       if (seal === null || seal.epoch !== executor.epoch) return null;
       if (seal.executorId !== launch.launchId) return null;
-      const chain = yield* capture.chains.headOf(session.worktreeId);
+      const chain = yield* capture.chains.headOf(sessionRootOf(session));
       if (chain !== null && chain.headEpoch === executor.epoch && chain.headN > seal.n) {
         return null;
       }
+      if (!(yield* checkoutsSealed(session, launch.launchId, executor.executorId))) return null;
       // Where the executor sealed, in its own order (`final_seal.boot_id`, `.boot_generation`,
       // `.observation`); a seal without that stamp is ordered against nothing.
       const position: CapturePosition = {
@@ -277,6 +308,7 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
     | SessionExecutorsRepo
     | SessionListsRepo
     | SessionsRepo
+    | WorktreesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExecutorIdentity,
@@ -291,5 +323,6 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
     | SessionExecutorsRepo
     | SessionListsRepo
     | SessionsRepo
+    | WorktreesRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer)));
 }

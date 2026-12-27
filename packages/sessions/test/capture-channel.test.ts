@@ -218,7 +218,7 @@ const makeRouteFixture = async () => {
         Layer.provide(sources),
         Layer.provide(
           Layer.succeed(CaptureRemotes, {
-            forProject: () => Effect.succeed([{ name: "origin", url: ORIGIN }]),
+            ofWorktree: () => Effect.succeed([{ name: "origin", url: ORIGIN }]),
           }),
         ),
         Layer.provide(memory.layer),

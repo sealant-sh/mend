@@ -2,18 +2,19 @@ import {
   type HandoffReceived,
   type HandoffTerms,
   LaunchRequest,
+  type ListedProject,
   type RespondAgentRequest,
   type SendSessionMessageRequest,
 } from "@mend/api-contracts";
 import { ConversationEvent } from "@mend/api-contracts/conversation-events";
 import { type SseOpened, SseConnectionError, sseStream } from "@mend/api-contracts/sse";
 import type { AgentRequestId, AgentTurnId, ProjectId, SessionId } from "@mend/domain";
+import { ProjectRepositoryId } from "@mend/domain";
 import type {
   AgentItem,
   AgentRequest,
   ConversationTurn,
   HarnessModelCatalog,
-  Project,
   PermissionMode,
   Session,
   SessionMessageResult,
@@ -24,6 +25,7 @@ import {
   lastPermissionMode,
   redactUrlCredentials,
 } from "@mend/domain/workbench";
+import type { InRepository } from "@mend/local-git/project-match";
 import { Context, Duration, Effect, Layer, Redacted, Stream } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
@@ -40,7 +42,9 @@ import type { AcpLogin } from "./settings.ts";
 export { MendAuthRequired, MendRefused, MendUnreachable, type MendError };
 
 /** What `mend acp` reads of an adopted project. */
-export type ProjectFacts = Pick<Project, "id" | "name" | "originUrl" | "defaultBranch">;
+export type ProjectFacts = InRepository<
+  Pick<ListedProject, "id" | "name" | "originUrl" | "defaultBranch" | "laterRepositories">
+>;
 
 /** What `mend acp` reads of a session. */
 export interface SessionFacts {
@@ -115,7 +119,7 @@ export interface MendApiShape {
    * The same snapshot sent again is answered with the session it made then.
    */
   readonly handOff: (
-    projectId: ProjectId,
+    project: Pick<ProjectFacts, "id" | "repositoryId">,
     harness: string,
     bundle: Uint8Array,
     hold?: boolean,
@@ -240,11 +244,17 @@ const make: Effect.Effect<MendApiShape, never, AcpLogin | HttpClient.HttpClient>
         ).pipe(Effect.map((detail) => detail.sessions.map((session) => sessionFactsOf(session)))),
       handoffTerms: (projectId) =>
         call("handoff terms", (client) => client.handoffs.terms({ params: { id: projectId } })),
-      handOff: (projectId, harness, bundle, hold = true) =>
+      handOff: (project, harness, bundle, hold = true) =>
         call("handoff", (client) =>
           client.handoffs.receive({
-            params: { id: projectId },
-            query: { harness, hold: hold ? "true" : "false" },
+            params: { id: project.id },
+            query: {
+              harness,
+              hold: hold ? "true" : "false",
+              ...(project.repositoryId === undefined
+                ? {}
+                : { repository: ProjectRepositoryId.make(project.repositoryId) }),
+            },
             payload: bundle,
           }),
         ).pipe(

@@ -50,6 +50,7 @@ import type {
   ProjectRepositories,
 } from "@mend/db";
 import {
+  WorktreesRepo,
   SessionsRepo,
   SessionListsRepo,
   type SessionProcessesRepo,
@@ -63,13 +64,13 @@ import {
   SessionRunsRepo,
   ServicesRepo,
   ServiceForwardsRepo,
-  WorktreesRepo,
   ScreensRepo,
   type EventPublisher,
 } from "@mend/db";
 import type { SessionNotFoundError } from "@mend/db";
 import { SessionId, SealantWorkspaceId, type WorktreeId } from "@mend/domain";
 import type { CaptureReading } from "@mend/domain/workbench";
+import { sessionRootOf } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { SealantWorkspaces } from "@mend/sealant";
 import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
@@ -139,6 +140,7 @@ export class CaptureStatusReads extends Context.Service<
   static readonly make: Effect.Effect<
     CaptureStatusReadsShape,
     never,
+    | WorktreesRepo
     | SessionPrincipals
     | Scope.Scope
     | SessionScopeRegistry
@@ -163,6 +165,7 @@ export class CaptureStatusReads extends Context.Service<
     const sealantWorkspaces = yield* SealantWorkspaces;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
+    const worktrees = yield* WorktreesRepo;
     const sessionLists = yield* SessionListsRepo;
     const { capture } = yield* SessionPrincipals;
     const { stop } = yield* StopRuns;
@@ -191,7 +194,7 @@ export class CaptureStatusReads extends Context.Service<
         .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
       if (session === null || session.sealantWorkspaceId === null) return;
       if (session.captureDrain !== null || drains.has(session.sealantWorkspaceId)) return;
-      const lease = yield* capture.chains.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(sessionRootOf(session));
       if (lease === null || !lease.live || lease.executorId !== session.id) return;
       yield* sessionScopes.update(sessionId, (state) => ({ ...state, statusReadAt: nowMs }));
       const workspaceId = session.sealantWorkspaceId;
@@ -273,7 +276,7 @@ export class CaptureStatusReads extends Context.Service<
       if (capture === null) return null;
       const session = yield* sessions.byId(sessionId);
       if (session.sealantWorkspaceId === null) return null;
-      const lease = yield* capture.chains.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(sessionRootOf(session));
       if (lease === null || !lease.live || lease.executorId !== session.id) return null;
       const lookup = yield* lookupWorkspace(session.sealantWorkspaceId);
       if (lookup.kind !== "found") return null;
@@ -310,7 +313,13 @@ export class CaptureStatusReads extends Context.Service<
         // Found or not answered for: nobody observed it end, so it may hold what it did not ship.
         if (lookup.kind !== "gone") holds.push({ sessionId: member.id, kind: "executor" });
       }
-      const lease = yield* capture.chains.leaseOf(worktreeId);
+      // One executor holds every checkout of a worktree, and its root's lease speaks for it.
+      const held =
+        (yield* worktrees
+          .checkoutsOf(worktreeId)
+          .pipe(Effect.catchTag("WorktreeNotFoundError", () => Effect.succeed({ rootId: null }))))
+          .rootId ?? worktreeId;
+      const lease = yield* capture.chains.leaseOf(held);
       // Mend's own short claim is saving while it is live.
       if (lease?.live === true && lease.executorId?.startsWith("mend:") === true) {
         holds.push({ sessionId: null, kind: "lease" });
@@ -330,7 +339,7 @@ export class CaptureStatusReads extends Context.Service<
         const workspaceId = judged?.workspaceId ?? null;
         if (judged?.state === "dead") {
           if (workspaceId !== null) yield* owedBeforeRelease(workspaceId);
-          yield* capture.chains.release(worktreeId, lease.epoch);
+          yield* capture.chains.release(held, lease.epoch);
         } else {
           holds.push({ sessionId: holder?.id ?? null, kind: "lease" });
         }
@@ -348,6 +357,7 @@ export class CaptureStatusReads extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     CaptureStatusReads,
     never,
+    | WorktreesRepo
     | SessionPrincipals
     | SessionScopeRegistry
     | SealantPlatformServices

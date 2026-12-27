@@ -987,11 +987,13 @@ const restoreCapture = Effect.fnUntraced(function* (
         pack.key.startsWith(derivedPackPrefix(projectId)),
     )
     .map((pack) => pack.key);
+  const repository = yield* refs.ofWorktree(worktreeId);
+  if (repository === null) return yield* headUnavailable("its worktree is gone");
   const cache = yield* runner
     .ensure({
-      projectId,
+      repositoryId: repository.repositoryId,
       manifest,
-      storeRefs: yield* refs.refsMap(projectId),
+      storeRefs: repository.refs,
       extraPacks: [...new Set([...derived, ...alsoPacks])],
     })
     .pipe(

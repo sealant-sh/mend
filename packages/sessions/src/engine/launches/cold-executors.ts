@@ -1,5 +1,6 @@
 import { SessionExecutorsRepo, SharedConversationsRepo } from "@mend/db";
 import { SealantWorkspaceId } from "@mend/domain";
+import { sessionRootOf } from "@mend/domain/workbench";
 import {
   forkSealantBackground,
   type WorkspaceRef,
@@ -192,9 +193,9 @@ export class ColdExecutors extends Context.Service<ColdExecutors, ColdExecutorsS
         ) {
           return;
         }
-        const lease = yield* capture.chains.leaseOf(session.worktreeId);
+        const lease = yield* capture.chains.leaseOf(sessionRootOf(session));
         if (lease?.executorId !== sessionId || lease.epoch !== hold.launchClaim.epoch) return;
-        yield* capture.chains.release(session.worktreeId, hold.launchClaim.epoch);
+        yield* capture.chains.release(sessionRootOf(session), hold.launchClaim.epoch);
         yield* Effect.logInfo(
           "session engine: capture mode · launch failed before any executor · lease released",
         ).pipe(Effect.annotateLogs({ sessionId, epoch: hold.launchClaim.epoch }));
@@ -234,7 +235,7 @@ export class ColdExecutors extends Context.Service<ColdExecutors, ColdExecutorsS
         // Read after this launch's lease claim: the head the executor's plan lays down, and
         // whether the worktree binds a resource at this create.
         return Effect.all([
-          restoredCaptureOf(session.worktreeId),
+          restoredCaptureOf(sessionRootOf(session)),
           resourceRuntime.bindsAny(project.id, session.worktreeId),
         ]).pipe(
           Effect.flatMap(([restoredFrom, bindsResources]) =>

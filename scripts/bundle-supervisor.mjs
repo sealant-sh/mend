@@ -542,7 +542,7 @@ const startBundle = async (supervisor, { internalNodeBridgeToken, capture }) => 
     DATABASE_URL: configuration.sealantDatabaseUrl,
     SEALANT_CREDENTIALS_KEY: configuration.credentialsKey,
   };
-  say.info("[bundle] applying Sealant 0.41.0-next.1058 migrations from its published API image");
+  say.info("[bundle] applying Sealant 0.41.0-next.1059 migrations from its published API image");
   await supervisor.run(
     baseSpecification("sealant-migrate", ["node", "/opt/sealant/api/dist/migrate.js"], {
       DATABASE_URL: configuration.sealantDatabaseUrl,

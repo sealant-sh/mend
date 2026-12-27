@@ -11,7 +11,7 @@ import {
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
   type UserAgentLoginsRepo,
-  type WorktreesRepo,
+  WorktreesRepo,
   type SessionHistoryRepo,
   type UserGitAuthorRepo,
   type HarnessLayoutsRepo,
@@ -123,6 +123,7 @@ import { CaptureLaunchSetup } from "../capture/launch-setup.ts";
 import { Checkpoints } from "../executors/checkpoints.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
+import { WorktreeCreation } from "../executors/worktree-creation.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
@@ -194,6 +195,9 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | Standbys
     | HotWorkspaceInputs
     | HotPoolReconciles
+    | WorktreeCreation
+    | WorktreesRepo
+    | ProjectRepositories
     | OrganizationMembersRepo
     | SessionListsRepo
     | SessionsRepo
@@ -214,6 +218,9 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     const { headHoldsPeople } = yield* PersonDeliveries;
     const { refuseWorkspaceRepositories } = yield* LinkedProjects;
     const { drainHotWorkspace } = yield* Standbys;
+    const { spreadWorktree } = yield* WorktreeCreation;
+    const worktrees = yield* WorktreesRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const { freshLayoutInput, hotInputsFor } = yield* HotWorkspaceInputs;
     const { requestHotReconcile } = yield* HotPoolReconciles;
 
@@ -244,10 +251,18 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
       // Capture mode: one executor per worktree (ADR-0002). A worktree another session's
       // executor holds is a join — it runs inside the holder, which the cold path finds at
       // launch — so no standby is spent on it. Mend's own short claims hold nothing.
+      const { rootId } =
+        capture === null
+          ? { rootId: null }
+          : yield* worktrees.checkoutsOf(worktree.id).pipe(Effect.orDie);
       if (capture !== null) {
+        // A worktree that once held several repositories keeps its folder around them. A standby
+        // of a project with one now has a Git repository there, and can't take it.
+        if (rootId !== null && (yield* projectRepositories.listOf(project.id)).length === 1)
+          return null;
         // A holder whose lease lapsed without a release may still be running: the cold path
         // confirms its end before any new epoch (`leaseHolderWorkspace`).
-        const lease = yield* capture.chains.leaseOf(worktree.id);
+        const lease = yield* capture.chains.leaseOf(rootId ?? worktree.id);
         if (lease !== null && lease.executorId !== null && !lease.executorId.startsWith("mend:")) {
           return null;
         }
@@ -269,7 +284,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
           : yield* layoutSteps.standbyLayoutFor(
               worktree.id,
               freshLayoutInput(project, ownerUserId, platformShape(input.harness).harness),
-              headHoldsPeople(worktree.id),
+              headHoldsPeople(rootId ?? worktree.id),
             );
       if (standby === null) return null;
       // A person standby's owner map names its owner as the worktree's: it serves only a
@@ -302,10 +317,11 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
         // answered with exactly that worktree, epoch and head (`hot-pool.ts`). A refusal (a
         // lease taken meanwhile, capture 0 not registrable) drains the consumed entry and
         // goes cold.
-        const claimed = yield* ensureCaptureZero(project.id, worktree.id).pipe(
-          Effect.andThen(
+        const claimed = yield* spreadWorktree(project, worktree, ownerUserId).pipe(
+          Effect.tap(() => ensureCaptureZero(project.id, worktree.id)),
+          Effect.andThen((spreadTo) =>
             capture.chains.claim(
-              worktree.id,
+              spreadTo.rootId ?? worktree.id,
               entry.id,
               LAUNCH_CLAIM_TTL_SECONDS,
               standbyLaunchIdOf(entry.id),
@@ -429,6 +445,9 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | Standbys
     | HotWorkspaceInputs
     | HotPoolReconciles
+    | WorktreeCreation
+    | WorktreesRepo
+    | ProjectRepositories
     | OrganizationMembersRepo
     | SessionListsRepo
     | SessionsRepo
@@ -552,6 +571,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
           ExecutorWiring.layer,
           HotWorkspaceInputs.layer,
           HotPoolReconciles.layer,
+          WorktreeCreation.layer,
         ),
       ),
     ),

@@ -1,5 +1,5 @@
 import { PgClient } from "@effect/sql-pg";
-import { ProjectId, Sha, WorktreeId } from "@mend/domain";
+import { ProjectId, ProjectRepositoryId, Sha, WorktreeId } from "@mend/domain";
 import { it } from "@mend/test-ci/effect-vitest";
 import {
   Cause,
@@ -102,6 +102,7 @@ const run = <A, E>(
 ) => Effect.runPromise(provided(effect).pipe(Effect.scoped));
 
 const PROJECT = ProjectId.make("proj-cap");
+const REPOSITORY = ProjectRepositoryId.make(PROJECT);
 let worktreeSeq = 0;
 /** A fresh worktree row + its lease and chain rows. */
 const freshWorktree = Effect.gen(function* () {
@@ -1825,17 +1826,19 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
     const result = await run(
       Effect.gen(function* () {
         const refs = yield* StoreRefsRepo;
-        const created = yield* refs.set(PROJECT, "refs/heads/main", sha("1"), null);
-        const dup = yield* tagOf(refs.set(PROJECT, "refs/heads/main", sha("2"), null));
-        const moved = yield* refs.set(PROJECT, "refs/heads/main", sha("2"), created.version);
+        const created = yield* refs.set(REPOSITORY, "refs/heads/main", sha("1"), null);
+        const dup = yield* tagOf(refs.set(REPOSITORY, "refs/heads/main", sha("2"), null));
+        const moved = yield* refs.set(REPOSITORY, "refs/heads/main", sha("2"), created.version);
         const staleMove = yield* tagOf(
-          refs.set(PROJECT, "refs/heads/main", sha("3"), created.version),
+          refs.set(REPOSITORY, "refs/heads/main", sha("3"), created.version),
         );
-        yield* refs.set(PROJECT, "refs/mend/base/x", sha("4"), null);
-        const map = yield* refs.refsMap(PROJECT);
-        const staleRemove = yield* tagOf(refs.remove(PROJECT, "refs/heads/main", created.version));
-        yield* refs.remove(PROJECT, "refs/heads/main", moved.version);
-        const gone = yield* refs.get(PROJECT, "refs/heads/main");
+        yield* refs.set(REPOSITORY, "refs/mend/base/x", sha("4"), null);
+        const map = yield* refs.refsMap(REPOSITORY);
+        const staleRemove = yield* tagOf(
+          refs.remove(REPOSITORY, "refs/heads/main", created.version),
+        );
+        yield* refs.remove(REPOSITORY, "refs/heads/main", moved.version);
+        const gone = yield* refs.get(REPOSITORY, "refs/heads/main");
         return { created, dup, moved, staleMove, map, staleRemove, gone };
       }),
     );

@@ -119,7 +119,13 @@ import {
   sessionLaunchLogMemory,
   type SessionLaunchLogShape,
 } from "@mend/db";
-import { ProjectRepositoriesTest } from "@mend/db/testing";
+import {
+  type LaterRepositories,
+  memoryCheckouts,
+  type MemoryPlace,
+  projectRepositoriesTest,
+  repositoriesOf,
+} from "@mend/db/testing";
 import {
   defaultWorkspaceImage,
   type WorkspaceImage,
@@ -1942,6 +1948,13 @@ export interface World {
   readonly checkpointConflicts: { count: number };
   /** Keyed by worktree id. */
   readonly worktrees: Map<string, Worktree>;
+  /** Where each worktree row belongs, for the ones in a worktree of several repositories. */
+  readonly places: Map<string, MemoryPlace>;
+  /** The repositories each project has after its first. */
+  readonly laterRepositories: Map<
+    string,
+    LaterRepositories extends ReadonlyMap<string, infer R> ? R : never
+  >;
   /** Members of the fixture organization (`org-test`), by account. */
   readonly members: Map<string, "owner" | "member">;
   /** What Mend recorded in the organization's audit log, in order. */
@@ -2052,6 +2065,8 @@ const makeWorldWith = (
   beforeWaitingMove: { current: null },
   checkpointConflicts: { count: 0 },
   worktrees: new Map(),
+  places: new Map(),
+  laterRepositories: new Map(),
   // Maria joins other people's executors in many worlds: a member, as only a member can be.
   audit: [],
   members: new Map([
@@ -3193,7 +3208,9 @@ export const projectsLayer = (
       setAutomation: () => Effect.die("not in test"),
       setAutoLand: () => Effect.die("not in test"),
     }),
-  ).pipe((repos) => ProjectRepositoriesTest.pipe(Layer.provideMerge(repos)));
+  ).pipe((repos) =>
+    projectRepositoriesTest(world.laterRepositories).pipe(Layer.provideMerge(repos)),
+  );
 
 /**
  * Review 2026-09-28 (7) #3: fail the one write that publishes an answer's executor evidence, as a
@@ -3273,6 +3290,8 @@ export const sessionsLayer = (
             id: input.id,
             projectId: input.projectId,
             worktreeId: input.worktreeId,
+            // The insert trigger's work: the root of the set the worktree is in.
+            rootWorktreeId: rootIn(world, input.worktreeId),
             harness: input.harness,
             purpose: input.purpose ?? null,
             autoLand: input.autoLand ?? null,
@@ -3908,8 +3927,45 @@ const worktreeSetsLayer = (world: World): Layer.Layer<WorktreeSets> =>
       }),
   });
 
-const worktreeRowsLayer = (world: World): Layer.Layer<WorktreesRepo> =>
-  Layer.succeed(WorktreesRepo, {
+/** The repository each worktree of a world is a checkout of: its project's first, unless placed. */
+const repositoryIn = (world: World) => (worktreeId: WorktreeId) =>
+  world.places.get(worktreeId)?.repositoryId ??
+  ProjectRepositoryId.make(world.worktrees.get(worktreeId)?.projectId ?? "");
+
+/** The root of the set a worktree is in; null while it has the layout of one repository. */
+const rootIn = (world: World, worktreeId: WorktreeId): WorktreeId | null => {
+  const setId = world.places.get(worktreeId)?.setId;
+  const root = [...world.places].find(
+    ([, place]) => place.setId === setId && place.repositoryId === null,
+  );
+  return root === undefined ? null : WorktreeId.make(root[0]);
+};
+
+/** The sets of a world's worktrees, over its rows, projects and sessions. */
+export const checkoutsIn = (world: World) =>
+  memoryCheckouts({
+    rows: world.worktrees,
+    places: world.places,
+    repositoriesOf: (projectId) => {
+      const project = world.projects.get(projectId);
+      return project === undefined ? [] : repositoriesOf(project, world.laterRepositories);
+    },
+    onRoot: (setId, rootWorktreeId) => {
+      for (const [id, session] of world.sessions) {
+        const worktree = world.worktrees.get(session.worktreeId);
+        if (
+          worktree !== undefined &&
+          (world.places.get(worktree.id)?.setId ?? worktree.id) === setId
+        )
+          world.sessions.set(id, new Session({ ...session, rootWorktreeId }));
+      }
+    },
+  });
+
+const worktreeRowsLayer = (world: World): Layer.Layer<WorktreesRepo> => {
+  const { place, placeOf: _placeOf, ...sets } = checkoutsIn(world);
+  return Layer.succeed(WorktreesRepo, {
+    ...sets,
     setBranch: (id, branch) =>
       Effect.sync(() => {
         const old = world.worktrees.get(id);
@@ -3918,16 +3974,7 @@ const worktreeRowsLayer = (world: World): Layer.Layer<WorktreesRepo> =>
           if (session.worktreeId === id)
             world.sessions.set(key, new Session({ ...session, branch }));
       }),
-    create: (input) =>
-      Effect.sync(() => {
-        const worktree = new Worktree({
-          ...input,
-          createdAt: world.clock.now(),
-          updatedAt: world.clock.now(),
-        });
-        world.worktrees.set(worktree.id, worktree);
-        return worktree;
-      }),
+    create: (input) => Effect.sync(() => place(input, world.clock.now())),
     byId: (id) => {
       const found = world.worktrees.get(id);
       return found === undefined
@@ -3959,17 +4006,6 @@ const worktreeRowsLayer = (world: World): Layer.Layer<WorktreesRepo> =>
           (worktree) => worktree.projectId === projectId && worktree.directory === directory,
         ) ?? null,
       ),
-    listForProject: (projectId) =>
-      Effect.succeed(
-        [...world.worktrees.values()].filter((worktree) => worktree.projectId === projectId),
-      ),
-    // Each project here has one repository, with the project's own id.
-    listForRepository: (repositoryId) =>
-      Effect.succeed(
-        [...world.worktrees.values()].filter(
-          (worktree) => ProjectRepositoryId.make(worktree.projectId) === repositoryId,
-        ),
-      ),
     listByIds: (ids) =>
       Effect.succeed([...world.worktrees.values()].filter((worktree) => ids.includes(worktree.id))),
     setBase: (id, baseSha, baseRef) =>
@@ -3999,6 +4035,7 @@ const worktreeRowsLayer = (world: World): Layer.Layer<WorktreesRepo> =>
           .toSorted((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0]?.id ?? null,
       ),
   });
+};
 
 /** Shared sessionRunsLayer fixture for engine scenarios. */
 export const sessionRunsLayer = (world: World): Layer.Layer<SessionRunsRepo> => {
@@ -4847,7 +4884,7 @@ export const withPreparedEngineEffect = <B, A, E>(
         ? null
         : Layer.mergeAll(
             options.captured.layer,
-            memoryStoreRefs(),
+            memoryStoreRefs(repositoryIn(world)),
             blobsLayer,
             GitOpsRunner.layer.pipe(
               Layer.provide(storeLayer),
@@ -5024,7 +5061,9 @@ export const withPreparedEngineEffect = <B, A, E>(
           // The engine prices a session's byte budget from the store's packs; off, it reads none.
           options.captured?.layer ?? Layer.mock(CaptureRetentionRepo, {}),
           blobsLayer,
-          options.captured === undefined ? Layer.mock(StoreRefsRepo, {}) : memoryStoreRefs(),
+          options.captured === undefined
+            ? Layer.mock(StoreRefsRepo, {})
+            : memoryStoreRefs(repositoryIn(world)),
           options.captured === undefined
             ? Layer.mock(GitOpsRunner, {})
             : GitOpsRunner.layer.pipe(

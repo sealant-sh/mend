@@ -87,6 +87,7 @@ import {
   ServiceView,
   type SessionProcess,
   type HistoryAdmissionRefusedError,
+  serviceRepositoryOf,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
@@ -466,6 +467,7 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
               port: service.workspacePort,
               previewUrl,
               dependencies: start.dependencies,
+              repository: serviceRepositoryOf(service.name),
               person: startAs?.env ?? {},
             }),
             ...(startAs === null ? {} : { user: startAs.user }),

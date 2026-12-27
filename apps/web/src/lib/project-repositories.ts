@@ -20,16 +20,15 @@ export const originWords = (repository: Pick<ProjectRepositoryDto, "originUrl">)
 const copyWords = (repository: Pick<ProjectRepositoryDto, "originUrl" | "name">): string =>
   repository.originUrl === null ? repository.name : shortOrigin(repository.originUrl);
 
-/** Where sessions work, which is the first repository until they work across all of them. */
+/** Where sessions work: in every repository of the project, side by side. */
 export const whereSessionsWork = (
   projectName: string,
   repositories: ReadonlyArray<Pick<ProjectRepositoryDto, "name">>,
 ): string => {
-  const [first, second] = repositories;
-  if (first === undefined) return `${projectName} has no repository.`;
-  return second === undefined
+  if (repositories.length === 0) return `${projectName} has no repository.`;
+  return repositories.length === 1
     ? `Sessions in ${projectName} work in this repository.`
-    : `Sessions in ${projectName} work in ${first.name}. Mend keeps the other repositories with the project, but sessions don't check them out yet.`;
+    : `Every new worktree in ${projectName} gets a checkout of each repository, side by side. A session works in all of them, and each keeps its own branch and commits.`;
 };
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
@@ -50,18 +49,16 @@ export const removalWords = (
 ): string => {
   const sentences = [`Mend deletes its copy of ${copyWords(repository)}.`];
   if (repository.worktrees > 0) {
-    const them = repository.worktrees === 1 ? "its" : "their";
     const sessions =
       repository.sessions === 0
         ? ""
-        : ` and ${them} ${plural(repository.sessions, "session", "sessions")}, history included`;
+        : `, and ${plural(repository.sessions, "session", "sessions")} with no other checkout, history included`;
     sentences.push(
-      `This also deletes ${plural(repository.worktrees, "worktree", "worktrees")}${sessions}.`,
+      `This also deletes its checkout in ${plural(repository.worktrees, "worktree", "worktrees")}${sessions}.`,
     );
   }
-  const [first, second] = repositories;
-  if (first?.id === repository.id && second !== undefined)
-    sentences.push(`New sessions will work in ${second.name}.`);
+  const left = repositories.filter(({ id }) => id !== repository.id).map(({ name }) => name);
+  if (left.length > 0) sentences.push(`From then on, sessions work in ${LIST.format(left)}.`);
   if (repository.originUrl !== null)
     sentences.push("The repository on the Git host doesn't change.");
   sentences.push("You can't undo this.");

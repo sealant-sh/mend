@@ -14,21 +14,21 @@ export const makeCapturedCreates = (
   ctx: CapturedRepositoryContext,
   prior: ReturnType<typeof makeCapturedPacks> & ReturnType<typeof makeCapturedCheckpoints>,
 ) => {
-  const { storeWorktrees, projectRepositories, worktrees, refs } = ctx;
+  const { storeWorktrees, worktrees, refs } = ctx;
   const { prepared, putPack } = prior;
   const createWorktree: SessionRepository["Service"]["createWorktree"] = (
-    projectId,
+    repository,
     identity,
     start,
     remoteEnv,
   ) =>
     Effect.gen(function* () {
-      const repository = yield* projectRepositories.firstOf(projectId);
+      const { projectId } = repository;
       // The branch is the worktree's ref, moved only by Mend (`store_refs`), and inserted only:
       // a name already taken is refused the way the co-located adapter refuses an existing
       // branch.
       const claimBranchAt = (sha: Sha) =>
-        refs.set(projectId, `refs/heads/${identity.branch}`, sha, null).pipe(
+        refs.set(repository.id, `refs/heads/${identity.branch}`, sha, null).pipe(
           Effect.mapError(
             () =>
               new WorktreeNameTakenError({
@@ -44,7 +44,7 @@ export const makeCapturedCreates = (
             "fork",
             "The selected boundary has no retained captured Git objects.",
           );
-        const existing = yield* refs.get(projectId, `refs/heads/${identity.branch}`);
+        const existing = yield* refs.get(repository.id, `refs/heads/${identity.branch}`);
         if (existing === null) yield* claimBranchAt(start.boundary.gitHead);
         else if (existing.sha !== start.boundary.gitHead)
           return yield* gitFailure(
@@ -94,14 +94,14 @@ export const makeCapturedCreates = (
       }
       if (start.kind === "local") {
         const name = `refs/heads/${repository.defaultBranch}`;
-        const existing = yield* refs.get(projectId, name);
+        const existing = yield* refs.get(repository.id, name);
         const resolved =
           existing ??
           (yield* Effect.gen(function* () {
             const base = yield* storeWorktrees.resolveBase(repository.storePath, name, null);
             return yield* refs
-              .set(projectId, name, base.baseSha, null)
-              .pipe(Effect.catchTag("StoreRefConflictError", () => refs.get(projectId, name)));
+              .set(repository.id, name, base.baseSha, null)
+              .pipe(Effect.catchTag("StoreRefConflictError", () => refs.get(repository.id, name)));
           }));
         if (resolved === null)
           return yield* Effect.die(new Error("Local branch disappeared after creation"));
@@ -117,8 +117,8 @@ export const makeCapturedCreates = (
       // Both must read the named workspace's newest capture and retain its commit closure.
       const prepareBranch = (refName: string) =>
         Effect.gen(function* () {
-          const retainedRefs = yield* refs.refsMap(projectId);
-          const existingWorktrees = yield* worktrees.listForProject(projectId);
+          const retainedRefs = yield* refs.refsMap(repository.id);
+          const existingWorktrees = yield* worktrees.listForRepository(repository.id);
           const branchRef = `refs/heads/${refName}`;
           const source = existingWorktrees.find((row) => row.branch === refName);
           const saved =
@@ -204,9 +204,9 @@ export const makeCapturedCreates = (
             branch: target.branch,
             message: `Branch "${target.branch}" is already checked out in a worktree.`,
           });
-        const current = yield* refs.get(projectId, `refs/heads/${target.branch}`);
+        const current = yield* refs.get(repository.id, `refs/heads/${target.branch}`);
         if (target.create || current === null)
-          yield* refs.set(projectId, `refs/heads/${target.branch}`, target.sha, null).pipe(
+          yield* refs.set(repository.id, `refs/heads/${target.branch}`, target.sha, null).pipe(
             Effect.mapError(
               () =>
                 new WorktreeNameTakenError({

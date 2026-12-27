@@ -5,7 +5,7 @@ import { guardSettingsPage } from "#/lib/settings-guards";
 
 /**
  * Settings → a project → Workspace: the project's own image, its dependency install and its ready
- * workspaces. The old app's `/projects/<id>/configuration#environment`, `#install-command` and
+ * workspaces. The old app's `/projects/<id>/configuration#environment` and
  * `#hot-sessions` land here through `lib/settings-pages.ts`.
  */
 export const Route = createFileRoute("/_inbox/projects/$projectId_/settings/workspace")({

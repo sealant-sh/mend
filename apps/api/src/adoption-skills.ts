@@ -122,12 +122,15 @@ export const selectAdoptedSkillFiles = (
 
 /**
  * Scan `.agents/skills` on the newly adopted commit and sync valid bundles into that project's own
- * skill library (`scope: "project"`). Never touches the adopter's personal skill library.
+ * skill library (`scope: "project"`). Never touches the adopter's personal skill library. For a
+ * repository added to a project that has skills, `keepExisting` leaves a name that is taken as it
+ * is: a repository of the project came with it first, or someone wrote it.
  */
 export const importAdoptedProjectSkills = Effect.fnUntraced(function* (input: {
   readonly projectId: ProjectId;
   readonly storePath: string;
   readonly headSha: Sha;
+  readonly keepExisting?: boolean;
 }): Effect.fn.Return<number, GitError | SkillWriteError, StoreServices | SkillsRepo> {
   const storeReads = yield* StoreReads;
   const skillsRepo = yield* SkillsRepo;
@@ -137,7 +140,12 @@ export const importAdoptedProjectSkills = Effect.fnUntraced(function* (input: {
     ADOPTION_SKILLS_DIR,
     MAX_ADOPTION_SKILL_BLOBS,
   );
-  const candidates = selectAdoptedSkillFiles(entries);
+  const taken = new Set(
+    input.keepExisting === true && entries.length > 0
+      ? (yield* skillsRepo.listForProject(input.projectId)).map(({ name }) => name)
+      : [],
+  );
+  const candidates = selectAdoptedSkillFiles(entries).filter(({ name }) => !taken.has(name));
   if (candidates.length === 0) return 0;
 
   const loaded = yield* Effect.forEach(

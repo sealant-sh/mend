@@ -1,12 +1,12 @@
 import { PgClient } from "@effect/sql-pg";
-import type { ProjectId, ProjectRepositoryId, Sha } from "@mend/domain";
+import type { ProjectId, ProjectRepositoryId, Sha, WorktreeId } from "@mend/domain";
 import {
   type GitAuthMode,
   type Project,
   ProjectRepository,
   redactNullableUrlCredentials,
 } from "@mend/domain/workbench";
-import { and, asc, countDistinct, eq, inArray, max, ne } from "drizzle-orm";
+import { and, asc, countDistinct, eq, inArray, isNotNull, max, ne, sql as raw } from "drizzle-orm";
 import { DateTime, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
@@ -63,13 +63,25 @@ export interface ProjectRepositoriesShape {
    * long as the project's row is.
    */
   readonly ofProject: (project: Pick<Project, "id">) => Effect.Effect<ProjectRepository>;
+  /**
+   * The repository a worktree is a checkout of; for a set's root, the set's first. Dies for a
+   * worktree that is not there.
+   */
+  readonly ofWorktree: (id: WorktreeId) => Effect.Effect<ProjectRepository>;
   /** `ofProject` for many projects at once. */
   readonly firstOfEach: (
     projectIds: ReadonlyArray<ProjectId>,
   ) => Effect.Effect<ReadonlyMap<ProjectId, ProjectRepository>>;
-  /** Every repository of a project, in order: the first is where its sessions run. */
+  /** The repositories each of these projects has after its first, in order. */
+  readonly laterOf: (
+    projectIds: ReadonlyArray<ProjectId>,
+  ) => Effect.Effect<ReadonlyArray<ProjectRepository>>;
+  /** Every repository of a project, in order. */
   readonly listOf: (projectId: ProjectId) => Effect.Effect<ReadonlyArray<ProjectRepository>>;
-  /** The use of each of a project's repositories that has any. */
+  /**
+   * The use of each of a project's repositories that has any: its checkouts, and the sessions that
+   * have no other checkout to go on in.
+   */
   readonly useOf: (
     projectId: ProjectId,
   ) => Effect.Effect<ReadonlyMap<ProjectRepositoryId, RepositoryUse>>;
@@ -128,6 +140,24 @@ export class ProjectRepositories extends Context.Service<
         return toProjectRepository(row);
       });
 
+      const ofWorktree = Effect.fnUntraced(function* (id: WorktreeId) {
+        const [row] = yield* db
+          .select({ repository: projectRepositories })
+          .from(worktrees)
+          .innerJoin(projectRepositories, eq(projectRepositories.id, worktrees.repositoryId))
+          .where(
+            raw`${worktrees.setId} = (SELECT w.set_id FROM worktrees w WHERE w.id = ${id})
+              AND (${worktrees.id} = ${id} OR EXISTS (SELECT 1 FROM worktrees w
+                WHERE w.id = ${id} AND w.repository_id IS NULL))`,
+          )
+          .orderBy(asc(projectRepositories.position))
+          .limit(1)
+          .pipe(Effect.orDie);
+        if (row === undefined)
+          return yield* Effect.die(new Error(`worktree ${id} has no repository`));
+        return toProjectRepository(row.repository);
+      });
+
       const firstOfEach = Effect.fnUntraced(function* (projectIds: ReadonlyArray<ProjectId>) {
         if (projectIds.length === 0) return new Map<ProjectId, ProjectRepository>();
         const rows = yield* db
@@ -137,6 +167,19 @@ export class ProjectRepositories extends Context.Service<
           .orderBy(asc(projectRepositories.projectId), asc(projectRepositories.position))
           .pipe(Effect.orDie);
         return new Map(rows.map((row) => [row.projectId, toProjectRepository(row)]));
+      });
+
+      const laterOf = Effect.fnUntraced(function* (projectIds: ReadonlyArray<ProjectId>) {
+        if (projectIds.length === 0) return [];
+        const rows = yield* db
+          .select()
+          .from(projectRepositories)
+          .where(inArray(projectRepositories.projectId, [...projectIds]))
+          .orderBy(asc(projectRepositories.projectId), asc(projectRepositories.position))
+          .pipe(Effect.orDie);
+        return rows
+          .filter((row, at) => rows[at - 1]?.projectId === row.projectId)
+          .map(toProjectRepository);
       });
 
       const storeClaimed = Effect.fnUntraced(function* (storePath: string) {
@@ -167,11 +210,18 @@ export class ProjectRepositories extends Context.Service<
             sessions: countDistinct(agentSessions.id),
           })
           .from(worktrees)
-          .leftJoin(agentSessions, eq(agentSessions.worktreeId, worktrees.id))
-          .where(eq(worktrees.projectId, projectId))
+          .leftJoin(
+            agentSessions,
+            and(
+              eq(agentSessions.worktreeId, worktrees.id),
+              raw`NOT EXISTS (SELECT 1 FROM worktrees other WHERE other.set_id = ${worktrees.setId}
+                AND other.id <> ${worktrees.id} AND other.repository_id IS NOT NULL)`,
+            ),
+          )
+          .where(and(eq(worktrees.projectId, projectId), isNotNull(worktrees.repositoryId)))
           .groupBy(worktrees.repositoryId)
           .pipe(Effect.orDie);
-        return new Map(rows.map(({ id, ...use }) => [id, use]));
+        return new Map(rows.flatMap(({ id, ...use }) => (id === null ? [] : [[id, use] as const])));
       });
 
       /** Takes the project's row, so its repositories' order changes one writer at a time. */
@@ -289,7 +339,9 @@ export class ProjectRepositories extends Context.Service<
       return ProjectRepositories.of({
         firstOf,
         ofProject,
+        ofWorktree,
         firstOfEach,
+        laterOf,
         listOf,
         useOf,
         add,
@@ -305,7 +357,7 @@ export class ProjectRepositories extends Context.Service<
 
 // Everyone who can see the project can read its repositories: a credential in the URL never
 // leaves here, whatever an older server stored.
-const toProjectRepository = ({
+export const toProjectRepository = ({
   removalPhase: _phase,
   removalId: _id,
   removalSince: _since,

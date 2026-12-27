@@ -74,7 +74,7 @@ import {
   type EventPublisher,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
-import { isAgentProcessKind } from "@mend/domain/workbench";
+import { isAgentProcessKind, sessionRootOf } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { SealantWorkspaces } from "@mend/sealant";
 import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
@@ -551,7 +551,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
             socketSessions.add(holder.id);
             continue;
           }
-          const lease = yield* capture.chains.leaseOf(holder.worktreeId);
+          const lease = yield* capture.chains.leaseOf(sessionRootOf(holder));
           if (lease?.executorId === holder.id) socketSessions.add(holder.id);
         }
         // Every session a worktree lease still names, whatever the session reads: an owner

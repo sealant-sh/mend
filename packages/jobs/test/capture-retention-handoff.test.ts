@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { CaptureChainsRepo, WorktreesRepo } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing";
 import {
   CaptureGitVerifier,
   CaptureRuntime,
@@ -90,7 +91,7 @@ describe("CaptureRetention and a handoff awaiting capture 0", () => {
             },
           );
           const created = yield* repo.createWorktree(
-            world.project.id,
+            repositoryOf(world.project),
             { id: worktreeId, directory: worktreeId, branch: `mend/${worktreeId}` },
             { kind: "handoff", admitted, ownerUserId: "user-dana", previous: null },
             null,
@@ -117,7 +118,7 @@ describe("CaptureRetention and a handoff awaiting capture 0", () => {
             manifestKey,
             yield* (yield* BlobStore).get(manifestKey),
           );
-          const verified = yield* (yield* CaptureGitVerifier).verify(world.project.id, manifest);
+          const verified = yield* (yield* CaptureGitVerifier).verify(worktreeId, manifest);
           const changed = yield* (yield* WorktreeReads).changedFiles(
             world.project.id,
             worktreeId,

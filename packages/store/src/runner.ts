@@ -74,7 +74,7 @@ export class RunnerPackError extends Schema.TaggedError<RunnerPackError>()("Runn
 }) {}
 
 export class RunnerCacheError extends Schema.TaggedError<RunnerCacheError>()("RunnerCacheError", {
-  projectId: Schema.String,
+  repositoryId: Schema.String,
   cause: Schema.Defect(),
   /**
    * `index-pack --verify` exited on its own with words neither list explains
@@ -92,7 +92,7 @@ export type RunnerError =
 
 /** A prepared cache: the path git runs in and the refs the operation sees. */
 export interface RunnerCache {
-  readonly projectId: string;
+  readonly repositoryId: string;
   readonly path: string;
   /** Merged view: the supplied store refs, overridden by the manifest's own refs. */
   readonly refs: Readonly<Record<string, string>>;
@@ -101,7 +101,7 @@ export interface RunnerCache {
 }
 
 export interface EnsureInput {
-  readonly projectId: string;
+  readonly repositoryId: string;
   readonly manifest: CaptureManifest;
   /** Project refs from `store_refs` (`refs/heads/*`, `refs/remotes/origin/*`, `refs/mend/base/*`). */
   readonly storeRefs: Readonly<Record<string, string>>;
@@ -271,15 +271,15 @@ export class GitOpsRunner extends Context.Service<
         const blobs = yield* BlobStore;
         const locks = yield* makeKeyedLocks<string>();
 
-        const cacheIo = <A>(projectId: string, run: () => Promise<A>) =>
+        const cacheIo = <A>(repositoryId: string, run: () => Promise<A>) =>
           Effect.tryPromise({
             try: run,
-            catch: (cause) => new RunnerCacheError({ projectId, cause }),
+            catch: (cause) => new RunnerCacheError({ repositoryId, cause }),
           });
 
         /** Fetch pack + idx into a temp dir, verify both ways, then move them under objects/pack. */
         const installPack = (
-          projectId: string,
+          repositoryId: string,
           cache: string,
           key: string,
           format: GitObjectFormat,
@@ -302,7 +302,7 @@ export class GitOpsRunner extends Context.Service<
             const stagedPack = path.join(staging, `pack-${digest}.pack`);
             const stagedIdx = path.join(staging, `pack-${digest}.idx`);
             const attempt = Effect.gen(function* () {
-              yield* cacheIo(projectId, () => fs.promises.mkdir(staging, { recursive: true }));
+              yield* cacheIo(repositoryId, () => fs.promises.mkdir(staging, { recursive: true }));
               // When the read began: what a proof about these bytes is dated from.
               const readAtMs = yield* Clock.currentTimeMillis;
               const stream = yield* blobs.getStream(key);
@@ -317,7 +317,7 @@ export class GitOpsRunner extends Context.Service<
                 },
                 catch: (cause) =>
                   new RunnerCacheError({
-                    projectId,
+                    repositoryId,
                     cause: new Error(
                       `download of ${key}: ${cause instanceof Error ? cause.message : String(cause)}`,
                     ),
@@ -331,7 +331,7 @@ export class GitOpsRunner extends Context.Service<
                 });
               }
               const idx = yield* blobs.get(packIdxKeyOf(key));
-              yield* cacheIo(projectId, () => fs.promises.writeFile(stagedIdx, idx));
+              yield* cacheIo(repositoryId, () => fs.promises.writeFile(stagedIdx, idx));
               // `index-pack --verify` rejecting the bytes is about the pack; one the host could
               // not finish (killed, out of disk or memory) concluded nothing about it.
               yield* verifyGitPack(stagedPack, format).pipe(
@@ -339,7 +339,7 @@ export class GitOpsRunner extends Context.Service<
                   gitRejectsContent(error)
                     ? new RunnerPackError({ key, reason: `index-pack --verify: ${error.stderr}` })
                     : new RunnerCacheError({
-                        projectId,
+                        repositoryId,
                         cause: new Error(
                           `index-pack --verify of ${key} did not finish: ${gitHostFaultWords(error)}`,
                         ),
@@ -351,7 +351,7 @@ export class GitOpsRunner extends Context.Service<
               // seal's read-back need not copy it down again (`storedCaptureProblem`).
               rememberContentVerified(blobs, key, readAtMs);
               rememberGitPackVerified(blobs, key, sha256Hex(idx), format, readAtMs);
-              yield* cacheIo(projectId, async () => {
+              yield* cacheIo(repositoryId, async () => {
                 await fs.promises.mkdir(packDir, { recursive: true });
                 await fs.promises.rename(stagedIdx, finalIdx);
                 await fs.promises.rename(stagedPack, finalPack);
@@ -392,7 +392,7 @@ export class GitOpsRunner extends Context.Service<
           });
 
         const ensure = Effect.fnUntraced(function* (input: EnsureInput) {
-          const { projectId, manifest } = input;
+          const { repositoryId, manifest } = input;
           const format = gitObjectFormatOf(manifest.sections.git);
           if (format === null) {
             return yield* new RunnerPackError({
@@ -400,15 +400,15 @@ export class GitOpsRunner extends Context.Service<
               reason: `object format ${JSON.stringify(manifest.sections.git.object_format)} is not one Mend reads`,
             });
           }
-          const cache = runnerCachePathOf(config.root, projectId, format);
-          return yield* locks.withLock(projectId)(
+          const cache = runnerCachePathOf(config.root, repositoryId, format);
+          return yield* locks.withLock(repositoryId)(
             Effect.gen(function* () {
               if (!(yield* Effect.promise(() => pathExists(path.join(cache, "HEAD"))))) {
-                yield* cacheIo(projectId, () => fs.promises.mkdir(cache, { recursive: true }));
+                yield* cacheIo(repositoryId, () => fs.promises.mkdir(cache, { recursive: true }));
                 yield* git(["init", "-q", "--bare", `--object-format=${format}`], cache);
               }
               for (const key of [...manifest.sections.git.packs, ...(input.extraPacks ?? [])]) {
-                yield* installPack(projectId, cache, key, format);
+                yield* installPack(repositoryId, cache, key, format);
               }
               // The manifest's refs are the worktree's own view (its branch tips, checkpoint
               // refs) and win over the project's store refs inside this cache; `store_refs`
@@ -421,14 +421,14 @@ export class GitOpsRunner extends Context.Service<
               // Reads run beside this, outside the lock, so each file is replaced whole by a
               // rename. HEAD written in place is empty for a moment: git then finds no repository
               // here and `git diff` compares two missing files ("Could not access", SLNT-1264).
-              yield* cacheIo(projectId, async () => {
+              yield* cacheIo(repositoryId, async () => {
                 await replaceFile(cache, "packed-refs", renderPackedRefs(refs, format));
                 await replaceFile(cache, "HEAD", renderHead(head));
                 const marker = path.join(path.dirname(cache), LAST_USED);
                 await fs.promises.writeFile(marker, "");
               });
-              yield* pruneCaches(projectId);
-              return { projectId, path: cache, refs, head } satisfies RunnerCache;
+              yield* pruneCaches(repositoryId);
+              return { repositoryId, path: cache, refs, head } satisfies RunnerCache;
             }),
           );
         });
@@ -630,7 +630,7 @@ export class GitOpsRunner extends Context.Service<
         /** A self-contained pack of one commit object the runner wrote. */
         const packCommit = Effect.fnUntraced(function* (cache: RunnerCache, commit: Sha) {
           const staging = path.join(cache.path, "objects", `derived-${crypto.randomUUID()}`);
-          yield* cacheIo(cache.projectId, () => fs.promises.mkdir(staging, { recursive: true }));
+          yield* cacheIo(cache.repositoryId, () => fs.promises.mkdir(staging, { recursive: true }));
           const attempt = Effect.gen(function* () {
             // Only the commit object: its tree and parent are already in the cache's packs, and a
             // reader installs every pack the manifest lists before this one.
@@ -642,12 +642,12 @@ export class GitOpsRunner extends Context.Service<
               `${commit}\n`,
             );
             const pack = yield* cacheIo(
-              cache.projectId,
+              cache.repositoryId,
               async () =>
                 new Uint8Array(await fs.promises.readFile(path.join(staging, `p-${name}.pack`))),
             );
             const idx = yield* cacheIo(
-              cache.projectId,
+              cache.repositoryId,
               async () =>
                 new Uint8Array(await fs.promises.readFile(path.join(staging, `p-${name}.idx`))),
             );
@@ -762,18 +762,18 @@ export class GitOpsRunner extends Context.Service<
 export const runnerCacheRootOf = (storeRoot: string) => path.join(storeRoot, "_cache", "runner");
 
 /**
- * A project's runner cache: `repo.git` for SHA-1 captures; a SHA-256 capture's packs go to a
+ * A repository's runner cache: `repo.git` for SHA-1 captures; a SHA-256 capture's packs go to a
  * repository made in that format beside it (`repo-sha256.git`), since one repository holds one
  * object format (review 2026-09-28 (8) #10).
  */
 export const runnerCachePathOf = (
   storeRoot: string,
-  projectId: string,
+  repositoryId: string,
   format: GitObjectFormat = "sha1",
 ) =>
   path.join(
     runnerCacheRootOf(storeRoot),
-    projectId,
+    repositoryId,
     format === "sha1" ? "repo.git" : `repo-${format}.git`,
   );
 

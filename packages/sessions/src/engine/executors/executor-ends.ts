@@ -8,6 +8,8 @@ import type {
   SessionExecutorEvidenceRepo,
   SessionExecutorsRepo,
   SessionListsRepo,
+  WorktreesRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import {
   type SessionOutcome,
@@ -32,6 +34,7 @@ import {
   captureSaved,
   executorUnansweredWords,
   type MemoryLimitHit,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -252,7 +255,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
       // (7) #3).
       const settled = workspaceId === null || (yield* evidenceSettled(workspaceId));
       const saved = answers.saved;
-      const chain = capture === null ? null : yield* capture.chains.headOf(session.worktreeId);
+      const chain = capture === null ? null : yield* capture.chains.headOf(sessionRootOf(session));
       const head = chain?.head ?? null;
       const sections = head?.sections;
       const epoch =
@@ -431,7 +434,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
             const head =
               capture === null
                 ? null
-                : ((yield* capture.chains.headOf(session.worktreeId))?.head ?? null);
+                : ((yield* capture.chains.headOf(sessionRootOf(session)))?.head ?? null);
             return {
               kind: "ended" as const,
               outcome: "failed" as const,
@@ -466,7 +469,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
       const head =
         capture === null
           ? null
-          : ((yield* capture.chains.headOf(session.worktreeId))?.head ?? null);
+          : ((yield* capture.chains.headOf(sessionRootOf(session)))?.head ?? null);
       return {
         kind: "ended" as const,
         outcome: "failed" as const,
@@ -588,6 +591,8 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
   static readonly layer: Layer.Layer<
     ExecutorEnds,
     never,
+    | ProjectRepositories
+    | WorktreesRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

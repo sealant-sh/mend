@@ -1,3 +1,4 @@
+import type { WorktreesRepo } from "@mend/db";
 import {
   SessionLaunchRecordsRepo,
   UserDotfilesRepo,
@@ -497,6 +498,7 @@ export class PersonDotfiles extends Context.Service<PersonDotfiles, PersonDotfil
   static readonly layer: Layer.Layer<
     PersonDotfiles,
     never,
+    | WorktreesRepo
     | UserDotfilesRepo
     | DotfilesStore
     | DotfilesCloner

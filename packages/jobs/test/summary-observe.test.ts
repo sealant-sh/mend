@@ -10,6 +10,7 @@ import {
   WorktreeNotFoundError,
   type CaptureRow,
 } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing";
 import { ProjectId, Sha, WorktreeId } from "@mend/domain";
 import { Worktree } from "@mend/domain/workbench";
 import {
@@ -96,7 +97,7 @@ describe("summary-observe", () => {
       Effect.gen(function* () {
         const repo = yield* SessionRepository;
         yield* repo.createWorktree(
-          world.project.id,
+          repositoryOf(world.project),
           { id: worktreeId, directory: worktreeId, branch },
           { kind: "base", base: null },
           null,

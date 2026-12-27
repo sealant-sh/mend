@@ -75,7 +75,12 @@ import {
   type EventPublisher,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
-import { type Session, planExecutorCap, executorCapDue } from "@mend/domain/workbench";
+import {
+  type Session,
+  planExecutorCap,
+  executorCapDue,
+  sessionRootOf,
+} from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { SealantWorkspaces } from "@mend/sealant";
 import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
@@ -339,7 +344,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
         // Its row names a previous executor while a create's answer is not on it: the lease is
         // the unseen one's (`resolveExecutorCreate`).
         if (unanswered.has(session.id)) continue;
-        const lease = yield* capture.chains.leaseOf(session.worktreeId);
+        const lease = yield* capture.chains.leaseOf(sessionRootOf(session));
         if (lease === null || lease.executorId !== session.id) continue;
         if (lease.live) {
           if (drains.has(session.sealantWorkspaceId) || session.captureDrain !== null) continue;
@@ -435,7 +440,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
           if (judged.state === "dead") {
             // Work put off for that executor runs first, as at every other release.
             if (judged.workspaceId !== null) yield* owedBeforeRelease(judged.workspaceId);
-            yield* capture.chains.release(session.worktreeId, lease.epoch);
+            yield* capture.chains.release(sessionRootOf(session), lease.epoch);
             yield* Effect.logInfo(
               "session engine: capture mode · a lapsed lease of an earlier launch · its executor ended · released",
             ).pipe(Effect.annotateLogs({ sessionId: session.id, epoch: lease.epoch }));

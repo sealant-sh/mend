@@ -1041,7 +1041,7 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
     ],
     description: [
       "Clones the repository into the project's own store. With --from-project, copies the repository another project has in the store: nothing is fetched, and that project keeps its sessions, worktrees and settings.",
-      "Sessions work in the project's first repository for now and don't check the others out yet. mend repo add is something else: it adds another project to one session.",
+      "Every new worktree gets a checkout of each repository, side by side in /workspace/repo, and a worktree made before takes the new one when its next session starts. mend repo add is something else: it adds another project to one session.",
     ],
     options: [
       { flag: "--from-project <p>", text: "copy the repository of this project, by name or id" },

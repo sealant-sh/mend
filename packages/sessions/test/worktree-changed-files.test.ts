@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { CaptureChainsRepo, WorktreesRepo } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing";
 import {
   BlobStore,
   captureKeys,
@@ -134,7 +135,7 @@ describe("WorktreeReads.filesChangedSince over a captured worktree", () => {
           noFreshen,
         );
         const created = yield* repo.createWorktree(
-          world.project.id,
+          repositoryOf(world.project),
           { id: worktreeId, directory: worktreeId, branch: "mend/fix-login" },
           { kind: "handoff", admitted, ownerUserId: "user-dana", previous: null },
           null,

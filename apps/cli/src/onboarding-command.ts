@@ -11,7 +11,11 @@ import {
   parseDuration,
   validatePiProfile,
 } from "@mend/domain/workbench";
-import { matchProjectByCwd, normalizeProjectName } from "@mend/local-git/project-match";
+import {
+  type LaterRepositoryLike,
+  matchProjectByCwd,
+  normalizeProjectName,
+} from "@mend/local-git/project-match";
 
 import { claudeSecretOf } from "./claude-setup-token.ts";
 import { needsInput, readinessResult, type CommandResult } from "./command-result.ts";
@@ -24,6 +28,7 @@ interface Project {
   readonly id: string;
   readonly name: string;
   readonly originUrl: string | null;
+  readonly laterRepositories?: ReadonlyArray<LaterRepositoryLike>;
   readonly storePath: string;
   readonly defaultBranch: string;
   readonly gitAuthMode: string;

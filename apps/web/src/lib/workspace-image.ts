@@ -168,42 +168,11 @@ export const imageSavedWords = (projectName: string, hotSessions: number): strin
 
 // --- Dependencies -------------------------------------------------------------------------------
 
-/** What the install detection read from the default branch. */
-export interface InstallDetection {
-  readonly ref: string;
-  readonly read: boolean;
-  readonly command: string | null;
-  readonly from: string | null;
-}
-
 /** The Automatic install switch's line, on or off. */
-export const installSwitchLine = (enabled: boolean, custom: string | null): string =>
+export const installSwitchLine = (enabled: boolean): string =>
   enabled
-    ? "Mend runs your custom command. If you haven't set one, it runs the command it finds from the lockfile."
-    : custom === null
-      ? "No install runs, in sessions or for the shared cache."
-      : "No install runs, in sessions or for the shared cache. Mend keeps your custom command.";
-
-/** The Custom command row's line: the saved command, or what Mend found on the default branch. */
-export const customCommandLine = (
-  custom: string | null,
-  detection: InstallDetection | null,
-): string => {
-  if (custom !== null) return "Mend runs this instead of the command it found from the lockfile.";
-  if (detection === null) return "Mend reads the lockfile on the default branch…";
-  const branch = detection.ref.replace(/^origin\//, "");
-  if (!detection.read) {
-    return `Mend couldn't read ${branch}, so it finds the command from the lockfile when a session starts. Type a command to replace it.`;
-  }
-  if (detection.command === null) {
-    return `Mend found no lockfile it knows on ${branch}, and looks again when a session starts. Type a command to run instead.`;
-  }
-  return `Mend found ${detection.command} from ${detection.from ?? "the lockfile"} on ${branch} and runs it. Type a command to replace it.`;
-};
-
-/** What the custom command field sends: a blank field goes back to the detected command. */
-export const customCommandValue = (typed: string): string | null =>
-  typed.trim() === "" ? null : typed.trim();
+    ? "Mend runs each repository's install command. If you haven't set one, it runs the command it finds from the lockfile."
+    : "No install runs, in sessions or for the shared cache. Mend keeps the install commands you set.";
 
 // --- Ready workspaces ---------------------------------------------------------------------------
 

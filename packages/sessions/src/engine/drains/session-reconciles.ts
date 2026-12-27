@@ -76,6 +76,7 @@ import {
   AGENT_PROCESS_KINDS,
   foldSessionLiveness,
   isAgentProcessKind,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { SealantWorkspaces } from "@mend/sealant";
@@ -250,7 +251,7 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
      */
     const confirmDeadExecutor = Effect.fnUntraced(function* (session: Session) {
       if (capture === null) return "live-lease" as const;
-      const lease = yield* capture.chains.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(sessionRootOf(session));
       if (lease !== null && lease.live) return "live-lease" as const;
       if (session.sealantWorkspaceId !== null) {
         const state = yield* workspaceState(session.sealantWorkspaceId);

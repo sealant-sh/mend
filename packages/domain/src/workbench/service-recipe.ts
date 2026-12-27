@@ -47,6 +47,22 @@ export const repoRelativePathOf = (
   return { ok: true, path: normalized === "" ? null : RepoRelativePath.make(normalized) };
 };
 
+/** Whether `name` can be a Service's: a recipe name, or one of a named repository's. */
+export const isServiceName = (name: string): boolean => {
+  const parts = name.split("/");
+  return parts.length <= 2 && parts.every((part) => RECIPE_NAME.test(part));
+};
+
+/** A Service of one repository, as a project with several names it. */
+export const repositoryServiceName = (repository: string, service: string): string =>
+  `${repository}/${service}`;
+
+/** The repository a qualified Service name names; null for a name of a project with one. */
+export const serviceRepositoryOf = (service: string): string | null => {
+  const at = service.indexOf("/");
+  return at === -1 ? null : service.slice(0, at);
+};
+
 export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const EnvName = Schema.String.check(Schema.isPattern(ENV_NAME));
 

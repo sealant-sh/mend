@@ -12,7 +12,7 @@
       "--",
       "sh",
       "-c",
-      "printf 'retry the charge\\n' > retry.txt"
+      "printf 'retry the charge\\n' > hello-world/retry.txt"
     ]
   },
   {
@@ -28,7 +28,7 @@
       "--",
       "sh",
       "-c",
-      "printf 'how to run it\\n' > RUNNING.md"
+      "printf 'how to run it\\n' > hello-world/RUNNING.md"
     ]
   },
   {
@@ -77,7 +77,7 @@
       "--",
       "sh",
       "-c",
-      "printf 'thrown away\\n' > scratch.txt"
+      "printf 'thrown away\\n' > hello-world/scratch.txt"
     ]
   },
   {

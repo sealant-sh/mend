@@ -33,7 +33,7 @@ import {
   type Project,
   type ReadOnlyServerPreviewState,
   type ReadOnlyServerPreviewStatus,
-  RECIPE_NAME,
+  isServiceName,
   type ServiceHostPolicy,
   type SetupDeclaration,
   WORKSPACE_REPO,
@@ -93,6 +93,8 @@ import {
 } from "../../executor-sockets.ts";
 import { ForwardAdapter, type ForwardTarget } from "../../forward.ts";
 import { McpCallerUnavailableError } from "../../mend-mcp/caller.ts";
+import { placedCheckouts } from "../../placed-checkouts.ts";
+import { acrossRepositories, projectRecipesAcross } from "../../recipes-across.ts";
 import {
   EMPTY_MEND_TOML,
   LEGACY_MEND_TOML,
@@ -473,7 +475,7 @@ const findRecordedService = Effect.fnUntraced(function* (
   return null;
 });
 
-const readWorktreeMendToml = Effect.fnUntraced(function* (
+const readCheckoutMendToml = Effect.fnUntraced(function* (
   worktreeReads: WorktreeReads["Service"],
   projectId: ProjectId,
   worktreeId: WorktreeId,
@@ -491,7 +493,29 @@ const readWorktreeMendToml = Effect.fnUntraced(function* (
   return EMPTY_MEND_TOML;
 });
 
+/** What the worktree's files declare: each repository's, when it has several. */
+const readWorktreeMendToml = Effect.fnUntraced(function* (
+  deps: Pick<PrecheckDeps, "worktreeReads" | "worktrees">,
+  projectId: ProjectId,
+  worktreeId: WorktreeId,
+) {
+  const files = yield* Effect.forEach(
+    yield* placedCheckouts(deps.worktrees, worktreeId),
+    ({ name, worktree }) =>
+      readCheckoutMendToml(deps.worktreeReads, projectId, worktree.id).pipe(
+        Effect.map((file) => ({ repository: name, file })),
+      ),
+  );
+  const named = files.flatMap(({ repository, file }) =>
+    repository === null ? [] : [{ repository, file }],
+  );
+  return named.length === 0
+    ? { file: files[0]?.file ?? EMPTY_MEND_TOML, repositories: [] }
+    : { file: acrossRepositories(named), repositories: named.map(({ repository }) => repository) };
+});
+
 interface PrecheckDeps {
+  readonly worktrees: WorktreesRepo["Service"];
   readonly worktreeReads: WorktreeReads["Service"];
   readonly projectRecipes: ProjectServiceRecipesRepo["Service"];
   readonly sessionLists: SessionListsRepo["Service"];
@@ -517,16 +541,19 @@ const resolvePreviewCommand = Effect.fnUntraced(function* (
     rawRequestedName !== undefined && rawRequestedName !== null && rawRequestedName !== ""
       ? rawRequestedName
       : null;
-  if (requestedName !== null && !RECIPE_NAME.test(requestedName)) {
+  if (requestedName !== null && !isServiceName(requestedName)) {
     return yield* new ReadOnlyPreviewError({
       code: "invalid-service-name",
       message: "Service names use lowercase letters, digits, and hyphens.",
     });
   }
 
-  const toml = yield* readWorktreeMendToml(deps.worktreeReads, projectId, worktreeId);
+  const { file, repositories } = yield* readWorktreeMendToml(deps, projectId, worktreeId);
   const savedRecipes = yield* deps.projectRecipes.listForProject(projectId);
-  const declared = resolveDeclarations(toml, savedRecipes);
+  const declared = resolveDeclarations(
+    file,
+    projectRecipesAcross(savedRecipes, repositories, file),
+  );
 
   const httpRecipes = declared.recipes.filter(
     (r) => r.shadowedBy === null && r.command !== null && r.browserScheme === "http",
@@ -808,15 +835,27 @@ const bootReadOnlyLaunch = Effect.fn("ReadOnlyPreviews.bootReadOnlyLaunch")(func
     n: head.n,
     captureId: head.id,
   };
+  const { rootId, checkouts } = yield* worktrees.checkoutsOf(record.worktreeId).pipe(Effect.orDie);
+  // What the workspace is booted with and what its channel plans: the same worktree, always.
+  const bootedWorktreeId = rootId ?? record.worktreeId;
   const captureApi = capture.channel.readOnlyPreviewApiFor({
-    worktreeId: record.worktreeId,
+    worktreeId: bootedWorktreeId,
+    ...(rootId === null
+      ? {}
+      : {
+          checkouts: checkouts.map(({ worktree: checkout, repository }) => ({
+            name: repository.name,
+            worktreeId: checkout.id,
+          })),
+        }),
     projectId: record.projectId,
     executorId: record.channelSessionId,
     launchId,
     epoch: SYNTHETIC_READ_ONLY_EPOCH,
     onPlanned: (resolved) =>
       Effect.sync(() => {
-        if (resolved !== null) plannedHead = resolved;
+        // What the preview shows is its own repository's capture, never the folder's around it.
+        if (resolved !== null && rootId === null) plannedHead = resolved;
       }),
   });
   record.captureApis.set(launchId, captureApi);
@@ -919,7 +958,7 @@ const bootReadOnlyLaunch = Effect.fn("ReadOnlyPreviews.bootReadOnlyLaunch")(func
             source: {
               kind: "capture",
               endpoint: overSocket ? EXECUTOR_SOCKET_CHANNEL_URL : deployment.sessionEndpoint!.url,
-              worktreeId: record.worktreeId,
+              worktreeId: bootedWorktreeId,
               token,
               ...(Object.keys(transport).length === 0 ? {} : { transport }),
             },

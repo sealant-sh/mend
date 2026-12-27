@@ -65,6 +65,12 @@ export function NewWorktree({
     ...trpc.projects.branches.queryOptions({ id: project.id }),
     enabled: open,
   });
+  const repositories = useQuery({
+    ...trpc.projects.repositories.queryOptions({ id: project.id }),
+    enabled: open,
+  });
+  // Until it is read, the words are those of one repository, which are true of the first.
+  const several = repositories.status === "success" && repositories.data.length > 1;
   const trimmed = name.trim();
   const create = useMutation({
     mutationFn: () =>
@@ -113,7 +119,11 @@ export function NewWorktree({
         else close();
       }}
       title="New worktree"
-      description={`A worktree in ${project.name}, on a branch of its own. Sessions you start in it work on its change.`}
+      description={
+        several
+          ? `A checkout of every repository in ${project.name}, each on a branch of its own. Sessions you start in it work in all of them.`
+          : `A worktree in ${project.name}, on a branch of its own. Sessions you start in it work on its change.`
+      }
       size="md"
       footer={
         <>
@@ -185,7 +195,9 @@ export function NewWorktree({
             </AutocompleteContent>
           </Autocomplete>
           <FieldDescription>
-            Any branch, tag or commit. Empty starts from {project.defaultBranch}.
+            {several
+              ? "A branch of any repository. Each one that has it starts from it, and the others from their default branch."
+              : `Any branch, tag or commit. Empty starts from ${project.defaultBranch}.`}
           </FieldDescription>
         </Field>
         {create.isError ? (

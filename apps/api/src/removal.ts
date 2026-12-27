@@ -63,6 +63,7 @@ import {
   underway,
   underwayWith,
   type Worktree,
+  type WorktreeCheckouts,
   type WorktreeFacts,
   type WorktreeHolds,
   REMOVAL_START_REFUSED,
@@ -177,6 +178,19 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
         return { userId, name: facts?.name ?? userId } satisfies Person;
       });
 
+      /** A worktree's set; one deleted meanwhile is itself alone, and the fences say it is gone. */
+      const checkoutsOf = (worktree: Worktree) =>
+        worktrees
+          .checkoutsOf(worktree.id)
+          .pipe(
+            Effect.catchTag("WorktreeNotFoundError", () =>
+              Effect.succeed({ rootId: null, checkouts: [] } satisfies Omit<
+                WorktreeCheckouts,
+                "setId"
+              >),
+            ),
+          );
+
       /**
        * Every session working in the worktree (`RemovalFencesRepo.sessionsIn`, the inverse of the
        * places the fence refuses new work in), with how each works there.
@@ -185,6 +199,10 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
         const held = new Set(
           (yield* repositories.listForWorktree(worktree.id)).map((row) => row.sessionId),
         );
+        // A session works in every checkout of its worktree, and its row names the first.
+        const own = new Set<string>(
+          (yield* checkoutsOf(worktree)).checkouts.map((checkout) => checkout.worktree.id),
+        );
         const found = yield* Effect.forEach(yield* fences.sessionsIn(worktree.id), (sessionId) =>
           sessions
             .byId(sessionId)
@@ -192,12 +210,11 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
         );
         return found.flatMap((session): ReadonlyArray<Member> => {
           if (session === null) return [];
-          const role: SessionRole =
-            session.worktreeId === worktree.id
-              ? "inhabitant"
-              : held.has(session.id)
-                ? "holder"
-                : "linked";
+          const role: SessionRole = own.has(session.worktreeId)
+            ? "inhabitant"
+            : held.has(session.id)
+              ? "holder"
+              : "linked";
           return [{ session, role }];
         });
       });
@@ -251,7 +268,10 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
             } satisfies SessionFact;
           }),
         );
-        const own = (yield* changeActions.captureHolds(worktree.id)).map(
+        // What an executor holds is the whole worktree's, asked for by the checkout its sessions
+        // and its Service setups name.
+        const first = (yield* checkoutsOf(worktree)).checkouts[0]?.worktree ?? worktree;
+        const own = (yield* changeActions.captureHolds(first.id)).map(
           (hold): HoldFact => ({ ...hold, via: "own" }),
         );
         // A holder's files for this repository travel with its own worktree's captures.
@@ -267,7 +287,7 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
           changeOwner: yield* personOf(worktree.changeOwnerUserId),
           sessions: sessionFacts,
           holds: [...own, ...viaHolders],
-          setupRunning: yield* setupRuns.unendedInWorktree(worktree.id),
+          setupRunning: yield* setupRuns.unendedInWorktree(first.id),
         } satisfies WorktreeHolds;
       });
 
@@ -283,7 +303,17 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
         openServices: ReadonlySet<string>,
       ) {
         const holds = yield* worktreeHolds(worktree, openServices);
-        const standing = yield* changeStandingOf({
+        const standing = yield* standingOf(project, worktree, callerUserId);
+        const nested = yield* worktrees.nestedRepositories(worktree.id);
+        return { ...holds, standing, nestedRepositories: nested } satisfies WorktreeFacts;
+      });
+
+      const standingOf = Effect.fnUntraced(function* (
+        project: Project,
+        worktree: Worktree,
+        callerUserId: string,
+      ) {
+        return yield* changeStandingOf({
           change: yield* changes.byWorktree(worktree.id),
           project,
           worktree,
@@ -303,8 +333,41 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
               }),
           ),
         );
-        const nested = yield* worktrees.nestedRepositories(worktree.id);
-        return { ...holds, standing, nestedRepositories: nested } satisfies WorktreeFacts;
+      });
+
+      /**
+       * `worktreeFacts` of a whole worktree: with several repositories, what holds it once, then
+       * each repository's own change, checked against that repository's own origin and named with
+       * it.
+       */
+      const everyCheckoutFacts = Effect.fnUntraced(function* (
+        project: Project,
+        worktree: Worktree,
+        callerUserId: string,
+        openServices: ReadonlySet<string>,
+      ): Effect.fn.Return<readonly [WorktreeFacts, ...ReadonlyArray<WorktreeFacts>]> {
+        const { rootId, checkouts } = yield* checkoutsOf(worktree);
+        const whole = yield* worktreeFacts(project, worktree, callerUserId, openServices);
+        if (rootId === null) return [whole];
+        const each = yield* Effect.forEach(checkouts, (checkout) =>
+          Effect.map(
+            checkout.worktree.id === worktree.id
+              ? Effect.succeed(whole.standing)
+              : standingOf(project, checkout.worktree, callerUserId),
+            (standing): WorktreeFacts => ({
+              worktreeId: checkout.worktree.id,
+              name: `${worktree.name} (${checkout.repository.name})`,
+              changeOwner: whole.changeOwner,
+              sessions: [],
+              holds: [],
+              setupRunning: false,
+              standing,
+              repository: checkout.repository.name,
+              nestedRepositories: [],
+            }),
+          ),
+        );
+        return [{ ...whole, standing: { _tag: "at-base" } }, ...each];
       });
 
       const renewing = renewingIn(fences);
@@ -354,17 +417,19 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
         const decide = (current: Worktree) =>
           Effect.gen(function* () {
             const openServices = yield* openServicesNow;
-            return force
-              ? decideRemoval({
-                  kind: "worktree",
-                  force,
-                  worktree: yield* worktreeHolds(current, openServices),
-                })
-              : decideRemoval({
-                  kind: "worktree",
-                  force,
-                  worktree: yield* worktreeFacts(project, current, caller.userId, openServices),
-                });
+            if (force)
+              return decideRemoval({
+                kind: "worktree",
+                force,
+                worktree: yield* worktreeHolds(current, openServices),
+              });
+            const [facts, ...others] = yield* everyCheckoutFacts(
+              project,
+              current,
+              caller.userId,
+              openServices,
+            );
+            return decideRemoval({ kind: "worktree", force, worktree: facts, others });
           });
         // Refused before any mark is taken; asked again under it, where the answer holds.
         yield* authorize;
@@ -416,6 +481,16 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
                     ),
                   );
                 yield* step;
+                // The other repositories' checkouts first: the marked row goes last, so a removal
+                // that stops partway is finished by the next one.
+                const others = (yield* checkoutsOf(current)).checkouts.filter(
+                  ({ worktree }) => worktree.id !== current.id,
+                );
+                for (const { worktree } of others) {
+                  yield* step;
+                  yield* removeProof(worktree.id).pipe(Effect.orDie);
+                  yield* worktrees.remove(worktree.id);
+                }
                 const { leftover } = yield* storeWorktrees.removeWorktreeForce(
                   (yield* projectRepositories.ofProject(project)).storePath,
                   current.directory,
@@ -423,7 +498,8 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
                 yield* step;
                 // Keep the fenced row on failure so retrying removal can finish blob cleanup.
                 yield* removeProof(current.id).pipe(Effect.orDie);
-                // Sessions, change, chain, and review artifacts cascade with the row.
+                // Sessions, change, chain, and review artifacts cascade with the row, and the
+                // folder around the checkouts with the last of them.
                 yield* worktrees.remove(current.id);
                 return new RemovalReport({
                   removed: true,
@@ -451,11 +527,11 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
         // under its durable fence, before the first destructive step.
         const decide = Effect.gen(function* () {
           const openServices = yield* openServicesNow;
-          const facts = yield* Effect.forEach(
+          const facts = (yield* Effect.forEach(
             yield* worktrees.listForProject(target.id),
-            (worktree) => worktreeFacts(target, worktree, caller.userId, openServices),
+            (worktree) => everyCheckoutFacts(target, worktree, caller.userId, openServices),
             { concurrency: 4 },
-          );
+          )).flat();
           return decideRemoval({
             kind: "project",
             project: { worktrees: facts },
@@ -540,7 +616,6 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
           );
           return {
             repository,
-            first: all[0]?.id === repository.id,
             checkouts,
             dropped: droppedWithRepository(facts),
             decision: decideRemoval({ kind: "repository", force, worktrees: facts }),
@@ -564,7 +639,7 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
           row,
           taken.id,
           Effect.gen(function* () {
-            const { repository, first, checkouts, dropped, decision } = yield* read;
+            const { repository, checkouts, dropped, decision } = yield* read;
             if (decision._tag === "Refuse")
               return yield* refusedRepository(decision.blockers, decision.forceWouldLift);
             return yield* Effect.uninterruptible(
@@ -590,6 +665,11 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
                     checkout.directory,
                   );
                   yield* removeProof(checkout.id).pipe(Effect.orDie);
+                  // A worktree with other repositories goes on in them, its sessions included.
+                  const { checkouts: all } = yield* checkoutsOf(checkout);
+                  const next = all.find(({ worktree }) => worktree.id !== checkout.id);
+                  if (next !== undefined && all[0]?.worktree.id === checkout.id)
+                    yield* worktrees.handOver(checkout.id, next.worktree.id);
                   yield* worktrees.remove(checkout.id);
                 }
                 yield* step;
@@ -598,8 +678,8 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
                 const { leftover } = yield* storeRepositories.removeRepository(
                   repository.storePath,
                 );
-                // Ready workspaces were warmed for the repository sessions no longer start in.
-                if (first) yield* maintenanceActions.reconcileHotSessions(target.id);
+                // Ready workspaces hold a checkout of the repository that is gone.
+                yield* maintenanceActions.reconcileHotSessions(target.id);
                 return new RepositoryRemovalReport({
                   removed: true,
                   name: repository.name,
@@ -707,7 +787,7 @@ export class RemovedProjects extends Context.Service<RemovedProjects, RemovedPro
                   ),
                 ),
               objects: capture.enabled
-                ? worktrees.listForProject(project.id).pipe(
+                ? worktrees.listEveryForProject(project.id).pipe(
                     Effect.flatMap((trees) =>
                       keptObjectBytes(
                         { retention: captureRetention, blobs: capture.blobs },
@@ -861,7 +941,7 @@ export class RemovedProjects extends Context.Service<RemovedProjects, RemovedPro
         if (capture.enabled)
           yield* uploadsLanded(
             { uploadAuthority, blobs: capture.blobs },
-            (yield* worktrees.listForProject(id)).map((tree) => tree.id),
+            (yield* worktrees.listEveryForProject(id)).map((tree) => tree.id),
           ).pipe(Effect.mapError(uploadOpen));
         const taken = yield* fences.takePurge(id, viewer.userId, {
           name: kept.project.name,
@@ -918,7 +998,7 @@ export class RemovedProjects extends Context.Service<RemovedProjects, RemovedPro
                     blobs: capture.blobs,
                   },
                   { projectId: id, mark: taken.id },
-                  (yield* worktrees.listForProject(id)).map((tree) => tree.id),
+                  (yield* worktrees.listEveryForProject(id)).map((tree) => tree.id),
                   yield* worktrees.handoffPacks(id),
                   holding,
                 ).pipe(
@@ -934,7 +1014,7 @@ export class RemovedProjects extends Context.Service<RemovedProjects, RemovedPro
                   }),
                 );
               yield* holding;
-              for (const tree of yield* worktrees.listForProject(id)) {
+              for (const tree of yield* worktrees.listEveryForProject(id)) {
                 yield* holding;
                 yield* removeProof(tree.id).pipe(
                   Effect.mapError(

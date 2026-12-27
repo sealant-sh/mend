@@ -174,6 +174,7 @@ export {
   type RestoreTreePath,
 } from "./captures/restore-namespace.ts";
 export { verifyWorktreeMeta } from "./captures/meta-verify.ts";
+export { sectionOfEntry } from "./captures/section-entry.ts";
 export {
   keysOfSections,
   chunkedIndexKeysOf,

@@ -1,5 +1,6 @@
 import * as path from "node:path";
 
+import type { WorktreesRepo } from "@mend/db";
 import {
   SessionListsRepo,
   AgentMemoryRepo,
@@ -32,6 +33,7 @@ import {
   type Project,
   type Session,
   type HistoryAdmissionRefusedError,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
@@ -416,7 +418,7 @@ export class ConversationCarries extends Context.Service<
           );
         };
         const place = personalPlaceOf(as.person.accountId);
-        const chain = [...(yield* capture.chains.listChain(session.worktreeId))].toSorted(
+        const chain = [...(yield* capture.chains.listChain(sessionRootOf(session)))].toSorted(
           (left, right) => left.n - right.n,
         );
         const head = chain.at(-1);
@@ -572,6 +574,7 @@ export class ConversationCarries extends Context.Service<
   static readonly layer: Layer.Layer<
     ConversationCarries,
     never,
+    | WorktreesRepo
     | SealantPlatformServices
     | SessionScopeRegistry
     | DeploymentConfig

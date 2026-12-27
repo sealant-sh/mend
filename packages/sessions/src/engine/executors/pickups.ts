@@ -4,6 +4,7 @@ import type {
   SessionExecutorEvidenceRepo,
   SessionExecutorsRepo,
   SessionListsRepo,
+  WorktreesRepo,
 } from "@mend/db";
 import {
   WRITE_TOKEN_TTL_MS,
@@ -564,6 +565,7 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
   static readonly layer: Layer.Layer<
     ExecutorPickups,
     never,
+    | WorktreesRepo
     | SealantPlatformServices
     | SessionScopeRegistry
     | DeploymentConfig

@@ -193,6 +193,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | ConversationItemsRepo
     | ConversationTurnsRepo
     | ProjectsRepo
+    | ProjectRepositories
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -207,6 +208,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     const history = yield* SessionHistoryRepo;
     const organizations = yield* OrganizationMembersRepo;
     const sessionRepo = yield* SessionRepository;
+    const projectRepositories = yield* ProjectRepositories;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
@@ -449,7 +451,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
               .pipe(Effect.catchTag("WorktreeNotFoundError", () => Effect.succeed(null)));
             if (worktree === null) {
               const created = yield* sessionRepo.createWorktree(
-                project.id,
+                yield* projectRepositories.ofProject(project),
                 identity,
                 { kind: "fork", boundary },
                 null,
@@ -551,6 +553,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
   static readonly layerNoDeps: Layer.Layer<
     SessionForks,
     never,
+    | ProjectRepositories
     | WorktreesRepo
     | CheckpointsRepo
     | SessionRepository

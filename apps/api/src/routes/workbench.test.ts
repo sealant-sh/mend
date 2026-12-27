@@ -38,7 +38,7 @@ import {
   SessionExecutorsRepo,
   SessionEmbedsRepo,
 } from "@mend/db";
-import { ProjectRepositoriesTest } from "@mend/db/testing";
+import { oneCheckout, ProjectRepositoriesTest } from "@mend/db/testing";
 import {
   defaultWorkspaceImage,
   newOrganizationSettings,
@@ -301,6 +301,12 @@ const worktreesLayer = (world: TestWorld): Layer.Layer<WorktreesRepo> =>
       return found === undefined
         ? Effect.die(`Unknown test worktree ${id}`)
         : Effect.succeed(found);
+    },
+    checkoutsOf: (id) => {
+      const found = world.worktrees.find((candidate) => candidate.id === id);
+      return found === undefined
+        ? Effect.die(`Unknown test worktree ${id}`)
+        : Effect.succeed(oneCheckout(found));
     },
     listForProject: (projectId) =>
       Effect.succeed(world.worktrees.filter((candidate) => candidate.projectId === projectId)),

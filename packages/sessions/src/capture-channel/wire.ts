@@ -1,4 +1,5 @@
 import type { CaptureManifest, SectionFormat } from "@mend/store";
+import type { PlanRepository } from "@sealant/sdk";
 import { type Effect, Schema } from "effect";
 
 import type { PlanRemote } from "../capture-remotes.ts";
@@ -156,6 +157,13 @@ export interface PlanGetResponse {
    * sealantd that predates plan remotes ignores it.
    */
   readonly remotes?: ReadonlyArray<PlanRemote>;
+  /**
+   * The checkouts of a worktree with several repositories, each a capture root of its own under
+   * `/workspace/repo/<name>` with its own worktree id, epoch and head (docs/adr/0032, sealantd
+   * ADR-0016). The answer's other fields are then the plain folder around them. Only answered to
+   * an executor that reads them (`planReadsRepositories`); one that does not is refused.
+   */
+  readonly repositories?: ReadonlyArray<PlanRepository>;
 }
 
 /**

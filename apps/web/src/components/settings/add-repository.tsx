@@ -200,8 +200,8 @@ function FromUrl({
       />
       {first === undefined ? null : (
         <InlineAlert tone="info" size={phone ? "touch" : "default"}>
-          Sessions in {project.name} work in {first} for now. They don&apos;t check this repository
-          out yet.
+          Every new worktree in {project.name} gets a checkout of it beside {first}. A worktree you
+          have now gets one the next time a session starts in it.
         </InlineAlert>
       )}
     </form>

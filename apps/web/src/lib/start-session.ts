@@ -42,6 +42,7 @@ const targetOf = (projectId: string, target: WorktreeTarget, spec: StartSpec): S
         _tag: "project",
         projectId,
         autoLand: spec.autoLand,
+        ...(target.start === undefined ? {} : { base: target.start }),
         ...(spec.placement === undefined ? {} : { placement: spec.placement }),
       }
     : {

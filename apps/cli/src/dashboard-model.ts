@@ -4,6 +4,7 @@ import {
   resumesOwnHarness,
   servicesHoldLine,
 } from "@mend/domain/workbench";
+import type { LaterRepositoryLike } from "@mend/local-git/project-match";
 
 import {
   hasPersonFacts,
@@ -43,6 +44,7 @@ export interface ProjectDto {
   readonly id: string;
   readonly name: string;
   readonly originUrl: string | null;
+  readonly laterRepositories?: ReadonlyArray<LaterRepositoryLike>;
   readonly storePath: string;
   readonly defaultBranch: string;
 }

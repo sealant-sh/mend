@@ -1,6 +1,7 @@
 import { ProjectNotFoundError, ProjectRepositories } from "@mend/db";
-import type { ProjectId, Sha, WorktreeId } from "@mend/domain";
+import type { ProjectId, ProjectRepositoryId, Sha, WorktreeId } from "@mend/domain";
 import type {
+  ProjectRepository,
   TurnBoundary,
   TurnBoundaryId,
   WorktreeHandoff,
@@ -41,6 +42,8 @@ export type WorktreeStart =
       readonly kind: "handoff";
       readonly admitted: AdmittedHandoff;
       readonly ownerUserId: string;
+      /** The repository of the project whose checkout was handed off; absent, its first. */
+      readonly repositoryId?: ProjectRepositoryId;
       /** The receiving account's earlier handoff of the branch, as the answer names it. */
       readonly previous: string | null;
     };
@@ -117,7 +120,7 @@ export class SessionRepository extends Context.Service<
     readonly hydrateRollbackRecovery?: typeof hydrateRollbackRecovery;
     readonly retainRollbackFileEvidence?: typeof retainRollbackFileEvidence;
     readonly createWorktree: (
-      projectId: ProjectId,
+      repository: ProjectRepository,
       identity: { readonly id: WorktreeId; readonly directory: string; readonly branch: string },
       start: WorktreeStart,
       remoteEnv: GitRemoteEnvironment | null,
@@ -136,13 +139,13 @@ export class SessionRepository extends Context.Service<
     ) => Effect.Effect<void, SessionRepositoryError>;
     /**
      * Capture mode only: the plan a standby executor materialises before any worktree exists
-     * (`hot-pool.ts` "Capture-mode standby") — the project base at `baseSha` (the default
+     * (`hot-pool.ts` "Capture-mode standby") — the repository's base at `baseSha` (the default
      * branch's head when null), an empty workspace class, and the shared dependency cache for
      * `platform` when one exists — uploaded under the placeholder's epoch prefix. Idempotent
      * for the same inputs (content-addressed).
      */
     readonly prepareStandby?: (
-      projectId: ProjectId,
+      repository: ProjectRepository,
       alias: string,
       epoch: number,
       baseSha: Sha | null,
@@ -156,6 +159,42 @@ export class SessionRepository extends Context.Service<
       },
       SessionRepositoryError
     >;
+    /**
+     * Capture mode only: starts the chain of a worktree's root (`WorktreesRepo.ensureRoot`), the
+     * plain folder its checkouts sit in, with the harness home its first checkout holds. A no-op
+     * once the chain has a head.
+     */
+    readonly attachRoot?: (
+      root: WorktreeId,
+      first: WorktreeId,
+    ) => Effect.Effect<void, SessionRepositoryError>;
+    /** Capture mode only: the plan of the plain folder a standby lays its repositories out in. */
+    readonly prepareStandbyRoot?: (
+      alias: string,
+      epoch: number,
+    ) => Effect.Effect<
+      {
+        readonly captureId: string;
+        readonly manifestKey: string;
+        readonly manifest: CaptureManifest;
+      },
+      SessionRepositoryError
+    >;
+    /**
+     * Capture mode only: gives a branch back that a creation claimed and did not use, because
+     * another repository of the worktree refused its own.
+     */
+    readonly discardBranch?: (repository: ProjectRepository, branch: string) => Effect.Effect<void>;
+    /**
+     * Capture mode only: whether a worktree could start from `refName` in the repository, a branch
+     * here or on its remote, a tag, or a commit it holds. A remote that cannot be asked leaves the
+     * store's word.
+     */
+    readonly hasStart?: (
+      repository: ProjectRepository,
+      refName: string,
+      remoteEnv: GitRemoteEnvironment | null,
+    ) => Effect.Effect<boolean>;
     /** Rename the branch a worktree is on in place; the directory never moves. */
     readonly renameBranch: (
       projectId: ProjectId,
@@ -246,7 +285,7 @@ export class SessionRepository extends Context.Service<
         inspectRollbackFiles,
         hydrateRollbackRecovery,
         retainRollbackFileEvidence,
-        createWorktree: (projectId, identity, start, remoteEnv) =>
+        createWorktree: (repository, identity, start, remoteEnv) =>
           Effect.gen(function* () {
             if (start.kind === "handoff") {
               return yield* new WorktreeStartUnsupportedError({
@@ -255,7 +294,6 @@ export class SessionRepository extends Context.Service<
                   "this server keeps worktrees in the co-located store, which takes no handoffs",
               });
             }
-            const repository = yield* projectRepositories.firstOf(projectId);
             if (start.kind === "fork") {
               const created = yield* storeWorktrees.forkWorktree(
                 repository.storePath,

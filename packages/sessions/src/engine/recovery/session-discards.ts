@@ -69,7 +69,7 @@ import {
 } from "@mend/db";
 import type { SessionNotFoundError } from "@mend/db";
 import { SessionId } from "@mend/domain";
-import { type Session, type CaptureDiscardFacts } from "@mend/domain/workbench";
+import { type Session, type CaptureDiscardFacts, sessionRootOf } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import { forkSealantBackground } from "@mend/sealant";
@@ -195,7 +195,7 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
       const head =
         capture === null
           ? null
-          : ((yield* capture.chains.headOf(session.worktreeId))?.head ?? null);
+          : ((yield* capture.chains.headOf(sessionRootOf(session)))?.head ?? null);
       // The executor's completed final flush, whichever session observed it.
       const { saved } = yield* executorAnswersOf(session, workspaceId);
       const facts: CaptureDiscardFacts = {

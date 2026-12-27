@@ -53,7 +53,7 @@ const FolderAsIs: Layer.Layer<FolderHandoff, never, MendApi> = Layer.effect(
       rootOf: (cwd) => Effect.succeed(cwd),
       handOff: (folder, attempt) =>
         mend
-          .handOff(folder.project.id, attempt.harness, new Uint8Array())
+          .handOff(folder.project, attempt.harness, new Uint8Array())
           .pipe(Effect.map((received) => ({ ...received, leftOut: [], started: null }))),
     });
   }),

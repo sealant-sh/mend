@@ -1,5 +1,6 @@
 import * as path from "node:path";
 
+import type { WorktreesRepo } from "@mend/db";
 import {
   SkillsRepo,
   PiProfilesRepo,
@@ -367,6 +368,7 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
   static readonly layer: Layer.Layer<
     SkillsDelivery,
     never,
+    | WorktreesRepo
     | SealantPlatformServices
     | SkillsRepo
     | PiProfilesRepo
