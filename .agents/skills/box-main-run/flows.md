@@ -3007,6 +3007,43 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `apps/web/src/routes/_inbox.projects.$projectId_.configuration.tsx`,
   `apps/web/src/lib/project-settings.ts`
 
+### project-settings.new-web-repositories
+
+- **Map:** project-settings.md `settings-repositories`
+- **Needs:** 4 sessions; no turn; CLI and web
+- **Do:** Run the CLI batch `project-repositories-cli.json`: it adopts `repo-target`, `repo-source`
+  and `repo-forced`, adds a repository from a URL and one from another project, lists them, is
+  refused a taken name, a path and a project's only repository, and removes one no worktree uses. On
+  a local stack, give `repo-target` and `repo-forced` the fixture's image next
+  (`stack.mjs project-image`). Then the batch `project-repositories-sessions.json`: it leaves
+  `repo-target`'s first repository with two unlanded changes and a live session, which a removal is
+  refused over with and without `--force`, and drops `repo-forced`'s one unlanded change with
+  `--force`. Then drive the recipe `project-repositories`: Settings → `repo-target` → Repositories;
+  Add repository… from a URL (a path refused beside the field) and from another project; a taken
+  name; Edit repository…; remove an unused one; remove the first while its session runs, then after
+  it stopped, dropping both changes; the page of a person who may only read it; a read that fails
+  and Try again; the phone. It removes the three projects at the end.
+- **See:** in the batches, `added · <name> · to repo-target`; one entry per repository in
+  `mend project repo list`; exit 1 on each refusal, whose words name the session and both worktrees;
+  `dropped · forced-fix · 1 file · …` then `removed · hello-world`. In the recipe's `steps.log` and
+  captures: the breadcrumb `Settings / repo-target / Repositories`; each repository's origin,
+  default branch, Git access and install command; the source project's own repository unchanged;
+  `Not removed` with a line for the session and one per change, and no button that forces it while
+  the session runs; then `Drop 2 changes and remove`, after which the next repository is first.
+- **Mode:** `scripted` (recipes/project-repositories-cli.json,
+  recipes/project-repositories-sessions.json, recipes/project-repositories.mjs)
+- **Box-only:** no
+- **Areas:** `apps/api/src/project-repositories.ts`,
+  `apps/api/src/routes/workbench/project-repositories.ts`, `apps/api/src/removal.ts`,
+  `packages/db/src/repos/project-repositories.ts`, `packages/store/src/store-repositories.ts`,
+  `packages/api-contracts/src/project-repositories.ts`, `apps/cli/src/project-repositories.ts`,
+  `apps/web/src/components/settings/project-repositories-page.tsx`,
+  `apps/web/src/components/settings/add-repository.tsx`,
+  `apps/web/src/components/settings/edit-repository.tsx`,
+  `apps/web/src/components/settings/remove-repository.tsx`,
+  `apps/web/src/routes/_inbox.projects.$projectId_.settings.repositories.tsx`,
+  `apps/web/src/lib/project-repositories.ts`
+
 ### workspace-images.new-web-project
 
 - **Map:** workspace-images.md `image-project-override`, `image-rejections`, `image-use-default`

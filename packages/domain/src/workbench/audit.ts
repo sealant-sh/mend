@@ -18,6 +18,9 @@ export const AuditAction = Schema.Literals([
   "member.left",
   "project.visibility_changed",
   "project.renamed",
+  // A project's repositories (docs/adr/0032): `data.name` is the repository's, `data.project` its project's.
+  "project.repository_added",
+  "project.repository_removed",
   "project.taken_over",
   "project.removed",
   "project.restored",

@@ -117,6 +117,12 @@ describe("what each event says", () => {
     );
     expect(describeAudit(shared, names)).toBe("Shared web with everyone in Northwind");
     expect(projectOf(shared, names)).toBe("web");
+    const added = entry(
+      "project.repository_added",
+      { name: "sdk", project: "web" },
+      { subjectType: "project", subjectId: "p-web" },
+    );
+    expect(describeAudit(added, names)).toBe("Added the repository sdk to web");
     const unseen = entry(
       "project.removed",
       { name: "secret-api" },

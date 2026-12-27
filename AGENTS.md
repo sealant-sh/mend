@@ -46,23 +46,24 @@ Linear with the `sealant` label instead of working around it.
 
 ## Product Language Contract
 
-- The primary product nouns are `project` (a repository adopted into the machine's central store),
-  `session` (one supervised coding-agent conversation in a git worktree; bring-your-own harness),
-  `change` (the reviewable object: the worktree versus its base), `checkpoint` (a hidden git ref
-  stamped with the record sequence; any two checkpoints define a reviewable slice), `context pack` /
-  `context snapshot` (explicit, versioned selection; every session receives an immutable snapshot),
-  `session summary` (the editable end-of-session summary promoted into durable context; planned),
-  and `handoff` (the act of copying a person's local branch, commits and uncommitted files included,
-  into a new session from their checkout; the checkout is never changed; the session row reads
-  `handed off from <machine>`). The shipped switch of a session between terminal and conversation is
-  a `mode switch`, never a handoff, though its released route keeps the path
-  `POST /sessions/:id/handoff`. Interface-side inference deliberately has **no product noun** —
-  write "Mend uses inference"; the machine review pass is phrased "Mend reads the change" (draft
-  comments and proposed checks, never verdicts; every finding links to the record or ships a
-  runnable check). Cardinality: sessions are many per project, each runs in one worktree and a
-  worktree can hold several; one change per worktree (every session in the worktree contributes to
-  it; its owner is the owner of the worktree's first session); for the person using Mend, landing a
-  change (merge/commit/PR) is publication, optional by definition.
+- The primary product nouns are `project` (one or more Git repositories adopted into the machine's
+  central store), `repository` (one of a project's own; another project added with `mend repo add`
+  is a project added to a session), `session` (one supervised coding-agent conversation in a git
+  worktree; bring-your-own harness), `change` (the reviewable object: the worktree versus its base),
+  `checkpoint` (a hidden git ref stamped with the record sequence; any two checkpoints define a
+  reviewable slice), `context pack` / `context snapshot` (explicit, versioned selection; every
+  session receives an immutable snapshot), `session summary` (the editable end-of-session summary
+  promoted into durable context; planned), and `handoff` (the act of copying a person's local
+  branch, commits and uncommitted files included, into a new session from their checkout; the
+  checkout is never changed; the session row reads `handed off from <machine>`). The shipped switch
+  of a session between terminal and conversation is a `mode switch`, never a handoff, though its
+  released route keeps the path `POST /sessions/:id/handoff`. Interface-side inference deliberately
+  has **no product noun** — write "Mend uses inference"; the machine review pass is phrased "Mend
+  reads the change" (draft comments and proposed checks, never verdicts; every finding links to the
+  record or ships a runnable check). Cardinality: sessions are many per project, each runs in one
+  worktree and a worktree can hold several; one change per repository of a worktree (every session
+  in the worktree contributes to it; its owner is the owner of the worktree's first session); for
+  the person using Mend, landing a change (merge/commit/PR) is publication, optional by definition.
 - Platform nouns follow Sealant: `workspace` (the live environment; sessions run in workspaces that
   mount their worktree), `run` (a session is backed by a run and its durable record), `harness`.
 - Issues and PRs are optional references attached to work, never its identity. The queue is gone: no

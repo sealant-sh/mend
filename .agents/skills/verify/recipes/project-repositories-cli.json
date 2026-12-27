@@ -1,0 +1,91 @@
+[
+  {
+    "name": "01-target",
+    "run": ["mend", "adopt", "https://github.com/octocat/Hello-World", "--name", "repo-target"]
+  },
+  {
+    "name": "02-source",
+    "run": ["mend", "adopt", "https://github.com/octocat/Spoon-Knife", "--name", "repo-source"]
+  },
+  {
+    "name": "03-forced",
+    "run": ["mend", "adopt", "https://github.com/octocat/Hello-World", "--name", "repo-forced"]
+  },
+  {
+    "name": "04-list-one",
+    "run": ["mend", "project", "repo", "list", "--project", "repo-target"]
+  },
+  {
+    "name": "05-add-url",
+    "run": [
+      "mend",
+      "project",
+      "repo",
+      "add",
+      "https://github.com/octocat/git-consortium",
+      "--name",
+      "tools",
+      "--project",
+      "repo-target"
+    ]
+  },
+  {
+    "name": "06-add-from-project",
+    "run": [
+      "mend",
+      "project",
+      "repo",
+      "add",
+      "--from-project",
+      "repo-source",
+      "--project",
+      "repo-target"
+    ]
+  },
+  {
+    "name": "07-name-taken",
+    "run": [
+      "mend",
+      "project",
+      "repo",
+      "add",
+      "--from-project",
+      "repo-source",
+      "--project",
+      "repo-target"
+    ]
+  },
+  {
+    "name": "08-path-refused",
+    "run": ["mend", "project", "repo", "add", "/srv/repos/web", "--project", "repo-target"]
+  },
+  {
+    "name": "09-list",
+    "run": ["mend", "project", "repo", "list", "--project", "repo-target"]
+  },
+  {
+    "name": "10-remove-unused",
+    "run": ["mend", "project", "repo", "remove", "tools", "--project", "repo-target"]
+  },
+  {
+    "name": "11-remove-only",
+    "run": ["mend", "project", "repo", "remove", "spoon-knife", "--project", "repo-source"]
+  },
+  {
+    "name": "12-list-json",
+    "run": ["mend", "project", "repo", "list", "--project", "repo-target", "--json"]
+  },
+  {
+    "name": "13-forced-second",
+    "run": [
+      "mend",
+      "project",
+      "repo",
+      "add",
+      "--from-project",
+      "repo-source",
+      "--project",
+      "repo-forced"
+    ]
+  }
+]

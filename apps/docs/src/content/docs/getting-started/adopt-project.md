@@ -146,6 +146,40 @@ mend refresh
 With no argument it refreshes the project the current directory belongs to; `mend refresh <project>`
 names one.
 
+## Add more repositories
+
+A project can own several repositories: a frontend and its API, a service and its SDK. Open
+**Settings → the project → Repositories** and choose **Add repository…**, or run:
+
+```sh
+mend project repo add git@github.com:acme/web.git --project checkout
+mend project repo add --from-project checkout-admin --project checkout
+mend project repo list --project checkout
+```
+
+From a URL, Mend clones the repository into the project's own store, as it does when you adopt a
+project. From another project, it copies the repository that project has in the store: nothing is
+fetched, and that project keeps its sessions, worktrees, settings and open changes. The copy leaves
+out the branches Mend made for that project's sessions. You need to see a project to copy from it.
+
+Each repository has its own directory name, default branch, Git access and install command, changed
+from its **⋯** menu. Whoever manages the project can add and edit repositories.
+
+Sessions work in the project's first repository for now. They don't check the others out yet, and
+their install commands don't run.
+
+Removing a repository asks what removing the project does: an organization owner, or the creator of
+a private project. It deletes Mend's copy, with every worktree of it and their sessions, and changes
+nothing on the Git host. Mend refuses while a worktree has a live session or a change that isn't on
+the Git host, and names each. You can then drop the changes you started yourself (`--force` in the
+CLI), and Mend names each one it dropped. A project always keeps at least one repository; remove the
+project instead.
+
+```sh
+mend project repo remove web --project checkout
+mend project repo remove web --project checkout --force
+```
+
 ## Start the first session
 
 After adoption:

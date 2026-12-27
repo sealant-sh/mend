@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { Sha } from "@mend/domain";
+import { type ProjectId, type ProjectRepositoryId, Sha } from "@mend/domain";
 import { type FirstCommit, RepositoryCloneUrl } from "@mend/domain/workbench";
 import { Effect, Exit, Layer } from "effect";
 import * as Context from "effect/Context";
@@ -29,6 +29,7 @@ import {
   refuseUnsupportedRepository,
   rmBestEffort,
   sha,
+  worktreesRootOf,
 } from "./store.ts";
 
 /** `for-each-ref` line → parts; the formats below join with a tab (refnames cannot hold one). */
@@ -38,6 +39,15 @@ const branchLine = (line: string): { name: string; sha: Sha; committedAt: string
     return null;
   return { name, sha: sha(refSha), committedAt };
 };
+
+/**
+ * The store segment of a repository added to a project (docs/adr/0032). A project's first
+ * repository keeps the project's own directory, so nothing moved when projects gained more.
+ */
+export const repositoryDirectoryOf = (
+  projectId: ProjectId,
+  repositoryId: ProjectRepositoryId,
+): string => path.join(projectId, "repositories", repositoryId);
 
 /** A project's repository in the store: made, adopted, settled, freshened and listed, and its disk measured, kept or removed. */
 export interface StoreRepositoriesShape {
@@ -68,6 +78,21 @@ export interface StoreRepositoriesShape {
     onProgress?: (progress: AdoptProgress) => void,
   ) => Effect.Effect<AdoptedRepo, AdoptError>;
   /**
+   * Copy the store repository at `source` into the store under `directory`, for a project taking a
+   * repository another project already has (docs/adr/0032, "Combining projects"). Nothing is
+   * fetched from origin, and the two share no file. The copy has the source's branches, tags and
+   * last view of origin, without its session branches.
+   */
+  readonly copyRepository: (
+    directory: string,
+    source: { readonly storePath: string; readonly originUrl: string | null },
+  ) => Effect.Effect<AdoptedRepo, GitError>;
+  /**
+   * Make `branch` the one the repository starts from. A branch only origin has gets a local head
+   * at origin's commit. Fails when the store has no such branch.
+   */
+  readonly setDefaultBranch: (storePath: string, branch: string) => Effect.Effect<void, GitError>;
+  /**
    * Fetch every origin branch into the store — remote-tracking names AND local heads, so
    * session bases and the default-branch tree both read current. Never prunes: session
    * branches live in `refs/heads` and a deleted upstream branch must not take them along.
@@ -89,8 +114,11 @@ export interface StoreRepositoriesShape {
     storePath: string,
     directories: ReadonlyArray<string>,
   ) => Effect.Effect<string | null>;
-  /** Bytes on disk under the project's store directory; null when it cannot be measured. */
-  readonly projectDiskUsage: (storePath: string) => Effect.Effect<number | null>;
+  /**
+   * Bytes on disk under the store directories of a project's repositories, a file two of them hold
+   * counted once; null when any cannot be measured.
+   */
+  readonly projectDiskUsage: (storePaths: ReadonlyArray<string>) => Effect.Effect<number | null>;
   /**
    * Remove the project's whole store directory (bare repo + worktrees).
    * Same honesty contract: a path that would not delete is the answer, and only a lookup that
@@ -101,6 +129,20 @@ export interface StoreRepositoriesShape {
   readonly removeProjectStore: (
     storePath: string,
   ) => Effect.Effect<{ readonly leftover: string | null; readonly outsideRoot?: string }>;
+  /**
+   * Remove one repository of a project and its worktrees' directories, leaving the project's other
+   * repositories: a first repository's directory holds theirs.
+   */
+  readonly removeRepository: (
+    storePath: string,
+  ) => Effect.Effect<{ readonly leftover: string | null }>;
+  /**
+   * What is left of a project's own directory once its repositories are removed: the parents of
+   * the repositories added to it, and files a removed first repository left.
+   */
+  readonly removeProjectDirectory: (
+    projectId: ProjectId,
+  ) => Effect.Effect<{ readonly leftover: string | null }>;
   readonly freshenBase: (
     storePath: string,
     baseRef: string,
@@ -331,15 +373,11 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
           );
           onProgress({ _tag: "Checking" });
           // A SHA-256 repository is refused before anything is made of it, and the clone it just
-          // made is removed (and the project directory, when that left it empty).
+          // made is removed.
           // Refused, died or interrupted there: nothing would remove that clone after.
           yield* refuseUnsupportedRepository(storePath).pipe(
             Effect.onError(() =>
-              Effect.promise(async () => {
-                await fs.promises.rm(storePath, { recursive: true, force: true });
-                const left = await fs.promises.readdir(projectDir).catch(() => null);
-                if (left !== null && left.length === 0) await fs.promises.rmdir(projectDir);
-              }),
+              Effect.promise(() => fs.promises.rm(storePath, { recursive: true, force: true })),
             ),
           );
           // Bare clones don't fetch new branches by default — make later syncs sane.
@@ -354,9 +392,82 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
           return { storePath, defaultBranch, headSha: sha(head) };
         });
         return yield* attempt.pipe(
+          // git removes the clone it could not finish, but not the directory it made to hold it.
+          Effect.onError(() =>
+            Effect.promise(async () => {
+              const left = await fs.promises.readdir(projectDir).catch(() => null);
+              if (left !== null && left.length === 0) await fs.promises.rmdir(projectDir);
+            }),
+          ),
           Effect.catch((cause) => Effect.fail(new AdoptError({ directory, source, cause }))),
         );
       }, Effect.scoped);
+
+      const setDefaultBranch = Effect.fnUntraced(function* (storePath: string, branch: string) {
+        yield* git(["check-ref-format", "--branch", branch], storePath);
+        const head = `refs/heads/${branch}`;
+        yield* git(["rev-parse", "--verify", "--quiet", `${head}^{commit}`], storePath).pipe(
+          Effect.catch(() =>
+            git(
+              ["rev-parse", "--verify", `refs/remotes/origin/${branch}^{commit}`],
+              storePath,
+            ).pipe(Effect.flatMap((at) => git(["update-ref", head, at], storePath))),
+          ),
+        );
+        yield* git(["symbolic-ref", "HEAD", head], storePath);
+      });
+
+      const copyRepository = Effect.fn("StoreRepositories.copyRepository")(function* (
+        directory: string,
+        source: { readonly storePath: string; readonly originUrl: string | null },
+      ) {
+        const projectDir = path.join(config.root, directory);
+        const storePath = path.join(projectDir, "repo.git");
+        const attempt = Effect.gen(function* () {
+          const defaultBranch = yield* git(["symbolic-ref", "--short", "HEAD"], source.storePath);
+          yield* Effect.promise(() => fs.promises.mkdir(projectDir, { recursive: true }));
+          yield* git(["init", "--bare", "--template=", storePath], config.root);
+          // A fetch over the local transport, not `clone --local`: that one hard-links objects, and
+          // a workspace writing through a shared file would reach the other project.
+          yield* git(
+            [
+              "-c",
+              "gc.auto=0",
+              "-c",
+              "maintenance.auto=false",
+              "fetch",
+              "--no-tags",
+              "--no-write-fetch-head",
+              source.storePath,
+              "+refs/heads/*:refs/heads/*",
+              "+refs/remotes/origin/*:refs/remotes/origin/*",
+              "+refs/tags/*:refs/tags/*",
+              `^${SESSION_BRANCHES}`,
+            ],
+            storePath,
+          );
+          if (source.originUrl !== null) {
+            yield* git(["config", "remote.origin.url", source.originUrl], storePath);
+            yield* git(
+              ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"],
+              storePath,
+            );
+          }
+          yield* setDefaultBranch(storePath, defaultBranch);
+          yield* ensureExcludes(storePath);
+          yield* ensureSharedGroup(storePath);
+          return {
+            storePath,
+            defaultBranch,
+            headSha: sha(yield* git(["rev-parse", "HEAD"], storePath)),
+          };
+        });
+        return yield* attempt.pipe(
+          Effect.onError(() =>
+            Effect.promise(() => fs.promises.rm(projectDir, { recursive: true, force: true })),
+          ),
+        );
+      });
 
       const refreshFromOrigin = Effect.fn("StoreRepositories.refreshFromOrigin")(function* (
         storePath: string,
@@ -469,15 +580,15 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
       });
 
       // Off the event loop: a kept project's worktrees can hold hundreds of thousands of files.
-      const projectDiskUsage = Effect.fnUntraced(function* (storePath: string) {
-        const parent = path.dirname(storePath);
-        if (!withinStore(parent)) return null;
+      const projectDiskUsage = Effect.fnUntraced(function* (storePaths: ReadonlyArray<string>) {
+        const parents = storePaths.map((storePath) => path.dirname(storePath));
+        if (!parents.every(withinStore)) return null;
         return yield* Effect.promise(async () => {
           try {
-            if (!(await linkFreeBelowRoot(parent))) return null;
+            for (const parent of parents) if (!(await linkFreeBelowRoot(parent))) return null;
             const seen = new Set<string>();
             let total = 0;
-            let pending = [parent];
+            let pending = [...parents];
             while (pending.length > 0) {
               const level = pending;
               pending = [];
@@ -524,7 +635,39 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
         );
       });
 
+      const removeRepository = Effect.fn("StoreRepositories.removeRepository")(function* (
+        storePath: string,
+      ) {
+        return yield* Effect.promise(async (): Promise<{ readonly leftover: string | null }> => {
+          const parent = path.dirname(storePath);
+          if (!withinStore(parent)) return { leftover: storePath };
+          if (await confirmedAbsent(parent)) return { leftover: null };
+          try {
+            if (!(await linkFreeBelowRoot(parent))) return { leftover: storePath };
+          } catch {
+            return { leftover: storePath };
+          }
+          await fs.promises.rm(path.join(parent, UNSETTLED_REPOSITORY_MARKER), { force: true });
+          const worktrees = await rmBestEffort(worktreesRootOf(storePath));
+          const repository = await rmBestEffort(storePath);
+          const left = await fs.promises.readdir(parent).catch(() => null);
+          if (left !== null && left.length === 0) await rmBestEffort(parent);
+          return { leftover: repository.leftover ?? worktrees.leftover };
+        });
+      });
+
+      const removeProjectDirectory = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const { leftover } = yield* removeProjectStore(
+          path.join(config.root, projectId, "repo.git"),
+        );
+        return { leftover };
+      });
+
       return StoreRepositories.of({
+        copyRepository,
+        setDefaultBranch,
+        removeRepository,
+        removeProjectDirectory,
         createRepository,
         settleCreatedRepository,
         unsettledRepositories,

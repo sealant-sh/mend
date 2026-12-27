@@ -253,6 +253,15 @@ const READS: Readonly<Record<string, Reads>> = {
   "agent-project-command.ts projectsJson": {
     pages: ["projects", "projects restore", "projects purge"],
   },
+  "project-repositories.ts VALUED": {
+    pages: ["project repo add", "project repo list", "project repo remove"],
+  },
+  "project-repositories.ts TAKES": {
+    pages: ["project repo add", "project repo list", "project repo remove"],
+  },
+  "project-repositories.ts parseProjectRepoArgs": {
+    pages: ["project repo add", "project repo list", "project repo remove"],
+  },
   "agent-resource-command.ts resourceJson": {
     pages: [
       "resource list",

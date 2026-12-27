@@ -24,7 +24,7 @@ import {
 } from "@mend/db";
 import { ProjectRepositoriesTest } from "@mend/db/testing";
 import { defaultWorkspaceImage } from "@mend/domain";
-import { OrganizationId, ProjectId, Sha, WorktreeId } from "@mend/domain";
+import { OrganizationId, ProjectId, ProjectRepositoryId, Sha, WorktreeId } from "@mend/domain";
 import { Project, Worktree } from "@mend/domain/workbench";
 import {
   BlobStore,
@@ -283,6 +283,13 @@ export const worktreesFor = (rows: Map<string, Worktree>): Layer.Layer<Worktrees
       ),
     listForProject: (projectId) =>
       Effect.succeed([...rows.values()].filter((row) => row.projectId === projectId)),
+    // Each project here has one repository, with the project's own id.
+    listForRepository: (repositoryId) =>
+      Effect.succeed(
+        [...rows.values()].filter(
+          (row) => ProjectRepositoryId.make(row.projectId) === repositoryId,
+        ),
+      ),
     listByIds: (ids) => Effect.succeed([...rows.values()].filter((row) => ids.includes(row.id))),
     setBase: () => Effect.void,
     remove: (id) =>

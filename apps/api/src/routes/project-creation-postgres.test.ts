@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { PgClient } from "@effect/sql-pg";
-import { projectsGroup } from "@mend/api-contracts";
+import { projectRepositoriesGroup, projectsGroup } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
 import {
   AuditEventsRepo,
@@ -58,6 +58,7 @@ import {
   UNSETTLED_REPOSITORY_MARKER,
   StoreServicesLayer,
 } from "@mend/store";
+import { serveGitOverHttp } from "@mend/store/testing";
 import { layer } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Option, Redacted, Schema, String as Str } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
@@ -76,10 +77,11 @@ import { Removal, RemovedProjects } from "../removal.ts";
 import { TenancyConfig } from "../tenancy.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
 import { Gh } from "./github.ts";
-import { ProjectsHandlers } from "./workbench.ts";
+import { ProjectRepositoriesHandlers, ProjectsHandlers } from "./workbench.ts";
 
 /**
- * `POST /api/projects/new` and `POST /api/projects/scratch` as a client calls them: real
+ * `POST /api/projects/new`, `POST /api/projects/scratch` and a project's repositories as a client
+ * calls them: real
  * PostgreSQL (the keys that make names and scratch projects unique), real git in a throwaway
  * store, and the real project access rules for what another person can see.
  */
@@ -157,7 +159,11 @@ const unused = Layer.mergeAll(
   Layer.mock(AuditEventsRepo, { record: () => Effect.void }),
   Layer.succeed(
     SourcePolicy,
-    makeSourcePolicy({ profile: "operator", allowedHosts: [], resolve: async () => [] }),
+    makeSourcePolicy({
+      profile: "operator",
+      allowedHosts: ["127.0.0.1"],
+      resolve: async () => [],
+    }),
   ),
   Layer.mock(AgentBridge, { socketPath: () => "/unused/agent.sock" }),
   Layer.mock(MendKeys, {}),
@@ -217,8 +223,10 @@ const services = dependencies();
 const notifyRefusing = dependencies({ search_path: "public, pg_catalog" });
 
 const api = Layer.mergeAll(
-  HttpApiBuilder.layer(HttpApi.make("mend").add(projectsGroup).prefix("/api")).pipe(
-    Layer.provide(ProjectsHandlers),
+  HttpApiBuilder.layer(
+    HttpApi.make("mend").add(projectsGroup).add(projectRepositoriesGroup).prefix("/api"),
+  ).pipe(
+    Layer.provide(Layer.mergeAll(ProjectsHandlers, ProjectRepositoriesHandlers)),
     Layer.provide(
       AuthMiddlewareLayer.pipe(
         Layer.provide(authLayer),
@@ -258,7 +266,7 @@ const decodeProjects = Schema.decodeUnknownSync(Schema.Array(WireProject));
 
 const call = Effect.fn(function* (
   as: string,
-  method: "GET" | "POST" | "PUT",
+  method: "GET" | "POST" | "PUT" | "PATCH",
   route: string,
   body?: unknown,
 ) {
@@ -313,6 +321,10 @@ const holdName = (organizationId: OrganizationId, name: string, createdByUserId 
       gitAuthMode: "mend-key",
     });
   });
+
+/** The body of an add from another project's store, and from a URL. */
+const fromProject = (projectId: string) => ({ source: { from: "project", projectId } });
+const fromUrl = (url: string) => ({ source: { from: "url", url } });
 
 let acme: OrganizationId;
 
@@ -593,6 +605,141 @@ describe.skipIf(postgres.skip)("project creation, against PostgreSQL and git", (
           const scratch = yield* ensureScratch("eve");
           expect(scratch).toMatchObject({ name: "scratch-eve-2", scratchOwnerUserId: "eve" });
           expect((yield* ensureScratch("eve")).id).toBe(scratch.id);
+        }),
+      );
+    });
+
+    describe("a project's repositories", () => {
+      it.effect("copies another project's repository in, and changes nothing about that one", () =>
+        Effect.gen(function* () {
+          const checkout = yield* create("anna", "checkout");
+          const backOffice = yield* create("anna", "checkout-admin");
+          gitIn(backOffice.storePath, "update-ref", "refs/heads/next", "main");
+          const refs = gitIn(backOffice.storePath, "for-each-ref");
+          const url = `/api/projects/${checkout.id}/repositories`;
+
+          const added = yield* call("anna", "POST", url, fromProject(backOffice.id));
+          expect(added.status, JSON.stringify(added.body)).toBe(200);
+          expect(added.body).toMatchObject({
+            projectId: checkout.id,
+            name: "checkout-admin",
+            defaultBranch: "main",
+            adoptedSha: backOffice.adoptedSha,
+            position: 1,
+            worktrees: 0,
+            sessions: 0,
+          });
+          const directory = path.join(storeRoot, checkout.id, "repositories");
+          expect(fs.readdirSync(directory)).toEqual([added.body.id]);
+
+          const moved = yield* call("anna", "PATCH", `${url}/${added.body.id}`, {
+            name: "admin",
+            defaultBranch: "next",
+            installCommand: " make deps ",
+          });
+          expect(moved.body).toMatchObject({
+            name: "admin",
+            defaultBranch: "next",
+            installCommand: "make deps",
+          });
+          const branches = yield* call("anna", "GET", `${url}/${added.body.id}/branches`);
+          expect(branches.body).toContainEqual(
+            expect.objectContaining({ name: "next", isDefault: true }),
+          );
+
+          const listed = yield* call("anna", "GET", url);
+          expect(listed.body.map((row: { readonly name: string }) => row.name)).toEqual([
+            "checkout",
+            "admin",
+          ]);
+          expect(gitIn(backOffice.storePath, "for-each-ref")).toBe(refs);
+          expect(gitIn(backOffice.storePath, "symbolic-ref", "--short", "HEAD")).toBe("main");
+          const theirs = yield* call("anna", "GET", `/api/projects/${backOffice.id}/repositories`);
+          expect(theirs.body).toHaveLength(1);
+        }),
+      );
+
+      it.effect(
+        "clones a Git URL into the project's own store, and keeps nothing of a failed one",
+        () =>
+          Effect.gen(function* () {
+            // The served repository is on this machine, which only the operator may clone from.
+            yield* (yield* InstanceRolesRepo).grantOperator("anna", null);
+            const served = fs.mkdtempSync(path.join(os.tmpdir(), "mend-served-"));
+            const source = yield* create("anna", "served-source");
+            execFileSync("git", [
+              "clone",
+              "--bare",
+              "-q",
+              source.storePath,
+              `${served}/Web-UI.git`,
+            ]);
+            const git = yield* Effect.promise(() => serveGitOverHttp(served));
+            const project = yield* create("anna", "from-url");
+            const url = `/api/projects/${project.id}/repositories`;
+            const added = yield* call("anna", "POST", url, fromUrl(git.url("Web-UI.git")));
+            const missing = yield* call("anna", "POST", url, fromUrl(git.url("missing.git")));
+            const local = yield* call("anna", "POST", url, fromUrl(source.storePath));
+            yield* Effect.promise(() => git.close());
+            fs.rmSync(served, { recursive: true, force: true });
+
+            expect(added.status, JSON.stringify(added.body)).toBe(200);
+            expect(added.body).toMatchObject({
+              name: "web-ui",
+              originUrl: git.url("Web-UI.git"),
+              gitAuthMode: "mend-key",
+              adoptedSha: source.adoptedSha,
+            });
+            expect([missing.status, local.status]).toEqual([422, 422]);
+            const directory = path.join(storeRoot, project.id, "repositories");
+            expect(fs.readdirSync(directory)).toEqual([added.body.id]);
+          }),
+      );
+
+      it.effect("refuses a name it has, a branch it lacks and an unnamed one of several", () =>
+        Effect.gen(function* () {
+          const web = yield* create("anna", "web-app");
+          const apiApp = yield* create("anna", "api-app");
+          const url = `/api/projects/${web.id}/repositories`;
+          const added = yield* call("anna", "POST", url, fromProject(apiApp.id));
+          const again = yield* call("anna", "POST", url, fromProject(apiApp.id));
+          expect([again.status, again.body.message]).toEqual([
+            422,
+            "The project already has a repository named api-app.",
+          ]);
+          const branch = yield* call("anna", "PATCH", `${url}/${added.body.id}`, {
+            defaultBranch: "nope",
+          });
+          expect(branch.status).toBe(422);
+          const third = yield* create("anna", "third");
+          const which = yield* call(
+            "anna",
+            "POST",
+            `/api/projects/${third.id}/repositories`,
+            fromProject(web.id),
+          );
+          expect([which.status, which.body.message]).toEqual([
+            422,
+            "web-app has several repositories: web-app, api-app. Say which one to add.",
+          ]);
+          // The refused adds left no clone behind.
+          const directory = path.join(storeRoot, web.id, "repositories");
+          expect(fs.readdirSync(directory)).toEqual([added.body.id]);
+          expect(fs.existsSync(path.join(storeRoot, third.id, "repositories"))).toBe(false);
+        }),
+      );
+
+      it.effect("answers a source the caller cannot see as a missing project", () =>
+        Effect.gen(function* () {
+          const mine = yield* create("ben", "bens-own");
+          const hidden = yield* create("anna", "annas-own");
+          const answer = yield* call(
+            "ben",
+            "POST",
+            `/api/projects/${mine.id}/repositories`,
+            fromProject(hidden.id),
+          );
+          expect([answer.status, answer.body.id]).toEqual([404, hidden.id]);
         }),
       );
     });

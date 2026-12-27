@@ -8,7 +8,6 @@ import {
   projectNameDraft,
   readOnlyLine,
   renameRefusal,
-  repositoryLine,
   visibilityLine,
   whoRemoves,
 } from "./project-settings.ts";
@@ -64,27 +63,6 @@ describe("who sees the project", () => {
     );
     expect(visibilityLine("private", people("grace"), false)).toBe(
       "Only you can see it and its sessions. Only Ada Lovelace can change this.",
-    );
-  });
-});
-
-describe("the repository line", () => {
-  const now = new Date(2026, 10, 19);
-  const added = new Date(2026, 2, 2);
-
-  it("says who added it and that Mend cloned it then", () => {
-    expect(
-      repositoryLine(
-        { originUrl: "git@github.com:northwind/checkout-api.git", createdAt: added },
-        people("ada"),
-        now,
-      ),
-    ).toBe("Grace Hopper added the project on 2 March, and Mend cloned it then.");
-  });
-
-  it("says a project made in Mend has nothing to clone", () => {
-    expect(repositoryLine({ originUrl: null, createdAt: added }, people("grace"), now)).toBe(
-      "You created the project in Mend on 2 March. It has no repository to clone.",
     );
   });
 });

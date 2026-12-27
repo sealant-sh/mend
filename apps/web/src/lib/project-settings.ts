@@ -8,7 +8,6 @@
  */
 
 import { namesList } from "./organization-general.ts";
-import { dayOf } from "./organization.ts";
 import { nameIssue } from "./projects.ts";
 import { refusalTagOf } from "./refusal.ts";
 
@@ -96,25 +95,6 @@ export const visibilityLine = (
       : who;
   }
   return `${who} Only ${ownersWords(people)} can change this.`;
-};
-
-/**
- * The Repository row's description: who added the project and when, and where it came from.
- * "Ada Lovelace added the project on 2 March, and Mend cloned it then."
- */
-export const repositoryLine = (
-  project: { readonly originUrl: string | null; readonly createdAt: Date },
-  people: ProjectPeople,
-  now: Date = new Date(),
-): string => {
-  const day = dayOf(project.createdAt, now);
-  const who =
-    people.createdByUserId !== null && people.createdByUserId === people.viewerUserId
-      ? "You"
-      : (nameOf(people, people.createdByUserId) ?? "Someone");
-  return project.originUrl === null
-    ? `${who} created the project in Mend on ${day}. It has no repository to clone.`
-    : `${who} added the project on ${day}, and Mend cloned it then.`;
 };
 
 /** The name field's state: what the person typed against the saved name. */

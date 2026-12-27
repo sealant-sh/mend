@@ -81,6 +81,7 @@ const world = async (scene: { readonly failFirstPurge?: boolean } = {}) => {
         store: {
           retainedStoreProblem: () => Effect.succeed(null),
           projectDiskUsage: () => Effect.succeed(1024),
+          removeProjectDirectory: () => Effect.succeed({ leftover: null }),
           removeProjectStore: (storePath) =>
             Effect.sync(() => {
               removedStores.push(storePath);

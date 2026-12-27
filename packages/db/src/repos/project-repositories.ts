@@ -1,16 +1,54 @@
-import type { ProjectId } from "@mend/domain";
+import { PgClient } from "@effect/sql-pg";
+import type { ProjectId, ProjectRepositoryId, Sha } from "@mend/domain";
 import {
+  type GitAuthMode,
   type Project,
   ProjectRepository,
   redactNullableUrlCredentials,
 } from "@mend/domain/workbench";
-import { and, asc, eq, inArray } from "drizzle-orm";
-import { Effect, Layer } from "effect";
+import { and, asc, countDistinct, eq, inArray, max, ne } from "drizzle-orm";
+import { DateTime, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../client.ts";
-import { projectRepositories, projects } from "../schema/workbench.ts";
+import { notifyEvent } from "../events.ts";
+import { agentSessions, projectRepositories, projects, worktrees } from "../schema/workbench.ts";
 import { ProjectNotFoundError, projectListed } from "./projects.ts";
+import { uniqueViolationConstraint } from "./unique-violation.ts";
+
+/** Another repository of the project has the name. */
+export class RepositoryNameTakenError extends Schema.TaggedError<RepositoryNameTakenError>()(
+  "RepositoryNameTakenError",
+  { name: Schema.String },
+) {}
+
+/** A repository adopted into a project after its first. */
+export interface NewProjectRepository {
+  /** Caller-supplied: its store directory is named after it. */
+  readonly id: ProjectRepositoryId;
+  readonly projectId: ProjectId;
+  readonly name: string;
+  readonly originUrl: string | null;
+  readonly storePath: string;
+  readonly defaultBranch: string;
+  readonly adoptedSha: Sha | null;
+  readonly gitAuthMode: GitAuthMode;
+  readonly installCommand: string | null;
+}
+
+/** What a person changes about a repository; an absent field keeps its value. */
+export interface ProjectRepositoryChange {
+  readonly name?: string;
+  readonly defaultBranch?: string;
+  readonly gitAuthMode?: GitAuthMode;
+  readonly installCommand?: string | null;
+}
+
+/** How much work sits in a repository: the worktrees with a checkout of it, and their sessions. */
+export interface RepositoryUse {
+  readonly worktrees: number;
+  readonly sessions: number;
+}
 
 export interface ProjectRepositoriesShape {
   /**
@@ -29,6 +67,27 @@ export interface ProjectRepositoriesShape {
   readonly firstOfEach: (
     projectIds: ReadonlyArray<ProjectId>,
   ) => Effect.Effect<ReadonlyMap<ProjectId, ProjectRepository>>;
+  /** Every repository of a project, in order: the first is where its sessions run. */
+  readonly listOf: (projectId: ProjectId) => Effect.Effect<ReadonlyArray<ProjectRepository>>;
+  /** The use of each of a project's repositories that has any. */
+  readonly useOf: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyMap<ProjectRepositoryId, RepositoryUse>>;
+  /** Adds a repository to a listed project, after the ones it has. */
+  readonly add: (
+    repository: NewProjectRepository,
+  ) => Effect.Effect<ProjectRepository, ProjectNotFoundError | RepositoryNameTakenError>;
+  /** Null when the project has no such repository. The first one's change is mirrored on its project. */
+  readonly update: (
+    projectId: ProjectId,
+    id: ProjectRepositoryId,
+    change: ProjectRepositoryChange,
+  ) => Effect.Effect<ProjectRepository | null, RepositoryNameTakenError>;
+  /**
+   * Removes a repository, leaving the next one first when it was. False when it is the project's
+   * only one, or is not there; its worktrees' rows must be gone already.
+   */
+  readonly remove: (projectId: ProjectId, id: ProjectRepositoryId) => Effect.Effect<boolean>;
   /** Whether a repository of any project, in any state, claims the store directory. */
   readonly storeClaimed: (storePath: string) => Effect.Effect<boolean>;
 }
@@ -38,9 +97,10 @@ export class ProjectRepositories extends Context.Service<
   ProjectRepositories,
   ProjectRepositoriesShape
 >()("@mend/db/repos/ProjectRepositories") {
-  static readonly make: Effect.Effect<ProjectRepositoriesShape, never, MendDB> = Effect.gen(
-    function* () {
+  static readonly make: Effect.Effect<ProjectRepositoriesShape, never, MendDB | PgClient.PgClient> =
+    Effect.gen(function* () {
       const db = yield* MendDB;
+      const sql = yield* PgClient.PgClient;
 
       const firstOf = Effect.fnUntraced(function* (projectId: ProjectId) {
         const [row] = yield* db
@@ -89,14 +149,158 @@ export class ProjectRepositories extends Context.Service<
         return rows.length > 0;
       });
 
-      return ProjectRepositories.of({ firstOf, ofProject, firstOfEach, storeClaimed });
-    },
-  );
+      const listOf = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const rows = yield* db
+          .select()
+          .from(projectRepositories)
+          .where(eq(projectRepositories.projectId, projectId))
+          .orderBy(asc(projectRepositories.position))
+          .pipe(Effect.orDie);
+        return rows.map(toProjectRepository);
+      });
 
-  static readonly layer: Layer.Layer<ProjectRepositories, never, MendDB> = Layer.effect(
-    this,
-    this.make,
-  );
+      const useOf = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const rows = yield* db
+          .select({
+            id: worktrees.repositoryId,
+            worktrees: countDistinct(worktrees.id),
+            sessions: countDistinct(agentSessions.id),
+          })
+          .from(worktrees)
+          .leftJoin(agentSessions, eq(agentSessions.worktreeId, worktrees.id))
+          .where(eq(worktrees.projectId, projectId))
+          .groupBy(worktrees.repositoryId)
+          .pipe(Effect.orDie);
+        return new Map(rows.map(({ id, ...use }) => [id, use]));
+      });
+
+      /** Takes the project's row, so its repositories' order changes one writer at a time. */
+      const lockListed = (projectId: ProjectId) =>
+        db
+          .select({ id: projects.id })
+          .from(projects)
+          .where(and(eq(projects.id, projectId), projectListed))
+          .for("no key update");
+
+      const nameTaken = (name: string) => (error: unknown) =>
+        uniqueViolationConstraint(error) === "project_repositories_project_name_key"
+          ? Effect.fail(new RepositoryNameTakenError({ name }))
+          : Effect.die(error);
+
+      const add = Effect.fnUntraced(function* (repository: NewProjectRepository) {
+        const { projectId } = repository;
+        const row = yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              if ((yield* lockListed(projectId)).length === 0) return null;
+              const [last] = yield* db
+                .select({ position: max(projectRepositories.position) })
+                .from(projectRepositories)
+                .where(eq(projectRepositories.projectId, projectId));
+              const [added] = yield* db
+                .insert(projectRepositories)
+                .values({ ...repository, position: (last?.position ?? -1) + 1 })
+                .returning();
+              yield* notifyEvent(sql, { type: "project", projectId });
+              return added ?? null;
+            }),
+          )
+          .pipe(Effect.catch(nameTaken(repository.name)));
+        if (row === null) return yield* new ProjectNotFoundError({ projectId });
+        return toProjectRepository(row);
+      });
+
+      /** The first repository of the project, whose fields `projects` mirrors for one release. */
+      const mirrorFirst = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const [first] = yield* db
+          .select()
+          .from(projectRepositories)
+          .where(eq(projectRepositories.projectId, projectId))
+          .orderBy(asc(projectRepositories.position))
+          .limit(1);
+        if (first === undefined) return;
+        yield* db
+          .update(projects)
+          .set({
+            originUrl: first.originUrl,
+            storePath: first.storePath,
+            defaultBranch: first.defaultBranch,
+            adoptedSha: first.adoptedSha,
+            gitAuthMode: first.gitAuthMode,
+            installCommand: first.installCommand,
+            updatedAt: yield* DateTime.nowAsDate,
+          })
+          .where(and(eq(projects.id, projectId), projectListed));
+      });
+
+      const update = Effect.fnUntraced(function* (
+        projectId: ProjectId,
+        id: ProjectRepositoryId,
+        change: ProjectRepositoryChange,
+      ) {
+        const row = yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              if ((yield* lockListed(projectId)).length === 0) return null;
+              const [updated] = yield* db
+                .update(projectRepositories)
+                .set({ ...change, updatedAt: yield* DateTime.nowAsDate })
+                .where(
+                  and(eq(projectRepositories.id, id), eq(projectRepositories.projectId, projectId)),
+                )
+                .returning();
+              if (updated === undefined) return null;
+              yield* mirrorFirst(projectId);
+              yield* notifyEvent(sql, { type: "project", projectId });
+              return updated;
+            }),
+          )
+          .pipe(Effect.catch(nameTaken(change.name ?? "")));
+        return row === null ? null : toProjectRepository(row);
+      });
+
+      const remove = Effect.fnUntraced(function* (projectId: ProjectId, id: ProjectRepositoryId) {
+        return yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              if ((yield* lockListed(projectId)).length === 0) return false;
+              const others = yield* db
+                .select({ id: projectRepositories.id })
+                .from(projectRepositories)
+                .where(
+                  and(eq(projectRepositories.projectId, projectId), ne(projectRepositories.id, id)),
+                );
+              if (others.length === 0) return false;
+              const removed = yield* db
+                .delete(projectRepositories)
+                .where(
+                  and(eq(projectRepositories.id, id), eq(projectRepositories.projectId, projectId)),
+                )
+                .returning({ id: projectRepositories.id });
+              if (removed.length === 0) return false;
+              yield* mirrorFirst(projectId);
+              yield* notifyEvent(sql, { type: "project", projectId });
+              return true;
+            }),
+          )
+          .pipe(Effect.orDie);
+      });
+
+      return ProjectRepositories.of({
+        firstOf,
+        ofProject,
+        firstOfEach,
+        listOf,
+        useOf,
+        add,
+        update,
+        remove,
+        storeClaimed,
+      });
+    });
+
+  static readonly layer: Layer.Layer<ProjectRepositories, never, MendDB | PgClient.PgClient> =
+    Layer.effect(this, this.make);
 }
 
 // Everyone who can see the project can read its repositories: a credential in the URL never

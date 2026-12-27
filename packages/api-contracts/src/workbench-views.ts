@@ -262,15 +262,15 @@ export class RemovalReport extends Schema.Class<RemovalReport>("RemovalReport")(
 
 /**
  * A worktree or project removal Mend refused (docs/adr/0007-landing.md, "Worktree removal"):
- * every blocker at once. `DELETE /worktrees/:id` and `DELETE /projects/:id` both answer with it,
- * so every client reads one shape. `forceWouldLift`: the change owner's `force=true` would remove
- * the worktree; never true for a project. `message` is the in-Mend words, which a client from
+ * every blocker at once. `DELETE /worktrees/:id`, `DELETE /projects/:id` and `DELETE
+ * /projects/:id/repositories/:repositoryId` all answer with it, so every client reads one shape.
+ * `forceWouldLift`: `force=true` from this caller would remove it; never true for a project. `message` is the in-Mend words, which a client from
  * before this shape prints as they are.
  */
 export class RemovalRefused extends Schema.TaggedError<RemovalRefused>()(
   "RemovalRefused",
   {
-    scope: Schema.Literals(["worktree", "project"]),
+    scope: Schema.Literals(["worktree", "project", "repository"]),
     blockers: Schema.NonEmptyArray(RemovalBlocker),
     forceWouldLift: Schema.Boolean,
     message: Schema.String,

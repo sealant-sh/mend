@@ -48,19 +48,11 @@ import {
   canChangeVisibility,
   canRemoveProject,
 } from "@mend/domain/workbench";
-import { JobRunner } from "@mend/jobs";
-import {
-  LaunchActions,
-  MaintenanceActions,
-  detectInstall,
-  WorktreeReads,
-  writeFeatureMap,
-} from "@mend/sessions";
+import { LaunchActions, MaintenanceActions, WorktreeReads, writeFeatureMap } from "@mend/sessions";
 import {
   checkGitAccess,
   StoreRepositories,
   DeploymentConfig,
-  MendKeys,
   StoreReads,
   worktreePathOf,
 } from "@mend/store";
@@ -90,8 +82,11 @@ import {
 import { projectContents, projectRawFile } from "../project-file-reads.ts";
 import {
   asLaunching,
+  detectInstallIn,
+  ensureKeyFor,
   observationOf,
   projectSessionVisibility,
+  queueInstall,
   readableGitFailure,
   readFailure,
   remoteEnvFor,
@@ -495,17 +490,7 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
         // settings card can show a public key the moment the mode lands.
         // Bridge is NOT resolved here: switching to it must work before the
         // signer connects — the card reports presence as an observation.
-        if (mode === "mend-key") {
-          const caller = yield* CurrentUser;
-          yield* (yield* MendKeys).ensure(caller.user.id).pipe(
-            Effect.mapError(
-              (error) =>
-                new StoreFailure({
-                  message: `Could not create the Mend key: ${error.stderr}`,
-                }),
-            ),
-          );
-        }
+        yield* ensureKeyFor(mode);
         return yield* projects
           .setGitAuthMode(params.id, mode)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
@@ -609,47 +594,24 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
     .handle("installCommand", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
-        const caller = yield* CurrentUser;
         const projects = yield* ProjectSettingsRepo;
-        const jobs = yield* JobRunner;
         const project = yield* projects
           .setInstallCommand(params.id, payload.installCommand?.trim() ?? null)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         // The shared cache is fed only by the Mend-controlled install (ADR-0002 decision 9):
         // a changed command re-runs it, unless automatic install is off; the key dedups a run
         // already queued.
-        if (project.installEnabled) {
-          yield* jobs
-            .enqueue({
-              name: "dependency-install",
-              payload: { projectId: project.id, requestedByUserId: caller.user.id },
-              idempotencyKey: `dependency-install:${project.id}:${project.updatedAt.toISOString()}`,
-            })
-            .pipe(Effect.ignore({ log: "Warn", message: "workbench: enqueue failed; skipped" }));
-        }
+        if (project.installEnabled) yield* queueInstall(project);
         return project;
       }),
     )
     .handle("installDetection", ({ params }) =>
       Effect.gen(function* () {
-        const storeReads = yield* StoreReads;
         const project = yield* (yield* ProjectAccess).project(params.id);
         const repository = yield* (yield* ProjectRepositories).ofProject(project);
-        const branch = repository.defaultBranch;
-        // The ref a launch bases on (`resolveBase`): origin's branch as last fetched, else the
-        // local one. A read never fetches; an unreadable store answers "not read".
-        const read = (ref: string, shown: string) =>
-          storeReads
-            .listTopLevel(repository.storePath, ref, FILE_LISTING_LIMIT)
-            .pipe(
-              Effect.map((listing) => ({ ref: shown, detected: detectInstall(listing.files) })),
-            );
-        const answer = yield* read(`refs/remotes/origin/${branch}`, `origin/${branch}`).pipe(
-          Effect.catch(() => read(branch, branch)),
-          Effect.catch(() => Effect.succeed(null)),
-        );
+        const answer = yield* detectInstallIn(repository);
         return new ProjectInstallDetection({
-          ref: answer?.ref ?? branch,
+          ref: answer?.ref ?? repository.defaultBranch,
           read: answer !== null,
           command: answer?.detected?.command ?? null,
           from: answer?.detected?.from ?? null,
@@ -659,24 +621,14 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
     .handle("installEnabled", ({ params, payload }) =>
       Effect.gen(function* () {
         const before = yield* (yield* ProjectAccess).manageProject(params.id);
-        const caller = yield* CurrentUser;
         const projects = yield* ProjectSettingsRepo;
-        const jobs = yield* JobRunner;
         const project = yield* projects
           .setInstallEnabled(params.id, payload.installEnabled)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         // Turned on from off, the install job fills the shared cache as a changed command would.
         // A repeated "on" queues nothing; turned off, nothing is queued, and a job already queued
         // finds it off and runs nothing.
-        if (!before.installEnabled && project.installEnabled) {
-          yield* jobs
-            .enqueue({
-              name: "dependency-install",
-              payload: { projectId: project.id, requestedByUserId: caller.user.id },
-              idempotencyKey: `dependency-install:${project.id}:${project.updatedAt.toISOString()}`,
-            })
-            .pipe(Effect.ignore({ log: "Warn", message: "workbench: enqueue failed; skipped" }));
-        }
+        if (!before.installEnabled && project.installEnabled) yield* queueInstall(project);
         return project;
       }),
     )

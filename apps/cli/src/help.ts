@@ -1031,6 +1031,68 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
     see: ["projects removed", "projects rm"],
   },
   {
+    name: "project repo add",
+    agentContract: true,
+    section: "project setup",
+    summary: "add a Git repository to a project",
+    synopsis: [
+      "<git-url> [--name <name>] [--auth <mode>] [--project <p>] [--json]",
+      "--from-project <p> [--repository <name>] [--name <name>] [--project <p>] [--json]",
+    ],
+    description: [
+      "Clones the repository into the project's own store. With --from-project, copies the repository another project has in the store: nothing is fetched, and that project keeps its sessions, worktrees and settings.",
+      "Sessions work in the project's first repository for now and don't check the others out yet. mend repo add is something else: it adds another project to one session.",
+    ],
+    options: [
+      { flag: "--from-project <p>", text: "copy the repository of this project, by name or id" },
+      { flag: "--repository <name>", text: "which one, when that project has several" },
+      { flag: "--name <name>", text: "its directory name; default: the repository's own" },
+      { flag: "--auth <mode>", text: "mend-key or bridge; default: yours (mend keys mode)" },
+      project(),
+      { flag: "--json", text: "return the v1 command envelope" },
+    ],
+    examples: [
+      {
+        command: "mend project repo add git@github.com:acme/web.git --project checkout",
+        text: "clone it into checkout",
+      },
+      {
+        command: "mend project repo add --from-project checkout-admin --project checkout",
+        text: "copy a repository Mend already has",
+      },
+    ],
+    see: ["project repo list", "project repo remove", "adopt"],
+  },
+  {
+    name: "project repo list",
+    agentContract: true,
+    section: "project setup",
+    summary: "list a project's repositories",
+    synopsis: ["[--project <p>] [--json]"],
+    description: [
+      "Two lines per repository, in order: its name and origin, then its default branch, Git access, install command and worktrees. Sessions work in the first one.",
+    ],
+    options: [project(), { flag: "--json", text: "return the v1 command envelope" }],
+    see: ["project repo add", "projects"],
+  },
+  {
+    name: "project repo remove",
+    agentContract: true,
+    section: "project setup",
+    summary: "remove a repository from a project",
+    synopsis: ["<name> [--force] [--project <p>] [--json]"],
+    description: [
+      "Deletes the project's copy of the repository, with every worktree of it and their sessions. Nothing on origin is touched. A project keeps its last repository.",
+      "Refused while a worktree has a live session or a change that is not on origin: the refusal names each. --force drops the changes you started and names each one it dropped; it never lifts a live session, a save under way or someone else's change.",
+    ],
+    options: [
+      { flag: "--force", text: "drop the changes that are not on origin" },
+      project(),
+      { flag: "--json", text: "return the v1 command envelope" },
+    ],
+    see: ["project repo list", "land", "stop"],
+  },
+  {
     name: "refresh",
     section: "sessions",
     summary: "fetch origin's branches into the store",

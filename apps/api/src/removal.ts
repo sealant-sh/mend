@@ -12,6 +12,8 @@ import {
   RemovalRefused,
   RemovalReport,
   RemovedProjectsDisk,
+  RepositoryRemovalReport,
+  StoreFailure,
   WorktreeNotFound,
 } from "@mend/api-contracts";
 import {
@@ -34,12 +36,13 @@ import {
   CaptureRetentionRepo,
   CaptureUploadAuthorityRepo,
 } from "@mend/db";
-import type { ProjectId, SessionId, WorktreeId } from "@mend/domain";
+import type { ProjectId, ProjectRepositoryId, SessionId, WorktreeId } from "@mend/domain";
 import { capturedServices } from "@mend/domain/captured-services";
 import {
   proofBlobPrefix,
   type ChangeStanding,
   decideRemoval,
+  droppedWithRepository,
   type HoldFact,
   type NonEmptyBlockers,
   notChangeOwnerWords,
@@ -52,6 +55,7 @@ import {
   canRemoveProject,
   projectRetentionRights,
   projectRefusalWords,
+  repositoryRefusalWords,
   type Session,
   type SessionActivity,
   type SessionFact,
@@ -99,6 +103,17 @@ export interface RemovalShape {
     project: Project,
     caller: RemovalCaller,
   ) => Effect.Effect<ProjectRemovalReport, NotFound | RemovalRefused>;
+  /**
+   * One repository of a project, with every worktree that is a checkout of it. Refused as a project
+   * is; `force` drops unlanded changes the caller could remove a worktree over, and the report
+   * names each. A project keeps its last repository.
+   */
+  readonly repository: (
+    project: Project,
+    repositoryId: ProjectRepositoryId,
+    caller: RemovalCaller,
+    force: boolean,
+  ) => Effect.Effect<RepositoryRemovalReport, NotFound | StoreFailure | RemovalRefused>;
 }
 
 /**
@@ -130,6 +145,7 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
     | ProjectRepositories
     | SessionProcessesRepo
     | StoreWorktrees
+    | StoreRepositories
   > = Layer.effect(
     Removal,
     Effect.gen(function* () {
@@ -148,6 +164,7 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
       const changeActions = yield* ChangeActions;
       const maintenanceActions = yield* MaintenanceActions;
       const storeWorktrees = yield* StoreWorktrees;
+      const storeRepositories = yield* StoreRepositories;
       const resources = yield* ResourceRemoval;
       const blobs = yield* BlobStore;
       const removeProof = removeProofIn(changes, blobs);
@@ -483,7 +500,125 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
         );
       });
 
-      return Removal.of({ worktree: removeWorktree, project: removeProject });
+      /**
+       * The project's mark stands while this checks and deletes, so nothing starts in any of its
+       * worktrees and no worktree is made. The worktrees go one at a time and the repository's row
+       * last: a removal that stops partway leaves a repository with fewer worktrees, which removing
+       * it again finishes. The clone goes after its row, so no row ever names a missing one.
+       */
+      const removeRepository = Effect.fnUntraced(function* (
+        target: Project,
+        repositoryId: ProjectRepositoryId,
+        caller: RemovalCaller,
+        force: boolean,
+      ) {
+        const row = { kind: "project", id: target.id } as const;
+        const notFound = new NotFound({ id: repositoryId });
+        const read = Effect.gen(function* () {
+          const all = yield* projectRepositories.listOf(target.id);
+          const repository = all.find(({ id }) => id === repositoryId);
+          if (repository === undefined) return yield* notFound;
+          if (all.length === 1)
+            return yield* new StoreFailure({
+              message: `${repository.name} is ${target.name}'s only repository. Remove the project instead.`,
+            });
+          const openServices = yield* openServicesNow;
+          const checkouts = yield* worktrees.listForRepository(repository.id);
+          const facts = yield* Effect.forEach(
+            checkouts,
+            (worktree) =>
+              worktreeFacts(target, worktree, caller.userId, openServices).pipe(
+                Effect.map((found) => ({
+                  ...found,
+                  callerMayDiscard:
+                    worktree.changeOwnerUserId === null ||
+                    !worktree.changeOwnerProven ||
+                    worktree.changeOwnerUserId === caller.userId,
+                })),
+              ),
+            { concurrency: 4 },
+          );
+          return {
+            repository,
+            first: all[0]?.id === repository.id,
+            checkouts,
+            dropped: droppedWithRepository(facts),
+            decision: decideRemoval({ kind: "repository", force, worktrees: facts }),
+          };
+        });
+        const taken = yield* fences.take(row);
+        if (taken._tag === "gone") return yield* notFound;
+        if (taken._tag === "underway")
+          return yield* refusedRepository(
+            underwayWith(taken.stopped, (yield* read).decision),
+            false,
+          );
+        if (taken._tag === "finish")
+          return yield* Effect.die(new Error("a listed project had a stopped deletion to finish"));
+        const release = fences.release(row, taken.id);
+        const lost = refusedRepository(underway(null), false);
+        const step = Effect.suspend(() => fences.renew(row, taken.id)).pipe(
+          Effect.flatMap((held) => (held ? Effect.void : Effect.fail(lost))),
+        );
+        return yield* renewing(
+          row,
+          taken.id,
+          Effect.gen(function* () {
+            const { repository, first, checkouts, dropped, decision } = yield* read;
+            if (decision._tag === "Refuse")
+              return yield* refusedRepository(decision.blockers, decision.forceWouldLift);
+            return yield* Effect.uninterruptible(
+              Effect.gen(function* () {
+                const resourceStatusLines: Array<string> = [];
+                for (const checkout of checkouts) {
+                  yield* step;
+                  resourceStatusLines.push(
+                    ...(yield* resources
+                      .worktree(target, checkout.id)
+                      .pipe(
+                        Effect.mapError((error) =>
+                          refusedRepository(
+                            [{ _tag: "ResourcePreservationFailed", message: error.message }],
+                            false,
+                          ),
+                        ),
+                      )),
+                  );
+                  yield* step;
+                  yield* storeWorktrees.removeWorktreeForce(
+                    repository.storePath,
+                    checkout.directory,
+                  );
+                  yield* removeProof(checkout.id).pipe(Effect.orDie);
+                  yield* worktrees.remove(checkout.id);
+                }
+                yield* step;
+                if (!(yield* projectRepositories.remove(target.id, repository.id)))
+                  return yield* notFound;
+                const { leftover } = yield* storeRepositories.removeRepository(
+                  repository.storePath,
+                );
+                // Ready workspaces were warmed for the repository sessions no longer start in.
+                if (first) yield* maintenanceActions.reconcileHotSessions(target.id);
+                return new RepositoryRemovalReport({
+                  removed: true,
+                  name: repository.name,
+                  worktrees: checkouts.length,
+                  dropped,
+                  leftover,
+                  resourceStatusLines,
+                });
+              }),
+            );
+          }),
+        ).pipe(Effect.ensuring(release));
+      });
+
+      return Removal.of({
+        worktree: removeWorktree,
+        project: removeProject,
+        repository: removeRepository,
+      });
     }),
   );
 }
@@ -563,9 +698,13 @@ export class RemovedProjects extends Context.Service<RemovedProjects, RemovedPro
           ({ project }) =>
             Effect.all({
               files: projectRepositories
-                .ofProject(project)
+                .listOf(project.id)
                 .pipe(
-                  Effect.flatMap(({ storePath }) => storeRepositories.projectDiskUsage(storePath)),
+                  Effect.flatMap((repositories) =>
+                    storeRepositories.projectDiskUsage(
+                      repositories.map(({ storePath }) => storePath),
+                    ),
+                  ),
                 ),
               objects: capture.enabled
                 ? worktrees.listForProject(project.id).pipe(
@@ -647,14 +786,17 @@ export class RemovedProjects extends Context.Service<RemovedProjects, RemovedPro
                 ? "An earlier deletion stopped partway. The inventory of files and records it deleted is missing, so completeness cannot be proved. Purge again to finish deleting it."
                 : "Purge has started. Its files may be incomplete. Purge again to finish.",
           });
-        const { storePath } = yield* projectRepositories.ofProject(kept.project);
-        const problem = yield* storeRepositories.retainedStoreProblem(
-          storePath,
-          capture.enabled
-            ? []
-            : (yield* worktrees.listForProject(id)).map((worktree) => worktree.directory),
-        );
-        if (problem !== null) return yield* new ProjectRestoreUnavailable({ message: problem });
+        for (const repository of yield* projectRepositories.listOf(id)) {
+          const problem = yield* storeRepositories.retainedStoreProblem(
+            repository.storePath,
+            capture.enabled
+              ? []
+              : (yield* worktrees.listForRepository(repository.id)).map(
+                  (worktree) => worktree.directory,
+                ),
+          );
+          if (problem !== null) return yield* new ProjectRestoreUnavailable({ message: problem });
+        }
         const outcome = yield* fences.restore(id, viewer.userId, name ?? kept.project.name).pipe(
           Effect.catchTag("ProjectNameTakenError", () =>
             Effect.fail(
@@ -803,17 +945,17 @@ export class RemovedProjects extends Context.Service<RemovedProjects, RemovedPro
                   ),
                 );
               }
-              const { storePath } = yield* projectRepositories.ofProject(kept.project);
-              const { leftover, outsideRoot } =
-                yield* storeRepositories.removeProjectStore(storePath);
-              if (outsideRoot !== undefined)
-                return yield* new ProjectPurgeIncomplete({
-                  message: `The kept store is at ${leftover ?? storePath}, outside the store root ${outsideRoot} Mend runs with now, so nothing there was deleted. Run Mend with the store root the project was adopted under and purge again.`,
-                });
-              if (leftover !== null)
-                return yield* new ProjectPurgeIncomplete({
-                  message: `Some files under ${leftover} could not be deleted or checked. Fix their permissions and purge again to finish.`,
-                });
+              for (const { storePath } of yield* projectRepositories.listOf(id)) {
+                const { leftover, outsideRoot } =
+                  yield* storeRepositories.removeProjectStore(storePath);
+                if (outsideRoot !== undefined)
+                  return yield* new ProjectPurgeIncomplete({
+                    message: `The kept store is at ${leftover ?? storePath}, outside the store root ${outsideRoot} Mend runs with now, so nothing there was deleted. Run Mend with the store root the project was adopted under and purge again.`,
+                  });
+                if (leftover !== null) return yield* notDeleted(leftover);
+              }
+              const { leftover } = yield* storeRepositories.removeProjectDirectory(id);
+              if (leftover !== null) return yield* notDeleted(leftover);
               if (!(yield* fences.finishPurge(id, taken.id, viewer.userId)))
                 return yield* new ProjectPurgeIncomplete({
                   message: "Purge stopped before deleting records. Purge again to finish.",
@@ -858,6 +1000,11 @@ const uploadOpen = ({ until }: UploadAuthorityOpen) =>
     message: `An upload this project started may still land until ${until.toISOString()}. Purge again after then to finish.`,
   });
 
+const notDeleted = (leftover: string) =>
+  new ProjectPurgeIncomplete({
+    message: `Some files under ${leftover} could not be deleted or checked. Fix their permissions and purge again to finish.`,
+  });
+
 /** A total, or null when any part of it could not be measured. */
 const sumOrNull = (values: ReadonlyArray<number | null>) =>
   values.some((value) => value === null)
@@ -898,6 +1045,14 @@ const refused = (
       scope === "worktree"
         ? worktreeRefusalWords({ blockers, forceWouldLift }, "in-mend")
         : projectRefusalWords(blockers, "in-mend"),
+  });
+
+const refusedRepository = (blockers: NonEmptyBlockers, forceWouldLift: boolean) =>
+  new RemovalRefused({
+    scope: "repository",
+    blockers,
+    forceWouldLift,
+    message: repositoryRefusalWords({ blockers, forceWouldLift }),
   });
 
 type StandingServices = Effect.Services<ReturnType<typeof changeStandingOf>>;

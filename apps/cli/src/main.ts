@@ -165,7 +165,12 @@ import { nodeVersionIssue, quietSqliteWarning } from "./node-runtime.ts";
 import { nodeCommand } from "./node/command.ts";
 import { tryResolveLocalLoopbackTarget } from "./node/loopback-client.ts";
 import { runSshProxyCommand } from "./node/loopback-ssh-proxy.ts";
-import { adoptJson, connectJson, gitCheckCommand } from "./onboarding-command.ts";
+import {
+  adoptJson,
+  connectJson,
+  gitCheckCommand,
+  resolveOnboardingProject,
+} from "./onboarding-command.ts";
 import { opencodeCli, personalOpencodeAuthPath } from "./opencode-grant.ts";
 import {
   folderCommand,
@@ -178,6 +183,7 @@ import {
 import { type ApiCall, pairCommand, qrCommand, type T3GatewayDto } from "./pair.ts";
 import { personalPiAuthPath, piCli } from "./pi-grant.ts";
 import { isPiProfileCall, piAgentDir, piProfileLines, scanPiProfile } from "./pi-profile.ts";
+import { parseProjectRepoArgs, projectRepoJson, runProjectRepo } from "./project-repositories.ts";
 import { parseProjectRetentionArgs } from "./project-retention.ts";
 import { providerAuthorizeUrl } from "./provider-login.ts";
 import { isTerminalGone, leaveRawMode } from "./raw-mode.ts";
@@ -329,6 +335,7 @@ import { worktreesRmCommand } from "./worktree-remove.ts";
  *   mend codex|claude|opencode|pi [...]   session worktree + launch the harness there
  *   mend run -- <command...>              same, arbitrary command
  *   mend projects                         adopted projects
+ *   mend project repo add|list|remove     the repositories a project owns
  *   mend sessions [--all]                 sessions with their review facts
  *   mend land <session>                   push the change to origin, open its pull request
  *   mend pull <session>                   fetch the change into this clone as mend/<name>
@@ -6113,6 +6120,27 @@ const rejoinCommand = async (config: CliConfig, args: ReadonlyArray<string>) => 
 
 // ─── projects · sessions: the workbench at a glance ─────────────────────────
 
+const projectRepoCommand = async (config: CliConfig, args: ReadonlyArray<string>) => {
+  const parsed = parseProjectRepoArgs(args);
+  if ("error" in parsed) return fail(parsed.error);
+  const work = runProjectRepo(
+    {
+      // The raw request, not `api`: a refusal must come back as words to print beside the override.
+      api: (method, route, body) => request(config, method, route, body),
+      project: (explicit) => findProject(config, explicit),
+    },
+    parsed.args,
+  );
+  try {
+    const { lines } = await (parsed.args.verb === "add"
+      ? withSpinner("adding the repository", work)
+      : work);
+    for (const line of lines) say(line);
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : String(error));
+  }
+};
+
 const projectsCommand = async (config: CliConfig, args: ReadonlyArray<string>) => {
   if (args[0] === "image")
     return finishAgentResult(
@@ -7087,6 +7115,24 @@ const main = async () => {
     const call: ApiCall = (method, route, body) => request(config, method, route, body);
     if (command === "login") return login(config, rest);
     if (command === "adopt") return finishAgentResult(await adoptJson(call, rest));
+    if (command === "project" || (command === "projects" && rest[0] === "repo"))
+      return finishAgentResult(
+        await projectRepoJson(
+          {
+            api: call,
+            project: async (explicit) => {
+              const found = await resolveOnboardingProject(call, explicit);
+              if (found !== null) return found;
+              throw new CommandInputError(
+                "project_not_found",
+                "The selected project was not found.",
+                "Run mend projects --json and pass an existing project id or name with --project.",
+              );
+            },
+          },
+          rest,
+        ),
+      );
     if (command === "projects") return finishAgentResult(await projectsJson(call, rest));
     if (command === "connect")
       return finishAgentResult(await connectJson(call, rest, localCredential));
@@ -7394,8 +7440,10 @@ const main = async () => {
       return withAgentShare(config, () => resumeCommand(config, rest));
     case "rejoin":
       return withAgentShare(config, () => rejoinCommand(config, rest));
+    case "project":
+      return projectRepoCommand(config, rest);
     case "projects":
-      return projectsCommand(config, rest);
+      return rest[0] === "repo" ? projectRepoCommand(config, rest) : projectsCommand(config, rest);
     case "refresh":
       return refreshCommand(config, rest);
     case "land":

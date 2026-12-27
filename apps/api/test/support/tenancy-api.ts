@@ -123,6 +123,7 @@ import {
   type SessionExecutorsRepo,
   ProjectLocalWorktreesRepo,
   ComputePlacementRepo,
+  type ProjectRepositories,
 } from "@mend/db";
 import {
   AuditEventId,
@@ -566,6 +567,7 @@ export const createTenancyApi = async (
     readonly implement?: {
       readonly organizationSettings?: Layer.PartialEffectful<OrganizationSettingsRepo["Service"]>;
       readonly settings?: Layer.PartialEffectful<SettingsRepo["Service"]>;
+      readonly projectRepositories?: Partial<ProjectRepositories["Service"]>;
       readonly pullRequests?: Layer.PartialEffectful<ProjectPullRequests["Service"]>;
       readonly history?: Layer.PartialEffectful<SessionHistoryRepo["Service"]>;
       readonly rollbacks?: Layer.PartialEffectful<SessionRollbacksRepo["Service"]>;
@@ -709,6 +711,9 @@ export const createTenancyApi = async (
       ...(options.implement?.projects === undefined
         ? {}
         : { projects: options.implement.projects }),
+      ...(options.implement?.projectRepositories === undefined
+        ? {}
+        : { projectRepositories: options.implement.projectRepositories }),
       ...(options.implement?.projectSettings === undefined
         ? {}
         : { projectSettings: options.implement.projectSettings }),

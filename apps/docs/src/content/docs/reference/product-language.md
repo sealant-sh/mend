@@ -12,11 +12,12 @@ Use these terms in the interface, documentation, and support material.
 | Term                 | Availability | Meaning                                                                                                                |
 | -------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------- |
 | **Machine**          | Current      | A developer-controlled computer or devbox running Mend and Sealant                                                     |
-| **Project**          | Current      | A repository adopted into Mend's central store                                                                         |
+| **Project**          | Current      | One or more Git repositories adopted into Mend's central store, with one set of settings, sessions and people          |
+| **Repository**       | Current      | One of a project's own Git repositories, with its own origin, default branch, Git access and install command           |
 | **Worktree**         | Current      | A durable named checkout in the store; owns its change, chain, and review                                              |
 | **Session**          | Current      | One supervised coding-agent conversation inside a worktree                                                             |
 | **Process**          | Current      | One agent, shell, or Service execution that belongs to a session                                                       |
-| **Change**           | Current      | A repository comparison, one per worktree, against its base                                                            |
+| **Change**           | Current      | A repository comparison against its base, one per repository of a worktree                                             |
 | **Checkpoint**       | Current      | A hidden Git snapshot in the worktree's chain, with record positions                                                   |
 | **Service**          | Current      | An explicitly declared development process or forwarded port in a session                                              |
 | **Secret file**      | Current      | A file a person keeps in Mend, encrypted, written into every session they own, never captured                          |
@@ -30,6 +31,15 @@ Use these terms in the interface, documentation, and support material.
 | **Workspace**        | Sealant      | The environment where session processes run                                                                            |
 | **Run**              | Sealant      | A process execution with a durable platform record                                                                     |
 | **Harness**          | Sealant      | Claude Code, Codex, opencode, pi, or another agent command that Mend supervises                                        |
+
+A **repository** belongs to a project: every session of the project may use it, and people add it in
+Settings → the project → Repositories or with `mend project repo add`. Another project added to one
+session with `mend repo add` is **a project added to a session**, never "a repository of the
+session": its change, settings and people stay in its own project. A **reference** is a pinned,
+read-only clone of something the agent only reads.
+
+Sessions work in a project's first repository for now. Do not write that a session checks out every
+repository of its project until it does.
 
 Do not call a process a session. A session can contain several agent processes over time plus
 supporting shells and Services.
@@ -73,7 +83,7 @@ Inherit choice.
 | **Account**      | Profile, Agent logins and Git, Devices and access keys, Dotfiles, MCP servers, Notifications, Your automation, Connected apps |
 | **This device**  | Appearance                                                                                                                    |
 | **Organization** | General, Members, Workspace image, Runtime, Access policies, Boat, Integrations, Folders and references, Projects, Audit log  |
-| **Project**      | General, Workspace, Services, Variables and secrets, Folders and references, Only you                                         |
+| **Project**      | General, Repositories, Workspace, Services, Variables and secrets, Folders and references, Only you                           |
 | **Server**       | Server, for its operators only                                                                                                |
 
 Under each page's title, one line names who it reaches: "Only you", "Only this browser", "Everyone

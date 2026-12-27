@@ -131,6 +131,7 @@ import {
   ProjectEnvironmentHandlers,
   ProjectMountsHandlers,
   ProjectLinksHandlers,
+  ProjectRepositoriesHandlers,
   ProjectSecretsHandlers,
   ProjectRecipesHandlers,
   ProjectsHandlers,
@@ -935,7 +936,9 @@ export const MendApiLayer = HttpApiBuilder.layer(MendApi)
         WorktreeAccessPolicyHandlers,
       ),
     ),
-    Layer.provide(Layer.mergeAll(ProjectMountsHandlers, ProjectLinksHandlers)),
+    Layer.provide(
+      Layer.mergeAll(ProjectMountsHandlers, ProjectLinksHandlers, ProjectRepositoriesHandlers),
+    ),
     Layer.provide(Layer.mergeAll(ProjectRecipesHandlers, ResourcesHandlers)),
     Layer.provide(ReferencesHandlers),
     Layer.provide(

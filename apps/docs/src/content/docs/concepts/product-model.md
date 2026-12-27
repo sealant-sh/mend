@@ -46,10 +46,14 @@ turns on multi tenancy, which refuses to start until its gate passes. See
 
 ### Project
 
-A project is a Git repository adopted into Mend's central store. Mend treats a previous checkout as
-a Git peer, not as an execution target. A project belongs to an organization and is `private` (its
-creator only, the default) or `shared` (its whole organization). Its name is unique within its
-organization.
+A project is one or more Git repositories adopted into Mend's central store. Each repository has its
+own origin, default branch, Git access and install command; the project's settings, people and
+sessions are shared by all of them. Sessions work in the first repository for now, and the others
+are kept with the project. See
+[Add more repositories](/getting-started/adopt-project/#add-more-repositories). Mend treats a
+previous checkout as a Git peer, not as an execution target. A project belongs to an organization
+and is `private` (its creator only, the default) or `shared` (its whole organization). Its name is
+unique within its organization.
 
 A project can also start without a source repository. Created by name, it is private, holds one
 README commit on `main` by its creator, and has no origin. Each person also has one such scratch

@@ -51,6 +51,10 @@ export const VERB_ALIASES: ReadonlyArray<readonly [ReadonlyArray<string>, Readon
       ["mcp", "rm"],
       ["mcp", "remove"],
     ],
+    [
+      ["project", "repo", "rm"],
+      ["project", "repo", "remove"],
+    ],
     [["session", "move"], ["move"]],
     [["session", "takeover"], ["takeover"]],
   ];

@@ -91,6 +91,8 @@ export const settingsLink = (id: SettingsPageId, projectId?: string): LinkProps 
       return { to: "/settings/server-logs" };
     case "p-general":
       return projectPage("/projects/$projectId/settings/general", id, projectId);
+    case "p-repositories":
+      return projectPage("/projects/$projectId/settings/repositories", id, projectId);
     case "p-workspace":
       return projectPage("/projects/$projectId/settings/workspace", id, projectId);
     case "p-folders":
@@ -147,6 +149,7 @@ export const SETTINGS_ICONS: Partial<Record<SettingsPageId, ReactNode>> = {
   "o-projects": <FolderGit2Icon />,
   "o-audit": <ScrollTextIcon />,
   "p-general": <SlidersHorizontalIcon />,
+  "p-repositories": <FolderGit2Icon />,
   "p-workspace": <SquareTerminalIcon />,
   "p-services": <ServerCogIcon />,
   "p-secrets": <LockIcon />,

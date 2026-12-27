@@ -101,7 +101,7 @@ describe("retained project files", () => {
         await run(Effect.flatMap(testStore, (store) => store.retainedStoreProblem(repo, ["fix"]))),
       ).toBeNull();
       expect(
-        await run(Effect.flatMap(testStore, (store) => store.projectDiskUsage(repo))),
+        await run(Effect.flatMap(testStore, (store) => store.projectDiskUsage([repo]))),
       ).toBeGreaterThan(0);
       expect(readFileSync(file, "utf8")).toBe("kept bytes");
       expect(
@@ -145,7 +145,7 @@ describe("retained project files", () => {
         await run(Effect.flatMap(testStore, (store) => store.retainedStoreProblem(repo, ["fix"]))),
       ).toBeNull();
       expect(
-        await run(Effect.flatMap(testStore, (store) => store.projectDiskUsage(repo))),
+        await run(Effect.flatMap(testStore, (store) => store.projectDiskUsage([repo]))),
       ).toBeGreaterThan(0);
       expect(
         await run(Effect.flatMap(testStore, (store) => store.removeProjectStore(repo))),

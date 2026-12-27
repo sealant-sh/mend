@@ -65,7 +65,10 @@ describe("removing a project that has resources", () => {
       implement: {
         ...quietWorktree(changed),
         resources: { declaredNames: () => Effect.succeed(names) },
-        store: { removeProjectStore: () => Effect.succeed({ leftover: null }) },
+        store: {
+          removeProjectDirectory: () => Effect.succeed({ leftover: null }),
+          removeProjectStore: () => Effect.succeed({ leftover: null }),
+        },
       },
     });
     const response = await api.request("alice", "DELETE", `/api/projects/${project}`);
@@ -89,6 +92,7 @@ describe("removing a project that has resources", () => {
                   }),
               },
               store: {
+                removeProjectDirectory: () => Effect.succeed({ leftover: null }),
                 removeProjectStore: () =>
                   Effect.sync(() => {
                     steps.push("store-purged");
@@ -282,6 +286,7 @@ describe.skipIf(postgres.skip)("two purges of one removed project, in Postgres",
               resourceRemoval: preservation,
               store: {
                 removeWorktreeForce: () => Effect.succeed({ leftover: null }),
+                removeProjectDirectory: () => Effect.succeed({ leftover: null }),
                 removeProjectStore: () => Effect.succeed({ leftover: null }),
               },
             },
@@ -336,7 +341,10 @@ describe.skipIf(postgres.skip)("two purges of one removed project, in Postgres",
                 byId: projects.byId,
                 removedById: projects.removedById,
               },
-              store: { removeProjectStore: store.removeProjectStore },
+              store: {
+                removeProjectDirectory: () => Effect.succeed({ leftover: null }),
+                removeProjectStore: store.removeProjectStore,
+              },
             },
           }),
         );
