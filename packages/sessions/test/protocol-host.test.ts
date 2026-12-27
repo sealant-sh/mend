@@ -151,6 +151,15 @@ const agentProcess = new SessionProcess({
   updatedAt: now(),
 });
 
+/** An item Codex records for a sub-agent of the conversation (`multi_agents_v2`). */
+const subAgentActivity = (id: string, kind: string) => ({
+  type: "subAgentActivity",
+  id,
+  kind,
+  agentThreadId: "child-1",
+  agentPath: "/root/sleeper",
+});
+
 /** In-memory turns with the same claim semantics as the real repo: one running per process. */
 const makeConversationWorld = () => {
   const turns = new Map<AgentTurnId, AgentTurn>();
@@ -1394,6 +1403,47 @@ describe("a turn on a login with an endpoint that could not connect", () => {
       yield* host.detach(processId);
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
+
+  // Ordinary use: Codex starts a sub-agent and ends its turn; the agent finishes a minute later.
+  it.effect(
+    "records a Codex sub-agent's end after its parent's turn, and no other late item",
+    () => {
+      const world = makeConversationWorld();
+      world.seed("start one agent");
+      const peer = makePipe(["native"]);
+      const completed = (item: Readonly<Record<string, unknown>>) =>
+        peer.push({
+          method: "item/completed",
+          params: { threadId: "thread-1", turnId: "native", item },
+        });
+      return Effect.gen(function* () {
+        const host = yield* hostAndTurns;
+        yield* host.attach({
+          process: agentProcess,
+          pipe: pipeOf(peer.pipe),
+          cwd: "/workspace/repo",
+          permissionMode: "bypass",
+          launchedWithLoginOf: "user-1",
+          hooks: { onRequestChanged: () => Effect.void, onTurnCompleted: () => Effect.void },
+        });
+        completed(subAgentActivity("call-spawn", "started"));
+        peer.push({
+          method: "turn/completed",
+          params: { threadId: "thread-1", turn: { id: "native", status: "completed" } },
+        });
+        yield* waitUntil(() => turnWith(world, "start one agent")?.status === "completed");
+        completed({ type: "agentMessage", id: "late-message", text: "late" });
+        completed(subAgentActivity("subagent-completed-1", "completed"));
+        yield* waitUntil(() => world.itemWrites.length === 2);
+        expect(world.itemWrites.map((write) => write.providerItemId)).toEqual([
+          "call-spawn",
+          "subagent-completed-1",
+        ]);
+        expect(turnWith(world, "start one agent")?.status).toBe("completed");
+        yield* host.detach(processId);
+      }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+    },
+  );
 
   it.effect("fails a Codex turn that could not reach its endpoint, and says why", () => {
     const world = makeConversationWorld();

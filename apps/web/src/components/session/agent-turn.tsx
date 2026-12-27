@@ -196,6 +196,8 @@ function SubAgent({
     task?.status ?? (agent.background && agent.status === "completed" ? "started" : agent.status);
   const result = agent.background ? (task?.summary ?? null) : agent.result;
   const kind = agent.background ? "Background sub-agent" : "Sub-agent";
+  // Codex reports none of these for its sub-agents: such a row has nothing to open.
+  const empty = segment.segments.length === 0 && task?.error == null && result === null;
   return (
     <TraceRow
       tone={status === "running" ? "running" : status === "failed" ? "error" : "none"}
@@ -204,18 +206,20 @@ function SubAgent({
       code={agent.type}
       description={`${kind} · ${status}`}
     >
-      <div className="flex flex-col gap-2 py-1">
-        {segment.segments.length === 0 ? null : (
-          <AgentSegments
-            segments={segment.segments}
-            renderRequest={renderRequest}
-            pages={pages}
-            live={live}
-          />
-        )}
-        {task?.error == null ? null : <p className="text-row text-destructive">{task.error}</p>}
-        {result === null ? null : <RichText text={result} />}
-      </div>
+      {empty ? null : (
+        <div className="flex flex-col gap-2 py-1">
+          {segment.segments.length === 0 ? null : (
+            <AgentSegments
+              segments={segment.segments}
+              renderRequest={renderRequest}
+              pages={pages}
+              live={live}
+            />
+          )}
+          {task?.error == null ? null : <p className="text-row text-destructive">{task.error}</p>}
+          {result === null ? null : <RichText text={result} />}
+        </div>
+      )}
     </TraceRow>
   );
 }

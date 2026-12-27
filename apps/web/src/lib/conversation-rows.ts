@@ -2,9 +2,13 @@ import {
   type AgentItemDto,
   type AgentTurnSteerDto,
   buildAgentConversation,
+  codexSubAgentActivityOf,
+  codexSubAgentStatusAfter,
+  type CodexSubAgentStatus,
   END_OF_TURN,
   agentTaskOf,
   type AgentTaskView,
+  isCodexAgentWait,
   isHarnessTurn,
   isOpenTurn,
 } from "@mend/agent-conversation";
@@ -81,6 +85,17 @@ export const isShownItem = (item: AgentItemDto): boolean => !SILENT.has(item.kin
 
 const isText = (item: AgentItemDto) => item.kind === "assistant-message";
 
+/** How a sub-agent stands, given what Codex's activity items say of it and whether its turn ended. */
+const subAgentStatus = (
+  said: SubAgentView["status"],
+  codex: CodexSubAgentStatus | undefined,
+  turnEnded: boolean,
+): SubAgentView["status"] => {
+  if (codex === undefined) return said === "running" && turnEnded ? "stopped" : said;
+  if (codex === "running") return turnEnded ? "started" : "running";
+  return codex === "interrupted" ? "stopped" : "completed";
+};
+
 /**
  * The conversation as rows: each turn's message, then the agent's reply. A finished turn shows
  * what the agent wrote and folds its steps; an open one shows its steps where they happened. A
@@ -131,6 +146,38 @@ export const conversationRows = (
     taskOfCall.set(item.id, entry.task);
     absorbed.add(entry.itemId);
   }
+  // A Codex sub-agent is one item where it started and more as it goes on, in that turn or a later
+  // one: they are one sub-agent. Its later items, and the wait that names no agent, get no row.
+  const codexAgents = new Map<
+    string,
+    { readonly itemId: string; readonly status: CodexSubAgentStatus }
+  >();
+  // Pages of history load newest first, so the items are put in the order they happened.
+  const activities = conversation.items
+    .flatMap((item) => {
+      if (isCodexAgentWait(item.data)) absorbed.add(item.id);
+      const activity = codexSubAgentActivityOf(item.data);
+      return activity === null ? [] : [{ item, activity }];
+    })
+    .toSorted(
+      (a, b) => a.item.createdAt.localeCompare(b.item.createdAt) || a.item.seq - b.item.seq,
+    );
+  for (const { item, activity } of activities) {
+    const held = codexAgents.get(activity.agentThreadId);
+    if (activity.kind === "started" && held === undefined) {
+      codexAgents.set(activity.agentThreadId, { itemId: item.id, status: "running" });
+      continue;
+    }
+    absorbed.add(item.id);
+    if (held === undefined) continue;
+    codexAgents.set(activity.agentThreadId, {
+      itemId: held.itemId,
+      status: codexSubAgentStatusAfter(held.status, activity.kind),
+    });
+  }
+  const codexStatus = new Map(
+    [...codexAgents.values()].map((agent) => [agent.itemId, agent.status] as const),
+  );
   const endedTurns = new Set(
     conversation.turns.flatMap((turn) => (isOpenTurn(turn) ? [] : [turn.id])),
   );
@@ -156,10 +203,14 @@ export const conversationRows = (
       segments.push({
         kind: "sub-agent",
         key,
-        agent:
-          subAgent.status === "running" && endedTurns.has(item.turnId)
-            ? { ...subAgent, status: "stopped" }
-            : subAgent,
+        agent: {
+          ...subAgent,
+          status: subAgentStatus(
+            subAgent.status,
+            codexStatus.get(item.id),
+            endedTurns.has(item.turnId),
+          ),
+        },
         task: taskOfCall.get(item.id) ?? null,
         segments: inner,
         stepCount: steps.filter((step) => !isText(step) && !SILENT.has(step.kind)).length,
