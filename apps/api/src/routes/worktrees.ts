@@ -28,7 +28,7 @@ import {
   WorktreeChangesRepo,
   WorktreesRepo,
 } from "@mend/db";
-import type { CheckpointId, WorktreeId } from "@mend/domain";
+import { type CheckpointId, InferenceLogin, type WorktreeId } from "@mend/domain";
 import {
   worktreesByViewerActivity,
   WorktreeGitRefused,
@@ -48,7 +48,7 @@ import {
   ChangeActions,
 } from "@mend/sessions";
 import { type DiffFileFact, isWorktreeRelativePath } from "@mend/store";
-import { Clock, Duration, Effect, Layer } from "effect";
+import { Clock, Duration, Effect, Layer, Schema } from "effect";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess, signInOf } from "../access.ts";
@@ -284,7 +284,9 @@ export const WorktreesHandlers = HttpApiBuilder.group(MendApi, "worktrees", (han
             generateWorktreeCommitMessage(
               inference,
               caller.user.id,
-              payload.writer ?? { provider: session.harness === "codex" ? "codex" : "claude" },
+              payload.writer ?? {
+                provider: Schema.is(InferenceLogin)(session.harness) ? session.harness : "claude",
+              },
               context,
             ),
         );

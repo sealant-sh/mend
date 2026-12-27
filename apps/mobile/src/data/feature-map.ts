@@ -178,6 +178,11 @@ export function useFeatureMap(id: string) {
       void client.invalidateQueries({ queryKey: ["project", id] });
     },
   });
+  // Servers before Antigravity inference omit the field.
+  const identity = () =>
+    machine.read<{ accounts: readonly ProviderAccount[]; inferenceAntigravity?: boolean }>(
+      "/me/sealant",
+    );
   return {
     query,
     inbox: inbox.isSuccess ? inbox.data : [],
@@ -192,8 +197,8 @@ export function useFeatureMap(id: string) {
       lock.current = true;
       action.mutate(task);
     },
-    accounts: async () =>
-      (await machine.read<{ accounts: readonly ProviderAccount[] }>("/me/sealant")).accounts,
+    accounts: async () => (await identity()).accounts,
+    identity,
   };
 }
 export type MapActions = ReturnType<typeof useFeatureMap>;

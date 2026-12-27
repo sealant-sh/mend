@@ -1,7 +1,7 @@
 import { Issue, Run, Timestamp } from "@mend/domain";
 import { EndpointUrl } from "@mend/domain/endpoint-url";
 import { AgentLogins, LoginClass, MessageSettings, SettleSettings } from "@mend/domain/workbench";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 
 import { AuthMiddleware } from "./common.ts";
@@ -104,6 +104,11 @@ export class SealantIdentity extends Schema.Class<SealantIdentity>("SealantIdent
   accounts: Schema.Array(ConnectedAccount),
   /** Whether the platform runs sessions on a Claude or Codex API key (ADR 0018). */
   apiKeys: Schema.Boolean,
+  /** Whether the platform runs inference on an Antigravity login. Older servers omit it. */
+  inferenceAntigravity: Schema.Boolean.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(false)),
+    Schema.withConstructorDefault(Effect.succeed(false)),
+  ),
 }) {}
 
 export class InvalidMessageSettings extends Schema.TaggedError<InvalidMessageSettings>()(

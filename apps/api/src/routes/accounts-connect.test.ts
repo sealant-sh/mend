@@ -87,6 +87,7 @@ const world = (options: {
               connectedAccountApiKeys: false,
               connectedAccountEndpoints: false,
               inferenceAllowedLogin: false,
+              inferenceAntigravity: false,
               ...features,
             }),
           ),
@@ -171,7 +172,15 @@ describe("/api/me/sealant with API keys", () => {
           new SealantPlatformError({ code: "x", status: null, message: "down", cause: null }),
         ),
       });
-      expect((yield* unknown.call("GET", "/me/sealant")).body).toMatchObject({ apiKeys: false });
+      expect((yield* unknown.call("GET", "/me/sealant")).body).toMatchObject({
+        apiKeys: false,
+        inferenceAntigravity: false,
+      });
+      const antigravity = world({ features: Effect.succeed({ inferenceAntigravity: true }) });
+      expect((yield* antigravity.call("GET", "/me/sealant")).body).toMatchObject({
+        apiKeys: false,
+        inferenceAntigravity: true,
+      });
     }),
   );
 

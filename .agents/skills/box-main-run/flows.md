@@ -191,21 +191,22 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
     `adopt-project.new-web-project-page`, `settings.new-web-*` but `settings.new-web-agent-logins`,
     `organization.new-web-*` but group 12's four, `sign-in.new-web-*` but the two that run a real
     `mend login`, `attach-resume.antigravity-mode-switch`, `start-session.antigravity-llm-features`,
-    `session-page.new-web-shared-workspace`, `session-page.new-web-preview`,
-    `session-page.new-web-server-preview`, `session-page.new-web-checkpoint-lines`,
-    `session-stop.*`, `start-session.new-web-code-colours`, the `review-change.new-web-*` reads but
-    the second look, `land-change.new-web-land`, `skills.new-web-*`, `search.new-web-search`,
-    `agent-memory.new-web-only-you`, the `project-settings.new-web-*`,
-    `workspace-images.new-web-project` and `references-folders.new-web-project` flows, the other
-    `now-and-sessions.new-web-*`, `worktrees.new-web-*` and `resources.new-web-resources`, and the
-    two handoff flows `handoff.t3-import` and `worktrees.refresh-handoffs` (lane B's copy is thrown
-    away, so the 26 histories t3-import imports and the worktree names both take never reach lane
-    A's saved data; in no group until 13 Dec, SLNT-1718); then yours,
-    `sign-in.new-web-setup-revisit` and `sign-in.new-web-authorize-account` (SKILL.md, step 5),
-    after every flow that counts the organization's members: `setup-revisit` leaves the person it
-    joins a member of Default (a trial on 22 Nov then read `Default · 3 members`); then
-    `settings.new-web-agent-logins`, which replaces and disconnects the copy's logins on purpose, so
-    nothing after it needs one; then `doctor.bundle-web` last.
+    `start-session.antigravity-inference`, `session-page.new-web-shared-workspace`,
+    `session-page.new-web-preview`, `session-page.new-web-server-preview`,
+    `session-page.new-web-checkpoint-lines`, `session-stop.*`, `start-session.new-web-code-colours`,
+    the `review-change.new-web-*` reads but the second look, `land-change.new-web-land`,
+    `skills.new-web-*`, `search.new-web-search`, `agent-memory.new-web-only-you`, the
+    `project-settings.new-web-*`, `workspace-images.new-web-project` and
+    `references-folders.new-web-project` flows, the other `now-and-sessions.new-web-*`,
+    `worktrees.new-web-*` and `resources.new-web-resources`, and the two handoff flows
+    `handoff.t3-import` and `worktrees.refresh-handoffs` (lane B's copy is thrown away, so the 26
+    histories t3-import imports and the worktree names both take never reach lane A's saved data; in
+    no group until 13 Dec, SLNT-1718); then yours, `sign-in.new-web-setup-revisit` and
+    `sign-in.new-web-authorize-account` (SKILL.md, step 5), after every flow that counts the
+    organization's members: `setup-revisit` leaves the person it joins a member of Default (a trial
+    on 22 Nov then read `Default · 3 members`); then `settings.new-web-agent-logins`, which replaces
+    and disconnects the copy's logins on purpose, so nothing after it needs one; then
+    `doctor.bundle-web` last.
 12. The organization's own pages, with no session, last on their lane and in this order:
     `organization.new-web-create-leave`, `organization.new-web-general`,
     `organization.new-web-members`, `organization.new-web-operator-create`, then
@@ -1746,6 +1747,27 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Areas:** `apps/web/src/components/feature-map/agent-select.tsx`,
   `packages/sessions/src/mend-mcp/personal.ts`, `packages/sessions/src/mend-mcp/launch.ts`,
   `packages/sessions/src/engine/provisioning/personal-mcp.ts`
+
+### start-session.antigravity-inference
+
+- **Map:** Projects → Feature map → Feature update; start-session.md `start-composer`
+- **Needs:** web; an account whose only agent login is Antigravity (the second account, which has
+  none of its own, given the owner's Antigravity login for this flow); a project it can edit with
+  one feature on its map
+- **Do:** As that account, start an Antigravity conversation from the New session composer with
+  `add a dark mode toggle to the settings page, reply ok and change nothing`, and watch the
+  session's row for a minute. On the feature, choose Get update, then ask `What remains unverified?`
+- **See:** Within a minute the session's row reads a short lowercase name about the dark mode
+  toggle, with no brace, quote or backtick in it. The feature update arrives (about 20 s on
+  Antigravity's default model) and its line reads `Antigravity · just now`; the question gets a
+  reply of its own with a link to a record. Nothing on the page asks for Codex or Claude, and no
+  session starts for the update.
+- **Waiting on:** SLNT-1276 · the box's data holds no Antigravity login, so the session does not
+  start, stays unnamed, and the feature update asks for a login.
+- **Mode:** `agent`
+- **Box-only:** `real-agent-turn`
+- **Areas:** `packages/inference/src/short-task.ts`, `packages/inference/src/sealant-provider.ts`,
+  `packages/sealant/src/platform-control-plane.ts`, `apps/api/src/feature-update.ts`
 
 ### start-session.new-web-steer-taken
 

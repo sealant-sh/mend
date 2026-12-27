@@ -9,6 +9,7 @@ export * from "./provider.ts";
 export * from "./request-intent-reader.ts";
 export * from "./sealant-provider.ts";
 export * from "./session-namer.ts";
+export * from "./short-task.ts";
 export * from "./toolset.ts";
 export * from "./tools.ts";
 export * from "./session-tools.ts";

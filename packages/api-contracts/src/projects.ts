@@ -5,6 +5,7 @@ import {
   ReferenceId,
   SessionId,
   WorktreeId,
+  InferenceLogin,
 } from "@mend/domain";
 import {
   FeatureMapSnapshot,
@@ -101,7 +102,7 @@ const citedAnswer = Schema.Struct({
 export const FeatureUpdateRequest = Schema.Struct({
   feature: Schema.String.check(Schema.isUUID()),
   revision: Schema.Int,
-  provider: Schema.Literals(["codex", "claude"]),
+  provider: InferenceLogin,
   question: Schema.NullOr(question),
   previousUpdate: Schema.NullOr(answerText),
   history: Schema.Array(Schema.Struct({ question, answer: answerText })).check(
