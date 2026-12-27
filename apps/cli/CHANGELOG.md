@@ -1,5 +1,200 @@
 # @sealant/mend
 
+## 0.39.0
+
+### Minor Changes
+
+- dda3b34: A session's "Build and boot log" stays readable after the session starts. Open the
+  Details tab: each session in the workspace has its log there, closed until you open it, while it
+  runs and after it stops.
+- 7f8148a: In a project of several repositories, the web app's Change view reviews all of them
+  together: the files are grouped by repository, with each one's branch, base and counts, and a
+  repository with nothing changed is one line. Mend takes each checkpoint in every repository at
+  once, so a range between two checkpoints shows the same moments in all of them, and going back to
+  a checkpoint puts all of their files back. Your comments go to the agent in one message, each
+  naming the file's path in the workspace, such as `/workspace/repo/api/src/orders.ts`. Mend's
+  description, tour, draft comments and suggested fixes read the repositories together. The inbox
+  and the Change tab count what every repository changed. Projects with one repository keep the
+  Change view they had.
+
+  Going back to the checkpoint where a change starts works again; it used to say Mend couldn't read
+  the checkpoint's files.
+
+- d19b956: `mend connect claude` now runs `claude setup-token`. You sign in to Claude in the
+  browser, and Mend sends the token Claude prints without showing it on screen. The token lasts a
+  year and is never refreshed, so it can't race the Claude login on your machine, which stays as it
+  is. When you sign in on another machine, paste the code the page shows and press Enter.
+  `mend connect claude --json` does the same and emits the sign-in link as its `authorize` event.
+  `claude setup-token | mend connect claude --from-stdin` sends only the token from what Claude
+  printed, and `--use-my-login` still sends this machine's own login.
+- 2c5c6e0: pi and opencode each run on a ChatGPT login of their own instead of a copy of your Codex
+  login. `mend connect pi` and `mend connect opencode` run the tool's own device-code sign-in in a
+  throwaway directory and send only the ChatGPT entry of the `auth.json` it writes, so your own pi
+  and opencode logins stay as they are and Codex is never signed out by them. `--use-my-login`,
+  `--from-stdin`, `--remove` and `--json` work as for the other providers, and `mend accounts` and
+  Settings → Agent logins and Git list both. pi and opencode sessions still start without one, on an
+  API key or a sign-in inside the session.
+
+  Your pi setup now goes with `mend connect pi --profile`. `--dir` and `--dry-run` still mean the
+  profile, but `mend connect pi --remove` now disconnects pi's login: remove the profile with
+  `mend connect pi --profile --remove`.
+
+- bb38ddd: The Feature map now covers every repository of a project. Generate feature map reads them
+  all in one session, and each file it cites names its repository, such as
+  `api:src/routes/refunds.ts`, and opens there at the commit it was read at. This holds for
+  evidence, user flows, state machines, schemas, APIs and queries. Update from recent changes
+  compares each repository with its own last commit, says which have new commits, and reads a newly
+  added one whole. The branch you pick applies to each repository that has it, and the dialog says
+  where the others start. A feature lists the repositories it is in, and a change on the map shows
+  the pull request of each.
+
+  Links from a feature to other Mend projects are kept, and are now called Related projects. Maps of
+  projects with one repository read as before.
+
+- 959af96: The Feature map now lists a project's APIs and database queries beside its features.
+  Switch between Map, APIs and Queries in the map's toolbar. APIs shows every operation by tag with
+  its request, responses, auth, feature and handler, copies a curl command, and exports everything
+  as one OpenAPI 3.1 document in YAML or JSON. A spec your repository keeps is read as it is and
+  never changed; an OpenAPI 3.0 file is shown as 3.1. Routers without a spec, such as tRPC, get a
+  document written from their code. Queries lists each query with its statement, tables, features
+  and source line, and narrows by engine, layer, operation, table or feature. Each feature has its
+  own APIs and Queries tabs. Generate feature map fills both views, and Update from recent changes
+  keeps them current.
+- dabbd1b: Generate feature map now asks before it maps. The agent reads the project first, then
+  asks at most six questions about how to organise the map, each with the facts behind it and a
+  recommended answer. You can answer beside the map, in the session, on your phone, in T3 Code or in
+  Slack, and skip any of them. The map previews the areas each answer would give. You change the
+  proposed outline on the map, and nothing is mapped until you accept it. Your answers are saved as
+  the map charter, which Update from recent changes follows. Edit charter changes an answer by hand,
+  and Re-grill structure runs the interview again from the current answers.
+- a9c279c: Add organization-level Jira Cloud integration (mirroring Linear): connect a Jira site,
+  email, and sealed API token in Organization → Integrations to automatically deliver the `jira` MCP
+  server (`https://mcp.atlassian.com/v2/mcp`, with `mcp.atlassian.com` egress allowlisted) into
+  Claude, Codex, and pi sessions, map each project to a Jira project/space and optional Epic in
+  Project settings → General, browse and attach live Jira issues or start changes from them on the
+  Feature Map, and deepen Feature Map discovery to interview Linear
+  Initiatives/Projects/Cycles/Issues and Jira Spaces/Epics/Components/Issues in Phase 0. Also fixes
+  the Agent selector in Generate feature map to use a full-width Sheet Select dropdown.
+- 4a53f6d: In a project of several repositories, Land… lands every repository of the worktree that
+  has a change, each as its own branch and pull request. One dialog lists them with their branches,
+  what each changed and one title for all, which a repository can override. If one push is refused
+  the others still land: the dialog and the conversation say which landed, and Land… again offers
+  only what didn't. Each pull request names the others, and Mend adds one that opens later without
+  touching what people wrote. When the worktree is for a Linear issue, the first pull request says
+  "Fixes" and the others "Part of", and you can change that for each repository. `mend land`,
+  automatic landing and Slack follow the same rules.
+
+  A session's icon now shows a merge conflict in its pull request, and with several pull requests it
+  reads them together: conflict, else open, else merged once all are. Its tab lists them when you
+  rest the pointer on it. Projects with one repository land as before.
+
+- dfafecd: Add native organization-level Linear integration: connect a Linear API key in
+  Organization → Integrations, map a Linear team and optional Linear project per Mend project in
+  Project → General, enrich Feature Map issues with live Linear titles and states, attach Linear
+  issues to features, and start new changes pre-filled from Linear tickets.
+- 30a612f: Automatically deliver the organization's connected Linear API key as the `linear` MCP
+  server (`https://mcp.linear.app/mcp`) in Claude, Codex, and pi sessions (and allow
+  `mcp.linear.app` in Restricted workspaces), and add a Linear-aware full Feature Map rebuild flow
+  that feeds live Linear projects and issues into discovery, allows area realignment, and attaches
+  matching Linear issues directly to discovered and updated features.
+- c8862d8: On a server with captured workspaces, a project's linked projects (Settings → the project
+  → General → Linked projects) now reach its sessions. When a session starts, Mend adds each linked
+  project to it at `/workspace/repos/<name>` on a branch of the session's own, the same way
+  `mend repo add` does, and the session lists it under Repositories. Before, links did nothing on
+  such a server. The Linked projects section says what happens there and no longer asks for a
+  worktree.
+- 727dcf3: Add distributed compute ("Your Own Mend Cloud"): explicit Personal vs. Team scope when
+  pairing machines (no default), live free-resource telemetry and `mend node drain`/`undrain` in the
+  node daemon, free-resource Mend Cloud scheduling with 45-second placement reservations, and strict
+  Local (this computer only) vs. Mend cloud selection in Settings and the composer.
+- 12c3624: A project can own several Git repositories, and its sessions work in all of them. Add one
+  from a Git URL, or copy one from another project without fetching it, in Settings → a project →
+  Repositories or with `mend project repo add`. Each repository has its own default branch, Git
+  access and install command. `mend project repo list` shows them and `mend project repo remove`
+  removes one, refused while a worktree of it has a live session or an unlanded change; `--force`
+  drops the changes you started and names each.
+- f133d23: Read the server's logs without SSH. Operators get Settings → Server → Logs: what the Mend
+  container's processes print, live, with secrets removed, a process, level and search filter,
+  Pause, Copy and Download, and the workspaces starting now. `mend server logs` gains `--follow`
+  (`-f`) and `--service <all|worker|api|sealant-api|web|ssh|t3|supervisor>` to read one of those
+  processes.
+- 4f5ca1d: A starting session now says what happens after its workspace image's last build step:
+  "preparing the microVM disk" (or "finishing the workspace image" off MicroVMs), "booting the
+  microVM" and "installing dependencies", instead of staying on "step 24 of 24" for minutes. Under
+  the starting line, a "Build and boot log" lists each step of the session's latest launch with its
+  time, also when the start failed.
+- 8402bc2: In a project of several repositories, every worktree has a checkout of each one, side by
+  side in `/workspace/repo/<repository>`, each on its own branch of the same name. The agent starts
+  in the folder that holds them and reads an `AGENTS.md` Mend writes there. A start branch applies
+  to each repository that has it. A repository added later joins a worktree when its next session
+  starts. Each repository keeps its own `.mend/mend.toml`: its Services are named
+  `<repository>/<service>` and can depend on another repository's. Commands without `--project` and
+  `mend handoff` find the project from a checkout of any of its repositories. Land… still covers the
+  first repository.
+
+  A repository's install command is now set in Settings → a project → Repositories, and no longer on
+  the Workspace page.
+
+- 8b78617: Redesign `mend server setup` into a 6-step guided installer with pre-checked extras (T3
+  Code, Workspace SSH, and Live previews), outbound public IP detection, a live DNS check loop,
+  masked admin password creation with Better Auth `Origin` header support, automatic Caddy on-demand
+  HTTPS for live previews gated by `/__mend/tls-ask`, and a TLA+ formal model in
+  `docs/formal/server-setup/`.
+- c81edb5: Unify Feature Map discovery and code architecture mapping into one **Generate feature
+  map** flow backed by structured Mend MCP tools (`feature_map_save`,
+  `feature_map_set_architecture`, `feature_map_finish`). Features, user flows, state machines,
+  database schemas, and Linear issue links now stream live onto the Feature Map canvas with
+  one-click Undo and no raw JSON chat walls or separate per-feature scans.
+
+### Patch Changes
+
+- 562dc0c: Offer Antigravity wherever Mend starts a session for you: Generate feature map, Map
+  architecture, a workflow's sessions, live checks (which now run on your first ready login: Codex,
+  Claude Code, then Antigravity), setup sessions (`mend setup-session antigravity`, the web, the
+  phone, VS Code) and Slack (`with antigravity`). `mend antigravity --detach --conversation` now
+  starts a conversation. Antigravity sessions get your own MCP servers and your organization's
+  Linear server, merged into `~/.gemini/config/mcp_config.json` and taken out again once removed,
+  and read Mend's workspace note from `~/.gemini/GEMINI.md`.
+- 9d651c0: Use a connected Antigravity login wherever Mend asks a model a short question: naming a
+  session, reading whether a request asked for a change, picking a Slack thread's project, writing a
+  commit message from T3 Code, and feature updates on the phone. Claude and Codex still go first
+  when they are connected. The walkthrough, `Read this change` and suggested fixes still need
+  Claude.
+- 24f4a2a: A sub-agent Codex starts now shows as a sub-agent, in Mend's web app and in T3 Code
+  through Mend, instead of as a plain tool row. It names the agent and says whether it is running,
+  completed or interrupted, and it settles when the agent finishes even if Codex never waits for it.
+- bd384dc: Add a Branch selector to Generate feature map, rewrite the discovery prompt to interview
+  every app/route/router/worker without an arbitrary 10–30 feature cap (with user-POV verification
+  recipes and a coverage self-audit), preserve architecture progress across batched saves, simplify
+  `feature_map_*` MCP wire schemas with `readOnlyHint: true`, and fix the `mend mcp` stdio bridge's
+  `MCP-Protocol-Version` forwarding on MCP `2026-07-28` `server/discover` probes so Codex 0.177.4+
+  registers all Mend MCP tools natively.
+- d956951: The sidebar no longer has Feature map or Skills. A project's feature map is the project's
+  first tab, and the map keeps the project's header and tabs. Its header names the project in a
+  picker that opens another project's map. Projects shows each project's map (features and open
+  bugs, Generating, or no map yet), and ⌘K finds `<project> feature map`. Your skills moved to
+  Settings → Skills, and old `/skills` links land there. The phone's tab bar is Inbox, Projects and
+  Settings.
+- 58e3233: Add a "Run sessions on my hardware by default" toggle in Settings → Compute
+  (`kind: "local"`), picking your best online paired computer automatically without spilling over to
+  the cloud server unless you explicitly enable fallback or choose Server (cloud) in the composer.
+- 6093e01: Mend's database can now hold several repositories per project, ahead of multi-repository
+  projects. The first start after an upgrade adds the new tables and fills them from the projects,
+  worktrees, sessions and checkpoints already there. Every project still has one repository, its
+  files stay where they are, and nothing else changes.
+- c8037ab: In T3 Code, a turn Claude or Codex starts on its own, such as after a background agent
+  finishes, now shows as a notification row with Claude's summary instead of a user message reading
+  "Claude started a turn on its own". Sub-agent cards now match T3 Code's own:
+  - they show the Claude logo;
+  - while an agent runs, the card says what it is doing;
+  - once it finishes, the card shows its answer;
+  - calls an agent left open settle when it ends.
+
+- 50c6fd8: Let `mend server setup` complete a fresh custom-domain HTTPS install in one pass by
+  creating the first operator account on localhost before opening ports 80 and 443 and printing a
+  one-time HTTPS password-setup link, show every DNS A record needed for Mend, T3 Code, and live
+  previews, and default SSH sessions to remote access with an `ssh -L` hint when loopback is chosen.
+
 ## 0.38.0
 
 ### Minor Changes
