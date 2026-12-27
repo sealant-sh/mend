@@ -3,14 +3,14 @@ import { createHash } from "node:crypto";
 import { ChangeToursRepo, ProjectsRepo, WorktreeChangesRepo, SessionsRepo } from "@mend/db";
 import { ChangeId } from "@mend/domain";
 import { capturedServices } from "@mend/domain/captured-services";
-import { RecordLink, TourStop } from "@mend/domain/workbench";
+import { diffTextAcross, RecordLink, TourStop } from "@mend/domain/workbench";
 import type { SealantPlatformServices } from "@mend/sealant";
 import { WorktreeReads } from "@mend/sessions";
 import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { InferenceError, InferenceProvider } from "./provider.ts";
-import { makeSessionChangePass } from "./session-tools.ts";
+import { ACROSS_REPOSITORIES, makeSessionChangePass } from "./session-tools.ts";
 
 /** The `compose-tour` job's payload — on-demand from the review page. */
 export class ComposeTourJob extends Schema.Class<ComposeTourJob>("ComposeTourJob")({
@@ -56,21 +56,40 @@ Method — budget your rounds; reads first, then answer:
 3. read_recording — the structured timeline for sequence anchors. The prompt tells you the record's extent — never probe beyond it; two or three selective calls suffice.
 4. Answer with the tour document in the required JSON shape. Sequences are decimal strings. File paths must be paths from the diff.`;
 
+const stopFields = {
+  title: Schema.String,
+  file: Schema.NullOr(Schema.String),
+  line: Schema.optional(Schema.NullOr(Schema.Int)),
+  endLine: Schema.optional(Schema.NullOr(Schema.Int)),
+  narration: Schema.String,
+  evidence: Schema.Array(Schema.Struct({ sequence: Schema.String, excerpt: Schema.String })),
+};
+const tourOf = <S extends Schema.Top>(stop: S) =>
+  Schema.Struct({
+    summary: Schema.String,
+    approach: Schema.NullOr(Schema.String),
+    stops: Schema.Array(stop),
+  });
+
 /** The model's answer shape — validated, then filtered against what was actually read. */
-const TourAnswer = Schema.Struct({
-  summary: Schema.String,
-  approach: Schema.NullOr(Schema.String),
-  stops: Schema.Array(
-    Schema.Struct({
-      title: Schema.String,
-      file: Schema.NullOr(Schema.String),
-      line: Schema.optional(Schema.NullOr(Schema.Int)),
-      endLine: Schema.optional(Schema.NullOr(Schema.Int)),
-      narration: Schema.String,
-      evidence: Schema.Array(Schema.Struct({ sequence: Schema.String, excerpt: Schema.String })),
-    }),
-  ),
-});
+const TourAnswer = tourOf(Schema.Struct(stopFields));
+
+/** The same across several repositories: a stop names the one it is in, or none for all of them. */
+const TourAcrossAnswer = tourOf(
+  Schema.Struct({ repository: Schema.NullOr(Schema.String), ...stopFields }),
+);
+
+const outputSchemaOf = (answer: Schema.Top): Record<string, unknown> => {
+  const document = Schema.toJsonSchemaDocument(answer);
+  return {
+    ...document.schema,
+    ...(Object.keys(document.definitions).length === 0 ? {} : { $defs: document.definitions }),
+  };
+};
+
+const TOUR_ACROSS = `${ACROSS_REPOSITORIES}
+
+The tour covers the whole worktree and steps across its repositories in the order that explains the work: a contract before what consumes it. Give each stop its \`repository\`, or null when the stop is about how several fit together. The summary says what changed in each and how the changes meet.`;
 
 const failed = (message: string) => new InferenceError({ message, cause: null });
 
@@ -107,14 +126,6 @@ export class TourComposer extends Context.Service<
       const reads = yield* WorktreeReads;
       const toolContext = yield* capturedServices<WorktreeReads | SealantPlatformServices>();
 
-      const outputDocument = Schema.toJsonSchemaDocument(TourAnswer);
-      const outputSchema: Record<string, unknown> = {
-        ...outputDocument.schema,
-        ...(Object.keys(outputDocument.definitions).length === 0
-          ? {}
-          : { $defs: outputDocument.definitions }),
-      };
-
       const compose = Effect.fn("TourComposer.compose")(function* (job: ComposeTourJob) {
         const change = yield* changes
           .byId(job.changeId)
@@ -130,7 +141,7 @@ export class TourComposer extends Context.Service<
         const session = yield* sessions
           .byId(change.sessionId)
           .pipe(Effect.mapError(() => failed(`no session ${change.sessionId}`)));
-        const project = yield* projects
+        yield* projects
           .byId(change.projectId)
           .pipe(Effect.mapError(() => failed(`no project ${change.projectId}`)));
         if (session.sealantRunId === null) {
@@ -142,12 +153,15 @@ export class TourComposer extends Context.Service<
 
         // The tour stamps the diff it was composed from. The same diff again (a settle that
         // changed nothing, a landing asking for the tour that just finished) is no new work.
-        const diff = yield* reads.diffWorktree(project.id, change.worktreeId, change.baseSha).pipe(
-          Effect.map((read) => read.value),
-          Effect.mapError((error) => failed(`hashing the diff failed: ${String(error)}`)),
+        const across = yield* changes.acrossWorktree(change.worktreeId);
+        const diffs = yield* Effect.forEach(across, ({ change: each, name }) =>
+          reads.diffWorktree(each.projectId, each.worktreeId, each.baseSha).pipe(
+            Effect.map((read) => ({ name, diff: read.value })),
+            Effect.mapError((error) => failed(`hashing the diff failed: ${String(error)}`)),
+          ),
         );
-        const diffDigest = createHash("sha256").update(diff).digest("hex");
-        const current = yield* tours.byChange(job.changeId);
+        const diffDigest = createHash("sha256").update(diffTextAcross(diffs)).digest("hex");
+        const current = yield* tours.byChange(across[0]?.change.id ?? job.changeId);
         if (current !== null && current.diffDigest === diffDigest) {
           yield* Effect.logInfo("tour: the diff is the one the tour was composed from").pipe(
             Effect.annotateLogs({ changeId: job.changeId, diffDigest }),
@@ -156,26 +170,33 @@ export class TourComposer extends Context.Service<
         }
 
         const pass = yield* makeSessionChangePass({
-          projectId: project.id,
-          worktreeId: change.worktreeId,
-          change,
+          changes: across,
           sealantRunId,
         }).pipe(Effect.provideContext(toolContext));
 
         const answer = yield* provider.respond({
           context: "change-tour",
-          system: SYSTEM,
+          system: pass.across ? `${SYSTEM}${TOUR_ACROSS}` : SYSTEM,
           prompt:
             `Compose the tour for session ${session.id} (${session.harness}, branch ${change.branch}). ` +
             `The session settled "${session.status}"${session.summary === null ? "" : ` — its own summary: ${session.summary.slice(0, 300)}`}.\n\n` +
             `The record spans sequences 1..${session.lastSeenSequence} — do not read beyond that.\n\n` +
             `Start with read_change, then read_terminal, then the timeline. Answer with the tour document.`,
           tools: [pass.readChangeTool, pass.readRecordingTool, pass.readTerminalTool],
-          outputSchema,
+          outputSchema: outputSchemaOf(pass.across ? TourAcrossAnswer : TourAnswer),
           maxRounds: 24,
         });
 
-        const parsed = yield* Schema.decodeUnknownEffect(TourAnswer)(answer).pipe(
+        const parsed = yield* (
+          pass.across
+            ? Schema.decodeUnknownEffect(TourAcrossAnswer)(answer)
+            : Schema.decodeUnknownEffect(TourAnswer)(answer).pipe(
+                Effect.map((tour) => ({
+                  ...tour,
+                  stops: tour.stops.map((stop) => ({ ...stop, repository: null })),
+                })),
+              )
+        ).pipe(
           Effect.mapError(
             (error) =>
               new InferenceError({
@@ -200,9 +221,13 @@ export class TourComposer extends Context.Service<
                   excerpt: pointer.excerpt.slice(0, 200),
                 }),
             );
-          const anchored = stop.file !== null && pass.changedPaths.has(stop.file);
+          const anchor = pass.anchor(stop.repository, stop.file);
+          const anchored = !("refused" in anchor) && anchor.file !== null;
+          // A stop on a file that isn't there still says which repository it is about.
+          const repository = pass.repositories.find((name) => name === stop.repository);
           return new TourStop({
             title: stop.title.slice(0, 90),
+            ...(repository === undefined ? {} : { repository }),
             file: anchored ? stop.file : null,
             line: anchored ? (stop.line ?? null) : null,
             endLine: anchored ? (stop.endLine ?? null) : null,
@@ -216,7 +241,7 @@ export class TourComposer extends Context.Service<
         }
 
         yield* tours.upsert({
-          changeId: job.changeId,
+          changeId: across[0]?.change.id ?? job.changeId,
           sessionId: change.sessionId,
           summary: parsed.summary.slice(0, 700),
           approach: parsed.approach === null ? null : parsed.approach.slice(0, 500),

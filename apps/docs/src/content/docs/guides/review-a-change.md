@@ -9,6 +9,7 @@ sidebar:
 
 A change is what a worktree holds compared with the base it started from. Every session in the
 worktree contributes to the same change, so there is one change per worktree and one review for it.
+In a project of several repositories there is one change per repository, and still one review.
 Reviewing it does not require a pull request, a commit, or origin. When you want the change on
 GitHub, [land it](/guides/land-a-change/).
 
@@ -60,6 +61,27 @@ The file list is on the left. The diff is on the right, with additions and delet
 edge of each line.
 
 To take a checkpoint yourself, use `Mark checkpoint` on the session page.
+
+## Several repositories
+
+In a project of several repositories, the web app's Change view shows what the worktree changed in
+all of them. The file list has a heading for each repository, with its branch, the ref it started
+from and its line counts, then its files. A repository with nothing changed is one line, such as
+`sdk · no changes`.
+
+- **Ranges.** A checkpoint is taken in every repository at once. "Checkpoint 3 to 5" shows what
+  changed in each of them between the same two moments. A repository added to the project later
+  counts from where its branch started.
+- **Comments.** A comment belongs to the repository its file is in. Send gives the agent all of them
+  in one message, each with the file's path in the workspace, such as
+  `/workspace/repo/api/src/orders.ts:12`.
+- **Description, tour and drafts.** Mend reads the repositories together, so it can point out an API
+  that changed and a client that didn't. The tour steps from one repository to another, and each
+  draft comment belongs to one repository.
+- **Going back to a checkpoint** puts the files of every repository back.
+- **Land…** covers the project's first repository.
+
+The terminal dashboard, the phone app and VS Code review the first repository's change only.
 
 ## Description and tour
 

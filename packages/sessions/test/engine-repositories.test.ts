@@ -4,7 +4,12 @@
 import { execFileSync } from "node:child_process";
 
 import { ProjectRepositoryId, SessionId, type WorktreeId } from "@mend/domain";
-import { type HotWorkspace, Project, ProjectRepository } from "@mend/domain/workbench";
+import {
+  type HotWorkspace,
+  Project,
+  ProjectRepository,
+  setOrdinalOf,
+} from "@mend/domain/workbench";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, WorkspaceStopOptions } from "@sealant/sdk";
 import { Effect } from "effect";
@@ -400,4 +405,45 @@ describe("a session across a project's repositories", () => {
       },
     );
   }
+
+  it.live("takes a checkpoint in every repository at one moment, a late one from its base", () => {
+    const memory = makeMemoryCaptureStore();
+    return withEngineEffect(
+      (world, tmp) =>
+        Effect.gen(function* () {
+          const project = yield* setup(tmp, world);
+          const { web, add } = yield* withWeb(world, tmp, project);
+          const { engine, session } = yield* provision(project, null, "early");
+          const moments = (repository: string) => {
+            const id = rowsOf(world, session.worktreeId)[repository]?.id;
+            return world.checkpoints
+              .filter(({ worktreeId }) => worktreeId === id)
+              .map((each) => [each.ordinal, setOrdinalOf(each), each.trigger]);
+          };
+          // Alone, its own count is the worktree's.
+          yield* engine.changes.checkpointNow(session.id, "user-mark");
+          expect(moments(project.id).every(([own, across]) => own === across)).toBe(true);
+          add();
+          yield* engine.launches.launch(session.id, ["codex"]);
+          expect(moments(web.id)[0]).toEqual([0, 0, "session-start"]);
+          const [own, late] = [moments(project.id).length, moments(web.id).length];
+          expect(late).toBeLessThan(own);
+          const taken = yield* engine.changes.checkpointNow(session.id, "user-mark");
+          // The answer is the session's own checkout's.
+          expect(taken.worktreeId).toBe(session.worktreeId);
+          expect(moments(project.id).slice(own)).toEqual([[own, own, "user-mark"]]);
+          expect(moments(web.id).slice(late)).toEqual([[late, own, "user-mark"]]);
+          // Each repository's change has moved to it.
+          for (const id of [project.id, web.id]) {
+            const row = rowsOf(world, session.worktreeId)[id];
+            const change = row === undefined ? undefined : world.changes.get(row.id);
+            expect(change?.headSha, id).toBe(
+              world.checkpoints.findLast(({ worktreeId }) => worktreeId === row?.id)?.sha,
+            );
+            expect(change?.sessionId, id).toBe(session.id);
+          }
+        }),
+      { captured: memory, sealantLayer: lifecycleLayer([]) },
+    );
+  });
 });

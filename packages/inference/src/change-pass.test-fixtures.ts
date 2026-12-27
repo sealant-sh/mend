@@ -8,12 +8,14 @@ import {
   WorktreeChangesRepo,
   type NewChangeTour,
   type NewReviewComment,
+  type RepositoryChange,
 } from "@mend/db";
 import { defaultWorkspaceImage } from "@mend/domain";
 import {
   ChangeId,
   OrganizationId,
   ProjectId,
+  ProjectRepositoryId,
   ReviewCommentId,
   SealantRunId,
   SessionId,
@@ -151,6 +153,28 @@ export const fixtureFor = (label = "one"): PassFixture => {
   };
 };
 
+/** A fixture's worktree with three repositories: its own (`api`), then `web` and `sdk`. */
+export const threeRepositories = (fixture: PassFixture) => {
+  const beside = (name: string) =>
+    new Change({
+      ...fixture.change,
+      id: ChangeId.make(`change-${name}`),
+      worktreeId: WorktreeId.make(`worktree-${name}`),
+      baseSha: Sha.make(createHash("sha1").update(`base:${name}`).digest("hex")),
+    });
+  const [web, sdk] = [beside("web"), beside("sdk")];
+  const across: ReadonlyArray<RepositoryChange> = [
+    { name: "api", change: fixture.change },
+    { name: "web", change: web },
+    { name: "sdk", change: sdk },
+  ].map((each) => ({
+    ...each,
+    repositoryId: ProjectRepositoryId.make(`repository-${each.name}`),
+    baseRef: "main",
+  }));
+  return { across, web, sdk };
+};
+
 /** A public SDK timeline entry with an actual process identity for terminal reads. */
 export const startedEvent = (sequence = 1n, processId = "harness"): TimelineEntry => ({
   sequence,
@@ -204,6 +228,8 @@ export type FixtureServices =
 export interface PassHarness {
   readonly layer: Layer.Layer<FixtureServices>;
   readonly fixtures: Array<PassFixture>;
+  /** The repositories of a worktree that has several, by its first checkout. */
+  readonly across: Map<WorktreeId, ReadonlyArray<RepositoryChange>>;
   readonly requests: Array<InferenceRequest>;
   readonly tourWrites: Array<NewChangeTour>;
   readonly commentWrites: Array<NewReviewComment>;
@@ -225,6 +251,8 @@ export interface PassHarness {
   readonly state: {
     diff: string;
     files: Array<{ path: string; additions: number; deletions: number }>;
+    /** What one repository's checkout holds, where it is not `diff` and `files`. */
+    byWorktree: Map<string, Pick<PassHarness["state"], "diff" | "files">>;
     events: Array<TimelineEntry>;
     eventsByRun: Map<string, ReadonlyArray<TimelineEntry>>;
     commands: Array<RunCommand>;
@@ -245,10 +273,12 @@ export const makeHarness = (script: ProviderScript, fixture = fixtureFor()): Pas
   const comments: PassHarness["comments"] = [];
   const reads: PassHarness["reads"] = [];
   const recordCalls: PassHarness["recordCalls"] = [];
+  const across: PassHarness["across"] = new Map();
   const runs = new Map<string, PlatformRun>();
   const state: PassHarness["state"] = {
     diff: DIFF,
     files: [{ path: "src/login.ts", additions: 1, deletions: 0 }],
+    byWorktree: new Map(),
     events: [startedEvent(), exitedEvent()],
     eventsByRun: new Map(),
     commands: [
@@ -270,11 +300,14 @@ export const makeHarness = (script: ProviderScript, fixture = fixtureFor()): Pas
   };
   const assertRead = (projectId: ProjectId, worktreeId: WorktreeId, baseSha: string) => {
     if (
-      !fixtures.some(
-        (f) =>
-          f.project.id === projectId &&
-          f.change.worktreeId === worktreeId &&
-          f.change.baseSha === baseSha,
+      ![
+        ...fixtures.map((f) => f.change),
+        ...[...across.values()].flat().map(({ change: each }) => each),
+      ].some(
+        (each) =>
+          each.projectId === projectId &&
+          each.worktreeId === worktreeId &&
+          each.baseSha === baseSha,
       )
     )
       throw new Error("read crossed the job's project/worktree/base identity");
@@ -299,6 +332,20 @@ export const makeHarness = (script: ProviderScript, fixture = fixtureFor()): Pas
           if (!value) throw new Error("unexpected change");
           return value;
         }),
+      acrossWorktree: (worktreeId) =>
+        Effect.sync(
+          () =>
+            across.get(worktreeId) ??
+            // One repository: its change, with no name to tell it from another.
+            fixtures
+              .filter((f) => f.change.worktreeId === worktreeId)
+              .map((f) => ({
+                change: f.change,
+                repositoryId: ProjectRepositoryId.make(f.project.id),
+                name: null,
+                baseRef: "main",
+              })),
+        ),
     }),
     Layer.mock(SessionsRepo, {
       byId: (id) =>
@@ -357,13 +404,19 @@ export const makeHarness = (script: ProviderScript, fixture = fixtureFor()): Pas
         Effect.sync(() => {
           assertRead(projectId, worktreeId, baseSha);
           reads.push({ kind: "diff", projectId, worktreeId, baseSha });
-          return { value: state.diff, stamp: WORKTREE_STAMP };
+          return {
+            value: state.byWorktree.get(worktreeId)?.diff ?? state.diff,
+            stamp: WORKTREE_STAMP,
+          };
         }),
       changedFiles: (projectId, worktreeId, baseSha) =>
         Effect.sync(() => {
           assertRead(projectId, worktreeId, baseSha);
           reads.push({ kind: "files", projectId, worktreeId, baseSha });
-          return { value: [...state.files], stamp: WORKTREE_STAMP };
+          return {
+            value: [...(state.byWorktree.get(worktreeId)?.files ?? state.files)],
+            stamp: WORKTREE_STAMP,
+          };
         }),
     }),
     sealantPlatformMock({
@@ -426,6 +479,7 @@ export const makeHarness = (script: ProviderScript, fixture = fixtureFor()): Pas
   return {
     layer,
     fixtures,
+    across,
     requests,
     tourWrites,
     commentWrites,

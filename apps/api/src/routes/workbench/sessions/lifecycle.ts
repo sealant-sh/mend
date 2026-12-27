@@ -26,6 +26,7 @@ import {
   HarnessModelsRepo,
   FollowUpsRepo,
   ReviewCommentsRepo,
+  WorktreeChangesRepo,
 } from "@mend/db";
 import type { ReviewCommentId } from "@mend/domain";
 import {
@@ -37,6 +38,8 @@ import {
   resolveLaunchOptions,
   runsInTerminal,
   followUpInstruction,
+  type ReviewComment,
+  type Session,
 } from "@mend/domain/workbench";
 import {
   LaunchActions,
@@ -474,13 +477,23 @@ export const followUpPendingHandler = HttpApiBuilder.handler(
  * in their order: an embed grant's only way to address the agent (docs/adr/0031). A comment that
  * is missing reads as no comment; the delivery then refuses the ids as it does any other.
  */
-const embedInstruction = (branch: string, commentIds: ReadonlyArray<ReviewCommentId>) =>
+const embedInstruction = (
+  { branch, worktreeId }: Pick<Session, "branch" | "worktreeId">,
+  commentIds: ReadonlyArray<ReviewCommentId>,
+) =>
   Effect.gen(function* () {
     const comments = yield* ReviewCommentsRepo;
+    const across = yield* (yield* WorktreeChangesRepo).acrossWorktree(worktreeId);
+    const nameOf = new Map(across.map(({ change, name }) => [change.id, name]));
+    // On no file, a comment on the worktree's own change is about all of it.
+    const repositoryOf = ({ changeId, file }: ReviewComment) =>
+      file === null && changeId === across[0]?.change.id ? null : (nameOf.get(changeId) ?? null);
     const points = yield* Effect.forEach(commentIds, (id) => comments.byId(id).pipe(Effect.option));
     return followUpInstruction(
       branch,
-      points.flatMap((point) => (Option.isSome(point) ? [point.value] : [])),
+      points.flatMap((point) =>
+        Option.isSome(point) ? [{ ...point.value, repository: repositoryOf(point.value) }] : [],
+      ),
     );
   });
 
@@ -502,9 +515,7 @@ export const followUpDeliverHandler = HttpApiBuilder.handler(
       // sent are never read, so the frame is no channel for an arbitrary instruction.
       const embed = yield* CurrentEmbed;
       const instruction =
-        embed === null
-          ? payload.instruction
-          : yield* embedInstruction(session.branch, payload.commentIds);
+        embed === null ? payload.instruction : yield* embedInstruction(session, payload.commentIds);
       return yield* delivery
         .deliver({
           sessionId: params.id,

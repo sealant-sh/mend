@@ -86,6 +86,13 @@ export class Checkpoint extends Schema.Class<Checkpoint>("Checkpoint")({
   /** Position in the worktree's chain, dense from 0 (the worktree-start checkpoint). */
   ordinal: Schema.Int,
   /**
+   * Position across the worktree's repositories (docs/adr/0032): one moment has one, in each of
+   * them. Absent while it is `ordinal`, as it always is in a worktree of one repository; read it
+   * with `setOrdinalOf`. A repository that joined later has fewer checkpoints of its own, so only
+   * this number says which of them were taken together.
+   */
+  setOrdinal: Schema.optionalKey(Schema.Int),
+  /**
    * Hidden ref: `refs/mend/checkpoints/<worktreeId>/<ordinal>` for new rows;
    * legacy rows keep their stored session-scoped refs, which stay resolvable.
    */
@@ -108,3 +115,22 @@ export class Checkpoint extends Schema.Class<Checkpoint>("Checkpoint")({
   /** A turn's checkpoint Mend couldn't confirm holds exactly that turn's files; absent when it can. */
   unconfirmed: Schema.optionalKey(CheckpointUnconfirmed),
 }) {}
+
+/** The number a checkpoint has across the repositories of its worktree. */
+export const setOrdinalOf = (checkpoint: {
+  readonly ordinal: number;
+  readonly setOrdinal?: number | undefined;
+}): number => checkpoint.setOrdinal ?? checkpoint.ordinal;
+
+/**
+ * What one repository held at the moment numbered `setOrdinal`: its newest checkpoint taken by
+ * then. Its first one, where its change starts, stands for every moment before it joined. Null for
+ * a repository with no checkpoint. `chain` is oldest first.
+ */
+export const checkpointAt = <
+  C extends { readonly ordinal: number; readonly setOrdinal?: number | undefined },
+>(
+  chain: ReadonlyArray<C>,
+  setOrdinal: number,
+): C | null =>
+  chain.findLast((checkpoint) => setOrdinalOf(checkpoint) <= setOrdinal) ?? chain[0] ?? null;

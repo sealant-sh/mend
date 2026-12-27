@@ -3858,6 +3858,27 @@ export const changesLayer = (world: World): Layer.Layer<WorktreeChangesRepo> =>
       }),
     byId: () => Effect.die("not in test"),
     byWorktree: (worktreeId) => Effect.succeed(world.changes.get(worktreeId) ?? null),
+    acrossWorktree: (worktreeId) =>
+      checkoutsIn(world)
+        .checkoutsOf(worktreeId)
+        .pipe(
+          Effect.orDie,
+          Effect.map(({ rootId, checkouts }) =>
+            checkouts.flatMap(({ worktree, repository }) => {
+              const change = world.changes.get(worktree.id);
+              return change === undefined
+                ? []
+                : [
+                    {
+                      change,
+                      repositoryId: repository.id,
+                      name: rootId === null ? null : repository.name,
+                      baseRef: worktree.baseRef,
+                    },
+                  ];
+            }),
+          ),
+        ),
     bySession: (sessionId) =>
       Effect.sync(() => {
         const session = world.sessions.get(sessionId);
@@ -4113,57 +4134,59 @@ export const sessionRunsLayer = (world: World): Layer.Layer<SessionRunsRepo> => 
   });
 };
 
+const createCheckpoint = (world: World, input: NewCheckpoint) =>
+  Effect.andThen(
+    Effect.suspend(() => {
+      const hold = world.checkpointHold.current;
+      return hold === null ? Effect.void : Effect.promise(() => hold);
+    }),
+    Effect.suspend(() => {
+      const existing = world.checkpoints.find(
+        (c) => c.worktreeId === input.worktreeId && c.ordinal === input.ordinal,
+      );
+      if (existing !== undefined) {
+        world.checkpointConflicts.count += 1;
+        return Effect.fail(
+          new CheckpointOrdinalTakenError({
+            worktreeId: input.worktreeId,
+            ordinal: input.ordinal,
+            existing,
+          }),
+        );
+      }
+      const checkpoint = new Checkpoint({
+        id: CheckpointId.make(crypto.randomUUID()),
+        worktreeId: input.worktreeId,
+        sessionId: input.sessionId,
+        ordinal: input.ordinal,
+        ...(input.setOrdinal === undefined || input.setOrdinal === input.ordinal
+          ? {}
+          : { setOrdinal: input.setOrdinal }),
+        ref: input.ref,
+        sha: input.sha,
+        sealantRunId: input.sealantRunId,
+        seq: input.seq,
+        trigger: input.trigger,
+        createdAt: world.clock.now(),
+        ...(input.source === undefined || input.source === null ? {} : { source: input.source }),
+        ...(input.turnId === undefined || input.turnId === null ? {} : { turnId: input.turnId }),
+        ...(input.unconfirmed === undefined || input.unconfirmed === null
+          ? {}
+          : { unconfirmed: input.unconfirmed }),
+      });
+      world.checkpoints.push(checkpoint);
+      world.checkpointCaptureIds.set(checkpoint.id, input.captureId ?? null);
+      return Effect.succeed(checkpoint);
+    }),
+  );
+
 /** Shared checkpointsLayer fixture for engine scenarios. */
 export const checkpointsLayer = (world: World): Layer.Layer<CheckpointsRepo> =>
   Layer.succeed(CheckpointsRepo, {
     // The unique `(worktree_id, ordinal)` index, as Postgres enforces it: a taken ordinal is
     // the typed conflict carrying the row that got there first, never a second row.
-    create: (input: NewCheckpoint) =>
-      Effect.andThen(
-        Effect.suspend(() => {
-          const hold = world.checkpointHold.current;
-          return hold === null ? Effect.void : Effect.promise(() => hold);
-        }),
-        Effect.suspend(() => {
-          const existing = world.checkpoints.find(
-            (c) => c.worktreeId === input.worktreeId && c.ordinal === input.ordinal,
-          );
-          if (existing !== undefined) {
-            world.checkpointConflicts.count += 1;
-            return Effect.fail(
-              new CheckpointOrdinalTakenError({
-                worktreeId: input.worktreeId,
-                ordinal: input.ordinal,
-                existing,
-              }),
-            );
-          }
-          const checkpoint = new Checkpoint({
-            id: CheckpointId.make(crypto.randomUUID()),
-            worktreeId: input.worktreeId,
-            sessionId: input.sessionId,
-            ordinal: input.ordinal,
-            ref: input.ref,
-            sha: input.sha,
-            sealantRunId: input.sealantRunId,
-            seq: input.seq,
-            trigger: input.trigger,
-            createdAt: world.clock.now(),
-            ...(input.source === undefined || input.source === null
-              ? {}
-              : { source: input.source }),
-            ...(input.turnId === undefined || input.turnId === null
-              ? {}
-              : { turnId: input.turnId }),
-            ...(input.unconfirmed === undefined || input.unconfirmed === null
-              ? {}
-              : { unconfirmed: input.unconfirmed }),
-          });
-          world.checkpoints.push(checkpoint);
-          world.checkpointCaptureIds.set(checkpoint.id, input.captureId ?? null);
-          return Effect.succeed(checkpoint);
-        }),
-      ),
+    create: (input) => createCheckpoint(world, input),
+    createAcross: (inputs) => Effect.forEach(inputs, (input) => createCheckpoint(world, input)),
     byId: (id) =>
       Effect.succeed(world.checkpoints.find((checkpoint) => checkpoint.id === id) ?? null),
     captureIdOf: (id, worktreeId) =>

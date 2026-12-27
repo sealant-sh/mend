@@ -5,14 +5,14 @@ import { Textarea } from "@mend/ui/components/ui/textarea";
 import { useId, useState } from "react";
 
 import { Overlay } from "#/components/projects/overlay";
-import type { ReviewCommentDto } from "#/lib/api";
 import { useEmbed } from "#/lib/embed-grant";
 import { usePhone } from "#/lib/phone";
+import type { ViewComment } from "#/lib/review-across";
 import { assembleInstruction, countWords, placeWords, plainLine } from "#/lib/review-comments";
 
 /** What the dialog hands back to send: the comments picked and the words as edited. */
 export interface ChosenSend {
-  readonly comments: ReadonlyArray<ReviewCommentDto>;
+  readonly comments: ReadonlyArray<ViewComment>;
   readonly instruction: string;
 }
 
@@ -32,7 +32,7 @@ export function SendDialog({
 }: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly comments: ReadonlyArray<ReviewCommentDto>;
+  readonly comments: ReadonlyArray<ViewComment>;
   readonly branch: string;
   readonly agent: string;
   readonly onSend: (chosen: ChosenSend) => void;
@@ -70,7 +70,7 @@ function SendBody({
   onCancel,
   onSend,
 }: {
-  readonly comments: ReadonlyArray<ReviewCommentDto>;
+  readonly comments: ReadonlyArray<ViewComment>;
   readonly branch: string;
   readonly agent: string;
   readonly onCancel: () => void;

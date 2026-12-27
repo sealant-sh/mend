@@ -83,6 +83,8 @@ const seedBefore = Effect.gen(function* () {
       VALUES (${`i-${seq}`}, 'sess-1', 'p-1', 't-4', ${seq}, ${`pi-${seq}`}, 'p-1', ${seq}, 0, 'assistant-message', 'completed', ${text})`;
   }
   yield* migrations[MIGRATION];
+  // The repositories read today's schema.
+  for (const [name, migration] of ordered) if (name > MIGRATION) yield* migration;
 });
 
 describe.skipIf(postgres.skip)("review replies and last reviews in Postgres", () => {

@@ -248,10 +248,16 @@ export class FollowUpDelivery extends Context.Service<
             }
 
             // A reply goes with the next follow-up like any comment.
-            const changeComments = [
-              ...(yield* comments.listForChange(change.id)),
-              ...(yield* comments.listReplies(change.id)),
-            ];
+            // One message carries the comments on every repository of the worktree.
+            const across = yield* changes.acrossWorktree(change.worktreeId);
+            const changeComments = (yield* Effect.forEach(across, (each) =>
+              Effect.gen(function* () {
+                return [
+                  ...(yield* comments.listForChange(each.change.id)),
+                  ...(yield* comments.listReplies(each.change.id)),
+                ];
+              }),
+            )).flat();
             const selected = new Set(input.commentIds);
             const selectedComments = changeComments.filter((comment) => selected.has(comment.id));
             if (

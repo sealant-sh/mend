@@ -1,3 +1,5 @@
+import { setOrdinalOf } from "@mend/domain/workbench";
+
 import type { OpenReviewResultDto, ReviewCommentDto } from "./api.ts";
 import { TRIGGER_WORDS } from "./record-rows.ts";
 import { countWords, wasSent } from "./review-comments.ts";
@@ -18,8 +20,8 @@ export interface RangeLabel {
 
 /** What the label reads of an opened review: its two checkpoints' numbers and its range. */
 interface Opened {
-  readonly checkpointA: { readonly ordinal: number };
-  readonly checkpointB: { readonly ordinal: number };
+  readonly checkpointA: { readonly ordinal: number; readonly setOrdinal?: number | undefined };
+  readonly checkpointB: { readonly ordinal: number; readonly setOrdinal?: number | undefined };
   readonly range?: OpenReviewResultDto["range"];
 }
 
@@ -29,8 +31,8 @@ interface Opened {
  * change as it stands, even when the server reused an earlier checkpoint holding the same files.
  */
 export const rangeLabel = (opened: Opened, base: string, fixedEnd: boolean): RangeLabel => {
-  const from = opened.checkpointA.ordinal;
-  const to = opened.checkpointB.ordinal;
+  const from = setOrdinalOf(opened.checkpointA);
+  const to = setOrdinalOf(opened.checkpointB);
   const kind = opened.range?.kind ?? "whole";
   // A range with a chosen end is two checkpoints, even when it starts at your last review.
   if (kind === "since-last-review" && !fixedEnd)
@@ -58,13 +60,14 @@ export interface CheckpointRow {
 }
 
 /**
- * The worktree's checkpoints for the picker, newest first, the base (ordinal 0) left out: a
+ * The worktree's checkpoints for the picker, numbered across its repositories, newest first, the base (ordinal 0) left out: a
  * review up to the base would be empty. Those after your last review read New.
  */
 export const checkpointRows = (
   chain: ReadonlyArray<{
     readonly id: string;
     readonly ordinal: number;
+    readonly setOrdinal?: number | undefined;
     readonly trigger: string;
     readonly createdAt: Date;
   }>,
@@ -72,10 +75,10 @@ export const checkpointRows = (
 ): ReadonlyArray<CheckpointRow> =>
   chain
     .filter((checkpoint) => checkpoint.ordinal > 0)
-    .toSorted((a, b) => b.ordinal - a.ordinal)
+    .toSorted((a, b) => setOrdinalOf(b) - setOrdinalOf(a))
     .map((checkpoint) => ({
       id: checkpoint.id,
-      ordinal: checkpoint.ordinal,
+      ordinal: setOrdinalOf(checkpoint),
       words: checkpointWords(checkpoint),
       createdAt: new Date(checkpoint.createdAt),
       mark:
@@ -83,7 +86,7 @@ export const checkpointRows = (
           ? null
           : checkpoint.id === lastReview.checkpointId
             ? "last-review"
-            : checkpoint.ordinal > lastReview.ordinal
+            : setOrdinalOf(checkpoint) > lastReview.ordinal
               ? "new"
               : null,
     }));
@@ -96,6 +99,7 @@ export const goBackChoicesOf = (
   chain: ReadonlyArray<{
     readonly id: string;
     readonly ordinal: number;
+    readonly setOrdinal?: number | undefined;
     readonly trigger: string;
     readonly createdAt: Date;
   }>,
@@ -106,10 +110,10 @@ export const goBackChoicesOf = (
   readonly createdAt: Date;
 }> =>
   chain
-    .toSorted((a, b) => b.ordinal - a.ordinal)
+    .toSorted((a, b) => setOrdinalOf(b) - setOrdinalOf(a))
     .map((checkpoint) => ({
       id: checkpoint.id,
-      ordinal: checkpoint.ordinal,
+      ordinal: setOrdinalOf(checkpoint),
       words: checkpoint.ordinal === 0 ? "Where the change starts" : checkpointWords(checkpoint),
       createdAt: new Date(checkpoint.createdAt),
     }));

@@ -8,7 +8,7 @@ import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { InferenceError, InferenceProvider, InferenceToolError } from "./provider.ts";
-import { makeSessionChangePass } from "./session-tools.ts";
+import { ACROSS_REPOSITORIES, makeSessionChangePass } from "./session-tools.ts";
 import { makeTool } from "./toolset.ts";
 
 /** The `suggest-change` job's payload — at settle when automation says so, or on demand. */
@@ -79,6 +79,8 @@ const SuggestionCategory = Schema.Literals([
 ]);
 
 const DraftSuggestionInput = Schema.Struct({
+  /** Asked for in a worktree of several repositories only. */
+  repository: Schema.optional(Schema.NullOr(Schema.String)),
   file: Schema.String,
   /** NEW-file coordinates; the lines the replacement replaces. */
   line: Schema.Int,
@@ -145,7 +147,7 @@ export class ChangeSuggester extends Context.Service<
         const session = yield* sessions
           .byId(change.sessionId)
           .pipe(Effect.mapError(() => failed(`no session ${change.sessionId}`)));
-        const project = yield* projects
+        yield* projects
           .byId(change.projectId)
           .pipe(Effect.mapError(() => failed(`no project ${change.projectId}`)));
         if (session.sealantRunId === null) {
@@ -154,15 +156,18 @@ export class ChangeSuggester extends Context.Service<
           );
         }
         const sealantRunId = session.sealantRunId;
+        const across = yield* changes.acrossWorktree(change.worktreeId);
 
         const pass = yield* makeSessionChangePass({
-          projectId: project.id,
-          worktreeId: change.worktreeId,
-          change,
+          changes: across,
           sealantRunId,
         }).pipe(Effect.provide(toolContext));
 
-        const existing = yield* comments.listForChange(job.changeId);
+        const existing = (yield* Effect.forEach(across, ({ change: each, name }) =>
+          comments
+            .listForChange(each.id)
+            .pipe(Effect.map((rows) => rows.map((comment) => ({ comment, name })))),
+        )).flat();
 
         let suggestionsWritten = 0;
         const draftSuggestionTool = makeTool({
@@ -173,6 +178,15 @@ export class ChangeSuggester extends Context.Service<
           inputSchema: {
             type: "object",
             properties: {
+              ...(pass.across
+                ? {
+                    repository: {
+                      type: "string",
+                      enum: pass.repositories,
+                      description: "the repository the file is in",
+                    },
+                  }
+                : {}),
               file: { type: "string", description: "a changed file's path" },
               line: { type: "integer", description: "first anchored line, NEW-file coordinates" },
               endLine: { type: ["integer", "null"] },
@@ -209,7 +223,15 @@ export class ChangeSuggester extends Context.Service<
                 },
               },
             },
-            required: ["file", "line", "category", "failureScenario", "body", "replacement"],
+            required: [
+              ...(pass.across ? ["repository"] : []),
+              "file",
+              "line",
+              "category",
+              "failureScenario",
+              "body",
+              "replacement",
+            ],
             additionalProperties: false,
           },
           input: DraftSuggestionInput,
@@ -222,9 +244,10 @@ export class ChangeSuggester extends Context.Service<
                   `the pass caps at ${MAX_SUGGESTIONS} suggestions — stop; the reviewer can request another pass`,
                 );
               }
-              if (!pass.changedPaths.has(input.file)) {
+              const anchor = pass.anchor(input.repository, input.file);
+              if ("refused" in anchor) {
                 return yield* reject(
-                  `"${input.file}" is not in this change — suggestions anchor to changed files from read_change only`,
+                  `${anchor.refused} — suggestions anchor to changed files from read_change only`,
                 );
               }
               if (input.failureScenario.trim().length < 20) {
@@ -260,8 +283,8 @@ export class ChangeSuggester extends Context.Service<
               }
               const created = yield* comments
                 .create({
-                  changeId: job.changeId,
-                  file: input.file,
+                  changeId: anchor.change.id,
+                  file: anchor.file,
                   line: input.line,
                   endLine: input.endLine ?? null,
                   authorKind: "mend",
@@ -291,14 +314,14 @@ export class ChangeSuggester extends Context.Service<
             ? "none"
             : existing
                 .map(
-                  (comment) =>
-                    `- ${comment.authorKind} · ${comment.kind} · ${comment.state} · ${comment.file ?? "change-level"}${comment.line === null ? "" : `:${comment.line}`} · ${comment.body.slice(0, 120)}`,
+                  ({ comment, name }) =>
+                    `- ${name === null ? "" : `${name} · `}${comment.authorKind} · ${comment.kind} · ${comment.state} · ${comment.file ?? "change-level"}${comment.line === null ? "" : `:${comment.line}`} · ${comment.body.slice(0, 120)}`,
                 )
                 .join("\n");
 
         yield* provider.respond({
           context: "change-suggesting",
-          system: SYSTEM,
+          system: pass.across ? `${SYSTEM}${ACROSS_REPOSITORIES}` : SYSTEM,
           prompt:
             `Review the change for session ${session.id} (${session.harness}, branch ${change.branch}) and suggest exact fixes for defects it introduces — or none. ` +
             `The session settled "${session.status}"${session.summary === null ? "" : ` — its own summary: ${session.summary.slice(0, 300)}`}.\n\n` +

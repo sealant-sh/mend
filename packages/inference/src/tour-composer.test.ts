@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { describe, expect, it } from "@effect/vitest";
 import { ChangeToursRepo, ProjectsRepo, SessionsRepo, WorktreeChangesRepo } from "@mend/db";
+import { oneChange } from "@mend/db/testing";
 import { defaultWorkspaceImage } from "@mend/domain";
 import {
   ChangeId,
@@ -18,7 +19,13 @@ import { WORKTREE_STAMP, WorktreeReads } from "@mend/sessions";
 import { Effect, Layer } from "effect";
 import * as FastCheck from "fast-check";
 
-import { callTool, exitedEvent, fixtureFor, makeHarness } from "./change-pass.test-fixtures.ts";
+import {
+  callTool,
+  exitedEvent,
+  fixtureFor,
+  makeHarness,
+  threeRepositories,
+} from "./change-pass.test-fixtures.ts";
 import { InferenceError, InferenceProvider } from "./provider.ts";
 import { ComposeTourJob, TourComposer } from "./tour-composer.ts";
 
@@ -117,7 +124,10 @@ const composeOver = (tourDiff: string | null) => {
               return Effect.fail(new InferenceError({ message: "no account", cause: null }));
             }),
         }),
-        Layer.mock(WorktreeChangesRepo, { byId: () => Effect.succeed(change) }),
+        Layer.mock(WorktreeChangesRepo, {
+          byId: () => Effect.succeed(change),
+          acrossWorktree: () => Effect.succeed(oneChange(change)),
+        }),
         Layer.mock(SessionsRepo, {
           byId: () => Effect.succeed(session),
         }),
@@ -287,6 +297,62 @@ describe("TourComposer successful evidence publication", () => {
       expect(h.tours.get(f.change.id)).toMatchObject(h.tourWrites[0] ?? {});
       expect(h.recordCalls.every((call) => call.runId === "run-one")).toBe(true);
       expect(h.recordCalls.some((call) => call.kind === "scrollback")).toBe(true);
+    }).pipe(Effect.provide(TourComposer.layer.pipe(Layer.provide(h.layer))));
+  });
+
+  it.effect("steps across a worktree's repositories, one tour for all of them", () => {
+    const f = fixtureFor();
+    const { across, web, sdk } = threeRepositories(f);
+    const stop = (repository: string | null, file: string | null) => ({
+      ...tourAnswer().stops[0],
+      repository,
+      file,
+      evidence: [],
+    });
+    const h = makeHarness(
+      (request) =>
+        Effect.gen(function* () {
+          expect(JSON.stringify(request.outputSchema)).toContain('"repository"');
+          yield* callTool(request, "read_change");
+          return {
+            ...tourAnswer(),
+            stops: [
+              stop("api", "src/login.ts"),
+              stop("web", "src/money.ts"),
+              stop("web", "src/login.ts"),
+              stop("sdk", null),
+              stop(null, null),
+            ],
+          };
+        }),
+      f,
+    );
+    h.across.set(f.change.worktreeId, across);
+    h.state.byWorktree.set(web.worktreeId, {
+      diff: "web diff",
+      files: [{ path: "src/money.ts", additions: 1, deletions: 0 }],
+    });
+    h.state.byWorktree.set(sdk.worktreeId, { diff: "", files: [] });
+    return Effect.gen(function* () {
+      expect(yield* compose(f.change.id)).toBe("composed");
+      const [written] = h.tourWrites;
+      expect(written?.changeId).toBe(f.change.id);
+      expect(written?.diffDigest).toBe(digest(`repository api\n${DIFF}\nrepository web\nweb diff`));
+      expect(written?.stops.map(({ repository, file }) => [repository, file])).toEqual([
+        ["api", "src/login.ts"],
+        ["web", "src/money.ts"],
+        // The path is another repository's: the stop keeps its repository and no place in it.
+        ["web", null],
+        ["sdk", null],
+        [undefined, null],
+      ]);
+      // The same diffs again are no new work; a later repository's change is.
+      expect(yield* compose(f.change.id)).toBe("unchanged");
+      h.state.byWorktree.set(sdk.worktreeId, {
+        diff: "sdk diff",
+        files: [{ path: "a.ts", additions: 1, deletions: 0 }],
+      });
+      expect(yield* compose(f.change.id)).toBe("composed");
     }).pipe(Effect.provide(TourComposer.layer.pipe(Layer.provide(h.layer))));
   });
 

@@ -22,7 +22,6 @@ import {
   agentIsLive,
   type ChangePassDto,
   type FollowUpDto,
-  type ReviewCommentDto,
   type ReviewDiffDto,
   type SessionDetailDto,
 } from "#/lib/api";
@@ -30,6 +29,7 @@ import type { ChangeFile } from "#/lib/change-files";
 import { reviewDraftKey, useDraft } from "#/lib/drafts";
 import { useEmbed } from "#/lib/embed-grant";
 import { failureWords } from "#/lib/refusal";
+import { commentPlace, type ReviewRepositoryDto, type ViewComment } from "#/lib/review-across";
 import {
   anchorFor,
   anchorKey,
@@ -63,8 +63,18 @@ import { type ChosenSend, SendDialog } from "./send-dialog.tsx";
 
 /** What a comment puts between a file's lines: a saved comment, or the box writing a new one. */
 export type CommentMark =
-  | { readonly kind: "comment"; readonly comment: ReviewCommentDto }
+  | { readonly kind: "comment"; readonly comment: ViewComment }
   | { readonly kind: "composer"; readonly anchor: LineAnchor };
+
+/** The review's comments as they are read, from one change or from each repository's. */
+export interface CommentsRead extends Pick<
+  UseQueryResult<ReadonlyArray<ViewComment>, unknown>,
+  "isSuccess" | "isPending" | "isError"
+> {
+  /** Every repository's, once all of them are read. */
+  readonly data: ReadonlyArray<ViewComment>;
+  readonly refetch: () => void;
+}
 
 /** One send as it went to the server, kept so Try again sends exactly it again. */
 interface Attempt {
@@ -101,9 +111,9 @@ function ColumnRow({
   note,
   onShow,
 }: {
-  readonly comment: ReviewCommentDto;
+  readonly comment: ViewComment;
   readonly note: string | null;
-  readonly onShow: (comment: ReviewCommentDto) => void;
+  readonly onShow: (comment: ViewComment) => void;
 }) {
   const who =
     comment.state === "draft"
@@ -120,7 +130,7 @@ function ColumnRow({
       >
         <span className="truncate text-meta text-muted-foreground">
           {comment.file === null ? (
-            "Whole change"
+            placeWords(comment)
           ) : (
             <span className="font-mono text-2xs">{placeWords(comment)}</span>
           )}{" "}
@@ -310,6 +320,7 @@ export function useChangeComments({
   detail,
   changeId,
   review,
+  repositories,
   fileCount,
   viewedAll,
   comments,
@@ -321,10 +332,12 @@ export function useChangeComments({
   readonly detail: SessionDetailDto;
   readonly changeId: string;
   readonly review: ReviewDiffDto;
+  /** The worktree's repositories, each with its own change; empty when it is one repository. */
+  readonly repositories: ReadonlyArray<ReviewRepositoryDto>;
   readonly fileCount: number;
   /** Every file is marked viewed: Your review says so. */
   readonly viewedAll: boolean;
-  readonly comments: UseQueryResult<ReadonlyArray<ReviewCommentDto>, unknown>;
+  readonly comments: CommentsRead;
   readonly passes: UseQueryResult<ReadonlyArray<ChangePassDto>, unknown>;
   readonly narrow: boolean;
   readonly phone: boolean;
@@ -365,24 +378,27 @@ export function useChangeComments({
   const groups = commentGroups(all);
   // A reply goes with the next send, like a comment, and tells the agent which comment it answers.
   const replies = unsentReplies(all);
-  const repliesToSend: ReadonlyArray<ReviewCommentDto> = replies.map((reply) => {
+  const repliesToSend: ReadonlyArray<ViewComment> = replies.map((reply) => {
     const parent = all.find((comment) => comment.id === reply.parentId);
     return {
       ...reply,
+      ...(parent?.repository === undefined ? {} : { repository: parent.repository }),
       body:
         parent === undefined
           ? reply.body
           : `Reply to the earlier comment "${plainLine(parent.body).slice(0, 120)}": ${reply.body}`,
     };
   });
-  const unsent: ReadonlyArray<ReviewCommentDto> = [...groups.unsent, ...repliesToSend];
+  const unsent: ReadonlyArray<ViewComment> = [...groups.unsent, ...repliesToSend];
   // Until the server says where a send stands, or if it can't, the view shows none.
   const active = followUp.isPending || followUp.isError ? null : followUp.data;
   const delivery = deliveryOf(active, changeId, failure);
 
+  const readComments = (id: string) =>
+    queryClient.invalidateQueries(trpc.changes.comments.queryFilter({ id }));
   const settle = () =>
     Promise.all([
-      queryClient.invalidateQueries(trpc.changes.comments.queryFilter({ id: changeId })),
+      ...[changeId, ...repositories.map((repository) => repository.changeId)].map(readComments),
       queryClient.invalidateQueries(
         trpc.sessions.pendingFollowUp.queryFilter({ id: detail.session.id }),
       ),
@@ -399,12 +415,13 @@ export function useChangeComments({
       readonly hunkContextHash: string | null;
     }) =>
     async (body: string) => {
+      const place = commentPlace({ changeId, sliceId: review.slice.id }, repositories, target);
       const saved = await client.changes.postSliceComment.mutate({
-        id: changeId,
-        sliceId: review.slice.id,
-        comment: { target, body },
+        id: place.changeId,
+        sliceId: place.sliceId,
+        comment: { target: place.target, body },
       });
-      await queryClient.invalidateQueries(trpc.changes.comments.queryFilter({ id: changeId }));
+      await readComments(place.changeId);
       return saved;
     };
 
@@ -478,7 +495,7 @@ export function useChangeComments({
   };
 
   // Dismissed comments and drafts stay out of the way until the person asks to see them.
-  const shown = (comment: ReviewCommentDto) => comment.state !== "dismissed" || showDismissed;
+  const shown = (comment: ViewComment) => comment.state !== "dismissed" || showDismissed;
   const annotations = (file: ChangeFile): ReadonlyArray<DiffLineAnnotation<CommentMark>> => {
     const marks: Array<DiffLineAnnotation<CommentMark>> = all.flatMap(
       (comment): ReadonlyArray<DiffLineAnnotation<CommentMark>> => {
@@ -504,20 +521,20 @@ export function useChangeComments({
     return marks;
   };
   // Reply drafts belong to the change, not one review of it: they survive a change of range.
-  const replyBox = (comment: ReviewCommentDto): ReplyBox => ({
+  const replyBox = (comment: ViewComment): ReplyBox => ({
     draftKey: reviewDraftKey({ ...scope, sliceId: "replies" }, comment.id),
     agent,
     onSave: async (body: string) => {
       const saved = await client.changes.reply.mutate({
-        id: changeId,
+        id: comment.changeId,
         commentId: comment.id,
         reply: { body },
       });
-      await queryClient.invalidateQueries(trpc.changes.comments.queryFilter({ id: changeId }));
+      await readComments(comment.changeId);
       return saved;
     },
   });
-  const threadProps = (comment: ReviewCommentDto) => ({
+  const threadProps = (comment: ViewComment) => ({
     reply: replyBox(comment),
     ...(moves.showEdit === undefined ? {} : { onShowEdit: moves.showEdit }),
   });
@@ -630,7 +647,7 @@ export function useChangeComments({
     </>
   );
 
-  const showComment = (comment: ReviewCommentDto) => {
+  const showComment = (comment: ViewComment) => {
     setColumnOpen(false);
     if (comment.state === "dismissed") setShowDismissed(true);
     moves.show(comment.file, `[data-comment="${comment.id}"]`);
@@ -639,7 +656,7 @@ export function useChangeComments({
     delivery.kind === "failed"
       ? new Set(delivery.followUp?.commentIds ?? lastAttempt?.commentIds ?? [])
       : new Set();
-  const rowNote = (comment: ReviewCommentDto): string | null => {
+  const rowNote = (comment: ViewComment): string | null => {
     if (failedIds.has(comment.id)) return "Couldn't send";
     const waiting = replies.filter((reply) => reply.parentId === comment.id).length;
     if (waiting > 0 && comment.state === "open")
@@ -699,11 +716,7 @@ export function useChangeComments({
         {comments.isError ? (
           <p className="px-2 text-meta text-destructive">
             Mend couldn't read the comments.{" "}
-            <Button
-              variant="link"
-              className="h-auto p-0 text-meta"
-              onClick={() => void comments.refetch()}
-            >
+            <Button variant="link" className="h-auto p-0 text-meta" onClick={comments.refetch}>
               Try again
             </Button>
           </p>
@@ -893,7 +906,7 @@ export function useChangeComments({
             <li key={comment.id} className="grid gap-x-8 gap-y-1 py-3 sm:grid-cols-[200px_1fr]">
               <span className="text-meta text-muted-foreground">
                 {comment.file === null ? (
-                  "Whole change"
+                  placeLongWords(comment)
                 ) : (
                   <span className="font-mono text-2xs">{placeLongWords(comment)}</span>
                 )}

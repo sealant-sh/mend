@@ -5,8 +5,8 @@ against `mend` at `bd384dc2e`, `sealantd` at `fdf417e`. Builds on
 [ADR 0002](0002-session-capture-store.md) (capture store, worktree leases),
 [ADR 0007](0007-landing.md) (landing) and [ADR 0011](0011-repositories-in-a-session.md)
 (repositories in a session). Depends on `sealantd` ADR-0016 (repository roots). Phase 1, the data
-model, phase 2, the repositories of a project, and phase 3, sessions across repositories, are built;
-no other phase is.
+model, phase 2, the repositories of a project, phase 3, sessions across repositories, and phase 4,
+review, are built; no other phase is.
 
 ## Context
 
@@ -262,7 +262,7 @@ Phases 1 and 2 can land before phase 0. Phase 3 can't.
 ### What phase 3 leaves out
 
 - Turn checkpoints, the Change view and landing cover the set's first repository until phases 4
-  and 5.
+  and 5. (Phase 4 is built: only landing does now.)
 - Forks and rollbacks of a conversation are refused in a worktree with a root: both restore one
   repository's files to a turn's boundary, and the others would stay ahead of the conversation.
 - A worktree has one preview and one set of resources. The first repository, in order, to declare a
@@ -272,6 +272,24 @@ Phases 1 and 2 can land before phase 0. Phase 3 can't.
   added. A name the project has already keeps its skill, whichever repository or person it came
   from: skills are the project's, and the order repositories were added in shouldn't overwrite one.
 - The co-located store works in the first repository only.
+
+### Phase 4 as built
+
+- A snapshot of a worktree flushes the executor once, then takes a checkpoint in every repository at
+  one `set_ordinal`, stored together or not at all. This holds for every trigger, a turn's end, a
+  review and a mark alike. A repository's first checkpoint is its base, at `set_ordinal` 0 whenever
+  it joined, so "what this repository held at N" is its newest checkpoint at or before N.
+- Opening a review on any of the worktree's changes slices them all from the same two moments, and
+  answers them as `repositories`. A repository with nothing changed in the range has no slice.
+- What Mend writes about the whole worktree is kept on its first repository's change: the tour, the
+  read, tour and suggestion passes, their digest over every changed repository's diff, and the
+  follow-up that carries the comments. That change is one to one with the set, so the pass is keyed
+  by the set without tables of its own. Its stats, and the inbox's counts, are the whole worktree's.
+- A tour stop names its repository beside its path. A draft is on the change of the repository it is
+  about, which can be one with no changes.
+- Going back to a checkpoint puts back every repository's files to that moment.
+- The terminal dashboard, the phone and VS Code still review the first repository's change.
+- Forks and rollbacks of a conversation are still refused in a worktree with a root.
 
 ## Considered options
 

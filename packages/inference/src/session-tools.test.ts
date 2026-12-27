@@ -1,19 +1,21 @@
 import { describe, expect, it } from "@effect/vitest";
+import { oneChange } from "@mend/db/testing";
 import { Effect, Schema } from "effect";
 import * as FastCheck from "fast-check";
 
 import { exitedEvent, fixtureFor, makeHarness, startedEvent } from "./change-pass.test-fixtures.ts";
-import { makeSessionChangePass } from "./session-tools.ts";
+import { makeSessionChangePass, type SessionChangePass } from "./session-tools.ts";
 import { RecordingEvent } from "./tools.ts";
 
 const eventsOf = Schema.decodeUnknownSync(Schema.Array(RecordingEvent));
 const makePass = (f: ReturnType<typeof fixtureFor>) =>
   makeSessionChangePass({
-    projectId: f.project.id,
-    worktreeId: f.change.worktreeId,
-    change: f.change,
+    changes: oneChange(f.change),
     sealantRunId: f.session.sealantRunId ?? "missing-record",
   });
+/** Whether a finding may anchor to `file`: only once `read_change` reported it changed. */
+const anchorsTo = (pass: SessionChangePass, file: string) =>
+  !("refused" in pass.anchor(null, file));
 const unusedProvider = () => Effect.die("direct tool tests never call the provider");
 
 describe("actual session-scoped read tools", () => {
@@ -102,7 +104,11 @@ describe("actual session-scoped read tools", () => {
               : `${"d".repeat(180_000)}\n… (diff truncated — 180001 chars total; rely on the per-file counts for scope)`,
           truncated: length > 180_000,
         });
-        expect([...pass.changedPaths]).toEqual(["a.ts", "b.ts"]);
+        expect(["a.ts", "b.ts", "c.ts"].map((file) => anchorsTo(pass, file))).toEqual([
+          true,
+          true,
+          false,
+        ]);
         expect(h.reads).toEqual([
           {
             kind: "diff",
@@ -209,7 +215,7 @@ describe("actual session-scoped read tools", () => {
         expect(error.tool).toBe(`read_${kind}`);
         expect(h.recordCalls).toEqual([{ kind: "get", runId: "run-one" }]);
         expect(pass.seenSequences.size).toBe(0);
-        expect(pass.changedPaths.size).toBe(0);
+        expect(anchorsTo(pass, "src/login.ts")).toBe(false);
       }).pipe(Effect.provide(h.layer));
     });
   }
@@ -327,9 +333,9 @@ describe("actual session-scoped read tools", () => {
         yield* first.readChangeTool.handle({ project: "foreign", worktree: "foreign" });
         yield* first.readRecordingTool.handle({ run: "foreign" });
         expect(first.seenSequences.size).toBe(2);
-        expect(first.changedPaths.size).toBe(1);
+        expect(anchorsTo(first, "src/login.ts")).toBe(true);
         expect(second.seenSequences.size).toBe(0);
-        expect(second.changedPaths.size).toBe(0);
+        expect(anchorsTo(second, "src/login.ts")).toBe(false);
         expect(h.recordCalls.every((call) => call.runId === "run-one")).toBe(true);
         expect(
           h.reads.every(

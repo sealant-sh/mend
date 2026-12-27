@@ -1,7 +1,13 @@
 import { type ProjectId, ProjectRepositoryId, WorktreeId, WorktreeSetId } from "@mend/domain";
-import { ProjectRepository, Worktree, type WorktreeCheckouts } from "@mend/domain/workbench";
+import {
+  type Change,
+  ProjectRepository,
+  Worktree,
+  type WorktreeCheckouts,
+} from "@mend/domain/workbench";
 import { Effect } from "effect";
 
+import type { RepositoryChange } from "../src/repos/worktree-changes.ts";
 import {
   type NewWorktreeRow,
   WorktreeNotFoundError,
@@ -174,3 +180,16 @@ export const oneCheckout = (worktree: Worktree): WorktreeCheckouts => ({
     },
   ],
 });
+
+/** `acrossWorktree` of a worktree of one repository: its change and nothing beside it. */
+export const oneChange = (change: Change | null | undefined): ReadonlyArray<RepositoryChange> =>
+  change === null || change === undefined
+    ? []
+    : [
+        {
+          change,
+          repositoryId: ProjectRepositoryId.make(change.projectId),
+          name: null,
+          baseRef: "main",
+        },
+      ];

@@ -29,6 +29,12 @@ phone's Review and Diff screens.
   opened.
 - `review-machine-pass` asks Mend to read the change (`Read this change`), draft suggestions
   (`Suggest fixes`) or compose the description and tour. Mend uses inference for these.
+- `review-across-repositories` reviews a worktree of several repositories as one change (SLNT-1778):
+  files under each repository's heading, a range sliced at the same moment in all of them, comments
+  kept on their own repository and sent as one message with whole workspace paths, and Mend's passes
+  over all of them. The web app only; the dashboard, phone and VS Code show the first repository's
+  change. Recipes `change-across-repositories.json` (CLI), `change-across-repositories` (web, a
+  stack) and `change-across-repositories-box` (web, real logins).
 - `review-tui` reviews the same change in the dashboard's review screen: files, diff, comments,
   comment state and Mend's passes.
 - `review-desktop` reviews it in the desktop's Pinned Review: file navigator, unified or split,

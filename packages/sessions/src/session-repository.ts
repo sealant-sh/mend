@@ -232,8 +232,9 @@ export class SessionRepository extends Context.Service<
      * Capture mode only: a Git pack of what a workspace needs to read `sha`'s files, everything
      * reachable from it but not from `have` (the worktree's base, which every workspace of it
      * holds). Going back to a checkpoint (SLNT-1259) places it in the workspace, because Mend made
-     * the checkpoint on its own side. Absent on the co-located adapter: there the workspace's
-     * repository is the store, which already holds every checkpoint.
+     * the checkpoint on its own side. Null when the workspace needs nothing: the checkpoint is
+     * the base itself. Absent on the co-located adapter: there the workspace's repository is the
+     * store, which already holds every checkpoint.
      */
     readonly packCheckpoint?: (input: {
       readonly projectId: ProjectId;
@@ -242,7 +243,7 @@ export class SessionRepository extends Context.Service<
       readonly captureId: string | null;
       readonly sha: Sha;
       readonly have: Sha;
-    }) => Effect.Effect<Uint8Array, SessionRepositoryError>;
+    }) => Effect.Effect<Uint8Array | null, SessionRepositoryError>;
     /** Pin exact checkpoint objects independently of source deletion, without changing files. */
     readonly retainHistory: (input: {
       readonly id: TurnBoundaryId;

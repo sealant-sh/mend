@@ -81,7 +81,10 @@ export function ChangeFileTree({
   onSelect,
   onViewed,
   size = "default",
+  label: listLabel = "Changed files",
 }: {
+  /** The list's accessible name. */
+  readonly label?: string;
   readonly groups: ReadonlyArray<FileGroup>;
   readonly selected: string | null;
   readonly viewed: (file: ChangeFile) => boolean;
@@ -92,7 +95,7 @@ export function ChangeFileTree({
 }) {
   const touch = size === "touch";
   return (
-    <ul aria-label="Changed files" className="grid gap-px">
+    <ul aria-label={listLabel} className="grid gap-px">
       {groups.map((group) => (
         <li key={group.folder ?? ""}>
           {group.folder === null ? null : (
@@ -109,7 +112,7 @@ export function ChangeFileTree({
           <ul className="grid gap-px">
             {group.files.map((file) => {
               const isViewed = viewed(file);
-              const label = group.folder === null ? file.path : file.name;
+              const label = group.folder === null ? `${file.dir}${file.name}` : file.name;
               return (
                 <li
                   key={file.path}

@@ -8,6 +8,8 @@ import {
   ReviewCommentPlacement,
   type ReviewReply,
   type ReviewSlice,
+  checkpointAt,
+  setOrdinalOf,
 } from "@mend/domain/workbench";
 import { WorktreeReads } from "@mend/sessions";
 import { Effect } from "effect";
@@ -61,10 +63,14 @@ const sideTarget = (comment: ReviewComment): SideTarget | null => {
  * Every comment on the change, each with its replies, the agent's answers and, given a slice,
  * where it sits on that slice. Replies are only ever listed under their comment, so a client that
  * predates them sees only comments, exactly as before.
+ *
+ * `lead` is the change its worktree answers by (`leadChange`): a send's follow-up is that one's,
+ * whichever repositories its comments are on, and so are the checkpoints an answer names.
  */
 export const reviewThreads = Effect.fnUntraced(function* (
   change: ThreadsChange,
   slice: ReviewSlice | null,
+  lead: Pick<ThreadsChange, "id" | "worktreeId"> = change,
 ) {
   const commentsRepo = yield* ReviewCommentsRepo;
   const followUps = yield* FollowUpsRepo;
@@ -72,9 +78,13 @@ export const reviewThreads = Effect.fnUntraced(function* (
   const reads = yield* WorktreeReads;
   const comments = yield* commentsRepo.listForChange(change.id);
   const replies = yield* commentsRepo.listReplies(change.id);
-  const turns = yield* followUps.turnsForChange(change.id);
+  const turns = yield* followUps.turnsForChange(lead.id);
   const chain = yield* checkpointsRepo.listForWorktree(change.worktreeId);
   const byId = new Map(chain.map((checkpoint) => [checkpoint.id, checkpoint]));
+  const leadChain =
+    lead.worktreeId === change.worktreeId
+      ? chain
+      : yield* checkpointsRepo.listForWorktree(lead.worktreeId);
 
   // One diff per pair of commits, however many comments ask for it.
   const diffs = new Map<string, ReadonlyArray<CarryFile>>();
@@ -165,10 +175,10 @@ export const reviewThreads = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       const none = { outcome: null, changedAt: null } as const;
       const ended = turn.endedAt !== null && turn.status !== "queued" && turn.status !== "running";
-      const sent =
-        turn.followUp.checkpointBId === null ? undefined : byId.get(turn.followUp.checkpointBId);
+      const reviewed = leadChain.find(({ id }) => id === turn.followUp.checkpointBId);
+      const sent = reviewed === undefined ? null : checkpointAt(chain, setOrdinalOf(reviewed));
       const target = sideTarget(comment);
-      if (!ended || turn.endedAt === null || sent === undefined || target === null) return none;
+      if (!ended || turn.endedAt === null || sent === null || target === null) return none;
       // At the send, where the comment pointed: carried from its own slice when it was written on
       // an earlier one.
       const atSend = yield* carriedTo(target, sent);
@@ -187,11 +197,13 @@ export const reviewThreads = Effect.fnUntraced(function* (
         );
         if (changed === null) return none;
         if (changed) {
+          const named =
+            leadChain.find((each) => setOrdinalOf(each) === setOrdinalOf(checkpoint)) ?? checkpoint;
           return {
             outcome: "changed-code" as const,
             changedAt: new AnswerCheckpoint({
-              checkpointId: checkpoint.id,
-              ordinal: checkpoint.ordinal,
+              checkpointId: named.id,
+              ordinal: setOrdinalOf(named),
             }),
           };
         }

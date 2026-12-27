@@ -234,6 +234,8 @@ export const makeCapturedCheckpoints = (
         ["rev-list", "--objects", input.sha, ...(haveHere ? ["--not", input.have] : [])],
         ready.cache.path,
       );
+      // The checkpoint is the base itself, which the workspace has: git packs no empty list.
+      if (objects === "") return null;
       const staging = path.join(ready.cache.path, "objects", `restore-pack-${crypto.randomUUID()}`);
       return yield* withDirectory(staging, () =>
         Effect.gen(function* () {

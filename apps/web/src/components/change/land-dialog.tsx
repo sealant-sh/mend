@@ -76,7 +76,10 @@ const LAND_HASH = "land";
 export interface LandPlace {
   readonly detail: SessionDetailDto;
   readonly changeId: string;
+  /** The review of this change's own repository. */
   readonly review: ReviewDiffDto;
+  /** The one repository landed here, when the worktree has several; null when it has one. */
+  readonly repository: string | null;
   /** The sessions working in this workspace, from the inbox. */
   readonly sessions: ReadonlyArray<SessionInboxRowDto>;
 }
@@ -291,13 +294,18 @@ const dialogDescription = (view: ChangeLandingsDto, place: LandPlace): string =>
     const owner = view.land ? "" : " Only the change's owner lands it.";
     return `${line ?? "Nothing has landed yet."}${owner}`;
   }
+  // Landing covers one repository (docs/adr/0032): said, so nobody takes it for all of them.
+  const only =
+    place.repository === null
+      ? ""
+      : ` This lands ${place.repository} only. Push the worktree's other repositories from the session.`;
   if (mode === "update") {
     const recorded = pullRequestToUpdate(view.landings);
-    return `Mend pushes the change as it is now to the same branch, so pull request #${recorded?.number ?? ""} picks it up. It doesn't merge the pull request.`;
+    return `Mend pushes the change as it is now to the same branch, so pull request #${recorded?.number ?? ""} picks it up. It doesn't merge the pull request.${only}`;
   }
   return github
-    ? "Mend pushes the branch to origin and opens a pull request on GitHub. It doesn't merge the pull request."
-    : "Mend pushes the branch to origin.";
+    ? `Mend pushes the branch to origin and opens a pull request on GitHub. It doesn't merge the pull request.${only}`
+    : `Mend pushes the branch to origin.${only}`;
 };
 
 function LandBody({

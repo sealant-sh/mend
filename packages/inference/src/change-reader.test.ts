@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { ReviewCommentId } from "@mend/domain";
+import { type ChangeId, ReviewCommentId } from "@mend/domain";
 import { Change, ReviewComment, Session } from "@mend/domain/workbench";
 import { Deferred, Effect, Layer } from "effect";
 import * as FastCheck from "fast-check";
@@ -10,6 +10,7 @@ import {
   fixtureFor,
   makeHarness,
   refuseTool,
+  threeRepositories,
 } from "./change-pass.test-fixtures.ts";
 import { ChangeReader } from "./change-reader.ts";
 import { InferenceError } from "./provider.ts";
@@ -21,6 +22,80 @@ const finding = () => ({
   body: "The retry was exercised once.",
   disposition: "direct-evidence",
   evidence: [{ sequence: "3", excerpt: "check exited 0" }],
+});
+
+const commentOn = (changeId: ChangeId) =>
+  new ReviewComment({
+    id: ReviewCommentId.make("comment-before"),
+    changeId,
+    file: "src/money.ts",
+    line: 1,
+    endLine: null,
+    anchor: null,
+    authorKind: "reviewer",
+    authorName: "Ada",
+    body: "Round per order.",
+    kind: "note",
+    suggestion: null,
+    state: "open",
+    evidence: [],
+    sentToSessionId: null,
+    createdAt: new Date("2026-09-25T10:00:00.000Z"),
+    updatedAt: new Date("2026-09-25T10:00:00.000Z"),
+  });
+
+describe("ChangeReader across a worktree's repositories", () => {
+  it.effect("reads them in one pass, and drafts each finding on its repository's change", () => {
+    const f = fixtureFor();
+    const { across, web, sdk } = threeRepositories(f);
+    const h = makeHarness(
+      (request) =>
+        Effect.gen(function* () {
+          expect(request.system).toContain("several repositories");
+          expect(request.prompt).toContain("web · reviewer · open");
+          expect(yield* callTool(request, "read_change")).toMatchObject({
+            repositories: [
+              { repository: "api", files: [{ path: "src/login.ts" }] },
+              { repository: "web", files: [{ path: "src/money.ts" }] },
+              { repository: "sdk", files: [], diff: "" },
+            ],
+          });
+          yield* callTool(request, "read_recording", {});
+          yield* callTool(request, "draft_finding", { ...finding(), repository: "api" });
+          // The path is the repository's own: another's is not in it.
+          const elsewhere = yield* refuseTool(request, "draft_finding", {
+            ...finding(),
+            repository: "web",
+          });
+          expect(elsewhere.message).toContain("is not in this change in web");
+          const unnamed = yield* refuseTool(request, "draft_finding", finding());
+          expect(unnamed.message).toContain("api, web, sdk");
+          // What the unchanged one is missing is a finding on it.
+          yield* callTool(request, "draft_finding", {
+            ...finding(),
+            repository: "sdk",
+            file: null,
+          });
+          return "two findings";
+        }),
+      f,
+    );
+    h.across.set(f.change.worktreeId, across);
+    h.state.byWorktree.set(web.worktreeId, {
+      diff: "diff --git a/src/money.ts b/src/money.ts\n+round\n",
+      files: [{ path: "src/money.ts", additions: 1, deletions: 0 }],
+    });
+    h.state.byWorktree.set(sdk.worktreeId, { diff: "", files: [] });
+    h.comments.push(commentOn(web.id));
+    return Effect.gen(function* () {
+      expect(yield* (yield* ChangeReader).read({ changeId: f.change.id })).toBe(2);
+      expect(h.commentWrites.map(({ changeId, file }) => [changeId, file])).toEqual([
+        [f.change.id, "src/login.ts"],
+        [sdk.id, null],
+      ]);
+      expect(h.requests).toHaveLength(1);
+    }).pipe(Effect.provide(ChangeReader.layer.pipe(Layer.provide(h.layer))));
+  });
 });
 
 describe("ChangeReader actual tool evidence", () => {

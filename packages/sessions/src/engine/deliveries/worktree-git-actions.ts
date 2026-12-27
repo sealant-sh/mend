@@ -93,6 +93,8 @@ import {
   type WorktreePullResult,
   type HistoryAdmissionRefusedError,
   WORKSPACE_REPO,
+  checkpointAt,
+  setOrdinalOf,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
@@ -544,65 +546,100 @@ export class WorktreeGitActions extends Context.Service<
                   ),
             ),
           );
+          // Every repository goes back to what it held at that moment (docs/adr/0032). All of
+          // their files are here before any repository's are touched.
+          const places = yield* placedCheckouts(worktreesRepo, worktree.id);
+          const goingBack = yield* Effect.forEach(places, (place) =>
+            Effect.gen(function* () {
+              const held =
+                place.worktree.id === worktree.id
+                  ? target
+                  : checkpointAt(
+                      yield* checkpoints.listForWorktree(place.worktree.id),
+                      setOrdinalOf(target),
+                    );
+              return held === null ? [] : [{ place, target: held }];
+            }),
+          ).pipe(Effect.map((found) => found.flat()));
           // Capture mode: Mend made the checkpoint on its side, so the workspace gets its objects.
-          const pack =
-            capture === null || sessionRepo.packCheckpoint === undefined
-              ? null
-              : `/tmp/mend-restore-${crypto.randomUUID()}.pack`;
-          if (pack !== null && sessionRepo.packCheckpoint !== undefined) {
-            const bytes = yield* sessionRepo
-              .packCheckpoint({
-                projectId: worktree.projectId,
-                worktreeId: worktree.id,
-                captureId: yield* checkpoints.captureIdOf(target.id, worktree.id),
-                sha: target.sha,
-                have: worktree.baseSha,
-              })
-              .pipe(
+          const packed = yield* Effect.forEach(goingBack, ({ place, target: held }) =>
+            Effect.gen(function* () {
+              if (capture === null || sessionRepo.packCheckpoint === undefined)
+                return { place, target: held, pack: null };
+              const pack = `/tmp/mend-restore-${crypto.randomUUID()}.pack`;
+              const bytes = yield* sessionRepo
+                .packCheckpoint({
+                  projectId: worktree.projectId,
+                  worktreeId: place.worktree.id,
+                  captureId: yield* checkpoints.captureIdOf(held.id, place.worktree.id),
+                  sha: held.sha,
+                  have: place.worktree.baseSha,
+                })
+                .pipe(
+                  Effect.mapError(() =>
+                    restoreRefused(
+                      "Mend couldn't read the checkpoint's files, so nothing changed. Your files are saved as checkpoint " +
+                        `${saved.ordinal}.`,
+                    ),
+                  ),
+                );
+              if (bytes === null) return { place, target: held, pack: null };
+              yield* writeWorkspaceFiles(live.session, live.workspace, [
+                {
+                  path: pack,
+                  bytes,
+                  absent: true,
+                  within: { root: "/tmp", directoryMode: 0o700, fileMode: 0o644 },
+                },
+              ]).pipe(
                 Effect.mapError(() =>
                   restoreRefused(
-                    "Mend couldn't read the checkpoint's files, so nothing changed. Your files are saved as checkpoint " +
-                      `${saved.ordinal}.`,
+                    "Mend couldn't send the checkpoint's files to the workspace, so nothing changed.",
                   ),
                 ),
               );
-            yield* writeWorkspaceFiles(live.session, live.workspace, [
-              {
-                path: pack,
-                bytes,
-                absent: true,
-                within: { root: "/tmp", directoryMode: 0o700, fileMode: 0o644 },
-              },
-            ]).pipe(
-              Effect.mapError(() =>
-                restoreRefused(
-                  "Mend couldn't send the checkpoint's files to the workspace, so nothing changed.",
-                ),
-              ),
-            );
-          }
-          const ran = yield* execute(
-            restoreCheckpointExec({ repository: live.checkout, commit: target.sha, pack }),
+              return { place, target: held, pack };
+            }),
+          );
+          yield* Effect.forEach(
+            packed,
+            ({ place, target: held, pack }) =>
+              Effect.gen(function* () {
+                const ran = yield* execute(
+                  restoreCheckpointExec({ repository: place.path, commit: held.sha, pack }),
+                );
+                if (ran.exitCode !== 0) {
+                  const words = restoreFailureWords(ran.stderr);
+                  return yield* new WorktreeGitRefused({
+                    code: "git",
+                    message:
+                      place.name === null
+                        ? words
+                        : `${place.name}: ${words} Your files from before are checkpoint ${saved.ordinal}.`,
+                  });
+                }
+                yield* Schema.decodeUnknownEffect(Schema.fromJsonString(RestoreOutcome))(
+                  ran.stdout,
+                ).pipe(
+                  Effect.mapError(() =>
+                    restoreRefused("The workspace didn't say whether the files went back."),
+                  ),
+                );
+              }),
+            { discard: true },
           ).pipe(
             Effect.ensuring(
-              pack === null
-                ? Effect.void
-                : sealantProcesses.exec(live.workspace.id, ["rm", "-f", pack]).pipe(
+              Effect.forEach(
+                packed.flatMap(({ pack }) => (pack === null ? [] : [pack])),
+                (pack) =>
+                  sealantProcesses.exec(live.workspace.id, ["rm", "-f", pack]).pipe(
                     Effect.ignore({
                       log: "Warn",
                       message: "session engine: exec failed; skipped",
                     }),
                   ),
-            ),
-          );
-          if (ran.exitCode !== 0)
-            return yield* new WorktreeGitRefused({
-              code: "git",
-              message: restoreFailureWords(ran.stderr),
-            });
-          yield* Schema.decodeUnknownEffect(Schema.fromJsonString(RestoreOutcome))(ran.stdout).pipe(
-            Effect.mapError(() =>
-              restoreRefused("The workspace didn't say whether the files went back."),
+                { discard: true },
+              ),
             ),
           );
           const result = yield* takeWorktreeCheckpoint(worktree, "restore", sessionId, cursor).pipe(
