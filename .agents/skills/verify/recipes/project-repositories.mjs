@@ -218,8 +218,11 @@ export default async ({ page, web, capture, note }) => {
   await menu("admin", "Edit repository…");
   await dialog("Edit admin").waitFor();
   await field("Directory name").fill("back-office");
+  // Its branches are read once the form opens; until then only the current one is a choice.
+  await says("New worktrees start from this branch.");
   const branches = await field("Default branch").locator("option").allInnerTexts();
-  const other = branches.find((branch) => branch !== "main") ?? "main";
+  const other = branches.find((branch) => branch !== "main");
+  expect("a second branch to choose", other !== undefined, branches);
   await field("Default branch").selectOption({ label: other });
   await button("Your computer's key").click();
   await field("Install command").fill("make deps");

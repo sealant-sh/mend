@@ -3010,7 +3010,7 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 ### project-settings.new-web-repositories
 
 - **Map:** project-settings.md `settings-repositories`
-- **Needs:** 4 sessions; no turn; CLI and web
+- **Needs:** 5 sessions; no turn; CLI and web
 - **Do:** Run the CLI batch `project-repositories-cli.json`: it adopts `repo-target`, `repo-source`
   and `repo-forced`, adds a repository from a URL and one from another project, lists them, is
   refused a taken name, a path and a project's only repository, and removes one no worktree uses. On
@@ -3025,11 +3025,12 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   and Try again; the phone. It removes the three projects at the end.
 - **See:** in the batches, `added · <name> · to repo-target`; one entry per repository in
   `mend project repo list`; exit 1 on each refusal, whose words name the session and both worktrees;
-  `dropped · forced-fix · 1 file · …` then `removed · hello-world`. In the recipe's `steps.log` and
-  captures: the breadcrumb `Settings / repo-target / Repositories`; each repository's origin,
-  default branch, Git access and install command; the source project's own repository unchanged;
-  `Not removed` with a line for the session and one per change, and no button that forces it while
-  the session runs; then `Drop 2 changes and remove`, after which the next repository is first.
+  `dropped · forced-fix · 1 file · …` then `removed · hello-world`. A new session in `repo-forced`
+  then works in `spoon-knife`. In the recipe's `steps.log` and captures: the breadcrumb
+  `Settings / repo-target / Repositories`; each repository's origin, default branch, Git access and
+  install command; the source project's own repository unchanged; `Not removed` with a line for the
+  session and one per change, and no button that forces it while the session runs; then
+  `Drop 2 changes and remove`, after which the next repository is first.
 - **Mode:** `scripted` (recipes/project-repositories-cli.json,
   recipes/project-repositories-sessions.json, recipes/project-repositories.mjs)
 - **Box-only:** no

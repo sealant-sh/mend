@@ -100,5 +100,20 @@
   {
     "name": "09-forced-list",
     "run": ["mend", "project", "repo", "list", "--project", "repo-forced"]
+  },
+  {
+    "name": "10-new-session",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "repo-forced",
+      "--name",
+      "forced-next",
+      "--",
+      "sh",
+      "-c",
+      "echo origin $(git config remote.origin.url); echo files $(ls)"
+    ]
   }
 ]
