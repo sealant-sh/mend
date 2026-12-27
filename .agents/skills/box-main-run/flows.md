@@ -1291,17 +1291,22 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   the row's `Turn off shared control`, open Details from the other session's tile "+", read the
   fixture lines (a pull request, a handoff, a second repository, checks with edits since, a model, a
   per-person workspace and a layout fallback; shared control granted to the viewer alone), follow
-  Preview to its tab, and a pull request read that fails with Try again.
+  Preview to its tab, and a pull request read that fails with Try again. Under both sessions, open
+  `Build and boot log` while they run, then stop the second session, load the page again and open
+  its log once more.
 - **See:** each step's note in the recipe's `steps.log`: the Details tab selected; the Workspace
   group's worktree, branch, base and "None yet"; "web :8000" Running under Services; both sessions
   with owner, agent and status; focus on "Sessions in this workspace"; the who-pays line and
   `Shared control is off.` with no `Turn on`; `sharedControlEnabledAt` null after
   `Turn off shared control`; Details in the "+" menu; the Preview tab selected from Preview; the
-  fixture lines; "This didn't load." then "None yet" after Try again.
+  fixture lines; "This didn't load." then "None yet" after Try again; each session's
+  `Build and boot log` closed, then its own steps from `0:00 Launch started`, the same steps after
+  the stop and the reload, and "Mend has no log of this session's start." for one with none.
 - **Mode:** `scripted` (recipes/details.mjs)
 - **Box-only:** no
 - **Areas:** `apps/web/src/components/workspace/details-view.tsx`,
-  `apps/web/src/components/session/shared-control.tsx`, `apps/web/src/lib/session-details.ts`
+  `apps/web/src/components/session/shared-control.tsx`, `apps/web/src/lib/session-details.ts`,
+  `apps/web/src/components/session/launch-log.tsx`
 
 ### session-page.new-web-shared-workspace
 

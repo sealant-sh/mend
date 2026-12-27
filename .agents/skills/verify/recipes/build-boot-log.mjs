@@ -9,7 +9,9 @@
 // It gives verify-fixture another OS family (so the launch builds a new workspace image) and an
 // install command, starts one Codex session and reads the log while it starts, at desktop and
 // 390px, light and dark: the build's steps with their instructions, what follows the last one, the
-// install and the agent starting. Then it gives the project a custom image whose base cannot be
+// install and the agent starting. Once the session started, the conversation holds no log and the
+// Details tab does, under the session's name: it reads it there, stops the session, loads the page
+// again and reads it once more. Then it gives the project a custom image whose base cannot be
 // pulled, starts a second session, which fails before its agent runs, and reads that log. It puts
 // the project's image and install settings back at the end.
 //
@@ -151,6 +153,32 @@ export default async ({ page, web, capture, note }) => {
   }
   return undefined;
 
+  /** The session's log in its Details tab, from a fresh load: closed, then every step it kept. */
+  async function inDetails(id, status, steps) {
+    await page.goto(`${web}/sessions/${id}/details`);
+    await trigger().waitFor({ timeout: 60_000 });
+    await hydrated(page);
+    if ((await trigger().getAttribute("aria-expanded")) !== "false")
+      throw new Error("the Details tab's Build and boot log was open before anyone opened it");
+    await trigger().scrollIntoViewIfNeeded();
+    await both(`details-${status}-closed-desktop`);
+    await trigger().click();
+    await visible(log().getByText("Launch started")).waitFor({ timeout: 30_000 });
+    const read = await rows();
+    note(`Details, ${status}: ${read.length} of ${steps} steps: ${JSON.stringify(read)}`);
+    if (read.length !== steps) throw new Error("the Details tab's log is missing steps");
+    await trigger().scrollIntoViewIfNeeded();
+    await both(`details-${status}-open-desktop`);
+    await page.setViewportSize(PHONE);
+    await settled();
+    if ((await trigger().getAttribute("aria-expanded")) === "false") await trigger().click();
+    await visible(log().getByText("Launch started")).waitFor({ timeout: 30_000 });
+    await trigger().scrollIntoViewIfNeeded();
+    await both(`details-${status}-open-phone`);
+    await page.setViewportSize(DESKTOP);
+    await settled();
+  }
+
   async function drive() {
     // 1. A session that starts: the log sits closed under the starting line, and opens on its steps.
     const first = await startFromHome(page, web, `Change nothing. Reply with done. (${STAMP})`);
@@ -213,6 +241,23 @@ export default async ({ page, web, capture, note }) => {
       `first session's log, as the API answers it: ${JSON.stringify(logged.map((entry) => [entry.seq, entry.words, entry.detail]))}`,
     );
     await both("after-start-desktop");
+    if (startedAs?.session?.status !== "failed") {
+      const inConversation = await page
+        .getByRole("button", { name: "Build and boot log" })
+        .filter({ visible: true })
+        .count();
+      note(`logs in the conversation once the session started: ${inConversation}`);
+      if (inConversation > 0) throw new Error("the conversation still holds the log after start");
+    }
+    await inDetails(first, startedAs?.session?.status ?? "unknown", logged.length);
+    await client(page, "sessions.stop", { id: first }, "mutate").catch(() => undefined);
+    let stoppedAs = "unknown";
+    for (let look = 0; look < 120; look++) {
+      stoppedAs = (await client(page, "sessions.detail", { id: first })).session.status;
+      if (["stopped", "completed", "failed"].includes(stoppedAs)) break;
+      await page.waitForTimeout(1_000);
+    }
+    await inDetails(first, stoppedAs, logged.length);
 
     // 2. A start that fails: a custom base nobody can pull. The log still opens and ends with Failed.
     await setImage({

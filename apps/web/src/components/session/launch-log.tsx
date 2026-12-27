@@ -16,8 +16,9 @@ import { useTRPC } from "#/lib/trpc";
 const STARTING_REFETCH_MS = 3000;
 
 /**
- * The session's build and boot log, under its starting line: each step Mend saw of this session's
- * latest launch, timed from its start. Closed until a person opens it, and read only then.
+ * The session's build and boot log: each step Mend saw of this session's latest launch, timed from
+ * its start. Closed until a person opens it, and read only then. It sits under the starting line
+ * while the session starts or once its start failed, and in the Details view at any time.
  */
 export function LaunchLog({
   sessionId,
@@ -77,7 +78,11 @@ function LaunchLogRows({
   }
   const rows = launchLogRows(log.data);
   if (rows.length === 0) {
-    return <p className="py-2 text-row text-muted-foreground">Nothing logged yet.</p>;
+    return (
+      <p className="py-2 text-row text-muted-foreground">
+        {starting ? "Nothing logged yet." : "Mend has no log of this session's start."}
+      </p>
+    );
   }
   return (
     <ol aria-label="Build and boot log" className="mt-1 border-t text-meta">

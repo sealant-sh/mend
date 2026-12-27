@@ -46,6 +46,7 @@ import { useTRPC, useTRPCClient } from "#/lib/trpc";
 import { useMinute } from "#/lib/use-inbox";
 
 import { EnforcementList } from "../access-policy-parts.tsx";
+import { LaunchLog } from "../session/launch-log.tsx";
 import { type MoveDialogState, MoveSessionDialog } from "../session/move-session-dialog.tsx";
 import { type SessionFacts, useSessionFacts } from "../session/session-facts.ts";
 import { SharedControlRow } from "../session/shared-control.tsx";
@@ -71,10 +72,10 @@ const linkClass =
  * The Details view (Doop "Details view", T24, "Session details · shared workspace"): what used to
  * be the right-hand panel and the header's hover, opened as a tab like any other view (ADR 0026).
  * Four groups divided by hairlines: Workspace (worktree, branch, base, pull request), Checks,
- * Services, and Sessions in this workspace (each one's owner, agent and model, status, and who
- * steers it), plus Repositories when the session holds any beside its worktree. The Checks and
- * Preview views own their detail: this view says one line each and opens their tab when that view
- * is there (`opens`).
+ * Services, and Sessions in this workspace (each one's owner, agent and model, status, who steers
+ * it, and its build and boot log), plus Repositories when the session holds any beside its
+ * worktree. The Checks and Preview views own their detail: this view says one line each and opens
+ * their tab when that view is there (`opens`).
  */
 export function WorkspaceDetails({
   place,
@@ -110,6 +111,7 @@ export function WorkspaceDetails({
               ) : (
                 <p className="text-meta text-muted-foreground">{row.control}</p>
               )}
+              <LaunchLog sessionId={row.id} starting={row.starting} />
             </div>
           ))}
         </Group>
@@ -274,6 +276,7 @@ const useWorkspaceSessions = (place: DetailsPlace, facts: SessionFacts) => {
       title,
       byline: sessionByline({ ...session, ...detail }, facts.viewerId, facts.nameOf),
       control: sharedControlWords(session, facts.viewerId, facts.nameOf),
+      starting: session.status === "starting",
     };
   });
   return { rows, ids: new Set(rows.map((row) => row.id)) };
