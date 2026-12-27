@@ -108,6 +108,7 @@ import {
   DopplerRepo,
   JiraRepo,
   LinearRepo,
+  SentryRepo,
   GithubLoginsRepo,
   ExecutorInstancesRepo,
   NodeRevocationsRepo,
@@ -388,6 +389,7 @@ import { GithubApi } from "./services/github-api.ts";
 import { HostEnvironment } from "./services/host-environment.ts";
 import { JiraApi } from "./services/jira.ts";
 import { LinearApi } from "./services/linear.ts";
+import { SentryApi } from "./services/sentry.ts";
 import { nameSession } from "./session-naming.ts";
 import { SessionStart } from "./session-start.ts";
 import { SessionStarts } from "./session-starts.ts";
@@ -513,6 +515,7 @@ const RepositoriesLayer = Layer.mergeAll(
   DopplerRepo.layer,
   JiraRepo.layer,
   LinearRepo.layer,
+  SentryRepo.layer,
   GithubLoginsRepo.layer,
   ExecutorReposLayer,
   ExecutorInstancesRepo.layer,
@@ -1207,6 +1210,7 @@ const IdentityLayer = Layer.mergeAll(
     DopplerApi.layer,
     JiraApi.layer,
     LinearApi.layer,
+    SentryApi.layer,
     GithubApi.layer,
   ),
 );

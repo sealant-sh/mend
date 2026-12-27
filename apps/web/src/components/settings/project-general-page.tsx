@@ -28,6 +28,7 @@ import { RemoveProject } from "../projects/remove-project.tsx";
 import { ProjectJiraSection } from "./project-jira-section.tsx";
 import { ProjectLinearSection } from "./project-linear-section.tsx";
 import { ProjectLinksSection } from "./project-links-section.tsx";
+import { ProjectSentrySection } from "./project-sentry-section.tsx";
 import { SettingRow, SettingSection } from "./setting-row.tsx";
 import { SettingsPage } from "./settings-page.tsx";
 
@@ -95,6 +96,7 @@ export function ProjectGeneralPage({ projectId }: { readonly projectId: string }
       />
       <ProjectLinearSection project={project} canChange={capabilities.manage} />
       <ProjectJiraSection project={project} canChange={capabilities.manage} />
+      <ProjectSentrySection project={project} canChange={capabilities.manage} />
       {capabilities.manage ? (
         <SettingSection title="Setup session">
           <SettingRow

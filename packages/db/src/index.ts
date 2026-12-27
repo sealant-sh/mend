@@ -118,6 +118,7 @@ export * from "./repos/screens.ts";
 export * from "./repos/doppler.ts";
 export * from "./repos/jira.ts";
 export * from "./repos/linear.ts";
+export * from "./repos/sentry.ts";
 export * from "./repos/github-logins.ts";
 export * from "./repos/executor.ts";
 export * from "./repos/executor/index.ts";

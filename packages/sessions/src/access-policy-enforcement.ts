@@ -39,7 +39,7 @@ import {
   policyMirrorsOf,
   providerHostsFor,
 } from "./access-policy.ts";
-import { JIRA_MCP_HOST, LINEAR_MCP_HOST } from "./engine/provisioning/personal-mcp.ts";
+import { organizationMcpHosts } from "./mend-mcp/organization-servers.ts";
 
 /** Session states whose workspace may be running. */
 const LIVE = new Set(["starting", "running", "waiting", "idle"]);
@@ -237,14 +237,7 @@ export class AccessPolicyEnforcement extends Context.Service<
               if (host !== null) hosts.add(host);
             }
           }
-          const orgLinear = yield* mcpServers
-            .organizationLinearForProject(projectId)
-            .pipe(Effect.orElseSucceed(() => null));
-          if (orgLinear !== null) hosts.add(LINEAR_MCP_HOST);
-          const orgJira = yield* mcpServers
-            .organizationJiraForProject(projectId)
-            .pipe(Effect.orElseSucceed(() => null));
-          if (orgJira !== null) hosts.add(JIRA_MCP_HOST);
+          for (const host of yield* organizationMcpHosts(mcpServers, projectId)) hosts.add(host);
           return [...hosts];
         });
 

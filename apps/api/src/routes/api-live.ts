@@ -119,6 +119,7 @@ import { ResourcesHandlers } from "./resources.ts";
 import { SavedLayoutsHandlers } from "./saved-layouts.ts";
 import { ScreensHandlers } from "./screens.ts";
 import { SecretFilesHandlers } from "./secret-files.ts";
+import { SentryHandlers } from "./sentry.ts";
 import { SessionEmbedExchangeHandlers, SessionEmbedsHandlers } from "./session-embeds.ts";
 import { SessionStartsHandlers } from "./session-starts.ts";
 import { SkillsHandlers } from "./skills.ts";
@@ -910,6 +911,7 @@ export const MendApiLayer = HttpApiBuilder.layer(MendApi)
         DopplerHandlers,
         JiraHandlers,
         LinearHandlers,
+        SentryHandlers,
         ExecutorHandlers,
         HarnessModelsHandlers,
       ),

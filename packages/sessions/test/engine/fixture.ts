@@ -1647,11 +1647,14 @@ export const mcpServersLayerOf = (
     Effect.succeed(null),
   organizationJiraForProject: McpServersRepo["Service"]["organizationJiraForProject"] = () =>
     Effect.succeed(null),
+  organizationSentryForProject: McpServersRepo["Service"]["organizationSentryForProject"] = () =>
+    Effect.succeed(null),
 ): Layer.Layer<McpServersRepo> =>
   Layer.succeed(McpServersRepo, {
     forLaunch,
     organizationLinearForProject,
     organizationJiraForProject,
+    organizationSentryForProject,
     // A Restricted launch reads the person's servers for the hosts it allows them.
     list: () => Effect.succeed([]),
     savedOf: (userId, name) =>

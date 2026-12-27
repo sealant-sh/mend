@@ -48,6 +48,7 @@ export * from "./project-retention.ts";
 export * from "./doppler.ts";
 export * from "./jira.ts";
 export * from "./linear.ts";
+export * from "./sentry.ts";
 
 export * from "./proof-artifacts.ts";
 

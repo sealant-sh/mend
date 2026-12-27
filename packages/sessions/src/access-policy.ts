@@ -347,7 +347,7 @@ export const launchNeedsNetworkPolicy = (
 
 /**
  * The network policy a create or "Apply updated policy" hands sealant: the pinned hosts, under
- * Restricted the hosts the session needs to run (`autoHosts`) and the mirrors, and every Brokered
+ * Restricted the hosts the session needs to run (`autoHosts`, each `host` or `host:port`) and the mirrors, and every Brokered
  * secret's bind hosts with TLS inspected. A revoked host is never listed.
  */
 export const networkPolicyFor = (input: {
@@ -380,7 +380,10 @@ export const networkPolicyFor = (input: {
   }
   // Everything revoked: not even what a session needs to run is let through.
   if (input.policy.rules.mode === "restricted" && !input.policy.revokedAll) {
-    for (const host of input.autoHosts) add({ host });
+    for (const autoHost of input.autoHosts) {
+      const [host = autoHost, port] = autoHost.split(":");
+      add({ host, ...(port === undefined ? {} : { ports: [Number(port)] }) });
+    }
   }
   for (const secret of input.brokered) {
     for (const host of secret.binding.bindHosts) add({ host, inspectTls: true });
