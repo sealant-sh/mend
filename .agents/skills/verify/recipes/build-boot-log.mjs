@@ -157,7 +157,17 @@ export default async ({ page, web, capture, note }) => {
   async function inDetails(id, status, steps) {
     await page.goto(`${web}/sessions/${id}/details`);
     await trigger().waitFor({ timeout: 60_000 });
-    await hydrated(page);
+    // The Details tab has no composer to wait on (`hydrated`): wait for the page's own buttons.
+    await page.waitForFunction(
+      () =>
+        [...document.querySelectorAll("button")].some(
+          (button) =>
+            button.textContent?.trim() === "Build and boot log" &&
+            Object.keys(button).some((key) => key.startsWith("__reactProps")),
+        ),
+      undefined,
+      { timeout: 60_000 },
+    );
     if ((await trigger().getAttribute("aria-expanded")) !== "false")
       throw new Error("the Details tab's Build and boot log was open before anyone opened it");
     await trigger().scrollIntoViewIfNeeded();
