@@ -8,7 +8,13 @@ import {
   type PermissionMode,
   type SpeedMode,
 } from "@mend/domain/workbench";
-import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import { useModelActions } from "#/components/model-actions";
@@ -43,6 +49,7 @@ import {
 import { dismissRefusal, keepRefusal, refusedStart, useRefusedStart } from "#/lib/pending-starts";
 import { signedInOptions } from "#/lib/sign-in";
 import { composerStart, type StartCalls } from "#/lib/start-session";
+import type { StartingRepository } from "#/lib/starts-from";
 import { useTRPC } from "#/lib/trpc";
 
 import { usePageStart, useTabStart } from "./instant-start.ts";
@@ -111,6 +118,11 @@ export interface Composer {
   readonly setLand: (land: boolean) => void;
   readonly target: WorktreeTarget;
   readonly pickTarget: (target: WorktreeTarget) => void;
+  /**
+   * The project's repositories, when it has several: every worktree has a checkout of each. Null
+   * with one, while they are read, and when they couldn't be; the session starts the same.
+   */
+  readonly repositories: ReadonlyArray<StartingRepository> | null;
   /** Active (non-revoked) paired computers for this user and organization. */
   readonly computeNodes: ReadonlyArray<ComputeNode>;
   /** Paired personal computer bound to this browser ("this computer"), or null. */
@@ -340,6 +352,40 @@ export function useComposer(place?: ComposerPlace): Composer {
       ? { _tag: "existing", ...place.worktree }
       : (keptFor(targetFor, projectId) ?? { _tag: "new" });
 
+  const repositoriesRead = useQuery({
+    ...trpc.projects.repositories.queryOptions({ id: project?.id ?? "" }),
+    enabled: project !== undefined,
+  });
+  const listed =
+    project === undefined || repositoriesRead.isPending || repositoriesRead.isError
+      ? []
+      : repositoriesRead.data;
+  const several = listed.length > 1 ? listed : [];
+  // Only "Start from" asks which repository has which branch, so one that can't be read costs its
+  // branches in that list and nothing else.
+  const branchesRead = useQueries({
+    queries: several.map((repository) =>
+      trpc.projects.repositoryBranches.queryOptions(
+        { id: repository.projectId, repositoryId: repository.id },
+        { staleTime: 30_000, retry: false },
+      ),
+    ),
+  });
+  const repositories =
+    several.length === 0
+      ? null
+      : several.map(({ name, defaultBranch }, at) => {
+          const read = branchesRead[at];
+          return {
+            name,
+            defaultBranch,
+            branches:
+              read === undefined || read.isPending || read.isError
+                ? null
+                : read.data.map((branch) => branch.name),
+          };
+        });
+
   const logins: Logins =
     identity.isPending || identity.isError
       ? { _tag: "unknown" }
@@ -379,6 +425,7 @@ export function useComposer(place?: ComposerPlace): Composer {
     setLand: (value) => setLandFor({ key: projectId, value }),
     target,
     pickTarget: (value) => setTargetFor({ key: projectId, value }),
+    repositories,
     computeNodes,
     localNodeId,
     showComputePicker,

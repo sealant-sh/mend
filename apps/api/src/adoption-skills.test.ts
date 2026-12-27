@@ -1,6 +1,6 @@
 import { SkillsRepo, type SkillBundleInput, type SkillOwner } from "@mend/db";
-import { ProjectId, Sha } from "@mend/domain";
-import { SKILL_MAX_FILE_BYTES, SKILL_MAX_FILES } from "@mend/domain/workbench";
+import { ProjectId, Sha, SkillId } from "@mend/domain";
+import { Skill, SKILL_MAX_FILE_BYTES, SKILL_MAX_FILES } from "@mend/domain/workbench";
 import { type FileRead, type SubtreeBlobEntry } from "@mend/store";
 import { storeMock } from "@mend/store/test-store";
 import { Effect, Layer } from "effect";
@@ -158,6 +158,66 @@ describe("importAdoptedProjectSkills", () => {
         ],
       },
     ]);
+  });
+
+  it("leaves the skills a project has alone when it imports an added repository's", async () => {
+    const imported: Array<string> = [];
+    const skillMd = new TextEncoder().encode("---\ndescription: A skill\n---\nUse it.");
+    const layer = Layer.mergeAll(
+      storeMock({
+        listSubtreeBlobs: () =>
+          Effect.succeed(
+            ["linear", "deploy"].map((name) => ({
+              path: `.agents/skills/${name}/SKILL.md`,
+              size: skillMd.length,
+            })),
+          ),
+        readBlob: () =>
+          Effect.succeed({
+            bytes: skillMd,
+            size: skillMd.length,
+            truncated: false,
+            binary: false,
+          }),
+      }),
+      Layer.mock(SkillsRepo, {
+        listForProject: (projectId) =>
+          Effect.succeed([
+            new Skill({
+              id: SkillId.make("skill-linear"),
+              scope: "project",
+              ownerUserId: null,
+              projectId,
+              name: "linear",
+              description: "The first repository's",
+              fileCount: 1,
+              bytes: 10,
+              revision: 1,
+              createdAt: new Date(0),
+              updatedAt: new Date(0),
+            }),
+          ]),
+        sync: (_owner, bundles) =>
+          Effect.sync(() => {
+            imported.push(...bundles.map(({ name }) => name));
+            return {
+              created: bundles.map(({ name }) => name),
+              updated: [],
+              unchanged: [],
+              removed: [],
+            };
+          }),
+      }),
+    );
+    await Effect.runPromise(
+      importAdoptedProjectSkills({
+        projectId: ProjectId.make("shop"),
+        storePath: "/store/shop/web/repo.git",
+        headSha: Sha.make("0123456789abcdef0123456789abcdef01234567"),
+        keepExisting: true,
+      }).pipe(Effect.provide(layer)),
+    );
+    expect(imported).toEqual(["deploy"]);
   });
 
   it("does not call SkillsRepo.sync when the repository has no .agents/skills entries", async () => {

@@ -151,15 +151,16 @@ const shown = (repository: ProjectRepositoryEntry): ReadonlyArray<string> => [
   `  default branch ${repository.defaultBranch} · git access ${repository.gitAuthMode} · install ${repository.installCommand ?? repository.detectedInstallCommand ?? "none"} · ${plural(repository.worktrees, "worktree", "worktrees")}`,
 ];
 
-/** Where sessions work until they work across every repository (ADR 0032, phase 3). */
+/** Where sessions work: in every repository, once there are several. */
 const sessionsLine = (
   project: string,
   repositories: ReadonlyArray<ProjectRepositoryEntry>,
 ): ReadonlyArray<string> => {
-  const [first] = repositories;
-  return first === undefined || repositories.length === 1
+  return repositories.length < 2
     ? []
-    : [`sessions in ${project} work in ${first.name} for now and don't check the others out yet`];
+    : [
+        `every worktree in ${project} gets a checkout of ${repositories.map(({ name }) => name).join(", ")} · one made before takes a repository when its next session starts`,
+      ];
 };
 
 export const runProjectRepo = async (
@@ -219,7 +220,7 @@ export const runProjectRepo = async (
         lines: [
           ...report.resourceStatusLines,
           ...report.dropped.map((blocker) => `dropped · ${droppedWords(blocker)}`),
-          `removed · ${report.name}${report.worktrees === 0 ? "" : ` · ${plural(report.worktrees, "worktree and its sessions", "worktrees and their sessions")} went with it`}`,
+          `removed · ${report.name}${report.worktrees === 0 ? "" : ` · its checkout in ${plural(report.worktrees, "worktree", "worktrees")} went with it`}`,
           ...(report.leftover === null ? [] : [`left behind · ${report.leftover}`]),
         ],
         data: { project: base, report },

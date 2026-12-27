@@ -6,7 +6,47 @@ import { originMatches } from "./origin.ts";
 export interface CwdProjectLike {
   readonly name: string;
   readonly originUrl: string | null;
+  /** The repositories it has beside its first; none from a server older than they are. */
+  readonly laterRepositories?: ReadonlyArray<LaterRepositoryLike> | undefined;
 }
+
+/** A repository a project has beside its first, as `GET /projects` lists it. */
+export interface LaterRepositoryLike {
+  readonly id: string;
+  readonly originUrl: string | null;
+  readonly defaultBranch: string;
+}
+
+/**
+ * A project as a checkout of one of its repositories sees it: with that repository's origin and
+ * default branch.
+ */
+export type InRepository<P> = P & {
+  /** The repository, when it is not the project's first. */
+  readonly repositoryId?: string;
+};
+
+interface Candidate<P> {
+  readonly project: P;
+  readonly seen: InRepository<P>;
+}
+
+/**
+ * The projects a checkout can be of: each by its first repository, then each again by every other
+ * one it has. A project whose first repository matches is always found before one that has the
+ * repository beside others.
+ */
+const candidatesOf = <P extends CwdProjectLike>(
+  projects: ReadonlyArray<P>,
+): ReadonlyArray<Candidate<P>> => [
+  ...projects.map((project) => ({ project, seen: project })),
+  ...projects.flatMap((project) =>
+    (project.laterRepositories ?? []).map(({ id, originUrl, defaultBranch }) => ({
+      project,
+      seen: { ...project, originUrl, defaultBranch, repositoryId: id },
+    })),
+  ),
+];
 
 /**
  * A git remote URL reduced to `host/owner/name` so https, ssh, scp-style, and
@@ -50,38 +90,58 @@ export interface CwdFacts {
   readonly originUrl: string | null;
 }
 
-/**
- * The cwd's adopted project, in order: a project adopted from this very
- * path; a project whose origin is the same remote as the cwd repo's origin
- * (normalized, so a GitHub-adopted project matches a clone of it anywhere);
- * a project named like the repository root (through the same normalization
- * adopt uses, so a checkout called "Mend" matches the project "mend").
- */
-export const matchProjectByCwd = <P extends CwdProjectLike>(
-  projects: ReadonlyArray<P>,
+const candidateIn = <P extends CwdProjectLike>(
+  candidates: ReadonlyArray<Candidate<P>>,
   facts: CwdFacts,
-): P | undefined => {
+): Candidate<P> | undefined => {
   const root = facts.repoRoot ?? facts.cwd;
-  const byPath = projects.find(
-    (p) =>
-      p.originUrl !== null &&
-      !p.originUrl.includes("://") &&
-      (root === p.originUrl ||
-        facts.cwd === p.originUrl ||
-        facts.cwd.startsWith(`${p.originUrl}/`)),
+  const byPath = candidates.find(
+    ({ seen: { originUrl } }) =>
+      originUrl !== null &&
+      !originUrl.includes("://") &&
+      (root === originUrl || facts.cwd === originUrl || facts.cwd.startsWith(`${originUrl}/`)),
   );
   if (byPath !== undefined) return byPath;
   const remote = normalizeRemoteUrl(facts.originUrl);
   const byRemote =
-    remote === null ? undefined : projects.find((p) => normalizeRemoteUrl(p.originUrl) === remote);
+    remote === null
+      ? undefined
+      : candidates.find(({ seen }) => normalizeRemoteUrl(seen.originUrl) === remote);
   if (byRemote !== undefined) return byRemote;
   const name = normalizeProjectName(path.basename(root));
-  return projects.find((p) => p.name === name);
+  return candidates.find(({ project }) => project.name === name);
+};
+
+/**
+ * The cwd's adopted project, in order: a project adopted from this very
+ * path; a project with a repository whose origin is the same remote as the cwd
+ * repo's origin (normalized, so a GitHub-adopted project matches a clone of it
+ * anywhere); a project named like the repository root (through the same
+ * normalization adopt uses, so a checkout called "Mend" matches the project
+ * "mend").
+ */
+export const matchProjectByCwd = <P extends CwdProjectLike>(
+  projects: ReadonlyArray<P>,
+  facts: CwdFacts,
+): P | undefined => candidateIn(candidatesOf(projects), facts)?.project;
+
+/** The named project by the repository the checkout is of, else by its first. */
+const namedIn = <P extends CwdProjectLike>(
+  candidates: ReadonlyArray<Candidate<P>>,
+  name: string,
+  { top, originUrl }: { readonly top: string; readonly originUrl: string | null },
+): Candidate<P> | undefined => {
+  const named = candidates.filter(({ project }) => project.name === name);
+  return (
+    (originUrl === null
+      ? undefined
+      : named.find(({ seen }) => originMatches(originUrl, seen.originUrl, top))) ?? named[0]
+  );
 };
 
 /** The adopted project a checkout hands off into, as `checkoutProjectOf` finds it. */
 export type CheckoutProject<P> =
-  | { readonly kind: "project"; readonly project: P }
+  | { readonly kind: "project"; readonly project: InRepository<P> }
   | { readonly kind: "refused"; readonly words: string }
   /** No project matches, and none was named: the checkout's origin may still be adopted. */
   | { readonly kind: "none" };
@@ -89,22 +149,25 @@ export type CheckoutProject<P> =
 /**
  * The adopted project a checkout hands off into: `explicit` by name, else the one adopted from its
  * origin (or path, or named like it). Refused with words when the named project does not exist,
- * or the matched project has another origin: a handoff carries the checkout's commits, which only
- * a project of the same repository can take.
+ * or no repository of the matched project has its origin: a handoff carries the checkout's commits,
+ * which only a project of the same repository can take. The project is answered as that repository
+ * sees it.
  */
 export const checkoutProjectOf = <P extends CwdProjectLike>(
   projects: ReadonlyArray<P>,
   explicit: string | null,
   checkout: { readonly top: string; readonly originUrl: string | null },
 ): CheckoutProject<P> => {
-  const found =
+  const candidates = candidatesOf(projects);
+  const found = (
     explicit === null
-      ? matchProjectByCwd(projects, {
+      ? candidateIn(candidates, {
           cwd: checkout.top,
           repoRoot: checkout.top,
           originUrl: checkout.originUrl,
         })
-      : projects.find((project) => project.name === explicit);
+      : namedIn(candidates, explicit, checkout)
+  )?.seen;
   if (explicit !== null && found === undefined) {
     return { kind: "refused", words: `no adopted project named "${explicit}"` };
   }

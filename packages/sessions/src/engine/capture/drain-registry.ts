@@ -6,6 +6,7 @@ import {
   type CaptureReading,
   holdsWorkspace,
   isWakeShell,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { DeploymentConfig } from "@mend/store";
@@ -186,7 +187,7 @@ export class DrainRegistry extends Context.Service<DrainRegistry, DrainRegistryS
 
     /** Everything whose change between rounds is worth a look at once: that, and the head. */
     const keptDrainState = Effect.fnUntraced(function* (session: Session) {
-      const chain = capture === null ? null : yield* capture.chains.headOf(session.worktreeId);
+      const chain = capture === null ? null : yield* capture.chains.headOf(sessionRootOf(session));
       return JSON.stringify([
         keptDrainReading(session),
         session.removalRequestedAt !== null,

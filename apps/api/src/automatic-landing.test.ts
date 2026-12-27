@@ -18,7 +18,7 @@ import {
   type SealedSlackInstall,
   type SlackThreadSession,
 } from "@mend/db";
-import { repositoryOf } from "@mend/db/testing";
+import { oneCheckout, repositoryOf } from "@mend/db/testing";
 import {
   AgentItemId,
   AgentTurnId,
@@ -388,6 +388,7 @@ const layer = Layer.mergeAll(
   }),
   Layer.mock(WorktreesRepo, {
     byId: () => Effect.succeed(worktree),
+    checkoutsOf: () => Effect.succeed(oneCheckout(worktree)),
     // The change's owner, as the first session's insert stored it.
     changeOwnerOf: () =>
       Effect.sync(

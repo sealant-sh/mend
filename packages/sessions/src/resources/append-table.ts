@@ -3,11 +3,13 @@ import path from "node:path";
 
 import { WorktreesRepo, type SessionCaptureDrainsRepo, type SessionListsRepo } from "@mend/db";
 import type { ProjectId, WorktreeId } from "@mend/domain";
+import { WORKSPACE_REPO } from "@mend/domain/workbench";
 import { asSealantUser, SealantProcesses, type SealantPlatformServices } from "@mend/sealant";
 import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 import { parse as parseToml } from "smol-toml";
 
+import { placedCheckouts } from "../placed-checkouts.ts";
 import {
   LEGACY_MEND_TOML,
   MEND_TOML,
@@ -61,6 +63,9 @@ const make: Effect.Effect<
       const live = yield* liveWorkspace(input.worktreeId);
       if (live === null)
         return unreachable(input.table, "The worktree has no co-located files or live workspace");
+      // The worktree's own repository, in its own directory when it is one of several.
+      const checkout =
+        (yield* placedCheckouts(worktrees, input.worktreeId))[0]?.path ?? WORKSPACE_REPO;
       const exec = (args: ReadonlyArray<string>) =>
         sealantProcesses
           .exec(live.workspace.id, [
@@ -68,7 +73,7 @@ const make: Effect.Effect<
             "-c",
             WORKSPACE_RESOURCE_TABLE_SCRIPT,
             "sh",
-            "/workspace/repo",
+            checkout,
             ...args,
           ])
           .pipe(asSealantUser(live.owner));

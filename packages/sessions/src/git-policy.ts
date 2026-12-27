@@ -10,12 +10,13 @@ const refuse = (message: string) => ({ ok: false, message }) as const;
  * reaches is decided here, before any key is touched:
  *
  * - the worktree's `gitTransport` ceiling first: `disabled` signs nothing, `read-only` no push;
- * - a fetch or an archive is bound to the origin's host and port only, so submodules, private
- *   dependencies on the same host and other repositories of the session (ADR 0011) still fetch;
- * - a push is bound to the origin's repository itself: the same host and port, and the same
+ * - a fetch or an archive is bound to the hosts and ports of the project's origins (a project may
+ *   have several repositories, ADR 0032), so submodules, private dependencies on the same host and
+ *   other repositories of the session (ADR 0011) still fetch;
+ * - a push is bound to an origin's repository itself: the same host and port, and the same
  *   canonical path (`repositoryKey`), or to the origin of another repository the
- *   session holds (ADR 0011) on that host. A project whose origin is missing, or whose path
- *   cannot be read one way only, pushes nowhere through the signer.
+ *   session holds (ADR 0011) on that host. A project with no origin, or none whose path can be
+ *   read one way only, pushes nowhere through the signer.
  *
  * `bindToOrigin` false is the operator's opt-out for a machine they alone use, for mirrors and
  * forks (`MEND_GIT_TRANSPORT_BIND_ORIGIN`): no origin binding of either kind, the ceiling still.
@@ -26,7 +27,8 @@ export const decideGitTransport = (input: {
   /** The repository argument of the remote command, as `parseGitRemoteCommand` read it. */
   readonly repository: string;
   readonly target: { readonly host: string; readonly port: number | null };
-  readonly originUrl: string | null;
+  /** The origin of each of the project's repositories; null for one made in Mend. */
+  readonly origins: ReadonlyArray<string | null>;
   /** The origins of the other repositories the session holds (ADR 0011), which it may push. */
   readonly repositoryOrigins: ReadonlyArray<string>;
   readonly bindToOrigin: boolean;
@@ -42,40 +44,69 @@ export const decideGitTransport = (input: {
     );
   }
   if (!input.bindToOrigin) return { ok: true };
-  const origin = input.originUrl === null ? null : gitRemoteLocation(input.originUrl);
-  if (origin !== null && !isSameGitRemote(origin, input.target)) {
+  const origins = input.origins.flatMap((url) => (url === null ? [] : [url]));
+  const bound = origins.flatMap((url) => gitRemoteLocation(url) ?? []);
+  if (bound.length > 0 && !bound.some((origin) => isSameGitRemote(origin, input.target))) {
+    const hosts = [...new Set(bound.map(({ host }) => host))].join(", ");
     return refuse(
-      `this session's Git access is bound to ${origin.host}; pushes and fetches to ${input.target.host} run without Mend's signer`,
+      `this session's Git access is bound to ${hosts}; pushes and fetches to ${input.target.host} run without Mend's signer`,
     );
   }
   if (input.kind !== "push") return { ok: true };
-  if (input.originUrl === null) {
+  if (origins.length === 0) {
     return refuse("this project has no origin, so Mend's Git signer pushes nowhere");
   }
   const host = input.target.host.slice(input.target.host.lastIndexOf("@") + 1).toLowerCase();
-  const originRaw = origin === null ? null : originRepositoryPath(input.originUrl);
-  const originKey = originRaw === null ? null : repositoryKey(originRaw, host);
-  if (originKey === null) {
+  /** The repositories the origins on the target's own host name, by the key they compare by. */
+  const keysOn = (urls: ReadonlyArray<string>, unlocated: boolean) =>
+    urls.flatMap((url) => {
+      const location = gitRemoteLocation(url);
+      if (location === null ? !unlocated : !isSameGitRemote(location, input.target)) return [];
+      const path = originRepositoryPath(url);
+      const key = path === null ? null : repositoryKey(path, host);
+      return path === null || key === null ? [] : [{ path, key }];
+    });
+  const own = keysOn(origins, true);
+  if (own.length === 0) {
     return refuse(
       "Mend cannot read one repository from this project's origin, so its Git signer pushes nowhere",
     );
   }
-  const pushable = new Set([originKey]);
-  for (const other of input.repositoryOrigins) {
-    const location = gitRemoteLocation(other);
-    if (location === null || !isSameGitRemote(location, input.target)) continue;
-    const raw = originRepositoryPath(other);
-    const key = raw === null ? null : repositoryKey(raw, host);
-    if (key !== null) pushable.add(key);
-  }
+  const pushable = new Set(
+    [...own, ...keysOn(input.repositoryOrigins, false)].map(({ key }) => key),
+  );
   // Git hands the ssh command the path literally: it is never percent-decoded here.
   const targetKey = repositoryKey(input.repository, host);
   if (targetKey === null || !pushable.has(targetKey)) {
     return refuse(
-      `Mend's Git signer pushes only to this project's own repository (${originRaw}); ${JSON.stringify(input.repository)} is another`,
+      own.length === 1
+        ? `Mend's Git signer pushes only to this project's own repository (${own[0]?.path}); ${JSON.stringify(input.repository)} is another`
+        : `Mend's Git signer pushes only to this project's own repositories (${own.map(({ path }) => path).join(", ")}); ${JSON.stringify(input.repository)} is another`,
     );
   }
   return { ok: true };
+};
+
+/**
+ * Whose Git access one transport uses: the project's repository it names, else the first on that
+ * host (a submodule, a dependency), else the first of all.
+ */
+export const transportRepository = <R extends { readonly originUrl: string | null }>(
+  repositories: readonly [R, ...ReadonlyArray<R>],
+  target: { readonly host: string; readonly port: number | null },
+  path: string,
+): R => {
+  const host = target.host.slice(target.host.lastIndexOf("@") + 1).toLowerCase();
+  const onHost = repositories.filter(({ originUrl }) => {
+    const location = originUrl === null ? null : gitRemoteLocation(originUrl);
+    return location !== null && isSameGitRemote(location, target);
+  });
+  const named = onHost.find(({ originUrl }) => {
+    const own = originUrl === null ? null : originRepositoryPath(originUrl);
+    const key = own === null ? null : repositoryKey(own, host);
+    return key !== null && key === repositoryKey(path, host);
+  });
+  return named ?? onHost[0] ?? repositories[0];
 };
 
 /**

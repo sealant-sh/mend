@@ -340,6 +340,27 @@ callback alternative it supports. The
 [setup-session guide](/guides/setup-session/#register-oauth-callback-addresses) explains what to
 register and how to record an unknown preview address for later completion.
 
+## Several repositories
+
+In a project of [several repositories](/getting-started/adopt-project/#add-more-repositories), each
+repository keeps its own `.mend/mend.toml`, written as if the repository were alone. Mend reads them
+all and names each Service `<repository>/<service>`: `web` in the `web` repository's file is
+`mend service web/web`.
+
+- **Directory.** A Service runs in its repository's directory, and `cwd` is relative to it.
+- **`depends`.** A bare name is a Service of the same file. Name another repository's with its
+  repository: `depends = ["api/server"]` in `web`'s file starts the API first. Its address comes as
+  `MEND_SERVICE_API_SERVER_HOST` and `_PORT`. A dependency in the same repository also answers under
+  its bare name, so a file works the same alone and beside others.
+- **`[setup]`.** Every repository's runs, each step in its own directory.
+- **`[preview]`.** A worktree has one preview: the first repository, in the order the Repositories
+  page lists them, whose file declares one.
+- **`[resource.*]`.** Only the first repository's tables are read.
+- **Recipes declared on the project** run in the first repository, unless their directory starts
+  with another repository's name.
+
+A file that is not valid TOML refuses its own repository's Services and no other's.
+
 ## Recipe lookup
 
 The table name is the lookup key (`mend service web`): lowercase letters and digits plus `.`, `_`,

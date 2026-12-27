@@ -71,7 +71,6 @@ export type OperatorLaunchDto = Outputs["operator"]["launches"][number];
 export type InstanceDto = Outputs["platform"]["instance"];
 
 export type ProjectDto = Outputs["projects"]["list"][number];
-export type ProjectInstallDetectionDto = Outputs["projects"]["installDetection"];
 export type WorkspaceImageDto = NonNullable<ProjectDto["workspaceImage"]>;
 export type AutomationChoiceDto = ProjectDto["autoTour"];
 export type GitAuthModeDto = ProjectDto["gitAuthMode"];
@@ -364,13 +363,6 @@ export const setProjectGitAuth = (projectId: string, gitAuthMode: GitAuthModeDto
 export const setProjectHotSessions = (projectId: string, hotSessions: number) =>
   orLogin(
     browserTrpcClient().projects.setHotSessions.mutate({ id: projectId, request: { hotSessions } }),
-  );
-export const setProjectInstallCommand = (projectId: string, installCommand: string | null) =>
-  orLogin(
-    browserTrpcClient().projects.setInstallCommand.mutate({
-      id: projectId,
-      request: { installCommand },
-    }),
   );
 /** "Automatic install": whether Mend runs an install command for this project at all. */
 export const setProjectInstallEnabled = (projectId: string, installEnabled: boolean) =>

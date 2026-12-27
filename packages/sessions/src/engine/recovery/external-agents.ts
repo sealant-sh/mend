@@ -71,7 +71,12 @@ import {
   ProjectRepositories,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId, type WorktreeId } from "@mend/domain";
-import { type Session, isLiveAgentProcess, type SessionProcess } from "@mend/domain/workbench";
+import {
+  type Session,
+  isLiveAgentProcess,
+  type SessionProcess,
+  sessionRootOf,
+} from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import type {
@@ -337,7 +342,7 @@ export class ExternalAgentObserver extends Context.Service<
       if (layout === "person" && person === null) return null;
       const place = person === null ? SHARED_PLACE : personalPlaceOf(person);
       // The head as this pass finds it; one still saving its workspace says nothing yet.
-      const found = (yield* capture.chains.headOf(session.worktreeId))?.head ?? null;
+      const found = (yield* capture.chains.headOf(sessionRootOf(session)))?.head ?? null;
       const head =
         found === null ||
         (typeof found.sections === "object" &&

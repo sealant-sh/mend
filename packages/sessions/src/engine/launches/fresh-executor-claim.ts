@@ -1,10 +1,12 @@
-import { SessionsRepo, HotWorkspacesRepo } from "@mend/db";
+import { SessionsRepo, HotWorkspacesRepo, WorktreesRepo } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import {
+  launchLogRepositoryJoined,
   personalNodeTurnRefusal,
   type ComputePlacementTarget,
   type HarnessLayout,
   type Session,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import type { HotWorkspace } from "@mend/domain/workbench";
 import { forkSealantBackground } from "@mend/sealant";
@@ -21,6 +23,7 @@ import { WorktreeLeases } from "../capture/worktree-leases.ts";
 import { ProcessWatch } from "../drains/process-watch.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
+import { type SpreadWorktree, WorktreeCreation } from "../executors/worktree-creation.ts";
 import { type ResolvedComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { LinkedProjects } from "../provisioning/linked-projects.ts";
@@ -28,6 +31,7 @@ import { PersonDeliveries } from "../provisioning/person-delivery.ts";
 import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
 import { platformShape } from "../provisioning/workspace-inputs.ts";
 import { SessionBusyError, LaunchRefusedError, LaunchStepFailedError } from "../refusals.ts";
+import { SessionWords } from "../session-words.ts";
 import { Standbys } from "../standbys.ts";
 import type { StandbysShape } from "../standbys.ts";
 import { failureWords, onFailureOrDefect } from "../unrecorded.ts";
@@ -110,6 +114,10 @@ export type ClaimedLaunch =
   | { readonly kind: "joined"; readonly session: Session }
   | {
       readonly kind: "own";
+      /** The session as the claim left it: with its worktree's root, once it has one. */
+      readonly session: Session;
+      /** The repositories that joined the worktree at this launch. */
+      readonly joined: SpreadWorktree["joined"];
       /** The session's row in the hot pool, when it claimed a standby at provision. */
       readonly claimedEntry: HotWorkspace | null;
       /** The claimed standby, adopted: null when there was none or it does not serve this launch. */
@@ -155,6 +163,9 @@ export class FreshExecutorClaims extends Context.Service<
     | CaptureDrainPolicy
     | SessionsRepo
     | HotWorkspacesRepo
+    | WorktreesRepo
+    | WorktreeCreation
+    | SessionWords
     | SessionPrincipals
     | CaptureLaunchSetup
     | SessionGates
@@ -178,6 +189,9 @@ export class FreshExecutorClaims extends Context.Service<
     const hotWorkspaces = yield* HotWorkspacesRepo;
     const { capture } = yield* SessionPrincipals;
     const { ensureCaptureZero } = yield* CaptureLaunchSetup;
+    const { spreadWorktree } = yield* WorktreeCreation;
+    const { noteLaunchLog } = yield* SessionWords;
+    const worktreesRepo = yield* WorktreesRepo;
     const { stoppedDuringLaunch } = yield* SessionGates;
     const { awaitWorktreeHolder, leaseHolderWorkspace } = yield* WorktreeLeases;
     const { enterJoin, leaveJoin } = yield* DrainRegistry;
@@ -205,7 +219,7 @@ export class FreshExecutorClaims extends Context.Service<
                 organizationId: project.organizationId,
                 harness: platformShape(session.harness).harness,
                 image: launchImage,
-                headHasPeople: headHoldsPeople(session.worktreeId),
+                headHasPeople: headHoldsPeople(sessionRootOf(session)),
                 // A claimed standby's claim found this launch runs in the layout it booted
                 // in, and that stands.
                 ...(standby === null ? {} : { standby }),
@@ -228,16 +242,10 @@ export class FreshExecutorClaims extends Context.Service<
       sessionId: SessionId,
       admitted: AdmittedLaunch,
     ) {
-      const {
-        plan,
-        session,
-        project,
-        selectedOnly,
-        manifest,
-        reusedCreateKey,
-        correlationId,
-        ownerUserId,
-      } = admitted;
+      const { plan, project, selectedOnly, manifest, reusedCreateKey, correlationId, ownerUserId } =
+        admitted;
+      let session = admitted.session;
+      let joined: SpreadWorktree["joined"] = [];
       const { argv, nativeImport, protocolStart, resumeId: protocolResumeId } = admitted.plan;
       const { settleOnFailure } = launchSettles(settleSession, stoppedDuringLaunch, sessionId);
       const claimedEntry =
@@ -321,13 +329,13 @@ export class FreshExecutorClaims extends Context.Service<
       // An unusable standby (dead, half-stamped) was never replanned: nothing of the session's
       // is on it, so its claim is released at once rather than waited out by the cold path.
       if (capture !== null && claimedEntry !== null && adopted === null) {
-        const lease = yield* capture.chains.leaseOf(session.worktreeId);
+        const lease = yield* capture.chains.leaseOf(sessionRootOf(session));
         if (
           lease !== null &&
           lease.executorId === sessionId &&
           lease.launchId === standbyLaunchIdOf(claimedEntry.id)
         ) {
-          yield* capture.chains.release(session.worktreeId, lease.epoch);
+          yield* capture.chains.release(sessionRootOf(session), lease.epoch);
           yield* Effect.logInfo(
             "session engine: capture mode · claimed standby unusable · its claim released · cold launch",
           ).pipe(Effect.annotateLogs({ sessionId, epoch: lease.epoch }));
@@ -420,7 +428,7 @@ export class FreshExecutorClaims extends Context.Service<
             Effect.annotateLogs({ sessionId, holderSessionId: holder.sessionId }),
           );
           // A resume through a join opens the conversation it names, as a cold one does.
-          const joined = yield* launchInRetainedWorkspace(
+          const joinedSession = yield* launchInRetainedWorkspace(
             sessionId,
             {
               ...plan,
@@ -455,7 +463,7 @@ export class FreshExecutorClaims extends Context.Service<
               forkSealantBackground(stopWorkspaceIfUnleased(holderSessionId), scope),
             ),
           );
-          return { kind: "joined", session: joined } satisfies ClaimedLaunch;
+          return { kind: "joined", session: joinedSession } satisfies ClaimedLaunch;
         }
         if (holder.kind !== "free") {
           const message =
@@ -486,7 +494,27 @@ export class FreshExecutorClaims extends Context.Service<
       // so capture 0 carries its directory's current files (a claimed standby did this at
       // claim, before its lease was taken).
       if (capture !== null && adopted === null) {
-        yield* ensureCaptureZero(project.id, session.worktreeId).pipe(
+        // Nobody holds the worktree: the repositories the project gained since join it now, and
+        // from here on its lease is its root's.
+        const worktree = yield* worktreesRepo.byId(session.worktreeId).pipe(Effect.orDie);
+        joined = yield* spreadWorktree(project, worktree, ownerUserId).pipe(
+          Effect.andThen(({ rootId, joined: added }) =>
+            ensureCaptureZero(project.id, session.worktreeId).pipe(Effect.as({ rootId, added })),
+          ),
+          Effect.tap(({ rootId }) =>
+            Effect.gen(function* () {
+              if (rootId !== session.rootWorktreeId) session = yield* sessions.byId(sessionId);
+            }),
+          ),
+          Effect.map(({ added }) => added),
+          Effect.tap((added) =>
+            Effect.forEach(
+              added,
+              ({ name, from }) => noteLaunchLog(sessionId, launchLogRepositoryJoined(name, from)),
+              { discard: true },
+            ),
+          ),
+          Effect.catchTag("SessionNotFoundError", Effect.die),
           Effect.mapError(
             (error) =>
               new LaunchStepFailedError({
@@ -507,7 +535,7 @@ export class FreshExecutorClaims extends Context.Service<
       const launchLayout: LaunchLayout =
         adopted !== null && standbyLayout !== null
           ? standbyLayout
-          : yield* decideLayout(sessionId, admitted, coldLaunchKey, null);
+          : yield* decideLayout(sessionId, { ...admitted, session }, coldLaunchKey, null);
       // Capture mode: Mend claims the lease at launch (epoch + 1, the chain fenced in the
       // same statement) with a boot-sized TTL, bound to the launch; the executor learns the
       // epoch from its first plan and the first heartbeat brings the TTL back to the 30 s
@@ -519,7 +547,7 @@ export class FreshExecutorClaims extends Context.Service<
       const reusedClaim =
         capture === null || reusedCreateKey === null
           ? null
-          : yield* capture.chains.leaseOf(session.worktreeId);
+          : yield* capture.chains.leaseOf(sessionRootOf(session));
       const reusedHeld =
         reusedClaim !== null &&
         reusedClaim.executorId === sessionId &&
@@ -531,7 +559,7 @@ export class FreshExecutorClaims extends Context.Service<
         reusedHeld &&
         !reusedClaim.live &&
         (yield* capture.chains.heartbeat(
-          session.worktreeId,
+          sessionRootOf(session),
           reusedClaim.epoch,
           LAUNCH_CLAIM_TTL_SECONDS,
           { executorId: sessionId, launchId: coldLaunchKey },
@@ -546,7 +574,7 @@ export class FreshExecutorClaims extends Context.Service<
         launchClaim = { epoch: reusedClaim.epoch };
       } else if (capture !== null && adopted === null) {
         launchClaim = yield* capture.chains
-          .claim(session.worktreeId, sessionId, LAUNCH_CLAIM_TTL_SECONDS, coldLaunchKey)
+          .claim(sessionRootOf(session), sessionId, LAUNCH_CLAIM_TTL_SECONDS, coldLaunchKey)
           .pipe(
             Effect.mapError(
               () =>
@@ -563,6 +591,8 @@ export class FreshExecutorClaims extends Context.Service<
       // worktree for its whole TTL. After the create, an executor may exist and keeps the lease.
       return {
         kind: "own",
+        session,
+        joined,
         claimedEntry,
         adopted,
         standbyLayout,
@@ -582,6 +612,9 @@ export class FreshExecutorClaims extends Context.Service<
     | CaptureDrainPolicy
     | SessionsRepo
     | HotWorkspacesRepo
+    | WorktreesRepo
+    | WorktreeCreation
+    | SessionWords
     | SessionPrincipals
     | CaptureLaunchSetup
     | SessionGates

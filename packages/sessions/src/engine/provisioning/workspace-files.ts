@@ -6,6 +6,7 @@ import {
   ProjectServiceRecipesRepo,
   UserGitAuthorRepo,
   RemovalFencesRepo,
+  WorktreesRepo,
   type OrganizationSettingsRepo,
   type SessionsRepo,
   type SessionChannelTokensRepo,
@@ -14,7 +15,7 @@ import {
   type SessionExecutorsRepo,
   type SessionListsRepo,
 } from "@mend/db";
-import { type SessionId, type WorkspaceImage, type WorktreeId } from "@mend/domain";
+import { type ProjectId, type SessionId, type WorkspaceImage, type WorktreeId } from "@mend/domain";
 import {
   type SessionPurpose,
   type Project,
@@ -24,6 +25,7 @@ import {
   type Session,
   type HistoryAdmissionRefusedError,
   WORKSPACE_REPO,
+  type ServiceRecipe,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
@@ -48,6 +50,8 @@ import {
 import { type ConvertedNativeSession } from "../../native-convert.ts";
 import { FIRST_PROCESS_DONE } from "../../person-deliveries.ts";
 import { type PickupBinding, type PickupPurpose } from "../../pickup-tickets.ts";
+import { placedCheckouts } from "../../placed-checkouts.ts";
+import { acrossRepositories, projectRecipesAcross } from "../../recipes-across.ts";
 import {
   WORKSPACE_MEND_TOML_SCRIPT,
   parseWorkspaceMendToml,
@@ -97,13 +101,20 @@ export interface WorkspaceFilesShape {
     session: Session,
   ) => Effect.Effect<WorkspaceRef, SessionNotLiveError | SealantPlatformError>;
   /**
-   * `mend.toml` read from inside a workspace — the worktree sits at `/workspace/repo` in
-   * every workspace (the executor's working directory in capture mode, the bound mount
-   * otherwise). An absent file is no declarations; an unreadable one is a typed error.
+   * `mend.toml` read from inside a workspace, from each repository's own directory: the whole
+   * working directory in a worktree of one. An absent file is no declarations; an unreadable one
+   * is a typed error there, and refuses its own repository's Services in a worktree of several.
    */
   readonly readWorkspaceMendToml: (
     workspace: WorkspaceRef,
+    worktreeId: WorktreeId,
   ) => Effect.Effect<MendTomlFile, SealantPlatformError | RecipeFileError>;
+  /** The recipes saved on a project, as a worktree of its runs them beside `declared`. */
+  readonly projectRecipesFor: (
+    projectId: ProjectId,
+    worktreeId: WorktreeId | null,
+    declared: MendTomlFile,
+  ) => Effect.Effect<ReadonlyArray<ServiceRecipe>>;
   /**
    * Write the owner's git author into the workspace as system git config. Best-effort, like
    * the transport install: an agent without it still works, and the warning says why.
@@ -213,6 +224,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorPickups
+    | WorktreesRepo
   > = Effect.gen(function* () {
     const sealantWorkspaces = yield* SealantWorkspaces;
     const sealantProcesses = yield* SealantProcesses;
@@ -220,26 +232,54 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
     const gitAuthors = yield* UserGitAuthorRepo;
     const removalFences = yield* RemovalFencesRepo;
     const projectRecipes = yield* ProjectServiceRecipesRepo;
+    const worktreesRepo = yield* WorktreesRepo;
     const { capture } = yield* SessionPrincipals;
     const { workspaceFinalFlushed } = yield* ExecutorIdentity;
     const { mintPickup, execAsPerson, pickups } = yield* ExecutorPickups;
 
     /**
-     * `mend.toml` read from inside a workspace — the worktree sits at `/workspace/repo` in
-     * every workspace (the executor's working directory in capture mode, the bound mount
-     * otherwise). An absent file is no declarations; an unreadable one is a typed error.
+     * `mend.toml` read from inside a workspace, from each repository's own directory: the whole
+     * working directory in a worktree of one. An absent file is no declarations; an unreadable one
+     * is a typed error there, and refuses its own repository's Services in a worktree of several.
      */
     const readWorkspaceMendToml = Effect.fn("SessionEngine.readWorkspaceMendToml")(function* (
       workspace: WorkspaceRef,
+      worktreeId: WorktreeId,
     ) {
-      const result = yield* sealantProcesses.exec(workspace.id, [
-        "sh",
-        "-c",
-        WORKSPACE_MEND_TOML_SCRIPT,
-        "sh",
-        WORKSPACE_REPO,
-      ]);
-      return yield* parseWorkspaceMendToml(result, WORKSPACE_REPO);
+      const readIn = (directory: string) =>
+        sealantProcesses
+          .exec(workspace.id, ["sh", "-c", WORKSPACE_MEND_TOML_SCRIPT, "sh", directory])
+          .pipe(Effect.flatMap((result) => parseWorkspaceMendToml(result, directory)));
+      const checkouts = yield* placedCheckouts(worktreesRepo, worktreeId);
+      const named = checkouts.flatMap((placed) =>
+        placed.name === null ? [] : [{ repository: placed.name, directory: placed.path }],
+      );
+      if (named.length === 0) return yield* readIn(WORKSPACE_REPO);
+      return acrossRepositories(
+        yield* Effect.forEach(
+          named,
+          ({ repository, directory }) =>
+            readIn(directory).pipe(
+              Effect.catchTag("RecipeFileError", (error) => Effect.succeed(error)),
+              Effect.map((file) => ({ repository, file })),
+            ),
+          { concurrency: "unbounded" },
+        ),
+      );
+    });
+
+    /** The recipes saved on a project, as a worktree of its runs them beside `declared`. */
+    const projectRecipesFor = Effect.fnUntraced(function* (
+      projectId: ProjectId,
+      worktreeId: WorktreeId | null,
+      declared: MendTomlFile,
+    ) {
+      const saved = yield* projectRecipes.listForProject(projectId);
+      if (saved.length === 0 || worktreeId === null) return saved;
+      const names = (yield* placedCheckouts(worktreesRepo, worktreeId)).flatMap(
+        ({ name }) => name ?? [],
+      );
+      return projectRecipesAcross(saved, names, declared);
     });
 
     /**
@@ -327,16 +367,21 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
         worktree === null
           ? EMPTY_MEND_TOML
           : yield* (
-              capture === null ? readMendToml(worktree) : readWorkspaceMendToml(workspace)
+              capture === null || resourceWorktreeId === null
+                ? readMendToml(worktree)
+                : readWorkspaceMendToml(workspace, resourceWorktreeId)
             ).pipe(
               Effect.catchTag("RecipeFileError", (error) =>
                 Effect.succeed<MendTomlFile | RecipeFileError>(error),
               ),
               Effect.orElseSucceed(() => EMPTY_MEND_TOML),
             );
+      const inFiles = read instanceof RecipeFileError ? EMPTY_MEND_TOML : read;
       const declared = resolveDeclarations(
-        read instanceof RecipeFileError ? EMPTY_MEND_TOML : read,
-        yield* projectRecipes.listForProject(project.id).pipe(Effect.orElseSucceed(() => [])),
+        inFiles,
+        yield* projectRecipesFor(project.id, resourceWorktreeId, inFiles).pipe(
+          Effect.orElseSucceed(() => []),
+        ),
       );
       const runnable = declared.recipes.filter((recipe) => recipe.shadowedBy === null);
       const recipesLine =
@@ -680,6 +725,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
     return WorkspaceFiles.of({
       workspaceForSupportingProcess,
       readWorkspaceMendToml,
+      projectRecipesFor,
       applyGitAuthor,
       applyDefaultShellProfile,
       placeConvertedFiles,
@@ -691,6 +737,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
   static readonly layerNoDeps: Layer.Layer<
     WorkspaceFiles,
     never,
+    | WorktreesRepo
     | SealantPlatformServices
     | ResourceStatusReads
     | UserGitAuthorRepo
@@ -703,6 +750,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
   static readonly layer: Layer.Layer<
     WorkspaceFiles,
     never,
+    | WorktreesRepo
     | SealantPlatformServices
     | ResourceStatusReads
     | UserGitAuthorRepo

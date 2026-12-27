@@ -462,6 +462,10 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "SessionEngine.readBackAgentMemory": ["mend.memory.read_back", "read back agent memory"],
   // worktree
   "SessionEngine.createWorktreeIn": ["mend.worktree.create", "create worktree"],
+  "SessionEngine.spreadWorktree": [
+    "mend.worktree.add_repositories",
+    "check out missing repositories",
+  ],
   "StoreWorktrees.removeWorktree": ["mend.worktree.remove", "remove store worktree"],
   "StoreWorktrees.resetWorktree": ["mend.worktree.reset", "reset worktree to base"],
   "SessionEngine.takeWorktreeSnapshot": ["mend.worktree.snapshot", "snapshot worktree"],

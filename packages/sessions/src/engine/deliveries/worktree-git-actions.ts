@@ -75,7 +75,12 @@ import {
   type SessionRecoveryReadsRepo,
   type SessionControlEventsRepo,
 } from "@mend/db";
-import { type SessionId, SealantWorkspaceId, type CheckpointId } from "@mend/domain";
+import {
+  type SessionId,
+  SealantWorkspaceId,
+  type CheckpointId,
+  type WorktreeId,
+} from "@mend/domain";
 import {
   type Worktree,
   type Session,
@@ -87,6 +92,7 @@ import {
   type CheckpointRestore,
   type WorktreePullResult,
   type HistoryAdmissionRefusedError,
+  WORKSPACE_REPO,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
@@ -122,6 +128,7 @@ import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
 import { type WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { personPlacesOf } from "../../person-deliveries.ts";
+import { placedCheckouts } from "../../placed-checkouts.ts";
 import { type ProtocolHost } from "../../protocol-host.ts";
 import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import { type ResourceRuntime } from "../../resources/runtime.ts";
@@ -263,6 +270,15 @@ export class WorktreeGitActions extends Context.Service<
     const { wakeWorkspace } = yield* WorkspaceWakes;
     const { flushCaptures } = yield* ChangeCheckpoints;
 
+    /** Where a checkout is in its workspace: a directory of its own beside others, else the whole. */
+    const checkoutPathOf = (worktreeId: WorktreeId) =>
+      placedCheckouts(worktreesRepo, worktreeId).pipe(
+        Effect.map(
+          (checkouts) =>
+            checkouts.find(({ worktree }) => worktree.id === worktreeId)?.path ?? WORKSPACE_REPO,
+        ),
+      );
+
     const writeWorktreeFile = Effect.fnUntraced(function* (
       sessionId: SessionId,
       relative: string,
@@ -288,6 +304,7 @@ export class WorktreeGitActions extends Context.Service<
           ),
         ),
       );
+      const checkout = yield* checkoutPathOf(session.worktreeId);
       yield* Effect.scoped(
         Effect.gen(function* () {
           const home = yield* layoutSteps.homeForWrite({
@@ -312,9 +329,9 @@ export class WorktreeGitActions extends Context.Service<
             workspace,
             [
               {
-                path: `/workspace/repo/${relative}`,
+                path: `${checkout}/${relative}`,
                 bytes: new TextEncoder().encode(contents),
-                replaceWithin: "/workspace/repo",
+                replaceWithin: checkout,
               },
             ],
             "workspace-files",
@@ -340,7 +357,12 @@ export class WorktreeGitActions extends Context.Service<
       operate: (
         execute: WorktreeGitExec,
         worktree: Worktree,
-        workspace: { readonly session: Session; readonly workspace: WorkspaceRef },
+        workspace: {
+          readonly session: Session;
+          readonly workspace: WorkspaceRef;
+          /** Where the worktree's repository is checked out there. */
+          readonly checkout: string;
+        },
       ) => Effect.Effect<A, WorktreeGitRefused>,
     ): Effect.Effect<A, WorktreeGitRefused> =>
       Effect.gen(function* () {
@@ -418,7 +440,7 @@ export class WorktreeGitActions extends Context.Service<
                       ),
                     ),
                 worktree,
-                { session: current, workspace },
+                { session: current, workspace, checkout: yield* checkoutPathOf(worktree.id) },
               );
               yield* flushCaptures(sessionId, "Git action finished");
               return result;
@@ -457,8 +479,8 @@ export class WorktreeGitActions extends Context.Service<
         sessionId,
         actor,
         action.kind === "switch" || action.switchRef ? "checkout" : "branch",
-        (execute, worktree) =>
-          changeWorktreeBranch("/workspace/repo", action, execute).pipe(
+        (execute, worktree, { checkout }) =>
+          changeWorktreeBranch(checkout, action, execute).pipe(
             Effect.tap((result) =>
               result.branch === null
                 ? Effect.void
@@ -473,13 +495,13 @@ export class WorktreeGitActions extends Context.Service<
       input,
       generate,
     ) =>
-      withOwnedWorktreeGit(sessionId, actor, "worktree", (execute) =>
-        commitWorktree("/workspace/repo", input, execute, generate),
+      withOwnedWorktreeGit(sessionId, actor, "worktree", (execute, _worktree, { checkout }) =>
+        commitWorktree(checkout, input, execute, generate),
       );
 
     const pullWorktreeAsOwner: WorktreeGitActionsShape["pullWorktree"] = (sessionId, actor) =>
-      withOwnedWorktreeGit(sessionId, actor, "worktree", (execute) =>
-        pullWorktree("/workspace/repo", execute),
+      withOwnedWorktreeGit(sessionId, actor, "worktree", (execute, _worktree, { checkout }) =>
+        pullWorktree(checkout, execute),
       );
 
     const restoreCheckpointAsOwner: WorktreeGitActionsShape["restoreCheckpoint"] = (
@@ -560,7 +582,7 @@ export class WorktreeGitActions extends Context.Service<
             );
           }
           const ran = yield* execute(
-            restoreCheckpointExec({ repository: "/workspace/repo", commit: target.sha, pack }),
+            restoreCheckpointExec({ repository: live.checkout, commit: target.sha, pack }),
           ).pipe(
             Effect.ensuring(
               pack === null

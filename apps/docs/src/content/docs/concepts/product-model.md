@@ -48,8 +48,8 @@ turns on multi tenancy, which refuses to start until its gate passes. See
 
 A project is one or more Git repositories adopted into Mend's central store. Each repository has its
 own origin, default branch, Git access and install command; the project's settings, people and
-sessions are shared by all of them. Sessions work in the first repository for now, and the others
-are kept with the project. See
+sessions are shared by all of them. Every worktree has a checkout of each repository, and a session
+works in all of them. See
 [Add more repositories](/getting-started/adopt-project/#add-more-repositories). Mend treats a
 previous checkout as a Git peer, not as an execution target. A project belongs to an organization
 and is `private` (its creator only, the default) or `shared` (its whole organization). Its name is
@@ -68,9 +68,10 @@ automation switches are each person's own and follow them into every project.
 ### Worktree
 
 A worktree is a durable named place in the project store: its own checkout on its own branch,
-created from a chosen base. It owns the change, the checkpoint chain, and their review, and it
-outlives every conversation inside it. Removing a worktree is its own explicit act. It is refused
-while any session is live, and deleting a session never removes the worktree.
+created from a chosen base. In a project of several repositories it is one checkout of each, side by
+side. It owns the change, the checkpoint chain, and their review, and it outlives every conversation
+inside it. Removing a worktree is its own explicit act. It is refused while any session is live, and
+deleting a session never removes the worktree.
 
 A worktree can also come from a checkout on someone's machine, through `mend handoff`. Its branch
 starts at that checkout's `HEAD` with its uncommitted files, its base is the merge base with the

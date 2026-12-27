@@ -316,16 +316,16 @@ export default async ({ page, web, capture, note }) => {
   await page.setViewportSize(DESKTOP);
   await settled();
   await button("Drop 2 changes and remove").click();
-  await toastSays("hello-world was removed with 3 worktrees.");
+  await toastSays("hello-world was removed, with its checkout in 3 worktrees.");
   const left = await listed(target);
   expect("the next repository is first", left[0] === "spoon-knife", left);
   const after = await call("projects.detail", { id: target.id });
   expect(
-    "its worktrees and sessions are gone",
-    after.worktrees.length === 0 && after.sessions.length === 0,
+    "its worktrees go on in the other repositories, with their sessions",
+    after.worktrees.length === 3 && after.sessions.length === 3,
     { worktrees: after.worktrees.length, sessions: after.sessions.length },
   );
-  note(`left: ${left.join(", ")}; no worktrees or sessions left`);
+  note(`left: ${left.join(", ")}; its 3 worktrees and their sessions stay in them`);
   await noToasts();
   await shot("after-force-desktop-light");
 

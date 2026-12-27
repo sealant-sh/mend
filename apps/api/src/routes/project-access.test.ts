@@ -1,6 +1,12 @@
 import { MendApi, OperatorPersonCredentialOnly, PersonCredentialOnly } from "@mend/api-contracts";
 import { pageRefOf } from "@mend/db";
-import { defaultSettings, defaultWorkspaceImage, MendSettings, WorkspaceImage } from "@mend/domain";
+import {
+  defaultSettings,
+  defaultWorkspaceImage,
+  MendSettings,
+  ProjectRepositoryId,
+  WorkspaceImage,
+} from "@mend/domain";
 import {
   ConversationTurn,
   PageRef,
@@ -9,6 +15,7 @@ import {
   SessionHistoryRefusedError,
   SessionProcess,
   turnSteerSender,
+  ProjectRepository,
 } from "@mend/domain/workbench";
 import { Effect, Schema, SchemaAST } from "effect";
 import { HttpApi } from "effect/http-api";
@@ -2722,6 +2729,59 @@ describe("lists show what the caller can see", () => {
     );
     expect(await listIds("bob", "/api/projects")).toEqual([ids("shared-b").project]);
     expect(await listIds("dave", "/api/projects")).toEqual([]);
+  });
+
+  it("projects: says which other repositories one has, for a checkout of any to find it", async () => {
+    const instance = await createTenancyApi(
+      {},
+      {
+        implement: {
+          laterRepositories: new Map([
+            [
+              ids("shared-a").project,
+              [
+                new ProjectRepository({
+                  id: ProjectRepositoryId.make("repository-web"),
+                  projectId: ids("shared-a").project,
+                  name: "web",
+                  originUrl: "https://gitlab.com/acme/web",
+                  storePath: "/store/shared-a/web/repo.git",
+                  defaultBranch: "trunk",
+                  adoptedSha: null,
+                  gitAuthMode: "mend-key",
+                  installCommand: null,
+                  position: 1,
+                  createdAt: new Date(0),
+                  updatedAt: new Date(0),
+                }),
+              ],
+            ],
+          ]),
+        },
+      },
+    );
+    try {
+      const response = await instance.request("carol", "GET", "/api/projects");
+      const rows: unknown = await response.json();
+      expect(rows).toContainEqual(
+        expect.objectContaining({
+          id: ids("shared-a").project,
+          laterRepositories: [
+            {
+              id: "repository-web",
+              name: "web",
+              originUrl: "https://gitlab.com/acme/web",
+              defaultBranch: "trunk",
+            },
+          ],
+        }),
+      );
+      expect(rows).toContainEqual(
+        expect.not.objectContaining({ laterRepositories: expect.anything() }),
+      );
+    } finally {
+      await instance.dispose();
+    }
   });
 
   it("active sessions: only those of visible projects", async () => {

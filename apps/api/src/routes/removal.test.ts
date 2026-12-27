@@ -1,6 +1,13 @@
 import { ProjectNotFoundError } from "@mend/db";
-import { repositoryOf } from "@mend/db/testing";
-import { ProjectId, ProjectRepositoryId, SessionRepositoryId, Sha, WorktreeId } from "@mend/domain";
+import { type MemoryPlace, repositoryOf } from "@mend/db/testing";
+import {
+  ProjectId,
+  ProjectRepositoryId,
+  SessionRepositoryId,
+  Sha,
+  WorktreeId,
+  WorktreeSetId,
+} from "@mend/domain";
 import {
   Project,
   ProjectRepository,
@@ -68,7 +75,13 @@ interface Scene {
   readonly requestSignal?: AbortSignal;
   /** The private project has this repository after its first one, which holds its worktrees. */
   readonly second?: string;
+  /** With `second`: the private project's worktree has a checkout of it too, `SPREAD`. */
+  readonly spread?: boolean;
 }
+
+/** The private worktree's checkout of `Scene.second`, and the folder that holds both. */
+const SPREAD = WorktreeId.make("wt-private-second");
+const SPREAD_ROOT = WorktreeId.make("wt-private-root");
 
 let api: TenancyApi | undefined;
 let removedWorktrees: Array<string> = [];
@@ -78,12 +91,20 @@ let removedRepositories: Array<string> = [];
 let repositoriesLeft: Array<ProjectRepository> = [];
 let reads = 0;
 
+/** Stores a row in the world, whose maps are only read through its type. */
+const put = <K, V>(rows: ReadonlyMap<K, V>, id: K, row: V) => {
+  if (!(rows instanceof Map)) throw new Error("the world's rows are not in a map");
+  rows.set(id, row);
+};
+
 const world = async (scene: Scene = {}) => {
   removedWorktrees = [];
   removedStores = [];
   removedRepositories = [];
   repositoriesLeft = [];
   reads = 0;
+  const later = new Map<string, ReadonlyArray<ProjectRepository>>();
+  const places = new Map<string, MemoryPlace>();
   api = await createTenancyApi(
     {},
     {
@@ -151,16 +172,14 @@ const world = async (scene: Scene = {}) => {
               const project = api?.world.projects.get(id);
               if (project === undefined || api?.world.retainedProjects.has(id))
                 return Effect.fail(new ProjectNotFoundError({ projectId: id }));
-              return Effect.succeed(
-                scene.projectsWithoutOrigin?.includes(id) === true
-                  ? new Project({ ...project, originUrl: null })
-                  : project,
-              );
+              return Effect.succeed(project);
             }),
         },
         ...(scene.second === undefined
           ? {}
           : {
+              laterRepositories: later,
+              worktreePlaces: places,
               projectRepositories: {
                 listOf: (projectId) =>
                   Effect.sync(() =>
@@ -198,6 +217,12 @@ const world = async (scene: Scene = {}) => {
       },
     },
   );
+  for (const named of scene.projectsWithoutOrigin ?? []) {
+    const id = ProjectId.make(named);
+    const without = api.world.projects.get(id);
+    if (without !== undefined)
+      put(api.world.projects, id, new Project({ ...without, originUrl: null }));
+  }
   const project = api.world.projects.get(privateAlice.project);
   if (scene.second !== undefined && project !== undefined) {
     const first = repositoryOf(project);
@@ -211,6 +236,19 @@ const world = async (scene: Scene = {}) => {
         position: 1,
       }),
     ];
+    later.set(project.id, repositoriesLeft.slice(1));
+    const worktree = api.world.worktrees.get(privateAlice.worktree);
+    if (scene.spread === true && worktree !== undefined) {
+      const setId = WorktreeSetId.make(worktree.id);
+      for (const [id, repositoryId] of [
+        [SPREAD, ProjectRepositoryId.make("repository-second")],
+        [SPREAD_ROOT, null],
+      ] as const) {
+        put(api.world.worktrees, id, new Worktree({ ...worktree, id, directory: id }));
+        places.set(id, { setId, repositoryId });
+      }
+      places.set(worktree.id, { setId, repositoryId: first.id });
+    }
   }
   return api;
 };
@@ -249,6 +287,36 @@ describe("DELETE /worktrees/:id", () => {
     expect(await bodyOf(response)).toEqual({ removed: true, leftover: null });
     expect(removedWorktrees).toEqual(["private-alice"]);
     expect(instance.world.worktrees.has(privateAlice.worktree)).toBe(false);
+  });
+
+  it("removes every repository's checkout, and names each one's own unlanded work", async () => {
+    const spread = {
+      second: "web",
+      spread: true,
+      changed: new Map([[SPREAD, [file("src/page.ts", 4, 1)]]]),
+    };
+    const instance = await world(spread);
+    const path = `/api/worktrees/${privateAlice.worktree}`;
+    const refused = await instance.request("alice", "DELETE", path);
+    expect(refused.status).toBe(409);
+    expect(await bodyOf(refused)).toMatchObject({
+      message: expect.stringMatching(/^web: This worktree holds a change that was never landed/),
+      forceWouldLift: true,
+      blockers: [
+        {
+          _tag: "Unlanded",
+          worktreeName: "private-alice (web)",
+          repository: "web",
+          standing: { _tag: "never-landed", files: [file("src/page.ts", 4, 1)] },
+        },
+      ],
+    });
+    expect(instance.world.worktrees.has(SPREAD)).toBe(true);
+    const forced = await instance.request("alice", "DELETE", `${path}?force=true`);
+    expect(forced.status).toBe(200);
+    expect(
+      [privateAlice.worktree, SPREAD].filter((id) => instance.world.worktrees.has(id)),
+    ).toEqual([]);
   });
 
   it("refuses while a session is live, with or without force, and stops nothing", async () => {
@@ -1074,6 +1142,31 @@ describe("DELETE /projects/:id/repositories/:repositoryId", () => {
     expect(removedWorktrees).toEqual(["private-alice"]);
     expect(instance.world.worktrees.has(privateAlice.worktree)).toBe(false);
     expect(repositoriesLeft.map(({ name }) => name)).toEqual(["web"]);
+  });
+
+  it("leaves a worktree of several repositories its other checkouts and its sessions", async () => {
+    const instance = await world({
+      second: "web",
+      spread: true,
+      changed: new Map([[privateAlice.worktree, [file("src/a.ts", 10, 2)]]]),
+    });
+    // The first repository's unlanded work is no reason to keep the second.
+    const second = await instance.request("alice", "DELETE", url("repository-second"));
+    expect(await bodyOf(second)).toMatchObject({ removed: true, name: "web", dropped: [] });
+    expect(instance.world.worktrees.has(SPREAD)).toBe(false);
+    expect(instance.world.worktrees.has(privateAlice.worktree)).toBe(true);
+    expect(instance.world.sessions.get(privateAlice.session)?.worktreeId).toBe(
+      privateAlice.worktree,
+    );
+  });
+
+  it("hands the sessions to the next checkout when the first repository goes", async () => {
+    const instance = await world({ second: "web", spread: true });
+    const response = await instance.request("alice", "DELETE", url(first));
+    expect(response.status).toBe(200);
+    expect(instance.world.worktrees.has(privateAlice.worktree)).toBe(false);
+    expect(instance.world.worktrees.has(SPREAD)).toBe(true);
+    expect(instance.world.sessions.get(privateAlice.session)?.worktreeId).toBe(SPREAD);
   });
 
   it("keeps a project's only repository", async () => {

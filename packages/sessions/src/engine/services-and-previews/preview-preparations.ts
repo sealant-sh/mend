@@ -264,12 +264,11 @@ export class PreviewPreparations extends Context.Service<
     const services = yield* ServicesRepo;
     const previews = yield* PreviewsRepo;
     const previewControls = yield* PreviewControlsRepo;
-    const projectRecipes = yield* ProjectServiceRecipesRepo;
     const { capture } = yield* SessionPrincipals;
     const { retirementRefusalFor } = yield* ExecutorLayouts;
     const { setupRunner } = yield* ExecutorWiring;
     const { withServiceLifecycle } = yield* ServiceLifecycles;
-    const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
+    const { workspaceForSupportingProcess, projectRecipesFor } = yield* WorkspaceFiles;
     const { declarationsOf, mendTomlOf, recipePlanFrom, worktreeCopyOf } = yield* ServiceRecipes;
     const { liveServiceNamed } = yield* ServiceRecords;
     const { runServiceRecipe, beginRecipePlan } = yield* ServicePlanRuns;
@@ -481,7 +480,7 @@ export class PreviewPreparations extends Context.Service<
       if (seen._tag === "Running" && changedService === null) {
         const declared = resolveDeclarations(
           read.file,
-          yield* projectRecipes.listForProject(session.projectId),
+          yield* projectRecipesFor(session.projectId, session.worktreeId, read.file),
         );
         const note: PreviewPreparationNote | null =
           declared.setup !== null && (yield* runningSetupInputsChanged(session, declared.setup))

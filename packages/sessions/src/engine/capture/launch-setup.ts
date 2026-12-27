@@ -19,6 +19,7 @@ import {
   launchLogInstalled,
   launchLogInstalling,
   launchLogInstallUnfinished,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -52,6 +53,7 @@ import {
 import { EXECUTOR_SOCKET_CHANNEL_URL } from "../../executor-sockets.ts";
 import { narrowsToOwnLogin } from "../../harness-layout-steps.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
+import { type PlacedCheckout, placedCheckouts } from "../../placed-checkouts.ts";
 import type { ResourceRuntime } from "../../resources/runtime.ts";
 import { SessionRepository } from "../../session-repository.ts";
 import type { SessionRepositoryError } from "../../session-repository.ts";
@@ -120,7 +122,6 @@ export class CaptureLaunchSetup extends Context.Service<
   > = Effect.gen(function* () {
     const sealantProcesses = yield* SealantProcesses;
     const channelTokens = yield* SessionChannelTokensRepo;
-    const projectRepositories = yield* ProjectRepositories;
     const deployment = yield* DeploymentConfig;
     const sessions = yield* SessionsRepo;
     const hotWorkspaces = yield* HotWorkspacesRepo;
@@ -201,7 +202,8 @@ export class CaptureLaunchSetup extends Context.Service<
           source: {
             kind: "capture",
             endpoint: endpoint.url,
-            worktreeId: session.value.worktreeId,
+            // The folder around the repositories, in a worktree of several: what its plan names.
+            worktreeId: sessionRootOf(session.value),
             token,
             harnessHome: HARNESS_HOME_MOUNT_PATH,
             ...captureTransport(overSocket),
@@ -237,6 +239,115 @@ export class CaptureLaunchSetup extends Context.Service<
         : capture.chains
             .headOf(worktreeId)
             .pipe(Effect.map((chain) => (chain !== null && chain.headN >= 1 ? chain.headN : null)));
+
+    /** The dependency tree of one repository of the worktree, in its own directory. */
+    const installInCheckout = Effect.fnUntraced(function* (
+      session: Session,
+      workspace: WorkspaceRef,
+      platform: string,
+      checkout: PlacedCheckout,
+      user: ProcessUser | undefined,
+    ) {
+      if (capture === null) return null;
+      const head = (yield* capture.chains.headOf(checkout.worktree.id))?.head ?? null;
+      const read =
+        head === null
+          ? null
+          : yield* capture.blobs.get(head.manifestKey).pipe(
+              Effect.flatMap((bytes) => decodeManifest(head.manifestKey, bytes)),
+              Effect.map((manifest) => manifest.sections),
+              Effect.result,
+            );
+      if (head !== null && read !== null && Result.isFailure(read)) {
+        yield* Effect.logWarning(
+          "session engine: dependency install skipped · manifest unavailable",
+        ).pipe(
+          Effect.annotateLogs({
+            sessionId: session.id,
+            platform,
+            captureN: head.n,
+            error: String(read.failure),
+          }),
+        );
+        return dependencyInstallSkippedWords(head.n, checkout.name);
+      }
+      const sections = read === null || Result.isFailure(read) ? null : read.success;
+      // What `plan.get` answered this executor: the head's tree for its platform, the head's
+      // `bulk` or one its `other_bulk` carries (sealantd PR #101), else nothing to restore.
+      const bulk = sections === null ? "pending" : bulkSectionFor(sections, platform);
+      if (bulk !== "pending") {
+        yield* Effect.logInfo("session engine: dependency tree observed for this platform").pipe(
+          Effect.annotateLogs({ sessionId: session.id, platform, captureN: head?.n ?? null }),
+        );
+        return null;
+      }
+      const { repository, worktree, name } = checkout;
+      const command =
+        repository.installCommand ??
+        detectInstallCommand(
+          (yield* git(["ls-tree", "--name-only", worktree.baseSha], repository.storePath))
+            .split("\n")
+            .filter((entry) => entry !== ""),
+        );
+      if (command === null) {
+        yield* Effect.logInfo(
+          "session engine: dependency install skipped · no install command",
+        ).pipe(Effect.annotateLogs({ sessionId: session.id, platform }));
+        return null;
+      }
+      // The server's npm mirror (`mend server setup`): the install goes through it when the
+      // project and the person set no registry of their own. Unset or unreadable: no mirror.
+      const npmMirror =
+        worktree.sessionRuntime === "boat"
+          ? null
+          : parseNpmMirrorUrl(
+              yield* Config.String("MEND_NPM_MIRROR_URL").pipe(
+                Config.withDefault(""),
+                Effect.orElseSucceed(() => ""),
+              ),
+            );
+      yield* Effect.logInfo("session engine: dependency install · running").pipe(
+        Effect.annotateLogs({
+          sessionId: session.id,
+          platform,
+          capturedFor: sections === null ? [] : [...bulkSectionsByPlatform(sections).keys()],
+          command,
+        }),
+      );
+      // Said on the session line while it runs: on a cold machine it can take minutes.
+      yield* sayLaunchPhase(session.id, LAUNCH_INSTALLING, launchLogInstalling(command, name));
+      // The install gets the worktree's resources, as every process in it does: a postinstall
+      // that migrates finds its database.
+      const installEnv = yield* resourceEnvOf(session, workspace, null, false);
+      // Counted from each exec's output and dropped: the lines carry the count, never the
+      // text. A shortened install that failed on fetch retries runs once more with pnpm's
+      // defaults, and says so on its own line.
+      const outcome = yield* runInstallCommand(
+        command,
+        (script) =>
+          sealantProcesses.exec(workspace.id, withEnvArgv(installEnv, ["sh", "-lc", script]), {
+            cwd: checkout.path,
+            ...(user === undefined ? {} : { user }),
+          }),
+        npmMirror,
+      ).pipe(
+        Effect.annotateLogs({ sessionId: session.id, platform, command }),
+        Effect.tapError(() => noteLaunchLog(session.id, launchLogInstallUnfinished(name))),
+      );
+      yield* noteLaunchLog(session.id, launchLogInstalled(outcome.exitCode, name));
+      yield* Effect.logInfo(dependencyInstallDoneLine(outcome.exitCode, outcome.fetchRetries)).pipe(
+        Effect.annotateLogs({
+          sessionId: session.id,
+          platform,
+          command,
+          fetchRetries: outcome.fetchRetries,
+          retriedWithDefaults: outcome.retriedWithDefaults,
+          npmMirror: outcome.npmMirror,
+          stderr: outcome.exitCode === 0 ? "" : outcome.stderr.slice(-400),
+        }),
+      );
+      return null;
+    });
 
     /**
      * Dependency trees (ADR-0002 amended 2026-09-13, decisions 2 and 9): the head the executor
@@ -285,107 +396,14 @@ export class CaptureLaunchSetup extends Context.Service<
           ).pipe(Effect.annotateLogs({ sessionId: session.id, probe: probe.stdout.slice(0, 80) }));
           return null;
         }
-        const head = (yield* capture.chains.headOf(session.worktreeId))?.head ?? null;
-        const read =
-          head === null
-            ? null
-            : yield* capture.blobs.get(head.manifestKey).pipe(
-                Effect.flatMap((bytes) => decodeManifest(head.manifestKey, bytes)),
-                Effect.map((manifest) => manifest.sections),
-                Effect.result,
-              );
-        if (head !== null && read !== null && Result.isFailure(read)) {
-          yield* Effect.logWarning(
-            "session engine: dependency install skipped · manifest unavailable",
-          ).pipe(
-            Effect.annotateLogs({
-              sessionId: session.id,
-              platform,
-              captureN: head.n,
-              error: String(read.failure),
-            }),
-          );
-          return dependencyInstallSkippedWords(head.n);
-        }
-        const sections = read === null || Result.isFailure(read) ? null : read.success;
-        // What `plan.get` answered this executor: the head's tree for its platform, the head's
-        // `bulk` or one its `other_bulk` carries (sealantd PR #101), else nothing to restore.
-        const bulk = sections === null ? "pending" : bulkSectionFor(sections, platform);
-        if (bulk !== "pending") {
-          yield* Effect.logInfo("session engine: dependency tree observed for this platform").pipe(
-            Effect.annotateLogs({ sessionId: session.id, platform, captureN: head?.n ?? null }),
-          );
-          return null;
-        }
-        const repository = yield* projectRepositories.ofProject(project);
-        const command =
-          repository.installCommand ??
-          detectInstallCommand(
-            (yield* git(["ls-tree", "--name-only", session.baseSha], repository.storePath))
-              .split("\n")
-              .filter((name) => name !== ""),
-          );
-        if (command === null) {
-          yield* Effect.logInfo(
-            "session engine: dependency install skipped · no install command",
-          ).pipe(Effect.annotateLogs({ sessionId: session.id, platform }));
-          return null;
-        }
-        // The server's npm mirror (`mend server setup`): the install goes through it when the
-        // project and the person set no registry of their own. Unset or unreadable: no mirror.
-        const npmMirror =
-          (yield* worktreesRepo.byId(session.worktreeId).pipe(Effect.orDie)).sessionRuntime ===
-          "boat"
-            ? null
-            : parseNpmMirrorUrl(
-                yield* Config.String("MEND_NPM_MIRROR_URL").pipe(
-                  Config.withDefault(""),
-                  Effect.orElseSucceed(() => ""),
-                ),
-              );
-        yield* Effect.logInfo("session engine: dependency install · running").pipe(
-          Effect.annotateLogs({
-            sessionId: session.id,
-            platform,
-            capturedFor: sections === null ? [] : [...bulkSectionsByPlatform(sections).keys()],
-            command,
-          }),
+        // One after another: they share the machine and the package manager's store, and the
+        // session line says one command at a time.
+        const skipped = yield* Effect.forEach(
+          yield* placedCheckouts(worktreesRepo, session.worktreeId),
+          (checkout) => installInCheckout(session, workspace, platform, checkout, user),
         );
-        // Said on the session line while it runs: on a cold machine it can take minutes.
-        yield* sayLaunchPhase(session.id, LAUNCH_INSTALLING, launchLogInstalling(command));
-        // The install gets the worktree's resources, as every process in it does: a postinstall
-        // that migrates finds its database.
-        const installEnv = yield* resourceEnvOf(session, workspace, null, false);
-        // Counted from each exec's output and dropped: the lines carry the count, never the
-        // text. A shortened install that failed on fetch retries runs once more with pnpm's
-        // defaults, and says so on its own line.
-        const outcome = yield* runInstallCommand(
-          command,
-          (script) =>
-            sealantProcesses.exec(workspace.id, withEnvArgv(installEnv, ["sh", "-lc", script]), {
-              cwd: "/workspace/repo",
-              ...(user === undefined ? {} : { user }),
-            }),
-          npmMirror,
-        ).pipe(
-          Effect.annotateLogs({ sessionId: session.id, platform, command }),
-          Effect.tapError(() => noteLaunchLog(session.id, launchLogInstallUnfinished())),
-        );
-        yield* noteLaunchLog(session.id, launchLogInstalled(outcome.exitCode));
-        yield* Effect.logInfo(
-          dependencyInstallDoneLine(outcome.exitCode, outcome.fetchRetries),
-        ).pipe(
-          Effect.annotateLogs({
-            sessionId: session.id,
-            platform,
-            command,
-            fetchRetries: outcome.fetchRetries,
-            retriedWithDefaults: outcome.retriedWithDefaults,
-            npmMirror: outcome.npmMirror,
-            stderr: outcome.exitCode === 0 ? "" : outcome.stderr.slice(-400),
-          }),
-        );
-        return null;
+        const words = skipped.filter((line) => line !== null);
+        return words.length === 0 ? null : words.join(" · ");
       },
     );
 

@@ -36,6 +36,8 @@ function PromptInput({
   noticeAction,
   harness,
   model,
+  twoRows = false,
+  note,
   usage,
   value,
   defaultValue = "",
@@ -62,6 +64,10 @@ function PromptInput({
   noticeAction?: React.ReactNode;
   harness?: string;
   model?: React.ReactNode;
+  /** `model` has more picks than one row takes: a `PromptInputBreak` among them starts the second. */
+  twoRows?: boolean;
+  /** What sending will do, when the picks below need saying in words: between them and the text. */
+  note?: React.ReactNode;
   usage?: string;
   value?: string;
   defaultValue?: string;
@@ -165,9 +171,20 @@ function PromptInput({
             }}
             className="block field-sizing-content max-h-60 min-h-11 w-full resize-none bg-transparent pt-3.5 pr-4 pb-1 pl-4.5 text-prose leading-normal outline-none placeholder:text-faint"
           />
+          {note === undefined ? null : (
+            <div
+              data-slot="prompt-input-note"
+              className="mt-2 border-t border-border px-4.5 pt-2.5 text-meta leading-normal text-muted-foreground"
+            >
+              {note}
+            </div>
+          )}
           <div
             data-slot="prompt-input-bar"
-            className="flex items-center gap-0.5 px-2.5 pt-2 pb-2.5 group-data-[size=touch]/prompt:gap-0 group-data-[size=touch]/prompt:px-1 group-data-[size=touch]/prompt:pt-0.5 group-data-[size=touch]/prompt:pb-1 group-data-[state=running]/prompt:gap-1.5"
+            className={cn(
+              "flex items-center gap-0.5 px-2.5 pt-2 pb-2.5 group-data-[size=touch]/prompt:gap-0 group-data-[size=touch]/prompt:px-1 group-data-[size=touch]/prompt:pt-0.5 group-data-[size=touch]/prompt:pb-1 group-data-[state=running]/prompt:gap-1.5",
+              twoRows && "flex-wrap",
+            )}
           >
             {onAttach === undefined ? null : (
               <Button
@@ -282,6 +299,13 @@ function PromptInputModel({
   );
 }
 
+/** Starts the second row of a prompt's picks (`twoRows`). */
+function PromptInputBreak() {
+  return (
+    <span aria-hidden="true" data-slot="prompt-input-break" className="h-1 shrink-0 basis-full" />
+  );
+}
+
 /**
  * The one floating card at the bottom of a conversation when the agent has asked a question or
  * wants approval: the Question or Approval, a hairline, then the Prompt input, which drops its own
@@ -301,4 +325,4 @@ function ComposerCard({ className, ...props }: React.ComponentProps<"div">) {
   );
 }
 
-export { ComposerCard, PromptInput, PromptInputModel, type PromptInputState };
+export { ComposerCard, PromptInput, PromptInputBreak, PromptInputModel, type PromptInputState };

@@ -11,6 +11,7 @@ import {
   readerFormatOf,
 } from "./manifest-format.ts";
 import { refuseOtherLaunch } from "./plan-get.ts";
+import { requireRepositoriesRead, withRepositories } from "./plan-repositories.ts";
 import { LEASE_EXPIRES_IN_SECS, PRESIGN_TTL_SECONDS } from "./policy.ts";
 import type { StandbyScope } from "./scopes.ts";
 import type { ChannelDeps } from "./session-context.ts";
@@ -30,6 +31,8 @@ const notClaimed = <A>(): Effect.Effect<A, CaptureRouteError> =>
     }),
   );
 
+type StandbyPlanner = StandbyScope["plan"];
+
 /** The routes a standby executor is served (`StandbyScope`). */
 export const makeStandbyApi = (channel: ChannelDeps, scope: StandbyScope): SessionCaptureApi => {
   const {
@@ -37,23 +40,16 @@ export const makeStandbyApi = (channel: ChannelDeps, scope: StandbyScope): Sessi
     policy,
     state: { noteUploadAnswers },
   } = channel;
-  const planGet = Effect.fnUntraced(function* (input: PlanGetRequest) {
-    if (
-      input.worktree_id !== undefined &&
-      input.worktree_id !== null &&
-      input.worktree_id !== scope.alias
-    ) {
-      return yield* new CaptureRouteError({
-        status: 409,
-        reason: "wrong-worktree",
-        message: "this standby token is scoped to its placeholder worktree",
-      });
-    }
-    yield* refuseOtherLaunch(input, scope.launchId ?? scope.executorId);
-    yield* noteUploadAnswers(scope.launchId ?? scope.executorId, input);
-    const plan = yield* scope
-      .plan(input.platform)
-      .pipe(Effect.catch(() => storeError("preparing the standby plan")({ _tag: "plan" })));
+  const launch = scope.launchId ?? scope.executorId;
+  /** One root of the standby, planned under its placeholder. */
+  const planRoot = Effect.fnUntraced(function* (
+    alias: string,
+    prepare: StandbyPlanner,
+    input: PlanGetRequest,
+  ) {
+    const plan = yield* prepare(input.platform).pipe(
+      Effect.catch(() => storeError("preparing the standby plan")({ _tag: "plan" })),
+    );
     const reads = readerFormatOf(input);
     const holds = planFormatOf(plan.manifest);
     if (holds > reads) return yield* formatRefusal(reads, holds);
@@ -73,7 +69,7 @@ export const makeStandbyApi = (channel: ChannelDeps, scope: StandbyScope): Sessi
         .pipe(Effect.catch(storeError("presigning a GET", key)));
     }
     return {
-      worktree_id: scope.alias,
+      worktree_id: alias,
       epoch: scope.epoch,
       head: {
         n: 0,
@@ -84,8 +80,31 @@ export const makeStandbyApi = (channel: ChannelDeps, scope: StandbyScope): Sessi
       get_urls: urls,
       manifest_format: answeredFormat(policy.manifestFormat, reads),
       manifest_features: MANIFEST_FEATURES,
-      executor: scope.launchId ?? scope.executorId,
+      executor: launch,
     } satisfies PlanGetResponse;
+  });
+  const planGet = Effect.fnUntraced(function* (input: PlanGetRequest) {
+    if (
+      input.worktree_id !== undefined &&
+      input.worktree_id !== null &&
+      input.worktree_id !== scope.alias
+    ) {
+      return yield* new CaptureRouteError({
+        status: 409,
+        reason: "wrong-worktree",
+        message: "this standby token is scoped to its placeholder worktree",
+      });
+    }
+    yield* refuseOtherLaunch(input, launch);
+    yield* noteUploadAnswers(launch, input);
+    const { checkouts } = scope;
+    if (checkouts === undefined) return yield* planRoot(scope.alias, scope.plan, input);
+    yield* requireRepositoriesRead(input);
+    return yield* withRepositories(
+      yield* planRoot(scope.alias, scope.plan, input),
+      checkouts,
+      (checkout) => planRoot(checkout.alias, checkout.plan, input),
+    );
   });
   return {
     planGet,

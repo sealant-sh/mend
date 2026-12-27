@@ -30,7 +30,8 @@ export const resourceDependenciesOf = (
 export const parseServiceDependency = (
   entry: unknown,
 ): { readonly dependency: ServiceDependency } | { readonly issue: string } => {
-  const namePattern = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+  // `api/db` is another repository's, in a project with several (docs/adr/0032).
+  const namePattern = /^(?:[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,63}$/;
   if (typeof entry === "string") {
     if (namePattern.test(entry)) return { dependency: entry };
     if (entry.startsWith("@") && /^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$/.test(entry.slice(1)))

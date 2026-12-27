@@ -1,12 +1,14 @@
 import { WorktreesRepo, type SessionCaptureDrainsRepo, type SessionListsRepo } from "@mend/db";
 import type { ProjectId, WorktreeId } from "@mend/domain";
 import type { ResourceDefinition } from "@mend/domain/workbench";
+import { WORKSPACE_REPO } from "@mend/domain/workbench";
 import { asSealantUser, type SealantPlatformServices, SealantProcesses } from "@mend/sealant";
 import type { FileRead } from "@mend/store";
 import { Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 import { parse as parseToml } from "smol-toml";
 
+import { placedCheckouts } from "../placed-checkouts.ts";
 import { MEND_TOML, LEGACY_MEND_TOML, selectMendToml, tomlDiagnostic } from "../recipes.ts";
 import { readResourceTables, type ResourceTables } from "../resource-tables.ts";
 import { SessionRepository } from "../session-repository.ts";
@@ -129,13 +131,15 @@ const make: Effect.Effect<
       const mount = yield* repository.worktreeMount(projectId, worktree.directory);
       const live = mount === undefined ? yield* liveWorkspace(worktreeId) : null;
       if (live === null) return yield* readWorktreeTables(reads, projectId, worktreeId);
+      // The worktree's own repository, in its own directory when it is one of several.
+      const checkout = (yield* placedCheckouts(worktrees, worktreeId))[0]?.path ?? WORKSPACE_REPO;
       const read = yield* sealantProcesses
         .exec(live.workspace.id, [
           "sh",
           "-c",
           WORKSPACE_RESOURCE_TABLE_SCRIPT,
           "sh",
-          "/workspace/repo",
+          checkout,
           "observe",
           String(MEND_TOML_MAX_BYTES + 1),
         ])

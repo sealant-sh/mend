@@ -271,10 +271,10 @@ export const LandingGitCapturedLayer: Layer.Layer<
             ]);
           }
           const name = landedRefOf(scope.worktree.id);
-          const existing = yield* refs.get(scope.project.id, name);
+          const existing = yield* refs.get(scope.repository.id, name);
           if (existing?.sha !== landed.head) {
             yield* refs
-              .set(scope.project.id, name, landed.head, existing?.version ?? null)
+              .set(scope.repository.id, name, landed.head, existing?.version ?? null)
               .pipe(
                 Effect.mapError(() =>
                   stepError("commit", `${name} moved while landing · another landing ran at once`),

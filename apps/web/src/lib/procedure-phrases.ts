@@ -326,7 +326,6 @@ export const PROCEDURE_PHRASES: Readonly<Record<string, string>> = {
   "projects.setHotSessions": "set hot sessions",
   "projects.setInstallCommand": "set install command",
   "projects.setInstallEnabled": "switch dependency install",
-  "projects.installDetection": "detect install command",
   "projects.hotSessionsStatus": "load hot sessions status",
   "projects.branches": "list project branches",
   "projects.refresh": "refresh project",

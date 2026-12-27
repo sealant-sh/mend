@@ -77,7 +77,7 @@ import {
 } from "@mend/db";
 import type { SessionNotFoundError } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
-import { type Session } from "@mend/domain/workbench";
+import { type Session, sessionRootOf } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import { asSealantUser, forkSealantBackground } from "@mend/sealant";
@@ -248,7 +248,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
       ).pipe(Effect.annotateLogs({ sessionId: holder.id, workspaceId, manual: plan.manual }));
       const deadline = clock.currentTimeMillisUnsafe() + 60_000;
       while (clock.currentTimeMillisUnsafe() < deadline) {
-        const lease = yield* capture.chains.leaseOf(holder.worktreeId);
+        const lease = yield* capture.chains.leaseOf(sessionRootOf(holder));
         if (lease === null || !lease.live) break;
         yield* Effect.sleep(Duration.seconds(2));
       }
@@ -510,7 +510,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
       for (const session of yield* sessionLists.listUnsettled()) {
         const workspaceId = session.sealantWorkspaceId;
         if (workspaceId === null || !ACTIVE_STATUSES.has(session.status)) continue;
-        const lease = yield* capture.chains.leaseOf(session.worktreeId);
+        const lease = yield* capture.chains.leaseOf(sessionRootOf(session));
         if (lease === null || !lease.live || lease.executorId !== session.id) continue;
         live.add(workspaceId);
         if (atBoot) continue;

@@ -143,8 +143,16 @@ export type SessionPurpose = typeof SessionPurpose.Type;
 export class Session extends Schema.Class<Session>("Session")({
   id: SessionId,
   projectId: ProjectId,
-  /** The container this conversation runs in. */
+  /** The container this conversation runs in: its first repository's checkout. */
   worktreeId: WorktreeId,
+  /**
+   * The worktree's root, when it holds several repositories (docs/adr/0032): the chain and the
+   * lease of the folder the session runs in (`sessionRootOf`). Null when `worktreeId` is that.
+   */
+  rootWorktreeId: Schema.NullOr(WorktreeId).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+    Schema.withConstructorDefault(Effect.succeed(null)),
+  ),
   /** The adapter that launched it: `codex` · `claude` · `opencode` · `custom`. */
   harness: Schema.String,
   purpose: Schema.NullOr(SessionPurpose).pipe(
@@ -476,3 +484,12 @@ export class Session extends Schema.Class<Session>("Session")({
   createdAt: Timestamp,
   updatedAt: Timestamp,
 }) {}
+
+/**
+ * The worktree whose lease says which executor holds the session's workspace, and whose captures
+ * carry the folder it runs in and its harness home. A repository's own changes and checkpoints are
+ * on its checkout (`worktreeId`).
+ */
+export const sessionRootOf = (
+  session: Pick<Session, "worktreeId" | "rootWorktreeId">,
+): WorktreeId => session.rootWorktreeId ?? session.worktreeId;

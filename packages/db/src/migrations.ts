@@ -12,6 +12,7 @@ import { mcpAppsMigration } from "./mcp-apps-migration.ts";
 import { projectRepositoriesMigration } from "./project-repositories-migration.ts";
 import { armScreenMigration, screenOnMigration } from "./screen-on-migration.ts";
 import { workspaceImageOwnMigration } from "./workspace-image-own-migration.ts";
+import { worktreeSetRootsMigration } from "./worktree-set-roots-migration.ts";
 
 /**
  * The core tables from docs/archive/ARCHITECTURE.md §3. pg-boss owns its own `pgboss`
@@ -6354,4 +6355,5 @@ export const migrations = {
         FOR EACH ROW EXECUTE FUNCTION project_retention_admit_content()`;
     }
   }),
+  "0261_worktree_set_roots": worktreeSetRootsMigration,
 };

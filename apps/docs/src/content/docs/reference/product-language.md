@@ -38,8 +38,9 @@ session with `mend repo add` is **a project added to a session**, never "a repos
 session": its change, settings and people stay in its own project. A **reference** is a pinned,
 read-only clone of something the agent only reads.
 
-Sessions work in a project's first repository for now. Do not write that a session checks out every
-repository of its project until it does.
+A worktree has a **checkout** of every repository of its project. Do not call one checkout "a
+worktree": people see one worktree, with one name, whatever number of repositories is in it. A
+Service of a project of several repositories is named `<repository>/<service>`.
 
 Do not call a process a session. A session can contain several agent processes over time plus
 supporting shells and Services.

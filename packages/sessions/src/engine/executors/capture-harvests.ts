@@ -16,6 +16,7 @@ import type {
   SessionExecutorEvidenceRepo,
   SessionExecutorsRepo,
   SessionCaptureDrainsRepo,
+  WorktreesRepo,
 } from "@mend/db";
 import {
   SessionLaunchRecordsRepo,
@@ -540,6 +541,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
   static readonly layer: Layer.Layer<
     CaptureHarvests,
     never,
+    | WorktreesRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

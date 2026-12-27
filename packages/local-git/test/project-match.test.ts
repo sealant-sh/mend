@@ -70,6 +70,44 @@ describe("matchProjectByCwd", () => {
   });
 });
 
+describe("a project of several repositories", () => {
+  const web = {
+    id: "shop-web",
+    originUrl: "git@gitlab.com:acme/web.git",
+    defaultBranch: "trunk",
+  };
+  const shop = {
+    name: "shop",
+    originUrl: "https://github.com/acme/api",
+    defaultBranch: "main",
+    laterRepositories: [web],
+  };
+  const checkout = { top: "/home/a/web", originUrl: "https://gitlab.com/acme/web" };
+  const facts = { cwd: checkout.top, repoRoot: checkout.top, originUrl: checkout.originUrl };
+
+  it("is found from a checkout of any of them, unless another project starts with it", () => {
+    expect(matchProjectByCwd([shop], facts)).toBe(shop);
+    const own = { name: "web", originUrl: checkout.originUrl, defaultBranch: "main" };
+    expect(matchProjectByCwd([shop, own], facts)).toBe(own);
+  });
+
+  it("takes a handoff as the repository the checkout is of", () => {
+    const seen = { originUrl: web.originUrl, defaultBranch: "trunk", repositoryId: "shop-web" };
+    expect(checkoutProjectOf([shop], null, checkout)).toMatchObject({
+      kind: "project",
+      project: { name: "shop", ...seen },
+    });
+    const own = { name: "web", originUrl: checkout.originUrl, defaultBranch: "main" };
+    expect(checkoutProjectOf([own, shop], "shop", checkout)).toMatchObject({
+      kind: "project",
+      project: { name: "shop", ...seen },
+    });
+    expect(
+      checkoutProjectOf([shop], "shop", { top: "/home/a/x", originUrl: "https://github.com/a/x" }),
+    ).toMatchObject({ kind: "refused", words: expect.stringContaining("shop's is https") });
+  });
+});
+
 describe("checkoutProjectOf", () => {
   const projects = [
     { name: "mend", originUrl: "https://github.com/sealant-sh/mend" },

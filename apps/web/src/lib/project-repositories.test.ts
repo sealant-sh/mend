@@ -37,13 +37,13 @@ describe("changeOf", () => {
 });
 
 describe("removalWords", () => {
-  it("counts what goes and names where sessions work next, only for the first repository", () => {
+  it("counts what goes and names where sessions work next", () => {
     expect(removalWords(api, [api, web])).toBe(
-      "Mend deletes its copy of github.com/northwind/checkout-api. This also deletes 2 worktrees and their 5 sessions, history included. New sessions will work in web. The repository on the Git host doesn't change. You can't undo this.",
+      "Mend deletes its copy of github.com/northwind/checkout-api. This also deletes its checkout in 2 worktrees, and 5 sessions with no other checkout, history included. From then on, sessions work in web. The repository on the Git host doesn't change. You can't undo this.",
     );
     const unused = { ...api, worktrees: 0, sessions: 0 };
     expect(removalWords(unused, [web, unused])).toBe(
-      "Mend deletes its copy of github.com/northwind/checkout-api. The repository on the Git host doesn't change. You can't undo this.",
+      "Mend deletes its copy of github.com/northwind/checkout-api. From then on, sessions work in web. The repository on the Git host doesn't change. You can't undo this.",
     );
   });
 });

@@ -1,3 +1,4 @@
+import type { WorktreesRepo } from "@mend/db";
 import {
   type ProjectNotFoundError,
   SessionListsRepo,
@@ -508,6 +509,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
   static readonly layer: Layer.Layer<
     SessionLiveness,
     never,
+    | WorktreesRepo
     | SealantPlatformServices
     | CaptureDrainPolicy
     | UserGitAuthorRepo

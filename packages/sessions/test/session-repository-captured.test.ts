@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { CaptureChainsRepo, StoreRefsRepo } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing";
 import {
   AgentTurnId,
   CheckpointId,
@@ -22,10 +23,11 @@ import {
   BlobStore,
   WORKTREE_TREE_REF,
   captureIdOf,
+  captureKeys,
   decodeManifest,
   materialize,
 } from "@mend/store";
-import { buildManifest, uploadObjects } from "@mend/store/testing";
+import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { Effect, Exit, Fiber, Layer, Schema, Scope } from "effect";
 import type * as Context from "effect/Context";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -84,13 +86,13 @@ describe("SessionRepositoryCapturedLayer", () => {
         const id = newWorktreeId();
         const identity = { id, directory: `local-${id}`, branch: world.project.defaultBranch };
         const first = yield* repo.createWorktree(
-          world.project.id,
+          repositoryOf(world.project),
           identity,
           { kind: "local", worktreeId: id },
           null,
         );
         expect(first.branch).toBe("main");
-        const initial = yield* refs.get(world.project.id, "refs/heads/main");
+        const initial = yield* refs.get(repositoryOf(world.project).id, "refs/heads/main");
         if (initial === null) throw new Error("Local must retain its actual branch");
         const next = Sha.make(
           sh(world.project.storePath, [
@@ -102,17 +104,96 @@ describe("SessionRepositoryCapturedLayer", () => {
             "local commit",
           ]),
         );
-        const updated = yield* refs.set(world.project.id, "refs/heads/main", next, initial.version);
+        const updated = yield* refs.set(
+          repositoryOf(world.project).id,
+          "refs/heads/main",
+          next,
+          initial.version,
+        );
         const retry = yield* repo.createWorktree(
-          world.project.id,
+          repositoryOf(world.project),
           identity,
           { kind: "local", worktreeId: id },
           null,
         );
         expect(retry.baseSha).toBe(next);
-        expect(yield* refs.get(world.project.id, "refs/heads/main")).toEqual(updated);
+        expect(yield* refs.get(repositoryOf(world.project).id, "refs/heads/main")).toEqual(updated);
       }),
     );
+  });
+
+  it("moves a worktree's conversations to the folder around its repositories when it takes a second", async () => {
+    const first = newWorktreeId();
+    const root = newWorktreeId();
+    world.worktrees.set(first, worktreeRowFor(world, first, `mend/wt/${first}`));
+    world.worktrees.set(root, worktreeRowFor(world, root, `mend/wt/${first}`));
+    const materialized = path.join(world.scratch, `root-${root}`);
+    const manifest = await run(
+      Effect.gen(function* () {
+        const repo = yield* SessionRepository;
+        const chains = yield* CaptureChainsRepo;
+        const { attachRoot } = repo;
+        if (attachRoot === undefined) throw new Error("the captured store lays out no root");
+        yield* repo.createWorktree(
+          repositoryOf(world.project),
+          { id: first, directory: first, branch: `mend/wt/${first}` },
+          { kind: "base", base: null },
+          null,
+        );
+        yield* repo.attachWorktree!(world.project.id, first);
+        // An agent worked there: its conversation is in the harness home, beside the checkout's.
+        const { epoch } = yield* chains.claim(first, "executor");
+        const zero = yield* chains.headOf(first);
+        const tree = path.join(world.scratch, `home-${first}`);
+        fs.mkdirSync(path.join(tree, "harness", ".codex", "sessions"), { recursive: true });
+        fs.writeFileSync(path.join(tree, "harness", ".codex", "sessions", "a.jsonl"), "said\n");
+        fs.writeFileSync(path.join(tree, "untracked.txt"), "the checkout's own\n");
+        const snapshot = snapshotDirectory(tree, captureKeys(first, epoch), { chunkSize: 64 });
+        const built = buildManifest({
+          worktreeId: first,
+          n: 1,
+          parent: zero?.head?.id ?? null,
+          epoch,
+          kind: "turn",
+          workspace: { root: snapshot.root, packs: snapshot.packs },
+        });
+        yield* uploadObjects(new Map([...snapshot.objects, [built.key, built.bytes]]));
+        yield* chains.register({
+          worktreeId: first,
+          id: built.id,
+          n: 1,
+          parent: zero?.head?.id ?? null,
+          epoch,
+          seq: 1n,
+          kind: "turn",
+          manifestKey: built.key,
+          sections: built.manifest.sections,
+          gitFsck: "unverified",
+        });
+        yield* chains.release(first, epoch);
+
+        yield* attachRoot(root, first);
+        // A launch that died after it asks again, and changes nothing.
+        const once = (yield* chains.headOf(root))?.head?.id;
+        yield* attachRoot(root, first);
+        const head = yield* chains.headOf(root);
+        expect([head?.head?.id, head?.headN]).toEqual([once, 0]);
+        expect((yield* chains.leaseOf(root))?.live).toBe(false);
+        const key = head?.head?.manifestKey ?? "";
+        const decoded = yield* decodeManifest(
+          key,
+          new Uint8Array(fs.readFileSync(path.join(world.blobRoot, key))),
+        );
+        yield* materialize(decoded, "workspace", materialized);
+        return decoded;
+      }),
+    );
+    expect(manifest.sections.git).toMatchObject({ packs: [], refs: {}, head: "" });
+    expect(
+      fs.readFileSync(path.join(materialized, "harness/.codex/sessions/a.jsonl"), "utf8"),
+    ).toBe("said\n");
+    // Only the home moves: the checkout's files stay the checkout's.
+    expect(fs.existsSync(path.join(materialized, "untracked.txt"))).toBe(false);
   });
 
   it("createWorktree resolves the base; attachWorktree registers capture 0 with a materializable harness root and releases the lease", async () => {
@@ -121,7 +202,7 @@ describe("SessionRepositoryCapturedLayer", () => {
       Effect.gen(function* () {
         const repo = yield* SessionRepository;
         return yield* repo.createWorktree(
-          world.project.id,
+          repositoryOf(world.project),
           { id: worktreeId, directory: worktreeId, branch: `mend/wt/${worktreeId}` },
           { kind: "base", base: null },
           null,
@@ -141,7 +222,10 @@ describe("SessionRepositoryCapturedLayer", () => {
         yield* repo.attachWorktree!(world.project.id, worktreeId);
         const chain = yield* captures.headOf(worktreeId);
         const lease = yield* captures.leaseOf(worktreeId);
-        const branch = yield* refs.get(world.project.id, `refs/heads/${created.branch}`);
+        const branch = yield* refs.get(
+          repositoryOf(world.project).id,
+          `refs/heads/${created.branch}`,
+        );
         const mount = yield* repo.worktreeMount(world.project.id, worktreeId);
         return { chain, lease, branch, mount };
       }),
@@ -204,7 +288,7 @@ describe("SessionRepositoryCapturedLayer", () => {
         const repo = yield* SessionRepository;
         return yield* repo
           .createWorktree(
-            world.project.id,
+            repositoryOf(world.project),
             { id: worktreeId, directory: "other", branch: `mend/wt/${worktreeId}` },
             { kind: "base", base: null },
             null,
@@ -222,7 +306,7 @@ describe("SessionRepositoryCapturedLayer", () => {
         const repo = yield* SessionRepository;
         if (repo.prepareStandby === undefined)
           throw new Error("captured repository has no standby");
-        return yield* repo.prepareStandby(world.project.id, alias, 42, null, undefined);
+        return yield* repo.prepareStandby(repositoryOf(world.project), alias, 42, null, undefined);
       }),
     );
     const materialized = path.join(world.scratch, alias);
@@ -244,7 +328,7 @@ describe("SessionRepositoryCapturedLayer", () => {
         Effect.gen(function* () {
           const repo = yield* SessionRepository;
           yield* repo.createWorktree(
-            world.project.id,
+            repositoryOf(world.project),
             { id: worktreeId, directory: worktreeId, branch },
             { kind: "base", base: null },
             null,
@@ -375,7 +459,7 @@ describe("SessionRepositoryCapturedLayer", () => {
             parent: Sha.make(world.baseSha),
           });
           const refs = yield* StoreRefsRepo;
-          const ref = yield* refs.get(world.project.id, snapshot.ref);
+          const ref = yield* refs.get(repositoryOf(world.project).id, snapshot.ref);
           const reads = yield* WorktreeReads;
           // The derived commit is reachable by later reads through the recorded pack + ref.
           const range = yield* reads.diffRange(
@@ -552,7 +636,7 @@ describe("SessionRepositoryCapturedLayer", () => {
         Effect.gen(function* () {
           const repo = yield* SessionRepository;
           const made = yield* repo.createWorktree(
-            world.project.id,
+            repositoryOf(world.project),
             { id: childId, directory: childId, branch: `mend/fork/${childId}` },
             { kind: "fork", boundary },
             null,
@@ -622,9 +706,9 @@ describe("SessionRepositoryCapturedLayer", () => {
         const captures = yield* CaptureChainsRepo;
         yield* repo.attachWorktree!(world.project.id, worktreeId);
         const chain = yield* captures.headOf(worktreeId);
-        const branchRef = yield* refs.get(world.project.id, `refs/heads/${branch}`);
+        const branchRef = yield* refs.get(repositoryOf(world.project).id, `refs/heads/${branch}`);
         const checkpointRef = yield* refs.get(
-          world.project.id,
+          repositoryOf(world.project).id,
           `refs/mend/checkpoints/${worktreeId}/0`,
         );
         return { chain, branchRef, checkpointRef };
@@ -685,7 +769,7 @@ describe("SessionRepositoryCapturedLayer over a SHA-256 project", () => {
       Effect.gen(function* () {
         const repo = yield* SessionRepository;
         yield* repo.createWorktree(
-          world.project.id,
+          repositoryOf(world.project),
           { id: worktreeId, directory: worktreeId, branch },
           { kind: "base", base: null },
           null,
@@ -710,7 +794,13 @@ describe("SessionRepositoryCapturedLayer over a SHA-256 project", () => {
     const standby = await run(
       Effect.gen(function* () {
         const repo = yield* SessionRepository;
-        return yield* repo.prepareStandby!(world.project.id, "standby-sha256", 7, null, undefined);
+        return yield* repo.prepareStandby!(
+          repositoryOf(world.project),
+          "standby-sha256",
+          7,
+          null,
+          undefined,
+        );
       }),
     );
     expect(standby.manifest.sections.git.object_format).toBe("sha256");

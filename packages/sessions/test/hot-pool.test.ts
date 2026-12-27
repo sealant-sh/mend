@@ -39,6 +39,10 @@ const workspaceImage: FamilyWorkspaceImage = {
   screen: false,
 };
 
+/** The repositories a standby is laid out with, a directory each. */
+const API = { id: "project-shop", name: "api" };
+const WEB = { id: "repository-web", name: "web" };
+
 const base: HotFingerprintInputs = {
   workspaceImage,
   applyDotfiles: true,
@@ -181,6 +185,9 @@ describe("hotFingerprint", () => {
       },
       { ...base, workspaceImage: { ...workspaceImage, screen: true } },
       { ...base, references: base.references.slice(1) },
+      { ...base, repositories: [API, WEB] },
+      { ...base, repositories: [API, { ...WEB, name: "site" }] },
+      { ...base, repositories: [API, WEB, { id: "repository-sdk", name: "sdk" }] },
       {
         ...base,
         mounts: [{ name: "notes", hostPath: "/home/u/notes", readOnly: false }],

@@ -5,16 +5,20 @@ import {
   SessionExecutorsRepo,
   HotWorkspacesRepo,
   CaptureRetentionRepo,
+  ProjectRepositories,
+  WorktreesRepo,
 } from "@mend/db";
-import { SessionId, type ProjectId, type WorktreeId } from "@mend/domain";
+import { SessionId, type ProjectId, WorktreeId } from "@mend/domain";
 import {
   type CaptureReading,
   CAPTURE_SEAL_UNRESTORABLE,
   captureSealUnfinishedDetail,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { type CaptureFlushKind } from "@mend/sealant";
 import { DeploymentConfig } from "@mend/store";
+import type { WorkspaceCaptureStatus } from "@sealant/sdk";
 import { Cache, Effect, Option, Context, Layer } from "effect";
 
 import {
@@ -23,8 +27,13 @@ import {
   type SessionCaptureApi,
   type CaptureRouteError,
 } from "../../capture-channel.ts";
-import type { CaptureRuntime } from "../../capture-runtime.ts";
-import { standbyWorktreeAlias, standbyEpochOf } from "../../hot-pool.ts";
+import { type CaptureRuntime, readCaptureReport } from "../../capture-runtime.ts";
+import {
+  isStandbyAliasOf,
+  standbyCheckoutAlias,
+  standbyEpochOf,
+  standbyWorktreeAlias,
+} from "../../hot-pool.ts";
 import { SessionRepository } from "../../session-repository.ts";
 import {
   standbyLaunchIdOf,
@@ -45,6 +54,7 @@ export interface CaptureApisShape {
     worktreeId: WorktreeId,
     reading: CaptureReading,
     kind: CaptureFlushKind,
+    roots?: WorkspaceCaptureStatus["roots"],
   ) => CaptureReading;
   readonly sealUnfinishedDetail: (worktreeId: WorktreeId, reading: CaptureReading) => string | null;
 }
@@ -66,12 +76,16 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
     | SessionExecutorsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | WorktreesRepo
+    | ProjectRepositories
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
     const sessionLifecycle = yield* SessionLifecycleRepo;
     const sessionExecutors = yield* SessionExecutorsRepo;
     const hotWorkspaces = yield* HotWorkspacesRepo;
     const sessionRepo = yield* SessionRepository;
+    const worktreesRepo = yield* WorktreesRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const { capture } = yield* SessionPrincipals;
     const captureRetention = yield* CaptureRetentionRepo;
 
@@ -208,6 +222,12 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
             }
             const alias = standbyWorktreeAlias(sessionId);
             const epoch = standbyEpochOf(entry.createdAt);
+            const repositories = yield* projectRepositories.listOf(entry.projectId);
+            const [first] = repositories;
+            if (first === undefined) {
+              return yield* Effect.die(new Error("a standby's project has no repository"));
+            }
+            const root = sessionRepo.prepareStandbyRoot;
             return yield* call(
               capture.channel.standbyApiFor({
                 alias,
@@ -215,7 +235,21 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
                 executorId: sessionId,
                 launchId: launchId ?? standbyLaunchIdOf(entry.id),
                 epoch,
-                plan: (platform) => prepare(entry.projectId, alias, epoch, entry.baseSha, platform),
+                // Planned with every repository from its first boot (`StandbyScope.checkouts`).
+                ...(repositories.length === 1 || root === undefined
+                  ? { plan: (platform) => prepare(first, alias, epoch, entry.baseSha, platform) }
+                  : {
+                      plan: () => root(alias, epoch),
+                      checkouts: repositories.map((repository) => {
+                        const own = standbyCheckoutAlias(sessionId, repository.id);
+                        return {
+                          name: repository.name,
+                          alias: own,
+                          plan: (platform: string | undefined) =>
+                            prepare(repository, own, epoch, null, platform),
+                        };
+                      }),
+                    }),
               }),
             );
           }
@@ -224,7 +258,8 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
           if (
             capture !== null &&
             launchId === standbyLaunch &&
-            named === standbyWorktreeAlias(sessionId)
+            typeof named === "string" &&
+            isStandbyAliasOf(sessionId, named)
           ) {
             return yield* call(
               capture.channel.standbyApiFor({
@@ -252,8 +287,25 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
             (yield* sessionExecutors.executorCreateOf(sessionId)) ??
             (yield* sessionExecutors.executorLaunchOf(sessionId))?.launchId ??
             sessionId;
+          // An executor of a worktree with several repositories ships each under its own worktree
+          // id, all on this session's token. What names none, or anything else, is the root's.
+          const checkouts =
+            session.rootWorktreeId === null
+              ? null
+              : (yield* worktreesRepo.checkoutsOf(session.rootWorktreeId).pipe(Effect.orDie))
+                  .checkouts;
+          const checkout = checkouts?.find(({ worktree }) => worktree.id === named) ?? null;
+          const worktreeId = checkout?.worktree.id ?? sessionRootOf(session);
           const api = capture.channel.apiFor({
-            worktreeId: session.worktreeId,
+            worktreeId,
+            ...(checkouts === null || checkout !== null
+              ? {}
+              : {
+                  checkouts: checkouts.map(({ worktree, repository }) => ({
+                    name: repository.name,
+                    worktreeId: worktree.id,
+                  })),
+                }),
             projectId: session.projectId,
             executorId: sessionId,
             launchId: launch,
@@ -262,7 +314,7 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
             planNotice: (notice) => noteCapturePlan(sessionId, notice),
             sealNotice: (notice) =>
               Effect.sync(() => {
-                sealAnswers.set(session.worktreeId, notice);
+                sealAnswers.set(worktreeId, notice);
               }),
             footprintBytes: yield* footprintFor(session.projectId),
             uplinkPolicy: session.executorNodeId !== null ? "home-uplink" : "standard",
@@ -312,7 +364,18 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
       worktreeId: WorktreeId,
       reading: CaptureReading,
       kind: CaptureFlushKind,
+      /** Each root's own answer, when the worktree has several: any one's refusal is the save's. */
+      roots: NonNullable<WorkspaceCaptureStatus["roots"]> = [],
     ): CaptureReading => {
+      const refused = roots.some(
+        (root) =>
+          sealRefusedOver(
+            WorktreeId.make(root.status.worktreeId),
+            readCaptureReport(root.status),
+            kind,
+          ).incompleteReason === CAPTURE_SEAL_UNRESTORABLE,
+      );
+      if (refused) return { ...reading, incompleteReason: CAPTURE_SEAL_UNRESTORABLE };
       if (
         kind !== "final" ||
         reading.complete !== false ||
@@ -364,6 +427,8 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
     | SessionExecutorsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | WorktreesRepo
+    | ProjectRepositories
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     CaptureApis,
@@ -379,5 +444,7 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
     | SessionExecutorsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | WorktreesRepo
+    | ProjectRepositories
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer)));
 }

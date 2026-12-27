@@ -137,8 +137,8 @@ describe("GitOpsRunner", () => {
       Effect.gen(function* () {
         yield* upload(packed.objects);
         const runner = yield* GitOpsRunner;
-        const cache = yield* runner.ensure({ projectId: "proj-a", manifest, storeRefs });
-        const again = yield* runner.ensure({ projectId: "proj-a", manifest, storeRefs });
+        const cache = yield* runner.ensure({ repositoryId: "proj-a", manifest, storeRefs });
+        const again = yield* runner.ensure({ repositoryId: "proj-a", manifest, storeRefs });
         return {
           cache,
           again,
@@ -234,9 +234,13 @@ describe("GitOpsRunner", () => {
         yield* upload(base.objects);
         yield* upload(delta.objects);
         const runner = yield* GitOpsRunner;
-        const c1 = yield* runner.ensure({ projectId: "proj-i", manifest: first, storeRefs: {} });
+        const c1 = yield* runner.ensure({ repositoryId: "proj-i", manifest: first, storeRefs: {} });
         const head1 = yield* runner.headSha(c1);
-        const c2 = yield* runner.ensure({ projectId: "proj-i", manifest: second, storeRefs: {} });
+        const c2 = yield* runner.ensure({
+          repositoryId: "proj-i",
+          manifest: second,
+          storeRefs: {},
+        });
         const read = (cache: typeof c1) =>
           Effect.gen(function* () {
             return {
@@ -248,7 +252,7 @@ describe("GitOpsRunner", () => {
             };
           });
         const afterSecond = [yield* read(c1), yield* read(c2)];
-        yield* runner.ensure({ projectId: "proj-i", manifest: first, storeRefs: {} });
+        yield* runner.ensure({ repositoryId: "proj-i", manifest: first, storeRefs: {} });
         const afterFirst = [yield* read(c2), yield* read(c1)];
         return {
           afterSecond,
@@ -318,13 +322,13 @@ describe("GitOpsRunner", () => {
       Effect.gen(function* () {
         yield* upload(packed.objects);
         const runner = yield* GitOpsRunner;
-        const cache = yield* runner.ensure({ projectId: "proj-race", manifest, storeRefs: {} });
+        const cache = yield* runner.ensure({ repositoryId: "proj-race", manifest, storeRefs: {} });
         const done = yield* Ref.make(false);
         const ensures = yield* Ref.make(0);
         const reads = yield* Ref.make(0);
         const ensureLoop = Effect.gen(function* () {
           while (!(yield* Ref.get(done))) {
-            yield* runner.ensure({ projectId: "proj-race", manifest, storeRefs: {} });
+            yield* runner.ensure({ repositoryId: "proj-race", manifest, storeRefs: {} });
             yield* Ref.update(ensures, (n) => n + 1);
           }
         });
@@ -385,12 +389,12 @@ describe("GitOpsRunner", () => {
         yield* upload(packed.objects);
         const runner = yield* GitOpsRunner;
         const withBranches = yield* runner.ensure({
-          projectId: "proj-detached",
+          repositoryId: "proj-detached",
           manifest: detached,
           storeRefs: {},
         });
         const noBranches = yield* runner.ensure({
-          projectId: "proj-detached",
+          repositoryId: "proj-detached",
           manifest: empty,
           storeRefs: {},
         });
@@ -451,12 +455,12 @@ describe("GitOpsRunner", () => {
         yield* upload(right.packed.objects);
         const runner = yield* GitOpsRunner;
         const a = yield* runner.ensure({
-          projectId: "proj-two-worktrees",
+          repositoryId: "proj-two-worktrees",
           manifest: left.manifest,
           storeRefs: {},
         });
         const b = yield* runner.ensure({
-          projectId: "proj-two-worktrees",
+          repositoryId: "proj-two-worktrees",
           manifest: right.manifest,
           storeRefs: {},
         });
@@ -475,7 +479,7 @@ describe("GitOpsRunner", () => {
           });
         const afterRight = [yield* read(a), yield* read(b)];
         yield* runner.ensure({
-          projectId: "proj-two-worktrees",
+          repositoryId: "proj-two-worktrees",
           manifest: left.manifest,
           storeRefs: {},
         });
@@ -548,7 +552,7 @@ describe("GitOpsRunner", () => {
       Effect.gen(function* () {
         yield* upload(new Map([...packed.objects, [manifestKey, manifestBytes]]));
         const runner = yield* GitOpsRunner;
-        yield* runner.ensure({ projectId: "proj-proof", manifest, storeRefs: {} });
+        yield* runner.ensure({ repositoryId: "proj-proof", manifest, storeRefs: {} });
         const installed = wholeReads.length;
         // Proven since before the install: the pack is not copied down again.
         const reused = yield* readBack(before);
@@ -640,14 +644,16 @@ describe("GitOpsRunner", () => {
         yield* upload(objects);
         const runner = yield* GitOpsRunner;
         const outcome = (key: string) =>
-          runner.ensure({ projectId: "proj-bad", manifest: manifestFor(key), storeRefs: {} }).pipe(
-            Effect.map(() => "ok"),
-            Effect.catch((error) =>
-              Effect.succeed(
-                error._tag === "RunnerPackError" ? `${error._tag}: ${error.reason}` : error._tag,
+          runner
+            .ensure({ repositoryId: "proj-bad", manifest: manifestFor(key), storeRefs: {} })
+            .pipe(
+              Effect.map(() => "ok"),
+              Effect.catch((error) =>
+                Effect.succeed(
+                  error._tag === "RunnerPackError" ? `${error._tag}: ${error.reason}` : error._tag,
+                ),
               ),
-            ),
-          );
+            );
         return [yield* outcome(wrongKey), yield* outcome(corruptedKey)];
       }),
     );
@@ -684,7 +690,7 @@ describe("GitOpsRunner", () => {
     const ensure = Effect.gen(function* () {
       yield* upload(good.objects);
       const runner = yield* GitOpsRunner;
-      return yield* runner.ensure({ projectId: "proj-host", manifest, storeRefs: {} }).pipe(
+      return yield* runner.ensure({ repositoryId: "proj-host", manifest, storeRefs: {} }).pipe(
         Effect.map(() => "ok"),
         Effect.catch((error) => Effect.succeed(error._tag)),
       );

@@ -78,8 +78,22 @@ export const UNEXPLAINED_CHECKS_BOUND = 5;
  */
 export type CaptureUplinkPolicy = "standard" | "home-uplink";
 
+/** One checkout a root's plan names, and where it is laid out. */
+export interface ScopeCheckout {
+  /** The repository's name, and its directory's under `/workspace/repo`. */
+  readonly name: string;
+  readonly worktreeId: WorktreeId;
+}
+
 export interface CaptureScope {
   readonly worktreeId: WorktreeId;
+  /**
+   * The checkouts around which `worktreeId` is the root (`Session.rootWorktreeId`). Its plan names
+   * each, claimed for the same launch. Absent for a checkout, which plans itself alone.
+   */
+  readonly checkouts?: ReadonlyArray<ScopeCheckout>;
+  /** Planned beside a root, whose own plan carries what travels once per workspace. */
+  readonly besideRoot?: boolean;
   readonly projectId: ProjectId;
   /**
    * The executor is being drained, kept or recovered (the session has a drain under way): its
@@ -133,6 +147,19 @@ export interface StandbyScope {
   readonly epoch: number;
   /** The plan for the platform the executor names, when it names one. */
   readonly plan: (platform: string | undefined) => Effect.Effect<StandbyPlan, unknown>;
+  /**
+   * Each repository of a project with several, planned from the standby's first boot: one that
+   * booted without them holds a Git repository at `/workspace/repo` and can never take a worktree
+   * of this project. Each has a placeholder of its own.
+   */
+  readonly checkouts?: ReadonlyArray<StandbyCheckout>;
+}
+
+/** One repository a standby is planned with. */
+export interface StandbyCheckout {
+  readonly name: string;
+  readonly alias: string;
+  readonly plan: (platform: string | undefined) => Effect.Effect<StandbyPlan, unknown>;
 }
 
 /**
@@ -144,6 +171,8 @@ export interface StandbyScope {
  */
 export interface ReadOnlyPreviewScope {
   readonly worktreeId: WorktreeId;
+  /** The checkouts around which `worktreeId` is the root, planned beside it (`CaptureScope`). */
+  readonly checkouts?: ReadonlyArray<ScopeCheckout>;
   readonly projectId: ProjectId;
   readonly executorId: string;
   readonly launchId: string;

@@ -93,6 +93,7 @@ import {
   type HistoryOperationId,
   type TurnBoundaryId,
   type RollbackRecoveryId,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
@@ -471,6 +472,12 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
                 (checkWorker) =>
                   Effect.gen(function* () {
                     const session = yield* sessions.byId(operation.intent.sessionId);
+                    // A boundary holds one repository's files, from before the worktree had several.
+                    if (session.rootWorktreeId !== null)
+                      return yield* rollbackRefused(
+                        "unsupported_file_state",
+                        "This worktree has several repositories now, and going back would restore only one. Nothing was changed.",
+                      );
                     if (!isConversationHarness(session.harness))
                       return yield* rollbackRefused(
                         "unsupported_native_format",
@@ -667,7 +674,8 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
                         );
                       return capture === null
                         ? null
-                        : ((yield* capture.chains.headOf(session.worktreeId))?.head?.id ?? null);
+                        : ((yield* capture.chains.headOf(sessionRootOf(session)))?.head?.id ??
+                            null);
                     }).pipe(
                       Effect.mapError((error) =>
                         error._tag === "RollbackRefusedError"

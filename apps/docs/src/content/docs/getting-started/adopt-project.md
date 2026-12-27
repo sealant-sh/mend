@@ -165,15 +165,50 @@ out the branches Mend made for that project's sessions. You need to see a projec
 Each repository has its own directory name, default branch, Git access and install command, changed
 from its **⋯** menu. Whoever manages the project can add and edit repositories.
 
-Sessions work in the project's first repository for now. They don't check the others out yet, and
-their install commands don't run.
+Every new worktree gets a checkout of each repository, on a branch of the same name in each, and a
+session works in all of them. In the workspace, `/workspace/repo` is then a folder with one
+directory per repository, and the agent starts there:
+
+```text
+/workspace/repo/
+  AGENTS.md    written by Mend: the repositories, their branches and where each started
+  CLAUDE.md    a link to AGENTS.md
+  api/
+  web/
+```
+
+The folder is not a Git repository. Run Git inside a repository, or `git -C api status`. Files
+written beside the repositories are saved with the worktree and are part of no repository's change.
+Mend keeps its part of `AGENTS.md` up to date and leaves what you or an agent add around it.
+
+- **Start from.** A new session takes one branch name. Each repository that has the branch starts
+  from it, and the others start from their default branch. The composer says which.
+- **Adding a repository later.** A worktree made before takes the new repository when its next
+  session starts, from that repository's default branch. The session's record says so.
+- **Installs.** Each repository's install command runs in its own directory. The project's shared
+  dependency cache holds the first repository's tree only.
+- **Services.** Each repository keeps its own `.mend/mend.toml`. Read
+  [Several repositories](/guides/services/#several-repositories).
+- **Skills.** Mend copies the repository's `.agents/skills` into the project's skills when you add
+  it. A skill the project already has by that name stays as it is.
+- **Checkouts on your computer.** Commands without `--project`, `mend handoff` included, find the
+  project from a checkout of any of its repositories.
+
+A project with one repository works as before: `/workspace/repo` is the repository itself. When you
+add a second one, a worktree that a session is using changes over when its next workspace starts.
+
+For now, the Change view, checkpoints and Land… cover the project's first repository. Commit and
+push the others from the session. Forking and rolling back a conversation are refused in a worktree
+of several repositories. A server that still uses the co-located store checks out the first
+repository only.
 
 Removing a repository asks what removing the project does: an organization owner, or the creator of
-a private project. It deletes Mend's copy, with every worktree of it and their sessions, and changes
-nothing on the Git host. Mend refuses while a worktree has a live session or a change that isn't on
-the Git host, and names each. You can then drop the changes you started yourself (`--force` in the
-CLI), and Mend names each one it dropped. A project always keeps at least one repository; remove the
-project instead.
+a private project. It deletes Mend's copy and its checkout in every worktree, and changes nothing on
+the Git host. A worktree goes on in its other repositories, with its sessions; one with no other
+checkout is deleted with them. Mend refuses while a worktree has a live session or a change that
+isn't on the Git host, and names each. You can then drop the changes you started yourself (`--force`
+in the CLI), and Mend names each one it dropped. A project always keeps at least one repository;
+remove the project instead.
 
 ```sh
 mend project repo remove web --project checkout

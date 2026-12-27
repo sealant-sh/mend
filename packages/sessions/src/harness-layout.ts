@@ -1506,7 +1506,10 @@ export const personPrepareScript = (
         ]),
     `if [ "$layout_failed" = 0 ]; then`,
     `chmod 0755 /root 2>/dev/null || true`,
-    `git -C ${q(options.repo)} config core.sharedRepository group 2>/dev/null || true`,
+    // The folder of a worktree of several repositories is no repository: each checkout in it is.
+    `git -C ${q(options.repo)} config core.sharedRepository group 2>/dev/null || ` +
+      `for d in ${q(options.repo)}/*/; do [ ! -e "$d.git" ] || ` +
+      `git -C "$d" config core.sharedRepository group 2>/dev/null; done || true`,
     // Git over HTTPS to GitHub answers with the calling user's own login (decision 4).
     `git config --system credential.https://github.com.helper ${q(GIT_CREDENTIAL_HELPER_PATH)} 2>/dev/null || true`,
     `mkdir -p ${q(markerDir)} && touch ${q(marker)}`,

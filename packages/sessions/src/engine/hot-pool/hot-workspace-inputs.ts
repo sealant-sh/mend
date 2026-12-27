@@ -112,6 +112,7 @@ import { type WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts"
 import {
   type HotFingerprintInputs,
   brokeredDigestOf,
+  standbyCheckoutAlias,
   standbyWorktreeAlias,
   standbyEpochOf,
 } from "../../hot-pool.ts";
@@ -231,6 +232,7 @@ export class HotWorkspaceInputs extends Context.Service<
   static readonly make: Effect.Effect<
     HotWorkspaceInputsShape,
     never,
+    | ProjectRepositories
     | HotWorkspacesRepo
     | BoatKeysRepo
     | UserDotfilesRepo
@@ -254,6 +256,7 @@ export class HotWorkspaceInputs extends Context.Service<
     | LinuxIdentitiesRepo
   > = Effect.gen(function* () {
     const hotWorkspaces = yield* HotWorkspacesRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const boatKeys = yield* BoatKeysRepo;
     const userDotfilesRepo = yield* UserDotfilesRepo;
     const dotfilesStore = yield* DotfilesStore;
@@ -330,7 +333,11 @@ export class HotWorkspaceInputs extends Context.Service<
           : pinOrStandard(accessPolicy),
         yield* policyStore.revocationsForProject(project.id),
       );
+      const repositories = capture === null ? [] : yield* projectRepositories.listOf(project.id);
       const inputs: HotFingerprintInputs = {
+        ...(repositories.length < 2
+          ? {}
+          : { repositories: repositories.map(({ id, name }) => ({ id, name })) }),
         runtime,
         accessPolicyHash: hotPolicy.fingerprintHash,
         brokeredSecrets: hotPolicy.rules.allowBrokeredSecrets
@@ -449,30 +456,46 @@ export class HotWorkspaceInputs extends Context.Service<
         baseSha: null,
       });
       if (capture !== null && sessionRepo.prepareStandby !== undefined) {
-        const prepared = yield* sessionRepo
-          .prepareStandby(
-            project.id,
-            standbyWorktreeAlias(sessionId),
-            standbyEpochOf(entry.createdAt),
-            null,
-            undefined,
-          )
-          .pipe(
-            Effect.catch((error) =>
-              Effect.logWarning("session engine: standby plan not prepared").pipe(
-                Effect.annotateLogs({ projectId: project.id, error: String(error) }),
-                Effect.as(null),
-              ),
+        const { prepareStandby, prepareStandbyRoot } = sessionRepo;
+        const epoch = standbyEpochOf(entry.createdAt);
+        const repositories = yield* projectRepositories.listOf(project.id);
+        const several = repositories.length > 1 && prepareStandbyRoot !== undefined;
+        // As its channel plans it (`CaptureApis`): each repository under a placeholder of its own.
+        const plans = Effect.forEach(
+          repositories,
+          (repository) =>
+            prepareStandby(
+              repository,
+              several
+                ? standbyCheckoutAlias(sessionId, repository.id)
+                : standbyWorktreeAlias(sessionId),
+              epoch,
+              null,
+              undefined,
             ),
-          );
-        if (prepared === null) {
+          { concurrency: "unbounded" },
+        );
+        const prepared = yield* (
+          several
+            ? prepareStandbyRoot(standbyWorktreeAlias(sessionId), epoch).pipe(Effect.andThen(plans))
+            : plans
+        ).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("session engine: standby plan not prepared").pipe(
+              Effect.annotateLogs({ projectId: project.id, error: String(error) }),
+              Effect.as(null),
+            ),
+          ),
+        );
+        const [first] = prepared ?? [];
+        if (first === undefined) {
           yield* hotWorkspaces.setFailed(
             sessionId,
             "the standby's base plan could not be prepared",
           );
           return false;
         }
-        yield* hotWorkspaces.setBaseSha(sessionId, prepared.baseSha);
+        yield* hotWorkspaces.setBaseSha(sessionId, first.baseSha);
       }
       const socketDir = yield* socketHost
         .start(sessionId, socketApiFor(sessionId))
@@ -578,6 +601,7 @@ export class HotWorkspaceInputs extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     HotWorkspaceInputs,
     never,
+    | ProjectRepositories
     | HotWorkspacesRepo
     | BoatKeysRepo
     | UserDotfilesRepo

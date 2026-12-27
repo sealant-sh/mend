@@ -1,5 +1,6 @@
 import * as path from "node:path";
 
+import type { WorktreesRepo } from "@mend/db";
 import {
   type McpSignInObserved,
   type McpSignInKept,
@@ -491,6 +492,7 @@ export class PersonalMcpDelivery extends Context.Service<
   static readonly layer: Layer.Layer<
     PersonalMcpDelivery,
     never,
+    | WorktreesRepo
     | SealantPlatformServices
     | PiProfilesRepo
     | SessionScopeRegistry

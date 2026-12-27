@@ -2,6 +2,7 @@ import {
   ProjectLinkId,
   ProjectId,
   ProjectMountId,
+  ProjectRepositoryId,
   ReferenceId,
   SessionId,
   WorktreeId,
@@ -77,6 +78,20 @@ import {
   SettingsFailure,
   StoreFailure,
 } from "./workbench-views.ts";
+
+/** A repository a project has beside its first, which the project itself answers for. */
+export const LaterRepository = Schema.Struct({
+  id: ProjectRepositoryId,
+  name: Schema.String,
+  originUrl: Schema.NullOr(Schema.String),
+  defaultBranch: Schema.String,
+});
+
+/** A project in the list of them, with what finds it from a checkout of any of its repositories. */
+export class ListedProject extends Project.extend<ListedProject>("ListedProject")({
+  /** Absent for a project of one repository. */
+  laterRepositories: Schema.optional(Schema.Array(LaterRepository)),
+}) {}
 
 /** One branch a session can base on — origin's view merged with local-only heads. */
 export class ProjectBranch extends Schema.Class<ProjectBranch>("ProjectBranch")({
@@ -243,7 +258,7 @@ export const projectsGroup = HttpApiGroup.make("projects")
       ],
     }),
   )
-  .add(HttpApiEndpoint.get("list", "/projects", { success: Schema.Array(Project) }))
+  .add(HttpApiEndpoint.get("list", "/projects", { success: Schema.Array(ListedProject) }))
   .add(
     HttpApiEndpoint.get("featureMapSummary", "/feature-maps/summary", {
       success: Schema.Array(ProjectFeatureMapSummary),

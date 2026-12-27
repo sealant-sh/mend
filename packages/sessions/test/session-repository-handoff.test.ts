@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { CaptureChainsRepo, StoreRefsRepo, WorktreesRepo } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing";
 import {
   BlobStore,
   decodeManifest,
@@ -94,7 +95,7 @@ describe("SessionRepositoryCapturedLayer with a handoff", () => {
           noFreshen,
         );
         const created = yield* repo.createWorktree(
-          world.project.id,
+          repositoryOf(world.project),
           { id: worktreeId, directory: worktreeId, branch },
           { kind: "handoff", admitted, ownerUserId: "user-dana", previous: "fix-login" },
           null,
@@ -113,9 +114,12 @@ describe("SessionRepositoryCapturedLayer with a handoff", () => {
         const chain = yield* captures.headOf(worktreeId);
         const manifestKey = chain?.head?.manifestKey ?? "";
         const manifest = yield* decodeManifest(manifestKey, yield* blobs.get(manifestKey));
-        const branchRef = yield* refs.get(world.project.id, `refs/heads/${branch}`);
-        const baseRef = yield* refs.get(world.project.id, `refs/mend/base/${worktreeId}`);
-        const verified = yield* (yield* CaptureGitVerifier).verify(world.project.id, manifest);
+        const branchRef = yield* refs.get(repositoryOf(world.project).id, `refs/heads/${branch}`);
+        const baseRef = yield* refs.get(
+          repositoryOf(world.project).id,
+          `refs/mend/base/${worktreeId}`,
+        );
+        const verified = yield* (yield* CaptureGitVerifier).verify(worktreeId, manifest);
         const changed = yield* (yield* WorktreeReads).changedFiles(
           world.project.id,
           worktreeId,
@@ -136,7 +140,7 @@ describe("SessionRepositoryCapturedLayer with a handoff", () => {
           parent: ordinal0.sha,
         });
         const checkpointRef0 = yield* refs.get(
-          world.project.id,
+          repositoryOf(world.project).id,
           `refs/mend/checkpoints/${worktreeId}/0`,
         );
         const reviewed = yield* (yield* WorktreeReads).diffRange(
@@ -236,7 +240,7 @@ describe("SessionRepositoryCapturedLayer with a handoff", () => {
           const id = newWorktreeId();
           const branch = `mend/${name}`;
           const created = yield* repo.createWorktree(
-            projectId,
+            repositoryOf(world.project),
             { id, directory: id, branch },
             { kind: "handoff", admitted, ownerUserId: "user-dana", previous: null },
             null,
@@ -278,9 +282,9 @@ describe("SessionRepositoryCapturedLayer with a handoff", () => {
           ownerUserId: "user-dana",
           previous: null,
         };
-        yield* repo.createWorktree(world.project.id, identity, start, null);
+        yield* repo.createWorktree(repositoryOf(world.project), identity, start, null);
         return yield* repo
-          .createWorktree(world.project.id, identity, start, null)
+          .createWorktree(repositoryOf(world.project), identity, start, null)
           .pipe(Effect.result);
       }),
     );

@@ -256,7 +256,7 @@ describe("raw reads of captured worktrees", () => {
         world.worktrees.set(id, worktreeRowFor(world, id, `mend/wt/${id}`));
         const repo = yield* SessionRepository;
         yield* repo.createWorktree(
-          world.project.id,
+          repositoryOf(world.project),
           { id, directory: id, branch: `mend/wt/${id}` },
           { kind: "base", base: null },
           null,

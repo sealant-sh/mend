@@ -20,6 +20,7 @@ import {
   launchLogStarted,
   launchPhaseOf,
   HOST_DOCKER_STOPPED,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { type WorkspaceRef, type SealantPlatformServices, SealantWorkspaces } from "@mend/sealant";
@@ -429,7 +430,7 @@ const build = Effect.gen(function* () {
     workspaceId: SealantWorkspaceId,
   ) {
     if (capture === null) return session.ownerUserId;
-    const lease = yield* capture.chains.leaseOf(session.worktreeId);
+    const lease = yield* capture.chains.leaseOf(sessionRootOf(session));
     if (lease === null || lease.executorId === null || lease.executorId.startsWith("mend:")) {
       return null;
     }

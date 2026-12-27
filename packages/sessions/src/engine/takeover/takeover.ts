@@ -17,6 +17,7 @@ import {
   SERVER_COMPUTE_PLACEMENT,
   takeoverConfirmationWords,
   type Session,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import { asSealantUser, SealantNodes } from "@mend/sealant";
 import { Cause, Clock, Context, Effect, Fiber, Layer, Result } from "effect";
@@ -254,7 +255,7 @@ export class SessionTakeover extends Context.Service<SessionTakeover, SessionTak
         }
 
         // Protect sibling active sessions sharing the worktree (matching SessionMoves Fix 5).
-        const lease = yield* capture.chains.leaseOf(session.worktreeId);
+        const lease = yield* capture.chains.leaseOf(sessionRootOf(session));
         const siblingSessions = yield* sessionLists.listForWorktree(session.worktreeId);
         const activeSiblings = siblingSessions.filter(
           (candidate) => candidate.id !== session.id && isActiveStatus(candidate.status),
@@ -271,7 +272,7 @@ export class SessionTakeover extends Context.Service<SessionTakeover, SessionTak
             ? (siblingSessions.find((candidate) => candidate.id === lease.executorId) ?? session)
             : session;
 
-        const head = yield* capture.chains.headOf(holder.worktreeId);
+        const head = yield* capture.chains.headOf(sessionRootOf(holder));
         const lastSavedCaptureN = head?.head?.n ?? null;
         const lastSavedAt = head?.head?.createdAt ?? holder.captureRegisteredAt ?? null;
         const nowMs = clock.currentTimeMillisUnsafe();
@@ -321,7 +322,7 @@ export class SessionTakeover extends Context.Service<SessionTakeover, SessionTak
           }
 
           // 1. Atomic single-CAS Postgres fence: epoch = E + 1, head_epoch = E + 1, clear holder.
-          const fenced = yield* capture.chains.fence(holder.worktreeId, expectedEpoch).pipe(
+          const fenced = yield* capture.chains.fence(sessionRootOf(holder), expectedEpoch).pipe(
             Effect.mapError(
               () =>
                 new SessionTakeoverRefusedError({
@@ -434,7 +435,7 @@ export class SessionTakeover extends Context.Service<SessionTakeover, SessionTak
           }
 
           const updatedSession = yield* sessions.byId(holder.id);
-          const newLease = yield* capture.chains.leaseOf(holder.worktreeId);
+          const newLease = yield* capture.chains.leaseOf(sessionRootOf(holder));
           return {
             session: updatedSession,
             outcome: "taken-over" as const,

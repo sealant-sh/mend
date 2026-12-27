@@ -16,6 +16,7 @@ import type {
   SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
+  WorktreesRepo,
   agentMemoryDigest,
   SessionListsRepo,
   SessionExecutorsRepo,
@@ -40,6 +41,7 @@ import {
   AGENT_MEMORY_ROOTS,
   agentMemoryMaxFileBytes,
   AGENT_MEMORY_FILES,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { PersonLayoutPlatform, type SealantPlatformServices } from "@mend/sealant";
@@ -232,7 +234,9 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | ProjectsRepo
     | ProjectRepositories
     | SessionProcessesRepo
+    | WorktreesRepo
   > = Effect.gen(function* () {
+    const worktrees = yield* WorktreesRepo;
     const sessionLists = yield* SessionListsRepo;
     const sessionExecutors = yield* SessionExecutorsRepo;
     const agentMemory = yield* AgentMemoryRepo;
@@ -257,7 +261,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
       place: ConversationPlace = SHARED_PLACE,
     ) {
       if (capture === null) return null;
-      const head = (yield* capture.chains.headOf(session.worktreeId))?.head ?? null;
+      const head = (yield* capture.chains.headOf(sessionRootOf(session)))?.head ?? null;
       if (head === null) return null;
       const manifest = yield* capture.blobs
         .get(head.manifestKey)
@@ -459,8 +463,13 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
       if (pending !== null && capture !== null) {
         // Saved: a capture of that executor's epoch, taken after its hand-over's move, is on the
         // worktree's chain, which every later executor restores. Mend's own checkpoints
-        // register under epochs of their own.
-        const chain = yield* capture.chains.listChain(worktreeId);
+        // register under epochs of their own. With several repositories the home is in the
+        // captures of the folder that holds them.
+        const rootId = yield* worktrees.checkoutsOf(worktreeId).pipe(
+          Effect.map((of) => of.rootId),
+          Effect.catchTag("WorktreeNotFoundError", () => Effect.succeed(null)),
+        );
+        const chain = yield* capture.chains.listChain(rootId ?? worktreeId);
         if (
           pending.n !== null &&
           chain.some((row) => row.epoch === pending.epoch && row.n >= (pending.n ?? 0))
@@ -599,10 +608,12 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | ProjectsRepo
     | ProjectRepositories
     | SessionProcessesRepo
+    | WorktreesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AgentMemoryReads,
     never,
+    | WorktreesRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

@@ -9,6 +9,7 @@
     "./antigravity-import": "./src/antigravity-import.ts",
     "./page-check-worker": "./src/mend-mcp/page-check-worker.ts",
     "./recipes": "./src/recipes.ts",
+    "./recipes-across": "./src/recipes-across.ts",
     "./screen-worker": "./src/screen/screen-worker.ts",
     "./testing": "./test/testing.ts"
   },

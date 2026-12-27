@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import type { WorktreesRepo } from "@mend/db";
 import {
   SecretFilesRepo,
   DopplerRepo,
@@ -409,6 +410,7 @@ export class SecretFilesDelivery extends Context.Service<
   static readonly layer: Layer.Layer<
     SecretFilesDelivery,
     never,
+    | WorktreesRepo
     | SessionLaunchRecordsRepo
     | UserGitAuthorRepo
     | SessionChannelTokensRepo

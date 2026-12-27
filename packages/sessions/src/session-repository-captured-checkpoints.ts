@@ -34,8 +34,8 @@ export const makeCapturedCheckpoints = (
   const { prepared, blobFailure, putPack, headManifest } = prior;
   const checkpoint: SessionRepository["Service"]["checkpoint"] = (input) =>
     Effect.gen(function* () {
-      const repository = yield* projectRepositories.firstOf(input.projectId);
       const worktreeId = WorktreeId.make(input.scope);
+      const repository = yield* projectRepositories.ofWorktree(worktreeId);
       const chain = yield* captureChains.headOf(worktreeId);
       if (chain?.head === null || chain?.head === undefined) {
         return yield* gitFailure(repository.storePath, "checkpoint", "no capture registered yet");
@@ -90,9 +90,9 @@ export const makeCapturedCheckpoints = (
                 ),
                 Effect.orDie,
               );
-        const existing = yield* refs.get(input.projectId, ref);
+        const existing = yield* refs.get(repository.id, ref);
         yield* refs
-          .set(input.projectId, ref, sha, existing?.version ?? null)
+          .set(repository.id, ref, sha, existing?.version ?? null)
           .pipe(
             Effect.mapError(() =>
               gitFailure(
@@ -142,9 +142,9 @@ export const makeCapturedCheckpoints = (
         },
       ]);
       const ref = checkpointRef(worktreeId, input.index);
-      const existing = yield* refs.get(input.projectId, ref);
+      const existing = yield* refs.get(repository.id, ref);
       yield* refs
-        .set(input.projectId, ref, derived.sha, existing?.version ?? null)
+        .set(repository.id, ref, derived.sha, existing?.version ?? null)
         .pipe(
           Effect.mapError(() =>
             gitFailure(
@@ -170,6 +170,7 @@ export const makeCapturedCheckpoints = (
           "retain-history",
           "The boundary has no captured Git evidence.",
         );
+      const repository = yield* projectRepositories.ofWorktree(input.worktreeId);
       const ready = yield* prepared(input.projectId, input.worktreeId, {
         captureId: input.captureId,
       }).pipe(Effect.mapError((error) => gitFailure("", "retain-history", error.message)));
@@ -206,10 +207,10 @@ export const makeCapturedCheckpoints = (
         }),
       );
       yield* refs
-        .set(input.projectId, `refs/mend/history/${input.id}/checkpoint`, input.checkpointSha, null)
+        .set(repository.id, `refs/mend/history/${input.id}/checkpoint`, input.checkpointSha, null)
         .pipe(Effect.orDie);
       yield* refs
-        .set(input.projectId, `refs/mend/history/${input.id}/head`, input.gitHead, null)
+        .set(repository.id, `refs/mend/history/${input.id}/head`, input.gitHead, null)
         .pipe(Effect.orDie);
       return { packs: [retained.key], objectFormat, worktreeTree, indexTree };
     });

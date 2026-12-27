@@ -629,7 +629,24 @@
 # adoption, retirement, drain, discard, Stop order or session-process write changed. Every full tlx
 # row matched the expected result, including 129,386,795 states for code in 516 seconds on four
 # workers of a loaded machine; that run was at the commit before unused names were removed.
-sync ffa2f2d8d465248445ac8fef2a3b57af984634e7
+# 0d222d6188 is the SLNT-1773 branch (sessions across a project's repositories) on main at 959af966f;
+# #2244 and #2246 touch no covered file. A worktree of several repositories has a root row, and its lease,
+# chain and seal are the ones read: every `session.worktreeId` a covered function passed to
+# capture.chains or capture.seals is now `sessionRootOf(session)`, the same id in a worktree of one
+# repository. claimHotSession asks for the root and the project's repositories before it takes an
+# entry (two reads; one more way to answer null and take none), and lays out missing checkouts with
+# capture 0, before the claim CCaptureOk and CCaptureFail stand for. The pool's fingerprint names the
+# repositories, and provisionHotWorkspace prepares a plan for each before setReady (RProvReady,
+# RProvFailed). replanClaimedStandby also answers null when the daemon took the re-plan and one
+# repository's part failed: the launch drains it as it does a re-plan that answered another identity,
+# and discardStandbyNeverClaimed never discards it, since GIdentify reads the session's identity. The
+# reads of executor-identity.ts attest a stop only once every repository is sealed, which keeps more
+# and discards nothing. The other covered hunks are the note, the installs, the git transport's hosts,
+# the worktree id a workspace is booted with (the root's) and layer types. No hot-pool row write,
+# retirement, adoption order, drain, discard, Stop order or session-process write changed. Every full
+# tlx row matched the expected result, including 129,386,795 states for code in 168 seconds on six
+# workers.
+sync 0d222d61885623b2e8001e4e160a4900b71c04a2
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

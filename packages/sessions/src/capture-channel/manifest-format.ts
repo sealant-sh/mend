@@ -71,11 +71,11 @@ export const missingManifestFeatures = (
   });
 
 /** 409 `manifest-features`: the plan holds manifest features the executor did not say it reads. */
-export const featuresRefusal = (missing: ReadonlyArray<ManifestFeature>) =>
+export const featuresRefusal = (missing: ReadonlyArray<string>) =>
   new CaptureRouteError({
     status: 409,
     reason: "manifest-features",
-    message: `the head holds ${missing.join(", ")}; this executor does not say it reads ${missing.length === 1 ? "it" : "them"} (plan.get manifest_features) — run a sealantd that does`,
+    message: `the plan holds ${missing.join(", ")}; this executor does not say it reads ${missing.length === 1 ? "it" : "them"} (plan.get manifest_features) — run a sealantd that does`,
     missing,
   });
 

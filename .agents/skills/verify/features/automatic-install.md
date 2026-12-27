@@ -6,7 +6,8 @@ the project's shared cache that standby workspaces start from. The command is de
 lockfile at the root of the base tree (`pnpm-lock.yaml` → `pnpm install --frozen-lockfile`,
 `package-lock.json` → `npm ci`, `Cargo.lock` → `cargo fetch --locked`, and so on), or a custom
 command replaces it. A per-project switch turns it off; a tree already saved or cached is restored
-either way. The user sets both on the project's Setup tab, in the card titled `Dependencies`.
+either way. The switch is on the project's Workspace page, in the section `Dependencies`; each
+repository's command is in its Edit repository… form, on the Repositories page.
 
 ## Sub-features
 
@@ -20,8 +21,8 @@ either way. The user sets both on the project's Setup tab, in the card titled `D
 
 ## How to get to it (user POV)
 
-- Web: a project's Setup tab, section `Dependencies` (anchor `#install-command`), for the project's
-  creator and organization owners.
+- Web: a project's Settings → Workspace, section `Dependencies`, and Settings → Repositories (old
+  anchor `#install-command`), for the project's creator and organization owners.
 - CLI, TUI, desktop, mobile, VS Code, Slack: no surface. The effect shows in a session's worktree
   and in the server's log.
 
@@ -36,49 +37,31 @@ Preconditions:
 - Automatic install is on for `<project>` (the default) and no custom command is saved.
 - `const section = (name) => page.locator("section").filter({ has: page.getByRole("heading", { name, exact: true }) })`.
 
-- **Read the section.** Open `<project>`'s Settings tab, `Workspace` sub-tab
-  (`<web>/projects/<id>/settings/workspace`). Under the heading `Dependencies`, the line
-  `Installs dependencies in every new worktree before the agent starts.`, the switch
-  `page.getByRole("switch", { name: "Automatic install" })` reports `aria-checked="true"`, the
-  textbox `Custom command` (marked `optional · replaces the detected one`) is empty with the
-  detected command as its placeholder, and the line under it reads
-  `detected · npm ci · from package-lock.json on origin/<branch>`. A project whose default branch
-  has no lockfile Mend knows reads
-  `no lockfile recognised on origin/<branch> · detected again at launch` instead (the box's
-  `boat-check-ubuntu`, branch `master`, on 17 Nov). No `Save` button shows until the textbox
-  changes.
+- **Read the section.** Open `<web>/projects/<id>/settings/workspace`. Under the heading
+  `Dependencies`: `Mend installs dependencies in each new worktree before the agent starts.`, the
+  switch `page.getByRole("switch", { name: "Automatic install" })` with `aria-checked="true"`, and
+  `Change a repository's install command in Repositories.`, whose link opens
+  `<web>/projects/<id>/settings/repositories`. There each repository's row ends with the command it
+  runs, set or found from its lockfile.
 - **Install in a session.** Run
   `mend run --project <project> -- sh -c 'if test -d node_modules; then echo present; else echo absent; fi > INSTALL.txt'`.
   Exit code `0`. The change adds `INSTALL.txt` holding `present`. On a local server,
   `mend server logs` shows a line starting `session engine: dependency install ·`.
-- **Custom command.** Run
-  `await section("Dependencies").getByRole("textbox", { name: "Custom command" }).fill("npm install --no-audit")`
-  and `await section("Dependencies").getByRole("button", { name: "Save", exact: true }).click()`. It
-  reads `Saving…`, then the line reads `runs · npm install --no-audit · custom`, the field is marked
-  `set for <project> · reset`, and `Save` is gone.
-- **Back to detected.** Choose that `reset`. The line reads
-  `detected · npm ci · from package-lock.json on origin/<branch>` again.
-- **Turn it off.** Set the custom command again, then run
-  `await page.getByRole("switch", { name: "Automatic install" }).click()`. The switch reports
-  `aria-checked="false"`, the textbox is gone, and the switch's detail reads
-  `No install runs, in sessions or for the shared cache · custom command kept`.
+- **Custom command.** On Repositories, open the repository's **⋯** menu, choose `Edit repository…`,
+  fill `Install command` with `npm install --no-audit` and choose `Save`. The row ends with it.
+- **Back to detected.** Edit it again with the field empty. The row ends with the detected command.
+- **Turn it off.** Set the command again, then switch `Automatic install` off on Workspace. The
+  switch reports `aria-checked="false"` and its line ends `Mend keeps the install commands you set.`
 - **No install when off.** Run the same `mend run` command again (it makes a new worktree). The
   change adds `INSTALL.txt` holding `absent`, unless the project's shared cache already holds a
   tree, which a standby restores even when off (see Gotchas).
-- **Turn it on.** Click the switch again. The custom command line returns as
-  `runs · npm install --no-audit · custom`. Choose `reset` to restore the precondition.
+- **Turn it on.** Click the switch again, and clear the command on Repositories to restore the
+  precondition.
 - **Proof.** ARIA snapshots and screenshots of `section("Dependencies")` in each state (detected,
   custom, off), the two `mend run` transcripts, and both review pages showing `INSTALL.txt`.
 
 ## Gotchas
 
-- On the box (17 Nov) the section read the switch `Automatic install` checked, the textbox
-  `Custom command` and `no lockfile recognised on origin/master · detected again at launch`. The
-  `Save`, `reset` and off-state wording here was the old app's, not confirmed by a capture. The web
-  app's switch `Automatic install` and its custom command are on the project's Workspace page
-  (`apps/web/src/components/settings/project-workspace-page.tsx`, `recipes/project-workspace.mjs`).
-  The switch's checked state is read as `aria-checked` on the assumption that the kit `SwitchRow` is
-  a `role="switch"` (the snapshot shows `switch "Automatic install" [checked]`).
 - On a co-located server the section reads
   `Capture mode only. Sessions here run beside the store, where a worktree keeps its own dependencies, so Mend runs no install. The setting is kept for capture mode.`
   and the switch changes nothing a session can observe. Report the in-session steps unreachable
@@ -86,9 +69,6 @@ Preconditions:
 - The section's heading is `Dependencies`; `Automatic install` is a named `switch`, not an
   `on`/`off` pair. The `Dotfiles` section on the same sub-tab has two more switches
   (`Apply my dotfiles`, `Use the default shell profile`).
-- The detected line reads `origin/<branch>` as last fetched; it says
-  `not read · detected from the lockfile at launch` when the store could not read that tree, and
-  `no lockfile recognised on <ref> · detected again at launch` when none matched.
 - Turning the switch on from off, or changing the command, queues an install session that fills the
   shared cache. A standby workspace starts from that cache, so with hot sessions on, a session can
   find `node_modules` even with the switch off. Set the project's hot sessions to `0` for the

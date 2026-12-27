@@ -277,11 +277,6 @@ export const projectsRouter = router({
     .mutation(({ ctx, input: i }) =>
       run(ctx, (api) => api.projects.installEnabled({ params: { id: i.id }, payload: i.request })),
     ),
-  installDetection: procedure
-    .input(byId)
-    .query(({ ctx, input: i }) =>
-      run(ctx, (api) => api.projects.installDetection({ params: { id: i.id } })),
-    ),
   hotSessionsStatus: procedure
     .input(byId)
     .query(({ ctx, input: i }) =>

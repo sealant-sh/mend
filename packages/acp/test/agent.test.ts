@@ -45,7 +45,7 @@ const FolderFake: Layer.Layer<FolderHandoff, never, MendApi> = Layer.effect(
                   }),
             ),
       handOff: (folder, attempt) =>
-        mend.handOff(folder.project.id, attempt.harness, new Uint8Array()).pipe(
+        mend.handOff(folder.project, attempt.harness, new Uint8Array()).pipe(
           Effect.tap(attempt.record),
           Effect.map((received) => ({ ...received, leftOut: [], started: null })),
         ),

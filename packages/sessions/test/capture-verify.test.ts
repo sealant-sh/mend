@@ -9,6 +9,7 @@ import {
   CaptureSealsRepo,
   CaptureUploadAuthorityRepo,
 } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing";
 import type { WorktreeId } from "@mend/domain";
 import {
   BlobStore,
@@ -249,7 +250,7 @@ describe("capture git verification", () => {
         Effect.gen(function* () {
           const repo = yield* SessionRepository;
           yield* repo.createWorktree(
-            world.project.id,
+            repositoryOf(world.project),
             { id: worktreeId, directory: worktreeId, branch },
             { kind: "base", base: null },
             null,
@@ -594,7 +595,7 @@ describe("review 13 #1: a git step the Mend host could not finish concludes noth
       Effect.gen(function* () {
         const repo = yield* SessionRepository;
         yield* repo.createWorktree(
-          world.project.id,
+          repositoryOf(world.project),
           { id: worktreeId, directory: worktreeId, branch },
           { kind: "base", base: null },
           null,
@@ -1021,7 +1022,7 @@ describe("a seal rests only on sections Mend observed restore", () => {
       Effect.gen(function* () {
         const repo = yield* SessionRepository;
         yield* repo.createWorktree(
-          world.project.id,
+          repositoryOf(world.project),
           { id: worktreeId, directory: worktreeId, branch },
           { kind: "base", base: null },
           null,
@@ -2368,7 +2369,7 @@ describe("git sections that name their trees (git_trees)", () => {
       Effect.gen(function* () {
         const repo = yield* SessionRepository;
         yield* repo.createWorktree(
-          world.project.id,
+          repositoryOf(world.project),
           { id: worktreeId, directory: worktreeId, branch },
           { kind: "base", base: null },
           null,
@@ -2561,7 +2562,7 @@ const describeSeals = (
         Effect.gen(function* () {
           const repo = yield* SessionRepository;
           yield* repo.createWorktree(
-            world.project.id,
+            repositoryOf(world.project),
             { id: worktreeId, directory: worktreeId, branch },
             { kind: "base", base: null },
             null,

@@ -1,4 +1,4 @@
-import { ProjectId } from "@mend/domain";
+import { ProjectId, ProjectRepositoryId } from "@mend/domain";
 import { Session, Worktree, WorktreeName } from "@mend/domain/workbench";
 import { Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
@@ -42,6 +42,8 @@ export class HandoffRefused extends Schema.TaggedError<HandoffRefused>()(
 export const HandoffQuery = {
   harness: Schema.String,
   hold: Schema.Literals(["true", "false"]),
+  /** The project's repository the checkout is of; omitted, its first. */
+  repository: Schema.optional(ProjectRepositoryId),
 };
 
 /** The bundle: one ref, `refs/mend/handoff/snapshot`, cut at the merge base with the default branch. */

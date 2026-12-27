@@ -16,6 +16,7 @@ import {
   ProjectBranch,
   ProjectFileListing,
   ProjectHotSessionsStatus,
+  ListedProject,
 } from "@mend/api-contracts";
 import {
   ProjectRepositories,
@@ -173,7 +174,24 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
     .handle("list", () =>
       Effect.gen(function* () {
         const access = yield* ProjectAccess;
-        return yield* access.visibleProjects();
+        const projects = yield* access.visibleProjects();
+        const later = yield* (yield* ProjectRepositories).laterOf(projects.map(({ id }) => id));
+        return projects.map((project) => {
+          const own = later.filter(({ projectId }) => projectId === project.id);
+          return new ListedProject(
+            own.length === 0
+              ? project
+              : {
+                  ...project,
+                  laterRepositories: own.map(({ id, name, originUrl, defaultBranch }) => ({
+                    id,
+                    name,
+                    originUrl,
+                    defaultBranch,
+                  })),
+                },
+          );
+        });
       }),
     )
     .handle("adopt", ({ payload }) =>

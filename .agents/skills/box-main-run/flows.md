@@ -2990,14 +2990,11 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Do:** Read the `Dependencies` section of `<p>`'s Settings → Workspace sub-tab. Change nothing.
 - **See:** `Mend installs dependencies in each new worktree before the agent starts.`; the switch
   `Automatic install` checked, with
-  `Mend runs your custom command. If you haven't set one, it runs the command it finds from the lockfile.`,
-  the textbox `Custom command` and one line under it (record which):
-  `Mend found no lockfile it knows on <default branch>, and looks again when a session starts. …`,
-  `Mend found <command> from <lockfile> on <default branch> and runs it. …`,
-  `Mend runs this instead of the command it found from the lockfile.` or
-  `Mend couldn't read <default branch>, …`; or unchecked, with
-  `No install runs, in sessions or for the shared cache.` and no `Custom command`; or, on a
-  colocated install, `Sessions here run beside the store, …`.
+  `Mend runs each repository's install command. If you haven't set one, it runs the command it finds from the lockfile.`
+  and `Change a repository's install command in Repositories.`; or unchecked, with
+  `No install runs, in sessions or for the shared cache. Mend keeps the install commands you set.`
+  Then the Repositories sub-tab: each repository's install command, set or found; or, on a colocated
+  install, `Sessions here run beside the store, …`.
 - **Mode:** `agent`
 - **Box-only:** no
 - **Areas:** `apps/web/src/components/settings/`, `apps/api/src/`
@@ -3096,7 +3093,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `Settings / repo-target / Repositories`; each repository's origin, default branch, Git access and
   install command; the source project's own repository unchanged; `Not removed` with a line for the
   session and one per change, and no button that forces it while the session runs; then
-  `Drop 2 changes and remove`, after which the next repository is first.
+  `Drop 2 changes and remove`, after which the next repository is first and the three worktrees and
+  their sessions go on in the others.
 - **Mode:** `scripted` (recipes/project-repositories-cli.json,
   recipes/project-repositories-sessions.json, recipes/project-repositories.mjs)
 - **Box-only:** no
@@ -3110,6 +3108,39 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `apps/web/src/components/settings/remove-repository.tsx`,
   `apps/web/src/routes/_inbox.projects.$projectId_.settings.repositories.tsx`,
   `apps/web/src/lib/project-repositories.ts`
+
+### project-settings.new-web-sessions-across-repositories
+
+- **Map:** project-settings.md `settings-sessions-across`; start-session.md `start-composer`
+- **Needs:** 8 sessions; no turn; CLI and web; GitHub, for `octocat/Hello-World` (default branch
+  `master`) and `octocat/Spoon-Knife` (default branch `main`)
+- **Do:** Run the CLI batch `sessions-across-repositories.json`. On a local stack, give `across` the
+  fixture's image right after `01-adopt` (`stack.mjs project-image`): run that step, then the image,
+  then the rest. It runs a session while `across` has one repository, adds `spoon-knife`, runs a
+  session that writes in both and beside them and commits in one, joins its worktree twice (to read
+  the files back, then to start `spoon-knife`'s Service), runs one in the worktree made before the
+  repository was added, starts one from the branch `test`, and removes the first worktree, refused
+  and then forced. Then drive the recipe `sessions-across-repositories`. Remove `across` at the end
+  (`mend projects rm across`), once its sessions have ended.
+- **See:** in the batch, `/workspace/repo` as the directory, `hello-world`, `spoon-knife` and
+  `AGENTS.md` in it, `fatal: not a git repository` there, and both repositories on
+  `mend/across-both`; in the next session `hello`, `spoon` and `beside`, and the commit `say spoon`;
+  `answers from /workspace/repo/spoon-knife`; in `across-early`, both repositories, `early` and
+  `mend/across-early`; `across-from`'s `hello-world` at `test`'s commit and `spoon-knife` at
+  `main`'s; a refused removal with `hello-world: This worktree holds a change that was never landed`
+  and the same for `spoon-knife`, then `removed`. In the recipe, `Project: across · 2 repositories`,
+  `Starts from test in hello-world, and from main in spoon-knife, which has no such branch.`, and
+  for `verify-fixture` neither that line nor `Start from`. Broken looks like one repository in
+  `/workspace/repo`, a file missing from the second session, or a session that never starts.
+- **Mode:** `scripted` (recipes/sessions-across-repositories.json,
+  recipes/sessions-across-repositories.mjs)
+- **Box-only:** no
+- **Areas:** `packages/sessions/src/engine/executors/worktree-creation.ts`,
+  `packages/sessions/src/capture-channel/`,
+  `packages/sessions/src/session-repository-captured-roots.ts`,
+  `packages/sessions/src/recipes-across.ts`, `packages/sessions/src/worktree-note.ts`,
+  `packages/db/src/repos/worktrees.ts`, `apps/api/src/removal.ts`,
+  `apps/web/src/components/new-session/`, `apps/web/src/lib/starts-from.ts`
 
 ### workspace-images.new-web-project
 
@@ -3125,15 +3156,15 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Do:** Drive the recipe `project-workspace`: it makes a project with no repository and opens
   `/projects/<id>/settings/workspace` from the settings sidebar; Edit image… with a package Sealant
   can't find, then bash and the Docker switch saved; Start again from the organization's image and
-  saved; a custom command saved, install switched off and on, the command cleared; the
-  ready-workspace count raised and lowered; the ready workspaces starting again and failing
+  saved; an install command saved on Repositories, install switched off and on, the command cleared;
+  the ready-workspace count raised and lowered; the ready workspaces starting again and failing
   (rewritten status), a status read that fails, and the page as a reader. Then it waits until the
   automatic installs those saves queued have ended, and removes the project with Remove project… on
   its General page.
 - **See:** each step's note in the recipe's `steps.log`, and its captures: the refused package named
   with Sealant's reason and nothing saved; the server holding bash and the Docker switch, then a
-  copy of the organization's starting image; `Saved the custom command.`; the switch's line saying
-  the command is kept; `None ready yet` at 1 and `Off` at 0; on the box, a real project's ready
+  copy of the organization's starting image; `<repository> was saved.`; the switch's line saying the
+  commands are kept; `None ready yet` at 1 and `Off` at 0; on the box, a real project's ready
   workspaces reading `starting` after an image save. `install-then-remove`: on the box, one or more
   `install · mend` worktrees, none live, then `<name> was removed` and the project under Removed
   projects; a refusal that asks only to try again is retried once and noted, and any other

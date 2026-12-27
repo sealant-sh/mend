@@ -75,14 +75,10 @@ export const makeCapturedAttaches = (
     worktreeId,
   ) =>
     Effect.gen(function* () {
-      const repository = yield* projectRepositories.firstOf(projectId);
       const worktree = yield* worktrees
         .byId(worktreeId)
-        .pipe(
-          Effect.mapError(() =>
-            gitFailure(repository.storePath, "attach", `worktree ${worktreeId} has no row`),
-          ),
-        );
+        .pipe(Effect.mapError(() => gitFailure("", "attach", `worktree ${worktreeId} has no row`)));
+      const repository = yield* projectRepositories.ofWorktree(worktreeId);
       yield* captureChains.init(worktreeId);
       const existing = yield* captureChains.headOf(worktreeId);
       if (existing?.head !== null && existing?.head !== undefined) return;
@@ -125,7 +121,7 @@ export const makeCapturedAttaches = (
           }),
         );
       }
-      yield* refs.set(projectId, `refs/mend/base/${worktreeId}`, worktree.baseSha, null).pipe(
+      yield* refs.set(repository.id, `refs/mend/base/${worktreeId}`, worktree.baseSha, null).pipe(
         Effect.ignore({
           log: "Warn",
           message: "session repository captured: the worktree's base ref was not set",
@@ -201,14 +197,16 @@ export const makeCapturedAttaches = (
               gitFailure(repository.storePath, "attach", `capture 0: ${error.reason}`),
             ),
           );
-        yield* refs.set(projectId, checkpointRef(worktreeId, 0), source.baseCheckpoint, null).pipe(
-          Effect.ignore({
-            log: "Warn",
-            message: "session repository captured: the capture 0 checkpoint ref was not set",
-          }),
-        );
+        yield* refs
+          .set(repository.id, checkpointRef(worktreeId, 0), source.baseCheckpoint, null)
+          .pipe(
+            Effect.ignore({
+              log: "Warn",
+              message: "session repository captured: the capture 0 checkpoint ref was not set",
+            }),
+          );
         if (legacy !== null) {
-          yield* refs.set(projectId, `refs/heads/${worktree.branch}`, source.head, null).pipe(
+          yield* refs.set(repository.id, `refs/heads/${worktree.branch}`, source.head, null).pipe(
             Effect.ignore({
               log: "Warn",
               message: "session repository captured: a capture ref was not set",
@@ -239,14 +237,14 @@ export const makeCapturedAttaches = (
   });
 
   const prepareStandby: NonNullable<SessionRepository["Service"]["prepareStandby"]> = (
-    projectId,
+    repository,
     alias,
     epoch,
     baseSha,
     platform,
   ) =>
     Effect.gen(function* () {
-      const repository = yield* projectRepositories.firstOf(projectId);
+      const { projectId } = repository;
       const base =
         baseSha ?? (yield* storeWorktrees.resolveBase(repository.storePath, null, null)).baseSha;
       const basePack = yield* uploadBasePack(projectId, repository.storePath, base);
@@ -269,13 +267,16 @@ export const makeCapturedAttaches = (
             .pipe(Effect.catch(blobFailure(repository.storePath, "put"))),
         { discard: true },
       );
-      const cache =
-        platform === undefined
-          ? null
-          : yield* readDependencyCache(projectId, platform).pipe(
-              Effect.provideService(BlobStore, blobs),
-              Effect.catch(blobFailure(repository.storePath, "cache")),
-            );
+      // The project's cache holds its first repository's tree, which its install job builds.
+      const cached =
+        platform !== undefined &&
+        (yield* projectRepositories.ofProject({ id: projectId })).id === repository.id;
+      const cache = !cached
+        ? null
+        : yield* readDependencyCache(projectId, platform).pipe(
+            Effect.provideService(BlobStore, blobs),
+            Effect.catch(blobFailure(repository.storePath, "cache")),
+          );
       const manifest: CaptureManifest = {
         worktree_id: alias,
         n: 0,

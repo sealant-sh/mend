@@ -8,6 +8,8 @@ import type {
   SessionExecutorsRepo,
   SessionListsRepo,
   SessionLaunchRecordsRepo,
+  WorktreesRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -279,6 +281,8 @@ export class LeaseHolderFlushes extends Context.Service<
   static readonly layer: Layer.Layer<
     LeaseHolderFlushes,
     never,
+    | ProjectRepositories
+    | WorktreesRepo
     | SessionLaunchRecordsRepo
     | SessionScopeRegistry
     | DeploymentConfig

@@ -15,10 +15,11 @@ import {
   canonicalAccessPolicyJson,
   ProjectAccessPolicy,
   Worktree,
+  type WorktreeCheckouts,
   WorktreeAccessPolicyPin,
   WorktreeHandoff,
 } from "@mend/domain/workbench";
-import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, notInArray, sql } from "drizzle-orm";
 import { DateTime, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
@@ -32,6 +33,7 @@ import {
   worktreeSets,
 } from "../schema/workbench.ts";
 import { checkHistoryFence } from "./history-fence.ts";
+import { toProjectRepository } from "./project-repositories.ts";
 import { projectListed } from "./projects.ts";
 import { uniqueViolationConstraint } from "./unique-violation.ts";
 
@@ -59,6 +61,13 @@ export interface NewWorktreeRow {
   readonly baseSha: Sha;
   readonly baseRef: string | null;
   readonly handoff: WorktreeHandoff | null;
+  /** The repository it is a checkout of; omitted, the project's first. */
+  readonly repositoryId?: ProjectRepositoryId;
+  /**
+   * The worktree set it joins, whose name, Access policy, runtime, resources and change owner it
+   * takes; omitted, it makes a set of its own.
+   */
+  readonly setId?: WorktreeSetId;
 }
 
 /** Session states that count as live for removal guards and follow-up targeting. */
@@ -98,6 +107,7 @@ export class WorktreesRepo extends Context.Service<
     readonly byId: (id: WorktreeId) => Effect.Effect<Worktree, WorktreeNotFoundError>;
     /** The set of that name's worktree of the project's first repository. */
     readonly byName: (projectId: ProjectId, name: string) => Effect.Effect<Worktree | null>;
+    /** The handed-off worktree, as `listForProject` lists it, whichever repository was handed off. */
     readonly byHandoffCheckpoint: (
       projectId: ProjectId,
       checkpoint: Sha,
@@ -112,7 +122,27 @@ export class WorktreesRepo extends Context.Service<
       projectId: ProjectId,
       directory: string,
     ) => Effect.Effect<Worktree | null>;
+    /**
+     * The project's worktrees as people know them: each set's first repository's checkout, with
+     * the handoff the worktree was made from in any of them.
+     */
     readonly listForProject: (projectId: ProjectId) => Effect.Effect<ReadonlyArray<Worktree>>;
+    /** Every row that holds stored work: each checkout of each set, and each set's root. */
+    readonly listEveryForProject: (projectId: ProjectId) => Effect.Effect<ReadonlyArray<Worktree>>;
+    /** The set a checkout or a root belongs to, whole. */
+    readonly checkoutsOf: (
+      id: WorktreeId,
+    ) => Effect.Effect<WorktreeCheckouts, WorktreeNotFoundError>;
+    /**
+     * Makes the root of the set `id` belongs to, unless it has one, and points every session in the
+     * set at it. The next executor lays the checkouts out side by side.
+     */
+    readonly ensureRoot: (id: WorktreeId) => Effect.Effect<WorktreeId, WorktreeNotFoundError>;
+    /**
+     * Hands what a set keeps on its first checkout, its sessions included, to `to`: `from`'s
+     * repository is leaving the project, and the set goes on without it.
+     */
+    readonly handOver: (from: WorktreeId, to: WorktreeId) => Effect.Effect<void>;
     /** The worktrees that are a checkout of one repository of a project. */
     readonly listForRepository: (
       repositoryId: ProjectRepositoryId,
@@ -168,19 +198,51 @@ export class WorktreesRepo extends Context.Service<
                   const policy = decodeProjectPolicy(project.accessPolicy);
                   return accessPolicyPin(policy.rules, policy.source, now);
                 })());
-          const [repository] = yield* db
-            .select({ id: projectRepositories.id })
-            .from(projectRepositories)
-            .where(eq(projectRepositories.projectId, worktree.projectId))
-            .orderBy(asc(projectRepositories.position))
-            .limit(1)
-            .pipe(Effect.orDie);
-          if (repository === undefined)
+          const { repositoryId: chosen, setId: joined, ...values } = worktree;
+          const [first] =
+            chosen === undefined
+              ? yield* db
+                  .select({ id: projectRepositories.id })
+                  .from(projectRepositories)
+                  .where(eq(projectRepositories.projectId, worktree.projectId))
+                  .orderBy(asc(projectRepositories.position))
+                  .limit(1)
+                  .pipe(Effect.orDie)
+              : [];
+          const repositoryId = chosen ?? first?.id;
+          if (repositoryId === undefined)
             return yield* Effect.die(new Error(`project ${worktree.projectId} has no repository`));
           const accessPolicy = pin === null ? null : encodePin(pin);
           const [row] = yield* pg
             .withTransaction(
               Effect.gen(function* () {
+                if (joined !== undefined) {
+                  const [sibling] = yield* db
+                    .select()
+                    .from(worktrees)
+                    .where(eq(worktrees.setId, joined))
+                    .orderBy(asc(worktrees.createdAt), asc(worktrees.id))
+                    .limit(1);
+                  if (sibling === undefined)
+                    return yield* Effect.die(new Error(`worktree set ${joined} has no checkout`));
+                  // Two launches may both find the repository missing: the second takes the first's.
+                  const added = yield* db
+                    .insert(worktrees)
+                    .values({ ...values, ...sharedInSet(sibling), setId: joined, repositoryId })
+                    .onConflictDoNothing({ target: [worktrees.setId, worktrees.repositoryId] })
+                    .returning();
+                  return added.length > 0
+                    ? added
+                    : yield* db
+                        .select()
+                        .from(worktrees)
+                        .where(
+                          and(
+                            eq(worktrees.setId, joined),
+                            eq(worktrees.repositoryId, repositoryId),
+                          ),
+                        );
+                }
                 const setId = WorktreeSetId.make(worktree.id);
                 yield* db.insert(worktreeSets).values({
                   id: setId,
@@ -191,9 +253,9 @@ export class WorktreesRepo extends Context.Service<
                 return yield* db
                   .insert(worktrees)
                   .values({
-                    ...worktree,
+                    ...values,
                     setId,
-                    repositoryId: repository.id,
+                    repositoryId,
                     accessPolicy,
                     usesProjectResources: project?.uses ?? true,
                   })
@@ -257,7 +319,11 @@ export class WorktreesRepo extends Context.Service<
             )
             .limit(1)
             .pipe(Effect.orDie);
-          return row === undefined ? null : toWorktree(row);
+          if (row === undefined) return null;
+          const handed = toWorktree(row);
+          const { checkouts } = yield* checkoutsOf(handed.id).pipe(Effect.orDie);
+          const first = checkouts[0]?.worktree ?? handed;
+          return new Worktree({ ...first, handoff: handed.handoff });
         });
 
         const handoffPacks = Effect.fnUntraced(function* (excludingProject?: ProjectId) {
@@ -287,6 +353,37 @@ export class WorktreesRepo extends Context.Service<
         });
 
         const listForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
+          const firsts = db
+            .selectDistinctOn([worktrees.setId], { id: worktrees.id })
+            .from(worktrees)
+            .innerJoin(projectRepositories, eq(projectRepositories.id, worktrees.repositoryId))
+            .where(eq(worktrees.projectId, projectId))
+            .orderBy(asc(worktrees.setId), asc(projectRepositories.position));
+          const rows = yield* db
+            .select()
+            .from(worktrees)
+            .where(inArray(worktrees.id, firsts))
+            .orderBy(desc(worktrees.createdAt))
+            .pipe(Effect.orDie);
+          // A handoff of a later repository is on that repository's checkout.
+          const handedOff = yield* db
+            .select({ setId: worktrees.setId, handoff: worktrees.handoff })
+            .from(worktrees)
+            .where(
+              and(
+                eq(worktrees.projectId, projectId),
+                isNotNull(worktrees.handoff),
+                notInArray(worktrees.id, firsts),
+              ),
+            )
+            .pipe(Effect.orDie);
+          const handoffOf = new Map(handedOff.map(({ setId, handoff }) => [setId, handoff]));
+          return rows.map((row) =>
+            toWorktree({ ...row, handoff: row.handoff ?? handoffOf.get(row.setId) ?? null }),
+          );
+        });
+
+        const listEveryForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
           const rows = yield* db
             .select()
             .from(worktrees)
@@ -294,6 +391,92 @@ export class WorktreesRepo extends Context.Service<
             .orderBy(desc(worktrees.createdAt))
             .pipe(Effect.orDie);
           return rows.map(toWorktree);
+        });
+
+        const checkoutsOf = Effect.fnUntraced(function* (id: WorktreeId) {
+          const rows = yield* db
+            .select({ worktree: worktrees, repository: projectRepositories })
+            .from(worktrees)
+            .leftJoin(projectRepositories, eq(projectRepositories.id, worktrees.repositoryId))
+            .where(eq(worktrees.setId, sql`(SELECT w.set_id FROM worktrees w WHERE w.id = ${id})`))
+            .orderBy(asc(projectRepositories.position))
+            .pipe(Effect.orDie);
+          const setId = rows[0]?.worktree.setId;
+          if (setId === undefined) return yield* new WorktreeNotFoundError({ id });
+          return {
+            setId,
+            rootId: rows.find((row) => row.repository === null)?.worktree.id ?? null,
+            checkouts: rows.flatMap(({ worktree, repository }) =>
+              repository === null
+                ? []
+                : [{ worktree: toWorktree(worktree), repository: toProjectRepository(repository) }],
+            ),
+          } satisfies WorktreeCheckouts;
+        });
+
+        const ensureRoot = Effect.fnUntraced(function* (id: WorktreeId) {
+          const [first] = (yield* checkoutsOf(id)).checkouts;
+          if (first === undefined) return yield* new WorktreeNotFoundError({ id });
+          return yield* pg
+            .withTransaction(
+              Effect.gen(function* () {
+                const [checkout] = yield* db
+                  .select()
+                  .from(worktrees)
+                  .where(eq(worktrees.id, first.worktree.id));
+                if (checkout === undefined) return yield* new WorktreeNotFoundError({ id });
+                const at = yield* DateTime.nowAsDate;
+                const rootId = WorktreeId.make(crypto.randomUUID());
+                // Its branch and base are the first checkout's, and nothing reads them.
+                yield* db
+                  .insert(worktrees)
+                  .values({
+                    ...sharedInSet(checkout),
+                    id: rootId,
+                    projectId: checkout.projectId,
+                    setId: checkout.setId,
+                    repositoryId: null,
+                    directory: `root-${rootId}`,
+                    branch: checkout.branch,
+                    baseSha: checkout.baseSha,
+                    baseRef: checkout.baseRef,
+                    createdAt: at,
+                    updatedAt: at,
+                  })
+                  .onConflictDoNothing();
+                const [root] = yield* db
+                  .select({ id: worktrees.id })
+                  .from(worktrees)
+                  .where(and(eq(worktrees.setId, checkout.setId), isNull(worktrees.repositoryId)));
+                if (root === undefined)
+                  return yield* Effect.die(new Error("a worktree set's root was not stored"));
+                yield* db
+                  .update(agentSessions)
+                  .set({ rootWorktreeId: root.id })
+                  .where(eq(agentSessions.worktreeSetId, checkout.setId));
+                return root.id;
+              }),
+            )
+            .pipe(
+              Effect.catch((error) =>
+                error._tag === "WorktreeNotFoundError" ? Effect.fail(error) : Effect.die(error),
+              ),
+            );
+        });
+
+        const handOver = Effect.fnUntraced(function* (from: WorktreeId, to: WorktreeId) {
+          yield* pg
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* pg`UPDATE agent_sessions s
+                  SET worktree_id = w.id, worktree = w.directory, branch = w.branch,
+                      base_sha = w.base_sha, base_ref = w.base_ref
+                  FROM worktrees w WHERE w.id = ${to} AND s.worktree_id = ${from}`;
+                for (const table of KEPT_ON_FIRST_CHECKOUT)
+                  yield* pg`UPDATE ${pg(table)} SET worktree_id = ${to} WHERE worktree_id = ${from}`;
+              }),
+            )
+            .pipe(Effect.orDie);
         });
 
         const listForRepository = Effect.fnUntraced(function* (repositoryId: ProjectRepositoryId) {
@@ -388,8 +571,9 @@ export class WorktreesRepo extends Context.Service<
 
         const changeOwnerOf = Effect.fnUntraced(function* (id: WorktreeId) {
           const [row] = yield* db
-            .select({ owner: worktrees.changeOwnerUserId })
+            .select({ owner: worktreeSets.changeOwnerUserId })
             .from(worktrees)
+            .innerJoin(worktreeSets, eq(worktreeSets.id, worktrees.setId))
             .where(eq(worktrees.id, id))
             .limit(1)
             .pipe(Effect.orDie);
@@ -427,6 +611,10 @@ export class WorktreesRepo extends Context.Service<
           handoffPacks,
           byDirectory,
           listForProject,
+          listEveryForProject,
+          checkoutsOf,
+          ensureRoot,
+          handOver,
           listForRepository,
           listByIds,
           setBase,
@@ -438,6 +626,41 @@ export class WorktreesRepo extends Context.Service<
       }),
     );
 }
+
+/** What every row of a set has the same: a checkout added later takes it from one already there. */
+const sharedInSet = (row: typeof worktrees.$inferSelect) => ({
+  name: row.name,
+  sessionRuntime: row.sessionRuntime,
+  usesProjectResources: row.usesProjectResources,
+  accessPolicy: row.accessPolicy,
+  changeOwnerUserId: row.changeOwnerUserId,
+  changeOwnerRecorded: row.changeOwnerRecorded,
+  changeOwnerProven: row.changeOwnerProven,
+  removalPhase: row.removalPhase,
+  removalId: row.removalId,
+  removalSince: row.removalSince,
+});
+
+/**
+ * The tables that say something of a whole worktree and are keyed by its first checkout, where its
+ * sessions point. What belongs to one repository (its change, checkpoints and chain) stays, and so
+ * do the databases named after the checkout, which its removal archives.
+ */
+export const KEPT_ON_FIRST_CHECKOUT = [
+  "agent_memory_homes",
+  "executor_layouts",
+  "executor_retirements",
+  "pre_release_migrations",
+  "preview_preparations",
+  "previews",
+  "project_local_worktrees",
+  "resource_selections",
+  "session_embeds",
+  "setup_runs",
+  "worktree_nested_repositories",
+  "worktree_owner_gaps",
+  "worktree_session_owners",
+];
 
 const decodeHandoff = Schema.decodeUnknownSync(WorktreeHandoff);
 const decodePin = Schema.decodeUnknownSync(WorktreeAccessPolicyPin);

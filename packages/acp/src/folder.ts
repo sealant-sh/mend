@@ -234,9 +234,7 @@ const make: Effect.Effect<
     const journaled = (row: PendingRow, bytes: Uint8Array, hold: boolean) =>
       Effect.uninterruptibleMask((restore) =>
         restore(
-          mend
-            .handOff(folder.project.id, row.harness, bytes, hold)
-            .pipe(Effect.raceFirst(stopping)),
+          mend.handOff(folder.project, row.harness, bytes, hold).pipe(Effect.raceFirst(stopping)),
         ).pipe(
           Effect.tap((handed) =>
             pending.answered(row, handed).pipe(Effect.catch(unreadable("record the session"))),
@@ -322,7 +320,7 @@ const make: Effect.Effect<
     }
 
     if (settings.threadId === null)
-      return yield* mend.handOff(folder.project.id, attempt.harness, bundle).pipe(
+      return yield* mend.handOff(folder.project, attempt.harness, bundle).pipe(
         Effect.tap(attempt.record),
         // With no row to finish it, a process stopped while Mend makes the session still records it.
         Effect.uninterruptible,
@@ -350,7 +348,7 @@ const make: Effect.Effect<
       .pipe(Effect.catch((error) => unreadable("record the handoff")(error).pipe(Effect.as(null))));
     if (begun === null)
       // Without the record, the start goes on as it did before there was one.
-      return yield* mend.handOff(folder.project.id, attempt.harness, bundle).pipe(
+      return yield* mend.handOff(folder.project, attempt.harness, bundle).pipe(
         Effect.tap(attempt.record),
         Effect.uninterruptible,
         Effect.map((handed): HandedOff => ({ ...handed, leftOut, started: null })),
@@ -383,7 +381,7 @@ const make: Effect.Effect<
           : yield* Effect.uninterruptibleMask((restore) =>
               restore(
                 mend
-                  .handOff(folder.project.id, earlier.harness, kept.value, false)
+                  .handOff(folder.project, earlier.harness, kept.value, false)
                   .pipe(Effect.raceFirst(stopping)),
               ).pipe(
                 Effect.tap((handed) =>

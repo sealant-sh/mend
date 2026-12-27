@@ -189,7 +189,11 @@ export const autoLandOf = (choice: LandingChoice): boolean | null =>
 
 /** Where the session runs: a new worktree from the project's default branch, or an existing one. */
 export type WorktreeTarget =
-  | { readonly _tag: "new" }
+  | {
+      readonly _tag: "new";
+      /** The branch it starts from; absent, each repository's default branch. */
+      readonly start?: string;
+    }
   | { readonly _tag: "existing"; readonly id: string; readonly branch: string };
 
 /** The first message and the options a start sends, wherever the session runs. */

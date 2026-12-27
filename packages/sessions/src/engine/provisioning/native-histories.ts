@@ -4,6 +4,7 @@ import {
   nativeHistoryPaths,
   NativeHistoryError,
 } from "@mend/agent-protocol";
+import type { WorktreesRepo } from "@mend/db";
 import {
   LinuxIdentitiesRepo,
   SessionHistoryRepo,
@@ -581,6 +582,7 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
   static readonly layer: Layer.Layer<
     NativeHistories,
     never,
+    | WorktreesRepo
     | SealantPlatformServices
     | (
         | SessionsRepo

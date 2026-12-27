@@ -9,6 +9,7 @@ import {
   PreviewControlsRepo,
   ProjectsRepo,
   ProjectServiceRecipesRepo,
+  ProjectRepositories,
   SessionListsRepo,
   WorktreesRepo,
 } from "@mend/db";
@@ -33,6 +34,7 @@ import {
   parseMendToml,
   resolveDeclarations,
 } from "@mend/sessions/recipes";
+import { acrossRepositories, projectRecipesAcross } from "@mend/sessions/recipes-across";
 import { Context, Effect, Layer, type Scope } from "effect";
 
 import { Budgets } from "./budgets.ts";
@@ -47,6 +49,7 @@ const make: Effect.Effect<
   ProjectPreviews["Service"],
   never,
   | ProjectServiceRecipesRepo
+  | ProjectRepositories
   | WorktreesRepo
   | ProjectLocalWorktrees
   | SessionCreateActions
@@ -66,6 +69,7 @@ const make: Effect.Effect<
   const previewControls = yield* PreviewControlsRepo;
   const projects = yield* ProjectsRepo;
   const recipes = yield* ProjectServiceRecipesRepo;
+  const repositories = yield* ProjectRepositories;
   const sessions = yield* SessionListsRepo;
   const worktrees = yield* WorktreesRepo;
   const local = yield* ProjectLocalWorktrees;
@@ -106,7 +110,25 @@ const make: Effect.Effect<
     const parsed = yield* parseMendToml(new TextDecoder().decode(file.bytes), path).pipe(
       Effect.mapError((error) => refused(error.message)),
     );
-    const declared = resolveDeclarations(parsed, yield* recipes.listForProject(id));
+    const saved = yield* recipes.listForProject(id);
+    const all = yield* repositories.listOf(id);
+    const [first] = all;
+    // A fixed preview is the first repository's to declare. With several it is named as sessions
+    // name it, so its address serves the Service they run.
+    const across =
+      all.length < 2 || first === undefined
+        ? parsed
+        : acrossRepositories([{ repository: first.name, file: parsed }]);
+    const declared = resolveDeclarations(
+      across,
+      all.length < 2
+        ? saved
+        : projectRecipesAcross(
+            saved,
+            all.map(({ name }) => name),
+            across,
+          ),
+    );
     const issue = declared.refused.find((item) => item.key.startsWith("preview."));
     if (issue !== undefined) return yield* refused(`${issue.key} ${issue.message}`);
     return declared.preview?.fixed === true ? declared.preview : null;
@@ -353,6 +375,7 @@ export class ProjectPreviews extends Context.Service<
     ProjectPreviews,
     never,
     | ProjectServiceRecipesRepo
+    | ProjectRepositories
     | WorktreesRepo
     | ProjectLocalWorktrees
     | SessionCreateActions

@@ -72,7 +72,7 @@ import {
   type SessionControlEventsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
-import { canSteerSession } from "@mend/domain/workbench";
+import { canSteerSession, sessionRootOf } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import type {
@@ -226,7 +226,8 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
       // worktree: only their own deliveries are answered, which arrive before that process
       // starts (docs/adr/0016, Delivery 15). A session anywhere else reaches nothing.
       if (!live) {
-        const lease = capture === null ? null : yield* capture.chains.leaseOf(session.worktreeId);
+        const lease =
+          capture === null ? null : yield* capture.chains.leaseOf(sessionRootOf(session));
         return pickup === undefined || lease?.launchId !== grant.launchId
           ? { ok: false as const, status: 409, message: CHANNEL_NOT_LIVE_HERE }
           : { ok: true as const, api: pickupOnly(pickup) };

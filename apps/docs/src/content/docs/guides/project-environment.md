@@ -199,10 +199,12 @@ Automatic install applies in capture mode, and it is on by default. On, Mend pic
 command from the lockfile at the root of the base tree, for example `pnpm install --frozen-lockfile`
 from `pnpm-lock.yaml` or `cargo fetch --locked` from `Cargo.lock`, and runs it before the agent
 starts. An npm project with no lockfile gets `npm install --no-package-lock`, so the install never
-adds a `package-lock.json` to the session's change. The **Dependencies** section of the project's
-**Workspace** page shows the command it detects on origin's default branch as last fetched, the ref
-a launch bases on; it says "not read" when it could not read that tree. A custom command, if you set
-one, replaces the detected one. Mend runs the command in two places, both under its own control:
+adds a `package-lock.json` to the session's change. The switch is in the **Dependencies** section of
+the project's **Workspace** page and covers every repository of the project. The project's
+**Repositories** page shows the command each repository runs, detected on origin's default branch as
+last fetched, the ref a launch bases on. To run another command instead, set it in **Edit
+repository…** from the repository's **⋯** menu. Mend runs the command in two places, both under its
+own control:
 
 - in a workspace whose captured dependency tree was built for another platform (or that has none
   yet), before the harness starts; the log line names the platform observed and the command;
@@ -225,7 +227,7 @@ Settings already in place take precedence: `fetch-timeout`, `fetch-retry-mintime
 `fetch-retry-maxtimeout` passed in the command itself, set in the repository's `.npmrc` or
 `pnpm-workspace.yaml`, in your user config (`~/.npmrc`, or the file `NPM_CONFIG_USERCONFIG` names)
 or pnpm config, in the image's global `npmrc`, or in the environment. Mend runs Yarn, Bun and any
-other custom command exactly as written.
+other command you set exactly as written.
 
 On a server that runs the [npm mirror](/operate/npm-mirror/), a plain `pnpm install`, `npm ci` or
 `npm install` goes through it, unless the package manager, asked before the install, reports a
@@ -239,9 +241,9 @@ on its own line, `dependency install · retried with defaults`.
 
 Off, Mend runs no install command for the project, in a session or in the install session; an agent
 can install by hand. A dependency tree already in the session's saved state, or in the shared cache
-a standby workspace starts from, is restored either way. Turning it off keeps the custom command. In
-co-located mode a worktree keeps its own dependencies and Mend runs no install, whatever the switch
-says.
+a standby workspace starts from, is restored either way. Turning it off keeps the commands you set.
+In co-located mode a worktree keeps its own dependencies and Mend runs no install, whatever the
+switch says.
 
 A session's own dependency tree is captured with its work, like any other bytes, and is never
 promoted into the shared cache: what one agent installed belongs to that session.

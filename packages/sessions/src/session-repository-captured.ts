@@ -23,6 +23,7 @@ import { makeCapturedCheckpoints } from "./session-repository-captured-checkpoin
 import type { CapturedRepositoryContext } from "./session-repository-captured-context.ts";
 import { makeCapturedCreates } from "./session-repository-captured-creates.ts";
 import { makeCapturedPacks } from "./session-repository-captured-packs.ts";
+import { makeCapturedRoots } from "./session-repository-captured-roots.ts";
 import { gitFailure } from "./session-repository-captured-words.ts";
 import { SessionRepository } from "./session-repository.ts";
 
@@ -72,6 +73,7 @@ export const SessionRepositoryCapturedLayer: Layer.Layer<
     const step1 = makeCapturedCheckpoints(ctx, { ...step0 });
     const step2 = makeCapturedCreates(ctx, { ...step0, ...step1 });
     const step3 = makeCapturedAttaches(ctx, { ...step0, ...step1, ...step2 });
+    const { attachRoot, prepareStandbyRoot } = makeCapturedRoots(ctx, { ...step0, ...step3 });
     const {
       checkpoint,
       retainHistory,
@@ -92,17 +94,17 @@ export const SessionRepositoryCapturedLayer: Layer.Layer<
         if (worktree === null) {
           return yield* gitFailure(repository.storePath, "rename", `no worktree "${worktreeName}"`);
         }
-        const current = yield* refs.get(projectId, `refs/heads/${worktree.branch}`);
+        const current = yield* refs.get(repository.id, `refs/heads/${worktree.branch}`);
         const sha = current?.sha ?? worktree.baseSha;
         yield* refs
-          .set(projectId, `refs/heads/${newBranch}`, sha, null)
+          .set(repository.id, `refs/heads/${newBranch}`, sha, null)
           .pipe(
             Effect.mapError(() =>
               gitFailure(repository.storePath, "rename", `branch "${newBranch}" already exists`),
             ),
           );
         if (current !== null) {
-          yield* refs.remove(projectId, current.name, current.version).pipe(
+          yield* refs.remove(repository.id, current.name, current.version).pipe(
             Effect.ignore({
               log: "Warn",
               message: "session repository captured: remove failed; skipped",
@@ -110,6 +112,46 @@ export const SessionRepositoryCapturedLayer: Layer.Layer<
           );
         }
         // The executor learns the new ref on its next plan; a rename never moves bytes.
+      });
+
+    const discardBranch: NonNullable<SessionRepository["Service"]["discardBranch"]> = (
+      repository,
+      branch,
+    ) =>
+      Effect.gen(function* () {
+        const claimed = yield* refs.get(repository.id, `refs/heads/${branch}`);
+        if (claimed === null) return;
+        yield* refs.remove(repository.id, claimed.name, claimed.version).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "session repository captured: a claimed branch was not given back",
+          }),
+        );
+      });
+
+    const hasStart: NonNullable<SessionRepository["Service"]["hasStart"]> = (
+      repository,
+      refName,
+      remoteEnv,
+    ) =>
+      Effect.gen(function* () {
+        // A branch of another worktree's is a ref of Mend's own, in no store branch.
+        if ((yield* refs.get(repository.id, `refs/heads/${refName}`)) !== null) return true;
+        return yield* storeWorktrees.resolveBase(repository.storePath, refName, remoteEnv).pipe(
+          Effect.as(true),
+          Effect.catch((error) =>
+            Effect.logInfo(
+              "session repository captured: a repository does not have the start",
+            ).pipe(
+              Effect.annotateLogs({
+                repository: repository.name,
+                refName,
+                unknown: error.unknownBase !== undefined,
+              }),
+              Effect.as(false),
+            ),
+          ),
+        );
       });
 
     const resetWorktree: SessionRepository["Service"]["resetWorktree"] = (
@@ -153,7 +195,11 @@ export const SessionRepositoryCapturedLayer: Layer.Layer<
       retainRollbackFileEvidence,
       createWorktree,
       attachWorktree,
+      attachRoot,
       prepareStandby,
+      prepareStandbyRoot,
+      discardBranch,
+      hasStart,
       renameBranch,
       resetWorktree,
       removeWorktreeForce,

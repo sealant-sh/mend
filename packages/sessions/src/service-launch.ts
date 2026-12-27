@@ -77,6 +77,11 @@ export const serviceProcessEnv = (layers: {
   readonly port: number;
   readonly previewUrl: string | null;
   readonly dependencies: ReadonlyArray<DependencyAddress>;
+  /**
+   * The repository whose Service this is, in a worktree of several. One it waits on in the same
+   * repository answers under its bare name as well, which is how that repository's file knows it.
+   */
+  readonly repository?: string | null;
   readonly person: Readonly<Record<string, string>>;
 }): Readonly<Record<string, string>> => ({
   ...layers.resources,
@@ -84,10 +89,16 @@ export const serviceProcessEnv = (layers: {
   PORT: String(layers.port),
   ...(layers.previewUrl === null ? {} : { MEND_PREVIEW_URL: layers.previewUrl }),
   ...Object.fromEntries(
-    layers.dependencies.flatMap(({ name, host, port }) => [
-      [`${dependencyEnvPrefix(name)}_HOST`, host],
-      [`${dependencyEnvPrefix(name)}_PORT`, String(port)],
-    ]),
+    layers.dependencies.flatMap(({ name, host, port }) => {
+      const own = layers.repository == null ? null : `${layers.repository}/`;
+      return [
+        name,
+        ...(own !== null && name.startsWith(own) ? [name.slice(own.length)] : []),
+      ].flatMap((known) => [
+        [`${dependencyEnvPrefix(known)}_HOST`, host],
+        [`${dependencyEnvPrefix(known)}_PORT`, String(port)],
+      ]);
+    }),
   ),
   ...layers.person,
 });

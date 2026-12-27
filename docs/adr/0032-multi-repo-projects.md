@@ -5,7 +5,8 @@ against `mend` at `bd384dc2e`, `sealantd` at `fdf417e`. Builds on
 [ADR 0002](0002-session-capture-store.md) (capture store, worktree leases),
 [ADR 0007](0007-landing.md) (landing) and [ADR 0011](0011-repositories-in-a-session.md)
 (repositories in a session). Depends on `sealantd` ADR-0016 (repository roots). Phase 1, the data
-model, and phase 2, the repositories of a project, are built; no other phase is.
+model, phase 2, the repositories of a project, and phase 3, sessions across repositories, are built;
+no other phase is.
 
 ## Context
 
@@ -130,6 +131,13 @@ instead (see "Combining projects").
   and launch rule that names it keeps working. Mend writes `/workspace/repo/AGENTS.md` (and its
   `CLAUDE.md` link) listing the repositories, their branches and bases, and the project note. That
   file is the project-level context and isn't part of any repository.
+- **As built:** the folder has a row of its own in `worktrees`, the set's root: `repository_id` is
+  null, at most one per set. It is the worktree id the daemon's plain root registers its captures
+  under, and `agent_sessions.root_worktree_id` names it. The agent's home and conversations are in
+  its captures. Its lease is the set's: an executor claims it first and the repositories' after, and
+  releasing or fencing it does the same to theirs. A set without a root has the single-repository
+  layout. It gets one when it takes a second repository, never while an executor holds it, and keeps
+  it.
 - Projects added to a session stay at `/workspace/repos/<name>`.
 - The Git transport binds to the set of hosts of the project's repositories, not to one origin host.
 
@@ -250,6 +258,20 @@ need a way in:
    surfaces.
 
 Phases 1 and 2 can land before phase 0. Phase 3 can't.
+
+### What phase 3 leaves out
+
+- Turn checkpoints, the Change view and landing cover the set's first repository until phases 4
+  and 5.
+- Forks and rollbacks of a conversation are refused in a worktree with a root: both restore one
+  repository's files to a turn's boundary, and the others would stay ahead of the conversation.
+- A worktree has one preview and one set of resources. The first repository, in order, to declare a
+  preview names it, and only the first repository's `[resource.*]` tables are read.
+- The shared dependency cache holds the first repository's tree. The others install in the session.
+- An added repository's `.agents/skills` are copied into the project's skills once, when it is
+  added. A name the project has already keeps its skill, whichever repository or person it came
+  from: skills are the project's, and the order repositories were added in shouldn't overwrite one.
+- The co-located store works in the first repository only.
 
 ## Considered options
 

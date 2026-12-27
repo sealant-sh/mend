@@ -13,6 +13,7 @@ import {
   ProjectRepositories,
 } from "@mend/db";
 import type { SessionId } from "@mend/domain";
+import { sessionRootOf } from "@mend/domain/workbench";
 import { SealantNodes } from "@mend/sealant";
 import {
   AgentBridge,
@@ -428,7 +429,7 @@ export class FencedPreservations extends Context.Service<
         actorUserId: string,
       ) {
         const session = yield* sessions.byId(sessionId);
-        const head = capture === null ? null : yield* capture.chains.headOf(session.worktreeId);
+        const head = capture === null ? null : yield* capture.chains.headOf(sessionRootOf(session));
         const lastSavedCaptureN = head?.head?.n ?? null;
         const lastSavedAt = head?.head?.createdAt ?? session.captureRegisteredAt ?? null;
         if (session.ownerUserId === null || session.ownerUserId !== actorUserId) {

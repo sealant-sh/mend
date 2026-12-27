@@ -1,5 +1,5 @@
 import { ProjectRepositories } from "@mend/db";
-import type { ProjectId } from "@mend/domain";
+import type { WorktreeId } from "@mend/domain";
 import { redactRepositoryUrl } from "@mend/domain/workbench";
 import { Effect, Layer } from "effect";
 import * as Context from "effect/Context";
@@ -23,13 +23,16 @@ export interface PlanRemote {
 export class CaptureRemotes extends Context.Service<
   CaptureRemotes,
   {
-    /** The project's remotes. Never fails: a project that cannot be read names none. */
-    readonly forProject: (projectId: ProjectId) => Effect.Effect<ReadonlyArray<PlanRemote>>;
+    /**
+     * The remotes of the repository a worktree is a checkout of. Never fails: one that cannot be
+     * read names none.
+     */
+    readonly ofWorktree: (worktreeId: WorktreeId) => Effect.Effect<ReadonlyArray<PlanRemote>>;
   }
 >()("@mend/sessions/CaptureRemotes") {
   /** No remotes travel (tests of the routes alone). */
   static readonly layerOff: Layer.Layer<CaptureRemotes> = Layer.succeed(CaptureRemotes, {
-    forProject: () => Effect.succeed([]),
+    ofWorktree: () => Effect.succeed([]),
   });
 
   static readonly layer: Layer.Layer<CaptureRemotes, never, ProjectRepositories> = Layer.effect(
@@ -37,16 +40,16 @@ export class CaptureRemotes extends Context.Service<
     Effect.gen(function* () {
       const projectRepositories = yield* ProjectRepositories;
       return {
-        forProject: (projectId) =>
-          projectRepositories.firstOf(projectId).pipe(
+        ofWorktree: (worktreeId) =>
+          projectRepositories.ofWorktree(worktreeId).pipe(
             Effect.map((repository) =>
               repository.originUrl === null
                 ? []
                 : [{ name: "origin", url: workspaceRemoteUrl(repository.originUrl) }],
             ),
-            Effect.catch(() =>
-              Effect.logWarning("capture remotes: the project could not be read").pipe(
-                Effect.annotateLogs({ projectId }),
+            Effect.catchDefect((cause) =>
+              Effect.logWarning("capture remotes: the repository could not be read").pipe(
+                Effect.annotateLogs({ worktreeId, cause: String(cause) }),
                 Effect.as([]),
               ),
             ),

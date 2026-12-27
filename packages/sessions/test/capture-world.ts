@@ -22,10 +22,15 @@ import {
   WorktreesRepo,
   type StoreRef,
 } from "@mend/db";
-import { ProjectRepositoriesTest } from "@mend/db/testing";
+import {
+  memoryCheckouts,
+  type MemoryPlace,
+  projectRepositoriesTest,
+  repositoriesOf,
+} from "@mend/db/testing";
 import { defaultWorkspaceImage } from "@mend/domain";
 import { OrganizationId, ProjectId, ProjectRepositoryId, Sha, WorktreeId } from "@mend/domain";
-import { Project, Worktree } from "@mend/domain/workbench";
+import { Project, type ProjectRepository, Worktree } from "@mend/domain/workbench";
 import {
   BlobStore,
   captureKeys,
@@ -121,58 +126,67 @@ export const packEditedTree = (
   };
 };
 
-const keyOf = (projectId: string, name: string) => `${projectId} ${name}`;
+const keyOf = (repositoryId: string, name: string) => `${repositoryId} ${name}`;
 
-export const memoryStoreRefs = (): Layer.Layer<StoreRefsRepo> => {
+export const memoryStoreRefs = (
+  /** Whose refs a worktree reads; every worktree's are the one project's unless a test says. */
+  repositoryOf: (worktreeId: WorktreeId) => ProjectRepositoryId = () => REPOSITORY,
+): Layer.Layer<StoreRefsRepo> => {
   // Rows live outside the layer so every build of it sees the same refs.
   const rows = new Map<string, StoreRef>();
+  const mapOf = (repositoryId: ProjectRepositoryId) =>
+    Object.fromEntries(
+      [...rows.values()]
+        .filter((row) => row.repositoryId === repositoryId)
+        .map((row) => [row.name, row.sha]),
+    );
   return Layer.sync(StoreRefsRepo, () => {
     return {
-      list: (projectId) =>
+      list: (repositoryId) =>
         Effect.sync(() =>
           [...rows.values()]
-            .filter((row) => row.projectId === projectId)
+            .filter((row) => row.repositoryId === repositoryId)
             .toSorted((a, b) => a.name.localeCompare(b.name)),
         ),
-      get: (projectId, name) => Effect.sync(() => rows.get(keyOf(projectId, name)) ?? null),
-      set: (projectId, name, sha, seenVersion) =>
+      get: (repositoryId, name) => Effect.sync(() => rows.get(keyOf(repositoryId, name)) ?? null),
+      set: (repositoryId, name, sha, seenVersion) =>
         Effect.suspend(() => {
-          const existing = rows.get(keyOf(projectId, name));
+          const existing = rows.get(keyOf(repositoryId, name));
           if ((existing?.version ?? null) !== seenVersion) {
-            return Effect.fail(new StoreRefConflictError({ projectId, name, seenVersion }));
+            return Effect.fail(new StoreRefConflictError({ repositoryId, name, seenVersion }));
           }
           const row: StoreRef = {
-            projectId,
+            repositoryId,
             name,
             sha,
             version: (existing?.version ?? 0) + 1,
             updatedAt: new Date(),
           };
-          rows.set(keyOf(projectId, name), row);
+          rows.set(keyOf(repositoryId, name), row);
           return Effect.succeed(row);
         }),
-      remove: (projectId, name, seenVersion) =>
+      remove: (repositoryId, name, seenVersion) =>
         Effect.suspend(() => {
-          const existing = rows.get(keyOf(projectId, name));
+          const existing = rows.get(keyOf(repositoryId, name));
           if (existing === undefined || existing.version !== seenVersion) {
-            return Effect.fail(new StoreRefConflictError({ projectId, name, seenVersion }));
+            return Effect.fail(new StoreRefConflictError({ repositoryId, name, seenVersion }));
           }
-          rows.delete(keyOf(projectId, name));
+          rows.delete(keyOf(repositoryId, name));
           return Effect.void;
         }),
-      refsMap: (projectId) =>
-        Effect.sync(() =>
-          Object.fromEntries(
-            [...rows.values()]
-              .filter((row) => row.projectId === projectId)
-              .map((row) => [row.name, row.sha]),
-          ),
-        ),
+      refsMap: (repositoryId) => Effect.sync(() => mapOf(repositoryId)),
+      ofWorktree: (worktreeId) =>
+        Effect.sync(() => {
+          const repositoryId = repositoryOf(worktreeId);
+          return { repositoryId, refs: mapOf(repositoryId) };
+        }),
     };
   });
 };
 
 export const PROJECT = ProjectId.make("proj-cap");
+/** The project's first repository, with the project's id as the database gives it. */
+export const REPOSITORY = ProjectRepositoryId.make(PROJECT);
 
 export const projectFor = (storePath: string, baseSha: string) =>
   new Project({
@@ -202,7 +216,10 @@ export const projectFor = (storePath: string, baseSha: string) =>
     updatedAt: new Date(),
   });
 
-export const projectsFor = (project: Project): Layer.Layer<ProjectsRepo | ProjectRepositories> =>
+export const projectsFor = (
+  project: Project,
+  later: ReadonlyArray<ProjectRepository> = [],
+): Layer.Layer<ProjectsRepo | ProjectRepositories> =>
   Layer.mergeAll(
     Layer.succeed(ProjectsRepo, {
       forMember: () => Effect.die("not in test"),
@@ -240,21 +257,32 @@ export const projectsFor = (project: Project): Layer.Layer<ProjectsRepo | Projec
       setAutomation: () => Effect.die("not in test"),
       setAutoLand: () => Effect.die("not in test"),
     }),
-  ).pipe((repos) => ProjectRepositoriesTest.pipe(Layer.provideMerge(repos)));
+  ).pipe((repos) =>
+    projectRepositoriesTest(new Map([[project.id, later]])).pipe(Layer.provideMerge(repos)),
+  );
 
-export const worktreesFor = (rows: Map<string, Worktree>): Layer.Layer<WorktreesRepo> =>
-  Layer.succeed(WorktreesRepo, {
+export const worktreesFor = (
+  rows: Map<string, Worktree>,
+  repositories: ReadonlyArray<ProjectRepository> = [],
+  places: Map<string, MemoryPlace> = new Map(),
+): Layer.Layer<WorktreesRepo> => {
+  const {
+    place,
+    placeOf: _placeOf,
+    ...sets
+  } = memoryCheckouts({
+    rows,
+    places,
+    repositoriesOf: () => repositories,
+  });
+  return Layer.succeed(WorktreesRepo, {
+    ...sets,
     setBranch: (id, branch) =>
       Effect.sync(() => {
         const old = rows.get(id);
         if (old) rows.set(id, new Worktree({ ...old, branch }));
       }),
-    create: (input) =>
-      Effect.sync(() => {
-        const worktree = new Worktree({ ...input, createdAt: new Date(), updatedAt: new Date() });
-        rows.set(worktree.id, worktree);
-        return worktree;
-      }),
+    create: (input) => Effect.sync(() => place(input, new Date())),
     byId: (id) => {
       const found = rows.get(id);
       return found === undefined
@@ -281,15 +309,6 @@ export const worktreesFor = (rows: Map<string, Worktree>): Layer.Layer<Worktrees
           (row) => row.projectId === projectId && row.directory === directory,
         ) ?? null,
       ),
-    listForProject: (projectId) =>
-      Effect.succeed([...rows.values()].filter((row) => row.projectId === projectId)),
-    // Each project here has one repository, with the project's own id.
-    listForRepository: (repositoryId) =>
-      Effect.succeed(
-        [...rows.values()].filter(
-          (row) => ProjectRepositoryId.make(row.projectId) === repositoryId,
-        ),
-      ),
     listByIds: (ids) => Effect.succeed([...rows.values()].filter((row) => ids.includes(row.id))),
     setBase: () => Effect.void,
     remove: (id) =>
@@ -300,6 +319,7 @@ export const worktreesFor = (rows: Map<string, Worktree>): Layer.Layer<Worktrees
     nestedRepositories: () => Effect.succeed([]),
     newestLiveSessionId: () => Effect.succeed(null),
   });
+};
 
 export interface CaptureWorld {
   readonly history: ReturnType<typeof makeHistoryMemory>;
@@ -309,6 +329,8 @@ export interface CaptureWorld {
   readonly baseSha: string;
   readonly project: Project;
   readonly worktrees: Map<string, Worktree>;
+  /** Where each worktree row belongs, for the ones in a worktree of several repositories. */
+  readonly places: Map<string, MemoryPlace>;
   readonly memory: ReturnType<typeof makeMemoryCaptureStore>;
   readonly blobRoot: string;
   /** The capture channel alone, over the world's store and bucket: build it fresh for a restart. */
@@ -343,18 +365,25 @@ export const makeCaptureWorld = (
     readonly objectFormat?: "sha1" | "sha256";
     /** Upload policy beyond the defaults. */
     readonly policy?: Partial<CaptureUploadPolicy["Service"]>;
+    /** The project's repositories after its first, given the first's id and the scratch directory. */
+    readonly later?: (scratch: string) => ReadonlyArray<ProjectRepository>;
   } = {},
 ): CaptureWorld => {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "mend-capture-world-"));
   const repo = makeProjectRepo(scratch, options.objectFormat);
   const project = projectFor(repo.storePath, repo.baseSha);
   const worktrees = new Map<string, Worktree>();
+  const places = new Map<string, MemoryPlace>();
+  const later = options.later?.(scratch) ?? [];
+  const repositories = repositoriesOf(project, new Map([[project.id, later]]));
+  const rowsLayer = worktreesFor(worktrees, repositories, places);
+  const projectsLayer = projectsFor(project, later).pipe(Layer.provide(rowsLayer));
   const memory = makeMemoryCaptureStore((worktreeId) => worktrees.get(worktreeId)?.baseSha ?? null);
   const blobRoot = path.join(scratch, "blobs");
   const storeConfig = StoreConfig.layerFor(path.join(scratch, "store"));
   const store = StoreServicesLayer.pipe(Layer.provide(storeConfig));
   const blobs = options.blobs?.(blobRoot) ?? BlobStore.layerFs(blobRoot);
-  const refs = memoryStoreRefs();
+  const refs = memoryStoreRefs((id) => places.get(id)?.repositoryId ?? REPOSITORY);
   const runner = GitOpsRunner.layer.pipe(
     Layer.provide(store),
     Layer.provide(storeConfig),
@@ -382,7 +411,7 @@ export const makeCaptureWorld = (
           ).pipe(Layer.provide(CaptureUploadPolicy.layerDefaults)),
     ),
     Layer.provide(sources),
-    Layer.provide(CaptureRemotes.layer.pipe(Layer.provide(projectsFor(project)))),
+    Layer.provide(CaptureRemotes.layer.pipe(Layer.provide(projectsLayer))),
   );
   const history = makeHistoryMemory();
   const layer = Layer.mergeAll(
@@ -390,8 +419,8 @@ export const makeCaptureWorld = (
     store,
     storeConfig,
     blobs,
-    projectsFor(project),
-    worktreesFor(worktrees),
+    projectsLayer,
+    rowsLayer,
     memory.layer,
     refs,
     runner,
@@ -406,6 +435,7 @@ export const makeCaptureWorld = (
     baseSha: repo.baseSha,
     project,
     worktrees,
+    places,
     memory,
     blobRoot,
     channel,

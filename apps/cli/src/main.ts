@@ -36,7 +36,11 @@ import {
   validatePiProfile,
 } from "@mend/domain/workbench";
 import { type AgentShareHandle, shareAgent, startAgentShare } from "@mend/local-git/agent-share";
-import { matchProjectByCwd, normalizeProjectName } from "@mend/local-git/project-match";
+import {
+  type LaterRepositoryLike,
+  matchProjectByCwd,
+  normalizeProjectName,
+} from "@mend/local-git/project-match";
 import { tunnelListener } from "@mend/network/tunnel-client";
 import { MEND_TOML, LEGACY_MEND_TOML, selectMendToml } from "@mend/sessions/recipes";
 import { Schema } from "effect";
@@ -368,6 +372,7 @@ interface ProjectDto {
   readonly id: string;
   readonly name: string;
   readonly originUrl: string | null;
+  readonly laterRepositories?: ReadonlyArray<LaterRepositoryLike>;
   readonly storePath: string;
   readonly defaultBranch: string;
   /** `mend-key` or `bridge`; a server from before 0.36 may still say `ambient`. */

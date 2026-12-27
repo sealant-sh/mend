@@ -18,7 +18,7 @@ import {
   WorktreesRepo,
   type NewAuditEvent,
 } from "@mend/db";
-import { repositoryOf } from "@mend/db/testing";
+import { oneCheckout, repositoryOf } from "@mend/db/testing";
 import {
   AgentTurnId,
   ChangeId,
@@ -289,6 +289,12 @@ const makeWorld = Effect.fn(function* (events: Events, startup: boolean) {
           const slot = slots.find((candidate) => candidate.worktree.id === id);
           if (slot === undefined) return unused();
           return slot.worktree;
+        }),
+      checkoutsOf: (id) =>
+        Effect.sync(() => {
+          const slot = slots.find((candidate) => candidate.worktree.id === id);
+          if (slot === undefined) return unused();
+          return oneCheckout(slot.worktree);
         }),
       changeOwnerOf: (id) =>
         Effect.succeed(slots.find((slot) => slot.worktree.id === id)?.session.ownerUserId ?? null),

@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { StoreRefsRepo } from "@mend/db";
-import type { ProjectId } from "@mend/domain";
+import type { WorktreeId } from "@mend/domain";
 import {
   type CaptureManifest,
   digestOfKey,
@@ -79,7 +79,7 @@ export class CaptureGitVerifier extends Context.Service<
   CaptureGitVerifier,
   {
     readonly verify: (
-      projectId: ProjectId,
+      worktreeId: WorktreeId,
       manifest: CaptureManifest,
     ) => Effect.Effect<GitVerification>;
     /**
@@ -89,7 +89,7 @@ export class CaptureGitVerifier extends Context.Service<
      * runner, the cache could not be prepared, git failed): never an empty tree.
      */
     readonly treePaths: (
-      projectId: ProjectId,
+      worktreeId: WorktreeId,
       manifest: CaptureManifest,
       tree: string,
     ) => Effect.Effect<ReadonlyMap<string, WorktreeTreeKind> | null>;
@@ -99,7 +99,7 @@ export class CaptureGitVerifier extends Context.Service<
      * 2026-09-28 (6) #10). Null when nothing could be observed.
      */
     readonly treeObjects: (
-      projectId: ProjectId,
+      worktreeId: WorktreeId,
       manifest: CaptureManifest,
       tree: string,
     ) => Effect.Effect<ReadonlyMap<string, RestoreTreePath> | null>;
@@ -169,7 +169,7 @@ export class CaptureGitVerifier extends Context.Service<
           );
 
         const verify = Effect.fnUntraced(function* (
-          projectId: ProjectId,
+          worktreeId: WorktreeId,
           manifest: CaptureManifest,
         ) {
           const section = manifest.sections.git;
@@ -220,9 +220,16 @@ export class CaptureGitVerifier extends Context.Service<
           // Nothing named, nothing to walk: a git section without objects restores nothing.
           if (tips.length === 0)
             return { outcome: "verified", detail: null } satisfies GitVerification;
-          const storeRefs = yield* refs.refsMap(projectId);
+          const repository = yield* refs.ofWorktree(worktreeId);
+          if (repository === null) {
+            return {
+              outcome: "unverified",
+              detail: "the worktree is gone",
+            } satisfies GitVerification;
+          }
+          const { repositoryId, refs: storeRefs } = repository;
           const ensured = yield* runner
-            .ensure({ projectId, manifest, storeRefs })
+            .ensure({ repositoryId, manifest, storeRefs })
             .pipe(Effect.result);
           // `failed` is a fact about the capture, and only git's word on its bytes or the bucket
           // missing a pack is one: a pack whose bytes `index-pack --verify` rejects or that hash to
@@ -320,15 +327,17 @@ export class CaptureGitVerifier extends Context.Service<
         });
 
         const listTree = Effect.fnUntraced(function* (
-          projectId: ProjectId,
+          worktreeId: WorktreeId,
           manifest: CaptureManifest,
           tree: string,
         ) {
           const format = gitObjectFormatOf(manifest.sections.git);
           if (format === null || !gitObjectIdPattern(format).test(tree)) return null;
-          const storeRefs = yield* refs.refsMap(projectId);
+          const repository = yield* refs.ofWorktree(worktreeId);
+          if (repository === null) return null;
+          const { repositoryId, refs: storeRefs } = repository;
           const ensured = yield* runner
-            .ensure({ projectId, manifest, storeRefs })
+            .ensure({ repositoryId, manifest, storeRefs })
             .pipe(Effect.result);
           if (Result.isFailure(ensured)) return null;
           const listed = yield* gitBytes(
@@ -338,13 +347,13 @@ export class CaptureGitVerifier extends Context.Service<
           return Result.isFailure(listed) ? null : listed.success;
         });
 
-        const treePaths = (projectId: ProjectId, manifest: CaptureManifest, tree: string) =>
-          listTree(projectId, manifest, tree).pipe(
+        const treePaths = (worktreeId: WorktreeId, manifest: CaptureManifest, tree: string) =>
+          listTree(worktreeId, manifest, tree).pipe(
             Effect.map((listed) => (listed === null ? null : parseTreeListing(listed))),
           );
 
-        const treeObjects = (projectId: ProjectId, manifest: CaptureManifest, tree: string) =>
-          listTree(projectId, manifest, tree).pipe(
+        const treeObjects = (worktreeId: WorktreeId, manifest: CaptureManifest, tree: string) =>
+          listTree(worktreeId, manifest, tree).pipe(
             Effect.map((listed) => (listed === null ? null : parseTreeObjects(listed))),
           );
 

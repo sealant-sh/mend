@@ -64,8 +64,8 @@ export const standbyLaunchIdOf = (entryId: string) => `standby:${entryId}`;
 /** A platform lookup that failed answers nothing: the caller reads that as undecided. */
 export const noAnswer = () => Effect.succeed(null);
 
-export const dependencyInstallSkippedWords = (n: number) =>
-  `${DEPENDENCY_INSTALL_SKIPPED_PREFIX} · capture ${n} manifest unavailable`;
+export const dependencyInstallSkippedWords = (n: number, repository: string | null = null) =>
+  `${DEPENDENCY_INSTALL_SKIPPED_PREFIX}${repository === null ? "" : ` in ${repository}`} · capture ${n} manifest unavailable`;
 
 /**
  * A summary without the plan notice appended to it (`noteCapturePlan`): what it said before a plan

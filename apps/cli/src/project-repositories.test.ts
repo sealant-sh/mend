@@ -104,7 +104,7 @@ describe("mend project repo", () => {
     );
     expect(lines).toEqual([
       "dropped · fix-login · 1 file · +2 −1 · a.ts +2 −1",
-      "removed · api · 1 worktree and its sessions went with it",
+      "removed · api · its checkout in 1 worktree went with it",
     ]);
   });
 

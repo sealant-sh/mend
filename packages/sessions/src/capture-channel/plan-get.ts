@@ -19,9 +19,10 @@ import {
   planForPlatform,
   readerFormatOf,
 } from "./manifest-format.ts";
+import { requireRepositoriesRead, withRepositories } from "./plan-repositories.ts";
 import { PRESIGN_TTL_SECONDS } from "./policy.ts";
 import { planBlockedWords, planWaitingWords } from "./scopes.ts";
-import type { SessionContext } from "./session-context.ts";
+import { makeSessionContext, type SessionContext } from "./session-context.ts";
 import { MANIFEST_FEATURES, type PlanGetRequest, type PlanGetResponse } from "./wire.ts";
 
 /**
@@ -46,7 +47,9 @@ type PlanOf =
   | { readonly kind: "blocked"; readonly failed: CaptureRow; readonly detail: string | null };
 
 /** `plan.get` for one session: the claim, and the head to restore with its URLs. */
-export const makePlanGet = (session: SessionContext) => {
+export const makePlanGet = (
+  session: SessionContext,
+): ((input: PlanGetRequest) => Effect.Effect<PlanGetResponse, CaptureRouteError>) => {
   const {
     channel: {
       chains,
@@ -157,7 +160,7 @@ export const makePlanGet = (session: SessionContext) => {
       return unsealed satisfies CaptureManifest;
     });
 
-  const planGet = Effect.fnUntraced(function* (input: PlanGetRequest) {
+  const planOwn = Effect.fnUntraced(function* (input: PlanGetRequest) {
     yield* requireWorktree(input.worktree_id);
     yield* refuseOtherLaunch(input, launchId);
     yield* noteUploadAnswers(launchId, input);
@@ -272,8 +275,12 @@ export const makePlanGet = (session: SessionContext) => {
     }
     // Folders and references travel with the plan, so a captured workspace has them beside
     // the worktree; an empty chain gets them too (the session still reads its folders).
-    const beside = yield* sources.forProject(scope.projectId, worktreeId, epoch);
-    const origin = yield* remotes.forProject(scope.projectId);
+    // Once for the workspace: with the root when the worktree has several repositories.
+    const beside =
+      scope.besideRoot === true
+        ? []
+        : yield* sources.forProject(scope.projectId, worktreeId, epoch);
+    const origin = scope.checkouts === undefined ? yield* remotes.ofWorktree(worktreeId) : [];
     const manifestFormat = answeredFormat(policy.manifestFormat, reads);
     if (head === null || manifest === null) {
       return {
@@ -315,5 +322,22 @@ export const makePlanGet = (session: SessionContext) => {
       ...(origin.length === 0 ? {} : { remotes: origin }),
     } satisfies PlanGetResponse;
   });
-  return planGet;
+  const { checkouts } = scope;
+  if (checkouts === undefined) return planOwn;
+  return Effect.fnUntraced(function* (input: PlanGetRequest) {
+    yield* requireRepositoriesRead(input);
+    const root = yield* planOwn(input);
+    // Each asks as an executor that holds nothing yet: the claim, or the lease this launch has.
+    const { worktree_id: _root, epoch: _epoch, ...asked } = input;
+    return yield* withRepositories(root, checkouts, (checkout) => {
+      const { checkouts: _checkouts, ...own } = scope;
+      return makePlanGet(
+        makeSessionContext(session.channel, {
+          ...own,
+          worktreeId: checkout.worktreeId,
+          besideRoot: true,
+        }),
+      )(asked);
+    });
+  });
 };

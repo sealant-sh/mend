@@ -849,9 +849,12 @@ export const worktrees = pgTable(
       .$type<WorktreeSetId>()
       .notNull()
       .references(() => worktreeSets.id, { onDelete: "cascade" }),
+    /**
+     * The repository it is a checkout of. Null: the set's root, the folder around the checkouts
+     * of a project with several repositories, which has a chain of its own and no change.
+     */
     repositoryId: text()
       .$type<ProjectRepositoryId>()
-      .notNull()
       .references(() => projectRepositories.id, { onDelete: "cascade" }),
     sessionRuntime: text().$type<"docker" | "host-vm" | "boat">(),
     usesProjectResources: boolean().notNull().default(true),
@@ -882,6 +885,9 @@ export const worktrees = pgTable(
   },
   (table) => [
     unique("worktrees_set_repository_key").on(table.setId, table.repositoryId),
+    uniqueIndex("worktrees_set_root_key")
+      .on(table.setId)
+      .where(sql`${table.repositoryId} IS NULL`),
     index("worktrees_project_name_idx").on(table.projectId, table.name),
     index("worktrees_repository_idx").on(table.repositoryId),
     unique("worktrees_project_directory_key").on(table.projectId, table.directory),
@@ -2155,6 +2161,10 @@ export const agentSessions = pgTable(
       .$type<WorktreeSetId>()
       .notNull()
       .references(() => worktreeSets.id, { onDelete: "cascade" }),
+    /** The set's root, mirrored; null while the set is one checkout. */
+    rootWorktreeId: text()
+      .$type<WorktreeId>()
+      .references(() => worktrees.id, { onDelete: "set null" }),
     harness: text().notNull(),
     /** The model and effort the session was started with, as the server resolved them (0101). */
     model: text(),
@@ -3771,10 +3781,14 @@ export const captureSummaries = pgTable("capture_summaries", {
   updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
 });
 
-/** Project refs, written only by Mend, moved by versioned compare-and-swap. */
+/** A repository's refs, written only by Mend, moved by versioned compare-and-swap. */
 export const storeRefs = pgTable(
   "store_refs",
   {
+    repositoryId: text()
+      .$type<ProjectRepositoryId>()
+      .notNull()
+      .references(() => projectRepositories.id, { onDelete: "cascade" }),
     projectId: text()
       .$type<ProjectId>()
       .notNull()
@@ -3784,7 +3798,7 @@ export const storeRefs = pgTable(
     version: integer().notNull().default(1),
     updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [primaryKey({ columns: [table.projectId, table.name] })],
+  (table) => [primaryKey({ columns: [table.repositoryId, table.name] })],
 );
 
 export type CaptureRow = typeof captures.$inferSelect;

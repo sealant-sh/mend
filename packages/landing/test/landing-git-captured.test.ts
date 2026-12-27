@@ -11,6 +11,7 @@ import {
   CaptureChainsRepo,
   CaptureRetentionRepo,
 } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing";
 import { Sha, WorktreeId } from "@mend/domain";
 import { ProjectRepository } from "@mend/domain/workbench";
 import { CapturesBehindError, ChangeActions, LaunchActions } from "@mend/sessions";
@@ -549,7 +550,7 @@ describe("the captured adapter over real Git and retained capture objects", () =
               head,
             );
             const ref = yield* (yield* StoreRefsRepo).get(
-              f.world.project.id,
+              repositoryOf(f.world.project).id,
               landedRefOf(f.world.worktree.id),
             );
             expect(ref).toMatchObject({ sha: head, version: 1 });
@@ -575,7 +576,7 @@ describe("the captured adapter over real Git and retained capture objects", () =
             expect(f.inventory()).toEqual(rows);
             expect(
               yield* (yield* StoreRefsRepo).get(
-                f.world.project.id,
+                repositoryOf(f.world.project).id,
                 landedRefOf(f.world.worktree.id),
               ),
             ).toEqual(ref);
@@ -610,14 +611,17 @@ describe("the captured adapter over real Git and retained capture objects", () =
                 commitSha: null,
                 nothingNew: false,
               });
-              const ref = yield* refs.get(f.world.project.id, landedRefOf(f.world.worktree.id));
+              const ref = yield* refs.get(
+                repositoryOf(f.world.project).id,
+                landedRefOf(f.world.worktree.id),
+              );
               expect(ref?.sha).toBe(f.first.agentHead);
               f.resetEvents();
               const again = yield* git.commit(f.world, { ...input, lastLanded: first.head });
               expect(again).toEqual({ head: first.head, commitSha: null, nothingNew: true });
-              expect(yield* refs.get(f.world.project.id, landedRefOf(f.world.worktree.id))).toEqual(
-                ref,
-              );
+              expect(
+                yield* refs.get(repositoryOf(f.world.project).id, landedRefOf(f.world.worktree.id)),
+              ).toEqual(ref);
               expect(f.inventory()).toEqual(rows);
               expect(f.events()).toEqual([]);
             }),
@@ -726,7 +730,7 @@ describe("the captured adapter over real Git and retained capture objects", () =
               expect(taken.agentHead).toBe(second.agentHead);
               expect(taken.checkpoint.sha).toBe(second.checkpoint.sha);
               const keptRef = yield* (yield* StoreRefsRepo).get(
-                f.world.project.id,
+                repositoryOf(f.world.project).id,
                 landedRefOf(f.world.worktree.id),
               );
               expect(keptRef?.sha).toBe(first.head);

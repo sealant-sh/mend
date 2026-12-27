@@ -46,6 +46,7 @@ import {
   type Session,
   type SessionReferenceMount,
   type SessionExtraMount,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { SealantCaptures } from "@mend/sealant";
@@ -261,9 +262,9 @@ const build = Effect.gen(function* () {
     // The re-plan reads its plan over the standby's capture.sock: served before it is asked,
     // which a Mend restarted since the standby booted has not done yet.
     yield* bindExecutorScope(workspace, "normal");
-    const lease = yield* capture.chains.leaseOf(session.worktreeId);
+    const lease = yield* capture.chains.leaseOf(sessionRootOf(session));
     // Read under the claim's lease: the head this replan plans, unless the daemon names it.
-    const headBefore = yield* restoredCaptureOf(session.worktreeId);
+    const headBefore = yield* restoredCaptureOf(sessionRootOf(session));
     const annotations = {
       sessionId: session.id,
       worktreeId: session.worktreeId,
@@ -335,7 +336,7 @@ const build = Effect.gen(function* () {
         accepted,
         SealantWorkspaceId.make(workspace.id),
       );
-      const claim = yield* capture.chains.leaseOf(session.worktreeId);
+      const claim = yield* capture.chains.leaseOf(sessionRootOf(session));
       const claimEpoch =
         claim !== null &&
         claim.live &&
@@ -363,7 +364,7 @@ const build = Effect.gen(function* () {
     }
     const report = answered;
     if (
-      report.worktreeId !== session.worktreeId ||
+      report.worktreeId !== sessionRootOf(session) ||
       (lease !== null && lease.live && report.epoch !== lease.epoch)
     ) {
       yield* Effect.logWarning(
@@ -374,6 +375,20 @@ const build = Effect.gen(function* () {
           answeredWorktreeId: report.worktreeId,
           answeredEpoch: report.epoch,
           leaseEpoch: lease?.epoch ?? null,
+        }),
+      );
+      return null;
+    }
+    // Each repository's part says itself what became of it: one that failed fails no call, and an
+    // agent never starts on part of its project.
+    const failed = (report.repositories ?? []).filter(({ outcome }) => outcome === "failed");
+    if (failed.length > 0) {
+      yield* Effect.logWarning(
+        "session engine: standby replan · a repository could not be laid out · cold launch",
+      ).pipe(
+        Effect.annotateLogs({
+          ...annotations,
+          failed: failed.map(({ name, errorCode }) => `${name}: ${errorCode ?? "failed"}`),
         }),
       );
       return null;
@@ -392,6 +407,7 @@ const build = Effect.gen(function* () {
         bytesSkipped: report.bytesSkipped,
         removed: report.removed,
         unchanged: report.unchanged,
+        repositories: (report.repositories ?? []).map(({ name, outcome }) => `${name}: ${outcome}`),
       }),
     );
     // The head the plan carried, as the daemon reports it; an SDK that does not say it leaves

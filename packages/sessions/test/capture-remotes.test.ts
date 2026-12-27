@@ -1,10 +1,12 @@
-import { ProjectId } from "@mend/domain";
+import { WorktreesRepo } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing";
+import { Sha, WorktreeId } from "@mend/domain";
 import { Project } from "@mend/domain/workbench";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { CaptureRemotes, workspaceRemoteUrl } from "../src/capture-remotes.ts";
-import { projectFor, projectsFor } from "./capture-world.ts";
+import { projectFor, projectsFor, worktreesFor } from "./capture-world.ts";
 
 describe("workspaceRemoteUrl", () => {
   it("keeps a URL that holds no credential exactly as adopted", () => {
@@ -55,12 +57,30 @@ describe("workspaceRemoteUrl", () => {
   });
 });
 
-const remotesOf = (project: Project, id: ProjectId) =>
+const WORKTREE = WorktreeId.make("wt-remotes");
+
+const remotesOf = (project: Project, id: WorktreeId = WORKTREE) =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const service = yield* CaptureRemotes;
-      return yield* service.forProject(id);
-    }).pipe(Effect.provide(CaptureRemotes.layer.pipe(Layer.provide(projectsFor(project))))),
+      yield* (yield* WorktreesRepo).create({
+        id: WORKTREE,
+        projectId: project.id,
+        name: "remotes",
+        directory: "remotes",
+        branch: "mend/remotes",
+        baseSha: Sha.make("0".repeat(40)),
+        baseRef: null,
+        handoff: null,
+      });
+      return yield* (yield* CaptureRemotes).ofWorktree(id);
+    }).pipe(
+      Effect.provide(
+        CaptureRemotes.layer.pipe(
+          Layer.provide(projectsFor(project)),
+          Layer.provideMerge(worktreesFor(new Map(), [repositoryOf(project)])),
+        ),
+      ),
+    ),
   );
 
 describe("CaptureRemotes.layer", () => {
@@ -68,13 +88,13 @@ describe("CaptureRemotes.layer", () => {
   const withOrigin = new Project({ ...adopted, originUrl: "git@example.invalid:acme/api.git" });
 
   it("names the project's origin", async () => {
-    expect(await remotesOf(withOrigin, withOrigin.id)).toEqual([
+    expect(await remotesOf(withOrigin)).toEqual([
       { name: "origin", url: "git@example.invalid:acme/api.git" },
     ]);
   });
 
-  it("names nothing for a project without an origin, or one it cannot read", async () => {
-    expect(await remotesOf(adopted, adopted.id)).toEqual([]);
-    expect(await remotesOf(withOrigin, ProjectId.make("proj-nobody-adopted"))).toEqual([]);
+  it("names nothing for a repository without an origin, or a worktree it cannot read", async () => {
+    expect(await remotesOf(adopted)).toEqual([]);
+    expect(await remotesOf(withOrigin, WorktreeId.make("wt-nobody-made"))).toEqual([]);
   });
 });

@@ -4,6 +4,7 @@ import type {
   SessionExecutorEvidenceRepo,
   SessionListsRepo,
   SessionsRepo,
+  WorktreesRepo,
 } from "@mend/db";
 import {
   SessionExecutorsRepo,
@@ -23,6 +24,7 @@ import {
   type SessionProcess,
   type HarnessLayout,
   RollbackRefusedError,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -304,7 +306,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
           if (capture === null || session.sealantWorkspaceId === null) return true;
           if (executor === null || executor.sealantWorkspaceId !== session.sealantWorkspaceId)
             return false;
-          const lease = yield* capture.chains.leaseOf(session.worktreeId);
+          const lease = yield* capture.chains.leaseOf(sessionRootOf(session));
           const launch = yield* sessions.executorLaunchOf(executor.id);
           return (
             lease !== null &&
@@ -380,6 +382,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
   static readonly layer: Layer.Layer<
     ExecutorLayouts,
     never,
+    | WorktreesRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

@@ -195,7 +195,9 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
         barrier,
         nextSent: conversationTurns.turnSentAfter(session.id, turn.ordinal),
       });
-      if (native === undefined || cursor.sealantRunId === null) {
+      // A boundary retains one repository's files. With several, going back to it or forking from
+      // it would take a part of the turn's work for the whole, so the turn has none.
+      if (native === undefined || cursor.sealantRunId === null || session.rootWorktreeId !== null) {
         yield* tryCheckpoint(session, "turn-boundary", cursor, undefined, turnEnd(false));
         return yield* unavailable("native_boundary_unknown");
       }
@@ -357,7 +359,12 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
       if (local.some((turn) => turn.providerTurnId !== null || turn.startedAt !== null))
         return yield* unavailable();
       const fork = yield* history.fork(session.id);
-      if ((!fresh && fork === null) || agent.sealantRunId === null) return yield* unavailable();
+      if (
+        (!fresh && fork === null) ||
+        agent.sealantRunId === null ||
+        session.rootWorktreeId !== null
+      )
+        return yield* unavailable();
       const selection = turnSelectionOf(session.harness, session.model, session.effort);
       if (selection === null) return yield* unavailable();
       const worktree = yield* worktreesRepo.byId(session.worktreeId).pipe(Effect.orDie);

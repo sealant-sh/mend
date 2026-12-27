@@ -2,6 +2,7 @@ import type {
   OrganizationSettingsRepo,
   SessionCaptureDrainsRepo,
   SessionListsRepo,
+  WorktreesRepo,
 } from "@mend/db";
 import { SessionExecutorEvidenceRepo, SessionsRepo, SessionExecutorsRepo } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
@@ -339,6 +340,7 @@ export class EvidenceFences extends Context.Service<EvidenceFences, EvidenceFenc
   static readonly layer: Layer.Layer<
     EvidenceFences,
     never,
+    | WorktreesRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

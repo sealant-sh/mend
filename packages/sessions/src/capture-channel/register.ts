@@ -486,7 +486,7 @@ export const makeRegister = (session: SessionContext) => {
         already !== null || !VERIFIED_AT_REGISTER.has(manifest.kind)
           ? null
           : yield* verifier
-              .verify(scope.projectId, manifest)
+              .verify(worktreeId, manifest)
               .pipe(timedInto(clock, registerTook, "gitVerifyMs"));
       const gitFsck = already?.gitFsck ?? verification?.outcome ?? "unverified";
       if (verification !== null && verification.outcome !== "verified") {
@@ -515,7 +515,7 @@ export const makeRegister = (session: SessionContext) => {
         if (tree === undefined) return new Map<string, RestoreTreePath>();
         return verification?.outcome === "verified"
           ? yield* verifier
-              .treeObjects(scope.projectId, manifest, tree)
+              .treeObjects(worktreeId, manifest, tree)
               .pipe(timedInto(clock, registerTook, "restoreTreeMs"))
           : null;
       });

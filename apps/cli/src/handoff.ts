@@ -33,6 +33,8 @@ import {
 } from "@mend/local-git/handoff";
 import {
   checkoutProjectOf,
+  type InRepository,
+  type LaterRepositoryLike,
   normalizeProjectName,
   normalizeRemoteUrl,
 } from "@mend/local-git/project-match";
@@ -75,6 +77,7 @@ export interface ProjectDto {
   readonly storePath: string;
   readonly defaultBranch: string;
   readonly gitAuthMode: GitAuthMode;
+  readonly laterRepositories?: ReadonlyArray<LaterRepositoryLike>;
 }
 
 interface HandoffTerms {
@@ -471,7 +474,7 @@ const CO_LOCATED =
   "this server keeps worktrees in the co-located store, which takes no handoffs · the operator can unset MEND_SESSION_STORE to run the capture store · nothing was created";
 
 export type HandoffTarget =
-  | { readonly kind: "project"; readonly project: ProjectDto }
+  | { readonly kind: "project"; readonly project: InRepository<ProjectDto> }
   | {
       readonly kind: "adopt";
       readonly name: string;
@@ -628,7 +631,7 @@ const cutBundle = async (
  */
 const deliver = async (
   deps: HandoffServer,
-  project: ProjectDto,
+  project: InRepository<ProjectDto>,
   checkout: { readonly top: string },
   harness: string,
   hold: boolean,
@@ -648,7 +651,7 @@ const deliver = async (
   }
   say(progressLine(summary, bundle.byteLength));
 
-  const route = `/projects/${project.id}/handoffs?harness=${encodeURIComponent(harness)}&hold=${hold}`;
+  const route = `/projects/${project.id}/handoffs?harness=${encodeURIComponent(harness)}&hold=${hold}${project.repositoryId === undefined ? "" : `&repository=${encodeURIComponent(project.repositoryId)}`}`;
   const answer = await send(deps, route, bundle);
   switch (answer._tag) {
     case "oldServer":
@@ -674,7 +677,7 @@ const deliver = async (
 
 const sendFrom = async (
   deps: HandoffDeps,
-  project: ProjectDto,
+  project: InRepository<ProjectDto>,
   checkout: { readonly top: string },
   args: HandoffArgs,
 ): Promise<void> => {
@@ -737,7 +740,7 @@ const sendFrom = async (
 const inProject = async <T>(
   deps: HandoffServer,
   target: HandoffTarget,
-  work: (project: ProjectDto) => Promise<T>,
+  work: (project: InRepository<ProjectDto>) => Promise<T>,
 ): Promise<T> => {
   if (target.kind === "project") return work(target.project);
   const adopted = await deps.api<ProjectDto>("POST", "/projects", {

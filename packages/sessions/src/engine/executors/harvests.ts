@@ -16,6 +16,7 @@ import type {
   SessionExecutorsRepo,
   SessionListsRepo,
   ProjectsRepo,
+  WorktreesRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
@@ -38,6 +39,7 @@ import {
   currentAgentProcess,
   type SessionProcess,
   captureHarvestReady,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -169,7 +171,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
       if (capture !== null) {
         // A missing head is an unavailable observation, not evidence that the head has no
         // transcript. Keep it distinct from a successful listing with no matching file.
-        const chain = yield* capture.chains.headOf(session.worktreeId);
+        const chain = yield* capture.chains.headOf(sessionRootOf(session));
         if (chain === null || chain.head === null) {
           return yield* new HarnessStateIOError({
             sessionId,
@@ -590,6 +592,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
   static readonly layer: Layer.Layer<
     Harvests,
     never,
+    | WorktreesRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

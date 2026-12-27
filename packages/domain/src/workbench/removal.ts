@@ -120,6 +120,8 @@ export interface WorktreeHolds {
 /** What only a removal without force reads as well: whether the work here is anywhere else. */
 export interface WorktreeFacts extends WorktreeHolds {
   readonly standing: ChangeStanding;
+  /** The repository the change is in, in a worktree of several. */
+  readonly repository?: string;
   readonly nestedRepositories: ReadonlyArray<NestedRepository>;
 }
 
@@ -159,6 +161,8 @@ export const RemovalBlocker = Schema.Union([
     ...worktreeRef,
     owner: Schema.NullOr(Person),
     standing: UnlandedStanding,
+    /** The repository the change is in, in a worktree of several. */
+    repository: Schema.optional(Schema.String),
   }),
   Schema.TaggedStruct("NestedRepositories", {
     ...worktreeRef,
@@ -208,7 +212,13 @@ const BLOCKER_ORDER = {
  * without reading what force lifts.
  */
 export type RemovalTarget =
-  | { readonly kind: "worktree"; readonly force: false; readonly worktree: WorktreeFacts }
+  | {
+      readonly kind: "worktree";
+      readonly force: false;
+      readonly worktree: WorktreeFacts;
+      /** Each repository's own change, in a worktree of several. */
+      readonly others?: ReadonlyArray<WorktreeFacts>;
+    }
   | { readonly kind: "worktree"; readonly force: true; readonly worktree: WorktreeHolds }
   | { readonly kind: "project"; readonly project: ProjectFacts }
   /** One repository of a project (docs/adr/0032), with every worktree that has a checkout of it. */
@@ -263,7 +273,13 @@ const workBlockers = (facts: WorktreeFacts): ReadonlyArray<RemovalBlocker> => {
   const ref = { worktreeId: facts.worktreeId, worktreeName: facts.name };
   const blockers: Array<RemovalBlocker> = [];
   if (isUnlanded(facts.standing)) {
-    blockers.push({ _tag: "Unlanded", ...ref, owner: facts.changeOwner, standing: facts.standing });
+    blockers.push({
+      _tag: "Unlanded",
+      ...ref,
+      owner: facts.changeOwner,
+      standing: facts.standing,
+      ...(facts.repository === undefined ? {} : { repository: facts.repository }),
+    });
   }
   if (facts.nestedRepositories.length > 0) {
     blockers.push({ _tag: "NestedRepositories", ...ref, repositories: facts.nestedRepositories });
@@ -289,7 +305,7 @@ export const decideRemoval = (target: RemovalTarget): RemovalDecision => {
   if (target.kind === "worktree") {
     const standing = target.force
       ? holdBlockers(target.worktree).filter((blocker) => !LIFTED_BY_FORCE[blocker._tag])
-      : blockersOfWorktree(target.worktree);
+      : [target.worktree, ...(target.others ?? [])].flatMap(blockersOfWorktree);
     const blockers = nonEmpty(ordered(standing));
     if (blockers === null) return { _tag: "Remove" };
     return {
@@ -523,7 +539,7 @@ const worktreeSentence = (blocker: RemovalBlocker, audience: RefusalAudience): s
         ? `not removed · ${blocker.holds.some((hold) => hold.via === "holder") ? "a session holding this worktree as a repository is " : ""}${holdWords(blocker.holds)} · the worktree stays until its workspaces have saved and ended, or their owner discards what is unsaved.`
         : "This worktree's last session is still saving its files. Mend keeps the worktree; remove it from Mend once the save has finished.";
     case "Unlanded":
-      return inMend ? unlandedInMend(blocker.standing) : unlandedOutside(blocker.standing);
+      return `${blocker.repository === undefined ? "" : `${blocker.repository}: `}${inMend ? unlandedInMend(blocker.standing) : unlandedOutside(blocker.standing)}`;
     case "NestedRepositories":
       return inMend
         ? `This worktree holds ${plural(blocker.repositories.length, "repository", "repositories")} added with mend repo add, saved only with it · ${nestedNames(blocker)} · Mend cannot see whether ${blocker.repositories.length === 1 ? "it holds" : "they hold"} commits or edits that are not on origin, so removal waits for force, pushed or not.`

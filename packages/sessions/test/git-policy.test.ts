@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { GitTransportCeiling } from "../src/access-policy.ts";
-import { decideGitTransport, repositoryKey } from "../src/git-policy.ts";
+import { decideGitTransport, repositoryKey, transportRepository } from "../src/git-policy.ts";
 
 /**
  * Mend's Git signer (agent-home workspace-isolation-architecture.md §7.4): fetches bound to the
@@ -16,6 +16,7 @@ const decide = (
   options: {
     readonly ceiling?: GitTransportCeiling;
     readonly originUrl?: string | null;
+    readonly origins?: ReadonlyArray<string | null>;
     readonly host?: string;
     readonly port?: number | null;
     readonly bindToOrigin?: boolean;
@@ -27,7 +28,7 @@ const decide = (
     kind,
     repository,
     target: { host: options.host ?? "git@github.com", port: options.port ?? null },
-    originUrl: options.originUrl === undefined ? ORIGIN : options.originUrl,
+    origins: options.origins ?? [options.originUrl === undefined ? ORIGIN : options.originUrl],
     repositoryOrigins: options.repositoryOrigins ?? [],
     bindToOrigin: options.bindToOrigin ?? true,
   });
@@ -165,5 +166,46 @@ describe("repositoryKey", () => {
     ]) {
       expect(repositoryKey(path, "github.com"), JSON.stringify(path)).toBeNull();
     }
+  });
+});
+
+interface Named {
+  readonly name: string;
+  readonly originUrl: string;
+}
+
+describe("a project with several repositories", () => {
+  const API = "git@github.com:acme/api.git";
+  const WEB = "ssh://git@gitlab.acme.dev:2222/web/site.git";
+  const origins = [API, WEB, null];
+
+  it("signs for each repository's host, and for no other", () => {
+    expect(decide("fetch", "acme/shared.git", { origins })).toEqual({ ok: true });
+    expect(
+      decide("push", "/web/site.git", { origins, host: "git@gitlab.acme.dev", port: 2222 }),
+    ).toEqual({ ok: true });
+    const other = decide("fetch", "acme/api.git", { origins, host: "git@evil.example" });
+    expect(other).toMatchObject({ ok: false });
+    expect(other).toHaveProperty("message", expect.stringContaining("github.com, gitlab.acme.dev"));
+  });
+
+  it("pushes a repository's path only to its own host", () => {
+    expect(
+      decide("push", "/acme/api.git", { origins, host: "git@gitlab.acme.dev", port: 2222 }),
+    ).toMatchObject({ ok: false });
+    expect(decide("push", "acme/other.git", { origins })).toMatchObject({ ok: false });
+  });
+
+  it("signs with the access of the repository the transport names, else of one on that host", () => {
+    const repositories: readonly [Named, ...ReadonlyArray<Named>] = [
+      { name: "api", originUrl: API },
+      { name: "tools", originUrl: "git@github.com:acme/tools.git" },
+      { name: "web", originUrl: WEB },
+    ];
+    const named = (host: string, port: number | null, path: string) =>
+      transportRepository(repositories, { host, port }, path).name;
+    expect(named("git@github.com", null, "/Acme/Tools")).toBe("tools");
+    expect(named("git@gitlab.acme.dev", 2222, "/lib/ui.git")).toBe("web");
+    expect(named("git@elsewhere.example", null, "acme/api.git")).toBe("api");
   });
 });

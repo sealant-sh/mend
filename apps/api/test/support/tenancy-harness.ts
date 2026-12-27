@@ -54,7 +54,13 @@ import {
   WorktreeNotFoundError,
   WorktreesRepo,
 } from "@mend/db";
-import { ProjectRepositoriesTest } from "@mend/db/testing";
+import {
+  type LaterRepositories,
+  memoryCheckouts,
+  type MemoryPlace,
+  projectRepositoriesTest,
+  repositoriesOf,
+} from "@mend/db/testing";
 import { defaultWorkspaceImage } from "@mend/domain";
 import {
   AgentRequestId,
@@ -72,7 +78,6 @@ import {
   Sha,
   SkillId,
   WorktreeId,
-  ProjectRepositoryId,
 } from "@mend/domain";
 import { ConversationTurn, turnSteerSender } from "@mend/domain/workbench";
 import {
@@ -256,6 +261,7 @@ export const AUTHORIZATION_READS: ReadonlySet<string> = new Set([
   "users.byId",
   // Who owns a change decides who may land it or remove its worktree.
   "worktrees.changeOwnerOf",
+  "worktrees.checkoutsOf",
   "worktrees.byId",
   "changes.byId",
   // A landing's change decides who may see it, so a refresh reads the landing first.
@@ -472,6 +478,9 @@ export const createTenancyWorld = async (
     readonly projects?: Layer.PartialEffectful<ProjectsRepo["Service"]>;
     /** A project's repositories, for one with several: each project here has one of its own. */
     readonly projectRepositories?: Partial<ProjectRepositories["Service"]>;
+    /** The repositories a project has after its first, and the rows checked out of them. */
+    readonly laterRepositories?: LaterRepositories;
+    readonly worktreePlaces?: Map<string, MemoryPlace>;
     readonly projectSettings?: Layer.PartialEffectful<ProjectSettingsRepo["Service"]>;
     readonly sessions?: Layer.PartialEffectful<SessionsRepo["Service"]>;
     readonly sessionLists?: Layer.PartialEffectful<SessionListsRepo["Service"]>;
@@ -907,6 +916,19 @@ export const createTenancyWorld = async (
     fileCount: 2,
     pullRequest: null,
   });
+  const checkouts = memoryCheckouts({
+    rows: worktrees,
+    places: implement.worktreePlaces ?? new Map(),
+    repositoriesOf: (projectId) => {
+      const project = projects.get(projectId);
+      return project === undefined ? [] : repositoriesOf(project, implement.laterRepositories);
+    },
+    onHandOver: (from, to) => {
+      for (const session of sessions.values())
+        if (session.worktreeId === from)
+          sessions.set(session.id, new Session({ ...session, worktreeId: to.id }));
+    },
+  });
   const records = Layer.mergeAll(
     recording(OrganizationsRepo, "organizations", {}, calls),
     recording(OrganizationInvitationsRepo, "organizations", {}, calls),
@@ -1205,15 +1227,11 @@ export const createTenancyWorld = async (
       "worktrees",
       {
         byId: (id) => found(worktrees, id, () => new WorktreeNotFoundError({ id })),
-        listForProject: (projectId) =>
-          Effect.succeed([...worktrees.values()].filter((row) => row.projectId === projectId)),
-        // Each project here has one repository, with the project's own id.
-        listForRepository: (repositoryId) =>
-          Effect.succeed(
-            [...worktrees.values()].filter(
-              (row) => ProjectRepositoryId.make(row.projectId) === repositoryId,
-            ),
-          ),
+        listForProject: checkouts.listForProject,
+        listEveryForProject: checkouts.listEveryForProject,
+        listForRepository: checkouts.listForRepository,
+        checkoutsOf: checkouts.checkoutsOf,
+        handOver: checkouts.handOver,
         listByIds: (worktreeIds) =>
           Effect.succeed([...worktrees.values()].filter((row) => worktreeIds.includes(row.id))),
         handoffPacks: () =>
@@ -1535,7 +1553,7 @@ export const createTenancyWorld = async (
         Effect.sync(() => [...projects.values()].some((p) => p.storePath === storePath)),
       ...implement.projectRepositories,
     })),
-  ).pipe(Layer.provide(ProjectRepositoriesTest));
+  ).pipe(Layer.provide(projectRepositoriesTest(implement.laterRepositories)));
   const accessLayers = repositories.pipe(Layer.provideMerge(records));
 
   return {

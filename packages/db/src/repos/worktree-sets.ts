@@ -55,9 +55,13 @@ export class WorktreeSets extends Context.Service<WorktreeSets, WorktreeSetsShap
                 .update(worktrees)
                 .set(change)
                 .where(eq(worktrees.setId, id))
-                .returning({ id: worktrees.id, projectId: worktrees.projectId });
+                .returning({
+                  id: worktrees.id,
+                  projectId: worktrees.projectId,
+                  repositoryId: worktrees.repositoryId,
+                });
               yield* db.update(worktreeSets).set(change).where(eq(worktreeSets.id, id));
-              for (const member of members)
+              for (const member of members.filter((row) => row.repositoryId !== null))
                 yield* notifyEvent(pg, {
                   type: "worktree",
                   worktreeId: member.id,

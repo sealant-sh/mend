@@ -15,6 +15,7 @@ import {
   resumesOwnHarness,
   SERVER_COMPUTE_PLACEMENT,
   type Session,
+  sessionRootOf,
 } from "@mend/domain/workbench";
 import { asSealantUser } from "@mend/sealant";
 import { Cause, Clock, Context, Duration, Effect, Fiber, Layer, Result } from "effect";
@@ -222,7 +223,7 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
       const sharingWorkspace = worktreeSessions.filter(
         (member) => member.sealantWorkspaceId === session.sealantWorkspaceId,
       );
-      const currentLease = yield* capture.chains.leaseOf(session.worktreeId);
+      const currentLease = yield* capture.chains.leaseOf(sessionRootOf(session));
       const holder =
         (currentLease?.executorId !== undefined && currentLease.executorId !== null
           ? sharingWorkspace.find((member) => member.id === currentLease.executorId)
@@ -267,8 +268,8 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
       if (alreadyAtTarget) {
         yield* sessions.setRequestedPlacement(holder.id, strictTarget);
         const updated = yield* sessions.byId(holder.id);
-        const lease = yield* capture.chains.leaseOf(holder.worktreeId);
-        const head = yield* capture.chains.headOf(holder.worktreeId);
+        const lease = yield* capture.chains.leaseOf(sessionRootOf(holder));
+        const head = yield* capture.chains.headOf(sessionRootOf(holder));
         return {
           session: updated,
           outcome: "already-there",
@@ -433,7 +434,7 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
         let leaseReleased = false;
         const releaseDeadline = clock.currentTimeMillisUnsafe() + LEASE_RELEASE_WAIT_MS;
         while (clock.currentTimeMillisUnsafe() < releaseDeadline) {
-          const lease = yield* capture.chains.leaseOf(holder.worktreeId);
+          const lease = yield* capture.chains.leaseOf(sessionRootOf(holder));
           if (lease === null || !lease.live) {
             leaseReleased = true;
             break;
@@ -449,7 +450,7 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
           );
         }
 
-        const headAfterDrain = yield* capture.chains.headOf(holder.worktreeId);
+        const headAfterDrain = yield* capture.chains.headOf(sessionRootOf(holder));
         const savedCaptureN = headAfterDrain?.head?.n ?? null;
         const headEpochAfterDrain = headAfterDrain?.head?.epoch ?? null;
 
@@ -535,7 +536,7 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
         }
 
         const movedSession = yield* sessions.byId(holder.id);
-        const newLease = yield* capture.chains.leaseOf(holder.worktreeId);
+        const newLease = yield* capture.chains.leaseOf(sessionRootOf(holder));
         const finalToPlacement = placementOfSession(movedSession);
         const resolvedFinalTo =
           finalToPlacement.kind === plannedToPlacement.kind ? finalToPlacement : plannedToPlacement;
