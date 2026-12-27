@@ -24,6 +24,7 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionListsRepo,
+  type McpServersRepo,
 } from "@mend/db";
 import type {
   SessionId,
@@ -581,6 +582,7 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
   static readonly layer: Layer.Layer<
     NativeHistories,
     never,
+    | McpServersRepo
     | SealantPlatformServices
     | (
         | SessionsRepo

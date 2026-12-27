@@ -61,6 +61,9 @@ export function McpServersPage() {
     (s) => s.enabled && s.name.toLowerCase() === "linear",
   );
   const personalJiraOverride = servers.some((s) => s.enabled && s.name.toLowerCase() === "jira");
+  const personalSentryOverride = servers.some(
+    (s) => s.enabled && s.name.toLowerCase() === "sentry",
+  );
   const [open, setOpen] = useState<Open | null>(null);
   const full = servers.length >= limits.servers;
   const add = (
@@ -123,6 +126,7 @@ export function McpServersPage() {
       <OrganizationIntegrationServersSection
         personalLinearOverride={personalLinearOverride}
         personalJiraOverride={personalJiraOverride}
+        personalSentryOverride={personalSentryOverride}
         phone={phone}
       />
       <ExecutorServicesSection />
@@ -141,10 +145,12 @@ export function McpServersPage() {
 function OrganizationIntegrationServersSection({
   personalLinearOverride,
   personalJiraOverride,
+  personalSentryOverride,
   phone,
 }: {
   readonly personalLinearOverride: boolean;
   readonly personalJiraOverride: boolean;
+  readonly personalSentryOverride: boolean;
   readonly phone: boolean;
 }) {
   const trpc = useTRPC();
@@ -156,8 +162,12 @@ function OrganizationIntegrationServersSection({
     ...trpc.jira.orgStatus.queryOptions(),
     retry: false,
   });
+  const sentryStatus = useQuery({
+    ...trpc.sentry.orgStatus.queryOptions(),
+    retry: false,
+  });
 
-  if (linearStatus.isPending || jiraStatus.isPending) {
+  if (linearStatus.isPending || jiraStatus.isPending || sentryStatus.isPending) {
     return (
       <SettingSection
         title="Organization servers"
@@ -173,8 +183,9 @@ function OrganizationIntegrationServersSection({
 
   const linearConnected = linearStatus.status === "success" && linearStatus.data.connected;
   const jiraConnected = jiraStatus.status === "success" && jiraStatus.data.connected;
-  const hasError = linearStatus.isError || jiraStatus.isError;
-  if (!linearConnected && !jiraConnected && !hasError) return null;
+  const sentry = sentryStatus.status === "success" ? sentryStatus.data.connection : null;
+  const hasError = linearStatus.isError || jiraStatus.isError || sentryStatus.isError;
+  if (!linearConnected && !jiraConnected && sentry === null && !hasError) return null;
 
   const manageLink = (
     <Link
@@ -266,6 +277,42 @@ function OrganizationIntegrationServersSection({
           control={manageLink}
         />
       ) : null}
+      {sentryStatus.isError ? (
+        <SettingRow
+          label="sentry"
+          description={failureWords(
+            sentryStatus.error,
+            "Mend couldn't check the organization's Sentry integration.",
+          )}
+          control={
+            <Button
+              type="button"
+              variant="outline"
+              size={phone ? "touch" : "default"}
+              onClick={() => void sentryStatus.refetch()}
+            >
+              Try again
+            </Button>
+          }
+        />
+      ) : sentry === null ? null : (
+        <SettingRow
+          label="sentry"
+          description={
+            <span className="break-words">
+              Sentry&apos;s own MCP server, run in the workspace · {sentry.organizationName} on{" "}
+              {new URL(sentry.url).host} ·{" "}
+              {sentry.allowAgentWrites
+                ? "Reads issues and traces, and can change issues."
+                : "Reads issues and traces."}{" "}
+              {personalSentryOverride
+                ? "Overridden by your personal sentry server above."
+                : "Active in new Claude, Codex, pi and Antigravity sessions."}
+            </span>
+          }
+          control={manageLink}
+        />
+      )}
     </SettingSection>
   );
 }

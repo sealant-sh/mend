@@ -27,6 +27,7 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionExecutorsRepo,
+  type McpServersRepo,
 } from "@mend/db";
 import {
   type Project,
@@ -572,6 +573,7 @@ export class ConversationCarries extends Context.Service<
   static readonly layer: Layer.Layer<
     ConversationCarries,
     never,
+    | McpServersRepo
     | SealantPlatformServices
     | SessionScopeRegistry
     | DeploymentConfig

@@ -76,6 +76,8 @@ const launchUnder = (
   options: {
     readonly sessionRuntime?: "docker" | "host-vm" | "boat";
     readonly revocations?: ReadonlyArray<AccessRevocation>;
+    readonly mcpServersLayer?: ReturnType<typeof mcpServersLayerOf>;
+    readonly harness?: "codex" | "opencode";
   } = {},
 ) => {
   const created: CreateOptions[] = [];
@@ -83,6 +85,7 @@ const launchUnder = (
     readonly workspaceId: string;
     readonly options: RevokeAccessOptions;
   }> = [];
+  const harness = options.harness ?? "codex";
   const run = withEngine(
     (world, tmp) =>
       Effect.gen(function* () {
@@ -91,7 +94,7 @@ const launchUnder = (
         const launchActions = yield* LaunchActions;
         const session = yield* sessionCreateActions.provision({
           projectId: adopted.id,
-          harness: "codex",
+          harness,
           label: null,
           name: null,
           ownerUserId: "user-fixture",
@@ -108,7 +111,7 @@ const launchUnder = (
             }),
           );
         }
-        const outcome = yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.result);
+        const outcome = yield* launchActions.launch(session.id, [harness]).pipe(Effect.result);
         return { outcome, session: world.sessions.get(session.id) };
       }),
     {
@@ -133,6 +136,9 @@ const launchUnder = (
         brokered: BROKERED,
       }),
       ...(options.sessionRuntime === undefined ? {} : { sessionRuntime: options.sessionRuntime }),
+      ...(options.mcpServersLayer === undefined
+        ? {}
+        : { mcpServersLayer: options.mcpServersLayer }),
     },
   );
   return run.then((result) => ({ ...result, created, accessRevokes }));
@@ -228,6 +234,67 @@ describe("a launch under an Access policy", () => {
     );
     expect(accessRevokes.map((entry) => entry.options)).toEqual([{ hosts: ["api.vercel.com"] }]);
   });
+
+  it("lets a Restricted workspace reach the servers its organization connected, and no other", async () => {
+    const hostsWith = async (sentryUrl: string | null) => {
+      const { created } = await launchUnder(
+        policy({ mode: "restricted", allowBrokeredSecrets: true }),
+        {
+          sessionRuntime: "host-vm",
+          // Mend writes opencode no MCP servers, and these launches have no channel to write over.
+          harness: "opencode",
+          mcpServersLayer: mcpServersLayerOf(
+            undefined,
+            undefined,
+            () => Effect.succeed(sentryUrl === null ? null : "sealed:lin_api_key"),
+            () =>
+              Effect.succeed(
+                sentryUrl === null
+                  ? null
+                  : {
+                      siteUrl: "https://acme.atlassian.net",
+                      email: "a@b.c",
+                      sealedToken: "sealed:t",
+                    },
+              ),
+            () =>
+              Effect.succeed(
+                sentryUrl === null
+                  ? null
+                  : {
+                      url: sentryUrl,
+                      organizationSlug: "acme",
+                      sealedToken: "sealed:sntryu_token",
+                      scopes: [],
+                      allowAgentWrites: false,
+                      projectSlugs: [],
+                      environment: null,
+                    },
+              ),
+          ),
+        },
+      );
+      return created[0]?.networkPolicy?.allowHosts ?? [];
+    };
+    const none = (await hostsWith(null)).map(({ host }) => host);
+    expect(none).not.toContain("sentry.io");
+    expect(none).not.toContain("mcp.linear.app");
+
+    // Sentry Cloud answers for an organization from its region.
+    expect((await hostsWith("https://sentry.io")).map(({ host }) => host)).toEqual(
+      expect.arrayContaining([
+        "sentry.io",
+        "us.sentry.io",
+        "de.sentry.io",
+        "mcp.linear.app",
+        "mcp.atlassian.com",
+      ]),
+    );
+    // Sealant opens 443 alone unless a port is named.
+    const own = await hostsWith("https://sentry.acme.example:9443");
+    expect(own).toContainEqual({ host: "sentry.acme.example", ports: [9443] });
+    expect(own.map(({ host }) => host)).not.toContain("sentry.io");
+  }, 60_000);
 
   it("runs a Standard Docker launch after a secret's revocation, which it withholds and need not carry", async () => {
     const { created, accessRevokes, session } = await launchUnder(policy({}), {

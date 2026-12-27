@@ -28,6 +28,7 @@ import { queueRouter } from "./queue.ts";
 import { queuedSessionsRouter } from "./queued-sessions.ts";
 import { resourcesRouter } from "./resources.ts";
 import { screensRouter } from "./screens.ts";
+import { sentryRouter } from "./sentry.ts";
 import { servicesRouter } from "./services.ts";
 import { sessionsRouter } from "./sessions.ts";
 import { settingsRouter } from "./settings.ts";
@@ -64,6 +65,7 @@ export const appRouter = router({
   landings: landingsRouter,
   layouts: layoutsRouter,
   linear: linearRouter,
+  sentry: sentryRouter,
   mcpServers: mcpServersRouter,
   memory: memoryRouter,
   nodes: nodesRouter,

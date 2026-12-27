@@ -18,6 +18,7 @@ import {
   DopplerRepo,
   JiraRepo,
   LinearRepo,
+  SentryRepo,
   GithubLoginsRepo,
   ProjectNameTakenError,
   AccessKeysRepo,
@@ -306,6 +307,7 @@ import { GithubApi } from "../../src/services/github-api.ts";
 import { HostEnvironment } from "../../src/services/host-environment.ts";
 import { JiraApi } from "../../src/services/jira.ts";
 import { LinearApi } from "../../src/services/linear.ts";
+import { SentryApi } from "../../src/services/sentry.ts";
 import { SessionStart } from "../../src/session-start.ts";
 import { SessionStarts } from "../../src/session-starts.ts";
 import { SessionSteering } from "../../src/session-steering.ts";
@@ -645,6 +647,8 @@ export const createTenancyApi = async (
       readonly jiraApi?: Layer.PartialEffectful<JiraApi["Service"]>;
       readonly linear?: Layer.PartialEffectful<LinearRepo["Service"]>;
       readonly linearApi?: Layer.PartialEffectful<LinearApi["Service"]>;
+      readonly sentry?: Layer.PartialEffectful<SentryRepo["Service"]>;
+      readonly sentryApi?: Layer.PartialEffectful<SentryApi["Service"]>;
       readonly githubLogins?: Layer.PartialEffectful<GithubLoginsRepo["Service"]>;
       readonly userEvents?: Layer.PartialEffectful<UserEvents["Service"]>;
       readonly eventPublisher?: Layer.PartialEffectful<EventPublisher["Service"]>;
@@ -1471,6 +1475,8 @@ export const createTenancyApi = async (
       recording(JiraApi, "jiraApi", options.implement?.jiraApi ?? {}, calls),
       recording(LinearRepo, "linear", options.implement?.linear ?? {}, calls),
       recording(LinearApi, "linearApi", options.implement?.linearApi ?? {}, calls),
+      recording(SentryRepo, "sentry", options.implement?.sentry ?? {}, calls),
+      recording(SentryApi, "sentryApi", options.implement?.sentryApi ?? {}, calls),
       recording(GithubLoginsRepo, "githubLogins", options.implement?.githubLogins ?? {}, calls),
       recording(GithubApi, "githubApi", options.implement?.githubApi ?? {}, calls),
       recording(SecretFilesRepo, "secretFiles", options.implement?.secretFiles ?? {}, calls),

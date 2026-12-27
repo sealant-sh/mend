@@ -31,6 +31,7 @@ export * from "./boat-key.ts";
 export * from "./boat-key-words.ts";
 export * from "./boat-key-proof-words.ts";
 export * from "./boat-wallet-words.ts";
+export * from "./sentry.ts";
 export * from "./server-boat.ts";
 export * from "./server-boat-words.ts";
 export * from "../repository-url.ts";

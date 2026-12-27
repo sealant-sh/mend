@@ -6310,4 +6310,31 @@ export const migrations = {
     )`;
   }),
   "0259_project_repositories": projectRepositoriesMigration,
+  "0260_sentry_integration": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE organization_sentry_connections (
+      organization_id text PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+      url text NOT NULL,
+      organization_slug text NOT NULL,
+      organization_name text NOT NULL,
+      sealed_token text NOT NULL,
+      scopes jsonb NOT NULL,
+      allow_agent_writes boolean NOT NULL DEFAULT false,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )`;
+    yield* sql`CREATE TABLE project_sentry_mappings (
+      project_id text PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+      organization_id text NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      sentry_project_slugs jsonb NOT NULL,
+      environment text,
+      runtime_health_enabled boolean NOT NULL DEFAULT true,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )`;
+    yield* sql`CREATE INDEX project_sentry_mappings_org_idx ON project_sentry_mappings (organization_id)`;
+    yield* sql`CREATE TRIGGER project_sentry_mappings_project_retention
+      BEFORE INSERT OR UPDATE OR DELETE ON project_sentry_mappings
+      FOR EACH ROW EXECUTE FUNCTION project_retention_admit_content()`;
+  }),
 };

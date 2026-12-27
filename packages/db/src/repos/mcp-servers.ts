@@ -18,7 +18,9 @@ import {
   mcpServers,
   organizationJiraConnections,
   organizationLinearConnections,
+  organizationSentryConnections,
   projects,
+  projectSentryMappings,
 } from "../schema/workbench.ts";
 import { projectListed } from "./projects.ts";
 
@@ -41,6 +43,18 @@ export interface SavedMcpServer {
   readonly sealedUrl: string | null;
   /** SecretCipher of a JSON object of secret name to value; null when it has none. */
   readonly sealedSecrets: string | null;
+}
+
+/** An organization's Sentry connection as a project's sessions use it. */
+export interface OrganizationSentryForProject {
+  readonly url: string;
+  readonly organizationSlug: string;
+  readonly sealedToken: string;
+  readonly scopes: ReadonlyArray<string>;
+  readonly allowAgentWrites: boolean;
+  /** The project's own Sentry projects; empty when none are chosen. */
+  readonly projectSlugs: ReadonlyArray<string>;
+  readonly environment: string | null;
 }
 
 /** A server as a launch needs it: its row, URL and secrets still SEALED. */
@@ -123,6 +137,10 @@ export class McpServersRepo extends Context.Service<
       { readonly siteUrl: string; readonly email: string; readonly sealedToken: string } | null,
       StorageUnavailable
     >;
+    /** The project's organization's Sentry connection, its token still sealed, and what it maps to. */
+    readonly organizationSentryForProject: (
+      projectId: ProjectId,
+    ) => Effect.Effect<OrganizationSentryForProject | null, StorageUnavailable>;
     /** One server as saved, for a change to build on; null when there is none by that name. */
     readonly savedOf: (userId: string, name: McpServerName) => Effect.Effect<SavedMcpServer | null>;
     /** Create the server by name, or replace the one saved under it. */
@@ -192,6 +210,27 @@ export class McpServersRepo extends Context.Service<
           .where(and(eq(projects.id, projectId), projectListed));
         return row ?? null;
       }, failTransientStorage("McpServersRepo.organizationJiraForProject"));
+
+      const organizationSentryForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const [row] = yield* db
+          .select({
+            url: organizationSentryConnections.url,
+            organizationSlug: organizationSentryConnections.organizationSlug,
+            sealedToken: organizationSentryConnections.sealedToken,
+            scopes: organizationSentryConnections.scopes,
+            allowAgentWrites: organizationSentryConnections.allowAgentWrites,
+            projectSlugs: projectSentryMappings.sentryProjectSlugs,
+            environment: projectSentryMappings.environment,
+          })
+          .from(projects)
+          .innerJoin(
+            organizationSentryConnections,
+            eq(organizationSentryConnections.organizationId, projects.organizationId),
+          )
+          .leftJoin(projectSentryMappings, eq(projectSentryMappings.projectId, projects.id))
+          .where(and(eq(projects.id, projectId), projectListed));
+        return row === undefined ? null : { ...row, projectSlugs: row.projectSlugs ?? [] };
+      }, failTransientStorage("McpServersRepo.organizationSentryForProject"));
 
       const savedOf = Effect.fnUntraced(function* (userId: string, name: McpServerName) {
         const [row] = yield* db
@@ -329,6 +368,7 @@ export class McpServersRepo extends Context.Service<
         forLaunch,
         organizationLinearForProject,
         organizationJiraForProject,
+        organizationSentryForProject,
         savedOf,
         save,
         remove,

@@ -23,6 +23,7 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionLaunchRecordsRepo,
+  type McpServersRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -668,6 +669,7 @@ export class ConversationStarts extends Context.Service<
   static readonly layer: Layer.Layer<
     ConversationStarts,
     never,
+    | McpServersRepo
     | SessionLaunchRecordsRepo
     | SealantPlatformServices
     | ImportedConversationsRepo

@@ -135,6 +135,14 @@ Known limits:
   that shares one home, a sign-in lasts only as long as that workspace, because anyone working there
   could use it.
 
+## Your organization's servers
+
+When an owner connects Linear, Jira or Sentry in **Settings → Organization → Integrations**, every
+new session also gets a `linear`, `jira` or `sentry` server, with the organization's own key. They
+are listed under **Organization servers** in **Settings → MCP servers**. A server of yours with the
+same name is used instead of the organization's in your sessions. See
+[Sentry](/integrations/sentry/).
+
 ## Your organization's Executor
 
 Below your servers, **Settings → MCP servers** lists the **Executor services** your own Executor

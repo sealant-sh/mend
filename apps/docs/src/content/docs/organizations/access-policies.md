@@ -38,7 +38,9 @@ needs to run, without the policy listing it:
 - the agent's model provider, such as Claude Code's or Codex's API hosts, for a session that runs
   that agent;
 - Doppler, when the person starting the session has a Doppler config for the project;
-- the hosts of the enabled [MCP servers](/guides/mcp-servers/) of the person starting the session.
+- the hosts of the enabled [MCP servers](/guides/mcp-servers/) of the person starting the session;
+- the hosts of the servers their organization connected: Linear, Jira and
+  [Sentry](/integrations/sentry/).
 
 The **Allowed under Restricted egress** section of the page lists these hosts. Under Standard, a
 host listed in the policy gets its other ports allowed, since every public host is reachable
