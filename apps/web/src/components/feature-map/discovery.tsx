@@ -1,6 +1,8 @@
+import { cancelDiscovery, charterTopicOf } from "@mend/domain/feature-interview";
 import {
-  applyFeatureMapFinish,
   beginDiscovery,
+  CHARTER_TOPICS,
+  FEATURE_MAP_QUESTION_LIMIT,
   githubFileUrl,
   restorePreviousFeatureMap,
   FEATURE_MAP_HARNESSES,
@@ -21,6 +23,7 @@ import {
   AutocompleteList,
 } from "@mend/ui/components/ui/autocomplete";
 import { Button } from "@mend/ui/components/ui/button";
+import { Checkbox } from "@mend/ui/components/ui/checkbox";
 import {
   Select,
   SelectContent,
@@ -32,7 +35,7 @@ import { Spinner } from "@mend/ui/components/ui/spinner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ExternalLinkIcon, RotateCcwIcon, XIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import { Overlay } from "#/components/projects/overlay";
 import { startSessionNow, type ProjectDetailDto } from "#/lib/api";
@@ -41,6 +44,7 @@ import { sessionLink } from "#/lib/session-sheet";
 import { useTRPC } from "#/lib/trpc";
 
 import { uid } from "./model.ts";
+import type { Generation } from "./use-generation.ts";
 
 interface Props {
   detail: ProjectDetailDto;
@@ -48,6 +52,8 @@ interface Props {
   snapshot: FeatureMapSnapshot;
   busy: boolean;
   error: string;
+  /** Re-grill structure: a new interview that starts from the charter's answers. */
+  regrill?: boolean;
   linearMapping?: LinearProjectMapping | null;
   jiraMapping?: JiraProjectMapping | null;
   jiraSite?: { readonly name: string | null; readonly url: string | null } | null;
@@ -58,8 +64,9 @@ interface Props {
 
 /**
  * Compact launch dialog for unified Feature Map generation (cohesive features + user flows +
- * state machines + database schemas + Linear/Jira links). Closes immediately on start so the user
- * watches the canvas populate live through `GenerationStatusBar`.
+ * state machines + database schemas + Linear/Jira links). Closes immediately on start: the
+ * interview and its progress show beside the map (`GenerateStage`), an update's in
+ * `GenerationStatusBar`.
  */
 export function Discovery({
   detail,
@@ -67,6 +74,7 @@ export function Discovery({
   snapshot,
   busy,
   error,
+  regrill = false,
   linearMapping = null,
   jiraMapping = null,
   jiraSite = null,
@@ -85,8 +93,13 @@ export function Discovery({
     (f) => !f.evidence?.files.length || !f.architecture,
   );
   const [mode, setMode] = useState<"replace" | "update">(
-    !canUpdate || hasUnmappedLegacy ? "replace" : "update",
+    regrill || !canUpdate || hasUnmappedLegacy ? "replace" : "update",
   );
+  const [revisit, setRevisit] = useState<ReadonlyArray<string>>([]);
+  const settledTopics = (map.charter?.answers ?? []).map(
+    (each) => charterTopicOf(each.topic) ?? each.topic,
+  );
+  const title = regrill ? "Re-grill structure" : "Generate feature map";
   const [includeLinear, setIncludeLinear] = useState(Boolean(linearMapping));
   const [includeJira, setIncludeJira] = useState(Boolean(jiraMapping));
   const [agent, choose] = useState<FeatureMapHarness>("codex");
@@ -110,7 +123,6 @@ export function Discovery({
         branch,
         session: null,
         mode,
-        phase: "mapping" as const,
       };
       const identity = await client.fetchQuery(
         trpc.platform.sealantIdentity.queryOptions(undefined, { retry: false }),
@@ -229,12 +241,18 @@ export function Discovery({
             start: (prompt) =>
               startSessionNow(
                 request.key,
-                { _tag: "project", projectId: project.id, base: branch, autoLand: false },
+                {
+                  _tag: "project",
+                  projectId: project.id,
+                  base: branch,
+                  autoLand: false,
+                  label: mode === "update" ? "Update feature map" : title,
+                },
                 request.harness,
                 { prompt },
               ),
           },
-          { mode, linear, jira },
+          { mode, linear, jira, ...(regrill ? { regrill: { revisit } } : {}) },
         );
       } catch (err) {
         // Release an unattached reservation (e.g. nonexistent branch) so the user can fix the
@@ -242,7 +260,7 @@ export function Discovery({
         try {
           const latest = await readLatestMap();
           if (latest.map.discovery?.key === request.key && latest.map.discovery.session === null) {
-            await persist(applyFeatureMapFinish(latest.map), latest);
+            await persist(cancelDiscovery(latest.map), latest);
           }
         } catch {
           // Best-effort cleanup; surface the original launch error below.
@@ -262,7 +280,7 @@ export function Discovery({
   return (
     <Overlay
       open
-      title="Generate feature map"
+      title={title}
       size="md"
       fullHeightOnPhone
       onOpenChange={(open) => {
@@ -274,7 +292,7 @@ export function Discovery({
             Cancel
           </Button>
           <Button disabled={busy} onClick={launch}>
-            {busy ? "Starting…" : "Generate feature map"}
+            {busy ? "Starting…" : title}
           </Button>
         </>
       }
@@ -285,11 +303,53 @@ export function Discovery({
         </p>
       )}
       <p className="text-row text-muted-foreground">
-        Scans <strong>{project.name}</strong> (<code>{branch}</code>) read-only to map cohesive
-        product areas, features, user flows, state machines, and database schemas directly onto this
-        canvas.
+        {mode === "update" ? (
+          <>
+            Reads what changed in <strong>{project.name}</strong> (<code>{branch}</code>) and
+            updates the map.{" "}
+            {map.charter
+              ? "It follows the map charter and asks only about something it can't place."
+              : "It keeps the areas the map has and asks nothing."}
+          </>
+        ) : (
+          <>
+            Reads <strong>{project.name}</strong> (<code>{branch}</code>) first, then asks up to{" "}
+            {FEATURE_MAP_QUESTION_LIMIT} questions about how to organise the map. You can skip any
+            of them. It maps nothing until you accept the outline.
+          </>
+        )}
       </p>
-      {canUpdate && (
+      {regrill && settledTopics.length > 0 && (
+        <fieldset className="grid gap-1 border-t pt-3">
+          <legend className="float-left w-full text-meta font-medium text-foreground">
+            Ask again about
+          </legend>
+          <p className="text-meta text-muted-foreground">
+            Mend starts from the current answers and asks again where the facts changed. Pick any
+            others you want to revisit.
+          </p>
+          <div className="grid sm:grid-cols-2">
+            {[...CHARTER_TOPICS, ...settledTopics]
+              .filter(
+                (topic, at, all) => all.indexOf(topic) === at && settledTopics.includes(topic),
+              )
+              .map((topic) => (
+                <label key={topic} className="flex min-h-9 items-center gap-2.5 max-lg:min-h-11">
+                  <Checkbox
+                    checked={revisit.includes(topic)}
+                    onCheckedChange={(on) =>
+                      setRevisit(
+                        on ? [...revisit, topic] : revisit.filter((each) => each !== topic),
+                      )
+                    }
+                  />
+                  {topic}
+                </label>
+              ))}
+          </div>
+        </fieldset>
+      )}
+      {canUpdate && !regrill && (
         <fieldset className="grid gap-2 border-t pt-3">
           <legend className="text-meta font-medium text-foreground">Mode</legend>
           <div className="flex items-start gap-2.5 text-row">
@@ -304,8 +364,8 @@ export function Discovery({
             <label htmlFor="generate-mode-replace" className="grid gap-0.5">
               <strong className="font-medium">Rebuild from scratch</strong>
               <span className="text-meta text-muted-foreground">
-                Replaces the current map cleanly with product-level features and full architecture.
-                Keeps a one-click Undo backup.
+                Asks how to organise the map again, then replaces it, with full architecture. Undo
+                brings back the map and charter you have now.
               </span>
             </label>
           </div>
@@ -446,90 +506,35 @@ export function Discovery({
 }
 
 /**
- * Non-blocking live progress bar & one-click Undo banner rendered right above the Feature Map
- * canvas. Automatically reconciles if the generation session finishes without calling
- * `feature_map_finish`.
+ * Non-blocking live progress bar of an update, and the one-click Undo banner once a run finished,
+ * right above the Feature Map canvas.
  */
 export function GenerationStatusBar({
   detail,
   snapshot,
+  generation,
   linearMapping,
   jiraMapping = null,
   editable,
   busy,
   run,
   persist,
-  onRetry,
 }: {
   readonly detail: ProjectDetailDto;
   readonly snapshot: FeatureMapSnapshot;
+  readonly generation: Generation;
   readonly linearMapping: LinearProjectMapping | null;
   readonly jiraMapping?: JiraProjectMapping | null;
   readonly editable: boolean;
   readonly busy: boolean;
   readonly run: (task: () => Promise<void>) => Promise<boolean>;
   readonly persist: (map: FeatureMap, base: FeatureMapSnapshot) => Promise<FeatureMapSnapshot>;
-  readonly onRetry: () => void;
 }) {
-  const trpc = useTRPC();
   const { project } = detail;
   const { map } = snapshot;
-  const scan = map.discovery ?? null;
-  const session = scan?.session ? detail.sessions.find((s) => s.id === scan.session) : undefined;
-  const sessionId = session?.id;
-
-  // Fetch the latest turn status when a generation session is active.
-  const latestTurnQuery = useQuery({
-    ...trpc.sessions.historyTurns.queryOptions({
-      id: sessionId ?? "",
-      cursor: null,
-      limit: 1,
-    }),
-    enabled: Boolean(scan && sessionId),
-    retry: false,
-    refetchInterval: 4000,
-  });
-
-  const turnStatusUnknown = latestTurnQuery.isPending || latestTurnQuery.isError;
-  const latestTurn = turnStatusUnknown
-    ? undefined
-    : latestTurnQuery.data.turns.toSorted((a, b) => b.ordinal - a.ordinal).at(0);
-  const turnFinished =
-    latestTurn !== undefined && latestTurn.status !== "running" && latestTurn.status !== "queued";
-  const sessionStopped =
-    session !== undefined &&
-    (session.status === "stopped" || session.status === "failed" || session.status === "completed");
-  const endedWithoutFinish = Boolean(scan && sessionId && (turnFinished || sessionStopped));
-  const wroteFeatures = Boolean(
-    scan && (scan.phase === "architecture" || (scan.mappedCount ?? 0) > 0),
-  );
-
-  // Auto-finalize if the turn completed cleanly after already saving features via MCP.
-  const autoClearedKey = useRef<string | null>(null);
-  useEffect(() => {
-    if (!editable || !scan || !endedWithoutFinish || !wroteFeatures) return;
-    if (latestTurn?.status === "failed") return;
-    if (autoClearedKey.current === scan.key) return;
-    autoClearedKey.current = scan.key;
-    void run(async () => {
-      await persist(applyFeatureMapFinish(map), snapshot);
-    });
-  }, [
-    editable,
-    endedWithoutFinish,
-    latestTurn?.status,
-    map,
-    persist,
-    run,
-    scan,
-    snapshot,
-    wroteFeatures,
-  ]);
+  const { scan, session, failedEarly, archDone, archTotal } = generation;
 
   if (scan) {
-    const failedEarly = endedWithoutFinish && (!wroteFeatures || latestTurn?.status === "failed");
-    const archTotal = scan.archTotal ?? scan.mappedCount ?? 0;
-    const archDone = Math.min(scan.archDone ?? 0, archTotal);
     const pct =
       scan.phase === "architecture" && archTotal > 0
         ? Math.max(12, Math.min(100, Math.round((archDone / archTotal) * 100)))
@@ -550,7 +555,7 @@ export function GenerationStatusBar({
               <Spinner aria-hidden className="size-3.5" />
               {scan.phase === "architecture"
                 ? `Tracing user flows, state machines & DB schemas (${archDone}/${archTotal})…`
-                : `Generating feature map · Reading ${project.name} (${scan.branch})${
+                : `Updating feature map · Reading ${project.name} (${scan.branch})${
                     linearMapping || jiraMapping
                       ? ` and ${[
                           linearMapping ? `Linear (${linearMapping.teamName})` : null,
@@ -588,12 +593,7 @@ export function GenerationStatusBar({
               variant="outline"
               size="sm"
               disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  await persist(applyFeatureMapFinish(map), snapshot);
-                  onRetry();
-                })
-              }
+              onClick={generation.retry}
             >
               Retry
             </Button>
@@ -604,11 +604,7 @@ export function GenerationStatusBar({
               variant="ghost"
               size="sm"
               disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  await persist(applyFeatureMapFinish(map), snapshot);
-                })
-              }
+              onClick={generation.cancel}
             >
               {failedEarly ? "Dismiss" : "Cancel"}
             </Button>

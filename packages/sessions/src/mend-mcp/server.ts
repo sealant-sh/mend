@@ -16,6 +16,7 @@ import {
   MEND_MCP_PATH,
   MendMcpCaller,
 } from "./caller.ts";
+import type { FeatureInterviews } from "./feature-interviews.ts";
 import type { FeatureMapMcp } from "./feature-map-tools.ts";
 import type { SessionPages } from "./session-pages.ts";
 import { MEND_TOOLKITS, MEND_TOOLKITS_WITHOUT_SCREENS, type MendMcpServices } from "./toolkits.ts";
@@ -154,7 +155,12 @@ export class MendMcp extends Context.Service<
   static readonly layerWithoutScreens: Layer.Layer<
     MendMcp,
     Config.ConfigError,
-    SessionChannelRegistry | SessionPages | ExecutorCallRelay | AccessPolicies | FeatureMapMcp
+    | SessionChannelRegistry
+    | SessionPages
+    | ExecutorCallRelay
+    | AccessPolicies
+    | FeatureMapMcp
+    | FeatureInterviews
   > = Layer.suspend(() => mendMcpServing(MEND_TOOLKITS_WITHOUT_SCREENS));
 }
 

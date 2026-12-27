@@ -293,6 +293,8 @@ export const PROCEDURE_PHRASES: Readonly<Record<string, string>> = {
   "projects.purge": "purge project",
   "projects.list": "list projects",
   "projects.featureFile": "load attachment",
+  "projects.editFeatureMapCharter": "save map charter",
+  "projects.editFeatureMapOutline": "save outline",
   "projects.featureMap": "load feature map",
   "projects.featureMapSummary": "load feature map summary",
   "projects.featureUpdate": "load feature update",

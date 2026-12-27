@@ -5,6 +5,9 @@ import { ProofRunLog, ProofVideoChapter } from "./proof-artifact.ts";
 export const FEATURE_MAP_SAVE_TOOL = "feature_map_save";
 export const FEATURE_MAP_ARCHITECTURE_TOOL = "feature_map_set_architecture";
 export const FEATURE_MAP_FINISH_TOOL = "feature_map_finish";
+export const FEATURE_MAP_READING_TOOL = "feature_map_reading";
+export const FEATURE_MAP_ASK_TOOL = "feature_map_ask";
+export const FEATURE_MAP_OUTLINE_TOOL = "feature_map_propose_outline";
 
 const name = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(240));
 const text = Schema.String.check(Schema.isMaxLength(24000));
@@ -302,9 +305,119 @@ export type MapStep = typeof Stage.Type;
 export type MapAssignment = typeof Assignment.Type;
 
 const Area = Schema.Struct({ id, name });
+
+/** An API surface the map catalogues: linked to the repository's own spec, or generated from code. */
+export const CharterApi = Schema.Struct({
+  kind: Schema.Literals(["openapi", "trpc", "graphql", "grpc", "routes"]),
+  source: name,
+  mode: Schema.Literals(["link", "generate"]),
+});
+export type CharterApi = typeof CharterApi.Type;
+const charterApis = Schema.Array(CharterApi).check(Schema.isMaxLength(20));
+export const CharterSentry = Schema.Struct({ projects: references, environment: name });
+/** One question a person settled, in the words it was asked and answered with. */
+export const CharterAnswer = Schema.Struct({
+  topic: name,
+  question: text,
+  answer: text,
+  /** They took the answer Mend recommended, or skipped the question and left it to Mend. */
+  recommended: Schema.Boolean,
+});
+export type CharterAnswer = typeof CharterAnswer.Type;
+/**
+ * How the people of this project want its map organised, settled in the interview Generate feature
+ * map holds (ADR 0033). An update follows it instead of asking again.
+ */
+export const Charter = Schema.Struct({
+  settledAt: timestamp,
+  /** When a person last changed it by hand; absent when nobody has. */
+  editedAt: Schema.optionalKey(timestamp),
+  session: id,
+  /** Absent until the slicing question or the outline is answered. */
+  slicing: Schema.optionalKey(
+    Schema.Struct({
+      kind: name,
+      description: text,
+      areas: Schema.Array(name).check(Schema.isMaxLength(40)),
+    }),
+  ),
+  scope: Schema.Struct({ include: references, exclude: references }),
+  featureSize: text,
+  apis: charterApis,
+  queries: Schema.Struct({ engines: references, exclude: references }),
+  sentry: Schema.optionalKey(CharterSentry),
+  answers: Schema.Array(CharterAnswer).check(Schema.isMaxLength(24)),
+});
+export type Charter = typeof Charter.Type;
+
+/** The parts of a charter a person changes by hand. */
+export const CharterEdit = Schema.Struct({
+  slicing: Charter.fields.slicing,
+  scope: Charter.fields.scope,
+  featureSize: Charter.fields.featureSize,
+  apis: Charter.fields.apis,
+  queries: Charter.fields.queries,
+  sentry: Charter.fields.sentry,
+  answers: Charter.fields.answers,
+});
+export type CharterEdit = typeof CharterEdit.Type;
+
+/** The questions one interview may ask. Every one can be skipped. */
+export const FEATURE_MAP_QUESTION_LIMIT = 6;
+
+/** The topics the charter has a place of its own for; any other topic is kept as its answer. */
+export const CHARTER_TOPICS = [
+  "Scope",
+  "Slicing",
+  "Feature size",
+  "APIs",
+  "Queries",
+  "Sentry",
+] as const;
+export type CharterTopic = (typeof CHARTER_TOPICS)[number];
+
+/** What the agent proposes to map, and a person edits, before anything deep runs. */
+const OutlineFeature = Schema.Struct({ id, name, summary: Schema.optionalKey(name) });
+const OutlineArea = Schema.Struct({
+  id,
+  name,
+  features: Schema.Array(OutlineFeature).check(Schema.isMaxLength(80)),
+});
+export const Outline = Schema.Struct({
+  areas: Schema.Array(OutlineArea).check(Schema.isMinLength(1), Schema.isMaxLength(40)),
+});
+export type Outline = typeof Outline.Type;
+export type OutlineArea = typeof OutlineArea.Type;
+export type OutlineFeature = typeof OutlineFeature.Type;
+
+/** What the agent reads before it asks anything, as it reports it. */
+export const DiscoveryReading = Schema.Struct({
+  sources: Schema.Array(
+    Schema.Struct({
+      name,
+      status: Schema.Literals(["next", "reading", "done"]),
+      summary: Schema.optionalKey(name),
+    }),
+  ).check(Schema.isMaxLength(16)),
+  /** The apps, packages and services found so far. */
+  found: Schema.Array(Schema.Struct({ path: name, kind: Schema.optionalKey(name) })).check(
+    Schema.isMaxLength(60),
+  ),
+});
+export type DiscoveryReading = typeof DiscoveryReading.Type;
+
+export const DISCOVERY_PHASES = [
+  "reading",
+  "questions",
+  "outline",
+  "mapping",
+  "architecture",
+] as const;
+
 const PreviousFeatureMap = Schema.Struct({
   at: timestamp,
   reviewedCommit: Schema.optionalKey(commit),
+  charter: Schema.optionalKey(Charter),
   areas: Schema.Array(Area),
   features: Schema.Array(Feature),
 });
@@ -322,7 +435,12 @@ const FeatureMapData = Schema.Struct({
         harness: FeatureMapHarness,
         session: Schema.NullOr(id),
         mode: Schema.optionalKey(Schema.Literals(["replace", "update"])),
-        phase: Schema.optionalKey(Schema.Literals(["mapping", "architecture"])),
+        phase: Schema.optionalKey(Schema.Literals(DISCOVERY_PHASES)),
+        reading: Schema.optionalKey(DiscoveryReading),
+        /** The proposed areas and features, until the first features are saved. */
+        outline: Schema.optionalKey(Outline),
+        /** The charter this interview started from, put back when it is cancelled; null for none. */
+        previousCharter: Schema.optionalKey(Schema.NullOr(Charter)),
         mappedCount: Schema.optionalKey(nonNegInt),
         archDone: Schema.optionalKey(nonNegInt),
         archTotal: Schema.optionalKey(nonNegInt),
@@ -332,6 +450,7 @@ const FeatureMapData = Schema.Struct({
     ),
   ),
   previousMap: Schema.optionalKey(Schema.NullOr(PreviousFeatureMap)),
+  charter: Schema.optionalKey(Charter),
   areas: Schema.Array(Area),
   features: Schema.Array(Feature),
   // Reserve display numbers for removed plans without keeping the contents of the plan.

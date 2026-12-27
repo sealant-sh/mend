@@ -70,6 +70,7 @@ const unrecoverableHost = (attached: Array<SessionProcess>) =>
       sendMessage: () => Effect.die("message send not in this test"),
       steerTurn: () => Effect.die("not in test"),
       interruptTurn: () => Effect.void,
+      askPerson: () => Effect.die("not in test"),
       respondRequest: () => Effect.die("not in test"),
     }),
   );

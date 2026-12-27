@@ -30,6 +30,7 @@ import {
   MEND_MCP_PATH,
   McpCallerUnavailableError,
 } from "../src/mend-mcp/caller.ts";
+import { FeatureInterviews } from "../src/mend-mcp/feature-interviews.ts";
 import { FeatureMapMcp } from "../src/mend-mcp/feature-map-tools.ts";
 import { ProofCaptures } from "../src/mend-mcp/proof-captures.ts";
 import { MendMcp } from "../src/mend-mcp/server.ts";
@@ -86,6 +87,7 @@ const channelLayer = (options: { readonly idle?: Duration.Input } = {}) =>
       // The screen tools' own tests drive a real `Screens` (`mend-mcp-screens.test.ts`).
       Layer.provide(Layer.mock(ProofCaptures)({})),
       Layer.provide(Layer.mock(FeatureMapMcp)({})),
+      Layer.provide(Layer.mock(FeatureInterviews)({})),
       Layer.provide(Layer.mock(ExecutorCallRelay)({})),
       Layer.provide(AccessPoliciesStandardLayer),
       Layer.provide(Layer.mock(Screens)({})),
@@ -404,12 +406,15 @@ describe.skipIf(postgres.skip)("Mend's MCP server over the session channel", () 
           ...["skills", "search", "describe", "call", "execute", "resume"].map((name) => ({
             name: `executor_${name}`,
           })),
+          { name: "feature_map_reading" },
+          { name: "feature_map_ask" },
+          { name: "feature_map_propose_outline" },
           { name: "feature_map_save" },
           { name: "feature_map_set_architecture" },
           { name: "feature_map_finish" },
         ],
       });
-      expect(decodeAny(list.body).result).toMatchObject({ tools: { length: 17 } });
+      expect(decodeAny(list.body).result).toMatchObject({ tools: { length: 20 } });
 
       const published = resultOf(await client.render(PAGE, "call-1"));
       expect(published.isError).toBe(false);
@@ -997,6 +1002,9 @@ describe.skipIf(postgres.skip)("Mend's MCP server over the session channel", () 
       expect(run.stdout[2]).toMatchObject({
         result: {
           tools: expect.arrayContaining([
+            expect.objectContaining({ name: "feature_map_reading" }),
+            expect.objectContaining({ name: "feature_map_ask" }),
+            expect.objectContaining({ name: "feature_map_propose_outline" }),
             expect.objectContaining({ name: "feature_map_save" }),
             expect.objectContaining({ name: "feature_map_set_architecture" }),
             expect.objectContaining({ name: "feature_map_finish" }),

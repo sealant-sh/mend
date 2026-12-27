@@ -39,7 +39,7 @@ describe("withMendMcp", () => {
       "-c",
       'mcp_servers.mend.env_vars=["MEND_SESSION_ENDPOINT","MEND_SESSION_SOCKET","MEND_SESSION_ID","MEND_SESSION_TOKEN","MEND_SESSION_TOKEN_FILE","MEND_AGENT_PROCESS_ID"]',
       "-c",
-      "mcp_servers.mend.tool_timeout_sec=120",
+      "mcp_servers.mend.tool_timeout_sec=86400",
       "app-server",
     ]);
   });
@@ -71,7 +71,7 @@ describe("withMendMcp", () => {
 
   it("lets every Claude launch call the screen tools without asking, beside its own --settings", () => {
     const allowed =
-      "--allowedTools=mcp__mend__screen_look,mcp__mend__screen_act,mcp__mend__proof_screenshot,mcp__mend__proof_video_start,mcp__mend__proof_video_stop,mcp__mend__proof_run_log,mcp__mend__proof_missing,mcp__mend__feature_map_save,mcp__mend__feature_map_set_architecture,mcp__mend__feature_map_finish,mcp__mend__executor_skills,mcp__mend__executor_search,mcp__mend__executor_describe,mcp__mend__executor_call,mcp__mend__executor_execute,mcp__mend__executor_resume";
+      "--allowedTools=mcp__mend__screen_look,mcp__mend__screen_act,mcp__mend__proof_screenshot,mcp__mend__proof_video_start,mcp__mend__proof_video_stop,mcp__mend__proof_run_log,mcp__mend__proof_missing,mcp__mend__feature_map_save,mcp__mend__feature_map_set_architecture,mcp__mend__feature_map_finish,mcp__mend__feature_map_reading,mcp__mend__feature_map_ask,mcp__mend__feature_map_propose_outline,mcp__mend__executor_skills,mcp__mend__executor_search,mcp__mend__executor_describe,mcp__mend__executor_call,mcp__mend__executor_execute,mcp__mend__executor_resume";
     const settings = JSON.stringify({ permissions: { allow: ["Bash(git status)"] } });
     expect(withMendMcp(["claude", "-p", "--settings", settings], NONE)).toEqual([
       "claude",
@@ -171,7 +171,7 @@ describe("withMendMcp", () => {
               type: "local",
               command: [MEND_HELPER_PATH, "mcp"],
               enabled: true,
-              timeout: 120_000,
+              timeout: 86_400_000,
             },
           },
         },
@@ -211,7 +211,7 @@ describe("withMendMcp", () => {
           type: "local",
           command: [MEND_HELPER_PATH, "mcp"],
           enabled: true,
-          timeout: 120_000,
+          timeout: 86_400_000,
         },
       },
     });

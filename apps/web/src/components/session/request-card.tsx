@@ -54,7 +54,7 @@ import { useTRPC } from "#/lib/trpc";
 
 import type { SessionFacts } from "./session-facts";
 
-type Size = "default" | "touch";
+export type Size = "default" | "touch";
 
 /** What the composer passes every card's prompt input: the field, the bar and the draft. */
 export type PromptBase = Pick<
@@ -143,7 +143,7 @@ export function RequestLine({
  * conversation at once, so the card goes and the line says who answered. A request someone else
  * answered first reads the conversation again, so the card goes and says who did.
  */
-const useRespond = (sessionId: string) => {
+export const useRespond = (sessionId: string) => {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   return useMutation(
@@ -163,13 +163,17 @@ const useRespond = (sessionId: string) => {
           void queryClient.invalidateQueries({ queryKey: conversationKey(trpc, sessionId) });
       },
       onSettled: () =>
-        queryClient.invalidateQueries({ queryKey: trpc.sessions.inbox.queryKey(), exact: true }),
+        Promise.all([
+          queryClient.invalidateQueries({ queryKey: trpc.sessions.inbox.queryKey(), exact: true }),
+          // An answer to the feature map's interview is in its charter by now.
+          queryClient.invalidateQueries(trpc.projects.featureMap.pathFilter()),
+        ]),
     }),
   );
 };
 
 /** Why an answer didn't go, in a band at the top of the card, with Try again. */
-function NotSent({
+export function NotSent({
   error,
   kept,
   size,

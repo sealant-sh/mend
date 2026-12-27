@@ -837,7 +837,7 @@ describe("SessionEngine", () => {
                       type: "local",
                       command: ["/run/mend/bin/mend", "mcp"],
                       enabled: true,
-                      timeout: 120_000,
+                      timeout: 86_400_000,
                     },
                   },
                 },
@@ -1266,6 +1266,7 @@ describe("SessionEngine", () => {
         sendMessage: () => Effect.die("message send not in this test"),
         steerTurn: () => Effect.die("not in test"),
         interruptTurn: () => Effect.die("not in test"),
+        askPerson: () => Effect.die("not in test"),
         respondRequest: () => Effect.die("not in test"),
       }),
     );
@@ -1351,6 +1352,7 @@ describe("SessionEngine", () => {
         sendMessage: () => Effect.die("message send not in this test"),
         steerTurn: () => Effect.die("not in test"),
         interruptTurn: () => Effect.die("not in test"),
+        askPerson: () => Effect.die("not in test"),
         respondRequest: () => Effect.die("not in test"),
       }),
     );

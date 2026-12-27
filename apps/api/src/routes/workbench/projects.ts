@@ -34,6 +34,7 @@ import {
   HotWorkspacesRepo,
 } from "@mend/db";
 import { ProjectId, workspaceImagesEqual, type WorktreeId } from "@mend/domain";
+import { applyCharterEdit, applyOutlineEdit } from "@mend/domain/feature-interview";
 import { isOpen, shortId } from "@mend/domain/feature-map-model";
 import {
   AMBIENT_REMOVED_GUIDANCE,
@@ -47,7 +48,13 @@ import {
   canRemoveProject,
 } from "@mend/domain/workbench";
 import { JobRunner } from "@mend/jobs";
-import { LaunchActions, MaintenanceActions, detectInstall, WorktreeReads } from "@mend/sessions";
+import {
+  LaunchActions,
+  MaintenanceActions,
+  detectInstall,
+  WorktreeReads,
+  writeFeatureMap,
+} from "@mend/sessions";
 import {
   checkGitAccess,
   StoreRepositories,
@@ -770,6 +777,38 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
           payload,
         );
         return { answer, failure: answer ? null : ("unavailable" as const) };
+      }),
+    )
+    .handle("featureMapCharter", ({ params }) =>
+      Effect.gen(function* () {
+        yield* (yield* ProjectAccess).project(params.id);
+        const { map } = yield* (yield* ProjectSettingsRepo).featureMap(params.id);
+        return { charter: map.charter ?? null };
+      }),
+    )
+    .handle("editFeatureMapCharter", ({ params, payload }) =>
+      Effect.gen(function* () {
+        yield* (yield* ProjectAccess).manageProject(params.id);
+        const now = yield* Clock.currentTimeMillis;
+        const written = yield* writeFeatureMap(params.id, (map) => {
+          const next = applyCharterEdit(map, payload, now);
+          return next?.charter === undefined
+            ? { error: "This map has no charter." }
+            : { map: next, output: next.charter };
+        });
+        return { charter: written.ok ? written.output : null };
+      }),
+    )
+    .handle("editFeatureMapOutline", ({ params, payload }) =>
+      Effect.gen(function* () {
+        yield* (yield* ProjectAccess).manageProject(params.id);
+        const written = yield* writeFeatureMap(params.id, (map) => {
+          const next = applyOutlineEdit(map, payload);
+          return next === null
+            ? { error: "No outline waits for a person." }
+            : { map: next, output: null };
+        });
+        return { saved: written.ok };
       }),
     )
     .handle("saveFeatureMap", ({ params, payload }) =>

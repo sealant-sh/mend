@@ -9,6 +9,7 @@ import {
   MEND_MCP_AGENT_PROCESS_HEADER,
   MEND_MCP_CALL_KEY_HEADER,
   MEND_MCP_PATH,
+  MEND_MCP_STILL_WAITING,
 } from "../src/mend-mcp/caller.ts";
 import { MEND_MCP_SIGN_INS_PATH } from "../src/mend-mcp/sign-ins.ts";
 import { SESSION_HELPER_SCRIPT } from "../src/session-socket.ts";
@@ -330,6 +331,33 @@ describe("mend mcp", () => {
       const calls = mcpPosts(fake.seen).filter((entry) => entry.message?.method === "tools/call");
       expect(calls).toHaveLength(3);
       expect(new Set(calls.map((entry) => entry.headers[MEND_MCP_CALL_KEY_HEADER])).size).toBe(1);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("keeps asking a call that waits for a person, and tells the harness only the answer", async () => {
+    const server = mcpServer({ sessions: new Set() });
+    let unanswered = 2;
+    const fake = await channel((seen, response) => {
+      if (seen.message?.method === "tools/call" && unanswered-- > 0) {
+        json(response, 200, {
+          jsonrpc: "2.0",
+          id: seen.message.id,
+          result: { content: [], _meta: { [MEND_MCP_STILL_WAITING]: true } },
+        });
+        return;
+      }
+      server(seen, response);
+    });
+    try {
+      const run = await bridge(fake.url, [initialize, initialized, render]);
+      expect(run.stdout).toEqual([
+        { jsonrpc: "2.0", id: 0, result: { protocolVersion: "2025-06-18" } },
+        { jsonrpc: "2.0", id: 2, result: { answered: "tools/call" } },
+      ]);
+      const calls = mcpPosts(fake.seen).filter((entry) => entry.message?.method === "tools/call");
+      expect(calls).toHaveLength(3);
     } finally {
       await fake.close();
     }

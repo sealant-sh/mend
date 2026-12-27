@@ -26,6 +26,7 @@ export const AREAS: ReadonlySet<string> = new Set([
   "checkpoint",
   "db",
   "dotfiles",
+  "feature_map",
   "folder",
   "gateway",
   "github",
@@ -308,6 +309,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.agent.seed_native_history",
     "seed native conversation history",
   ],
+  "ProtocolTurns.askPerson": ["mend.agent.ask_person", "open question for person"],
   "ProtocolTurns.respondRequest": ["mend.agent.send_response", "send request answer to agent"],
   "AntigravityAdapter.sendTurn": ["mend.agent.send_turn", "deliver turn prompt to agent"],
   "ClaudeAdapter.sendTurn": ["mend.agent.send_turn", "deliver turn prompt to agent"],
@@ -614,6 +616,12 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "SessionEngine.wakeScreen": ["mend.screen.wake", "wake session screen"],
   // page
   "SessionPages.publish": ["mend.page.publish", "publish session page"],
+  // feature map
+  "FeatureInterviews.ask": ["mend.feature_map.ask", "ask interview question"],
+  "FeatureInterviews.proposeOutline": ["mend.feature_map.propose_outline", "propose map outline"],
+  "FeatureInterviews.reading": ["mend.feature_map.record_reading", "record sources agent read"],
+  settleInterviewRequest: ["mend.feature_map.settle_answer", "write answer into charter"],
+  writeFeatureMap: ["mend.feature_map.write", "write feature map document"],
   // store
   "StoreWorktrees.createLocalWorktree": [
     "mend.store.add_local_worktree",

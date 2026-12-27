@@ -7,7 +7,10 @@ import {
   WorktreeId,
 } from "@mend/domain";
 import {
+  Charter,
+  CharterEdit,
   FeatureMapSnapshot,
+  Outline,
   RemovedProject,
   ProjectName,
   ProjectLink,
@@ -425,6 +428,32 @@ export const projectsGroup = HttpApiGroup.make("projects")
         answer: Schema.NullOr(FeatureUpdateAnswer),
         failure: Schema.NullOr(Schema.Literals(["changed", "unavailable"])),
       }),
+      error: NotFound,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("featureMapCharter", "/projects/:id/feature-map/charter", {
+      params: { id: ProjectId },
+      success: Schema.Struct({ charter: Schema.NullOr(Charter) }),
+      error: NotFound,
+    }),
+  )
+  .add(
+    // Null when the map has no charter yet: only an interview settles the first one.
+    HttpApiEndpoint.put("editFeatureMapCharter", "/projects/:id/feature-map/charter", {
+      params: { id: ProjectId },
+      payload: CharterEdit,
+      success: Schema.Struct({ charter: Schema.NullOr(Charter) }),
+      error: NotFound,
+    }),
+  )
+  .add(
+    // The outline while it waits for a person. Accepting it is answering its request, as for any
+    // question the agent asks. False when it no longer waits: mapping started, or was called off.
+    HttpApiEndpoint.put("editFeatureMapOutline", "/projects/:id/feature-map/outline", {
+      params: { id: ProjectId },
+      payload: Outline,
+      success: Schema.Struct({ saved: Schema.Boolean }),
       error: NotFound,
     }),
   )

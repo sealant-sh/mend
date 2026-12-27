@@ -4,14 +4,27 @@ import {
   currentAgentProcess,
   isAgentProcessKind,
 } from "@mend/domain/workbench";
-import { Effect, Option, Schema } from "effect";
+import { Duration, Effect, Option, Schema } from "effect";
 import * as Context from "effect/Context";
 
 export const MEND_MCP_PATH = "/session/mcp";
 
 export const MEND_MCP_CALL_KEY_HEADER = "x-mend-call-key";
 
+/** How long a tool of Mend's may take before the workspace's bridge gives the call up. */
 export const MEND_MCP_TOOL_TIMEOUT_SECONDS = 120;
+
+/**
+ * How long a harness is told to wait for a tool of Mend's: a day, since a question waits for a
+ * person. Every other call still ends at the bridge's own `MEND_MCP_TOOL_TIMEOUT_SECONDS`.
+ */
+export const MEND_MCP_HARNESS_TIMEOUT_SECONDS = 24 * 60 * 60;
+
+/** A result's `_meta` key: nobody answered yet, so the bridge asks again rather than answering. */
+export const MEND_MCP_STILL_WAITING = "mend.run/still-waiting";
+
+/** How long one ask of a call that waits for a person holds, well inside the bridge's own limit. */
+export const MEND_MCP_WAIT_HOLD = Duration.seconds(45);
 
 /** The variable naming an agent's own process row, set where Mend opens the agent's process. */
 export const MEND_AGENT_PROCESS_ENV = "MEND_AGENT_PROCESS_ID";

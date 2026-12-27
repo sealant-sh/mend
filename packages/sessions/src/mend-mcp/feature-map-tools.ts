@@ -2,13 +2,22 @@ import { randomUUID } from "node:crypto";
 
 import { ProjectSettingsRepo, SessionsRepo, WorktreesRepo } from "@mend/db";
 import {
+  FeatureMapAskInput,
+  FeatureMapOutlineInput,
+  FeatureMapReadingInput,
+  inInterview,
+} from "@mend/domain/feature-interview";
+import {
   applyFeatureMapArchitecture,
   applyFeatureMapFinish,
   applyFeatureMapSave,
   FEATURE_MAP_ARCHITECTURE_TOOL,
+  FEATURE_MAP_ASK_TOOL,
   FEATURE_MAP_FINISH_TOOL,
+  FEATURE_MAP_OUTLINE_TOOL,
+  FEATURE_MAP_READING_TOOL,
   FEATURE_MAP_SAVE_TOOL,
-  FeatureMap,
+  type FeatureMap,
   FeatureMapArchitectureInput,
   FeatureMapFinishInput,
   FeatureMapSaveInput,
@@ -17,6 +26,8 @@ import { Context, Effect, Layer, Schema } from "effect";
 import { McpSchema, McpServer } from "effect/ai";
 
 import { asCaller, type Caller } from "./caller.ts";
+import { FeatureInterviews } from "./feature-interviews.ts";
+import { writeFeatureMap } from "./feature-map-writes.ts";
 
 const toolJson = (schema: Schema.Top) => {
   const document = Schema.toJsonSchemaDocument(schema);
@@ -27,7 +38,7 @@ const toolJson = (schema: Schema.Top) => {
   );
 };
 
-// Flat, regex-free, anyOf-free MCP wire schemas so Codex and Claude register all three tools
+// Flat, regex-free, anyOf-free MCP wire schemas so Codex and Claude register every tool
 // cleanly; strict domain decoding (`FeatureMapSaveInput`, etc.) runs inside each handler after
 // trimming strings and stripping null optional keys.
 const WireExternalIssue = Schema.Struct({
@@ -181,6 +192,67 @@ const WireFeatureMapFinishSchema = Schema.Struct({
   summary: Schema.optionalKey(Schema.String),
 });
 
+const WireSettles = Schema.Struct({
+  include: Schema.optionalKey(Schema.Array(Schema.String)),
+  exclude: Schema.optionalKey(Schema.Array(Schema.String)),
+  apis: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        kind: Schema.Literals(["openapi", "trpc", "graphql", "grpc", "routes"]),
+        source: Schema.String,
+        mode: Schema.Literals(["link", "generate"]),
+      }),
+    ),
+  ),
+  engines: Schema.optionalKey(Schema.Array(Schema.String)),
+  excludeQueries: Schema.optionalKey(Schema.Array(Schema.String)),
+  sentry: Schema.optionalKey(
+    Schema.Struct({ projects: Schema.Array(Schema.String), environment: Schema.String }),
+  ),
+});
+
+const WireFeatureMapReadingSchema = Schema.Struct({
+  sources: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      status: Schema.Literals(["next", "reading", "done"]),
+      summary: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  found: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ path: Schema.String, kind: Schema.optionalKey(Schema.String) })),
+  ),
+});
+
+const WireFeatureMapAskSchema = Schema.Struct({
+  topic: Schema.String,
+  question: Schema.String,
+  facts: Schema.Array(Schema.String),
+  options: Schema.Array(
+    Schema.Struct({
+      label: Schema.String,
+      description: Schema.optionalKey(Schema.String),
+      recommended: Schema.optionalKey(Schema.Boolean),
+      outline: Schema.optionalKey(
+        Schema.Array(Schema.Struct({ name: Schema.String, features: Schema.Array(Schema.String) })),
+      ),
+      settles: Schema.optionalKey(WireSettles),
+    }),
+  ),
+});
+
+const WireFeatureMapOutlineSchema = Schema.Struct({
+  areas: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      features: Schema.Array(
+        Schema.Struct({ name: Schema.String, summary: Schema.optionalKey(Schema.String) }),
+      ),
+    }),
+  ),
+  settled: Schema.optionalKey(WireSettles),
+});
+
 const normalizePayload = (value: unknown, parentKey?: string): unknown => {
   if (typeof value === "string") return value.trim();
   if (Array.isArray(value)) return value.map((item) => normalizePayload(item, parentKey));
@@ -201,8 +273,6 @@ const textResult = (text: string, isError = false): McpSchema.CallToolResult =>
     content: [{ type: "text", text }],
     ...(isError ? { isError: true } : {}),
   });
-
-const MAX_SAVE_ATTEMPTS = 6;
 
 export interface FeatureMapMcpShape {
   readonly save: (
@@ -271,32 +341,9 @@ export class FeatureMapMcp extends Context.Service<FeatureMapMcp, FeatureMapMcpS
         Effect.gen(function* () {
           const resolved = yield* sessionContext(caller);
           if ("error" in resolved) return { ok: false as const, error: resolved.error };
-          for (let attempt = 0; attempt < MAX_SAVE_ATTEMPTS; attempt++) {
-            const snapshot = yield* projectSettings.featureMap(resolved.projectId);
-            const result = transform(snapshot.map, {
-              sessionId: resolved.sessionId,
-              commit: resolved.commit,
-            });
-            if ("error" in result) return { ok: false as const, error: result.error };
-            if (!Schema.is(FeatureMap)(result.map)) {
-              return {
-                ok: false as const,
-                error:
-                  "The resulting feature map failed validation. Check IDs, links, and field limits.",
-              };
-            }
-            const nextRev = yield* projectSettings.saveFeatureMap(resolved.projectId, {
-              revision: snapshot.revision,
-              map: result.map,
-            });
-            if (nextRev !== null) {
-              return { ok: true as const, output: result.output };
-            }
-          }
-          return {
-            ok: false as const,
-            error: "Feature map changed concurrently; retry this tool call.",
-          };
+          return yield* writeFeatureMap(resolved.projectId, (map) =>
+            transform(map, { sessionId: resolved.sessionId, commit: resolved.commit }),
+          ).pipe(Effect.provideService(ProjectSettingsRepo, projectSettings));
         });
 
       const save = (caller: Caller, input: FeatureMapSaveInput) =>
@@ -305,6 +352,11 @@ export class FeatureMapMcp extends Context.Service<FeatureMapMcp, FeatureMapMcpS
             return {
               error:
                 "This session is not the active Feature Map generation session for this project.",
+            };
+          }
+          if (inInterview(map.discovery)) {
+            return {
+              error: `Nothing is mapped before a person accepts the outline. Propose it with ${FEATURE_MAP_OUTLINE_TOOL} and wait for the answer.`,
             };
           }
           const applied = applyFeatureMapSave(map, input, {
@@ -409,71 +461,127 @@ export class FeatureMapMcp extends Context.Service<FeatureMapMcp, FeatureMapMcpS
   );
 }
 
-export const FeatureMapToolsLayer: Layer.Layer<never, never, FeatureMapMcp> = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const featureMap = yield* FeatureMapMcp;
-    // Read-only on the workspace repo (writes only to Mend's Feature Map UI state), matching
-    // `html_render` and `proof_*` so Codex never pauses for tool approval.
-    const annotations = {
-      readOnlyHint: true,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: false,
-    };
+export const FeatureMapToolsLayer: Layer.Layer<never, never, FeatureMapMcp | FeatureInterviews> =
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const featureMap = yield* FeatureMapMcp;
+      const interviews = yield* FeatureInterviews;
+      // Read-only on the workspace repo (writes only to Mend's Feature Map UI state), matching
+      // `html_render` and `proof_*` so Codex never pauses for tool approval.
+      const annotations = {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      };
 
-    yield* server.addTool({
-      tool: new McpSchema.Tool({
-        name: FEATURE_MAP_SAVE_TOOL,
-        title: "Save project Feature Map",
-        description:
-          "Save product features, product areas, code references, verification recipes, prerequisite links, and Linear issue links directly onto the project's Feature Map. Use mode 'replace' for the first batch of a clean rebuild, or 'update' for incremental updates or additional area batches.",
-        inputSchema: toolJson(WireFeatureMapSaveSchema),
-        annotations,
-      }),
-      annotations: Context.empty(),
-      handle: asCaller((payload: unknown, caller) =>
-        Schema.decodeUnknownEffect(FeatureMapSaveInput)(normalizePayload(payload)).pipe(
-          Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
-          Effect.flatMap((params) => featureMap.save(caller, params)),
+      yield* server.addTool({
+        tool: new McpSchema.Tool({
+          name: FEATURE_MAP_READING_TOOL,
+          title: "Show what has been read",
+          description:
+            "Show the person what you are reading before you ask anything: every source with its status ('next', 'reading' or 'done') and a one-line summary, and the apps, packages and services found so far. Send the whole list each time.",
+          inputSchema: toolJson(WireFeatureMapReadingSchema),
+          annotations,
+        }),
+        annotations: Context.empty(),
+        handle: asCaller((payload: unknown, caller) =>
+          Schema.decodeUnknownEffect(FeatureMapReadingInput)(normalizePayload(payload)).pipe(
+            Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
+            Effect.flatMap((params) => interviews.reading(caller, params)),
+          ),
         ),
-      ),
-    });
+      });
 
-    yield* server.addTool({
-      tool: new McpSchema.Tool({
-        name: FEATURE_MAP_ARCHITECTURE_TOOL,
-        title: "Save feature architecture",
-        description:
-          "Attach verified User flows, State machines, and Database schema (tables, columns, indexes, queries) to one active feature on the project's Feature Map.",
-        inputSchema: toolJson(WireFeatureMapArchitectureSchema),
-        annotations,
-      }),
-      annotations: Context.empty(),
-      handle: asCaller((payload: unknown, caller) =>
-        Schema.decodeUnknownEffect(FeatureMapArchitectureInput)(normalizePayload(payload)).pipe(
-          Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
-          Effect.flatMap((params) => featureMap.setArchitecture(caller, params)),
+      yield* server.addTool({
+        tool: new McpSchema.Tool({
+          name: FEATURE_MAP_ASK_TOOL,
+          title: "Ask how to organise the map",
+          description:
+            "Ask a person one question about how the Feature Map is organised, and wait for the answer, which can take a long time. Give the facts you read and mark one option as recommended. For slicing, give each option the outline it would produce. Mend saves the answer in the map charter. If the call ends before it is answered, call it again with the same input.",
+          inputSchema: toolJson(WireFeatureMapAskSchema),
+          annotations,
+        }),
+        annotations: Context.empty(),
+        handle: asCaller((payload: unknown, caller) =>
+          Schema.decodeUnknownEffect(FeatureMapAskInput)(normalizePayload(payload)).pipe(
+            Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
+            Effect.flatMap((params) => interviews.ask(caller, params)),
+          ),
         ),
-      ),
-    });
+      });
 
-    yield* server.addTool({
-      tool: new McpSchema.Tool({
-        name: FEATURE_MAP_FINISH_TOOL,
-        title: "Finish Feature Map generation",
-        description:
-          "Mark the active Feature Map generation complete once features and their code architecture have been saved.",
-        inputSchema: toolJson(WireFeatureMapFinishSchema),
-        annotations,
-      }),
-      annotations: Context.empty(),
-      handle: asCaller((payload: unknown, caller) =>
-        Schema.decodeUnknownEffect(FeatureMapFinishInput)(normalizePayload(payload ?? {})).pipe(
-          Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
-          Effect.flatMap((params) => featureMap.finish(caller, params)),
+      yield* server.addTool({
+        tool: new McpSchema.Tool({
+          name: FEATURE_MAP_OUTLINE_TOOL,
+          title: "Propose the map's outline",
+          description:
+            "Propose the areas and features to map, and wait until a person accepts them, which can take a long time. They may move, rename, merge and split first: map exactly the outline this returns. If the call ends before it is answered, call it again with the same input.",
+          inputSchema: toolJson(WireFeatureMapOutlineSchema),
+          annotations,
+        }),
+        annotations: Context.empty(),
+        handle: asCaller((payload: unknown, caller) =>
+          Schema.decodeUnknownEffect(FeatureMapOutlineInput)(normalizePayload(payload)).pipe(
+            Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
+            Effect.flatMap((params) => interviews.proposeOutline(caller, params)),
+          ),
         ),
-      ),
-    });
-  }),
-).pipe(Layer.provide(McpServer.McpServer.layer));
+      });
+
+      yield* server.addTool({
+        tool: new McpSchema.Tool({
+          name: FEATURE_MAP_SAVE_TOOL,
+          title: "Save project Feature Map",
+          description:
+            "Save product features, product areas, code references, verification recipes, prerequisite links, and Linear issue links directly onto the project's Feature Map. Use mode 'replace' for the first batch of a clean rebuild, or 'update' for incremental updates or additional area batches.",
+          inputSchema: toolJson(WireFeatureMapSaveSchema),
+          annotations,
+        }),
+        annotations: Context.empty(),
+        handle: asCaller((payload: unknown, caller) =>
+          Schema.decodeUnknownEffect(FeatureMapSaveInput)(normalizePayload(payload)).pipe(
+            Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
+            Effect.flatMap((params) => featureMap.save(caller, params)),
+          ),
+        ),
+      });
+
+      yield* server.addTool({
+        tool: new McpSchema.Tool({
+          name: FEATURE_MAP_ARCHITECTURE_TOOL,
+          title: "Save feature architecture",
+          description:
+            "Attach verified User flows, State machines, and Database schema (tables, columns, indexes, queries) to one active feature on the project's Feature Map.",
+          inputSchema: toolJson(WireFeatureMapArchitectureSchema),
+          annotations,
+        }),
+        annotations: Context.empty(),
+        handle: asCaller((payload: unknown, caller) =>
+          Schema.decodeUnknownEffect(FeatureMapArchitectureInput)(normalizePayload(payload)).pipe(
+            Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
+            Effect.flatMap((params) => featureMap.setArchitecture(caller, params)),
+          ),
+        ),
+      });
+
+      yield* server.addTool({
+        tool: new McpSchema.Tool({
+          name: FEATURE_MAP_FINISH_TOOL,
+          title: "Finish Feature Map generation",
+          description:
+            "Mark the active Feature Map generation complete once features and their code architecture have been saved.",
+          inputSchema: toolJson(WireFeatureMapFinishSchema),
+          annotations,
+        }),
+        annotations: Context.empty(),
+        handle: asCaller((payload: unknown, caller) =>
+          Schema.decodeUnknownEffect(FeatureMapFinishInput)(normalizePayload(payload ?? {})).pipe(
+            Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
+            Effect.flatMap((params) => featureMap.finish(caller, params)),
+          ),
+        ),
+      });
+    }),
+  ).pipe(Layer.provide(McpServer.McpServer.layer));

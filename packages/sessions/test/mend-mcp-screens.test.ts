@@ -23,6 +23,7 @@ import { AccessPoliciesStandardLayer } from "../src/access-policy-layers.ts";
 import { ExecutorCallRelay } from "../src/executor/call-relay.ts";
 import { ForwardAdapter } from "../src/forward.ts";
 import { agentProcessRefOf } from "../src/mend-mcp/caller.ts";
+import { FeatureInterviews } from "../src/mend-mcp/feature-interviews.ts";
 import { FeatureMapMcp } from "../src/mend-mcp/feature-map-tools.ts";
 import { ProofCaptures } from "../src/mend-mcp/proof-captures.ts";
 import { MendMcp } from "../src/mend-mcp/server.ts";
@@ -82,6 +83,7 @@ const appLayer = Layer.mergeAll(
     Layer.provide(registry),
     Layer.provide(Layer.mock(ProofCaptures)({})),
     Layer.provide(Layer.mock(FeatureMapMcp)({})),
+    Layer.provide(Layer.mock(FeatureInterviews)({})),
     Layer.provide(Layer.mock(ExecutorCallRelay)({})),
     Layer.provide(AccessPoliciesStandardLayer),
     Layer.provide(Layer.succeed(SessionPages, { publish: () => Effect.die("not in this test") })),

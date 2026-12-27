@@ -371,6 +371,8 @@ export const settledLine = (
   if (request.answers !== null) {
     const questions = request.questions ?? [];
     const [first] = questions;
+    // The question itself: what else it said (the facts behind it) was for whoever answered.
+    const asked = first?.question.split("\n")[0] ?? null;
     if (questions.length <= 1) {
       const parts = answerParts(
         first,
@@ -381,13 +383,13 @@ export const settledLine = (
         ? {
             title: `${who} answered in ${theirOwn}`,
             code: null,
-            description: first?.question ?? null,
+            description: asked,
             words: parts.words,
           }
         : {
             title: `${who} chose ${parts.choices.join(", ")}`,
             code: null,
-            description: first?.question ?? null,
+            description: asked,
             words: parts.words,
           };
     }

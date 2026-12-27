@@ -14,6 +14,7 @@ import type { HistoryAdmissionRefusedError, TurnSelection } from "@mend/domain/w
 import type {
   AgentApprovalDecision,
   AgentInputAnswers,
+  AgentInputQuestion,
   AgentRequest,
   AgentTurn,
 } from "@mend/domain/workbench";
@@ -45,6 +46,20 @@ import {
 } from "./shared.ts";
 import { ProtocolTurnDispatch } from "./turn-dispatch.ts";
 
+/** What a tool of Mend's asks a person, in the conversation of the agent that called it. */
+export interface MendAsk {
+  /** Names the ask within the running turn: asked again with the same key, it is the same request. */
+  readonly key: string;
+  readonly title: string;
+  readonly detail: unknown;
+  readonly questions: ReadonlyArray<AgentInputQuestion>;
+}
+
+/** A request Mend's own tools opened: the agent's harness never heard of it, so no answer goes there. */
+const MEND_ASK_PREFIX = "mend-ask:";
+const askedByMend = (request: AgentRequest): boolean =>
+  request.providerRequestId.startsWith(MEND_ASK_PREFIX);
+
 /** A conversation's turns, messages, steers, interrupts and answers, delivered to its hosted process. */
 export interface ProtocolTurnsShape {
   readonly submitTurn: (
@@ -66,6 +81,12 @@ export interface ProtocolTurnsShape {
   ) => Effect.Effect<SessionMessageResult, MessageSendError>;
   readonly steerTurn: (input: SteerTurnInput) => Effect.Effect<AgentTurnSteer, TurnSteerError>;
   readonly interruptTurn: (turnId: AgentTurnId) => Effect.Effect<void, ProtocolHostNotLiveError>;
+  /**
+   * Ask a person something for a tool of Mend's: an ordinary waiting request of the turn that runs,
+   * so it shows and is answered wherever the agent's own questions are. Null when no turn of the
+   * session runs in a conversation here (its agent is in a terminal, or its turn ended).
+   */
+  readonly askPerson: (sessionId: SessionId, ask: MendAsk) => Effect.Effect<AgentRequest | null>;
   readonly respondRequest: (
     request: AgentRequest,
     response:
@@ -378,6 +399,33 @@ export class ProtocolTurns extends Context.Service<ProtocolTurns, ProtocolTurnsS
       }
     });
 
+    const askPerson = Effect.fn("ProtocolTurns.askPerson")(function* (
+      sessionId: SessionId,
+      ask: MendAsk,
+    ) {
+      const turns = yield* conversationTurns.openTurns(sessionId);
+      const turn = turns.find((each) => each.status === "running" && hosted.has(each.processId));
+      const entry = turn === undefined ? undefined : hosted.get(turn.processId);
+      if (turn === undefined || entry === undefined) return null;
+      const request = yield* conversationRequests.openRequest({
+        sessionId,
+        processId: turn.processId,
+        turnId: turn.id,
+        kind: "user-input",
+        providerRequestId: `${MEND_ASK_PREFIX}${turn.id}:${ask.key}`,
+        providerItemId: null,
+        providerTurnId: turn.providerTurnId ?? turn.id,
+        title: ask.title,
+        detail: ask.detail,
+        questions: ask.questions,
+      });
+      // Asked again after it was answered: the row keeps its answer, and nothing waits.
+      if (request.status !== "pending") return request;
+      yield* entry.hooks.onRequestChanged(sessionId);
+      yield* entry.live({ type: "approval.requested", request });
+      return request;
+    });
+
     const respondRequest = Effect.fn("ProtocolTurns.respondRequest")(function* (
       request: AgentRequest,
       response:
@@ -390,8 +438,9 @@ export class ProtocolTurns extends Context.Service<ProtocolTurns, ProtocolTurnsS
         return yield* new ProtocolHostNotLiveError({ processId: request.processId });
       }
       yield* conversationRequests.prepareRequestResponse(request.id, response, decidedBy);
-      const sendResponse =
-        "decision" in response
+      const sendResponse = askedByMend(request)
+        ? Effect.void
+        : "decision" in response
           ? entry.adapter.respond(request.providerRequestId, response.decision)
           : entry.adapter.respondInput(request.providerRequestId, response.answers);
       yield* sendResponse.pipe(
@@ -413,10 +462,25 @@ export class ProtocolTurns extends Context.Service<ProtocolTurns, ProtocolTurnsS
       );
       const resolved = yield* conversationRequests.completeRequestResponse(request.id);
       yield* entry.hooks.onRequestChanged(request.sessionId);
+      // A harness says itself that its request was answered; nobody else says it of Mend's own.
+      if (askedByMend(request))
+        yield* entry.live({
+          type: "approval.resolved",
+          processId: request.processId,
+          providerRequestId: request.providerRequestId,
+          disposition: "answered",
+        });
       return resolved;
     });
 
-    return ProtocolTurns.of({ submitTurn, sendMessage, steerTurn, interruptTurn, respondRequest });
+    return ProtocolTurns.of({
+      submitTurn,
+      sendMessage,
+      steerTurn,
+      interruptTurn,
+      askPerson,
+      respondRequest,
+    });
   });
 
   /** The turns with the session scope registry left open, over the host's own parts. */

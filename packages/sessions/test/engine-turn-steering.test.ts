@@ -242,6 +242,7 @@ describe.each(["steer", "message"] as const)("SessionEngine %s admission", (via)
                   return receipt;
                 }),
               interruptTurn: () => Effect.void,
+              askPerson: () => Effect.die("not in test"),
               respondRequest: () => Effect.die("not in test"),
             }),
           ),
