@@ -1,3 +1,4 @@
+import { cancelDiscovery } from "@mend/domain/feature-interview";
 import {
   applyDiscovery,
   beginDiscovery,
@@ -205,7 +206,7 @@ export function Discovery({
               "The session stays in the project and any running turn continues.",
               [
                 { text: "Cancel", style: "cancel" },
-                { text: "Discard review", onPress: () => finish({ ...map, discovery: null }) },
+                { text: "Discard review", onPress: () => finish(cancelDiscovery(map)) },
               ],
             )
           }

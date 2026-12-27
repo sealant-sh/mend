@@ -15,6 +15,10 @@ type QuestionChoice = { value: string; label: string; description?: string };
  * Questionnaire. `size="touch"` makes every choice 44px tall and stacks its description.
  *
  * `step` ("1 of 2") sits at the right of the title when the agent asked several questions at once.
+ * `stacked` puts each description on its own lines under its label, whole, for descriptions too long
+ * for the room beside it.
+ * `onHighlight` reports the choice the pointer is over, and null once it leaves, for a page that
+ * previews what each choice would do.
  * `multiple` lets several choices be picked: `values` holds them, and `onValueChange` reports the
  * one that was toggled.
  */
@@ -27,10 +31,12 @@ function Question({
   value,
   defaultValue = null,
   onValueChange,
+  onHighlight,
   onSubmit,
   hint,
   actions,
   step,
+  stacked = false,
   multiple = false,
   values,
   name = "answer",
@@ -45,11 +51,13 @@ function Question({
   value?: string | null;
   defaultValue?: string | null;
   onValueChange?: (value: string) => void;
+  onHighlight?: (value: string | null) => void;
   onSubmit?: (value: string) => void;
   hint?: string;
   actions?: React.ReactNode;
   /** Where this question is among the ones asked together, such as "1 of 2". */
   step?: string;
+  stacked?: boolean;
   multiple?: boolean;
   /** The picked choices when `multiple`. */
   values?: readonly string[];
@@ -102,7 +110,7 @@ function Question({
             {description}
           </QuestionnairePrimitive.Description>
         )}
-        <QuestionnairePrimitive.Choices className="grid min-w-0 gap-0.5">
+        <QuestionnairePrimitive.Choices className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-0.5">
           {rows.map((row) => {
             const isOther = "other" in row;
             const checked = multiple ? (values ?? []).includes(row.value) : picked === row.value;
@@ -112,6 +120,12 @@ function Question({
                 value={row.value}
                 checked={checked}
                 onChange={() => pick(row.value)}
+                {...(onHighlight === undefined
+                  ? {}
+                  : {
+                      onPointerEnter: () => onHighlight(row.value),
+                      onPointerLeave: () => onHighlight(null),
+                    })}
                 className="group/choice relative -mx-2 flex min-h-9 cursor-pointer items-center gap-3 rounded-lg py-1.5 pr-2.5 pl-2 hover:bg-accent has-[>input:focus-visible]:ring-3 has-[>input:focus-visible]:ring-ring/50 data-checked:bg-choice data-checked:hover:bg-choice group-data-[size=touch]/question:min-h-11"
               >
                 <QuestionnairePrimitive.ChoiceInput className="absolute inset-0 z-10 size-full cursor-pointer opacity-0" />
@@ -119,6 +133,7 @@ function Question({
                 <QuestionnairePrimitive.ChoiceLabel
                   className={cn(
                     "flex min-w-0 items-baseline gap-3 group-data-[size=touch]/question:grid group-data-[size=touch]/question:gap-px",
+                    stacked && "grid gap-px",
                     isOther && "text-muted-foreground",
                   )}
                 >
@@ -126,12 +141,18 @@ function Question({
                     className={cn(
                       "shrink-0",
                       !isOther && "w-37.5 font-semibold group-data-[size=touch]/question:w-auto",
+                      !isOther && stacked && "w-auto",
                     )}
                   >
                     {row.label}
                   </span>
                   {isOther || row.description === undefined ? null : (
-                    <span className="truncate text-muted-foreground group-data-[size=touch]/question:whitespace-normal">
+                    <span
+                      className={cn(
+                        "truncate text-muted-foreground group-data-[size=touch]/question:whitespace-normal",
+                        stacked && "whitespace-normal",
+                      )}
+                    >
                       {row.description}
                     </span>
                   )}

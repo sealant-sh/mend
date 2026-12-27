@@ -474,6 +474,8 @@ export type StartTarget =
       readonly autoLand: boolean | null;
       readonly purpose?: "setup";
       readonly base?: string;
+      /** What the session is called from the start, in place of its first message. */
+      readonly label?: string;
       readonly placement?: ComputePlacementTarget | null;
     }
   | {
@@ -505,7 +507,7 @@ export const startSessionNow = (
               session: {
                 harness,
                 ...startMode(harness),
-                label: null,
+                label: target.label ?? null,
                 name: null,
                 base: target.base ?? null,
                 ...(target.autoLand === null ? {} : { autoLand: target.autoLand }),

@@ -304,6 +304,18 @@ describe("a settled request's line", () => {
     });
   });
 
+  it("repeats the question without the facts that came under it", () => {
+    const settled = request({
+      status: "resolved",
+      questions: [{ ...retry, question: `${retry.question}\n\n- 3 callers retry today.` }],
+      answers: { [retry.id]: ["Back off and retry"] },
+      decidedBy: "ada",
+    });
+    expect(settledLine(settled, answererOf(settled, "ada", names)).description).toBe(
+      "Should the retry back off on a 409?",
+    );
+  });
+
   it("says when someone else answered in their own words", () => {
     const settled = request({
       status: "resolved",

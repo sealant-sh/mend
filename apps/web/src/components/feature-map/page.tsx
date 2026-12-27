@@ -52,8 +52,10 @@ import { Canvas, INITIAL_CANVAS_VIEW, type CanvasView } from "./canvas.tsx";
 import { ChangeCheckIn, ChangePrimaryAction } from "./change-checkin.tsx";
 import { ChangeMachinery } from "./change-machinery.tsx";
 import { WalkthroughSideSheet } from "./change-sheets.tsx";
+import { CharterSheet } from "./charter-sheet.tsx";
 import { Discovery, GenerationStatusBar, SourceFiles } from "./discovery.tsx";
 import { Editor, type Destination, type FeatureTab, type FormRequest } from "./editor.tsx";
+import { GenerateStage } from "./generate-panel.tsx";
 import { JiraIssuesDialog } from "./jira-issues.tsx";
 import { LinearIssuesDialog } from "./linear-issues.tsx";
 import {
@@ -86,6 +88,7 @@ import {
 import { EditLinks, ReviewResolution } from "./relationships.tsx";
 import { ExternalIssueLine, SpecViewerDialog } from "./spec-viewer.tsx";
 import { useChangeScopes } from "./use-change-scope.ts";
+import { useGeneration } from "./use-generation.ts";
 import type { SeekRequest } from "./walkthrough-player.tsx";
 
 interface Props {
@@ -105,7 +108,8 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   const project = detail.project;
   const editable = detail.capabilities.manage;
   const { map } = snapshot;
-  const [discovering, discover] = useState(false);
+  const [discovering, discover] = useState<"generate" | "regrill" | null>(null);
+  const [charterOpen, setCharterOpen] = useState(false);
   const [scanningArch, setScanningArch] = useState(false);
   const [editor, setEditor] = useState<{
     request: FormRequest;
@@ -403,6 +407,21 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
     );
     setConflict(null);
   }
+  const generation = useGeneration({
+    detail,
+    snapshot,
+    editable,
+    run,
+    persist,
+    onRetry: () => {
+      setError("");
+      discover("generate");
+    },
+  });
+  // A rebuild is an interview from its first minute; an update shows only what it has to ask.
+  const interviewing =
+    generation.scan !== null &&
+    (generation.scan.mode !== "update" || generation.session?.status === "waiting");
   function save(data: FeatureMap, destination?: Destination, start?: MapChange) {
     void run(async () => {
       const saved = await persist(data, editor?.snapshot ?? snapshot);
@@ -570,13 +589,64 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
       }
     });
   }
+  const canvas = (
+    <Canvas
+      map={{
+        ...map,
+        features: map.features.map((f) => ({
+          ...f,
+          repositories: f.repositories?.filter((id) => visibleRepos.has(id)) ?? [],
+        })),
+      }}
+      snapshot={snapshot}
+      detail={detail}
+      defaultBranch={project.defaultBranch}
+      repoNamesById={repoNamesById}
+      linearByKey={linearByKey}
+      jiraByKey={jiraByKey}
+      peeked={peeked}
+      changes={all}
+      sessions={rows}
+      editable={editable}
+      view={canvasView}
+      onViewChange={setCanvasView}
+      peek={setPeekId}
+      open={(id) => go({ feature: id })}
+      openChange={(featureId, changeId) => go({ feature: featureId, change: changeId })}
+      openBug={(bugId) => go({ bug: bugId })}
+      settings={() => edit({ mode: "Manage areas" })}
+      create={(area, id) => edit({ mode: "New", area, ...(id ? { feature: id } : {}) })}
+      links={() => edit({ mode: "Dependencies", ...(peeked ? { feature: peeked.id } : {}) })}
+      history={() => go({ history: true })}
+      move={(f, area, before) => {
+        if (!f.archived) move(map.features.find((v) => v.id === f.id) ?? f, area, before);
+      }}
+      link={(f, dependency) => {
+        if (f.requires.includes(dependency.id)) return;
+        const warning = createsCycle(map, f.id, dependency.id)
+          ? " This creates a dependency cycle."
+          : "";
+        if (window.confirm(f.name + " requires " + dependency.name + ". Add this link?" + warning))
+          save({
+            ...map,
+            features: map.features.map((v) =>
+              v.id === f.id ? { ...v, requires: [...v.requires, dependency.id] } : v,
+            ),
+          });
+      }}
+    />
+  );
   return (
     <div className="flex min-w-0 flex-1 flex-col text-row max-lg:[&_button]:min-h-11 max-lg:[&_select]:min-h-11 max-lg:[&_input]:min-h-11 lg:min-h-0">
       <header
         className={cn(
           "flex shrink-0 flex-wrap items-center gap-2 border-b px-4 max-lg:py-2 lg:h-header lg:flex-nowrap",
           // The project's frame names the project and the tab; with nothing to do here, no row.
-          !inDetail && !hasLinearMapping && !hasJiraMapping && !editable && "hidden",
+          !inDetail &&
+            !hasLinearMapping &&
+            !hasJiraMapping &&
+            (interviewing || (!editable && !map.charter)) &&
+            "hidden",
         )}
       >
         {inDetail ? (
@@ -680,13 +750,18 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
               Jira ({jiraIssues.length})
             </Button>
           )}
-          {!inDetail && editable && (
+          {!inDetail && map.charter && !interviewing && (
+            <Button variant="outline" onClick={() => setCharterOpen(true)}>
+              Map charter
+            </Button>
+          )}
+          {!inDetail && editable && !interviewing && (
             <Button
               variant="outline"
               disabled={busy || Boolean(map.discovery)}
               onClick={() => {
                 setError("");
-                discover(true);
+                discover("generate");
               }}
             >
               {map.discovery ? "Generating…" : "Generate feature map"}
@@ -845,7 +920,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
               )}
             </>
           )}
-          {editable && !current && (!inDetail || priority) && (
+          {editable && !current && (!inDetail || priority) && (inDetail || !interviewing) && (
             <Button
               variant={!inDetail && peeked ? "outline" : "default"}
               disabled={busy}
@@ -862,8 +937,23 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           )}
         </div>
       </header>
+      {charterOpen && map.charter && !inDetail && (
+        <CharterSheet
+          projectId={project.id}
+          charter={map.charter}
+          editable={editable}
+          generating={busy || Boolean(map.discovery)}
+          onClose={() => setCharterOpen(false)}
+          onRegrill={() => {
+            setCharterOpen(false);
+            setError("");
+            discover("regrill");
+          }}
+        />
+      )}
       {editable && discovering && !map.discovery && (
         <Discovery
+          regrill={discovering === "regrill"}
           detail={detail}
           viewer={viewer.userId}
           snapshot={snapshot}
@@ -875,7 +965,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           run={run}
           persist={persist}
           close={() => {
-            discover(false);
+            discover(null);
             setError("");
           }}
         />
@@ -886,67 +976,32 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
         </p>
       )}
       <div className={cn("flex min-h-0 flex-1 flex-col", inDetail && "hidden")}>
-        <GenerationStatusBar
-          detail={detail}
-          snapshot={snapshot}
-          linearMapping={linearData?.connected ? linearData.mapping : null}
-          jiraMapping={jiraData?.connected ? jiraData.mapping : null}
-          editable={editable}
-          busy={busy}
-          run={run}
-          persist={persist}
-          onRetry={() => {
-            setError("");
-            discover(true);
-          }}
-        />
-        <Canvas
-          map={{
-            ...map,
-            features: map.features.map((f) => ({
-              ...f,
-              repositories: f.repositories?.filter((id) => visibleRepos.has(id)) ?? [],
-            })),
-          }}
-          snapshot={snapshot}
-          detail={detail}
-          defaultBranch={project.defaultBranch}
-          repoNamesById={repoNamesById}
-          linearByKey={linearByKey}
-          jiraByKey={jiraByKey}
-          peeked={peeked}
-          changes={all}
-          sessions={rows}
-          editable={editable}
-          view={canvasView}
-          onViewChange={setCanvasView}
-          peek={setPeekId}
-          open={(id) => go({ feature: id })}
-          openChange={(featureId, changeId) => go({ feature: featureId, change: changeId })}
-          openBug={(bugId) => go({ bug: bugId })}
-          settings={() => edit({ mode: "Manage areas" })}
-          create={(area, id) => edit({ mode: "New", area, ...(id ? { feature: id } : {}) })}
-          links={() => edit({ mode: "Dependencies", ...(peeked ? { feature: peeked.id } : {}) })}
-          history={() => go({ history: true })}
-          move={(f, area, before) => {
-            if (!f.archived) move(map.features.find((v) => v.id === f.id) ?? f, area, before);
-          }}
-          link={(f, dependency) => {
-            if (f.requires.includes(dependency.id)) return;
-            const warning = createsCycle(map, f.id, dependency.id)
-              ? " This creates a dependency cycle."
-              : "";
-            if (
-              window.confirm(f.name + " requires " + dependency.name + ". Add this link?" + warning)
-            )
-              save({
-                ...map,
-                features: map.features.map((v) =>
-                  v.id === f.id ? { ...v, requires: [...v.requires, dependency.id] } : v,
-                ),
-              });
-          }}
-        />
+        {interviewing ? (
+          <GenerateStage
+            projectId={project.id}
+            snapshot={snapshot}
+            generation={generation}
+            editable={editable}
+            busy={busy}
+          >
+            {canvas}
+          </GenerateStage>
+        ) : (
+          <>
+            <GenerationStatusBar
+              detail={detail}
+              snapshot={snapshot}
+              generation={generation}
+              linearMapping={linearData?.connected ? linearData.mapping : null}
+              jiraMapping={jiraData?.connected ? jiraData.mapping : null}
+              editable={editable}
+              busy={busy}
+              run={run}
+              persist={persist}
+            />
+            {canvas}
+          </>
+        )}
       </div>
       {activity && (
         <div className={cn("min-h-0 flex-1 overflow-y-auto", !location.history && "hidden")}>

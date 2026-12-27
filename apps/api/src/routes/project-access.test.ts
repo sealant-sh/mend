@@ -662,6 +662,17 @@ const CASES: ReadonlyArray<AccessCase> = [
     "/feature-map/files/3fd23d52-3a4b-4398-aa9b-59dcab17d848",
   )("projects.featureFile"),
   project("project-read", "GET", "/feature-map")("projects.featureMap"),
+  project("project-read", "GET", "/feature-map/charter")("projects.featureMapCharter"),
+  project("project-manage", "PUT", "/feature-map/charter", {
+    scope: { include: [], exclude: [] },
+    featureSize: "",
+    apis: [],
+    queries: { engines: [], exclude: [] },
+    answers: [],
+  })("projects.editFeatureMapCharter"),
+  project("project-manage", "PUT", "/feature-map/outline", {
+    areas: [{ id: "3fd23d52-3a4b-4398-aa9b-59dcab17d848", name: "Checkout", features: [] }],
+  })("projects.editFeatureMapOutline"),
   project("project-read", "POST", "/feature-map/update", {
     feature: "3fd23d52-3a4b-4398-aa9b-59dcab17d848",
     revision: 1,
@@ -1359,6 +1370,9 @@ const ADMITTED: Readonly<
   "projects.featureFile": { status: 500, calls: ["projectSettings.featureFile"] },
   "projects.featureUpdate": { status: 500, calls: ["projectSettings.featureMap"] },
   "projects.featureMap": { status: 500, calls: ["projectSettings.featureMap"] },
+  "projects.featureMapCharter": { status: 500, calls: ["projectSettings.featureMap"] },
+  "projects.editFeatureMapCharter": { status: 500, calls: ["projectSettings.featureMap"] },
+  "projects.editFeatureMapOutline": { status: 500, calls: ["projectSettings.featureMap"] },
   "projects.saveFeatureMap": { status: 500, calls: ["projectSettings.featureMap"] },
   "projects.detail": { status: 500, calls: ["sessions.listForProject"] },
   "projects.checkGitAccess": {

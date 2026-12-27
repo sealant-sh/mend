@@ -1,20 +1,21 @@
 import { ProjectSettingsRepo, SessionsRepo, WorktreesRepo } from "@mend/db";
-import { ProjectId, SequenceNumber, SessionId, Sha, WorktreeId } from "@mend/domain";
+import { ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import {
   emptyFeatureMap,
   FEATURE_MAP_ARCHITECTURE_TOOL,
   FEATURE_MAP_FINISH_TOOL,
   FEATURE_MAP_SAVE_TOOL,
   FeatureMap,
-  Session,
   Worktree,
   type FeatureMapSnapshot,
 } from "@mend/domain/workbench";
 import { Effect, Layer, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { sessionRow } from "../../test/support/session-row.ts";
 import { SessionChannelRegistry } from "../session-channel.ts";
 import { MEND_MCP_PATH } from "./caller.ts";
+import { FeatureInterviews } from "./feature-interviews.ts";
 import { FeatureMapMcp, FeatureMapToolsLayer } from "./feature-map-tools.ts";
 import { MendMcp, mendMcpServing } from "./server.ts";
 
@@ -38,42 +39,6 @@ const McpToolResponse = Schema.Struct({
 const decodeMcpToolResponse = Schema.decodeUnknownSync(McpToolResponse);
 
 const now = new Date("2026-12-24T00:00:00.000Z");
-
-const makeSession = (id: SessionId) =>
-  new Session({
-    id,
-    projectId: PROJECT_ID,
-    worktreeId: WORKTREE_ID,
-    harness: "codex",
-    providerSessionId: null,
-    label: null,
-    worktree: "wt",
-    branch: "mend/wt",
-    baseSha: COMMIT,
-    baseRef: "main",
-    contextSnapshotId: null,
-    referenceMounts: [],
-    extraMounts: [],
-    sealantRunId: null,
-    sealantWorkspaceId: null,
-    sealantSessionId: null,
-    workspaceExpiresAt: null,
-    workspaceTtlRenewedAt: null,
-    workspaceTtlRenewalFailedAt: null,
-    workspaceTtlRenewalError: null,
-    workspaceImage: null,
-    dotfiles: null,
-    ownerUserId: "yiannis",
-    hasTranscript: null,
-    status: "running",
-    summary: null,
-    lastSeenSequence: SequenceNumber.make(0n),
-    recordHistoryComplete: true,
-    startedAt: now,
-    settledAt: null,
-    createdAt: now,
-    updatedAt: now,
-  });
 
 const makeWorktree = () =>
   new Worktree({
@@ -118,8 +83,9 @@ describe("FeatureMapToolsLayer (Mend MCP)", () => {
       },
     };
 
-    const discoverySession = makeSession(DISCOVERY_SESSION);
-    const otherSession = makeSession(OTHER_SESSION);
+    const at = { projectId: PROJECT_ID, worktreeId: WORKTREE_ID, baseSha: COMMIT };
+    const discoverySession = sessionRow(DISCOVERY_SESSION, at);
+    const otherSession = sessionRow(OTHER_SESSION, at);
     const worktree = makeWorktree();
     const sessionLayer = Layer.mock(SessionsRepo)({
       byId: (id) => Effect.succeed(id === DISCOVERY_SESSION ? discoverySession : otherSession),
@@ -139,6 +105,7 @@ describe("FeatureMapToolsLayer (Mend MCP)", () => {
 
     const serverLayer = mendMcpServing(FeatureMapToolsLayer).pipe(
       Layer.provide(FeatureMapMcp.layer),
+      Layer.provide(Layer.mock(FeatureInterviews)({})),
       Layer.provide(Layer.mergeAll(sessionLayer, worktreeLayer, settingsLayer)),
       Layer.provide(SessionChannelRegistry.layer),
     );

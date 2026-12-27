@@ -60,27 +60,9 @@ running.
 In the web app, open **Projects**, choose the project and select **Feature map**. Anyone who can see
 the project can read the map. Project managers can edit it.
 
-**Discover features** works even if you have never run setup. In the web or mobile app, choose
-Codex, Claude Code or Antigravity and select **Start discovery**. This uses your agent login and
-starts an ordinary session in a new worktree from the project's default branch with automatic
-landing off. Mend asks the agent to inspect tracked code without editing it. The prompt includes the
-existing feature names, short descriptions, source files, prerequisites and dismissed names. You can
-follow the session or return to **Review discovery** later.
-
-A **Link** suggestion explains why one feature requires another and cites the files behind it. For
-GitHub projects, open a file to read the code at the commit the agent inspected. Select both
-features if they are new, then select the link. **Select all additions** leaves links for you to
-review. After saving, follow **Requires** or **Required by** to open the related feature.
-
-Select the suggestions you want and choose **Apply selected**. An update replaces the description
-and code references. An archive keeps the feature and its history. Names, links, checks and
-workflows stay in place. Open a feature to see its source files, routes, services, proposed checks
-and discovery session. These checks are instructions. Discovery does not run them.
-
-**Refresh features** asks the agent to compare the current code with the last reviewed commit and
-check the existing map. If that commit is unavailable it reads the current tree. Unselected
-suggestions may appear again. **Discard review** keeps the previous comparison point and leaves the
-session alone. To end a running turn, open its session.
+**Generate feature map** works even if you have never run setup. An agent reads the project, asks a
+few questions about how to organise the map, and maps the outline you accept. See
+[Generate a feature map](/guides/feature-map/).
 
 To use the existing setup file instead, choose **Review suggestions** on the web to read a setup
 session's worktree or the default branch. Each level-two heading in `.mend/features.md` names a

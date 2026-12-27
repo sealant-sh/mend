@@ -10,11 +10,14 @@ import {
   FEATURE_MAP_SAVE_TOOL,
   FEATURE_MAP_ARCHITECTURE_TOOL,
   FEATURE_MAP_FINISH_TOOL,
+  FEATURE_MAP_READING_TOOL,
+  FEATURE_MAP_ASK_TOOL,
+  FEATURE_MAP_OUTLINE_TOOL,
 } from "@mend/domain/workbench";
 
 import { mapAgentCommand } from "../agent-command.ts";
 import { MEND_HELPER_PATH, MEND_PI_MCP_EXTENSION_PATH } from "../session-socket.ts";
-import { MEND_AGENT_PROCESS_ENV, MEND_MCP_TOOL_TIMEOUT_SECONDS } from "./caller.ts";
+import { MEND_AGENT_PROCESS_ENV, MEND_MCP_HARNESS_TIMEOUT_SECONDS } from "./caller.ts";
 import type { PersonalMcp } from "./personal.ts";
 import { withClaudeSignIns } from "./sign-ins.ts";
 
@@ -40,6 +43,9 @@ const CLAUDE_TOOLS_ALLOWED = `--allowedTools=${[
   FEATURE_MAP_SAVE_TOOL,
   FEATURE_MAP_ARCHITECTURE_TOOL,
   FEATURE_MAP_FINISH_TOOL,
+  FEATURE_MAP_READING_TOOL,
+  FEATURE_MAP_ASK_TOOL,
+  FEATURE_MAP_OUTLINE_TOOL,
   "executor_skills",
   "executor_search",
   "executor_describe",
@@ -67,7 +73,7 @@ const CODEX_MCP_CONFIG = [
     MEND_AGENT_PROCESS_ENV,
   ])}`,
   "-c",
-  `mcp_servers.${MEND_MCP_SERVER}.tool_timeout_sec=${MEND_MCP_TOOL_TIMEOUT_SECONDS}`,
+  `mcp_servers.${MEND_MCP_SERVER}.tool_timeout_sec=${MEND_MCP_HARNESS_TIMEOUT_SECONDS}`,
 ] as const;
 
 // OpenCode merges this environment overlay after its files. Preserve every entry of an existing
@@ -80,7 +86,7 @@ if (!config || typeof config !== "object" || Array.isArray(config) ||
 }
 process.stdout.write(JSON.stringify({ ...config, mcp: { ...config.mcp,
   mend: { type: "local", command: [${JSON.stringify(MEND_HELPER_PATH)}, "mcp"], enabled: true,
-    timeout: ${MEND_MCP_TOOL_TIMEOUT_SECONDS * 1000} }
+    timeout: ${MEND_MCP_HARNESS_TIMEOUT_SECONDS * 1000} }
 } }));
 `;
 

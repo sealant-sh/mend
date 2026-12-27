@@ -466,6 +466,7 @@ const resumingHost = (
       sendMessage: () => Effect.die("message send not in this test"),
       steerTurn: () => Effect.die("not in test"),
       interruptTurn: () => Effect.void,
+      askPerson: () => Effect.die("not in test"),
       respondRequest: () => Effect.die("not in test"),
     }),
   );
@@ -1313,6 +1314,7 @@ const steeringHost = (
       sendMessage: () => Effect.die("message send not in this test"),
       steerTurn: () => Effect.die("not in test"),
       interruptTurn: () => Effect.void,
+      askPerson: () => Effect.die("not in test"),
       respondRequest: () => Effect.die("not in test"),
     }),
   );
@@ -2496,6 +2498,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
             sendMessage: () => Effect.die("message send not in this test"),
             steerTurn: () => Effect.die("not in test"),
             interruptTurn: () => Effect.void,
+            askPerson: () => Effect.die("not in test"),
             respondRequest: (request, _response, decidedBy) =>
               Effect.sync(() => {
                 answered.push(decidedBy);
@@ -2682,6 +2685,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
             sendMessage: () => Effect.die("message send not in this test"),
             steerTurn: () => Effect.die("not in test"),
             interruptTurn: () => Effect.void,
+            askPerson: () => Effect.die("not in test"),
             respondRequest: () => Effect.die("not in test"),
           }),
         );

@@ -185,7 +185,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
     works: a restart cuts every flow running beside it.
 11. The rest of the new web, on a copy without Boat: `start-session.memory-limit` first (a real
     turn, which needs the copy's own login); then, in any order, every flow no other group names:
-    `adopt-project.feature-map`, `adopt-project.feature-discovery`, `adopt-project.feature-links`,
+    `adopt-project.feature-map`, `adopt-project.feature-discovery`,
+    `adopt-project.feature-interview`, `adopt-project.feature-links`,
     `adopt-project.feature-update`, `adopt-project.feature-workflow`,
     `adopt-project.feature-architecture`, the remaining `adopt-project.*` except
     `adopt-project.new-web-project-page`, `settings.new-web-*` but `settings.new-web-agent-logins`,
@@ -348,8 +349,9 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Do:** Click **Generate feature map** without a setup file (verify there is no competing **Review
   suggestions** toolbar button, and the dialog lets you pick a **Branch** and an **Agent**: Codex,
   Claude Code or Antigravity). Launch the scan and confirm the launch dialog closes immediately and
-  a non-blocking progress strip appears above the canvas (no "open session" modal). Wait for the
-  session to stream features and code architecture live onto the canvas via Mend's
+  the panel beside the map opens on **Read the code** (no "open session" modal). Press Enter on each
+  question and on the outline (`adopt-project.feature-interview` looks at them closely). Wait for
+  the session to stream features and code architecture live onto the canvas via Mend's
   `feature_map_save`, `feature_map_set_architecture`, and `feature_map_finish` MCP tools. Open a
   generated feature to confirm its code evidence and architecture tabs (User flows, State machine,
   Database schema as applicable). Confirm the session's final chat reply is a concise plain-English
@@ -366,6 +368,44 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `apps/web/src/components/feature-map/canvas.tsx`, `apps/web/src/components/feature-map/page.tsx`,
   `packages/domain/src/workbench/feature-discovery.ts`,
   `packages/sessions/src/mend-mcp/feature-map-tools.ts`
+
+### adopt-project.feature-interview
+
+- **Map:** Projects → Feature map → Generate feature map → the panel beside the map; Map charter;
+  the session at phone width
+- **Needs:** web, a disposable project with source code in at least two parts (an app and a package,
+  or two apps), a connected Codex login
+- **Do:** Turn on Feature map in this browser if it is off. Click **Generate feature map** and start
+  it. In the panel beside the map watch **Read the code**: its sources go from Next to Reading to
+  Done, and the canvas lists what was found. When the first question comes, check that it carries
+  facts and a recommended answer that is already picked, that the sidebar lists the session under
+  Waiting on you, and that **Open session** goes to a session holding the same question. On the
+  slicing question, move the pointer over each answer and watch the canvas. Answer one question in
+  the panel with Enter. Answer the next from `/sessions/<id>` at 390px wide, then look at the panel
+  again. Skip one. If the agent asks nothing about slicing, say so; how many it asks depends on the
+  project. On **Outline**, drag a feature to another area, double-click a name and change it, merge
+  one area into another from its menu, reload the page, then choose **Start mapping**. Once a
+  feature is on the map, choose **Cancel generation…** or let it finish. Open **Map charter**, use
+  **Edit charter…** to change one answer, save it, and open it again. Choose **Re-grill
+  structure…**, pick a topic, start it, and cancel it from the panel before it asks anything.
+- **See:** No question before the reading is done, never more than six, each with facts and a
+  recommendation. The canvas shows the areas of the answer under the pointer. The answer given at
+  phone width appears in the panel's Settled list without a reload, and the question is gone from
+  both. The outline keeps the edits over the reload, nothing is on the map before **Start mapping**,
+  and the features saved use the edited names. Map charter lists every answer with its question
+  number, keeps the edit, and says when it was edited. Cancelling the re-grill brings back the
+  charter as it was. Nothing scrolls sideways at 390px.
+- **Mode:** `agent`
+- **Cap:** 12 min
+- **Box-only:** yes
+- **Areas:** `apps/web/src/components/feature-map/generate-panel.tsx`,
+  `apps/web/src/components/feature-map/interview-canvas.tsx`,
+  `apps/web/src/components/feature-map/charter-sheet.tsx`,
+  `apps/web/src/components/feature-map/use-generation.ts`,
+  `apps/web/src/components/session/interview-card.tsx`,
+  `packages/domain/src/workbench/feature-interview.ts`,
+  `packages/sessions/src/mend-mcp/feature-interviews.ts`,
+  `packages/sessions/src/mend-mcp/feature-map-writes.ts`
 
 ### adopt-project.feature-architecture
 

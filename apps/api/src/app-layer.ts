@@ -223,6 +223,7 @@ import {
   DEFAULT_LOCAL_TICKET_TTL_MS,
   LocalAttachTickets,
   LocalAttachTicketsPolicy,
+  FeatureInterviews,
   FeatureMapMcp,
   ProofCaptures,
   CaptureChannel,
@@ -623,6 +624,20 @@ const ScreensLayer = Screens.layer.pipe(
 const SessionPagesLayer = SessionPages.layer.pipe(
   Layer.provide(Layer.succeed(PageCheckWorker, PAGE_CHECK_WORKER)),
 );
+// The feature map's tools, for both MCP servers below. An interview asks its questions in the
+// conversations this server hosts.
+const FeatureMapToolServicesLayer: Layer.Layer<
+  FeatureMapMcp | FeatureInterviews,
+  never,
+  | ProjectSettingsRepo
+  | SessionsRepo
+  | WorktreesRepo
+  | ConversationRequestsRepo
+  | Layer.Services<typeof ProtocolHostLayer>
+> = Layer.mergeAll(
+  FeatureMapMcp.layer,
+  FeatureInterviews.layer.pipe(Layer.provide(ProtocolHostLayer)),
+);
 // Its screen tools ask the one `Screens` beside the HTTP half.
 const MendMcpLayer: Layer.Layer<
   MendMcp,
@@ -642,10 +657,11 @@ const MendMcpLayer: Layer.Layer<
   | SessionsRepo
   | WorktreesRepo
   | ProjectSettingsRepo
+  | Layer.Services<typeof FeatureMapToolServicesLayer>
 > = MendMcp.layer.pipe(
   Layer.provide(SessionPagesLayer),
   Layer.provide(ProofCaptures.layer),
-  Layer.provide(FeatureMapMcp.layer),
+  Layer.provide(FeatureMapToolServicesLayer),
   Layer.provide(SessionChannelRegistryLayer),
 );
 // A worker-only process builds no `Screens`, and still serves the channel of every session it
@@ -659,9 +675,10 @@ const MendMcpWorkerLayer: Layer.Layer<
   | SessionsRepo
   | WorktreesRepo
   | ProjectSettingsRepo
+  | Layer.Services<typeof FeatureMapToolServicesLayer>
 > = MendMcp.layerWithoutScreens.pipe(
   Layer.provide(SessionPagesLayer),
-  Layer.provide(FeatureMapMcp.layer),
+  Layer.provide(FeatureMapToolServicesLayer),
   Layer.provide(SessionChannelRegistryLayer),
 );
 // The session-workspace authority (identity-keyed port over Store + ProjectsRepo) and the

@@ -230,6 +230,19 @@ The same definition can run at both levels at once, and in its worktree the work
 There is no session level. Do not call a resource a Service: a Service is still a process or port a
 session declares. See [Resources](/guides/resources/).
 
+## Feature map
+
+| Term                   | Availability | Meaning                                                                                                                              |
+| ---------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| **Feature map**        | Current      | A project's features, grouped into areas, with the code, flows, state machines and tables behind each one                            |
+| **Area**               | Current      | A named group of features on the map                                                                                                 |
+| **Outline**            | Current      | The areas and features an agent proposes before it maps anything. A person changes it and accepts it                                 |
+| **Map charter**        | Current      | The answers people gave about how to organise the map: scope, slicing, feature size, APIs and queries. Every later update follows it |
+| **Re-grill structure** | Current      | Running the interview again from the charter's answers, then rebuilding the map                                                      |
+
+Write "Mend asks" or "the agent asks" for the interview's questions. They are ordinary questions of
+a session, not a kind of their own. See [Generate a feature map](/guides/feature-map/).
+
 ## Setup sessions and proof artifacts
 
 | Term               | Availability | Meaning                                                                                                                                                                                                            |

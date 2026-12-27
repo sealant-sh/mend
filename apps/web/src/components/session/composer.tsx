@@ -1,3 +1,4 @@
+import { featureMapRequestOf } from "@mend/domain/feature-interview";
 import {
   CONVERSATION_HARNESSES,
   isSelectableHarness,
@@ -76,6 +77,7 @@ import { keepToastsClear } from "#/lib/toast-clearance";
 import { useTRPC, useTRPCClient } from "#/lib/trpc";
 
 import { executorCallsQuery } from "./executor-calls";
+import { InterviewComposer } from "./interview-card";
 import {
   AnsweredElsewhere,
   ApprovalComposer,
@@ -587,6 +589,7 @@ function MessageComposer({
   // What the agent waits on the viewer for: its own question or approval first, then an Executor
   // call. The card shows the one that waited longest.
   const waiting = conversation === undefined ? undefined : waitingRequest(conversation.requests);
+  const interview = waiting === undefined ? null : featureMapRequestOf(waiting.detail);
   const heldCall = useHeldExecutorCall(facts);
   // The request this tab showed last: once it settles without this tab answering, the card says
   // who answered it, until dismissed.
@@ -661,7 +664,16 @@ function MessageComposer({
       }}
     >
       <ComposerCard ref={keepToastsClear} className="max-lg:max-w-none">
-        {waiting !== undefined && askOf(waiting).kind === "question" ? (
+        {waiting !== undefined && interview !== null ? (
+          <InterviewComposer
+            key={waiting.id}
+            request={waiting}
+            asked={interview}
+            session={session}
+            base={prompt}
+            size={size}
+          />
+        ) : waiting !== undefined && askOf(waiting).kind === "question" ? (
           <QuestionComposer
             key={waiting.id}
             request={waiting}

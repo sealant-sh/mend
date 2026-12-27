@@ -5800,3 +5800,72 @@ it.effect(
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   },
 );
+
+it.live("asks a person for a tool of Mend's, and never tells the harness of the answer", () => {
+  const world = makeConversationWorld();
+  const peer = makePipe(["human-a"]);
+  let held: AgentRequest | null = null;
+  const change = (next: Partial<AgentRequest>) =>
+    Effect.suspend(() => {
+      if (held === null) return Effect.die("nothing was asked");
+      held = new AgentRequest({ ...held, ...next });
+      return Effect.succeed(held);
+    });
+  const requests = Layer.mock(ConversationRequestsRepo)({
+    openRequest: (input) =>
+      Effect.sync(() => {
+        held ??= new AgentRequest({
+          ...input,
+          id: AgentRequestId.make("asked"),
+          status: "pending",
+          decision: null,
+          decidedBy: null,
+          answers: null,
+          createdAt: now(),
+          decidedAt: null,
+        });
+        return held;
+      }),
+    prepareRequestResponse: (_id, response, decidedBy) =>
+      change({ decidedBy, answers: "answers" in response ? (response.answers ?? null) : null }),
+    completeRequestResponse: () => change({ status: "resolved" }),
+  });
+  const ask = {
+    key: "ask:scope",
+    title: "What is mapped?",
+    detail: { topic: "Scope" },
+    questions: [],
+  };
+  return Effect.gen(function* () {
+    const host = yield* hostAndTurns;
+    let changed = 0;
+    yield* host.attach({
+      process: agentProcess,
+      pipe: pipeOf(peer.pipe),
+      cwd: "/workspace/repo",
+      permissionMode: "bypass",
+      launchedWithLoginOf: "owner-1",
+      hooks: {
+        onRequestChanged: () => Effect.sync(() => void changed++),
+        onTurnCompleted: () => Effect.void,
+      },
+    });
+    // Nothing runs, so there is no conversation to ask in.
+    expect(yield* host.askPerson(sessionId, ask)).toBeNull();
+    yield* host.submitTurn(sessionId, "map it", "owner-1");
+    yield* settled;
+    const request = yield* host.askPerson(sessionId, ask);
+    expect(request).toMatchObject({ kind: "user-input", status: "pending" });
+    expect(changed).toBe(1);
+    const written = peer.written.length;
+    if (request === null) return expect.fail("nothing was asked");
+    const answered = yield* host.respondRequest(request, { answers: { answer: ["All"] } }, "ada");
+    expect(answered).toMatchObject({ status: "resolved", answers: { answer: ["All"] } });
+    expect(changed).toBe(2);
+    expect(peer.written).toHaveLength(written);
+    // The same ask again, its answer lost on the way: nothing waits a second time.
+    expect(yield* host.askPerson(sessionId, ask)).toMatchObject({ status: "resolved" });
+    expect(changed).toBe(2);
+    yield* host.detach(processId);
+  }).pipe(Effect.scoped, Effect.provide(hostLayer(Layer.mergeAll(world.layer, requests))));
+});

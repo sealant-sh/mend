@@ -21,7 +21,7 @@ import {
   SessionHistoryRepo,
 } from "@mend/db";
 import type { SessionId } from "@mend/domain";
-import { ConversationActions } from "@mend/sessions";
+import { ConversationActions, settleInterviewRequest } from "@mend/sessions";
 import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
@@ -161,23 +161,29 @@ export const respondAgentRequestHandler = HttpApiBuilder.handler(
       const asked = yield* steering.agentRequest(params.id);
       const conversationActions = yield* ConversationActions;
       const caller = yield* CurrentUser;
-      return yield* conversationActions.respondRequest(params.id, payload, caller.user.id).pipe(
-        Effect.catchTag("ProtocolHostNotLiveError", (error) =>
-          Effect.fail(new ProtocolSessionNotLive({ processId: error.processId })),
-        ),
-        Effect.catchTag("AgentRequestNotFoundError", () =>
-          Effect.fail(new NotFound({ id: params.id })),
-        ),
-        Effect.catchTag("AgentRequestAlreadyResolvedError", () =>
-          Effect.fail(new AgentRequestResolved({ requestId: params.id })),
-        ),
-        // Only a person's process's own person answers its questions (docs/adr/0016).
-        Effect.catchTag("SessionTurnRefusedError", (error) =>
-          Effect.fail(
-            new SessionNotSteerable({ sessionId: asked.session.id, message: error.message }),
+      const answered = yield* conversationActions
+        .respondRequest(params.id, payload, caller.user.id)
+        .pipe(
+          Effect.catchTag("ProtocolHostNotLiveError", (error) =>
+            Effect.fail(new ProtocolSessionNotLive({ processId: error.processId })),
           ),
-        ),
-      );
+          Effect.catchTag("AgentRequestNotFoundError", () =>
+            Effect.fail(new NotFound({ id: params.id })),
+          ),
+          Effect.catchTag("AgentRequestAlreadyResolvedError", () =>
+            Effect.fail(new AgentRequestResolved({ requestId: params.id })),
+          ),
+          // Only a person's process's own person answers its questions (docs/adr/0016).
+          Effect.catchTag("SessionTurnRefusedError", (error) =>
+            Effect.fail(
+              new SessionNotSteerable({ sessionId: asked.session.id, message: error.message }),
+            ),
+          ),
+        );
+      // An answer to the feature map's interview goes into its charter now; the agent's waiting
+      // call would write it too, once it next looks.
+      yield* settleInterviewRequest(answered);
+      return answered;
     }),
 );
 

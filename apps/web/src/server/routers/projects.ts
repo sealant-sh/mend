@@ -19,7 +19,7 @@ import {
   ProjectWorkspaceImageRequest,
 } from "@mend/api-contracts";
 import { WorktreeId, ProjectId, ProjectLinkId, ProjectMountId, WorkspaceImage } from "@mend/domain";
-import { FeatureMapSnapshot, ProjectName } from "@mend/domain/workbench";
+import { CharterEdit, FeatureMapSnapshot, Outline, ProjectName } from "@mend/domain/workbench";
 import { Schema } from "effect";
 
 import { run } from "../api/index.ts";
@@ -42,6 +42,20 @@ export const projectsRouter = router({
     .input(input(Schema.Struct({ id: ProjectId, request: FeatureUpdateRequest })))
     .mutation(({ ctx, input: i }) =>
       run(ctx, (api) => api.projects.featureUpdate({ params: { id: i.id }, payload: i.request })),
+    ),
+  editFeatureMapCharter: procedure
+    .input(input(Schema.Struct({ id: ProjectId, charter: CharterEdit })))
+    .mutation(({ ctx, input: i }) =>
+      run(ctx, (api) =>
+        api.projects.editFeatureMapCharter({ params: { id: i.id }, payload: i.charter }),
+      ),
+    ),
+  editFeatureMapOutline: procedure
+    .input(input(Schema.Struct({ id: ProjectId, outline: Outline })))
+    .mutation(({ ctx, input: i }) =>
+      run(ctx, (api) =>
+        api.projects.editFeatureMapOutline({ params: { id: i.id }, payload: i.outline }),
+      ),
     ),
   saveFeatureMap: procedure
     .input(input(Schema.Struct({ id: ProjectId, snapshot: FeatureMapSnapshot })))

@@ -293,7 +293,12 @@ describe("feature discovery", () => {
       },
       read: async () => current,
       start: async () => {
-        expect(current.map.discovery).toEqual({ ...request, mode: "replace", phase: "mapping" });
+        expect(current.map.discovery).toEqual({
+          ...request,
+          mode: "replace",
+          phase: "reading",
+          previousCharter: null,
+        });
         throw new Error("offline");
       },
     };
@@ -309,7 +314,7 @@ describe("feature discovery", () => {
     });
     expect(current.map).toMatchObject({
       defaultModel: "custom",
-      discovery: { ...scan, mode: "replace", phase: "mapping" },
+      discovery: { ...scan, mode: "replace", phase: "reading" },
       features: [],
     });
     await expect(beginDiscovery(current, request, actions)).rejects.toThrow(
@@ -350,12 +355,10 @@ describe("feature discovery", () => {
     };
 
     const prompt = discoveryPrompt(base, { fullRescan: true, linear });
-    expect(prompt).toContain("Phase 0 — Interview the repository completely");
     expect(prompt).toContain('mode: "replace"');
     expect(prompt).toContain("feature_map_save");
     expect(prompt).toContain("feature_map_set_architecture");
     expect(prompt).toContain("feature_map_finish");
-    expect(prompt).toContain("Phase 3 — Coverage self-audit");
     expect(prompt).toContain("linear` MCP server");
     expect(prompt).toContain("Checkout v2");
     expect(prompt).toContain("UP-42");
@@ -647,7 +650,7 @@ describe("feature discovery", () => {
     expect(undone.previousMap).toBeNull();
   });
 
-  it("includes Linear initiatives/projects and Jira spaces/epics/issues in Phase 0 and accepts jira externalIssues", () => {
+  it("includes Linear initiatives/projects and Jira spaces/epics/issues in the reading and accepts jira externalIssues", () => {
     const prompt = discoveryPrompt(emptyFeatureMap, {
       mode: "replace",
       linear: {
@@ -706,10 +709,8 @@ describe("feature discovery", () => {
       },
     });
 
-    expect(prompt).toContain("Interview Linear alongside the codebase");
     expect(prompt).toContain("Linear initiatives:");
     expect(prompt).toContain("Self-serve onboarding");
-    expect(prompt).toContain("Interview Jira alongside the codebase");
     expect(prompt).toContain("Jira spaces/projects:");
     expect(prompt).toContain("Jira epics:");
     expect(prompt).toContain("PLAT-10");

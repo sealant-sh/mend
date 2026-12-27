@@ -85,6 +85,7 @@ export default defineConfig({
           label: "Project setup",
           items: [
             { label: "Setup session (design)", slug: "guides/setup-session" },
+            { label: "Generate a feature map", slug: "guides/feature-map" },
             { label: "Session environments", slug: "guides/project-environment" },
             { label: "Workspace images", slug: "guides/workspace-images" },
             { label: "Variables and secrets", slug: "guides/environment-variables" },

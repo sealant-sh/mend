@@ -28,7 +28,9 @@ import {
   MEND_AGENT_PROCESS_ENV,
   MEND_MCP_AGENT_PROCESS_HEADER,
   MEND_MCP_CALL_KEY_HEADER,
+  MEND_MCP_HARNESS_TIMEOUT_SECONDS,
   MEND_MCP_PATH,
+  MEND_MCP_STILL_WAITING,
   MEND_MCP_TOOL_TIMEOUT_SECONDS,
 } from "./mend-mcp/caller.ts";
 import { piMcpExtensionSource } from "./mend-mcp/pi-extension.ts";
@@ -403,7 +405,7 @@ export const MEND_PI_MCP_EXTENSION_PATH = `${SESSION_SOCKET_MOUNT_PATH}/bin/mend
 
 const PI_MCP_EXTENSION = piMcpExtensionSource(
   MEND_HELPER_PATH,
-  MEND_MCP_TOOL_TIMEOUT_SECONDS * 1000,
+  MEND_MCP_HARNESS_TIMEOUT_SECONDS * 1000,
 );
 
 /** The browser wrapper beside it (ADR 0020), whose directory leads a screen session's PATH. */
@@ -603,6 +605,7 @@ const mcp = () => {
   const PROCESS_HEADERS = AGENT_PROCESS === "" ? {} : { ${JSON.stringify(MEND_MCP_AGENT_PROCESS_HEADER)}: AGENT_PROCESS };
   const signIns = watchSignIns(PROCESS_HEADERS);
   const ASK_FOR_MS = ${MCP_BRIDGE_ASK_FOR_MS};
+  const STILL_WAITING = ${JSON.stringify(MEND_MCP_STILL_WAITING)};
   let initialize = null;
   let initialized = Promise.resolve();
   let mcpSession = null;
@@ -759,6 +762,16 @@ const mcp = () => {
     }
   };
 
+  const waitsOn = (message, answer) =>
+    isRequest(message) &&
+    (parsedMessages(answer) ?? []).some(
+      (each) =>
+        answers(message, each) &&
+        isObject(each.result) &&
+        isObject(each.result._meta) &&
+        each.result._meta[STILL_WAITING] === true,
+    );
+
   const adopt = (answer) => {
     const session = answer.headers["mcp-session-id"];
     if (typeof session === "string" && session !== "") mcpSession = session;
@@ -817,12 +830,17 @@ const mcp = () => {
         answer = await answered;
       } else {
         await initialized;
-        const used = mcpSession;
-        answer = await send(message, extra, false, call);
-        if (answer.status === 404 && answer.text.trim() === "" && initialize !== null && used !== null) {
-          await renew(used);
+        // A call that waits for a person comes back unanswered now and then: ask again, for as
+        // long as the harness waits. Each ask is a new one with the time any call gets.
+        do {
+          call.deadline = Date.now() + ASK_FOR_MS;
+          const used = mcpSession;
           answer = await send(message, extra, false, call);
-        }
+          if (answer.status === 404 && answer.text.trim() === "" && initialize !== null && used !== null) {
+            await renew(used);
+            answer = await send(message, extra, false, call);
+          }
+        } while (!call.cancelled && waitsOn(message, answer));
       }
       // MCP cancellation: a cancelled request gets no response.
       if (call.cancelled) return;
