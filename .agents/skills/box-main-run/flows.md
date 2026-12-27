@@ -1750,20 +1750,21 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 ### start-session.antigravity-inference
 
-- **Map:** Projects → Feature map → Feature update; start-session.md `start-composer`
+- **Map:** start-session.md `start-composer`; Projects → Feature map → Feature update
 - **Needs:** web; an account whose only agent login is Antigravity (the second account, which has
   none of its own, given the owner's Antigravity login for this flow); a project it can edit with
-  one feature on its map
+  one feature and one open bug on its map
 - **Do:** As that account, start an Antigravity conversation from the New session composer with
   `add a dark mode toggle to the settings page, reply ok and change nothing`, and watch the
   session's row for a minute. On the feature, choose Get update, then ask `What remains unverified?`
 - **See:** Within a minute the session's row reads a short lowercase name about the dark mode
-  toggle, with no brace, quote or backtick in it. The feature update arrives (about 20 s on
-  Antigravity's default model) and its line reads `Antigravity · just now`; the question gets a
-  reply of its own with a link to a record. Nothing on the page asks for Codex or Claude, and no
-  session starts for the update.
+  toggle, with no brace, quote or backtick in it (27 Dec: `dark mode toggle` after 8 s). The feature
+  update arrives (about 20 s on Antigravity's default model) and its line names Antigravity; the
+  question gets a reply of its own, also Antigravity's, with a link that opens the bug. No session
+  starts for the update.
 - **Waiting on:** SLNT-1276 · the box's data holds no Antigravity login, so the session does not
-  start, stays unnamed, and the feature update asks for a login.
+  start and stays unnamed. SLNT-1733 · the web's feature page offers no Get update; until it does,
+  the phone app shows that part.
 - **Mode:** `agent`
 - **Box-only:** `real-agent-turn`
 - **Areas:** `packages/inference/src/short-task.ts`, `packages/inference/src/sealant-provider.ts`,
