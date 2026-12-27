@@ -1,3 +1,4 @@
+import { codexSubAgentActivityOf } from "@mend/agent-conversation/codex-sub-agents";
 import {
   ConversationTurnsRepo,
   ConversationDispatchRepo,
@@ -230,8 +231,11 @@ export class ProtocolEventProjection extends Context.Service<
         }
         case "item.updated": {
           const turn = yield* lookupTurn(entry.process.sessionId, event.item.providerTurnId);
-          // A background task outlives the turn that started it and keeps reporting there.
-          if (turn === null || (turn.status !== "running" && event.item.kind !== "task")) return;
+          // A background task or a Codex sub-agent outlives the turn that started it and keeps
+          // reporting there: the item that says it ended can come after the turn's own end.
+          const outlivesTurn =
+            event.item.kind === "task" || codexSubAgentActivityOf(event.item.data) !== null;
+          if (turn === null || (turn.status !== "running" && !outlivesTurn)) return;
           const item = yield* conversationItems.upsertItem({
             ...event.item,
             sessionId: entry.process.sessionId,
