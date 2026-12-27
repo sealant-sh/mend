@@ -816,6 +816,23 @@ const CASES: ReadonlyArray<AccessCase> = [
     worktreeName: null,
   })("projectLinks.add"),
   project("project-manage", "DELETE", "/links/link-1")("projectLinks.remove"),
+  project("project-read", "GET", "/repositories")("projectRepositories.list"),
+  project("project-manage", "POST", "/repositories", {
+    source: { from: "project", projectId: "project-other" },
+  })("projectRepositories.add"),
+  project("project-manage", "PATCH", "/repositories/repository-other", { name: "web" })(
+    "projectRepositories.update",
+  ),
+  project(
+    "project-remove",
+    "DELETE",
+    "/repositories/repository-other",
+  )("projectRepositories.remove"),
+  project(
+    "project-read",
+    "GET",
+    "/repositories/repository-other/branches",
+  )("projectRepositories.branches"),
   project("project-read", "GET", "/service-recipes")("projectRecipes.list"),
   project("project-manage", "POST", "/service-recipes", {
     name: "web",
@@ -1488,6 +1505,28 @@ const ADMITTED: Readonly<
   "projectLinks.add": { status: 404, calls: [], body: { _tag: "NotFound", id: "project-other" } },
   // Unimplemented subordinate link lookup masks remove.
   "projectLinks.remove": { status: 500, calls: ["links.byId"] },
+  "projectRepositories.list": { status: 500, calls: ["store.listTopLevel"] },
+  // A source project the caller cannot see stops the add before anything is cloned.
+  "projectRepositories.add": {
+    status: 404,
+    calls: [],
+    body: { _tag: "NotFound", id: "project-other" },
+  },
+  "projectRepositories.update": {
+    status: 404,
+    calls: [],
+    body: { _tag: "NotFound", id: "repository-other" },
+  },
+  "projectRepositories.remove": {
+    status: 404,
+    calls: ["removalFences.take", "removalFences.release"],
+    body: { _tag: "NotFound", id: "repository-other" },
+  },
+  "projectRepositories.branches": {
+    status: 404,
+    calls: [],
+    body: { _tag: "NotFound", id: "repository-other" },
+  },
   "projectRecipes.list": { status: 500, calls: ["recipes.listForProject"] },
   // Where the organization's sessions run is read for the ports its runtime holds.
   "projectRecipes.add": {

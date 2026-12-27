@@ -92,8 +92,8 @@ const RefusedBody = Schema.Struct({
 });
 const decodeRefused = Schema.decodeUnknownOption(RefusedBody);
 
-/** Whether Mend's refusal says the change owner's force lifts it: from its blockers, never its words. */
-const forceLifts = (error: MendRequestError): boolean =>
+/** Whether Mend's refusal says this caller's force lifts it: from its blockers, never its words. */
+export const forceLifts = (error: MendRequestError): boolean =>
   error.refused?.tag === "RemovalRefused" &&
   Option.match(decodeRefused(error.refused.body), {
     onNone: () => false,

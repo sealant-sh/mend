@@ -13,6 +13,10 @@ any other project adopted into the same store can be added as a **repository** o
 worktree of that project, on a branch of its own for this session, at `/workspace/repos/<name>`.
 Nothing has to be declared on the project first.
 
+This adds **a project to a session**: its change and settings stay with that other project. When the
+repositories are one product to you, make them
+[repositories of one project](/getting-started/adopt-project/#add-more-repositories) instead.
+
 ## Adding one
 
 In the session's shell, or asked of the agent:

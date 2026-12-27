@@ -50,6 +50,18 @@ export const ProjectRepositoriesTest: Layer.Layer<ProjectRepositories, never, Pr
             ),
           ),
         storeClaimed: () => Effect.succeed(true),
+        // A removed project's too, as the table has them until a purge.
+        listOf: (id) =>
+          projects.byId(id).pipe(
+            Effect.catchTag("ProjectNotFoundError", () =>
+              projects.removedById(id).pipe(Effect.map((removed) => removed?.project ?? null)),
+            ),
+            Effect.map((project) => (project === null ? [] : [repositoryOf(project)])),
+          ),
+        useOf: () => Effect.succeed(new Map()),
+        add: () => Effect.die(new Error("this test's projects have one repository each")),
+        update: () => Effect.die(new Error("this test's repositories never change")),
+        remove: () => Effect.die(new Error("this test's projects keep their repository")),
       });
     }),
   );

@@ -1,5 +1,5 @@
 import { PgClient } from "@effect/sql-pg";
-import { ProjectId, Sha, WorktreeId } from "@mend/domain";
+import { ProjectId, ProjectRepositoryId, Sha, WorktreeId } from "@mend/domain";
 import { STANDARD_PROJECT_ACCESS_POLICY } from "@mend/domain/workbench";
 import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
@@ -279,6 +279,78 @@ describe.skipIf(postgres.skip)("a project's repositories and worktree sets", () 
     );
     expect(seen?.set?.accessPolicy).toEqual(pin);
     expect(seen?.worktree.accessPolicy).toEqual(pin);
+  });
+
+  it("keeps a project's repositories in order, one per name, with the first mirrored on the project", async () => {
+    const project = ProjectId.make("proj-several");
+    const first = ProjectRepositoryId.make(project);
+    const adding = (id: string, name: string) => ({
+      id: ProjectRepositoryId.make(id),
+      projectId: project,
+      name,
+      originUrl: `https://gitlab.example/acme/${name}.git`,
+      storePath: `/store/proj-several/repositories/${id}/repo.git`,
+      defaultBranch: "main",
+      adoptedSha: BASE,
+      gitAuthMode: "mend-key" as const,
+      installCommand: "cargo fetch",
+    });
+    const seen = await run(
+      Effect.gen(function* () {
+        const repositories = yield* ProjectRepositories;
+        const projects = yield* ProjectsRepo;
+        yield* insertProject(project, "several", "https://github.com/acme/api.git");
+        yield* insertWorktree("wt-several", project, "work");
+        const only = yield* repositories.remove(project, first);
+        const web = yield* repositories.add(adding("r-web", "web"));
+        const sdk = yield* repositories.add(adding("r-sdk", "sdk"));
+        const taken = yield* Effect.flip(repositories.add(adding("r-web-2", "web")));
+        const renamedOver = yield* Effect.flip(
+          repositories.update(project, sdk.id, { name: "web" }),
+        );
+        const use = yield* repositories.useOf(project);
+        // A later repository's settings are its own; the first one's are the project's too.
+        yield* repositories.update(project, web.id, { defaultBranch: "next" });
+        const branchBefore = (yield* projects.byId(project)).defaultBranch;
+        yield* repositories.update(project, first, { defaultBranch: "stable" });
+        const branchAfter = (yield* projects.byId(project)).defaultBranch;
+        yield* (yield* WorktreesRepo).remove(WorktreeId.make("wt-several"));
+        const removed = yield* repositories.remove(project, first);
+        yield* insertWorktree("wt-after", project, "after");
+        return {
+          only,
+          taken: taken._tag,
+          renamedOver: renamedOver._tag,
+          use: [...use],
+          branchBefore,
+          branchAfter,
+          removed,
+          left: (yield* repositories.listOf(project)).map(({ name }) => name),
+          mirrored: yield* projects.byId(project),
+          checkouts: (yield* (yield* WorktreesRepo).listForRepository(web.id)).map(({ id }) => id),
+          elsewhere: yield* repositories.update(API, web.id, { name: "mine" }),
+        };
+      }),
+    );
+    expect(seen).toMatchObject({
+      only: false,
+      taken: "RepositoryNameTakenError",
+      renamedOver: "RepositoryNameTakenError",
+      use: [[first, { worktrees: 1, sessions: 1 }]],
+      branchBefore: "trunk",
+      branchAfter: "stable",
+      removed: true,
+      left: ["web", "sdk"],
+      mirrored: {
+        originUrl: "https://gitlab.example/acme/web.git",
+        storePath: "/store/proj-several/repositories/r-web/repo.git",
+        defaultBranch: "next",
+        gitAuthMode: "mend-key",
+        installCommand: "cargo fetch",
+      },
+      checkouts: ["wt-after"],
+      elsewhere: null,
+    });
   });
 
   it("shows a removal's mark on the set while the removal holds its worktree", async () => {

@@ -20,6 +20,7 @@ export { SettingsHandlers } from "./workbench/settings.ts";
 export { GitKeysHandlers } from "./workbench/git-keys.ts";
 export { ProjectMountsHandlers } from "./workbench/project-mounts.ts";
 export { ProjectLinksHandlers } from "./workbench/project-links.ts";
+export { ProjectRepositoriesHandlers } from "./workbench/project-repositories.ts";
 export { rejectEnvironment, ProjectEnvironmentHandlers } from "./workbench/project-environment.ts";
 export { ProjectSecretsHandlers } from "./workbench/project-secrets.ts";
 export { ProjectClusterBindingsHandlers } from "./workbench/project-cluster-bindings.ts";

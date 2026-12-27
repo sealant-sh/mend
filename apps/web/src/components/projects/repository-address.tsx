@@ -16,6 +16,7 @@ export function RepositoryAddressField({
   showIssue,
   touch,
   autoFocus = false,
+  label = "Repository address",
 }: {
   readonly value: string;
   readonly onChange: (value: string) => void;
@@ -25,12 +26,13 @@ export function RepositoryAddressField({
   /** On a phone the field is a 44px touch target. */
   readonly touch: boolean;
   readonly autoFocus?: boolean;
+  readonly label?: string;
 }) {
   const id = useId();
   const invalid = showIssue && issue !== null;
   return (
     <Field data-invalid={invalid ? true : undefined}>
-      <FieldLabel htmlFor={id}>Repository address</FieldLabel>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
       <Input
         id={id}
         value={value}

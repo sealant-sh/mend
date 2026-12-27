@@ -68,6 +68,7 @@ export const invalidationsFor = (
             ...project(projectId),
             trpc.projects.list.queryFilter(),
             readFor(trpc.projects.folders.pathFilter(), "id", projectId),
+            readFor(trpc.projects.repositories.pathFilter(), "id", projectId),
             readFor(trpc.environment.pathFilter(), "projectId", projectId),
           ];
     case "session":

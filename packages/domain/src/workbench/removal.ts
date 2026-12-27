@@ -210,7 +210,21 @@ const BLOCKER_ORDER = {
 export type RemovalTarget =
   | { readonly kind: "worktree"; readonly force: false; readonly worktree: WorktreeFacts }
   | { readonly kind: "worktree"; readonly force: true; readonly worktree: WorktreeHolds }
-  | { readonly kind: "project"; readonly project: ProjectFacts };
+  | { readonly kind: "project"; readonly project: ProjectFacts }
+  /** One repository of a project (docs/adr/0032), with every worktree that has a checkout of it. */
+  | {
+      readonly kind: "repository";
+      readonly force: boolean;
+      readonly worktrees: ReadonlyArray<RepositoryWorktreeFacts>;
+    };
+
+/**
+ * A worktree of a repository being removed. Its change is dropped by force only when the caller
+ * could remove the worktree itself with force: they own the change, or nobody provably does.
+ */
+export interface RepositoryWorktreeFacts extends WorktreeFacts {
+  readonly callerMayDiscard: boolean;
+}
 
 export type NonEmptyBlockers = readonly [RemovalBlocker, ...Array<RemovalBlocker>];
 
@@ -219,7 +233,7 @@ export type RemovalDecision =
   | {
       readonly _tag: "Refuse";
       readonly blockers: NonEmptyBlockers;
-      /** True only on a worktree removal, without force, whose every blocker force lifts. */
+      /** True only without force, on a worktree or a repository, when force lifts every blocker. */
       readonly forceWouldLift: boolean;
     };
 
@@ -284,12 +298,33 @@ export const decideRemoval = (target: RemovalTarget): RemovalDecision => {
       forceWouldLift: !target.force && blockers.every((blocker) => LIFTED_BY_FORCE[blocker._tag]),
     };
   }
+  if (target.kind === "repository") {
+    const found = target.worktrees.flatMap((facts) =>
+      blockersOfWorktree(facts).map((blocker) => ({
+        blocker,
+        lifted: facts.callerMayDiscard && LIFTED_BY_FORCE[blocker._tag],
+      })),
+    );
+    const standing = target.force ? found.filter(({ lifted }) => !lifted) : found;
+    const blockers = nonEmpty(ordered(standing.map(({ blocker }) => blocker)));
+    if (blockers === null) return { _tag: "Remove" };
+    return {
+      _tag: "Refuse",
+      blockers,
+      forceWouldLift: !target.force && found.every(({ lifted }) => lifted),
+    };
+  }
   const { project } = target;
   const blockers = nonEmpty(ordered(project.worktrees.flatMap(blockersOfWorktree)));
   return blockers === null
     ? { _tag: "Remove" }
     : { _tag: "Refuse", blockers, forceWouldLift: false };
 };
+
+/** The work removing a repository drops with its worktrees: what only force lets go. */
+export const droppedWithRepository = (
+  worktrees: ReadonlyArray<WorktreeFacts>,
+): ReadonlyArray<RemovalBlocker> => ordered(worktrees.flatMap(workBlockers));
 
 /** A refusal for a removal that met another one under way. */
 export const underway = (stopped: StoppedRemoval | null = null): NonEmptyBlockers => [
@@ -588,12 +623,16 @@ const projectStepOf = (blocker: RemovalBlocker): "act" | "wait" | "retry" => {
   }
 };
 
-/** The steps a refused project removal names, from what its blockers ask (`projectStepOf`). */
-const projectSteps = (blockers: ReadonlyArray<RemovalBlocker>, audience: RefusalAudience) => {
+/** The steps a refused removal names, from what its blockers ask (`projectStepOf`). */
+const removalSteps = (
+  blockers: ReadonlyArray<RemovalBlocker>,
+  audience: RefusalAudience,
+  what: "project" | "repository",
+) => {
   const steps = new Set(blockers.map(projectStepOf));
   const waits = steps.has("wait");
   const acts = steps.has("act");
-  if (!acts && !waits) return "remove the project again in a moment.";
+  if (!acts && !waits) return `remove the ${what} again in a moment.`;
   const act =
     audience === "in-mend"
       ? "stop, land or remove those first"
@@ -603,7 +642,7 @@ const projectSteps = (blockers: ReadonlyArray<RemovalBlocker>, audience: Refusal
     : "wait for those workspaces to save and end";
   return [acts ? act : null, waits ? wait : null]
     .filter((step) => step !== null)
-    .concat("then remove the project again.")
+    .concat(`then remove the ${what} again.`)
     .join(", ");
 };
 
@@ -613,7 +652,7 @@ export const projectRefusalWords = (
   audience: RefusalAudience,
 ): string => {
   const clauses = blockers.map(projectClause);
-  const steps = projectSteps(blockers, audience);
+  const steps = removalSteps(blockers, audience, "project");
   if (audience === "in-mend") {
     return `not removed · ${clauses.join(" · ")} · ${steps}`;
   }
@@ -627,6 +666,29 @@ export const projectRefusalWords = (
     return `${named ? clause : capitalized(clause)}.`;
   });
   return `Mend kept this project. ${sentences.join(" ")} ${capitalized(steps)}`;
+};
+
+/** What a refused repository removal says: every blocking worktree, whose work, and what lifts it. */
+export const repositoryRefusalWords = (refusal: {
+  readonly blockers: ReadonlyArray<RemovalBlocker>;
+  readonly forceWouldLift: boolean;
+}): string => {
+  const words = `not removed · ${refusal.blockers.map(projectClause).join(" · ")} · ${removalSteps(refusal.blockers, "in-mend", "repository")}`;
+  return refusal.forceWouldLift ? `${words} ${REMOVAL_FORCE_HINT}` : words;
+};
+
+/** One piece of work a forced repository removal dropped, by worktree: `fix-login · 2 files · …`. */
+export const droppedWords = (blocker: RemovalBlocker): string => {
+  switch (blocker._tag) {
+    case "Unlanded":
+      return "files" in blocker.standing
+        ? `${blocker.worktreeName} · ${describeUnlanded(blocker.standing.files)}`
+        : `${blocker.worktreeName} · its change, ${unlandedClause(blocker.standing)}`;
+    case "NestedRepositories":
+      return `${blocker.worktreeName} · repositories added with mend repo add (${nestedNames(blocker)})`;
+    default:
+      return projectClause(blocker);
+  }
 };
 
 /** Who may remove a worktree the caller did not start (decision Q4). */

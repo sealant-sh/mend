@@ -2,6 +2,7 @@ import {
   FeatureUpdateRequest,
   AddProjectLink,
   AddProjectMount,
+  AddProjectRepository,
   AddProjectServiceRecipe,
   AdoptProject,
   CreateProjectByName,
@@ -17,8 +18,16 @@ import {
   ProjectVisibilityRequest,
   SetProjectFoldersRequest,
   ProjectWorkspaceImageRequest,
+  UpdateProjectRepository,
 } from "@mend/api-contracts";
-import { WorktreeId, ProjectId, ProjectLinkId, ProjectMountId, WorkspaceImage } from "@mend/domain";
+import {
+  WorktreeId,
+  ProjectId,
+  ProjectLinkId,
+  ProjectMountId,
+  ProjectRepositoryId,
+  WorkspaceImage,
+} from "@mend/domain";
 import { CharterEdit, FeatureMapSnapshot, Outline, ProjectName } from "@mend/domain/workbench";
 import { Schema } from "effect";
 
@@ -300,6 +309,59 @@ export const projectsRouter = router({
     .input(input(Schema.Struct({ id: ProjectId, linkId: ProjectLinkId })))
     .mutation(({ ctx, input: i }) =>
       run(ctx, (api) => api.projectLinks.remove({ params: { id: i.id, linkId: i.linkId } })),
+    ),
+  // The Git repositories the project owns (docs/adr/0032), in order: sessions work in the first.
+  repositories: procedure
+    .input(byId)
+    .query(({ ctx, input: i }) =>
+      run(ctx, (api) => api.projectRepositories.list({ params: { id: i.id } })),
+    ),
+  addRepository: procedure
+    .input(input(Schema.Struct({ id: ProjectId, repository: AddProjectRepository })))
+    .mutation(({ ctx, input: i }) =>
+      run(ctx, (api) =>
+        api.projectRepositories.add({ params: { id: i.id }, payload: i.repository }),
+      ),
+    ),
+  updateRepository: procedure
+    .input(
+      input(
+        Schema.Struct({
+          id: ProjectId,
+          repositoryId: ProjectRepositoryId,
+          change: UpdateProjectRepository,
+        }),
+      ),
+    )
+    .mutation(({ ctx, input: i }) =>
+      run(ctx, (api) =>
+        api.projectRepositories.update({
+          params: { id: i.id, repositoryId: i.repositoryId },
+          payload: i.change,
+        }),
+      ),
+    ),
+  // `force` drops unlanded changes the caller may discard; the refusal without it names each.
+  removeRepository: procedure
+    .input(
+      input(
+        Schema.Struct({ id: ProjectId, repositoryId: ProjectRepositoryId, force: Schema.Boolean }),
+      ),
+    )
+    .mutation(({ ctx, input: i }) =>
+      run(ctx, (api) =>
+        api.projectRepositories.remove({
+          params: { id: i.id, repositoryId: i.repositoryId },
+          query: i.force ? { force: "true" } : {},
+        }),
+      ),
+    ),
+  repositoryBranches: procedure
+    .input(input(Schema.Struct({ id: ProjectId, repositoryId: ProjectRepositoryId })))
+    .query(({ ctx, input: i }) =>
+      run(ctx, (api) =>
+        api.projectRepositories.branches({ params: { id: i.id, repositoryId: i.repositoryId } }),
+      ),
     ),
   // The project's mend.toml as its default branch holds it, read whole (`GET /projects/:id/contents`):
   // `.mend/mend.toml`, else the older `mend.toml` at the root, the order sessions read them in. Null

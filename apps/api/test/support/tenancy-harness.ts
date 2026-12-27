@@ -72,6 +72,7 @@ import {
   Sha,
   SkillId,
   WorktreeId,
+  ProjectRepositoryId,
 } from "@mend/domain";
 import { ConversationTurn, turnSteerSender } from "@mend/domain/workbench";
 import {
@@ -469,6 +470,8 @@ export const createTenancyWorld = async (
   /** What the world's projects and sessions answer beyond its own reads, such as a removal. */
   implement: {
     readonly projects?: Layer.PartialEffectful<ProjectsRepo["Service"]>;
+    /** A project's repositories, for one with several: each project here has one of its own. */
+    readonly projectRepositories?: Partial<ProjectRepositories["Service"]>;
     readonly projectSettings?: Layer.PartialEffectful<ProjectSettingsRepo["Service"]>;
     readonly sessions?: Layer.PartialEffectful<SessionsRepo["Service"]>;
     readonly sessionLists?: Layer.PartialEffectful<SessionListsRepo["Service"]>;
@@ -1204,6 +1207,13 @@ export const createTenancyWorld = async (
         byId: (id) => found(worktrees, id, () => new WorktreeNotFoundError({ id })),
         listForProject: (projectId) =>
           Effect.succeed([...worktrees.values()].filter((row) => row.projectId === projectId)),
+        // Each project here has one repository, with the project's own id.
+        listForRepository: (repositoryId) =>
+          Effect.succeed(
+            [...worktrees.values()].filter(
+              (row) => ProjectRepositoryId.make(row.projectId) === repositoryId,
+            ),
+          ),
         listByIds: (worktreeIds) =>
           Effect.succeed([...worktrees.values()].filter((row) => worktreeIds.includes(row.id))),
         handoffPacks: () =>
@@ -1523,6 +1533,7 @@ export const createTenancyWorld = async (
       ...read,
       storeClaimed: (storePath: string) =>
         Effect.sync(() => [...projects.values()].some((p) => p.storePath === storePath)),
+      ...implement.projectRepositories,
     })),
   ).pipe(Layer.provide(ProjectRepositoriesTest));
   const accessLayers = repositories.pipe(Layer.provideMerge(records));

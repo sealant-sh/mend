@@ -629,6 +629,15 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   ],
   "StoreWorktrees.createWorktree": ["mend.store.add_worktree", "add git worktree"],
   "StoreRepositories.adopt": ["mend.store.adopt_repository", "clone repository into store"],
+  "StoreRepositories.copyRepository": [
+    "mend.store.copy_repository",
+    "copy repository between projects",
+  ],
+  "StoreRepositories.removeRepository": [
+    "mend.store.remove_repository",
+    "remove a project's repository files",
+  ],
+  "mend.project.add_repository": ["mend.project.add_repository", "add repository to project"],
   "GitOpsRunner.blame": ["mend.store.blame_file", "blame file at ref"],
   "StoreRemotes.cloneReference": ["mend.store.clone_reference", "clone reference repository"],
   "StoreRepositories.createRepository": [

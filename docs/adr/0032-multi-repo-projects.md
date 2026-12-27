@@ -5,7 +5,7 @@ against `mend` at `bd384dc2e`, `sealantd` at `fdf417e`. Builds on
 [ADR 0002](0002-session-capture-store.md) (capture store, worktree leases),
 [ADR 0007](0007-landing.md) (landing) and [ADR 0011](0011-repositories-in-a-session.md)
 (repositories in a session). Depends on `sealantd` ADR-0016 (repository roots). Phase 1, the data
-model, is built; no other phase is.
+model, and phase 2, the repositories of a project, are built; no other phase is.
 
 ## Context
 

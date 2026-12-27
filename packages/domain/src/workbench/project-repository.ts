@@ -29,3 +29,37 @@ export class ProjectRepository extends Schema.Class<ProjectRepository>("ProjectR
   createdAt: Timestamp,
   updatedAt: Timestamp,
 }) {}
+
+/** A repository's name is its directory's name in a workspace, under the rule its column checks. */
+export const REPOSITORY_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+/**
+ * The name a repository gets when nobody chose one: its origin's last segment
+ * (`git@host:team/API.git` is `api`), else its project's name. The database names a project's first
+ * repository by the same rule (`project_repository_name`).
+ */
+export const repositoryNameOf = (originUrl: string | null, projectName: string): string => {
+  const segment = (originUrl ?? "")
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/^.*[/:]/, "")
+    .replace(/\.git$/, "");
+  for (const source of [segment, projectName]) {
+    const name = source
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^[^a-z0-9]+/, "")
+      .slice(0, 64);
+    if (name !== "") return name;
+  }
+  return "repository";
+};
+
+/** Why a project can't take a repository of this name, in words, or null when it can. */
+export const repositoryNameIssue = (name: string, taken: ReadonlyArray<string>): string | null => {
+  if (name === "") return "Give the repository a directory name.";
+  if (!REPOSITORY_NAME_PATTERN.test(name))
+    return `"${name}" can't be a directory name. Use lowercase letters, digits, dots, dashes and underscores, starting with a letter or digit.`;
+  if (taken.includes(name)) return `The project already has a repository named ${name}.`;
+  return null;
+};

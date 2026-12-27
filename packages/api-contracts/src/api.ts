@@ -38,6 +38,7 @@ import {
   projectSecretsGroup,
   projectRecipesGroup,
 } from "./project-environment.ts";
+import { projectRepositoriesGroup } from "./project-repositories.ts";
 import {
   projectsGroup,
   gitKeysGroup,
@@ -114,6 +115,7 @@ export const MendApi = HttpApi.make("mend")
   .add(projectClusterBindingsGroup)
   .add(projectMountsGroup)
   .add(projectLinksGroup)
+  .add(projectRepositoriesGroup)
   .add(projectRecipesGroup)
   .add(resourcesGroup)
   .add(referencesGroup)

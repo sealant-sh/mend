@@ -31,6 +31,7 @@ export type SettingsPageId =
   | "o-projects"
   | "o-audit"
   | "p-general"
+  | "p-repositories"
   | "p-workspace"
   | "p-services"
   | "p-secrets"
@@ -93,6 +94,7 @@ export const SETTINGS_PAGES: ReadonlyArray<SettingsPage> = [
   entry("o-projects", "organization", "Projects", "organization/projects"),
   entry("o-audit", "organization", "Audit log", "organization/audit-log"),
   entry("p-general", "project", "General", "general"),
+  entry("p-repositories", "project", "Repositories", "repositories"),
   entry("p-workspace", "project", "Workspace", "workspace"),
   entry("p-services", "project", "Services", "services"),
   entry("p-secrets", "project", "Variables and secrets", "secrets"),

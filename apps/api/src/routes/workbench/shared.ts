@@ -3,11 +3,15 @@ import { ImportedConversationsRepo, SessionExecutorsRepo } from "@mend/db";
 import type { SessionId, ProjectId, WorktreeId } from "@mend/domain";
 import {
   PROJECT_NAME_PATTERN,
+  type Project,
+  type ProjectRepository,
   Session,
   type SessionStatus,
   type GitAuthMode,
 } from "@mend/domain/workbench";
+import { JobRunner } from "@mend/jobs";
 import {
+  detectInstall,
   type WorktreeReadError,
   type ReadStamp,
   stampLabel,
@@ -23,7 +27,9 @@ import {
   describeGitRemoteFailure,
   preparedRemoteEnvironment,
   AgentBridge,
+  MendKeys,
   SecretCipher,
+  StoreReads,
 } from "@mend/store";
 import { Effect } from "effect";
 
@@ -311,3 +317,59 @@ export const withWorkspaceFacts = (rows: ReadonlyArray<Session>, lines: Resource
       });
     });
   });
+
+/** A repository's default branch lists at most this many root files when its lockfile is looked for. */
+const ROOT_LISTING_LIMIT = 20_000;
+
+/**
+ * The install command a repository's lockfile asks for, and the ref it was read from: the one a
+ * launch bases on (`resolveBase`), origin's branch as last fetched, else the local one. A read
+ * never fetches; null when the store could not be read.
+ */
+export const detectInstallIn = Effect.fnUntraced(function* (
+  repository: Pick<ProjectRepository, "storePath" | "defaultBranch">,
+) {
+  const storeReads = yield* StoreReads;
+  const branch = repository.defaultBranch;
+  const read = (ref: string, shown: string) =>
+    storeReads
+      .listTopLevel(repository.storePath, ref, ROOT_LISTING_LIMIT)
+      .pipe(Effect.map((listing) => ({ ref: shown, detected: detectInstall(listing.files) })));
+  return yield* read(`refs/remotes/origin/${branch}`, `origin/${branch}`).pipe(
+    Effect.catch(() => read(branch, branch)),
+    Effect.catch(() => Effect.succeed(null)),
+  );
+});
+
+/**
+ * Fills the project's shared dependency cache in the background: only the install Mend controls
+ * feeds it (ADR-0002 decision 9). The key dedups a run already queued.
+ */
+export const queueInstall = Effect.fnUntraced(function* (
+  project: Pick<Project, "id" | "updatedAt">,
+) {
+  const caller = yield* CurrentUser;
+  yield* (yield* JobRunner)
+    .enqueue({
+      name: "dependency-install",
+      payload: { projectId: project.id, requestedByUserId: caller.user.id },
+      idempotencyKey: `dependency-install:${project.id}:${project.updatedAt.toISOString()}`,
+    })
+    .pipe(Effect.ignore({ log: "Warn", message: "workbench: enqueue failed; skipped" }));
+});
+
+/**
+ * Makes the caller's Mend key when a repository starts using it, so the public key can be shown at
+ * once. A bridge is not resolved: choosing it must work before the signer connects.
+ */
+export const ensureKeyFor = Effect.fnUntraced(function* (mode: GitAuthMode) {
+  if (mode !== "mend-key") return;
+  const caller = yield* CurrentUser;
+  yield* (yield* MendKeys)
+    .ensure(caller.user.id)
+    .pipe(
+      Effect.mapError(
+        (error) => new StoreFailure({ message: `Could not create the Mend key: ${error.stderr}` }),
+      ),
+    );
+});

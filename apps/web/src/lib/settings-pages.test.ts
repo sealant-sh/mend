@@ -75,6 +75,7 @@ describe("who sees which settings pages", () => {
       "o-projects",
       "o-audit",
       "p-general",
+      "p-repositories",
       "p-workspace",
       "p-services",
       "p-secrets",

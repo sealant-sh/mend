@@ -149,6 +149,7 @@ import {
   WorktreeSetId,
   defaultSettings,
   type DotfilesRepository,
+  ProjectRepositoryId,
 } from "@mend/domain";
 import {
   type BrokeredSecretBinding,
@@ -3961,6 +3962,13 @@ const worktreeRowsLayer = (world: World): Layer.Layer<WorktreesRepo> =>
     listForProject: (projectId) =>
       Effect.succeed(
         [...world.worktrees.values()].filter((worktree) => worktree.projectId === projectId),
+      ),
+    // Each project here has one repository, with the project's own id.
+    listForRepository: (repositoryId) =>
+      Effect.succeed(
+        [...world.worktrees.values()].filter(
+          (worktree) => ProjectRepositoryId.make(worktree.projectId) === repositoryId,
+        ),
       ),
     listByIds: (ids) =>
       Effect.succeed([...world.worktrees.values()].filter((worktree) => ids.includes(worktree.id))),

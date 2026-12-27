@@ -6,7 +6,7 @@ import { refusalTagOf } from "./refusal.ts";
 
 /** A refused removal as the web tier passes it beside the words (`data.removal`). */
 export const RemovalRefusal = Schema.Struct({
-  scope: Schema.Literals(["worktree", "project"]),
+  scope: Schema.Literals(["worktree", "project", "repository"]),
   blockers: Schema.NonEmptyArray(RemovalBlocker),
   forceWouldLift: Schema.Boolean,
 });

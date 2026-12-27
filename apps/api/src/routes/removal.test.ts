@@ -1,7 +1,9 @@
 import { ProjectNotFoundError } from "@mend/db";
-import { ProjectId, SessionRepositoryId, Sha, WorktreeId } from "@mend/domain";
+import { repositoryOf } from "@mend/db/testing";
+import { ProjectId, ProjectRepositoryId, SessionRepositoryId, Sha, WorktreeId } from "@mend/domain";
 import {
   Project,
+  ProjectRepository,
   PURGING_PROJECT_WORK_REFUSED,
   Session,
   SessionProcess,
@@ -64,16 +66,23 @@ interface Scene {
   /** Removal marks from Postgres (`removalDatabase`), in place of the in-memory ones. */
   readonly fences?: Awaited<ReturnType<typeof removalDatabase>>["fences"];
   readonly requestSignal?: AbortSignal;
+  /** The private project has this repository after its first one, which holds its worktrees. */
+  readonly second?: string;
 }
 
 let api: TenancyApi | undefined;
 let removedWorktrees: Array<string> = [];
 let removedStores: Array<string> = [];
+let removedRepositories: Array<string> = [];
+/** What the private project has left, with `Scene.second`. */
+let repositoriesLeft: Array<ProjectRepository> = [];
 let reads = 0;
 
 const world = async (scene: Scene = {}) => {
   removedWorktrees = [];
   removedStores = [];
+  removedRepositories = [];
+  repositoriesLeft = [];
   reads = 0;
   api = await createTenancyApi(
     {},
@@ -149,8 +158,29 @@ const world = async (scene: Scene = {}) => {
               );
             }),
         },
+        ...(scene.second === undefined
+          ? {}
+          : {
+              projectRepositories: {
+                listOf: (projectId) =>
+                  Effect.sync(() =>
+                    repositoriesLeft.filter((repository) => repository.projectId === projectId),
+                  ),
+                remove: (_projectId, id) =>
+                  Effect.sync(() => {
+                    repositoriesLeft = repositoriesLeft.filter((left) => left.id !== id);
+                    return true;
+                  }),
+              },
+            }),
         store: {
           retainedStoreProblem: () => Effect.succeed(null),
+          removeProjectDirectory: () => Effect.succeed({ leftover: null }),
+          removeRepository: (storePath) =>
+            Effect.sync(() => {
+              removedRepositories.push(storePath);
+              return { leftover: null };
+            }),
           removeWorktreeForce: (_storePath, directory) =>
             Effect.gen(function* () {
               removedWorktrees.push(directory);
@@ -168,6 +198,20 @@ const world = async (scene: Scene = {}) => {
       },
     },
   );
+  const project = api.world.projects.get(privateAlice.project);
+  if (scene.second !== undefined && project !== undefined) {
+    const first = repositoryOf(project);
+    repositoriesLeft = [
+      first,
+      new ProjectRepository({
+        ...first,
+        id: ProjectRepositoryId.make("repository-second"),
+        name: scene.second,
+        storePath: "/store/second/repo.git",
+        position: 1,
+      }),
+    ];
+  }
   return api;
 };
 
@@ -964,5 +1008,79 @@ describe("DELETE /projects/:id", () => {
       ],
     });
     expect(body).toHaveProperty("blockers", [expect.anything()]);
+  });
+});
+
+describe("DELETE /projects/:id/repositories/:repositoryId", () => {
+  const url = (repositoryId: string, query = "") =>
+    `/api/projects/${privateAlice.project}/repositories/${repositoryId}${query}`;
+  const first = privateAlice.project;
+
+  it("removes a repository no worktree uses, leaving the project's worktrees alone", async () => {
+    const instance = await world({ second: "web" });
+    const response = await instance.request("alice", "DELETE", url("repository-second"));
+    expect(await bodyOf(response)).toEqual({
+      removed: true,
+      name: "web",
+      worktrees: 0,
+      dropped: [],
+      leftover: null,
+      resourceStatusLines: [],
+    });
+    expect(removedRepositories).toEqual(["/store/second/repo.git"]);
+    expect(removedWorktrees).toEqual([]);
+    expect(instance.world.worktrees.has(privateAlice.worktree)).toBe(true);
+    expect(instance.removalMarks.size).toBe(0);
+  });
+
+  it("refuses while a session is live in a worktree of it, with or without force", async () => {
+    const session = await fixture((w) => w.sessions.get(privateAlice.session));
+    const instance = await world({ second: "web", sessions: [live(session)] });
+    for (const query of ["", "?force=true"]) {
+      const response = await instance.request("alice", "DELETE", url(first, query));
+      expect(response.status).toBe(409);
+      expect(await bodyOf(response)).toMatchObject({
+        _tag: "RemovalRefused",
+        scope: "repository",
+        forceWouldLift: false,
+        blockers: [
+          { _tag: "SessionLive", worktreeName: "private-alice", sessionId: privateAlice.session },
+        ],
+      });
+    }
+    expect([removedWorktrees, removedRepositories]).toEqual([[], []]);
+    expect(repositoriesLeft).toHaveLength(2);
+    expect(instance.removalMarks.size).toBe(0);
+  });
+
+  it("names an unlanded change, and force removes the worktree with it and says what it dropped", async () => {
+    const instance = await world({
+      second: "web",
+      changed: new Map([[privateAlice.worktree, [file("src/a.ts", 10, 2)]]]),
+    });
+    const unlanded = {
+      _tag: "Unlanded",
+      worktreeName: "private-alice",
+      standing: { _tag: "never-landed", files: [file("src/a.ts", 10, 2)] },
+    };
+    const refused = await instance.request("alice", "DELETE", url(first));
+    expect(refused.status).toBe(409);
+    expect(await bodyOf(refused)).toMatchObject({ forceWouldLift: true, blockers: [unlanded] });
+    expect(removedWorktrees).toEqual([]);
+
+    const forced = await instance.request("alice", "DELETE", url(first, "?force=true"));
+    expect(forced.status).toBe(200);
+    expect(await bodyOf(forced)).toMatchObject({ worktrees: 1, dropped: [unlanded] });
+    expect(removedWorktrees).toEqual(["private-alice"]);
+    expect(instance.world.worktrees.has(privateAlice.worktree)).toBe(false);
+    expect(repositoriesLeft.map(({ name }) => name)).toEqual(["web"]);
+  });
+
+  it("keeps a project's only repository", async () => {
+    const instance = await world();
+    const response = await instance.request("alice", "DELETE", url(first));
+    expect(response.status).toBe(422);
+    expect(removedRepositories).toEqual([]);
+    expect(instance.removalMarks.size).toBe(0);
   });
 });

@@ -1,7 +1,14 @@
 import { createHash } from "node:crypto";
 
 import { PgClient } from "@effect/sql-pg";
-import { SessionId, WorktreeId, WorktreeSetId, type ProjectId, type Sha } from "@mend/domain";
+import {
+  SessionId,
+  WorktreeId,
+  WorktreeSetId,
+  type ProjectId,
+  type ProjectRepositoryId,
+  type Sha,
+} from "@mend/domain";
 import {
   type AccessPolicySource,
   type AccessPolicyRules,
@@ -106,6 +113,10 @@ export class WorktreesRepo extends Context.Service<
       directory: string,
     ) => Effect.Effect<Worktree | null>;
     readonly listForProject: (projectId: ProjectId) => Effect.Effect<ReadonlyArray<Worktree>>;
+    /** The worktrees that are a checkout of one repository of a project. */
+    readonly listForRepository: (
+      repositoryId: ProjectRepositoryId,
+    ) => Effect.Effect<ReadonlyArray<Worktree>>;
     /** The named worktrees, by their key. */
     readonly listByIds: (ids: ReadonlyArray<WorktreeId>) => Effect.Effect<ReadonlyArray<Worktree>>;
     /** Hot-claim reset: the pooled worktree re-bases to what the claim asked for. */
@@ -285,6 +296,16 @@ export class WorktreesRepo extends Context.Service<
           return rows.map(toWorktree);
         });
 
+        const listForRepository = Effect.fnUntraced(function* (repositoryId: ProjectRepositoryId) {
+          const rows = yield* db
+            .select()
+            .from(worktrees)
+            .where(eq(worktrees.repositoryId, repositoryId))
+            .orderBy(desc(worktrees.createdAt))
+            .pipe(Effect.orDie);
+          return rows.map(toWorktree);
+        });
+
         const listByIds = Effect.fnUntraced(function* (ids: ReadonlyArray<WorktreeId>) {
           if (ids.length === 0) return [];
           const rows = yield* db
@@ -406,6 +427,7 @@ export class WorktreesRepo extends Context.Service<
           handoffPacks,
           byDirectory,
           listForProject,
+          listForRepository,
           listByIds,
           setBase,
           remove,

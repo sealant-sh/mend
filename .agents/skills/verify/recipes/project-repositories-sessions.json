@@ -1,0 +1,119 @@
+[
+  {
+    "name": "01-fix",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "repo-target",
+      "--name",
+      "repo-fix",
+      "--json",
+      "--",
+      "sh",
+      "-c",
+      "printf 'retry the charge\\n' > retry.txt"
+    ]
+  },
+  {
+    "name": "02-docs",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "repo-target",
+      "--name",
+      "repo-docs",
+      "--json",
+      "--",
+      "sh",
+      "-c",
+      "printf 'how to run it\\n' > RUNNING.md"
+    ]
+  },
+  {
+    "name": "03-live",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "repo-target",
+      "--name",
+      "repo-live",
+      "--detach",
+      "--json",
+      "--",
+      "sleep",
+      "7200"
+    ]
+  },
+  {
+    "name": "04-refused-live",
+    "run": ["mend", "project", "repo", "remove", "hello-world", "--project", "repo-target"]
+  },
+  {
+    "name": "05-refused-live-forced",
+    "run": [
+      "mend",
+      "project",
+      "repo",
+      "remove",
+      "hello-world",
+      "--force",
+      "--project",
+      "repo-target"
+    ]
+  },
+  {
+    "name": "06-forced-change",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "repo-forced",
+      "--name",
+      "forced-fix",
+      "--json",
+      "--",
+      "sh",
+      "-c",
+      "printf 'thrown away\\n' > scratch.txt"
+    ]
+  },
+  {
+    "name": "07-forced-refused",
+    "run": ["mend", "project", "repo", "remove", "hello-world", "--project", "repo-forced"]
+  },
+  {
+    "name": "08-forced",
+    "run": [
+      "mend",
+      "project",
+      "repo",
+      "remove",
+      "hello-world",
+      "--force",
+      "--project",
+      "repo-forced"
+    ]
+  },
+  {
+    "name": "09-forced-list",
+    "run": ["mend", "project", "repo", "list", "--project", "repo-forced"]
+  },
+  {
+    "name": "10-new-session",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "repo-forced",
+      "--name",
+      "forced-next",
+      "--",
+      "sh",
+      "-c",
+      "echo origin $(git config remote.origin.url); echo files $(ls)"
+    ]
+  }
+]

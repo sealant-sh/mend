@@ -17,6 +17,8 @@ Inherit. The organization's `Defaults · <organization>` panel holds only `Where
 - `settings-landing` sets `Land when a turn completes` per project.
 - `settings-visibility` makes a project `private` or `shared` (owners only).
 - `settings-remove` removes the project from listed projects while retaining its files and history.
+- `settings-repositories` lists the project's Git repositories, adds one from a URL or from another
+  project's store, edits one, and removes one (refused over live sessions and unlanded changes).
 - `settings-retention` restores a removed project or purges it with name confirmation.
 - `settings-own-automation` lets each person turn their own switches `On` or `Off` (Settings →
   Sessions, Review, Landing); `GET /api/me/automation` answers `{ own, effective }`, the same plain
@@ -38,8 +40,19 @@ Inherit. The organization's `Defaults · <organization>` panel holds only `Where
 - Desktop: the launcher's landing choice per session (see [Land a change](./land-change.md)). TUI,
   mobile, VS Code: no surface. Slack: the `Landing` setting's `off` also covers sessions started
   from Slack (see [Slack](./slack.md)).
+- Web: Settings → the project → Repositories (`/projects/<id>/settings/repositories`). CLI:
+  `mend project repo add|list|remove`.
 
 ## Driving it with verify
+
+- **Repositories.** Drive the CLI batch `project-repositories-cli.json` (adopts `repo-target`,
+  `repo-source` and `repo-forced`; adds, lists, is refused and removes from the CLI). Give
+  `repo-target` and `repo-forced` the fixture's image with `stack.mjs project-image`, then drive
+  `project-repositories-sessions.json` (two unlanded changes and a live session in `repo-target`'s
+  first repository, and a removal with `--force` in `repo-forced`). Then
+  `pnpm verify drive web --recipe project-repositories` drives the page, the two ways to add, an
+  edit and the refusals. It stops the live session, drops the changes and removes the three
+  projects, so run both batches again before a second drive.
 
 Preconditions:
 

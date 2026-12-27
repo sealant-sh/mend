@@ -1,7 +1,6 @@
 import { AdoptionGitProgress, AdoptionProgress } from "@mend/api-contracts";
 import { EventPublisher } from "@mend/db";
 import type { ProjectId } from "@mend/domain";
-import type { Project } from "@mend/domain/workbench";
 import type { AdoptProgress } from "@mend/store";
 import { catchUnlessInterrupted, logFailureByName } from "@mend/telemetry";
 import {
@@ -24,7 +23,7 @@ export interface AdoptionStart {
   readonly ownerUserId: string;
   readonly name: string;
   readonly source: string;
-  /** The id the project gets once cloned, chosen before its row exists. */
+  /** The project it ends in: its id is chosen before its row exists, unless it exists already. */
   readonly projectId: ProjectId;
 }
 
@@ -63,15 +62,15 @@ export class Adoptions extends Context.Service<
   Adoptions,
   {
     /**
-     * Run one adoption and answer its project. The work runs on a fiber of its own: the request
+     * Run one adoption and answer what it made: a project, or a repository of one. The work runs on a fiber of its own: the request
      * that started it may be cut off (a reload, a closed tab) and the clone goes on to its end,
      * which `read` reports.
      */
-    readonly run: <E, R>(
+    readonly run: <A, E, R>(
       start: AdoptionStart,
-      work: (report: AdoptionReporter) => Effect.Effect<Project, E, R>,
+      work: (report: AdoptionReporter) => Effect.Effect<A, E, R>,
       failureOf: (error: E) => AdoptionFailure,
-    ) => Effect.Effect<Project, E, R>;
+    ) => Effect.Effect<A, E, R>;
     /** How far an adoption got; null for one this server does not know, or another account's. */
     readonly read: (ownerUserId: string, id: string) => Effect.Effect<AdoptionProgress | null>;
     /**
@@ -117,11 +116,11 @@ export class Adoptions extends Context.Service<
         },
       });
 
-      const run = <E, R>(
+      const run = <A, E, R>(
         start: AdoptionStart,
-        work: (report: AdoptionReporter) => Effect.Effect<Project, E, R>,
+        work: (report: AdoptionReporter) => Effect.Effect<A, E, R>,
         failureOf: (error: E) => AdoptionFailure,
-      ): Effect.Effect<Project, E, R> =>
+      ): Effect.Effect<A, E, R> =>
         Effect.gen(function* () {
           const now = new Date();
           forgetEnded(now.getTime());
@@ -168,11 +167,11 @@ export class Adoptions extends Context.Service<
             Effect.forkIn(scope),
           );
           yield* announce;
-          const settle = (exit: Exit.Exit<Project, E>) =>
+          const settle = (exit: Exit.Exit<A, E>) =>
             Effect.sync((): AdoptionEnd => {
               if (Exit.isSuccess(exit)) {
-                change(entry, { state: "adopted", projectId: exit.value.id });
-                return { _tag: "Adopted", projectId: exit.value.id };
+                change(entry, { state: "adopted", projectId: start.projectId });
+                return { _tag: "Adopted", projectId: start.projectId };
               }
               const error = Cause.findErrorOption(exit.cause);
               const failed: AdoptionFailure = Option.isSome(error)

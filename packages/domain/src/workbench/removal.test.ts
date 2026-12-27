@@ -183,6 +183,44 @@ describe("a change Mend could not read", () => {
   });
 });
 
+/** A refusal's blockers by worktree, and whether force would lift them; null for a removal. */
+const blocked = (decision: ReturnType<typeof decideRemoval>) =>
+  decision._tag === "Refuse"
+    ? {
+        force: decision.forceWouldLift,
+        names: decision.blockers.map((blocker) =>
+          "worktreeName" in blocker ? `${blocker._tag} ${blocker.worktreeName}` : blocker._tag,
+        ),
+      }
+    : null;
+
+describe("decideRemoval, a repository of a project", () => {
+  const checkout = (overrides: Partial<WorktreeFacts>, callerMayDiscard: boolean) => ({
+    ...worktree(overrides),
+    callerMayDiscard,
+  });
+  const mine = checkout({ name: "mine", standing: neverLanded }, true);
+  const theirs = checkout({ name: "theirs", changeOwner: kostas, standing: neverLanded }, false);
+  it("names an unlanded change, and drops it only by the force of someone who may discard it", () => {
+    const decide = (force: boolean, worktrees: ReadonlyArray<typeof mine>) =>
+      blocked(decideRemoval({ kind: "repository", force, worktrees }));
+    expect(decide(false, [mine])).toEqual({ force: true, names: ["Unlanded mine"] });
+    expect(decide(true, [mine])).toBeNull();
+    expect(decide(false, [mine, theirs])).toEqual({
+      force: false,
+      names: ["Unlanded mine", "Unlanded theirs"],
+    });
+    expect(decide(true, [mine, theirs])).toEqual({ force: false, names: ["Unlanded theirs"] });
+  });
+
+  it("never lets force past a live session", () => {
+    const working = checkout({ sessions: [liveSession("s-1")], standing: neverLanded }, true);
+    expect(
+      blocked(decideRemoval({ kind: "repository", force: true, worktrees: [working] })),
+    ).toEqual({ force: false, names: ["SessionLive fix-auth"] });
+  });
+});
+
 describe("decideRemoval, a project", () => {
   it("removes a project whose every worktree is kept and idle", () => {
     expect(

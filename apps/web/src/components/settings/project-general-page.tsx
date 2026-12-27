@@ -16,7 +16,6 @@ import {
   projectNameDraft,
   readOnlyLine,
   renameRefusal,
-  repositoryLine,
   visibilityLine,
   whoRemoves,
 } from "#/lib/project-settings";
@@ -34,13 +33,9 @@ import { SettingsPage } from "./settings-page.tsx";
 /** A control's height: the frames' 36px on the desk, a 44px touch target on a phone. */
 const CONTROL = "h-9 max-lg:h-11 max-lg:text-base";
 
-/** A machine value shown, not edited: Geist Mono on a muted fill, as the frame draws the repository. */
-const VALUE =
-  "flex min-h-9 min-w-0 items-center rounded-lg bg-muted px-3 font-mono text-sm break-all max-lg:min-h-11 max-lg:w-full";
-
 /**
  * Settings → a project → General (Doop "Settings · Project · checkout-api · General"): its name,
- * its repository and default branch, who can see it, the setup session, and removing it. Everyone
+ * who can see it, the setup session, and removing it. Everyone
  * who can open the project reads it; the project's `capabilities` say who changes what (its name:
  * the person who added it and the organization's owners; who sees it: the owners; removing it: an
  * owner, or the person who added a private project), and the page names them to everyone else.
@@ -65,22 +60,6 @@ export function ProjectGeneralPage({ projectId }: { readonly projectId: string }
           project={project}
           people={people}
           canChange={capabilities.manage}
-        />
-        <SettingRow
-          layout="stack"
-          label="Repository"
-          description={repositoryLine(project, people)}
-          control={
-            <span className={VALUE}>
-              {project.originUrl ?? <span className="font-sans text-muted-foreground">None</span>}
-            </span>
-          }
-        />
-        <SettingRow
-          layout="stack"
-          label="Default branch"
-          description="New sessions start from this branch, and Automatic landing opens pull requests against it."
-          control={<span className={VALUE}>{project.defaultBranch}</span>}
         />
         <VisibilityRow
           project={project}

@@ -167,6 +167,10 @@ export const describeAudit = (entry: AuditEntryView, names: AuditNames): string 
       return `Created a password reset link for ${subject}`;
     case "project.renamed":
       return `Renamed ${text(event.data["previousName"]) ?? "a project"} to ${name ?? project}`;
+    case "project.repository_added":
+      return `Added the repository ${name ?? "?"} to ${text(event.data["project"]) ?? project}`;
+    case "project.repository_removed":
+      return `Removed the repository ${name ?? "?"} from ${text(event.data["project"]) ?? project}`;
     case "project.visibility_changed":
       return text(event.data["visibility"]) === "shared"
         ? `Shared ${project} with everyone in ${organization}`

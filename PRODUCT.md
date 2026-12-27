@@ -124,8 +124,8 @@ Mend does not do these. Work that heads towards one needs an explicit decision f
 - A custom VPN.
 - A full mobile IDE.
 - Invisible, automatic long-term memory.
-- Cross-repository atomic changes. A session can use several repositories, but each keeps its own
-  change (ADR 0011).
+- Cross-repository atomic changes. A project can own several repositories and a session can use
+  several, but each keeps its own change (ADR 0011, ADR 0032).
 - Replacing GitHub, Linear, Jira, editors or terminals.
 
 ## Security and privacy
