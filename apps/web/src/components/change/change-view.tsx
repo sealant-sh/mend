@@ -1,3 +1,4 @@
+import { setOrdinalOf } from "@mend/domain/workbench";
 import { Banner } from "@mend/ui/components/banner";
 import { Button } from "@mend/ui/components/ui/button";
 import {
@@ -8,10 +9,10 @@ import {
   EmptyTitle,
 } from "@mend/ui/components/ui/empty";
 import type { DiffLineAnnotation } from "@pierre/diffs";
-import { skipToken, type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { FileDiffIcon, RefreshCwIcon } from "lucide-react";
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 
 import { QueryView } from "#/components/query-view";
 import { QueryError } from "#/components/route-screens";
@@ -19,24 +20,26 @@ import { GoBackDialog } from "#/components/session/go-back-dialog";
 import type { ViewPlace } from "#/components/workspace/views";
 import type {
   OpenReviewResultDto,
-  ReviewCommentDto,
   ReviewDiffDto,
   ReviewRangeRequest,
   SessionDetailDto,
   SessionInboxRowDto,
 } from "#/lib/api";
-import {
-  changeFileOf,
-  type ChangeFile,
-  fileGroups,
-  filterGroups,
-  orderedFiles,
-} from "#/lib/change-files";
+import { changeFileOf, type ChangeFile, fileGroups, orderedFiles } from "#/lib/change-files";
 import { useEmbed } from "#/lib/embed-grant";
 import { inboxQuery } from "#/lib/inbox-live";
 import { AGENTS } from "#/lib/new-session";
 import { usePhone } from "#/lib/phone";
-import { wasSent } from "#/lib/review-comments";
+import {
+  commentsIn,
+  repositoriesChangedWords,
+  repositoryFiles,
+  type RepositoryReview,
+  reviewAcross,
+  tourAcross,
+  tourTextsAcross,
+} from "#/lib/review-across";
+import { isDraft, wasSent } from "#/lib/review-comments";
 import {
   openReviewQuery,
   opensCurrentChange,
@@ -55,21 +58,25 @@ import {
 } from "#/lib/review-range";
 import { sessionDetailQuery } from "#/lib/session-queries";
 import { harnessName } from "#/lib/session-view";
-import { removedWithin, type StopPlace, stopPlace } from "#/lib/tour";
+import { removedWithin, type StopPlace, stopPlace, tourDigestTexts } from "#/lib/tour";
 import { useTRPC } from "#/lib/trpc";
 import { diffLayout } from "#/lib/ui-prefs";
 import { isViewed, markViewed, viewedFiles } from "#/lib/viewed-files";
 
-import { type CommentMark, useChangeComments } from "./change-comments.tsx";
+import { type CommentMark, type CommentsRead, useChangeComments } from "./change-comments.tsx";
 import { ChangeDescription, useTourCurrent } from "./change-description.tsx";
 import { ChangeDiffs, type DiffsFocus, type MarkedLines, useFolds } from "./change-diffs.tsx";
-import { ChangeFileTree, FILTER_FROM, FileFilter } from "./change-file-tree.tsx";
+import { FILTER_FROM, FileFilter } from "./change-file-tree.tsx";
 import { ChangeProofArtifacts } from "./change-proof-artifacts.tsx";
 import { ChangeToolbar } from "./change-toolbar.tsx";
 import { type TourMoves, TourNote, TourRail } from "./change-tour.tsx";
 import { FilePicker } from "./file-picker.tsx";
 import { useChangeLanding } from "./land-dialog.tsx";
 import { type PickedRange, RangePicker } from "./range-picker.tsx";
+import { ReviewFileList } from "./review-file-list.tsx";
+
+/** No repository named: the worktree is one. The same list each time, so nothing redraws for it. */
+const NO_REPOSITORIES: ReadonlyArray<RepositoryReview["repository"]> = [];
 
 /** What sits between a file's lines: a tour stop's note, or a comment and the box writing one. */
 type BetweenMark = { readonly kind: "tour" } | CommentMark;
@@ -138,9 +145,12 @@ const nothingYetWords = (harness: string, sessions: number): string => {
 function NothingYet({
   detail,
   sessions,
+  repositories = NO_REPOSITORIES,
 }: {
   readonly detail: SessionDetailDto;
   readonly sessions: number;
+  /** The worktree's repositories, when it has several: each has a base of its own. */
+  readonly repositories?: ReadonlyArray<RepositoryReview["repository"]>;
 }) {
   const base = baseWords(detail);
   return (
@@ -155,7 +165,14 @@ function NothingYet({
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-5 gap-y-1.5 text-left text-row">
         <dt className="text-muted-foreground">Branch</dt>
         <dd className="font-mono">{detail.session.branch}</dd>
-        {base === null ? null : (
+        {repositories.length > 1 ? (
+          repositories.map(({ name, baseRef, checkpointA }) => (
+            <Fragment key={name}>
+              <dt className="text-muted-foreground">Base of {name}</dt>
+              <dd className="font-mono">{baseRef ?? checkpointA.sha.slice(0, 7)}</dd>
+            </Fragment>
+          ))
+        ) : base === null ? null : (
           <>
             <dt className="text-muted-foreground">Base</dt>
             <dd className="font-mono">{base}</dd>
@@ -165,6 +182,12 @@ function NothingYet({
     </Empty>
   );
 }
+
+/** A split diff's side: which checkpoint, and its commit when one repository's is the only one. */
+const sideWords = (checkpoint: ReviewDiffDto["checkpointA"], withCommit: boolean): string => {
+  const name = `Checkpoint ${setOrdinalOf(checkpoint)}`;
+  return withCommit ? `${name} · ${checkpoint.sha.slice(0, 7)}` : name;
+};
 
 /** The words for a range the person picked that holds no change, by the kind of range it is. */
 const emptyRangeWords = (
@@ -225,7 +248,14 @@ function ColumnTitle({ title, fact }: { readonly title: string; readonly fact: s
  * What the review's bytes are and where they were seen, in the recorder's voice: the two commits,
  * whether a capture or the live worktree was read, and paths git can't reach.
  */
-function Observed({ review }: { readonly review: ReviewDiffDto }) {
+function Observed({
+  review,
+  parts,
+}: {
+  readonly review: ReviewDiffDto;
+  /** The worktree's repositories; empty when it is one. */
+  readonly parts: ReadonlyArray<RepositoryReview>;
+}) {
   const observation = review.observation;
   const seen =
     observation === undefined
@@ -238,13 +268,35 @@ function Observed({ review }: { readonly review: ReviewDiffDto }) {
         : "observed on the worktree";
   return (
     <div className="grid gap-1 px-2 font-mono text-2xs text-faint">
-      <p title={observation?.label}>
-        {review.checkpointA.sha.slice(0, 7)} → {review.checkpointB.sha.slice(0, 7)}
-        {seen === null ? "" : ` · ${seen}`}
-      </p>
-      {review.outsideGit == null ? null : (
-        // Saved and restored, but in no patch git computes: said, never hidden.
-        <p title={review.outsideGit.paths.join("\n")}>{review.outsideGit.label}</p>
+      {parts.length === 0 ? (
+        <p title={observation?.label}>
+          {review.checkpointA.sha.slice(0, 7)} → {review.checkpointB.sha.slice(0, 7)}
+          {seen === null ? "" : ` · ${seen}`}
+        </p>
+      ) : (
+        <>
+          {parts.map(({ repository: { name, checkpointA, checkpointB } }) => (
+            <p key={name}>
+              {name} · {checkpointA.sha.slice(0, 7)} → {checkpointB.sha.slice(0, 7)}
+            </p>
+          ))}
+          {seen === null ? null : <p title={observation?.label}>{seen}</p>}
+        </>
+      )}
+      {/* Saved and restored, but in no patch git computes: said, never hidden. */}
+      {(parts.length === 0
+        ? [{ name: "", outside: review.outsideGit }]
+        : parts.map(({ repository, review: read }) => ({
+            name: `${repository.name} · `,
+            outside: read?.outsideGit,
+          }))
+      ).map(({ name, outside }) =>
+        outside == null ? null : (
+          <p key={name} title={outside.paths.join("\n")}>
+            {name}
+            {outside.label}
+          </p>
+        ),
       )}
     </div>
   );
@@ -326,7 +378,8 @@ function Sessions({ sessions }: { readonly sessions: ReadonlyArray<SessionInboxR
 function ReviewBody({
   detail,
   changeId,
-  review,
+  own,
+  parts,
   opened,
   range,
   comments,
@@ -335,12 +388,15 @@ function ReviewBody({
 }: {
   readonly detail: SessionDetailDto;
   readonly changeId: string;
-  readonly review: ReviewDiffDto;
+  /** The slice of the change the review was opened on. */
+  readonly own: ReviewDiffDto;
+  /** Every repository of the worktree, that change's included; empty when it is one repository. */
+  readonly parts: ReadonlyArray<RepositoryReview>;
   /** How the review was opened: over which range, and where the person last reviewed. */
   readonly opened: OpenReviewResultDto;
   /** The range this tab asked for; null is the whole change. */
   readonly range: ReviewRangeRequest | null;
-  readonly comments: UseQueryResult<ReadonlyArray<ReviewCommentDto>, unknown>;
+  readonly comments: CommentsRead;
   readonly sessions: ReadonlyArray<SessionInboxRowDto>;
   readonly box: RefObject<HTMLElement | null>;
 }) {
@@ -351,19 +407,43 @@ function ReviewBody({
   const layout = diffLayout.use();
   const viewedStore = viewedFiles(changeId);
   const marks = viewedStore.use();
-  const files = useMemo(() => review.files.map(changeFileOf), [review.files]);
-  const groups = useMemo(() => fileGroups(files), [files]);
+  // Several repositories read as one review, each file's path starting with its repository's name.
+  const review = useMemo(() => (parts.length === 0 ? own : reviewAcross(own, parts)), [own, parts]);
+  const repositories = useMemo(() => parts.map(({ repository }) => repository), [parts]);
+  // A heading for one repository would say nothing: the list shows them from two.
+  const listed = useMemo(
+    () => (repositories.length < 2 ? null : repositoryFiles(repositories, review.files)),
+    [repositories, review.files],
+  );
+  const groups = useMemo(
+    () =>
+      listed === null
+        ? fileGroups(review.files.map((file) => changeFileOf(file)))
+        : listed.flatMap((repository) => repository.groups),
+    [listed, review.files],
+  );
   const ordered = useMemo(() => orderedFiles(groups), [groups]);
   const [filter, setFilter] = useState("");
   const [focus, setFocus] = useState<DiffsFocus | null>(null);
   const [showing, setShowing] = useState<string | null>(null);
   const [goingBack, setGoingBack] = useState(false);
   const folds = useFolds();
-  const landing = useChangeLanding({ detail, changeId, review, sessions });
+  const landing = useChangeLanding({
+    detail,
+    changeId,
+    review: own,
+    repository: listed?.[0]?.name ?? null,
+    sessions,
+  });
   const tourRead = useQuery(trpc.changes.tour.queryOptions({ id: changeId }));
   const passesRead = useQuery(trpc.changes.passes.queryOptions({ id: changeId }));
-  const tour = tourRead.isSuccess ? tourRead.data : null;
-  const tourCurrent = useTourCurrent(tour, review);
+  const written = tourRead.isSuccess ? tourRead.data : null;
+  const tour = useMemo(() => (written === null ? null : tourAcross(written)), [written]);
+  const tourTexts = useMemo(
+    () => (parts.length === 0 ? tourDigestTexts(own.patch) : tourTextsAcross(parts)),
+    [own.patch, parts],
+  );
+  const tourCurrent = useTourCurrent(tour, review, tourTexts);
   // A first look opens the description; a later one (a file already viewed) folds it.
   const [laterLook] = useState(() =>
     ordered.some((file) => isViewed(marks, file.path, file.fingerprint)),
@@ -385,7 +465,7 @@ function ReviewBody({
       (taken) => !detail.checkpoints.some((each) => each.id === taken.id),
     ),
   ];
-  const latest = Math.max(review.checkpointB.ordinal, ...chain.map((each) => each.ordinal));
+  const latest = Math.max(setOrdinalOf(review.checkpointB), ...chain.map(setOrdinalOf));
   const rangeKind = opened.range?.kind ?? "whole";
   const fromBase = review.checkpointA.ordinal === 0;
   const queryClient = useQueryClient();
@@ -410,6 +490,7 @@ function ReviewBody({
     detail,
     changeId,
     review,
+    repositories,
     fileCount: ordered.length,
     viewedAll: ordered.length > 0 && viewedCount === ordered.length,
     comments,
@@ -436,7 +517,8 @@ function ReviewBody({
     },
   });
 
-  const baseName = detail.session.baseRef ?? "the base";
+  // Each repository starts from a base of its own.
+  const baseName = listed === null ? (detail.session.baseRef ?? "the base") : "the start";
   const label = rangeLabel(opened, baseName, range?.to !== undefined);
   const picked: PickedRange =
     rangeKind === "since-last-review" && range?.to === undefined
@@ -489,13 +571,13 @@ function ReviewBody({
           onLayoutChange={diffLayout.set}
         />
         {range === null && fromBase ? (
-          <NothingYet detail={detail} sessions={sessions.length} />
+          <NothingYet detail={detail} sessions={sessions.length} repositories={repositories} />
         ) : (
           <EmptyRange
             words={emptyRangeWords(
               picked,
-              review.checkpointA.ordinal,
-              review.checkpointB.ordinal,
+              setOrdinalOf(review.checkpointA),
+              setOrdinalOf(review.checkpointB),
               baseName,
             )}
             onWhole={() => setReviewRange(changeId, null)}
@@ -523,6 +605,14 @@ function ReviewBody({
     rangeKind === "whole"
       ? finishedWords(all, opened.lastReview ?? null, latest, harnessName)
       : null;
+  // Mend's drafts on a repository with no changed file: no diff here leads to them.
+  const quietDrafts = all.flatMap((comment) =>
+    isDraft(comment) &&
+    comment.repository !== undefined &&
+    listed?.find(({ name }) => name === comment.repository)?.groups.length === 0
+      ? [{ id: comment.id, repository: comment.repository }]
+      : [],
+  );
   const resolvedAny = all.some((comment) => comment.state === "addressed" && wasSent(comment));
   const rangeNote = resolvedAny
     ? null
@@ -614,7 +704,10 @@ function ReviewBody({
                   This workspace's change, from {sessions.length} sessions.
                 </span>
               ) : null}
-              {rangeNote ?? review24.note}
+              {rangeNote ??
+                (listed === null || review24.unsent > 0
+                  ? review24.note
+                  : repositoriesChangedWords(listed))}
             </>
           )
         }
@@ -651,7 +744,7 @@ function ReviewBody({
           <p className="min-w-0 flex-1 text-row">
             <span className="font-semibold">Files changed since you opened this.</span>{" "}
             <span className="text-muted-foreground">
-              You're reading checkpoint {review.checkpointB.ordinal}.
+              You're reading checkpoint {setOrdinalOf(review.checkpointB)}.
             </span>
           </p>
           <Button
@@ -675,8 +768,10 @@ function ReviewBody({
             {ordered.length >= FILTER_FROM ? (
               <FileFilter value={filter} onChange={setFilter} />
             ) : null}
-            <ChangeFileTree
-              groups={filterGroups(groups, filter)}
+            <ReviewFileList
+              groups={groups}
+              repositories={listed}
+              filter={filter}
               selected={current?.path ?? null}
               viewed={viewedOf}
               onSelect={select}
@@ -686,13 +781,14 @@ function ReviewBody({
           <Sessions sessions={sessions} />
           <Repositories detail={detail} />
           <div className="mt-auto border-t px-3 py-3">
-            <Observed review={review} />
+            <Observed review={own} parts={parts} />
           </div>
         </aside>
         <div className="flex min-w-0 flex-1 flex-col">
           {narrow && current !== null ? (
             <FilePicker
               groups={groups}
+              repositories={listed}
               files={ordered}
               current={current}
               viewedCount={viewedCount}
@@ -706,8 +802,8 @@ function ReviewBody({
             layout={narrow ? "unified" : layout}
             compact={narrow}
             sides={{
-              old: `Checkpoint ${review.checkpointA.ordinal} · ${review.checkpointA.sha.slice(0, 7)}`,
-              new: `Checkpoint ${review.checkpointB.ordinal} · ${review.checkpointB.sha.slice(0, 7)}`,
+              old: sideWords(review.checkpointA, listed === null),
+              new: sideWords(review.checkpointB, listed === null),
             }}
             isViewed={viewedOf}
             onViewed={setViewed}
@@ -729,6 +825,8 @@ function ReviewBody({
                     touch={phone}
                     touring={at !== null}
                     onStartTour={startTour}
+                    drafts={quietDrafts}
+                    onShowDraft={(id) => nextFocus(null, { target: `[data-comment="${id}"]` })}
                   />
                 ) : null}
                 {place?.kind === "change" ? note : null}
@@ -771,6 +869,26 @@ function ReviewBody({
   );
 }
 
+/** Several reads as one: failed when any failed, pending until all are in. */
+const combineReads = <D,>(
+  reads: ReadonlyArray<{
+    readonly data: D | undefined;
+    readonly error: unknown;
+    readonly isError: boolean;
+    readonly isPending: boolean;
+    readonly refetch: () => unknown;
+  }>,
+) => ({
+  data: reads.flatMap(({ data }) => (data === undefined ? [] : [data])),
+  error: reads.find(({ isError }) => isError)?.error ?? null,
+  isError: reads.some(({ isError }) => isError),
+  isPending: reads.some(({ isPending }) => isPending),
+  isSuccess: reads.every(({ isError, isPending }) => !isError && !isPending),
+  refetch: () => {
+    for (const each of reads) if (each.isError) void each.refetch();
+  },
+});
+
 /**
  * The review of one change: opening it pins a slice once per browser tab (`review-open`), then the
  * slice's diff is read. A slice this tab pinned on an earlier visit that the worktree has moved past
@@ -795,32 +913,85 @@ function ChangeReview({
     ...openReviewQuery(changeId, openKey, range),
     enabled: openKey !== "",
   });
-  const slice = opened.isPending || opened.isError ? null : opened.data.slice.id;
-  const review = useQuery(
-    trpc.changes.reviewDiff.queryOptions(
-      slice === null ? skipToken : { id: changeId, sliceId: slice },
+  const result = opened.isPending || opened.isError ? null : opened.data;
+  const own = result === null ? null : { changeId, sliceId: result.slice.id };
+  // Each repository of the worktree has a slice from the same checkpoints; one with nothing changed
+  // has none to read. A worktree of one repository names no repositories.
+  const repositories = result?.repositories ?? NO_REPOSITORIES;
+  const review = useQueries({
+    queries: [
+      ...(own === null ? [] : [own]),
+      ...repositories.flatMap((repository) =>
+        repository.slice === null || repository.changeId === changeId
+          ? []
+          : [{ changeId: repository.changeId, sliceId: repository.slice.id }],
+      ),
+    ].map((each) =>
+      trpc.changes.reviewDiff.queryOptions({ id: each.changeId, sliceId: each.sliceId }),
     ),
+    combine: combineReads,
+  });
+  // Read for the review's slices, each comment also says where it sits on them now.
+  const comments = useQueries({
+    queries: (repositories.length === 0
+      ? [{ changeId, sliceId: result?.slice.id }]
+      : repositories.map((repository) => ({
+          changeId: repository.changeId,
+          sliceId: repository.slice?.id,
+        }))
+    ).map((each) =>
+      trpc.changes.comments.queryOptions(
+        each.sliceId === undefined
+          ? { id: each.changeId }
+          : { id: each.changeId, sliceId: each.sliceId },
+      ),
+    ),
+    combine: combineReads,
+  });
+  const read = review.data;
+  const parts = useMemo(
+    () =>
+      repositories.map(
+        (repository): RepositoryReview => ({
+          repository,
+          review: read.find((each) => each.change.id === repository.changeId) ?? null,
+        }),
+      ),
+    [repositories, read],
   );
-  // Read for the review's slice, each comment also says where it sits on it now.
-  const comments = useQuery(
-    trpc.changes.comments.queryOptions(
-      slice === null ? { id: changeId } : { id: changeId, sliceId: slice },
-    ),
+  const allComments = comments.data;
+  const shownComments = useMemo(
+    () =>
+      repositories.length === 0
+        ? allComments.flat()
+        : repositories.flatMap((repository, index) =>
+            commentsIn(repository.name, repository.changeId === changeId, allComments[index] ?? []),
+          ),
+    [repositories, allComments, changeId],
   );
 
   // Once per key, after its slice and the comments are read: move on from a stale slice. The key
   // lives in sessionStorage, outside React, so this is a write to it after the reads land.
   const checked = useRef<string | null>(null);
-  const pinned = review.isPending || review.isError ? null : review.data;
-  const commentsRead = comments.isPending ? undefined : comments.isError ? null : comments.data;
+  const pinned = review.isSuccess ? (read[0] ?? null) : null;
+  const moved = review.isSuccess && read.some((each) => each.worktreeChangedSinceSnapshot);
+  const commentsRead = comments.isPending ? undefined : comments.isError ? null : shownComments;
   useEffect(() => {
     if (pinned === null || commentsRead === undefined || checked.current === openKey) return;
     checked.current = openKey;
     // A range that ends at a chosen checkpoint is meant to stay where it is.
     if (range?.to !== undefined) return;
-    if (opensCurrentChange(pinned, changeId, pinned.slice.id, commentsRead))
+    const slices = repositories.flatMap(({ slice }) => (slice === null ? [] : [slice.id]));
+    if (
+      opensCurrentChange(
+        { worktreeChangedSinceSnapshot: moved },
+        changeId,
+        [pinned.slice.id, ...slices],
+        commentsRead,
+      )
+    )
       renewReviewOpenKeyFrom(changeId, openKey);
-  }, [pinned, commentsRead, changeId, openKey, range]);
+  }, [pinned, moved, repositories, commentsRead, changeId, openKey, range]);
 
   if (opened.isError)
     return (
@@ -838,29 +1009,32 @@ function ChangeReview({
         Opening the review…
       </p>
     );
+  if (review.isError) return readFailed(review.error, review.refetch);
+  const first = read[0];
+  if (review.isPending || first === undefined)
+    return (
+      <p role="status" className="p-4 text-row text-muted-foreground lg:p-6">
+        Reading the change…
+      </p>
+    );
   return (
-    <QueryView
-      query={review}
-      pending={
-        <p role="status" className="p-4 text-row text-muted-foreground lg:p-6">
-          Reading the change…
-        </p>
-      }
-      error={readFailed}
-    >
-      {(read: ReviewDiffDto) => (
-        <ReviewBody
-          detail={detail}
-          changeId={changeId}
-          review={read}
-          opened={opened.data}
-          range={range}
-          comments={comments}
-          sessions={sessions}
-          box={box}
-        />
-      )}
-    </QueryView>
+    <ReviewBody
+      detail={detail}
+      changeId={changeId}
+      own={first}
+      parts={parts}
+      opened={opened.data}
+      range={range}
+      comments={{
+        isSuccess: comments.isSuccess,
+        isPending: comments.isPending,
+        isError: comments.isError,
+        data: shownComments,
+        refetch: comments.refetch,
+      }}
+      sessions={sessions}
+      box={box}
+    />
   );
 }
 

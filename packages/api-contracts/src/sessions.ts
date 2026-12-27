@@ -1,8 +1,10 @@
 import {
   AgentRequestId,
   AgentTurnId,
+  ChangeId,
   CheckpointId,
   ProjectId,
+  ProjectRepositoryId,
   ServiceId,
   SessionId,
   SessionProcessId,
@@ -1671,7 +1673,10 @@ export class SetCommentStateRequest extends Schema.Class<SetCommentStateRequest>
   state: Schema.Literals(["open", "addressed", "dismissed"]),
 }) {}
 
-/** Diff stats without the diff — cheap enough for a visible list row. */
+/**
+ * Diff stats without the diff — cheap enough for a visible list row. The first change of a worktree
+ * of several repositories answers for all of them, since that is the change a session names.
+ */
 export class ChangeStats extends Schema.Class<ChangeStats>("ChangeStats")({
   files: Schema.Int,
   additions: Schema.Int,
@@ -1701,6 +1706,7 @@ export class OpenReviewRequest extends Schema.Class<OpenReviewRequest>("OpenRevi
  */
 export class LastReview extends Schema.Class<LastReview>("LastReview")({
   checkpointId: CheckpointId,
+  /** Its number across the worktree's repositories (`setOrdinalOf`). */
   ordinal: Schema.Int,
   at: Timestamp,
 }) {}
@@ -1712,6 +1718,24 @@ export class LastReview extends Schema.Class<LastReview>("LastReview")({
 export const ReviewRangeKind = Schema.Literals(["whole", "since-last-review", "custom"]);
 export type ReviewRangeKind = typeof ReviewRangeKind.Type;
 
+/**
+ * One repository of a review across a worktree's repositories (docs/adr/0032), sliced from the same
+ * moments as the others. Its diff and comments are read by its own change and slice.
+ */
+export class ReviewRepository extends Schema.Class<ReviewRepository>("ReviewRepository")({
+  repositoryId: ProjectRepositoryId,
+  /** Its name in the project, and its folder in the workspace. */
+  name: Schema.String,
+  changeId: ChangeId,
+  branch: Schema.String,
+  /** The ref its branch started from; null when only the commit is known. */
+  baseRef: Schema.NullOr(Schema.String),
+  /** Null when nothing changed in it over the range. The change the review was opened on has one. */
+  slice: Schema.NullOr(ReviewSlice),
+  checkpointA: Checkpoint,
+  checkpointB: Checkpoint,
+}) {}
+
 export class OpenReviewResult extends Schema.Class<OpenReviewResult>("OpenReviewResult")({
   slice: ReviewSlice,
   checkpointA: Checkpoint,
@@ -1722,6 +1746,11 @@ export class OpenReviewResult extends Schema.Class<OpenReviewResult>("OpenReview
   range: Schema.optionalKey(Schema.Struct({ kind: ReviewRangeKind })),
   /** Absent from servers before ranges; null when the asker has sent no comments on this change. */
   lastReview: Schema.optionalKey(Schema.NullOr(LastReview)),
+  /**
+   * Every repository of the worktree, in the project's order, the opened change's own included.
+   * Absent when the worktree is one repository.
+   */
+  repositories: Schema.optionalKey(Schema.Array(ReviewRepository)),
 }) {}
 
 /** A Review range Mend can't open: a checkpoint not in this change, or `from` after `to`. */
@@ -1793,7 +1822,10 @@ export class ReviewDiffView extends Schema.Class<ReviewDiffView>("ReviewDiffView
   files: Schema.Array(ReviewDiffFileView),
   /** Canonical files used to create stable comment anchors across rendering controls. */
   anchorFiles: Schema.Array(ReviewDiffFileView),
-  /** A live observation only; it never changes this response's patch. */
+  /**
+   * A live observation only; it never changes this response's patch. Of any repository of the
+   * worktree: a review of several is out of date as soon as one of them moved.
+   */
   worktreeChangedSinceSnapshot: Schema.Boolean,
   /** Which capture (or live worktree) `worktreeChangedSinceSnapshot` was observed on. */
   observation: Schema.optionalKey(ObservationStamp),

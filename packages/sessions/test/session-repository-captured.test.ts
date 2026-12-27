@@ -122,6 +122,39 @@ describe("SessionRepositoryCapturedLayer", () => {
     );
   });
 
+  it("sends a workspace nothing for going back to where its change starts", async () => {
+    const id = newWorktreeId();
+    world.worktrees.set(id, worktreeRowFor(world, id, `mend/wt/${id}`));
+    const pack = await run(
+      Effect.gen(function* () {
+        const repo = yield* SessionRepository;
+        yield* repo.createWorktree(
+          repositoryOf(world.project),
+          { id, directory: id, branch: `mend/wt/${id}` },
+          { kind: "base", base: null },
+          null,
+        );
+        yield* repo.attachWorktree!(world.project.id, id);
+        const base = yield* repo.checkpoint({
+          projectId: world.project.id,
+          scope: id,
+          worktreeName: id,
+          index: 0,
+          parent: null,
+          flushed: false,
+        });
+        return yield* repo.packCheckpoint!({
+          projectId: world.project.id,
+          worktreeId: id,
+          captureId: base.captureId ?? null,
+          sha: base.sha,
+          have: Sha.make(world.baseSha),
+        });
+      }),
+    );
+    expect(pack).toBeNull();
+  });
+
   it("moves a worktree's conversations to the folder around its repositories when it takes a second", async () => {
     const first = newWorktreeId();
     const root = newWorktreeId();

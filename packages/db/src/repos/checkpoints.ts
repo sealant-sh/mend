@@ -14,18 +14,21 @@ import {
   type CheckpointTrigger,
   type CheckpointUnconfirmed,
 } from "@mend/domain/workbench";
-import { and, asc, count, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../client.ts";
 import { checkpointRestoreNotes, checkpointRestores, checkpoints } from "../schema/workbench.ts";
+import { isUniqueViolation } from "./unique-violation.ts";
 
 export interface NewCheckpoint {
   readonly worktreeId: WorktreeId;
   /** Provenance — the triggering conversation; null for worktree-level triggers. */
   readonly sessionId: SessionId | null;
   readonly ordinal: number;
+  /** Position across the worktree's repositories; omitted, `ordinal`: the worktree has one. */
+  readonly setOrdinal?: number;
   readonly ref: string;
   readonly sha: Sha;
   readonly sealantRunId: SealantRunId | null;
@@ -90,6 +93,13 @@ export class CheckpointsRepo extends Context.Service<
     readonly create: (
       checkpoint: NewCheckpoint,
     ) => Effect.Effect<Checkpoint, CheckpointOrdinalTakenError>;
+    /**
+     * One moment's checkpoints, one for each repository of a worktree, in the order given: all of
+     * them are stored or none is. A place already taken in any of them fails as `create` does.
+     */
+    readonly createAcross: (
+      checkpoints: ReadonlyArray<NewCheckpoint>,
+    ) => Effect.Effect<ReadonlyArray<Checkpoint>, CheckpointOrdinalTakenError>;
     readonly byId: (id: CheckpointId) => Effect.Effect<Checkpoint | null>;
     /** Internal capture provenance for this exact checkpoint/worktree; null when not retained. */
     readonly captureIdOf: (
@@ -176,25 +186,7 @@ export class CheckpointsRepo extends Context.Service<
       const create = Effect.fnUntraced(function* (checkpoint: NewCheckpoint) {
         const [created] = yield* db
           .insert(checkpoints)
-          .values({
-            id: CheckpointId.make(crypto.randomUUID()),
-            worktreeId: checkpoint.worktreeId,
-            sessionId: checkpoint.sessionId,
-            ordinal: checkpoint.ordinal,
-            // A set of one worktree: its chain is the set's.
-            setOrdinal: checkpoint.ordinal,
-            ref: checkpoint.ref,
-            sha: checkpoint.sha,
-            sealantRunId: checkpoint.sealantRunId,
-            seq: checkpoint.seq,
-            trigger: checkpoint.trigger,
-            captureId: checkpoint.captureId ?? null,
-            sourceKind: checkpoint.source?.kind ?? null,
-            sourceCaptureN: checkpoint.source?.captureN ?? null,
-            sourceObservedAt: checkpoint.source?.observedAt ?? null,
-            turnId: checkpoint.turnId ?? null,
-            unconfirmed: checkpoint.unconfirmed ?? null,
-          })
+          .values(valuesOf(checkpoint))
           .onConflictDoNothing({ target: [checkpoints.worktreeId, checkpoints.ordinal] })
           .returning()
           .pipe(Effect.orDie);
@@ -207,6 +199,47 @@ export class CheckpointsRepo extends Context.Service<
           ordinal: checkpoint.ordinal,
           existing,
         });
+      });
+
+      const createAcross = Effect.fnUntraced(function* (rows: ReadonlyArray<NewCheckpoint>) {
+        if (rows.length === 0) return [];
+        // One statement: a taken place in one repository stores nothing in the others.
+        const created = yield* db
+          .insert(checkpoints)
+          .values(rows.map(valuesOf))
+          .returning()
+          .pipe(
+            Effect.catch((error) =>
+              isUniqueViolation(error) ? Effect.succeed(null) : Effect.die(error),
+            ),
+          );
+        if (created === null) {
+          for (const { worktreeId, ordinal, setOrdinal } of rows) {
+            const [taken] = yield* db
+              .select()
+              .from(checkpoints)
+              .where(
+                and(
+                  eq(checkpoints.worktreeId, worktreeId),
+                  or(
+                    eq(checkpoints.ordinal, ordinal),
+                    eq(checkpoints.setOrdinal, setOrdinal ?? ordinal),
+                  ),
+                ),
+              )
+              .limit(1)
+              .pipe(Effect.orDie);
+            if (taken !== undefined)
+              return yield* new CheckpointOrdinalTakenError({
+                worktreeId,
+                ordinal,
+                existing: toCheckpoint(taken),
+              });
+          }
+          return yield* Effect.die(new Error("checkpoint conflict returned no row"));
+        }
+        const byWorktree = new Map(created.map((row) => [row.worktreeId, toCheckpoint(row)]));
+        return rows.flatMap(({ worktreeId }) => byWorktree.get(worktreeId) ?? []);
       });
 
       const listForWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
@@ -360,6 +393,7 @@ export class CheckpointsRepo extends Context.Service<
 
       return {
         create,
+        createAcross,
         byId,
         captureIdOf,
         byOrdinal,
@@ -377,6 +411,25 @@ export class CheckpointsRepo extends Context.Service<
   );
 }
 
+const valuesOf = (checkpoint: NewCheckpoint): typeof checkpoints.$inferInsert => ({
+  id: CheckpointId.make(crypto.randomUUID()),
+  worktreeId: checkpoint.worktreeId,
+  sessionId: checkpoint.sessionId,
+  ordinal: checkpoint.ordinal,
+  setOrdinal: checkpoint.setOrdinal ?? checkpoint.ordinal,
+  ref: checkpoint.ref,
+  sha: checkpoint.sha,
+  sealantRunId: checkpoint.sealantRunId,
+  seq: checkpoint.seq,
+  trigger: checkpoint.trigger,
+  captureId: checkpoint.captureId ?? null,
+  sourceKind: checkpoint.source?.kind ?? null,
+  sourceCaptureN: checkpoint.source?.captureN ?? null,
+  sourceObservedAt: checkpoint.source?.observedAt ?? null,
+  turnId: checkpoint.turnId ?? null,
+  unconfirmed: checkpoint.unconfirmed ?? null,
+});
+
 const toRestore = (row: typeof checkpointRestores.$inferSelect): CheckpointRestore =>
   new CheckpointRestore({
     id: row.id,
@@ -390,7 +443,7 @@ const toRestore = (row: typeof checkpointRestores.$inferSelect): CheckpointResto
   });
 
 const toCheckpoint = ({
-  setOrdinal: _setOrdinal,
+  setOrdinal,
   sourceKind,
   sourceCaptureN,
   sourceObservedAt,
@@ -400,6 +453,7 @@ const toCheckpoint = ({
 }: typeof checkpoints.$inferSelect): Checkpoint =>
   new Checkpoint({
     ...row,
+    ...(setOrdinal === row.ordinal ? {} : { setOrdinal }),
     ...(turnId === null ? {} : { turnId }),
     ...(unconfirmed === null ? {} : { unconfirmed }),
     ...(sourceKind === null || sourceObservedAt === null

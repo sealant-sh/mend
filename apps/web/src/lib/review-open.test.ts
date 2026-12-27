@@ -23,37 +23,44 @@ beforeEach(() => sessionStorage.clear());
 
 describe("which slice the Change tab opens", () => {
   it("opens the change as it is now when the worktree moved past the pinned slice", () => {
-    expect(opensCurrentChange(moved, "change-1", "slice-old", [])).toBe(true);
+    expect(opensCurrentChange(moved, "change-1", ["slice-old"], [])).toBe(true);
   });
 
   it("keeps a pinned slice that still matches the worktree", () => {
     expect(
-      opensCurrentChange({ worktreeChangedSinceSnapshot: false }, "change-1", "slice-old", []),
+      opensCurrentChange({ worktreeChangedSinceSnapshot: false }, "change-1", ["slice-old"], []),
     ).toBe(false);
   });
 
   it("keeps a moved-past slice that holds unsent words, so they are not left behind", () => {
     writeDraft(reviewDraftKey(scope, "src/a.ts:12"), "rename this");
-    expect(opensCurrentChange(moved, "change-1", "slice-old", [])).toBe(false);
-    expect(opensCurrentChange(moved, "change-1", "slice-new", [])).toBe(true);
+    expect(opensCurrentChange(moved, "change-1", ["slice-old"], [])).toBe(false);
+    expect(opensCurrentChange(moved, "change-1", ["slice-new"], [])).toBe(true);
   });
 
   it("keeps a moved-past slice with comments saved there and not yet sent", () => {
-    expect(opensCurrentChange(moved, "change-1", "slice-old", [comment("slice-old")])).toBe(false);
+    expect(opensCurrentChange(moved, "change-1", ["slice-old"], [comment("slice-old")])).toBe(
+      false,
+    );
   });
 
   it("moves on from comments already sent, or saved on another slice", () => {
     expect(
-      opensCurrentChange(moved, "change-1", "slice-old", [
-        comment("slice-old", "open", "session-1"),
-        comment("slice-old", "addressed"),
-        comment("slice-other"),
-      ]),
+      opensCurrentChange(
+        moved,
+        "change-1",
+        ["slice-old"],
+        [
+          comment("slice-old", "open", "session-1"),
+          comment("slice-old", "addressed"),
+          comment("slice-other"),
+        ],
+      ),
     ).toBe(true);
   });
 
   it("keeps the pinned slice when its comments could not be read", () => {
-    expect(opensCurrentChange(moved, "change-1", "slice-old", null)).toBe(false);
+    expect(opensCurrentChange(moved, "change-1", ["slice-old"], null)).toBe(false);
   });
 });
 

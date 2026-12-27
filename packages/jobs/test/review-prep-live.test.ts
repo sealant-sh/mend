@@ -11,6 +11,7 @@ import {
   SettingsRepo,
   WorktreeChangesRepo,
 } from "@mend/db";
+import { oneChange } from "@mend/db/testing";
 import { defaultWorkspaceImage } from "@mend/domain";
 import {
   ChangeId,
@@ -213,6 +214,7 @@ const makeWorld = (events: BusSignals, options: Options) => {
     }),
     Layer.mock(WorktreeChangesRepo, {
       byWorktree: (id) => Effect.succeed(options.missingChange || id !== WORKTREE ? null : change),
+      acrossWorktree: () => Effect.succeed(oneChange(change)),
     }),
     Layer.mock(ProjectsRepo, {
       byId: (id) =>

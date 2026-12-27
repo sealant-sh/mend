@@ -99,6 +99,7 @@ export function DiffFile({
           ) : null}
         </span>
         <span className="ml-auto flex min-w-0 items-center gap-2.5 text-meta text-muted-foreground">
+          {file.repository === null ? null : <span className="shrink-0">{file.repository}</span>}
           {said === null ? null : (
             <span className={cn("truncate", compact && "max-sm:hidden")}>{said}</span>
           )}

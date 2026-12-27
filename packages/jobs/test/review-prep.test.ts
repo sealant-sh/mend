@@ -16,6 +16,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   diffDigest,
+  diffDigestAcross,
   readFailureAnnotations,
   reviewPassesFor,
   reviewReading,
@@ -234,6 +235,20 @@ describe("review prep: a turn read only after it ended", () => {
   it("records a session never read silently when it was last live before the worker began", () => {
     expect(settledBefore(undefined, since, since)).toBeUndefined();
     expect(settledBefore(undefined, 0, since)).toBeUndefined();
+  });
+});
+
+describe("diffDigestAcross", () => {
+  const api = { name: "api", diff: "diff --git a/x b/x\n+one" };
+
+  it("keeps one repository's own digest, so nothing prepared before is prepared again", () => {
+    expect(diffDigestAcross([{ name: null, diff: api.diff }])).toBe(diffDigest(api.diff));
+  });
+
+  it("moves when any repository's diff does, and not for one that changed nothing", () => {
+    const digest = diffDigestAcross([api, { name: "web", diff: "" }]);
+    expect(digest).toBe(diffDigestAcross([api]));
+    expect(digest).not.toBe(diffDigestAcross([api, { name: "web", diff: api.diff }]));
   });
 });
 

@@ -1,5 +1,13 @@
+import { workspaceCheckoutPath } from "./workspace-repo.ts";
+
 /** What one review comment contributes to a follow-up's instruction. */
 export interface FollowUpPoint {
+  /**
+   * The repository of the worktree the comment is on; null or absent when the worktree is one
+   * repository, which is the agent's working directory itself.
+   */
+  readonly repository?: string | null | undefined;
+  /** The file's path in its repository. */
   readonly file: string | null;
   readonly line: number | null;
   readonly endLine: number | null;
@@ -7,12 +15,19 @@ export interface FollowUpPoint {
   readonly suggestion: string | null;
 }
 
-const anchorOf = ({ file, line, endLine }: FollowUpPoint): string =>
-  file === null
-    ? "the change as a whole"
-    : line === null
-      ? file
-      : `${file}:${endLine === null || endLine === line ? `${line}` : `${line}-${endLine}`}`;
+/** A file as the agent finds it: its bare path, or its whole path beside other repositories. */
+const pathOf = (repository: string | null, file: string): string =>
+  repository === null ? file : `${workspaceCheckoutPath(repository)}/${file}`;
+
+const anchorOf = ({ repository = null, file, line, endLine }: FollowUpPoint): string => {
+  if (file === null)
+    return repository === null
+      ? "the change as a whole"
+      : `the change in ${workspaceCheckoutPath(repository)} as a whole`;
+  const path = pathOf(repository, file);
+  if (line === null) return path;
+  return `${path}:${endLine === null || endLine === line ? `${line}` : `${line}-${endLine}`}`;
+};
 
 /**
  * The message the agent receives: the comments in order, each with where it sits, and how to treat

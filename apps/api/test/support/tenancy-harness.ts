@@ -264,6 +264,8 @@ export const AUTHORIZATION_READS: ReadonlySet<string> = new Set([
   "worktrees.checkoutsOf",
   "worktrees.byId",
   "changes.byId",
+  // Which change a worktree of several repositories answers by, and an embed grant's reach.
+  "changes.acrossWorktree",
   // A landing's change decides who may see it, so a refresh reads the landing first.
   "landings.byId",
   "processes.byId",
@@ -342,6 +344,7 @@ export interface TenancyWorld {
   /** Flip a project's visibility, as an owner's `PUT /projects/:id/visibility` would. */
   readonly setVisibility: (project: HarnessProject, visibility: ProjectVisibility) => void;
   readonly addWorktree: (worktree: Worktree) => void;
+  readonly addChange: (change: Change) => void;
   /** A session written into the world, or one a test changed: as a create or an update lands. */
   readonly addSession: (session: Session) => void;
   readonly addProject: (project: Project) => void;
@@ -1270,6 +1273,25 @@ export const createTenancyWorld = async (
           Effect.succeed(
             [...changes.values()].find((change) => change.worktreeId === worktreeId) ?? null,
           ),
+        acrossWorktree: (worktreeId) =>
+          checkouts.checkoutsOf(worktreeId).pipe(
+            Effect.orDie,
+            Effect.map(({ rootId, checkouts: placed }) =>
+              placed.flatMap(({ worktree, repository }) => {
+                const change = [...changes.values()].find((row) => row.worktreeId === worktree.id);
+                return change === undefined
+                  ? []
+                  : [
+                      {
+                        change,
+                        repositoryId: repository.id,
+                        name: rootId === null ? null : repository.name,
+                        baseRef: worktree.baseRef,
+                      },
+                    ];
+              }),
+            ),
+          ),
         // Each session's change facts; the world records no comments, follow-ups or landings.
         annotationsForProjects: (projectIds) =>
           Effect.sync(() =>
@@ -1600,6 +1622,9 @@ export const createTenancyWorld = async (
     },
     addWorktree: (worktree) => {
       worktrees.set(worktree.id, worktree);
+    },
+    addChange: (change) => {
+      changes.set(change.id, change);
     },
     addSession: (session) => {
       sessions.set(session.id, session);

@@ -12,16 +12,12 @@ import { ChevronDownIcon } from "lucide-react";
 import { useState } from "react";
 
 import { SheetHandle } from "#/components/sheet-item";
-import {
-  addedWords,
-  type ChangeFile,
-  filterGroups,
-  type FileGroup,
-  removedWords,
-} from "#/lib/change-files";
+import { addedWords, type ChangeFile, type FileGroup, removedWords } from "#/lib/change-files";
 import { usePhone } from "#/lib/phone";
+import type { RepositoryFiles } from "#/lib/review-across";
 
-import { ChangeFileTree, FILTER_FROM, FileFilter } from "./change-file-tree.tsx";
+import { FILTER_FROM, FileFilter } from "./change-file-tree.tsx";
+import { ReviewFileList } from "./review-file-list.tsx";
 
 /**
  * The narrow Change view's file picker (a tile beside a conversation, or a phone): the file the
@@ -30,6 +26,7 @@ import { ChangeFileTree, FILTER_FROM, FileFilter } from "./change-file-tree.tsx"
  */
 export function FilePicker({
   groups,
+  repositories,
   files,
   current,
   viewedCount,
@@ -38,6 +35,7 @@ export function FilePicker({
   onSelect,
 }: {
   readonly groups: ReadonlyArray<FileGroup>;
+  readonly repositories: ReadonlyArray<RepositoryFiles> | null;
   readonly files: ReadonlyArray<ChangeFile>;
   readonly current: ChangeFile;
   readonly viewedCount: number;
@@ -48,7 +46,6 @@ export function FilePicker({
   const phone = usePhone();
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState("");
-  const shown = filterGroups(groups, filter);
   const place = files.indexOf(current) + 1;
   const pick = (path: string) => {
     setOpen(false);
@@ -64,7 +61,7 @@ export function FilePicker({
     >
       <span className="truncate font-mono text-control font-medium">{current.name}</span>
       <span className="shrink-0 text-meta text-muted-foreground">
-        · {place} of {files.length}
+        {current.repository === null ? "" : `· ${current.repository} `}· {place} of {files.length}
       </span>
       <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
     </button>
@@ -76,8 +73,10 @@ export function FilePicker({
           <FileFilter value={filter} onChange={setFilter} size={phone ? "touch" : "default"} />
         </div>
       ) : null}
-      <ChangeFileTree
-        groups={shown}
+      <ReviewFileList
+        groups={groups}
+        repositories={repositories}
+        filter={filter}
         selected={current.path}
         viewed={isViewed}
         onSelect={pick}

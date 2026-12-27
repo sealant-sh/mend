@@ -6356,4 +6356,14 @@ export const migrations = {
     }
   }),
   "0261_worktree_set_roots": worktreeSetRootsMigration,
+  /**
+   * A checkpoint is taken in every repository of a worktree at once (docs/adr/0032, phase 4), so
+   * one repository has at most one at each moment. `set_ordinal` itself, and every earlier row's,
+   * came with 0259: until now a checkpoint was one repository's, and its own ordinal was the set's.
+   */
+  "0262_checkpoint_set_ordinals": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE UNIQUE INDEX checkpoints_worktree_set_ordinal_idx
+      ON checkpoints (worktree_id, set_ordinal)`;
+  }),
 };

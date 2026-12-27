@@ -8,7 +8,7 @@ import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { InferenceError, InferenceProvider, InferenceToolError } from "./provider.ts";
-import { makeSessionChangePass } from "./session-tools.ts";
+import { ACROSS_REPOSITORIES, makeSessionChangePass } from "./session-tools.ts";
 import { makeTool } from "./toolset.ts";
 
 /** The `read-change` job's payload — on-demand from the review page (§7.3). */
@@ -57,6 +57,8 @@ Sequences are decimal strings.`;
 const Disposition = Schema.Literals(["direct-evidence", "not-executed", "unrelated-change"]);
 
 const DraftFindingInput = Schema.Struct({
+  /** Asked for in a worktree of several repositories only. */
+  repository: Schema.optional(Schema.NullOr(Schema.String)),
   /** Null file = change-level finding. */
   file: Schema.NullOr(Schema.String),
   line: Schema.optional(Schema.NullOr(Schema.Int)),
@@ -118,7 +120,7 @@ export class ChangeReader extends Context.Service<
         const session = yield* sessions
           .byId(change.sessionId)
           .pipe(Effect.mapError(() => failed(`no session ${change.sessionId}`)));
-        const project = yield* projects
+        yield* projects
           .byId(change.projectId)
           .pipe(Effect.mapError(() => failed(`no project ${change.projectId}`)));
         if (session.sealantRunId === null) {
@@ -127,15 +129,19 @@ export class ChangeReader extends Context.Service<
           );
         }
         const sealantRunId = session.sealantRunId;
+        // Every repository of the worktree in one pass: the findings worth most are between them.
+        const across = yield* changes.acrossWorktree(change.worktreeId);
 
         const pass = yield* makeSessionChangePass({
-          projectId: project.id,
-          worktreeId: change.worktreeId,
-          change,
+          changes: across,
           sealantRunId,
         }).pipe(Effect.provide(toolContext));
 
-        const existing = yield* comments.listForChange(job.changeId);
+        const existing = (yield* Effect.forEach(across, ({ change: each, name }) =>
+          comments
+            .listForChange(each.id)
+            .pipe(Effect.map((rows) => rows.map((comment) => ({ comment, name })))),
+        )).flat();
 
         let findingsWritten = 0;
         const draftFindingTool = makeTool({
@@ -145,6 +151,15 @@ export class ChangeReader extends Context.Service<
           inputSchema: {
             type: "object",
             properties: {
+              ...(pass.across
+                ? {
+                    repository: {
+                      type: "string",
+                      enum: pass.repositories,
+                      description: "the repository the finding is about",
+                    },
+                  }
+                : {}),
               file: {
                 type: ["string", "null"],
                 description: "a changed file's path, or null for a change-level finding",
@@ -169,7 +184,13 @@ export class ChangeReader extends Context.Service<
                 },
               },
             },
-            required: ["file", "body", "disposition", "evidence"],
+            required: [
+              ...(pass.across ? ["repository"] : []),
+              "file",
+              "body",
+              "disposition",
+              "evidence",
+            ],
             additionalProperties: false,
           },
           input: DraftFindingInput,
@@ -199,15 +220,16 @@ export class ChangeReader extends Context.Service<
               if (overlong.length > 0) {
                 return yield* reject("excerpts cap at 200 chars — quote the relevant fragment");
               }
-              if (input.file !== null && !pass.changedPaths.has(input.file)) {
+              const anchor = pass.anchor(input.repository, input.file);
+              if ("refused" in anchor) {
                 return yield* reject(
-                  `"${input.file}" is not in this change — anchor to a changed file from read_change, or use null for change-level`,
+                  `${anchor.refused} — anchor to a changed file from read_change, or use null for change-level`,
                 );
               }
               const created = yield* comments
                 .create({
-                  changeId: job.changeId,
-                  file: input.file,
+                  changeId: anchor.change.id,
+                  file: anchor.file,
                   line: input.file === null ? null : (input.line ?? null),
                   endLine: input.file === null ? null : (input.endLine ?? null),
                   authorKind: "mend",
@@ -235,14 +257,14 @@ export class ChangeReader extends Context.Service<
             ? "none"
             : existing
                 .map(
-                  (comment) =>
-                    `- ${comment.authorKind} · ${comment.state} · ${comment.file ?? "change-level"}${comment.line === null ? "" : `:${comment.line}`} · ${comment.body.slice(0, 120)}`,
+                  ({ comment, name }) =>
+                    `- ${name === null ? "" : `${name} · `}${comment.authorKind} · ${comment.state} · ${comment.file ?? "change-level"}${comment.line === null ? "" : `:${comment.line}`} · ${comment.body.slice(0, 120)}`,
                 )
                 .join("\n");
 
         yield* provider.respond({
           context: "change-reading",
-          system: SYSTEM,
+          system: pass.across ? `${SYSTEM}${ACROSS_REPOSITORIES}` : SYSTEM,
           prompt:
             `Read the change for session ${session.id} (${session.harness}, branch ${change.branch}). ` +
             `The session settled "${session.status}"${session.summary === null ? "" : ` — its own summary: ${session.summary.slice(0, 300)}`}.\n\n` +

@@ -1,10 +1,10 @@
-import type { ProjectId, WorktreeId } from "@mend/domain";
+import type { RepositoryChange } from "@mend/db";
 import type { Change } from "@mend/domain/workbench";
 import { type SealantPlatformServices, SealantRuns } from "@mend/sealant";
 import { WorktreeReads } from "@mend/sessions";
 import { Effect, Schema, Stream } from "effect";
 
-import { InferenceToolError, type InferenceTool } from "./provider.ts";
+import { InferenceToolError, type InferenceTool, type ToolInputSchema } from "./provider.ts";
 import { parseRecordingEvent } from "./recording-events.ts";
 import { RecordingEvent } from "./tools.ts";
 import { makeTool } from "./toolset.ts";
@@ -63,6 +63,27 @@ const ChangeReadResult = Schema.Struct({
   truncated: Schema.Boolean,
 });
 
+/** `read_change` in a worktree of several repositories: each one's own change, unchanged ones too. */
+const RepositoriesReadResult = Schema.Struct({
+  repositories: Schema.Array(
+    Schema.Struct({ repository: Schema.String, ...ChangeReadResult.fields }),
+  ),
+});
+
+/** Where a finding goes: one repository's change, and a path in it. */
+export interface PassAnchor {
+  readonly change: Change;
+  /** Null when the worktree is one repository. */
+  readonly repository: string | null;
+  /** The path in its repository; null for the change as a whole. */
+  readonly file: string | null;
+}
+
+/** Added to a pass's instructions when the worktree has several repositories. */
+export const ACROSS_REPOSITORIES = `
+
+This worktree holds several repositories, side by side, each with its own branch and change. read_change returns every one of them, the unchanged ones included. File paths are relative to their repository: name the repository in \`repository\` and give the path without it. Read the repositories together. What one of them now does and another does not follow is worth more than anything visible in one repository alone: an API whose response changed and a client that still reads the old one, a shared type changed in one place only, a call to something the other repository no longer has. A repository with no changes can be where the gap is; put such a finding on that repository, with no file.`;
+
 export interface SessionChangePass {
   readonly readChangeTool: InferenceTool;
   readonly readRecordingTool: InferenceTool;
@@ -70,14 +91,24 @@ export interface SessionChangePass {
   readonly readTerminalTool: InferenceTool;
   /** Sequences the model actually read in this pass — the noise filter's memory. */
   readonly seenSequences: ReadonlySet<string>;
-  /** Paths read_change reported as changed — the only valid file anchors. */
-  readonly changedPaths: ReadonlySet<string>;
+  /** Whether the worktree has several repositories, so an anchor names one. */
+  readonly across: boolean;
+  /** The repositories' names, in order; empty when the worktree is one repository. */
+  readonly repositories: ReadonlyArray<string>;
+  /**
+   * The change `repository` and `file` name, or the words refusing them. Only paths read_change
+   * reported as changed are valid file anchors.
+   */
+  readonly anchor: (
+    repository: string | null | undefined,
+    file: string | null,
+  ) => PassAnchor | { readonly refused: string };
 }
 
 /**
  * The session-scoped read tools every "Mend reads the change" pass shares
  * (finding drafts, the tour): no ids cross the tool boundary — the pass is
- * closed over ONE session's worktree and record, so the model cannot wander.
+ * closed over ONE session's worktree, every repository of it, and record, so the model cannot wander.
  * The pass object also carries what was actually read, which is what lets
  * writers enforce evidence discipline instead of requesting it politely.
  *
@@ -86,59 +117,102 @@ export interface SessionChangePass {
  * comment-router pattern.
  */
 export const makeSessionChangePass = (deps: {
-  readonly projectId: ProjectId;
-  readonly worktreeId: WorktreeId;
-  readonly change: Change;
+  /** The worktree's changes, one for each repository (`WorktreeChangesRepo.acrossWorktree`). */
+  readonly changes: ReadonlyArray<RepositoryChange>;
   readonly sealantRunId: string;
 }): Effect.Effect<SessionChangePass, never, WorktreeReads | SealantPlatformServices> =>
   Effect.gen(function* () {
     const reads = yield* WorktreeReads;
     const sealantRuns = yield* SealantRuns;
     const seenSequences = new Set<string>();
-    const changedPaths = new Set<string>();
+    const changedPaths = new Map(deps.changes.map(({ change }) => [change.id, new Set<string>()]));
+    const across = deps.changes.some(({ name }) => name !== null);
 
-    const readChangeTool = makeTool({
-      name: "read_change",
-      description:
-        "The session's change: unified diff of its worktree against the base, with per-file +/- counts. Takes no input.",
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
-      input: ReadChangeInput,
-      run: () =>
-        Effect.gen(function* () {
-          // Through the identity-keyed reads: the live worktree beside Mend, or the chain
-          // head's worktree tree on a runner in capture mode (ADR-0002) — never a stale copy.
-          const diff = (yield* reads.diffWorktree(
-            deps.projectId,
-            deps.worktreeId,
-            deps.change.baseSha,
-          )).value;
-          const files = (yield* reads.changedFiles(
-            deps.projectId,
-            deps.worktreeId,
-            deps.change.baseSha,
-          )).value;
-          for (const file of files) changedPaths.add(file.path);
-          const truncated = diff.length > MAX_DIFF_CHARS;
-          return {
-            branch: deps.change.branch,
-            baseSha: deps.change.baseSha,
-            files,
-            diff: truncated
-              ? `${diff.slice(0, MAX_DIFF_CHARS)}\n… (diff truncated — ${diff.length} chars total; rely on the per-file counts for scope)`
-              : diff,
-            truncated,
-          };
-        }).pipe(
-          Effect.mapError(
-            (error) =>
-              new InferenceToolError({
-                tool: "read_change",
-                message: `reading the change failed: ${String(error)}`,
-              }),
-          ),
-        ),
-      encode: (value) => Schema.encodeEffect(ChangeReadResult)(value).pipe(Effect.orDie),
+    /** One repository's change, its diff cut at `budget` characters. */
+    const readOne = Effect.fnUntraced(function* (change: Change, budget: number) {
+      // Through the identity-keyed reads: the live worktree beside Mend, or the chain
+      // head's worktree tree on a runner in capture mode (ADR-0002) — never a stale copy.
+      const diff = (yield* reads.diffWorktree(change.projectId, change.worktreeId, change.baseSha))
+        .value;
+      const files = (yield* reads.changedFiles(change.projectId, change.worktreeId, change.baseSha))
+        .value;
+      for (const file of files) changedPaths.get(change.id)?.add(file.path);
+      const truncated = diff.length > budget;
+      return {
+        branch: change.branch,
+        baseSha: change.baseSha,
+        files,
+        diff: truncated
+          ? `${diff.slice(0, budget)}\n… (diff truncated — ${diff.length} chars total; rely on the per-file counts for scope)`
+          : diff,
+        truncated,
+      };
     });
+    const readFailed = Effect.mapError(
+      (error: unknown) =>
+        new InferenceToolError({
+          tool: "read_change",
+          message: `reading the change failed: ${String(error)}`,
+        }),
+    );
+    const readChangeInput: ToolInputSchema = {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    };
+
+    const [only] = deps.changes;
+    const readChangeTool =
+      across || only === undefined
+        ? makeTool({
+            name: "read_change",
+            description:
+              "The session's change in every repository of its worktree: for each, the unified diff against its base with per-file +/- counts. Takes no input.",
+            inputSchema: readChangeInput,
+            input: ReadChangeInput,
+            run: () =>
+              Effect.gen(function* () {
+                // What the small diffs leave of the budget goes to the ones after them.
+                let left = MAX_DIFF_CHARS;
+                const repositories: Array<
+                  (typeof RepositoriesReadResult.Type)["repositories"][number]
+                > = [];
+                for (const [index, { change, name }] of deps.changes.entries()) {
+                  const read = yield* readOne(
+                    change,
+                    Math.floor(left / (deps.changes.length - index)),
+                  );
+                  left -= Math.min(left, read.diff.length);
+                  repositories.push({ repository: name ?? "", ...read });
+                }
+                return { repositories };
+              }).pipe(readFailed),
+            encode: (value) =>
+              Schema.encodeEffect(RepositoriesReadResult)(value).pipe(Effect.orDie),
+          })
+        : makeTool({
+            name: "read_change",
+            description:
+              "The session's change: unified diff of its worktree against the base, with per-file +/- counts. Takes no input.",
+            inputSchema: readChangeInput,
+            input: ReadChangeInput,
+            run: () => readOne(only.change, MAX_DIFF_CHARS).pipe(readFailed),
+            encode: (value) => Schema.encodeEffect(ChangeReadResult)(value).pipe(Effect.orDie),
+          });
+
+    const repositories = deps.changes.flatMap(({ name }) => (name === null ? [] : [name]));
+    const anchor: SessionChangePass["anchor"] = (repository, file) => {
+      const found = across ? deps.changes.find(({ name }) => name === repository) : only;
+      if (found === undefined)
+        return {
+          refused: `"${repository ?? ""}" is not a repository of this worktree — name one of: ${repositories.join(", ")}`,
+        };
+      if (file !== null && changedPaths.get(found.change.id)?.has(file) !== true)
+        return {
+          refused: `"${file}" is not in this change${found.name === null ? "" : ` in ${found.name}`}`,
+        };
+      return { change: found.change, repository: found.name, file };
+    };
 
     const readRecordingTool = makeTool({
       name: "read_recording",
@@ -245,5 +319,13 @@ export const makeSessionChangePass = (deps: {
       encode: (value) => Schema.encodeEffect(TerminalReadResult)(value).pipe(Effect.orDie),
     });
 
-    return { readChangeTool, readRecordingTool, readTerminalTool, seenSequences, changedPaths };
+    return {
+      readChangeTool,
+      readRecordingTool,
+      readTerminalTool,
+      seenSequences,
+      across,
+      repositories,
+      anchor,
+    };
   });

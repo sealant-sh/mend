@@ -10,6 +10,7 @@ import {
   MendApi,
   CurrentUser,
   ReviewDiffView,
+  ReviewRepository,
   ChangeDiff,
   ChangedFileView,
   ChangeStats,
@@ -37,6 +38,8 @@ import {
   type ReviewComment,
   ReviewCommentAnchor,
   reviewTargetFile,
+  checkpointAt,
+  setOrdinalOf,
 } from "@mend/domain/workbench";
 import { JobRunner, queueReviewPass } from "@mend/jobs";
 import { WorktreeReads, ChangeActions, CaptureRuntime, type ReadStamp } from "@mend/sessions";
@@ -53,6 +56,12 @@ import {
   narrowTour,
 } from "../../embed-narrow.ts";
 import { CurrentEmbed } from "../../embed-scope.ts";
+import {
+  leadChange,
+  reviewAcross,
+  reviewedRepositories,
+  worktreeStandsAt,
+} from "../review-across.ts";
 import { parseReviewDiff, digestReviewPatch } from "../review-diff.ts";
 import { reviewThreads } from "../review-threads.ts";
 import { observationOf, readFailure } from "./shared.ts";
@@ -138,6 +147,8 @@ const openReviewResult = Effect.fn("SessionChanges.openReviewResult")(function* 
   slice: ReviewSlice,
   reused: boolean,
   lastReview: LastReviewed | null,
+  /** Where the review was opened, and under which key: its other repositories open there too. */
+  opened: { readonly worktreeId: WorktreeId; readonly key: string },
 ) {
   const checkpoints = yield* CheckpointsRepo;
   const checkpointA = yield* checkpoints.byId(slice.checkpointAId);
@@ -153,10 +164,18 @@ const openReviewResult = Effect.fn("SessionChanges.openReviewResult")(function* 
         : "custom";
   // An embed grant sees no other session's id or run on the worktree's chain (docs/adr/0031).
   const embed = yield* CurrentEmbed;
+  const narrowed = (checkpoint: Checkpoint) =>
+    embed === null ? checkpoint : narrowCheckpoint(checkpoint, embed);
+  const repositories = yield* reviewAcross(yield* reviewedRepositories(opened.worktreeId), {
+    key: opened.key,
+    slice,
+    checkpointA,
+    checkpointB,
+  }).pipe(Effect.mapError(readFailure));
   return new OpenReviewResult({
     slice,
-    checkpointA: embed === null ? checkpointA : narrowCheckpoint(checkpointA, embed),
-    checkpointB: embed === null ? checkpointB : narrowCheckpoint(checkpointB, embed),
+    checkpointA: narrowed(checkpointA),
+    checkpointB: narrowed(checkpointB),
     reused,
     range: { kind },
     lastReview:
@@ -164,9 +183,21 @@ const openReviewResult = Effect.fn("SessionChanges.openReviewResult")(function* 
         ? null
         : new LastReview({
             checkpointId: lastReview.checkpoint.id,
-            ordinal: lastReview.checkpoint.ordinal,
+            ordinal: setOrdinalOf(lastReview.checkpoint),
             at: lastReview.at,
           }),
+    ...(repositories === null
+      ? {}
+      : {
+          repositories: repositories.map(
+            (repository) =>
+              new ReviewRepository({
+                ...repository,
+                checkpointA: narrowed(repository.checkpointA),
+                checkpointB: narrowed(repository.checkpointB),
+              }),
+          ),
+        }),
   });
 });
 
@@ -273,6 +304,7 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
           .byId(params.id)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         const lastReview = yield* lastReviewOf(params.id, changeRow.worktreeId, caller.user.id);
+        const opening = { worktreeId: changeRow.worktreeId, key };
         // Under the change's lock: a slice this key already opened, or one that still spans the
         // worktree as it stands, answers at once. Otherwise the lock is let go before the
         // checkpoint: the engine's checkpoint flushes the executor and publishes its answer, and
@@ -288,7 +320,9 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
               .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
             const existing = yield* slices.byIdempotencyKey(params.id, key);
             if (existing !== null) {
-              return { opened: yield* openReviewResult(existing, true, lastReview) } as const;
+              return {
+                opened: yield* openReviewResult(existing, true, lastReview, opening),
+              } as const;
             }
 
             const worktrees = yield* WorktreesRepo;
@@ -301,6 +335,7 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
             // The whole change starts at ordinal 0 — the worktree's base state — so the review
             // spans every conversation's work, not one session's slice of it.
             const chain = yield* checkpoints.listForWorktree(worktreeRow.id);
+            const repositories = yield* reviewedRepositories(worktreeRow.id);
             const base = chain.find((checkpoint) => checkpoint.ordinal === 0);
             if (base === undefined) {
               return yield* new StoreFailure({
@@ -342,22 +377,28 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
               if (checkpointB === undefined) return yield* refuseRange("unknown-checkpoint");
               if (checkpointB.ordinal < checkpointA.ordinal) return yield* refuseRange("reversed");
               const ranged = yield* sliceTo(checkpointB, null);
-              return { opened: yield* openReviewResult(ranged, true, lastReview) } as const;
+              return {
+                opened: yield* openReviewResult(ranged, true, lastReview, opening),
+              } as const;
             }
 
             const latest = yield* slices.latestForChange(params.id);
             if (latest !== null) {
               const latestB = yield* checkpoints.byId(latest.checkpointBId);
               if (latestB !== null && latestB.ordinal >= checkpointA.ordinal) {
-                const worktreeMatches = (yield* reads
-                  .worktreeMatchesCommit(project.id, worktreeRow.id, latestB.sha)
-                  .pipe(Effect.mapError(readFailure))).value;
+                const worktreeMatches = yield* worktreeStandsAt(
+                  project.id,
+                  repositories,
+                  latestB,
+                ).pipe(Effect.mapError(readFailure));
                 if (worktreeMatches) {
                   const reused = yield* sliceTo(
                     latestB,
                     latest.checkpointAId === checkpointA.id ? latest.diffDigest : null,
                   );
-                  return { opened: yield* openReviewResult(reused, true, lastReview) } as const;
+                  return {
+                    opened: yield* openReviewResult(reused, true, lastReview, opening),
+                  } as const;
                 }
               }
             }
@@ -369,12 +410,16 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
               orphanedCheckpoint !== undefined &&
               orphanedCheckpoint.ordinal >= checkpointA.ordinal
             ) {
-              const worktreeMatches = (yield* reads
-                .worktreeMatchesCommit(project.id, worktreeRow.id, orphanedCheckpoint.sha)
-                .pipe(Effect.mapError(readFailure))).value;
+              const worktreeMatches = yield* worktreeStandsAt(
+                project.id,
+                repositories,
+                orphanedCheckpoint,
+              ).pipe(Effect.mapError(readFailure));
               if (worktreeMatches) {
                 const recovered = yield* sliceTo(orphanedCheckpoint, null);
-                return { opened: yield* openReviewResult(recovered, true, lastReview) } as const;
+                return {
+                  opened: yield* openReviewResult(recovered, true, lastReview, opening),
+                } as const;
               }
             }
 
@@ -401,13 +446,20 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
         const { projectId, worktreeId, checkpointA, viaSessionId } = prepared;
         // A checkpoint taken here and never sliced (the request gave up, or lost the race below)
         // is the orphan a later open recovers.
-        const checkpointB = yield* changeActions.checkpointNow(viaSessionId, "review-open").pipe(
+        const taken = yield* changeActions.checkpointNow(viaSessionId, "review-open").pipe(
           Effect.catchTags({
             SessionNotFoundError: () => Effect.fail(new NotFound({ id: viaSessionId })),
             ProjectNotFoundError: () => Effect.fail(new NotFound({ id: projectId })),
             GitError: (error) => Effect.fail(toFailure(error)),
           }),
         );
+        // The engine answers its session's own checkout's: this change's, taken with it, is the one
+        // of the same moment.
+        const checkpointB =
+          taken.worktreeId === worktreeId
+            ? taken
+            : (checkpointAt(yield* checkpoints.listForWorktree(worktreeId), setOrdinalOf(taken)) ??
+              taken);
         const patch = (yield* reads
           .diffRange(projectId, worktreeId, checkpointA.sha, checkpointB.sha)
           .pipe(Effect.mapError(readFailure))).value;
@@ -416,7 +468,8 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
           Effect.gen(function* () {
             // Another open with this key answered while the checkpoint was taken: its slice.
             const existing = yield* slices.byIdempotencyKey(params.id, key);
-            if (existing !== null) return yield* openReviewResult(existing, true, lastReview);
+            if (existing !== null)
+              return yield* openReviewResult(existing, true, lastReview, opening);
             const slice = yield* slices.create({
               changeId: params.id,
               checkpointAId: checkpointA.id,
@@ -424,7 +477,7 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
               diffDigest: DiffDigest.make(digestReviewPatch(patch)),
               idempotencyKey: key,
             });
-            return yield* openReviewResult(slice, false, lastReview);
+            return yield* openReviewResult(slice, false, lastReview, opening);
           }),
         );
       }).pipe(
@@ -505,6 +558,14 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
         const worktreeMatches = yield* reads
           .worktreeMatchesCommit(project.id, worktreeRow.id, context.checkpointB.sha)
           .pipe(Effect.mapError(readFailure));
+        const others = (yield* reviewedRepositories(worktreeRow.id)).filter(
+          (each) => each.change.id !== params.id,
+        );
+        const stands =
+          worktreeMatches.value &&
+          (yield* worktreeStandsAt(project.id, others, context.checkpointB).pipe(
+            Effect.mapError(readFailure),
+          ));
         // A range that starts after the base: the whole change's files it doesn't touch.
         const unchangedInRange =
           context.checkpointA.ordinal === 0
@@ -534,7 +595,7 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
           patch,
           files,
           anchorFiles,
-          worktreeChangedSinceSnapshot: !worktreeMatches.value,
+          worktreeChangedSinceSnapshot: !stands,
           observation: observationOf(worktreeMatches.stamp),
           outsideGit: yield* outsideGitOf(reads, project.id, worktreeRow.id),
           ...(unchangedInRange === undefined ? {} : { unchangedInRange }),
@@ -689,11 +750,15 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).change(params.id);
         const changes = yield* WorktreeChangesRepo;
-        yield* changes.byId(params.id).pipe(Effect.mapError(() => new NotFound({ id: params.id })));
+        const lead = yield* leadChange(
+          yield* changes
+            .byId(params.id)
+            .pipe(Effect.mapError(() => new NotFound({ id: params.id }))),
+        );
         // One pass at a time per change (`reviewPassKey`: a request while one is queued or
         // running is absorbed); a finished pass can be re-requested and reads the newer state.
         // It runs on the asker's own login, never the change owner's (ADR 0008).
-        yield* queueReviewPass("read", params.id, (yield* CurrentUser).user.id).pipe(Effect.orDie);
+        yield* queueReviewPass("read", lead.id, (yield* CurrentUser).user.id).pipe(Effect.orDie);
         return { queued: true };
       }),
     )
@@ -702,8 +767,12 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
         yield* (yield* ProjectAccess).change(params.id);
         const changes = yield* WorktreeChangesRepo;
         const tours = yield* ChangeToursRepo;
-        yield* changes.byId(params.id).pipe(Effect.mapError(() => new NotFound({ id: params.id })));
-        const tour = yield* tours.byChange(params.id);
+        const lead = yield* leadChange(
+          yield* changes
+            .byId(params.id)
+            .pipe(Effect.mapError(() => new NotFound({ id: params.id }))),
+        );
+        const tour = yield* tours.byChange(lead.id);
         const embed = yield* CurrentEmbed;
         return embed === null ? tour : narrowTour(tour, embed);
       }),
@@ -712,9 +781,13 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).change(params.id);
         const changes = yield* WorktreeChangesRepo;
-        yield* changes.byId(params.id).pipe(Effect.mapError(() => new NotFound({ id: params.id })));
+        const lead = yield* leadChange(
+          yield* changes
+            .byId(params.id)
+            .pipe(Effect.mapError(() => new NotFound({ id: params.id }))),
+        );
         // The same key review prep and landing use: one tour per change in flight.
-        yield* queueReviewPass("tour", params.id, (yield* CurrentUser).user.id).pipe(Effect.orDie);
+        yield* queueReviewPass("tour", lead.id, (yield* CurrentUser).user.id).pipe(Effect.orDie);
         return { queued: true };
       }),
     )
@@ -722,11 +795,13 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).change(params.id);
         const changes = yield* WorktreeChangesRepo;
-        yield* changes.byId(params.id).pipe(Effect.mapError(() => new NotFound({ id: params.id })));
-        // One pass at a time per change; a finished pass can be re-requested.
-        yield* queueReviewPass("suggest", params.id, (yield* CurrentUser).user.id).pipe(
-          Effect.orDie,
+        const lead = yield* leadChange(
+          yield* changes
+            .byId(params.id)
+            .pipe(Effect.mapError(() => new NotFound({ id: params.id }))),
         );
+        // One pass at a time per change; a finished pass can be re-requested.
+        yield* queueReviewPass("suggest", lead.id, (yield* CurrentUser).user.id).pipe(Effect.orDie);
         return { queued: true };
       }),
     )
@@ -735,34 +810,34 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
         yield* (yield* ProjectAccess).change(params.id);
         const changes = yield* WorktreeChangesRepo;
         const passes = yield* ChangePassesRepo;
-        yield* changes.byId(params.id).pipe(Effect.mapError(() => new NotFound({ id: params.id })));
-        return yield* passes.listForChange(params.id);
+        const lead = yield* leadChange(
+          yield* changes
+            .byId(params.id)
+            .pipe(Effect.mapError(() => new NotFound({ id: params.id }))),
+        );
+        return yield* passes.listForChange(lead.id);
       }),
     )
     .handle("stats", ({ params }) =>
       Effect.gen(function* () {
-        yield* (yield* ProjectAccess).change(params.id);
-        const changes = yield* WorktreeChangesRepo;
-        const projects = yield* ProjectsRepo;
-        const change = yield* changes
-          .byId(params.id)
-          .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
-        const worktrees = yield* WorktreesRepo;
-        const worktreeRow = yield* worktrees
-          .byId(change.worktreeId)
-          .pipe(Effect.mapError(() => new NotFound({ id: change.worktreeId })));
-        const project = yield* projects
-          .byId(change.projectId)
-          .pipe(Effect.mapError(() => new NotFound({ id: change.projectId })));
+        const change = yield* (yield* ProjectAccess).change(params.id);
         const reads = yield* WorktreeReads;
-        const files = yield* reads
-          .changedFiles(project.id, worktreeRow.id, change.baseSha)
-          .pipe(Effect.mapError(readFailure));
+        const across = yield* (yield* WorktreeChangesRepo).acrossWorktree(change.worktreeId);
+        // The worktree's own answer counts every repository; a later one's change counts itself.
+        const counted =
+          across[0]?.change.id === change.id ? across.map((each) => each.change) : [change];
+        const [own, ...others] = yield* Effect.forEach(
+          counted,
+          (each) => reads.changedFiles(each.projectId, each.worktreeId, each.baseSha),
+          { concurrency: "unbounded" },
+        ).pipe(Effect.mapError(readFailure));
+        if (own === undefined) return yield* new NotFound({ id: params.id });
+        const files = [own, ...others].flatMap((read) => read.value);
         return new ChangeStats({
-          files: files.value.length,
-          additions: files.value.reduce((sum, file) => sum + file.additions, 0),
-          deletions: files.value.reduce((sum, file) => sum + file.deletions, 0),
-          observation: observationOf(files.stamp),
+          files: files.length,
+          additions: files.reduce((sum, file) => sum + file.additions, 0),
+          deletions: files.reduce((sum, file) => sum + file.deletions, 0),
+          observation: observationOf(own.stamp),
         });
       }),
     )
@@ -777,7 +852,9 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
         if (sliceId !== undefined && (slice === null || slice.changeId !== params.id)) {
           return yield* new NotFound({ id: sliceId });
         }
-        const threads = yield* reviewThreads(change, slice).pipe(Effect.mapError(readFailure));
+        const threads = yield* reviewThreads(change, slice, yield* leadChange(change)).pipe(
+          Effect.mapError(readFailure),
+        );
         return yield* narrowedForEmbed(threads);
       }),
     )

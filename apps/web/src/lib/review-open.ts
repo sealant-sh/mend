@@ -122,18 +122,20 @@ export interface StoredComment {
 export const opensCurrentChange = (
   pinned: { readonly worktreeChangedSinceSnapshot: boolean },
   changeId: string,
-  sliceId: string,
+  /** The slices the review opened: the change's own first, then its other repositories'. */
+  sliceIds: readonly [string, ...ReadonlyArray<string>],
   comments: ReadonlyArray<StoredComment> | null,
 ): boolean =>
   pinned.worktreeChangedSinceSnapshot &&
   comments !== null &&
   !comments.some(
     (comment) =>
-      comment.anchor?.reviewSliceId === sliceId &&
+      comment.anchor !== null &&
+      sliceIds.includes(comment.anchor.reviewSliceId) &&
       comment.state === "open" &&
       comment.sentToSessionId === null,
   ) &&
-  !hasReviewDrafts(changeId, sliceId);
+  !hasReviewDrafts(changeId, sliceIds[0]);
 
 /**
  * A fresh key, as `renewReviewOpenKey`, only while `opened` is still the tab's key: work that

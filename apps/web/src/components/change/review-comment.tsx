@@ -15,6 +15,7 @@ import type { ReviewCommentDto } from "#/lib/api";
 import { clearSentDraft, useDraft } from "#/lib/drafts";
 import { focusWhenShown } from "#/lib/focus-when-shown";
 import { failureWords } from "#/lib/refusal";
+import type { ViewComment } from "#/lib/review-across";
 import { linesWords, plainLine, stateActions, stateWords, wasSent } from "#/lib/review-comments";
 import { answerEnded, latestAnswer, outcomeWords, sentWords, threadOf } from "#/lib/review-range";
 import { harnessName } from "#/lib/session-view";
@@ -49,14 +50,17 @@ function Mark({ comment }: { readonly comment: ReviewCommentDto }) {
  * "Not sent · line 31", "lines 37–40", "Not sent · lines 37–40 · from Mend's draft", "Sent in turn
  * 4 · was line 31".
  */
-const metaWords = (comment: ReviewCommentDto, withPlace: boolean): string => {
+const metaWords = (comment: ViewComment, withPlace: boolean): string => {
   const sent = sentWords(comment);
   const lines =
     withPlace && !sent.some((part) => part.startsWith("was "))
       ? linesWords(comment.line, comment.endLine)
       : null;
-  if (comment.state === "draft") return lines ?? "";
+  // Over the diffs, a comment about one repository has no file's header to say which.
+  const about = !withPlace && comment.file === null ? (comment.repository ?? null) : null;
+  if (comment.state === "draft") return lines ?? about ?? "";
   return [
+    about,
     ...(comment.state === "open" && sent.length > 0 ? sent : [stateWords(comment)]),
     lines,
     comment.authorKind === "mend" ? "from Mend's draft" : null,
@@ -292,7 +296,7 @@ export function ReviewComment({
   reply,
   onShowEdit,
 }: {
-  readonly comment: ReviewCommentDto;
+  readonly comment: ViewComment;
   readonly place: "line" | "change";
   readonly touch?: boolean;
   /** A phone or a narrow tile: a suggestion's long lines wrap. */

@@ -184,11 +184,12 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
     `start-session.new-web-steer-taken`, `start-session.new-web-streaming`,
     `start-session.codex-sub-agent`, `start-session.new-web-impatient-start`,
     `start-session.new-web-cut-short-start`, `review-change.new-web-second-look`,
-    `now-and-sessions.new-web-session-states`, `session-page.new-web-tiles`,
-    `session-page.new-web-layouts`, `session-page.new-web-terminal`, `session-page.new-web-details`;
-    and the two that restart Mend on the copy over ssh, `start-session.new-web-stream-recovers` then
-    `start-session.stop-queued` (Boat). Opus drives those two, one after the other, between two of
-    the lane's subagent runs and never while one works: a restart cuts every flow running beside it.
+    `review-change.new-web-across-repositories`, `now-and-sessions.new-web-session-states`,
+    `session-page.new-web-tiles`, `session-page.new-web-layouts`, `session-page.new-web-terminal`,
+    `session-page.new-web-details`; and the two that restart Mend on the copy over ssh,
+    `start-session.new-web-stream-recovers` then `start-session.stop-queued` (Boat). Opus drives
+    those two, one after the other, between two of the lane's subagent runs and never while one
+    works: a restart cuts every flow running beside it.
 11. The rest of the new web, on a copy without Boat: `start-session.memory-limit` first (a real
     turn, which needs the copy's own login); then, in any order, every flow no other group names:
     `adopt-project.feature-map`, `adopt-project.feature-discovery`,
@@ -201,19 +202,19 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
     `start-session.antigravity-inference`, `session-page.new-web-shared-workspace`,
     `session-page.new-web-preview`, `session-page.new-web-server-preview`,
     `session-page.new-web-checkpoint-lines`, `session-stop.*`, `start-session.new-web-code-colours`,
-    the `review-change.new-web-*` reads but the second look, `land-change.new-web-land`,
-    `skills.new-web-*`, `search.new-web-search`, `agent-memory.new-web-only-you`, the
-    `project-settings.new-web-*`, `workspace-images.new-web-project` and
-    `references-folders.new-web-project` flows, the other `now-and-sessions.new-web-*`,
-    `worktrees.new-web-*` and `resources.new-web-resources`, and the two handoff flows
-    `handoff.t3-import` and `worktrees.refresh-handoffs` (lane B's copy is thrown away, so the 26
-    histories t3-import imports and the worktree names both take never reach lane A's saved data; in
-    no group until 13 Dec, SLNT-1718); then yours, `sign-in.new-web-setup-revisit` and
-    `sign-in.new-web-authorize-account` (SKILL.md, step 5), after every flow that counts the
-    organization's members: `setup-revisit` leaves the person it joins a member of Default (a trial
-    on 22 Nov then read `Default · 3 members`); then `settings.new-web-agent-logins`, which replaces
-    and disconnects the copy's logins on purpose, so nothing after it needs one; then
-    `doctor.bundle-web` last.
+    the `review-change.new-web-*` reads but the second look and across-repositories,
+    `land-change.new-web-land`, `skills.new-web-*`, `search.new-web-search`,
+    `agent-memory.new-web-only-you`, the `project-settings.new-web-*`,
+    `workspace-images.new-web-project` and `references-folders.new-web-project` flows, the other
+    `now-and-sessions.new-web-*`, `worktrees.new-web-*` and `resources.new-web-resources`, and the
+    two handoff flows `handoff.t3-import` and `worktrees.refresh-handoffs` (lane B's copy is thrown
+    away, so the 26 histories t3-import imports and the worktree names both take never reach lane
+    A's saved data; in no group until 13 Dec, SLNT-1718); then yours,
+    `sign-in.new-web-setup-revisit` and `sign-in.new-web-authorize-account` (SKILL.md, step 5),
+    after every flow that counts the organization's members: `setup-revisit` leaves the person it
+    joins a member of Default (a trial on 22 Nov then read `Default · 3 members`); then
+    `settings.new-web-agent-logins`, which replaces and disconnects the copy's logins on purpose, so
+    nothing after it needs one; then `doctor.bundle-web` last.
 12. The organization's own pages, with no session, last on their lane and in this order:
     `organization.new-web-create-leave`, `organization.new-web-general`,
     `organization.new-web-members`, `organization.new-web-operator-create`, then
@@ -2236,6 +2237,41 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `apps/web/src/components/session/restore-line.tsx`,
   `apps/web/src/components/change/range-picker.tsx`, `apps/web/src/lib/checkpoint-restores.ts`,
   `packages/sessions/src/checkpoint-restore.ts`, `packages/db/src/repos/checkpoints.ts`
+
+### review-change.new-web-across-repositories
+
+- **Map:** review-change.md `review-across-repositories`; send-review-back.md `send-deliver`;
+  project-settings.md `settings-sessions-across`
+- **Needs:** 5 sessions; no turn on a local stack, two real Codex turns and three of Mend's passes
+  (a Claude login) on the box; CLI and web; GitHub, for `octocat/Hello-World` (default branch
+  `master`), `octocat/Spoon-Knife` (`main`) and `octocat/git-consortium` (`master`)
+- **Do:** Run the CLI batch `change-across-repositories.json`, without `08-codex-login` on the box.
+  On a local stack, give `tax-lines` the fixture's image right after `01-adopt`
+  (`stack.mjs project-image`). In the worktree `totals` it writes in `hello-world` and
+  `spoon-knife`, then in `spoon-knife` alone, adds `git-consortium` to the project, and writes in
+  `hello-world` alone. Then drive the recipe `change-across-repositories` (on a stack; its send
+  starts a session on a fake login), and on the box `change-across-repositories-box`, where a Codex
+  turn writes an API in one repository and a client that misreads it in another. Stop the session it
+  starts, and remove `tax-lines` at the end (`mend projects rm tax-lines`), once its sessions have
+  ended.
+- **See:** each step's note in the recipe's `steps.log`: the file list as `hello-world`, then
+  `spoon-knife`, each with `mend/totals ← <base>` and its counts, then
+  `git-consortium · no changes`; `2 of 3 repositories changed`; each step between two checkpoints
+  changing only the repository that was written in; going back to a checkpoint taking lines out of
+  both; each comment kept on its own repository's change by its bare path; the message naming
+  `/workspace/repo/spoon-knife/src/summary.ts:3`; the tour's note under a file of the second
+  repository; `verify-fixture`'s change with no repository heading. On the box: tour stops in both
+  repositories, at least one draft, and the agent's answer `Changed the code at checkpoint N`, whose
+  `Show the edit` reads `hello-world · no changes`. Broken looks like only `hello-world`'s files, a
+  range that shows an edit made at another moment, or `src/summary.ts:3` with no repository in the
+  message.
+- **Mode:** `scripted` (recipes/change-across-repositories.json,
+  recipes/change-across-repositories.mjs; recipes/change-across-repositories-box.mjs on the box)
+- **Box-only:** no
+- **Areas:** `apps/api/src/routes/review-across.ts`,
+  `packages/sessions/src/engine/executors/checkpoints.ts`,
+  `packages/db/src/repos/worktree-changes.ts`, `packages/inference/src/session-tools.ts`,
+  `apps/web/src/lib/review-across.ts`, `apps/web/src/components/change/review-file-list.tsx`
 
 ### review-change.new-web-tour
 

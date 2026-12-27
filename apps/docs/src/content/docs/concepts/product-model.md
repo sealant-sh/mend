@@ -164,7 +164,9 @@ A change's owner is the owner of the worktree's first session. Only that owner l
 A checkpoint is a hidden Git ref paired with observed positions in the process records. The chain
 belongs to the worktree: one ordered sequence across every conversation in it, and any two
 checkpoints define a reviewable slice, even when different sessions took them. Git supplies the
-comparison, and the record positions bound what Mend had observed.
+comparison, and the record positions bound what Mend had observed. In a project of several
+repositories, one checkpoint is of all of them at the same moment, so a slice between two covers
+every repository.
 
 Mend takes a checkpoint when a session starts, at each turn boundary, when a review opens, when a
 proof artifact is captured, and when you choose `Mark checkpoint`. The first one, the worktree's

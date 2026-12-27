@@ -128,10 +128,14 @@ export const stopPlace = (stop: TourStopDto, files: ReadonlyArray<ChangeFile>): 
   return { kind: "line", path: file.path, after, from: line, to };
 };
 
-/** A stop's place as the rail and the note name it: `retry.ts:25-29`, `charge.test.ts`. */
+/**
+ * A stop's place as the rail and the note name it: `retry.ts:25-29`, `charge.test.ts`, and
+ * `api · retry.ts:25-29` when the worktree has several repositories.
+ */
 export const stopPlaceWords = (stop: TourStopDto): string => {
-  if (stop.file === null) return "Whole change";
-  const name = stop.file.slice(stop.file.lastIndexOf("/") + 1);
+  if (stop.file === null) return stop.repository ?? "Whole change";
+  const base = stop.file.slice(stop.file.lastIndexOf("/") + 1);
+  const name = stop.repository === undefined ? base : `${stop.repository} · ${base}`;
   if (stop.line === null) return name;
   return stop.endLine === null || stop.endLine === stop.line
     ? `${name}:${stop.line}`

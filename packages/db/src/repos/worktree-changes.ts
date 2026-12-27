@@ -1,5 +1,12 @@
 import { PgClient } from "@effect/sql-pg";
-import { ChangeId, type ProjectId, type SessionId, type Sha, type WorktreeId } from "@mend/domain";
+import {
+  ChangeId,
+  type ProjectId,
+  type ProjectRepositoryId,
+  type SessionId,
+  type Sha,
+  type WorktreeId,
+} from "@mend/domain";
 import { Change, type ChangePullRequest } from "@mend/domain/workbench";
 import {
   and,
@@ -23,8 +30,10 @@ import {
   agentSessions,
   changeLandings,
   followUps,
+  projectRepositories,
   reviewComments,
   worktreeChanges,
+  worktrees,
 } from "../schema/workbench.ts";
 
 export class SessionChangeNotFoundError extends Schema.TaggedError<SessionChangeNotFoundError>()(
@@ -55,6 +64,18 @@ export interface SessionAnnotationRow {
   readonly pullRequest: ChangePullRequest | null;
 }
 
+/** One repository's change in a worktree. */
+export interface RepositoryChange {
+  readonly change: Change;
+  readonly repositoryId: ProjectRepositoryId;
+  /**
+   * The repository's name, which is also its folder in the workspace; null when the worktree is
+   * that one repository and nothing else, as `PlacedCheckout.name` is.
+   */
+  readonly name: string | null;
+  readonly baseRef: string | null;
+}
+
 /**
  * The reviewable object's identity row (plan §5.6) — one per worktree, table
  * `worktree_changes`. Git owns the diff; `head_sha` is an opportunistic cache
@@ -72,6 +93,15 @@ export class WorktreeChangesRepo extends Context.Service<
     ) => Effect.Effect<Change>;
     readonly byId: (id: ChangeId) => Effect.Effect<Change, SessionChangeNotFoundError>;
     readonly byWorktree: (worktreeId: WorktreeId) => Effect.Effect<Change | null>;
+    /**
+     * The changes of the whole worktree `worktreeId` is a checkout in, one for each repository, in
+     * the project's order (docs/adr/0032). The first is the worktree's own answer: its sessions
+     * point at it, and what Mend writes about all of them together (the tour, a pass, a follow-up)
+     * is kept on it.
+     */
+    readonly acrossWorktree: (
+      worktreeId: WorktreeId,
+    ) => Effect.Effect<ReadonlyArray<RepositoryChange>>;
     /** Phase-A compat: resolve through the session's worktree membership. */
     readonly bySession: (sessionId: SessionId) => Effect.Effect<Change | null>;
     /** Stamps the contributing session as the change's session mirror. */
@@ -156,6 +186,34 @@ export class WorktreeChangesRepo extends Context.Service<
             .limit(1)
             .pipe(Effect.orDie);
           return row === undefined ? null : toChange(row);
+        });
+
+        const acrossWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
+          const own = db
+            .select({ setId: worktrees.setId })
+            .from(worktrees)
+            .where(eq(worktrees.id, worktreeId));
+          const rows = yield* db
+            .select({
+              change: worktreeChanges,
+              repositoryId: projectRepositories.id,
+              name: projectRepositories.name,
+              baseRef: worktrees.baseRef,
+              rooted: query<boolean>`EXISTS (SELECT 1 FROM worktrees root
+                WHERE root.set_id = ${worktrees.setId} AND root.repository_id IS NULL)`,
+            })
+            .from(worktrees)
+            .innerJoin(projectRepositories, eq(projectRepositories.id, worktrees.repositoryId))
+            .innerJoin(worktreeChanges, eq(worktreeChanges.worktreeId, worktrees.id))
+            .where(inArray(worktrees.setId, own))
+            .orderBy(asc(projectRepositories.position))
+            .pipe(Effect.orDie);
+          return rows.map(({ change, repositoryId, name, baseRef, rooted }) => ({
+            change: toChange(change),
+            repositoryId,
+            name: rooted ? name : null,
+            baseRef,
+          }));
         });
 
         const bySession = Effect.fnUntraced(function* (sessionId: SessionId) {
@@ -261,26 +319,37 @@ export class WorktreeChangesRepo extends Context.Service<
                     .where(inArray(agentSessions.id, [...scope.sessionIds])),
                 );
           // Only the comments and follow-ups of the sessions read, never a count over every change.
-          const scopedChanges = db
-            .select({ id: worktreeChanges.id })
-            .from(worktreeChanges)
-            .innerJoin(agentSessions, eq(agentSessions.worktreeId, worktreeChanges.worktreeId))
+          // Files and comments are the whole worktree's: a session may have changed only its
+          // project's second repository (docs/adr/0032).
+          const scopedSets = db
+            .select({ id: agentSessions.worktreeSetId })
+            .from(agentSessions)
             .where(sessionsIn);
+          const fileCounts = db
+            .select({
+              setId: worktrees.setId,
+              files: query<number | null>`sum(${worktreeChanges.fileCount})::int`.as("files"),
+            })
+            .from(worktreeChanges)
+            .innerJoin(worktrees, eq(worktrees.id, worktreeChanges.worktreeId))
+            .where(inArray(worktrees.setId, scopedSets))
+            .groupBy(worktrees.setId)
+            .as("file_counts");
           const commentCounts = db
             .select({
-              changeId: reviewComments.changeId,
+              setId: worktrees.setId,
               open: query<number>`count(*) filter (where ${reviewComments.state} = 'open')`
                 .mapWith(Number)
                 .as("open_comments"),
               total: count().as("total_comments"),
             })
             .from(reviewComments)
+            .innerJoin(worktreeChanges, eq(worktreeChanges.id, reviewComments.changeId))
+            .innerJoin(worktrees, eq(worktrees.id, worktreeChanges.worktreeId))
             // Comments only: a reply is part of its comment's thread (0232), and clients that predate
             // replies count what they list.
-            .where(
-              and(inArray(reviewComments.changeId, scopedChanges), isNull(reviewComments.parentId)),
-            )
-            .groupBy(reviewComments.changeId)
+            .where(and(inArray(worktrees.setId, scopedSets), isNull(reviewComments.parentId)))
+            .groupBy(worktrees.setId)
             .as("comment_counts");
           const sessionsWithPendingFollowUps = db
             .select({ sessionId: followUps.sessionId })
@@ -316,7 +385,7 @@ export class WorktreeChangesRepo extends Context.Service<
             .select({
               sessionId: agentSessions.id,
               changeId: worktreeChanges.id,
-              fileCount: worktreeChanges.fileCount,
+              fileCount: fileCounts.files,
               openComments: commentCounts.open,
               totalComments: commentCounts.total,
               pendingSessionId: sessionsWithPendingFollowUps.sessionId,
@@ -329,7 +398,8 @@ export class WorktreeChangesRepo extends Context.Service<
             })
             .from(agentSessions)
             .leftJoin(worktreeChanges, eq(worktreeChanges.worktreeId, agentSessions.worktreeId))
-            .leftJoin(commentCounts, eq(commentCounts.changeId, worktreeChanges.id))
+            .leftJoin(fileCounts, eq(fileCounts.setId, agentSessions.worktreeSetId))
+            .leftJoin(commentCounts, eq(commentCounts.setId, agentSessions.worktreeSetId))
             .leftJoin(
               sessionsWithPendingFollowUps,
               eq(sessionsWithPendingFollowUps.sessionId, agentSessions.id),
@@ -374,6 +444,7 @@ export class WorktreeChangesRepo extends Context.Service<
           ensureForWorktree,
           byId,
           byWorktree,
+          acrossWorktree,
           bySession,
           refreshHead,
           recordFileCount,

@@ -24,6 +24,7 @@ import {
   SessionExecutorsRepo,
   sessionLaunchLogMemory,
 } from "@mend/db";
+import { oneChange } from "@mend/db/testing";
 import {
   AgentTurnId,
   ChangeId,
@@ -61,6 +62,9 @@ const SESSION_ID = SessionId.make("session-1");
 const WORKTREE_ID = WorktreeId.make("worktree-1");
 const PROJECT_ID = ProjectId.make("project-1");
 const CHANGE_ID = ChangeId.make("change-1");
+/** The worktree's second repository, whose comments go with the first one's. */
+const WEB_CHANGE_ID = ChangeId.make("change-web");
+const WEB_WORKTREE_ID = WorktreeId.make("worktree-web");
 const SLICE_ID = ReviewSliceId.make("slice-1");
 const CHECKPOINT_A_ID = CheckpointId.make("checkpoint-a");
 const CHECKPOINT_B_ID = CheckpointId.make("checkpoint-b");
@@ -396,7 +400,7 @@ const testLayer = (world: TestWorld) => {
   const commentsLayer = Layer.succeed(ReviewCommentsRepo, {
     create: () => Effect.die("not in test"),
     byId: () => Effect.succeed(world.comment),
-    listForChange: () => Effect.succeed([world.comment]),
+    listForChange: (id) => Effect.succeed(id === world.comment.changeId ? [world.comment] : []),
     listReplies: () => Effect.succeed([]),
     createReply: () => Effect.die("not in test"),
     setState: () => Effect.die("not in test"),
@@ -425,6 +429,11 @@ const testLayer = (world: TestWorld) => {
     ensureForWorktree: () => Effect.die("not in test"),
     byId: () => Effect.succeed(change),
     byWorktree: (worktreeId) => Effect.succeed(worktreeId === WORKTREE_ID ? change : null),
+    acrossWorktree: () =>
+      Effect.succeed([
+        ...oneChange(change),
+        ...oneChange(new Change({ ...change, id: WEB_CHANGE_ID, worktreeId: WEB_WORKTREE_ID })),
+      ]),
     bySession: (sessionId: string) => Effect.succeed(sessionId === SESSION_ID ? change : null),
     refreshHead: () => Effect.die("not in test"),
     recordFileCount: () => Effect.die("not in test"),
@@ -814,6 +823,32 @@ describe("FollowUpDelivery", () => {
       }).pipe(Effect.provide(testLayer(world)));
     },
   );
+
+  it.effect("carries a comment on another repository of the worktree", () => {
+    const world = makeWorld();
+    world.comment = new ReviewComment({ ...world.comment, changeId: WEB_CHANGE_ID });
+    return Effect.gen(function* () {
+      const delivery = yield* FollowUpDelivery;
+      const result = yield* delivery.deliver(deliveryInput());
+      expect(result.status).toBe("delivered");
+      // One send, kept on the worktree's own change.
+      expect(result.changeId).toBe(CHANGE_ID);
+      expect(world.comment.sentToSessionId).toBe(SESSION_ID);
+    }).pipe(Effect.provide(testLayer(world)));
+  });
+
+  it.effect("refuses a comment from outside the worktree", () => {
+    const world = makeWorld();
+    world.comment = new ReviewComment({
+      ...world.comment,
+      changeId: ChangeId.make("change-elsewhere"),
+    });
+    return Effect.gen(function* () {
+      const refused = yield* (yield* FollowUpDelivery).deliver(deliveryInput()).pipe(Effect.flip);
+      expect(refused._tag).toBe("FollowUpDeliveryInputError");
+      expect(world.launches).toBe(0);
+    }).pipe(Effect.provide(testLayer(world)));
+  });
 
   it.effect("delivers a follow-up as a turn on the live protocol process", () => {
     const world = makeWorld();

@@ -10,9 +10,11 @@ import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { SessionsRepo } from "../src/repos/agent-sessions/index.ts";
 import { CaptureChainsRepo } from "../src/repos/capture-store/index.ts";
+import { CheckpointsRepo, type NewCheckpoint } from "../src/repos/checkpoints.ts";
 import { ProjectRepositories } from "../src/repos/project-repositories.ts";
 import { RemovalFencesRepo } from "../src/repos/removal-fences.ts";
 import { StoreRefsRepo } from "../src/repos/store-refs.ts";
+import { WorktreeChangesRepo } from "../src/repos/worktree-changes.ts";
 import { KEPT_ON_FIRST_CHECKOUT, WorktreesRepo } from "../src/repos/worktrees.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -34,6 +36,8 @@ const repos = Layer.mergeAll(
   RemovalFencesRepo.layer,
   SessionsRepo.layer,
   StoreRefsRepo.layer,
+  CheckpointsRepo.layer,
+  WorktreeChangesRepo.layer,
 ).pipe(Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratch))));
 const manage = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(admin), Effect.scoped));
@@ -47,6 +51,8 @@ const run = <A, E>(
     | RemovalFencesRepo
     | SessionsRepo
     | StoreRefsRepo
+    | CheckpointsRepo
+    | WorktreeChangesRepo
     | SqlClient.SqlClient
   >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(repos), Effect.scoped));
@@ -370,5 +376,90 @@ describe.skipIf(postgres.skip)("a worktree across a project's repositories", () 
       }),
     );
     expect(seen).toEqual([{ "refs/heads/mend/fix": BASE }, { "refs/heads/mend/fix": TIP }]);
+  });
+
+  it("stores a moment's checkpoints in every repository or in none", async () => {
+    const at = (worktreeId: WorktreeId, ordinal: number, setOrdinal: number): NewCheckpoint => ({
+      worktreeId,
+      sessionId: null,
+      ordinal,
+      setOrdinal,
+      ref: `refs/mend/checkpoints/${worktreeId}/${ordinal}`,
+      sha: BASE,
+      sealantRunId: null,
+      seq: 0n,
+      trigger: "user-mark",
+    });
+    const seen = await run(
+      Effect.gen(function* () {
+        const checkpoints = yield* CheckpointsRepo;
+        const { first, web } = yield* spread("moments");
+        for (const ordinal of [0, 1, 2]) yield* checkpoints.create(at(first.id, ordinal, ordinal));
+        // The web repository joined with its base, and is in step from the next moment on.
+        yield* checkpoints.create(at(web.id, 0, 0));
+        const [own, beside] = yield* checkpoints.createAcross([
+          at(first.id, 3, 3),
+          at(web.id, 1, 3),
+        ]);
+        const taken = yield* checkpoints
+          .createAcross([at(first.id, 4, 4), at(web.id, 1, 4)])
+          .pipe(Effect.flip);
+        return {
+          own,
+          beside,
+          taken: taken.existing.id,
+          first: (yield* checkpoints.listForWorktree(first.id)).length,
+          web: yield* checkpoints.listForWorktree(web.id),
+        };
+      }),
+    );
+    // A number is said only where it is not the checkpoint's own.
+    expect([seen.own?.ordinal, seen.own?.setOrdinal]).toEqual([3, undefined]);
+    expect([seen.beside?.ordinal, seen.beside?.setOrdinal]).toEqual([1, 3]);
+    expect(seen.taken).toBe(seen.beside?.id);
+    expect(seen.first).toBe(4);
+    expect(seen.web).toHaveLength(2);
+  });
+
+  it("answers a worktree's changes in the project's order, and counts them as one", async () => {
+    const seen = await run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const changes = yield* WorktreeChangesRepo;
+        const session = SessionId.make("s-counted");
+        const { first, web } = yield* spread("counted");
+        // Made in the other order: the project's order is the repositories', not the rows'.
+        const later = yield* changes.ensureForWorktree(SHOP, web.id, web.branch, TIP);
+        const own = yield* changes.ensureForWorktree(SHOP, first.id, first.branch, BASE);
+        const countOf = () =>
+          changes.annotationsForSessions([session]).pipe(Effect.map(([row]) => row));
+        const uncounted = yield* countOf();
+        yield* changes.refreshHead(own.id, BASE, session);
+        yield* changes.recordFileCount(own.id, BASE, 0);
+        yield* changes.refreshHead(later.id, TIP, session);
+        yield* changes.recordFileCount(later.id, TIP, 2);
+        yield* sql`INSERT INTO review_comments (id, change_id, author_kind, author_name, body, state)
+          VALUES ('c-web', ${later.id}, 'reviewer', 'Ada', 'Round per order.', 'open')`;
+        const alone = yield* worktree("alone");
+        yield* changes.ensureForWorktree(SHOP, alone.id, alone.branch, BASE);
+        return {
+          own: own.id,
+          later: later.id,
+          across: yield* changes.acrossWorktree(web.id),
+          uncounted,
+          counted: yield* countOf(),
+          alone: yield* changes.acrossWorktree(alone.id),
+        };
+      }),
+    );
+    expect(seen.across.map(({ change, name, baseRef }) => [change.id, name, baseRef])).toEqual([
+      [seen.own, "api", "main"],
+      [seen.later, "web", "trunk"],
+    ]);
+    expect(seen.uncounted?.fileCount).toBeNull();
+    // Only the second repository changed, and the session still has work to review.
+    expect(seen.counted).toMatchObject({ changeId: seen.own, fileCount: 2, openComments: 1 });
+    // One repository is the workspace itself, and has no folder to name.
+    expect(seen.alone.map(({ name }) => name)).toEqual([null]);
   });
 });

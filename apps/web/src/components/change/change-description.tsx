@@ -14,7 +14,6 @@ import {
   narrationParts,
   paragraphs,
   passFailureWords,
-  tourDigestTexts,
   tourPass,
 } from "#/lib/tour";
 import { useTRPC } from "#/lib/trpc";
@@ -35,11 +34,13 @@ const hashesTo = async (texts: ReadonlyArray<string>, digest: string): Promise<b
 /**
  * Whether the tour was written from the change as this review shows it: true or false once known,
  * null while the browser works it out or can't. The review's own digest settles most changes at
- * once; the rest are hashed in the browser (`tourDigestTexts` says why).
+ * once; the rest are hashed in the browser (`tourDigestTexts` says why). `texts` are what a current
+ * tour can have been written from.
  */
 export const useTourCurrent = (
   tour: ChangeTourDto | null,
   review: ReviewDiffDto,
+  texts: ReadonlyArray<string>,
 ): boolean | null => {
   const quick = tour === null || tour.diffDigest === review.slice.diffDigest;
   const asked = tour === null ? "" : `${tour.diffDigest}:${review.slice.diffDigest}`;
@@ -52,14 +53,14 @@ export const useTourCurrent = (
     if (quick || tour === null) return;
     let live = true;
     const check = async () => {
-      const current = await hashesTo(tourDigestTexts(review.patch), tour.diffDigest);
+      const current = await hashesTo(texts, tour.diffDigest);
       if (live) setHashed({ asked, current });
     };
     void check();
     return () => {
       live = false;
     };
-  }, [quick, tour, review.patch, asked]);
+  }, [quick, tour, texts, asked]);
   if (quick) return true;
   return hashed.asked === asked ? hashed.current : null;
 };
@@ -159,6 +160,8 @@ export function ChangeDescription({
   touch,
   touring,
   onStartTour,
+  drafts,
+  onShowDraft,
 }: {
   readonly changeId: string;
   readonly review: ReviewDiffDto;
@@ -170,6 +173,9 @@ export function ChangeDescription({
   readonly touch: boolean;
   readonly touring: boolean;
   readonly onStartTour: () => void;
+  /** Mend's drafts on repositories with no changed file, which no diff here would show. */
+  readonly drafts: ReadonlyArray<{ readonly id: string; readonly repository: string }>;
+  readonly onShowDraft: (id: string) => void;
 }) {
   const [unfolded, setUnfolded] = useState(false);
 
@@ -265,6 +271,21 @@ export function ChangeDescription({
               </p>
             ))}
           </div>
+          {drafts.length === 0 ? null : (
+            <p className="flex flex-wrap gap-x-4 gap-y-1">
+              {drafts.map(({ id, repository }) => (
+                <Button
+                  key={id}
+                  variant="link"
+                  size={touch ? "touch" : "default"}
+                  className="h-auto w-fit p-0 text-info"
+                  onClick={() => onShowDraft(id)}
+                >
+                  Draft comment on {repository}
+                </Button>
+              ))}
+            </p>
+          )}
           {folded ? (
             <Button
               variant="link"

@@ -186,6 +186,25 @@ export const diffDigest = (diff: string): string =>
     )
     .digest("hex");
 
+/**
+ * The digest a worktree's diffs are prepared under: its one repository's, or every changed one's
+ * together, so a turn that wrote in any of them is new work and one that wrote in none is not.
+ */
+export const diffDigestAcross = (
+  parts: ReadonlyArray<{ readonly name: string | null; readonly diff: string }>,
+): string => {
+  const [only] = parts;
+  if (parts.length === 1 && only !== undefined && only.name === null) return diffDigest(only.diff);
+  return createHash("sha256")
+    .update(
+      parts
+        .filter(({ diff }) => diff !== "")
+        .map(({ name, diff }) => `${name ?? ""}:${diffDigest(diff)}`)
+        .join("\n"),
+    )
+    .digest("hex");
+};
+
 /** The chain head as the log names it: which capture the read would have come from. */
 export interface ReviewPrepHead {
   readonly n: number;
@@ -314,18 +333,25 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
       // inference: nothing changed, or this diff was prepared already. A change git cannot read
       // is logged with git's words and queues nothing: the review page still offers both passes
       // on demand.
-      const read = yield* reads.diffWorktree(project.id, session.worktreeId, change.baseSha).pipe(
-        Effect.catchTag("GitError", (error) =>
+      const across = yield* changes.acrossWorktree(session.worktreeId);
+      const read = yield* Effect.forEach(across, ({ change: each, name }) =>
+        reads.diffWorktree(each.projectId, each.worktreeId, each.baseSha).pipe(
+          Effect.map((diff) => ({ name, diff: diff.value })),
+          Effect.mapError((error) => ({ error, unread: each })),
+        ),
+      ).pipe(
+        Effect.catch(({ error, unread }) =>
           Effect.gen(function* () {
-            const head = yield* headOf(session.worktreeId);
+            if (error._tag !== "GitError") return yield* error;
+            const head = yield* headOf(unread.worktreeId);
             yield* Effect.logWarning(
               "review prep: the change could not be read · no passes queued",
             ).pipe(
               Effect.annotateLogs(
                 readFailureAnnotations(error, {
                   sessionId,
-                  worktreeId: session.worktreeId,
-                  changeId: change.id,
+                  worktreeId: unread.worktreeId,
+                  changeId: unread.id,
                   head: head === null ? null : { n: head.n, id: head.id, gitFsck: head.gitFsck },
                 }),
               ),
@@ -334,7 +360,7 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
           }),
         ),
       );
-      if (read === null || read.value === "") {
+      if (read === null || read.every(({ diff }) => diff === "")) {
         behind.delete(change.id);
         return;
       }
@@ -352,7 +378,7 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
         behind.delete(change.id);
         return;
       }
-      const digest = diffDigest(read.value);
+      const digest = diffDigestAcross(read);
       const outcomes: Partial<Record<PrepKind, PrepOutcome>> = {};
       for (const kind of kinds) {
         if ((yield* passes.preparedDigest(change.id, kind)) === digest) {

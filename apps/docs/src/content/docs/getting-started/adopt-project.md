@@ -197,10 +197,11 @@ Mend keeps its part of `AGENTS.md` up to date and leaves what you or an agent ad
 A project with one repository works as before: `/workspace/repo` is the repository itself. When you
 add a second one, a worktree that a session is using changes over when its next workspace starts.
 
-For now, the Change view, checkpoints and Land… cover the project's first repository. Commit and
-push the others from the session. Forking and rolling back a conversation are refused in a worktree
-of several repositories. A server that still uses the co-located store checks out the first
-repository only.
+The Change view reviews every repository together, and each checkpoint is taken in all of them at
+once. Read [Several repositories](/guides/review-a-change/#several-repositories). For now, Land…
+covers the project's first repository: commit and push the others from the session. Forking and
+rolling back a conversation are refused in a worktree of several repositories. A server that still
+uses the co-located store checks out the first repository only.
 
 Removing a repository asks what removing the project does: an organization owner, or the creator of
 a private project. It deletes Mend's copy and its checkout in every worktree, and changes nothing on

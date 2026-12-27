@@ -6,13 +6,8 @@ import {
   terminalOwnerOnlyLine,
 } from "@mend/domain/workbench";
 
-import type {
-  ChangePassDto,
-  FollowUpDto,
-  ReviewCommentDto,
-  ReviewDiffFileDto,
-  SessionDetailDto,
-} from "./api.ts";
+import type { ChangePassDto, FollowUpDto, ReviewDiffFileDto, SessionDetailDto } from "./api.ts";
+import { bareFile, type ViewComment } from "./review-across.ts";
 
 /**
  * The rules behind comments on a change and sending them to the agent (route PR 24): which comment
@@ -32,20 +27,32 @@ export const linesWords = (line: number | null, endLine: number | null): string 
   return endLine === null || endLine === line ? `line ${label}` : `lines ${label}`;
 };
 
-const baseName = (path: string): string => path.split("/").at(-1) ?? path;
+/** A comment's file by its name, after its repository's when the worktree has several. */
+const fileWords = ({ repository }: ViewComment, file: string): string => {
+  const name = file.split("/").at(-1) ?? file;
+  return repository === undefined ? name : `${repository} · ${name}`;
+};
 
-/** Where a comment sits, short, for a list: "retry.ts:31", "retry.ts", "Whole change". */
-export const placeWords = (comment: ReviewCommentDto): string => {
-  if (comment.file === null) return "Whole change";
+/** "Whole change", or the repository's name for one about a repository and none of its files. */
+const wholeWords = ({ repository }: ViewComment): string => repository ?? "Whole change";
+
+/**
+ * Where a comment sits, short, for a list: "retry.ts:31", "retry.ts", "Whole change", and
+ * "api · retry.ts:31" when the worktree has several repositories.
+ */
+export const placeWords = (comment: ViewComment): string => {
+  if (comment.file === null) return wholeWords(comment);
   const label = lineLabel(comment.line, comment.endLine);
-  return label === null ? baseName(comment.file) : `${baseName(comment.file)}:${label}`;
+  const file = fileWords(comment, comment.file);
+  return label === null ? file : `${file}:${label}`;
 };
 
 /** Where a comment sits, for the agent and the Your review list: "retry.ts line 31". */
-export const placeLongWords = (comment: ReviewCommentDto): string => {
-  if (comment.file === null) return "Whole change";
+export const placeLongWords = (comment: ViewComment): string => {
+  if (comment.file === null) return wholeWords(comment);
   const lines = linesWords(comment.line, comment.endLine);
-  return lines === null ? baseName(comment.file) : `${baseName(comment.file)} ${lines}`;
+  const file = fileWords(comment, comment.file);
+  return lines === null ? file : `${file} ${lines}`;
 };
 
 /** A comment's words on one line, for a preview: no code marks, no line breaks. */
@@ -62,30 +69,30 @@ export const wasSent = (comment: {
 }): boolean => comment.sentToSessionId !== null || comment.sent === true;
 
 /** A draft Mend wrote and nobody has added or dismissed yet. */
-export const isDraft = (comment: ReviewCommentDto): boolean =>
+export const isDraft = (comment: ViewComment): boolean =>
   comment.authorKind === "mend" && comment.state === "draft";
 
 /** A draft of Mend's a person dismissed, or removed after adding it. */
-export const isDismissedDraft = (comment: ReviewCommentDto): boolean =>
+export const isDismissedDraft = (comment: ViewComment): boolean =>
   comment.authorKind === "mend" && comment.state === "dismissed" && !wasSent(comment);
 
 /** Open and not sent yet: what Send sends. */
-export const isUnsent = (comment: ReviewCommentDto): boolean =>
+export const isUnsent = (comment: ViewComment): boolean =>
   comment.state === "open" && !wasSent(comment);
 
 /** The column's three lists: the comments, Mend's drafts, and the drafts dismissed. */
 export interface CommentGroups {
-  readonly comments: ReadonlyArray<ReviewCommentDto>;
-  readonly drafts: ReadonlyArray<ReviewCommentDto>;
-  readonly dismissedDrafts: ReadonlyArray<ReviewCommentDto>;
+  readonly comments: ReadonlyArray<ViewComment>;
+  readonly drafts: ReadonlyArray<ViewComment>;
+  readonly dismissedDrafts: ReadonlyArray<ViewComment>;
   /** Open and not sent, in the order they were written. */
-  readonly unsent: ReadonlyArray<ReviewCommentDto>;
+  readonly unsent: ReadonlyArray<ViewComment>;
 }
 
-const byCreated = (a: ReviewCommentDto, b: ReviewCommentDto) =>
+const byCreated = (a: ViewComment, b: ViewComment) =>
   new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
 
-export const commentGroups = (all: ReadonlyArray<ReviewCommentDto>): CommentGroups => {
+export const commentGroups = (all: ReadonlyArray<ViewComment>): CommentGroups => {
   const sorted = all.toSorted(byCreated);
   return {
     comments: sorted.filter((comment) => !isDraft(comment) && !isDismissedDraft(comment)),
@@ -96,7 +103,7 @@ export const commentGroups = (all: ReadonlyArray<ReviewCommentDto>): CommentGrou
 };
 
 /** What a comment says about itself after its author's name: "Not sent", "Sent", "Resolved". */
-export const stateWords = (comment: ReviewCommentDto): string => {
+export const stateWords = (comment: ViewComment): string => {
   if (comment.state === "draft") return "Draft";
   if (comment.state === "addressed") return "Resolved";
   if (comment.state === "dismissed") return "Dismissed";
@@ -114,7 +121,7 @@ export interface StateAction {
  * comment (Remove for one added from Mend's draft, which goes back among the dismissed drafts); and
  * reopen one resolved or dismissed. A sent comment is resolved by its outcome, so it keeps Resolve.
  */
-export const stateActions = (comment: ReviewCommentDto): ReadonlyArray<StateAction> => {
+export const stateActions = (comment: ViewComment): ReadonlyArray<StateAction> => {
   if (comment.state === "draft")
     return [
       { state: "open", label: "Add to comments" },
@@ -143,10 +150,11 @@ export const countWords = (count: number, one: string, many: string): string =>
  * The message the agent receives (`followUpInstruction`, which the server also builds for an embed
  * grant). The person can edit it before it goes (Choose and edit); what goes is what the agent reads.
  */
-export const assembleInstruction = (
-  branch: string,
-  comments: ReadonlyArray<ReviewCommentDto>,
-): string => followUpInstruction(branch, comments);
+export const assembleInstruction = (branch: string, comments: ReadonlyArray<ViewComment>): string =>
+  followUpInstruction(
+    branch,
+    comments.map((comment) => ({ ...comment, file: bareFile(comment) })),
+  );
 
 /** Where a new line comment anchors: lines on the new side, inside one changed part of a file. */
 export interface LineAnchor {
@@ -296,8 +304,8 @@ export const deliveryOf = <
 /** The comments a follow-up holds, in the order they were written. */
 export const commentsOf = (
   followUp: FollowUpDto,
-  all: ReadonlyArray<ReviewCommentDto>,
-): ReadonlyArray<ReviewCommentDto> => {
+  all: ReadonlyArray<ViewComment>,
+): ReadonlyArray<ViewComment> => {
   const ids = new Set(followUp.commentIds);
   return all.filter((comment) => ids.has(comment.id));
 };

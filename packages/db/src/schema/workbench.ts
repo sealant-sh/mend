@@ -3298,6 +3298,7 @@ export const checkpoints = pgTable(
   },
   (table) => [
     uniqueIndex("checkpoints_worktree_ordinal_idx").on(table.worktreeId, table.ordinal),
+    uniqueIndex("checkpoints_worktree_set_ordinal_idx").on(table.worktreeId, table.setOrdinal),
     index("checkpoints_worktree_created_idx").on(table.worktreeId, table.createdAt),
     index("checkpoints_session_idx").on(table.sessionId, table.seq),
     index("checkpoints_session_created_idx").on(table.sessionId, table.createdAt),

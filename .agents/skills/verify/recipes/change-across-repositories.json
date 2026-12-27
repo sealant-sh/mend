@@ -1,0 +1,98 @@
+[
+  {
+    "name": "01-adopt",
+    "run": ["mend", "adopt", "https://github.com/octocat/Hello-World", "--name", "tax-lines"]
+  },
+  {
+    "name": "02-add-second",
+    "run": [
+      "mend",
+      "project",
+      "repo",
+      "add",
+      "https://github.com/octocat/Spoon-Knife",
+      "--project",
+      "tax-lines"
+    ]
+  },
+  {
+    "name": "03-both",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "tax-lines",
+      "--name",
+      "totals",
+      "--",
+      "sh",
+      "-c",
+      "for r in hello-world spoon-knife; do mkdir -p $r/src; printf 'export const total = (cents) => cents;\\nexport const rate = 0.2;\\n' > $r/src/summary.ts; done; printf 'total(100);\\n' > hello-world/src/summary.test.ts"
+    ]
+  },
+  {
+    "name": "04-one",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "tax-lines",
+      "--worktree",
+      "totals",
+      "--",
+      "sh",
+      "-c",
+      "printf 'export const tax = (cents) => Math.round(cents * rate);\\n' >> spoon-knife/src/summary.ts"
+    ]
+  },
+  {
+    "name": "05-add-third",
+    "run": [
+      "mend",
+      "project",
+      "repo",
+      "add",
+      "https://github.com/octocat/git-consortium",
+      "--project",
+      "tax-lines"
+    ]
+  },
+  {
+    "name": "06-joined",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "tax-lines",
+      "--worktree",
+      "totals",
+      "--",
+      "sh",
+      "-c",
+      "ls; printf 'export const untaxed = (cents) => cents;\\n' >> hello-world/src/summary.ts"
+    ]
+  },
+  {
+    "name": "07-single",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "verify-fixture",
+      "--name",
+      "one-repository",
+      "--",
+      "sh",
+      "-c",
+      "mkdir -p src; printf 'export const alone = true;\\n' > src/alone.ts"
+    ]
+  },
+  {
+    "name": "08-codex-login",
+    "run": [
+      "sh",
+      "-c",
+      "printf %s '{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"id_token\":\"mendVerifyFake-codex-id-token-000000000000\",\"access_token\":\"mendVerifyFake-codex-access-token-000000000000\",\"refresh_token\":\"mendVerifyFake-codex-refresh-token-000000000000\",\"account_id\":\"mend-verify-fake-account\"},\"last_refresh\":\"2026-01-01T00:00:00Z\"}' | mend connect codex --from-stdin"
+    ]
+  }
+]

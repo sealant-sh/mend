@@ -275,7 +275,16 @@ export class ProjectAccess extends Context.Service<
 
       const change = Effect.fn("ProjectAccess.change")(function* (id: ChangeId) {
         const row = yield* changes.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
-        yield* embedded(id, (scope) => scope.worktreeId === row.worktreeId);
+        // A grant's worktree is its session's first checkout; its other repositories' changes are
+        // the same review.
+        const scope = yield* CurrentEmbed;
+        if (scope !== null && scope.worktreeId !== row.worktreeId) {
+          const { checkouts } = yield* worktrees
+            .checkoutsOf(scope.worktreeId)
+            .pipe(Effect.mapError(() => new NotFound({ id })));
+          if (!checkouts.some(({ worktree: each }) => each.id === row.worktreeId))
+            return yield* new NotFound({ id });
+        }
         yield* guarded(yield* caller, row.projectId, id, canSeeProject);
         return row;
       });

@@ -51,8 +51,13 @@ export const patchFingerprint = (patch: string): string => {
 
 /** One changed file, as the file list and its diff show it. */
 export interface ChangeFile {
-  /** Its path now (the old one for a deleted file): the key everything else uses. */
+  /**
+   * Its path now (the old one for a deleted file): the key everything else uses. In a worktree of
+   * several repositories it starts with the repository's name.
+   */
   readonly path: string;
+  /** The repository it is in, when the worktree has several; null otherwise. */
+  readonly repository: string | null;
   /** Where it was, for a renamed or copied file; null otherwise. */
   readonly from: string | null;
   /** The folder, ending in "/", or "" at the top. */
@@ -72,13 +77,19 @@ const splitPath = (path: string) => {
   return { dir: at === -1 ? "" : path.slice(0, at + 1), name: path.slice(at + 1) };
 };
 
-export const changeFileOf = (file: ReviewDiffFileDto): ChangeFile => {
+/** `repository`, when the worktree has several: the name the file's paths start with. */
+export const changeFileOf = (
+  file: ReviewDiffFileDto,
+  repository: string | null = null,
+): ChangeFile => {
   const path = file.newPath ?? file.oldPath ?? "";
+  const shown = (each: string) => (repository === null ? each : each.slice(repository.length + 1));
   const moved = file.status === "renamed" || file.status === "copied";
   return {
     path,
-    from: moved && file.oldPath !== null && file.oldPath !== path ? file.oldPath : null,
-    ...splitPath(path),
+    repository,
+    from: moved && file.oldPath !== null && file.oldPath !== path ? shown(file.oldPath) : null,
+    ...splitPath(shown(path)),
     status: file.status,
     binary: file.binary,
     generated: isGenerated(path),

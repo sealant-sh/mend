@@ -35,6 +35,7 @@ import {
   type Checkpoint,
   type CheckpointUnconfirmed,
   type HistoryAdmissionRefusedError,
+  setOrdinalOf,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { type SealantPlatformServices } from "@mend/sealant";
@@ -174,6 +175,24 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
     ): Effect.Effect<A, E, R> => checkpointWriters.withLock(worktreeId)(effect);
 
     /**
+     * The other repositories' checkouts in `worktreeId`'s worktree that have a chain to add to,
+     * each with its newest checkpoint and its next ordinal. One still being made has none.
+     */
+    const siblingsOf = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
+      const { checkouts } = yield* worktreesRepo.checkoutsOf(worktreeId).pipe(Effect.orDie);
+      const found = yield* Effect.forEach(
+        checkouts.filter(({ worktree }) => worktree.id !== worktreeId),
+        ({ worktree }) =>
+          Effect.gen(function* () {
+            const latest = yield* checkpoints.latestForWorktree(worktree.id);
+            if (latest === null) return [];
+            return [{ worktree, latest, ordinal: latest.ordinal + 1 }];
+          }),
+      );
+      return found.flat();
+    });
+
+    /**
      * Snapshot the WORKTREE's chain: the per-worktree advisory lock serializes
      * concurrent writers (two live sessions settling at once) around the
      * read-count/snapshot/insert critical section — it also keeps the two
@@ -183,6 +202,11 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
      * ordinal is answered, never a defect: the same snapshot already recorded
      * is returned as it stands; a different one re-reads the chain and takes
      * the next ordinal, once.
+     *
+     * In a worktree of several repositories the snapshot is of all of them at one moment
+     * (docs/adr/0032): one flush, a checkpoint in each at the same set ordinal, stored together or
+     * not at all. The answer is `worktree`'s own. A checkout's first checkpoint is where its
+     * change starts, so it is taken alone, at 0 whenever the repository joined.
      */
     const takeWorktreeSnapshotBody = Effect.fn("SessionEngine.takeWorktreeSnapshot")(function* (
       worktree: Worktree,
@@ -215,6 +239,7 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
         Effect.gen(function* () {
           const previous = yield* checkpoints.latestForWorktree(worktree.id);
           const ordinal = yield* checkpoints.countForWorktree(worktree.id);
+          const siblings = ordinal === 0 ? [] : yield* siblingsOf(worktree.id);
           // Capture mode: the lease holder flushes first, so the head this checkpoint is
           // observed from is the disk as of now. A flush that does not complete costs nothing
           // but the wait for a capture to land — except for a landing, which needs the disk.
@@ -245,6 +270,21 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
             flushed,
           });
           const captureId = snapshot.captureId ?? null;
+          const besides = yield* Effect.forEach(
+            siblings,
+            (sibling) =>
+              sessionRepo
+                .checkpoint({
+                  projectId: sibling.worktree.projectId,
+                  scope: sibling.worktree.id,
+                  worktreeName: sibling.worktree.directory,
+                  index: sibling.ordinal,
+                  parent: sibling.latest.sha,
+                  flushed,
+                })
+                .pipe(Effect.map((taken) => ({ sibling, snapshot: taken }))),
+            { concurrency: "unbounded" },
+          );
           // A turn's checkpoint says what Mend can't confirm (SLNT-1263): the capture did not
           // catch up with the disk, or the next turn was sent before the snapshot (read after
           // it, so a turn sent while it was taken counts too).
@@ -256,52 +296,85 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
                 : (yield* turnEnd.nextSent)
                   ? "next-turn-started"
                   : null;
-          const checkpoint = yield* checkpoints
-            .create({
-              worktreeId: worktree.id,
-              sessionId,
-              ordinal,
-              ref: snapshot.ref,
-              sha: snapshot.sha,
-              sealantRunId: cursor.sealantRunId,
-              seq: cursor.sequence,
-              trigger,
-              captureId,
-              source,
-              turnId: turnEnd?.turnId ?? null,
-              unconfirmed,
-            })
-            .pipe(
-              Effect.catchTag("CheckpointOrdinalTakenError", (taken) =>
-                Effect.gen(function* () {
-                  const annotations = {
-                    worktreeId: worktree.id,
-                    ordinal,
-                    trigger,
-                    existingTrigger: taken.existing.trigger,
-                    existingSha: taken.existing.sha,
-                    sha: snapshot.sha,
-                  };
-                  if (taken.existing.sha === snapshot.sha) {
-                    yield* Effect.logInfo(
-                      "session engine: checkpoint ordinal taken · same snapshot · observed",
-                    ).pipe(Effect.annotateLogs(annotations));
-                    return taken.existing;
-                  }
-                  if (!retry) {
-                    return yield* Effect.die(
-                      new Error(
-                        `checkpoint ordinal ${ordinal} of worktree ${worktree.id} was taken twice underneath the writer`,
-                      ),
-                    );
-                  }
-                  yield* Effect.logWarning(
-                    "session engine: checkpoint ordinal taken · re-reading the chain",
-                  ).pipe(Effect.annotateLogs(annotations));
-                  return (yield* attempt(false)).checkpoint;
-                }),
+          const shared = {
+            sessionId,
+            sealantRunId: cursor.sealantRunId,
+            seq: cursor.sequence,
+            trigger,
+            source,
+            turnId: turnEnd?.turnId ?? null,
+            unconfirmed,
+          };
+          const own = {
+            ...shared,
+            worktreeId: worktree.id,
+            ordinal,
+            ref: snapshot.ref,
+            sha: snapshot.sha,
+            captureId,
+          };
+          const setOrdinal =
+            1 +
+            Math.max(
+              ...[previous, ...siblings.map(({ latest }) => latest)].map((latest) =>
+                latest === null ? -1 : setOrdinalOf(latest),
               ),
             );
+          const stored =
+            siblings.length === 0
+              ? checkpoints.create({ ...own, ...(ordinal === 0 ? {} : { setOrdinal }) })
+              : checkpoints
+                  .createAcross([
+                    { ...own, setOrdinal },
+                    ...besides.map(({ sibling, snapshot: taken }) => ({
+                      ...shared,
+                      worktreeId: sibling.worktree.id,
+                      ordinal: sibling.ordinal,
+                      setOrdinal,
+                      ref: taken.ref,
+                      sha: taken.sha,
+                      captureId: taken.captureId ?? null,
+                    })),
+                  ])
+                  .pipe(
+                    Effect.flatMap(([first]) =>
+                      first === undefined
+                        ? Effect.die(new Error("a worktree's checkpoints were not stored"))
+                        : Effect.succeed(first),
+                    ),
+                  );
+          const checkpoint = yield* stored.pipe(
+            Effect.catchTag("CheckpointOrdinalTakenError", (taken) =>
+              Effect.gen(function* () {
+                const annotations = {
+                  worktreeId: worktree.id,
+                  ordinal,
+                  trigger,
+                  existingTrigger: taken.existing.trigger,
+                  existingSha: taken.existing.sha,
+                  sha: snapshot.sha,
+                };
+                // With several repositories the row that got there first says nothing of the others.
+                if (siblings.length === 0 && taken.existing.sha === snapshot.sha) {
+                  yield* Effect.logInfo(
+                    "session engine: checkpoint ordinal taken · same snapshot · observed",
+                  ).pipe(Effect.annotateLogs(annotations));
+                  return taken.existing;
+                }
+                if (!retry) {
+                  return yield* Effect.die(
+                    new Error(
+                      `checkpoint ordinal ${ordinal} of worktree ${worktree.id} was taken twice underneath the writer`,
+                    ),
+                  );
+                }
+                yield* Effect.logWarning(
+                  "session engine: checkpoint ordinal taken · re-reading the chain",
+                ).pipe(Effect.annotateLogs(annotations));
+                return (yield* attempt(false)).checkpoint;
+              }),
+            ),
+          );
           return { checkpoint, captureId, gitHead: snapshot.gitHead ?? null };
         });
       return yield* capture === null
@@ -402,10 +475,10 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
         ),
       );
 
-    const refreshChangeHead = Effect.fnUntraced(function* (session: Session) {
-      const change = yield* changes.byWorktree(session.worktreeId);
+    const refreshHeadOf = Effect.fnUntraced(function* (worktreeId: WorktreeId, session: Session) {
+      const change = yield* changes.byWorktree(worktreeId);
       if (change === null) return;
-      const latest = yield* checkpoints.latestForWorktree(session.worktreeId);
+      const latest = yield* checkpoints.latestForWorktree(worktreeId);
       if (latest === null) return;
       // The refresh stamps this session as the change's last contributor.
       yield* changes.refreshHead(change.id, latest.sha, session.id);
@@ -425,6 +498,14 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
         logFailureByName("session engine: change files not counted", { changeId: change.id }),
         Effect.forkIn(scope),
       );
+    });
+
+    // Every repository of the worktree has a change of its own, and a checkpoint is of them all.
+    const refreshChangeHead = Effect.fnUntraced(function* (session: Session) {
+      const { checkouts } = yield* worktreesRepo.checkoutsOf(session.worktreeId).pipe(Effect.orDie);
+      yield* Effect.forEach(checkouts, ({ worktree }) => refreshHeadOf(worktree.id, session), {
+        discard: true,
+      });
     });
 
     return Checkpoints.of({
