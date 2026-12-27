@@ -1,10 +1,4 @@
-import {
-  type ApiOperation,
-  type FeatureRef,
-  type SourceRef,
-  sourceWords,
-} from "@mend/domain/feature-catalogue";
-import { githubFileUrl } from "@mend/domain/workbench";
+import { type ApiOperation, type FeatureRef } from "@mend/domain/feature-catalogue";
 import { Button, buttonVariants } from "@mend/ui/components/ui/button";
 import {
   Empty,
@@ -29,31 +23,6 @@ export const counted = (count: number, one: string, many: string) =>
 /** What an operation is called by: its method, or RPC for a procedure. */
 export const methodWords = (operation: Pick<ApiOperation, "method" | "rpc">) =>
   operation.rpc ? "RPC" : operation.method.toUpperCase();
-
-/** A tracked file at the commit it was read at, on GitHub when the project is there. */
-export function SourceLink({
-  originUrl,
-  commit,
-  source,
-}: {
-  readonly originUrl: string | null;
-  readonly commit: string;
-  readonly source: SourceRef;
-}) {
-  const url = githubFileUrl(originUrl, commit, source.file);
-  const words = <span className="font-mono text-2xs wrap-anywhere">{sourceWords(source)}</span>;
-  if (url === null) return words;
-  return (
-    <a
-      href={source.line === undefined ? url : `${url}#L${source.line}`}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="text-info hover:underline"
-    >
-      {words}
-    </a>
-  );
-}
 
 export function FeatureLink({
   projectId,

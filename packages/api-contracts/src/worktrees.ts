@@ -38,6 +38,7 @@ import {
   WorktreePullResult,
   WorktreeGitStatus,
   HistoryAdmissionRefusedError,
+  RepositoryCommit,
 } from "@mend/domain/workbench";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
@@ -153,6 +154,21 @@ export class WorktreeRangeDiff extends Schema.Class<WorktreeRangeDiff>("Worktree
    * Ask for one by `path` to get it whatever its place.
    */
   listingCut: Schema.Boolean,
+  /** The repository this slice is in, by name; with `others`. */
+  repository: Schema.optionalKey(Schema.String),
+  /**
+   * What changed in the worktree's other repositories between the same two moments, by the
+   * repository's name. Only when asked for with `across`, and never in a worktree of one.
+   */
+  others: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        repository: Schema.String,
+        files: Schema.Array(WorktreeRangeFile),
+        listingCut: Schema.Boolean,
+      }),
+    ),
+  ),
   observation: Schema.optionalKey(ObservationStamp),
 }) {}
 
@@ -264,6 +280,11 @@ export class WorktreeDetail extends Schema.Class<WorktreeDetail>("WorktreeDetail
   preReleaseMemory: Schema.NullOr(PreReleaseMemory).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(null)),
   ),
+  /**
+   * The commit it started from in each of its repositories, in the project's order. Absent when it
+   * is one repository, whose commit is the worktree's `baseSha`.
+   */
+  commits: Schema.optionalKey(Schema.Array(RepositoryCommit)),
 }) {}
 
 /**
@@ -432,6 +453,8 @@ export const worktreesGroup = HttpApiGroup.make("worktrees")
         whitespace: Schema.optional(Schema.Literal("ignore")),
         /** One file of the slice, by its new or old path: its patch alone. */
         path: Schema.optional(Schema.String),
+        /** Also list what changed in the worktree's other repositories (`others`). */
+        across: Schema.optional(Schema.Literal("true")),
       },
       success: WorktreeRangeDiff,
       error: [WorktreeNotFound, NotFound, StoreFailure],

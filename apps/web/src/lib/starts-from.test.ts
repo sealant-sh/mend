@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { startingBranches, type StartingRepository, startsFromParts } from "./starts-from.ts";
+import {
+  type ProjectRepository,
+  startedRepositories,
+  startingBranches,
+  type StartingRepository,
+  startsFromParts,
+} from "./starts-from.ts";
 
 const repository = (
   name: string,
@@ -45,5 +51,26 @@ describe("where a new worktree starts", () => {
       { name: "master", only: ["sdk"] },
     ]);
     expect(startingBranches([API, WEB])[0]).toEqual({ name: "main", only: [] });
+  });
+});
+
+const read = (each: StartingRepository): ProjectRepository => ({
+  ...each,
+  id: `r-${each.name}`,
+  heads: (each.branches ?? []).map((name) => ({ name, sha: `${each.name}@${name}` })),
+});
+
+describe("what each repository starts at", () => {
+  it("follows the sentence: the picked branch where there is one, else the default", () => {
+    expect(startedRepositories([API, SDK].map(read), "feat/tax-lines")).toEqual([
+      { id: "r-api", name: "api", branch: "feat/tax-lines", commit: "api@feat/tax-lines" },
+      { id: "r-sdk", name: "sdk", branch: "master", commit: "sdk@master" },
+    ]);
+  });
+
+  it("claims no commit for a repository whose branches weren't read", () => {
+    const unread = read(repository("sdk", "master", null));
+    expect(startedRepositories([unread], null)).toMatchObject([{ branch: "master", commit: null }]);
+    expect(startedRepositories([unread], "feat/x")[0]?.commit).toBeNull();
   });
 });

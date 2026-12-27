@@ -4,12 +4,16 @@ import {
   featureHref,
   isUnstartedPlan,
   checkContextIssue,
+  codePlace,
+  currentFile,
   overlayActiveWorkOnArchitecture,
+  readingWords,
   splitMapFiles,
   type FeatureMapSnapshot,
   type FeatureSpec,
   type MapChange,
   type MapFeature,
+  withArchitectureFiles,
 } from "@mend/domain/workbench";
 import { Button } from "@mend/ui/components/ui/button";
 import {
@@ -55,6 +59,7 @@ import { ChangeCheckIn, ChangePrimaryAction } from "./change-checkin.tsx";
 import { ChangeMachinery } from "./change-machinery.tsx";
 import { WalkthroughSideSheet } from "./change-sheets.tsx";
 import { CharterSheet } from "./charter-sheet.tsx";
+import { useMapRepositories } from "./code-link.tsx";
 import { Discovery, GenerationStatusBar, SourceFiles } from "./discovery.tsx";
 import { Editor, type Destination, type FeatureTab, type FormRequest } from "./editor.tsx";
 import { GenerateStage } from "./generate-panel.tsx";
@@ -65,6 +70,7 @@ import {
   attachLinearIssueToFeature,
   busyTarget,
   changeLinks,
+  changePullRequests,
   bugDate,
   deletePlan,
   createsCycle,
@@ -81,6 +87,7 @@ import {
   bugState,
   isOpen,
   progress,
+  pullRequestName,
   shortId,
   slotsFor,
   sortChanges,
@@ -175,6 +182,9 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   const rawArch = feature?.architecture;
   const archCommit = resolveArchitectureCommit(rawArch, detail.sessions);
   const arch = rawArch && archCommit ? { ...rawArch, commit: archCommit } : rawArch;
+  // With a commit for each repository there is no room beside the tabs: Overview and Code say them.
+  const reading = arch ?? feature?.evidence;
+  const indexedAt = reading?.commits === undefined ? reading?.commit.slice(0, 7) : undefined;
   const hasFlows = Boolean(arch?.flows?.length);
   const hasStateMachines = Boolean(arch?.stateMachines?.length);
   const hasSchema = Boolean(arch?.schema);
@@ -193,9 +203,46 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
     (rawTab === "queries" && !hasQueries && !catalogued.isLoading)
       ? "overview"
       : rawTab;
-  const source = feature?.repositories?.length
-    ? repos.find((r) => r.id === feature.repositories?.[0])
-    : project;
+  const repositories = useMapRepositories(project);
+  // A feature read from another project's .mend/features.md has its words and guides there.
+  const [relatedId] = feature?.relatedProjects ?? [];
+  const importedFrom =
+    feature?.evidence === undefined && relatedId !== undefined
+      ? (repos.find((r) => r.id === relatedId) ?? null)
+      : undefined;
+  /** Where a path in a feature's words or guides is, on its repository's default branch. */
+  const placeOf = (path: string) => {
+    if (importedFrom !== undefined)
+      return {
+        projectId: importedFrom?.id ?? project.id,
+        repositoryId: undefined,
+        originUrl: importedFrom?.originUrl ?? null,
+        defaultBranch: importedFrom?.defaultBranch ?? project.defaultBranch,
+        path,
+      };
+    const place = codePlace(
+      repositories,
+      feature?.evidence ?? { commit: project.defaultBranch },
+      path,
+    );
+    return {
+      projectId: project.id,
+      repositoryId: repositories.length > 1 ? place.repository?.id : undefined,
+      originUrl: place.repository?.originUrl ?? null,
+      defaultBranch: place.repository?.defaultBranch ?? project.defaultBranch,
+      // A repository that left the project has no file here: never another one's under its path.
+      path: place.repository === null ? path : place.path,
+    };
+  };
+  const hrefOf = (href: string) => {
+    if (/^https?:/i.test(href)) return href;
+    const { originUrl, defaultBranch, path } = placeOf(href);
+    return featureHref(originUrl, defaultBranch, path);
+  };
+  const ownRepositories =
+    repositories.length > 1
+      ? repositories.filter(({ id }) => feature?.repositories?.includes(id))
+      : [];
   const relevant = all.filter((p) => feature && p.change.features.includes(feature.id));
   const siblings = relevant.filter((p) => p.state !== "Completed" && p.state !== "Stopped");
   const known = map.bugs
@@ -222,9 +269,17 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
     linearByKey,
     jiraByKey,
   );
-  const changeScopes = useChangeScopes(current ? [current] : siblings, feature?.evidence?.files);
+  const changeScopes = useChangeScopes(
+    current ? [current] : siblings,
+    feature?.evidence?.files.map((file) =>
+      feature.evidence ? currentFile(repositories, feature.evidence, file) : file,
+    ),
+  );
   const archOverlay = overlayActiveWorkOnArchitecture(
-    arch,
+    arch && {
+      ...arch,
+      ...withArchitectureFiles(arch, (file) => currentFile(repositories, arch, file)),
+    },
     (current ? [current] : siblings).map((p) => ({
       changeId: p.change.id,
       shortId: shortId(map, p.change),
@@ -607,13 +662,14 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
         ...map,
         features: map.features.map((f) => ({
           ...f,
-          repositories: f.repositories?.filter((id) => visibleRepos.has(id)) ?? [],
+          relatedProjects: f.relatedProjects?.filter((id) => visibleRepos.has(id)) ?? [],
         })),
       }}
       snapshot={snapshot}
       detail={detail}
       defaultBranch={project.defaultBranch}
       repoNamesById={repoNamesById}
+      repositories={repositories}
       linearByKey={linearByKey}
       jiraByKey={jiraByKey}
       peeked={peeked}
@@ -1256,15 +1312,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                     <div className="pt-1 text-prose text-foreground-2">
                       <RichText
                         text={feature.description}
-                        urlTransform={(href, key) =>
-                          key === "href"
-                            ? featureHref(
-                                source?.originUrl ?? null,
-                                source?.defaultBranch ?? project.defaultBranch,
-                                href,
-                              )
-                            : null
-                        }
+                        urlTransform={(href, key) => (key === "href" ? hrefOf(href) : null)}
                       />
                     </div>
                   )}
@@ -1329,12 +1377,9 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                         Code &amp; checks
                       </TabsTrigger>
                     </TabsList>
-                    {(arch?.commit || feature.evidence?.commit) && (
+                    {indexedAt && (
                       <span className="text-meta text-muted-foreground">
-                        Indexed at{" "}
-                        <span className="font-mono text-2xs">
-                          {(arch?.commit ?? feature.evidence?.commit ?? "").slice(0, 7)}
-                        </span>
+                        Indexed at <span className="font-mono text-2xs">{indexedAt}</span>
                       </span>
                     )}
                   </div>
@@ -1355,9 +1400,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                               (b) => b.fixes.includes(p.change.id) && isOpen(b),
                             );
                             const changeExt = issuesForChange(p.change, p.linked, detail);
-                            const changePr = detail.worktreeAnnotations.find(
-                              (a) => a.worktreeId === p.change.worktree,
-                            )?.pullRequest;
+                            const changePulls = changePullRequests(detail, p.change.worktree);
                             const resolves = [
                               ...changeBugs.map((b) => shortId(map, b)),
                               ...changeExt.map((i) => i.key),
@@ -1391,11 +1434,11 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                                         </span>
                                       </>
                                     ) : null}
-                                    {changePr ? (
+                                    {changePulls.length > 0 ? (
                                       <>
                                         {" · "}
                                         <span className="font-mono text-2xs">
-                                          #{changePr.number}
+                                          {changePulls.map(pullRequestName).join(", ")}
                                         </span>
                                       </>
                                     ) : null}
@@ -1607,7 +1650,9 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                             </div>
                             <div className="mt-0.5 text-meta text-muted-foreground">
                               {arch?.commit
-                                ? `Kept in sync with ${project.defaultBranch} at ${arch.commit.slice(0, 7)}`
+                                ? arch.commits === undefined
+                                  ? `Kept in sync with ${project.defaultBranch} at ${arch.commit.slice(0, 7)}`
+                                  : `Read at ${readingWords(arch, feature.repositories)}`
                                 : "Map architecture to derive flows, states, and schema from code"}
                             </div>
                           </div>
@@ -1671,7 +1716,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                       <UserFlowsTab
                         architecture={arch}
                         overlay={archOverlay}
-                        originUrl={source?.originUrl ?? project.originUrl}
+                        repositories={repositories}
                         onOpenChange={(changeId) => go({ feature: feature.id, change: changeId })}
                         onSeekWalkthrough={(atMs) => {
                           setWalkthroughSeek({ atMs, nonce: Date.now() });
@@ -1686,7 +1731,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                       <StateMachineTab
                         architecture={arch}
                         overlay={archOverlay}
-                        originUrl={source?.originUrl ?? project.originUrl}
+                        repositories={repositories}
                         onOpenChange={(changeId) => go({ feature: feature.id, change: changeId })}
                       />
                     </TabsContent>
@@ -1699,7 +1744,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                         schema={arch.schema}
                         overlay={archOverlay}
                         features={map.features}
-                        originUrl={source?.originUrl ?? project.originUrl}
+                        repositories={repositories}
                         onOpenChange={(changeId) => go({ feature: feature.id, change: changeId })}
                         onOpenFeature={(featureId) => go({ feature: featureId })}
                       />
@@ -1723,9 +1768,8 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                         <dd className="min-w-0">
                           {feature.evidence ? (
                             <SourceFiles
-                              bare
-                              origin={project.originUrl}
-                              commit={feature.evidence.commit}
+                              repositories={repositories}
+                              at={feature.evidence}
                               files={feature.evidence.files}
                             />
                           ) : (
@@ -1763,12 +1807,22 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                           <dd className="whitespace-pre-wrap">{feature.evidence.verify}</dd>
                         </div>
                       )}
-                      {!!feature.repositories?.length && (
+                      {ownRepositories.length > 0 && (
                         <div className="grid gap-1 py-3 lg:grid-cols-[160px_1fr]">
-                          <dt className="text-meta text-muted-foreground">Repositories</dt>
+                          <dt className="text-meta text-muted-foreground">
+                            {ownRepositories.length === 1 ? "Repository" : "Repositories"}
+                          </dt>
+                          <dd className="font-mono text-meta">
+                            {ownRepositories.map(({ name }) => name).join(", ")}
+                          </dd>
+                        </div>
+                      )}
+                      {!!feature.relatedProjects?.length && (
+                        <div className="grid gap-1 py-3 lg:grid-cols-[160px_1fr]">
+                          <dt className="text-meta text-muted-foreground">Related projects</dt>
                           <dd className="flex flex-wrap gap-3">
                             {repos
-                              .filter((r) => feature.repositories?.includes(r.id))
+                              .filter((r) => feature.relatedProjects?.includes(r.id))
                               .map((r) => (
                                 <Link
                                   className="text-info hover:underline"
@@ -1849,7 +1903,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                             </Button>
                             <span className="text-meta text-muted-foreground">
                               {arch
-                                ? `Mapped at ${arch.commit.slice(0, 10)}`
+                                ? `Mapped at ${readingWords(arch, feature.repositories)}`
                                 : "Derive User flows, State machine, and Database schema from code."}
                             </span>
                           </dd>
@@ -1934,9 +1988,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
       )}
       {viewingSpec && (
         <SpecViewerDialog
-          projectId={source?.id ?? project.id}
-          originUrl={source?.originUrl ?? null}
-          defaultBranch={source?.defaultBranch ?? project.defaultBranch}
+          {...placeOf(viewingSpec.path)}
           spec={viewingSpec}
           onClose={() => setViewingSpec(null)}
         />

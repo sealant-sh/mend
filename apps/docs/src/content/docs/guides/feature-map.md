@@ -40,6 +40,25 @@ in one place settles the question everywhere. **Open session** goes to the sessi
 **Cancel generation…** in the panel's menu stops the session. If you cancel before mapping starts,
 the map and its charter stay as they were.
 
+## Projects with several repositories
+
+A project has one map, whatever number of repositories it has. The agent reads all of them in one
+session, and a feature that spans repositories is one feature with the files of each.
+
+- **Files name their repository**, as `api:src/routes/refunds.ts`. A link opens the file in that
+  repository, at the commit it was read at. A feature's **Code & checks** tab lists the repositories
+  it is in.
+- **Branch** takes one name. Each repository that has the branch starts there, and the others start
+  from their own default branch. The dialog says which. Leave it empty to start every repository
+  from its default branch.
+- **Update from recent changes** compares each repository with the commit the map holds for it, and
+  shows which have new commits. A repository added since is read whole.
+
+Files mapped before you added a second repository open in the first one. The next update that
+touches them adds the repository's name.
+
+A feature can also link other Mend projects, under **Related projects** in **Edit feature**.
+
 ## APIs
 
 **APIs**, beside **Map** in the map's toolbar, lists the project's API operations by tag. Open one
@@ -58,7 +77,8 @@ Each API comes from one of two places, as your answer about APIs settled:
 Mend until you export it. Mend never commits it to your repository.
 
 Each operation also carries two extensions. `x-mend-feature` is the feature's id on the map, and
-`x-mend-source` is the handler as `file:line`.
+`x-mend-source` is the handler as `file:line`, with its repository in front when the project has
+several.
 
 ## Queries
 

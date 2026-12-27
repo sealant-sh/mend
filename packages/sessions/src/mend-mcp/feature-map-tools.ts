@@ -12,6 +12,7 @@ import {
   applyFeatureMapArchitecture,
   applyFeatureMapFinish,
   applyFeatureMapSave,
+  architectureFiles,
   FEATURE_MAP_API_TOOL,
   FEATURE_MAP_ARCHITECTURE_TOOL,
   FEATURE_MAP_ASK_TOOL,
@@ -24,6 +25,8 @@ import {
   FeatureMapArchitectureInput,
   FeatureMapFinishInput,
   FeatureMapSaveInput,
+  type ReadAt,
+  unplacedFiles,
 } from "@mend/domain/workbench";
 import { Context, Effect, Layer, Schema } from "effect";
 import { McpSchema, McpServer } from "effect/ai";
@@ -33,7 +36,7 @@ import { addCatalogueTools } from "./feature-catalogue-tools.ts";
 import type { FeatureCatalogues } from "./feature-catalogues.ts";
 import { FeatureInterviews } from "./feature-interviews.ts";
 import { normalizePayload, textResult, toolJson } from "./feature-map-wire.ts";
-import { callerCommit, writeFeatureMap } from "./feature-map-writes.ts";
+import { callerReading, writeFeatureMap } from "./feature-map-writes.ts";
 
 // Flat, regex-free, anyOf-free MCP wire schemas so Codex and Claude register every tool
 // cleanly; strict domain decoding (`FeatureMapSaveInput`, etc.) runs inside each handler after
@@ -69,6 +72,7 @@ const WireFeatureMapSaveSchema = Schema.Struct({
         evidence: WireEvidence,
         externalIssues: Schema.optionalKey(Schema.Array(WireExternalIssue)),
         requires: Schema.optionalKey(Schema.Array(Schema.String)),
+        repositories: Schema.optionalKey(Schema.Array(Schema.String)),
       }),
     ),
   ),
@@ -81,6 +85,7 @@ const WireFeatureMapSaveSchema = Schema.Struct({
         evidence: WireEvidence,
         externalIssues: Schema.optionalKey(Schema.Array(WireExternalIssue)),
         requires: Schema.optionalKey(Schema.Array(Schema.String)),
+        repositories: Schema.optionalKey(Schema.Array(Schema.String)),
       }),
     ),
   ),
@@ -250,6 +255,30 @@ const WireFeatureMapOutlineSchema = Schema.Struct({
   settled: Schema.optionalKey(WireSettles),
 });
 
+/** Why files that name no repository are refused; null when each says which one it is in. */
+const unplacedRefusal = (
+  files: ReadonlyArray<string>,
+  repositories: ReadonlyArray<string>,
+  { commits }: ReadAt,
+): string | null => {
+  if (commits === undefined) return null;
+  const names = commits.map(({ name }) => name);
+  const unplaced = [...new Set(unplacedFiles(files, commits))];
+  const unknown = repositories.filter((name) => !names.includes(name));
+  if (unplaced.length === 0 && unknown.length === 0) return null;
+  return [
+    `Nothing was saved. This project has several repositories: ${names.join(", ")}.`,
+    ...(unplaced.length === 0
+      ? []
+      : [
+          `Write each file as \`<repository>:<path>\`, such as \`${names[0]}:src/routes/x.ts\`. These name no repository of the project:`,
+          ...unplaced.slice(0, 25).map((file) => `- ${file}`),
+          ...(unplaced.length > 25 ? [`- and ${unplaced.length - 25} more`] : []),
+        ]),
+    ...(unknown.length === 0 ? [] : [`No repository is named ${unknown.join(", ")}.`]),
+  ].join("\n");
+};
+
 export interface FeatureMapMcpShape {
   readonly save: (
     caller: Caller,
@@ -286,7 +315,7 @@ export class FeatureMapMcp extends Context.Service<FeatureMapMcp, FeatureMapMcpS
       const catalogue = yield* FeatureCatalogueRepo;
 
       const sessionContext = (caller: Caller) =>
-        callerCommit(caller).pipe(
+        callerReading(caller).pipe(
           Effect.provideService(SessionsRepo, sessions),
           Effect.provideService(WorktreesRepo, worktrees),
         );
@@ -295,7 +324,7 @@ export class FeatureMapMcp extends Context.Service<FeatureMapMcp, FeatureMapMcpS
         caller: Caller,
         transform: (
           map: FeatureMap,
-          ctx: { readonly sessionId: string; readonly commit: string },
+          ctx: ReadAt & { readonly sessionId: string },
         ) => { readonly map: FeatureMap; readonly output: A } | { readonly error: string },
       ): Effect.Effect<
         { readonly ok: true; readonly output: A } | { readonly ok: false; readonly error: string }
@@ -303,9 +332,9 @@ export class FeatureMapMcp extends Context.Service<FeatureMapMcp, FeatureMapMcpS
         Effect.gen(function* () {
           const resolved = yield* sessionContext(caller);
           if ("error" in resolved) return { ok: false as const, error: resolved.error };
-          return yield* writeFeatureMap(resolved.projectId, (map) =>
-            transform(map, { sessionId: resolved.sessionId, commit: resolved.commit }),
-          ).pipe(Effect.provideService(ProjectSettingsRepo, projectSettings));
+          return yield* writeFeatureMap(resolved.projectId, (map) => transform(map, resolved)).pipe(
+            Effect.provideService(ProjectSettingsRepo, projectSettings),
+          );
         });
 
       const save = (caller: Caller, input: FeatureMapSaveInput) =>
@@ -321,9 +350,15 @@ export class FeatureMapMcp extends Context.Service<FeatureMapMcp, FeatureMapMcpS
               error: `Nothing is mapped before a person accepts the outline. Propose it with ${FEATURE_MAP_OUTLINE_TOOL} and wait for the answer.`,
             };
           }
+          const entries = [...(input.features ?? []), ...(input.updates ?? [])];
+          const refusal = unplacedRefusal(
+            entries.flatMap(({ evidence }) => evidence.files),
+            entries.flatMap(({ repositories }) => repositories ?? []),
+            ctx,
+          );
+          if (refusal !== null) return { error: refusal };
           const applied = applyFeatureMapSave(map, input, {
-            sessionId: ctx.sessionId,
-            commit: ctx.commit,
+            ...ctx,
             uid: () => randomUUID(),
             now: Date.now(),
           });
@@ -377,10 +412,11 @@ export class FeatureMapMcp extends Context.Service<FeatureMapMcp, FeatureMapMcpS
               error: "This session is not authorized to update architecture for this feature.",
             };
           }
+          const refusal = unplacedRefusal(architectureFiles(input), [], ctx);
+          if (refusal !== null) return { error: refusal };
           try {
             const applied = applyFeatureMapArchitecture(map, input, {
-              sessionId: ctx.sessionId,
-              commit: ctx.commit,
+              ...ctx,
               now: Date.now(),
             });
             return {
@@ -421,7 +457,7 @@ export class FeatureMapMcp extends Context.Service<FeatureMapMcp, FeatureMapMcpS
             };
           }
           return {
-            map: withCatalogueCounts(applyFeatureMapFinish(map), ctx.commit, surfaces, queries),
+            map: withCatalogueCounts(applyFeatureMapFinish(map), ctx, surfaces, queries),
             output: { summary: input.summary ?? "" },
           };
         });
@@ -514,7 +550,7 @@ export const FeatureMapToolsLayer: Layer.Layer<
         name: FEATURE_MAP_SAVE_TOOL,
         title: "Save project Feature Map",
         description:
-          "Save product features, product areas, code references, verification recipes, prerequisite links, and Linear issue links directly onto the project's Feature Map. Use mode 'replace' for the first batch of a clean rebuild, or 'update' for incremental updates or additional area batches.",
+          "Save product features, product areas, code references, verification recipes, prerequisite links, and Linear issue links directly onto the project's Feature Map. Use mode 'replace' for the first batch of a clean rebuild, or 'update' for incremental updates or additional area batches. In a project with several repositories, every file is written `<repository>:<path>`, and `repositories` names any other repository a feature is in.",
         inputSchema: toolJson(WireFeatureMapSaveSchema),
         annotations,
       }),
@@ -532,7 +568,7 @@ export const FeatureMapToolsLayer: Layer.Layer<
         name: FEATURE_MAP_ARCHITECTURE_TOOL,
         title: "Save feature architecture",
         description:
-          "Attach verified User flows, State machines, and Database schema (tables, columns, indexes, queries) to one active feature on the project's Feature Map.",
+          "Attach verified User flows, State machines, and Database schema (tables, columns, indexes, queries) to one active feature on the project's Feature Map. In a project with several repositories, every file is written `<repository>:<path>`.",
         inputSchema: toolJson(WireFeatureMapArchitectureSchema),
         annotations,
       }),

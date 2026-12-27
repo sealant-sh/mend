@@ -9,7 +9,7 @@ import type { ProjectDetailDto } from "#/lib/api";
 import { sessionLink } from "#/lib/session-sheet";
 import { useTRPC } from "#/lib/trpc";
 
-import { date, type Progress } from "./model.ts";
+import { changePullRequests, date, pullRequestName, type Progress } from "./model.ts";
 
 /**
  * Tier 3 machinery drill-down (Doop Frame 9: Changes / C15 / Sessions & diff).
@@ -38,7 +38,7 @@ export function ChangeMachinery({
   const rows = progress.linked;
   const primaryRow = rows.find((r) => r.worktreeId === c.worktree) ?? rows[0];
   const changeId = primaryRow?.changeId ?? null;
-  const pr = detail.worktreeAnnotations.find((a) => a.worktreeId === c.worktree)?.pullRequest;
+  const pulls = changePullRequests(detail, c.worktree);
   const diff = useQuery(trpc.changes.diff.queryOptions(changeId ? { id: changeId } : skipToken));
   const files = diff.isPending || diff.isError ? [] : diff.data.files;
   const totalAdd = files.reduce((sum, f) => sum + f.additions, 0);
@@ -55,17 +55,18 @@ export function ChangeMachinery({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {pr ? (
+          {pulls.map((pr) => (
             <a
+              key={pr.url}
               href={pr.url}
               target="_blank"
               rel="noreferrer"
               className={buttonVariants({ variant: "outline" })}
             >
-              Open #{pr.number}
+              Open {pullRequestName(pr)}
               <ArrowUpRightIcon className="size-3.5" />
             </a>
-          ) : null}
+          ))}
           {canStop ? (
             <Button variant="destructive" disabled={stopping} onClick={onStop}>
               {stopping ? "Stopping…" : "Stop change…"}

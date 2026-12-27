@@ -8,7 +8,7 @@ import {
   type WorktreeNotFoundError,
   ProjectRepositories,
 } from "@mend/db";
-import type { ProjectId, WorktreeId } from "@mend/domain";
+import type { ProjectId, ProjectRepositoryId, WorktreeId } from "@mend/domain";
 import {
   BlobStore,
   type CaptureManifest,
@@ -147,6 +147,16 @@ const readDefaultBranchBlob = Effect.fnUntraced(function* (
   const branch = branches.find((row) => row.name === project.defaultBranch);
   if (branch === undefined) return yield* defaultBranchUnavailable();
   return yield* store.reads.readBlob(project.storePath, branch.sha, relative, maxBytes);
+});
+
+const repositoryOf = Effect.fnUntraced(function* (
+  repositories: ProjectRepositories["Service"],
+  projectId: ProjectId,
+  id: ProjectRepositoryId | undefined,
+) {
+  if (id === undefined) return yield* repositories.firstOf(projectId);
+  const found = (yield* repositories.listOf(projectId)).find((each) => each.id === id);
+  return found ?? (yield* defaultBranchUnavailable());
 });
 
 export type WorktreeReadError =
@@ -323,6 +333,8 @@ export class WorktreeReads extends Context.Service<
       projectId: ProjectId,
       relative: string,
       maxBytes: number,
+      /** One of the project's repositories; omitted, its first. */
+      repositoryId?: ProjectRepositoryId,
     ) => Effect.Effect<Stamped<FileRead | null>, WorktreeReadError | DefaultBranchUnavailableError>;
     /**
      * The start of one file, at most `maxBytes`: in the worktree as it stands (`at` null), or in a
@@ -413,9 +425,9 @@ export class WorktreeReads extends Context.Service<
               ProjectNotFoundError: () => Effect.fail(new RawReadError({ reason: "missing" })),
             }),
           ),
-        readDefaultBranchFile: (projectId, relative, maxBytes) =>
+        readDefaultBranchFile: (projectId, relative, maxBytes, repositoryId) =>
           Effect.gen(function* () {
-            const repository = yield* projectRepositories.firstOf(projectId);
+            const repository = yield* repositoryOf(projectRepositories, projectId, repositoryId);
             return stamped(
               yield* readDefaultBranchBlob(
                 { repositories: storeRepositories, reads: storeReads },
@@ -633,9 +645,9 @@ export class WorktreeReads extends Context.Service<
               ProjectNotFoundError: () => Effect.fail(new RawReadError({ reason: "missing" })),
             }),
           ),
-        readDefaultBranchFile: (projectId, relative, maxBytes) =>
+        readDefaultBranchFile: (projectId, relative, maxBytes, repositoryId) =>
           Effect.gen(function* () {
-            const repository = yield* projectRepositories.firstOf(projectId);
+            const repository = yield* repositoryOf(projectRepositories, projectId, repositoryId);
             return {
               value: yield* readDefaultBranchBlob(store, repository, relative, maxBytes),
               stamp: WORKTREE_STAMP,

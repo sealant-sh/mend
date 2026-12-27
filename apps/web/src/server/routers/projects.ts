@@ -116,11 +116,17 @@ export const projectsRouter = router({
         Schema.Struct({
           id: ProjectId,
           path: Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+          repositoryId: Schema.optional(ProjectRepositoryId),
         }),
       ),
     )
     .query(({ ctx, input: i }) =>
-      run(ctx, (api) => api.projects.contents({ params: { id: i.id }, query: { path: i.path } })),
+      run(ctx, (api) =>
+        api.projects.contents({
+          params: { id: i.id },
+          query: { path: i.path, repositoryId: i.repositoryId },
+        }),
+      ),
     ),
   removed: procedure.query(({ ctx }) => run(ctx, (api) => api.projects.removed())),
   restore: procedure

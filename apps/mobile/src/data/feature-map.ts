@@ -7,12 +7,13 @@ import {
   splitMapFiles,
   type FeatureMapHarness,
   type MapChange,
+  type MapRepository,
 } from "@mend/domain/workbench";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Schema } from "effect";
 import { useRef } from "react";
 
-import type { ProjectDetailDto } from "@/data/live";
+import type { ProjectDetailDto, ProjectDto } from "@/data/live";
 import { usePairing } from "@/data/pairing-scope";
 import { uuidV4 } from "@/data/random";
 
@@ -109,6 +110,19 @@ export const AGENT_NAMES: Readonly<Record<FeatureMapHarness, string>> = {
 /** The first feature map agent, in its own order, whose login is ready; null when none is. */
 export const firstReadyAgent = (accounts: readonly ProviderAccount[]): FeatureMapHarness | null =>
   FEATURE_MAP_HARNESSES.find((harness) => hasLogin(accounts, harness)) ?? null;
+
+/** The project's repositories, in order; until they are read, its first by the project's address. */
+export function useMapRepositories(project: ProjectDto): ReadonlyArray<MapRepository> {
+  const { machine } = usePairing();
+  const read = useQuery({
+    queryKey: ["project", project.id, "repositories"],
+    queryFn: () =>
+      machine.read<ReadonlyArray<MapRepository>>(
+        "/projects/" + encodeURIComponent(project.id) + "/repositories",
+      ),
+  });
+  return read.data ?? [{ ...project, originUrl: project.originUrl ?? null }];
+}
 
 export function useFeatureMap(id: string) {
   const { machine } = usePairing();

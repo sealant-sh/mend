@@ -22,7 +22,7 @@ import {
   ShieldCheckIcon,
   TerminalIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 
 import type { ProjectDetailDto } from "#/lib/api";
 import type { ProjectSessionRow } from "#/lib/project-sessions";
@@ -40,10 +40,12 @@ import type { Decision } from "./check-review.tsx";
 import type { Destination, FormRequest } from "./editor.tsx";
 import { useCheckEvidence } from "./evidence.tsx";
 import {
+  changePullRequests,
   deriveChangeVerification,
   featureKind,
   featureSpecs,
   isOpen,
+  pullRequestName,
   shortId,
   type FeatureWorkContext,
   type Progress,
@@ -119,7 +121,7 @@ export function ChangeCheckIn({
   const linked = progress.linked;
   const primaryRow = linked.find((r) => r.worktreeId === c.worktree) ?? linked[0];
   const changeId = primaryRow?.changeId ?? null;
-  const pr = detail.worktreeAnnotations.find((a) => a.worktreeId === c.worktree)?.pullRequest;
+  const pulls = changePullRequests(detail, c.worktree);
   const lastCheck = c.checks?.at(-1);
   const checkSession = rows.find((r) => r.id === lastCheck?.session);
   const checkTargetRow = primaryRow ?? checkSession;
@@ -295,8 +297,8 @@ export function ChangeCheckIn({
               </span>
             </>
           )}
-          {pr && (
-            <>
+          {pulls.map((pr) => (
+            <Fragment key={pr.url}>
               <span className="text-faint">·</span>
               <a
                 href={pr.url}
@@ -304,10 +306,11 @@ export function ChangeCheckIn({
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 font-mono text-2xs text-info hover:underline"
               >
-                <GitPullRequestIcon className="size-3" />#{pr.number}
+                <GitPullRequestIcon className="size-3" />
+                {pullRequestName(pr)}
               </a>
-            </>
-          )}
+            </Fragment>
+          ))}
           {progress.state === "Waiting on you" && (
             <>
               <span className="text-faint">·</span>
@@ -719,7 +722,7 @@ export function ChangePrimaryAction({
   onCheck: RunCheck | undefined;
 }) {
   const c = progress.change;
-  const pr = detail.worktreeAnnotations.find((a) => a.worktreeId === c.worktree)?.pullRequest;
+  const pulls = changePullRequests(detail, c.worktree);
   const nextSlot = c.steps[progress.index]?.sessions[progress.slot];
 
   if (progress.state === "Waiting on you") return null;
@@ -755,17 +758,23 @@ export function ChangePrimaryAction({
     );
   }
 
-  if (pr && pr.state === "open" && progress.state === "Completed") {
+  const open = pulls.filter((pr) => pr.state === "open");
+  if (open.length > 0 && progress.state === "Completed") {
     return (
-      <a
-        href={pr.url}
-        target="_blank"
-        rel="noreferrer"
-        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-control font-medium text-primary-foreground hover:opacity-95"
-      >
-        Open #{pr.number}
-        <ArrowUpRightIcon className="size-3.5" />
-      </a>
+      <div className="flex flex-wrap gap-2">
+        {open.map((pr) => (
+          <a
+            key={pr.url}
+            href={pr.url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-control font-medium text-primary-foreground hover:opacity-95"
+          >
+            Open {pullRequestName(pr)}
+            <ArrowUpRightIcon className="size-3.5" />
+          </a>
+        ))}
+      </div>
     );
   }
 

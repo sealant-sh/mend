@@ -8,13 +8,7 @@ import {
   type PermissionMode,
   type SpeedMode,
 } from "@mend/domain/workbench";
-import {
-  useMutation,
-  useQueries,
-  useQuery,
-  useQueryClient,
-  useSuspenseQuery,
-} from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import { useModelActions } from "#/components/model-actions";
@@ -51,6 +45,7 @@ import { signedInOptions } from "#/lib/sign-in";
 import { composerStart, type StartCalls } from "#/lib/start-session";
 import type { StartingRepository } from "#/lib/starts-from";
 import { useTRPC } from "#/lib/trpc";
+import { useStartingRepositories } from "#/lib/use-starting-repositories";
 
 import { usePageStart, useTabStart } from "./instant-start.ts";
 
@@ -352,39 +347,7 @@ export function useComposer(place?: ComposerPlace): Composer {
       ? { _tag: "existing", ...place.worktree }
       : (keptFor(targetFor, projectId) ?? { _tag: "new" });
 
-  const repositoriesRead = useQuery({
-    ...trpc.projects.repositories.queryOptions({ id: project?.id ?? "" }),
-    enabled: project !== undefined,
-  });
-  const listed =
-    project === undefined || repositoriesRead.isPending || repositoriesRead.isError
-      ? []
-      : repositoriesRead.data;
-  const several = listed.length > 1 ? listed : [];
-  // Only "Start from" asks which repository has which branch, so one that can't be read costs its
-  // branches in that list and nothing else.
-  const branchesRead = useQueries({
-    queries: several.map((repository) =>
-      trpc.projects.repositoryBranches.queryOptions(
-        { id: repository.projectId, repositoryId: repository.id },
-        { staleTime: 30_000, retry: false },
-      ),
-    ),
-  });
-  const repositories =
-    several.length === 0
-      ? null
-      : several.map(({ name, defaultBranch }, at) => {
-          const read = branchesRead[at];
-          return {
-            name,
-            defaultBranch,
-            branches:
-              read === undefined || read.isPending || read.isError
-                ? null
-                : read.data.map((branch) => branch.name),
-          };
-        });
+  const repositories = useStartingRepositories(project?.id);
 
   const logins: Logins =
     identity.isPending || identity.isError

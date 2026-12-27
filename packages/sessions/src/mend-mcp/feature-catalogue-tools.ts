@@ -79,7 +79,7 @@ export const addCatalogueTools = (annotations: McpSchema.ToolAnnotations) =>
         name: FEATURE_MAP_API_TOOL,
         title: "Save an API surface",
         description:
-          "Save one API surface of the project as an OpenAPI 3.1 document. For a spec the repository keeps, use surface mode 'link' with its path as `source` and leave `openapi` out: Mend reads the file itself and never changes it. For routers and procedures, use 'generate' and send the document as JSON or YAML text in `openapi`. Every operation names its feature (`x-mend-feature`, a feature's exact name or id) and its handler (`x-mend-source`, `file:line`); for a linked spec give both in `operations`. A call replaces the surface; mode 'update' adds operations to it, and 'remove' takes the surface out.",
+          "Save one API surface of the project as an OpenAPI 3.1 document. For a spec the repository keeps, use surface mode 'link' with its path as `source` and leave `openapi` out: Mend reads the file itself and never changes it. For routers and procedures, use 'generate' and send the document as JSON or YAML text in `openapi`. Every operation names its feature (`x-mend-feature`, a feature's exact name or id) and its handler (`x-mend-source`, `file:line`); for a linked spec give both in `operations`. A call replaces the surface; mode 'update' adds operations to it, and 'remove' takes the surface out. In a project with several repositories, every file is written `<repository>:<path>`.",
         inputSchema: toolJson(WireFeatureMapApiSchema),
         annotations,
       }),
@@ -97,7 +97,7 @@ export const addCatalogueTools = (annotations: McpSchema.ToolAnnotations) =>
         name: FEATURE_MAP_QUERIES_TOOL,
         title: "Save database queries",
         description:
-          "Save the project's database queries, up to 200 in a call: each with its engine, layer, operation, tables, the normalised statement or ORM snippet, the file and line it is written at, the features that use it and the API operations it runs under. Use mode 'replace' for the first call of a rebuild and 'update' for the rest. `notes` say what you read about a query, each with the call site (`source`, `file:line`) or a command that would show it (`check`), never a verdict.",
+          "Save the project's database queries, up to 200 in a call: each with its engine, layer, operation, tables, the normalised statement or ORM snippet, the file and line it is written at, the features that use it and the API operations it runs under. Use mode 'replace' for the first call of a rebuild and 'update' for the rest. `notes` say what you read about a query, each with the call site (`source`, `file:line`) or a command that would show it (`check`), never a verdict. In a project with several repositories, every file is written `<repository>:<path>`.",
         inputSchema: toolJson(WireFeatureMapQueriesSchema),
         annotations,
       }),

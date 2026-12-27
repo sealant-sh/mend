@@ -20,6 +20,7 @@ import type { ProjectDetailDto } from "#/lib/api";
 import { failureWords } from "#/lib/refusal";
 import { useTRPC } from "#/lib/trpc";
 
+import { CodeLink, useMapRepositories } from "../code-link.tsx";
 import { CataloguePage, useCatalogueProject } from "./catalogue-page.tsx";
 import {
   CopyButton,
@@ -31,7 +32,6 @@ import {
   methodWords,
   NothingCatalogued,
   QueryLine,
-  SourceLink,
 } from "./parts.tsx";
 
 const KIND_WORDS: Record<ApiSurface["kind"], string> = {
@@ -230,6 +230,7 @@ function Operation({
   readonly detail: ProjectDetailDto;
   readonly operationId: string;
 }) {
+  const repositories = useMapRepositories(project);
   const trpc = useTRPC();
   const read = useQuery(
     trpc.projects.featureMapOperation.queryOptions({ id: project.id, operation: operationId }),
@@ -303,10 +304,12 @@ function Operation({
               {operation.source === null ? (
                 "Not known"
               ) : (
-                <SourceLink
-                  originUrl={project.originUrl}
-                  commit={surface.commit}
-                  source={operation.source}
+                <CodeLink
+                  className="font-mono text-2xs wrap-anywhere"
+                  repositories={repositories}
+                  at={surface}
+                  file={operation.source.file}
+                  line={operation.source.line}
                 />
               )}
             </dd>
@@ -319,10 +322,11 @@ function Operation({
             <dt>From</dt>
             <dd className="min-w-0">
               {surface.mode === "link" ? (
-                <SourceLink
-                  originUrl={project.originUrl}
-                  commit={surface.commit}
-                  source={{ file: surface.source }}
+                <CodeLink
+                  className="font-mono text-2xs wrap-anywhere"
+                  repositories={repositories}
+                  at={surface}
+                  file={surface.source}
                 />
               ) : (
                 `${KIND_WORDS[surface.kind]}, generated`

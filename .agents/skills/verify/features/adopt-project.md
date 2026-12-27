@@ -22,6 +22,10 @@ its Adopt project screen, and VS Code from a command.
 - `adopt-vscode` adopts with `Mend: Adopt a project…`.
 - `projects-directory` lists adopted projects and filters them by name, origin or store path.
 - `project-page` opens one project with its Worktrees and Setup tabs.
+- `feature-map-across-repositories` maps a project of several repositories (SLNT-1788): where each
+  repository starts, files that open in their own repository, a commit kept for each, and a pull
+  request for each on a change. Recipe `feature-map-across-repositories`, over the GitHub stand-in,
+  after `land-across-repositories`.
 
 ## How to get to it (user POV)
 

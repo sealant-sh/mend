@@ -255,6 +255,10 @@ session declares. See [Resources](/guides/resources/).
 | **Queries**            | Current      | The map's view of the project's database queries, each with its statement, tables, features and source line                                      |
 | **Mend's read**        | Current      | A note on a query: what the agent read in the code, with the call site or a command that would show it. Never a verdict                          |
 
+In a project of several repositories, a file on the map is written `api:src/routes/x.ts`. A
+feature's **repositories** are the project's own; another Mend project it is linked to is a
+**related project**.
+
 Write "Mend asks" or "the agent asks" for the interview's questions. They are ordinary questions of
 a session, not a kind of their own. See [Generate a feature map](/guides/feature-map/).
 

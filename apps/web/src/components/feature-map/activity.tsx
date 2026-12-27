@@ -14,7 +14,16 @@ import { sessionLink } from "#/lib/session-sheet";
 import { Attachments } from "./attachments.tsx";
 import type { Destination, FormRequest } from "./editor.tsx";
 import { SessionLine } from "./evidence.tsx";
-import { bugDate, bugState, date, isOpen, shortId, type Progress } from "./model.ts";
+import {
+  bugDate,
+  bugState,
+  changePullRequests,
+  date,
+  isOpen,
+  pullRequestName,
+  shortId,
+  type Progress,
+} from "./model.ts";
 
 export function RecordLine({
   title,
@@ -89,8 +98,7 @@ export function Activity({
         p.change.goal,
         ...p.linked.flatMap((r) => [
           r.title,
-          detail.worktreeAnnotations.find((a) => a.worktreeId === r.worktreeId)?.pullRequest
-            ?.number,
+          ...changePullRequests(detail, r.worktreeId).map(pullRequestName),
         ]),
       ].join(" "),
     })),

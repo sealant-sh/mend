@@ -93,6 +93,22 @@ const Check = Schema.Struct({
   chapters: Schema.optionalKey(Schema.Array(ProofVideoChapter).check(Schema.isMaxLength(20))),
 });
 const commit = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
+/**
+ * The commit one of the project's repositories was read at. `name` is what files saved beside it
+ * call the repository; `repository` still finds it once it is renamed.
+ */
+export const RepositoryCommit = Schema.Struct({ repository: name, name, commit });
+export type RepositoryCommit = typeof RepositoryCommit.Type;
+/**
+ * What was read, and where: `commit` in the first repository, and `commits` in each, in the
+ * project's order. `commits` is absent when the worktree was one repository.
+ */
+const readAt = {
+  commit,
+  commits: Schema.optionalKey(Schema.Array(RepositoryCommit)),
+};
+export const ReadAt = Schema.Struct(readAt);
+export type ReadAt = typeof ReadAt.Type;
 const references = Schema.Array(name).check(Schema.isMaxLength(20));
 export const FeatureSpec = Schema.Struct({
   title: name,
@@ -201,7 +217,7 @@ export const FeatureDbSchema = Schema.Struct({
 });
 export type FeatureDbSchema = typeof FeatureDbSchema.Type;
 export const FeatureArchitecture = Schema.Struct({
-  commit,
+  ...readAt,
   session: id,
   updatedAt: timestamp,
   flows: Schema.optionalKey(Schema.Array(FeatureFlow).check(Schema.isMaxLength(6))),
@@ -227,7 +243,9 @@ export const FeatureEvidence = Schema.Struct({
   runtimeNote: Schema.optionalKey(name),
 });
 const Feature = Schema.Struct({
-  evidence: Schema.optionalKey(Schema.Struct({ ...FeatureEvidence.fields, commit, session: id })),
+  evidence: Schema.optionalKey(
+    Schema.Struct({ ...FeatureEvidence.fields, ...readAt, session: id }),
+  ),
   specs: specsList,
   kind: Schema.optionalKey(FeatureKind),
   runtimeNote: Schema.optionalKey(name),
@@ -242,7 +260,10 @@ const Feature = Schema.Struct({
   release: Schema.String,
   checks: Schema.optionalKey(Schema.Array(Check)),
   archived: Schema.optionalKey(Schema.Boolean),
+  /** The project's own repositories it is in, by id; absent in a project of one. */
   repositories: Schema.optionalKey(Schema.Array(name)),
+  /** Other Mend projects a person linked it to, by id. */
+  relatedProjects: Schema.optionalKey(Schema.Array(name)),
   source: Schema.NullOr(name),
   updatedAt: timestamp,
   workflow: Schema.optionalKey(Schema.NullOr(Schema.Array(Stage).check(Schema.isMinLength(1)))),
@@ -434,8 +455,8 @@ export const DISCOVERY_PHASES = [
  * their own routes: every viewer of the map polls this document, so it keeps only the counts.
  */
 export const FeatureCatalogueCounts = Schema.Struct({
-  /** The commit the latest of them were read at. */
-  commit,
+  /** Where the latest of them were read. */
+  ...readAt,
   operations: nonNegInt,
   queries: nonNegInt,
   tables: nonNegInt,
@@ -445,6 +466,8 @@ export type FeatureCatalogueCounts = typeof FeatureCatalogueCounts.Type;
 const PreviousFeatureMap = Schema.Struct({
   at: timestamp,
   reviewedCommit: Schema.optionalKey(commit),
+  /** The commit the map holds of each repository, when the project has several. */
+  reviewedCommits: readAt.commits,
   charter: Schema.optionalKey(Charter),
   areas: Schema.Array(Area),
   features: Schema.Array(Feature),
@@ -454,6 +477,8 @@ export type PreviousFeatureMap = typeof PreviousFeatureMap.Type;
 const unique = (values: readonly string[]) => new Set(values).size === values.length;
 const FeatureMapData = Schema.Struct({
   reviewedCommit: Schema.optionalKey(commit),
+  /** The commit the map holds of each repository, when the project has several. */
+  reviewedCommits: readAt.commits,
   discovery: Schema.optionalKey(
     Schema.NullOr(
       Schema.Struct({

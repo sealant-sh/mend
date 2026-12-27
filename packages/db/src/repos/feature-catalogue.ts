@@ -15,6 +15,10 @@ const DocumentRow = Schema.Struct({
   document: OpenApiDocumentRow,
 });
 
+/** A row as the domain reads it: a project of one repository keeps no commit of each. */
+const readRow = <R extends { readonly commits: unknown }>({ commits, ...row }: R) =>
+  commits === null ? row : { ...row, commits };
+
 export interface SurfaceDocument {
   readonly id: string;
   readonly kind: ApiSurface["kind"];
@@ -64,6 +68,7 @@ export class FeatureCatalogueRepo extends Context.Service<
       const surfaceColumns = {
         id: featureMapApiSurfaces.id,
         commit: featureMapApiSurfaces.commit,
+        commits: featureMapApiSurfaces.commits,
         name: featureMapApiSurfaces.name,
         kind: featureMapApiSurfaces.kind,
         source: featureMapApiSurfaces.source,
@@ -83,9 +88,9 @@ export class FeatureCatalogueRepo extends Context.Service<
             .where(eq(featureMapApiSurfaces.projectId, projectId))
             .orderBy(asc(featureMapApiSurfaces.name))
             .pipe(Effect.orDie);
-          return yield* Schema.decodeUnknownEffect(Schema.Array(ApiSurface))(rows).pipe(
-            Effect.orDie,
-          );
+          return yield* Schema.decodeUnknownEffect(Schema.Array(ApiSurface))(
+            rows.map(readRow),
+          ).pipe(Effect.orDie);
         }),
         documents: Effect.fnUntraced(function* (projectId) {
           const rows = yield* db
@@ -116,6 +121,7 @@ export class FeatureCatalogueRepo extends Context.Service<
         saveSurface: Effect.fnUntraced(function* (projectId, sessionId, surface, document) {
           const values = {
             commit: surface.commit,
+            commits: surface.commits ?? null,
             sessionId,
             name: surface.name,
             kind: surface.kind,
@@ -154,9 +160,9 @@ export class FeatureCatalogueRepo extends Context.Service<
             .where(eq(featureMapQueries.projectId, projectId))
             .orderBy(asc(featureMapQueries.name), asc(featureMapQueries.id))
             .pipe(Effect.orDie);
-          return yield* Schema.decodeUnknownEffect(Schema.Array(CatalogueQuery))(rows).pipe(
-            Effect.orDie,
-          );
+          return yield* Schema.decodeUnknownEffect(Schema.Array(CatalogueQuery))(
+            rows.map(readRow),
+          ).pipe(Effect.orDie);
         }),
         query: Effect.fnUntraced(function* (projectId, id) {
           const [row] = yield* db
@@ -166,7 +172,7 @@ export class FeatureCatalogueRepo extends Context.Service<
             .pipe(Effect.orDie);
           return row === undefined
             ? null
-            : yield* Schema.decodeUnknownEffect(CatalogueQuery)(row).pipe(Effect.orDie);
+            : yield* Schema.decodeUnknownEffect(CatalogueQuery)(readRow(row)).pipe(Effect.orDie);
         }),
         saveQueries: Effect.fnUntraced(function* (projectId, sessionId, input) {
           const over = [...input.removed, ...input.queries.map((query) => query.id)];

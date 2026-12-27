@@ -1,6 +1,6 @@
 import { ProjectContents, WorktreeFile, WorktreeMatch, StoreFailure } from "@mend/api-contracts";
 import { ProjectRepositories } from "@mend/db";
-import type { ProjectId } from "@mend/domain";
+import type { ProjectId, ProjectRepositoryId } from "@mend/domain";
 import { WorktreeReads } from "@mend/sessions";
 import { isWorktreeRelativePath, StoreReads, StoreRepositories } from "@mend/store";
 import { Effect } from "effect";
@@ -10,6 +10,7 @@ import { rawFileResponse } from "./raw-file-response.ts";
 
 interface ContentsQuery {
   readonly path?: string | undefined;
+  readonly repositoryId?: ProjectRepositoryId | undefined;
   readonly query?: string | undefined;
   readonly caseSensitive?: string | undefined;
   readonly wholeWord?: string | undefined;
@@ -29,7 +30,7 @@ export const projectContents = (id: ProjectId, query: ContentsQuery) =>
           message: "A path must stay within the project and outside .git.",
         });
       const read = yield* (yield* WorktreeReads)
-        .readDefaultBranchFile(project.id, query.path, 1024 * 1024)
+        .readDefaultBranchFile(project.id, query.path, 1024 * 1024, query.repositoryId)
         .pipe(
           Effect.mapError(
             () => new StoreFailure({ message: "The default branch could not be read." }),
