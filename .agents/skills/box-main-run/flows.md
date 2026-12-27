@@ -1832,7 +1832,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Box-only:** `real-agent-turn`
 - **Areas:** `packages/agent-conversation/src/codex-sub-agents.ts`,
   `apps/web/src/lib/sub-agents.ts`, `apps/web/src/lib/conversation-rows.ts`,
-  `apps/web/src/components/session/agent-turn.tsx`, `apps/t3-gateway/src/native-task-projection.ts`
+  `apps/web/src/components/session/agent-turn.tsx`, `apps/t3-gateway/src/native-task-projection.ts`,
+  `packages/sessions/src/protocol-host/event-projection.ts`
 
 ### start-session.memory-limit
 

@@ -371,7 +371,12 @@
 # was resolved. No turn is claimed, sent, bound, settled or cancelled differently, so no model action
 # changes. Full tlx run at 056e43f350, whose covered files are the same (4 workers): every row as
 # expected, counts as check.sh pins.
-sync 91fe05fc8d0178c8460766bf3cd5a50459a37741
+# 94e62d4b20 (SLNT-1762) lets event-projection.ts record a Codex sub-agent's activity item for a turn
+# that has ended, as it already records a background task's: the item that says the agent finished
+# comes after its parent's turn. It writes an item row and no turn's status or provider turn id, so
+# no action models it. Full tlx run at 94e62d4b20 (4 workers): every row as expected, counts as
+# check.sh pins.
+sync 94e62d4b20bba90a589f936959c083bc693adf5a
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla
