@@ -87,7 +87,7 @@ function LaunchLogRows({
   return (
     <ol aria-label="Build and boot log" className="mt-1 border-t text-meta">
       {rows.map((row, index) => (
-        <li key={row.seq} className="flex gap-3 border-b py-1">
+        <li key={row.seq} className="flex gap-3 border-b py-1 last:border-b-0">
           <span className="w-14 shrink-0 font-mono text-faint tabular-nums">{row.elapsed}</span>
           <span
             className={cn(
