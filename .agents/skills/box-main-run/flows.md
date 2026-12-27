@@ -176,13 +176,13 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
     `start-session.new-web-instant-start` (Boat), `adopt-project.new-web-project-page`,
     `session-page.new-web-checks`, `session-page.new-web-record`, `session-page.new-web-screen`,
     `start-session.new-web-steer-taken`, `start-session.new-web-streaming`,
-    `start-session.new-web-impatient-start`, `start-session.new-web-cut-short-start`,
-    `review-change.new-web-second-look`, `now-and-sessions.new-web-session-states`,
-    `session-page.new-web-tiles`, `session-page.new-web-layouts`, `session-page.new-web-terminal`,
-    `session-page.new-web-details`; and the two that restart Mend on the copy over ssh,
-    `start-session.new-web-stream-recovers` then `start-session.stop-queued` (Boat). Opus drives
-    those two, one after the other, between two of the lane's subagent runs and never while one
-    works: a restart cuts every flow running beside it.
+    `start-session.codex-sub-agent`, `start-session.new-web-impatient-start`,
+    `start-session.new-web-cut-short-start`, `review-change.new-web-second-look`,
+    `now-and-sessions.new-web-session-states`, `session-page.new-web-tiles`,
+    `session-page.new-web-layouts`, `session-page.new-web-terminal`, `session-page.new-web-details`;
+    and the two that restart Mend on the copy over ssh, `start-session.new-web-stream-recovers` then
+    `start-session.stop-queued` (Boat). Opus drives those two, one after the other, between two of
+    the lane's subagent runs and never while one works: a restart cuts every flow running beside it.
 11. The rest of the new web, on a copy without Boat: `start-session.memory-limit` first (a real
     turn, which needs the copy's own login); then, in any order, every flow no other group names:
     `adopt-project.feature-map`, `adopt-project.feature-discovery`,
@@ -1810,6 +1810,29 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `apps/web/src/components/session/conversation-tile.tsx`,
   `packages/agent-conversation/src/feed.ts`, `packages/agent-protocol/src/codex.ts`,
   `packages/agent-protocol/src/claude-turn.ts`
+
+### start-session.codex-sub-agent
+
+- **Map:** start-session.md `session-page`
+- **Needs:** real turn (codex); web; the project `verify-fixture`
+- **Do:** Drive the recipe `codex-sub-agent-box` (`pnpm verify drive web --box`): it starts a Codex
+  session in `verify-fixture` that starts a sub-agent and waits for it, then sends two messages: one
+  has Codex start a sub-agent and end its turn at once, the other has it start one and interrupt it.
+  Stop the session with `M stop <id8>` once it ends. In a paired T3 Code client, on a local gateway
+  in front of the server, open the same session.
+- **See:** each sub-agent is one row with its name (`readme`, `sleeper`, `endless`), the word
+  `Codex` and `Sub-agent · running`. `readme` turns to `completed` while Codex waits for it;
+  `sleeper` reads `started` once its parent's turn is over and `completed` about a minute later,
+  with no message sent; `endless` reads `stopped`. No row reads `subAgentActivity` or
+  `collabAgentToolCall`, and a reload shows the same three rows. In T3 Code each is a sub-agent card
+  titled with its path (`/root/readme`), with the same end. Neither shows the agent's own answer yet
+  (SLNT-1750). A copy has no T3 gateway of its own: judge the flow on its web half when none is set
+  up. It fails (SLNT-1762) on a build where the spawn is a plain tool row.
+- **Mode:** `scripted` (recipes/codex-sub-agent-box.mjs)
+- **Box-only:** `real-agent-turn`
+- **Areas:** `packages/agent-conversation/src/codex-sub-agents.ts`,
+  `apps/web/src/lib/sub-agents.ts`, `apps/web/src/lib/conversation-rows.ts`,
+  `apps/web/src/components/session/agent-turn.tsx`, `apps/t3-gateway/src/native-task-projection.ts`
 
 ### start-session.memory-limit
 

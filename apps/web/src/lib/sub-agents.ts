@@ -1,10 +1,13 @@
-import { itemFailed, type AgentItemDto } from "@mend/agent-conversation";
+import { codexSubAgentActivityOf, itemFailed, type AgentItemDto } from "@mend/agent-conversation";
 
 export interface SubAgentView {
   readonly type: string;
   readonly description: string;
-  /** `stopped`: its turn ended before the sub-agent answered. */
-  readonly status: "running" | "completed" | "failed" | "stopped";
+  /**
+   * `stopped`: it was interrupted, or its turn ended before it answered. `started`: its turn ended
+   * and nothing has said how the agent did; a Codex sub-agent works on after its parent's turn.
+   */
+  readonly status: "running" | "started" | "completed" | "failed" | "stopped";
   readonly prompt: string | null;
   readonly result: string | null;
   readonly model: string | null;
@@ -53,6 +56,21 @@ export const subAgentOf = (item: AgentItemDto): SubAgentView | null => {
       background: input["run_in_background"] === true,
       result: resultText(data["result"]) ?? item.text,
       status: itemFailed(item) ? "failed" : item.status === "in-progress" ? "running" : "completed",
+      agents: [],
+    };
+  }
+  const activity = codexSubAgentActivityOf(item.data);
+  if (activity !== null) {
+    if (activity.kind !== "started") return null;
+    return {
+      type: "Codex",
+      description: activity.agentPath.split("/").at(-1) || activity.agentPath,
+      prompt: null,
+      result: null,
+      model: activity.model,
+      background: false,
+      // Later activity items say how it went on (`conversationRows`).
+      status: "running",
       agents: [],
     };
   }

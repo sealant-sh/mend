@@ -761,3 +761,81 @@ describe("a message sent into a running turn", () => {
     expect(order(view)).toEqual(["ask 1", [first.id], "start skyflow", [second.id, answer.id]]);
   });
 });
+
+/** What a person reads of the agent's rows, a word or two each. */
+const shown = (conversation: ConversationView) =>
+  conversationRows(conversation).flatMap((row) =>
+    row.kind === "agent"
+      ? [
+          ...row.segments.map((segment) =>
+            segment.kind === "sub-agent"
+              ? `${segment.agent.description} · ${segment.agent.status}`
+              : segment.kind,
+          ),
+          ...row.folded.map(() => "folded step"),
+        ]
+      : [],
+  );
+
+describe("Codex sub-agents", () => {
+  const at = "2026-12-27T10:00:00.000Z";
+  const activity = (turnId: string, kind: string, agent: string, when: string) =>
+    item(turnId, "other", when, {
+      data: {
+        type: "subAgentActivity",
+        id: `${kind}-${agent}`,
+        kind,
+        agentThreadId: agent,
+        agentPath: `/root/${agent}`,
+      },
+    });
+  const wait = (turnId: string, when: string) =>
+    item(turnId, "tool-call", when, {
+      data: {
+        type: "collabAgentToolCall",
+        id: "wait-1",
+        tool: "wait",
+        receiverThreadIds: [],
+        agentsStates: {},
+      },
+    });
+  it("shows one row per agent, and none for its later activity or the wait", () => {
+    const running = [
+      activity("t-1", "started", "readme", at),
+      activity("t-1", "started", "tests", "2026-12-27T10:00:01.000Z"),
+      wait("t-1", "2026-12-27T10:00:02.000Z"),
+    ];
+    const turns = [turn("t-1", 1, "running", at)];
+    expect(shown({ turns, items: running, requests: [] })).toEqual([
+      "readme · running",
+      "tests · running",
+    ]);
+    const ended = [
+      activity("t-1", "interacted", "tests", "2026-12-27T10:00:03.000Z"),
+      activity("t-1", "completed", "readme", "2026-12-27T10:00:04.000Z"),
+      activity("t-1", "interrupted", "tests", "2026-12-27T10:00:05.000Z"),
+    ];
+    expect(shown({ turns, items: [...running, ...ended], requests: [] })).toEqual([
+      "readme · completed",
+      "tests · stopped",
+    ]);
+  });
+
+  it("says only that an agent started once its turn is over, until a later turn says it finished", () => {
+    const first = [
+      activity("t-1", "started", "readme", at),
+      item("t-1", "assistant-message", "2026-12-27T10:00:10.000Z", { text: "It is on it." }),
+    ];
+    const turns = [turn("t-1", 1, "completed", at)];
+    expect(shown({ turns, items: first, requests: [] })).toEqual(["readme · started", "text"]);
+    const later = activity("t-2", "completed", "readme", "2026-12-27T10:05:01.000Z");
+    // An older page of history joins behind the newest one.
+    expect(
+      shown({
+        turns: [...turns, turn("t-2", 2, "completed", "2026-12-27T10:05:00.000Z")],
+        items: [later, ...first],
+        requests: [],
+      }),
+    ).toEqual(["readme · completed", "text"]);
+  });
+});

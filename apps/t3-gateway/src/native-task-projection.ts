@@ -1,3 +1,8 @@
+import {
+  codexSubAgentActivityOf,
+  codexSubAgentStatusAfter,
+  isCodexAgentWait,
+} from "@mend/agent-conversation/codex-sub-agents";
 import { AgentTaskData } from "@mend/domain/workbench";
 import {
   NodeId,
@@ -99,7 +104,10 @@ export interface NativeTaskProjection {
   readonly pendingBackgroundTasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
 }
 
-/** Project recorded Claude task/workflow updates and Codex collaboration calls without inventing child transcripts. */
+/**
+ * Project recorded Claude task/workflow updates, and Codex sub-agent activity and collaboration
+ * calls, without inventing child transcripts.
+ */
 export const nativeTaskProjectionOf = (
   source: ThreadSource,
   items: ReadonlyArray<MendItem>,
@@ -169,7 +177,11 @@ export const nativeTaskProjectionOf = (
       nativeTaskRef: nativeId === null ? null : { driver, nativeId, strength: "strong" },
       prompt,
       title,
-      model: text(object(object(anchor.data)["input"])["model"]) ?? null,
+      // Claude names the model in the call's input, Codex on the item itself.
+      model:
+        text(object(object(anchor.data)["input"])["model"]) ??
+        text(object(anchor.data)["model"]) ??
+        null,
       status: settledStatus,
       result,
       startedAt: utc(anchor.createdAt),
@@ -254,6 +266,46 @@ export const nativeTaskProjectionOf = (
         resultText(data["result"]) ?? item.text,
       );
       if (agent !== null) cards.set(`tool:${item.id}`, { itemId: item.id, agent });
+    }
+    const activity = codexSubAgentActivityOf(data);
+    if (activity !== null) {
+      const key = `codex:${activity.agentThreadId}`;
+      const previous = cards.get(key);
+      if (activity.kind === "started" && previous === undefined) {
+        const agent = make(
+          item,
+          item,
+          activity.agentThreadId,
+          "running",
+          // Codex keeps what the agent was asked out of the item; its path is the title, as in T3.
+          "",
+          activity.agentPath,
+          null,
+        );
+        if (agent !== null) cards.set(key, { itemId: item.id, agent });
+        continue;
+      }
+      // Native T3 shows no row for later activity, or for that of an agent it never saw start.
+      hidden.add(item.id);
+      const anchor = items.find((candidate) => candidate.id === previous?.itemId);
+      if (previous === undefined || anchor === undefined) continue;
+      const status = codexSubAgentStatusAfter(previous.agent.status, activity.kind);
+      if (status === previous.agent.status) continue;
+      const agent = make(
+        item,
+        anchor,
+        activity.agentThreadId,
+        status,
+        previous.agent.prompt,
+        previous.agent.title,
+        previous.agent.result,
+      );
+      if (agent !== null) cards.set(key, { itemId: previous.itemId, agent });
+      continue;
+    }
+    if (isCodexAgentWait(data)) {
+      hidden.add(item.id);
+      continue;
     }
     if (data["type"] !== "collabAgentToolCall") continue;
     const states = object(data["agentsStates"]);

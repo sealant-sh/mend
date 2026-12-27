@@ -49,6 +49,12 @@ const task = (taskId: string, toolUseId: string | null = null) => ({
   toolUseId,
 });
 
+// The items Codex's multi-agent v2 records (T3 Code's `subagent_v2` recording, Codex 0.156.1).
+const activity = (kind: string, agentThreadId: string, agentPath: string, id: string) => ({
+  kind: "other",
+  data: { type: "subAgentActivity", id, kind, agentThreadId, agentPath },
+});
+
 const subagentEvent = (
   item: OrchestrationV2ThreadStreamItem,
 ): item is Extract<OrchestrationV2ThreadStreamItem, { kind: "event" }> =>
@@ -514,6 +520,105 @@ describe("a Claude agent card in T3", () => {
           const { rpc } = yield* pairAndConnect(mend, "CODEX-NOT-FOUND");
           const projection = yield* rpc[methods.getThreadProjection]({ threadId });
           assert.strictEqual(projection.subagents[0]?.status, "failed");
+        }),
+      );
+    }),
+  );
+
+  const wait = {
+    type: "collabAgentToolCall",
+    id: "call-wait",
+    tool: "wait",
+    status: "inProgress",
+    senderThreadId: "root",
+    receiverThreadIds: [],
+    prompt: null,
+    model: null,
+    reasoningEffort: null,
+    agentsStates: {},
+  };
+
+  it.live("follows a Codex sub-agent's activity on one card, past its parent's turn", () =>
+    Effect.gen(function* () {
+      const mend = yield* startFakeMend;
+      const turn = setup(mend);
+      const spawn = mend.workbench.addItem(turn, {
+        kind: "other",
+        data: {
+          ...activity("started", "child-1", "/root/readme", "call-spawn").data,
+          model: "gpt-6.3-astra",
+        },
+      });
+      const other = mend.workbench.addItem(
+        turn,
+        activity("started", "child-2", "/root/tests", "call-spawn-2"),
+      );
+      const waiting = mend.workbench.addItem(turn, {
+        kind: "tool-call",
+        data: wait,
+        status: "in-progress",
+      });
+      mend.workbench.setTurn(turn, "completed");
+      yield* gateway(
+        mend,
+        ":memory:",
+        Effect.gen(function* () {
+          const { rpc } = yield* pairAndConnect(mend, "CODEX-ACTIVITY");
+          const stream = yield* feed(rpc[methods.subscribeThread]({ threadId }));
+          const first = (yield* stream.next(snapshot)).projection;
+          assert.deepStrictEqual(
+            first.turnItems.flatMap((row) =>
+              row.type === "subagent" ? [[row.id, row.title, row.status]] : [],
+            ),
+            [
+              [spawn.id, "/root/readme", "running"],
+              [other.id, "/root/tests", "running"],
+            ],
+          );
+          assert.isFalse(first.turnItems.some((row) => row.id === waiting.id));
+          assert.isFalse(first.turnItems.some((row) => row.type === "dynamic_tool"));
+          const card = first.subagents.find((agent) => agent.title === "/root/readme");
+          assert.strictEqual(card?.model, "gpt-6.3-astra");
+          assert.isDefined(card);
+          assert.strictEqual(card?.nativeTaskRef?.nativeId, "child-1");
+          assert.sameMembers(
+            (first.providerThreads[0]?.pendingBackgroundTasks ?? []).map((work) => work.taskId),
+            ["child-1", "child-2"],
+          );
+
+          mend.workbench.addItem(
+            turn,
+            activity("completed", "child-1", "/root/readme", "subagent-completed-1"),
+          );
+          // The stream may first repeat the running cards; the end reaches the same card.
+          const updated = yield* stream.next(
+            (event): event is Extract<OrchestrationV2ThreadStreamItem, { kind: "event" }> =>
+              event.kind === "event" &&
+              event.event.type === "subagent.updated" &&
+              event.event.payload.status === "completed",
+          );
+          if (updated.event.type === "subagent.updated") {
+            assert.strictEqual(updated.event.payload.id, card?.id);
+            assert.isNotNull(updated.event.payload.completedAt);
+          }
+          mend.workbench.addItem(
+            turn,
+            activity("interrupted", "child-2", "/root/tests", "call-interrupt"),
+          );
+          const settled = yield* projectionWhen(rpc, (projection) =>
+            projection.subagents.every((agent) => agent.status !== "running"),
+          );
+          assert.deepStrictEqual(
+            settled.turnItems.flatMap((row) =>
+              row.type === "subagent" ? [[row.id, row.status]] : [],
+            ),
+            [
+              [spawn.id, "completed"],
+              [other.id, "interrupted"],
+            ],
+          );
+          assert.isFalse(settled.turnItems.some((row) => row.type === "dynamic_tool"));
+          assert.isEmpty(settled.providerThreads[0]?.pendingBackgroundTasks ?? []);
         }),
       );
     }),
