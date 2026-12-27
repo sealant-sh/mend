@@ -25,7 +25,7 @@ export class ProjectRepositoryEntry extends Schema.Class<ProjectRepositoryEntry>
    * there is none, or the branch could not be read.
    */
   detectedInstallCommand: Schema.NullOr(Schema.String),
-  /** Worktrees with a checkout of it, and the sessions in them: what removing it deletes. */
+  /** Worktrees with a checkout of it, and the sessions with no other checkout: what removing it takes. */
   worktrees: Schema.Int,
   sessions: Schema.Int,
 }) {}
@@ -75,7 +75,7 @@ export class RepositoryRemovalReport extends Schema.Class<RepositoryRemovalRepor
 )({
   removed: Schema.Literal(true),
   name: Schema.String,
-  /** The worktrees deleted with it. */
+  /** The worktrees that lost their checkout of it; one with no other is deleted. */
   worktrees: Schema.Int,
   /** The work `force` dropped, one entry per worktree and kind; empty when nothing was unlanded. */
   dropped: Schema.Array(RemovalBlocker),

@@ -3093,7 +3093,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `Settings / repo-target / Repositories`; each repository's origin, default branch, Git access and
   install command; the source project's own repository unchanged; `Not removed` with a line for the
   session and one per change, and no button that forces it while the session runs; then
-  `Drop 2 changes and remove`, after which the next repository is first.
+  `Drop 2 changes and remove`, after which the next repository is first and the three worktrees and
+  their sessions go on in the others.
 - **Mode:** `scripted` (recipes/project-repositories-cli.json,
   recipes/project-repositories-sessions.json, recipes/project-repositories.mjs)
 - **Box-only:** no

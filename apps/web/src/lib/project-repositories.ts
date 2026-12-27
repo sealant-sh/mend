@@ -194,7 +194,7 @@ export const removedWords = (report: {
   [
     report.worktrees === 0
       ? `${report.name} was removed.`
-      : `${report.name} was removed with ${plural(report.worktrees, "worktree", "worktrees")}.`,
+      : `${report.name} was removed, with its checkout in ${plural(report.worktrees, "worktree", "worktrees")}.`,
     report.leftover === null ? null : `Mend couldn't delete ${report.leftover}.`,
   ]
     .filter((sentence) => sentence !== null)

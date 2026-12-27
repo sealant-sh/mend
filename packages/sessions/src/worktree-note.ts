@@ -14,7 +14,7 @@ const NOTE_LINK = `${WORKSPACE_REPO}/CLAUDE.md`;
  */
 export const worktreeNote = (project: string, checkouts: ReadonlyArray<WorktreeCheckout>): string =>
   `# ${project}\n\n` +
-  `This folder holds the ${checkouts.length === 1 ? "repository" : `${checkouts.length} repositories`} of ${project}, side by side. ` +
+  `This folder holds ${checkouts.length === 1 ? `the repository of ${project}` : `the ${checkouts.length} repositories of ${project}, side by side`}. ` +
   `The folder itself is not a Git repository: run git inside the repository you are changing.\n\n` +
   checkouts
     .map(

@@ -42,6 +42,7 @@ describe("the note in the folder around a worktree's repositories", () => {
     try {
       const api = checkout("api", "mend/checkout", "main");
       const first = written(root, worktreeNote("shop", [api]));
+      expect(first).toContain("This folder holds the repository of shop. ");
       expect(first).toContain("`api/` · branch `mend/checkout` · from `main`");
       expect(fs.readlinkSync(path.join(root, "CLAUDE.md"))).toBe("AGENTS.md");
 
@@ -49,6 +50,7 @@ describe("the note in the folder around a worktree's repositories", () => {
       const web = checkout("web", "mend/checkout", "trunk");
       const second = written(root, worktreeNote("shop", [api, web]));
       expect(second).toContain("`web/` · branch `mend/checkout` · from `trunk`");
+      expect(second).toContain("This folder holds the 2 repositories of shop, side by side. ");
       expect(second).toContain("Deploy the API first.");
       expect(second.match(/^# shop$/gm)).toHaveLength(1);
     } finally {
