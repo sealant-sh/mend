@@ -365,7 +365,13 @@
 # claimed, sent, bound or settled differently, so no model action changes. Full tlx run at
 # a2992799f2, the same change before a rebase that touched no covered file (4 workers): every row
 # as expected, counts as check.sh pins.
-sync 38439892b048bf3bf9d6f20b6d7f978a1a451e42
+# 91fe05fc8d (SLNT-1763) adds ProtocolTurns.askPerson to turns.ts: a tool of Mend's opens an ordinary
+# waiting request on the turn that already runs. It reads the open turns and writes agent_requests
+# only. respondRequest sends no answer to the harness for such a request, and says itself that it
+# was resolved. No turn is claimed, sent, bound, settled or cancelled differently, so no model action
+# changes. Full tlx run at 056e43f350, whose covered files are the same (4 workers): every row as
+# expected, counts as check.sh pins.
+sync 91fe05fc8d0178c8460766bf3cd5a50459a37741
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla
