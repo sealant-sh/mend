@@ -30,6 +30,11 @@ import {
 } from "@mend/db";
 import { type CheckpointId, InferenceLogin, type WorktreeId } from "@mend/domain";
 import {
+  type Checkpoint,
+  checkoutCommits,
+  checkpointAt,
+  setOrdinalOf,
+  type Worktree,
   worktreesByViewerActivity,
   WorktreeGitRefused,
   currentAgentProcess,
@@ -60,6 +65,7 @@ import { Removal } from "../removal.ts";
 import { SessionStart } from "../session-start.ts";
 import { generateWorktreeCommitMessage } from "../worktree-commit.ts";
 import { rawFileResponse } from "./raw-file-response.ts";
+import { reviewedRepositories } from "./review-across.ts";
 import { observationOf, readFailure, withinCheckpointLimit } from "./workbench.ts";
 import { writeWorktreeContents } from "./worktree-file-write.ts";
 
@@ -124,6 +130,52 @@ const RANGE_LIST_DEADLINE_MS = 10_000;
 const RANGE_LIST_BYTES = 8 * 1024 * 1024;
 const RANGE_RENDER_FILES = 200;
 const RANGE_RENDER_BYTES = 8 * 1024 * 1024;
+
+/**
+ * What changed in the worktree's other repositories between the moments `from` (its base when null)
+ * and `to` are of; nothing in a worktree of one repository. Each listing keeps to the slice's own
+ * budget.
+ */
+const changedElsewhere = Effect.fnUntraced(function* (
+  worktree: Pick<Worktree, "id" | "projectId">,
+  from: Checkpoint | null,
+  to: Checkpoint,
+  options: { readonly ignoreWhitespace?: boolean },
+) {
+  const reads = yield* WorktreeReads;
+  const repositories = yield* reviewedRepositories(worktree.id);
+  const own = repositories.find(({ change }) => change.worktreeId === worktree.id)?.name ?? null;
+  if (own === null) return {};
+  return {
+    repository: own,
+    others: yield* Effect.forEach(
+      repositories.filter(({ change }) => change.worktreeId !== worktree.id),
+      ({ name, change, chain }) =>
+        Effect.gen(function* () {
+          const start =
+            from === null ? (chain[0] ?? null) : checkpointAt(chain, setOrdinalOf(from));
+          const end = checkpointAt(chain, setOrdinalOf(to));
+          const repository = name ?? "";
+          if (start === null || end === null || start.sha === end.sha)
+            return { repository, files: [], listingCut: false };
+          const listed = yield* reads
+            .diffFileFactsBounded(worktree.projectId, change.worktreeId, start.sha, end.sha, {
+              ...options,
+              maxBytes: RANGE_LIST_BYTES,
+              deadlineMs: RANGE_LIST_DEADLINE_MS,
+              minFiles: RANGE_RENDER_FILES,
+            })
+            .pipe(Effect.mapError(readFailure));
+          return {
+            repository,
+            files: listed.value.facts.map((fact) => new WorktreeRangeFile(fact)),
+            listingCut: listed.value.cut,
+          };
+        }),
+      { concurrency: 4 },
+    ),
+  };
+});
 
 /**
  * A changed-files listing (`GET /worktrees/:id/changed-files`, ADR 0029): at most this many files,
@@ -517,6 +569,9 @@ export const WorktreesHandlers = HttpApiBuilder.group(MendApi, "worktrees", (han
           truncated: omitted.length > 0 || listingCut,
           omitted,
           listingCut,
+          ...(query.across === undefined
+            ? {}
+            : yield* changedElsewhere(worktree, from, to, options)),
           ...(stamp === undefined ? {} : { observation: observationOf(stamp) }),
         });
       }),
@@ -670,7 +725,17 @@ export const WorktreesHandlers = HttpApiBuilder.group(MendApi, "worktrees", (han
           else list.push(row);
         }
         const preReleaseMemory = yield* (yield* SessionCreateActions).preReleaseMemory(worktree.id);
+        const commits = checkoutCommits(
+          yield* (yield* WorktreesRepo)
+            .checkoutsOf(worktree.id)
+            .pipe(
+              Effect.catchTag("WorktreeNotFoundError", () =>
+                Effect.fail(new WorktreeNotFound({ id: params.id })),
+              ),
+            ),
+        );
         return new WorktreeDetail({
+          ...(commits === undefined ? {} : { commits }),
           worktree,
           change,
           checkpoints: chain,

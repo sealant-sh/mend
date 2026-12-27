@@ -118,6 +118,26 @@ describe.skipIf(postgres.skip)("a feature map's catalogue in Postgres", () => {
       }),
     ));
 
+  it("keeps the commit of each repository it was read in", async () =>
+    run(
+      Effect.gen(function* () {
+        const repo = yield* FeatureCatalogueRepo;
+        const id = yield* project("p-commits");
+        const commits = [
+          { repository: id, name: "web", commit },
+          { repository: "r-api", name: "api", commit: "e".repeat(40) },
+        ];
+        yield* repo.saveSurface(id, FIRST, { ...surface("checkout"), commits }, {});
+        yield* repo.saveQueries(id, FIRST, {
+          replace: false,
+          queries: [{ ...query("a"), commits }],
+          removed: [],
+        });
+        expect((yield* repo.surfaces(id))[0]?.commits).toEqual(commits);
+        expect(yield* repo.query(id, "a")).toEqual({ ...query("a"), commits });
+      }),
+    ));
+
   it("adds, replaces and removes queries, or starts again", async () =>
     run(
       Effect.gen(function* () {

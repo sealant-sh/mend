@@ -184,6 +184,23 @@ beforeAll(async () => {
                   : [],
               stamp: WORKTREE_STAMP,
             }),
+          diffFileFactsBounded: (_project, worktree, a, b) =>
+            Effect.succeed({
+              value: {
+                facts: [
+                  {
+                    oldPath: null,
+                    newPath: `${worktree}/${a.slice(0, 7)}..${b.slice(0, 7)}.ts`,
+                    status: "added" as const,
+                    additions: 1,
+                    deletions: 0,
+                    binary: false,
+                  },
+                ],
+                cut: false,
+              },
+              stamp: WORKTREE_STAMP,
+            }),
           worktreeMatchesCommit: (_project, worktree, commit) =>
             Effect.succeed({ value: commit === standing.get(worktree), stamp: WORKTREE_STAMP }),
           changedFiles: (_project, worktree) =>
@@ -386,5 +403,32 @@ describe("a review across a worktree's repositories", () => {
     expect(await read(WEB_CHANGE)).toBe(200);
     // Alice may read this one herself; her session's frame may not.
     expect(await read(ids("shared-b").change)).toBe(404);
+  });
+});
+
+describe("a worktree of several repositories", () => {
+  const read = async (path: string): Promise<unknown> => {
+    const response = await api.request("alice", "GET", `/api/worktrees/${OWN}${path}`);
+    const json: unknown = await response.json();
+    expect(response.status, JSON.stringify(json)).toBe(200);
+    return json;
+  };
+  const changed = (worktree: WorktreeId, from: number, to: number) => [
+    expect.objectContaining({
+      newPath: `${worktree}/${shaOf(worktree, from).slice(0, 7)}..${shaOf(worktree, to).slice(0, 7)}.ts`,
+    }),
+  ];
+
+  it("lists what the others changed between a slice's two moments, when asked", async () => {
+    const slice = `/diff?from=${OWN}@1&to=${OWN}@2`;
+    // The others joined after moment 1: until then they held their bases.
+    expect(await read(`${slice}&across=true`)).toMatchObject({
+      repository: expect.any(String),
+      others: [
+        { repository: "web", files: changed(WEB, 0, 2) },
+        { repository: "sdk", files: changed(SDK, 0, 2) },
+      ],
+    });
+    expect(await read(slice)).not.toHaveProperty("others");
   });
 });

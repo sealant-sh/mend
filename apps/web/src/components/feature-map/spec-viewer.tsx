@@ -59,12 +59,17 @@ export function SpecStrip({
 /** Sheet dialog displaying a tracked Markdown spec file inline. */
 export function SpecViewerDialog({
   projectId,
+  repositoryId,
+  path,
   originUrl,
   defaultBranch,
   spec,
   onClose,
 }: {
   projectId: string;
+  /** The project's repository `path` is in; its first when left out. */
+  repositoryId?: string | undefined;
+  path: string;
   originUrl: string | null;
   defaultBranch: string;
   spec: FeatureSpec;
@@ -72,9 +77,12 @@ export function SpecViewerDialog({
 }) {
   const trpc = useTRPC();
   const query = useQuery(
-    trpc.projects.projectFile.queryOptions({ id: projectId, path: spec.path }, { retry: false }),
+    trpc.projects.projectFile.queryOptions(
+      { id: projectId, path, ...(repositoryId === undefined ? {} : { repositoryId }) },
+      { retry: false },
+    ),
   );
-  const externalHref = featureHref(originUrl, defaultBranch, spec.path);
+  const externalHref = featureHref(originUrl, defaultBranch, path);
 
   return (
     <Overlay

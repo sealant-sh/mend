@@ -159,6 +159,7 @@ export const FeatureMapOperation = Schema.Struct({
     source: ApiSurface.fields.source,
     mode: ApiSurface.fields.mode,
     commit: ApiSurface.fields.commit,
+    commits: ApiSurface.fields.commits,
   }),
   operation: ApiOperation,
   detail: ApiOperationDetail,

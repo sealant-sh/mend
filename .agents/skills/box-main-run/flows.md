@@ -451,6 +451,36 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `packages/sessions/src/mend-mcp/feature-catalogue-tools.ts`,
   `packages/sessions/src/mend-mcp/openapi-input.ts`
 
+### adopt-project.feature-map-across-repositories
+
+- **Map:** Projects → a project of several repositories → Feature map → Generate feature map, a
+  feature's Overview and Code and checks, APIs, Queries; adopt-project.md
+  `feature-map-across-repositories`
+- **Needs:** 2 sessions; no turn (the agent is a stand-in); CLI and web; root on the throwaway
+  server, for the GitHub stand-in; after `land-change.new-web-across-repositories`
+- **Do:** Run the CLI batch `feature-map-across-repositories.json`: a project `atlas` of one
+  repository, and Claude's stand-in login. On a local stack give `atlas` the fixture's image
+  (`stack.mjs project-image`). Drive the recipe `feature-map-across-repositories` soon after: the
+  login lapses. It adds the other repositories to `atlas` itself, and reads the pull requests of
+  `checkout`, the project `land-change.new-web-across-repositories` leaves.
+- **See:** each step's note in the recipe's `steps.log`. A map saved while the project had one
+  repository still opens its files in `checkout-api`. The dialog's sentence names where each
+  repository starts, for no branch and for one that only some have. The agent finds each repository
+  at `/workspace/repo/<name>` at the commit its prompt names, and a file with no repository is
+  refused. A scan of one feature keeps each repository's commit. A feature's files open in their own
+  repository on GitHub at the commit read there, on Code and checks, User flows, State machine,
+  Database schema, APIs and Queries. The feature lists its repositories, and its change shows two
+  pull requests, each with its repository. The update option shows new commits in one repository,
+  none in another, and the added one as new, and the update's prompt has the same ranges. A project
+  of one repository shows none of this. Broken looks like every link opening in `checkout-api`, or
+  an update that reads one repository's commits.
+- **Mode:** `scripted` (recipes/feature-map-across-repositories.mjs)
+- **Cap:** 15 min
+- **Box-only:** no
+- **Areas:** `packages/domain/src/workbench/feature-repositories.ts`,
+  `apps/web/src/components/feature-map/code-link.tsx`,
+  `apps/web/src/lib/use-starting-repositories.ts`, `apps/web/src/lib/starts-from.ts`
+
 ### adopt-project.feature-architecture
 
 - **Map:** Projects → Feature map → Feature → Code and checks → Map architecture

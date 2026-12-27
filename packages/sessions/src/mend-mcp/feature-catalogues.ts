@@ -1,12 +1,6 @@
 import { createHash } from "node:crypto";
 
-import {
-  FeatureCatalogueRepo,
-  ProjectSettingsRepo,
-  ProjectsRepo,
-  SessionsRepo,
-  WorktreesRepo,
-} from "@mend/db";
+import { FeatureCatalogueRepo, ProjectSettingsRepo, SessionsRepo, WorktreesRepo } from "@mend/db";
 import type { ProjectId } from "@mend/domain";
 import {
   type ApiSurface,
@@ -36,6 +30,9 @@ import {
   FEATURE_MAP_OUTLINE_TOOL,
   FEATURE_MAP_QUERIES_TOOL,
   FEATURE_MAP_SAVE_TOOL,
+  placedPath,
+  type ReadAt,
+  splitRepositoryPath,
 } from "@mend/domain/workbench";
 import { StoreReads } from "@mend/store";
 import { Context, Effect, Layer, Result } from "effect";
@@ -43,7 +40,7 @@ import type { McpSchema } from "effect/ai";
 
 import type { Caller } from "./caller.ts";
 import { textResult } from "./feature-map-wire.ts";
-import { callerCommit, writeFeatureMap } from "./feature-map-writes.ts";
+import { type CallerRepository, callerReading, writeFeatureMap } from "./feature-map-writes.ts";
 import { addToDocument, mapOperations, readOpenApi, withFeature } from "./openapi-input.ts";
 
 /** The largest spec Mend keeps, as JSON text. */
@@ -70,6 +67,11 @@ const counted = (count: number, one: string, many: string) =>
 const queryId = (name: string, file: string) =>
   `${slug(name).slice(0, 60) || "query"}-${createHash("sha256").update(`${name}\0${file}`).digest("hex").slice(0, 8)}`;
 
+const readingOf = ({ commit, commits }: ReadAt): ReadAt => ({
+  commit,
+  ...(commits === undefined ? {} : { commits }),
+});
+
 export interface FeatureCataloguesShape {
   /** Save one API surface as an OpenAPI 3.1 document. */
   readonly setApi: (
@@ -94,23 +96,17 @@ export class FeatureCatalogues extends Context.Service<FeatureCatalogues, Featur
   static readonly make: Effect.Effect<
     FeatureCataloguesShape,
     never,
-    | FeatureCatalogueRepo
-    | ProjectSettingsRepo
-    | ProjectsRepo
-    | SessionsRepo
-    | StoreReads
-    | WorktreesRepo
+    FeatureCatalogueRepo | ProjectSettingsRepo | SessionsRepo | StoreReads | WorktreesRepo
   > = Effect.gen(function* () {
     const catalogue = yield* FeatureCatalogueRepo;
     const settings = yield* ProjectSettingsRepo;
-    const projects = yield* ProjectsRepo;
     const reads = yield* StoreReads;
     const sessions = yield* SessionsRepo;
     const worktrees = yield* WorktreesRepo;
 
     /** The generation the calling session runs, once a person accepted its outline. */
     const generation = Effect.fnUntraced(function* (caller: Caller) {
-      const at = yield* callerCommit(caller).pipe(
+      const at = yield* callerReading(caller).pipe(
         Effect.provideService(SessionsRepo, sessions),
         Effect.provideService(WorktreesRepo, worktrees),
       );
@@ -126,34 +122,58 @@ export class FeatureCatalogues extends Context.Service<FeatureCatalogues, Featur
           error: `Nothing is catalogued before a person accepts the outline. Propose it with ${FEATURE_MAP_OUTLINE_TOOL} and wait for the answer.`,
         };
       }
-      const project = yield* projects
-        .byId(at.projectId)
-        .pipe(Effect.catch(() => Effect.succeed(null)));
-      if (project === null) return { error: "Project not found." };
-      const tracked = yield* reads
-        .listTreeFiles(project.storePath, at.commit, Number.MAX_SAFE_INTEGER)
-        .pipe(
-          Effect.map((listing) => new Set(listing.files)),
-          Effect.catch((error) =>
-            Effect.logWarning("feature map: the mapped commit could not be listed").pipe(
-              Effect.annotateLogs({ projectId: at.projectId, reason: error.message }),
-              Effect.as(null),
+      // A file as it is saved, by the repository that tracks it and its path there.
+      const several = at.commits !== undefined;
+      const tracked = new Map<
+        string,
+        { readonly repository: CallerRepository; readonly path: string }
+      >();
+      for (const repository of at.repositories) {
+        const files = yield* reads
+          .listTreeFiles(repository.storePath, repository.commit, Number.MAX_SAFE_INTEGER)
+          .pipe(
+            Effect.map((listing) => listing.files),
+            Effect.catch((error) =>
+              Effect.logWarning("feature map: the mapped commit could not be listed").pipe(
+                Effect.annotateLogs({
+                  projectId: at.projectId,
+                  repository: repository.name,
+                  reason: error.message,
+                }),
+                Effect.as(null),
+              ),
             ),
-          ),
-        );
-      if (tracked === null) return { error: "Mend could not read this commit's files. Try again." };
-      return { ...at, map, storePath: project.storePath, tracked };
+          );
+        if (files === null) return { error: "Mend could not read this commit's files. Try again." };
+        for (const path of files)
+          tracked.set(several ? `${repository.name}:${path}` : path, { repository, path });
+      }
+      /** The file as the map keeps it; null when no repository tracks it. */
+      const trackedFile = (written: string): string | null => {
+        const file = placedPath(written, at.commits);
+        if (tracked.has(file)) return file;
+        // One that names no repository is found when a single repository has it.
+        const having = several
+          ? at.repositories.filter(({ name }) => tracked.has(`${name}:${written}`))
+          : [];
+        return having.length === 1 && having[0] !== undefined
+          ? `${having[0].name}:${written}`
+          : null;
+      };
+      const trackedSource = (written: string): SourceRef | null => {
+        const source = parseSource(written);
+        const file = source === null ? null : trackedFile(source.file);
+        return source === null || file === null ? null : { ...source, file };
+      };
+      return { ...at, map, tracked, trackedFile, trackedSource };
     });
 
     /** Bring the map in line with what the catalogue holds now. */
-    const count = Effect.fnUntraced(function* (at: {
-      readonly projectId: ProjectId;
-      readonly commit: string;
-    }) {
+    const count = Effect.fnUntraced(function* (at: ReadAt & { readonly projectId: ProjectId }) {
       const surfaces = yield* catalogue.surfaces(at.projectId);
       const queries = yield* catalogue.queries(at.projectId);
       return yield* writeFeatureMap(at.projectId, (map) => ({
-        map: withCatalogueQueries(withCatalogueCounts(map, at.commit, surfaces, queries), queries),
+        map: withCatalogueQueries(withCatalogueCounts(map, at, surfaces, queries), queries),
         output: null,
       })).pipe(Effect.provideService(ProjectSettingsRepo, settings));
     });
@@ -161,7 +181,12 @@ export class FeatureCatalogues extends Context.Service<FeatureCatalogues, Featur
     const setApi = Effect.fnUntraced(function* (caller: Caller, input: FeatureMapApiInput) {
       const at = yield* generation(caller);
       if (at.error !== undefined) return textResult(at.error, true);
-      const { surface } = input;
+      // A surface with no file of its own keeps the source it was given.
+      const surface = {
+        ...input.surface,
+        source:
+          at.trackedFile(input.surface.source) ?? placedPath(input.surface.source, at.commits),
+      };
       const id = slug(surface.name);
       if (id === "") return textResult("Give the surface a name with letters or digits.", true);
 
@@ -177,11 +202,18 @@ export class FeatureCatalogues extends Context.Service<FeatureCatalogues, Featur
         if (surface.mode !== "link") {
           return textResult("A generated surface needs its document in `openapi`.", true);
         }
-        const file = at.tracked.has(surface.source)
-          ? yield* reads
-              .readBlob(at.storePath, at.commit, surface.source, MAX_DOCUMENT_BYTES)
-              .pipe(Effect.catch(() => Effect.succeed(null)))
-          : null;
+        const spec = at.tracked.get(surface.source);
+        const file =
+          spec === undefined
+            ? null
+            : yield* reads
+                .readBlob(
+                  spec.repository.storePath,
+                  spec.repository.commit,
+                  spec.path,
+                  MAX_DOCUMENT_BYTES,
+                )
+                .pipe(Effect.catch(() => Effect.succeed(null)));
         if (file === null || file.truncated) {
           return textResult(
             file === null
@@ -216,8 +248,7 @@ export class FeatureCatalogues extends Context.Service<FeatureCatalogues, Featur
         };
 
         const handler = beside?.source ?? own(SOURCE_EXTENSION);
-        const source = handler === null ? null : parseSource(handler);
-        const known = source !== null && at.tracked.has(source.file) ? source : null;
+        const known = handler === null ? null : at.trackedSource(handler);
         if (known === null && surface.mode === "generate") {
           refused.push(
             handler === null
@@ -269,7 +300,7 @@ export class FeatureCatalogues extends Context.Service<FeatureCatalogues, Featur
         document,
         (feature) => links.find(feature) ?? earlier.get(feature) ?? null,
       );
-      const saved: ApiSurface = { id, ...surface, commit: at.commit, operations };
+      const saved: ApiSurface = { id, ...surface, ...readingOf(at), operations };
       yield* catalogue.saveSurface(at.projectId, at.sessionId, saved, document);
       yield* count(at);
       const unlinked = operations.filter((operation) => operation.feature === null).length;
@@ -314,9 +345,16 @@ export class FeatureCatalogues extends Context.Service<FeatureCatalogues, Featur
           }
         }
       }
-      const trackedSource = (value: string): SourceRef | null => {
-        const source = parseSource(value);
-        return source !== null && at.tracked.has(source.file) ? source : null;
+      /**
+       * The id a query of the first repository was saved under while the project had one repository
+       * or, now that it has one again, several.
+       */
+      const formerId = (name: string, file: string) => {
+        const first = at.repositories[0]?.name;
+        if (first === undefined) return [];
+        if (at.commits === undefined) return [queryId(name, `${first}:${file}`)];
+        const place = splitRepositoryPath(file);
+        return place?.repository === first ? [queryId(name, place.path)] : [];
       };
 
       const refused: string[] = [];
@@ -324,11 +362,12 @@ export class FeatureCatalogues extends Context.Service<FeatureCatalogues, Featur
       const queries = new Map<string, CatalogueQuery>();
       for (const entry of input.queries) {
         const words = `${entry.name} (${entry.file}:${entry.line})`;
-        const id = queryId(entry.name, entry.file);
-        if (!at.tracked.has(entry.file)) {
+        const file = at.trackedFile(entry.file);
+        if (file === null) {
           refused.push(`${words}: not a tracked file`);
           continue;
         }
+        const id = queryId(entry.name, file);
         if (queries.has(id)) {
           refused.push(`${words}: another query in this file has the same name`);
           continue;
@@ -344,7 +383,7 @@ export class FeatureCatalogues extends Context.Service<FeatureCatalogues, Featur
           return operation ?? [];
         });
         const notes = (entry.notes ?? []).flatMap((note): ReadonlyArray<QueryNote> => {
-          const source = note.source === undefined ? null : trackedSource(note.source);
+          const source = note.source === undefined ? null : at.trackedSource(note.source);
           if (source === null && note.check === undefined) {
             dropped.push(`${words}: a note with neither a tracked call site nor a check to run`);
             return [];
@@ -359,7 +398,7 @@ export class FeatureCatalogues extends Context.Service<FeatureCatalogues, Featur
         });
         queries.set(id, {
           id,
-          commit: at.commit,
+          ...readingOf(at),
           name: entry.name,
           engine: entry.engine,
           layer: entry.layer,
@@ -367,14 +406,22 @@ export class FeatureCatalogues extends Context.Service<FeatureCatalogues, Featur
           tables: [...new Set(entry.tables)],
           // Postgres keeps no NUL in text.
           statement: entry.statement.replaceAll("\0", ""),
-          file: entry.file,
+          file,
           line: entry.line,
           features: [...new Map(features.map((feature) => [feature.id, feature])).values()],
           operations: [...new Set(operations)],
           notes,
         });
       }
-      const removed = (input.removed ?? []).map((query) => queryId(query.name, query.file));
+      const removed = (input.removed ?? []).flatMap((query) => {
+        const file = at.trackedFile(query.file) ?? placedPath(query.file, at.commits);
+        return [
+          queryId(query.name, file),
+          queryId(query.name, query.file),
+          ...formerId(query.name, file),
+        ];
+      });
+      const replaced = [...queries.values()].flatMap(({ name, file }) => formerId(name, file));
       if (queries.size === 0 && removed.length === 0 && input.queries.length > 0) {
         return textResult(
           ["Nothing was saved.", ...listed("Refused queries:", refused)].join("\n"),
@@ -382,7 +429,11 @@ export class FeatureCatalogues extends Context.Service<FeatureCatalogues, Featur
         );
       }
       const before = input.mode === "replace" ? [] : yield* catalogue.queries(at.projectId);
-      const total = new Set([...before.map((query) => query.id), ...queries.keys()]).size;
+      const dropping = new Set([...removed, ...replaced].filter((id) => !queries.has(id)));
+      const total = new Set([
+        ...before.map((query) => query.id).filter((id) => !dropping.has(id)),
+        ...queries.keys(),
+      ]).size;
       if (total > CATALOGUE_QUERY_LIMIT) {
         return textResult(
           `The catalogue keeps at most ${CATALOGUE_QUERY_LIMIT} queries. Leave out generated and test code.`,
@@ -392,12 +443,12 @@ export class FeatureCatalogues extends Context.Service<FeatureCatalogues, Featur
       yield* catalogue.saveQueries(at.projectId, at.sessionId, {
         replace: input.mode === "replace",
         queries: [...queries.values()],
-        removed,
+        removed: [...dropping],
       });
       yield* count(at);
       return textResult(
         [
-          `Saved ${counted(queries.size, "query", "queries")}${removed.length === 0 ? "" : ` and removed ${removed.length}`}. The catalogue holds ${total - removed.filter((id) => before.some((query) => query.id === id) && !queries.has(id)).length}.`,
+          `Saved ${counted(queries.size, "query", "queries")}${input.removed?.length ? ` and removed ${input.removed.length}` : ""}. The catalogue holds ${total}.`,
           ...listed('Refused. Correct these and send only them, with mode "update":', refused),
           ...listed("Left out of the queries saved:", dropped),
         ].join("\n"),
@@ -410,11 +461,6 @@ export class FeatureCatalogues extends Context.Service<FeatureCatalogues, Featur
   static readonly layer: Layer.Layer<
     FeatureCatalogues,
     never,
-    | FeatureCatalogueRepo
-    | ProjectSettingsRepo
-    | ProjectsRepo
-    | SessionsRepo
-    | StoreReads
-    | WorktreesRepo
+    FeatureCatalogueRepo | ProjectSettingsRepo | SessionsRepo | StoreReads | WorktreesRepo
   > = Layer.effect(this, this.make);
 }

@@ -21,7 +21,18 @@ import {
   type FeatureMap,
   type FeatureMapSnapshot,
   type MapFeature,
+  type ReadAt,
 } from "./feature-map.ts";
+import {
+  placedArchitecture,
+  placedEvidence,
+  rangeLines,
+  repositoriesGone,
+  repositoriesOfFiles,
+  repositoryLines,
+  repositoryRanges,
+  type StartedRepository,
+} from "./feature-repositories.ts";
 
 export interface DiscoveryLinearInitiative {
   readonly name: string;
@@ -94,6 +105,8 @@ export interface DiscoveryJiraContext {
 export interface DiscoveryOptions {
   /** `"replace"` rebuilds the active feature map cleanly; `"update"` patches incrementally. */
   readonly mode?: "replace" | "update";
+  /** Every repository of the project, in its order, when it has several. */
+  readonly repositories?: ReadonlyArray<StartedRepository> | null;
   /** Legacy alias for `mode: "replace"`. */
   readonly fullRescan?: boolean;
   /**
@@ -149,6 +162,8 @@ export const FeatureMapSaveEntry = Schema.Struct({
   evidence: FeatureEvidence,
   externalIssues,
   requires: Schema.optionalKey(Schema.Array(label).check(Schema.isMaxLength(20))),
+  /** The project's repositories it is in, by name, beside the ones its files name. */
+  repositories: Schema.optionalKey(Schema.Array(label).check(Schema.isMaxLength(100))),
 });
 export type FeatureMapSaveEntry = typeof FeatureMapSaveEntry.Type;
 
@@ -159,6 +174,8 @@ export const FeatureMapSaveUpdateEntry = Schema.Struct({
   evidence: FeatureEvidence,
   externalIssues,
   requires: Schema.optionalKey(Schema.Array(label).check(Schema.isMaxLength(20))),
+  /** The project's repositories it is in, by name, beside the ones its files name. */
+  repositories: Schema.optionalKey(Schema.Array(label).check(Schema.isMaxLength(100))),
 });
 export type FeatureMapSaveUpdateEntry = typeof FeatureMapSaveUpdateEntry.Type;
 
@@ -221,6 +238,37 @@ const withoutOutline = (discovery: Discovery): Discovery => {
   return running;
 };
 
+/** A reading as the map stores it. */
+const storedReading = ({ commit, commits }: ReadAt): ReadAt => ({
+  commit,
+  ...(commits === undefined ? {} : { commits }),
+});
+
+/** The map as read at `at`, in every repository of the project. */
+const reviewedAt = (map: FeatureMap, at: ReadAt): FeatureMap => {
+  const { reviewedCommits: _before, ...rest } = map;
+  return {
+    ...rest,
+    reviewedCommit: at.commit,
+    ...(at.commits === undefined ? {} : { reviewedCommits: at.commits }),
+  };
+};
+
+/** The repositories a mapped feature is in; nothing in a project of one. */
+const featureRepositories = (
+  files: ReadonlyArray<string>,
+  named: ReadonlyArray<string> | undefined,
+  { commits }: ReadAt,
+): Pick<MapFeature, "repositories"> =>
+  commits === undefined
+    ? {}
+    : {
+        repositories: repositoriesOfFiles(
+          [...files, ...(named ?? []).map((name) => `${name}:.`)],
+          commits,
+        ),
+      };
+
 /**
  * Apply a structured `feature_map_save` MCP tool call directly onto the project's Feature Map.
  * Preserves any old features still referenced by existing changes or bugs as archived so map
@@ -229,9 +277,8 @@ const withoutOutline = (discovery: Discovery): Discovery => {
 export function applyFeatureMapSave(
   map: FeatureMap,
   input: FeatureMapSaveInput,
-  ctx: {
+  ctx: ReadAt & {
     readonly sessionId: string;
-    readonly commit: string;
     readonly uid: () => string;
     readonly now: number;
   },
@@ -249,6 +296,7 @@ export function applyFeatureMapSave(
       ? {
           at: ctx.now,
           ...(map.reviewedCommit ? { reviewedCommit: map.reviewedCommit } : {}),
+          ...(map.reviewedCommits ? { reviewedCommits: map.reviewedCommits } : {}),
           ...(charterBefore ? { charter: charterBefore } : {}),
           areas: map.areas,
           features: map.features,
@@ -298,13 +346,17 @@ export function applyFeatureMapSave(
     const prev = features[idx];
     if (!prev) continue;
     const mergedIssues = mergeExternalIssues(prev.externalIssues, upd.externalIssues);
-    const { files, routes, services, verify, specs, kind, runtimeNote } = upd.evidence;
+    const { files, routes, services, verify, specs, kind, runtimeNote } = placedEvidence(
+      upd.evidence,
+      ctx.commits,
+    );
     features[idx] = {
       ...prev,
       description: upd.description,
       updatedAt: ctx.now,
       ...(upd.area !== undefined ? { area: resolveAreaId(upd.area) } : {}),
       ...(mergedIssues ? { externalIssues: mergedIssues } : {}),
+      ...featureRepositories(files, upd.repositories, ctx),
       evidence: {
         files,
         routes,
@@ -314,7 +366,7 @@ export function applyFeatureMapSave(
         ...(kind ? { kind } : {}),
         ...(runtimeNote ? { runtimeNote } : {}),
         session: ctx.sessionId,
-        commit: ctx.commit,
+        ...storedReading(ctx),
       },
     };
     addedOrUpdatedIds.push(prev.id);
@@ -338,7 +390,10 @@ export function applyFeatureMapSave(
     const lower = entry.name.trim().toLowerCase();
     if (seenNames.has(lower)) continue;
     seenNames.add(lower);
-    const { files, routes, services, verify, specs, kind, runtimeNote } = entry.evidence;
+    const { files, routes, services, verify, specs, kind, runtimeNote } = placedEvidence(
+      entry.evidence,
+      ctx.commits,
+    );
     const addedIssues = mergeExternalIssues(undefined, entry.externalIssues);
     const featureId = ctx.uid();
     features.push({
@@ -352,6 +407,7 @@ export function applyFeatureMapSave(
       description: entry.description,
       updatedAt: ctx.now,
       ...(addedIssues ? { externalIssues: addedIssues } : {}),
+      ...featureRepositories(files, entry.repositories, ctx),
       evidence: {
         files,
         routes,
@@ -361,7 +417,7 @@ export function applyFeatureMapSave(
         ...(kind ? { kind } : {}),
         ...(runtimeNote ? { runtimeNote } : {}),
         session: ctx.sessionId,
-        commit: ctx.commit,
+        ...storedReading(ctx),
       },
     });
     addedOrUpdatedIds.push(featureId);
@@ -424,10 +480,9 @@ export function applyFeatureMapSave(
     : null;
 
   const next: FeatureMap = {
-    ...map,
+    ...reviewedAt(map, ctx),
     areas,
     features,
-    reviewedCommit: ctx.commit,
     previousMap,
     discovery,
   };
@@ -444,9 +499,8 @@ export function applyFeatureMapSave(
 export function applyFeatureMapArchitecture(
   map: FeatureMap,
   input: FeatureMapArchitectureInput,
-  ctx: {
+  ctx: ReadAt & {
     readonly sessionId: string;
-    readonly commit: string;
     readonly now: number;
   },
 ): { readonly map: FeatureMap; readonly featureId: string; readonly featureName: string } {
@@ -461,13 +515,14 @@ export function applyFeatureMapArchitecture(
   if (!feature) {
     throw new Error(`No active feature matches "${needle}".`);
   }
+  const { flows, stateMachines, schema } = placedArchitecture(input, ctx.commits);
   const architecture: FeatureArchitecture = {
-    commit: ctx.commit,
+    ...storedReading(ctx),
     session: ctx.sessionId,
     updatedAt: ctx.now,
-    ...(input.flows?.length ? { flows: input.flows } : {}),
-    ...(input.stateMachines?.length ? { stateMachines: input.stateMachines } : {}),
-    ...(input.schema ? { schema: input.schema } : {}),
+    ...(flows?.length ? { flows } : {}),
+    ...(stateMachines?.length ? { stateMachines } : {}),
+    ...(schema ? { schema } : {}),
   };
   const features = map.features.map((f, i) =>
     i === idx ? { ...f, architecture, architectureScan: null, updatedAt: ctx.now } : f,
@@ -514,19 +569,17 @@ export function restorePreviousFeatureMap(map: FeatureMap): FeatureMap {
   const extraAreas = map.areas.filter((a) => extraAreaIds.has(a.id));
   // The structure goes back with its charter: the next update follows the one that made it.
   const { charter: _replaced, ...withoutCharter } = map;
-  const next: FeatureMap = {
-    ...withoutCharter,
+  const { reviewedCommit: _commit, reviewedCommits: _commits, ...unread } = withoutCharter;
+  return {
+    ...unread,
     ...(prev.charter ? { charter: prev.charter } : {}),
+    ...(prev.reviewedCommit ? { reviewedCommit: prev.reviewedCommit } : {}),
+    ...(prev.reviewedCommits ? { reviewedCommits: prev.reviewedCommits } : {}),
     areas: [...prev.areas, ...extraAreas],
     features: [...prev.features, ...extraKept],
     previousMap: null,
     discovery: null,
   };
-  if (prev.reviewedCommit) {
-    return { ...next, reviewedCommit: prev.reviewedCommit };
-  }
-  const { reviewedCommit: _drop, ...withoutCommit } = next;
-  return withoutCommit;
 }
 
 /** What the agent does when its harness gives up on a call that waits for a person. */
@@ -534,18 +587,27 @@ const stillWaiting = (tool: string) =>
   `If a call to "${tool}" times out or fails before it is answered, call it again with the same input: Mend keeps the question open and you get the answer it was given.`;
 
 /** How the APIs and queries are saved, once the features they belong to are. */
-const catalogueInstructions = (map: FeatureMap, mode: "replace" | "update"): readonly string[] => {
+const catalogueInstructions = (
+  map: FeatureMap,
+  mode: "replace" | "update",
+  several: boolean,
+): readonly string[] => {
   const { charter } = map;
   const settled = mode === "replace" || charter !== undefined;
   return [
     mode === "replace"
       ? `Then catalogue the project's APIs with "${FEATURE_MAP_API_TOOL}" and its database queries with "${FEATURE_MAP_QUERIES_TOOL}", exactly as the "APIs" and "Queries" answers settled. The features come first, because both name them.`
-      : `Then bring the project's APIs and database queries up to date with "${FEATURE_MAP_API_TOOL}" and "${FEATURE_MAP_QUERIES_TOOL}".${map.catalogue ? ` They were last read at ${map.catalogue.commit}: save only the surfaces and queries that changed since, and take out what the code no longer has.` : " Nothing is catalogued yet, so read all of them."}`,
+      : `Then bring the project's APIs and database queries up to date with "${FEATURE_MAP_API_TOOL}" and "${FEATURE_MAP_QUERIES_TOOL}".${map.catalogue ? ` They were last read at ${(several ? map.catalogue.commits : undefined)?.map(({ name, commit }) => `${commit} in ${name}`).join(", ") ?? map.catalogue.commit}: save only the surfaces and queries that changed since, and take out what the code no longer has.` : " Nothing is catalogued yet, so read all of them."}`,
     `- APIs: one "${FEATURE_MAP_API_TOOL}" call per surface ${settled ? "in the charter's `apis`" : "the code serves"}, with \`surface\` as its \`name\`, \`kind\`, \`source\` and \`mode\`. Leave out a surface nobody chose${settled ? "" : ", such as a vendored client or an example"}.`,
     '  * `mode: "link"` when the repository keeps the spec: give its tracked path as `source` and leave `openapi` out. Mend reads the file at this commit, upgrades it to OpenAPI 3.1 when it is older, and never changes it. Give each operation\'s `feature` and handler (`source`, `file:line`) in `operations`, naming it by its `operationId` or as `POST /v1/refunds`. When the spec spans several files, put them into one document and send that as `openapi`.',
     '  * `mode: "generate"` for tRPC, Effect HttpApi, Express, Hono, GraphQL and gRPC: write an OpenAPI 3.1 document from the code and send it in `openapi` as JSON or YAML text. Every operation has an `operationId`, one tag, a one-line `summary`, its parameters, its request and response schemas (shared ones in `components`), its `security`, `x-mend-feature` (the feature\'s exact name) and `x-mend-source` (`file:line` of the handler). Take the schemas from the validators and types in the code. Never guess a field.',
     "  * RPC surfaces: the `operationId` is the procedure's own name (`admin.refunds.approve`), and the path and method are the ones it is really called at. GraphQL operations share one address, so give each its own path as `/graphql#refundCreate`.",
     '  * A large surface goes in several calls: the first replaces it, the next add to it with `mode: "update"`. Mend refuses an operation whose handler is not a tracked file. Correct those and send only them.',
+    ...(several
+      ? [
+          "- Every `source`, `file`, `x-mend-source` and `operations[].source` here names its repository too: `api:openapi.yaml`, `api:src/refunds.ts:42`. One surface or query is in one repository; a note's call site can be in another.",
+        ]
+      : []),
     `- Queries: every query of the engines and layers ${settled ? "the charter's `queries` names, less what it excludes" : "the code uses, less migrations, seeds and tests"}, in calls of at most 200.${mode === "replace" ? ' The first call has `mode: "replace"`, the rest `mode: "update"`.' : ""} \`name\` is the function or constant that holds it. \`engine\` is the database (\`postgres\`, \`mysql\`, \`sqlite\`, \`bigquery\`), and \`layer\` is how it is written (\`drizzle\`, \`prisma\`, \`kysely\`, \`raw sql\`). \`statement\` is the SQL with its values as parameters, or the ORM snippet as written. \`features\` are exact feature names. \`operations\` are the API operations it runs under.`,
     '  * `notes` only where the code shows something worth a person\'s look: a query inside a loop, a filter on a column no index covers, a read with no limit. Say what you read and where, not a verdict: "listOrders calls this once per order, so a page of 50 orders runs it 50 times", never "this is slow". Each note has the call site in `source` (`file:line`) or a command that would show it in `check`. Never run a check against a database yourself.',
   ];
@@ -559,6 +621,8 @@ export function discoveryPrompt(map: FeatureMap, options?: DiscoveryOptions) {
       : "update");
   const linear = options?.linear ?? null;
   const jira = options?.jira ?? null;
+  const several =
+    options?.repositories && options.repositories.length > 1 ? options.repositories : null;
   const catalogue = map.features.map((f) => ({
     id: f.id,
     name: f.name,
@@ -568,6 +632,13 @@ export function discoveryPrompt(map: FeatureMap, options?: DiscoveryOptions) {
       : {
           description: f.description.slice(0, 400),
           files: f.evidence?.files,
+          ...(several && f.repositories
+            ? {
+                repositories: several
+                  .filter(({ id }) => f.repositories?.includes(id))
+                  .map(({ name }) => name),
+              }
+            : {}),
           requires: f.requires,
           ...(f.externalIssues?.length
             ? { externalIssues: f.externalIssues.map((issue) => issue.key) }
@@ -639,12 +710,28 @@ export function discoveryPrompt(map: FeatureMap, options?: DiscoveryOptions) {
     "- Every feature MUST cite real tracked relative file paths verified against `git ls-files`, real `routes` (UI paths, API endpoints or CLI commands), `services` (apps, workers, queues), `kind` ('ui'|'api'|'worker'|'cli'|'library') and `requires` (exact names of prerequisite features when real code depends on them).",
   ];
 
+  if (several) {
+    featureBar.push(
+      `- A capability that spans repositories is one feature, with the files of each. Mend reads the repositories a feature is in from its \`evidence.files\`; name any other in \`repositories\`. The \`path\` of a spec names its repository too.`,
+    );
+  }
+
   const scopeInstructions =
     mode === "replace"
-      ? [...interviewInstructions, ...featureBar, ...catalogueInstructions(map, mode)]
+      ? [
+          ...interviewInstructions,
+          ...featureBar,
+          ...catalogueInstructions(map, mode, several !== null),
+        ]
       : [
           `Phase 1 — Update the existing feature map and save it with "${FEATURE_MAP_SAVE_TOOL}" (mode: "update").`,
-          `Review git diff --name-status ${map.reviewedCommit ?? "HEAD"} HEAD and the affected code. Add any new distinct user-facing capabilities in \`features\` (never squashing unrelated routes or integrations together), refresh changed or unlinked existing features in \`updates\` (by UUID, with optional \`area\` and \`externalIssues\`), archive confirmed removals in \`archiveIds\`, and add missing prerequisite \`links\`.`,
+          ...(several
+            ? [
+                "Read what each repository has since the map was last brought up to date:",
+                ...rangeLines(repositoryRanges(map, several), repositoriesGone(map, several)),
+              ]
+            : []),
+          `${several ? "" : `Review git diff --name-status ${map.reviewedCommit ?? "HEAD"} HEAD and the affected code. `}Add any new distinct user-facing capabilities in \`features\` (never squashing unrelated routes or integrations together), refresh changed or unlinked existing features in \`updates\` (by UUID, with optional \`area\` and \`externalIssues\`), archive confirmed removals in \`archiveIds\`, and add missing prerequisite \`links\`.`,
           ...featureBar,
           ...(charter
             ? [
@@ -656,7 +743,7 @@ export function discoveryPrompt(map: FeatureMap, options?: DiscoveryOptions) {
                 `This map has no charter. Keep the areas and the feature size it already has, and do not ask anything.`,
               ]),
           "Current catalogue: " + JSON.stringify(catalogue),
-          ...catalogueInstructions(map, mode),
+          ...catalogueInstructions(map, mode, several !== null),
         ];
 
   const linearLines = linear
@@ -787,7 +874,7 @@ export function discoveryPrompt(map: FeatureMap, options?: DiscoveryOptions) {
     mode === "replace"
       ? "Generate the Mend Feature Map for this project: read first, settle the open choices with a person, propose an outline, then map it."
       : "Update the Mend Feature Map for this project.",
-    "Inspect tracked source at HEAD in this worktree. Read only on the repository: do not edit files, start services, install dependencies, access secrets or publish anything.",
+    `Inspect tracked source at HEAD in ${several ? "every repository of this worktree. Read only on the repositories" : "this worktree. Read only on the repository"}: do not edit files, start services, install dependencies, access secrets or publish anything.`,
     `Use Mend's ${tools.map((tool) => `"${tool}"`).join(", ")} MCP tools to write the map directly${
       readonlyMcpClauses.length > 0 ? `, and you may call ${readonlyMcpClauses.join(" and ")}` : ""
     }.`,
@@ -803,6 +890,7 @@ export function discoveryPrompt(map: FeatureMap, options?: DiscoveryOptions) {
 
   return [
     intro,
+    ...(several ? repositoryLines(several) : []),
     ...scopeInstructions,
     ...linearLines,
     ...jiraLines,
@@ -1033,7 +1121,7 @@ export function applyDiscovery(
   map: FeatureMap,
   reply: string,
   selected: readonly string[],
-  commit: string,
+  at: ReadAt,
   uid: () => string,
 ): FeatureMap {
   const result = reviewDiscovery(map, reply);
@@ -1062,7 +1150,10 @@ export function applyDiscovery(
         features[features.indexOf(previous)] = { ...previous, archived: true, updatedAt };
       continue;
     }
-    const { files, routes, services, verify, specs, kind, runtimeNote } = p.evidence;
+    const { files, routes, services, verify, specs, kind, runtimeNote } = placedEvidence(
+      p.evidence,
+      at.commits,
+    );
     const details = {
       description: p.description,
       updatedAt,
@@ -1075,8 +1166,9 @@ export function applyDiscovery(
         ...(kind ? { kind } : {}),
         ...(runtimeNote ? { runtimeNote } : {}),
         session,
-        commit,
+        ...storedReading(at),
       },
+      ...featureRepositories(files, undefined, at),
     };
     if (p._tag === "Update") {
       if (previous) {
@@ -1116,5 +1208,5 @@ export function applyDiscovery(
       updatedAt: Date.now(),
     };
   }
-  return { ...map, features, areas, discovery: null, reviewedCommit: commit };
+  return { ...reviewedAt(map, at), features, areas, discovery: null };
 }

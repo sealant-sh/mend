@@ -5,7 +5,10 @@ import {
   discoveryIssue,
   discoveryReply,
   evidenceLines,
+  codePlace,
   githubFileUrl,
+  type ReadAt,
+  readingWords,
   reviewDiscovery,
   FEATURE_MAP_HARNESSES,
   type FeatureMapHarness,
@@ -22,8 +25,8 @@ import { Choice, Options } from "@/components/feature-map/controls";
 import { Panel, PanelRow } from "@/components/panel";
 import { Screen, ScreenHeader } from "@/components/screen";
 import { BodyText } from "@/components/typography";
-import { AGENT_NAMES, hasLogin, type MapActions } from "@/data/feature-map";
-import type { ProjectDetailDto } from "@/data/live";
+import { AGENT_NAMES, hasLogin, type MapActions, useMapRepositories } from "@/data/feature-map";
+import type { ProjectDetailDto, ProjectDto } from "@/data/live";
 import { usePairing } from "@/data/pairing-scope";
 import { uuidV4 } from "@/data/random";
 
@@ -50,6 +53,27 @@ export function Discovery({
   const [agent, choose] = useState<FeatureMapHarness>("codex");
   const session = detail.sessions.find((s) => s.id === scan?.session);
   const branch = scan?.branch ?? project.defaultBranch;
+  const repositories = useMapRepositories(project);
+  const several = repositories.length > 1;
+  const worktree = useQuery({
+    queryKey: ["feature-discovery-worktree", project.id, session?.worktreeId],
+    enabled: several && !!session?.worktreeId,
+    queryFn: () =>
+      machine.read<Pick<ReadAt, "commits">>(
+        "/worktrees/" + encodeURIComponent(session?.worktreeId ?? ""),
+      ),
+  });
+  // What the session read: its worktree's base in each repository.
+  const at: ReadAt | null = !session
+    ? null
+    : !several
+      ? { commit: session.baseSha }
+      : worktree.isSuccess
+        ? {
+            commit: session.baseSha,
+            ...(worktree.data.commits ? { commits: worktree.data.commits } : {}),
+          }
+        : null;
   const history = useQuery({
     queryKey: ["feature-discovery", project.id, session?.id],
     enabled: !!session,
@@ -77,27 +101,40 @@ export function Discovery({
       };
       if (!hasLogin(await actions.accounts(), request.harness))
         throw new Error("Connect " + AGENT_NAMES[request.harness] + " before starting discovery.");
-      await beginDiscovery(snapshot, request, {
-        save: actions.save,
-        read: actions.read,
-        start: (prompt) =>
-          machine.write<{ id: string }>("POST", "/session-starts", {
-            key: request.key,
-            target: {
-              _tag: "Project",
-              projectId: project.id,
-              session: {
-                harness: request.harness,
-                mode: "protocol",
-                label: "Discover features",
-                name: null,
-                base: branch,
-                autoLand: false,
+      await beginDiscovery(
+        snapshot,
+        request,
+        {
+          save: actions.save,
+          read: actions.read,
+          start: (prompt) =>
+            machine.write<{ id: string }>("POST", "/session-starts", {
+              key: request.key,
+              target: {
+                _tag: "Project",
+                projectId: project.id,
+                session: {
+                  harness: request.harness,
+                  mode: "protocol",
+                  label: "Discover features",
+                  name: null,
+                  // Each of several repositories starts from its own default branch.
+                  base: several ? null : branch,
+                  autoLand: false,
+                },
               },
-            },
-            launch: { mode: "protocol", prompt },
-          }),
-      });
+              launch: { mode: "protocol", prompt },
+            }),
+        },
+        {
+          repositories: repositories.map(({ id, name, defaultBranch }) => ({
+            id,
+            name,
+            branch: defaultBranch,
+            commit: null,
+          })),
+        },
+      );
     });
   }
   function finish(data: FeatureMap) {
@@ -119,7 +156,14 @@ export function Discovery({
         <BodyText tone="danger">{actions.error ?? actions.query.error?.message}</BodyText>
       ) : null}
       {map.reviewedCommit ? (
-        <BodyText>Compare with the last review at {map.reviewedCommit.slice(0, 10)}.</BodyText>
+        <BodyText>
+          Compare with the last review at{" "}
+          {readingWords({
+            commit: map.reviewedCommit,
+            ...(map.reviewedCommits ? { commits: map.reviewedCommits } : {}),
+          })}
+          .
+        </BodyText>
       ) : null}
       {!scan ? (
         <>
@@ -171,18 +215,18 @@ export function Discovery({
             </BodyText>
           ) : result?.error ? (
             <BodyText tone="danger">{result.error}</BodyText>
-          ) : result?.rows ? (
+          ) : worktree.isError ? (
+            <BodyText tone="danger">{worktree.error.message}</BodyText>
+          ) : result?.rows && at ? (
             <Suggestions
               key={JSON.stringify([snapshot.revision, reply])}
               map={map}
-              origin={project.originUrl ?? null}
-              commit={session.baseSha}
+              project={project}
+              at={at}
               rows={result.rows}
               skipped={result.skipped}
               busy={actions.busy}
-              apply={(selected) =>
-                finish(applyDiscovery(map, reply, selected, session.baseSha, uuidV4))
-              }
+              apply={(selected) => finish(applyDiscovery(map, reply, selected, at, uuidV4))}
             />
           ) : null}
         </>
@@ -217,16 +261,16 @@ export function Discovery({
 }
 
 function Suggestions({
-  origin,
-  commit,
+  project,
+  at,
   map,
   rows,
   skipped,
   apply,
   busy,
 }: {
-  origin: string | null;
-  commit: string;
+  project: ProjectDto;
+  at: ReadAt;
   map: FeatureMap;
   rows: NonNullable<ReturnType<typeof reviewDiscovery>["rows"]>;
   skipped: number;
@@ -265,9 +309,7 @@ function Suggestions({
                 }
               />
               {p._tag !== "Add" ? <BodyText>{p.reason}</BodyText> : null}
-              {p._tag === "Link" ? (
-                <SourceFiles origin={origin} commit={commit} files={p.files} />
-              ) : null}
+              {p._tag === "Link" ? <SourceFiles project={project} at={at} files={p.files} /> : null}
               {previous ? (
                 <BodyText tone="muted">
                   Current · {previous.description || "No description"}
@@ -277,7 +319,7 @@ function Suggestions({
               {"evidence" in p ? (
                 <>
                   <BodyText>{p.description}</BodyText>
-                  <SourceFiles origin={origin} commit={commit} files={p.evidence.files} />
+                  <SourceFiles project={project} at={at} files={p.evidence.files} />
                   {evidenceLines(p.evidence, false).map((line) => (
                     <BodyText tone="muted" key={line}>
                       {line}
@@ -300,27 +342,29 @@ function Suggestions({
 }
 
 export function SourceFiles({
-  origin,
-  commit,
+  project,
+  at,
   files,
 }: {
-  origin: string | null;
-  commit: string;
+  project: ProjectDto;
+  at: ReadAt;
   files: readonly string[];
 }) {
+  const repositories = useMapRepositories(project);
   return (
     <>
       {Array.from(new Set(files)).map((file) => {
-        const url = githubFileUrl(origin, commit, file);
+        const { repository, ref, path, words } = codePlace(repositories, at, file);
+        const url = githubFileUrl(repository?.originUrl ?? null, ref, path);
         return url ? (
           <EvButton
             key={file}
             variant="outline"
-            label={file}
+            label={words}
             onPress={() => void Linking.openURL(url).catch(() => undefined)}
           />
         ) : (
-          <BodyText key={file}>Files · {file}</BodyText>
+          <BodyText key={file}>Files · {words}</BodyText>
         );
       })}
     </>

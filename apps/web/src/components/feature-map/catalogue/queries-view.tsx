@@ -18,6 +18,7 @@ import { useState } from "react";
 import type { ProjectDetailDto } from "#/lib/api";
 import { useTRPC } from "#/lib/trpc";
 
+import { CodeLink, useMapRepositories } from "../code-link.tsx";
 import { CataloguePage, useCatalogueProject } from "./catalogue-page.tsx";
 import {
   CopyButton,
@@ -27,7 +28,6 @@ import {
   Loading,
   NothingCatalogued,
   OperationRow,
-  SourceLink,
 } from "./parts.tsx";
 import { QUERY_FILTERS, type QuerySearch } from "./query-search.ts";
 
@@ -294,6 +294,7 @@ function QueryDetail({
   readonly detail: ProjectDetailDto;
   readonly queryId: string;
 }) {
+  const repositories = useMapRepositories(project);
   const trpc = useTRPC();
   const read = useQuery(
     trpc.projects.featureMapQuery.queryOptions({ id: project.id, query: queryId }),
@@ -320,10 +321,12 @@ function QueryDetail({
         <p className="text-row text-muted-foreground">
           {query.engine} · {query.layer} · {query.operation}
         </p>
-        <SourceLink
-          originUrl={project.originUrl}
-          commit={query.commit}
-          source={{ file: query.file, line: query.line }}
+        <CodeLink
+          className="font-mono text-2xs wrap-anywhere"
+          repositories={repositories}
+          at={query}
+          file={query.file}
+          line={query.line}
         />
       </header>
       <section className="grid min-w-0 grid-cols-1 gap-2">
@@ -346,10 +349,12 @@ function QueryDetail({
               <li key={note.text} className="grid min-w-0 grid-cols-1 gap-1 text-row">
                 <p className="data-wrap:wrap-anywhere">{note.text}</p>
                 {note.source === undefined ? null : (
-                  <SourceLink
-                    originUrl={project.originUrl}
-                    commit={query.commit}
-                    source={note.source}
+                  <CodeLink
+                    className="font-mono text-2xs wrap-anywhere"
+                    repositories={repositories}
+                    at={query}
+                    file={note.source.file}
+                    line={note.source.line}
                   />
                 )}
                 {note.check === undefined ? null : (

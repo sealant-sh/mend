@@ -3,7 +3,12 @@ import {
   beginDiscovery,
   CHARTER_TOPICS,
   FEATURE_MAP_QUESTION_LIMIT,
-  githubFileUrl,
+  type MapRepository,
+  rangeState,
+  type ReadAt,
+  type RepositoryRange,
+  repositoryRanges,
+  type StartedRepository,
   restorePreviousFeatureMap,
   FEATURE_MAP_HARNESSES,
   type DiscoveryJiraContext,
@@ -38,11 +43,15 @@ import { ExternalLinkIcon, RotateCcwIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Overlay } from "#/components/projects/overlay";
+import { StartsFromSentence } from "#/components/starts-from";
 import { startSessionNow, type ProjectDetailDto } from "#/lib/api";
 import { agentLogin, agentOf } from "#/lib/new-session";
 import { sessionLink } from "#/lib/session-sheet";
+import { nameList, startedRepositories, startingBranches } from "#/lib/starts-from";
 import { useTRPC } from "#/lib/trpc";
+import { useStartingRepositories } from "#/lib/use-starting-repositories";
 
+import { CodeLink } from "./code-link.tsx";
 import { uid } from "./model.ts";
 import type { Generation } from "./use-generation.ts";
 
@@ -103,16 +112,23 @@ export function Discovery({
   const [includeLinear, setIncludeLinear] = useState(Boolean(linearMapping));
   const [includeJira, setIncludeJira] = useState(Boolean(jiraMapping));
   const [agent, choose] = useState<FeatureMapHarness>("codex");
-  const [branchInput, setBranchInput] = useState(project.defaultBranch);
+  // With several repositories no branch means each one's default, so nothing is picked at first.
+  const repositories = useStartingRepositories(project.id);
+  const [typedBranch, setTypedBranch] = useState<string | null>(null);
+  const branchInput = typedBranch ?? (repositories === null ? project.defaultBranch : "");
   const branchesQuery = useQuery({
     ...trpc.projects.branches.queryOptions({ id: project.id }),
     retry: false,
   });
   const branchNames =
-    branchesQuery.isPending || branchesQuery.isError
-      ? [project.defaultBranch]
-      : branchesQuery.data.map((item) => item.name);
-  const branch = branchInput.trim() || project.defaultBranch;
+    repositories !== null
+      ? startingBranches(repositories).map((item) => item.name)
+      : branchesQuery.isPending || branchesQuery.isError
+        ? [project.defaultBranch]
+        : branchesQuery.data.map((item) => item.name);
+  const start = branchInput.trim() || null;
+  const branch = start ?? project.defaultBranch;
+  const started = repositories === null ? null : startedRepositories(repositories, start);
 
   function launch() {
     void run(async () => {
@@ -244,7 +260,11 @@ export function Discovery({
                 {
                   _tag: "project",
                   projectId: project.id,
-                  base: branch,
+                  ...(repositories === null
+                    ? { base: branch }
+                    : start === null
+                      ? {}
+                      : { base: start }),
                   autoLand: false,
                   label: mode === "update" ? "Update feature map" : title,
                 },
@@ -252,7 +272,13 @@ export function Discovery({
                 { prompt },
               ),
           },
-          { mode, linear, jira, ...(regrill ? { regrill: { revisit } } : {}) },
+          {
+            mode,
+            repositories: started,
+            linear,
+            jira,
+            ...(regrill ? { regrill: { revisit } } : {}),
+          },
         );
       } catch (err) {
         // Release an unattached reservation (e.g. nonexistent branch) so the user can fix the
@@ -276,6 +302,9 @@ export function Discovery({
       close();
     });
   }
+
+  const where =
+    repositories === null ? <code>{branch}</code> : nameList(repositories.map(({ name }) => name));
 
   return (
     <Overlay
@@ -305,15 +334,14 @@ export function Discovery({
       <p className="text-row text-muted-foreground">
         {mode === "update" ? (
           <>
-            Reads what changed in <strong>{project.name}</strong> (<code>{branch}</code>) and
-            updates the map.{" "}
+            Reads what changed in <strong>{project.name}</strong> ({where}) and updates the map.{" "}
             {map.charter
               ? "It follows the map charter and asks only about something it can't place."
               : "It keeps the areas the map has and asks nothing."}
           </>
         ) : (
           <>
-            Reads <strong>{project.name}</strong> (<code>{branch}</code>) first, then asks up to{" "}
+            Reads <strong>{project.name}</strong> ({where}) first, then asks up to{" "}
             {FEATURE_MAP_QUESTION_LIMIT} questions about how to organise the map. You can skip any
             of them. It maps nothing until you accept the outline.
           </>
@@ -381,8 +409,17 @@ export function Discovery({
             <label htmlFor="generate-mode-update" className="grid gap-0.5">
               <strong className="font-medium">Update from recent changes</strong>
               <span className="text-meta text-muted-foreground">
-                Keeps existing features and updates what changed since{" "}
-                <code>{map.reviewedCommit?.slice(0, 10)}</code>.
+                {started === null ? (
+                  <>
+                    Keeps existing features and updates what changed since{" "}
+                    <code>{map.reviewedCommit?.slice(0, 10)}</code>.
+                  </>
+                ) : (
+                  <>
+                    Keeps existing features and updates what changed in each repository.
+                    <RepositoryRanges ranges={repositoryRanges(map, started)} />
+                  </>
+                )}
               </span>
             </label>
           </div>
@@ -451,18 +488,19 @@ export function Discovery({
           <label htmlFor="discovery-branch" className="text-meta font-medium">
             Branch
           </label>
-          <Autocomplete items={branchNames} value={branchInput} onValueChange={setBranchInput}>
+          <Autocomplete items={branchNames} value={branchInput} onValueChange={setTypedBranch}>
             <AutocompleteInput
               id="discovery-branch"
-              placeholder={project.defaultBranch}
+              placeholder={repositories === null ? project.defaultBranch : "Default branches"}
+              aria-describedby={repositories === null ? undefined : "discovery-starts-from"}
               disabled={busy}
               className="w-full font-mono"
             />
             <AutocompleteContent>
               <AutocompleteEmpty>
-                {branchesQuery.isPending
+                {repositories === null && branchesQuery.isPending
                   ? "Reading branches…"
-                  : branchesQuery.isError
+                  : repositories === null && branchesQuery.isError
                     ? "Branches didn't load. Mend tries what you typed."
                     : "No branch matches. Mend tries what you typed."}
               </AutocompleteEmpty>
@@ -500,8 +538,44 @@ export function Discovery({
             </SelectContent>
           </Select>
         </div>
+        {repositories === null ? null : (
+          <div id="discovery-starts-from" className="text-meta text-muted-foreground sm:col-span-2">
+            <StartsFromSentence repositories={repositories} start={start} />
+          </div>
+        )}
       </div>
     </Overlay>
+  );
+}
+
+/** What an update reads in each repository: since which commit, all of a new one, or nothing. */
+function RepositoryRanges({
+  ranges,
+}: {
+  readonly ranges: ReadonlyArray<RepositoryRange<StartedRepository>>;
+}) {
+  return (
+    <ul className="mt-1 grid gap-0.5">
+      {ranges.map((range) => {
+        const state = rangeState(range);
+        const since = <code>{range.from?.slice(0, 10)}</code>;
+        return (
+          <li key={range.repository.id}>
+            <span className="text-foreground">{range.repository.name}</span>:{" "}
+            {state === "new" ? (
+              "new to the map, read whole"
+            ) : state === "current" ? (
+              <>no new commits since {since}</>
+            ) : (
+              <>
+                {state === "moved" ? "new commits since " : "since "}
+                {since}
+              </>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -680,45 +754,22 @@ export function GenerationStatusBar({
 }
 
 export function SourceFiles({
-  origin,
-  commit,
+  repositories,
+  at,
   files,
-  bare = false,
 }: {
-  origin: string | null;
-  commit: string;
-  files: readonly string[];
-  bare?: boolean;
+  readonly repositories: ReadonlyArray<MapRepository>;
+  readonly at: ReadAt;
+  readonly files: readonly string[];
 }) {
   return (
-    <span
-      className={
-        bare
-          ? "font-mono text-meta text-foreground-2 wrap-anywhere"
-          : "text-meta text-muted-foreground wrap-anywhere"
-      }
-    >
-      {!bare && "Files · "}
-      {Array.from(new Set(files)).map((file, i) => {
-        const url = githubFileUrl(origin, commit, file);
-        return (
-          <span key={file}>
-            {i > 0 && ", "}
-            {url ? (
-              <a
-                href={url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="underline underline-offset-2"
-              >
-                {file}
-              </a>
-            ) : (
-              file
-            )}
-          </span>
-        );
-      })}
+    <span className="font-mono text-meta text-foreground-2 wrap-anywhere">
+      {Array.from(new Set(files)).map((file, i) => (
+        <span key={file}>
+          {i > 0 && ", "}
+          <CodeLink repositories={repositories} at={at} file={file} />
+        </span>
+      ))}
     </span>
   );
 }

@@ -29,17 +29,13 @@ import {
 import type { ReactNode } from "react";
 
 import { ModelActions, SpeedChoices } from "#/components/model-actions";
+import { StartsFromSentence } from "#/components/starts-from";
 import type { ProjectDto } from "#/lib/api";
 import { age } from "#/lib/inbox";
 import { type Agent, agentLoginWord, agentOf, type WorktreeTarget } from "#/lib/new-session";
 import { runningWorkspaces, sessionCount } from "#/lib/shared-workspace";
 import { signedInOptions } from "#/lib/sign-in";
-import {
-  nameList,
-  startingBranches,
-  type StartingRepository,
-  startsFromParts,
-} from "#/lib/starts-from";
+import { nameList, startingBranches, type StartingRepository } from "#/lib/starts-from";
 import { useTRPC } from "#/lib/trpc";
 
 import { type Clone, COMPOSER_AGENTS, type Composer } from "./use-composer.ts";
@@ -375,17 +371,7 @@ export function StartsFrom({
 }) {
   return (
     <>
-      <p>
-        {startsFromParts(repositories, start).map((part) =>
-          "branch" in part ? (
-            <span key={part.branch} className="font-mono text-xs text-foreground">
-              {part.branch}
-            </span>
-          ) : (
-            part.text
-          ),
-        )}
-      </p>
+      <StartsFromSentence repositories={repositories} start={start} />
       <p>Each repository gets a new branch of the same name.</p>
     </>
   );

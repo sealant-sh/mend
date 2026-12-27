@@ -20,7 +20,7 @@ import type {
   MapAssignment,
 } from "@mend/domain/workbench";
 
-import type { ProjectDetailDto } from "#/lib/api";
+import type { ProjectDetailDto, WorktreePullRequestDto } from "#/lib/api";
 import type { ProjectSessionRow } from "#/lib/project-sessions";
 
 export const uid = () => crypto.randomUUID();
@@ -133,7 +133,7 @@ export function suggestedLinks(map: FeatureMap) {
 
 export function discover(
   map: FeatureMap,
-  sources: readonly { name: string; repository: string; contents: string }[],
+  sources: readonly { name: string; project: string; contents: string }[],
 ) {
   const found = new Map<
     string,
@@ -141,16 +141,16 @@ export function discover(
       name: string;
       area: string | null;
       description: string;
-      repositories: string[];
+      relatedProjects: string[];
       sources: string[];
     }
   >();
   for (const source of sources) {
     for (const entry of suggestions(source.contents, map)) {
       const key = entry.name.toLowerCase();
-      const candidate = found.get(key) ?? { ...entry, repositories: [], sources: [] };
-      if (source.repository && !candidate.repositories.includes(source.repository))
-        candidate.repositories.push(source.repository);
+      const candidate = found.get(key) ?? { ...entry, relatedProjects: [], sources: [] };
+      if (source.project && !candidate.relatedProjects.includes(source.project))
+        candidate.relatedProjects.push(source.project);
       candidate.sources.push(source.name);
       found.set(key, candidate);
     }
@@ -190,6 +190,36 @@ export {
 export const progress = sharedProgress<ProjectSessionRow>;
 export type Progress = ReturnType<typeof progress>;
 
+type PullRequestFacts = Pick<
+  ProjectDetailDto["worktreeAnnotations"][number],
+  "pullRequest" | "pullRequests"
+>;
+
+/** A worktree's pull requests, one for each repository that has one, in the project's order. */
+export const pullRequestsOf = (
+  annotation: PullRequestFacts | undefined,
+): ReadonlyArray<WorktreePullRequestDto> => {
+  if (annotation?.pullRequests?.length) return annotation.pullRequests;
+  const single = annotation?.pullRequest ?? null;
+  return single === null
+    ? []
+    : [{ repository: null, number: single.number, url: single.url, state: single.state }];
+};
+
+/** The pull requests of a change, by the worktree it is in. */
+export const changePullRequests = (
+  detail: Pick<ProjectDetailDto, "worktreeAnnotations">,
+  worktree: string | null,
+): ReadonlyArray<WorktreePullRequestDto> =>
+  pullRequestsOf(detail.worktreeAnnotations.find((a) => a.worktreeId === worktree));
+
+/** `#41`, or `api #41` in a worktree of several repositories. */
+export const pullRequestName = ({
+  repository,
+  number,
+}: Pick<WorktreePullRequestDto, "repository" | "number">) =>
+  repository === null ? `#${number}` : `${repository} #${number}`;
+
 /** Collect manual + auto-extracted Linear/GitHub issues for a single change. */
 export function issuesForChange(
   change: MapChange,
@@ -204,15 +234,16 @@ export function issuesForChange(
   ]);
   const annotations = detail.worktreeAnnotations.filter((a) => worktreeIds.has(a.worktreeId));
   const prNumbers = new Set<number>(
-    annotations.flatMap((a) => (a.pullRequest ? [a.pullRequest.number] : [])),
+    annotations.flatMap((a) => pullRequestsOf(a).map(({ number }) => number)),
   );
   const texts: string[] = [
     change.title,
     change.goal,
     ...linked.flatMap((r) => [r.title, r.worktree]),
-    ...annotations.flatMap((a) =>
-      a.pullRequest ? [a.pullRequest.title, a.pullRequest.url].filter((v): v is string => !!v) : [],
-    ),
+    ...annotations.flatMap((a) => [
+      ...(a.pullRequest?.title ? [a.pullRequest.title] : []),
+      ...pullRequestsOf(a).map(({ url }) => url),
+    ]),
   ];
   const extracted = extractExternalIssues(texts, {
     originUrl: detail.project.originUrl,

@@ -21,11 +21,14 @@ import { useTRPC } from "#/lib/trpc";
 
 import { CheckReview, type Decision } from "./check-review.tsx";
 import {
+  changePullRequests,
   checkRevisionIssue,
   checkTargetChanged,
   closingCheckRange,
   date,
   featureKind,
+  pullRequestName,
+  pullRequestsOf,
   selectPrimaryCheckArtifact,
 } from "./model.ts";
 import { PreviewActions, ProjectPreview, type RunCheck } from "./preview.tsx";
@@ -74,7 +77,7 @@ export function SessionsSection({
 }) {
   const targets = rows.filter((r, i) => rows.findIndex((o) => o.worktreeId === r.worktreeId) === i);
   const pulls = detail.worktreeAnnotations.flatMap((a) =>
-    a.pullRequest && targets.some((t) => t.worktreeId === a.worktreeId) ? [a.pullRequest] : [],
+    targets.some((t) => t.worktreeId === a.worktreeId) ? pullRequestsOf(a) : [],
   );
   return (
     <section className="min-w-0">
@@ -88,9 +91,6 @@ export function SessionsSection({
         <p className="border-t py-3 text-muted-foreground">No sessions linked yet.</p>
       ) : (
         rows.map((r) => {
-          const pr = detail.worktreeAnnotations.find(
-            (a) => a.worktreeId === r.worktreeId,
-          )?.pullRequest;
           const attempt =
             subject && "goal" in subject
               ? subject.attempts.find((a) => a.session === r.id)
@@ -104,16 +104,17 @@ export function SessionsSection({
               <div className="min-w-0 flex-1">
                 <SessionLine row={label ? { ...r, title: label } : r} />
               </div>
-              {pr && (
+              {changePullRequests(detail, r.worktreeId).map((pr) => (
                 <a
+                  key={pr.url}
                   href={pr.url}
                   target="_blank"
                   rel="noreferrer"
                   className="text-meta text-info hover:underline"
                 >
-                  #{pr.number}
+                  {pullRequestName(pr)}
                 </a>
-              )}
+              ))}
             </div>
           );
         })
@@ -129,7 +130,7 @@ export function SessionsSection({
               key={p.url}
               href={p.url}
             >
-              {detail.project.name} #{p.number}
+              {p.repository ?? detail.project.name} #{p.number}
               <span className="ml-auto text-muted-foreground">{p.state}</span>
               <ArrowUpRightIcon className="size-4" />
             </a>
@@ -455,7 +456,7 @@ export function useCheckEvidence(
     tree.data?.checkpoints,
   );
   const files = useQuery(
-    trpc.worktrees.sliceFiles.queryOptions(compare ?? skipToken, {
+    trpc.worktrees.sliceFiles.queryOptions(compare ? { ...compare, across: true } : skipToken, {
       staleTime: Number.POSITIVE_INFINITY,
     }),
   );

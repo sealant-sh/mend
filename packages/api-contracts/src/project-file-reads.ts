@@ -1,4 +1,4 @@
-import { ProjectId } from "@mend/domain";
+import { ProjectId, ProjectRepositoryId } from "@mend/domain";
 import { Schema } from "effect";
 
 import { WorktreeFile, WorktreeMatch } from "./file-reads.ts";
@@ -15,6 +15,8 @@ export class ProjectContents extends Schema.Class<ProjectContents>("ProjectConte
 /** Exactly one of path and query is required by the handler. */
 export const projectContentsQuery = {
   path: Schema.optional(Schema.String),
+  /** Which of the project's repositories `path` is in; omitted, its first. */
+  repositoryId: Schema.optional(ProjectRepositoryId),
   query: Schema.optional(Schema.String),
   caseSensitive: Schema.optional(Schema.String),
   wholeWord: Schema.optional(Schema.String),

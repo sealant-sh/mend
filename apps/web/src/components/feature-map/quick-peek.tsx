@@ -37,7 +37,8 @@ interface Props {
   externalIssues?: readonly ExternalIssue[] | undefined;
   sessions: readonly ProjectSessionRow[];
   defaultBranch: string;
-  repoNames: readonly string[];
+  repositories: readonly string[];
+  relatedProjects: readonly string[];
   style?: React.CSSProperties | undefined;
   onClose: () => void;
   onOpen: (id: string) => void;
@@ -95,7 +96,8 @@ export function QuickPeekCard({
   externalIssues = NO_EXTERNAL_ISSUES,
   sessions,
   defaultBranch,
-  repoNames,
+  repositories,
+  relatedProjects,
   style,
   onClose,
   onOpen,
@@ -257,19 +259,22 @@ export function QuickPeekCard({
             </dd>
           </div>
 
-          {(runtimeLabel || services.length > 0 || repoNames.length > 0) && (
-            <div className="flex items-baseline justify-between gap-3 py-2">
-              <dt className="shrink-0 text-muted-foreground">
-                {runtimeLabel ? "Runtime" : services.length > 0 ? "Services" : "Repositories"}
-              </dt>
-              <dd className="min-w-0 truncate font-mono text-2xs text-foreground-2">
-                {runtimeLabel
-                  ? [runtimeLabel, ...services].join(" · ")
-                  : services.length > 0
-                    ? services.join(", ")
-                    : repoNames.join(", ")}
-              </dd>
-            </div>
+          {[
+            [
+              runtimeLabel ? "Runtime" : "Services",
+              runtimeLabel ? [runtimeLabel, ...services].join(" · ") : services.join(", "),
+            ] as const,
+            ["Repositories", repositories.join(", ")] as const,
+            ["Related projects", relatedProjects.join(", ")] as const,
+          ].map(([label, words]) =>
+            words === "" ? null : (
+              <div key={label} className="flex items-baseline justify-between gap-3 py-2">
+                <dt className="shrink-0 text-muted-foreground">{label}</dt>
+                <dd title={words} className="min-w-0 truncate font-mono text-2xs text-foreground-2">
+                  {words}
+                </dd>
+              </div>
+            ),
           )}
 
           {map.catalogue && <CatalogueRow projectId={projectId} featureId={feature.id} />}

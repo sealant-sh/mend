@@ -4,6 +4,7 @@ import type {
   JiraIssue,
   LinearIssue,
   MapFeature,
+  MapRepository,
 } from "@mend/domain/workbench";
 import { Button } from "@mend/ui/components/ui/button";
 import { Input } from "@mend/ui/components/ui/input";
@@ -62,7 +63,9 @@ interface Props {
   detail: ProjectDetailDto;
   peeked: MapFeature | undefined;
   defaultBranch: string;
+  /** Every project the viewer sees, by id. */
   repoNamesById: ReadonlyMap<string, string>;
+  repositories: ReadonlyArray<MapRepository>;
   linearByKey?: ReadonlyMap<string, LinearIssue>;
   jiraByKey?: ReadonlyMap<string, JiraIssue>;
   editable: boolean;
@@ -99,6 +102,7 @@ export function Canvas({
   peeked,
   defaultBranch,
   repoNamesById,
+  repositories,
   linearByKey,
   jiraByKey,
   changes,
@@ -168,13 +172,22 @@ export function Canvas({
     ),
   );
 
+  /** The project's repositories a feature is in, by name; none in a project of one. */
+  const repositoryNames = (f: MapFeature): ReadonlyArray<string> =>
+    repositories.length > 1
+      ? repositories.filter(({ id }) => f.repositories?.includes(id)).map(({ name }) => name)
+      : [];
+  const relatedNames = (f: MapFeature): ReadonlyArray<string> =>
+    (f.relatedProjects ?? []).flatMap((id) => repoNamesById.get(id) ?? []);
+
   function hasMetaLine(f: MapFeature): boolean {
     const work = workByFeature.get(f.id);
     const bugs = openBugsByFeature.get(f.id) ?? 0;
     const ext = externalIssuesByFeature.get(f.id)?.length ?? 0;
     return !!(
       f.archived ||
-      f.repositories?.length ||
+      repositoryNames(f).length > 0 ||
+      relatedNames(f).length > 0 ||
       archTagsFor(f).length > 0 ||
       bugs > 0 ||
       ext > 0 ||
@@ -475,9 +488,8 @@ export function Canvas({
                         changes.find(
                           (p) => p.change.features.includes(f.id) && p.state !== "Completed",
                         );
-                      const extraRepos = (f.repositories ?? [])
-                        .map((id) => repoNamesById.get(id))
-                        .filter((v): v is string => !!v);
+                      const inRepositories = repositoryNames(f);
+                      const related = relatedNames(f);
                       const isPeeked = peeked?.id === f.id;
                       const isLinked = relatedIds !== null && relatedIds.has(f.id) && !isPeeked;
                       const dimNode = relatedIds !== null && !relatedIds.has(f.id);
@@ -553,8 +565,15 @@ export function Canvas({
                                       work.upstreamActive.length > 0 && (
                                         <span>Upstream {work.upstreamActive[0]?.changeId}</span>
                                       )}
-                                    {extraRepos.length > 0 && (
-                                      <span className="font-mono">{extraRepos.join(" · ")}</span>
+                                    {inRepositories.length > 0 && (
+                                      <span>
+                                        {inRepositories.length === 1
+                                          ? inRepositories[0]
+                                          : `${inRepositories.length} repositories`}
+                                      </span>
+                                    )}
+                                    {related.length > 0 && (
+                                      <span className="font-mono">{related.join(" · ")}</span>
                                     )}
                                   </span>
                                 )}
@@ -657,9 +676,8 @@ export function Canvas({
             externalIssues={externalIssuesByFeature.get(peeked.id)}
             sessions={sessions}
             defaultBranch={defaultBranch}
-            repoNames={(peeked.repositories ?? [])
-              .map((id) => repoNamesById.get(id))
-              .filter((v): v is string => !!v)}
+            repositories={repositoryNames(peeked)}
+            relatedProjects={relatedNames(peeked)}
             style={peekStyle}
             onClose={() => peek(null)}
             onOpen={open}

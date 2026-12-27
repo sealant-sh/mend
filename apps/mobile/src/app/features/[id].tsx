@@ -5,6 +5,7 @@ import {
   type FeatureMapSnapshot,
   type MapBug,
   type MapFeature,
+  readingWords,
 } from "@mend/domain/workbench";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
@@ -321,7 +322,9 @@ export default function FeatureMapScreen() {
           <MendMarkdown
             resolve={(href) =>
               featureHref(
-                feature.repositories?.length ? null : (detail.project.originUrl ?? null),
+                feature.relatedProjects?.length && !feature.evidence
+                  ? null
+                  : (detail.project.originUrl ?? null),
                 detail.project.defaultBranch,
                 href,
               )
@@ -333,11 +336,11 @@ export default function FeatureMapScreen() {
         {feature.evidence ? (
           <>
             <SectionLabel>
-              Code and verification · {feature.evidence.commit.slice(0, 10)}
+              Code and verification · {readingWords(feature.evidence, feature.repositories)}
             </SectionLabel>
             <SourceFiles
-              origin={detail.project.originUrl ?? null}
-              commit={feature.evidence.commit}
+              project={detail.project}
+              at={feature.evidence}
               files={feature.evidence.files}
             />
             {evidenceLines(feature.evidence, false).map((line) => (

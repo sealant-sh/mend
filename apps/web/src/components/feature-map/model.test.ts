@@ -18,6 +18,8 @@ import { describe, expect, it } from "vitest";
 import type { ProjectSessionRow } from "#/lib/project-sessions";
 
 import {
+  pullRequestName,
+  pullRequestsOf,
   assignment,
   attachLinearIssueToFeature,
   checkRevisionIssue,
@@ -392,10 +394,10 @@ describe("feature map follow-up", () => {
       "Reopen",
     );
   });
-  it("merges shared headings across readable sources and keeps every repository", () => {
-    const sources = ["client", "server"].map((repository) => ({
-      name: repository,
-      repository,
+  it("merges shared headings across readable sources and keeps every project", () => {
+    const sources = ["client", "server"].map((project) => ({
+      name: project,
+      project,
       contents: "## Area\n### Sync\n### Retired",
     }));
     expect(discover({ ...emptyFeatureMap, dismissed: ["Retired"] }, sources)).toEqual([
@@ -403,10 +405,25 @@ describe("feature map follow-up", () => {
         name: "Sync",
         area: "Area",
         description: "",
-        repositories: ["client", "server"],
+        relatedProjects: ["client", "server"],
         sources: ["client", "server"],
       },
     ]);
+  });
+  it("names every repository's pull request, and the one of a worktree of one by its number", () => {
+    const one = { number: 7, url: "https://github.com/acme/web/pull/7", state: "open" as const };
+    const second = { number: 9, url: "https://github.com/acme/api/pull/9", state: "open" as const };
+    const pullRequest = { ...one, title: "Refunds", adopted: false, observedAt: new Date(0) };
+    const several = [
+      { ...one, repository: "web" },
+      { ...second, repository: "api" },
+    ];
+    expect(pullRequestsOf({ pullRequest, pullRequests: several }).map(pullRequestName)).toEqual([
+      "web #7",
+      "api #9",
+    ]);
+    expect(pullRequestsOf({ pullRequest, pullRequests: [] }).map(pullRequestName)).toEqual(["#7"]);
+    expect(pullRequestsOf(undefined)).toEqual([]);
   });
   it("offers a queue only for the affected worktree or overlapping active feature", () => {
     const rows = [row("first", "run")];
@@ -680,12 +697,9 @@ describe("feature map follow-up", () => {
     const reviewed = reviewArchitecture(reply);
     expect(reviewed.report?.flows).toHaveLength(1);
     const commit = "b".repeat(40);
-    const updated = applyArchitecture(
-      { ...emptyFeatureMap, features: [feat] },
-      feat.id,
-      reply,
+    const updated = applyArchitecture({ ...emptyFeatureMap, features: [feat] }, feat.id, reply, {
       commit,
-    );
+    });
     const arch = updated.features[0]?.architecture;
     expect(arch?.commit).toBe(commit);
     expect(updated.features[0]?.architectureScan).toBeNull();

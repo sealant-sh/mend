@@ -6,7 +6,7 @@ against `mend` at `bd384dc2e`, `sealantd` at `fdf417e`. Builds on
 [ADR 0007](0007-landing.md) (landing) and [ADR 0011](0011-repositories-in-a-session.md)
 (repositories in a session). Depends on `sealantd` ADR-0016 (repository roots). Phase 1, the data
 model, phase 2, the repositories of a project, phase 3, sessions across repositories, phase 4,
-review, and phase 5, landing, are built; phase 6, the Feature Map, isn't.
+review, phase 5, landing, and phase 6, the Feature Map, are all built. Phase 7 is later work.
 
 ## Context
 
@@ -319,6 +319,28 @@ Phases 1 and 2 can land before phase 0. Phase 3 can't.
   lands as it did.
 - The phone, VS Code, the t3code gateway and `mend agent` still land and show the first repository's
   change.
+
+### Phase 6 as built
+
+- The agent's prompt lists every repository with its folder, branch and commit, and an update gives
+  each one's range: from the commit the map holds there to where the session starts. A repository
+  the map has never read is read whole, and one that left the project is named so its features go.
+- What was read is stamped with a list of commits, one for each repository, beside the single
+  `commit` it always had, which is the first repository's. The list is absent in a project of one.
+  Each entry has the repository's id and the name it had then, so a link still opens the right
+  repository after a rename, and opens nothing once the repository has left.
+- A file is saved as `api:src/routes/x.ts`. Mend also takes `api/src/routes/x.ts` and the full path
+  in the workspace, and refuses a file that names no repository. One saved before the project had
+  several stays bare and opens in the first repository. In a project of one, nothing is qualified.
+- `Feature.repositories` holds ids of the project's own repositories, read from the feature's files.
+  Migration 0264 moved every link to another project into `relatedProjects`, in the map and in the
+  copy kept for Undo.
+- An operation's or a query's repository is in its file, so the catalogue has no field for it. A
+  query saved under its bare path is replaced when an update saves it with its repository.
+- A change's scope and the check that its files haven't moved since a live check read every
+  repository of the worktree.
+- The phone starts discovery across the repositories and opens each file in its own. It has no
+  branch picker: every repository starts from its default branch.
 
 ## Considered options
 

@@ -32,6 +32,13 @@ export interface MapWorktree {
     readonly state: string;
     readonly title?: string | null;
   } | null;
+  /** One for each repository that has one; absent from a server that knows only the first's. */
+  readonly pullRequests?: ReadonlyArray<{
+    readonly repository: string | null;
+    readonly number: number;
+    readonly url: string;
+    readonly state: string;
+  }>;
 }
 
 export function slotsFor(change: MapChange, index: number, slot: number) {
@@ -389,22 +396,24 @@ export function featureRecords(
     }),
   );
   const pulls = worktrees.flatMap((w): RecordFact[] => {
-    const pr = w.pullRequest;
-    if (!pr || !rows.some((r) => r.worktreeId === w.worktreeId)) return [];
-    return [
-      {
-        label: "#" + pr.number,
-        target: { kind: "pr", url: pr.url },
-        text: JSON.stringify({
-          state: pr.state,
-          title: pr.title,
-          openComments: w.openComments,
-          changes: linked
-            .filter((p) => p.linked.some((s) => s.worktreeId === w.worktreeId))
-            .map((p) => shortId(map, p.change)),
-        }),
-      },
-    ];
+    if (!rows.some((r) => r.worktreeId === w.worktreeId)) return [];
+    const landed = w.pullRequests?.length
+      ? w.pullRequests
+      : w.pullRequest
+        ? [{ repository: null, ...w.pullRequest }]
+        : [];
+    return landed.map((pr) => ({
+      label: (pr.repository === null ? "" : pr.repository + " ") + "#" + pr.number,
+      target: { kind: "pr", url: pr.url },
+      text: JSON.stringify({
+        state: pr.state,
+        title: pr.url === w.pullRequest?.url ? w.pullRequest.title : undefined,
+        openComments: w.openComments,
+        changes: linked
+          .filter((p) => p.linked.some((s) => s.worktreeId === w.worktreeId))
+          .map((p) => shortId(map, p.change)),
+      }),
+    }));
   });
   const result = [overview, ...(check ? [check] : [])];
   // Interleave to leave room for every kind of evidence on a long-running feature.

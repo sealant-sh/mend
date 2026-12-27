@@ -1,3 +1,5 @@
+import type { StartedRepository } from "@mend/domain/workbench";
+
 /**
  * Where a new worktree starts, in a project with several repositories (docs/adr/0032, "Starting
  * work"): "Start from" takes one branch name, each repository that has it starts there, and the
@@ -11,6 +13,26 @@ export interface StartingRepository {
   /** Null while its branches are read, or when they couldn't be. */
   readonly branches: ReadonlyArray<string> | null;
 }
+
+/** One of a project's repositories, with the commit each of its branches is at. */
+export interface ProjectRepository extends StartingRepository {
+  readonly id: string;
+  /** Empty while its branches are read, or when they couldn't be. */
+  readonly heads: ReadonlyArray<{ readonly name: string; readonly sha: string }>;
+}
+
+/** The branch and commit each repository starts from, by the same rule as `startsFromParts`. */
+export const startedRepositories = (
+  repositories: ReadonlyArray<ProjectRepository>,
+  start: string | null,
+): ReadonlyArray<StartedRepository> =>
+  repositories.map(({ id, name, defaultBranch, branches, heads }) => {
+    // Nobody could read whether it has the branch: the session finds out when it starts.
+    if (start !== null && branches === null)
+      return { id, name, branch: `${start} if it has one, else ${defaultBranch}`, commit: null };
+    const branch = start !== null && branches?.includes(start) ? start : defaultBranch;
+    return { id, name, branch, commit: heads.find((head) => head.name === branch)?.sha ?? null };
+  });
 
 /** A sentence in pieces: a branch is set in the code face. */
 export type WordPart = { readonly text: string } | { readonly branch: string };

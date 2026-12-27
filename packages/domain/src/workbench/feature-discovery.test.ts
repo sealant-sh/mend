@@ -119,13 +119,13 @@ describe("feature discovery", () => {
       "Refunds requires Checkout",
     ]);
     const selected = rows?.map((r) => r.key) ?? [];
-    expect(() => applyDiscovery(initial, report, selected.slice(1), commit, uid)).toThrow(
+    expect(() => applyDiscovery(initial, report, selected.slice(1), { commit }, uid)).toThrow(
       "Keep both",
     );
     expect(
-      applyDiscovery(initial, report, selected.slice(0, 2), commit, uid).features[1]?.requires,
+      applyDiscovery(initial, report, selected.slice(0, 2), { commit }, uid).features[1]?.requires,
     ).toEqual([]);
-    const base = applyDiscovery(initial, report, selected, commit, uid);
+    const base = applyDiscovery(initial, report, selected, { commit }, uid);
     const [order, refund] = base.features;
     if (!order || !refund) throw new Error("Missing endpoints");
     expect(refund.requires).toEqual([order.id]);
@@ -150,7 +150,7 @@ describe("feature discovery", () => {
         initial,
         reverse,
         reviewDiscovery(initial, reverse).rows?.map((r) => r.key) ?? [],
-        commit,
+        { commit },
         uid,
       ),
     ).toThrow("circular");
@@ -162,12 +162,12 @@ describe("feature discovery", () => {
     );
     const current = { ...base, discovery: scan };
     const choices = reviewDiscovery(current, mixed).rows?.map((r) => r.key) ?? [];
-    expect(() => applyDiscovery(current, mixed, choices, commit, uid)).toThrow("Keep both");
+    expect(() => applyDiscovery(current, mixed, choices, { commit }, uid)).toThrow("Keep both");
     const result = applyDiscovery(
       current,
       mixed,
       choices.filter((key) => key !== refund.id),
-      commit,
+      { commit },
       uid,
     );
     expect(result.features[1]?.requires).toEqual([order.id, result.features[2]?.id]);
@@ -216,7 +216,7 @@ describe("feature discovery", () => {
       initial,
       "```json\n" + report + "\n```",
       ["add:checkout"],
-      commit,
+      { commit },
       uid,
     );
     expect(Schema.is(FeatureMap)(map)).toBe(true);
@@ -233,7 +233,7 @@ describe("feature discovery", () => {
       initial,
       reply(add, { ...add, name: "Refunds", area: "payments" }),
       ["add:checkout", "add:refunds"],
-      commit,
+      { commit },
       uid,
     );
     const [checkout, refund] = base.features;
@@ -253,7 +253,7 @@ describe("feature discovery", () => {
       { _tag: "Archive", id: refund.id, reason: "Route removed" },
     );
     expect(reviewDiscovery(map, report).skipped).toBe(2);
-    const next = applyDiscovery(map, report, [mine.id], "b".repeat(40), uid);
+    const next = applyDiscovery(map, report, [mine.id], { commit: "b".repeat(40) }, uid);
     expect(next.areas).toHaveLength(1);
     expect(next.features[0]).toMatchObject({
       ...mine,
@@ -262,7 +262,7 @@ describe("feature discovery", () => {
       evidence: { ...evidence, commit: "b".repeat(40) },
     });
     expect(next.features[1]).toEqual(refund);
-    const archived = applyDiscovery(map, report, [refund.id], commit, uid);
+    const archived = applyDiscovery(map, report, [refund.id], { commit }, uid);
     expect(archived.features[1]?.archived).toBe(true);
     expect(archived.features[0]).toEqual(mine);
     expect(reviewDiscovery(archived, report).skipped).toBe(3);
@@ -280,11 +280,11 @@ describe("feature discovery", () => {
       reply({ _tag: "Delete", id: uid() }),
     ])
       expect(reviewDiscovery(initial, text).error).toBeTruthy();
-    const map = applyDiscovery(initial, reply(add), ["add:checkout"], commit, uid);
-    expect(applyDiscovery({ ...map, discovery: scan }, reply(), [], commit, uid).features).toEqual(
-      map.features,
-    );
-    expect(() => applyDiscovery(initial, reply(), ["add:checkout"], commit, uid)).toThrow();
+    const map = applyDiscovery(initial, reply(add), ["add:checkout"], { commit }, uid);
+    expect(
+      applyDiscovery({ ...map, discovery: scan }, reply(), [], { commit }, uid).features,
+    ).toEqual(map.features);
+    expect(() => applyDiscovery(initial, reply(), ["add:checkout"], { commit }, uid)).toThrow();
   });
 
   it("reserves before launch, resumes a lost response and keeps concurrent edits", async () => {
@@ -328,7 +328,7 @@ describe("feature discovery", () => {
   });
 
   it("supports full rescans with Linear projects/issues, area realignment and Linear issue linking", () => {
-    const base = applyDiscovery(initial, reply(add), ["add:checkout"], commit, uid);
+    const base = applyDiscovery(initial, reply(add), ["add:checkout"], { commit }, uid);
     const existing = base.features[0];
     if (!existing) throw new Error("Missing feature");
 
@@ -423,7 +423,7 @@ describe("feature discovery", () => {
       mapWithManual,
       report,
       reviewed.rows?.map((r) => r.key) ?? [],
-      "b".repeat(40),
+      { commit: "b".repeat(40) },
       uid,
     );
     expect(Schema.is(FeatureMap)(applied)).toBe(true);

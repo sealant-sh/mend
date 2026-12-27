@@ -5308,6 +5308,15 @@ const organizationSwitchingMigration = Effect.gen(function* () {
     ON credential_organizations (organization_id, user_id)`;
 });
 
+/** A map's features with `repositories` renamed `relatedProjects`, and gone where it was empty. */
+const withRelatedProjects = (features: string) => `(SELECT coalesce(jsonb_agg(
+  CASE WHEN f.feature ? 'repositories'
+    THEN (f.feature - 'repositories') || CASE WHEN f.feature->'repositories' = '[]'::jsonb
+      THEN '{}'::jsonb
+      ELSE jsonb_build_object('relatedProjects', f.feature->'repositories') END
+    ELSE f.feature END ORDER BY f.position), '[]'::jsonb)
+  FROM jsonb_array_elements(${features}) WITH ORDINALITY AS f(feature, position))`;
+
 export const migrations = {
   "0001_init": init,
   "0002_failure_brief": failureBrief,
@@ -6382,5 +6391,28 @@ export const migrations = {
         CHECK (issue_relation IN ('fixes', 'part-of', 'none')),
       ADD CONSTRAINT change_landings_issue_check
         CHECK ((issue_key IS NULL) = (issue_relation IS NULL))`;
+  }),
+  /**
+   * The Feature Map across repositories (docs/adr/0032, phase 6): what is catalogued keeps the
+   * commit of each repository, and a feature's `repositories` become the project's own. Until now
+   * they were other projects a person linked, which move to `relatedProjects` as they are. The
+   * revision moves too, so a page open since before cannot save the old field back.
+   */
+  "0264_feature_map_repositories": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`ALTER TABLE feature_map_api_surfaces ADD COLUMN commits jsonb`;
+    yield* sql`ALTER TABLE feature_map_queries ADD COLUMN commits jsonb`;
+    // A removed project's map is fenced from changes, and is restored with the rest of it.
+    yield* sql`ALTER TABLE project_feature_maps DISABLE TRIGGER project_feature_maps_project_retention`;
+    yield* sql.unsafe(`UPDATE project_feature_maps
+      SET revision = revision + 1,
+        document = jsonb_set(document, '{features}', ${withRelatedProjects("document->'features'")})
+      WHERE document @? '$.features[*].repositories'`);
+    yield* sql.unsafe(`UPDATE project_feature_maps
+      SET revision = revision + 1,
+        document = jsonb_set(document, '{previousMap,features}',
+          ${withRelatedProjects("document->'previousMap'->'features'")})
+      WHERE document @? '$.previousMap.features[*].repositories'`);
+    yield* sql`ALTER TABLE project_feature_maps ENABLE TRIGGER project_feature_maps_project_retention`;
   }),
 };

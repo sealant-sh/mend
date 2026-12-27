@@ -166,8 +166,8 @@ export function Editor({
   const [model, chooseModel] = useState(plan?.model ?? "");
   const [expiry, expire] = useState(String(plan?.expiryHours ?? 0));
   const [lookup, findChange] = useState("");
-  const [repositories, include] = useState<readonly string[]>(
-    request.mode === "Edit feature" ? (feature?.repositories ?? []) : [],
+  const [relatedProjects, include] = useState<readonly string[]>(
+    request.mode === "Edit feature" ? (feature?.relatedProjects ?? []) : [],
   );
   const projects = useQuery(trpc.projects.list.queryOptions());
   const available =
@@ -260,7 +260,7 @@ export function Editor({
       const data: unknown = JSON.parse(window.localStorage.getItem(storageKey) ?? "null");
       const draftSchema = Schema.Struct({
         worktree: Schema.String,
-        repositories: Schema.optionalKey(Schema.Array(Schema.String)),
+        relatedProjects: Schema.optionalKey(Schema.Array(Schema.String)),
         additions: Schema.optionalKey(MapSchema.fields.features),
         ignored: Schema.Array(Schema.String),
         matches: Schema.Record(Schema.String, Schema.String),
@@ -293,23 +293,23 @@ export function Editor({
   const [removed, remove] = useState<string | null>(null);
   const [destination, setDestination] = useState("");
   const [worktree, chooseSource] = useState(held?.worktree ?? setups[0]?.id ?? "");
-  const [selected, select] = useState<readonly string[]>(held?.repositories ?? []);
+  const [selected, select] = useState<readonly string[]>(held?.relatedProjects ?? []);
   const [reviewPartial, allowPartial] = useState(false);
   const sources = [
     {
       name: setups.find((s) => s.id === worktree)?.name ?? "Default branch",
-      repository: "",
+      project: "",
       id: project,
       ...(worktree ? { worktree } : {}),
     },
     ...available
       .filter((r) => selected.includes(r.id))
-      .map((r) => ({ name: r.name, repository: r.id, id: r.id })),
+      .map((r) => ({ name: r.name, project: r.id, id: r.id })),
   ];
   const scans = useQueries({
     queries: sources.map((source) =>
       trpc.projects.featureSource.queryOptions(
-        { id: source.id, ...(!source.repository && worktree ? { worktree } : {}) },
+        { id: source.id, ...(!source.project && worktree ? { worktree } : {}) },
         { enabled: mode === "Review suggestions", retry: false, refetchOnWindowFocus: false },
       ),
     ),
@@ -689,13 +689,13 @@ export function Editor({
           )}
           {!!available.length && (
             <details>
-              <summary>Additional repositories · {repositories.length}</summary>
+              <summary>Related projects · {relatedProjects.length}</summary>
               {available.map((repo) => (
                 <label key={repo.id} className="flex items-center gap-2">
                   <input
                     type="checkbox"
-                    checked={repositories.includes(repo.id)}
-                    onChange={() => include(toggle(repositories, repo.id))}
+                    checked={relatedProjects.includes(repo.id)}
+                    onChange={() => include(toggle(relatedProjects, repo.id))}
                   />
                   {repo.name}
                 </label>
@@ -874,7 +874,7 @@ export function Editor({
           area: area || null,
           description: body,
           release,
-          repositories,
+          relatedProjects,
           preset,
           workflow: useCustom ? (current?.workflow ?? null) : null,
           ...(kind ? { kind } : {}),
@@ -1459,7 +1459,7 @@ export function Editor({
           {!!available.length && (
             <details>
               <summary className="cursor-pointer py-2">
-                Additional repositories · {selected.length}
+                Related projects · {selected.length}
               </summary>
               <div className="max-h-44 overflow-auto">
                 {available.map((r) => (
@@ -1629,7 +1629,7 @@ export function Editor({
             ...makeFeature(c.name, a?.id ?? null),
             description: c.description,
             source: c.name,
-            repositories: c.repositories,
+            relatedProjects: c.relatedProjects,
           });
         }
         const changes = [...map.changes];
@@ -1688,7 +1688,7 @@ export function Editor({
                     storageKey,
                     JSON.stringify({
                       worktree,
-                      repositories: selected,
+                      relatedProjects: selected,
                       additions: draft.features.filter(
                         (f) => !map.features.some((old) => old.id === f.id),
                       ),

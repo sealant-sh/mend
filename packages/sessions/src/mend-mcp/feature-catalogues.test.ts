@@ -3,15 +3,16 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { ProjectSettingsRepo, ProjectsRepo, SessionsRepo, WorktreesRepo } from "@mend/db";
-import { ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
+import { ProjectSettingsRepo, SessionsRepo, WorktreesRepo } from "@mend/db";
+import { oneCheckout } from "@mend/db/testing";
+import { ProjectId, ProjectRepositoryId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import type { FeatureMapApiInput, FeatureMapQueriesInput } from "@mend/domain/feature-catalogue";
 import {
   emptyFeatureMap,
   type FeatureMap,
   type FeatureMapSnapshot,
   type MapFeature,
-  Project,
+  ProjectRepository,
   Worktree,
 } from "@mend/domain/workbench";
 import { StoreReads } from "@mend/store";
@@ -54,28 +55,44 @@ paths:
 
 let repo = "";
 let commit = "";
+/** A second repository, for a project of several. */
+let api = "";
+let apiCommit = "";
 
-beforeAll(() => {
-  repo = fs.mkdtempSync(path.join(os.tmpdir(), "mend-catalogue-"));
+/** A repository of these files, at its one commit. */
+const made = (files: Record<string, string>) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mend-catalogue-"));
   const git = (...args: ReadonlyArray<string>) =>
-    execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
-  const write = (file: string, text: string) => {
-    fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
-    fs.writeFileSync(path.join(repo, file), text);
-  };
+    execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
   git("config", "maintenance.auto", "false");
-  write("openapi/checkout.yaml", SPEC);
-  write("openapi/split.yaml", SPEC.replace("{ description: Made }", "{ $ref: ./made.yaml }"));
-  write("src/refunds.ts", "export const refunds = 1;\n");
-  write("src/admin.ts", "export const admin = 1;\n");
+  for (const [file, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), text);
+  }
   git("add", "-A");
   git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "one");
-  commit = git("rev-parse", "HEAD");
-  write("src/untracked.ts", "export const later = 1;\n");
+  return { dir, head: git("rev-parse", "HEAD") };
+};
+
+beforeAll(() => {
+  ({ dir: repo, head: commit } = made({
+    "openapi/checkout.yaml": SPEC,
+    "openapi/split.yaml": SPEC.replace("{ description: Made }", "{ $ref: ./made.yaml }"),
+    "src/refunds.ts": "export const refunds = 1;\n",
+    "src/admin.ts": "export const admin = 1;\n",
+  }));
+  ({ dir: api, head: apiCommit } = made({
+    "openapi.yaml": SPEC,
+    "src/refunds.ts": "export const refunds = 2;\n",
+    "src/orders.ts": "export const orders = 1;\n",
+  }));
+  fs.writeFileSync(path.join(repo, "src/untracked.ts"), "export const later = 1;\n");
 });
 
-afterAll(() => fs.rmSync(repo, { recursive: true, force: true }));
+afterAll(() => {
+  for (const dir of [repo, api]) fs.rmSync(dir, { recursive: true, force: true });
+});
 
 const feature: MapFeature = {
   id: REFUNDS,
@@ -104,8 +121,53 @@ const generating = (over: Partial<NonNullable<FeatureMap["discovery"]>> = {}): F
   },
 });
 
+/** The calling session's worktree: the repository alone, or `web` with `api` beside it. */
+const checkouts = (several: boolean) => {
+  const one = oneCheckout(
+    new Worktree({
+      id: WORKTREE,
+      projectId: PROJECT,
+      name: "wt",
+      directory: "wt",
+      branch: "mend/wt",
+      baseSha: Sha.make(commit),
+      baseRef: "main",
+      handoff: null,
+      createdAt: now,
+      updatedAt: now,
+    }),
+  );
+  const placed = one.checkouts.map(({ worktree, repository }) => ({
+    worktree,
+    repository: new ProjectRepository({ ...repository, name: "web", storePath: repo }),
+  }));
+  return {
+    ...one,
+    rootId: several ? WorktreeId.make("w-root") : null,
+    checkouts: [
+      ...placed,
+      ...(several
+        ? placed.map(({ worktree, repository }) => ({
+            worktree: new Worktree({
+              ...worktree,
+              id: WorktreeId.make("w-api"),
+              baseSha: Sha.make(apiCommit),
+            }),
+            repository: new ProjectRepository({
+              ...repository,
+              id: ProjectRepositoryId.make("r-api"),
+              name: "api",
+              storePath: api,
+              position: 1,
+            }),
+          }))
+        : []),
+    ],
+  };
+};
+
 /** One generation over the repository, its tools called one after another. */
-const world = (map: FeatureMap = generating()) => {
+const world = (map: FeatureMap = generating(), several = false) => {
   let stored: FeatureMapSnapshot = { revision: 1, map };
   const catalogue = memoryCatalogue();
   const layer = Layer.mergeAll(FeatureCatalogues.layer, FeatureMapMcp.layer).pipe(
@@ -124,27 +186,7 @@ const world = (map: FeatureMap = generating()) => {
             ),
         }),
         Layer.mock(WorktreesRepo)({
-          byId: () =>
-            Effect.succeed(
-              new Worktree({
-                id: WORKTREE,
-                projectId: PROJECT,
-                name: "wt",
-                directory: "wt",
-                branch: "mend/wt",
-                baseSha: Sha.make(commit),
-                baseRef: "main",
-                handoff: null,
-                createdAt: now,
-                updatedAt: now,
-              }),
-            ),
-        }),
-        Layer.mock(ProjectsRepo)({
-          byId: () =>
-            Effect.succeed(
-              Object.assign(Object.create(Project.prototype), { id: PROJECT, storePath: repo }),
-            ),
+          checkoutsOf: () => Effect.succeed(checkouts(several)),
         }),
         Layer.mock(ProjectSettingsRepo)({
           featureMap: () => Effect.sync(() => stored),
@@ -376,6 +418,91 @@ describe("saving queries", () => {
     await second.call((tools, caller) => tools.setArchitecture(caller, architecture));
     await second.queries({ mode: "replace", queries: [query] });
     expect(schemaQueries(second.map())).toEqual(["refundsByOrder"]);
+  });
+});
+
+describe("a project of several repositories", () => {
+  const commits = () => [
+    { repository: PROJECT, name: "web", commit },
+    { repository: "r-api", name: "api", commit: apiCommit },
+  ];
+
+  it("reads a linked spec in the repository it names, and finds handlers in any", async () => {
+    const run = world(generating(), true);
+    const saved = await run.api({
+      surface: { ...linked.surface, source: "api:openapi.yaml" },
+      operations: [
+        { operation: "createRefund", source: "/workspace/repo/api/src/orders.ts:3" },
+        { operation: "getRefund", source: "web:src/admin.ts:7" },
+      ],
+    });
+    expect(saved.refused).toBe(false);
+    const surface = run.surfaces.get("checkout-api")?.surface;
+    expect(surface).toMatchObject({ source: "api:openapi.yaml", commit, commits: commits() });
+    expect(surface?.operations.map(({ source }) => source)).toEqual([
+      { file: "api:src/orders.ts", line: 3 },
+      { file: "web:src/admin.ts", line: 7 },
+    ]);
+    expect(run.map().catalogue).toMatchObject({ commits: commits() });
+  });
+
+  it("places a query by the one repository that has its file, and refuses one two have", async () => {
+    const run = world(generating(), true);
+    const { text } = await run.queries({
+      mode: "replace",
+      queries: [
+        { ...query, name: "orders", file: "src/orders.ts" },
+        { ...query, name: "both", file: "src/refunds.ts" },
+        { ...query, name: "named", file: "api:src/refunds.ts" },
+      ],
+    });
+    expect([...run.savedQueries.values()].map((row) => row.query.file)).toEqual([
+      "api:src/orders.ts",
+      "api:src/refunds.ts",
+    ]);
+    expect(text).toContain("both (src/refunds.ts:1): not a tracked file");
+  });
+
+  it("replaces a query saved while the project had one repository", async () => {
+    const before = world();
+    await before.queries({ mode: "replace", queries: [query] });
+    const run = world(generating({ mode: "update" }), true);
+    for (const [id, row] of before.savedQueries) run.savedQueries.set(id, row);
+    const { text } = await run.queries({
+      mode: "update",
+      queries: [{ ...query, file: "web:src/refunds.ts" }],
+    });
+    expect([...run.savedQueries.values()].map((row) => row.query.file)).toEqual([
+      "web:src/refunds.ts",
+    ]);
+    expect(text).toContain("The catalogue holds 1.");
+  });
+
+  it("saves features with their repositories, and refuses a file that names none", async () => {
+    const run = world(generating(), true);
+    const save = (files: ReadonlyArray<string>) =>
+      run.call((tools, caller) =>
+        tools.save(caller, {
+          mode: "update",
+          features: [
+            {
+              name: "Orders",
+              description: "Place an order.",
+              evidence: { files, routes: [], services: [], verify: "Place one." },
+            },
+          ],
+        }),
+      );
+    const refused = await save(["api:src/orders.ts", "src/admin.ts"]);
+    expect(refused.refused).toBe(true);
+    expect(refused.text).toContain("- src/admin.ts");
+    expect(refused.text).not.toContain("- api:src/orders.ts");
+    expect((await save(["api/src/orders.ts", "web:src/admin.ts"])).refused).toBe(false);
+    expect(run.map().reviewedCommits).toEqual(commits());
+    expect(run.map().features.find(({ name }) => name === "Orders")).toMatchObject({
+      repositories: [PROJECT, "r-api"],
+      evidence: { files: ["api:src/orders.ts", "web:src/admin.ts"], commits: commits() },
+    });
   });
 });
 

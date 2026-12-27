@@ -6,7 +6,7 @@ import {
   featureMapRequestOf,
   readOutlineAnswer,
 } from "@mend/domain/feature-interview";
-import { type AgentRequest, FeatureMap } from "@mend/domain/workbench";
+import { type AgentRequest, checkoutCommits, FeatureMap } from "@mend/domain/workbench";
 import { Clock, Effect, Schema } from "effect";
 
 import type { Caller } from "./caller.ts";
@@ -18,22 +18,46 @@ export type FeatureMapWrite<A> =
   | { readonly ok: true; readonly output: A }
   | { readonly ok: false; readonly error: string };
 
-/** The project a calling session works in and the commit it reads: its worktree's base. */
-export const callerCommit = Effect.fnUntraced(function* (caller: Pick<Caller, "sessionId">) {
+/** One repository a calling session reads. */
+export interface CallerRepository {
+  readonly name: string;
+  readonly storePath: string;
+  readonly commit: string;
+}
+
+/**
+ * The project a calling session works in and what it reads: the base of its worktree in each
+ * repository, in the project's order. `commits` is absent when the workspace is one repository.
+ */
+export const callerReading = Effect.fnUntraced(function* (caller: Pick<Caller, "sessionId">) {
   const session = yield* (yield* SessionsRepo)
     .byId(caller.sessionId)
     .pipe(Effect.catch(() => Effect.succeed(null)));
   if (session === null) return { error: "Session not found." } as const;
-  const worktree = yield* (yield* WorktreesRepo)
-    .byId(session.worktreeId)
+  const placed = yield* (yield* WorktreesRepo)
+    .checkoutsOf(session.worktreeId)
     .pipe(Effect.catch(() => Effect.succeed(null)));
-  if (worktree === null || !worktree.baseSha)
+  const [first] = placed?.checkouts ?? [];
+  if (
+    placed === null ||
+    first === undefined ||
+    placed.checkouts.some((each) => !each.worktree.baseSha)
+  )
     return { error: "Could not resolve this session's base commit." } as const;
+  const commits = checkoutCommits(placed);
   return {
     projectId: session.projectId,
-    commit: worktree.baseSha,
     sessionId: session.id,
-  } as const;
+    commit: first.worktree.baseSha,
+    ...(commits === undefined ? {} : { commits }),
+    repositories: placed.checkouts.map(
+      ({ repository, worktree }): CallerRepository => ({
+        name: repository.name,
+        storePath: repository.storePath,
+        commit: worktree.baseSha,
+      }),
+    ),
+  };
 });
 
 /** Change a project's feature map, over whatever was saved meanwhile. `error` changes nothing. */

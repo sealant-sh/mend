@@ -1,5 +1,5 @@
 import {
-  githubFileUrl,
+  type MapRepository,
   transitionOverlayKey,
   type ActiveWorkBadge,
   type ArchitectureWorkOverlay,
@@ -13,6 +13,7 @@ import { cn } from "@mend/ui/lib/utils";
 import { ArrowRightIcon, CornerDownRightIcon, DatabaseIcon, KeyRoundIcon } from "lucide-react";
 import { useState } from "react";
 
+import { CodeLink } from "./code-link.tsx";
 import { groupStateTransitions } from "./model.ts";
 
 function formatAtMs(ms: number): string {
@@ -20,33 +21,6 @@ function formatAtMs(ms: number): string {
   const m = Math.floor(secs / 60);
   const s = secs % 60;
   return `${m}:${String(s).padStart(2, "0")}`;
-}
-
-function FileCite({
-  origin,
-  commit,
-  file,
-  line,
-}: {
-  origin: string | null;
-  commit: string;
-  file: string;
-  line?: number | undefined;
-}) {
-  const url = githubFileUrl(origin, commit, file);
-  const label = line ? `${file}:${line}` : file;
-  if (!url) return <span className="font-mono text-2xs text-muted-foreground">{label}</span>;
-  const href = line ? `${url}#L${line}` : url;
-  return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="font-mono text-2xs text-info hover:underline"
-    >
-      {label}
-    </a>
-  );
 }
 
 function ActiveWorkPills({
@@ -78,13 +52,13 @@ function ActiveWorkPills({
 export function UserFlowsTab({
   architecture,
   overlay,
-  originUrl,
+  repositories,
   onOpenChange,
   onSeekWalkthrough,
 }: {
   architecture: FeatureArchitecture;
   overlay: ArchitectureWorkOverlay;
-  originUrl: string | null;
+  repositories: ReadonlyArray<MapRepository>;
   onOpenChange: (changeId: string) => void;
   onSeekWalkthrough?: ((atMs: number) => void) | undefined;
 }) {
@@ -213,9 +187,10 @@ export function UserFlowsTab({
                           </span>
                         )}
                         {step.file ? (
-                          <FileCite
-                            origin={originUrl}
-                            commit={architecture.commit}
+                          <CodeLink
+                            className="font-mono text-2xs"
+                            repositories={repositories}
+                            at={architecture}
                             file={step.file}
                             line={step.line}
                           />
@@ -270,12 +245,12 @@ function truncateSvg(text: string, max: number): string {
 export function StateMachineTab({
   architecture,
   overlay,
-  originUrl,
+  repositories,
   onOpenChange,
 }: {
   architecture: FeatureArchitecture;
   overlay: ArchitectureWorkOverlay;
-  originUrl: string | null;
+  repositories: ReadonlyArray<MapRepository>;
   onOpenChange: (changeId: string) => void;
 }) {
   const machines = architecture.stateMachines ?? [];
@@ -321,7 +296,12 @@ export function StateMachineTab({
               {machine.resourceField}
             </span>
           )}
-          <FileCite origin={originUrl} commit={architecture.commit} file={machine.sourceFile} />
+          <CodeLink
+            className="font-mono text-2xs"
+            repositories={repositories}
+            at={architecture}
+            file={machine.sourceFile}
+          />
         </div>
         {machines.length > 1 && (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -568,9 +548,10 @@ export function StateMachineTab({
                         {tr.symbol && (
                           <span className="font-mono text-2xs text-foreground-2">{tr.symbol}</span>
                         )}
-                        <FileCite
-                          origin={originUrl}
-                          commit={architecture.commit}
+                        <CodeLink
+                          className="font-mono text-2xs"
+                          repositories={repositories}
+                          at={architecture}
                           file={tr.file ?? machine.sourceFile}
                           line={tr.line}
                         />
@@ -600,7 +581,7 @@ export function DatabaseSchemaTab({
   schema,
   overlay,
   features,
-  originUrl,
+  repositories,
   onOpenChange,
   onOpenFeature,
 }: {
@@ -608,7 +589,7 @@ export function DatabaseSchemaTab({
   schema: FeatureDbSchema;
   overlay: ArchitectureWorkOverlay;
   features: readonly MapFeature[];
-  originUrl: string | null;
+  repositories: ReadonlyArray<MapRepository>;
   onOpenChange: (changeId: string) => void;
   onOpenFeature: (featureId: string) => void;
 }) {
@@ -623,7 +604,12 @@ export function DatabaseSchemaTab({
           {schema.engine && (
             <span className="text-meta text-muted-foreground">{schema.engine}</span>
           )}
-          <FileCite origin={originUrl} commit={architecture.commit} file={schema.schemaFile} />
+          <CodeLink
+            className="font-mono text-2xs"
+            repositories={repositories}
+            at={architecture}
+            file={schema.schemaFile}
+          />
         </div>
         <div className="flex flex-wrap items-center gap-3 text-2xs text-muted-foreground">
           <span className="inline-flex items-center gap-1">
@@ -709,9 +695,10 @@ export function DatabaseSchemaTab({
                       <td className="py-2.5 pr-3 align-top">
                         <div className="grid gap-0.5">
                           <span className="font-mono font-medium text-foreground">{q.name}</span>
-                          <FileCite
-                            origin={originUrl}
-                            commit={architecture.commit}
+                          <CodeLink
+                            className="font-mono text-2xs"
+                            repositories={repositories}
+                            at={architecture}
                             file={q.file}
                             line={q.line}
                           />

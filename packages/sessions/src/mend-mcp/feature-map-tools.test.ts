@@ -1,4 +1,5 @@
 import { ProjectSettingsRepo, SessionsRepo, WorktreesRepo } from "@mend/db";
+import { oneCheckout } from "@mend/db/testing";
 import { ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import {
   emptyFeatureMap,
@@ -93,7 +94,7 @@ describe("FeatureMapToolsLayer (Mend MCP)", () => {
       byId: (id) => Effect.succeed(id === DISCOVERY_SESSION ? discoverySession : otherSession),
     });
     const worktreeLayer = Layer.mock(WorktreesRepo)({
-      byId: () => Effect.succeed(worktree),
+      checkoutsOf: () => Effect.succeed(oneCheckout(worktree)),
     });
     const settingsLayer = Layer.mock(ProjectSettingsRepo)({
       featureMap: () => Effect.succeed(stored),

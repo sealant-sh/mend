@@ -1,5 +1,6 @@
 import {
   applyArchitecture,
+  readingWords,
   beginArchitectureScan,
   discoveryReply,
   reviewArchitecture,
@@ -17,7 +18,9 @@ import { Overlay } from "#/components/projects/overlay";
 import { startSessionNow, type ProjectDetailDto } from "#/lib/api";
 import { agentLogin, agentOf } from "#/lib/new-session";
 import { sessionLink } from "#/lib/session-sheet";
+import { startedRepositories } from "#/lib/starts-from";
 import { useTRPC } from "#/lib/trpc";
+import { useStartingRepositories } from "#/lib/use-starting-repositories";
 
 import { FeatureMapAgentSelect } from "./agent-select.tsx";
 import { resolveArchitectureCommit, uid } from "./model.ts";
@@ -51,6 +54,7 @@ export function ArchitectureScanDialog({
   const { project } = detail;
   const { map } = snapshot;
   const scan = feature.architectureScan ?? null;
+  const repositories = useStartingRepositories(project.id);
   const [agent, choose] = useState<FeatureMapHarness>("codex");
   const session = detail.sessions.find((s) => s.id === scan?.session);
   const sessionId = scan?.session ?? undefined;
@@ -98,20 +102,31 @@ export function ArchitectureScanDialog({
               harness: agent,
               session: null,
             };
-      await beginArchitectureScan(snapshot, feature.id, request, {
-        save: (base, next) => persist(next, base),
-        read: () =>
-          client.fetchQuery(
-            trpc.projects.featureMap.queryOptions({ id: project.id }, { staleTime: 0 }),
-          ),
-        start: (prompt) =>
-          startSessionNow(
-            request.key,
-            { _tag: "project", projectId: project.id, base: request.branch, autoLand: false },
-            request.harness,
-            { prompt },
-          ),
-      });
+      await beginArchitectureScan(
+        snapshot,
+        feature.id,
+        request,
+        {
+          save: (base, next) => persist(next, base),
+          read: () =>
+            client.fetchQuery(
+              trpc.projects.featureMap.queryOptions({ id: project.id }, { staleTime: 0 }),
+            ),
+          start: (prompt) =>
+            startSessionNow(
+              request.key,
+              {
+                _tag: "project",
+                projectId: project.id,
+                autoLand: false,
+                ...(repositories === null ? { base: request.branch } : {}),
+              },
+              request.harness,
+              { prompt },
+            ),
+        },
+        repositories === null ? null : startedRepositories(repositories, null),
+      );
       await client.invalidateQueries({
         queryKey: trpc.projects.detail.queryKey({ id: project.id }),
       });
@@ -136,25 +151,31 @@ export function ArchitectureScanDialog({
   function apply() {
     if (!history.data || !sessionId) return;
     void run(async () => {
-      let commit = session?.baseSha;
-      let worktreeId = session?.worktreeId;
-      if (!commit) {
+      let scanned = session;
+      if (scanned === undefined) {
         const refreshed = await client.fetchQuery(
           trpc.projects.detail.queryOptions({ id: project.id }, { staleTime: 0 }),
         );
-        const matched = refreshed.sessions.find((s) => s.id === sessionId);
-        commit = matched?.baseSha;
-        worktreeId = matched?.worktreeId;
+        scanned = refreshed.sessions.find((s) => s.id === sessionId);
       }
-      if (!commit && worktreeId) {
-        const tree = await client.fetchQuery(
-          trpc.worktrees.detail.queryOptions({ id: worktreeId }, { staleTime: 0 }),
-        );
-        commit = tree.worktree.baseSha;
-      }
+      // The worktree says what each of its repositories started from.
+      const tree =
+        scanned === undefined
+          ? null
+          : await client.fetchQuery(
+              trpc.worktrees.detail.queryOptions({ id: scanned.worktreeId }, { staleTime: 0 }),
+            );
+      const commit = scanned?.baseSha || tree?.worktree.baseSha;
+      const commits = tree?.commits;
       if (!commit)
         throw new Error("Could not read the base commit SHA for this architecture scan.");
-      await persist(applyArchitecture(map, feature.id, history.data ?? "", commit), snapshot);
+      await persist(
+        applyArchitecture(map, feature.id, history.data ?? "", {
+          commit,
+          ...(commits === undefined ? {} : { commits }),
+        }),
+        snapshot,
+      );
       close();
     });
   }
@@ -198,7 +219,10 @@ export function ArchitectureScanDialog({
         {previousCommit && (
           <p className="text-meta text-muted-foreground">
             Previously mapped at{" "}
-            <code className="font-mono text-foreground">{previousCommit.slice(0, 10)}</code>.
+            <code className="font-mono text-foreground">
+              {readingWords({ ...feature.architecture, commit: previousCommit })}
+            </code>
+            .
           </p>
         )}
         {error && (

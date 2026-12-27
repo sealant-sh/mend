@@ -5,6 +5,7 @@ import {
   type FeatureDbQuery,
   type FeatureMap,
   type MapFeature,
+  ReadAt,
 } from "./feature-map.ts";
 
 /**
@@ -14,12 +15,11 @@ import {
 
 const label = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(240));
 const line = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
-const commit = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
 
 /** The most queries one project's catalogue keeps. */
 export const CATALOGUE_QUERY_LIMIT = 3000;
 
-/** A tracked file, and the line in it. */
+/** A tracked file, with its repository in front when the project has several, and the line in it. */
 export const SourceRef = Schema.Struct({ file: label, line: Schema.optionalKey(line) });
 export type SourceRef = typeof SourceRef.Type;
 
@@ -98,7 +98,7 @@ export const ApiSurface = Schema.Struct({
   kind: CharterApi.fields.kind,
   source: Schema.String,
   mode: CharterApi.fields.mode,
-  commit,
+  ...ReadAt.fields,
   operations: Schema.Array(ApiOperation),
 });
 export type ApiSurface = typeof ApiSurface.Type;
@@ -233,7 +233,7 @@ export type FeatureMapQueriesInput = typeof FeatureMapQueriesInput.Type;
 export const CatalogueQuery = Schema.Struct({
   /** Stable across runs: made from its name and file. */
   id: Schema.String,
-  commit,
+  ...ReadAt.fields,
   name: label,
   engine: label,
   layer: label,
@@ -426,7 +426,7 @@ export const withCatalogueQueries = (
  */
 export const withCatalogueCounts = (
   map: FeatureMap,
-  readAt: string,
+  readAt: ReadAt,
   surfaces: ReadonlyArray<Pick<ApiSurface, "operations">>,
   queries: ReadonlyArray<Pick<CatalogueQuery, "tables">>,
 ): FeatureMap => {
@@ -435,7 +435,8 @@ export const withCatalogueCounts = (
   return {
     ...rest,
     catalogue: {
-      commit: readAt,
+      commit: readAt.commit,
+      ...(readAt.commits === undefined ? {} : { commits: readAt.commits }),
       operations: surfaces.reduce((total, surface) => total + surface.operations.length, 0),
       queries: queries.length,
       tables: new Set(queries.flatMap((query) => query.tables)).size,

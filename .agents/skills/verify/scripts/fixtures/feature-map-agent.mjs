@@ -10,7 +10,9 @@
 //
 // A turn's text picks the script: "Generate the Mend Feature Map" interviews and maps (a re-grill
 // asks only what the prompt says to revisit), "Update the Mend Feature Map" saves one feature and
-// asks nothing. Anything else is answered in a word. Self-contained: it travels in an install
+// asks nothing. In a project of several repositories (recipes/feature-map-across-repositories.mjs)
+// both read each repository where the prompt says it is, first send a file that names none, and save
+// what the refusal asks for. Anything else is answered in a word. Self-contained: it travels in an install
 // command.
 
 import { spawn, spawnSync } from "node:child_process";
@@ -251,6 +253,144 @@ const update = async (tools, prompt) => {
   return "Added Gift cards.";
 };
 
+/** The repositories a prompt names, each with the commit its folder really holds. */
+const repositoriesOf = (prompt) =>
+  [...prompt.matchAll(/^- ([\w.-]+): (\/workspace\/repo\/\1), from branch/gm)].map(
+    ([, name, dir]) => ({
+      name,
+      head: spawnSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim(),
+    }),
+  );
+
+const across = async (tools, prompt, repositories) => {
+  const updating = prompt.includes("Update the Mend Feature Map");
+  say(`Found ${repositories.map(({ name, head }) => `${name} at ${head}`).join(", ")}`);
+  const names = repositories.map(({ name }) => name);
+  const [first, second = first] = names;
+  const last = names.at(-1);
+  const at = (name) => `${name}:src/summary.ts`;
+  // The scan of one feature is reported in the reply, as JSON.
+  if (prompt.startsWith("Map the code architecture"))
+    return JSON.stringify({
+      flows: [
+        {
+          id: "scan",
+          title: "Scanned",
+          steps: [{ id: "s1", order: 1, title: "Open", file: at(second), line: 1 }],
+        },
+      ],
+    });
+  const evidence = (files, more = {}) => ({
+    files,
+    routes: [],
+    services: [],
+    verify: "Read it.",
+    ...more,
+  });
+  const feature = (name, area, files, more) => ({
+    name,
+    area,
+    description: `${name}.`,
+    evidence: evidence(files, more),
+  });
+  if (updating) {
+    await tools.call("feature_map_save", {
+      mode: "update",
+      features: [feature("Typed client", "Checkout", [`${last}:src/summary.ts`])],
+    });
+    await tools.call("feature_map_finish", {});
+    return "Updated.";
+  }
+  await tools.call("feature_map_reading", {
+    sources: names.map((name) => ({ name, status: "done", summary: "2 files" })),
+    found: names.map((name) => ({ path: `${name}:src` })),
+  });
+  const outline = [
+    { name: "Checkout", features: [{ name: "Order totals" }, { name: "Order page" }] },
+  ];
+  const answer = await tools.call("feature_map_propose_outline", { areas: outline });
+  if (!answer.startsWith("The person accepted")) return `Stopped: ${answer}`;
+  const save = (files) =>
+    tools.call("feature_map_save", {
+      mode: "replace",
+      features: [
+        feature("Order totals", "Checkout", files, {
+          specs: [{ title: "Web readme", path: `${second}:README.md` }],
+        }),
+        feature("Order page", "Checkout", [`${second}:src/summary.ts`]),
+      ],
+    });
+  say(`Refused: ${await save(["src/summary.ts"])}`);
+  await save([`${first}/src/summary.ts`, `/workspace/repo/${second}/src/summary.ts`]);
+  await tools.call("feature_map_set_api", {
+    surface: { name: "Checkout API", kind: "routes", source: at(first), mode: "generate" },
+    openapi: JSON.stringify({
+      openapi: "3.1.0",
+      info: { title: "Checkout API", version: "1" },
+      paths: {
+        "/totals": {
+          get: {
+            operationId: "getTotals",
+            tags: ["Totals"],
+            summary: "Totals of an order",
+            "x-mend-feature": "Order totals",
+            "x-mend-source": `${at(first)}:1`,
+            responses: { 200: { description: "Totals" } },
+          },
+        },
+      },
+    }),
+  });
+  await tools.call("feature_map_set_queries", {
+    mode: "replace",
+    queries: [
+      {
+        name: "ordersByPage",
+        engine: "postgres",
+        layer: "raw sql",
+        operation: "SELECT",
+        tables: ["orders"],
+        statement: "select id from orders limit 50",
+        file: at(second),
+        line: 1,
+        features: ["Order totals"],
+      },
+    ],
+  });
+  await tools.call("feature_map_set_architecture", {
+    feature: "Order totals",
+    flows: [
+      {
+        id: "main",
+        title: "See the total",
+        steps: [
+          { id: "s1", order: 1, title: "Open the order", file: at(second), line: 1 },
+          { id: "s2", order: 2, title: "Add it up", file: at(first), line: 1 },
+        ],
+      },
+    ],
+    stateMachines: [
+      {
+        id: "order",
+        title: "Order",
+        sourceFile: at(first),
+        states: [
+          { id: "open", label: "Open" },
+          { id: "paid", label: "Paid" },
+        ],
+        transitions: [{ from: "open", to: "paid", trigger: "Pay", file: at(second), line: 1 }],
+      },
+    ],
+    schema: {
+      schemaFile: at(first),
+      tables: [{ name: "orders", columns: [{ name: "id", type: "uuid", pk: true }] }],
+      queries: [],
+    },
+  });
+  await tools.call("feature_map_finish", {});
+  return "Mapped every repository.";
+};
+
 let running = null;
 const end = (text, failed = false) =>
   send({
@@ -261,11 +401,14 @@ const end = (text, failed = false) =>
     ...(failed ? { errors: [text] } : { result: text }),
   });
 const turn = async (text) => {
-  const script = text.includes("Generate the Mend Feature Map")
-    ? interview
-    : text.includes("Update the Mend Feature Map")
-      ? update
-      : null;
+  const scanning = text.startsWith("Map the code architecture");
+  const script = scanning
+    ? across
+    : text.includes("Generate the Mend Feature Map")
+      ? interview
+      : text.includes("Update the Mend Feature Map")
+        ? update
+        : null;
   if (script === null) {
     say("Noted.");
     end("Noted.");
@@ -275,7 +418,10 @@ const turn = async (text) => {
   running = tools;
   const names = await tools.open();
   record({ tools: names.filter((name) => name.startsWith("feature_map")) });
-  const reply = await script(tools, text);
+  const repositories = repositoriesOf(text);
+  const reply = await (repositories.length > 0
+    ? across(tools, text, repositories)
+    : script(tools, text));
   if (running !== tools) return;
   running = null;
   tools.close();

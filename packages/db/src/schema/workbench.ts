@@ -4374,6 +4374,8 @@ export const featureMapApiSurfaces = pgTable(
       .references(() => projects.id, { onDelete: "cascade" }),
     id: text().notNull(),
     commit: text().notNull(),
+    /** The commit of each repository of the project; null when it had one. */
+    commits: jsonb().$type<unknown>(),
     sessionId: text().notNull(),
     name: text().notNull(),
     kind: text().notNull(),
@@ -4396,6 +4398,8 @@ export const featureMapQueries = pgTable(
       .references(() => projects.id, { onDelete: "cascade" }),
     id: text().notNull(),
     commit: text().notNull(),
+    /** The commit of each repository of the project; null when it had one. */
+    commits: jsonb().$type<unknown>(),
     sessionId: text().notNull(),
     name: text().notNull(),
     engine: text().notNull(),

@@ -1,0 +1,14 @@
+[
+  {
+    "name": "01-adopt",
+    "run": ["mend", "adopt", "https://github.com/northwind/checkout-api", "--name", "atlas"]
+  },
+  {
+    "name": "02-claude-login",
+    "run": [
+      "sh",
+      "-c",
+      "printf %s 'sk-ant-oat01-mendVerifyFake-claude-setup-token-000000000000' | mend connect claude --from-stdin"
+    ]
+  }
+]
