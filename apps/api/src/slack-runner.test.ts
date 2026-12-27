@@ -36,6 +36,11 @@ import {
   type SlackOwnedSession,
   type SlackThreadSession,
   WorktreesRepo,
+  LinearRepo,
+  ProjectSettingsRepo,
+  WorktreeChangesRepo,
+  ChangeLandingsRepo,
+  ConversationItemsRepo,
 } from "@mend/db";
 import { repositoryOf } from "@mend/db/testing";
 import {
@@ -73,7 +78,12 @@ import {
   ThreadProjectReader,
 } from "@mend/inference";
 import { SlackReports } from "@mend/jobs";
-import { Landing, LandingNotStartedError, type LandInput } from "@mend/landing";
+import {
+  Landing,
+  LandingNotStartedError,
+  type LandInput,
+  LandingPullRequests,
+} from "@mend/landing";
 import { currentSealantRequestPriority, SealantClients, SealantPrincipal } from "@mend/sealant";
 import {
   ResourceStatusReads,
@@ -83,6 +93,8 @@ import {
   storePastedImage,
   ConversationActions,
   LaunchActions,
+  WorktreeReads,
+  ChangeActions,
 } from "@mend/sessions";
 import { type EngineServices } from "@mend/sessions/testing";
 import {
@@ -104,7 +116,7 @@ import {
   SecretCipher,
 } from "@mend/store";
 import { storeMock } from "@mend/store/test-store";
-import { Effect, Layer, Logger } from "effect";
+import { Effect, Layer, Logger, Result } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -114,7 +126,12 @@ import {
 } from "../test/support/refused-admissions.ts";
 import { makeProject, makeSession } from "../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "./access.ts";
-import { OwnerLanding, type OwnerLandingInput } from "./owner-landing.ts";
+import {
+  OwnerLanding,
+  type OwnerLandingInput,
+  type RepositoryLanding,
+  type WorktreeLandingInput,
+} from "./owner-landing.ts";
 import { SessionStart, type CreateSessionInput } from "./session-start.ts";
 import { SessionSteering } from "./session-steering.ts";
 import {
@@ -588,8 +605,21 @@ const world = (options: WorldOptions = {}) => {
               observedAt: NOW,
             },
           },
+          moment: null,
+          siblings: [],
         });
       }),
+    /** A worktree of one repository. */
+    landWorktree: (input: WorktreeLandingInput) =>
+      fakeOwnerLanding
+        .land(input)
+        .pipe(
+          Effect.map(
+            (report): ReadonlyArray<RepositoryLanding> => [
+              { name: null, changeId: report.landing.changeId, result: Result.succeed(report) },
+            ],
+          ),
+        ),
   };
   const dependencies = Layer.mergeAll(
     ResourceStatusReads.layerNone,
@@ -953,6 +983,15 @@ const world = (options: WorldOptions = {}) => {
           });
         }),
     }),
+    // A worktree of one repository: nothing beside the landing is read.
+    Layer.mock(WorktreeChangesRepo, { acrossWorktree: () => Effect.succeed([]) }),
+    Layer.mock(ChangeLandingsRepo, {}),
+    Layer.mock(WorktreeReads, {}),
+    Layer.mock(ChangeActions, {}),
+    Layer.mock(ConversationItemsRepo, {}),
+    Layer.mock(LandingPullRequests, {}),
+    Layer.mock(LinearRepo, {}),
+    Layer.mock(ProjectSettingsRepo, {}),
     Layer.mock(OrganizationsRepo, {}),
     Layer.mock(ProjectRepositories, {
       ofProject: ({ id }) =>
@@ -1026,7 +1065,7 @@ const world = (options: WorldOptions = {}) => {
         }),
     options.liveBoundaries === true
       ? OwnerLanding.layer
-      : Layer.succeed(OwnerLanding, fakeOwnerLanding),
+      : Layer.succeed(OwnerLanding, { landWorktree: fakeOwnerLanding.landWorktree }),
   ).pipe(Layer.provideMerge(dependencies));
 
   const run = <A>(body: (runner: SlackRunner["Service"]) => Effect.Effect<A>) =>

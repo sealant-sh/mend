@@ -1,6 +1,7 @@
 import { sharesControl, type AgentTurn, type Session } from "@mend/domain/workbench";
+import { Result } from "effect";
 
-import type { LandingReport } from "./landing.ts";
+import type { LandingNotStartedError, LandingReport } from "./landing.ts";
 
 /**
  * `mend land` inside a session's workspace (docs/adr/0007-landing.md, "Surfaces"): the agent asks
@@ -97,4 +98,33 @@ export const workspaceLandLines = (
     case "not-reached":
       return { landed: true, lines: [pushed] };
   }
+};
+
+/**
+ * What `mend land` prints for a worktree of several repositories (docs/adr/0032): each one's lines,
+ * starting with its name. `landed` is false when any of them didn't land; one with nothing new
+ * since its last landing has nothing left to do and is no failure, unless none had.
+ */
+export const worktreeLandLines = (
+  results: ReadonlyArray<{
+    readonly name: string | null;
+    readonly result: Result.Result<LandingReport, LandingNotStartedError>;
+  }>,
+): { readonly landed: boolean; readonly lines: ReadonlyArray<string> } => {
+  const said = results.map(({ name, result }) => {
+    const outcome = Result.isSuccess(result)
+      ? workspaceLandLines(result.success)
+      : { landed: false, lines: [words(result.failure.message)] };
+    const settled = Result.isFailure(result) && result.failure.reason === "nothing-new";
+    const [first = "", ...rest] = outcome.lines;
+    return {
+      landed: outcome.landed,
+      settled,
+      lines: name === null ? outcome.lines : [`${name} · ${first}`, ...rest],
+    };
+  });
+  return {
+    landed: said.some(({ landed }) => landed) && said.every((each) => each.landed || each.settled),
+    lines: said.flatMap(({ lines }) => lines),
+  };
 };

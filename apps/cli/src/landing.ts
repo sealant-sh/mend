@@ -100,6 +100,25 @@ interface ChangeLandingsDto {
   readonly remote: { readonly remoteBranch: string; readonly remoteSha: string | null } | null;
   /** The branch the next landing pushes when none is named; absent from older servers. */
   readonly nextBranch?: string | null;
+  /** Every repository of the worktree, when it has several; absent from older servers. */
+  readonly worktree?: {
+    readonly repositories: ReadonlyArray<{
+      readonly name: string;
+      readonly changeId: string;
+      readonly branch: string;
+      readonly change: { readonly files: number } | null;
+      readonly landings: ReadonlyArray<Pick<ChangeLandingDto, "pushedSha">>;
+    }>;
+  };
+}
+
+/** What `POST /sessions/:id/land-worktree` answers: how each repository's landing went. */
+interface LandWorktreeReportDto {
+  readonly repositories: ReadonlyArray<{
+    readonly name: string;
+    readonly report: LandingReportDto | null;
+    readonly notStarted: string | null;
+  }>;
 }
 
 /** What `POST /changes/:id/pull-request/check` found. */
@@ -431,6 +450,52 @@ export const checkLine = (check: PullRequestCheckDto): string => {
   }
 };
 
+/**
+ * Each repository of a worktree of several (docs/adr/0032), on its own: one that fails stops no
+ * other. Exits 1 when any did not land; one with nothing new since its last landing had nothing to.
+ */
+const landWorktree = async (
+  api: ApiCall,
+  sessionId: string,
+  worktree: NonNullable<ChangeLandingsDto["worktree"]>,
+  args: LandArgs,
+): Promise<void> => {
+  for (const { name, branch, change, landings } of worktree.repositories) {
+    if (change?.files === 0 && !landings.some(({ pushedSha }) => pushedSha !== null)) continue;
+    say(`landing ${name} → origin ${args.branch ?? branch}`);
+  }
+  const { repositories } = await api<LandWorktreeReportDto>(
+    "POST",
+    `/sessions/${sessionId}/land-worktree`,
+    { repositories: null, branch: args.branch, pullRequest: args.pullRequest, title: args.title },
+  );
+  for (const line of landedWorktreeLines(repositories)) say(line);
+  const landed = ({ report, notStarted }: (typeof repositories)[number]) =>
+    report === null ? NOTHING_NEW.test(notStarted ?? "") : finished(report);
+  if (!repositories.every(landed)) process.exitCode = 1;
+};
+
+/** How the server words a repository the last landing already covers. */
+const NOTHING_NEW = /nothing new since the last landing/;
+
+const finished = (report: LandingReportDto): boolean =>
+  landingSucceeded(report) && report.pullRequest._tag !== "failed";
+
+/** What `mend land` prints for several repositories: a line for each, and its pull request. */
+export const landedWorktreeLines = (
+  repositories: LandWorktreeReportDto["repositories"],
+): ReadonlyArray<string> =>
+  repositories.flatMap(({ name, report, notStarted }) => {
+    if (report === null) return [`${dim("·")} ${name} · ${notStarted ?? "not landed"}`];
+    const { pullRequest } = report;
+    return [
+      `${finished(report) ? green("✓") : amber("·")} ${name} · ${landingReportLine(report)}`,
+      ...(pullRequest._tag === "opened" || pullRequest._tag === "updated"
+        ? [`${dim("  pull request")} ${pullRequest.pullRequest.url}`]
+        : []),
+    ];
+  });
+
 export const landCommand = async (api: ApiCall, args: ReadonlyArray<string>): Promise<void> => {
   const parsed = parseLandArgs(args);
   if ("error" in parsed) return fail(parsed.error);
@@ -438,6 +503,17 @@ export const landCommand = async (api: ApiCall, args: ReadonlyArray<string>): Pr
   if (parsed.args.check) {
     const before = await api<ChangeLandingsDto>("GET", `/sessions/${session.id}/landings`);
     if (before.changeId === null) return fail("the session's worktree holds no change yet");
+    if (before.worktree !== undefined) {
+      for (const { name, changeId } of before.worktree.repositories) {
+        const found = await api<PullRequestCheckDto>(
+          "POST",
+          `/changes/${changeId}/pull-request/check`,
+        );
+        const looked = found.outcome === "adopted" || found.outcome === "observed";
+        say(`${looked ? green("✓") : dim("·")} ${name} · ${checkLine(found)}`);
+      }
+      return;
+    }
     const check = await api<PullRequestCheckDto>(
       "POST",
       `/changes/${before.changeId}/pull-request/check`,
@@ -455,6 +531,9 @@ export const landCommand = async (api: ApiCall, args: ReadonlyArray<string>): Pr
   }
   const landings = `/sessions/${session.id}/landings`;
   const before = await api<ChangeLandingsDto>("GET", landings);
+  if (before.worktree !== undefined) {
+    return await landWorktree(api, session.id, before.worktree, parsed.args);
+  }
   const target = landingTarget(before, parsed.args.branch, session.branch);
   // Only a branch the owner did not name, which Mend pushed to before, is fetched: whether origin
   // still has it decides whether this landing says it creates it again.

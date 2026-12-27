@@ -7,6 +7,7 @@ import {
   type WorktreeDto,
 } from "./api.ts";
 import { age } from "./inbox.ts";
+import { pullRequestLabel } from "./land-across.ts";
 import { LIVE_STATES, type ProjectSessionRow } from "./project-sessions.ts";
 
 /** One session inside a worktree's row: its title, its status word, and whose it is. */
@@ -54,15 +55,26 @@ export interface WorktreeRow {
 const URGENCY: Readonly<Record<StatusTone, number>> = { wait: 0, run: 1, bad: 2, idle: 3, ok: 3 };
 
 const changeOf = (
-  pullRequest: ProjectDetailDto["worktreeAnnotations"][number]["pullRequest"] | undefined,
-): WorktreeChange =>
-  pullRequest === null || pullRequest === undefined
+  annotation:
+    | Pick<ProjectDetailDto["worktreeAnnotations"][number], "pullRequest" | "pullRequests">
+    | undefined,
+): WorktreeChange => {
+  const { pullRequest, pullRequests = [] } = annotation ?? {};
+  // Several repositories have a pull request each: they are named, and the Change view links them.
+  if (pullRequests.some(({ repository }) => repository !== null))
+    return {
+      words: pullRequests.map(pullRequestLabel).join(", "),
+      url: null,
+      open: pullRequests.some(({ state }) => state === "open"),
+    };
+  return pullRequest === null || pullRequest === undefined
     ? { words: "Not landed", url: null, open: false }
     : {
         words: `Pull request #${pullRequest.number} ${pullRequest.state}`,
         url: pullRequest.url,
         open: pullRequest.state === "open",
       };
+};
 
 /**
  * The sessions that still hold their worktree: a live agent, a stop under way, a save, or a
@@ -146,7 +158,7 @@ export const worktreeRows = (
         base: worktree.baseRef ?? worktree.baseSha.slice(0, 12),
         handedOffFrom: worktree.handoff?.machine ?? null,
         sessions,
-        change: changeOf(annotation?.pullRequest),
+        change: changeOf(annotation),
         changeId: annotation?.changeId ?? null,
         lastActive: new Date(Math.max(newest, worktree.updatedAt.getTime())),
         status,

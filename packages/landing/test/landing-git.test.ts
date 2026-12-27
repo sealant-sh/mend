@@ -145,6 +145,7 @@ describe("landing a co-located session", () => {
       proofItems: () => Effect.succeed([]),
       attachProof: () => Effect.succeed({ delivered: 0, reused: 0, failed: [] }),
       find: () => Effect.succeed(null),
+      link: () => Effect.void,
       publish: (input) =>
         Effect.sync(() => {
           published.push(input);

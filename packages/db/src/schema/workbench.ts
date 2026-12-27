@@ -180,6 +180,7 @@ import type {
   CommentKind,
   CommentState,
   HotWorkspaceStatus,
+  IssueRelation,
   LandingOutcome,
   LandingTrigger,
   NativeIngestCursor,
@@ -3403,6 +3404,8 @@ export const changeLandings = pgTable(
     // Its title as `gh` last reported it (0104); null on rows recorded before.
     pullRequestTitle: text(),
     prObservedAt: timestamp({ mode: "date", withTimezone: true }),
+    // GitHub last said it can't merge without someone resolving a conflict (0263).
+    prConflict: boolean().notNull().default(false),
     // The pull request's head is in another repository, and whose (0069): an adopted fork pull
     // request, which Mend never updates.
     prCrossRepository: boolean().notNull().default(false),
@@ -3414,6 +3417,11 @@ export const changeLandings = pgTable(
     // The tour whose summary Mend last wrote into this landing's pull request after the tour
     // completed (0066): the claim that makes each tour update a pull request once.
     describedTourId: text(),
+    // Shared by the landings of one worktree's repositories made together (0263).
+    togetherId: text(),
+    // The Linear issue the pull request's body names, and how (0263); set together or not at all.
+    issueKey: text(),
+    issueRelation: text().$type<IssueRelation>(),
     createdAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [

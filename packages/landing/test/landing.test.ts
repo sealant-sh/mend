@@ -259,6 +259,7 @@ const harness = (script: Script = {}, options: WorldOptions = {}) => {
         });
         return script.found ?? null;
       }),
+    link: () => Effect.void,
     observe: (observe) =>
       Effect.sync(() => {
         observed.push(observe.target);
@@ -992,6 +993,7 @@ describe("LandingPullRequests.adoptPullRequest (docs/adr/0007, pull requests ope
     url: "https://github.com/acme/api/pull/368",
     state: "open",
     title: "Bump deps, Tailwind v4",
+    conflict: false,
     body: "Opened by the agent.",
     headRefName: "chore/bump-deps-tailwind-v4",
     headRefOid: AGENT_HEAD,
@@ -1058,7 +1060,7 @@ describe("LandingPullRequests.adoptPullRequest (docs/adr/0007, pull requests ope
     "adopts the agent's pull request, and the next landing pushes its branch and updates it",
     () => {
       const h = harness(
-        { found: found(), publish: "updated" },
+        { found: found({ conflict: true }), publish: "updated" },
         {
           live: true,
           agentPushes: [pushedBump],
@@ -1084,7 +1086,8 @@ describe("LandingPullRequests.adoptPullRequest (docs/adr/0007, pull requests ope
           outcome: "adopted",
           pushedSha: null,
           remoteBranch: "chore/bump-deps-tailwind-v4",
-          pullRequest: { number: 368, state: "open" },
+          // What GitHub says of a conflict is kept: the session's glyph shows it.
+          pullRequest: { number: 368, state: "open", conflict: true },
           pullRequestCrossRepository: false,
           userId: OWNER,
         });

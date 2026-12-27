@@ -2,12 +2,13 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { CatchBoundary, type ErrorComponentProps } from "@tanstack/react-router";
 import { type ReactNode, Suspense } from "react";
 
-import type { SessionInboxRowDto, SessionStatusDto } from "#/lib/api";
+import type { SessionInboxRowDto, SessionStatusDto, WorktreePullRequestDto } from "#/lib/api";
 import { conversationQuery, heldConversation } from "#/lib/conversation";
 import { sessionFace } from "#/lib/inbox";
+import { pullRequestLabel } from "#/lib/land-across";
 import { shownStatus } from "#/lib/session-composer";
 import { sessionDetailQuery } from "#/lib/session-queries";
-import { lumpPrOf, lumpStatusOf, STATUS_WORDS } from "#/lib/session-sheet";
+import { lumpPrOf, lumpStatusOf, pullRequestsOf, STATUS_WORDS } from "#/lib/session-sheet";
 import { sessionTitleOf } from "#/lib/session-title";
 import { reportCaught } from "#/lib/telemetry";
 import { isNewSessionTab, sessionOfTab, viewOfTab } from "#/lib/tiles";
@@ -61,7 +62,7 @@ export const faceOf = (
     return {
       kind: "session",
       status: face?.lump ?? (status === undefined ? "idle" : lumpStatusOf(status)),
-      pr: session === facts.session.id ? lumpPrOf(facts.detail.landings) : (face?.pr ?? "none"),
+      pr: session === facts.session.id ? lumpPrOf(facts.detail) : (face?.pr ?? "none"),
       statusWords: face?.word ?? (status === undefined ? "" : STATUS_WORDS[status]),
       label: session === facts.session.id ? facts.title : sessionTitleOf(row, null),
     };
@@ -114,13 +115,24 @@ function SessionTab({
       value={tab}
       kind="session"
       status={face?.lump ?? lumpStatusOf(status)}
-      pr={detail === null ? (face?.pr ?? "none") : lumpPrOf(detail.landings)}
+      pr={detail === null ? (face?.pr ?? "none") : lumpPrOf(detail)}
+      pullRequests={namedPullRequests(
+        detail === null ? (row?.annotation?.pullRequests ?? []) : pullRequestsOf(detail),
+      )}
       statusWords={face?.word ?? STATUS_WORDS[status]}
       label={sessionTitleOf(row, detail?.session.label)}
       {...look}
     />
   );
 }
+
+/** What a tab lists on hover: each repository's pull request, in a worktree of several. */
+const namedPullRequests = (
+  pullRequests: ReadonlyArray<WorktreePullRequestDto>,
+): ReadonlyArray<string> =>
+  pullRequests.some(({ repository }) => repository !== null)
+    ? pullRequests.map(pullRequestLabel)
+    : [];
 
 /** A view's tab, with the facts its view reads. */
 function ViewTab({

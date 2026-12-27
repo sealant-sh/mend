@@ -1,0 +1,9 @@
+#!/bin/sh
+body=""
+for a in "$@"; do case "$a" in --body-file=*) body=${a#--body-file=} ;; esac; done
+args=$(for a in "$@"; do printf '%s' "$a" | base64 | tr -d '\n'; printf '\\n'; done)
+b=""; [ -n "$body" ] && b=$(base64 < "$body" | tr -d '\n')
+out=$(mktemp)
+code=$(printf '{"argv":"%s","body":"%s"}' "$args" "$b" | curl -s -o "$out" -w '%{http_code}' --data-binary @- "http://STANDIN:8099/gh")
+if [ "$code" = 200 ]; then cat "$out"; rm -f "$out"; exit 0; fi
+cat "$out" >&2; rm -f "$out"; exit 1

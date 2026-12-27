@@ -26,7 +26,7 @@ export const gh = (args: ReadonlyArray<string>): ReadonlyArray<string> => [
  * repository say whether a pull request is from origin's own branch or from a fork.
  */
 export const PULL_REQUEST_FIELDS =
-  "number,url,state,title,body,headRefName,headRefOid,isCrossRepository,headRepositoryOwner,createdAt";
+  "number,url,state,title,body,headRefName,headRefOid,isCrossRepository,headRepositoryOwner,createdAt,mergeable";
 
 /** How many pull requests a lookup reads: enough to see past a fork's same-named branch. */
 const LIST_LIMIT = 20;
@@ -173,6 +173,8 @@ const GhPullRequest = Schema.Struct({
     Schema.withDecodingDefaultKey(Effect.succeed(null)),
   ),
   createdAt: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
+  // `UNKNOWN` while GitHub works it out, as it does just after a push.
+  mergeable: Schema.String.pipe(Schema.withDecodingDefaultKey(Effect.succeed("UNKNOWN"))),
 });
 
 /** A pull request as `gh` showed it, in Mend's words for its state. */
@@ -192,6 +194,8 @@ export interface PullRequestView {
   readonly headOwner: string | null;
   /** When it was opened, when `gh` said. */
   readonly createdAt: Date | null;
+  /** GitHub says it can't merge without someone resolving a conflict. */
+  readonly conflict: boolean;
 }
 
 const dateOf = (value: string | null): Date | null => {
@@ -211,6 +215,7 @@ const toView = (wire: typeof GhPullRequest.Type): PullRequestView => ({
   crossRepository: wire.isCrossRepository,
   headOwner: wire.headRepositoryOwner?.login ?? null,
   createdAt: dateOf(wire.createdAt),
+  conflict: wire.state === "OPEN" && wire.mergeable === "CONFLICTING",
 });
 
 const decodeView = Schema.decodeUnknownOption(Schema.fromJsonString(GhPullRequest));

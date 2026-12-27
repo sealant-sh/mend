@@ -343,6 +343,12 @@ function createFixture(options: { readonly leftovers?: boolean; readonly detache
               ? snapshot.row.id
               : checkpointCaptureId;
         }),
+      listForWorktree: (worktreeId) =>
+        Effect.sync(() =>
+          snapshots
+            .map((snapshot) => snapshot.checkpoint)
+            .filter((checkpoint) => checkpoint.worktreeId === worktreeId),
+        ),
       latestForWorktree: (worktreeId) =>
         Effect.sync(() => (worktreeId === world.worktree.id ? latest.checkpoint : null)),
     });

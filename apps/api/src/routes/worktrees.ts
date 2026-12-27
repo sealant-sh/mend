@@ -406,6 +406,7 @@ export const WorktreesHandlers = HttpApiBuilder.group(MendApi, "worktrees", (han
                 processRows.filter((process) => memberIds.has(process.sessionId)),
               ),
               pullRequest: facts?.pullRequest ?? null,
+              pullRequests: facts?.pullRequests ?? [],
             });
           }),
         });

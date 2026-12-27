@@ -1,5 +1,10 @@
 import type { ProjectFeatureMapSummary } from "@mend/api-contracts";
-import { messageTitle, REVIEW_WAIT_MS, UNNAMED_SESSION_TITLE } from "@mend/domain/workbench";
+import {
+  messageTitle,
+  pullRequestsState,
+  REVIEW_WAIT_MS,
+  UNNAMED_SESSION_TITLE,
+} from "@mend/domain/workbench";
 import type { LumpPr, LumpStatus } from "@mend/ui/components/lump";
 import type { StatusTone } from "@mend/ui/components/status";
 
@@ -468,18 +473,13 @@ export const rowLump = (row: RowFacts & Pick<InboxRow, "group">): LumpStatus => 
   return "idle";
 };
 
-/** The glyph's colour: the change's newest pull request as `gh` last reported it. */
+/** The glyph's colour: the worktree's pull requests together, as `gh` last reported them. */
 export const rowPr = (row: Pick<InboxRow, "annotation">): LumpPr => {
-  switch (row.annotation?.pullRequestState) {
-    case "open":
-      return "open";
-    case "merged":
-      return "merged";
-    case "closed":
-    case null:
-    case undefined:
-      return "none";
-  }
+  const { pullRequests, pullRequestState: state } = row.annotation ?? {};
+  // A server from before a worktree had several says one state.
+  return pullRequestsState(
+    pullRequests ?? (state === null || state === undefined ? [] : [{ state }]),
+  );
 };
 
 /**

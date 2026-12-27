@@ -24,6 +24,12 @@ import { observedChecks } from "#/lib/checks";
 import { activeComputeNodes } from "#/lib/compute-placement";
 import { conversationQuery } from "#/lib/conversation";
 import { inboxQuery } from "#/lib/inbox-live";
+import {
+  acrossToolbar,
+  latestAttempt,
+  pullRequestLabel,
+  type WorktreeLandingDto,
+} from "#/lib/land-across";
 import { dayOf } from "#/lib/organization";
 import { usePhone } from "#/lib/phone";
 import { failureWords } from "#/lib/refusal";
@@ -451,10 +457,19 @@ function PullRequestValue({
     readonly land: boolean;
     readonly landings: Parameters<typeof pullRequestOf>[0];
     readonly facts: Parameters<typeof landingLine>[0];
+    readonly worktree?: WorktreeLandingDto;
   };
   readonly now: Date;
   readonly canOpenChange: boolean;
 }) {
+  if (view.worktree !== undefined)
+    return (
+      <AcrossValue
+        sessionId={sessionId}
+        worktree={view.worktree}
+        canLand={view.land && canOpenChange}
+      />
+    );
   const pullRequest = pullRequestOf(view.landings);
   const line = landingLine(view.facts, now);
   return (
@@ -472,6 +487,42 @@ function PullRequestValue({
         </ViewLink>
       ) : null}
       {line === null ? null : <Note danger={landingLineFailed(view.facts)}>{line}</Note>}
+    </>
+  );
+}
+
+/** Each repository's pull request, and how the last landing of the worktree went. */
+function AcrossValue({
+  sessionId,
+  worktree,
+  canLand,
+}: {
+  readonly sessionId: string;
+  readonly worktree: WorktreeLandingDto;
+  readonly canLand: boolean;
+}) {
+  const { pullRequests } = acrossToolbar(worktree, canLand);
+  const last = latestAttempt(worktree.repositories);
+  return (
+    <>
+      {pullRequests.length === 0 ? <span>None yet</span> : null}
+      {pullRequests.map((pullRequest) => (
+        <a
+          key={pullRequest.url}
+          href={pullRequest.url}
+          target="_blank"
+          rel="noreferrer"
+          className={linkClass}
+        >
+          {pullRequestLabel(pullRequest)}
+        </a>
+      ))}
+      {pullRequests.length === 0 && canLand ? (
+        <ViewLink sessionId={sessionId} view="change" hash="land">
+          Land…
+        </ViewLink>
+      ) : null}
+      {last === null ? null : <Note danger={last.failed}>{last.sentence}</Note>}
     </>
   );
 }

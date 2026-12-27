@@ -1,0 +1,30 @@
+[
+  {
+    "name": "01-adopt",
+    "run": ["mend", "adopt", "https://github.com/northwind/checkout-api", "--name", "checkout"]
+  },
+  {
+    "name": "02-web",
+    "run": [
+      "mend",
+      "project",
+      "repo",
+      "add",
+      "https://github.com/northwind/checkout-web",
+      "--project",
+      "checkout"
+    ]
+  },
+  {
+    "name": "03-sdk",
+    "run": [
+      "mend",
+      "project",
+      "repo",
+      "add",
+      "https://github.com/northwind/checkout-sdk",
+      "--project",
+      "checkout"
+    ]
+  }
+]

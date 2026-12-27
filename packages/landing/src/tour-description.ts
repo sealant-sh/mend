@@ -9,9 +9,11 @@ import {
   WorktreesRepo,
 } from "@mend/db";
 import type { ChangeId } from "@mend/domain";
-import { Effect, Layer } from "effect";
+import type { Change, ChangeTour } from "@mend/domain/workbench";
+import { Effect, Layer, Result } from "effect";
 import * as Context from "effect/Context";
 
+import { acrossWorktreeOf, siblingReferences } from "./across.ts";
 import { describedFileOf, describePullRequest, pullRequestTitle } from "./description.ts";
 import { pullRequestAvailability, pullRequestBase } from "./github.ts";
 import { LandingGit, linksOf } from "./landing.ts";
@@ -78,7 +80,29 @@ export class LandingDescriptions extends Context.Service<
       }) {
         const tour = yield* tours.byChange(input.changeId);
         if (tour === null) return UNCHANGED;
-        const history = yield* landings.listForChange(input.changeId);
+        // The tour covers every repository of the worktree, so each one's pull request gains it.
+        const change = yield* changes
+          .byId(input.changeId)
+          .pipe(Effect.mapError(() => unavailable(`no change ${input.changeId}`)));
+        const across = yield* changes.acrossWorktree(change.worktreeId);
+        const several = across.some(({ name }) => name !== null) ? across : [{ change }];
+        const described = yield* Effect.forEach(several, (each) =>
+          describe(each.change, tour, input.webOrigin).pipe(Effect.result),
+        );
+        for (const each of described) {
+          if (Result.isSuccess(each) && each.success._tag === "updated") return each.success;
+        }
+        const failed = described.find(Result.isFailure);
+        return failed === undefined ? UNCHANGED : yield* failed.failure;
+      });
+
+      /** One repository's pull request, written with the tour. */
+      const describe = Effect.fnUntraced(function* (
+        change: Change,
+        tour: ChangeTour,
+        webOrigin: string | null,
+      ) {
+        const history = yield* landings.listForChange(change.id);
         const landing = history.find((candidate) => candidate.pullRequest !== null);
         if (landing === undefined || landing.pullRequest === null || landing.pushedSha === null) {
           return UNCHANGED;
@@ -94,7 +118,8 @@ export class LandingDescriptions extends Context.Service<
         const project = yield* projects
           .byId(landing.projectId)
           .pipe(Effect.mapError(() => unavailable(`no project ${landing.projectId}`)));
-        const repository = yield* projectRepositories.ofProject(project);
+        const repository = yield* projectRepositories.ofWorktree(change.worktreeId);
+        const across = yield* acrossWorktreeOf({ changes, landings }, change);
         const availability = pullRequestAvailability(repository.originUrl);
         if (!availability.available) return yield* unavailable(availability.reason);
         const session =
@@ -103,10 +128,9 @@ export class LandingDescriptions extends Context.Service<
             : yield* sessions
                 .byId(landing.sessionId)
                 .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
-        const worktree = yield* changes.byId(input.changeId).pipe(
-          Effect.flatMap((change) => worktrees.byId(change.worktreeId)),
-          Effect.mapError(() => unavailable(`no worktree for change ${input.changeId}`)),
-        );
+        const worktree = yield* worktrees
+          .byId(change.worktreeId)
+          .pipe(Effect.mapError(() => unavailable(`no worktree for change ${change.id}`)));
         const checkpoint =
           landing.checkpointId === null ? null : yield* checkpoints.byId(landing.checkpointId);
         const files = yield* git
@@ -123,7 +147,7 @@ export class LandingDescriptions extends Context.Service<
               ),
             ),
           );
-        const sessionId = landing.sessionId ?? input.changeId;
+        const sessionId = landing.sessionId ?? change.id;
         const ordinal = checkpoint?.ordinal ?? 0;
         const published = yield* pullRequests.publish({
           // `gh` speaks as the change's owner, in the landing session's workspace only when it is
@@ -143,13 +167,16 @@ export class LandingDescriptions extends Context.Service<
           section: describePullRequest({
             tour: { summary: tour.summary, approach: tour.approach },
             files,
-            media: yield* pullRequests.proofItems(input.changeId, availability.repository),
+            media: yield* pullRequests.proofItems(change.id, availability.repository),
             checks: [],
+            ...(across.name === null
+              ? {}
+              : { worktree: { siblings: siblingReferences(across), issue: landing.issue } }),
             checkpoint: { ordinal, sha: landing.checkpointSha ?? pushedSha },
             links:
               landing.sessionId === null
                 ? { session: null, review: null, checkpoint: null }
-                : linksOf(input.webOrigin, landing.sessionId, input.changeId, ordinal),
+                : linksOf(webOrigin, landing.sessionId, change.id, ordinal),
           }),
           previous: number,
         });

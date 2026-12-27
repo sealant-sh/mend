@@ -146,6 +146,46 @@ The dialog also has:
 Mend does not poll GitHub. A pull request's state is as fresh as the last landing, refresh, or
 check.
 
+## Land several repositories
+
+In a project of [several repositories](/getting-started/adopt-project/#add-more-repositories), a
+worktree has a change in each. **Land…** opens one dialog for all of them, with a row for each
+repository: its branch and the branch it merges into, what it changed, and what landing does
+(`New pull request`, `Updates #41`, or `Nothing to land`). Untick a repository to leave it out. One
+**Pull request title** is used for them all, and **Own title** gives a repository a different one.
+
+Each repository lands on its own, with its own origin, git access and pull request. Mend never lands
+them as one: when a push is refused, the others still land. The dialog then stays open and says
+which landed, for example `api and web landed. sdk wasn't pushed: the remote branch moved.`, and
+**Land sdk again** tries only that one. The session's conversation keeps the same line. Opening
+**Land…** later offers what didn't land, with what stopped it.
+
+Each pull request's description ends with a line naming the others:
+
+```text
+Also in this worktree: acme/web#41, acme/sdk#12
+```
+
+When a sibling pull request opens later, Mend adds it to that line in the ones already open, and
+changes nothing else in them.
+
+When the worktree is for a Linear issue, each description names it. The first pull request Mend
+opens says `Fixes CHK-212` and the others `Part of CHK-212`, because Linear closes an issue when the
+pull request that fixes it merges. You can change this for each repository in the dialog, or leave
+the issue out, and later landings keep what you chose. Mend finds the issue from the change on the
+Feature Map, a `linear.app` link in what you asked for, or a key of the Linear team the project is
+mapped to, in the session's title, its request or the branch name.
+
+`mend land`, the agent's own `mend land`, Slack and [automatic landing](#automatic-landing) land
+every repository with a change by the same rules. `mend land` prints a line for each, and exits 1
+when any didn't land.
+
+The session's icon takes one colour from all of its pull requests: conflict when one of them has a
+merge conflict, else open when one is open, else merged once all are merged. Resting the pointer on
+the session's tab lists them. Merging stays one pull request at a time, on GitHub.
+
+The phone app, VS Code and T3 Code land and show the first repository's change only.
+
 ## Where the pull request shows
 
 Wherever you are, the change's pull request is a way to GitHub:

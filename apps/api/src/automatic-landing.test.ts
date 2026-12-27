@@ -17,6 +17,8 @@ import {
   type NewAuditEvent,
   type SealedSlackInstall,
   type SlackThreadSession,
+  LinearRepo,
+  ProjectSettingsRepo,
 } from "@mend/db";
 import { oneCheckout, repositoryOf } from "@mend/db/testing";
 import {
@@ -29,6 +31,7 @@ import {
   MendSettings,
   OrganizationId,
   ProjectId,
+  ProjectRepositoryId,
   SessionId,
   SessionProcessId,
   Sha,
@@ -53,7 +56,12 @@ import {
   type TurnLanding,
 } from "@mend/domain/workbench";
 import { InferenceError, RequestIntentReader, type RequestIntentInput } from "@mend/inference";
-import { Landing, LandingNotStartedError, type LandInput } from "@mend/landing";
+import {
+  Landing,
+  LandingNotStartedError,
+  type LandInput,
+  LandingPullRequests,
+} from "@mend/landing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import {
   type CaptureFlushObservation,
@@ -90,6 +98,8 @@ const SESSION = SessionId.make("session-1");
 const WORKTREE = WorktreeId.make("worktree-1");
 const CHANGE = ChangeId.make("change-1");
 const BASE = Sha.make("b".repeat(40));
+const WEB = ProjectRepositoryId.make("project-web");
+const WEB_BASE = Sha.make("e".repeat(40));
 const LANDED_CHECKPOINT = Sha.make("c".repeat(40));
 const NOW = new Date("2026-09-24T12:00:00.000Z");
 const APP_URL = "https://mend.acme.test";
@@ -98,6 +108,8 @@ const file = (path: string): ChangedFile => ({ path, additions: 3, deletions: 1 
 
 /** What the fakes answer and what they were asked; reset before every test. */
 interface World {
+  /** The project has a second repository, whose change starts at `WEB_BASE`. */
+  several: boolean;
   turns: Array<AgentTurn>;
   origin: SessionOrigin;
   ownerUserId: string | null;
@@ -151,6 +163,7 @@ const blankWorld = (): World => ({
   settingsReadFor: [],
   slackLands: true,
   pending: false,
+  several: false,
   changed: new Map([[BASE, [file("src/login.ts")]]]),
   landings: [],
   intent: "change",
@@ -248,6 +261,19 @@ const change = new Change({
   headSha: null,
   createdAt: NOW,
   updatedAt: NOW,
+});
+/** The second repository's checkout and change. */
+const webWorktree = new Worktree({
+  ...worktree,
+  id: WorktreeId.make("worktree-web"),
+  directory: "worktree-web",
+  baseSha: WEB_BASE,
+});
+const webChange = new Change({
+  ...change,
+  id: ChangeId.make("change-web"),
+  worktreeId: webWorktree.id,
+  baseSha: WEB_BASE,
 });
 
 const landed = (id: string, overrides: Partial<ChangeLanding> = {}) =>
@@ -355,6 +381,7 @@ const layer = Layer.mergeAll(
     }),
     Layer.mock(ConversationItemsRepo, {
       turnItems: (id) => Effect.sync(() => world.items.get(id) ?? []),
+      firstMessages: () => Effect.succeed([]),
     }),
   ),
   Layer.mergeAll(
@@ -373,6 +400,7 @@ const layer = Layer.mergeAll(
   Layer.mock(ProjectRepositories, {
     ofProject: (asked) =>
       asked instanceof Project ? Effect.succeed(repositoryOf(asked)) : Effect.die("unread"),
+    ofWorktree: () => Effect.sync(() => repositoryOf(project())),
   }),
   Layer.mock(ProjectsRepo, {
     byId: () => Effect.sync(project),
@@ -387,7 +415,7 @@ const layer = Layer.mergeAll(
       }),
   }),
   Layer.mock(WorktreesRepo, {
-    byId: () => Effect.succeed(worktree),
+    byId: (id) => Effect.succeed(id === webWorktree.id ? webWorktree : worktree),
     checkoutsOf: () => Effect.succeed(oneCheckout(worktree)),
     // The change's owner, as the first session's insert stored it.
     changeOwnerOf: () =>
@@ -398,7 +426,19 @@ const layer = Layer.mergeAll(
           )[0]?.ownerUserId ?? null,
       ),
   }),
-  Layer.mock(WorktreeChangesRepo, { byWorktree: () => Effect.succeed(change) }),
+  Layer.mock(WorktreeChangesRepo, {
+    acrossWorktree: () =>
+      Effect.sync(() => {
+        const repositoryId = repositoryOf(project()).id;
+        const own = { change, repositoryId, name: world.several ? "api" : null, baseRef: null };
+        return world.several
+          ? [own, { ...own, change: webChange, repositoryId: WEB, name: "web" }]
+          : [own];
+      }),
+  }),
+  Layer.mock(LandingPullRequests, { linkSiblings: () => Effect.void }),
+  Layer.mock(LinearRepo, { projectMapping: () => Effect.succeed(null) }),
+  Layer.mock(ProjectSettingsRepo, { featureMapsForProjects: () => Effect.succeed([]) }),
   Layer.mock(ChangeLandingsRepo, { listForChange: () => Effect.sync(() => world.landings) }),
   Layer.mock(SlackThreadsRepo, {
     forSession: () => Effect.sync(() => (world.origin === "slack" ? thread : null)),
@@ -438,7 +478,12 @@ const layer = Layer.mergeAll(
         world.lands.push(input);
         if (world.landRefusal !== null) return Effect.fail(world.landRefusal);
         const row = landed(`landing-${world.lands.length}`, { createdAt: NOW });
-        return Effect.succeed({ landing: row, pullRequest: { _tag: "off" as const } });
+        return Effect.succeed({
+          landing: row,
+          pullRequest: { _tag: "off" as const },
+          moment: null,
+          siblings: [],
+        });
       }),
   }),
   Layer.mergeAll(
@@ -721,6 +766,34 @@ describe("automatic landing (docs/adr/0007, When a completed turn lands)", () =>
     // A question reads the change as it is: it waits on no flush.
     expect(world.flushAsks).toBe(0);
     expect(decisions()).toEqual([[0, "skipped"]]);
+  });
+
+  it("lands each repository a turn changed, though it left the project's first alone", async () => {
+    world.several = true;
+    world.turns = [turn(0)];
+    world.changed = new Map([[WEB_BASE, [file("src/summary.ts")]]]);
+    await look();
+    expect(world.lands.map(({ changeId, trigger }) => [changeId, trigger])).toEqual([
+      [webChange.id, "automatic"],
+    ]);
+    expect(decisions()).toEqual([[0, "attempted"]]);
+
+    world = { ...blankWorld(), several: true, turns: [turn(0)] };
+    world.changed = new Map([
+      [BASE, [file("src/login.ts")]],
+      [WEB_BASE, [file("src/summary.ts")]],
+    ]);
+    await look();
+    expect(world.lands.map(({ changeId }) => changeId)).toEqual([change.id, webChange.id]);
+  });
+
+  it("says the change is empty only when every repository's is", async () => {
+    world.several = true;
+    world.turns = [turn(0)];
+    world.changed = new Map();
+    await look();
+    expect(world.lands).toEqual([]);
+    expect(decisions()).toEqual([[0, "no-change"]]);
   });
 
   it("says nothing new since the last landing when a change turn added nothing", async () => {

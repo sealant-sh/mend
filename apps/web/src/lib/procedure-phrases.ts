@@ -211,6 +211,7 @@ export const PROCEDURE_PHRASES: Readonly<Record<string, string>> = {
   "landings.forChange": "load change landings",
   "landings.forSession": "load session landings",
   "landings.land": "request change landing",
+  "landings.landWorktree": "request worktree landing",
   "landings.checkGitHub": "check github landing",
   "landings.refresh": "refresh landing",
 

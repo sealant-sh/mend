@@ -64,6 +64,7 @@ const view = {
   headRefOid: "a".repeat(40),
   crossRepository: false,
   headOwner: "acme",
+  conflict: false,
   createdAt: new Date("2026-10-03T09:00:00Z"),
 };
 
@@ -110,7 +111,7 @@ describe("gh argv", () => {
       "view",
       "412",
       "--repo=acme/api",
-      "--json=number,url,state,title,body,headRefName,headRefOid,isCrossRepository,headRepositoryOwner,createdAt",
+      "--json=number,url,state,title,body,headRefName,headRefOid,isCrossRepository,headRepositoryOwner,createdAt,mergeable",
     ]);
     expect(openForBranchArgv(repository, "mend/x")).toContain("--head=mend/x");
     expect(openForBranchArgv(repository, "mend/x")).toContain("--state=open");

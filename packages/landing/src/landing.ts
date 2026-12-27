@@ -26,7 +26,9 @@ import {
   nextLandingBranch,
   openForkPullRequest,
   pullRequestToUpdate,
+  setOrdinalOf,
   type CheckpointTrigger,
+  type LandedIssue,
   type LandedPullRequest,
   type LandingTrigger,
   type PullRequestMediaReport,
@@ -48,6 +50,7 @@ import type {
 import { Clock, Effect, Layer, Result, Schema } from "effect";
 import * as Context from "effect/Context";
 
+import { acrossWorktreeOf, siblingReferences, wentTo } from "./across.ts";
 import {
   describedFileOf,
   describePullRequest,
@@ -112,6 +115,11 @@ export class LandingGit extends Context.Service<
     readonly checkpoint: (
       scope: LandingScope,
       trigger: CheckpointTrigger,
+      /**
+       * The moment (a checkpoint's set ordinal) the worktree's other repositories just landed at:
+       * this one lands what it held then, unless it has moved on since.
+       */
+      moment?: number,
     ) => Effect.Effect<
       { readonly checkpoint: Checkpoint; readonly agentHead: Sha },
       LandingStepError
@@ -262,6 +270,19 @@ export interface LandingPushTarget {
 /** An owner's publication request, with credential preparation deferred until the push. */
 export interface LandInput {
   readonly sessionId: SessionId;
+  /**
+   * Which repository's change of the session's worktree (docs/adr/0032); absent is the first's, the
+   * only one in a worktree of one.
+   */
+  readonly changeId?: ChangeId;
+  /** Landing this repository together with others of its worktree. */
+  readonly together?: {
+    readonly id: string;
+    /** The moment the ones before it landed at (`LandingReport.moment`); null for the first. */
+    readonly moment: number | null;
+  };
+  /** The Linear issue its pull request names. Absent keeps what the last landing said. */
+  readonly issue?: LandedIssue | null;
   /** Who asked. Only the change's owner lands. */
   readonly actorUserId: string;
   readonly trigger: LandingTrigger;
@@ -312,6 +333,10 @@ export type PullRequestStep =
 export interface LandingReport {
   readonly landing: ChangeLanding;
   readonly pullRequest: PullRequestStep;
+  /** The set ordinal of the checkpoint it landed; null when it took none. */
+  readonly moment: number | null;
+  /** The worktree's other pull requests, as this one's body names them. */
+  readonly siblings: ReadonlyArray<string>;
 }
 
 /** A look for a pull request opened outside Mend ("Pull requests opened outside Mend"). */
@@ -402,6 +427,16 @@ export interface LandingPullRequestsShape {
   readonly adoptPullRequest: (
     input: AdoptInput,
   ) => Effect.Effect<Adoption, LandingNotStartedError | PullRequestStepError>;
+  /**
+   * Bring the line naming the other pull requests up to date in each open pull request of the
+   * change's worktree, touching nothing else in them (docs/adr/0032). `described` were just written
+   * with these very siblings and are left alone. One that can't be updated is logged: the next
+   * landing says it again.
+   */
+  readonly linkSiblings: (input: {
+    readonly changeId: ChangeId;
+    readonly described: ReadonlyMap<ChangeId, ReadonlyArray<string>>;
+  }) => Effect.Effect<void>;
 }
 
 // ─── Links ──────────────────────────────────────────────────────────────────
@@ -438,6 +473,9 @@ export const linksOf = (
 const notStarted = (reason: LandingNotStartedError["reason"], message: string) =>
   new LandingNotStartedError({ reason, message });
 
+const momentOf = (checkpoint: Checkpoint | null): number | null =>
+  checkpoint === null ? null : setOrdinalOf(checkpoint);
+
 /** An adoption that did not look, and why. */
 const skipped = (reason: string): Adoption => ({ _tag: "skipped", reason });
 
@@ -457,10 +495,16 @@ const refusalWords = (error: PushRefusedError): string =>
  * The branches the agent pushed itself through the workspace's transport, newest first,
  * across every session of the worktree (`session_git_ops`).
  */
-const agentBranchesOf = (gitOps: SessionGitOpsRepo["Service"], members: ReadonlyArray<Session>) =>
+const agentBranchesOf = (
+  gitOps: SessionGitOpsRepo["Service"],
+  members: ReadonlyArray<Session>,
+  /** The repository of a worktree of several; null counts every push. */
+  repository: ProjectRepository | null,
+) =>
   Effect.gen(function* () {
     const ops = (yield* Effect.forEach(members, (member) => gitOps.listForSession(member.id)))
       .flat()
+      .filter((op) => repository === null || wentTo(op, repository))
       .filter((op) => op.kind === "push" && op.exitCode === 0)
       .toSorted((left, right) => right.startedAt.getTime() - left.startedAt.getTime());
     return agentPushedBranches(ops.flatMap((op) => op.refUpdates ?? []));
@@ -499,10 +543,20 @@ const makeLanding: Effect.Effect<
   const tourRequests = yield* TourRequests;
   const gitOps = yield* SessionGitOpsRepo;
 
-  const scopeOf = (sessionId: SessionId) =>
+  const scopeOf = (sessionId: SessionId, changeId?: ChangeId) =>
     Effect.gen(function* () {
       const session = yield* sessions.byId(sessionId);
       const project = yield* projects.byId(session.projectId);
+      if (changeId !== undefined) {
+        const across = yield* changes.acrossWorktree(session.worktreeId);
+        const own = across.find((each) => each.change.id === changeId);
+        if (own === undefined) {
+          return yield* notStarted("not-found", "landing not started · not this worktree's change");
+        }
+        const worktree = yield* worktrees.byId(own.change.worktreeId);
+        const repository = yield* projectRepositories.ofWorktree(worktree.id);
+        return { session, project, repository, worktree } satisfies LandingScope;
+      }
       const repository = yield* projectRepositories.ofProject(project);
       const worktree = yield* worktrees.byId(session.worktreeId);
       return { session, project, repository, worktree } satisfies LandingScope;
@@ -513,7 +567,9 @@ const makeLanding: Effect.Effect<
         ),
       ),
       Effect.mapError((error) =>
-        notStarted("not-found", `landing not started · ${missingWords(error._tag)}`),
+        error._tag === "LandingNotStartedError"
+          ? error
+          : notStarted("not-found", `landing not started · ${missingWords(error._tag)}`),
       ),
     );
 
@@ -554,7 +610,7 @@ const makeLanding: Effect.Effect<
     });
 
   const land = Effect.fn("Landing.land")(function* (input: LandInput) {
-    const scope = yield* scopeOf(input.sessionId);
+    const scope = yield* scopeOf(input.sessionId, input.changeId);
     const { session, project, repository, worktree } = scope;
     // The change's owner, not the calling session's: a teammate who started a session in
     // this worktree, or steers one under shared control, never lands it.
@@ -572,7 +628,15 @@ const makeLanding: Effect.Effect<
     if (change === null) {
       return yield* notStarted("no-change", "landing not started · the session has no change");
     }
+    const across = yield* acrossWorktreeOf({ changes, landings }, change);
     const history = yield* landings.listForChange(change.id);
+    // The issue its pull request names, once anything said it does.
+    const issue =
+      input.issue === undefined
+        ? (history.find((landing) => landing.issue !== null)?.issue ?? null)
+        : input.issue;
+    const siblings = siblingReferences(across);
+    const worktreeSection = across.name === null ? {} : { worktree: { siblings, issue } };
     // L: what the change's last landing pushed. A landing that pushed nothing (an adoption
     // included) leaves no commit to build on.
     const lastPush = history.find((landing) => landing.pushedSha !== null);
@@ -584,7 +648,8 @@ const makeLanding: Effect.Effect<
       landings: history,
       agentBranches: yield* agentBranchesOf(
         gitOps,
-        yield* sessionLists.listForWorktree(worktree.id),
+        yield* sessionLists.listForWorktree(across.lead.worktreeId),
+        across.name === null ? null : repository,
       ),
       worktreeBranch: worktree.branch,
       protectedBranches: [repository.defaultBranch, base],
@@ -623,9 +688,20 @@ const makeLanding: Effect.Effect<
           }),
           trigger: input.trigger,
           userId: owner,
+          togetherId: input.together?.id ?? null,
+          issue: across.name === null ? null : issue,
           result,
         })
-        .pipe(Effect.map((landing): LandingReport => ({ landing, pullRequest })));
+        .pipe(
+          Effect.map(
+            (landing): LandingReport => ({
+              landing,
+              pullRequest,
+              moment: momentOf(checkpoint),
+              siblings,
+            }),
+          ),
+        );
     const failed = (checkpoint: Checkpoint | null, commitSha: Sha | null, message: string) =>
       finish(
         checkpoint,
@@ -636,13 +712,17 @@ const makeLanding: Effect.Effect<
 
     // 1. Checkpoint: what the worktree holds now, as a recorded object.
     const taken = yield* git
-      .checkpoint(scope, input.trigger === "manual" ? "user-mark" : "turn-boundary")
+      .checkpoint(
+        scope,
+        input.trigger === "manual" ? "user-mark" : "turn-boundary",
+        input.together?.moment ?? undefined,
+      )
       .pipe(Effect.result);
     if (Result.isFailure(taken)) return yield* failed(null, null, taken.failure.message);
     const { checkpoint, agentHead } = taken.success;
 
     // 2. Commit what the agent left uncommitted, as the owner.
-    const tour = yield* tours.byChange(change.id);
+    const tour = yield* tours.byChange(across.lead.changeId);
     const links = linksOf(input.webOrigin, session.id, change.id, checkpoint.ordinal);
     const committed = yield* commitWork(scope, {
       checkpoint,
@@ -712,6 +792,7 @@ const makeLanding: Effect.Effect<
             checkpoint: ordinal === null ? null : { ordinal, sha: latest.checkpointSha ?? head },
             links: linksOf(input.webOrigin, session.id, change.id, ordinal ?? 0),
             media: mediaItems,
+            ...worktreeSection,
           }),
         });
         return {
@@ -721,6 +802,8 @@ const makeLanding: Effect.Effect<
             pullRequest: latest.pullRequest,
             media,
           },
+          moment: momentOf(checkpoint),
+          siblings,
         } satisfies LandingReport;
       }
       return yield* notStarted(
@@ -806,6 +889,7 @@ const makeLanding: Effect.Effect<
           checks: [],
           checkpoint: { ordinal: checkpoint.ordinal, sha: checkpoint.sha },
           links,
+          ...worktreeSection,
         }),
         previous: previous?.number ?? null,
         proof: { changeId: change.id, checkpointOrdinal: checkpoint.ordinal },
@@ -824,7 +908,7 @@ const makeLanding: Effect.Effect<
     // No tour yet: the pull request opened with the file list, and gains the tour when it
     // completes (`LandingDescriptions`).
     if (tour === null) {
-      yield* tourRequests.request({ changeId: change.id, requestedBy: owner });
+      yield* tourRequests.request({ changeId: across.lead.changeId, requestedBy: owner });
     }
     return yield* finish(
       checkpoint,
@@ -896,6 +980,7 @@ const makeLanding: Effect.Effect<
         input.sessionId,
         Effect.gen(function* () {
           if (git.withMutation === undefined) return yield* land(input);
+          // The Git actions of a worktree's sessions are ordered on its first checkout.
           const scope = yield* scopeOf(input.sessionId);
           return yield* git
             .withMutation(scope.worktree.id, land(input))
@@ -969,9 +1054,10 @@ const makeLandingPullRequests: Effect.Effect<
       return yield* notStarted("not-found", `no landing ${landingId}`);
     }
     if (landing.pullRequest === null) return landing;
-    const repository = yield* projectRepositories
-      .firstOf(landing.projectId)
-      .pipe(Effect.mapError(() => notStarted("not-found", `no project ${landing.projectId}`)));
+    const repository = yield* changes.byId(landing.changeId).pipe(
+      Effect.flatMap((change) => projectRepositories.ofWorktree(change.worktreeId)),
+      Effect.mapError(() => notStarted("not-found", `no repository for landing ${landing.id}`)),
+    );
     const availability = pullRequestAvailability(repository.originUrl);
     if (!availability.available) {
       return yield* new PullRequestStepError({ message: availability.reason });
@@ -1003,7 +1089,7 @@ const makeLandingPullRequests: Effect.Effect<
       .byId(input.changeId)
       .pipe(Effect.mapError(() => notStarted("not-found", `no change ${input.changeId}`)));
     const place = yield* Effect.all({
-      repository: projectRepositories.firstOf(change.projectId),
+      repository: projectRepositories.ofWorktree(change.worktreeId),
       worktree: worktrees.byId(change.worktreeId),
     }).pipe(
       Effect.mapError((error) =>
@@ -1013,10 +1099,15 @@ const makeLandingPullRequests: Effect.Effect<
     const { repository, worktree } = place;
     const availability = pullRequestAvailability(repository.originUrl);
     if (!availability.available) return skipped(availability.reason);
-    const members = yield* sessionLists.listForWorktree(worktree.id);
+    const across = yield* acrossWorktreeOf({ changes, landings }, change);
+    const members = yield* sessionLists.listForWorktree(across.lead.worktreeId);
     const owner = worktree.changeOwnerUserId;
     if (owner === null) return skipped("the change has no owner");
-    const agentBranches = yield* agentBranchesOf(gitOps, members);
+    const agentBranches = yield* agentBranchesOf(
+      gitOps,
+      members,
+      across.name === null ? null : repository,
+    );
     const commit =
       change.headSha !== null && change.headSha !== worktree.baseSha ? change.headSha : null;
     const opened =
@@ -1071,6 +1162,7 @@ const makeLandingPullRequests: Effect.Effect<
       state: found.state,
       title: found.title,
       observedAt: new Date(yield* Clock.currentTimeMillis),
+      ...(found.conflict ? { conflict: true } : {}),
     };
     const history = yield* landings.listForChange(change.id);
     const recorded = history.find((landing) => landing.pullRequest?.number === found.number);
@@ -1101,7 +1193,62 @@ const makeLandingPullRequests: Effect.Effect<
     return { _tag: "adopted", landing } satisfies Adoption;
   });
 
-  return { refreshPullRequest, adoptPullRequest };
+  const linkSiblings = Effect.fn("LandingPullRequests.linkSiblings")(function* (input: {
+    readonly changeId: ChangeId;
+    readonly described: ReadonlyMap<ChangeId, ReadonlyArray<string>>;
+  }) {
+    const change = yield* changes
+      .byId(input.changeId)
+      .pipe(Effect.catchTag("SessionChangeNotFoundError", () => Effect.succeed(null)));
+    if (change === null) return;
+    for (const each of yield* changes.acrossWorktree(change.worktreeId)) {
+      const siblings = siblingReferences(
+        yield* acrossWorktreeOf({ changes, landings }, each.change),
+      );
+      const landing = (yield* landings.listForChange(each.change.id)).find(
+        (candidate) => candidate.pullRequest !== null,
+      );
+      // Mend writes to a pull request on origin only, never to a fork's.
+      if (
+        each.name === null ||
+        landing === undefined ||
+        landing.pullRequest?.state !== "open" ||
+        landing.pullRequestCrossRepository ||
+        input.described.get(each.change.id)?.join() === siblings.join()
+      ) {
+        continue;
+      }
+      const { number } = landing.pullRequest;
+      yield* Effect.gen(function* () {
+        const repository = yield* projectRepositories.ofWorktree(each.change.worktreeId);
+        const availability = pullRequestAvailability(repository.originUrl);
+        if (!availability.available) return;
+        const session =
+          landing.sessionId === null
+            ? null
+            : yield* sessions
+                .byId(landing.sessionId)
+                .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
+        yield* pullRequests.link({
+          target:
+            session === null
+              ? { ownerUserId: landing.userId, sessionId: null }
+              : workspaceTarget(session, landing.userId),
+          repository: availability.repository,
+          number,
+          siblings,
+        });
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("landing: a pull request does not name its siblings yet", error).pipe(
+            Effect.annotateLogs({ changeId: each.change.id, pullRequest: number }),
+          ),
+        ),
+      );
+    }
+  });
+
+  return { refreshPullRequest, adoptPullRequest, linkSiblings };
 });
 
 export class LandingPullRequests extends Context.Service<

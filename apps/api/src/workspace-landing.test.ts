@@ -10,6 +10,11 @@ import {
   SlackThreadsRepo,
   type NewAuditEvent,
   WorktreesRepo,
+  LinearRepo,
+  ProjectSettingsRepo,
+  WorktreeChangesRepo,
+  ChangeLandingsRepo,
+  ConversationItemsRepo,
 } from "@mend/db";
 import { repositoryOf } from "@mend/db/testing";
 import {
@@ -30,9 +35,14 @@ import {
   Session,
   type AgentTurnStatus,
 } from "@mend/domain/workbench";
-import { Landing, LandingNotStartedError, type LandInput } from "@mend/landing";
+import {
+  Landing,
+  LandingNotStartedError,
+  type LandInput,
+  LandingPullRequests,
+} from "@mend/landing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
-import { WorkspaceGitHooks } from "@mend/sessions";
+import { WorkspaceGitHooks, WorktreeReads, ChangeActions } from "@mend/sessions";
 import { AgentBridge, makeSourcePolicy, MendKeys, SourcePolicy } from "@mend/store";
 import { Effect, Layer, Schema } from "effect";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -142,6 +152,16 @@ const layer = Layer.mergeAll(
   Layer.mock(WorktreesRepo, {
     changeOwnerOf: () => Effect.sync(() => (world.first ?? session()).ownerUserId),
   }),
+  // A worktree of one repository: nothing beside the landing is read.
+  Layer.mock(WorktreeChangesRepo, { acrossWorktree: () => Effect.succeed([]) }),
+  Layer.mock(ChangeLandingsRepo, {}),
+  Layer.mock(WorktreeReads, {}),
+  Layer.mock(ChangeActions, {}),
+  Layer.mock(ConversationItemsRepo, {}),
+  // A worktree of one repository names no sibling and no issue.
+  Layer.mock(LandingPullRequests, {}),
+  Layer.mock(LinearRepo, {}),
+  Layer.mock(ProjectSettingsRepo, {}),
   Layer.mock(ConversationTurnsRepo, {
     listTurns: () => Effect.sync(() => [...world.turns]),
   }),
@@ -172,6 +192,8 @@ const layer = Layer.mergeAll(
             createdAt: NOW,
           }),
           pullRequest: { _tag: "opened" as const, pullRequest },
+          moment: null,
+          siblings: [],
         });
       }),
   }),

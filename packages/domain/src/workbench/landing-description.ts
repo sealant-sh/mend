@@ -1,4 +1,5 @@
 import type { PullRequestMediaItem, PullRequestMediaReport } from "./landing-description-schema.ts";
+import type { LandedIssue } from "./landing.ts";
 
 export * from "./landing-description-schema.ts";
 
@@ -14,6 +15,13 @@ export * from "./landing-description-schema.ts";
 /** Where Mend's section starts and ends. Text outside the markers is the person's and is kept. */
 export const DESCRIPTION_START = "<!-- mend:landing:start -->";
 export const DESCRIPTION_END = "<!-- mend:landing:end -->";
+
+/**
+ * Where the line naming the worktree's other pull requests sits (docs/adr/0032). It has markers of
+ * its own so a sibling opened later can be added without writing the rest of the section again.
+ */
+export const SIBLINGS_START = "<!-- mend:siblings:start -->";
+export const SIBLINGS_END = "<!-- mend:siblings:end -->";
 
 /** More files than this are counted, not listed, so the description stays within GitHub's limit. */
 export const DESCRIPTION_FILE_LIMIT = 200;
@@ -81,6 +89,12 @@ export interface DescriptionInput {
     readonly session: string | null;
     readonly review: string | null;
     readonly checkpoint: string | null;
+  };
+  /** Only for a repository of a worktree of several (docs/adr/0032). */
+  readonly worktree?: {
+    /** The other repositories' pull requests, as GitHub links them: `org/web#41`. */
+    readonly siblings: ReadonlyArray<string>;
+    readonly issue: LandedIssue | null;
   };
 }
 
@@ -178,6 +192,40 @@ export const describeProofMedia = (
   ].join("\n");
 };
 
+/** The words that tie a pull request to its Linear issue; null when it names none. */
+export const issueLine = (issue: LandedIssue | null): string | null => {
+  if (issue === null || issue.relation === "none") return null;
+  return `${issue.relation === "fixes" ? "Fixes" : "Part of"} ${issue.key}`;
+};
+
+/** Empty but for its markers while there is no sibling, so one can be added later. */
+const siblingsBlock = (siblings: ReadonlyArray<string>): string =>
+  [
+    SIBLINGS_START,
+    ...(siblings.length === 0 ? [] : [`Also in this worktree: ${siblings.join(", ")}`]),
+    SIBLINGS_END,
+  ].join("\n");
+
+const siblingsRange = (body: string): readonly [number, number] | null => {
+  const start = body.indexOf(SIBLINGS_START);
+  const end = start === -1 ? -1 : body.indexOf(SIBLINGS_END, start);
+  return end === -1 ? null : [start, end + SIBLINGS_END.length];
+};
+
+/**
+ * `body` naming `siblings` as the worktree's other pull requests, and otherwise as it was: the line
+ * is replaced where it is, else added at the end of Mend's section, else after what is there. The
+ * same siblings give the same body.
+ */
+export const withSiblings = (body: string, siblings: ReadonlyArray<string>): string => {
+  const block = siblingsBlock(siblings);
+  const range = siblingsRange(body);
+  if (range !== null) return `${body.slice(0, range[0])}${block}${body.slice(range[1])}`;
+  const end = body.indexOf(DESCRIPTION_END);
+  if (end !== -1) return `${body.slice(0, end)}${block}\n${body.slice(end)}`;
+  return body.trim() === "" ? block : `${body.trimEnd()}\n\n${block}`;
+};
+
 const renderSection = (input: DescriptionInput, fileLimit: number): string => {
   const summary =
     input.tour === null
@@ -201,8 +249,10 @@ const renderSection = (input: DescriptionInput, fileLimit: number): string => {
             (check) => `- ${code(check.command)} · exit ${check.exitCode} · observed`,
           ),
         ];
+  const issue = issueLine(input.worktree?.issue ?? null);
   return [
     DESCRIPTION_START,
+    ...(issue === null ? [] : [issue, ""]),
     ...summary,
     "",
     ...filesSection(input.files, fileLimit),
@@ -228,6 +278,7 @@ const renderSection = (input: DescriptionInput, fileLimit: number): string => {
           `checkpoint ${input.checkpoint.ordinal} · ${input.checkpoint.sha.slice(0, 7)}`,
         ),
     "",
+    ...(input.worktree === undefined ? [] : [siblingsBlock(input.worktree.siblings), ""]),
     "<sub>Mend writes this section from the session record and replaces it on each landing. Text outside it is kept.</sub>",
     DESCRIPTION_END,
   ].join("\n");
@@ -266,7 +317,12 @@ export const mergeDescription = (existing: string | null, section: string): stri
     );
   }
   if (body.trim() === "") return section;
-  if (start === -1 || end === -1) return `${body.trimEnd()}\n\n${section}`;
+  if (start === -1 || end === -1) {
+    // A pull request opened outside Mend may carry the line alone; the section has its own.
+    const range = section.includes(SIBLINGS_START) ? siblingsRange(body) : null;
+    const kept = range === null ? body : `${body.slice(0, range[0])}${body.slice(range[1])}`;
+    return kept.trim() === "" ? section : `${kept.trimEnd()}\n\n${section}`;
+  }
   return `${body.slice(0, start)}${section}${body.slice(end + DESCRIPTION_END.length)}`;
 };
 

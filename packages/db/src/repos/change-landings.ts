@@ -7,7 +7,12 @@ import {
   type SessionId,
   type Sha,
 } from "@mend/domain";
-import { ChangeLanding, type LandedPullRequest, type LandingTrigger } from "@mend/domain/workbench";
+import {
+  ChangeLanding,
+  type LandedIssue,
+  type LandedPullRequest,
+  type LandingTrigger,
+} from "@mend/domain/workbench";
 import { and, desc, eq, isNull, ne, or } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 import * as Context from "effect/Context";
@@ -55,6 +60,10 @@ export interface NewChangeLanding {
   readonly trigger: LandingTrigger;
   /** The change's owner: only they land, and a pull request is adopted for them. */
   readonly userId: string;
+  /** Shared by the landings of one worktree's repositories made together; absent for one alone. */
+  readonly togetherId?: string | null;
+  /** The issue the pull request's body names; absent when the worktree has none. */
+  readonly issue?: LandedIssue | null;
   readonly result: LandingResult;
 }
 
@@ -130,6 +139,9 @@ export class ChangeLandingsRepo extends Context.Service<
               trigger: landing.trigger,
               outcome: landing.result.outcome,
               userId: landing.userId,
+              togetherId: landing.togetherId ?? null,
+              issueKey: landing.issue?.key ?? null,
+              issueRelation: landing.issue?.relation ?? null,
               ...resultColumns(landing.result),
             })
             .returning()
@@ -247,12 +259,18 @@ const toLanding = (row: typeof changeLandings.$inferSelect): ChangeLanding =>
             state: row.pullRequestState,
             title: row.pullRequestTitle,
             observedAt: row.prObservedAt,
+            ...(row.prConflict ? { conflict: true } : {}),
           },
     pullRequestCrossRepository: row.prCrossRepository,
     pullRequestHeadOwner: row.prHeadOwner,
     outcome: row.outcome,
     message: row.message,
     userId: row.userId,
+    togetherId: row.togetherId,
+    issue:
+      row.issueKey === null || row.issueRelation === null
+        ? null
+        : { key: row.issueKey, relation: row.issueRelation },
     createdAt: row.createdAt,
   });
 
@@ -262,6 +280,7 @@ const pullRequestColumns = (pullRequest: LandedPullRequest | null) => ({
   pullRequestState: pullRequest?.state ?? null,
   pullRequestTitle: pullRequest?.title ?? null,
   prObservedAt: pullRequest?.observedAt ?? null,
+  prConflict: pullRequest?.conflict ?? false,
 });
 
 const resultColumns = (result: LandingResult) => {

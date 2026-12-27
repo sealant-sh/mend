@@ -64,7 +64,7 @@ const landed = (key: string, at: string) => ({
   label: key,
   sha: "3f2a1c0",
   at,
-  pullRequest: null,
+  pullRequests: [],
 });
 
 describe("checkpoints between the messages", () => {

@@ -198,8 +198,9 @@ A project with one repository works as before: `/workspace/repo` is the reposito
 add a second one, a worktree that a session is using changes over when its next workspace starts.
 
 The Change view reviews every repository together, and each checkpoint is taken in all of them at
-once. Read [Several repositories](/guides/review-a-change/#several-repositories). For now, Land…
-covers the project's first repository: commit and push the others from the session. Forking and
+once. Read [Several repositories](/guides/review-a-change/#several-repositories). Land… lands each
+repository as its own branch and pull request, as
+[Land several repositories](/guides/land-a-change/#land-several-repositories) says. Forking and
 rolling back a conversation are refused in a worktree of several repositories. A server that still
 uses the co-located store checks out the first repository only.
 

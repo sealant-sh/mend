@@ -32,6 +32,7 @@ import {
   type AgentWaitLine,
   type Change,
   type ChangeLanding,
+  type RepositoryLandings,
   type ChangePass,
   type Project,
   type Session,
@@ -239,6 +240,8 @@ interface Look {
   readonly review: ReviewMoment | null;
   /** The change's landings since the thread began, newest first. */
   readonly landings: ReadonlyArray<ChangeLanding>;
+  /** Each repository's of them, in a worktree of several (docs/adr/0032). */
+  readonly repositories?: ReadonlyArray<Pick<RepositoryLandings, "name" | "landings">>;
   /** The latest turn automatic landing decided about. */
   readonly decided: AgentTurn | null;
 }
@@ -557,7 +560,11 @@ const makeSlackStatusPosts = (ctx: SlackPostsContext) => {
       // Offered until the first turn completes, which also moves the line, so the button
       // leaves with the edit that says so. The runner checks again on a click.
       switchSession: switchOffered(state, look.turns) ? session.id : null,
-      landing: landingStatusLines({ landings: look.landings, latestTurn: null }),
+      landing: landingStatusLines({
+        landings: look.landings,
+        ...(look.repositories === undefined ? {} : { repositories: look.repositories }),
+        latestTurn: null,
+      }),
       summary: session.summary,
       capture: captureStatusLine(session),
       resourceStatusLines: (yield* resourceStatus.forWorktree(
@@ -1059,12 +1066,21 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
         idleStoppedAt: session.idleStoppedAt,
       });
       // Only what this thread asked for: a landing from before it is someone else's news.
-      const landings =
-        change === null
-          ? []
-          : (yield* landingsRepo.listForChange(change.id)).filter(
-              (landing) => landing.createdAt >= thread.createdAt,
-            );
+      const across = yield* changes.acrossWorktree(session.worktreeId);
+      const repositories = yield* Effect.forEach(across, (each) =>
+        landingsRepo.listForChange(each.change.id).pipe(
+          Effect.map((recorded) => ({
+            name: each.name,
+            landings: recorded.filter((landing) => landing.createdAt >= thread.createdAt),
+          })),
+        ),
+      );
+      const named = repositories.flatMap(({ name, landings: own }) =>
+        name === null ? [] : [{ name, landings: own }],
+      );
+      const landings = repositories
+        .flatMap((each) => each.landings)
+        .toSorted((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
       const decided = latestDecidedTurn(turns);
       return {
         thread,
@@ -1078,6 +1094,7 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
         change,
         review,
         landings,
+        ...(named.length === 0 ? {} : { repositories: named }),
         decided,
       } satisfies Look;
     });

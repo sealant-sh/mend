@@ -286,7 +286,12 @@ describe("landing routes", () => {
 
   describe("POST /sessions/:id/land", () => {
     it("lands for the owner with their options, and audits it", async () => {
-      state.report = { landing: landingRow(), pullRequest: { _tag: "opened", pullRequest: PR } };
+      state.report = {
+        landing: landingRow(),
+        pullRequest: { _tag: "opened", pullRequest: PR },
+        moment: null,
+        siblings: [],
+      };
       const response = await api.request("alice", "POST", land, {
         branch: " fix/login ",
         pullRequest: true,
@@ -336,6 +341,8 @@ describe("landing routes", () => {
       state.report = {
         landing: landingRow({ outcome: "pushed", pullRequest: null }),
         pullRequest: { _tag: "off" },
+        moment: null,
+        siblings: [],
       };
       const response = await api.request("alice", "POST", land, {});
       expect(response.status).toBe(200);
@@ -356,6 +363,8 @@ describe("landing routes", () => {
           message: "[remote rejected] (protected branch hook declined)",
         }),
         pullRequest: { _tag: "not-reached" },
+        moment: null,
+        siblings: [],
       };
       const response = await api.request("alice", "POST", land, {});
       expect(response.status).toBe(200);
@@ -418,7 +427,12 @@ describe("landing routes", () => {
     });
 
     it("lands for the change's owner through any session in her worktree", async () => {
-      state.report = { landing: landingRow(), pullRequest: { _tag: "opened", pullRequest: PR } };
+      state.report = {
+        landing: landingRow(),
+        pullRequest: { _tag: "opened", pullRequest: PR },
+        moment: null,
+        siblings: [],
+      };
       for (const sessionId of [CAROL_JOINED, NULL_OWNER_SESSION]) {
         const response = await api.request("alice", "POST", `/api/sessions/${sessionId}/land`, {});
         expect(response.status).toBe(200);

@@ -203,8 +203,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
     `session-page.new-web-preview`, `session-page.new-web-server-preview`,
     `session-page.new-web-checkpoint-lines`, `session-stop.*`, `start-session.new-web-code-colours`,
     the `review-change.new-web-*` reads but the second look and across-repositories,
-    `land-change.new-web-land`, `skills.new-web-*`, `search.new-web-search`,
-    `agent-memory.new-web-only-you`, the `project-settings.new-web-*`,
+    `land-change.new-web-land`, `land-change.new-web-across-repositories`, `skills.new-web-*`,
+    `search.new-web-search`, `agent-memory.new-web-only-you`, the `project-settings.new-web-*`,
     `workspace-images.new-web-project` and `references-folders.new-web-project` flows, the other
     `now-and-sessions.new-web-*`, `worktrees.new-web-*` and `resources.new-web-resources`, and the
     two handoff flows `handoff.t3-import` and `worktrees.refresh-handoffs` (lane B's copy is thrown
@@ -2567,6 +2567,35 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Areas:** `apps/web/src/components/change/land-dialog.tsx`, `apps/web/src/lib/landing.ts`,
   `apps/web/src/components/change/change-view.tsx`,
   `apps/web/src/components/session/conversation-tile.tsx`
+
+### land-change.new-web-across-repositories
+
+- **Map:** land-change.md `land-across-repositories`, `land-again`, `land-refused`, `land-check`
+- **Needs:** 1 session; no turn; CLI and web; root on the throwaway server, for the GitHub stand-in
+- **Do:** `scripts/github-standin.sh up` (the verify skill's scripts), which stands in for three
+  GitHub repositories. Run the CLI batch `land-across-repositories.json` (the project `checkout`),
+  on a local stack give `checkout` the fixture's image (`stack.mjs project-image`), then run
+  `land-across-sessions.json`: the worktree `tax-lines`, changed in `checkout-api` and
+  `checkout-web`, its session kept running. Then `github-standin.sh map checkout` and
+  `github-standin.sh workspaces`, and drive the recipe `land-across-repositories`. Then write in
+  `checkout-sdk` (`mend run --project checkout --worktree tax-lines -- …`) and
+  `mend land <the first session's id>`. Stop that session at the end.
+- **See:** each step's note in the recipe's `steps.log`: a row for each repository, `checkout-sdk`
+  with `Nothing to land`; `Fixes CHK-212` in the first and `Part of CHK-212` in the second;
+  `checkout-api landed. checkout-web wasn't pushed: the remote branch moved.` in the dialog and then
+  in the conversation; `Land checkout-web` alone offered again, and after it each body naming the
+  other (`Also in this worktree: …`) with `Please read the API first.` still above Mend's section;
+  the glyph conflict, then open, then merged as GitHub's answers change, with the tab listing both.
+  From the CLI, a line for each repository and `checkout-sdk`'s pull request into `master`, then all
+  three bodies naming the other two (`github-standin.sh ask /pulls`). Broken looks like nothing
+  landing because one push was refused, a second pull request for `checkout-api`, two bodies that
+  say `Fixes`, or the words above the section gone.
+- **Mode:** `scripted` (recipes/land-across-repositories.json, recipes/land-across-sessions.json,
+  recipes/land-across-repositories.mjs)
+- **Box-only:** no
+- **Areas:** `apps/api/src/owner-landing.ts`, `apps/api/src/worktree-issue.ts`,
+  `packages/landing/src/across.ts`, `packages/domain/src/workbench/landing-across.ts`,
+  `apps/web/src/lib/land-across.ts`, `apps/web/src/components/change/land-across-dialog.tsx`
 
 ### services.cli-run
 

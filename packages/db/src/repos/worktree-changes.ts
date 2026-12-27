@@ -7,7 +7,7 @@ import {
   type Sha,
   type WorktreeId,
 } from "@mend/domain";
-import { Change, type ChangePullRequest } from "@mend/domain/workbench";
+import { Change, type ChangePullRequest, type WorktreePullRequest } from "@mend/domain/workbench";
 import {
   and,
   asc,
@@ -62,6 +62,11 @@ export interface SessionAnnotationRow {
   readonly fileCount: number | null;
   /** The change's newest recorded pull request (docs/adr/0007-landing.md); null when none. */
   readonly pullRequest: ChangePullRequest | null;
+  /**
+   * The newest pull request of each repository's change in the session's worktree, in the project's
+   * order (docs/adr/0032).
+   */
+  readonly pullRequests: ReadonlyArray<WorktreePullRequest>;
 }
 
 /** One repository's change in a worktree. */
@@ -304,20 +309,6 @@ export class WorktreeChangesRepo extends Context.Service<
             "projectIds" in scope
               ? inArray(agentSessions.projectId, [...scope.projectIds])
               : inArray(agentSessions.id, [...scope.sessionIds]);
-          const landingsIn =
-            "projectIds" in scope
-              ? inArray(changeLandings.projectId, [...scope.projectIds])
-              : inArray(
-                  changeLandings.changeId,
-                  db
-                    .select({ id: worktreeChanges.id })
-                    .from(worktreeChanges)
-                    .innerJoin(
-                      agentSessions,
-                      eq(agentSessions.worktreeId, worktreeChanges.worktreeId),
-                    )
-                    .where(inArray(agentSessions.id, [...scope.sessionIds])),
-                );
           // Only the comments and follow-ups of the sessions read, never a count over every change.
           // Files and comments are the whole worktree's: a session may have changed only its
           // project's second repository (docs/adr/0032).
@@ -365,21 +356,41 @@ export class WorktreeChangesRepo extends Context.Service<
             )
             .groupBy(followUps.sessionId)
             .as("sessions_with_pending_follow_ups");
-          // Each change's newest landing that recorded a pull request, by the partial index (0104).
-          const latestPullRequests = db
+          const rooted = query<boolean>`EXISTS (SELECT 1 FROM worktrees root
+            WHERE root.set_id = ${worktrees.setId} AND root.repository_id IS NULL)`;
+          // The newest landing that recorded a pull request for each change of the sessions'
+          // worktrees, by the partial index (0104).
+          const pullRequests = yield* db
             .selectDistinctOn([changeLandings.changeId], {
               changeId: changeLandings.changeId,
+              setId: worktrees.setId,
+              name: projectRepositories.name,
+              position: projectRepositories.position,
+              rooted,
               number: changeLandings.pullRequestNumber,
               url: changeLandings.pullRequestUrl,
               state: changeLandings.pullRequestState,
               title: changeLandings.pullRequestTitle,
               observedAt: changeLandings.prObservedAt,
               trigger: changeLandings.trigger,
+              conflict: changeLandings.prConflict,
             })
             .from(changeLandings)
-            .where(and(landingsIn, isNotNull(changeLandings.pullRequestNumber)))
+            .innerJoin(worktreeChanges, eq(worktreeChanges.id, changeLandings.changeId))
+            .innerJoin(worktrees, eq(worktrees.id, worktreeChanges.worktreeId))
+            .innerJoin(projectRepositories, eq(projectRepositories.id, worktrees.repositoryId))
+            .where(
+              and(
+                inArray(worktrees.setId, scopedSets),
+                isNotNull(changeLandings.pullRequestNumber),
+              ),
+            )
             .orderBy(asc(changeLandings.changeId), desc(changeLandings.createdAt))
-            .as("latest_pull_requests");
+            .pipe(Effect.orDie);
+          const pullRequestsOf = Map.groupBy(
+            pullRequests.toSorted((a, b) => a.position - b.position),
+            (row) => row.setId,
+          );
 
           const rows = yield* db
             .select({
@@ -389,12 +400,7 @@ export class WorktreeChangesRepo extends Context.Service<
               openComments: commentCounts.open,
               totalComments: commentCounts.total,
               pendingSessionId: sessionsWithPendingFollowUps.sessionId,
-              pullRequestNumber: latestPullRequests.number,
-              pullRequestUrl: latestPullRequests.url,
-              pullRequestState: latestPullRequests.state,
-              pullRequestTitle: latestPullRequests.title,
-              pullRequestObservedAt: latestPullRequests.observedAt,
-              pullRequestTrigger: latestPullRequests.trigger,
+              setId: agentSessions.worktreeSetId,
             })
             .from(agentSessions)
             .leftJoin(worktreeChanges, eq(worktreeChanges.worktreeId, agentSessions.worktreeId))
@@ -404,12 +410,13 @@ export class WorktreeChangesRepo extends Context.Service<
               sessionsWithPendingFollowUps,
               eq(sessionsWithPendingFollowUps.sessionId, agentSessions.id),
             )
-            .leftJoin(latestPullRequests, eq(latestPullRequests.changeId, worktreeChanges.id))
             .where(sessionsIn)
             .pipe(Effect.orDie);
 
-          return rows.map(
-            (row): SessionAnnotationRow => ({
+          return rows.map((row): SessionAnnotationRow => {
+            const recorded = pullRequestsOf.get(row.setId) ?? [];
+            const own = recorded.find((each) => each.changeId === row.changeId);
+            return {
               sessionId: row.sessionId,
               changeId: row.changeId,
               openComments: row.openComments ?? 0,
@@ -417,21 +424,36 @@ export class WorktreeChangesRepo extends Context.Service<
               pendingFollowUp: row.pendingSessionId !== null,
               fileCount: row.fileCount,
               pullRequest:
-                row.pullRequestNumber === null ||
-                row.pullRequestUrl === null ||
-                row.pullRequestState === null ||
-                row.pullRequestObservedAt === null
+                own === undefined ||
+                own.number === null ||
+                own.url === null ||
+                own.state === null ||
+                own.observedAt === null
                   ? null
                   : {
-                      number: row.pullRequestNumber,
-                      url: row.pullRequestUrl,
-                      state: row.pullRequestState,
-                      title: row.pullRequestTitle,
-                      observedAt: row.pullRequestObservedAt,
-                      adopted: row.pullRequestTrigger === "adopted",
+                      number: own.number,
+                      url: own.url,
+                      state: own.state,
+                      title: own.title,
+                      observedAt: own.observedAt,
+                      ...(own.conflict ? { conflict: true } : {}),
+                      adopted: own.trigger === "adopted",
                     },
-            }),
-          );
+              pullRequests: recorded.flatMap((each) =>
+                each.number === null || each.url === null || each.state === null
+                  ? []
+                  : [
+                      {
+                        repository: each.rooted ? each.name : null,
+                        number: each.number,
+                        url: each.url,
+                        state: each.state,
+                        ...(each.conflict ? { conflict: true } : {}),
+                      },
+                    ],
+              ),
+            };
+          });
         });
 
         const annotationsForProjects = (projectIds: ReadonlyArray<ProjectId>) =>
