@@ -1,8 +1,9 @@
+import { INFERENCE_LOGIN_NAMES, type InferenceLogin } from "@mend/domain";
 import { WorktreeGitRefused, type WorktreeCommitRequest } from "@mend/domain/workbench";
-import { InferenceProvider, type InferenceError } from "@mend/inference";
+import { type InferenceError, type InferenceProvider, NAMING_MODELS } from "@mend/inference";
 import { asSealantUser, SealantPlatformError } from "@mend/sealant";
 import type { WorktreeCommitContext } from "@mend/sessions";
-import { Config, Effect, Option, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 
 const Answer = Schema.Struct({ subject: Schema.String, body: Schema.String });
 
@@ -17,7 +18,7 @@ const decodeProviderDiagnostic = Schema.decodeUnknownOption(
 // retry policy uses the SDK's typed failure code or HTTP status, never provider text.
 const failureDetail = (error: InferenceError) => {
   const text = (platformFailure(error)?.message ?? error.message).replace(
-    /^Codex inference failed:\s*/,
+    /^(?:Codex|Antigravity) inference failed:\s*/,
     "",
   );
   const native = decodeProviderDiagnostic(text);
@@ -28,13 +29,13 @@ const failureDetail = (error: InferenceError) => {
 };
 
 const generationRefused = (
-  provider: "claude" | "codex",
+  provider: InferenceLogin,
   model: string | undefined,
   error: InferenceError,
   selected?: { readonly model: string; readonly error: InferenceError },
 ) => {
   const platform = platformFailure(error);
-  const name = provider === "codex" ? "Codex" : "Claude";
+  const name = INFERENCE_LOGIN_NAMES[provider];
   const recovery =
     platform?.status === 401 ||
     platform?.status === 403 ||
@@ -91,14 +92,7 @@ export const generateWorktreeCommitMessage = (
               return yield* generationRefused(subscription, selectedModel, error);
             // Same mechanical models and configuration as session naming. sealant's older native
             // inference CLI may reject a model the workspace's newer agent supports.
-            const ordinaryModel = yield* Config.String(
-              subscription === "codex"
-                ? "MEND_INFERENCE_NAMING_MODEL_CODEX"
-                : "MEND_INFERENCE_NAMING_MODEL_CLAUDE",
-            ).pipe(
-              Config.orElse(() =>
-                Config.succeed(subscription === "codex" ? "gpt-5.6-luna" : "claude-haiku-4-5"),
-              ),
+            const ordinaryModel = yield* NAMING_MODELS[subscription].pipe(
               Effect.mapError(
                 () =>
                   new WorktreeGitRefused({

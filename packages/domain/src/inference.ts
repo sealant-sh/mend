@@ -32,6 +32,20 @@ export const InferenceContext = Schema.Literals([
 ]);
 export type InferenceContext = typeof InferenceContext.Type;
 
+/**
+ * The connected logins inference can run on. Only Claude takes Mend's own tools: Codex and
+ * Antigravity answer in one turn, so a pass that reads with tools needs a Claude login.
+ */
+export const InferenceLogin = Schema.Literals(["claude", "codex", "antigravity"]);
+export type InferenceLogin = typeof InferenceLogin.Type;
+
+/** Each login by the name a person reads. */
+export const INFERENCE_LOGIN_NAMES: Readonly<Record<InferenceLogin, string>> = {
+  claude: "Claude",
+  codex: "Codex",
+  antigravity: "Antigravity",
+};
+
 /** The closed first-party tool set from docs/archive/PRODUCT.md. Enforced by omission. */
 export const InferenceToolName = Schema.Literals([
   "read_recording",

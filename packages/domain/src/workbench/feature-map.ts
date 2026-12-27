@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 
+import type { InferenceLogin } from "../inference.ts";
 import { ProofRunLog, ProofVideoChapter } from "./proof-artifact.ts";
 
 export const FEATURE_MAP_SAVE_TOOL = "feature_map_save";
@@ -20,6 +21,18 @@ const timestamp = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
  */
 export const FEATURE_MAP_HARNESSES = ["codex", "claude", "antigravity"] as const;
 export const FeatureMapHarness = Schema.Literals(FEATURE_MAP_HARNESSES);
+
+/**
+ * The login a feature update runs on: the first ready one, in the feature map's order. Antigravity
+ * only where the platform runs inference on it (`SealantIdentity.inferenceAntigravity`).
+ */
+export const featureUpdateLogin = (
+  ready: (login: InferenceLogin) => boolean,
+  inferenceAntigravity: boolean,
+): InferenceLogin | null =>
+  FEATURE_MAP_HARNESSES.find(
+    (login) => (login !== "antigravity" || inferenceAntigravity) && ready(login),
+  ) ?? null;
 export type FeatureMapHarness = typeof FeatureMapHarness.Type;
 const FileRef = Schema.Struct({
   id,

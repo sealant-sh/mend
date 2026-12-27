@@ -112,8 +112,9 @@ for it.
 
 ### Whose account pays
 
-A pass runs on the connected Claude or Codex subscription of the person who asked for it, never
-another member's and never the operator's. A pass review prep queues when a session ends runs on
+A pass runs on the connected Claude account of the person who asked for it, never another member's
+and never the operator's. Codex and Antigravity logins cannot run one: a pass reads the change with
+Mend's own tools, which only Claude takes. A pass review prep queues when a session ends runs on
 that session's owner's; the tour a landing asks for runs on the lander's. If you ask while the same
 pass is already queued or running for the change, your request joins it and spends nothing. Without
 a connected account of your own, the pass fails and says so. Mend ships no model keys. See

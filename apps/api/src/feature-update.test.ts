@@ -1,3 +1,4 @@
+import type { FeatureUpdateRequest } from "@mend/api-contracts";
 import { InferenceError, InferenceProvider } from "@mend/inference";
 import { SealantPrincipal } from "@mend/sealant";
 import { Effect, Schema, SchemaRepresentation } from "effect";
@@ -7,10 +8,14 @@ import { readFeatureUpdate } from "./feature-update.ts";
 
 const update = { text: "The last check is stale.", sources: [1] };
 const reply = { text: "The worktree changed after the check.", sources: [2] };
-const ask = (respond: InferenceProvider["Service"]["respond"], question: string | null = "Why?") =>
+const ask = (
+  respond: InferenceProvider["Service"]["respond"],
+  question: string | null = "Why?",
+  provider: FeatureUpdateRequest["provider"] = "codex",
+) =>
   Effect.runPromise(
     readFeatureUpdate("alice", "Wake", {
-      provider: "codex",
+      provider,
       feature: crypto.randomUUID(),
       revision: 1,
       records: ["Wake", "New checkpoint after check"],
@@ -43,20 +48,27 @@ it("requires a cited reply on follow-ups and never accepts a made-up destination
   ).toBeNull();
 });
 
-it("rules out a blank summary alongside a cited Codex reply before generation", async () => {
-  await ask((req) => {
-    if (!req.outputSchema) throw new Error("Missing structured response format");
-    const accepts = Schema.is(
-      SchemaRepresentation.fromJsonSchemaDocument(
-        { dialect: "draft-2020-12", schema: req.outputSchema, definitions: {} },
-        { patterns: "apply" },
-      ),
+it.each(["codex", "antigravity"] as const)(
+  "rules out a blank summary alongside a cited %s reply before generation",
+  async (provider) => {
+    await ask(
+      (req) => {
+        if (!req.outputSchema) throw new Error("Missing structured response format");
+        const accepts = Schema.is(
+          SchemaRepresentation.fromJsonSchemaDocument(
+            { dialect: "draft-2020-12", schema: req.outputSchema, definitions: {} },
+            { patterns: "apply" },
+          ),
+        );
+        expect(accepts({ update, reply })).toBe(true);
+        expect(accepts({ update: { text: "", sources: [] }, reply })).toBe(false);
+        expect(accepts({ update: { ...update, text: " " }, reply })).toBe(false);
+        expect(accepts({ update, reply: { ...reply, sources: [] } })).toBe(false);
+        expect(accepts({ update, reply: { ...reply, sources: [3] } })).toBe(false);
+        return Effect.succeed({ update, reply });
+      },
+      "Why?",
+      provider,
     );
-    expect(accepts({ update, reply })).toBe(true);
-    expect(accepts({ update: { text: "", sources: [] }, reply })).toBe(false);
-    expect(accepts({ update: { ...update, text: " " }, reply })).toBe(false);
-    expect(accepts({ update, reply: { ...reply, sources: [] } })).toBe(false);
-    expect(accepts({ update, reply: { ...reply, sources: [3] } })).toBe(false);
-    return Effect.succeed({ update, reply });
-  });
-});
+  },
+);

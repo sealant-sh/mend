@@ -1,4 +1,5 @@
 import { InferenceCallsRepo } from "@mend/db";
+import type { InferenceLogin } from "@mend/domain";
 import { SealantControlPlane } from "@mend/sealant";
 import type { InferenceResponse, InferenceToolResult } from "@sealant/sdk";
 import { Config, Effect, Layer, Option } from "effect";
@@ -18,7 +19,7 @@ const MAX_TOOL_ROUNDS = 12;
  * agent SDKs; the closed tool set executes HERE, and every exchange and tool
  * call lands in `inference_calls`. Mend ships no model keys.
  *
- * MEND_INFERENCE_CLAUDE_ACCOUNT / MEND_INFERENCE_CODEX_ACCOUNT name a specific
+ * MEND_INFERENCE_CLAUDE_ACCOUNT / _CODEX_ACCOUNT / _ANTIGRAVITY_ACCOUNT name a specific
  * connected account per provider; unset means the caller's default account.
  */
 export const sealantProviderLayer: Layer.Layer<
@@ -32,10 +33,19 @@ export const sealantProviderLayer: Layer.Layer<
     const audit = yield* InferenceCallsRepo;
     const claudeAccount = yield* Config.option(Config.String("MEND_INFERENCE_CLAUDE_ACCOUNT"));
     const codexAccount = yield* Config.option(Config.String("MEND_INFERENCE_CODEX_ACCOUNT"));
-    const credentialsFor = (provider: "claude" | "codex") =>
-      provider === "codex"
-        ? { codex: Option.getOrElse(codexAccount, () => true as const) }
-        : { claude: Option.getOrElse(claudeAccount, () => true as const) };
+    const antigravityAccount = yield* Config.option(
+      Config.String("MEND_INFERENCE_ANTIGRAVITY_ACCOUNT"),
+    );
+    const credentialsFor = (login: InferenceLogin) => {
+      switch (login) {
+        case "claude":
+          return { claude: Option.getOrElse(claudeAccount, () => true as const) };
+        case "codex":
+          return { codex: Option.getOrElse(codexAccount, () => true as const) };
+        case "antigravity":
+          return { antigravity: Option.getOrElse(antigravityAccount, () => true as const) };
+      }
+    };
 
     const respond = Effect.fn("InferenceProvider.respond")(function* (request: InferenceRequest) {
       const toolsByName = new Map<string, InferenceTool>(

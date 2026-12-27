@@ -1,7 +1,9 @@
 import type { FeatureUpdateAnswer, FeatureUpdateRequest } from "@mend/api-contracts";
+import { INFERENCE_LOGIN_NAMES } from "@mend/domain";
 import {
   checkContextIssue,
   type FeatureMapSnapshot,
+  featureUpdateLogin,
   type MapFeature,
 } from "@mend/domain/workbench";
 import { Button } from "@mend/ui/components/ui/button";
@@ -210,15 +212,18 @@ export function FeatureUpdate(props: Props) {
       const identity = await client.fetchQuery(
         trpc.platform.sealantIdentity.queryOptions(undefined, { retry: false }),
       );
-      const provider =
-        agentLogin(identity.accounts, "codex") === "ready"
-          ? "codex"
-          : agentLogin(identity.accounts, "claude") === "ready"
-            ? "claude"
-            : null;
+      const provider = featureUpdateLogin(
+        (login) => agentLogin(identity.accounts, login) === "ready",
+        identity.inferenceAntigravity,
+      );
       if (!provider) {
         change({
-          failure: { question, reason: "Connect Codex or Claude to ask about this feature." },
+          failure: {
+            question,
+            reason: identity.inferenceAntigravity
+              ? "Connect Codex, Claude or Antigravity to ask about this feature."
+              : "Connect Codex or Claude to ask about this feature.",
+          },
         });
         return;
       }
@@ -269,10 +274,11 @@ export function FeatureUpdate(props: Props) {
         return;
       }
       const at = Date.now();
+      const agent = INFERENCE_LOGIN_NAMES[provider];
       function message(part: FeatureUpdateAnswer["update"]): Message {
         return {
           at,
-          agent: provider === "codex" ? "Codex" : "Claude",
+          agent,
           text: part.text,
           citations: [...new Set(part.sources)].flatMap((n) => {
             const item = records[n - 1];

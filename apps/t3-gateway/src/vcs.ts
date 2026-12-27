@@ -44,6 +44,7 @@ import {
 import { MEND_RESPONSE_DEADLINE, type MendBranch } from "./mend-client.ts";
 import type { MendChangeLandings } from "./mend-workbench.ts";
 import { refusalOf } from "./rpc-scopes.ts";
+import { isHarnessOwnModel } from "./server-config.ts";
 import type { BearerSession } from "./state.ts";
 
 /**
@@ -529,9 +530,13 @@ export const makeVcsHandlers = (input: {
                 ? ("codex" as const)
                 : selected.instanceId === "claudeAgent"
                   ? ("claude" as const)
-                  : null;
+                  : selected.instanceId === "antigravity"
+                    ? ("antigravity" as const)
+                    : null;
             if (provider === null)
-              return yield* fail("Choose a Claude or Codex model to write the commit message.");
+              return yield* fail(
+                "Choose a Claude, Codex or Antigravity model to write the commit message.",
+              );
             // SDK InferenceRespondOptions accepts the model, but no effort or service-tier options.
             // Use the selected model, including T3's default low-effort selection. PLATFORM-FEEDBACK.md.
             const style = project?.sourceControlWritingStyle ?? settings.sourceControlWritingStyle;
@@ -545,7 +550,7 @@ export const makeVcsHandlers = (input: {
                     : "Follow the repository's commit conventions.";
             return {
               provider,
-              ...(selected.model.startsWith("mend:") ? {} : { model: selected.model }),
+              ...(isHarnessOwnModel(provider, selected.model) ? {} : { model: selected.model }),
               instructions,
             };
           }).pipe(Effect.mapError((error) => fail(error.message)));

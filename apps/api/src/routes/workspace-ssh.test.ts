@@ -155,6 +155,7 @@ const featuresOf = (ends: boolean): SealantFeatures => ({
   connectedAccountApiKeys: false,
   connectedAccountEndpoints: false,
   inferenceAllowedLogin: false,
+  inferenceAntigravity: false,
 });
 
 describe("workspace SSH keys", () => {

@@ -101,6 +101,11 @@ export interface PlatformCall {
    * routes, as the SDK's facade asks (one answer kept five minutes), and nothing is sent otherwise.
    */
   readonly requireProcessUserRoutes: (user: string) => Effect.Effect<void, SealantPlatformError>;
+  /**
+   * Inference on an Antigravity login is asked only of a control plane that reports it: an older one
+   * drops the selection unread. Nothing is sent otherwise.
+   */
+  readonly requireInferenceAntigravity: Effect.Effect<void, SealantPlatformError>;
   /** One read of the workspace, as one of Mend's readings of it. */
   readonly reading: <A>(
     read: (details: PlatformWorkspaceDetails) => A,
@@ -149,13 +154,37 @@ export const makePlatformCall = (
       ),
     );
 
+  const requireInferenceAntigravity = features().pipe(
+    Effect.map((answer) => answer.inferenceAntigravity),
+    Effect.orElseSucceed(() => false),
+    Effect.flatMap((supported) =>
+      supported
+        ? Effect.void
+        : Effect.fail(
+            platformFailure(
+              "inference-antigravity-unsupported",
+              "This control plane cannot run inference on an Antigravity account (it does not report the feature, or could not be asked); nothing was sent.",
+            ),
+          ),
+    ),
+  );
+
   /** One read of the workspace, as one of Mend's readings of it. */
   const reading =
     <A>(read: (details: PlatformWorkspaceDetails) => A) =>
     (workspaceId: string) =>
       details(workspaceId).pipe(Effect.map(read));
 
-  return { env, sdk, ownerOf, asOwner, details, requireProcessUserRoutes, reading };
+  return {
+    env,
+    sdk,
+    ownerOf,
+    asOwner,
+    details,
+    requireProcessUserRoutes,
+    requireInferenceAntigravity,
+    reading,
+  };
 };
 
 export const platformFailure = (code: string, message: string) =>

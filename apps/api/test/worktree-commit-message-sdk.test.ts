@@ -37,12 +37,26 @@ const withCore = async (
     layer: Layer.Layer<InferenceProvider, Config.ConfigError>,
     requests: unknown[],
   ) => Promise<void>,
+  features: Readonly<Record<string, boolean>> = { processUser: false },
 ) => {
   const requests: unknown[] = [];
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
+      if (req.method === "GET" && req.url === "/") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            name: "sealant-api",
+            version: "0.41.0",
+            docsPath: "/docs",
+            openApiPath: "/openapi.json",
+            features,
+          }),
+        );
+        return;
+      }
       if (req.method !== "POST" || req.url !== "/v1/inference/respond") {
         res.writeHead(404).end();
         return;
@@ -202,6 +216,59 @@ it("does not retry a real connected-account refusal with another model", async (
       );
       expect(requests).toHaveLength(1);
       expect(refusal.message).toContain("Reconnect your Codex login.");
+      expect(refusal.message).toContain("Nothing was committed.");
+    },
+  );
+});
+
+const askAntigravity = Effect.gen(function* () {
+  return yield* generateWorktreeCommitMessage(
+    yield* InferenceProvider,
+    "alice",
+    { provider: "antigravity", model: "gemini-retired" },
+    preview,
+  );
+});
+
+it("writes on the caller's Antigravity login, and moves off a model it no longer offers", async () => {
+  await withCore(
+    (attempt) =>
+      attempt === 1
+        ? {
+            status: 500,
+            body: {
+              _tag: "InferenceInternalServerError",
+              message: "Antigravity inference failed: invalid model selection",
+            },
+          }
+        : {
+            status: 200,
+            body: {
+              sessionId: "inference-2",
+              turn: { type: "text", text: '{"subject":"Add greeting","body":""}' },
+            },
+          },
+    async (layer, requests) => {
+      const message = await Effect.runPromise(askAntigravity.pipe(Effect.provide(layer)));
+      expect(message).toBe("Add greeting");
+      expect(requests).toMatchObject([
+        { model: "gemini-retired", credentials: { antigravity: "default" } },
+        { model: "gemini-4-hydrogen-low", credentials: { antigravity: "default" } },
+      ]);
+    },
+    { processUser: false, inferenceAntigravity: true },
+  );
+});
+
+it("sends nothing to a control plane that would drop the Antigravity selection unread", async () => {
+  await withCore(
+    () => ({ status: 200, body: {} }),
+    async (layer, requests) => {
+      const refusal = await Effect.runPromise(
+        askAntigravity.pipe(Effect.flip, Effect.provide(layer)),
+      );
+      expect(requests).toEqual([]);
+      expect(refusal.message).toContain("cannot run inference on an Antigravity account");
       expect(refusal.message).toContain("Nothing was committed.");
     },
   );
