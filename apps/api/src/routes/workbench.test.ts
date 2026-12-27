@@ -17,6 +17,7 @@ import {
   OrganizationSettingsRepo,
   OrganizationMembersRepo,
   ProjectNotFoundError,
+  type ProjectRepositories,
   ProjectsRepo,
   ProjectSettingsRepo,
   ResourcesRepo,
@@ -36,6 +37,7 @@ import {
   SessionExecutorsRepo,
   SessionEmbedsRepo,
 } from "@mend/db";
+import { ProjectRepositoriesTest } from "@mend/db/testing";
 import {
   defaultWorkspaceImage,
   newOrganizationSettings,
@@ -220,7 +222,12 @@ interface TestWorld {
   readonly liveServices?: ReadonlyMap<SessionId, number>;
 }
 
-const projectsLayer = (world: TestWorld): Layer.Layer<ProjectsRepo | ProjectSettingsRepo> =>
+const projectsLayer = (
+  world: TestWorld,
+): Layer.Layer<ProjectsRepo | ProjectSettingsRepo | ProjectRepositories> =>
+  ProjectRepositoriesTest.pipe(Layer.provideMerge(projectRowsLayer(world)));
+
+const projectRowsLayer = (world: TestWorld): Layer.Layer<ProjectsRepo | ProjectSettingsRepo> =>
   Layer.mergeAll(
     Layer.mock(ProjectsRepo, {
       byId: (id) => {

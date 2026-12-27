@@ -1,4 +1,4 @@
-import { ProjectsRepo } from "@mend/db";
+import { ProjectRepositories } from "@mend/db";
 import { StoreRepositories } from "@mend/store";
 import { Cause, Effect } from "effect";
 
@@ -14,12 +14,12 @@ export const removeAdoptedCloneUnlessRecorded =
   (storePath: string) =>
   <A, E, R>(
     record: Effect.Effect<A, E, R>,
-  ): Effect.Effect<A, E, R | ProjectsRepo | StoreRepositories> =>
+  ): Effect.Effect<A, E, R | ProjectRepositories | StoreRepositories> =>
     Effect.gen(function* () {
-      const projects = yield* ProjectsRepo;
+      const projectRepositories = yield* ProjectRepositories;
       const storeRepositories = yield* StoreRepositories;
       const removeUnclaimed = Effect.gen(function* () {
-        if (yield* projects.storeClaimed(storePath)) return;
+        if (yield* projectRepositories.storeClaimed(storePath)) return;
         const removed = yield* storeRepositories.removeProjectStore(storePath);
         if (removed.leftover !== null)
           yield* Effect.logWarning("adopt: the clone of a failed adoption was not removed").pipe(

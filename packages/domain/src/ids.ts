@@ -36,6 +36,10 @@ export type BriefCommentId = typeof BriefCommentId.Type;
 export const ProjectId = Schema.String.pipe(Schema.brand("ProjectId"));
 export type ProjectId = typeof ProjectId.Type;
 
+/** A repository of a project (docs/adr/0032). The first repository's id is its project's id. */
+export const ProjectRepositoryId = Schema.String.pipe(Schema.brand("ProjectRepositoryId"));
+export type ProjectRepositoryId = typeof ProjectRepositoryId.Type;
+
 export const SessionId = Schema.String.pipe(Schema.brand("SessionId"));
 export type SessionId = typeof SessionId.Type;
 
@@ -65,6 +69,10 @@ export type ClientMessageId = typeof ClientMessageId.Type;
 
 export const WorktreeId = Schema.String.pipe(Schema.brand("WorktreeId"));
 export type WorktreeId = typeof WorktreeId.Type;
+
+/** The product's worktree: one name over a checkout of each of its project's repositories. */
+export const WorktreeSetId = Schema.String.pipe(Schema.brand("WorktreeSetId"));
+export type WorktreeSetId = typeof WorktreeSetId.Type;
 
 export const PreviewId = Schema.String.pipe(Schema.brand("PreviewId"));
 export type PreviewId = typeof PreviewId.Type;

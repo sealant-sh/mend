@@ -18,6 +18,7 @@ import { HarnessLayoutsRepo } from "../src/repos/harness-layouts/harness-layouts
 import { HarnessLayoutReposLayer } from "../src/repos/harness-layouts/index.ts";
 import { HotWorkspacesRepo } from "../src/repos/hot-workspaces.ts";
 import { ProjectLinksRepo } from "../src/repos/project-links.ts";
+import { ProjectRepositories } from "../src/repos/project-repositories.ts";
 import { ProjectServiceRecipesRepo } from "../src/repos/project-service-recipes.ts";
 import { ProjectReposLayer } from "../src/repos/projects/index.ts";
 import { ProjectsRepo } from "../src/repos/projects/projects.ts";
@@ -43,6 +44,7 @@ const pool = PgClient.layer({
 const repos = Layer.mergeAll(
   AuditEventsRepo.layer,
   ProjectReposLayer,
+  ProjectRepositories.layer,
   RemovalFencesRepo.layer,
   CaptureStoreReposLayer,
   ProjectServiceRecipesRepo.layer,
@@ -62,6 +64,7 @@ const run = <A, E>(
     E,
     | AuditEventsRepo
     | ProjectsRepo
+    | ProjectRepositories
     | RemovalFencesRepo
     | CaptureChainsRepo
     | CaptureRetentionRepo
@@ -183,7 +186,9 @@ describe.skipIf(postgres.skip)("project retention on a populated database (0167)
         expect((yield* projects.removedById(ProjectId.make("legacy")))?.state).toBe(
           "recovery-required",
         );
-        expect(yield* projects.storeClaimed("/store/legacy/repo.git")).toBe(true);
+        expect(yield* (yield* ProjectRepositories).storeClaimed("/store/legacy/repo.git")).toBe(
+          true,
+        );
         expect(yield* fences.restore(ProjectId.make("legacy"), "anna")).toBe("legacy");
         expect((yield* takePurgeAs(ProjectId.make("legacy"), "anna"))._tag).toBe("finish");
       }),
@@ -201,7 +206,7 @@ describe.skipIf(postgres.skip)("project retention on a populated database (0167)
         yield* keep(id);
         expect(yield* projects.byName(org, "retained")).toBeNull();
         expect(Exit.isFailure(yield* Effect.exit(projects.byId(id)))).toBe(true);
-        expect(yield* projects.storeClaimed(before.storePath)).toBe(true);
+        expect(yield* (yield* ProjectRepositories).storeClaimed(before.storePath)).toBe(true);
         const start = yield* Effect.exit(
           sql`INSERT INTO worktrees (id, project_id, name, directory, branch, base_sha) VALUES ('refused', ${id}, 'refused', 'refused', 'refused', 'abc')`,
         );
@@ -563,6 +568,8 @@ describe.skipIf(postgres.skip)("project retention on a populated database (0167)
         const fencedElsewhere = new Set([
           "agent_sessions",
           "worktrees",
+          // Made, marked and deleted with its worktrees.
+          "worktree_sets",
           "hot_workspaces",
           "session_repositories",
           "project_links",
@@ -679,8 +686,8 @@ describe.skipIf(postgres.skip)("project retention on a populated database (0167)
           yield* sql.withTransaction(
             Effect.gen(function* () {
               yield* sql`ALTER TABLE agent_sessions DISABLE TRIGGER USER`;
-              yield* sql`INSERT INTO agent_sessions (id, project_id, worktree_id, harness, worktree, branch, base_sha, owner_user_id, status)
-              SELECT 's-long-' || n, ${id}, 'w-long', 'claude', 'work', 'work', 'abc', 'anna', 'stopped'
+              yield* sql`INSERT INTO agent_sessions (id, project_id, worktree_id, worktree_set_id, harness, worktree, branch, base_sha, owner_user_id, status)
+              SELECT 's-long-' || n, ${id}, 'w-long', 'w-long', 'claude', 'work', 'work', 'abc', 'anna', 'stopped'
               FROM generate_series(1, 65536) n`;
               yield* sql`ALTER TABLE agent_sessions ENABLE TRIGGER USER`;
             }),

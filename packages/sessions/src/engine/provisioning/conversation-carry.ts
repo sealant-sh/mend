@@ -10,7 +10,7 @@ import {
   type ProjectServiceRecipesRepo,
   type SessionChannelTokensRepo,
   type HotWorkspacesRepo,
-  type ProjectsRepo,
+  ProjectRepositories,
   type UserAgentLoginsRepo,
   type SessionHistoryRepo,
   type HarnessLayoutsRepo,
@@ -169,6 +169,7 @@ export class ConversationCarries extends Context.Service<
     | AgentMemoryRepo
     | SessionListsRepo
     | SessionProcessesRepo
+    | ProjectRepositories
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
 
@@ -177,6 +178,7 @@ export class ConversationCarries extends Context.Service<
     const clock = yield* Clock.Clock;
     const sealantProcesses = yield* SealantProcesses;
     const sessions = yield* SessionListsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const agentMemory = yield* AgentMemoryRepo;
     const processes = yield* SessionProcessesRepo;
     const { capture } = yield* SessionPrincipals;
@@ -269,6 +271,7 @@ export class ConversationCarries extends Context.Service<
           other.harness === "codex" &&
           (capture === null || other.worktreeId !== session.worktreeId),
       );
+      const repository = yield* projectRepositories.ofProject(project);
       const revisions: Array<CodexRevision> = [];
       const facts = new Map<string, RolloutFacts>();
       // A conversation an agent holds right now is still going: never carried in full.
@@ -283,7 +286,7 @@ export class ConversationCarries extends Context.Service<
           if (row.providerSessionId !== null) live.add(row.providerSessionId);
           continue;
         }
-        const stateDir = processStatePathOf(project.storePath, row.sessionId, row.id);
+        const stateDir = processStatePathOf(repository.storePath, row.sessionId, row.id);
         const manifest = yield* readHarnessStateManifest(stateDir, row.sessionId).pipe(
           Effect.option,
         );
@@ -312,7 +315,7 @@ export class ConversationCarries extends Context.Service<
       let outcomes: ReadonlyArray<{ readonly outcome: string; readonly id: string }>;
       if (capture === null) {
         outcomes = yield* materializeCarriedConversations(
-          harnessHomePathOf(project.storePath, session.id),
+          harnessHomePathOf(repository.storePath, session.id),
           files,
         );
       } else if (as !== undefined) {
@@ -564,6 +567,7 @@ export class ConversationCarries extends Context.Service<
     | AgentMemoryRepo
     | SessionListsRepo
     | SessionProcessesRepo
+    | ProjectRepositories
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationCarries,
@@ -603,8 +607,8 @@ export class ConversationCarries extends Context.Service<
     | SessionExecutorEvidenceRepo
     | SessionExecutorsRepo
     | SessionProcessesRepo
-    | ProjectsRepo
     | SessionProcessObservationsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -9,6 +9,7 @@ import {
   type AgentMemoryRepo,
   type SessionProcessesRepo,
   type WorktreesRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type HotWorkspacesRepo,
   type SessionProcessObservationsRepo,
@@ -529,6 +530,7 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

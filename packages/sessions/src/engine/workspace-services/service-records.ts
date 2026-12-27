@@ -22,6 +22,7 @@ import {
   type McpServersRepo,
   type DopplerRepo,
   type ScreensRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type WorktreesRepo,
   type RemovalFencesRepo,
@@ -669,6 +670,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
     | ProjectsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

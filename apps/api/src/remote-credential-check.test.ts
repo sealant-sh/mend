@@ -3,7 +3,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { ProjectsRepo, ReferencesRepo } from "@mend/db";
+import { ProjectRepositories, ProjectsRepo, ReferencesRepo } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing";
 import { OrganizationId, ProjectId, ReferenceId } from "@mend/domain";
 import { Reference } from "@mend/domain/workbench";
 import { Effect, Layer } from "effect";
@@ -57,16 +58,20 @@ describe("checkRemoteCredentials", () => {
       fs.readFileSync(path.join(gitDir, "config"), "utf8"),
     );
     const now = new Date(0);
+    const listed = [
+      projectAt("leaky", leaky),
+      projectAt("clean", clean),
+      projectAt("included", included),
+      // A project whose store is gone is passed over, not an error.
+      projectAt("gone", path.join(root, "gone.git")),
+    ];
     const layer = Layer.mergeAll(
       Layer.mock(ProjectsRepo, {
-        listAll: () =>
-          Effect.succeed([
-            projectAt("leaky", leaky),
-            projectAt("clean", clean),
-            projectAt("included", included),
-            // A project whose store is gone is passed over, not an error.
-            projectAt("gone", path.join(root, "gone.git")),
-          ]),
+        listAll: () => Effect.succeed(listed),
+      }),
+      Layer.mock(ProjectRepositories, {
+        firstOfEach: () =>
+          Effect.succeed(new Map(listed.map((project) => [project.id, repositoryOf(project)]))),
       }),
       Layer.mock(ReferencesRepo, {
         listAll: () =>

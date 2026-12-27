@@ -20,6 +20,7 @@ import {
   type ServicesRepo,
   type ServiceObservationsRepo,
   type PreviewsRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type CheckpointsRepo,
   type ProjectServiceRecipesRepo,
@@ -594,6 +595,7 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | SessionProcessesRepo
     | ProjectsRepo
     | SessionRecoveryReadsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

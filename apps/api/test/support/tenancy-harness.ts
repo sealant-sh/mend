@@ -15,6 +15,7 @@ import {
   SessionCaptureObservationsRepo,
   SessionExecutorEvidenceRepo,
   SessionExecutorsRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import {
   ConversationAdmissionsRepo,
@@ -53,6 +54,7 @@ import {
   WorktreeNotFoundError,
   WorktreesRepo,
 } from "@mend/db";
+import { ProjectRepositoriesTest } from "@mend/db/testing";
 import { defaultWorkspaceImage } from "@mend/domain";
 import {
   AgentRequestId,
@@ -350,6 +352,7 @@ export interface TenancyWorld {
     | OrganizationInvitationsRepo
     | InstanceRolesRepo
     | ProjectsRepo
+    | ProjectRepositories
     | ProjectSettingsRepo
     | SessionsRepo
     | SessionListsRepo
@@ -901,7 +904,7 @@ export const createTenancyWorld = async (
     fileCount: 2,
     pullRequest: null,
   });
-  const accessLayers = Layer.mergeAll(
+  const records = Layer.mergeAll(
     recording(OrganizationsRepo, "organizations", {}, calls),
     recording(OrganizationInvitationsRepo, "organizations", {}, calls),
     recording(
@@ -972,8 +975,6 @@ export const createTenancyWorld = async (
           Effect.sync(() =>
             [...retainedProjects.values()].filter(({ project }) => project.organizationId === id),
           ),
-        storeClaimed: (storePath) =>
-          Effect.sync(() => [...projects.values()].some((p) => p.storePath === storePath)),
         setName: (id, name) =>
           Effect.gen(function* () {
             const previous = projects.get(id);
@@ -1515,6 +1516,16 @@ export const createTenancyWorld = async (
       calls,
     ),
   );
+
+  const repositories = Layer.effect(
+    ProjectRepositories,
+    Effect.map(ProjectRepositories, (read) => ({
+      ...read,
+      storeClaimed: (storePath: string) =>
+        Effect.sync(() => [...projects.values()].some((p) => p.storePath === storePath)),
+    })),
+  ).pipe(Layer.provide(ProjectRepositoriesTest));
+  const accessLayers = repositories.pipe(Layer.provideMerge(records));
 
   return {
     retainedProjects,

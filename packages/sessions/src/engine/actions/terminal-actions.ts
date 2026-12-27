@@ -5,6 +5,7 @@ import {
   type SessionNotFoundError,
   type ScreenDisplaysFullError,
   type ProjectNotFoundError,
+  ProjectRepositories,
   type ProjectsRepo,
   type WorktreesRepo,
   type SessionRunsRepo,
@@ -408,6 +409,7 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

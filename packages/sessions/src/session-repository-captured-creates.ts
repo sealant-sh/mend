@@ -14,7 +14,7 @@ export const makeCapturedCreates = (
   ctx: CapturedRepositoryContext,
   prior: ReturnType<typeof makeCapturedPacks> & ReturnType<typeof makeCapturedCheckpoints>,
 ) => {
-  const { storeWorktrees, projects, worktrees, refs } = ctx;
+  const { storeWorktrees, projectRepositories, worktrees, refs } = ctx;
   const { prepared, putPack } = prior;
   const createWorktree: SessionRepository["Service"]["createWorktree"] = (
     projectId,
@@ -23,7 +23,7 @@ export const makeCapturedCreates = (
     remoteEnv,
   ) =>
     Effect.gen(function* () {
-      const project = yield* projects.byId(projectId);
+      const repository = yield* projectRepositories.firstOf(projectId);
       // The branch is the worktree's ref, moved only by Mend (`store_refs`), and inserted only:
       // a name already taken is refused the way the co-located adapter refuses an existing
       // branch.
@@ -40,7 +40,7 @@ export const makeCapturedCreates = (
       if (start.kind === "fork") {
         if (start.boundary.repositorySeed === null)
           return yield* gitFailure(
-            project.storePath,
+            repository.storePath,
             "fork",
             "The selected boundary has no retained captured Git objects.",
           );
@@ -48,7 +48,7 @@ export const makeCapturedCreates = (
         if (existing === null) yield* claimBranchAt(start.boundary.gitHead);
         else if (existing.sha !== start.boundary.gitHead)
           return yield* gitFailure(
-            project.storePath,
+            repository.storePath,
             "fork",
             "The reserved child branch changed. Recovery is required.",
           );
@@ -63,7 +63,7 @@ export const makeCapturedCreates = (
       if (start.kind === "handoff") {
         const { admitted, ownerUserId } = start;
         const delta = yield* putPack(
-          project.storePath,
+          repository.storePath,
           captureKeys(identity.id, 0).pack(sha256Hex(admitted.deltaPack.pack)),
           admitted.deltaPack.pack,
           admitted.deltaPack.idx,
@@ -93,12 +93,12 @@ export const makeCapturedCreates = (
         };
       }
       if (start.kind === "local") {
-        const name = `refs/heads/${project.defaultBranch}`;
+        const name = `refs/heads/${repository.defaultBranch}`;
         const existing = yield* refs.get(projectId, name);
         const resolved =
           existing ??
           (yield* Effect.gen(function* () {
-            const base = yield* storeWorktrees.resolveBase(project.storePath, name, null);
+            const base = yield* storeWorktrees.resolveBase(repository.storePath, name, null);
             return yield* refs
               .set(projectId, name, base.baseSha, null)
               .pipe(Effect.catchTag("StoreRefConflictError", () => refs.get(projectId, name)));
@@ -107,9 +107,9 @@ export const makeCapturedCreates = (
           return yield* Effect.die(new Error("Local branch disappeared after creation"));
         return {
           name: identity.directory,
-          branch: project.defaultBranch,
+          branch: repository.defaultBranch,
           baseSha: resolved.sha,
-          baseRef: project.defaultBranch,
+          baseRef: repository.defaultBranch,
           handoff: null,
         };
       }
@@ -127,7 +127,7 @@ export const makeCapturedCreates = (
               : yield* prepared(projectId, source.id, undefined, true).pipe(
                   Effect.mapError(() =>
                     gitFailure(
-                      project.storePath,
+                      repository.storePath,
                       "worktree add",
                       "Mend could not read the selected branch's newest saved Git objects. Refresh and try again.",
                     ),
@@ -136,7 +136,7 @@ export const makeCapturedCreates = (
           const savedHead = saved?.manifest.sections.git.refs[branchRef];
           if (saved !== null && savedHead === undefined)
             return yield* gitFailure(
-              project.storePath,
+              repository.storePath,
               "worktree add",
               "The selected branch is absent from its worktree's newest saved capture. Refresh and try again.",
             );
@@ -148,7 +148,7 @@ export const makeCapturedCreates = (
             selectedRefs[branchRef] ?? selectedRefs[`refs/remotes/${refName}`] ?? refName;
           const present = yield* git(
             ["cat-file", "-e", `${selectedHead}^{commit}`],
-            project.storePath,
+            repository.storePath,
           ).pipe(Effect.result);
           if (present._tag === "Failure") {
             const retainedSource = existingWorktrees.find(
@@ -161,7 +161,7 @@ export const makeCapturedCreates = (
                 : yield* prepared(projectId, retainedSource.id, undefined, true).pipe(
                     Effect.mapError(() =>
                       gitFailure(
-                        project.storePath,
+                        repository.storePath,
                         "worktree add",
                         "Mend could not read the selected branch's saved Git objects. Refresh and try again.",
                       ),
@@ -179,7 +179,7 @@ export const makeCapturedCreates = (
                   ready.cache.path,
                   selectedHead,
                 ],
-                project.storePath,
+                repository.storePath,
               );
             }
           }
@@ -189,13 +189,13 @@ export const makeCapturedCreates = (
         const targetBranch = start.targetBranch;
         if (start.base !== null)
           return yield* gitFailure(
-            project.storePath,
+            repository.storePath,
             "worktree add",
             "Choose either base or targetBranch, not both.",
           );
         const { selectedRefs, existingWorktrees } = yield* prepareBranch(targetBranch.refName);
         const target = yield* resolveWorktreeBranchTarget(
-          project.storePath,
+          repository.storePath,
           start.targetBranch,
           selectedRefs,
         );
@@ -226,7 +226,7 @@ export const makeCapturedCreates = (
       const selectedBase = start.base;
       const saved = selectedBase === null ? null : yield* prepareBranch(selectedBase);
       const resolved = yield* storeWorktrees.resolveBase(
-        project.storePath,
+        repository.storePath,
         saved?.savedHead ?? selectedBase,
         remoteEnv,
       );

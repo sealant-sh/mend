@@ -34,6 +34,7 @@ import {
   type McpServersRepo,
   type DopplerRepo,
   type ScreensRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type WorktreesRepo,
   type ImportedConversationsRepo,
@@ -538,6 +539,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

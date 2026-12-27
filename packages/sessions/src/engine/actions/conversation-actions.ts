@@ -3,6 +3,7 @@ import type {
   AgentRequestNotFoundError,
   AgentRequestAlreadyResolvedError,
   ProjectNotFoundError,
+  ProjectRepositories,
   ProjectsRepo,
   WorktreesRepo,
   SessionRunsRepo,
@@ -408,6 +409,7 @@ export class ConversationActions extends Context.Service<
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

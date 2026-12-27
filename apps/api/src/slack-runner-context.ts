@@ -11,6 +11,7 @@ import {
   SlackLinksRepo,
   SlackThreadsRepo,
   WorktreesRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import { ThreadProjectReader } from "@mend/inference";
 import { SlackReports } from "@mend/jobs";
@@ -41,6 +42,7 @@ export interface SlackRunnerContext {
   readonly cipher: SecretCipher["Service"];
   readonly slack: SlackApi["Service"];
   readonly access: ProjectAccess["Service"];
+  readonly projectRepositories: ProjectRepositories["Service"];
   readonly start: SessionStart["Service"];
   readonly sealant: SealantClients["Service"];
   readonly reader: ThreadProjectReader["Service"];

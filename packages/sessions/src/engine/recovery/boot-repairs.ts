@@ -51,6 +51,7 @@ import type {
   ConversationRequestsRepo,
   ConversationTerminalTurnsRepo,
   ConversationTurnsRepo,
+  ProjectsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -59,7 +60,6 @@ import {
   SessionListsRepo,
   SessionLifecycleRepo,
   SessionProcessesRepo,
-  ProjectsRepo,
   type OrganizationsRepo,
   ConversationSteersRepo,
   ConversationDispatchRepo,
@@ -70,6 +70,7 @@ import {
   WorktreesRepo,
   ScreensRepo,
   type EventPublisher,
+  ProjectRepositories,
 } from "@mend/db";
 import type { SessionNotFoundError } from "@mend/db";
 import { type SessionProcess } from "@mend/domain/workbench";
@@ -168,7 +169,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionRecoveryReadsRepo
     | ConversationDispatchRepo
     | ConversationSteersRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealantProcesses = yield* SealantProcesses;
@@ -180,7 +181,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     const sessionLifecycle = yield* SessionLifecycleRepo;
     const processes = yield* SessionProcessesRepo;
     const recoveryReads = yield* SessionRecoveryReadsRepo;
-    const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const { capture, owned } = yield* SessionPrincipals;
     const { closeProcessPty, notStopped } = yield* ProcessExits;
     const { queuedLaunch } = yield* LaunchGating;
@@ -430,10 +431,10 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
           yield* sessionLifecycle.setHasTranscript(session.id, true);
           continue;
         }
-        const project = yield* projects
-          .byId(session.projectId)
+        const repository = yield* projectRepositories
+          .firstOf(session.projectId)
           .pipe(Effect.catchTag("ProjectNotFoundError", () => Effect.succeed(null)));
-        if (project === null) continue;
+        if (repository === null) continue;
         const classification = yield* harnessStateFor(session).pipe(
           Effect.map((): "captured" => "captured"),
           Effect.catchTag("HarnessStateNotFoundError", () => Effect.succeed<"absent">("absent")),
@@ -455,7 +456,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
           continue;
         }
         const live = yield* hasLiveConversation(
-          harnessHomePathOf(project.storePath, session.id),
+          harnessHomePathOf(repository.storePath, session.id),
           session.harness,
         );
         yield* sessionLifecycle.setHasTranscript(session.id, live);
@@ -484,7 +485,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionRecoveryReadsRepo
     | ConversationDispatchRepo
     | ConversationSteersRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -585,10 +586,11 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | ComputePlacement
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

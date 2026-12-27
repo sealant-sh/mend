@@ -7,7 +7,7 @@ import * as Context from "effect/Context";
 
 import { MendDB } from "../../client.ts";
 import { notifyEvent } from "../../events.ts";
-import { agentSessions } from "../../schema/workbench.ts";
+import { agentSessions, worktrees } from "../../schema/workbench.ts";
 import { type NewSession, SessionNotFoundError } from "../agent-sessions.ts";
 import { checkHistoryFence } from "../history-fence.ts";
 import { endGrantsOf } from "../session-shared-control.ts";
@@ -58,7 +58,11 @@ export class SessionsRepo extends Context.Service<SessionsRepo, SessionsRepoShap
       const create = Effect.fnUntraced(function* (session: NewSession) {
         const [row] = yield* db
           .insert(agentSessions)
-          .values({ ...session, recordHistoryComplete: true })
+          .values({
+            ...session,
+            worktreeSetId: sql`(SELECT ${worktrees.setId} FROM ${worktrees} WHERE ${worktrees.id} = ${session.worktreeId})`,
+            recordHistoryComplete: true,
+          })
           .returning()
           .pipe(Effect.orDie);
         if (row === undefined)

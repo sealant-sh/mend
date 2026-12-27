@@ -1,4 +1,8 @@
-import type { SessionControlEventsRepo, SessionRecoveryReadsRepo } from "@mend/db";
+import type {
+  SessionControlEventsRepo,
+  SessionRecoveryReadsRepo,
+  ProjectRepositories,
+} from "@mend/db";
 import type { ProjectId, OrganizationId, SealantWorkspaceId } from "@mend/domain";
 import { Context, Effect, Layer } from "effect";
 
@@ -215,6 +219,7 @@ export class MaintenanceActions extends Context.Service<
     | ProtocolTurns
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

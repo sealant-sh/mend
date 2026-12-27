@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 
-import { ProjectPublicationUnconfirmed, ProjectsRepo } from "@mend/db";
+import { ProjectPublicationUnconfirmed, ProjectRepositories, ProjectsRepo } from "@mend/db";
 import { ProjectId } from "@mend/domain";
 import { GitAuthor, Project, ResolvedGitAuthor } from "@mend/domain/workbench";
 import { StoreConfig, UNSETTLED_REPOSITORY_MARKER, StoreServicesLayer } from "@mend/store";
@@ -357,7 +357,7 @@ describe("repositories no project row claimed", () => {
             Effect.provide(
               Layer.merge(
                 store,
-                Layer.mock(ProjectsRepo, {
+                Layer.mock(ProjectRepositories, {
                   storeClaimed: (storePath) =>
                     Effect.succeed(
                       [...f.api.world.projects.values()].some(

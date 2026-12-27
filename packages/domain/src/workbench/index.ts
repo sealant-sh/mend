@@ -5,8 +5,10 @@
  * ```
  * machine      1 ── 1..n organizations the tenant (docs/adr/0003)
  * organization 1 ── 0..n members       one organization per account
- * organization 1 ── 0..n projects      a repository adopted into the central store
- * project      1 ── 0..n worktrees     a durable named place in the store; explicit removal only
+ * organization 1 ── 0..n projects      one or more repositories adopted into the central store
+ * project      1 ── 1..n repositories  each a Git repository of its own (docs/adr/0032)
+ * project      1 ── 0..n worktree sets what people call a worktree: one name, one checkout each
+ * set          1 ── 1..n worktrees     a checkout of one repository; explicit removal only
  * worktree     1 ── 0..n sessions      one agent conversation each; several may be live at once
  * worktree     1 ── 1    change        worktree vs base — the reviewable object
  * worktree     1 ── 0..n checkpoints   hidden git ref + exact record pointer; two = a slice
@@ -81,6 +83,7 @@ export * from "./project.ts";
 export * from "./project-cluster-binding.ts";
 export * from "./project-creation.ts";
 export * from "./project-environment.ts";
+export * from "./project-repository.ts";
 export * from "./project-secret.ts";
 export * from "./protocol-idle.ts";
 export * from "./terminal-idle.ts";
@@ -122,6 +125,7 @@ export * from "./shared-workspace.ts";
 export * from "./steering.ts";
 export * from "./tour.ts";
 export * from "./workspace-repo.ts";
+export * from "./worktree-set.ts";
 export * from "./worktree.ts";
 export * from "./worktree-git.ts";
 export * from "./removal.ts";

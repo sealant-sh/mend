@@ -15,6 +15,7 @@ import {
   type SessionExecutorEvidenceRepo,
   type SessionExecutorsRepo,
   type SessionListsRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -177,6 +178,7 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
     | PiProfilesRepo
     | SessionPrincipals
     | ExecutorPickups
+    | ProjectRepositories
   > = Effect.gen(function* () {
     const { withPersonalPiMcp } = yield* PersonalMcpDelivery;
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
@@ -186,6 +188,7 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
     const clock = yield* Clock.Clock;
     const sealantProcesses = yield* SealantProcesses;
     const skillsRepo = yield* SkillsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const piProfiles = yield* PiProfilesRepo;
     const { capture } = yield* SessionPrincipals;
     const { execAsPerson } = yield* ExecutorPickups;
@@ -304,8 +307,9 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
       const plan =
         profile === null ? profile : yield* withPersonalPiMcp(profile, mcpOf, project.id);
       if (capture === null) {
+        const repository = yield* projectRepositories.ofProject(project);
         const outcomes = yield* materializePiProfile(
-          harnessHomePathOf(project.storePath, session.id),
+          harnessHomePathOf(repository.storePath, session.id),
           plan,
         ).pipe(Effect.mapError((error) => piProfileNotDelivered(error.message)));
         yield* logPiProfileVacated(session.id, outcomes);
@@ -358,6 +362,7 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
     | PiProfilesRepo
     | SessionPrincipals
     | ExecutorPickups
+    | ProjectRepositories
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SkillsDelivery,
@@ -385,6 +390,7 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
     | SessionExecutorEvidenceRepo
     | SessionExecutorsRepo
     | SessionListsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

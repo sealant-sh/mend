@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { CaptureChainsRepo, ProjectsRepo, WorktreesRepo } from "@mend/db";
+import { CaptureChainsRepo, WorktreesRepo, ProjectRepositories } from "@mend/db";
 import { ProjectId, WorktreeId } from "@mend/domain";
 import {
   FORMAT_DIR_PACKS,
@@ -35,7 +35,7 @@ const changedFilesOver = async (manifest: "missing" | "malformed") => {
   const layer = WorktreeReads.layerCaptured.pipe(
     Layer.provide(
       Layer.mergeAll(
-        Layer.mock(ProjectsRepo, {}),
+        Layer.mock(ProjectRepositories, {}),
         Layer.mock(WorktreesRepo, {}),
         // No default-branch read here: the project's store is never asked.
         Layer.mock(StoreRepositories, {}),

@@ -8,7 +8,6 @@ import {
   SessionLaunchRecordsRepo,
   ConversationTurnsRepo,
   ConversationTerminalTurnsRepo,
-  ProjectsRepo,
   SessionHistoryRepo,
   SessionRollbacksRepo,
   WorktreesRepo,
@@ -37,6 +36,7 @@ import {
   type SessionExecutorEvidenceRepo,
   type SessionExecutorsRepo,
   type SessionCaptureDrainsRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import { type SessionId, type SealantRunId } from "@mend/domain";
 import type { SpeedMode } from "@mend/domain/workbench";
@@ -158,7 +158,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | SessionsRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
@@ -170,7 +170,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
-    const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const worktreesRepo = yield* WorktreesRepo;
     const history = yield* SessionHistoryRepo;
     const sessionRollbacks = yield* SessionRollbacksRepo;
@@ -266,8 +266,8 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
               ),
           });
         }
-        const project = yield* projects.byId(session.projectId);
-        const root = harnessHomePathOf(project.storePath, session.id);
+        const repository = yield* projectRepositories.firstOf(session.projectId);
+        const root = harnessHomePathOf(repository.storePath, session.id);
         const entries = yield* Effect.tryPromise({
           try: () => fs.readdir(root, { recursive: true, withFileTypes: true }),
           catch: () =>
@@ -457,9 +457,9 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
       const providerSessionId =
         refreshed?.providerSessionId ?? sourceAgent.providerSessionId ?? session.providerSessionId;
       if (providerSessionId === null) return;
-      const project = yield* projects.byId(session.projectId);
+      const repository = yield* projectRepositories.firstOf(session.projectId);
       const transcriptPath = path.join(
-        processStatePathOf(project.storePath, session.id, sourceAgent.id),
+        processStatePathOf(repository.storePath, session.id, sourceAgent.id),
         "transcript.native",
       );
       const native = yield* Effect.promise(() =>
@@ -506,7 +506,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | SessionsRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -555,7 +555,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | SessionCaptureDrainsRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
   > = memoizedLayer(() =>

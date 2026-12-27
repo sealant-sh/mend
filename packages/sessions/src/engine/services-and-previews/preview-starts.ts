@@ -24,6 +24,7 @@ import {
   type McpServersRepo,
   type DopplerRepo,
   type ScreensRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type WorktreesRepo,
   type RemovalFencesRepo,
@@ -705,6 +706,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

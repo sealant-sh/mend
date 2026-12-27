@@ -4,6 +4,7 @@ import {
   whileAdmittedOrRefused,
   ChangeToursRepo,
   type LandingResult,
+  ProjectRepositories,
   ProjectsRepo,
   SessionGitOpsRepo,
   SessionProcessesRepo,
@@ -14,7 +15,7 @@ import {
   WorktreesRepo,
 } from "@mend/db";
 import type { ChangeId, ChangeLandingId, SessionId, Sha, WorktreeId } from "@mend/domain";
-import type { WorktreeGitRefused } from "@mend/domain/workbench";
+import type { WorktreeGitRefused, ProjectRepository } from "@mend/domain/workbench";
 import {
   agentPushedBranches,
   type ChangeLanding,
@@ -79,9 +80,10 @@ export class LandingStepError extends Schema.TaggedError<LandingStepError>()("La
   message: Schema.String,
 }) {}
 
-/** Where a change lives: its project and worktree. */
+/** Where a change lives: its project, the repository it lands to, and its worktree. */
 export interface LandingPlace {
   readonly project: Project;
+  readonly repository: ProjectRepository;
   readonly worktree: Worktree;
 }
 
@@ -480,11 +482,13 @@ const makeLanding: Effect.Effect<
   | SessionListsRepo
   | SessionsRepo
   | ProjectsRepo
+  | ProjectRepositories
 > = Effect.gen(function* () {
   const sessions = yield* SessionsRepo;
   const sessionLists = yield* SessionListsRepo;
   const admissions = yield* RemovalFencesRepo;
   const projects = yield* ProjectsRepo;
+  const projectRepositories = yield* ProjectRepositories;
   const worktrees = yield* WorktreesRepo;
   const changes = yield* WorktreeChangesRepo;
   const landings = yield* ChangeLandingsRepo;
@@ -499,8 +503,9 @@ const makeLanding: Effect.Effect<
     Effect.gen(function* () {
       const session = yield* sessions.byId(sessionId);
       const project = yield* projects.byId(session.projectId);
+      const repository = yield* projectRepositories.ofProject(project);
       const worktree = yield* worktrees.byId(session.worktreeId);
-      return { session, project, worktree } satisfies LandingScope;
+      return { session, project, repository, worktree } satisfies LandingScope;
     }).pipe(
       Effect.tapError((error) =>
         Effect.logWarning("landing: the session's records could not be read").pipe(
@@ -550,7 +555,7 @@ const makeLanding: Effect.Effect<
 
   const land = Effect.fn("Landing.land")(function* (input: LandInput) {
     const scope = yield* scopeOf(input.sessionId);
-    const { session, project, worktree } = scope;
+    const { session, project, repository, worktree } = scope;
     // The change's owner, not the calling session's: a teammate who started a session in
     // this worktree, or steers one under shared control, never lands it.
     const owner = worktree.changeOwnerUserId;
@@ -571,7 +576,7 @@ const makeLanding: Effect.Effect<
     // L: what the change's last landing pushed. A landing that pushed nothing (an adoption
     // included) leaves no commit to build on.
     const lastPush = history.find((landing) => landing.pushedSha !== null);
-    const base = pullRequestBase(worktree.baseRef, project.defaultBranch);
+    const base = pullRequestBase(worktree.baseRef, repository.defaultBranch);
     // The branch: the owner's, the last ordinary landing's (never a one-off's), the agent's own
     // push, the change's pull request's head on origin, else the worktree's.
     const remoteBranch = nextLandingBranch({
@@ -582,11 +587,11 @@ const makeLanding: Effect.Effect<
         yield* sessionLists.listForWorktree(worktree.id),
       ),
       worktreeBranch: worktree.branch,
-      protectedBranches: [project.defaultBranch, base],
+      protectedBranches: [repository.defaultBranch, base],
     });
-    if (remoteBranch === project.defaultBranch || remoteBranch === base) {
+    if (remoteBranch === repository.defaultBranch || remoteBranch === base) {
       const which =
-        remoteBranch === project.defaultBranch
+        remoteBranch === repository.defaultBranch
           ? "the project's default branch"
           : "the pull request's base";
       return yield* notStarted(
@@ -658,8 +663,8 @@ const makeLanding: Effect.Effect<
     // retitle it, goes on, and so does one to a branch a one-off push to another left behind.
     const latest = history.find((landing) => landing.remoteBranch === remoteBranch);
     const wantsPullRequest =
-      input.pullRequest && pullRequestAvailability(project.originUrl).available;
-    const mediaAvailability = pullRequestAvailability(project.originUrl);
+      input.pullRequest && pullRequestAvailability(repository.originUrl).available;
+    const mediaAvailability = pullRequestAvailability(repository.originUrl);
     const mediaItems =
       wantsPullRequest && mediaAvailability.available
         ? yield* pullRequests
@@ -746,7 +751,7 @@ const makeLanding: Effect.Effect<
 
     // 4. The pull request, when asked for and origin is on GitHub.
     if (!input.pullRequest) return yield* pushedOnly({ _tag: "off" });
-    const availability = pullRequestAvailability(project.originUrl);
+    const availability = pullRequestAvailability(repository.originUrl);
     if (!availability.available) {
       return yield* pushedOnly({
         _tag: "unavailable",
@@ -929,6 +934,7 @@ export class Landing extends Context.Service<Landing, LandingShape>()("@mend/lan
     | SessionListsRepo
     | SessionsRepo
     | ProjectsRepo
+    | ProjectRepositories
   > = Layer.effect(Landing, makeLanding);
 }
 
@@ -942,12 +948,12 @@ const makeLandingPullRequests: Effect.Effect<
   | PullRequests
   | SessionListsRepo
   | SessionsRepo
-  | ProjectsRepo
+  | ProjectRepositories
   | SessionProcessesRepo
 > = Effect.gen(function* () {
   const sessions = yield* SessionsRepo;
   const sessionLists = yield* SessionListsRepo;
-  const projects = yield* ProjectsRepo;
+  const projectRepositories = yield* ProjectRepositories;
   const worktrees = yield* WorktreesRepo;
   const changes = yield* WorktreeChangesRepo;
   const landings = yield* ChangeLandingsRepo;
@@ -963,10 +969,10 @@ const makeLandingPullRequests: Effect.Effect<
       return yield* notStarted("not-found", `no landing ${landingId}`);
     }
     if (landing.pullRequest === null) return landing;
-    const project = yield* projects
-      .byId(landing.projectId)
+    const repository = yield* projectRepositories
+      .firstOf(landing.projectId)
       .pipe(Effect.mapError(() => notStarted("not-found", `no project ${landing.projectId}`)));
-    const availability = pullRequestAvailability(project.originUrl);
+    const availability = pullRequestAvailability(repository.originUrl);
     if (!availability.available) {
       return yield* new PullRequestStepError({ message: availability.reason });
     }
@@ -997,15 +1003,15 @@ const makeLandingPullRequests: Effect.Effect<
       .byId(input.changeId)
       .pipe(Effect.mapError(() => notStarted("not-found", `no change ${input.changeId}`)));
     const place = yield* Effect.all({
-      project: projects.byId(change.projectId),
+      repository: projectRepositories.firstOf(change.projectId),
       worktree: worktrees.byId(change.worktreeId),
     }).pipe(
       Effect.mapError((error) =>
         notStarted("not-found", `pull request not looked for · ${error._tag}`),
       ),
     );
-    const { project, worktree } = place;
-    const availability = pullRequestAvailability(project.originUrl);
+    const { repository, worktree } = place;
+    const availability = pullRequestAvailability(repository.originUrl);
     if (!availability.available) return skipped(availability.reason);
     const members = yield* sessionLists.listForWorktree(worktree.id);
     const owner = worktree.changeOwnerUserId;
@@ -1043,9 +1049,9 @@ const makeLandingPullRequests: Effect.Effect<
     if (session === null && input.background) {
       return skipped("no live workspace of the owner's to ask gh in");
     }
-    const base = pullRequestBase(worktree.baseRef, project.defaultBranch);
+    const base = pullRequestBase(worktree.baseRef, repository.defaultBranch);
     const branches = [...new Set([worktree.branch, ...agentBranches])].filter(
-      (branch) => branch !== project.defaultBranch && branch !== base,
+      (branch) => branch !== repository.defaultBranch && branch !== base,
     );
     const found = yield* pullRequests.find({
       target: {
@@ -1078,7 +1084,7 @@ const makeLandingPullRequests: Effect.Effect<
     const landing = yield* landings.record({
       changeId: change.id,
       sessionId: session?.id ?? change.sessionId,
-      projectId: project.id,
+      projectId: change.projectId,
       checkpoint: null,
       commitSha: null,
       remoteBranch: found.headRefName === "" ? worktree.branch : found.headRefName,
@@ -1112,7 +1118,7 @@ export class LandingPullRequests extends Context.Service<
     | PullRequests
     | SessionListsRepo
     | SessionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Layer.effect(LandingPullRequests, makeLandingPullRequests);
 }

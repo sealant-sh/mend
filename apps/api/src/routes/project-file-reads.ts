@@ -1,4 +1,5 @@
 import { ProjectContents, WorktreeFile, WorktreeMatch, StoreFailure } from "@mend/api-contracts";
+import { ProjectRepositories } from "@mend/db";
 import type { ProjectId } from "@mend/domain";
 import { WorktreeReads } from "@mend/sessions";
 import { isWorktreeRelativePath, StoreReads, StoreRepositories } from "@mend/store";
@@ -66,19 +67,20 @@ export const projectContents = (id: ProjectId, query: ContentsQuery) =>
       });
     const storeRepositories = yield* StoreRepositories;
     const storeReads = yield* StoreReads;
+    const repository = yield* (yield* ProjectRepositories).ofProject(project);
     const branches = yield* storeRepositories
-      .listBranches(project.storePath)
+      .listBranches(repository.storePath)
       .pipe(
         Effect.mapError(
           () => new StoreFailure({ message: "The default branch could not be read." }),
         ),
       );
-    const branch = branches.find((row) => row.name === project.defaultBranch);
+    const branch = branches.find((row) => row.name === repository.defaultBranch);
     if (branch === undefined)
       return yield* new StoreFailure({ message: "The default branch is unavailable." });
     const found = yield* storeReads
       .grep(
-        project.storePath,
+        repository.storePath,
         branch.sha,
         {
           pattern,

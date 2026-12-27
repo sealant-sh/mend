@@ -11,6 +11,7 @@ import type {
   ServicesRepo,
   ServiceObservationsRepo,
   PreviewsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   WorktreeChangesRepo,
   RemovalFencesRepo,
@@ -539,6 +540,7 @@ export class WorkspaceTermination extends Context.Service<
     | SessionProcessObservationsRepo
     | ProjectsRepo
     | SessionRecoveryReadsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -116,7 +116,8 @@ export class FreshAgentStarts extends Context.Service<FreshAgentStarts, FreshAge
       setUp: FreshWorkspaceSetUp,
     ) {
       const { sessionId, admitted, hold, unrecorded, adopted } = ctx;
-      const { plan, session, project, worktree, manifest, correlationId, ownerUserId } = admitted;
+      const { plan, session, project, repository, worktree, manifest, correlationId, ownerUserId } =
+        admitted;
       const { nativeImport, protocolStart, resumeId: protocolResumeId } = admitted.plan;
       const {
         provisioned,
@@ -152,7 +153,7 @@ export class FreshAgentStarts extends Context.Service<FreshAgentStarts, FreshAge
         session.harness === "opencode" && !interactiveShell && protocolStart === null
           ? yield* opencodeLaunchSnapshot(
               session,
-              project.storePath,
+              repository.storePath,
               null,
               personExecutor && session.ownerUserId !== null
                 ? personalPlaceOf(session.ownerUserId)

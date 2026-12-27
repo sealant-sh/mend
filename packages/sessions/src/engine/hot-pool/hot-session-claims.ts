@@ -32,6 +32,7 @@ import {
   type McpServersRepo,
   type DopplerRepo,
   type ScreensRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type RemovalFencesRepo,
   type ImportedConversationsRepo,
@@ -536,6 +537,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

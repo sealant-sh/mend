@@ -1,6 +1,7 @@
 import {
   CaptureRetentionRepo,
   CaptureChainsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   SessionHistoryRepo,
   StoreRefsRepo,
@@ -38,11 +39,13 @@ export const SessionRepositoryCapturedLayer: Layer.Layer<
   | CaptureRetentionRepo
   | SessionHistoryRepo
   | ProjectsRepo
+  | ProjectRepositories
 > = Layer.effect(
   SessionRepository,
   Effect.gen(function* () {
     const storeWorktrees = yield* StoreWorktrees;
     const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const worktrees = yield* WorktreesRepo;
     const history = yield* SessionHistoryRepo;
     const blobs = yield* BlobStore;
@@ -55,6 +58,7 @@ export const SessionRepositoryCapturedLayer: Layer.Layer<
     const ctx: CapturedRepositoryContext = {
       storeWorktrees,
       projects,
+      projectRepositories,
       worktrees,
       history,
       blobs,
@@ -83,10 +87,10 @@ export const SessionRepositoryCapturedLayer: Layer.Layer<
       newBranch,
     ) =>
       Effect.gen(function* () {
-        const project = yield* projects.byId(projectId);
+        const repository = yield* projectRepositories.firstOf(projectId);
         const worktree = yield* worktrees.byName(projectId, worktreeName);
         if (worktree === null) {
-          return yield* gitFailure(project.storePath, "rename", `no worktree "${worktreeName}"`);
+          return yield* gitFailure(repository.storePath, "rename", `no worktree "${worktreeName}"`);
         }
         const current = yield* refs.get(projectId, `refs/heads/${worktree.branch}`);
         const sha = current?.sha ?? worktree.baseSha;
@@ -94,7 +98,7 @@ export const SessionRepositoryCapturedLayer: Layer.Layer<
           .set(projectId, `refs/heads/${newBranch}`, sha, null)
           .pipe(
             Effect.mapError(() =>
-              gitFailure(project.storePath, "rename", `branch "${newBranch}" already exists`),
+              gitFailure(repository.storePath, "rename", `branch "${newBranch}" already exists`),
             ),
           );
         if (current !== null) {
@@ -112,12 +116,12 @@ export const SessionRepositoryCapturedLayer: Layer.Layer<
       projectId,
       worktreeName,
     ) =>
-      projects
-        .byId(projectId)
+      projectRepositories
+        .firstOf(projectId)
         .pipe(
-          Effect.flatMap((project) =>
+          Effect.flatMap((repository) =>
             gitFailure(
-              project.storePath,
+              repository.storePath,
               "reset",
               `worktree "${worktreeName}" cannot be reset in capture mode: a new capture 0 is a new worktree, and the hot pool does not freshen captured worktrees`,
             ),

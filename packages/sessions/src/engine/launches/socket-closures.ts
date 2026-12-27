@@ -3,6 +3,7 @@ import {
   SessionProcessesRepo,
   ServicesRepo,
   SessionsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   RemovalFencesRepo,
   SessionGitOpsRepo,
@@ -188,6 +189,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | ServiceStops
     | SessionsRepo
     | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { agentHook } = yield* AgentHooks;
@@ -197,6 +199,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
     const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const removalFences = yield* RemovalFencesRepo;
     const accessPolicies = yield* AccessPolicies;
     const secretCipher = yield* SecretCipher;
@@ -397,6 +400,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
         Effect.gen(function* () {
           const session = yield* sessions.byId(sessionId);
           const project = yield* projects.byId(session.projectId);
+          const repository = yield* projectRepositories.ofProject(project);
           const parsed = parseGitRemoteCommand(command);
           if (parsed === null) {
             return yield* Effect.fail(
@@ -426,7 +430,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
             kind: parsed.kind,
             repository: parsed.repository,
             target: { host, port },
-            originUrl: project.originUrl,
+            originUrl: repository.originUrl,
             repositoryOrigins,
             bindToOrigin: bindTransportToOrigin,
           });
@@ -436,7 +440,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
             );
             return yield* Effect.fail(new HelperRequestRefused({ message: decision.message }));
           }
-          const mode = project.gitAuthMode;
+          const mode = repository.gitAuthMode;
           // The session's owner signs: their Mend key, never another user's. In a person
           // executor the process's person signs (docs/adr/0016, decision 4): the token they
           // presented is theirs, with their key or their own bridge.
@@ -566,6 +570,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | ServiceStops
     | SessionsRepo
     | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -667,6 +672,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
     | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo

@@ -13,6 +13,7 @@ import {
   OrganizationsRepo,
   OrganizationMembersRepo,
   OrganizationReposLayer,
+  ProjectRepositories,
   ProjectsRepo,
   ProjectReposLayer,
   ResourcesRepo,
@@ -136,6 +137,7 @@ const databaseLayer = (startupParameters?: Readonly<Record<string, string>>) =>
   );
 const repos = Layer.mergeAll(
   ProjectReposLayer,
+  ProjectRepositories.layer,
   OrganizationSettingsRepo.layer,
   SettingsRepo.layer,
   workspaceRuntimesReportOf(DOCKER_AND_BOAT),

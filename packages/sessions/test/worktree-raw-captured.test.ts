@@ -3,7 +3,13 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
-import { CaptureChainsRepo, CaptureSummariesRepo, ProjectsRepo, WorktreesRepo } from "@mend/db";
+import {
+  CaptureChainsRepo,
+  CaptureSummariesRepo,
+  WorktreesRepo,
+  ProjectRepositories,
+} from "@mend/db";
+import { repositoryOf } from "@mend/db/testing";
 import { Sha, type WorktreeId } from "@mend/domain";
 import { Worktree } from "@mend/domain/workbench";
 import {
@@ -719,8 +725,8 @@ describe("raw reads of co-located checkpoints", () => {
           ),
         ),
         Layer.provide(
-          Layer.mock(ProjectsRepo, {
-            byId: () => Effect.succeed(projectRow),
+          Layer.mock(ProjectRepositories, {
+            firstOf: () => Effect.succeed(repositoryOf(projectRow)),
           }),
         ),
         Layer.provide(

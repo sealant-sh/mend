@@ -18,6 +18,7 @@ import {
   ProjectHotSessionsStatus,
 } from "@mend/api-contracts";
 import {
+  ProjectRepositories,
   ProjectsRepo,
   OrganizationMembersRepo,
   UserGitAccessRepo,
@@ -122,17 +123,18 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
     .handle("checkGitAccess", ({ params }) =>
       Effect.gen(function* () {
         const project = yield* (yield* ProjectAccess).project(params.id);
+        const repository = yield* (yield* ProjectRepositories).ofProject(project);
         const caller = yield* CurrentUser;
         const remoteEnv = yield* remoteEnvFor(
-          project.gitAuthMode,
+          repository.gitAuthMode,
           caller.user.id,
-          project.originUrl,
+          repository.originUrl,
         );
         const report = yield* withSignerContext(
-          project.gitAuthMode,
+          repository.gitAuthMode,
           caller.user.id,
           `check Git access for ${project.name}`,
-          checkGitAccess(project.storePath, remoteEnv),
+          checkGitAccess(repository.storePath, remoteEnv),
         );
         return new ProjectGitCheck(report);
       }),
@@ -263,7 +265,7 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
             }).pipe(removeAdoptedCloneUnlessRecorded(adopted.storePath));
             yield* importAdoptedProjectSkills({
               projectId: created.id,
-              storePath: created.storePath,
+              storePath: adopted.storePath,
               headSha: adopted.headSha,
             }).pipe(
               Effect.catch((error) =>
@@ -632,12 +634,13 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
       Effect.gen(function* () {
         const storeReads = yield* StoreReads;
         const project = yield* (yield* ProjectAccess).project(params.id);
-        const branch = project.defaultBranch;
+        const repository = yield* (yield* ProjectRepositories).ofProject(project);
+        const branch = repository.defaultBranch;
         // The ref a launch bases on (`resolveBase`): origin's branch as last fetched, else the
         // local one. A read never fetches; an unreadable store answers "not read".
         const read = (ref: string, shown: string) =>
           storeReads
-            .listTopLevel(project.storePath, ref, FILE_LISTING_LIMIT)
+            .listTopLevel(repository.storePath, ref, FILE_LISTING_LIMIT)
             .pipe(
               Effect.map((listing) => ({ ref: shown, detected: detectInstall(listing.files) })),
             );
@@ -689,22 +692,23 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
       Effect.gen(function* () {
         const storeRepositories = yield* StoreRepositories;
         const project = yield* (yield* ProjectAccess).project(params.id);
+        const repository = yield* (yield* ProjectRepositories).ofProject(project);
         const caller = yield* CurrentUser;
         // Checked on use too: the policy may have tightened, or the name moved, since adoption.
         const remoteEnv = yield* remoteEnvFor(
-          project.gitAuthMode,
+          repository.gitAuthMode,
           caller.user.id,
-          project.originUrl,
+          repository.originUrl,
         );
         yield* withSignerContext(
-          project.gitAuthMode,
+          repository.gitAuthMode,
           caller.user.id,
           `refresh ${project.name} → origin`,
           storeRepositories
-            .refreshFromOrigin(project.storePath, remoteEnv)
+            .refreshFromOrigin(repository.storePath, remoteEnv)
             .pipe(
               Effect.mapError((error) =>
-                readableGitFailure(error, project.gitAuthMode, project.originUrl),
+                readableGitFailure(error, repository.gitAuthMode, repository.originUrl),
               ),
             ),
         );
@@ -834,6 +838,7 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
         const storeReads = yield* StoreReads;
         const reads = yield* WorktreeReads;
         const project = yield* (yield* ProjectAccess).project(params.id);
+        const repository = yield* (yield* ProjectRepositories).ofProject(project);
         // A worktree listing comes from wherever the authority is: beside Mend (a host path
         // the desktop can open) or the chain head's tree (no path — a capture, stamped).
         const worktreeListing = (worktreeId: WorktreeId, label: string, directory: string) =>
@@ -846,7 +851,7 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
                   label,
                   rootPath:
                     listing.stamp.source === "worktree"
-                      ? worktreePathOf(project.storePath, directory)
+                      ? worktreePathOf(repository.storePath, directory)
                       : null,
                   files: listing.value.files,
                   truncated: listing.value.truncated,
@@ -874,11 +879,16 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
           return yield* worktreeListing(session.worktreeId, session.worktree, session.worktree);
         }
         const listing = yield* storeReads
-          .listTreeFiles(project.storePath, project.defaultBranch, FILE_LISTING_LIMIT, query.after)
+          .listTreeFiles(
+            repository.storePath,
+            repository.defaultBranch,
+            FILE_LISTING_LIMIT,
+            query.after,
+          )
           .pipe(Effect.mapError(fileListingFailure));
         return new ProjectFileListing({
           source: "branch",
-          label: project.defaultBranch,
+          label: repository.defaultBranch,
           rootPath: null,
           files: listing.files,
           truncated: listing.truncated,
@@ -889,8 +899,9 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
       Effect.gen(function* () {
         const cli = yield* Gh;
         const project = yield* (yield* ProjectAccess).project(params.id);
-        if (project.originUrl === null) return noPullRequests("none", "no-origin");
-        const repo = parseGithubRepo(project.originUrl);
+        const repository = yield* (yield* ProjectRepositories).ofProject(project);
+        if (repository.originUrl === null) return noPullRequests("none", "no-origin");
+        const repo = parseGithubRepo(repository.originUrl);
         if (repo === null) return noPullRequests("not-github", "not-github");
         // This read asks the host's gh only, so a caller's own GitHub login doesn't open it.
         const authority = yield* (yield* GithubIdentity).forCaller();

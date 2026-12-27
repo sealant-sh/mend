@@ -20,6 +20,7 @@ import {
   FollowUpsRepo,
   WorktreeChangesRepo,
   WorktreesRepo,
+  ProjectRepositories,
   ProjectsRepo,
   ReviewSlicesRepo,
   ReviewCommentsRepo,
@@ -226,6 +227,7 @@ const loadReviewContext = Effect.fnUntraced(function* (changeId: ChangeId, slice
   ) {
     return yield* new NotFound({ id: slice.id });
   }
+  const repository = yield* (yield* ProjectRepositories).ofProject(project);
   return {
     change,
     worktreeRow,
@@ -233,7 +235,7 @@ const loadReviewContext = Effect.fnUntraced(function* (changeId: ChangeId, slice
     slice,
     checkpointA,
     checkpointB,
-    worktree: worktreePathOf(project.storePath, worktreeRow.directory),
+    worktree: worktreePathOf(repository.storePath, worktreeRow.directory),
   };
 });
 

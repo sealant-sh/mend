@@ -8,6 +8,10 @@ import { describe, expect, it } from "vitest";
 /** One entry per query (`queryKey`): a new query, or an edit to one, is judged again. */
 const exceptions = new Map([
   [
+    "packages/db/src/project-repositories-migration.ts:unknown:b7dc301d",
+    "Migration 0259 gives every project, removed ones included, its first repository.",
+  ],
+  [
     "packages/db/src/workspace-image-own-migration.ts:unknown:6f668d07",
     "Migration 0230 gives every project, removed ones included, its own copy of the image it followed.",
   ],
@@ -58,10 +62,6 @@ const exceptions = new Map([
   [
     "packages/db/src/repos/projects/projects.ts:removedForOrganization:2fb7923f",
     "Removed metadata is an explicit recovery read.",
-  ],
-  [
-    "packages/db/src/repos/projects/projects.ts:storeClaimed:a538c2ed",
-    "Every state reserves its store directory.",
   ],
   [
     "packages/db/src/repos/projects/projects.ts:confirm:6e3f79ca",

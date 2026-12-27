@@ -5,6 +5,7 @@ import {
   SessionExecutorsRepo,
   SessionLaunchRecordsRepo,
   SessionRunsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   SessionHistoryRepo,
   SharedConversationsRepo,
@@ -250,7 +251,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
         const { protocolStart, protocolAuthor } = plan;
         const {
           session,
-          project,
+          repository,
           launchedWithLoginOf,
           interactiveShell,
           personStart,
@@ -272,7 +273,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
         } = started;
         if (opencodeAtLaunch !== null) {
           yield* writeOpencodeLaunchSnapshot(
-            processStatePathOf(project.storePath, sessionId, agentProcess.id),
+            processStatePathOf(repository.storePath, sessionId, agentProcess.id),
             opencodeAtLaunch,
           ).pipe(
             Effect.catch((error) =>
@@ -547,6 +548,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

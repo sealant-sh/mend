@@ -46,6 +46,7 @@ import type {
   SessionCaptureObservationsRepo,
   SessionExecutorEvidenceRepo,
   SessionRecoveryReadsRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import {
   type ExecutorAccess,
@@ -539,6 +540,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -74,8 +74,6 @@ export interface ProjectsRepoShape {
   readonly removedForOrganization: (
     id: OrganizationId,
   ) => Effect.Effect<ReadonlyArray<RetainedProject>>;
-  /** Whether any row, in any state, claims the store directory. */
-  readonly storeClaimed: (storePath: string) => Effect.Effect<boolean>;
   readonly byScratchOwner: (userId: string) => Effect.Effect<Project | null>;
   readonly publishInitialized: (
     project: InitializedProject,
@@ -128,15 +126,6 @@ export class ProjectsRepo extends Context.Service<ProjectsRepo, ProjectsRepoShap
           .orderBy(asc(projects.removedAt), asc(projects.id))
           .pipe(Effect.orDie);
         return rows.flatMap((row) => retained(row) ?? []);
-      });
-      const storeClaimed = Effect.fnUntraced(function* (storePath: string) {
-        const rows = yield* db
-          .select({ id: projects.id })
-          .from(projects)
-          .where(eq(projects.storePath, storePath))
-          .limit(1)
-          .pipe(Effect.orDie);
-        return rows.length > 0;
       });
       /** A clone can take minutes. Recheck the creator under the same lock as publication. */
       const holdMembership = Effect.fnUntraced(function* (
@@ -423,7 +412,6 @@ export class ProjectsRepo extends Context.Service<ProjectsRepo, ProjectsRepoShap
         forMember,
         removedById,
         removedForOrganization,
-        storeClaimed,
         byScratchOwner,
         publishInitialized,
         setName,

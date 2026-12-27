@@ -4,6 +4,7 @@ import {
   whileAdmittedOrRefused,
   SessionsRepo,
   SessionListsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   WorktreesRepo,
   SessionRunsRepo,
@@ -235,7 +236,7 @@ export class WorktreeGitActions extends Context.Service<
     | SessionListsRepo
     | SessionsRepo
     | ConversationTurnsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealantProcesses = yield* SealantProcesses;
@@ -244,7 +245,7 @@ export class WorktreeGitActions extends Context.Service<
     const sessionLists = yield* SessionListsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
-    const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const worktreesRepo = yield* WorktreesRepo;
     const removalFences = yield* RemovalFencesRepo;
     const checkpoints = yield* CheckpointsRepo;
@@ -270,9 +271,9 @@ export class WorktreeGitActions extends Context.Service<
     ) {
       const session = yield* sessions.byId(sessionId);
       if (capture === null) {
-        const project = yield* projects.byId(session.projectId);
+        const repository = yield* projectRepositories.firstOf(session.projectId);
         return yield* writeWorktreeFileOnHost(
-          worktreePathOf(project.storePath, session.worktree),
+          worktreePathOf(repository.storePath, session.worktree),
           relative,
           contents,
         );
@@ -648,7 +649,7 @@ export class WorktreeGitActions extends Context.Service<
     | SessionListsRepo
     | SessionsRepo
     | ConversationTurnsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -750,11 +751,12 @@ export class WorktreeGitActions extends Context.Service<
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

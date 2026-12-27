@@ -28,7 +28,7 @@ import { LandingGit, LandingStepError, type LandingPlace } from "./landing.ts";
  */
 
 const worktreeDir = (scope: LandingPlace) =>
-  worktreePathOf(scope.project.storePath, scope.worktree.directory);
+  worktreePathOf(scope.repository.storePath, scope.worktree.directory);
 
 /**
  * The agent's head as of `at`: the newest commit on the worktree's first-parent line committed
@@ -44,7 +44,7 @@ const agentHeadAsOf = (
     const head = yield* store.headSha(worktreeDir(scope));
     const asOf = yield* gitIn(
       ["rev-list", "-1", "--first-parent", `--before=@${Math.floor(at.getTime() / 1000)}`, head],
-      scope.project.storePath,
+      scope.repository.storePath,
     );
     return asOf === "" ? scope.worktree.baseSha : Sha.make(asOf);
   });
@@ -106,7 +106,7 @@ export const LandingGitColocatedLayer: Layer.Layer<
         ),
       commit: (scope, input) =>
         storeRemotes
-          .landingCommit(scope.project.storePath, {
+          .landingCommit(scope.repository.storePath, {
             agentHead: input.agentHead,
             lastLanded: input.lastLanded,
             checkpoint: input.checkpoint.sha,
@@ -126,7 +126,7 @@ export const LandingGitColocatedLayer: Layer.Layer<
           ),
       push: (scope, input) =>
         storeRemotes
-          .push(scope.project.storePath, {
+          .push(scope.repository.storePath, {
             remote: input.remote ?? "origin",
             sha: input.sha,
             remoteBranch: input.remoteBranch,
@@ -138,7 +138,11 @@ export const LandingGitColocatedLayer: Layer.Layer<
                 Effect.fail(
                   new PushRefusedError({
                     ...error,
-                    message: landingPushWords(error.message, scope.project.originUrl, input.remote),
+                    message: landingPushWords(
+                      error.message,
+                      scope.repository.originUrl,
+                      input.remote,
+                    ),
                   }),
                 ),
               GitError: (error) =>
@@ -147,8 +151,8 @@ export const LandingGitColocatedLayer: Layer.Layer<
                     step: "push",
                     message: gitWords(
                       error,
-                      scope.project.gitAuthMode,
-                      scope.project.originUrl,
+                      scope.repository.gitAuthMode,
+                      scope.repository.originUrl,
                       input.remote,
                     ),
                   }),
@@ -159,7 +163,7 @@ export const LandingGitColocatedLayer: Layer.Layer<
           ),
       changedFiles: (scope, input) =>
         storeReads
-          .diffFileFacts(scope.project.storePath, input.base, input.head)
+          .diffFileFacts(scope.repository.storePath, input.base, input.head)
           .pipe(
             Effect.mapError(
               (error) => new LandingStepError({ step: "files", message: gitWords(error, null) }),
@@ -167,7 +171,7 @@ export const LandingGitColocatedLayer: Layer.Layer<
           ),
       probe: (place, input) =>
         storeRemotes
-          .probeRemote(place.project.storePath, {
+          .probeRemote(place.repository.storePath, {
             remote: "origin",
             sha: input.sha,
             remoteBranch: input.remoteBranch,
@@ -180,17 +184,17 @@ export const LandingGitColocatedLayer: Layer.Layer<
                   step: "probe",
                   message:
                     error._tag === "GitError"
-                      ? gitWords(error, place.project.gitAuthMode, place.project.originUrl)
+                      ? gitWords(error, place.repository.gitAuthMode, place.repository.originUrl)
                       : branchWords(error),
                 }),
             ),
           ),
       holds: (scope, input) =>
-        holdsCommitOn(scope.project.storePath, input.sha, input.base).pipe(
+        holdsCommitOn(scope.repository.storePath, input.sha, input.base).pipe(
           Effect.catch(() => Effect.succeed(false)),
         ),
       bundle: (scope, input) =>
-        storeRemotes.bundle(scope.project.storePath, input).pipe(
+        storeRemotes.bundle(scope.repository.storePath, input).pipe(
           Effect.catchTags({
             GitError: (error) =>
               Effect.fail(new LandingStepError({ step: "bundle", message: gitWords(error, null) })),

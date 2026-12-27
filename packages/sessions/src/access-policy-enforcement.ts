@@ -7,6 +7,7 @@ import {
   ProjectSecretsRepo,
   type SealedProjectSecret,
   SessionListsRepo,
+  WorktreeSets,
   WorktreesRepo,
   type WorktreeNotFoundError,
 } from "@mend/db";
@@ -171,6 +172,7 @@ export class AccessPolicyEnforcement extends Context.Service<
     never,
     | SealantPlatformServices
     | WorktreesRepo
+    | WorktreeSets
     | AccessPoliciesRepo
     | ProjectSecretsRepo
     | SecretCipher
@@ -185,6 +187,7 @@ export class AccessPolicyEnforcement extends Context.Service<
       const sealantWorkspaceAccess = yield* SealantWorkspaceAccess;
       const sessions = yield* SessionListsRepo;
       const worktrees = yield* WorktreesRepo;
+      const worktreeSets = yield* WorktreeSets;
       const repo = yield* AccessPoliciesRepo;
       const secrets = yield* ProjectSecretsRepo;
       const cipher = yield* SecretCipher;
@@ -367,7 +370,8 @@ export class AccessPolicyEnforcement extends Context.Service<
                 }`,
               });
             }
-            yield* worktrees.setAccessPolicy(worktreeId, pin);
+            const set = yield* worktreeSets.ofWorktree(worktreeId);
+            if (set !== null) yield* worktreeSets.setAccessPolicy(set.id, pin);
             return { pin, workspaces };
           }),
         );

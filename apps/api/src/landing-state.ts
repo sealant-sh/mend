@@ -6,6 +6,7 @@ import {
   SessionListsRepo,
   type SessionGitOpRow,
   WorktreesRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import type { OrganizationId, WorktreeId } from "@mend/domain";
 import { capturedServices } from "@mend/domain/captured-services";
@@ -22,6 +23,7 @@ import {
   lastPushTo,
   nextLandingBranch,
   type Project,
+  type ProjectRepository,
   type Worktree,
 } from "@mend/domain/workbench";
 import { LandingGit, LandingStepError, type LandInput, pullRequestBase } from "@mend/landing";
@@ -54,20 +56,24 @@ export const changeOwnerOfWorktree = (worktreeId: WorktreeId) =>
   });
 
 /**
- * The env a push or a fetch authenticates with: the project's `gitAuthMode` for `userId`, pinned
+ * The env a push or a fetch authenticates with: the repository's `gitAuthMode` for `userId`, pinned
  * to the address the caller's source policy cleared (docs/adr/0003, "Multi mode gate"). The
  * services are read now; the policy check and the key or signer are resolved only when the
  * returned effect runs, so a landing that never reaches its push resolves nothing.
  */
-export const remoteEnvFor = (project: Project, userId: string, _step: LandingStepError["step"]) =>
+export const remoteEnvFor = (
+  repository: ProjectRepository,
+  userId: string,
+  _step: LandingStepError["step"],
+) =>
   Effect.gen(function* () {
     const policy = yield* SourcePolicy;
     const isOperator = yield* (yield* ProjectAccess).isOperator(userId);
     const environment = yield* preparedRemoteEnvironment({
       policy,
-      source: project.originUrl,
+      source: repository.originUrl,
       actor: { isOperator },
-      mode: project.gitAuthMode,
+      mode: repository.gitAuthMode,
       userId,
     });
     // Keep network preparation lazy: the adapter supplies the actual store/cache and operand.
@@ -76,7 +82,7 @@ export const remoteEnvFor = (project: Project, userId: string, _step: LandingSte
 
 /** Prepare a landing push lazily, after the change's owner has been authorized. */
 export const landingPushFor = (
-  project: Project,
+  repository: ProjectRepository,
   userId: string,
 ): Effect.Effect<
   LandInput["pushTarget"],
@@ -90,8 +96,9 @@ export const landingPushFor = (
     const isOperator = yield* (yield* ProjectAccess).isOperator(userId);
     return Effect.gen(function* () {
       const sshUrl =
-        project.originUrl !== null && gitRemoteLocation(project.originUrl)?.host === "github.com"
-          ? sshUrlOfHttpsRemote(project.originUrl)
+        repository.originUrl !== null &&
+        gitRemoteLocation(repository.originUrl)?.host === "github.com"
+          ? sshUrlOfHttpsRemote(repository.originUrl)
           : null;
       const key =
         sshUrl === null
@@ -109,9 +116,9 @@ export const landingPushFor = (
       const remote = key === null ? null : sshUrl;
       const remoteEnv = yield* preparedRemoteEnvironment({
         policy,
-        source: remote ?? project.originUrl,
+        source: remote ?? repository.originUrl,
         actor: { isOperator },
-        mode: remote === null ? project.gitAuthMode : "mend-key",
+        mode: remote === null ? repository.gitAuthMode : "mend-key",
         userId,
       }).pipe(Effect.provide(signers));
       return remote === null ? { remoteEnv } : { remote, remoteEnv };
@@ -224,14 +231,15 @@ export const observeLandings = Effect.fn("observeLandings")(function* (input: {
     .flat()
     .filter((op) => op.kind === "push" && op.exitCode === 0)
     .toSorted((left, right) => right.startedAt.getTime() - left.startedAt.getTime());
+  const repository = yield* (yield* ProjectRepositories).ofProject(project);
   const nextBranch = nextLandingBranch({
     requested: null,
     landings,
     agentBranches: agentPushedBranches(pushes.flatMap((op) => op.refUpdates ?? [])),
     worktreeBranch: worktree.branch,
     protectedBranches: [
-      project.defaultBranch,
-      pullRequestBase(worktree.baseRef, project.defaultBranch),
+      repository.defaultBranch,
+      pullRequestBase(worktree.baseRef, repository.defaultBranch),
     ],
   });
 
@@ -243,10 +251,10 @@ export const observeLandings = Effect.fn("observeLandings")(function* (input: {
   if (input.probeAs !== null && probed !== undefined && probed.pushedSha !== null) {
     const sha = probed.pushedSha;
     const git = yield* LandingGit;
-    const env = yield* remoteEnvFor(project, input.probeAs, "probe");
+    const env = yield* remoteEnvFor(repository, input.probeAs, "probe");
     const result = yield* env.pipe(
       Effect.flatMap((remoteEnv) =>
-        git.probe({ project, worktree }, { sha, remoteBranch: nextBranch, remoteEnv }),
+        git.probe({ project, repository, worktree }, { sha, remoteBranch: nextBranch, remoteEnv }),
       ),
       Effect.result,
     );
@@ -290,6 +298,7 @@ export const changeStandingOf = Effect.fnUntraced(function* (input: {
   readonly userId: string;
 }) {
   const { project, worktree } = input;
+  const repository = yield* (yield* ProjectRepositories).ofProject(project);
   const reads = yield* WorktreeReads;
   const sinceBase = (yield* reads.changedFiles(project.id, worktree.id, worktree.baseSha)).value;
   if (sinceBase.length === 0) return { _tag: "at-base" } satisfies ChangeStanding;
@@ -298,7 +307,7 @@ export const changeStandingOf = Effect.fnUntraced(function* (input: {
   const lastPush = landings.find((landing) => landing.pushedSha !== null);
   if (lastPush === undefined || lastPush.pushedSha === null) {
     return {
-      _tag: project.originUrl === null ? "no-remote" : "never-landed",
+      _tag: repository.originUrl === null ? "no-remote" : "never-landed",
       files: sinceBase,
     } satisfies ChangeStanding;
   }
@@ -320,10 +329,13 @@ export const changeStandingOf = Effect.fnUntraced(function* (input: {
     return { _tag: "on-origin", landed, via: "merged-pull-request" } satisfies ChangeStanding;
   }
   const git = yield* LandingGit;
-  const env = yield* remoteEnvFor(project, input.userId, "probe");
+  const env = yield* remoteEnvFor(repository, input.userId, "probe");
   const probed = yield* env.pipe(
     Effect.flatMap((remoteEnv) =>
-      git.probe({ project, worktree }, { sha, remoteBranch: lastPush.remoteBranch, remoteEnv }),
+      git.probe(
+        { project, repository, worktree },
+        { sha, remoteBranch: lastPush.remoteBranch, remoteEnv },
+      ),
     ),
     Effect.result,
   );

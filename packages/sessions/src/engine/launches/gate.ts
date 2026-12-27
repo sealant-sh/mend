@@ -19,6 +19,7 @@ import {
   type ServicesRepo,
   type ServiceObservationsRepo,
   type PreviewsRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type CheckpointsRepo,
   type OrganizationsRepo,
@@ -393,6 +394,7 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

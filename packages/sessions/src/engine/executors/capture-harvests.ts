@@ -27,8 +27,8 @@ import {
   SessionProcessesRepo,
   type HarnessLayoutsRepo,
   UserAgentLoginsRepo,
-  ProjectsRepo,
   type SessionHistoryRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import type { ProjectNotFoundError } from "@mend/db";
 import { type Session, type SessionProcess, agentProcessesOf } from "@mend/domain/workbench";
@@ -140,7 +140,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
     | SessionLaunchRecordsRepo
     | SessionLifecycleRepo
     | SessionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
@@ -154,7 +154,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
     const sessionLifecycle = yield* SessionLifecycleRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const processes = yield* SessionProcessesRepo;
-    const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const { capture } = yield* SessionPrincipals;
     const {
       capturedHomeOf,
@@ -189,7 +189,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
       const home = yield* capturedHomeOf(session, agent);
       if (home === null) return null;
       const { harness, shape, head, manifest, place, files } = home;
-      const project = yield* projects.byId(session.projectId);
+      const repository = yield* projectRepositories.firstOf(session.projectId);
       const blobs = capture.blobs;
       const io = <A>(
         operation: HarnessStateIOError["operation"],
@@ -261,7 +261,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
           // A process that named no conversation, and whose launch snapshot holds every one
           // the database lists, started none: a provable absence, not an unknown.
           const atLaunch = yield* readOpencodeLaunchSnapshot(
-            processStatePathOf(project.storePath, session.id, agent.id),
+            processStatePathOf(repository.storePath, session.id, agent.id),
           );
           if (
             agent.providerSessionId === null &&
@@ -274,7 +274,12 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
             `opencode left no conversation Mend can tell is session ${session.id}'s; refusing to open another one.`,
           );
         }
-        const located = yield* commitConversationState(session, project, agent, providerSessionId);
+        const located = yield* commitConversationState(
+          session,
+          repository,
+          agent,
+          providerSessionId,
+        );
         yield* Effect.logInfo("session engine: harness state observed at capture").pipe(
           Effect.annotateLogs({ sessionId: session.id, captureN: head.n, seq: String(head.seq) }),
         );
@@ -299,7 +304,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
       }
       if (selected === null) return null;
       const transcript = selected.file;
-      const stateDir = processStatePathOf(project.storePath, session.id, agent.id);
+      const stateDir = processStatePathOf(repository.storePath, session.id, agent.id);
       const manifestPath = path.join(stateDir, "manifest.json");
       const transcriptPath = path.join(stateDir, "transcript.native");
       yield* io("write-transcript", stateDir, async () => {
@@ -365,12 +370,12 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
     const harvestFromHarnessHome = Effect.fnUntraced(function* (session: Session) {
       const harness = session.harness;
       if (HARNESS_STATE[harness] === undefined) return null;
-      const project = yield* projects.byId(session.projectId);
+      const repository = yield* projectRepositories.firstOf(session.projectId);
       const agents = agentProcessesOf(yield* processes.listForSession(session.id));
       const agent = agents.findLast((candidate) => candidate.harness === harness) ?? null;
       if (agent === null) return null;
       if (capture !== null) return yield* inOneReadPass(harvestFromCapture(session, agent));
-      const harnessHome = harnessHomePathOf(project.storePath, session.id);
+      const harnessHome = harnessHomePathOf(repository.storePath, session.id);
       if (HARNESS_STATE[harness]?.liveTranscript === null) {
         // No transcript file (opencode): the database in the durable home holds the
         // conversations; the one this process held is read out of it by id.
@@ -378,7 +383,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
         if (listed === null) return null;
         const providerSessionId = yield* opencodeConversationFor(session, agent, listed);
         if (providerSessionId === null) return null;
-        return yield* commitConversationState(session, project, agent, providerSessionId);
+        return yield* commitConversationState(session, repository, agent, providerSessionId);
       }
       const live = yield* locateLiveTranscript(harnessHome, harness);
       if (live === null) return null;
@@ -394,7 +399,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
           }),
       });
       if (native === "") return null;
-      const stateDir = processStatePathOf(project.storePath, session.id, agent.id);
+      const stateDir = processStatePathOf(repository.storePath, session.id, agent.id);
       const manifestPath = path.join(stateDir, "manifest.json");
       yield* Effect.tryPromise({
         try: async () => {
@@ -467,9 +472,9 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
           if (harvest === "absent") yield* sessionLifecycle.setHasTranscript(session.id, false);
           return;
         }
-        const project = yield* projects.byId(session.projectId);
+        const repository = yield* projectRepositories.firstOf(session.projectId);
         const live = yield* hasLiveConversation(
-          harnessHomePathOf(project.storePath, session.id),
+          harnessHomePathOf(repository.storePath, session.id),
           harness,
         );
         yield* sessionLifecycle.setHasTranscript(session.id, live);
@@ -486,13 +491,13 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
      * agent process with a committed manifest, else the pre-2026-08-21 session-root capture.
      */
     const harnessStateFor = Effect.fnUntraced(function* (session: Session) {
-      const project = yield* projects.byId(session.projectId);
+      const repository = yield* projectRepositories.firstOf(session.projectId);
       const agents = agentProcessesOf(yield* processes.listForSession(session.id));
       const processDirs = agents
         .toReversed()
-        .map((agent) => processStatePathOf(project.storePath, session.id, agent.id));
+        .map((agent) => processStatePathOf(repository.storePath, session.id, agent.id));
       return yield* locateHarnessState(
-        sessionStatePathOf(project.storePath, session.id),
+        sessionStatePathOf(repository.storePath, session.id),
         processDirs,
         session.id,
       ).pipe(
@@ -528,7 +533,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
     | SessionLaunchRecordsRepo
     | SessionLifecycleRepo
     | SessionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
   > = Layer.effect(this, this.make);
@@ -564,7 +569,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
     | SessionExecutorsRepo
     | SessionCaptureDrainsRepo
     | SessionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
   > = memoizedLayer(() =>

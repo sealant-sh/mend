@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { repositoryOf } from "@mend/db/testing";
 import { OrganizationId, ProjectId } from "@mend/domain";
 import { Project } from "@mend/domain/workbench";
 import {
@@ -102,7 +103,7 @@ describe("landing push destination and identity", () => {
     );
     const answer = await Effect.runPromise(
       Effect.gen(function* () {
-        const pending = yield* landingPushFor(project, "change-owner");
+        const pending = yield* landingPushFor(repositoryOf(project), "change-owner");
         expect(keyReads).toEqual([]);
         expect(keyUses).toEqual([]);
         const target = yield* pending;

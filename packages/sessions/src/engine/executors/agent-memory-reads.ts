@@ -24,6 +24,7 @@ import {
   SessionProcessesRepo,
   type HarnessLayoutsRepo,
   UserAgentLoginsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   type SessionHistoryRepo,
   AgentMemoryRepo,
@@ -229,6 +230,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | SessionExecutorsRepo
     | SessionListsRepo
     | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sessionLists = yield* SessionListsRepo;
@@ -237,6 +239,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     const agentMemoryHomes = yield* AgentMemoryHomesRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const { capture } = yield* SessionPrincipals;
     const { launchLoginOfWorkspace } = yield* SessionWords;
     const { lastCredited } = yield* AgentMemoryMarks;
@@ -522,9 +525,10 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     ) {
       if (session.ownerUserId === null) return;
       const project = yield* projects.byId(session.projectId);
+      const repository = yield* projectRepositories.ofProject(project);
       if (capture === null) {
         const read = yield* readAgentMemoryFromHome(
-          harnessHomePathOf(project.storePath, session.id),
+          harnessHomePathOf(repository.storePath, session.id),
         );
         return yield* creditAgentMemory(session.ownerUserId, session.id, project.id, read);
       }
@@ -593,6 +597,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | SessionExecutorsRepo
     | SessionListsRepo
     | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -630,6 +635,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
     | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
   > = memoizedLayer(() =>

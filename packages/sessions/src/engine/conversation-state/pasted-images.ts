@@ -4,8 +4,8 @@ import {
   type SessionNotFoundError,
   type ProjectNotFoundError,
   HarnessLayoutsRepo,
-  ProjectsRepo,
   SessionsRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId, WorktreeId } from "@mend/domain";
 import { type Session } from "@mend/domain/workbench";
@@ -79,7 +79,7 @@ export interface PastedImagesShape {
 
 type PastedImagesDeps =
   | SessionsRepo
-  | ProjectsRepo
+  | ProjectRepositories
   | HarnessLayoutsRepo
   | SessionPrincipals
   | SessionGates
@@ -105,7 +105,7 @@ export class PastedImages extends Context.Service<PastedImages, PastedImagesShap
   static readonly make: Effect.Effect<PastedImagesShape, never, PastedImagesDeps> = Effect.gen(
     function* () {
       const sessions = yield* SessionsRepo;
-      const projects = yield* ProjectsRepo;
+      const projectRepositories = yield* ProjectRepositories;
       const harnessLayouts = yield* HarnessLayoutsRepo;
       const { capture } = yield* SessionPrincipals;
       const { conversationStarting, stoppedDuringLaunch, stopUnderWay } = yield* SessionGates;
@@ -114,8 +114,11 @@ export class PastedImages extends Context.Service<PastedImages, PastedImagesShap
       const { workspaceForSupportingProcess, writeWorkspaceFiles } = yield* WorkspaceFiles;
 
       const keptRootOf = Effect.fnUntraced(function* (session: Session) {
-        const project = yield* projects.byId(session.projectId);
-        return path.join(sessionStatePathOf(project.storePath, session.id), KEPT_PASTED_IMAGES_DIR);
+        const repository = yield* projectRepositories.firstOf(session.projectId);
+        return path.join(
+          sessionStatePathOf(repository.storePath, session.id),
+          KEPT_PASTED_IMAGES_DIR,
+        );
       });
 
       /**
@@ -250,9 +253,9 @@ export class PastedImages extends Context.Service<PastedImages, PastedImagesShap
         function* (sessionId, bytes, sender) {
           const session = yield* sessions.byId(sessionId);
           if (capture === null) {
-            const project = yield* projects.byId(session.projectId);
+            const repository = yield* projectRepositories.firstOf(session.projectId);
             const stored = yield* storePastedImageOnHost(
-              harnessHomePathOf(project.storePath, session.id),
+              harnessHomePathOf(repository.storePath, session.id),
               bytes,
             );
             return { path: stored.path, mediaType: stored.mediaType, bytes: stored.bytes };

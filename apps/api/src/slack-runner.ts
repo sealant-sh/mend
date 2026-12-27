@@ -12,6 +12,7 @@ import {
   SlackThreadsRepo,
   type SealedSlackInstall,
   WorktreesRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import { ProjectId, SessionId, type OrganizationId } from "@mend/domain";
 import { type SlackLinkedMentionJob } from "@mend/domain/workbench";
@@ -72,6 +73,7 @@ type SlackRunnerRequirements =
   | AuditEventsRepo
   | OwnerLanding
   | ProjectAccess
+  | ProjectRepositories
   | SealantClients
   | SecretCipher
   | SessionControlEventsRepo
@@ -137,6 +139,7 @@ export const makeSlackRunner = (
     const cipher = yield* SecretCipher;
     const slack = yield* SlackApi;
     const access = yield* ProjectAccess;
+    const projectRepositories = yield* ProjectRepositories;
     const start = yield* SessionStart;
     const sealant = yield* SealantClients;
     const reader = yield* ThreadProjectReader;
@@ -170,6 +173,7 @@ export const makeSlackRunner = (
       cipher,
       slack,
       access,
+      projectRepositories,
       start,
       sealant,
       reader,

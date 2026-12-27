@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { PgClient } from "@effect/sql-pg";
-import { SessionId, WorktreeId, type ProjectId, type Sha } from "@mend/domain";
+import { SessionId, WorktreeId, WorktreeSetId, type ProjectId, type Sha } from "@mend/domain";
 import {
   type AccessPolicySource,
   type AccessPolicyRules,
@@ -17,7 +17,13 @@ import * as Context from "effect/Context";
 
 import { MendDB } from "../client.ts";
 import { notifyEvent } from "../events.ts";
-import { projects, agentSessions, worktrees } from "../schema/workbench.ts";
+import {
+  projects,
+  agentSessions,
+  worktrees,
+  projectRepositories,
+  worktreeSets,
+} from "../schema/workbench.ts";
 import { checkHistoryFence } from "./history-fence.ts";
 import { projectListed } from "./projects.ts";
 import { uniqueViolationConstraint } from "./unique-violation.ts";
@@ -65,7 +71,7 @@ export class WorktreeKeyTakenError extends Schema.TaggedError<WorktreeKeyTakenEr
 
 const takenKeyOf = (error: unknown): WorktreeKeyTakenError["key"] | null => {
   switch (uniqueViolationConstraint(error)) {
-    case "worktrees_project_name_key":
+    case "worktree_sets_project_name_key":
       return "name";
     case "worktrees_project_handoff_checkpoint_key":
       return "handoff-checkpoint";
@@ -83,6 +89,7 @@ export class WorktreesRepo extends Context.Service<
      */
     readonly create: (worktree: NewWorktreeRow) => Effect.Effect<Worktree, WorktreeKeyTakenError>;
     readonly byId: (id: WorktreeId) => Effect.Effect<Worktree, WorktreeNotFoundError>;
+    /** The set of that name's worktree of the project's first repository. */
     readonly byName: (projectId: ProjectId, name: string) => Effect.Effect<Worktree | null>;
     readonly byHandoffCheckpoint: (
       projectId: ProjectId,
@@ -101,15 +108,8 @@ export class WorktreesRepo extends Context.Service<
     readonly listForProject: (projectId: ProjectId) => Effect.Effect<ReadonlyArray<Worktree>>;
     /** The named worktrees, by their key. */
     readonly listByIds: (ids: ReadonlyArray<WorktreeId>) => Effect.Effect<ReadonlyArray<Worktree>>;
-    /**
-     * "Apply updated policy": re-pin the worktree to new rules. Revocations still apply on top;
-     * nothing here widens what a revocation took away.
-     */
-    readonly setAccessPolicy: (id: WorktreeId, pin: WorktreeAccessPolicyPin) => Effect.Effect<void>;
     /** Hot-claim reset: the pooled worktree re-bases to what the claim asked for. */
     readonly setBase: (id: WorktreeId, baseSha: Sha, baseRef: string | null) => Effect.Effect<void>;
-    /** Display identity rename (name + branch); the directory never moves. */
-    readonly rename: (id: WorktreeId, name: string, branch: string) => Effect.Effect<void>;
     /** Mirror an observed checkout on the worktree and all its sessions in one transaction. */
     readonly setBranch: (id: WorktreeId, branch: string) => Effect.Effect<void>;
     readonly remove: (id: WorktreeId) => Effect.Effect<void>;
@@ -157,14 +157,38 @@ export class WorktreesRepo extends Context.Service<
                   const policy = decodeProjectPolicy(project.accessPolicy);
                   return accessPolicyPin(policy.rules, policy.source, now);
                 })());
-          const [row] = yield* db
-            .insert(worktrees)
-            .values({
-              ...worktree,
-              accessPolicy: pin === null ? null : encodePin(pin),
-              usesProjectResources: project?.uses ?? true,
-            })
-            .returning()
+          const [repository] = yield* db
+            .select({ id: projectRepositories.id })
+            .from(projectRepositories)
+            .where(eq(projectRepositories.projectId, worktree.projectId))
+            .orderBy(asc(projectRepositories.position))
+            .limit(1)
+            .pipe(Effect.orDie);
+          if (repository === undefined)
+            return yield* Effect.die(new Error(`project ${worktree.projectId} has no repository`));
+          const accessPolicy = pin === null ? null : encodePin(pin);
+          const [row] = yield* pg
+            .withTransaction(
+              Effect.gen(function* () {
+                const setId = WorktreeSetId.make(worktree.id);
+                yield* db.insert(worktreeSets).values({
+                  id: setId,
+                  projectId: worktree.projectId,
+                  name: worktree.name,
+                  accessPolicy,
+                });
+                return yield* db
+                  .insert(worktrees)
+                  .values({
+                    ...worktree,
+                    setId,
+                    repositoryId: repository.id,
+                    accessPolicy,
+                    usesProjectResources: project?.uses ?? true,
+                  })
+                  .returning();
+              }),
+            )
             .pipe(
               Effect.catch((error) => {
                 const key = takenKeyOf(error);
@@ -196,12 +220,15 @@ export class WorktreesRepo extends Context.Service<
 
         const byName = Effect.fnUntraced(function* (projectId: ProjectId, name: string) {
           const [row] = yield* db
-            .select()
-            .from(worktrees)
-            .where(and(eq(worktrees.projectId, projectId), eq(worktrees.name, name)))
+            .select({ worktree: worktrees })
+            .from(worktreeSets)
+            .innerJoin(worktrees, eq(worktrees.setId, worktreeSets.id))
+            .innerJoin(projectRepositories, eq(projectRepositories.id, worktrees.repositoryId))
+            .where(and(eq(worktreeSets.projectId, projectId), eq(worktreeSets.name, name)))
+            .orderBy(asc(projectRepositories.position))
             .limit(1)
             .pipe(Effect.orDie);
-          return row === undefined ? null : toWorktree(row);
+          return row === undefined ? null : toWorktree(row.worktree);
         });
 
         const byHandoffCheckpoint = Effect.fnUntraced(function* (
@@ -278,33 +305,6 @@ export class WorktreesRepo extends Context.Service<
             .set({ baseSha, baseRef, updatedAt: yield* DateTime.nowAsDate })
             .where(eq(worktrees.id, id))
             .pipe(Effect.orDie);
-        });
-
-        const setAccessPolicy = Effect.fnUntraced(function* (
-          id: WorktreeId,
-          pin: WorktreeAccessPolicyPin,
-        ) {
-          const [row] = yield* db
-            .update(worktrees)
-            .set({ accessPolicy: encodePin(pin), updatedAt: yield* DateTime.nowAsDate })
-            .where(eq(worktrees.id, id))
-            .returning({ projectId: worktrees.projectId })
-            .pipe(Effect.orDie);
-          if (row !== undefined) {
-            yield* notifyEvent(pg, { type: "worktree", worktreeId: id, projectId: row.projectId });
-          }
-        });
-
-        const rename = Effect.fnUntraced(function* (id: WorktreeId, name: string, branch: string) {
-          const [row] = yield* db
-            .update(worktrees)
-            .set({ name, branch, updatedAt: yield* DateTime.nowAsDate })
-            .where(eq(worktrees.id, id))
-            .returning({ projectId: worktrees.projectId })
-            .pipe(Effect.orDie);
-          if (row !== undefined) {
-            yield* notifyEvent(pg, { type: "worktree", worktreeId: id, projectId: row.projectId });
-          }
         });
 
         const setBranch = Effect.fnUntraced(function* (id: WorktreeId, branch: string) {
@@ -408,8 +408,6 @@ export class WorktreesRepo extends Context.Service<
           listForProject,
           listByIds,
           setBase,
-          setAccessPolicy,
-          rename,
           remove,
           changeOwnerOf,
           nestedRepositories,
@@ -440,6 +438,8 @@ const toWorktree = ({
   removalId: _id,
   removalSince: _since,
   changeOwnerRecorded: _recorded,
+  setId: _set,
+  repositoryId: _repository,
   ...row
 }: typeof worktrees.$inferSelect): Worktree =>
   new Worktree({
@@ -450,11 +450,12 @@ const toWorktree = ({
 
 // Compile-time seam tripwire (same discipline as SessionsRepo): a column added
 // to `worktrees` must land in @mend/domain's Worktree in the same change. A removal's mark and
-// whether the change owner is recorded are the exceptions: only the database's triggers and
-// RemovalFencesRepo read them.
+// whether the change owner is recorded are exceptions: only the database's triggers and
+// RemovalFencesRepo read them. So are its set and its repository, which `WorktreeSets` and
+// `ProjectRepositories` answer for.
 type WorktreeRowShape = Omit<
   typeof worktrees.$inferSelect,
-  "removalPhase" | "removalId" | "removalSince" | "changeOwnerRecorded"
+  "removalPhase" | "removalId" | "removalSince" | "changeOwnerRecorded" | "setId" | "repositoryId"
 >;
 type ExactKeys<A, B> = [Exclude<keyof A, keyof B> | Exclude<keyof B, keyof A>] extends [never]
   ? true

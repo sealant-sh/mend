@@ -618,7 +618,18 @@
 # re-plan, adoption, retirement, drain, discard, Stop order or session-process write, so no action
 # models it. Every full tlx row matched the expected result, including 129,386,795 states for code
 # in 257 seconds on four workers.
-sync 43ecb8490d93d67e55fe233cd3429b9b6d745e92
+# ffa2f2d8d4 is the SLNT-1765 branch on main at dda3b3422 (#2238 and #2239 touch no covered file).
+# A project's store path, origin, default branch, git access and install command are read from its
+# first repository (`ProjectRepositories`) instead of the project row: the paths of a session's
+# state and worktree (fresh-admission.ts, fresh-agent-start.ts, fresh-launch.ts,
+# harness-state-restore.ts, mode-switch.ts, retained-*.ts, boot-repairs.ts, external-agents.ts), the
+# install command (launch-setup.ts), the origin a git transport is held to (socket-closures.ts) and
+# the linked projects in the pool's fingerprint (hot-workspace-inputs.ts), with the same values. The
+# other covered hunks are imports and layer types. No hot-pool row, standby claim, re-plan,
+# adoption, retirement, drain, discard, Stop order or session-process write changed. Every full tlx
+# row matched the expected result, including 129,386,795 states for code in 516 seconds on four
+# workers of a loaded machine; that run was at the commit before unused names were removed.
+sync ffa2f2d8d465248445ac8fef2a3b57af984634e7
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

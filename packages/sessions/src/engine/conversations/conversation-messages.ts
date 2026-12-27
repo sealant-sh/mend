@@ -13,6 +13,7 @@ import {
   type SessionRunsRepo,
   type ServicesRepo,
   type ServiceForwardsRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type WorktreesRepo,
   type RemovalFencesRepo,
@@ -640,6 +641,7 @@ export class ConversationMessages extends Context.Service<
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

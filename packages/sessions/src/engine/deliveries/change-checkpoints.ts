@@ -20,6 +20,7 @@ import {
   type SessionProcessesRepo,
   type ServicesRepo,
   type ServiceForwardsRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type RemovalFencesRepo,
   type SessionHistoryRepo,
@@ -411,6 +412,7 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

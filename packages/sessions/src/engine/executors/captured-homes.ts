@@ -25,8 +25,8 @@ import {
   SessionProcessObservationsRepo,
   type HarnessLayoutsRepo,
   UserAgentLoginsRepo,
-  ProjectsRepo,
   type SessionHistoryRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import type { CaptureRow } from "@mend/db";
 import type { ProjectNotFoundError } from "@mend/db";
@@ -173,7 +173,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | ExecutorLayouts
     | SessionLaunchRecordsRepo
     | SessionListsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
@@ -184,7 +184,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const processes = yield* SessionProcessesRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
-    const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const { capture } = yield* SessionPrincipals;
     const { observeCaptureFlush } = yield* CaptureObservations;
     const { conversationPlaceFor } = yield* ExecutorLayouts;
@@ -226,7 +226,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
       listed: ReadonlyArray<OpencodeConversation>,
       place: ConversationPlace = SHARED_PLACE,
     ) {
-      const project = yield* projects.byId(session.projectId);
+      const repository = yield* projectRepositories.firstOf(session.projectId);
       // The processes that open the same database: in capture mode the harness home rides the
       // worktree's captures, so every session of the worktree, and in a person's saved
       // directory only that person's sessions there (docs/adr/0016); co-located, each session
@@ -240,7 +240,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
       const rows = yield* processes.listForSessions(sharing.map((row) => row.id));
       const spanOf = (row: SessionProcess) =>
         readOpencodeLaunchSnapshot(
-          processStatePathOf(project.storePath, row.sessionId, row.id),
+          processStatePathOf(repository.storePath, row.sessionId, row.id),
         ).pipe(Effect.map((atLaunch) => opencodeSpanOf(row, atLaunch)));
       const others = yield* Effect.forEach(
         rows.filter(
@@ -481,7 +481,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | ExecutorLayouts
     | SessionLaunchRecordsRepo
     | SessionListsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
   > = Layer.effect(this, this.make);
@@ -517,7 +517,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | SessionCaptureDrainsRepo
     | SessionLifecycleRepo
     | SessionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
   > = memoizedLayer(() =>

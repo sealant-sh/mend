@@ -61,7 +61,7 @@ export class HarnessStateRestores extends Context.Service<
       startingArgv: ReadonlyArray<string>,
     ) {
       const { sessionId, admitted } = ctx;
-      const { session, project, worktree, manifest, stateDir } = admitted;
+      const { session, repository, worktree, manifest, stateDir } = admitted;
       const { nativeImport, protocolStart } = admitted.plan;
       const { settleFailedUnlessInterrupted } = launchSettles(
         settleSession,
@@ -79,7 +79,7 @@ export class HarnessStateRestores extends Context.Service<
         const liveState =
           capture !== null ||
           (yield* hasLiveHarnessState(
-            harnessHomePathOf(project.storePath, session.id),
+            harnessHomePathOf(repository.storePath, session.id),
             manifest.harness,
           ));
         if (!liveState) {

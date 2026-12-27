@@ -2,6 +2,7 @@ import {
   SessionProcessesRepo,
   SharedConversationsRepo,
   type SessionNotFoundError,
+  ProjectRepositories,
   type ProjectsRepo,
   type HotWorkspacesRepo,
   type AgentMemoryRepo,
@@ -469,6 +470,7 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

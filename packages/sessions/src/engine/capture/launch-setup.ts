@@ -1,7 +1,8 @@
-import type {
-  OrganizationSettingsRepo,
-  SessionLifecycleRepo,
-  SessionLaunchRecordsRepo,
+import {
+  type OrganizationSettingsRepo,
+  ProjectRepositories,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -115,9 +116,11 @@ export class CaptureLaunchSetup extends Context.Service<
     | WorktreesRepo
     | SessionWords
     | SessionsRepo
+    | ProjectRepositories
   > = Effect.gen(function* () {
     const sealantProcesses = yield* SealantProcesses;
     const channelTokens = yield* SessionChannelTokensRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const deployment = yield* DeploymentConfig;
     const sessions = yield* SessionsRepo;
     const hotWorkspaces = yield* HotWorkspacesRepo;
@@ -314,10 +317,11 @@ export class CaptureLaunchSetup extends Context.Service<
           );
           return null;
         }
+        const repository = yield* projectRepositories.ofProject(project);
         const command =
-          project.installCommand ??
+          repository.installCommand ??
           detectInstallCommand(
-            (yield* git(["ls-tree", "--name-only", session.baseSha], project.storePath))
+            (yield* git(["ls-tree", "--name-only", session.baseSha], repository.storePath))
               .split("\n")
               .filter((name) => name !== ""),
           );
@@ -436,6 +440,7 @@ export class CaptureLaunchSetup extends Context.Service<
     | WorktreesRepo
     | SessionWords
     | SessionsRepo
+    | ProjectRepositories
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     CaptureLaunchSetup,
@@ -456,6 +461,7 @@ export class CaptureLaunchSetup extends Context.Service<
     | CaptureDrainPolicy
     | SessionLifecycleRepo
     | SessionsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, SessionWords.layer)),

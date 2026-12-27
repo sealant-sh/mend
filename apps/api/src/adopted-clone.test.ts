@@ -1,4 +1,4 @@
-import { ProjectsRepo } from "@mend/db";
+import { ProjectRepositories } from "@mend/db";
 import { StoreRepositories } from "@mend/store";
 import { describe, expect, it } from "@mend/test-ci/effect-vitest";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect";
@@ -7,11 +7,11 @@ import { removeAdoptedCloneUnlessRecorded } from "./adopted-clone.ts";
 
 const CLONE = "/store/p-adopted";
 
-/** A store that records each removal, and projects whose rows claim the paths in `claimed`. */
+/** A store that records each removal, and repositories whose rows claim the paths in `claimed`. */
 const world = (claimed: ReadonlySet<string>) => {
   const removed: Array<string> = [];
   const layer = Layer.mergeAll(
-    Layer.mock(ProjectsRepo)({
+    Layer.mock(ProjectRepositories)({
       storeClaimed: (storePath) => Effect.succeed(claimed.has(storePath)),
     }),
     Layer.mock(StoreRepositories)({

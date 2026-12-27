@@ -1,15 +1,16 @@
-import type {
-  SetupRunsRepo,
-  OrganizationSettingsRepo,
-  HotWorkspacesRepo,
-  AgentMemoryHomesRepo,
-  CaptureRetentionRepo,
-  SessionLifecycleRepo,
-  SessionCaptureDrainsRepo,
-  SessionExecutorEvidenceRepo,
-  SessionExecutorsRepo,
-  SessionListsRepo,
-  SessionLaunchRecordsRepo,
+import {
+  type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
+  type HotWorkspacesRepo,
+  type OrganizationSettingsRepo,
+  ProjectRepositories,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SetupRunsRepo,
 } from "@mend/db";
 import {
   type SessionsRepo,
@@ -23,7 +24,7 @@ import {
 } from "@mend/db";
 import { WorktreeId } from "@mend/domain";
 import { makeKeyedLocks } from "@mend/domain/keyed-locks";
-import { type Worktree, type Project } from "@mend/domain/workbench";
+import { type Worktree, type Project, type ProjectRepository } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { type SealantPlatformServices } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
@@ -88,8 +89,10 @@ export class WorktreeCreation extends Context.Service<WorktreeCreation, Worktree
     | WorktreeChangesRepo
     | MendKeys
     | AgentBridge
+    | ProjectRepositories
   > = Effect.gen(function* () {
     const changes = yield* WorktreeChangesRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const worktreesRepo = yield* WorktreesRepo;
     const checkpoints = yield* CheckpointsRepo;
     const sourcePolicy = yield* SourcePolicy;
@@ -108,16 +111,16 @@ export class WorktreeCreation extends Context.Service<WorktreeCreation, Worktree
      * keeps local base resolution available. A legacy unidentified owner has no operator role.
      */
     const provisionRemoteEnv = Effect.fnUntraced(function* (
-      project: Project,
+      repository: ProjectRepository,
       ownerUserId: string | null,
     ) {
       return yield* preparedRemoteEnvironment({
         policy: sourcePolicy,
-        source: project.originUrl,
+        source: repository.originUrl,
         actor: {
           isOperator: ownerUserId !== null && (yield* instanceRoles.isOperator(ownerUserId)),
         },
-        mode: project.gitAuthMode,
+        mode: repository.gitAuthMode,
         userId: ownerUserId,
       }).pipe(
         Effect.provideService(MendKeys, mendKeys),
@@ -136,15 +139,16 @@ export class WorktreeCreation extends Context.Service<WorktreeCreation, Worktree
       input: { readonly name: string | null; readonly start: WorktreeStart },
       ownerUserId: string | null,
     ) {
+      const repository = yield* projectRepositories.ofProject(project);
       const remoteEnv =
-        input.start.kind === "local" ? null : yield* provisionRemoteEnv(project, ownerUserId);
+        input.start.kind === "local" ? null : yield* provisionRemoteEnv(repository, ownerUserId);
       const worktreeId =
         input.start.kind === "local"
           ? input.start.worktreeId
           : WorktreeId.make(crypto.randomUUID());
       const identity =
         input.start.kind === "local"
-          ? { id: worktreeId, directory: `local-${worktreeId}`, branch: project.defaultBranch }
+          ? { id: worktreeId, directory: `local-${worktreeId}`, branch: repository.defaultBranch }
           : worktreeIdentityFor(worktreeId, input.name);
       const created = yield* sessionRepo.createWorktree(
         project.id,
@@ -237,6 +241,7 @@ export class WorktreeCreation extends Context.Service<WorktreeCreation, Worktree
     | WorktreeChangesRepo
     | MendKeys
     | AgentBridge
+    | ProjectRepositories
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     WorktreeCreation,
@@ -272,6 +277,7 @@ export class WorktreeCreation extends Context.Service<WorktreeCreation, Worktree
     | SessionListsRepo
     | SessionsRepo
     | SessionProcessesRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, Checkpoints.layer)),

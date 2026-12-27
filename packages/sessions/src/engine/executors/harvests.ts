@@ -15,6 +15,7 @@ import type {
   SessionExecutorEvidenceRepo,
   SessionExecutorsRepo,
   SessionListsRepo,
+  ProjectsRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
@@ -26,9 +27,9 @@ import {
   SessionProcessesRepo,
   type HarnessLayoutsRepo,
   UserAgentLoginsRepo,
-  ProjectsRepo,
   type SessionHistoryRepo,
   type AgentMemoryRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import type { ProjectNotFoundError } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
@@ -120,7 +121,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     | CaptureHarvests
     | SessionLaunchRecordsRepo
     | SessionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
@@ -133,7 +134,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const processes = yield* SessionProcessesRepo;
-    const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const { capture } = yield* SessionPrincipals;
     const { inOneReadPass, opencodeConversationFor, commitConversationState } =
       yield* CapturedHomes;
@@ -163,8 +164,8 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
       if (harness === null || shape === undefined) return;
       const sessionId = agentProcess.sessionId;
       const session = yield* sessions.byId(sessionId);
-      const project = yield* projects.byId(session.projectId);
-      const stateDir = processStatePathOf(project.storePath, session.id, agentProcess.id);
+      const repository = yield* projectRepositories.firstOf(session.projectId);
+      const stateDir = processStatePathOf(repository.storePath, session.id, agentProcess.id);
       if (capture !== null) {
         // A missing head is an unavailable observation, not evidence that the head has no
         // transcript. Keep it distinct from a successful listing with no matching file.
@@ -199,7 +200,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
         conversation === null
           ? null
           : yield* readLiveTranscript(
-              harnessHomePathOf(project.storePath, session.id),
+              harnessHomePathOf(repository.storePath, session.id),
               harness,
               sessionId,
               conversation,
@@ -281,7 +282,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
         // No transcript file (opencode): the conversation this process held is read out of the
         // database in the durable home the workspace mounts, and the manifest names it. None
         // that can be told is no saved state: a resume is refused rather than open a guess.
-        const listed = yield* readOpencodeHome(harnessHomePathOf(project.storePath, session.id));
+        const listed = yield* readOpencodeHome(harnessHomePathOf(repository.storePath, session.id));
         const held =
           listed === null ? null : yield* opencodeConversationFor(session, agentProcess, listed);
         if (held === null) {
@@ -294,7 +295,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
             message: `No ${harness} conversation in the harness home is session ${sessionId}'s.`,
           });
         }
-        yield* commitConversationState(session, project, agentProcess, held);
+        yield* commitConversationState(session, repository, agentProcess, held);
         return;
       }
 
@@ -528,9 +529,9 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
         const session = yield* sessions.byId(sessionId);
         const agent = currentAgentProcess(yield* processes.listForSession(sessionId));
         if (agent === null || agent.sealantWorkspaceId !== session.sealantWorkspaceId) return;
-        const project = yield* projects.byId(session.projectId);
+        const repository = yield* projectRepositories.firstOf(session.projectId);
         const manifestPath = path.join(
-          processStatePathOf(project.storePath, sessionId, agent.id),
+          processStatePathOf(repository.storePath, sessionId, agent.id),
           "manifest.json",
         );
         const captured = yield* Effect.promise(() =>
@@ -582,7 +583,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     | CaptureHarvests
     | SessionLaunchRecordsRepo
     | SessionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
   > = Layer.effect(this, this.make);
@@ -620,9 +621,10 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     | SessionExecutorsRepo
     | SessionListsRepo
     | SessionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

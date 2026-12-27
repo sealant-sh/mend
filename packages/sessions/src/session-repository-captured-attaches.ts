@@ -36,7 +36,16 @@ export const makeCapturedAttaches = (
     ReturnType<typeof makeCapturedCheckpoints> &
     ReturnType<typeof makeCapturedCreates>,
 ) => {
-  const { storeWorktrees, projects, worktrees, history, blobs, captureChains, refs, channel } = ctx;
+  const {
+    storeWorktrees,
+    projectRepositories,
+    worktrees,
+    history,
+    blobs,
+    captureChains,
+    refs,
+    channel,
+  } = ctx;
   const { blobFailure, uploadBasePack } = prior;
   /**
    * The Mend claim capture 0 registers under. Another caller finishing the same creation holds
@@ -66,12 +75,12 @@ export const makeCapturedAttaches = (
     worktreeId,
   ) =>
     Effect.gen(function* () {
-      const project = yield* projects.byId(projectId);
+      const repository = yield* projectRepositories.firstOf(projectId);
       const worktree = yield* worktrees
         .byId(worktreeId)
         .pipe(
           Effect.mapError(() =>
-            gitFailure(project.storePath, "attach", `worktree ${worktreeId} has no row`),
+            gitFailure(repository.storePath, "attach", `worktree ${worktreeId} has no row`),
           ),
         );
       yield* captureChains.init(worktreeId);
@@ -79,22 +88,22 @@ export const makeCapturedAttaches = (
       if (existing?.head !== null && existing?.head !== undefined) return;
       // A legacy directory (the deprecated co-located store made it): its files, HEAD and
       // branch are the truth capture 0 must carry — not the base the row remembers.
-      const legacyDir = worktreePathOf(project.storePath, worktree.directory);
+      const legacyDir = worktreePathOf(repository.storePath, worktree.directory);
       const legacy = (yield* Effect.promise(() => pathExists(path.join(legacyDir, ".git"))))
-        ? yield* backfillFromDirectory(project.storePath, legacyDir, worktreeId)
+        ? yield* backfillFromDirectory(repository.storePath, legacyDir, worktreeId)
         : null;
       const fork = yield* history.forkBoundaryForWorktree(worktreeId);
       const source = captureZeroSource(worktree, legacy, fork);
       const packs =
         fork === null
           ? [
-              (yield* uploadBasePack(projectId, project.storePath, source.basePackTip)).key,
+              (yield* uploadBasePack(projectId, repository.storePath, source.basePackTip)).key,
               ...source.extraPacks,
             ]
           : source.extraPacks;
       const trees =
         source.trees ??
-        (yield* git(["rev-parse", `${source.baseCheckpoint}^{tree}`], project.storePath).pipe(
+        (yield* git(["rev-parse", `${source.baseCheckpoint}^{tree}`], repository.storePath).pipe(
           Effect.map((tree) => ({ worktreeTree: Sha.make(tree), indexTree: Sha.make(tree) })),
         ));
       // The project's object format (e2e8 F4): capture 0 of a SHA-256 project named 64-digit
@@ -102,7 +111,7 @@ export const makeCapturedAttaches = (
       // when it is not `sha1`, as sealantd names it (the `object_format` manifest feature).
       const objectFormat = (yield* git(
         ["rev-parse", "--show-object-format"],
-        project.storePath,
+        repository.storePath,
       )).trim();
       if (legacy !== null) {
         yield* Effect.logInfo(
@@ -124,7 +133,7 @@ export const makeCapturedAttaches = (
       );
       // Capture 0 under a Mend-held epoch: the CAS needs a live lease; the release right
       // after lets the executor's first plan claim the next epoch at once.
-      const claimed = yield* claimCaptureZero(project.storePath, worktreeId);
+      const claimed = yield* claimCaptureZero(repository.storePath, worktreeId);
       if (claimed === "registered") return;
       const finish = Effect.gen(function* () {
         const keys = captureKeys(worktreeId, claimed.epoch);
@@ -136,7 +145,7 @@ export const makeCapturedAttaches = (
           ([key, bytes]) =>
             blobs
               .put(key, bytes, { ifAbsent: true })
-              .pipe(Effect.catch(blobFailure(project.storePath, "put"))),
+              .pipe(Effect.catch(blobFailure(repository.storePath, "put"))),
           { discard: true },
         );
         const manifest: CaptureManifest = {
@@ -173,7 +182,7 @@ export const makeCapturedAttaches = (
         const manifestKey = keys.manifest(id);
         yield* blobs
           .put(manifestKey, bytes, { ifAbsent: true })
-          .pipe(Effect.catch(blobFailure(project.storePath, "put")));
+          .pipe(Effect.catch(blobFailure(repository.storePath, "put")));
         yield* captureChains
           .register({
             worktreeId,
@@ -189,7 +198,7 @@ export const makeCapturedAttaches = (
           })
           .pipe(
             Effect.mapError((error) =>
-              gitFailure(project.storePath, "attach", `capture 0: ${error.reason}`),
+              gitFailure(repository.storePath, "attach", `capture 0: ${error.reason}`),
             ),
           );
         yield* refs.set(projectId, checkpointRef(worktreeId, 0), source.baseCheckpoint, null).pipe(
@@ -237,15 +246,18 @@ export const makeCapturedAttaches = (
     platform,
   ) =>
     Effect.gen(function* () {
-      const project = yield* projects.byId(projectId);
+      const repository = yield* projectRepositories.firstOf(projectId);
       const base =
-        baseSha ?? (yield* storeWorktrees.resolveBase(project.storePath, null, null)).baseSha;
-      const basePack = yield* uploadBasePack(projectId, project.storePath, base);
-      const baseTree = yield* git(["rev-parse", "--verify", `${base}^{tree}`], project.storePath);
+        baseSha ?? (yield* storeWorktrees.resolveBase(repository.storePath, null, null)).baseSha;
+      const basePack = yield* uploadBasePack(projectId, repository.storePath, base);
+      const baseTree = yield* git(
+        ["rev-parse", "--verify", `${base}^{tree}`],
+        repository.storePath,
+      );
       // As capture 0 names it (e2e8 F4).
       const objectFormat = (yield* git(
         ["rev-parse", "--show-object-format"],
-        project.storePath,
+        repository.storePath,
       )).trim();
       const keys = captureKeys(alias, epoch);
       const workspace = initialWorkspaceTree(alias, epoch);
@@ -254,7 +266,7 @@ export const makeCapturedAttaches = (
         ([key, bytes]) =>
           blobs
             .put(key, bytes, { ifAbsent: true })
-            .pipe(Effect.catch(blobFailure(project.storePath, "put"))),
+            .pipe(Effect.catch(blobFailure(repository.storePath, "put"))),
         { discard: true },
       );
       const cache =
@@ -262,7 +274,7 @@ export const makeCapturedAttaches = (
           ? null
           : yield* readDependencyCache(projectId, platform).pipe(
               Effect.provideService(BlobStore, blobs),
-              Effect.catch(blobFailure(project.storePath, "cache")),
+              Effect.catch(blobFailure(repository.storePath, "cache")),
             );
       const manifest: CaptureManifest = {
         worktree_id: alias,
@@ -277,11 +289,11 @@ export const makeCapturedAttaches = (
           git: {
             packs: [basePack.key],
             refs: {
-              [`refs/heads/${project.defaultBranch}`]: base,
+              [`refs/heads/${repository.defaultBranch}`]: base,
               [WORKTREE_TREE_REF]: baseTree,
               [INDEX_TREE_REF]: baseTree,
             },
-            head: `refs/heads/${project.defaultBranch}`,
+            head: `refs/heads/${repository.defaultBranch}`,
             fsck: "verified",
             ...(objectFormat === "sha1" ? {} : { object_format: objectFormat }),
           },
@@ -294,7 +306,7 @@ export const makeCapturedAttaches = (
       const manifestKey = keys.manifest(captureId);
       yield* blobs
         .put(manifestKey, bytes, { ifAbsent: true })
-        .pipe(Effect.catch(blobFailure(project.storePath, "put")));
+        .pipe(Effect.catch(blobFailure(repository.storePath, "put")));
       return { captureId, manifestKey, manifest, baseSha: base };
     });
 

@@ -48,6 +48,7 @@ import type {
   SessionExecutorEvidenceRepo,
   SessionRecoveryReadsRepo,
   SessionControlEventsRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import {
   SessionExecutorsRepo,
@@ -620,6 +621,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

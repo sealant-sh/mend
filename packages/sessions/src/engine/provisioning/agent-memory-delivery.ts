@@ -11,6 +11,7 @@ import {
   type ProjectServiceRecipesRepo,
   type SessionChannelTokensRepo,
   type SessionProcessesRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type HotWorkspacesRepo,
   type UserAgentLoginsRepo,
@@ -186,6 +187,7 @@ export class AgentMemoryDelivery extends Context.Service<
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
     | SessionListsRepo
+    | ProjectRepositories
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
 
@@ -195,6 +197,7 @@ export class AgentMemoryDelivery extends Context.Service<
     const scope = yield* Effect.scope;
     const sealantProcesses = yield* SealantProcesses;
     const sessions = yield* SessionListsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const agentMemory = yield* AgentMemoryRepo;
     const agentMemoryHomes = yield* AgentMemoryHomesRepo;
     const { capture } = yield* SessionPrincipals;
@@ -230,7 +233,8 @@ export class AgentMemoryDelivery extends Context.Service<
       const stored = yield* agentMemory.forLaunch(session.ownerUserId, project.id);
       const plan = planAgentMemory(stored, new Date(clock.currentTimeMillisUnsafe()));
       if (capture === null) {
-        const home = harnessHomePathOf(project.storePath, session.id);
+        const repository = yield* projectRepositories.ofProject(project);
+        const home = harnessHomePathOf(repository.storePath, session.id);
         // Nothing stored and nothing delivered before: nothing to write, not even a record.
         const deliveredBefore = yield* Effect.promise(() =>
           fs.access(path.join(home, AGENT_MEMORY_DELIVERED)).then(
@@ -518,6 +522,7 @@ export class AgentMemoryDelivery extends Context.Service<
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
     | SessionListsRepo
+    | ProjectRepositories
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AgentMemoryDelivery,
@@ -561,6 +566,7 @@ export class AgentMemoryDelivery extends Context.Service<
     | ProjectsRepo
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

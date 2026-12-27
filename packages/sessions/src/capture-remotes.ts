@@ -1,4 +1,4 @@
-import { ProjectsRepo } from "@mend/db";
+import { ProjectRepositories } from "@mend/db";
 import type { ProjectId } from "@mend/domain";
 import { redactRepositoryUrl } from "@mend/domain/workbench";
 import { Effect, Layer } from "effect";
@@ -32,17 +32,17 @@ export class CaptureRemotes extends Context.Service<
     forProject: () => Effect.succeed([]),
   });
 
-  static readonly layer: Layer.Layer<CaptureRemotes, never, ProjectsRepo> = Layer.effect(
+  static readonly layer: Layer.Layer<CaptureRemotes, never, ProjectRepositories> = Layer.effect(
     CaptureRemotes,
     Effect.gen(function* () {
-      const projects = yield* ProjectsRepo;
+      const projectRepositories = yield* ProjectRepositories;
       return {
         forProject: (projectId) =>
-          projects.byId(projectId).pipe(
-            Effect.map((project) =>
-              project.originUrl === null
+          projectRepositories.firstOf(projectId).pipe(
+            Effect.map((repository) =>
+              repository.originUrl === null
                 ? []
-                : [{ name: "origin", url: workspaceRemoteUrl(project.originUrl) }],
+                : [{ name: "origin", url: workspaceRemoteUrl(repository.originUrl) }],
             ),
             Effect.catch(() =>
               Effect.logWarning("capture remotes: the project could not be read").pipe(

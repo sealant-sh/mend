@@ -55,6 +55,7 @@ import type {
   SessionExecutorEvidenceRepo,
   SessionListsRepo,
   ConversationTerminalTurnsRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import {
   AgentTurnNotFoundError,
@@ -605,6 +606,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

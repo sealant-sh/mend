@@ -1,4 +1,4 @@
-import { ProjectsRepo, ReferencesRepo } from "@mend/db";
+import { ProjectRepositories, ProjectsRepo, ReferencesRepo } from "@mend/db";
 import { logRemoteCredentialFindings, pathExists, remoteCredentialFindings } from "@mend/store";
 import { logFailure } from "@mend/telemetry";
 import { Effect, Layer } from "effect";
@@ -47,11 +47,17 @@ const check = (repository: CheckedRepository) =>
  */
 export const checkRemoteCredentials = Effect.gen(function* () {
   const projects = yield* ProjectsRepo;
+  const projectRepositories = yield* ProjectRepositories;
   const references = yield* ReferencesRepo;
 
+  const listed = yield* projects.listAll();
+  const repositories = yield* projectRepositories.firstOfEach(listed.map((project) => project.id));
   const refusedProjects = (yield* Effect.forEach(
-    yield* projects.listAll(),
-    (project) => check({ kind: "project", name: project.name, gitDir: project.storePath }),
+    listed.flatMap((project) => {
+      const repository = repositories.get(project.id);
+      return repository === undefined ? [] : [{ name: project.name, gitDir: repository.storePath }];
+    }),
+    ({ name, gitDir }) => check({ kind: "project", name, gitDir }),
     { concurrency: 8 },
   )).flat();
   const refusedReferences = (yield* Effect.forEach(
@@ -68,10 +74,13 @@ export const checkRemoteCredentials = Effect.gen(function* () {
 });
 
 /** `checkRemoteCredentials` once per worker start, forked so nothing waits on it. */
-export const RemoteCredentialCheckLayer: Layer.Layer<never, never, ReferencesRepo | ProjectsRepo> =
-  Layer.effectDiscard(
-    checkRemoteCredentials.pipe(
-      logFailure("store: the check for logins in remote git config failed"),
-      Effect.forkScoped,
-    ),
-  );
+export const RemoteCredentialCheckLayer: Layer.Layer<
+  never,
+  never,
+  ReferencesRepo | ProjectsRepo | ProjectRepositories
+> = Layer.effectDiscard(
+  checkRemoteCredentials.pipe(
+    logFailure("store: the check for logins in remote git config failed"),
+    Effect.forkScoped,
+  ),
+);

@@ -5,7 +5,6 @@ import {
   loginChoiceOf,
   unchosenLoginSummary,
   type AgentTurn,
-  type Project,
   type RequestIntentReading,
 } from "@mend/domain/workbench";
 import {
@@ -50,6 +49,7 @@ import {
   pickerRequestKey,
   requestGone,
   requestOf,
+  type StartableProject,
 } from "./slack-runner-words.ts";
 
 /** How the runner reads a thread: its messages and images, the project it is about, the login it needs, and a switch between sessions. */
@@ -63,6 +63,7 @@ export const makeSlackRunnerThreads = (
     sessions,
     slack,
     access,
+    projectRepositories,
     sealant,
     reader,
     storeReads,
@@ -218,15 +219,18 @@ export const makeSlackRunnerThreads = (
    * and in a channel only the shared ones, since everyone in it reads what Mend posts.
    */
   const candidatesFor = (actor: Actor, channelId: string) =>
-    access
-      .visibleProjectsOf(actor)
-      .pipe(
-        Effect.map((visible) =>
-          isDirectMessage(channelId)
-            ? visible
-            : visible.filter((project) => project.visibility === "shared"),
-        ),
+    Effect.gen(function* () {
+      const visible = (yield* access.visibleProjectsOf(actor)).filter(
+        (project) => isDirectMessage(channelId) || project.visibility === "shared",
       );
+      const repositories = yield* projectRepositories.firstOfEach(visible.map((row) => row.id));
+      return visible.flatMap(({ id, name, organizationId }): ReadonlyArray<StartableProject> => {
+        const repository = repositories.get(id);
+        return repository === undefined
+          ? []
+          : [{ id, name, organizationId, originUrl: repository.originUrl, repository }];
+      });
+    });
 
   /**
    * Ask inference which candidate the thread is about, as the requester, on their subscription
@@ -237,7 +241,7 @@ export const makeSlackRunnerThreads = (
   const inferProject = (
     install: SealedSlackInstall,
     userId: string,
-    candidates: ReadonlyArray<Project>,
+    candidates: ReadonlyArray<StartableProject>,
     parsed: ParsedMention,
     context: ThreadContext,
   ) =>
@@ -257,7 +261,11 @@ export const makeSlackRunnerThreads = (
         shown,
         (project) =>
           storeReads
-            .listTopLevel(project.storePath, project.defaultBranch, THREAD_PROJECT_ENTRY_LIMIT)
+            .listTopLevel(
+              project.repository.storePath,
+              project.repository.defaultBranch,
+              THREAD_PROJECT_ENTRY_LIMIT,
+            )
             .pipe(
               Effect.map((listing) => listing.files),
               Effect.catch(() => Effect.succeed([])),
@@ -265,7 +273,7 @@ export const makeSlackRunnerThreads = (
                 id: project.id,
                 name: project.name,
                 originUrl: project.originUrl,
-                defaultBranch: project.defaultBranch,
+                defaultBranch: project.repository.defaultBranch,
                 topLevel,
               })),
             ),

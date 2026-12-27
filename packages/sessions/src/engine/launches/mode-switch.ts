@@ -2,6 +2,7 @@ import {
   SessionProcessesRepo,
   SessionProcessObservationsRepo,
   SessionsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   SharedConversationsRepo,
   type SessionNotFoundError,
@@ -286,7 +287,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | SwitchEndings
     | SharedConversationsRepo
     | SessionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
@@ -298,7 +299,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
-    const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
@@ -476,8 +477,8 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
         });
       }
       yield* harvestOrFail(conversation, providerSessionId);
-      const project = yield* projects.byId(session.projectId);
-      const stateDir = processStatePathOf(project.storePath, session.id, conversation.id);
+      const repository = yield* projectRepositories.firstOf(session.projectId);
+      const stateDir = processStatePathOf(repository.storePath, session.id, conversation.id);
       const manifest = yield* readHarnessStateManifest(stateDir, session.id);
       if (
         manifest.harness !== (conversation.harness ?? session.harness) ||
@@ -710,7 +711,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | SwitchEndings
     | SharedConversationsRepo
     | SessionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
   > = Layer.effect(this, this.make);
@@ -812,11 +813,12 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

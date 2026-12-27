@@ -6,8 +6,8 @@ import {
   SessionsRepo,
   SessionProcessesRepo,
   LinuxIdentitiesRepo,
-  ProjectsRepo,
   SessionPagesRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -63,7 +63,7 @@ export class Transcripts extends Context.Service<Transcripts, TranscriptsShape>(
     | SessionPagesRepo
     | LinuxIdentitiesRepo
     | SessionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealantWorkspaces = yield* SealantWorkspaces;
@@ -71,7 +71,7 @@ export class Transcripts extends Context.Service<Transcripts, TranscriptsShape>(
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const sessionPages = yield* SessionPagesRepo;
-    const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
@@ -96,16 +96,18 @@ export class Transcripts extends Context.Service<Transcripts, TranscriptsShape>(
         native = yield* liveTranscriptOf(agent).pipe(Effect.catch(() => Effect.succeed(null)));
       }
       if (native === null) {
-        const project = yield* projects
-          .byId(session.projectId)
+        const repository = yield* projectRepositories
+          .firstOf(session.projectId)
           .pipe(Effect.catch(() => Effect.succeed(null)));
-        if (project !== null) {
+        if (repository !== null) {
           // Newest agent capture first, then the pre-2026-08-21 session-root capture.
           const candidates = [
             ...agents
               .toReversed()
-              .map((candidate) => processStatePathOf(project.storePath, session.id, candidate.id)),
-            sessionStatePathOf(project.storePath, session.id),
+              .map((candidate) =>
+                processStatePathOf(repository.storePath, session.id, candidate.id),
+              ),
+            sessionStatePathOf(repository.storePath, session.id),
           ];
           native = yield* Effect.promise(async () => {
             for (const stateDir of candidates) {
@@ -186,7 +188,7 @@ export class Transcripts extends Context.Service<Transcripts, TranscriptsShape>(
     | SessionPagesRepo
     | LinuxIdentitiesRepo
     | SessionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Layer.effect(this, this.make);
 }

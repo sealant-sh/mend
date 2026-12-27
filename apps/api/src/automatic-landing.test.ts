@@ -4,6 +4,7 @@ import {
   ConversationItemsRepo,
   AuditEventsRepo,
   ChangeLandingsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   SessionNotFoundError,
   SessionsRepo,
@@ -17,6 +18,7 @@ import {
   type SealedSlackInstall,
   type SlackThreadSession,
 } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing";
 import {
   AgentItemId,
   AgentTurnId,
@@ -367,6 +369,11 @@ const layer = Layer.mergeAll(
       listForWorktree: () => Effect.sync(() => [session(), ...world.siblings]),
     }),
   ),
+  // Only the owner's landing asks, with the project it was given.
+  Layer.mock(ProjectRepositories, {
+    ofProject: (asked) =>
+      asked instanceof Project ? Effect.succeed(repositoryOf(asked)) : Effect.die("unread"),
+  }),
   Layer.mock(ProjectsRepo, {
     byId: () => Effect.sync(project),
   }),

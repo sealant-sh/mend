@@ -11,6 +11,7 @@ import {
   LinuxIdentitiesRepo,
   HotWorkspacesRepo,
   type SessionsRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type OrganizationsRepo,
   type SessionChannelTokensRepo,
@@ -386,9 +387,9 @@ export class HotWorkspaceInputs extends Context.Service<
           hostPath: m.hostPath,
           readOnly: m.readOnly,
         })),
-        links: (yield* resolveLinkedProjects(project, ownerUserId)).map(({ link, linked }) => ({
+        links: (yield* resolveLinkedProjects(project, ownerUserId)).map(({ link, ...linked }) => ({
           name: link.name,
-          rootPath: worktreesRootOf(linked.storePath),
+          rootPath: worktreesRootOf(linked.repository.storePath),
         })),
       };
       return inputs;
@@ -702,6 +703,7 @@ export class HotWorkspaceInputs extends Context.Service<
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

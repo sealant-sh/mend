@@ -2,6 +2,7 @@ import {
   ChangeLandingsRepo,
   ChangeToursRepo,
   CheckpointsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   SessionsRepo,
   WorktreeChangesRepo,
@@ -56,6 +57,7 @@ export class LandingDescriptions extends Context.Service<
     | PullRequests
     | SessionsRepo
     | ProjectsRepo
+    | ProjectRepositories
   > = Layer.effect(
     LandingDescriptions,
     Effect.gen(function* () {
@@ -63,6 +65,7 @@ export class LandingDescriptions extends Context.Service<
       const tours = yield* ChangeToursRepo;
       const checkpoints = yield* CheckpointsRepo;
       const projects = yield* ProjectsRepo;
+      const projectRepositories = yield* ProjectRepositories;
       const sessions = yield* SessionsRepo;
       const changes = yield* WorktreeChangesRepo;
       const worktrees = yield* WorktreesRepo;
@@ -91,7 +94,8 @@ export class LandingDescriptions extends Context.Service<
         const project = yield* projects
           .byId(landing.projectId)
           .pipe(Effect.mapError(() => unavailable(`no project ${landing.projectId}`)));
-        const availability = pullRequestAvailability(project.originUrl);
+        const repository = yield* projectRepositories.ofProject(project);
+        const availability = pullRequestAvailability(repository.originUrl);
         if (!availability.available) return yield* unavailable(availability.reason);
         const session =
           landing.sessionId === null
@@ -106,7 +110,10 @@ export class LandingDescriptions extends Context.Service<
         const checkpoint =
           landing.checkpointId === null ? null : yield* checkpoints.byId(landing.checkpointId);
         const files = yield* git
-          .changedFiles({ project, worktree }, { base: worktree.baseSha, head: pushedSha })
+          .changedFiles(
+            { project, repository, worktree },
+            { base: worktree.baseSha, head: pushedSha },
+          )
           .pipe(
             Effect.map((facts) => facts.map(describedFileOf)),
             Effect.catch((error) =>
@@ -128,7 +135,7 @@ export class LandingDescriptions extends Context.Service<
           },
           repository: availability.repository,
           head: landing.remoteBranch,
-          base: pullRequestBase(worktree.baseRef, project.defaultBranch),
+          base: pullRequestBase(worktree.baseRef, repository.defaultBranch),
           title: pullRequestTitle({ explicit: null, label: session?.label ?? null, sessionId }),
           // A title the owner gave, or edited on GitHub, is kept.
           titleGiven: false,

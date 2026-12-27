@@ -10,6 +10,7 @@ import {
   ServiceForwardsRepo,
   type OrganizationSettingsRepo,
   type SetupRunsRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type UserGitAuthorRepo,
   type AgentMemoryRepo,
@@ -721,6 +722,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionProcessObservationsRepo
     | ProjectsRepo
     | SessionRecoveryReadsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

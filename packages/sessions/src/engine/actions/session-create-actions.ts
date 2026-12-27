@@ -1,4 +1,5 @@
 import {
+  ProjectRepositories,
   ProjectsRepo,
   WorktreesRepo,
   type ProjectNotFoundError,
@@ -148,8 +149,8 @@ import { memoizedLayer } from "../memoized-layer.ts";
 import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import {
-  refuseUnsupportedProject,
   SessionRepositoryLinks,
+  refuseUnsupportedRepository,
 } from "../provisioning/session-repositories.ts";
 import { RetirementChecks } from "../recovery/retirement-checks.ts";
 import type { ProvisionInput } from "../service.ts";
@@ -291,10 +292,12 @@ export class SessionCreateActions extends Context.Service<
     | SessionForks
     | SessionProvisioning
     | ProjectsRepo
+    | ProjectRepositories
   > = Effect.gen(function* () {
     const { migratePreReleaseMemory } = yield* PreReleaseMigration;
     const { preReleaseMemory, steersPerPerson, workspaceRetirement } = yield* RetirementChecks;
     const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const worktreesRepo = yield* WorktreesRepo;
     const { owned } = yield* SessionPrincipals;
     const { completeWorktreeCreation } = yield* WorktreeCreation;
@@ -320,7 +323,7 @@ export class SessionCreateActions extends Context.Service<
         Effect.gen(function* () {
           const worktree = yield* worktreesRepo.byId(worktreeId);
           const project = yield* projects.byId(worktree.projectId);
-          yield* refuseUnsupportedProject(project);
+          yield* refuseUnsupportedRepository(yield* projectRepositories.ofProject(project));
           yield* completeWorktreeCreation(project, worktree);
           return yield* provisionInWorktree(project, worktree, input);
         })
@@ -346,6 +349,7 @@ export class SessionCreateActions extends Context.Service<
     | SessionForks
     | SessionProvisioning
     | ProjectsRepo
+    | ProjectRepositories
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionCreateActions,
@@ -448,6 +452,7 @@ export class SessionCreateActions extends Context.Service<
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
     | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo

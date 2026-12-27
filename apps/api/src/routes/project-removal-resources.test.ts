@@ -335,7 +335,6 @@ describe.skipIf(postgres.skip)("two purges of one removed project, in Postgres",
               projects: {
                 byId: projects.byId,
                 removedById: projects.removedById,
-                storeClaimed: projects.storeClaimed,
               },
               store: { removeProjectStore: store.removeProjectStore },
             },
