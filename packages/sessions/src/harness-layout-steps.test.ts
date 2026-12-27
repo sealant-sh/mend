@@ -483,6 +483,7 @@ describe("the default against images and runtimes that cannot run per person (re
       connectedAccountApiKeys: false,
       connectedAccountEndpoints: false,
       inferenceAllowedLogin: false,
+      inferenceAntigravity: false,
     });
     for (const report of [k8s, { ...k8s, runtime: "docker", person: true }]) {
       const core = coreCalls();

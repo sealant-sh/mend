@@ -2,7 +2,8 @@ import { RequestIntent } from "@mend/domain/workbench";
 import { Config, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
-import { InferenceError, InferenceProvider } from "./provider.ts";
+import { InferenceError, type InferenceProvider } from "./provider.ts";
+import { INTENT_MODELS, makeShortTasks } from "./short-task.ts";
 
 /**
  * What a request asked for (docs/adr/0007-landing.md, "Questions do not open pull requests"): a
@@ -28,10 +29,6 @@ export interface RequestIntentInput {
   readonly context: ReadonlyArray<{ readonly author: string; readonly text: string }>;
 }
 
-/** Cheap models, as for session naming: the reading is a classification, not a reading of code. */
-const CLAUDE_MODEL = "claude-haiku-4-5";
-const CODEX_MODEL = "gpt-5.6-luna";
-
 const REQUEST_CHARACTER_LIMIT = 6_000;
 /** The context's text, keeping the newest. */
 const CONTEXT_CHARACTER_LIMIT = 6_000;
@@ -41,8 +38,9 @@ const SYSTEM = `You read a request sent to a coding agent working in a software 
 - "change": the request asks the agent to change the repository: fix, add, remove, rename, refactor, update, write tests or docs, bump a dependency, apply a suggestion. A request that asks for a change and also asks something is a change. A request that asks for a change and to open a pull request is a change.
 - "question": the request asks for an answer and asks for no change: why something happens, how something works, where something is, what a change would involve, a review or an opinion, or whether something was done ("did you open a PR?", "is it pushed?"). "Could you look into why X fails?" is a question unless it also asks for a fix.
 - "land": the request asks only to publish the work already done, and asks for no new change: "land it", "open a PR", "create the pull request", "push it", "ship it", "publish the branch". Asking whether it was published is a question, not "land".
-- The context shows what came before the request. Use it to understand the request ("do it", "yes, go ahead" after a proposed fix is a change; "yes, go ahead" after an offer to open a pull request is "land"), never as a request of its own.
-- Answer with JSON: {"intent": "change" | "question" | "land"}.`;
+- The context shows what came before the request. Use it to understand the request ("do it", "yes, go ahead" after a proposed fix is a change; "yes, go ahead" after an offer to open a pull request is "land"), never as a request of its own.`;
+
+const ANSWER_LINE = `- Answer with JSON: {"intent": "change" | "question" | "land"}.`;
 
 const Answer = Schema.Struct({ intent: RequestIntent });
 
@@ -62,14 +60,9 @@ export const requestIntentPrompt = (input: RequestIntentInput): string => {
   ].join("\n\n");
 };
 
-/** The claude arm falls back to codex only when the claude account itself is unusable. */
-const isUnusableAccountError = (error: InferenceError): boolean =>
-  /connected account|reconnect/i.test(error.message);
-
 /**
- * Reads a request's intent. Runs as the session's owner, on the cheap model of whichever
- * subscription they have: claude first, codex when no usable claude account exists. The caller
- * sets the Sealant principal.
+ * Reads a request's intent. Runs as the session's owner, on the cheap model of the first
+ * login of theirs that works (`makeShortTasks`). The caller sets the Sealant principal.
  */
 export class RequestIntentReader extends Context.Service<
   RequestIntentReader,
@@ -81,38 +74,19 @@ export class RequestIntentReader extends Context.Service<
     Layer.effect(
       RequestIntentReader,
       Effect.gen(function* () {
-        const provider = yield* InferenceProvider;
-        const claudeModel = yield* Config.String("MEND_INFERENCE_INTENT_MODEL_CLAUDE").pipe(
-          Config.orElse(() => Config.succeed(CLAUDE_MODEL)),
-        );
-        const codexModel = yield* Config.String("MEND_INFERENCE_INTENT_MODEL_CODEX").pipe(
-          Config.orElse(() => Config.succeed(CODEX_MODEL)),
-        );
+        const answerShortTask = yield* makeShortTasks(INTENT_MODELS);
         const outputSchema: Record<string, unknown> = {
           ...Schema.toJsonSchemaDocument(Answer).schema,
         };
 
         const read = Effect.fn("RequestIntentReader.read")(function* (input: RequestIntentInput) {
-          const attempt = (arm: {
-            readonly provider: "claude" | "codex";
-            readonly model: string;
-          }) =>
-            provider.respond({
-              context: "request-intent",
-              system: SYSTEM,
-              prompt: requestIntentPrompt(input),
-              outputSchema,
-              provider: arm.provider,
-              model: arm.model,
-              maxRounds: 1,
-            });
-          const answer = yield* attempt({ provider: "claude", model: claudeModel }).pipe(
-            Effect.catch((error) =>
-              isUnusableAccountError(error)
-                ? attempt({ provider: "codex", model: codexModel })
-                : Effect.fail(error),
-            ),
-          );
+          const answer = yield* answerShortTask({
+            context: "request-intent",
+            instructions: SYSTEM,
+            answerLine: ANSWER_LINE,
+            prompt: requestIntentPrompt(input),
+            outputSchema,
+          });
           const decoded = yield* Schema.decodeUnknownEffect(Answer)(answer).pipe(
             Effect.mapError(
               (error) =>

@@ -249,6 +249,7 @@ const EVERY_FEATURE: SealantFeatures = {
   connectedAccountApiKeys: false,
   connectedAccountEndpoints: false,
   inferenceAllowedLogin: false,
+  inferenceAntigravity: false,
 };
 /** A control plane from before any of them (an older sealant reports every flag false). */
 const NO_FEATURE: SealantFeatures = {
@@ -267,6 +268,7 @@ const NO_FEATURE: SealantFeatures = {
   connectedAccountApiKeys: false,
   connectedAccountEndpoints: false,
   inferenceAllowedLogin: false,
+  inferenceAntigravity: false,
 };
 
 const clientsLayer = (

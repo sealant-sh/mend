@@ -379,18 +379,26 @@ See [Slack](/integrations/slack/).
 ## Inference
 
 Mend uses inference on the connected accounts of the person it works for, through Sealant. It ships
-no model keys.
+no model keys. Naming a session, reading a request and reading a Slack thread run on the first of
+the person's Claude, Codex and Antigravity logins that works. The walkthrough, `Read this change`
+and suggested fixes need a Claude login.
 
-| Variable                             | Default            | What it does                                                                      |
-| ------------------------------------ | ------------------ | --------------------------------------------------------------------------------- |
-| `MEND_INFERENCE_CLAUDE_ACCOUNT`      | unset              | The connected Claude account inference uses. Unset, the person's default account. |
-| `MEND_INFERENCE_CODEX_ACCOUNT`       | unset              | The same for Codex.                                                               |
-| `MEND_INFERENCE_NAMING_MODEL_CLAUDE` | `claude-haiku-4-5` | The model that names sessions, on a Claude account.                               |
-| `MEND_INFERENCE_NAMING_MODEL_CODEX`  | `gpt-5.6-luna`     | The same, on a Codex account.                                                     |
-| `MEND_INFERENCE_INTENT_MODEL_CLAUDE` | `claude-haiku-4-5` | The model that reads whether a request asked for a change, for automatic landing. |
-| `MEND_INFERENCE_INTENT_MODEL_CODEX`  | `gpt-5.6-luna`     | The same, on a Codex account.                                                     |
-| `MEND_INFERENCE_SLACK_MODEL_CLAUDE`  | `claude-haiku-4-5` | The model that reads a Slack thread for its project and intent.                   |
-| `MEND_INFERENCE_SLACK_MODEL_CODEX`   | `gpt-5.6-luna`     | The same, on a Codex account.                                                     |
+| Variable                                  | Default                 | What it does                                                                      |
+| ----------------------------------------- | ----------------------- | --------------------------------------------------------------------------------- |
+| `MEND_INFERENCE_CLAUDE_ACCOUNT`           | unset                   | The connected Claude account inference uses. Unset, the person's default account. |
+| `MEND_INFERENCE_CODEX_ACCOUNT`            | unset                   | The same for Codex.                                                               |
+| `MEND_INFERENCE_ANTIGRAVITY_ACCOUNT`      | unset                   | The same for Antigravity.                                                         |
+| `MEND_INFERENCE_NAMING_MODEL_CLAUDE`      | `claude-haiku-4-5`      | The model that names sessions, on a Claude account.                               |
+| `MEND_INFERENCE_NAMING_MODEL_CODEX`       | `gpt-5.6-luna`          | The same, on a Codex account.                                                     |
+| `MEND_INFERENCE_NAMING_MODEL_ANTIGRAVITY` | `gemini-4-hydrogen-low` | The same, on an Antigravity account.                                              |
+| `MEND_INFERENCE_INTENT_MODEL_CLAUDE`      | `claude-haiku-4-5`      | The model that reads whether a request asked for a change, for automatic landing. |
+| `MEND_INFERENCE_INTENT_MODEL_CODEX`       | `gpt-5.6-luna`          | The same, on a Codex account.                                                     |
+| `MEND_INFERENCE_INTENT_MODEL_ANTIGRAVITY` | `gemini-4-hydrogen-low` | The same, on an Antigravity account.                                              |
+| `MEND_INFERENCE_SLACK_MODEL_CLAUDE`       | `claude-haiku-4-5`      | The model that reads a Slack thread for its project and intent.                   |
+| `MEND_INFERENCE_SLACK_MODEL_CODEX`        | `gpt-5.6-luna`          | The same, on a Codex account.                                                     |
+| `MEND_INFERENCE_SLACK_MODEL_ANTIGRAVITY`  | `gemini-4-hydrogen-low` | The same, on an Antigravity account.                                              |
+
+When Antigravity no longer offers the model named here, Mend uses Antigravity's own default.
 
 ## Remote workspace endpoints
 

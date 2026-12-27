@@ -366,11 +366,15 @@ export const AccountsHandlers = HttpApiBuilder.group(MendApi, "accounts", (handl
         const sealantUserId = yield* clients.sealantUserId(caller.user.id);
         const accounts = yield* clients.connectedAccounts(caller.user.id).list();
         // Unknown is no: the key form then says the platform cannot take one yet.
-        const apiKeys = yield* clients.controlPlaneFeatures().pipe(
-          Effect.map(takesApiKeyLogins),
-          Effect.orElseSucceed(() => false),
+        // Unknown is no for inference on Antigravity too: it is then not offered.
+        const can = yield* clients.controlPlaneFeatures().pipe(
+          Effect.map((features) => ({
+            apiKeys: takesApiKeyLogins(features),
+            inferenceAntigravity: features.inferenceAntigravity,
+          })),
+          Effect.orElseSucceed(() => ({ apiKeys: false, inferenceAntigravity: false })),
         );
-        return new SealantIdentity({ sealantUserId, accounts, apiKeys });
+        return new SealantIdentity({ sealantUserId, accounts, ...can });
       }).pipe(
         Effect.catchTag("SealantPlatformError", (error) =>
           Effect.fail(

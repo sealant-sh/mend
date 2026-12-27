@@ -69,10 +69,10 @@ const toInferenceResponse = (wire: {
 
 /** `SealantControlPlane` as the owner `call` acts for. Building one is a handful of closures. */
 export const makeControlPlane = (call: PlatformCall): SealantControlPlaneShape => {
-  const { asOwner, ownerOf, env, sdk } = call;
+  const { asOwner, ownerOf, env, sdk, requireInferenceAntigravity } = call;
 
-  const inferenceRespond = (options: InferenceRespondOptions | InferenceContinueOptions) =>
-    asOwner((ownerUserId) =>
+  const inferenceRespond = (options: InferenceRespondOptions | InferenceContinueOptions) => {
+    const sent = asOwner((ownerUserId) =>
       "sessionId" in options
         ? inferenceRespondOp({
             ownerUserId,
@@ -95,9 +95,14 @@ export const makeControlPlane = (call: PlatformCall): SealantControlPlaneShape =
               profileId: options.credentials.profile,
               claude: accountReference(options.credentials.claude),
               codex: accountReference(options.credentials.codex),
+              antigravity: accountReference(options.credentials.antigravity),
             },
           }),
     ).pipe(Effect.map(toInferenceResponse));
+    return "credentials" in options && accountReference(options.credentials.antigravity)
+      ? Effect.andThen(requireInferenceAntigravity, sent)
+      : sent;
+  };
   // Never fails: a missing principal or identity is reported as the observation.
   const connectionCheck = Effect.fn("SealantControlPlane.connectionCheck")(function* () {
     const now = yield* Clock.currentTimeMillis;

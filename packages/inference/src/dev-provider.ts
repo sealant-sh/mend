@@ -42,8 +42,8 @@ export const devDirectProviderLayer: Layer.Layer<
       Effect.tryPromise({
         try: () =>
           client.messages.create({
-            // Per-request model override wins; the dev arm has no codex path,
-            // so a codex-provider request just runs on the same Anthropic key.
+            // Per-request model override wins; the dev arm has only one login,
+            // so a request for another just runs on the same Anthropic key.
             model: request.model ?? model,
             max_tokens: 16000,
             thinking: { type: "adaptive" },

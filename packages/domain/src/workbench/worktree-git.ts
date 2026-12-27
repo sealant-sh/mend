@@ -1,5 +1,7 @@
 import { Schema } from "effect";
 
+import { InferenceLogin } from "../inference.ts";
+
 /** A person's explicit branch operation, never an automatic landing. */
 export const WorktreeBranchAction = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("switch"), refName: Schema.String }),
@@ -43,7 +45,7 @@ export const WorktreeCommitRequest = Schema.Struct({
   filePaths: Schema.optional(Schema.Array(Schema.String).check(Schema.isMinLength(1))),
   writer: Schema.optional(
     Schema.Struct({
-      provider: Schema.Literals(["claude", "codex"]),
+      provider: InferenceLogin,
       model: Schema.optional(Schema.String),
       instructions: Schema.optional(Schema.String.check(Schema.isMaxLength(10_000))),
     }),

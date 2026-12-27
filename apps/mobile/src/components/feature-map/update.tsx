@@ -1,4 +1,5 @@
 import type { FeatureUpdateAnswer, FeatureUpdateRequest } from "@mend/api-contracts";
+import { INFERENCE_LOGIN_NAMES } from "@mend/domain";
 import {
   date,
   featureRecords,
@@ -8,7 +9,11 @@ import {
   type RecordFact,
   type Source,
 } from "@mend/domain/feature-map-model";
-import type { FeatureMapSnapshot, MapFeature } from "@mend/domain/workbench";
+import {
+  featureUpdateLogin,
+  type FeatureMapSnapshot,
+  type MapFeature,
+} from "@mend/domain/workbench";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { useState } from "react";
@@ -139,13 +144,17 @@ export function FeatureUpdate({
     if (client.getQueryData<Thread>(queryKey)?.pending || check.pending) return;
     change({ pending: { question }, error: "" });
     try {
-      const accounts = await actions.accounts();
-      const provider = hasLogin(accounts, "codex")
-        ? "codex"
-        : hasLogin(accounts, "claude")
-          ? "claude"
-          : null;
-      if (!provider) throw new Error("Connect Codex or Claude to ask about this feature.");
+      const { accounts, inferenceAntigravity = false } = await actions.identity();
+      const provider = featureUpdateLogin(
+        (login) => hasLogin(accounts, login),
+        inferenceAntigravity,
+      );
+      if (!provider)
+        throw new Error(
+          inferenceAntigravity
+            ? "Connect Codex, Claude or Antigravity to ask about this feature."
+            : "Connect Codex or Claude to ask about this feature.",
+        );
       const recent = records.filter((r) => r.target.kind === "session").slice(0, 3);
       const facts = await Promise.all(
         records.map(async (record) => {
@@ -189,7 +198,7 @@ export function FeatureUpdate({
       }
       if (!answer || (question && !answer.reply))
         throw new Error("The agent didn’t return a usable update. Try again.");
-      const agent = provider === "codex" ? "Codex" : "Claude";
+      const agent = INFERENCE_LOGIN_NAMES[provider];
       change({
         update: { ...citedMessage(answer.update, records, agent), stamp },
         ...(stale ? { earlier: turns.length } : {}),

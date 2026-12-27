@@ -2,7 +2,8 @@ import { EFFORT_LEVELS, RequestIntent, type EffortLevel } from "@mend/domain/wor
 import { Config, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
-import { InferenceError, InferenceProvider } from "./provider.ts";
+import { InferenceError, type InferenceProvider } from "./provider.ts";
+import { makeShortTasks, SLACK_MODELS } from "./short-task.ts";
 
 /**
  * Which project a Slack thread is about (docs/adr/0006-slack.md, "Which project a mention runs
@@ -74,10 +75,6 @@ export const NO_THREAD_PROJECT: ThreadProjectAnswer = {
   intent: null,
 };
 
-/** Cheap models, as for session naming: the choice is a lookup, not a reading of code. */
-const CLAUDE_MODEL = "claude-haiku-4-5";
-const CODEX_MODEL = "gpt-5.6-luna";
-
 /** How many candidates the model is shown; past this many, the first ones by name. */
 export const THREAD_PROJECT_CANDIDATE_LIMIT = 50;
 /** Root entries per candidate. */
@@ -95,8 +92,9 @@ Rules:
 - "likeliest" lists up to 5 candidate ids that could be meant, likeliest first. Empty when none could.
 - Use only ids from the candidate list.
 - "options" reads only the REQUEST, never the thread: fill a field only when the request's own words ask for it ("use codex", "on the release/2.3 branch", "with high effort", "with opus"). A field the request does not ask for is null. Fields listed as already set are always null.
-- "intent" says what the REQUEST asks for, with the thread as context: "change" when it asks for code, files or configuration to be changed (fix, add, remove, rename, update, refactor, write tests), "question" when it asks only to explain, investigate, review or answer something. When a request asks for both, answer "change".
-- Answer with JSON: {"projectId": string|null, "likeliest": [string], "options": {"harness": string|null, "model": string|null, "effort": string|null, "branch": string|null}, "intent": "change"|"question"}.`;
+- "intent" says what the REQUEST asks for, with the thread as context: "change" when it asks for code, files or configuration to be changed (fix, add, remove, rename, update, refactor, write tests), "question" when it asks only to explain, investigate, review or answer something. When a request asks for both, answer "change".`;
+
+const ANSWER_LINE = `- Answer with JSON: {"projectId": string|null, "likeliest": [string], "options": {"harness": string|null, "model": string|null, "effort": string|null, "branch": string|null}, "intent": "change"|"question"}.`;
 
 const Answer = Schema.Struct({
   projectId: Schema.NullOr(Schema.String),
@@ -233,14 +231,9 @@ export const checkThreadProjectAnswer = (
   };
 };
 
-/** The claude arm falls back to codex only when the claude account itself is unusable. */
-const isUnusableAccountError = (error: InferenceError): boolean =>
-  /connected account|reconnect/i.test(error.message);
-
 /**
- * Reads a Slack thread for its project. Runs as the requester, on the cheap model of whichever
- * subscription they have: claude first, codex when no usable claude account exists. The caller
- * sets the Sealant principal.
+ * Reads a Slack thread for its project. Runs as the requester, on the cheap model of the first
+ * login of theirs that works (`makeShortTasks`). The caller sets the Sealant principal.
  */
 export class ThreadProjectReader extends Context.Service<
   ThreadProjectReader,
@@ -254,39 +247,20 @@ export class ThreadProjectReader extends Context.Service<
     Layer.effect(
       ThreadProjectReader,
       Effect.gen(function* () {
-        const provider = yield* InferenceProvider;
-        const claudeModel = yield* Config.String("MEND_INFERENCE_SLACK_MODEL_CLAUDE").pipe(
-          Config.orElse(() => Config.succeed(CLAUDE_MODEL)),
-        );
-        const codexModel = yield* Config.String("MEND_INFERENCE_SLACK_MODEL_CODEX").pipe(
-          Config.orElse(() => Config.succeed(CODEX_MODEL)),
-        );
+        const answerShortTask = yield* makeShortTasks(SLACK_MODELS);
         const outputSchema: Record<string, unknown> = {
           ...Schema.toJsonSchemaDocument(Answer).schema,
         };
 
         const read = Effect.fn("ThreadProjectReader.read")(function* (input: ThreadProjectInput) {
           if (input.candidates.length === 0) return NO_THREAD_PROJECT;
-          const attempt = (arm: {
-            readonly provider: "claude" | "codex";
-            readonly model: string;
-          }) =>
-            provider.respond({
-              context: "slack-project",
-              system: SYSTEM,
-              prompt: prompt(input),
-              outputSchema,
-              provider: arm.provider,
-              model: arm.model,
-              maxRounds: 1,
-            });
-          const answer = yield* attempt({ provider: "claude", model: claudeModel }).pipe(
-            Effect.catch((error) =>
-              isUnusableAccountError(error)
-                ? attempt({ provider: "codex", model: codexModel })
-                : Effect.fail(error),
-            ),
-          );
+          const answer = yield* answerShortTask({
+            context: "slack-project",
+            instructions: SYSTEM,
+            answerLine: ANSWER_LINE,
+            prompt: prompt(input),
+            outputSchema,
+          });
           const decoded = yield* Schema.decodeUnknownEffect(Answer)(answer).pipe(
             Effect.mapError(
               (error) =>

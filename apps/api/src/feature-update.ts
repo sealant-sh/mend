@@ -12,21 +12,21 @@ export const readFeatureUpdate = Effect.fn("readFeatureUpdate")(function* (
 ) {
   const inference = yield* InferenceProvider;
   const { provider, question, history, records } = request;
-  // Codex can otherwise pair a useful reply with an empty summary. Claude's structured
-  // output supports fewer constraints, so keep the full answer check below for both.
+  // Codex can otherwise pair a useful reply with an empty summary. Antigravity enforces the same
+  // constraints. Claude's structured output supports fewer, so keep the full answer check below.
+  const constrained = provider !== "claude";
   const cited = {
     type: "object",
     properties: {
-      text: provider === "codex" ? { type: "string", pattern: "\\S" } : { type: "string" },
-      sources:
-        provider === "codex"
-          ? {
-              type: "array",
-              minItems: 1,
-              maxItems: 8,
-              items: { type: "integer", enum: records.map((_, i) => i + 1) },
-            }
-          : { type: "array", items: { type: "integer" } },
+      text: constrained ? { type: "string", pattern: "\\S" } : { type: "string" },
+      sources: constrained
+        ? {
+            type: "array",
+            minItems: 1,
+            maxItems: 8,
+            items: { type: "integer", enum: records.map((_, i) => i + 1) },
+          }
+        : { type: "array", items: { type: "integer" } },
     },
     required: ["text", "sources"],
     additionalProperties: false,

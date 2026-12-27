@@ -2,7 +2,8 @@ import { SessionId } from "@mend/domain";
 import { Config, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
-import { InferenceError, InferenceProvider } from "./provider.ts";
+import { InferenceError, type InferenceProvider } from "./provider.ts";
+import { makeShortTasks, NAMING_MODELS } from "./short-task.ts";
 
 /**
  * The `name-session` job's payload. Two enqueue shapes share one idempotency
@@ -28,24 +29,15 @@ export class NameSessionJob extends Schema.Class<NameSessionJob>("NameSessionJob
   firstUserTurn: Schema.optional(Schema.String),
 }) {}
 
-/**
- * Cheap models per subscription arm. The naming pass is mechanical, so it runs
- * on the cheapest model the user's connected account offers (haiku · GPT-5.6 Luna); overridable per
- * arm via env. Note the codex arm resolves only once the platform serves codex
- * inference (sealant#181) — until then the fallback fails like any other
- * account-less attempt and the session simply stays unnamed.
- */
-const CLAUDE_NAMING_MODEL = "claude-haiku-4-5";
-const CODEX_NAMING_MODEL = "gpt-5.6-luna";
-
 const SYSTEM = `You name coding sessions. Given the session's first messages, answer with a short label a developer can pick out of a list of sessions.
 
 Rules:
 - 2-5 words, lowercase, plain nouns — like "reaper retry storm" or "flaky login test". No title case, no punctuation, no quotes.
 - Name the subject of the work, not the activity ("dark mode toggle", never "fixing the dark mode toggle bug").
 - No verdict or status words (fixed, done, broken); the label describes what the session is about, not how it went.
-- Any request has a subject, coding or not: name it ("tell me a joke about rebase" → "rebase joke"). Only when the messages hold no request at all (a bare greeting, the word test, random characters) answer an empty label; the session stays unnamed until a later message says more. Never answer a stand-in such as "placeholder", "untitled" or "new session", and never the project's name alone.
-- Answer with JSON: {"label": "..."}.`;
+- Any request has a subject, coding or not: name it ("tell me a joke about rebase" → "rebase joke"). Only when the messages hold no request at all (a bare greeting, the word test, random characters) answer an empty label; the session stays unnamed until a later message says more. Never answer a stand-in such as "placeholder", "untitled" or "new session", and never the project's name alone.`;
+
+const ANSWER_LINE = `- Answer with JSON: {"label": "..."}.`;
 
 /** The labels the instructions give as examples: answered back for a session about none of them, an echo. */
 const EXAMPLE_LABELS: ReadonlyArray<string> = [
@@ -125,6 +117,7 @@ const SMALL_TALK: ReadonlySet<string> = new Set([
   "there",
   "claude",
   "codex",
+  "antigravity",
   "good",
   "morning",
   "afternoon",
@@ -189,16 +182,6 @@ export const normalizeLabel = (raw: string): string | undefined => {
     : collapsed.slice(0, MAX_LABEL_LENGTH).trimEnd();
 };
 
-/**
- * Fallback predicate: the claude arm is retried on codex only when the failure
- * says the claude account itself is missing or unusable (the platform's 404
- * "No claude connected account matches …", the 400 "requires a connected
- * account", and the 409 "… reconnect it" all match) — an engine hiccup must
- * not silently switch subscriptions.
- */
-const isUnusableAccountError = (error: InferenceError): boolean =>
-  /connected account|reconnect/i.test(error.message);
-
 export interface SessionNamingInput {
   readonly harness: string;
   readonly projectName: string;
@@ -230,8 +213,7 @@ const prompt = (input: SessionNamingInput) =>
 
 /**
  * Names a session from its first messages — the `name-session` job's pass. Runs
- * on the cheap model of whichever subscription the user has: claude first,
- * codex when no usable claude account exists.
+ * on the cheap model of the first login of theirs that works (`makeShortTasks`).
  */
 export class SessionNamer extends Context.Service<
   SessionNamer,
@@ -248,13 +230,7 @@ export class SessionNamer extends Context.Service<
     Layer.effect(
       SessionNamer,
       Effect.gen(function* () {
-        const provider = yield* InferenceProvider;
-        const claudeModel = yield* Config.String("MEND_INFERENCE_NAMING_MODEL_CLAUDE").pipe(
-          Config.orElse(() => Config.succeed(CLAUDE_NAMING_MODEL)),
-        );
-        const codexModel = yield* Config.String("MEND_INFERENCE_NAMING_MODEL_CODEX").pipe(
-          Config.orElse(() => Config.succeed(CODEX_NAMING_MODEL)),
-        );
+        const answerShortTask = yield* makeShortTasks(NAMING_MODELS);
 
         const outputDocument = Schema.toJsonSchemaDocument(NameAnswer);
         // Codex's structured output is strict: it refuses an object schema that allows other keys
@@ -267,27 +243,13 @@ export class SessionNamer extends Context.Service<
 
         const name = Effect.fn("SessionNamer.name")(function* (input: SessionNamingInput) {
           if (!input.messages.some(saysSomething)) return null;
-          const attempt = (arm: {
-            readonly provider: "claude" | "codex";
-            readonly model: string;
-          }) =>
-            provider.respond({
-              context: "session-naming",
-              system: SYSTEM,
-              prompt: prompt(input),
-              outputSchema,
-              provider: arm.provider,
-              model: arm.model,
-              maxRounds: 1,
-            });
-
-          const answer = yield* attempt({ provider: "claude", model: claudeModel }).pipe(
-            Effect.catch((error) =>
-              isUnusableAccountError(error)
-                ? attempt({ provider: "codex", model: codexModel })
-                : Effect.fail(error),
-            ),
-          );
+          const answer = yield* answerShortTask({
+            context: "session-naming",
+            instructions: SYSTEM,
+            answerLine: ANSWER_LINE,
+            prompt: prompt(input),
+            outputSchema,
+          });
 
           const decoded = yield* Schema.decodeUnknownEffect(NameAnswer)(answer).pipe(
             Effect.mapError(

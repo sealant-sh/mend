@@ -1,4 +1,4 @@
-import type { InferenceContext, InferenceToolName } from "@mend/domain";
+import type { InferenceContext, InferenceLogin, InferenceToolName } from "@mend/domain";
 import { Effect, Schema } from "effect";
 import * as Context from "effect/Context";
 
@@ -48,10 +48,10 @@ export interface InferenceRequest {
   readonly maxRounds?: number;
   /**
    * Which connected subscription runs the exchange. Unset means the default
-   * (claude — the richer surface: the codex arm is tool-less platform-side).
+   * (claude — the richer surface: codex and antigravity take no tools platform-side).
    * Callers that fall back across providers pick per attempt.
    */
-  readonly provider?: "claude" | "codex";
+  readonly provider?: InferenceLogin;
   /**
    * Model override, passed to the platform verbatim (e.g. a cheap model for a
    * mechanical pass). Unset means the runtime's default model.

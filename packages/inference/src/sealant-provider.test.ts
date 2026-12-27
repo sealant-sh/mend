@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { InferenceCallsRepo } from "@mend/db";
+import type { InferenceLogin } from "@mend/domain";
 import { SealantPlatformError, type SealantControlPlaneShape } from "@mend/sealant";
 import { sealantPlatformMock } from "@mend/sealant/test-client";
 import type { InferenceResponse } from "@sealant/sdk";
@@ -71,6 +72,41 @@ const outputSchema = {
 };
 
 describe("the shipped Sealant inference provider", () => {
+  it.effect(
+    "asks only Claude for a pass that needs tools, and says when it is not connected",
+    () => {
+      const message = 'No claude connected account matches "default" for this owner.';
+      const h = harness([
+        Effect.fail(
+          new SealantPlatformError({
+            code: "InferenceNotFoundError",
+            status: 404,
+            message,
+            cause: null,
+          }),
+        ),
+      ]);
+      return Effect.gen(function* () {
+        const error = yield* (yield* InferenceProvider)
+          .respond({
+            context: "change-tour",
+            prompt: "Walk through this change",
+            tools: [
+              {
+                name: "read_change",
+                description: "Read the change",
+                inputSchema,
+                handle: () => Effect.succeed(null),
+              },
+            ],
+          })
+          .pipe(Effect.flip);
+        expect(error.message).toBe(message);
+        expect(h.exchanges).toMatchObject([{ credentials: { claude: true } }]);
+      }).pipe(Effect.provide(h.layer));
+    },
+  );
+
   for (const selection of [
     {
       name: "default Claude",
@@ -103,11 +139,23 @@ describe("the shipped Sealant inference provider", () => {
       },
       credentials: { codex: "codex-account" },
     },
+    {
+      name: "default Antigravity",
+      provider: "antigravity",
+      configuration: {},
+      credentials: { antigravity: true },
+    },
+    {
+      name: "configured Antigravity",
+      provider: "antigravity",
+      configuration: { MEND_INFERENCE_ANTIGRAVITY_ACCOUNT: "agy-account" },
+      credentials: { antigravity: "agy-account" },
+    },
   ] satisfies ReadonlyArray<{
     name: string;
-    provider: "claude" | "codex" | undefined;
+    provider: InferenceLogin | undefined;
     configuration: Record<string, string>;
-    credentials: { claude?: boolean | string; codex?: boolean | string };
+    credentials: Partial<Record<InferenceLogin, boolean | string>>;
   }>) {
     it.effect(`selects ${selection.name} and audits the successful exchange`, () => {
       const response = text("a recorded answer");

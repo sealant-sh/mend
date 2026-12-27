@@ -14,7 +14,12 @@ import {
 } from "./feature-discovery.ts";
 import { featureHref } from "./feature-links.ts";
 import { reconcile } from "./feature-map-model.ts";
-import { FeatureMap, emptyFeatureMap, type FeatureMapSnapshot } from "./feature-map.ts";
+import {
+  FeatureMap,
+  emptyFeatureMap,
+  featureUpdateLogin,
+  type FeatureMapSnapshot,
+} from "./feature-map.ts";
 
 const uid = () => crypto.randomUUID();
 const commit = "a".repeat(40);
@@ -753,5 +758,22 @@ describe("feature discovery", () => {
         state: "In Progress",
       },
     ]);
+  });
+});
+
+const having =
+  (...logins: ReadonlyArray<string>) =>
+  (login: string) =>
+    logins.includes(login);
+
+describe("the login a feature update runs on", () => {
+  it("is Codex, then Claude, then Antigravity", () => {
+    expect(featureUpdateLogin(having("antigravity", "claude", "codex"), true)).toBe("codex");
+    expect(featureUpdateLogin(having("antigravity", "claude"), true)).toBe("claude");
+    expect(featureUpdateLogin(having("antigravity"), true)).toBe("antigravity");
+  });
+
+  it("is never Antigravity on a platform that cannot run inference on it", () => {
+    expect(featureUpdateLogin(having("antigravity"), false)).toBeNull();
   });
 });
