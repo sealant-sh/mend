@@ -9,3 +9,5 @@ export * from "./feature-map-tools.ts";
 export * from "./proof-captures.ts";
 export * from "./feature-interviews.ts";
 export * from "./feature-map-writes.ts";
+export * from "./feature-catalogues.ts";
+export * from "./openapi-input.ts";

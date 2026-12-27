@@ -108,6 +108,7 @@ import {
   DopplerRepo,
   JiraRepo,
   LinearRepo,
+  FeatureCatalogueRepo,
   GithubLoginsRepo,
   ExecutorInstancesRepo,
   NodeRevocationsRepo,
@@ -226,6 +227,7 @@ import {
   LocalAttachTickets,
   LocalAttachTicketsPolicy,
   FeatureInterviews,
+  FeatureCatalogues,
   FeatureMapMcp,
   ProofCaptures,
   CaptureChannel,
@@ -312,6 +314,7 @@ import {
   StoreConfig,
   COLOCATED_STORE_DEPRECATION,
   sessionRuntimeOfferOf,
+  type StoreReads,
   StoreRemotes,
   StoreServicesLayer,
   type StoreServices,
@@ -513,6 +516,7 @@ const RepositoriesLayer = Layer.mergeAll(
   DopplerRepo.layer,
   JiraRepo.layer,
   LinearRepo.layer,
+  FeatureCatalogueRepo.layer,
   GithubLoginsRepo.layer,
   ExecutorReposLayer,
   ExecutorInstancesRepo.layer,
@@ -631,8 +635,11 @@ const SessionPagesLayer = SessionPages.layer.pipe(
 // The feature map's tools, for both MCP servers below. An interview asks its questions in the
 // conversations this server hosts.
 const FeatureMapToolServicesLayer: Layer.Layer<
-  FeatureMapMcp | FeatureInterviews,
+  FeatureMapMcp | FeatureInterviews | FeatureCatalogues,
   never,
+  | FeatureCatalogueRepo
+  | ProjectsRepo
+  | StoreReads
   | ProjectSettingsRepo
   | SessionsRepo
   | WorktreesRepo
@@ -640,6 +647,7 @@ const FeatureMapToolServicesLayer: Layer.Layer<
   | Layer.Services<typeof ProtocolHostLayer>
 > = Layer.mergeAll(
   FeatureMapMcp.layer,
+  FeatureCatalogues.layer,
   FeatureInterviews.layer.pipe(Layer.provide(ProtocolHostLayer)),
 );
 // Its screen tools ask the one `Screens` beside the HTTP half.

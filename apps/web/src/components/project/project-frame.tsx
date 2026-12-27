@@ -62,6 +62,7 @@ export const projectTabs = (
     label: "Feature map",
     link: { to: "/projects/$projectId/features", params: { projectId: id } },
     path: `/projects/${id}/features`,
+    nested: true,
     count: counts.features,
   };
   return [
@@ -249,7 +250,7 @@ export function ProjectFrame({
       ? undefined
       : summaries.data.find((summary) => summary.projectId === project.id);
   const onMap = useLocation({
-    select: (place) => /^\/projects\/[^/]+\/features\/?$/.test(place.pathname),
+    select: (place) => /^\/projects\/[^/]+\/features(?:\/|$)/.test(place.pathname),
   });
   const sessions = useProjectSessionRows(detail);
   const tabs = projectTabs(detail, {

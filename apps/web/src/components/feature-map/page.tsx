@@ -49,6 +49,8 @@ import { Activity, RecordLine, Report } from "./activity.tsx";
 import { ArchitectureScanDialog } from "./architecture-scan.tsx";
 import { DatabaseSchemaTab, StateMachineTab, UserFlowsTab } from "./architecture-tabs.tsx";
 import { Canvas, INITIAL_CANVAS_VIEW, type CanvasView } from "./canvas.tsx";
+import { FeatureCatalogueTab, useFeatureCatalogue } from "./catalogue/feature-tabs.tsx";
+import { MapSwitch } from "./catalogue/map-switch.tsx";
 import { ChangeCheckIn, ChangePrimaryAction } from "./change-checkin.tsx";
 import { ChangeMachinery } from "./change-machinery.tsx";
 import { WalkthroughSideSheet } from "./change-sheets.tsx";
@@ -176,11 +178,19 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   const hasFlows = Boolean(arch?.flows?.length);
   const hasStateMachines = Boolean(arch?.stateMachines?.length);
   const hasSchema = Boolean(arch?.schema);
+  const catalogued = useFeatureCatalogue(project.id, map.catalogue ? feature?.id : undefined);
+  const ownCatalogue =
+    catalogued.isPending || catalogued.isError ? { operations: [], queries: [] } : catalogued.data;
+  const hasApis = ownCatalogue.operations.length > 0;
+  const hasQueries = ownCatalogue.queries.length > 0;
   const rawTab: FeatureTab = location.tab ?? "overview";
   const activeTab: FeatureTab =
     (rawTab === "flows" && !hasFlows) ||
     (rawTab === "state" && !hasStateMachines) ||
-    (rawTab === "schema" && !hasSchema)
+    (rawTab === "schema" && !hasSchema) ||
+    // While they load, the tab an address names stays: it says so itself.
+    (rawTab === "apis" && !hasApis && !catalogued.isLoading) ||
+    (rawTab === "queries" && !hasQueries && !catalogued.isLoading)
       ? "overview"
       : rawTab;
   const source = feature?.repositories?.length
@@ -550,6 +560,8 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
     ? partitionFeatureIssues(known, externalIssues, siblings, detail)
     : undefined;
   const inSessionsView = Boolean(current && location.view === "sessions");
+  // A map with nothing on it yet has no other views to switch to.
+  const showViews = !interviewing && (map.features.length > 0 || map.catalogue !== undefined);
   const canStopCurrent = Boolean(
     editable &&
     current &&
@@ -643,6 +655,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           "flex shrink-0 flex-wrap items-center gap-2 border-b px-4 max-lg:py-2 lg:h-header lg:flex-nowrap",
           // The project's frame names the project and the tab; with nothing to do here, no row.
           !inDetail &&
+            !showViews &&
             !hasLinearMapping &&
             !hasJiraMapping &&
             (interviewing || (!editable && !map.charter)) &&
@@ -723,7 +736,9 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
             )}
           </div>
         ) : (
-          <div className="min-w-0 flex-1" />
+          <div className="min-w-0 flex-1 max-lg:w-full max-lg:basis-full">
+            {showViews && <MapSwitch projectId={project.id} current="map" counts={map.catalogue} />}
+          </div>
         )}
         <div className="flex shrink-0 flex-wrap items-center gap-2 max-lg:w-full max-lg:justify-end">
           {!inDetail && hasLinearMapping && (
@@ -1264,6 +1279,8 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                       next === "flows" ||
                       next === "state" ||
                       next === "schema" ||
+                      next === "apis" ||
+                      next === "queries" ||
                       next === "code"
                     )
                       go({ feature: feature.id, tab: next }, true);
@@ -1290,6 +1307,22 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                       {hasSchema && (
                         <TabsTrigger value="schema" className="px-0 pb-2 text-row">
                           Database schema
+                        </TabsTrigger>
+                      )}
+                      {(hasApis || activeTab === "apis") && (
+                        <TabsTrigger value="apis" className="px-0 pb-2 text-row">
+                          APIs{" "}
+                          <span className="text-meta font-normal text-muted-foreground tabular-nums">
+                            {ownCatalogue.operations.length || null}
+                          </span>
+                        </TabsTrigger>
+                      )}
+                      {(hasQueries || activeTab === "queries") && (
+                        <TabsTrigger value="queries" className="px-0 pb-2 text-row">
+                          Queries{" "}
+                          <span className="text-meta font-normal text-muted-foreground tabular-nums">
+                            {ownCatalogue.queries.length || null}
+                          </span>
                         </TabsTrigger>
                       )}
                       <TabsTrigger value="code" className="px-0 pb-2 text-row">
@@ -1672,6 +1705,16 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                       />
                     </TabsContent>
                   )}
+
+                  {(["apis", "queries"] as const).map((kind) => (
+                    <TabsContent key={kind} value={kind} className="pt-5">
+                      <FeatureCatalogueTab
+                        projectId={project.id}
+                        featureId={feature.id}
+                        show={kind}
+                      />
+                    </TabsContent>
+                  ))}
 
                   <TabsContent value="code" className="grid gap-5 pt-5">
                     <dl className="grid divide-y border-y">

@@ -1,4 +1,5 @@
 import {
+  OpenApiFormat,
   FeatureUpdateRequest,
   AddProjectLink,
   AddProjectMount,
@@ -47,6 +48,34 @@ export const projectsRouter = router({
   featureMap: procedure
     .input(byId)
     .query(({ ctx, input: params }) => run(ctx, (api) => api.projects.featureMap({ params }))),
+  featureMapApis: procedure
+    .input(byId)
+    .query(({ ctx, input: params }) => run(ctx, (api) => api.projects.featureMapApis({ params }))),
+  featureMapOperation: procedure
+    .input(input(Schema.Struct({ id: ProjectId, operation: Schema.String })))
+    .query(({ ctx, input: params }) =>
+      run(ctx, (api) => api.projects.featureMapOperation({ params })),
+    ),
+  exportFeatureMapApis: procedure
+    .input(input(Schema.Struct({ id: ProjectId, format: OpenApiFormat })))
+    .mutation(({ ctx, input: i }) =>
+      run(ctx, (api) =>
+        api.projects.exportFeatureMapApis({ params: { id: i.id }, query: { format: i.format } }),
+      ),
+    ),
+  featureMapQueries: procedure
+    .input(byId)
+    .query(({ ctx, input: params }) =>
+      run(ctx, (api) => api.projects.featureMapQueries({ params, query: {} })),
+    ),
+  featureMapQuery: procedure
+    .input(input(Schema.Struct({ id: ProjectId, query: Schema.String })))
+    .query(({ ctx, input: params }) => run(ctx, (api) => api.projects.featureMapQuery({ params }))),
+  featureCatalogue: procedure
+    .input(input(Schema.Struct({ id: ProjectId, feature: Schema.String })))
+    .query(({ ctx, input: params }) =>
+      run(ctx, (api) => api.projects.featureCatalogue({ params })),
+    ),
   featureUpdate: procedure
     .input(input(Schema.Struct({ id: ProjectId, request: FeatureUpdateRequest })))
     .mutation(({ ctx, input: i }) =>

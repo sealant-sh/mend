@@ -649,6 +649,7 @@ export function Canvas({
 
         {peeked && (
           <QuickPeekCard
+            projectId={detail.project.id}
             map={map}
             snapshot={snapshot}
             feature={peeked}

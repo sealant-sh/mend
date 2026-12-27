@@ -6310,4 +6310,48 @@ export const migrations = {
     )`;
   }),
   "0259_project_repositories": projectRepositoriesMigration,
+  // The APIs and queries catalogued beside a project's feature map (ADR 0033), read through their
+  // own routes so the map every viewer polls stays small. `document` is json, not jsonb: jsonb
+  // reorders keys, and a spec's fields are read and exported in the order they were written.
+  "0260_feature_map_catalogue": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE feature_map_api_surfaces (
+      project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      id text NOT NULL,
+      "commit" text NOT NULL,
+      session_id text NOT NULL,
+      name text NOT NULL,
+      kind text NOT NULL,
+      source text NOT NULL,
+      mode text NOT NULL,
+      operations jsonb NOT NULL,
+      document json NOT NULL,
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (project_id, id)
+    )`;
+    yield* sql`CREATE TABLE feature_map_queries (
+      project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      id text NOT NULL,
+      "commit" text NOT NULL,
+      session_id text NOT NULL,
+      name text NOT NULL,
+      engine text NOT NULL,
+      layer text NOT NULL,
+      operation text NOT NULL,
+      tables jsonb NOT NULL,
+      statement text NOT NULL,
+      file text NOT NULL,
+      line integer NOT NULL,
+      features jsonb NOT NULL,
+      operations jsonb NOT NULL,
+      notes jsonb NOT NULL,
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (project_id, id)
+    )`;
+    for (const table of ["feature_map_api_surfaces", "feature_map_queries"]) {
+      yield* sql`CREATE TRIGGER ${sql(`${table}_project_retention`)}
+        BEFORE INSERT OR UPDATE OR DELETE ON ${sql(table)}
+        FOR EACH ROW EXECUTE FUNCTION project_retention_admit_content()`;
+    }
+  }),
 };

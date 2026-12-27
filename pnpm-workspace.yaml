@@ -147,6 +147,10 @@ overrides:
   # SLNT-1598: Paseo's SDK brings @noble/hashes 2.5.0, and jsdom's optional peer of it (through
   # @exodus/bytes) then resolved per package, splitting vitest into two instances. Keep it where main has it.
   "@exodus/bytes>@noble/hashes": 2.2.0
+  # SLNT-1770: Scalar's validators ask for yaml ^2.9.1, and vite's optional peer of it then resolved
+  # per package, splitting vitest into two instances. Mend gives them objects, never YAML.
+  "@scalar/openapi-validator>yaml": 2.9.0
+  "@scalar/json-schema-validator>yaml": 2.9.0
   "@astrojs/starlight>@pagefind/default-ui": ^1.6.0
 
 # These declare a typescript peer but never load it: bun-ffi-structs has no runtime use, and tsconfck

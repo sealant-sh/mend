@@ -28,11 +28,14 @@
     "@mend/sealant": "workspace:*",
     "@mend/store": "workspace:*",
     "@mend/telemetry": "workspace:*",
+    "@scalar/openapi-upgrader": "0.5.10",
+    "@scalar/openapi-validator": "0.1.35",
     "@sealant/sdk": "catalog:",
     "effect": "catalog:",
     "parse5": "8.0.1",
     "smol-toml": "1.4.2",
-    "tough-cookie": "catalog:"
+    "tough-cookie": "catalog:",
+    "yaml": "catalog:"
   },
   "devDependencies": {
     "@effect/sql-pg": "catalog:",

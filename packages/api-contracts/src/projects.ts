@@ -8,6 +8,14 @@ import {
   InferenceLogin,
 } from "@mend/domain";
 import {
+  ApiOperation,
+  ApiOperationDetail,
+  ApiSurface,
+  CatalogueQuery,
+  CatalogueQueryRow,
+  QUERY_OPERATIONS,
+} from "@mend/domain/feature-catalogue";
+import {
   Charter,
   CharterEdit,
   FeatureMapSnapshot,
@@ -122,6 +130,50 @@ export const FeatureUpdateAnswer = Schema.Struct({
   reply: Schema.NullOr(citedAnswer),
 });
 export type FeatureUpdateAnswer = typeof FeatureUpdateAnswer.Type;
+
+/** The text an API document is exported as; JSON unless asked otherwise. */
+export const OpenApiFormat = Schema.Literals(["json", "yaml"]);
+export type OpenApiFormat = typeof OpenApiFormat.Type;
+
+/** One API operation, what its spec says about it, and the queries that run under it. */
+export const FeatureMapOperation = Schema.Struct({
+  surface: Schema.Struct({
+    id: ApiSurface.fields.id,
+    name: ApiSurface.fields.name,
+    kind: ApiSurface.fields.kind,
+    source: ApiSurface.fields.source,
+    mode: ApiSurface.fields.mode,
+    commit: ApiSurface.fields.commit,
+  }),
+  operation: ApiOperation,
+  detail: ApiOperationDetail,
+  queries: Schema.Array(CatalogueQueryRow),
+});
+export type FeatureMapOperation = typeof FeatureMapOperation.Type;
+
+/** One query, and the API operations it runs under. */
+export const FeatureMapQuery = Schema.Struct({
+  query: CatalogueQuery,
+  operations: Schema.Array(ApiOperation),
+});
+export type FeatureMapQuery = typeof FeatureMapQuery.Type;
+
+/** The API operations and queries of one feature. */
+export const FeatureCatalogue = Schema.Struct({
+  operations: Schema.Array(ApiOperation),
+  queries: Schema.Array(CatalogueQueryRow),
+});
+export type FeatureCatalogue = typeof FeatureCatalogue.Type;
+
+/** Each given value narrows the queries; `text` matches a name, file or table. */
+export const featureMapQueryFilter = {
+  text: Schema.optionalKey(Schema.String),
+  engine: Schema.optionalKey(Schema.String),
+  layer: Schema.optionalKey(Schema.String),
+  operation: Schema.optionalKey(Schema.Literals(QUERY_OPERATIONS)),
+  table: Schema.optionalKey(Schema.String),
+  feature: Schema.optionalKey(Schema.String),
+};
 
 /** Lightweight change summary carried in the sidebar's batched feature-map summary. */
 export const FeatureMapChangeSummary = Schema.Struct({
@@ -457,6 +509,57 @@ export const projectsGroup = HttpApiGroup.make("projects")
       success: Schema.Struct({ saved: Schema.Boolean }),
       error: NotFound,
     }),
+  )
+  .add(
+    // Every API surface with its operations. The documents themselves are read one operation at a
+    // time, or exported whole.
+    HttpApiEndpoint.get("featureMapApis", "/projects/:id/feature-map/apis", {
+      params: { id: ProjectId },
+      success: Schema.Array(ApiSurface),
+      error: NotFound,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("featureMapOperation", "/projects/:id/feature-map/apis/:operation", {
+      params: { id: ProjectId, operation: Schema.String },
+      success: FeatureMapOperation,
+      error: NotFound,
+    }),
+  )
+  .add(
+    // The surfaces as one OpenAPI 3.1 document. Not found when nothing is catalogued.
+    HttpApiEndpoint.get("exportFeatureMapApis", "/projects/:id/feature-map/openapi", {
+      params: { id: ProjectId },
+      query: { format: Schema.optionalKey(OpenApiFormat) },
+      success: Schema.String.pipe(HttpApiSchema.asText({ contentType: "text/plain" })),
+      error: NotFound,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("featureMapQueries", "/projects/:id/feature-map/queries", {
+      params: { id: ProjectId },
+      query: featureMapQueryFilter,
+      success: Schema.Array(CatalogueQueryRow),
+      error: NotFound,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("featureMapQuery", "/projects/:id/feature-map/queries/:query", {
+      params: { id: ProjectId, query: Schema.String },
+      success: FeatureMapQuery,
+      error: NotFound,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get(
+      "featureCatalogue",
+      "/projects/:id/feature-map/features/:feature/catalogue",
+      {
+        params: { id: ProjectId, feature: Schema.String },
+        success: FeatureCatalogue,
+        error: NotFound,
+      },
+    ),
   )
   .add(
     HttpApiEndpoint.put("saveFeatureMap", "/projects/:id/feature-map", {

@@ -12,9 +12,11 @@ import {
 import { Effect, Layer, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { memoryCatalogue } from "../../test/support/feature-catalogue.ts";
 import { sessionRow } from "../../test/support/session-row.ts";
 import { SessionChannelRegistry } from "../session-channel.ts";
 import { MEND_MCP_PATH } from "./caller.ts";
+import { FeatureCatalogues } from "./feature-catalogues.ts";
 import { FeatureInterviews } from "./feature-interviews.ts";
 import { FeatureMapMcp, FeatureMapToolsLayer } from "./feature-map-tools.ts";
 import { MendMcp, mendMcpServing } from "./server.ts";
@@ -106,6 +108,8 @@ describe("FeatureMapToolsLayer (Mend MCP)", () => {
     const serverLayer = mendMcpServing(FeatureMapToolsLayer).pipe(
       Layer.provide(FeatureMapMcp.layer),
       Layer.provide(Layer.mock(FeatureInterviews)({})),
+      Layer.provide(Layer.mock(FeatureCatalogues)({})),
+      Layer.provide(memoryCatalogue().layer),
       Layer.provide(Layer.mergeAll(sessionLayer, worktreeLayer, settingsLayer)),
       Layer.provide(SessionChannelRegistry.layer),
     );

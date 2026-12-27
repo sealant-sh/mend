@@ -18,6 +18,7 @@ import {
   DopplerRepo,
   JiraRepo,
   LinearRepo,
+  FeatureCatalogueRepo,
   GithubLoginsRepo,
   ProjectNameTakenError,
   AccessKeysRepo,
@@ -646,6 +647,7 @@ export const createTenancyApi = async (
       readonly jira?: Layer.PartialEffectful<JiraRepo["Service"]>;
       readonly jiraApi?: Layer.PartialEffectful<JiraApi["Service"]>;
       readonly linear?: Layer.PartialEffectful<LinearRepo["Service"]>;
+      readonly featureCatalogue?: Layer.PartialEffectful<FeatureCatalogueRepo["Service"]>;
       readonly linearApi?: Layer.PartialEffectful<LinearApi["Service"]>;
       readonly githubLogins?: Layer.PartialEffectful<GithubLoginsRepo["Service"]>;
       readonly userEvents?: Layer.PartialEffectful<UserEvents["Service"]>;
@@ -1475,6 +1477,12 @@ export const createTenancyApi = async (
       recording(JiraRepo, "jira", options.implement?.jira ?? {}, calls),
       recording(JiraApi, "jiraApi", options.implement?.jiraApi ?? {}, calls),
       recording(LinearRepo, "linear", options.implement?.linear ?? {}, calls),
+      recording(
+        FeatureCatalogueRepo,
+        "featureCatalogue",
+        options.implement?.featureCatalogue ?? {},
+        calls,
+      ),
       recording(LinearApi, "linearApi", options.implement?.linearApi ?? {}, calls),
       recording(GithubLoginsRepo, "githubLogins", options.implement?.githubLogins ?? {}, calls),
       recording(GithubApi, "githubApi", options.implement?.githubApi ?? {}, calls),

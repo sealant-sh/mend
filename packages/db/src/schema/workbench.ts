@@ -229,6 +229,7 @@ import {
   foreignKey,
   index,
   integer,
+  json,
   jsonb,
   snakeCase,
   primaryKey,
@@ -4339,3 +4340,52 @@ export const projectJiraMappings = pgTable("project_jira_mappings", {
   jiraEpicSummary: text(),
   updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
 });
+
+/** One API surface of a project's feature map: its OpenAPI 3.1 document and its operations. */
+export const featureMapApiSurfaces = pgTable(
+  "feature_map_api_surfaces",
+  {
+    projectId: text()
+      .$type<ProjectId>()
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    id: text().notNull(),
+    commit: text().notNull(),
+    sessionId: text().notNull(),
+    name: text().notNull(),
+    kind: text().notNull(),
+    source: text().notNull(),
+    mode: text().notNull(),
+    operations: jsonb().$type<unknown>().notNull(),
+    document: json().$type<unknown>().notNull(),
+    updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.projectId, table.id] })],
+);
+
+/** One database query of a project's feature map. */
+export const featureMapQueries = pgTable(
+  "feature_map_queries",
+  {
+    projectId: text()
+      .$type<ProjectId>()
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    id: text().notNull(),
+    commit: text().notNull(),
+    sessionId: text().notNull(),
+    name: text().notNull(),
+    engine: text().notNull(),
+    layer: text().notNull(),
+    operation: text().notNull(),
+    tables: jsonb().$type<unknown>().notNull(),
+    statement: text().notNull(),
+    file: text().notNull(),
+    line: integer().notNull(),
+    features: jsonb().$type<unknown>().notNull(),
+    operations: jsonb().$type<unknown>().notNull(),
+    notes: jsonb().$type<unknown>().notNull(),
+    updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.projectId, table.id] })],
+);

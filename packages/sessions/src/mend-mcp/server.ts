@@ -16,6 +16,7 @@ import {
   MEND_MCP_PATH,
   MendMcpCaller,
 } from "./caller.ts";
+import type { FeatureCatalogues } from "./feature-catalogues.ts";
 import type { FeatureInterviews } from "./feature-interviews.ts";
 import type { FeatureMapMcp } from "./feature-map-tools.ts";
 import type { SessionPages } from "./session-pages.ts";
@@ -161,6 +162,7 @@ export class MendMcp extends Context.Service<
     | AccessPolicies
     | FeatureMapMcp
     | FeatureInterviews
+    | FeatureCatalogues
   > = Layer.suspend(() => mendMcpServing(MEND_TOOLKITS_WITHOUT_SCREENS));
 }
 

@@ -23,6 +23,7 @@ import { ScreenStartError } from "../screen/screen-host.ts";
 import { type ScreenCallAnswer, Screens, type ScreenState } from "../screen/screens.ts";
 import { SessionChannelRegistry } from "../session-channel.ts";
 import { MEND_MCP_CALL_KEY_HEADER, MEND_MCP_PATH } from "./caller.ts";
+import { FeatureCatalogues } from "./feature-catalogues.ts";
 import { FeatureInterviews } from "./feature-interviews.ts";
 import { FeatureMapMcp } from "./feature-map-tools.ts";
 import { ProofCaptures } from "./proof-captures.ts";
@@ -145,6 +146,7 @@ const serve = (
         : Layer.succeed(ProofCaptures, stub.proof),
     ),
     Layer.provide(Layer.mock(FeatureMapMcp)({})),
+    Layer.provide(Layer.mock(FeatureCatalogues)({})),
     Layer.provide(Layer.mock(FeatureInterviews)({})),
     Layer.provide(SessionChannelRegistry.layer),
     Layer.provide(screens),

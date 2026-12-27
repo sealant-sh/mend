@@ -7,10 +7,13 @@ import {
 } from "@mend/domain/workbench";
 import { Button } from "@mend/ui/components/ui/button";
 import { cn } from "@mend/ui/lib/utils";
+import { Link } from "@tanstack/react-router";
 import { ArrowRightIcon, XIcon } from "lucide-react";
 
 import type { ProjectSessionRow } from "#/lib/project-sessions";
 
+import { useFeatureCatalogue } from "./catalogue/feature-tabs.tsx";
+import { counted } from "./catalogue/parts.tsx";
 import { QuickPeekCheckStrip } from "./evidence.tsx";
 import {
   bugState,
@@ -26,6 +29,7 @@ import {
 import { latestCheckSubject } from "./update-records.ts";
 
 interface Props {
+  projectId: string;
   map: FeatureMap;
   snapshot: FeatureMapSnapshot;
   feature: MapFeature;
@@ -44,7 +48,46 @@ interface Props {
 
 const NO_EXTERNAL_ISSUES: readonly ExternalIssue[] = [];
 
+/** The feature's APIs and queries, each opening its tab; nothing when it has none. */
+function CatalogueRow({ projectId, featureId }: { projectId: string; featureId: string }) {
+  const catalogue = useFeatureCatalogue(projectId, featureId);
+  if (catalogue.isPending || catalogue.isError) return null;
+  const { operations, queries } = catalogue.data;
+  const links = [
+    {
+      tab: "apis" as const,
+      count: operations.length,
+      words: counted(operations.length, "API", "APIs"),
+    },
+    {
+      tab: "queries" as const,
+      count: queries.length,
+      words: counted(queries.length, "query", "queries"),
+    },
+  ].filter(({ count }) => count > 0);
+  if (links.length === 0) return null;
+  return (
+    <div className="flex items-baseline justify-between gap-3 py-2">
+      <dt className="shrink-0 text-muted-foreground">APIs and queries</dt>
+      <dd className="flex min-w-0 gap-3 text-right">
+        {links.map(({ tab, words }) => (
+          <Link
+            key={tab}
+            to="/projects/$projectId/features"
+            params={{ projectId }}
+            search={{ feature: featureId, tab }}
+            className="text-info hover:underline"
+          >
+            {words}
+          </Link>
+        ))}
+      </dd>
+    </div>
+  );
+}
+
 export function QuickPeekCard({
+  projectId,
   map,
   snapshot,
   feature,
@@ -228,6 +271,8 @@ export function QuickPeekCard({
               </dd>
             </div>
           )}
+
+          {map.catalogue && <CatalogueRow projectId={projectId} featureId={feature.id} />}
 
           {specs.length > 0 && (
             <div className="flex items-baseline justify-between gap-3 py-2">
