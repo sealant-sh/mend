@@ -54,6 +54,7 @@ import { resourcesGroup } from "./resources.ts";
 import { savedLayoutsGroup } from "./saved-layouts.ts";
 import { screensGroup } from "./screens.ts";
 import { secretFilesGroup } from "./secret-files.ts";
+import { sentryGroup } from "./sentry.ts";
 import { sessionEmbedExchangeGroup, sessionEmbedsGroup } from "./session-embeds.ts";
 import { sessionStartsGroup } from "./session-starts.ts";
 import { sessionsGroup } from "./sessions.ts";
@@ -101,6 +102,7 @@ export const MendApi = HttpApi.make("mend")
   .add(dopplerGroup)
   .add(jiraGroup)
   .add(linearGroup)
+  .add(sentryGroup)
   .add(executorGroup)
   .add(harnessModelsGroup)
   .add(issuesGroup)

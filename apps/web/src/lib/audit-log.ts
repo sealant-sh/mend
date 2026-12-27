@@ -374,6 +374,28 @@ export const describeAudit = (entry: AuditEntryView, names: AuditNames): string 
     }
     case "jira.project_unmapped":
       return `Removed the Jira project connection from ${subject}`;
+    case "sentry.connected":
+    case "sentry.replaced": {
+      const slug = text(event.data["organizationSlug"]);
+      const target = slug === null ? "" : ` (${slug} on ${text(event.data["url"]) ?? "Sentry"})`;
+      return event.action === "sentry.connected"
+        ? `Connected ${organization} to Sentry${target}`
+        : `Replaced ${organization}'s Sentry token${target}`;
+    }
+    case "sentry.disconnected":
+      return `Disconnected ${organization} from Sentry`;
+    case "sentry.agent_writes_allowed":
+      return `Let agents in ${organization} change Sentry issues`;
+    case "sentry.agent_writes_refused":
+      return `Stopped agents in ${organization} changing Sentry issues`;
+    case "sentry.project_mapped": {
+      const projects = text(event.data["sentryProjects"]) ?? "Sentry";
+      const environment = text(event.data["environment"]);
+      const health = event.data["runtimeHealth"] === false ? ", runtime health off" : "";
+      return `Set the Sentry projects of ${subject} to ${projects} (${environment ?? "all environments"}${health})`;
+    }
+    case "sentry.project_unmapped":
+      return `Removed the Sentry projects from ${subject}`;
     default:
       // An action this page doesn't know yet (a newer server): say what the server called it.
       return `${event.action.replaceAll(/[._]/g, " ")} (${event.subjectType} ${event.subjectId})`;

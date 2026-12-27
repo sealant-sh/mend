@@ -4339,3 +4339,37 @@ export const projectJiraMappings = pgTable("project_jira_mappings", {
   jiraEpicSummary: text(),
   updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
 });
+
+/** An organization's Sentry connection, its token encrypted with SecretCipher, never returned by HTTP. */
+export const organizationSentryConnections = pgTable("organization_sentry_connections", {
+  organizationId: text()
+    .$type<OrganizationId>()
+    .primaryKey()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  url: text().notNull(),
+  organizationSlug: text().notNull(),
+  organizationName: text().notNull(),
+  sealedToken: text().notNull(),
+  /** What Sentry said the token may do when Mend last checked it. */
+  scopes: jsonb().$type<ReadonlyArray<string>>().notNull(),
+  allowAgentWrites: boolean().notNull().default(false),
+  createdAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+});
+
+/** The Sentry projects that report on a Mend project's code, and whether its map shows health. */
+export const projectSentryMappings = pgTable("project_sentry_mappings", {
+  projectId: text()
+    .$type<ProjectId>()
+    .primaryKey()
+    .references(() => projects.id, { onDelete: "cascade" }),
+  organizationId: text()
+    .$type<OrganizationId>()
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  sentryProjectSlugs: jsonb().$type<ReadonlyArray<string>>().notNull(),
+  environment: text(),
+  runtimeHealthEnabled: boolean().notNull().default(true),
+  createdAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+});

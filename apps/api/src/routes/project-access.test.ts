@@ -208,6 +208,14 @@ const UNSCOPED: ReadonlySet<string> = new Set([
   "jira.disconnect",
   "jira.projects",
   "jira.epics",
+  // The caller's organization's Sentry connection; owner, member and other-organization boundaries:
+  // sentry.test.ts.
+  "sentry.orgStatus",
+  "sentry.connect",
+  "sentry.setAgentWrites",
+  "sentry.disconnect",
+  "sentry.projects",
+  "sentry.environments",
   // The caller's organization's Access policies: members read, Organization Owners write and
   // revoke (access-policies.test.ts).
   "accessPolicies.list",
@@ -486,6 +494,12 @@ const CASES: ReadonlyArray<AccessCase> = [
     jiraEpicSummary: null,
   })("jira.saveProjectMapping"),
   project("project-manage", "DELETE", "/jira")("jira.removeProjectMapping"),
+  project("project-read", "GET", "/sentry")("sentry.projectMapping"),
+  project("project-manage", "PUT", "/sentry", {
+    sentryProjectSlugs: ["checkout-api"],
+    environment: "production",
+    runtimeHealthEnabled: true,
+  })("sentry.saveProjectMapping"),
   // ── Machine settings and the retired queue: the operator's ──
   fixed(
     "operator",
@@ -1443,6 +1457,8 @@ const ADMITTED: Readonly<
   "jira.projectIssues": { status: 500, calls: ["jira.connection"] },
   "jira.saveProjectMapping": { status: 500, calls: ["jira.connection"] },
   "jira.removeProjectMapping": { status: 500, calls: ["jira.removeProjectMapping"] },
+  "sentry.projectMapping": { status: 500, calls: ["sentry.connection"] },
+  "sentry.saveProjectMapping": { status: 500, calls: ["sentry.connection"] },
   "agentMemory.list": { status: 500, calls: ["agentMemory.list"] },
   "agentMemory.file": { status: 500, calls: ["agentMemory.read"] },
   "agentMemory.remove": { status: 500, calls: ["agentMemory.remove"] },

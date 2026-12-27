@@ -29,6 +29,7 @@ import {
   type SessionExecutorsRepo,
   type SessionLaunchRecordsRepo,
   type SessionsRepo,
+  type McpServersRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId } from "@mend/domain";
 import {
@@ -527,6 +528,7 @@ export class AgentMemoryDelivery extends Context.Service<
   static readonly layer: Layer.Layer<
     AgentMemoryDelivery,
     never,
+    | McpServersRepo
     | SealantPlatformServices
     | SessionChannelTokensRepo
     | UserGitAuthorRepo

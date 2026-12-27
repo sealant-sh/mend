@@ -73,6 +73,14 @@ export const AuditAction = Schema.Literals([
   "jira.disconnected",
   "jira.project_mapped",
   "jira.project_unmapped",
+  // Organization → Integrations → Sentry. The auth token is never recorded.
+  "sentry.connected",
+  "sentry.replaced",
+  "sentry.disconnected",
+  "sentry.agent_writes_allowed",
+  "sentry.agent_writes_refused",
+  "sentry.project_mapped",
+  "sentry.project_unmapped",
   // docs/adr/0007-landing.md, "What Mend records and shows": the owner's credentials pushed, and
   // `gh` spoke as them.
   "change.landed",

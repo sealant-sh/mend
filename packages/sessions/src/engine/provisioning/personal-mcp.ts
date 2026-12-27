@@ -31,10 +31,18 @@ import {
 import { type NetworkConfig } from "@mend/network";
 import { type ProcessUser, type WorkspaceRef, type SealantPlatformServices } from "@mend/sealant";
 import { type SecretCipherError, SecretCipher, type DeploymentConfig } from "@mend/store";
-import { Effect, Cause, Clock, Schema, Context, Layer } from "effect";
+import { Effect, Cause, Clock, Config, Schema, Context, Layer } from "effect";
 
 import { type CaptureRuntime } from "../../capture-runtime.ts";
+import { parseNpmMirrorUrl } from "../../dependency-cache.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
+import {
+  JIRA_MCP_SERVER_NAME,
+  JIRA_MCP_URL,
+  LINEAR_MCP_SERVER_NAME,
+  LINEAR_MCP_URL,
+  sentryMcpServer,
+} from "../../mend-mcp/organization-servers.ts";
 import {
   type McpPerson,
   PersonalMcp,
@@ -62,16 +70,6 @@ import { WorkspaceFiles } from "./workspace-files.ts";
 /** A launch that carries none of a person's MCP servers, and what its session line says. */
 const noPersonalMcp = (why: string, words: string | null = null) =>
   Effect.succeed({ mcp: PersonalMcp.none(why), words });
-
-/** Linear's official Streamable HTTP MCP server, delivered when the organization connects Linear. */
-export const LINEAR_MCP_SERVER_NAME = McpServerName.make("linear");
-export const LINEAR_MCP_URL = McpServerUrl.make("https://mcp.linear.app/mcp");
-export const LINEAR_MCP_HOST = "mcp.linear.app";
-
-/** Atlassian's official remote Streamable HTTP MCP server, delivered when the organization connects Jira. */
-export const JIRA_MCP_SERVER_NAME = McpServerName.make("jira");
-export const JIRA_MCP_URL = McpServerUrl.make("https://mcp.atlassian.com/v2/mcp");
-export const JIRA_MCP_HOST = "mcp.atlassian.com";
 
 /** A server as a launch reads it: its secrets unsealed, its kept sign-in still sealed. */
 type LaunchMcpServer = UnsealedMcpServer & Pick<SealedMcpServer, "signIn" | "signInResetAt">;
@@ -127,7 +125,7 @@ export interface PersonalMcpDeliveryShape {
 }
 
 /**
- * Merge the organization's automatic integration MCP servers (`linear`, `jira`) beside a
+ * Merge the organization's automatic integration MCP servers (`linear`, `jira`, `sentry`) beside a
  * person's own servers. A person's own server with the same name takes precedence.
  */
 const mergeOrganizationServers = (
@@ -311,12 +309,38 @@ export class PersonalMcpDelivery extends Context.Service<
       return server;
     });
 
+    /**
+     * The organization's automatic `sentry` MCP server for a project, with the organization's
+     * auth token unsealed. Returns null when Sentry is not connected.
+     */
+    const organizationSentryServerOf = Effect.fnUntraced(function* (projectId: ProjectId) {
+      const saved = yield* mcpServers.organizationSentryForProject(projectId);
+      if (saved === null) return null;
+      const token = (yield* secretCipher.decrypt(saved.sealedToken)).trim();
+      if (token === "") return null;
+      const npmMirror = parseNpmMirrorUrl(
+        yield* Config.String("MEND_NPM_MIRROR_URL").pipe(
+          Config.withDefault(""),
+          Effect.orElseSucceed(() => ""),
+        ),
+      );
+      const server: LaunchMcpServer = {
+        ...sentryMcpServer(saved, token, npmMirror),
+        signIn: null,
+        signInResetAt: null,
+      };
+      return server;
+    });
+
     const organizationServersOf = Effect.fnUntraced(function* (projectId: ProjectId) {
-      const [orgLinear, orgJira] = yield* Effect.all([
+      const [orgLinear, orgJira, orgSentry] = yield* Effect.all([
         organizationLinearServerOf(projectId),
         organizationJiraServerOf(projectId),
+        organizationSentryServerOf(projectId),
       ]);
-      return [orgLinear, orgJira].filter((server): server is LaunchMcpServer => server !== null);
+      return [orgLinear, orgJira, orgSentry].filter(
+        (server): server is LaunchMcpServer => server !== null,
+      );
     });
 
     const personalMcpFor = (input: {

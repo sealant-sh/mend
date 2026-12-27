@@ -11,6 +11,7 @@ import {
   mcpServerHost,
 } from "../../access-policy.ts";
 import { LaunchExecutorSockets } from "../../executor-sockets.ts";
+import { organizationMcpHosts } from "../../mend-mcp/organization-servers.ts";
 import { makeSetupRunner } from "../../setup-run.ts";
 import type { SetupRun } from "../../setup-run.ts";
 import type { SetupNotRun } from "../../setup-run.ts";
@@ -128,7 +129,7 @@ export class ExecutorWiring extends Context.Service<ExecutorWiring, ExecutorWiri
      * The hosts a Restricted workspace reaches without its policy listing them, shown beside
      * the policy (§7.1): the session's model provider (every provider for a standby, which any
      * harness may claim), Doppler when its person uses it for the project, and the hosts of the
-     * person's MCP servers.
+     * person's MCP servers and of the organization's own (Linear, Jira, Sentry).
      */
     const restrictedAutoHosts = (input: {
       readonly projectId: ProjectId;
@@ -155,6 +156,8 @@ export class ExecutorWiring extends Context.Service<ExecutorWiring, ExecutorWiri
             if (host !== null) hosts.add(host);
           }
         }
+        for (const host of yield* organizationMcpHosts(mcpServers, input.projectId))
+          hosts.add(host);
         return [...hosts].toSorted();
       });
 

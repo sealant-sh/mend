@@ -104,7 +104,7 @@ private, sandboxed or isolated. See [Per-person workspaces](/operate/per-person-
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Access policy**                 | An organization's set of rules for what a workspace may reach and what Mend may do for it: its network mode, allowed hosts, private destinations, how far the Git signer goes, Executor tools, Brokered secrets, and whether it needs a VM of its own. Rules only |
 | **Standard**                      | The built-in Access policy: the public internet, with private networks, cloud metadata and the server's own addresses blocked. Every project starts with a copy of it. It can't be edited or removed                                                              |
-| **Restricted egress**             | The network mode that reaches only the hosts a policy lists, plus what each session needs to run: its agent's model provider, Doppler, and the MCP servers of the person who started it                                                                           |
+| **Restricted egress**             | The network mode that reaches only the hosts a policy lists, plus what each session needs to run: its agent's model provider, Doppler, and the MCP servers of the person who started it and of their organization                                                 |
 | **Elevated**                      | An Access policy that lets Brokered secrets reach workspaces or opens private destinations. Only an Organization Owner assigns one to a project                                                                                                                   |
 | **Project's policy**              | The copy of an Access policy a project holds. Editing the organization's policy changes no project until someone updates the project from it                                                                                                                      |
 | **Pinned policy**                 | The rules a worktree started with, shared by every session in it. **Apply updated policy** pins the project's policy in their place                                                                                                                               |
@@ -275,6 +275,19 @@ Write Executor with a capital E. Never write a bare lowercase "executor" for it:
 the machine a workspace runs on. Write an Executor service in lowercase; a Service, capitalised, is
 still a process or port a session declares. The person whose link a call uses approves or denies it
 in Mend; the agent never approves a call. See [Services through Executor](/guides/executor/).
+
+## Sentry
+
+| Term                   | Availability | Meaning                                                                                                                      |
+| ---------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| **Sentry connection**  | Current      | An organization's one link to Sentry: a server, a Sentry organization and a sealed auth token                                |
+| **Sentry server**      | Current      | Where the connection points: Sentry Cloud, or the organization's own (self-hosted) Sentry                                    |
+| **Sentry projects**    | Current      | The projects in Sentry that report errors and traces for one Mend project's code. Never write "project" alone                |
+| **Sentry environment** | Current      | The environment sessions start from, such as `production`. Unset means all environments                                      |
+| **`sentry` server**    | Current      | The MCP server the connection gives every session. A person's own server named `sentry` replaces it for them                 |
+| **Runtime health**     | Planned      | Sentry's unresolved issues, failing routes and slow queries shown on the Feature map. A project's switch for it is saved now |
+
+See [Sentry](/integrations/sentry/).
 
 ## Describe status as observation
 

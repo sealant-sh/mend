@@ -1,7 +1,7 @@
 // A person's own MCP servers at launch (docs/adr/0024) in an executor that shares one home: what
 // the agent is given, where the values go, and when they are kept back.
 
-import type { SealedMcpServer } from "@mend/db";
+import type { OrganizationSentryForProject, SealedMcpServer } from "@mend/db";
 import { McpServerId, type SessionId } from "@mend/domain";
 import { McpServerName, McpServerUrl, Session, type McpTransport } from "@mend/domain/workbench";
 import { SessionCreateActions, LaunchActions } from "@mend/sessions";
@@ -33,6 +33,8 @@ const LINEAR_API_KEY = "lin_api_0123456789abcdefLINEARsecret";
 const JIRA_EMAIL = "alice@acme.example";
 const JIRA_API_TOKEN = "ATATT3x_0123456789abcdefJIRAsecret";
 const JIRA_BASIC_AUTH = `Basic ${Buffer.from(`${JIRA_EMAIL}:${JIRA_API_TOKEN}`).toString("base64")}`;
+
+const SENTRY_TOKEN = "sntryu_0123456789abcdefSENTRYsecret";
 
 const sealed = (
   name: string,
@@ -95,6 +97,7 @@ const launch = async (input: {
     readonly email: string;
     readonly token: string;
   } | null;
+  readonly orgSentry?: OrganizationSentryForProject | null;
 }): Promise<Launched> => {
   const spawned: Array<ReadonlyArray<string>> = [];
   const execs: Array<ReadonlyArray<string>> = [];
@@ -154,6 +157,7 @@ const launch = async (input: {
                   sealedToken: `sealed:${input.orgJira.token}`,
                 },
           ),
+        () => Effect.succeed(input.orgSentry ?? null),
       ),
       protocolHostLayer: recordingProtocolHostLayer([], []),
       sealantLayer: lifecycleLayer(created, {
@@ -189,7 +193,7 @@ const noValueReachesThePlatform = (launched: Launched) => {
     ...launched.spawned.map((argv) => argv.join("\u0000")),
     ...launched.created.map((options) => JSON.stringify(options)),
   ].join("\n");
-  for (const secret of [GITHUB_TOKEN, FIGMA_HEADER, TAVILY_KEY, LINEAR_API_KEY]) {
+  for (const secret of [GITHUB_TOKEN, FIGMA_HEADER, TAVILY_KEY, LINEAR_API_KEY, SENTRY_TOKEN]) {
     for (const form of secretForms(new TextEncoder().encode(secret))) {
       expect(everything).not.toContain(form);
     }
@@ -503,6 +507,50 @@ describe("a person's own MCP servers in an executor that shares one home (docs/a
           headers: { Authorization: "Bearer jira_personal_override" },
         },
       },
+    });
+  }, 30_000);
+
+  const orgSentry: OrganizationSentryForProject = {
+    url: "https://sentry.acme.example",
+    organizationSlug: "acme",
+    sealedToken: `sealed:${SENTRY_TOKEN}`,
+    scopes: ["org:read", "project:read", "event:read"],
+    allowAgentWrites: false,
+    projectSlugs: [],
+    environment: null,
+  };
+
+  it("delivers the organization's Sentry MCP server to each harness without its token on argv", async () => {
+    for (const [harness, command, file] of [
+      ["claude", "claude", "/run/mend/mcp/claude.json"],
+      ["codex", "codex", "/run/mend/mcp/codex/sentry.sh"],
+      ["antigravity", "agy", "/run/mend/mcp/antigravity.json"],
+    ] as const) {
+      const launched = await launch({ harness, protocol: true, servers: [], orgSentry });
+      expect(agentArgv(launched, command).join(" ")).toContain(file);
+      const written = launched.written.get(file) ?? "";
+      expect(written).toContain(SENTRY_TOKEN);
+      expect(written).toContain("https://sentry.acme.example");
+      noValueReachesThePlatform(launched);
+      expect(summaryOf(launched)).toContain("MCP servers · sentry");
+    }
+  }, 90_000);
+
+  it("lets a person's own sentry MCP server override the organization's Sentry connection", async () => {
+    const launched = await launch({
+      harness: "claude",
+      protocol: true,
+      servers: [
+        sealed(
+          "sentry",
+          { _tag: "http", url: McpServerUrl.make("https://mcp.sentry.dev/mcp") },
+          null,
+        ),
+      ],
+      orgSentry,
+    });
+    expect(JSON.parse(launched.written.get("/run/mend/mcp/claude.json") ?? "")).toEqual({
+      mcpServers: { sentry: { type: "http", url: "https://mcp.sentry.dev/mcp" } },
     });
   }, 30_000);
 });

@@ -1062,6 +1062,39 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `packages/api-contracts/src/jira.ts`, `packages/db/src/repos/jira.ts`,
   `packages/domain/src/workbench/jira.ts`
 
+### organization.new-web-sentry
+
+- **Map:** Organization → Integrations Sentry connection, Account → MCP servers organization
+  `sentry` row, Project → General Sentry projects, environment and runtime health switch, and the
+  `sentry` MCP server in a session
+- **Needs:** web. With a Sentry token (an internal integration's, with `org:read`, `project:read`
+  and `event:read`): one Codex turn. Without one: no session, no turn
+- **Do:** Drive the recipe `settings-sentry`: both Not connected states, Connect Sentry… refusing
+  `https://localhost` under the form and, sent to sentry.io for real, a token Sentry does not know;
+  then, from recorded answers, a connected organization, the owner's switch, the MCP servers row, a
+  project's Sentry projects and environment, a list that fails and a member's view. With a token,
+  then connect it for real as its owner: check the Server, Projects Mend can see and Token scopes
+  rows, the `sentry` row in Settings → MCP servers, and the Audit log entry. Choose a Sentry project
+  and an environment in `<p>`'s General settings and reload. Start a Codex session there and ask it
+  to list the unresolved issues with the sentry tools, without naming a Sentry project. Then
+  disconnect.
+- **See:** each step's note in the recipe's `steps.log`, and its captures. With a token: a real
+  count of projects, the switch closed when the token lacks `event:write`, the project's choice kept
+  over a reload, the session's line naming `sentry` among its MCP servers, an answer that names real
+  issues of the chosen project, and Not connected again after the disconnect.
+- **Restore:** disconnect Sentry; remove the session's worktree.
+- **Mode:** `scripted` (recipes/settings-sentry.mjs), `agent` with a token
+- **Box-only:** no
+- **Areas:** `apps/web/src/components/settings/integrations-sentry.tsx`,
+  `apps/web/src/components/settings/integrations-page.tsx`,
+  `apps/web/src/components/settings/app-header.tsx`,
+  `apps/web/src/components/settings/mcp-servers-page.tsx`,
+  `apps/web/src/components/settings/project-sentry-section.tsx`,
+  `apps/web/src/server/routers/sentry.ts`, `apps/api/src/routes/sentry.ts`,
+  `apps/api/src/services/sentry.ts`, `packages/api-contracts/src/sentry.ts`,
+  `packages/db/src/repos/sentry.ts`, `packages/domain/src/workbench/sentry.ts`,
+  `packages/sessions/src/mend-mcp/organization-servers.ts`
+
 ### settings.new-web-workspace-image
 
 - **Map:** workspace-images.md `image-organization-default`, `image-packages`,

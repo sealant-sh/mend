@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import {
+  McpServersRepo,
   whileAdmitted,
   ProjectServiceRecipesRepo,
   UserGitAuthorRepo,
@@ -45,6 +46,7 @@ import {
   HarnessStateIOError,
   HarnessStateCommandError,
 } from "../../harness-state.ts";
+import { sentryProjectsNote } from "../../mend-mcp/organization-servers.ts";
 import { type ConvertedNativeSession } from "../../native-convert.ts";
 import { FIRST_PROCESS_DONE } from "../../person-deliveries.ts";
 import { type PickupBinding, type PickupPurpose } from "../../pickup-tickets.ts";
@@ -210,6 +212,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
     | UserGitAuthorRepo
     | RemovalFencesRepo
     | ProjectServiceRecipesRepo
+    | McpServersRepo
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorPickups
@@ -217,6 +220,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
     const sealantWorkspaces = yield* SealantWorkspaces;
     const sealantProcesses = yield* SealantProcesses;
     const resourceStatus = yield* ResourceStatusReads;
+    const mcpServers = yield* McpServersRepo;
     const gitAuthors = yield* UserGitAuthorRepo;
     const removalFences = yield* RemovalFencesRepo;
     const projectRecipes = yield* ProjectServiceRecipesRepo;
@@ -370,6 +374,11 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
         resourceWorktreeId === null
           ? ""
           : resourcesNote(yield* resourceStatus.forWorktree(project.id, resourceWorktreeId));
+      const sentrySection = sentryProjectsNote(
+        yield* mcpServers
+          .organizationSentryForProject(project.id)
+          .pipe(Effect.orElseSucceed(() => null)),
+      );
       const note =
         MEND_WEB_APP_NOTE +
         `## Mend mounts\n\nMounted beside the repo:\n\n` +
@@ -380,6 +389,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
         repositoriesSection +
         servicesSection +
         resourceSection +
+        sentrySection +
         (purpose === "setup"
           ? "## Mend setup session\n\nWrite and review instructions only. Mend skips automatic installs, resource preparation and preview starts for this session. Do not start Services or resources or capture proof.\n\n"
           : PREVIEWS_NOTE) +
@@ -696,6 +706,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
     | UserGitAuthorRepo
     | RemovalFencesRepo
     | ProjectServiceRecipesRepo
+    | McpServersRepo
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorPickups
@@ -708,6 +719,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
     | UserGitAuthorRepo
     | RemovalFencesRepo
     | ProjectServiceRecipesRepo
+    | McpServersRepo
     | (
         | SessionScopeRegistry
         | DeploymentConfig

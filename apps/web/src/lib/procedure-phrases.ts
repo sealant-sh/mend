@@ -38,6 +38,7 @@ export const ROUTER_AREAS: Readonly<Record<string, string>> = {
   landings: "landing",
   layouts: "layout",
   linear: "linear",
+  sentry: "sentry",
   mcpServers: "mcp_server",
   memory: "memory",
   nodes: "compute_node",
@@ -133,6 +134,15 @@ export const PROCEDURE_PHRASES: Readonly<Record<string, string>> = {
   "jira.saveProjectMapping": "save project jira mapping",
   "jira.removeProjectMapping": "remove project jira mapping",
   "jira.projectIssues": "load jira issues",
+
+  "sentry.orgStatus": "load sentry status",
+  "sentry.connect": "connect sentry",
+  "sentry.setAgentWrites": "save sentry agent access",
+  "sentry.disconnect": "disconnect sentry",
+  "sentry.projects": "list sentry projects",
+  "sentry.environments": "list sentry environments",
+  "sentry.projectMapping": "load project sentry mapping",
+  "sentry.saveProjectMapping": "save project sentry mapping",
 
   "linear.orgStatus": "load linear status",
   "linear.connect": "connect linear",
