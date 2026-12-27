@@ -21,16 +21,24 @@ export const makeCapturedCheckpoints = (
   ctx: CapturedRepositoryContext,
   prior: ReturnType<typeof makeCapturedPacks>,
 ) => {
-  const { projects, worktrees, blobs, captureRetention, captureChains, refs, runner, channel } =
-    ctx;
+  const {
+    projectRepositories,
+    worktrees,
+    blobs,
+    captureRetention,
+    captureChains,
+    refs,
+    runner,
+    channel,
+  } = ctx;
   const { prepared, blobFailure, putPack, headManifest } = prior;
   const checkpoint: SessionRepository["Service"]["checkpoint"] = (input) =>
     Effect.gen(function* () {
-      const project = yield* projects.byId(input.projectId);
+      const repository = yield* projectRepositories.firstOf(input.projectId);
       const worktreeId = WorktreeId.make(input.scope);
       const chain = yield* captureChains.headOf(worktreeId);
       if (chain?.head === null || chain?.head === undefined) {
-        return yield* gitFailure(project.storePath, "checkpoint", "no capture registered yet");
+        return yield* gitFailure(repository.storePath, "checkpoint", "no capture registered yet");
       }
       // 1. The executor already posted a checkpoint capture for this ordinal.
       const fromHead = yield* headManifest(chain.head);
@@ -87,7 +95,11 @@ export const makeCapturedCheckpoints = (
           .set(input.projectId, ref, sha, existing?.version ?? null)
           .pipe(
             Effect.mapError(() =>
-              gitFailure(project.storePath, "checkpoint", `${ref} moved underneath the checkpoint`),
+              gitFailure(
+                repository.storePath,
+                "checkpoint",
+                `${ref} moved underneath the checkpoint`,
+              ),
             ),
           );
         yield* Effect.logInfo(
@@ -98,7 +110,7 @@ export const makeCapturedCheckpoints = (
       // 4. Derive on the runner from the head capture's worktree tree — observed, never live.
       const ready = yield* prepared(input.projectId, worktreeId).pipe(
         Effect.catchTag("WorktreeNotCapturedError", (error) =>
-          Effect.fail(gitFailure(project.storePath, "checkpoint", error.message)),
+          Effect.fail(gitFailure(repository.storePath, "checkpoint", error.message)),
         ),
       );
       const derived = yield* runner
@@ -109,16 +121,16 @@ export const makeCapturedCheckpoints = (
         })
         .pipe(
           Effect.catchTag("RunnerCacheError", (error) =>
-            Effect.fail(gitFailure(project.storePath, "checkpoint", String(error.cause))),
+            Effect.fail(gitFailure(repository.storePath, "checkpoint", String(error.cause))),
           ),
         );
       const key = `${derivedPackPrefix(input.projectId)}${derived.packSha256}`;
       yield* blobs
         .put(key, derived.pack, { ifAbsent: true })
-        .pipe(Effect.catch(blobFailure(project.storePath, "put")));
+        .pipe(Effect.catch(blobFailure(repository.storePath, "put")));
       yield* blobs
         .put(packIdxKeyOf(key), derived.idx, { ifAbsent: true })
-        .pipe(Effect.catch(blobFailure(project.storePath, "put")));
+        .pipe(Effect.catch(blobFailure(repository.storePath, "put")));
       yield* captureRetention.recordPacks([
         {
           key,
@@ -135,7 +147,11 @@ export const makeCapturedCheckpoints = (
         .set(input.projectId, ref, derived.sha, existing?.version ?? null)
         .pipe(
           Effect.mapError(() =>
-            gitFailure(project.storePath, "checkpoint", `${ref} moved underneath the checkpoint`),
+            gitFailure(
+              repository.storePath,
+              "checkpoint",
+              `${ref} moved underneath the checkpoint`,
+            ),
           ),
         );
       return {

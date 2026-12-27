@@ -7,7 +7,7 @@ import {
   ConversationTerminalTurnsRepo,
   ConversationTurnsRepo,
   ConversationDispatchRepo,
-  type ProjectsRepo,
+  ProjectRepositories,
   type SessionPagesRepo,
   type LinuxIdentitiesRepo,
 } from "@mend/db";
@@ -273,7 +273,7 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     | ConversationDispatchRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
-    | ProjectsRepo
     | SessionProcessesRepo
+    | ProjectRepositories
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(Transcripts.layer))));
 }

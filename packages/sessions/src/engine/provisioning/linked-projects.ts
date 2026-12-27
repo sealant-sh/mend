@@ -4,12 +4,18 @@ import {
   FoldersRepo,
   ProjectLinksRepo,
   OrganizationMembersRepo,
+  ProjectRepositories,
   ProjectsRepo,
   WorktreesRepo,
   type SessionsRepo,
   type OrganizationSettingsRepo,
 } from "@mend/db";
-import { type Project, type ProjectLink, canUseLink } from "@mend/domain/workbench";
+import {
+  type Project,
+  type ProjectRepository,
+  type ProjectLink,
+  canUseLink,
+} from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   SealantPlatformError,
@@ -26,6 +32,13 @@ import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { linkedProjectMountPath } from "./workspace-inputs.ts";
+
+/** A link the session's owner may use, with its project and that project's first repository. */
+export interface ResolvedLink {
+  readonly link: ProjectLink;
+  readonly linked: Project;
+  readonly repository: ProjectRepository;
+}
 
 /** The projects and folders mounted beside a session's own (ADR-0001): resolved, refused when they may not ride along, and bound in a live workspace. */
 export interface LinkedProjectsShape {
@@ -71,7 +84,7 @@ export interface LinkedProjectsShape {
   readonly resolveLinkedProjects: (
     project: Project,
     ownerUserId: string | null,
-  ) => Effect.Effect<{ readonly link: ProjectLink; readonly linked: Project }[]>;
+  ) => Effect.Effect<ResolvedLink[]>;
 }
 
 /** The projects and folders mounted beside a session's own (ADR-0001): resolved, refused when they may not ride along, and bound in a live workspace. */
@@ -90,9 +103,11 @@ export class LinkedProjects extends Context.Service<LinkedProjects, LinkedProjec
     | SessionPrincipals
     | OrganizationMembersRepo
     | ProjectsRepo
+    | ProjectRepositories
   > = Effect.gen(function* () {
     const sealantWorkspaces = yield* SealantWorkspaces;
     const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const worktreesRepo = yield* WorktreesRepo;
     const references = yield* ReferencesRepo;
     const projectMounts = yield* ProjectMountsRepo;
@@ -148,15 +163,16 @@ export class LinkedProjects extends Context.Service<LinkedProjects, LinkedProjec
       const selectedReferences = yield* references.listForProject(project.id);
       yield* projectLinks.listForProject(project.id);
       const linkedProjects = yield* resolveLinkedProjects(project, ownerUserId);
+      const { storePath } = yield* projectRepositories.ofProject(project);
       const candidates = [
-        { repository: `project ${project.name}`, gitDir: project.storePath },
+        { repository: `project ${project.name}`, gitDir: storePath },
         ...selectedReferences.map((reference) => ({
           repository: `reference ${reference.name}`,
           gitDir: reference.path,
         })),
-        ...linkedProjects.map(({ linked }) => ({
+        ...linkedProjects.map(({ linked, repository }) => ({
           repository: `project ${linked.name}`,
-          gitDir: linked.storePath,
+          gitDir: repository.storePath,
         })),
       ];
       const present = yield* Effect.filter(candidates, ({ gitDir }) =>
@@ -190,7 +206,7 @@ export class LinkedProjects extends Context.Service<LinkedProjects, LinkedProjec
       const owner = ownerUserId;
       const membership =
         owner === null ? null : yield* organizations.membershipIn(project.organizationId, owner);
-      const resolved: Array<{ readonly link: ProjectLink; readonly linked: Project }> = [];
+      const resolved: Array<ResolvedLink> = [];
       for (const link of links) {
         const linked = yield* projects
           .byId(link.linkedProjectId)
@@ -208,7 +224,11 @@ export class LinkedProjects extends Context.Service<LinkedProjects, LinkedProjec
               },
         );
         if (usable) {
-          resolved.push({ link, linked });
+          resolved.push({
+            link,
+            linked,
+            repository: yield* projectRepositories.ofProject(linked),
+          });
         } else {
           yield* Effect.logWarning(
             "session engine: linked project skipped · the session owner cannot see it",
@@ -270,6 +290,7 @@ export class LinkedProjects extends Context.Service<LinkedProjects, LinkedProjec
     | SessionPrincipals
     | OrganizationMembersRepo
     | ProjectsRepo
+    | ProjectRepositories
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     LinkedProjects,
@@ -290,6 +311,7 @@ export class LinkedProjects extends Context.Service<LinkedProjects, LinkedProjec
     | FoldersRepo
     | OrganizationMembersRepo
     | ProjectsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionPrincipals.layer))),
   );

@@ -5,6 +5,7 @@ import {
   SessionsRepo,
   SessionCaptureDrainsRepo,
   WorktreesRepo,
+  ProjectRepositories,
   ProjectsRepo,
 } from "@mend/db";
 import { SessionId, workspaceOnThisServersDocker } from "@mend/domain";
@@ -82,6 +83,7 @@ export class FreshLaunchAdmissions extends Context.Service<
     | SessionProcessesRepo
     | SessionSocketHost
     | ProjectsRepo
+    | ProjectRepositories
     | WorktreesRepo
     | SessionPrincipals
     | LaunchRegistry
@@ -108,6 +110,7 @@ export class FreshLaunchAdmissions extends Context.Service<
     const processes = yield* SessionProcessesRepo;
     const socketHost = yield* SessionSocketHost;
     const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const worktreesRepo = yield* WorktreesRepo;
     const { capture } = yield* SessionPrincipals;
     const { creatingExecutors, relaunching } = yield* LaunchRegistry;
@@ -181,6 +184,7 @@ export class FreshLaunchAdmissions extends Context.Service<
       // the settle left open takes the session's words first.
       yield* settleRunsOfSettled(sessionId);
       const project = yield* projects.byId(session.projectId);
+      const repository = yield* projectRepositories.ofProject(project);
       const launcherUserId = plan.protocolAuthor ?? session.ownerUserId;
       const resolvedPlacement: ResolvedComputePlacement =
         launcherUserId === null
@@ -225,7 +229,7 @@ export class FreshLaunchAdmissions extends Context.Service<
         );
         return yield* error;
       }
-      const worktree = worktreePathOf(project.storePath, session.worktree);
+      const worktree = worktreePathOf(repository.storePath, session.worktree);
       // A bash launch (shell session, shell resume) is an open workbench:
       // shape by what actually launches, not the session's harness identity.
       const shapedAs = argv[0] === "bash" ? "shell" : session.harness;
@@ -245,7 +249,7 @@ export class FreshLaunchAdmissions extends Context.Service<
             )
           : stateOverride;
       const manifest = located?.manifest ?? null;
-      const stateDir = located?.stateDir ?? sessionStatePathOf(project.storePath, session.id);
+      const stateDir = located?.stateDir ?? sessionStatePathOf(repository.storePath, session.id);
       // A relaunch is about to overwrite the row's workspace pointer; stop
       // the previous workspace first or it becomes unaddressable and leaks
       // until the platform TTL. Forced: leases cannot hold a workspace that
@@ -366,6 +370,7 @@ export class FreshLaunchAdmissions extends Context.Service<
         plan,
         session,
         project,
+        repository,
         worktree,
         selectedOnly,
         shape,
@@ -395,6 +400,7 @@ export class FreshLaunchAdmissions extends Context.Service<
     | SessionProcessesRepo
     | SessionSocketHost
     | ProjectsRepo
+    | ProjectRepositories
     | WorktreesRepo
     | SessionPrincipals
     | LaunchRegistry

@@ -1,4 +1,5 @@
 import { CurrentUser, MendApi, PullRequestReadFailed } from "@mend/api-contracts";
+import { ProjectRepositories } from "@mend/db";
 import { githubRepositoryOf } from "@mend/landing";
 import { Effect, Layer } from "effect";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
@@ -18,8 +19,8 @@ export const PullRequestsHandlers = HttpApiBuilder.group(MendApi, "pullRequests"
     .handle("list", ({ params, payload }) =>
       Effect.gen(function* () {
         const project = yield* (yield* ProjectAccess).project(params.id);
-        const repository =
-          project.originUrl === null ? null : githubRepositoryOf(project.originUrl);
+        const { originUrl } = yield* (yield* ProjectRepositories).ofProject(project);
+        const repository = originUrl === null ? null : githubRepositoryOf(originUrl);
         if (repository === null)
           return yield* new PullRequestReadFailed({
             message: "This project has no GitHub origin.",

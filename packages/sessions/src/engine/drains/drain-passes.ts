@@ -11,6 +11,7 @@ import type {
   ServicesRepo,
   ServiceObservationsRepo,
   PreviewsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   WorktreeChangesRepo,
   RemovalFencesRepo,
@@ -726,6 +727,7 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | SessionProcessesRepo
     | ProjectsRepo
     | SessionRecoveryReadsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

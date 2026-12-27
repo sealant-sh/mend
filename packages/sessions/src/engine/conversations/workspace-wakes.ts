@@ -12,6 +12,7 @@ import {
   type ConversationRequestsRepo,
   type ConversationTerminalTurnsRepo,
   type ConversationProtocolStateRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type OrganizationSettingsRepo,
   type BoatKeysRepo,
@@ -390,6 +391,7 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(FreshLaunches.layer, ProcessWatch.layer, WorkspaceFiles.layer)),

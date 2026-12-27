@@ -35,10 +35,10 @@ describe("the project's shared Local worktree", () => {
             const root = path.join(path.dirname(project.storePath), "worktrees", started.directory);
             fs.writeFileSync(path.join(root, "app.ts"), "local edits\n");
             fs.writeFileSync(path.join(root, "new.txt"), "new local file\n");
-            yield* (yield* WorktreesRepo).rename(started.id, "renamed", started.branch);
+            yield* (yield* WorktreesRepo).setBranch(started.id, "feature/selected");
             const again = yield* local.start(project.id, "person-two");
             expect(again.id).toBe(started.id);
-            expect(again.name).toBe("renamed");
+            expect(again.branch).toBe("feature/selected");
             expect(world.worktrees.size).toBe(1);
             expect(fs.readFileSync(path.join(root, "app.ts"), "utf8")).toBe("local edits\n");
             expect(fs.readFileSync(path.join(root, "new.txt"), "utf8")).toBe("new local file\n");

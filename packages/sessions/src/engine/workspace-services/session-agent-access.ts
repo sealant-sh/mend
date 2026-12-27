@@ -1,6 +1,7 @@
 import {
   type SessionNotFoundError,
   SessionsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   OrganizationMembersRepo,
   DopplerRepo,
@@ -109,10 +110,12 @@ export class SessionAgentAccess extends Context.Service<
     | OrganizationMembersRepo
     | SessionsRepo
     | ProjectsRepo
+    | ProjectRepositories
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
     const doppler = yield* DopplerRepo;
     const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const organizations = yield* OrganizationMembersRepo;
     const secretCipher = yield* SecretCipher;
     const { launchLoginOfWorkspace } = yield* SessionWords;
@@ -160,14 +163,16 @@ export class SessionAgentAccess extends Context.Service<
         const visible = (yield* projects.listForOrganization(project.organizationId)).filter(
           (row) => row.visibility === "shared" || row.createdByUserId === person,
         );
-        if (request.action === "projects")
+        if (request.action === "projects") {
+          const repositories = yield* projectRepositories.firstOfEach(visible.map((row) => row.id));
           return {
             projects: visible.map((row) => ({
               id: row.id,
               name: row.name,
-              originUrl: row.originUrl,
+              originUrl: repositories.get(row.id)?.originUrl ?? null,
             })),
           };
+        }
         if (request.action === "connect") {
           if (request.token === undefined)
             return yield* Effect.fail(
@@ -261,6 +266,7 @@ export class SessionAgentAccess extends Context.Service<
     | OrganizationMembersRepo
     | SessionsRepo
     | ProjectsRepo
+    | ProjectRepositories
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionAgentAccess,
@@ -282,5 +288,6 @@ export class SessionAgentAccess extends Context.Service<
     | OrganizationMembersRepo
     | SessionLifecycleRepo
     | ProjectsRepo
+    | ProjectRepositories
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionWords.layer))));
 }

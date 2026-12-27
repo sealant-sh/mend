@@ -5,6 +5,7 @@ import {
   SessionsRepo,
   type SessionNotFoundError,
   type ProjectNotFoundError,
+  ProjectRepositories,
   type ProjectsRepo,
   type WorktreesRepo,
   type SessionRunsRepo,
@@ -735,6 +736,7 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

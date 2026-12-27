@@ -21,7 +21,7 @@ import type {
   ServicesRepo,
   ServiceObservationsRepo,
   PreviewsRepo,
-  ProjectsRepo,
+  ProjectRepositories,
   WorktreeChangesRepo,
   RemovalFencesRepo,
   CheckpointsRepo,
@@ -146,7 +146,6 @@ type StandbysRequirements =
   | ServiceObservationsRepo
   | PreviewsRepo
   | ServiceHost
-  | ProjectsRepo
   | WorktreeChangesRepo
   | WorktreeReads
   | RemovalFencesRepo
@@ -601,6 +600,7 @@ export class Standbys extends Context.Service<Standbys, StandbysShape>()(
     | SessionExecutorEvidenceRepo
     | SessionExecutorsRepo
     | SessionListsRepo
+    | ProjectRepositories
   > = this.layerNoDeps.pipe(
     Layer.provide(
       Layer.mergeAll(

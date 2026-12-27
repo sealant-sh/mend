@@ -4,6 +4,7 @@ import {
   SessionsRepo,
   SessionLaunchRecordsRepo,
   WorktreesRepo,
+  ProjectRepositories,
   ProjectsRepo,
   HarnessLayoutsRepo,
   OrganizationMembersRepo,
@@ -666,6 +667,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

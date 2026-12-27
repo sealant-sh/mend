@@ -6,6 +6,7 @@ import {
   ConversationItemsRepo,
   AuditEventsRepo,
   ChangeLandingsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   SessionNotFoundError,
   SessionsRepo,
@@ -17,6 +18,7 @@ import {
   WorktreesRepo,
   type NewAuditEvent,
 } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing/project-repositories";
 import {
   AgentTurnId,
   ChangeId,
@@ -267,6 +269,11 @@ const makeWorld = Effect.fn(function* (events: Events, startup: boolean) {
           ),
       }),
     ),
+    // Only the owner's landing asks, with the project it was given.
+    Layer.mock(ProjectRepositories, {
+      ofProject: (project) =>
+        project instanceof Project ? Effect.succeed(repositoryOf(project)) : Effect.die("unread"),
+    }),
     Layer.mock(ProjectsRepo, {
       byId: (id) =>
         Effect.sync(() => {

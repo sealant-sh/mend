@@ -18,6 +18,7 @@ import {
   AuditEventsRepo,
   type FencedRow,
   type RemovalFenceId,
+  ProjectRepositories,
   ProjectsRepo,
   REMOVAL_FENCE_RENEW_EVERY,
   RemovalFencesRepo,
@@ -126,6 +127,7 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
     | WorktreesRepo
     | SessionsRepo
     | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
     | StoreWorktrees
   > = Layer.effect(
@@ -134,6 +136,7 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
       const fences = yield* RemovalFencesRepo;
       const worktrees = yield* WorktreesRepo;
       const projects = yield* ProjectsRepo;
+      const projectRepositories = yield* ProjectRepositories;
       const sessions = yield* SessionsRepo;
       const repositories = yield* SessionRepositoriesRepo;
       const processes = yield* SessionProcessesRepo;
@@ -397,7 +400,7 @@ export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api
                   );
                 yield* step;
                 const { leftover } = yield* storeWorktrees.removeWorktreeForce(
-                  project.storePath,
+                  (yield* projectRepositories.ofProject(project)).storePath,
                   current.directory,
                 );
                 yield* step;
@@ -530,6 +533,7 @@ export class RemovedProjects extends Context.Service<RemovedProjects, RemovedPro
     | CaptureRetentionRepo
     | CaptureUploadAuthorityRepo
     | ProjectsRepo
+    | ProjectRepositories
     | StoreRepositories
   > = Layer.effect(
     RemovedProjects,
@@ -541,6 +545,7 @@ export class RemovedProjects extends Context.Service<RemovedProjects, RemovedPro
       const fences = yield* RemovalFencesRepo;
       const worktrees = yield* WorktreesRepo;
       const projects = yield* ProjectsRepo;
+      const projectRepositories = yield* ProjectRepositories;
       const changes = yield* WorktreeChangesRepo;
       const storeRepositories = yield* StoreRepositories;
       const resources = yield* ResourceRemoval;
@@ -557,7 +562,11 @@ export class RemovedProjects extends Context.Service<RemovedProjects, RemovedPro
           kept,
           ({ project }) =>
             Effect.all({
-              files: storeRepositories.projectDiskUsage(project.storePath),
+              files: projectRepositories
+                .ofProject(project)
+                .pipe(
+                  Effect.flatMap(({ storePath }) => storeRepositories.projectDiskUsage(storePath)),
+                ),
               objects: capture.enabled
                 ? worktrees.listForProject(project.id).pipe(
                     Effect.flatMap((trees) =>
@@ -638,8 +647,9 @@ export class RemovedProjects extends Context.Service<RemovedProjects, RemovedPro
                 ? "An earlier deletion stopped partway. The inventory of files and records it deleted is missing, so completeness cannot be proved. Purge again to finish deleting it."
                 : "Purge has started. Its files may be incomplete. Purge again to finish.",
           });
+        const { storePath } = yield* projectRepositories.ofProject(kept.project);
         const problem = yield* storeRepositories.retainedStoreProblem(
-          kept.project.storePath,
+          storePath,
           capture.enabled
             ? []
             : (yield* worktrees.listForProject(id)).map((worktree) => worktree.directory),
@@ -793,12 +803,12 @@ export class RemovedProjects extends Context.Service<RemovedProjects, RemovedPro
                   ),
                 );
               }
-              const { leftover, outsideRoot } = yield* storeRepositories.removeProjectStore(
-                kept.project.storePath,
-              );
+              const { storePath } = yield* projectRepositories.ofProject(kept.project);
+              const { leftover, outsideRoot } =
+                yield* storeRepositories.removeProjectStore(storePath);
               if (outsideRoot !== undefined)
                 return yield* new ProjectPurgeIncomplete({
-                  message: `The kept store is at ${leftover ?? kept.project.storePath}, outside the store root ${outsideRoot} Mend runs with now, so nothing there was deleted. Run Mend with the store root the project was adopted under and purge again.`,
+                  message: `The kept store is at ${leftover ?? storePath}, outside the store root ${outsideRoot} Mend runs with now, so nothing there was deleted. Run Mend with the store root the project was adopted under and purge again.`,
                 });
               if (leftover !== null)
                 return yield* new ProjectPurgeIncomplete({

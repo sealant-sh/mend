@@ -10,6 +10,7 @@ import type {
   SessionPagesRepo,
   ServicesRepo,
   ServiceObservationsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   WorktreeChangesRepo,
   RemovalFencesRepo,
@@ -568,6 +569,7 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | SessionProcessesRepo
     | ProjectsRepo
     | SessionProcessObservationsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

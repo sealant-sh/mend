@@ -13,11 +13,13 @@ import {
   type SignIn,
   StoreRefsRepo,
   WorktreesRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import { Sha, type ProjectId } from "@mend/domain";
 import {
   handoffWorktreeName,
   type Project,
+  type ProjectRepository,
   type Session,
   type Worktree,
   type WorktreeHandoff,
@@ -80,9 +82,10 @@ type HandoffStartRequirements =
 export const makeHandoffStart: Effect.Effect<
   HandoffStart["Service"],
   never,
-  HandoffStartRequirements
+  HandoffStartRequirements | ProjectRepositories
 > = Effect.gen(function* () {
   const access = yield* ProjectAccess;
+  const projectRepositories = yield* ProjectRepositories;
   const { detach } = yield* LaunchActions;
   const launchActions = yield* LaunchActions;
   const sessionCreateActions = yield* SessionCreateActions;
@@ -118,7 +121,8 @@ export const makeHandoffStart: Effect.Effect<
 
   const admissible = Effect.fnUntraced(function* (project: Project) {
     yield* capturedStore;
-    const reason = yield* unsupportedRepositoryReason(project.storePath).pipe(
+    const { storePath } = yield* projectRepositories.ofProject(project);
+    const reason = yield* unsupportedRepositoryReason(storePath).pipe(
       Effect.catchTag("GitError", () => Effect.succeed(null)),
     );
     if (reason !== null) return yield* refused("unsupported-repository", reason);
@@ -132,14 +136,14 @@ export const makeHandoffStart: Effect.Effect<
 
   const instanceTerms = capturedStore.pipe(Effect.as(terms));
 
-  const remoteEnvFor = (project: Project, userId: string) =>
+  const remoteEnvFor = (repository: ProjectRepository, userId: string) =>
     Effect.gen(function* () {
       const isOperator = yield* access.isOperator(userId);
       return yield* preparedRemoteEnvironment({
         policy,
-        source: project.originUrl,
+        source: repository.originUrl,
         actor: { isOperator },
-        mode: project.gitAuthMode,
+        mode: repository.gitAuthMode,
         userId,
       }).pipe(
         Effect.provideService(MendKeys, mendKeys),
@@ -147,7 +151,7 @@ export const makeHandoffStart: Effect.Effect<
       );
     });
 
-  const freshenFor = (project: Project, userId: string) =>
+  const freshenFor = (repository: ProjectRepository, userId: string) =>
     Effect.gen(function* () {
       const { limits, originChecks } = budgets;
       const wait = originChecks.take(
@@ -160,18 +164,19 @@ export const makeHandoffStart: Effect.Effect<
           `${budgetMessage("accountOriginChecksPerMinute", limits.accountOriginChecksPerMinute)} · try again in ${wait} s`,
         );
       }
-      const remoteEnv = yield* remoteEnvFor(project, userId);
+      const remoteEnv = yield* remoteEnvFor(repository, userId);
       return yield* storeRepositories.freshenBase(
-        project.storePath,
-        project.defaultBranch,
+        repository.storePath,
+        repository.defaultBranch,
         remoteEnv,
       );
     });
 
   const admit = Effect.fnUntraced(function* (project: Project, userId: string, bytes: Uint8Array) {
+    const repository = yield* projectRepositories.ofProject(project);
     return yield* storeRemotes
-      .admitHandoff(project.storePath, project.defaultBranch, bytes, {
-        freshen: freshenFor(project, userId),
+      .admitHandoff(repository.storePath, repository.defaultBranch, bytes, {
+        freshen: freshenFor(repository, userId),
         fileBytes: budgets.limits.handoffFileBytes,
       })
       .pipe(
@@ -476,10 +481,11 @@ export class HandoffStart extends Context.Service<
     ) => Effect.Effect<HandoffReceived, HandoffError>;
   }
 >()("@mend/api-server/HandoffStart") {
-  static readonly layer: Layer.Layer<HandoffStart, never, HandoffStartRequirements> = Layer.effect(
+  static readonly layer: Layer.Layer<
     HandoffStart,
-    makeHandoffStart,
-  );
+    never,
+    HandoffStartRequirements | ProjectRepositories
+  > = Layer.effect(HandoffStart, makeHandoffStart);
 }
 
 const termOf = (limit: number): number => (limit > 0 ? limit : Number.MAX_SAFE_INTEGER);

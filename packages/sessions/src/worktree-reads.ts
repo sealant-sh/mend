@@ -2,11 +2,11 @@ import {
   CaptureChainsRepo,
   CaptureRetentionRepo,
   ProjectNotFoundError,
-  ProjectsRepo,
   StoreRefsRepo,
   WorktreesRepo,
   type CaptureRow,
   type WorktreeNotFoundError,
+  ProjectRepositories,
 } from "@mend/db";
 import type { ProjectId, WorktreeId } from "@mend/domain";
 import {
@@ -369,20 +369,20 @@ export class WorktreeReads extends Context.Service<
   static readonly layerColocated: Layer.Layer<
     WorktreeReads,
     never,
-    StoreServices | WorktreesRepo | RawBlobCache | ProjectsRepo
+    StoreServices | WorktreesRepo | RawBlobCache | ProjectRepositories
   > = Layer.effect(
     WorktreeReads,
     Effect.gen(function* () {
       const storeRepositories = yield* StoreRepositories;
       const storeReads = yield* StoreReads;
-      const projects = yield* ProjectsRepo;
+      const projectRepositories = yield* ProjectRepositories;
       const worktrees = yield* WorktreesRepo;
       const rawFiles = yield* rawFilesOf;
       const pathOf = (projectId: ProjectId, worktreeId: WorktreeId) =>
         Effect.gen(function* () {
-          const project = yield* projects.byId(projectId);
+          const repository = yield* projectRepositories.firstOf(projectId);
           const worktree = yield* worktrees.byId(worktreeId);
-          return worktreePathOf(project.storePath, worktree.directory);
+          return worktreePathOf(repository.storePath, worktree.directory);
         });
       const stamped = <A>(value: A): Stamped<A> => ({ value, stamp: WORKTREE_STAMP });
       return {
@@ -398,14 +398,14 @@ export class WorktreeReads extends Context.Service<
           ),
         openDefaultBranchRawFile: (projectId, target) =>
           Effect.gen(function* () {
-            const project = yield* projects.byId(projectId);
-            const branches = yield* storeRepositories.listBranches(project.storePath);
-            const branch = branches.find((row) => row.name === project.defaultBranch);
+            const repository = yield* projectRepositories.firstOf(projectId);
+            const branches = yield* storeRepositories.listBranches(repository.storePath);
+            const branch = branches.find((row) => row.name === repository.defaultBranch);
             if (branch === undefined) return yield* new RawReadError({ reason: "missing" });
             const commit = yield* parseImmutableTree(branch.sha);
             return yield* rawFiles(
               { project: projectId, name: { kind: "commit", commit }, ...target },
-              Effect.succeed({ repository: project.storePath, tree: commit }),
+              Effect.succeed({ repository: repository.storePath, tree: commit }),
             );
           }).pipe(
             Effect.catchTags({
@@ -415,11 +415,11 @@ export class WorktreeReads extends Context.Service<
           ),
         readDefaultBranchFile: (projectId, relative, maxBytes) =>
           Effect.gen(function* () {
-            const project = yield* projects.byId(projectId);
+            const repository = yield* projectRepositories.firstOf(projectId);
             return stamped(
               yield* readDefaultBranchBlob(
                 { repositories: storeRepositories, reads: storeReads },
-                project,
+                repository,
                 relative,
                 maxBytes,
               ),
@@ -465,8 +465,8 @@ export class WorktreeReads extends Context.Service<
             const view = target.view;
             if (view?.kind === "capture") return yield* new RawReadError({ reason: "missing" });
             if (view?.kind === "checkpoint") {
-              const project = yield* projects
-                .byId(projectId)
+              const repository = yield* projectRepositories
+                .firstOf(projectId)
                 .pipe(Effect.mapError(() => new RawReadError({ reason: "missing" })));
               const commit = yield* parseImmutableTree(view.commit);
               const file: RawBlobTarget = {
@@ -477,7 +477,7 @@ export class WorktreeReads extends Context.Service<
               };
               return yield* rawFiles(
                 file,
-                Effect.succeed({ repository: project.storePath, tree: commit }),
+                Effect.succeed({ repository: repository.storePath, tree: commit }),
               );
             }
             const dir = yield* pathOf(projectId, worktreeId).pipe(
@@ -521,7 +521,7 @@ export class WorktreeReads extends Context.Service<
     | RawBlobCache
     | CaptureChainsRepo
     | CaptureRetentionRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | StoreRepositories
     | StoreReads
   > = Layer.effect(
@@ -529,8 +529,8 @@ export class WorktreeReads extends Context.Service<
     Effect.gen(function* () {
       const captureChains = yield* CaptureChainsRepo;
       const captureRetention = yield* CaptureRetentionRepo;
-      const projects = yield* ProjectsRepo;
       // Captures hold worktree branches; the default branch lives in the project's store.
+      const projectRepositories = yield* ProjectRepositories;
       const store = { repositories: yield* StoreRepositories, reads: yield* StoreReads };
       const blobs = yield* BlobStore;
       const runner = yield* GitOpsRunner;
@@ -618,14 +618,14 @@ export class WorktreeReads extends Context.Service<
           ),
         openDefaultBranchRawFile: (projectId, target) =>
           Effect.gen(function* () {
-            const project = yield* projects.byId(projectId);
-            const branches = yield* store.repositories.listBranches(project.storePath);
-            const branch = branches.find((row) => row.name === project.defaultBranch);
+            const repository = yield* projectRepositories.firstOf(projectId);
+            const branches = yield* store.repositories.listBranches(repository.storePath);
+            const branch = branches.find((row) => row.name === repository.defaultBranch);
             if (branch === undefined) return yield* new RawReadError({ reason: "missing" });
             const commit = yield* parseImmutableTree(branch.sha);
             return yield* rawFiles(
               { project: projectId, name: { kind: "commit", commit }, ...target },
-              Effect.succeed({ repository: project.storePath, tree: commit }),
+              Effect.succeed({ repository: repository.storePath, tree: commit }),
             );
           }).pipe(
             Effect.catchTags({
@@ -635,9 +635,9 @@ export class WorktreeReads extends Context.Service<
           ),
         readDefaultBranchFile: (projectId, relative, maxBytes) =>
           Effect.gen(function* () {
-            const project = yield* projects.byId(projectId);
+            const repository = yield* projectRepositories.firstOf(projectId);
             return {
-              value: yield* readDefaultBranchBlob(store, project, relative, maxBytes),
+              value: yield* readDefaultBranchBlob(store, repository, relative, maxBytes),
               stamp: WORKTREE_STAMP,
             };
           }),

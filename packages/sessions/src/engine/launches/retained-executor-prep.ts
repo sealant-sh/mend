@@ -1,6 +1,7 @@
 import {
   SessionProcessesRepo,
   SessionsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   SecretFilesRepo,
   type SessionNotFoundError,
@@ -13,6 +14,7 @@ import {
   type ComputeNodeRuntime,
   personalNodeTurnRefusal,
   type Session,
+  type ProjectRepository,
 } from "@mend/domain/workbench";
 import type { HistoryAdmissionRefusedError, Project } from "@mend/domain/workbench";
 import {
@@ -69,6 +71,8 @@ export type PersonStart = Effect.Success<ReturnType<PersonDeliveriesShape["start
 export interface PreparedRetainedExecutor {
   readonly session: Session;
   readonly project: Project;
+  /** The project's repository the worktree is a checkout of. */
+  readonly repository: ProjectRepository;
   /** The session's worktree in the project's store. */
   readonly worktree: string;
   readonly workspace: WorkspaceRef;
@@ -142,6 +146,7 @@ export class RetainedExecutorPreparations extends Context.Service<
     | SessionProcessesRepo
     | SessionSocketHost
     | ProjectsRepo
+    | ProjectRepositories
     | SessionPrincipals
     | SessionWords
     | ExecutorIdentity
@@ -161,6 +166,7 @@ export class RetainedExecutorPreparations extends Context.Service<
     const processes = yield* SessionProcessesRepo;
     const socketHost = yield* SessionSocketHost;
     const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const { capture, helperStagedIn } = yield* SessionPrincipals;
     const { launchLoginOfWorkspace } = yield* SessionWords;
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
@@ -198,7 +204,8 @@ export class RetainedExecutorPreparations extends Context.Service<
       // As at a cold launch: a run the session's settle left open takes its words first.
       yield* settleRunsOfSettled(sessionId);
       const project = yield* projects.byId(session.projectId);
-      const worktree = worktreePathOf(project.storePath, session.worktree);
+      const repository = yield* projectRepositories.ofProject(project);
+      const worktree = worktreePathOf(repository.storePath, session.worktree);
       const workspace =
         workspaceOverride ??
         (yield* workspaceForSupportingProcess(session).pipe(
@@ -444,6 +451,7 @@ export class RetainedExecutorPreparations extends Context.Service<
       return {
         session,
         project,
+        repository,
         worktree,
         workspace,
         launchedWithLoginOf,
@@ -469,6 +477,7 @@ export class RetainedExecutorPreparations extends Context.Service<
     | SessionProcessesRepo
     | SessionSocketHost
     | ProjectsRepo
+    | ProjectRepositories
     | SessionPrincipals
     | SessionWords
     | ExecutorIdentity

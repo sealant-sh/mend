@@ -12,7 +12,7 @@ import {
   CaptureRetentionRepo,
 } from "@mend/db";
 import { Sha, WorktreeId } from "@mend/domain";
-import { Project } from "@mend/domain/workbench";
+import { ProjectRepository } from "@mend/domain/workbench";
 import { CapturesBehindError, ChangeActions, LaunchActions } from "@mend/sessions";
 import {
   BlobStore,
@@ -53,8 +53,8 @@ describe("the captured adapter over real Git and retained capture objects", () =
             const before = f.agentState();
             const scope = {
               ...f.world,
-              project: new Project({
-                ...f.world.project,
+              repository: new ProjectRepository({
+                ...f.world.repository,
                 originUrl: "https://github.com/acme/api.git",
               }),
             };
@@ -81,7 +81,7 @@ describe("the captured adapter over real Git and retained capture objects", () =
             );
             expect(fs.readFileSync(args, "utf8")).toContain("git@github.com");
             expect(fs.readFileSync(args, "utf8")).toContain("git-receive-pack 'acme/api.git'");
-            expect(scope.project.originUrl).toBe("https://github.com/acme/api.git");
+            expect(scope.repository.originUrl).toBe("https://github.com/acme/api.git");
             expect(f.agentState()).toEqual(before);
           }),
         ),
@@ -99,8 +99,8 @@ describe("the captured adapter over real Git and retained capture objects", () =
             const before = f.agentState();
             const scope = {
               ...f.world,
-              project: new Project({
-                ...f.world.project,
+              repository: new ProjectRepository({
+                ...f.world.repository,
                 originUrl: "https://github.com/acme/api.git",
               }),
             };
@@ -156,7 +156,7 @@ describe("the captured adapter over real Git and retained capture objects", () =
                 const beforeRefs = f.refs();
                 const scope = {
                   ...f.world,
-                  project: new Project({ ...f.world.project, originUrl: source }),
+                  repository: new ProjectRepository({ ...f.world.repository, originUrl: source }),
                 };
                 const remoteEnv = yield* preparedRemoteEnvironment({
                   policy: makeSourcePolicy({

@@ -2,6 +2,7 @@ import {
   type ProjectNotFoundError,
   SessionListsRepo,
   ConversationTurnsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   SessionRunsRepo,
   SessionProcessesRepo,
@@ -151,7 +152,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | SharedConversationsRepo
     | SessionListsRepo
     | ConversationTurnsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Each session's live state, locks and background fibers in this process.
@@ -163,7 +164,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
     const serviceForwards = yield* ServiceForwardsRepo;
-    const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
@@ -378,7 +379,10 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
       const saved =
         capture === null
           ? yield* readLiveTranscript(
-              harnessHomePathOf((yield* projects.byId(session.projectId)).storePath, session.id),
+              harnessHomePathOf(
+                (yield* projectRepositories.firstOf(session.projectId)).storePath,
+                session.id,
+              ),
               harness,
               session.id,
               conversation.providerSessionId,
@@ -498,7 +502,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | SharedConversationsRepo
     | SessionListsRepo
     | ConversationTurnsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -541,9 +545,10 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | SessionLaunchRecordsRepo
     | SessionsRepo
     | ConversationTurnsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -1,4 +1,4 @@
-import type { ProjectsRepo } from "@mend/db";
+import type { ProjectRepositories } from "@mend/db";
 import type { StoreServices } from "@mend/store";
 import { Duration, Effect, Layer } from "effect";
 
@@ -11,7 +11,7 @@ const UNSETTLED_REPOSITORY_AGE = Duration.minutes(10);
 export const UnsettledRepositorySweepLayer: Layer.Layer<
   never,
   never,
-  StoreServices | ProjectsRepo
+  StoreServices | ProjectRepositories
 > = Layer.effectDiscard(
   sweepUnsettledRepositories(UNSETTLED_REPOSITORY_AGE).pipe(
     Effect.tap(({ settled, removed }) =>

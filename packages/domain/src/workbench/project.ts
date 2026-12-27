@@ -164,10 +164,14 @@ export type RepositoryCloneUrl = typeof RepositoryCloneUrl.Type;
 export type GitTransportKind = "fetch" | "push" | "archive";
 
 /**
- * A repository adopted into Mend's central store on this machine (plan §5.2).
- * Adoption clones the repository into the store; the store copy is canonical
+ * One or more repositories adopted into Mend's central store on this machine (docs/adr/0032).
+ * Adoption clones a repository into the store; the store copy is canonical
  * for Mend. The user's pre-existing checkout, if any, is a peer that syncs
  * through git — never an execution target.
+ *
+ * `originUrl`, `storePath`, `defaultBranch`, `adoptedSha`, `gitAuthMode` and `installCommand` are
+ * the first repository's, for clients that know one repository per project. The server reads them
+ * from `ProjectRepository`.
  */
 export class Project extends Schema.Class<Project>("Project")({
   id: ProjectId,

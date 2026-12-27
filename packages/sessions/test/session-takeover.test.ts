@@ -21,6 +21,7 @@ import {
   type ChainHead,
   type WorktreeLease,
 } from "@mend/db";
+import { ProjectRepositoriesTest } from "@mend/db/testing/project-repositories";
 import {
   defaultWorkspaceImage,
   OrganizationId,
@@ -578,6 +579,7 @@ const makeHarness = (opts: HarnessOpts = {}) => {
   );
 
   const layer = Layer.mergeAll(SessionTakeover.layerNoDeps, FencedPreservations.layerNoDeps).pipe(
+    Layer.provide(ProjectRepositoriesTest),
     Layer.provide(baseLayer),
     Layer.provide(
       Layer.mergeAll(

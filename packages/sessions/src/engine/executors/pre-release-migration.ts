@@ -12,6 +12,7 @@ import type {
   SessionExecutorEvidenceRepo,
   SessionCaptureDrainsRepo,
   SessionsRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import {
   agentMemoryDigest,
@@ -451,6 +452,7 @@ export class PreReleaseMigration extends Context.Service<
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

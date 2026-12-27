@@ -13,6 +13,12 @@ git show "$(git rev-list -n1 HEAD -- MEND-AGENT-WORKBENCH-PLAN.md)^:MEND-AGENT-W
 
 ## Decided
 
+- **2026-12-27: a project can own several repositories.** Yiannis approved the six decisions of
+  [ADR 0032](adr/0032-multi-repo-projects.md). A worktree spans every repository of its project,
+  with one change per repository, reviewed together and landed separately. Repositories are added to
+  a project first; moving one project into another comes later. Linked projects become "add this
+  project to every session". Sessions across repositories wait for sealantd's repository roots.
+
 - **2026-12-07: other tools drive a Mend session through `mend acp`, and the session never runs on
   the person's machine.** Yiannis: "The session does not take place on the users machine. Ever. It
   always takes place in a mend session. They drive it from their tool." (SLNT-1591). bb, Paseo and

@@ -9,13 +9,13 @@ import {
   type AutomationChoice,
   type GitAuthMode,
 } from "@mend/domain/workbench";
-import { and, eq } from "drizzle-orm";
+import { and, eq, asc, inArray } from "drizzle-orm";
 import { Schema, DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../../client.ts";
 import { notifyEvent } from "../../events.ts";
-import { projects } from "../../schema/workbench.ts";
+import { projects, projectRepositories } from "../../schema/workbench.ts";
 import { ProjectNotFoundError, projectListed } from "../projects.ts";
 import { toProject } from "./internal.ts";
 
@@ -142,18 +142,42 @@ export class ProjectSettingsRepo extends Context.Service<
         yield* notifyEvent(sql, { type: "project", projectId: id });
         return updated;
       });
-      const setGitAuthMode = Effect.fnUntraced(function* (id: ProjectId, mode: GitAuthMode) {
-        const [row] = yield* db
-          .update(projects)
-          .set({ gitAuthMode: mode, updatedAt: yield* DateTime.nowAsDate })
-          .where(and(eq(projects.id, id), projectListed))
-          .returning()
+      /** What the first repository holds and the project mirrors, written to both or neither. */
+      const setOnFirstRepository = Effect.fnUntraced(function* (
+        id: ProjectId,
+        change: { readonly gitAuthMode: GitAuthMode } | { readonly installCommand: string | null },
+      ) {
+        const at = { ...change, updatedAt: yield* DateTime.nowAsDate };
+        const row = yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const [project] = yield* db
+                .update(projects)
+                .set(at)
+                .where(and(eq(projects.id, id), projectListed))
+                .returning();
+              if (project === undefined) return null;
+              const first = db
+                .select({ id: projectRepositories.id })
+                .from(projectRepositories)
+                .where(eq(projectRepositories.projectId, id))
+                .orderBy(asc(projectRepositories.position))
+                .limit(1);
+              yield* db
+                .update(projectRepositories)
+                .set(at)
+                .where(inArray(projectRepositories.id, first));
+              return project;
+            }),
+          )
           .pipe(Effect.orDie);
-        if (row === undefined) return yield* new ProjectNotFoundError({ projectId: id });
+        if (row === null) return yield* new ProjectNotFoundError({ projectId: id });
         const updated = toProject(row);
         yield* notifyEvent(sql, { type: "project", projectId: id });
         return updated;
       });
+      const setGitAuthMode = (id: ProjectId, gitAuthMode: GitAuthMode) =>
+        setOnFirstRepository(id, { gitAuthMode });
       const setWorkspaceImage = Effect.fnUntraced(function* (id: ProjectId, image: WorkspaceImage) {
         const [row] = yield* db
           .update(projects)
@@ -235,21 +259,8 @@ export class ProjectSettingsRepo extends Context.Service<
         yield* notifyEvent(sql, { type: "project", projectId: id });
         return updated;
       });
-      const setInstallCommand = Effect.fnUntraced(function* (
-        id: ProjectId,
-        installCommand: string | null,
-      ) {
-        const [row] = yield* db
-          .update(projects)
-          .set({ installCommand, updatedAt: yield* DateTime.nowAsDate })
-          .where(and(eq(projects.id, id), projectListed))
-          .returning()
-          .pipe(Effect.orDie);
-        if (row === undefined) return yield* new ProjectNotFoundError({ projectId: id });
-        const updated = toProject(row);
-        yield* notifyEvent(sql, { type: "project", projectId: id });
-        return updated;
-      });
+      const setInstallCommand = (id: ProjectId, installCommand: string | null) =>
+        setOnFirstRepository(id, { installCommand });
       const setInstallEnabled = Effect.fnUntraced(function* (
         id: ProjectId,
         installEnabled: boolean,
@@ -305,10 +316,13 @@ export class ProjectSettingsRepo extends Context.Service<
           }>`SELECT m.revision, m.document,
               concat(p.environment_revision, '/', p.secret_revision) AS environment,
               encode(sha256(convert_to(jsonb_build_array(p.workspace_image, p.install_enabled,
-                p.install_command, p.apply_dotfiles, p.default_shell_profile, p.inherit_user_skills,
-                p.workspace_service_account, p.cluster_binding_revision, p.default_branch, p.adopted_sha)::text, 'UTF8')), 'hex') AS configuration
+                r.install_command, p.apply_dotfiles, p.default_shell_profile, p.inherit_user_skills,
+                p.workspace_service_account, p.cluster_binding_revision, r.default_branch, r.adopted_sha)::text, 'UTF8')), 'hex') AS configuration
             FROM project_feature_maps m JOIN projects p ON p.id=m.project_id
-            WHERE m.project_id = ${id} AND p.removed_at IS NULL`.pipe(Effect.orDie);
+              JOIN project_repositories r ON r.project_id=p.id
+            WHERE m.project_id = ${id} AND p.removed_at IS NULL ORDER BY r.position LIMIT 1`.pipe(
+            Effect.orDie,
+          );
           if (!row) return { revision: 0, map: emptyFeatureMap };
           const map = yield* Schema.decodeUnknownEffect(FeatureMap)(row.document).pipe(
             Effect.orDie,

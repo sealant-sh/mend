@@ -7,6 +7,7 @@ import {
   SessionCaptureDrainsRepo,
   SessionLaunchRecordsRepo,
   WorktreesRepo,
+  ProjectRepositories,
   ProjectsRepo,
   HotWorkspacesRepo,
   SessionHistoryRepo,
@@ -338,7 +339,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
       const claimed = yield* claim(sessionId, admitted);
       if (claimed.kind === "joined") return claimed.session;
       const { claimedEntry, adopted, coldLaunchKey } = claimed;
-      const { session, project, correlationId } = admitted;
+      const { session, repository, correlationId } = admitted;
       const { protocolStart, protocolAuthor } = admitted.plan;
       const launchWorktree = yield* worktreesRepo.byId(session.worktreeId).pipe(Effect.orDie);
       const hold: FreshLaunchHold = {
@@ -417,7 +418,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
       } = yield* startAgent(ctx, setUp);
       if (opencodeAtLaunch !== null) {
         yield* writeOpencodeLaunchSnapshot(
-          processStatePathOf(project.storePath, sessionId, launchedProcess.id),
+          processStatePathOf(repository.storePath, sessionId, launchedProcess.id),
           opencodeAtLaunch,
         ).pipe(
           Effect.catch((error) =>
@@ -781,6 +782,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       // The launch's phases, then what the standby and setup phases yield of each other.

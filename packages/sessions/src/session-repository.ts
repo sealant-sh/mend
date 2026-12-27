@@ -1,4 +1,4 @@
-import { ProjectNotFoundError, ProjectsRepo } from "@mend/db";
+import { ProjectNotFoundError, ProjectRepositories } from "@mend/db";
 import type { ProjectId, Sha, WorktreeId } from "@mend/domain";
 import type {
   TurnBoundary,
@@ -226,119 +226,121 @@ export class SessionRepository extends Context.Service<
   }
 >()("@mend/sessions/SessionRepository") {
   /**
-   * The co-located adapter: identities resolve to store paths through `ProjectsRepo`, and git runs
+   * The co-located adapter: identities resolve to store paths through `ProjectRepositories`, and git runs
    * beside the files via `Store`. Serves both the `local` and `kubernetes` deployment strategies —
    * on Kubernetes the "host path" is the claim mount, which IS this process's filesystem.
    */
-  static readonly layerLocal: Layer.Layer<SessionRepository, never, StoreServices | ProjectsRepo> =
-    Layer.effect(
-      SessionRepository,
-      Effect.gen(function* () {
-        const storeWorktrees = yield* StoreWorktrees;
-        const projects = yield* ProjectsRepo;
+  static readonly layerLocal: Layer.Layer<
+    SessionRepository,
+    never,
+    StoreServices | ProjectRepositories
+  > = Layer.effect(
+    SessionRepository,
+    Effect.gen(function* () {
+      const storeWorktrees = yield* StoreWorktrees;
+      const projectRepositories = yield* ProjectRepositories;
 
-        return {
-          saveRollbackRecovery,
-          restoreRollbackFiles,
-          inspectRollbackFiles,
-          hydrateRollbackRecovery,
-          retainRollbackFileEvidence,
-          createWorktree: (projectId, identity, start, remoteEnv) =>
-            Effect.gen(function* () {
-              if (start.kind === "handoff") {
-                return yield* new WorktreeStartUnsupportedError({
-                  start: start.kind,
-                  message:
-                    "this server keeps worktrees in the co-located store, which takes no handoffs",
-                });
-              }
-              const project = yield* projects.byId(projectId);
-              if (start.kind === "fork") {
-                const created = yield* storeWorktrees.forkWorktree(
-                  project.storePath,
-                  identity,
-                  start.boundary,
-                );
-                return { ...created, handoff: null };
-              }
-              if (start.kind === "local") {
-                const { name, branch, baseSha, baseRef } =
-                  yield* storeWorktrees.createLocalWorktree(
-                    project.storePath,
-                    identity.directory,
-                    project.defaultBranch,
-                  );
-                return { name, branch, baseSha, baseRef, handoff: null };
-              }
-              const { name, branch, baseSha, baseRef } = yield* storeWorktrees.createWorktree(
-                project.storePath,
+      return {
+        saveRollbackRecovery,
+        restoreRollbackFiles,
+        inspectRollbackFiles,
+        hydrateRollbackRecovery,
+        retainRollbackFileEvidence,
+        createWorktree: (projectId, identity, start, remoteEnv) =>
+          Effect.gen(function* () {
+            if (start.kind === "handoff") {
+              return yield* new WorktreeStartUnsupportedError({
+                start: start.kind,
+                message:
+                  "this server keeps worktrees in the co-located store, which takes no handoffs",
+              });
+            }
+            const repository = yield* projectRepositories.firstOf(projectId);
+            if (start.kind === "fork") {
+              const created = yield* storeWorktrees.forkWorktree(
+                repository.storePath,
                 identity,
-                start.base,
-                remoteEnv,
-                start.targetBranch,
+                start.boundary,
+              );
+              return { ...created, handoff: null };
+            }
+            if (start.kind === "local") {
+              const { name, branch, baseSha, baseRef } = yield* storeWorktrees.createLocalWorktree(
+                repository.storePath,
+                identity.directory,
+                repository.defaultBranch,
               );
               return { name, branch, baseSha, baseRef, handoff: null };
-            }),
-          renameBranch: (projectId, worktreeName, newBranch) =>
-            projects
-              .byId(projectId)
-              .pipe(
-                Effect.flatMap((project) =>
-                  storeWorktrees.renameBranch(
-                    worktreePathOf(project.storePath, worktreeName),
-                    newBranch,
-                  ),
+            }
+            const { name, branch, baseSha, baseRef } = yield* storeWorktrees.createWorktree(
+              repository.storePath,
+              identity,
+              start.base,
+              remoteEnv,
+              start.targetBranch,
+            );
+            return { name, branch, baseSha, baseRef, handoff: null };
+          }),
+        renameBranch: (projectId, worktreeName, newBranch) =>
+          projectRepositories
+            .firstOf(projectId)
+            .pipe(
+              Effect.flatMap((repository) =>
+                storeWorktrees.renameBranch(
+                  worktreePathOf(repository.storePath, worktreeName),
+                  newBranch,
                 ),
-              ),
-          retainHistory: (input) =>
-            projects.byId(input.projectId).pipe(
-              Effect.flatMap((project) =>
-                Effect.gen(function* () {
-                  yield* git(
-                    ["update-ref", `refs/mend/history/${input.id}/checkpoint`, input.checkpointSha],
-                    project.storePath,
-                  );
-                  yield* git(
-                    ["update-ref", `refs/mend/history/${input.id}/head`, input.gitHead],
-                    project.storePath,
-                  );
-                  return null;
-                }),
               ),
             ),
-          resetWorktree: (projectId, worktreeName, base, remoteEnv) =>
-            projects.byId(projectId).pipe(
-              Effect.flatMap((project) =>
-                storeWorktrees.resetWorktree(project.storePath, worktreeName, base, remoteEnv),
-              ),
-              Effect.map(({ baseSha, baseRef }) => ({ baseSha, baseRef })),
+        retainHistory: (input) =>
+          projectRepositories.firstOf(input.projectId).pipe(
+            Effect.flatMap((repository) =>
+              Effect.gen(function* () {
+                yield* git(
+                  ["update-ref", `refs/mend/history/${input.id}/checkpoint`, input.checkpointSha],
+                  repository.storePath,
+                );
+                yield* git(
+                  ["update-ref", `refs/mend/history/${input.id}/head`, input.gitHead],
+                  repository.storePath,
+                );
+                return null;
+              }),
             ),
-          removeWorktreeForce: (projectId, worktreeName) =>
-            projects
-              .byId(projectId)
-              .pipe(
-                Effect.flatMap((project) =>
-                  storeWorktrees.removeWorktreeForce(project.storePath, worktreeName),
+          ),
+        resetWorktree: (projectId, worktreeName, base, remoteEnv) =>
+          projectRepositories.firstOf(projectId).pipe(
+            Effect.flatMap((repository) =>
+              storeWorktrees.resetWorktree(repository.storePath, worktreeName, base, remoteEnv),
+            ),
+            Effect.map(({ baseSha, baseRef }) => ({ baseSha, baseRef })),
+          ),
+        removeWorktreeForce: (projectId, worktreeName) =>
+          projectRepositories
+            .firstOf(projectId)
+            .pipe(
+              Effect.flatMap((repository) =>
+                storeWorktrees.removeWorktreeForce(repository.storePath, worktreeName),
+              ),
+            ),
+        checkpoint: (input) =>
+          projectRepositories
+            .firstOf(input.projectId)
+            .pipe(
+              Effect.flatMap((repository) =>
+                storeWorktrees.checkpoint(
+                  worktreePathOf(repository.storePath, input.worktreeName),
+                  input.scope,
+                  input.index,
+                  input.parent,
                 ),
               ),
-          checkpoint: (input) =>
-            projects
-              .byId(input.projectId)
-              .pipe(
-                Effect.flatMap((project) =>
-                  storeWorktrees.checkpoint(
-                    worktreePathOf(project.storePath, input.worktreeName),
-                    input.scope,
-                    input.index,
-                    input.parent,
-                  ),
-                ),
-              ),
-          worktreeMount: (projectId, worktreeName) =>
-            projects
-              .byId(projectId)
-              .pipe(Effect.map((project) => worktreePathOf(project.storePath, worktreeName))),
-        };
-      }),
-    );
+            ),
+        worktreeMount: (projectId, worktreeName) =>
+          projectRepositories
+            .firstOf(projectId)
+            .pipe(Effect.map((repository) => worktreePathOf(repository.storePath, worktreeName))),
+      };
+    }),
+  );
 }

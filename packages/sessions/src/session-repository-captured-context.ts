@@ -1,6 +1,7 @@
 import {
   CaptureRetentionRepo,
   CaptureChainsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   SessionHistoryRepo,
   StoreRefsRepo,
@@ -14,6 +15,7 @@ import { CaptureChannel } from "./capture-channel.ts";
 export interface CapturedRepositoryContext {
   readonly storeWorktrees: StoreWorktrees["Service"];
   readonly projects: ProjectsRepo["Service"];
+  readonly projectRepositories: ProjectRepositories["Service"];
   readonly worktrees: WorktreesRepo["Service"];
   readonly history: SessionHistoryRepo["Service"];
   readonly blobs: BlobStore["Service"];

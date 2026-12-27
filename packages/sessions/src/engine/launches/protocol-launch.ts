@@ -15,6 +15,7 @@ import {
   type OrganizationsRepo,
   type UserGitAuthorRepo,
   type HarnessLayoutsRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type BoatKeysRepo,
   type UserDotfilesRepo,
@@ -801,6 +802,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

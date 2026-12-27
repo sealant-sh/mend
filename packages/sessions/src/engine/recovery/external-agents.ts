@@ -49,13 +49,13 @@ import type {
   SessionCaptureObservationsRepo,
   SessionExecutorEvidenceRepo,
   SessionRecoveryReadsRepo,
+  ProjectsRepo,
 } from "@mend/db";
 import {
   SessionListsRepo,
   SessionsRepo,
   SessionProcessesRepo,
   SessionProcessObservationsRepo,
-  ProjectsRepo,
   type ConversationAdmissionsRepo,
   type ConversationDispatchRepo,
   type ConversationTurnsRepo,
@@ -68,6 +68,7 @@ import {
   WorktreesRepo,
   ScreensRepo,
   type EventPublisher,
+  ProjectRepositories,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId, type WorktreeId } from "@mend/domain";
 import { type Session, isLiveAgentProcess, type SessionProcess } from "@mend/domain/workbench";
@@ -152,7 +153,7 @@ export class ExternalAgentObserver extends Context.Service<
     | SessionReconciles
     | SessionListsRepo
     | SessionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
@@ -163,7 +164,7 @@ export class ExternalAgentObserver extends Context.Service<
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
-    const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const { capture } = yield* SessionPrincipals;
     const { inOneReadPass } = yield* CapturedHomes;
     const { layoutSteps, executorLayoutOf } = yield* ExecutorLayouts;
@@ -319,8 +320,8 @@ export class ExternalAgentObserver extends Context.Service<
       rows: ReadonlyArray<SessionProcess>,
     ) {
       if (capture === null) {
-        const project = yield* projects.byId(session.projectId);
-        const home = harnessHomePathOf(project.storePath, session.id);
+        const repository = yield* projectRepositories.firstOf(session.projectId);
+        const home = harnessHomePathOf(repository.storePath, session.id);
         return {
           person: null,
           home,
@@ -547,7 +548,7 @@ export class ExternalAgentObserver extends Context.Service<
     | SessionReconciles
     | SessionListsRepo
     | SessionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
   > = Layer.effect(this, this.make);
@@ -639,10 +640,11 @@ export class ExternalAgentObserver extends Context.Service<
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
     | ConversationAdmissionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
     | SessionRecoveryReadsRepo
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

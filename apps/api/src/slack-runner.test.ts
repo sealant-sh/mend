@@ -20,6 +20,7 @@ import {
   SessionNotFoundError,
   SessionProcessesRepo,
   OrganizationsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   ServicesRepo,
   SessionsRepo,
@@ -36,6 +37,7 @@ import {
   type SlackThreadSession,
   WorktreesRepo,
 } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing/project-repositories";
 import {
   AgentRequestId,
   AgentTurnId,
@@ -952,6 +954,22 @@ const world = (options: WorldOptions = {}) => {
         }),
     }),
     Layer.mock(OrganizationsRepo, {}),
+    Layer.mock(ProjectRepositories, {
+      ofProject: ({ id }) =>
+        Effect.sync(() => {
+          const found = visible.find((candidate) => candidate.id === id);
+          if (found === undefined) throw new Error(`Unknown test project ${id}`);
+          return repositoryOf(found);
+        }),
+      firstOfEach: (ids) =>
+        Effect.succeed(
+          new Map(
+            visible
+              .filter((candidate) => ids.includes(candidate.id))
+              .map((candidate) => [candidate.id, repositoryOf(candidate)]),
+          ),
+        ),
+    }),
     Layer.mock(ProjectsRepo, {}),
     Layer.mock(ServicesRepo, {}),
     Layer.succeed(

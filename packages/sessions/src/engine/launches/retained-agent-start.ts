@@ -167,6 +167,7 @@ export class RetainedAgentStarts extends Context.Service<
       const {
         session,
         project,
+        repository,
         worktree,
         workspace,
         interactiveShell,
@@ -211,7 +212,7 @@ export class RetainedAgentStarts extends Context.Service<
         session.harness === "opencode" && !interactiveShell && protocolStart === null
           ? yield* opencodeLaunchSnapshot(
               session,
-              project.storePath,
+              repository.storePath,
               workspace,
               personStart !== null && session.ownerUserId !== null
                 ? personalPlaceOf(session.ownerUserId)

@@ -8,6 +8,7 @@ import {
   ProjectClusterBindingsRepo,
   SessionListsRepo,
   LinuxIdentitiesRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type WorktreesRepo,
   type ProjectMountsRepo,
@@ -33,8 +34,7 @@ import {
 } from "@mend/db";
 import { type SessionId, type WorktreeId } from "@mend/domain";
 import {
-  type Project,
-  type ProjectLink,
+  type ProjectRepository,
   type Reference,
   type ProjectClusterBindingsSnapshot,
   MEND_GROUP,
@@ -103,7 +103,7 @@ import { ExecutorWiring } from "../executors/wiring.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
-import { LinkedProjects } from "./linked-projects.ts";
+import { LinkedProjects, type ResolvedLink } from "./linked-projects.ts";
 import { PersonDotfiles } from "./person-dotfiles.ts";
 import { logSkillsVacated } from "./skills-delivery.ts";
 import {
@@ -135,7 +135,9 @@ export interface WorkspaceLaunchInputsShape {
     {
       selectedReferences: readonly Reference[] | never[];
       declaredMounts: { name: string; hostPath: string; readOnly: boolean }[];
-      linkedProjects: { readonly link: ProjectLink; readonly linked: Project }[];
+      /** The session's own repository. */
+      repository: ProjectRepository;
+      linkedProjects: ResolvedLink[];
       workspaceMounts: (
         | { hostPath: string; mountPath: string; readOnly: boolean }
         | { hostPath: string; mountPath: string; readOnly?: never }
@@ -248,8 +250,10 @@ export class WorkspaceLaunchInputs extends Context.Service<
     | LinkedProjects
     | LinuxIdentitiesRepo
     | SessionListsRepo
+    | ProjectRepositories
   > = Effect.gen(function* () {
     const sessions = yield* SessionListsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const harnessLayouts = yield* LinuxIdentitiesRepo;
     const { dotfilesNotPerPerson, resolveDotfiles } = yield* PersonDotfiles;
     const skillsRepo = yield* SkillsRepo;
@@ -303,7 +307,8 @@ export class WorkspaceLaunchInputs extends Context.Service<
       // it, so conversation state survives any workspace death. A failed mkdir costs
       // durability for this launch, never the launch itself, except a pi launch's: its profile
       // cannot be set up in a home that is not there, and it refuses (`deliverPiProfile`).
-      const harnessHome = harnessHomePathOf(project.storePath, sessionId);
+      const repository = yield* projectRepositories.ofProject(project);
+      const harnessHome = harnessHomePathOf(repository.storePath, sessionId);
       const harnessHomeReady = yield* Effect.promise(() =>
         fs.mkdir(harnessHome, { recursive: true }).then(
           () => true,
@@ -338,7 +343,7 @@ export class WorkspaceLaunchInputs extends Context.Service<
         // The worktrees' shared git metadata: every worktree's `.git` file points at the bare
         // repository by absolute path, so it must sit at that same path inside the workspace.
         // (The SDK derived this itself for a mount source; a standby root has many worktrees.)
-        { hostPath: project.storePath, mountPath: project.storePath, readOnly: false },
+        { hostPath: repository.storePath, mountPath: repository.storePath, readOnly: false },
         { hostPath: socketDir, mountPath: SESSION_SOCKET_MOUNT_PATH },
         ...(harnessHomeReady
           ? [{ hostPath: harnessHome, mountPath: HARNESS_HOME_MOUNT_PATH, readOnly: false }]
@@ -356,7 +361,7 @@ export class WorkspaceLaunchInputs extends Context.Service<
         // Linked projects (ADR-0001): the linked project's worktrees root as a BINDABLE mount
         // — the launch binds the named worktree at /workspace/repos/<name> — plus its bare
         // repository at its own absolute path, for the worktrees' `.git` pointers.
-        ...linkedProjects.flatMap(({ link, linked }) => [
+        ...linkedProjects.flatMap(({ link, repository: linked }) => [
           { hostPath: linked.storePath, mountPath: linked.storePath, readOnly: false },
           {
             hostPath: worktreesRootOf(linked.storePath),
@@ -610,6 +615,7 @@ export class WorkspaceLaunchInputs extends Context.Service<
         unbindScope,
         workspaceEnv,
         environmentManifest,
+        repository,
       };
     });
 
@@ -660,6 +666,7 @@ export class WorkspaceLaunchInputs extends Context.Service<
     | LinkedProjects
     | LinuxIdentitiesRepo
     | SessionListsRepo
+    | ProjectRepositories
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     WorkspaceLaunchInputs,
@@ -710,6 +717,7 @@ export class WorkspaceLaunchInputs extends Context.Service<
     | SessionExecutorsRepo
     | SessionsRepo
     | ProjectsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

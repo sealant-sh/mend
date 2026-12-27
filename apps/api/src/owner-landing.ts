@@ -1,4 +1,4 @@
-import { AuditEventsRepo } from "@mend/db";
+import { AuditEventsRepo, ProjectRepositories } from "@mend/db";
 import { capturedServices } from "@mend/domain/captured-services";
 import type { LandingTrigger, Project, Session } from "@mend/domain/workbench";
 import { Landing, type LandingNotStartedError, type LandingReport } from "@mend/landing";
@@ -43,11 +43,18 @@ export class OwnerLanding extends Context.Service<
   static readonly layer: Layer.Layer<
     OwnerLanding,
     never,
-    AgentBridge | AuditEventsRepo | Landing | MendKeys | ProjectAccess | SourcePolicy
+    | AgentBridge
+    | AuditEventsRepo
+    | Landing
+    | MendKeys
+    | ProjectAccess
+    | ProjectRepositories
+    | SourcePolicy
   > = Layer.effect(
     OwnerLanding,
     Effect.gen(function* () {
       const landing = yield* Landing;
+      const projectRepositories = yield* ProjectRepositories;
       // What the push and the audit read, captured once so a landing needs nothing more.
       const context = yield* capturedServices<
         AgentBridge | AuditEventsRepo | MendKeys | ProjectAccess | SourcePolicy
@@ -55,9 +62,10 @@ export class OwnerLanding extends Context.Service<
 
       const land = Effect.fn("OwnerLanding.land")(function* (input: OwnerLandingInput) {
         const { session, project, ownerUserId } = input;
-        const pushTarget = yield* landingPushFor(project, ownerUserId);
+        const repository = yield* projectRepositories.ofProject(project);
+        const pushTarget = yield* landingPushFor(repository, ownerUserId);
         const report = yield* withSignerContext(
-          project.gitAuthMode,
+          repository.gitAuthMode,
           ownerUserId,
           `land ${session.label ?? session.id} → origin`,
           landing.land({

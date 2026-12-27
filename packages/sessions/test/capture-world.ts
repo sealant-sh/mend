@@ -12,6 +12,7 @@ import {
   type SessionHistoryRepo,
   FoldersRepo,
   ProjectNotFoundError,
+  type ProjectRepositories,
   ProjectsRepo,
   ProjectSettingsRepo,
   ReferencesRepo,
@@ -21,6 +22,7 @@ import {
   WorktreesRepo,
   type StoreRef,
 } from "@mend/db";
+import { ProjectRepositoriesTest } from "@mend/db/testing/project-repositories";
 import { defaultWorkspaceImage } from "@mend/domain";
 import { OrganizationId, ProjectId, Sha, WorktreeId } from "@mend/domain";
 import { Project, Worktree } from "@mend/domain/workbench";
@@ -200,13 +202,12 @@ export const projectFor = (storePath: string, baseSha: string) =>
     updatedAt: new Date(),
   });
 
-export const projectsFor = (project: Project): Layer.Layer<ProjectsRepo> =>
+export const projectsFor = (project: Project): Layer.Layer<ProjectsRepo | ProjectRepositories> =>
   Layer.mergeAll(
     Layer.succeed(ProjectsRepo, {
       forMember: () => Effect.die("not in test"),
       removedById: () => Effect.succeed(null),
       removedForOrganization: () => Effect.succeed([]),
-      storeClaimed: () => Effect.succeed(true),
       byScratchOwner: () => Effect.succeed(null),
       publishInitialized: () => Effect.die("not in test"),
       create: () => Effect.die("not in test"),
@@ -239,7 +240,7 @@ export const projectsFor = (project: Project): Layer.Layer<ProjectsRepo> =>
       setAutomation: () => Effect.die("not in test"),
       setAutoLand: () => Effect.die("not in test"),
     }),
-  );
+  ).pipe((repos) => ProjectRepositoriesTest.pipe(Layer.provideMerge(repos)));
 
 export const worktreesFor = (rows: Map<string, Worktree>): Layer.Layer<WorktreesRepo> =>
   Layer.succeed(WorktreesRepo, {
@@ -284,14 +285,6 @@ export const worktreesFor = (rows: Map<string, Worktree>): Layer.Layer<Worktrees
       Effect.succeed([...rows.values()].filter((row) => row.projectId === projectId)),
     listByIds: (ids) => Effect.succeed([...rows.values()].filter((row) => ids.includes(row.id))),
     setBase: () => Effect.void,
-    setAccessPolicy: () => Effect.void,
-    rename: (id, name, branch) =>
-      Effect.sync(() => {
-        const current = rows.get(id);
-        if (current !== undefined) {
-          rows.set(id, new Worktree({ ...current, name, branch, updatedAt: new Date() }));
-        }
-      }),
     remove: (id) =>
       Effect.sync(() => {
         rows.delete(id);
@@ -313,13 +306,14 @@ export interface CaptureWorld {
   readonly blobRoot: string;
   /** The capture channel alone, over the world's store and bucket: build it fresh for a restart. */
   readonly channel: Layer.Layer<CaptureChannel>;
-  /** Store, StoreConfig, BlobStore, the capture store repos, StoreRefsRepo, GitOpsRunner, CaptureChannel, ProjectsRepo, WorktreesRepo, RawBlobCache. */
+  /** Store, StoreConfig, BlobStore, the capture store repos, StoreRefsRepo, GitOpsRunner, CaptureChannel, ProjectsRepo, ProjectRepositories, WorktreesRepo, RawBlobCache. */
   readonly layer: Layer.Layer<
     | SessionHistoryRepo
     | StoreServices
     | StoreConfig
     | BlobStore
     | ProjectsRepo
+    | ProjectRepositories
     | WorktreesRepo
     | CaptureChainsRepo
     | CaptureSealsRepo

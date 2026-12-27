@@ -1,5 +1,6 @@
 import {
   SessionsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   SessionHistoryRepo,
   SessionRollbacksRepo,
@@ -863,6 +864,7 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

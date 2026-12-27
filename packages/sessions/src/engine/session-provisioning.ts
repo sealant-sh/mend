@@ -57,6 +57,7 @@ import {
   SessionExecutorsRepo,
   PreviewControlsRepo,
   WorktreesRepo,
+  ProjectRepositories,
   ProjectsRepo,
   HarnessLayoutsRepo,
   type OrganizationsRepo,
@@ -144,7 +145,7 @@ import { memoizedLayer } from "./memoized-layer.ts";
 import { ComputePlacement } from "./placement/index.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { PersonDeliveries } from "./provisioning/person-delivery.ts";
-import { refuseUnsupportedProject } from "./provisioning/session-repositories.ts";
+import { refuseUnsupportedRepository } from "./provisioning/session-repositories.ts";
 import { type ProvisionInput } from "./service.ts";
 import type { SessionScopeRegistry } from "./session-scope-registry.ts";
 
@@ -256,6 +257,7 @@ export class SessionProvisioning extends Context.Service<
     | SessionLifecycleRepo
     | SessionsRepo
     | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
     | ComputePlacement
   > = Effect.gen(function* () {
@@ -268,6 +270,7 @@ export class SessionProvisioning extends Context.Service<
     const processes = yield* SessionProcessesRepo;
     const previews = yield* PreviewControlsRepo;
     const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const worktreesRepo = yield* WorktreesRepo;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
@@ -336,7 +339,8 @@ export class SessionProvisioning extends Context.Service<
       input: { readonly name: string | null; readonly start: WorktreeStart },
       ownerUserId: string | null,
     ) {
-      yield* refuseUnsupportedProject(project);
+      const repository = yield* projectRepositories.ofProject(project);
+      yield* refuseUnsupportedRepository(repository);
       if (input.start.kind === "local") {
         const existing = yield* worktreesRepo
           .byId(input.start.worktreeId)
@@ -348,19 +352,19 @@ export class SessionProvisioning extends Context.Service<
           return existing;
         }
         const holder = (yield* worktreesRepo.listForProject(project.id)).find(
-          (row) => row.branch === project.defaultBranch,
+          (row) => row.branch === repository.defaultBranch,
         );
         if (holder !== undefined)
           return yield* new WorktreeNameTakenError({
-            branch: project.defaultBranch,
-            message: `Local cannot start: branch "${project.defaultBranch}" is already checked out by worktree "${holder.name}". Switch that worktree to another branch before starting Local. Mend has left it unchanged.`,
+            branch: repository.defaultBranch,
+            message: `Local cannot start: branch "${repository.defaultBranch}" is already checked out by worktree "${holder.name}". Switch that worktree to another branch before starting Local. Mend has left it unchanged.`,
           });
       }
       if (input.start.kind === "base" && input.start.targetBranch !== undefined) {
         if (ownerUserId === null || input.start.base !== null)
           return yield* new GitError({
             args: ["worktree", "add"],
-            cwd: project.storePath,
+            cwd: repository.storePath,
             exitCode: null,
             stderr:
               ownerUserId === null
@@ -374,7 +378,7 @@ export class SessionProvisioning extends Context.Service<
           if (input.start.targetBranch !== undefined)
             return yield* new GitError({
               args: ["worktree", "add"],
-              cwd: project.storePath,
+              cwd: repository.storePath,
               exitCode: null,
               stderr: `Worktree "${input.name}" already exists. Choose another name.`,
             });
@@ -618,6 +622,7 @@ export class SessionProvisioning extends Context.Service<
     | SessionLifecycleRepo
     | SessionsRepo
     | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
     | ComputePlacement
   > = Layer.effect(this, this.make);
@@ -720,6 +725,7 @@ export class SessionProvisioning extends Context.Service<
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
     | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo

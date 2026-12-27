@@ -2,6 +2,7 @@ import * as path from "node:path";
 
 import {
   SessionsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   SessionProcessesRepo,
   CheckpointsRepo,
@@ -407,7 +408,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | SessionRollbacksRepo
     | SessionRollbackWorkersRepo
     | SessionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealantProcesses = yield* SealantProcesses;
@@ -415,7 +416,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
-    const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const checkpoints = yield* CheckpointsRepo;
     const sessionRollbacks = yield* SessionRollbacksRepo;
     const sessionRollbackWorkers = yield* SessionRollbackWorkersRepo;
@@ -538,7 +539,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
                         "authority_uncertain",
                         "The authoritative workspace launch could not be identified. The rollback remains held.",
                       );
-                    const project = yield* projects.byId(session.projectId);
+                    const repository = yield* projectRepositories.firstOf(session.projectId);
                     const binding = yield* (
                       history.nativeBinding?.(session.id) ?? Effect.succeed(null)
                     );
@@ -568,7 +569,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
                       }
                     const blobs =
                       capture?.blobs ??
-                      makeFsBlobStore(path.join(project.storePath, "history-blobs"));
+                      makeFsBlobStore(path.join(repository.storePath, "history-blobs"));
                     const authority: RollbackFileAuthority = {
                       operationId: operation.id,
                       worktreeId: session.worktreeId,
@@ -906,7 +907,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | SessionRollbacksRepo
     | SessionRollbackWorkersRepo
     | SessionsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -1008,11 +1009,12 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
-    | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -10,6 +10,7 @@ import {
   type ConversationRequestsRepo,
   type ConversationTerminalTurnsRepo,
   type ConversationProtocolStateRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type SessionPagesRepo,
   type CheckpointsRepo,
@@ -356,6 +357,7 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

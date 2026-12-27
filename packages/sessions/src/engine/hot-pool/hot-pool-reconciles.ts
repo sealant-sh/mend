@@ -5,6 +5,7 @@ import {
   SessionListsRepo,
   SessionsRepo,
   OrganizationsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   type SessionChannelTokensRepo,
   type WorktreesRepo,
@@ -660,6 +661,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

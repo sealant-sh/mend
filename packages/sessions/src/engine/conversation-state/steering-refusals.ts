@@ -5,6 +5,7 @@ import {
   SessionsRepo,
   ConversationTurnsRepo,
   ConversationDispatchRepo,
+  ProjectRepositories,
   ProjectsRepo,
   OrganizationMembersRepo,
   type OrganizationSettingsRepo,
@@ -432,6 +433,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

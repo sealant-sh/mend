@@ -1,6 +1,7 @@
 import {
   SessionsRepo,
   OrganizationMembersRepo,
+  ProjectRepositories,
   ProjectsRepo,
   WorktreesRepo,
   SessionRepositoriesRepo,
@@ -29,6 +30,7 @@ import {
 import { type SessionId, type OrganizationId } from "@mend/domain";
 import {
   type Project,
+  type ProjectRepository,
   MEND_GROUP,
   canUseLink,
   type SessionRepository as SessionRepositoryRow,
@@ -93,8 +95,8 @@ import { WorkspaceFiles } from "./workspace-files.ts";
  * as a `GitError` whose `stderr` is the reason. A store git could not read is left to the step that
  * needs it, which says why.
  */
-export const refuseUnsupportedProject = (project: Project) =>
-  unsupportedRepositoryReason(project.storePath).pipe(
+export const refuseUnsupportedRepository = (repository: ProjectRepository) =>
+  unsupportedRepositoryReason(repository.storePath).pipe(
     Effect.catch(() => Effect.succeed(null)),
     Effect.flatMap((reason) =>
       reason === null
@@ -102,7 +104,7 @@ export const refuseUnsupportedProject = (project: Project) =>
         : Effect.fail(
             new GitError({
               args: ["mend", "repository-format"],
-              cwd: project.storePath,
+              cwd: repository.storePath,
               exitCode: null,
               stderr: reason,
             }),
@@ -180,12 +182,14 @@ export class SessionRepositoryLinks extends Context.Service<
     | OrganizationMembersRepo
     | SessionsRepo
     | ProjectsRepo
+    | ProjectRepositories
   > = Effect.gen(function* () {
     const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
     const { startAsPerson } = yield* PersonDeliveries;
     const sealantProcesses = yield* SealantProcesses;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const worktreesRepo = yield* WorktreesRepo;
     const sessionRepositories = yield* SessionRepositoriesRepo;
     const organizations = yield* OrganizationMembersRepo;
@@ -217,8 +221,8 @@ export class SessionRepositoryLinks extends Context.Service<
     const sessionRepositoryOrigins = Effect.fnUntraced(function* (sessionId: SessionId) {
       const rows = yield* sessionRepositories.listForSession(sessionId);
       const origins = yield* Effect.forEach(rows, (row) =>
-        projects.byId(row.projectId).pipe(
-          Effect.map((held) => held.originUrl),
+        projectRepositories.firstOf(row.projectId).pipe(
+          Effect.map((repository) => repository.originUrl),
           Effect.catchTag("ProjectNotFoundError", () => Effect.succeed(null)),
         ),
       );
@@ -236,26 +240,29 @@ export class SessionRepositoryLinks extends Context.Service<
       const held = new Set(
         (yield* sessionRepositories.listForSession(sessionId)).map((row) => row.projectId),
       );
-      const candidates = yield* projects.listForOrganization(project.organizationId);
-      return candidates
-        .filter(
-          (candidate) =>
-            candidate.id !== project.id &&
-            !held.has(candidate.id) &&
-            canUseLink(project, candidate, viewer) &&
-            canNestRepository(project, candidate),
-        )
-        .map(
-          (candidate): AddableProject => ({
+      const candidates = (yield* projects.listForOrganization(project.organizationId)).filter(
+        (candidate) =>
+          candidate.id !== project.id &&
+          !held.has(candidate.id) &&
+          canUseLink(project, candidate, viewer) &&
+          canNestRepository(project, candidate),
+      );
+      const repositories = yield* projectRepositories.firstOfEach(candidates.map((row) => row.id));
+      return candidates.flatMap((candidate): ReadonlyArray<AddableProject> => {
+        const repository = repositories.get(candidate.id);
+        if (repository === undefined) return [];
+        return [
+          {
             id: candidate.id,
             name: candidate.name,
-            defaultBranch: candidate.defaultBranch,
+            defaultBranch: repository.defaultBranch,
             // What `mend repo projects` prints inside the workspace: no credential of an adopted
             // origin (review of mend#555, N-1).
             originUrl:
-              candidate.originUrl === null ? null : workspaceRemoteUrl(candidate.originUrl),
-          }),
-        );
+              repository.originUrl === null ? null : workspaceRemoteUrl(repository.originUrl),
+          },
+        ];
+      });
     });
 
     /**
@@ -421,13 +428,14 @@ export class SessionRepositoryLinks extends Context.Service<
           `this session already has a repository named ${name} · mend repo list shows it`,
         );
       }
-      if (target.originUrl === null) {
+      const { originUrl, storePath } = yield* projectRepositories.ofProject(target);
+      if (originUrl === null) {
         return yield* refuse("no-origin", `project ${target.name} has no origin to clone from`);
       }
       // The clone uses the project's clean origin, never its store; a project Mend refuses to run
       // git with (`refuseRemoteCredentials`) is refused here too, for the same reason.
-      if (yield* Effect.promise(() => pathExists(target.storePath))) {
-        yield* refuseRemoteCredentials(target.storePath, `project ${target.name}`).pipe(
+      if (yield* Effect.promise(() => pathExists(storePath))) {
+        yield* refuseRemoteCredentials(storePath, `project ${target.name}`).pipe(
           Effect.mapError((error) => refuse("store-credentials", error.stderr)),
         );
       }
@@ -456,7 +464,7 @@ export class SessionRepositoryLinks extends Context.Service<
       }
       // Create only, never join: a worktree made by another add in the same instant fails this
       // create at the table's unique name rather than being handed over.
-      yield* refuseUnsupportedProject(target);
+      yield* refuseUnsupportedRepository(yield* projectRepositories.ofProject(target));
       const worktree = yield* createWorktreeIn(
         target,
         { name: worktreeName, start: startFromBase(null) },
@@ -500,7 +508,7 @@ export class SessionRepositoryLinks extends Context.Service<
           repository: name,
           project: target.name,
           worktree: worktree.name,
-          origin: workspaceRemoteUrl(target.originUrl),
+          origin: workspaceRemoteUrl(originUrl),
         }),
       );
       // The session owner reaches the workspace. The caller's own Git identity runs the clone.
@@ -509,7 +517,7 @@ export class SessionRepositoryLinks extends Context.Service<
       // `https://user:token@host/…` origin never enters the workspace, nor the clone's argv,
       // which the platform keeps: the clone asks without it, as the workspace's remotes do.
       yield* detach(
-        bringRepositoryIn(session, workspace, row, workspaceRemoteUrl(target.originUrl)).pipe(
+        bringRepositoryIn(session, workspace, row, workspaceRemoteUrl(originUrl)).pipe(
           asSealantUser(session.ownerUserId),
         ),
       );
@@ -739,6 +747,7 @@ export class SessionRepositoryLinks extends Context.Service<
     | OrganizationMembersRepo
     | SessionsRepo
     | ProjectsRepo
+    | ProjectRepositories
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionRepositoryLinks,
@@ -782,6 +791,7 @@ export class SessionRepositoryLinks extends Context.Service<
     | SessionLifecycleRepo
     | SessionListsRepo
     | ProjectsRepo
+    | ProjectRepositories
     | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(

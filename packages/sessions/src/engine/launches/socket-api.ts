@@ -1,5 +1,6 @@
 import {
   SessionsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   OrganizationMembersRepo,
   type SessionChannelTokensRepo,
@@ -387,6 +388,7 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

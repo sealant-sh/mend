@@ -22,6 +22,7 @@ import {
   type SecretFilesRepo,
   type ServicesRepo,
   type ServiceForwardsRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type RemovalFencesRepo,
   type ImportedConversationsRepo,
@@ -555,6 +556,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
     | SessionProcessObservationsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

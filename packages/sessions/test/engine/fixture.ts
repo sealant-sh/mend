@@ -36,6 +36,7 @@ import {
   ProjectLinkNotFoundError,
   ProjectSecretsRepo,
   ProjectServiceRecipesRepo,
+  type ProjectRepositories,
   ProjectsRepo,
   ProjectSettingsRepo,
   ReferenceNotFoundError,
@@ -46,6 +47,7 @@ import {
   decideSetupClaim,
   SetupRunsRepo,
   WorktreeChangesRepo,
+  WorktreeSets,
   WorktreesRepo,
   SessionGitOpsRepo,
   SessionNotFoundError,
@@ -117,6 +119,7 @@ import {
   sessionLaunchLogMemory,
   type SessionLaunchLogShape,
 } from "@mend/db";
+import { ProjectRepositoriesTest } from "@mend/db/testing/project-repositories";
 import {
   defaultWorkspaceImage,
   type WorkspaceImage,
@@ -143,6 +146,7 @@ import {
   type SessionRuntime,
   SessionRuntimeOffer,
   WorktreeId,
+  WorktreeSetId,
   defaultSettings,
   type DotfilesRepository,
 } from "@mend/domain";
@@ -184,6 +188,7 @@ import {
   Skill,
   SkillWithFiles,
   Worktree,
+  WorktreeSet,
   type PageRef,
   type SessionExtraMount,
   type SessionReferenceMount,
@@ -3129,13 +3134,14 @@ export const referencesEmptyLayer: Layer.Layer<ReferencesRepo> = Layer.succeed(R
 });
 
 /** Shared projectsLayer fixture for engine scenarios. */
-export const projectsLayer = (world: World): Layer.Layer<ProjectsRepo | ProjectSettingsRepo> =>
+export const projectsLayer = (
+  world: World,
+): Layer.Layer<ProjectsRepo | ProjectSettingsRepo | ProjectRepositories> =>
   Layer.mergeAll(
     Layer.succeed(ProjectsRepo, {
       forMember: () => Effect.die("not in test"),
       removedById: () => Effect.succeed(null),
       removedForOrganization: () => Effect.succeed([]),
-      storeClaimed: () => Effect.succeed(true),
       byScratchOwner: () => Effect.succeed(null),
       publishInitialized: () => Effect.die("not in test"),
       create: () => Effect.die("not in test"),
@@ -3184,7 +3190,7 @@ export const projectsLayer = (world: World): Layer.Layer<ProjectsRepo | ProjectS
       setAutomation: () => Effect.die("not in test"),
       setAutoLand: () => Effect.die("not in test"),
     }),
-  );
+  ).pipe((repos) => ProjectRepositoriesTest.pipe(Layer.provideMerge(repos)));
 
 /**
  * Review 2026-09-28 (7) #3: fail the one write that publishes an answer's executor evidence, as a
@@ -3877,7 +3883,29 @@ export const worktreeReadsLayer = (world: World): Layer.Layer<WorktreeReads> =>
   });
 
 /** Shared worktreesLayer fixture for engine scenarios. */
-export const worktreesLayer = (world: World): Layer.Layer<WorktreesRepo> =>
+export const worktreesLayer = (world: World): Layer.Layer<WorktreesRepo | WorktreeSets> =>
+  Layer.merge(worktreeRowsLayer(world), worktreeSetsLayer(world));
+
+/** Each worktree is a set of its own, with the worktree's id. */
+const worktreeSetsLayer = (world: World): Layer.Layer<WorktreeSets> =>
+  Layer.succeed(WorktreeSets, {
+    ofWorktree: (id) =>
+      Effect.sync(() => {
+        const worktree = world.worktrees.get(id);
+        return worktree === undefined
+          ? null
+          : new WorktreeSet({ ...worktree, id: WorktreeSetId.make(worktree.id) });
+      }),
+    setAccessPolicy: (id, pin) =>
+      Effect.sync(() => {
+        const current = world.worktrees.get(id);
+        if (current !== undefined) {
+          world.worktrees.set(id, new Worktree({ ...current, accessPolicy: pin }));
+        }
+      }),
+  });
+
+const worktreeRowsLayer = (world: World): Layer.Layer<WorktreesRepo> =>
   Layer.succeed(WorktreesRepo, {
     setBranch: (id, branch) =>
       Effect.sync(() => {
@@ -3934,13 +3962,6 @@ export const worktreesLayer = (world: World): Layer.Layer<WorktreesRepo> =>
       ),
     listByIds: (ids) =>
       Effect.succeed([...world.worktrees.values()].filter((worktree) => ids.includes(worktree.id))),
-    setAccessPolicy: (id, pin) =>
-      Effect.sync(() => {
-        const current = world.worktrees.get(id);
-        if (current !== undefined) {
-          world.worktrees.set(id, new Worktree({ ...current, accessPolicy: pin }));
-        }
-      }),
     setBase: (id, baseSha, baseRef) =>
       Effect.sync(() => {
         const current = world.worktrees.get(id);
@@ -3948,16 +3969,6 @@ export const worktreesLayer = (world: World): Layer.Layer<WorktreesRepo> =>
           world.worktrees.set(
             id,
             new Worktree({ ...current, baseSha, baseRef, updatedAt: world.clock.now() }),
-          );
-        }
-      }),
-    rename: (id, name, branch) =>
-      Effect.sync(() => {
-        const current = world.worktrees.get(id);
-        if (current !== undefined) {
-          world.worktrees.set(
-            id,
-            new Worktree({ ...current, name, branch, updatedAt: world.clock.now() }),
           );
         }
       }),

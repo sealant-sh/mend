@@ -14,6 +14,7 @@ import {
   WorktreeChangesRepo,
   WorktreesRepo,
 } from "@mend/db";
+import { ProjectRepositoriesTest, repositoryOf } from "@mend/db/testing/project-repositories";
 import { defaultWorkspaceImage } from "@mend/domain";
 import {
   ChangeId,
@@ -243,7 +244,7 @@ export const makeWorld = (options: WorldOptions = {}) => {
     });
   };
 
-  const repos = Layer.mergeAll(
+  const records = Layer.mergeAll(
     Layer.mock(RemovalFencesRepo, {
       admit: (id) =>
         options.historyHeld
@@ -360,7 +361,9 @@ export const makeWorld = (options: WorldOptions = {}) => {
     }),
   );
 
-  return { project, worktree, session, siblings, change, landings, repos };
+  const repos = ProjectRepositoriesTest.pipe(Layer.provideMerge(records));
+  const repository = repositoryOf(project);
+  return { project, repository, worktree, session, siblings, change, landings, repos };
 };
 
 export type World = ReturnType<typeof makeWorld>;

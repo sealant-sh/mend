@@ -136,9 +136,9 @@ export const LandingGitCapturedLayer: Layer.Layer<
       });
 
     const originOf = (place: LandingPlace, step: LandingStepError["step"]) =>
-      place.project.originUrl === null
+      place.repository.originUrl === null
         ? Effect.fail(stepError(step, "the project has no origin"))
-        : Effect.succeed(place.project.originUrl);
+        : Effect.succeed(place.repository.originUrl);
 
     return {
       withMutation: engineChangeActions.withWorktreeGit,
@@ -302,7 +302,7 @@ export const LandingGitCapturedLayer: Layer.Layer<
                       ...error,
                       message: landingPushWords(
                         error.message,
-                        scope.project.originUrl,
+                        scope.repository.originUrl,
                         input.remote,
                       ),
                     }),
@@ -313,8 +313,8 @@ export const LandingGitCapturedLayer: Layer.Layer<
                       "push",
                       gitWords(
                         error,
-                        scope.project.gitAuthMode,
-                        scope.project.originUrl,
+                        scope.repository.gitAuthMode,
+                        scope.repository.originUrl,
                         input.remote,
                       ),
                     ),
@@ -346,7 +346,7 @@ export const LandingGitCapturedLayer: Layer.Layer<
                 stepError(
                   "probe",
                   error._tag === "GitError"
-                    ? gitWords(error, place.project.gitAuthMode, place.project.originUrl)
+                    ? gitWords(error, place.repository.gitAuthMode, place.repository.originUrl)
                     : branchWords(error),
                 ),
               ),

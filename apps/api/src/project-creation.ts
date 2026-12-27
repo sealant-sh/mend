@@ -2,6 +2,7 @@ import { type AuthenticatedSession, CurrentUser } from "@mend/api-contracts";
 import {
   OrganizationSettingsRepo,
   OrganizationMembersRepo,
+  ProjectRepositories,
   ProjectsRepo,
   SettingsRepo,
   UserGitAccessRepo,
@@ -243,13 +244,13 @@ type ProjectCreationRequirements =
 export const sweepUnsettledRepositories = Effect.fn("mend.project.sweep_unsettled_repositories")(
   function* (minimumAge: Duration.Duration) {
     const storeRepositories = yield* StoreRepositories;
-    const projects = yield* ProjectsRepo;
+    const projectRepositories = yield* ProjectRepositories;
     const now = yield* Clock.currentTimeMillis;
     const settled: Array<string> = [];
     const removed: Array<string> = [];
     for (const repository of yield* storeRepositories.unsettledRepositories()) {
       const { storePath } = repository;
-      const row = yield* projects.storeClaimed(storePath).pipe(
+      const row = yield* projectRepositories.storeClaimed(storePath).pipe(
         Effect.map((claimed) => (claimed ? ("registered" as const) : ("absent" as const))),
         Effect.catch((error) =>
           Effect.as(

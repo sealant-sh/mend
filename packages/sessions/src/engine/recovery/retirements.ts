@@ -48,6 +48,7 @@ import type {
   SessionExecutorEvidenceRepo,
   SessionCaptureObservationsRepo,
   SessionRecoveryReadsRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import {
   type RetirementStopRecord,
@@ -732,6 +733,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
     | ComputePlacement
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

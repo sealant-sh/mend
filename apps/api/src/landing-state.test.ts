@@ -1,4 +1,5 @@
-import { ChangeLandingsRepo } from "@mend/db";
+import { ChangeLandingsRepo, ProjectRepositories } from "@mend/db";
+import { repositoryOf } from "@mend/db/testing/project-repositories";
 import {
   ChangeId,
   ChangeLandingId,
@@ -108,6 +109,9 @@ interface Scene {
 const refusalFor = (scene: Scene) => {
   const probes: Array<{ readonly sha: string; readonly remoteBranch: string }> = [];
   const layer = Layer.mergeAll(
+    Layer.mock(ProjectRepositories, {
+      ofProject: () => Effect.succeed(repositoryOf(scene.project ?? project)),
+    }),
     Layer.mock(WorktreeReads, {
       changedFiles: (_projectId, _worktreeId, base) =>
         Effect.succeed({

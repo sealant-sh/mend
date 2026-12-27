@@ -108,11 +108,8 @@ describe.skipIf(postgres.skip)("worktrees.handoff in Postgres", () => {
             sessionRuntime: runtime,
           });
           yield* repo.setBase(created.id, Sha.make("a".repeat(40)), "other");
-          yield* repo.rename(created.id, `renamed-${runtime}`, `mend/renamed-${runtime}`);
           expect((yield* repo.byId(created.id)).sessionRuntime).toBe(runtime);
-          expect((yield* repo.byName(PROJECT_A, `renamed-${runtime}`))?.sessionRuntime).toBe(
-            runtime,
-          );
+          expect((yield* repo.byName(PROJECT_A, created.name))?.sessionRuntime).toBe(runtime);
           expect(
             (yield* repo.listForProject(PROJECT_A)).find((w) => w.id === created.id)
               ?.sessionRuntime,

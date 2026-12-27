@@ -226,7 +226,8 @@ type ExactKeys<A, B> = [Exclude<keyof A, keyof B> | Exclude<keyof B, keyof A>] e
  * Persistence-only bookkeeping deliberately absent from the Session surface:
  * the mode-switch ingest cursor, a relaunch's harness, the terminal idle stop's
  * clock (`touchTerminal`) and a stop's asked-for summary (`setStopSummary`) are read and
- * written through their own repo methods, never carried on the domain object.
+ * written through their own repo methods, never carried on the domain object. The set of the
+ * session's worktree (docs/adr/0032) is read by joining it.
  * Everything else stays exact.
  */
 type SessionBookkeepingColumns =
@@ -245,7 +246,8 @@ type SessionBookkeepingColumns =
   | "executorCreateKey"
   | "executorLaunchId"
   | "terminalActiveAt"
-  | "stopSummary";
+  | "stopSummary"
+  | "worktreeSetId";
 // `livePeople`, `workspaceRetirement` and `workspaceLauncherUserId` are read with the API's
 // session list and view (`sessionViewColumns`), not columns; `importedConversationWaiting` by
 // the API from the imported conversations' rows.

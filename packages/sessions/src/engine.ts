@@ -1,5 +1,6 @@
 import {
   EngineLease,
+  ProjectRepositories,
   type ProjectsRepo,
   type WorktreesRepo,
   type SessionRunsRepo,
@@ -301,6 +302,7 @@ export const SessionEngineLayer: Layer.Layer<
   | SessionProcessesRepo
   | ProtocolTurns
   | SessionRecoveryReadsRepo
+  | ProjectRepositories
 > = Layer.unwrap(
   Effect.gen(function* () {
     yield* EngineLease;

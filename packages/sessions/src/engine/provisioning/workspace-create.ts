@@ -6,6 +6,7 @@ import {
   type ProjectEnvironmentRepo,
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   type WorktreesRepo,
   type ProjectMountsRepo,
@@ -230,6 +231,7 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
         unbindScope,
         workspaceEnv,
         environmentManifest,
+        repository,
       } = yield* resolveLaunchInputs(input, report);
       // The capture owner map of a person launch (docs/adr/0016, decision 8), on its capture
       // source: sealantd restores each person's saved directory as theirs and the worktree to
@@ -305,7 +307,7 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
                 // any worktree of the project. Capture (ADR-0002): no mounts at all.
                 ...(captureSource === null
                   ? {
-                      source: { kind: "standby", rootPath: worktreesRootOf(project.storePath) },
+                      source: { kind: "standby", rootPath: worktreesRootOf(repository.storePath) },
                       ...(workspaceMounts.length === 0 ? {} : { mounts: workspaceMounts }),
                     }
                   : captureSource),
@@ -648,10 +650,10 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
           ...(captureSource !== null
             ? []
             : linkedProjects.map(
-                ({ link, linked }) =>
+                ({ link, repository: linkedRepository }) =>
                   new SessionExtraMount({
                     name: `repos/${link.name}`,
-                    hostPath: worktreePathOf(linked.storePath, link.worktreeName),
+                    hostPath: worktreePathOf(linkedRepository.storePath, link.worktreeName),
                     mountPath: linkedProjectMountPath(link.name),
                     readOnly: false,
                   }),
@@ -729,6 +731,7 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

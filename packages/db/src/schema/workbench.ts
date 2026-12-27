@@ -56,6 +56,7 @@ import type {
   PreviewLabel,
   ProjectSecretId,
   ProjectMountId,
+  ProjectRepositoryId,
   ReferenceId,
   ResourceDefinitionId,
   RoutedAction,
@@ -78,6 +79,7 @@ import type {
   Sha,
   SkillId,
   WorktreeId,
+  WorktreeSetId,
 } from "@mend/domain";
 import {
   AccessPolicyRules,
@@ -698,6 +700,10 @@ export const projects = pgTable(
     createdByUserId: text(),
     // FK to "user"(id) and a CHECK that it is the private creator, declared in the migration.
     scratchOwnerUserId: text(),
+    // These six, `gitAuthMode` and `installCommand` below included, mirror the project's first
+    // repository (`projectRepositories`, docs/adr/0032). Only what builds the wire's `Project`
+    // reads them, and `ProjectSettingsRepo` writes both; everything else asks
+    // `ProjectRepositories`.
     originUrl: text(),
     storePath: text().notNull().unique(),
     defaultBranch: text().notNull(),
@@ -762,6 +768,68 @@ export const projects = pgTable(
 );
 
 /**
+ * A project's repositories (docs/adr/0032), in `position` order. The first has the project's own
+ * id. A database trigger makes it with its project, from the columns `projects` mirrors.
+ */
+export const projectRepositories = pgTable(
+  "project_repositories",
+  {
+    id: text().$type<ProjectRepositoryId>().primaryKey(),
+    projectId: text()
+      .$type<ProjectId>()
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    name: text().notNull(),
+    originUrl: text(),
+    storePath: text().notNull(),
+    defaultBranch: text().notNull(),
+    adoptedSha: text().$type<Sha>(),
+    gitAuthMode: text().$type<GitAuthMode>().notNull().default("mend-key"),
+    // NULL = detect it from the base tree's lockfile at launch.
+    installCommand: text(),
+    position: integer().notNull(),
+    // A removal's mark: all three set, or none.
+    removalPhase: text().$type<"checking" | "deleting">(),
+    removalId: text(),
+    removalSince: timestamp({ mode: "date", withTimezone: true }),
+    createdAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique("project_repositories_store_path_key").on(table.storePath),
+    unique("project_repositories_project_name_key").on(table.projectId, table.name),
+    unique("project_repositories_project_position_key").on(table.projectId, table.position),
+  ],
+);
+
+/**
+ * What people call a worktree (docs/adr/0032): one name over a worktree of each repository. It
+ * goes with its last worktree. The change's owner and a removal's mark follow `worktrees`, where
+ * the session insert's trigger and `RemovalFencesRepo` write them.
+ */
+export const worktreeSets = pgTable(
+  "worktree_sets",
+  {
+    id: text().$type<WorktreeSetId>().primaryKey(),
+    projectId: text()
+      .$type<ProjectId>()
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    name: text().notNull(),
+    accessPolicy: jsonbOf(WorktreeAccessPolicyPin),
+    changeOwnerUserId: text(),
+    changeOwnerRecorded: boolean().notNull().default(false),
+    changeOwnerProven: boolean().notNull().default(false),
+    removalPhase: text().$type<"checking" | "deleting">(),
+    removalId: text(),
+    removalSince: timestamp({ mode: "date", withTimezone: true }),
+    createdAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique("worktree_sets_project_name_key").on(table.projectId, table.name)],
+);
+
+/**
  * The durable container (plan §5.5/§5.6): one named git worktree in the project's
  * central store. Sessions are conversations inside it; the change, its checkpoints,
  * and their review belong to the worktree. Removal is explicit and refused while
@@ -776,10 +844,19 @@ export const worktrees = pgTable(
       .$type<ProjectId>()
       .notNull()
       .references(() => projects.id, { onDelete: "cascade" }),
+    setId: text()
+      .$type<WorktreeSetId>()
+      .notNull()
+      .references(() => worktreeSets.id, { onDelete: "cascade" }),
+    repositoryId: text()
+      .$type<ProjectRepositoryId>()
+      .notNull()
+      .references(() => projectRepositories.id, { onDelete: "cascade" }),
     sessionRuntime: text().$type<"docker" | "host-vm" | "boat">(),
     usesProjectResources: boolean().notNull().default(true),
     // The Access policy rules the worktree pinned when it was created (migration 0243); null on a
     // worktree from before, which reads as Standard. Every session in the worktree shares it.
+    // A mirror of the set's, as `name` is.
     accessPolicy: jsonbOf(WorktreeAccessPolicyPin),
     name: text().notNull(),
     directory: text().notNull(),
@@ -803,7 +880,9 @@ export const worktrees = pgTable(
     updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    unique("worktrees_project_name_key").on(table.projectId, table.name),
+    unique("worktrees_set_repository_key").on(table.setId, table.repositoryId),
+    index("worktrees_project_name_idx").on(table.projectId, table.name),
+    index("worktrees_repository_idx").on(table.repositoryId),
     unique("worktrees_project_directory_key").on(table.projectId, table.directory),
     uniqueIndex("worktrees_project_handoff_checkpoint_key").on(
       table.projectId,
@@ -2070,6 +2149,11 @@ export const agentSessions = pgTable(
       .$type<WorktreeId>()
       .notNull()
       .references(() => worktrees.id, { onDelete: "cascade" }),
+    /** The set the session runs in; `worktreeId` is the set's first repository's worktree. */
+    worktreeSetId: text()
+      .$type<WorktreeSetId>()
+      .notNull()
+      .references(() => worktreeSets.id, { onDelete: "cascade" }),
     harness: text().notNull(),
     /** The model and effort the session was started with, as the server resolved them (0101). */
     model: text(),
@@ -2227,6 +2311,7 @@ export const agentSessions = pgTable(
     index("agent_sessions_project_idx").on(table.projectId, table.createdAt),
     index("agent_sessions_status_idx").on(table.status),
     index("agent_sessions_worktree_idx").on(table.worktreeId, table.createdAt),
+    index("agent_sessions_worktree_set_idx").on(table.worktreeSetId, table.createdAt),
     index("agent_sessions_project_owner_idx").on(
       table.projectId,
       table.ownerUserId,
@@ -3172,6 +3257,8 @@ export const checkpoints = pgTable(
       .references(() => agentSessions.id, { onDelete: "set null" }),
     /** Position in the worktree's chain, dense from 0. */
     ordinal: integer().notNull(),
+    /** Position across the worktree's set: one moment has one, whichever worktrees it took. */
+    setOrdinal: integer().notNull(),
     ref: text().notNull(),
     sha: text().$type<Sha>().notNull(),
     sealantRunId: text()

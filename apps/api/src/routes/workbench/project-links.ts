@@ -1,5 +1,5 @@
 import { MendApi, StoreFailure, CurrentUser, NotFound } from "@mend/api-contracts";
-import { ProjectLinksRepo, WorktreesRepo, ProjectsRepo } from "@mend/db";
+import { ProjectLinksRepo, WorktreesRepo, ProjectRepositories, ProjectsRepo } from "@mend/db";
 import { canSeeProject } from "@mend/domain/workbench";
 import { SessionCreateActions, startFromBase } from "@mend/sessions";
 import { Effect, Layer } from "effect";
@@ -73,19 +73,20 @@ export const ProjectLinksHandlers = HttpApiBuilder.group(MendApi, "projectLinks"
             });
           }
         }
+        const { defaultBranch } = yield* (yield* ProjectRepositories).ofProject(linked);
         const target =
           worktreeName === ""
             ? yield* sessionCreateActions
                 .ensureWorktree(
                   linked.id,
-                  { name: linked.defaultBranch, start: startFromBase(null) },
+                  { name: defaultBranch, start: startFromBase(null) },
                   (yield* CurrentUser).user.id,
                 )
                 .pipe(
                   Effect.mapError(
                     (error) =>
                       new StoreFailure({
-                        message: `Could not prepare ${linked.name}'s ${linked.defaultBranch} worktree: ${error.message}`,
+                        message: `Could not prepare ${linked.name}'s ${defaultBranch} worktree: ${error.message}`,
                       }),
                   ),
                   Effect.map((worktree) => worktree.name),

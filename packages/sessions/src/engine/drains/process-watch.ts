@@ -11,6 +11,7 @@ import type {
   ServicesRepo,
   ServiceObservationsRepo,
   PreviewsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   WorktreeChangesRepo,
   RemovalFencesRepo,
@@ -677,6 +678,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SessionProcessesRepo
     | ProjectsRepo
     | SessionRecoveryReadsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

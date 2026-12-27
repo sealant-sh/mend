@@ -1,4 +1,5 @@
 import {
+  ProjectRepositories,
   ProjectsRepo,
   ServicesRepo,
   SessionLifecycleRepo,
@@ -704,6 +705,7 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
     | import("@mend/db").AuditEventsRepo
     | ComputePlacement
     | LocalAttachTickets
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

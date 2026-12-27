@@ -6,11 +6,11 @@ import {
   FencedNodePreservationsRepo,
   type FencedNodePreservationRow,
   InstanceRolesRepo,
-  ProjectsRepo,
   SessionChannelTokensRepo,
   SessionNotFoundError,
   SessionsRepo,
   StoreRefsRepo,
+  ProjectRepositories,
 } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import { SealantNodes } from "@mend/sealant";
@@ -125,7 +125,7 @@ const VERIFY_CAPTURE_REASON = "offline-takeover:verify-capture";
 type FencedPreservationsDeps =
   | SessionPrincipals
   | SessionsRepo
-  | ProjectsRepo
+  | ProjectRepositories
   | InstanceRolesRepo
   | FencedNodePreservationsRepo
   | SessionChannelTokensRepo
@@ -159,7 +159,7 @@ export class FencedPreservations extends Context.Service<
     Effect.gen(function* () {
       const { capture } = yield* SessionPrincipals;
       const sessions = yield* SessionsRepo;
-      const projects = yield* ProjectsRepo;
+      const projectRepositories = yield* ProjectRepositories;
       const instanceRoles = yield* InstanceRolesRepo;
       const fencedRepo = yield* FencedNodePreservationsRepo;
       const sessionChannelTokens = yield* SessionChannelTokensRepo;
@@ -512,8 +512,8 @@ export class FencedPreservations extends Context.Service<
             "Capture mode is required to export preserved edits as a branch.",
           );
         }
-        const project = yield* projects
-          .byId(session.projectId)
+        const repository = yield* projectRepositories
+          .firstOf(session.projectId)
           .pipe(
             Effect.catchTag("ProjectNotFoundError", () =>
               refuse(session.id, "export-failed", "The session's project could not be found."),
@@ -539,7 +539,7 @@ export class FencedPreservations extends Context.Service<
           );
         }
 
-        const remoteUrl = project.originUrl;
+        const remoteUrl = repository.originUrl;
         const patchBytes = Buffer.from(exported.data, "base64");
         const commitMessage =
           row.baseCaptureN === null
@@ -555,7 +555,7 @@ export class FencedPreservations extends Context.Service<
                     policy: sourcePolicy,
                     source: remoteUrl,
                     actor: { isOperator: yield* instanceRoles.isOperator(row.ownerUserId) },
-                    mode: project.gitAuthMode,
+                    mode: repository.gitAuthMode,
                     userId: row.ownerUserId,
                   }).pipe(
                     Effect.provideService(MendKeys, mendKeys),
@@ -580,7 +580,7 @@ export class FencedPreservations extends Context.Service<
               try: () =>
                 applyAndPushRecoveryBranch({
                   cacheRepoPath: cacheRes.success.cache.path,
-                  localStorePath: project.storePath,
+                  localStorePath: repository.storePath,
                   remoteUrl,
                   ...(prepareRemoteEnv === undefined ? {} : { prepareRemoteEnv }),
                   baseCommitSha: exported.baseCommitSha ?? row.baseCommitSha ?? null,

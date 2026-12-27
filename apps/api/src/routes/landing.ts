@@ -19,6 +19,7 @@ import {
 import {
   AuditEventsRepo,
   ChangeLandingsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   SessionGitOpsRepo,
   SessionsRepo,
@@ -168,7 +169,8 @@ const landingsView = (
       worktree,
       probeAs: probe && refused === null ? caller.user.id : null,
     });
-    const availability = pullRequestAvailability(project.originUrl);
+    const { originUrl } = yield* (yield* ProjectRepositories).ofProject(project);
+    const availability = pullRequestAvailability(originUrl);
     const media =
       availability.available && proofs
         ? yield* (yield* PullRequests)
@@ -250,10 +252,11 @@ export const LandingsHandlers = HttpApiBuilder.group(MendApi, "landings", (handl
           return yield* notAllowed(ONLY_THE_OWNER);
         }
         const project = yield* projectOf(session);
-        const pushTarget = yield* landingPushFor(project, caller.user.id);
+        const repository = yield* (yield* ProjectRepositories).ofProject(project);
+        const pushTarget = yield* landingPushFor(repository, caller.user.id);
         const branch = payload.branch?.trim() ?? "";
         const report = yield* withSignerContext(
-          project.gitAuthMode,
+          repository.gitAuthMode,
           caller.user.id,
           `land ${session.label ?? session.id} → origin`,
           (yield* Landing).land({

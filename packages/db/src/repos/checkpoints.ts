@@ -181,6 +181,8 @@ export class CheckpointsRepo extends Context.Service<
             worktreeId: checkpoint.worktreeId,
             sessionId: checkpoint.sessionId,
             ordinal: checkpoint.ordinal,
+            // A set of one worktree: its chain is the set's.
+            setOrdinal: checkpoint.ordinal,
             ref: checkpoint.ref,
             sha: checkpoint.sha,
             sealantRunId: checkpoint.sealantRunId,
@@ -388,6 +390,7 @@ const toRestore = (row: typeof checkpointRestores.$inferSelect): CheckpointResto
   });
 
 const toCheckpoint = ({
+  setOrdinal: _setOrdinal,
   sourceKind,
   sourceCaptureN,
   sourceObservedAt,

@@ -2,6 +2,7 @@ import {
   type SessionProcessesRepo,
   SessionsRepo,
   SessionRunsRepo,
+  ProjectRepositories,
   ProjectsRepo,
   SessionHistoryRepo,
   SharedConversationsRepo,
@@ -675,6 +676,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

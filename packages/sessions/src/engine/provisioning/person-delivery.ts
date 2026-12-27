@@ -1,6 +1,7 @@
 import {
   SessionsRepo,
   SessionExecutorsRepo,
+  ProjectRepositories,
   type ProjectsRepo,
   SessionProcessesRepo,
   ServicesRepo,
@@ -413,6 +414,7 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
     | SessionProcessesRepo
     | ProjectsRepo
     | SessionProcessObservationsRepo
+    | ProjectRepositories
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

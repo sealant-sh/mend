@@ -7,6 +7,7 @@ import {
   type LaunchStart,
   type LinuxIdentity,
   type Project,
+  type ProjectRepository,
   type Session,
   type SessionDotfiles,
   type Worktree,
@@ -62,6 +63,8 @@ export interface AdmittedLaunch {
   readonly plan: LaunchPlan;
   readonly session: Session;
   readonly project: Project;
+  /** The project's repository the worktree is a checkout of. */
+  readonly repository: ProjectRepository;
   /** The session's worktree in the project's store. */
   readonly worktree: string;
   /** The owner asked that only their selected agent's login go into the workspace. */

@@ -8,10 +8,10 @@ import {
   type RemovalInProgress,
 } from "@mend/api-contracts";
 import { type SealedSlackInstall, type SlackThreadSession } from "@mend/db";
-import { ProjectId, SessionId } from "@mend/domain";
+import { ProjectId, SessionId, type OrganizationId } from "@mend/domain";
 import {
   isLiveProcess,
-  type Project,
+  type ProjectRepository,
   type RequestIntent,
   type RequestIntentReading,
   type Session,
@@ -224,7 +224,17 @@ export const parsePickerRequestKey = (
 
 // ─── Which project a mention runs in ────────────────────────────────────────
 
-export type Candidate = Pick<Project, "id" | "name" | "originUrl">;
+export interface Candidate {
+  readonly id: ProjectId;
+  readonly name: string;
+  readonly originUrl: string | null;
+}
+
+/** A project a person may start in from Slack, with where its repository is. */
+export interface StartableProject extends Candidate {
+  readonly organizationId: OrganizationId;
+  readonly repository: ProjectRepository;
+}
 
 /** What inference read from the thread: one candidate or none, and the likeliest for the picker. */
 export interface InferredProject {
@@ -555,7 +565,7 @@ export const quietly = <A>(what: string, effect: Effect.Effect<A, SlackApiError>
     ),
   );
 
-export const pickable = (list: ReadonlyArray<Project>) =>
+export const pickable = (list: ReadonlyArray<Candidate>) =>
   list.map((project) => ({ id: project.id, name: project.name }));
 
 /** The harnesses Mend checks a connected account for; others run without one. */
