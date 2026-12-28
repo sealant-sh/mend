@@ -1,0 +1,322 @@
+namespace agent.codex
+
+priv fn fresh() -> State { State.new(std.crypto.SipKey.from_bytes([0; 16])) }
+
+priv fn feed_text(mut s: State, text: str) -> Output {
+    let bytes = std.bytes.of_str(text)
+    s.feed(bytes)
+}
+priv fn replay(mut s: State, fixture: str) -> Output {
+    let bytes = std.bytes.of_str("$fixture\n")
+    s.feed(bytes)
+}
+priv fn ready() -> State needs { std.r#test.Asserts } fails { Error } {
+    let s = fresh()
+    let req = s.start_thread("/workspace")?
+    assert req.id == 1
+    let out = replay(mut s, session_fixture())
+    assert out.events == [agent.Event.SessionReady { thread_id: "thread-1" }]
+    assert (out.bytes.to_str() ?? "") == "{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"/workspace\"}}\n"
+    s
+}
+priv fn waiting() -> State needs { std.r#test.Asserts } fails { Error } {
+    let s = ready()?
+    assert s.start_turn("hello")?.id == 3
+    s
+}
+priv fn running() -> State needs { std.r#test.Asserts } fails { Error } {
+    let s = waiting()?
+    let out = replay(mut s, accepted_fixture())
+    assert out.events == [agent.Event.TurnStarted { request_id: 3, turn_id: "turn-1" }]
+    s
+}
+
+priv fn assert_protocol(out: Output) needs { std.r#test.Asserts } {
+    assert out.events.len() == 1
+    assert out.events.get_view(0) is .Some(.ProtocolError { .. })
+}
+
+test "normal transcript produces one acknowledgement, streamed text and a completion" {
+    let s = waiting()?
+    let out = replay(mut s, normal_fixture())
+    assert out.events.len() == 5
+    assert out.events.get_view(0) is .Some(.TurnStarted { request_id: 3, turn_id: "turn-1" })
+    assert out.events.get_view(1) is .Some(.ItemStarted { item: agent.Item { kind: .Message, .. }, .. })
+    assert out.events.get_view(2) is .Some(.ItemTextDelta { text: "Hello, λ 👋", .. })
+    assert out.events.get_view(3) is .Some(.ItemFinished { item: agent.Item { text: "Hello, λ 👋", .. }, .. })
+    assert out.events.get_view(4) is .Some(.TurnEnded { request_id: 3, outcome: .Completed, .. })
+    assert s.pending_requests() == 0
+    assert s.start_turn("next")?.id == 4
+}
+
+test "command approval transcript preserves the JSON RPC id and is answered once" {
+    let s = waiting()?
+    let out = replay(mut s, approval_fixture())
+    assert out.events.get_view(2) is .Some(.ApprovalRequested { id: .Text { value: "approval-1" }, kind: .Command, .. })
+    let id = agent.RequestId.Text { value: "approval-1" }
+    let bytes = s.answer_approval(id, .Accept)?
+    assert std.bytes.to_str(bytes)? == "{\"id\":\"approval-1\",\"result\":{\"decision\":\"accept\"}}\n"
+    assert (try s.answer_approval(id, .Accept)).err() == .Some(Error.UnknownApproval)
+    let end = replay(mut s, approval_end_fixture())
+    assert end.events.get_view(0) is .Some(.ItemTextDelta { text: "hello", .. })
+    assert end.events.get_view(1) is .Some(.ItemFinished { item: agent.Item { kind: .Command, text: "hello", .. }, .. })
+    assert end.events.get_view(2) is .Some(.TurnEnded { outcome: .Completed, .. })
+}
+
+test "interrupt transcript ends only on turn completion, not the interrupt reply" {
+    let s = running()?
+    let req = s.interrupt("turn-1")?
+    assert req.id == 4
+    assert std.bytes.to_str(req.bytes)? == "{\"id\":4,\"method\":\"turn/interrupt\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\"}}\n"
+    let out = replay(mut s, interrupt_fixture())
+    assert out.events == [agent.Event.TurnEnded { request_id: 3, turn_id: "turn-1", outcome: .Interrupted }]
+}
+
+test "failed transcript keeps Codex's reason" {
+    let s = waiting()?
+    let out = replay(mut s, failed_fixture())
+    assert out.events.get_view(1) is .Some(.TurnEnded { request_id: 3, outcome: .Failed { reason: "model unavailable" }, .. })
+}
+
+test "resume transcript opens the requested thread without replaying historical turns" {
+    let s = fresh()
+    assert s.resume_thread("thread-1", "/workspace")?.id == 1
+    let out = replay(mut s, resume_fixture())
+    assert out.events == [agent.Event.SessionReady { thread_id: "thread-1" }]
+    assert (out.bytes.to_str() ?? "") == "{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"thread/resume\",\"params\":{\"threadId\":\"thread-1\",\"cwd\":\"/workspace\"}}\n"
+    assert s.start_turn("next")?.id == 3
+}
+
+test "reasoning, file change and tool call transcript retains complete item data" {
+    let s = running()?
+    let out = replay(mut s, items_fixture())
+    assert out.events.len() == 9
+    assert out.events.get_view(0) is .Some(.ItemStarted { item: agent.Item { kind: .Reasoning, .. }, .. })
+    assert out.events.get_view(1) is .Some(.ItemTextDelta { text: "Check the file.", .. })
+    assert out.events.get_view(3) is .Some(.ItemFinished { item: agent.Item { kind: .Reasoning, text: "Check the file.", .. }, .. })
+    assert out.events.get_view(5) is .Some(.ApprovalRequested { id: .Number { value: 7 }, kind: .FileChange, .. })
+    assert out.events.get_view(6) is .Some(.ItemFinished { item: agent.Item { kind: .FileChange, .. }, .. })
+    assert out.events.get_view(8) is .Some(.ItemFinished { item: agent.Item { kind: .ToolCall, .. }, .. })
+    let bytes = s.answer_approval(.Number { value: 7 }, .AcceptForSession)?
+    assert std.bytes.to_str(bytes)? == "{\"id\":7,\"result\":{\"decision\":\"acceptForSession\"}}\n"
+}
+
+test "normal transcript split at every byte position, including inside UTF8, has identical events" {
+    let data = std.bytes.of_str("${normal_fixture()}\n")
+    let whole = waiting()?
+    let expected = whole.feed(data)
+    for cut in 0..=data.len() {
+        let s = waiting()?
+        let left = s.feed(data.view_of()[0..cut])
+        let right = s.feed(data.view_of()[cut..data.len()])
+        left.events.append_move(move right.events)
+        assert left.events == expected.events
+        assert s.buffered_bytes() == 0
+    }
+}
+
+test "every single byte can be delivered separately" {
+    let data = std.bytes.of_str("${normal_fixture()}\n")
+    let s = waiting()?
+    let events: Vec<agent.Event> = []
+    for b in data {
+        let part = s.feed([b])
+        events.append_move(move part.events)
+    }
+    assert events.len() == 5
+    assert events.get_view(4) is .Some(.TurnEnded { outcome: .Completed, .. })
+}
+
+test "another turn's notifications cannot acknowledge or settle an outgoing start" {
+    let s = waiting()?
+    let out = feed_text(mut s, "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"other\"}}}\n{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"other\",\"status\":\"completed\"}}}\n")
+    assert out.events.is_empty()
+    assert s.pending_requests() == 1
+    let rejected = feed_text(mut s, "{\"id\":3,\"error\":{\"code\":-32600,\"message\":\"busy\"}}\n")
+    assert rejected.events == [agent.Event.ProtocolError { request_id: .Some(3), reason: "busy" }]
+    assert s.start_turn("retry as new request")?.id == 4
+}
+
+test "an early completion waits for the matching request reply" {
+    let s = waiting()?
+    let early = feed_text(mut s, "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn-1\",\"status\":\"completed\"}}}\n")
+    assert early.events.is_empty()
+    let out = replay(mut s, accepted_fixture())
+    assert out.events == [agent.Event.TurnStarted { request_id: 3, turn_id: "turn-1" }, agent.Event.TurnEnded { request_id: 3, turn_id: "turn-1", outcome: .Completed }]
+}
+
+test "steer uses the exact active turn precondition and replies correlate out of order" {
+    let s = running()?
+    let steer = s.steer("turn-1", "say \"hi\"\nλ")?
+    let doc = std.json.Doc.parse_bytes(steer.bytes)?
+    assert text(doc.root(), "method")? == "turn/steer"
+    assert text(field(doc.root(), "params")?, "expectedTurnId")? == "turn-1"
+    let stop = s.interrupt("turn-1")?
+    assert stop.id == 5
+    assert feed_text(mut s, "{\"id\":5,\"result\":{}}\n{\"id\":4,\"result\":{\"turnId\":\"turn-1\"}}\n").events.is_empty()
+    assert s.pending_requests() == 0
+    assert (try s.steer("other", "hi")).err() == .Some(Error.WrongTurn)
+}
+
+test "unknown notifications are counted and unknown requests get method not found" {
+    let s = fresh()
+    let out = feed_text(mut s, "{\"method\":\"future/method\"}\n{\"method\":\"future/method\",\"params\":[1]}\n")
+    assert out.events.is_empty()
+    assert s.ignored_notifications() == 2
+    let request = feed_text(mut s, "{\"id\":\"future\",\"method\":\"future/request\",\"params\":{}}\n")
+    assert_protocol(request)
+    assert (request.bytes.to_str() ?? "") == "{\"id\":\"future\",\"error\":{\"code\":-32601,\"message\":\"unsupported method\"}}\n"
+}
+
+test "bad JSON, missing fields, wrong types and unknown replies are recoverable" {
+    let s = waiting()?
+    for bad in ["{", "[]", "{}", "{\"id\":null}", "{\"id\":999,\"result\":{}}", "{\"method\":false}", "{\"method\":\"item/started\"}", "{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":3}}"] {
+        assert_protocol(feed_text(mut s, "$bad\n"))
+    }
+    let out = replay(mut s, normal_fixture())
+    assert out.events.get_view(4) is .Some(.TurnEnded { outcome: .Completed, .. })
+}
+
+test "a malformed start reply reports its own request and does not invent an acknowledgement" {
+    let s = waiting()?
+    let out = feed_text(mut s, "{\"id\":3,\"result\":{}}\n")
+    assert out.events == [agent.Event.ProtocolError { request_id: .Some(3), reason: "missing turn" }]
+    assert s.pending_requests() == 0
+}
+
+test "EOF rejects truncated JSON and pending requests without acknowledging them" {
+    let s = waiting()?
+    assert feed_text(mut s, "{\"id\":3").events.is_empty()
+    let out = s.finish()
+    assert out.events.len() == 2
+    assert out.events.get_view(1) is .Some(.ProtocolError { request_id: .Some(3), .. })
+    assert s.finish().events.is_empty()
+    assert (try s.start_turn("no")).err() == .Some(Error.Closed)
+    assert_protocol(feed_text(mut s, "{}\n"))
+}
+
+test "arbitrary and truncated bytes never trap and keep the line buffer bounded" (_seed: u64, mut tape: std.Tape) {
+    let s = waiting()?
+    let valid = std.bytes.of_str("${normal_fixture()}\n")
+    for trial in 0u64..32 {
+        let data: Vec<u8> = []
+        let length = tape.pick(512)
+        for _i in 0..length { data.push(tape.pick(256).to_u8()) }
+        let cut = tape.pick(valid.len() + 1)
+        let _ = s.feed(valid.view_of()[0..cut])
+        for byte in data { let _ = s.feed([byte]) }
+        let _ = s.feed([10])
+        assert s.buffered_bytes() <= MAX_LINE
+        assert s.pending_requests() <= MAX_PENDING
+    }
+    let _ = s.finish()
+    assert s.buffered_bytes() == 0
+}
+
+test "overlong lines discard through newline and the next valid line still parses" {
+    let s = fresh()
+    let line = std.bytes.Bytes.zeroed(MAX_LINE + 1)
+    assert_protocol(s.feed(line.view_of()))
+    assert s.buffered_bytes() == 0
+    assert feed_text(mut s, "ignored remainder").events.is_empty()
+    let out = feed_text(mut s, "\n{\"method\":\"future/method\"}\n")
+    assert out.events.is_empty()
+    assert s.ignored_notifications() == 1
+    assert s.buffered_bytes() == 0
+}
+
+test "deep JSON and invalid UTF8 are protocol errors, not traps" {
+    let s = fresh()
+    assert_protocol(s.feed([123, 34, 120, 34, 58, 34, 255, 34, 125, 10]))
+    let deep = std.bytes.Bytes.new()
+    for _i in 0u64..256 { deep.push_byte('[') }
+    for _i in 0u64..256 { deep.push_byte(']') }
+    deep.push_byte('\n')
+    assert_protocol(s.feed(deep.view_of()))
+}
+
+test "same numeric and string approval IDs stay distinct and duplicates are rejected" {
+    let s = running()?
+    let params = "{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\",\"itemId\":\"command-1\"}"
+    let out = feed_text(mut s, "{\"id\":7,\"method\":\"item/commandExecution/requestApproval\",\"params\":$params}\n{\"id\":\"7\",\"method\":\"item/commandExecution/requestApproval\",\"params\":$params}\n")
+    assert out.events.len() == 2
+    assert_protocol(feed_text(mut s, "{\"id\":7,\"method\":\"item/commandExecution/requestApproval\",\"params\":$params}\n"))
+    let number = s.answer_approval(.Number { value: 7 }, .Decline)?
+    let string = s.answer_approval(.Text { value: "7" }, .Cancel)?
+    assert std.bytes.to_str(number)? == "{\"id\":7,\"result\":{\"decision\":\"decline\"}}\n"
+    assert std.bytes.to_str(string)? == "{\"id\":\"7\",\"result\":{\"decision\":\"cancel\"}}\n"
+}
+
+test "unrelated, duplicate and foreign-thread completions never end the active turn" {
+    let s = running()?
+    for wire in [
+        "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"other-thread\",\"turn\":{\"id\":\"turn-1\",\"status\":\"completed\"}}}\n",
+        "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"other-turn\",\"status\":\"completed\"}}}\n"
+    ] { assert feed_text(mut s, wire).events.is_empty() }
+    let end = "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn-1\",\"status\":\"completed\"}}}\n"
+    assert feed_text(mut s, end).events.len() == 1
+    assert feed_text(mut s, end).events.is_empty()
+}
+
+test "terminal status and message text cannot silently default to success or empty" {
+    let s = running()?
+    for wire in [
+        "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn-1\",\"status\":\"future\"}}}\n",
+        "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn-1\",\"status\":\"failed\"}}}\n",
+        "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\",\"item\":{\"id\":\"msg\",\"type\":\"agentMessage\"}}}\n"
+    ] { assert_protocol(feed_text(mut s, wire)) }
+}
+
+test "a line exactly at the limit is accepted" {
+    let s = fresh()
+    let line = std.bytes.Bytes.new()
+    line.push_str("{\"method\":\"future/method\"}")
+    line.resize(MAX_LINE, ' ')
+    assert s.feed(line.view_of()).events.is_empty()
+    assert s.buffered_bytes() == MAX_LINE
+    assert s.feed([10]).events.is_empty()
+    assert s.ignored_notifications() == 1
+}
+
+test "pending request limits are typed failures and recover after their replies" {
+    let s = running()?
+    for _i in 0..MAX_PENDING { let _ = s.steer("turn-1", "more")? }
+    assert s.pending_requests() == MAX_PENDING
+    assert (try s.interrupt("turn-1")).err() == .Some(Error.Limit)
+    assert feed_text(mut s, "{\"id\":4,\"result\":{\"turnId\":\"turn-1\"}}\n").events.is_empty()
+    assert s.interrupt("turn-1")?.id == 132
+}
+
+test "approval and early completion maps refuse additional untrusted keys at the bound" {
+    let s = waiting()?
+    for i in 0..MAX_PENDING {
+        let end = "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"other-$i\",\"status\":\"completed\"}}}\n"
+        assert feed_text(mut s, end).events.is_empty()
+        let approval = "{\"id\":$i,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\",\"itemId\":\"command-$i\"}}\n"
+        assert feed_text(mut s, approval).events.len() == 1
+    }
+    assert s.early_ends.len() == MAX_PENDING
+    assert s.approvals.len() == MAX_PENDING
+    assert_protocol(feed_text(mut s, "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"extra\",\"status\":\"completed\"}}}\n"))
+    assert_protocol(feed_text(mut s, "{\"id\":-1,\"method\":\"item/fileChange/requestApproval\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\",\"itemId\":\"file\"}}\n"))
+    assert replay(mut s, accepted_fixture()).events.len() == 1
+    assert s.early_ends.is_empty()
+}
+
+test "ID exhaustion and ignored notification saturation never overflow" {
+    let s = ready()?
+    s.next_id = 9007199254740991
+    assert (try s.start_turn("hello")).err() == .Some(Error.IdExhausted)
+    s.ignored = std.u64.MAX
+    assert feed_text(mut s, "{\"method\":\"future\"}\n").events.is_empty()
+    assert s.ignored_notifications() == std.u64.MAX
+}
+
+test "EOF during an acknowledged turn reports uncertainty and disables all writes" {
+    let s = running()?
+    let out = s.finish()
+    assert out.events == [agent.Event.ProtocolError { request_id: .Some(3), reason: "EOF during turn; completion unknown" }]
+    assert (try s.interrupt("turn-1")).err() == .Some(Error.Closed)
+    assert (try s.steer("turn-1", "more")).err() == .Some(Error.Closed)
+    assert (try s.start_thread("/workspace")).err() == .Some(Error.Closed)
+}

@@ -1,0 +1,79 @@
+namespace agent.codex
+
+// Synthetic, sanitized app-server 0.180.0 transcripts. All paths and identifiers are invented.
+
+priv fn session_fixture() -> str {
+    """
+    {"id":1,"result":{"userAgent":"codex/0.180.0","codexHome":"/agent","platformFamily":"unix","platformOs":"linux"}}
+    {"id":2,"result":{"thread":{"id":"thread-1","turns":[]}}}
+    """
+}
+
+priv fn accepted_fixture() -> str {
+    """
+    {"id":3,"result":{"turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+    {"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+    """
+}
+
+priv fn normal_fixture() -> str {
+    """
+    {"id":3,"result":{"turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+    {"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+    {"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"agentMessage","id":"message-1","text":"","phase":"final_answer"},"startedAtMs":0}}
+    {"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"message-1","delta":"Hello, λ 👋"}}
+    {"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"agentMessage","id":"message-1","text":"Hello, λ 👋","phase":"final_answer"},"completedAtMs":1}}
+    {"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+    """
+}
+
+priv fn approval_fixture() -> str {
+    """
+    {"id":3,"result":{"turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+    {"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"commandExecution","id":"command-1","command":"printf hello","commandActions":[],"cwd":"/workspace","status":"inProgress","aggregatedOutput":null},"startedAtMs":0}}
+    {"id":"approval-1","method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"command-1","reason":"Run this command?","command":"printf hello","cwd":"/workspace","startedAtMs":0}}
+    """
+}
+
+priv fn approval_end_fixture() -> str {
+    """
+    {"method":"item/commandExecution/outputDelta","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"command-1","delta":"hello"}}
+    {"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"commandExecution","id":"command-1","command":"printf hello","commandActions":[],"cwd":"/workspace","status":"completed","aggregatedOutput":"hello","exitCode":0},"completedAtMs":1}}
+    {"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+    """
+}
+
+priv fn interrupt_fixture() -> str {
+    """
+    {"id":4,"result":{}}
+    {"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"interrupted","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+    """
+}
+
+priv fn failed_fixture() -> str {
+    """
+    {"id":3,"result":{"turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+    {"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"failed","error":{"message":"model unavailable","codexErrorInfo":"other"},"startedAt":null,"completedAt":null,"durationMs":null}}}
+    """
+}
+
+priv fn resume_fixture() -> str {
+    """
+    {"id":1,"result":{}}
+    {"id":2,"result":{"thread":{"id":"thread-1","turns":[{"id":"historical-turn","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}]}}}
+    """
+}
+
+priv fn items_fixture() -> str {
+    """
+    {"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"reasoning","id":"reason-1","summary":[],"content":[]},"startedAtMs":0}}
+    {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"reason-1","delta":"Check the file.","summaryIndex":0}}
+    {"method":"item/reasoning/textDelta","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"reason-1","delta":"Inspect.","contentIndex":0}}
+    {"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"reasoning","id":"reason-1","summary":["Check the file."],"content":["Inspect."]},"completedAtMs":1}}
+    {"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"fileChange","id":"file-1","changes":[],"status":"inProgress"},"startedAtMs":0}}
+    {"id":7,"method":"item/fileChange/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"file-1","reason":"Write file?","startedAtMs":0}}
+    {"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"fileChange","id":"file-1","changes":[{"path":"hello.txt","kind":{"type":"add"},"diff":"+hello"}],"status":"completed"},"completedAtMs":1}}
+    {"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"mcpToolCall","id":"tool-1","server":"example","tool":"lookup","arguments":{},"status":"inProgress"},"startedAtMs":0}}
+    {"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"mcpToolCall","id":"tool-1","server":"example","tool":"lookup","arguments":{},"result":{"content":[]},"status":"completed"},"completedAtMs":1}}
+    """
+}

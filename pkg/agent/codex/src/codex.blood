@@ -1,0 +1,412 @@
+namespace agent.codex
+
+pub const MAX_LINE: u64 = 1048576
+priv const MAX_PENDING: u64 = 128
+
+@derive(Copy, Eq, Show)
+pub enum Error { Busy, NotReady, WrongTurn, UnknownApproval, Limit, IdExhausted, Closed }
+
+pub struct Request { pub id: u64, pub bytes: Vec<u8> }
+pub struct Output { pub events: Vec<agent.Event> = [], pub bytes: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+priv enum Opening { Start { cwd: str }, Resume { thread_id: str, cwd: str } }
+@derive(Copy)
+priv enum Pending { Initialize, Open, Start, Steer, Interrupt }
+
+/// Only replies can move Waiting to Running. Notifications can end that exact Running turn.
+@derive(Eq, Hash, Show)
+priv enum Dispatch { Idle, Waiting { request_id: u64 }, Running { request_id: u64, turn_id: str } }
+@derive(Eq, Hash, Show)
+priv enum Signal { Send { request_id: u64 }, Reply { request_id: u64, turn_id: str }, End { turn_id: str }, Reject { request_id: u64 } }
+
+priv fn dispatch(d: Dispatch, signal: Signal) -> Option<Dispatch> {
+    match signal {
+        .Send { request_id } => if d == Dispatch.Idle { .Some(.Waiting { request_id }) } else { .None },
+        .Reply { request_id, turn_id } => match d {
+            .Waiting { request_id: expected } if expected == request_id => .Some(.Running { request_id, turn_id: turn_id.clone() }),
+            _ => .None,
+        },
+        .End { turn_id } => match d {
+            .Running { turn_id: expected, .. } if expected == turn_id => .Some(.Idle),
+            _ => .None,
+        },
+        .Reject { request_id } => match d {
+            .Waiting { request_id: expected } if expected == request_id => .Some(.Idle),
+            _ => .None,
+        },
+    }
+}
+
+pub struct State {
+    priv line: std.bytes.Bytes
+    priv dropping: bool
+    priv closed: bool
+    priv next_id: u64
+    priv pending: std.SecureMap<u64, Pending>
+    priv approvals: std.SecureMap<str, bool>
+    priv early_ends: std.SecureMap<str, agent.Outcome>
+    priv opening: Option<Opening>
+    priv thread_id: Option<str>
+    priv turn: Dispatch
+    priv ignored: u64
+}
+
+/// Supply a fresh secret SipHash key from the host. The adapter itself needs no capabilities.
+pub fn State.new(key: std.crypto.SipKey) -> State {
+    State {
+        line: std.bytes.Bytes.new(), dropping: false, closed: false, next_id: 1,
+        pending: std.SecureMap.with_key(key), approvals: std.SecureMap.with_key(key),
+        early_ends: std.SecureMap.with_key(key), opening: .None, thread_id: .None,
+        turn: .Idle, ignored: 0,
+    }
+}
+
+pub fn State.ignored_notifications(s: State) -> u64 { s.ignored }
+pub fn State.buffered_bytes(s: State) -> u64 { s.line.len() }
+pub fn State.pending_requests(s: State) -> u64 { s.pending.len() }
+
+priv fn request(mut s: State, method: str, params: str, pending: Pending) -> Request fails { Error } {
+    if s.closed { fail .Closed }
+    if s.pending.len() >= MAX_PENDING { fail .Limit }
+    // IDs stay exactly representable by JSON implementations using IEEE doubles.
+    if s.next_id >= 9007199254740991 { fail .IdExhausted }
+    let id = s.next_id
+    s.next_id += 1
+    let line = "{\"id\":$id,\"method\":${std.json.encode(method)},\"params\":$params}\n"
+    s.pending.insert(id, pending)
+    Request { id, bytes: std.bytes.of_str(line) }
+}
+
+priv fn open(mut s: State, move opening: Opening) -> Request fails { Error } {
+    if s.closed { fail .Closed }
+    if s.thread_id.is_some() || s.opening.is_some() { fail .Busy }
+    let req = request(mut s, "initialize", "{\"clientInfo\":{\"name\":\"mend\",\"version\":\"0.1.0\"}}", .Initialize)?
+    s.opening = .Some(move opening)
+    req
+}
+
+/// Begins initialize -> initialized -> thread/start. Write the returned bytes, then feed stdout.
+pub fn State.start_thread(mut s: State, cwd: str) -> Request fails { Error } {
+    open(mut s, .Start { cwd: cwd.clone() })?
+}
+
+pub fn State.resume_thread(mut s: State, thread_id: str, cwd: str) -> Request fails { Error } {
+    open(mut s, .Resume { thread_id: thread_id.clone(), cwd: cwd.clone() })?
+}
+
+priv fn input(text: str) -> str { "[{\"type\":\"text\",\"text\":${std.json.encode(text)},\"text_elements\":[]}]" }
+
+pub fn State.start_turn(mut s: State, text: str) -> Request fails { Error } {
+    if s.closed { fail .Closed }
+    let .Some(thread) = s.thread_id else { fail .NotReady }
+    if s.turn != Dispatch.Idle { fail .Busy }
+    let req = request(mut s, "turn/start", "{\"threadId\":${std.json.encode(thread)},\"input\":${input(text)}}", .Start)?
+    s.turn = dispatch(s.turn, .Send { request_id: req.id }) ?? s.turn
+    req
+}
+
+priv fn active(s: State, turn_id: str) -> str fails { Error } {
+    if s.closed { fail .Closed }
+    let .Some(thread) = s.thread_id else { fail .NotReady }
+    match s.turn {
+        .Running { turn_id: expected, .. } if turn_id == expected => thread.clone(),
+        _ => fail .WrongTurn,
+    }
+}
+
+pub fn State.steer(mut s: State, turn_id: str, text: str) -> Request fails { Error } {
+    let thread = active(s, turn_id)?
+    request(mut s, "turn/steer", "{\"threadId\":${std.json.encode(thread)},\"expectedTurnId\":${std.json.encode(turn_id)},\"input\":${input(text)}}", .Steer)?
+}
+
+pub fn State.interrupt(mut s: State, turn_id: str) -> Request fails { Error } {
+    let thread = active(s, turn_id)?
+    request(mut s, "turn/interrupt", "{\"threadId\":${std.json.encode(thread)},\"turnId\":${std.json.encode(turn_id)}}", .Interrupt)?
+}
+
+priv fn id_json(id: agent.RequestId) -> str {
+    match id { .Number { value } => "$value", .Text { value } => std.json.encode(value) }
+}
+priv fn id_key(id: agent.RequestId) -> str {
+    match id { .Number { value } => "n:$value", .Text { value } => "s:$value" }
+}
+
+pub fn State.answer_approval(mut s: State, id: agent.RequestId, decision: agent.Decision) -> Vec<u8> fails { Error } {
+    if s.closed { fail .Closed }
+    if s.approvals.remove(id_key(id)) is .None { fail .UnknownApproval }
+    let value = match decision { .Accept => "accept", .AcceptForSession => "acceptForSession", .Decline => "decline", .Cancel => "cancel" }
+    std.bytes.of_str("{\"id\":${id_json(id)},\"result\":{\"decision\":${std.json.encode(value)}}}\n")
+}
+
+priv struct Bad { reason: str }
+priv fn field(n: std.json.DocNode, key: str) -> std.json.DocNode fails { Bad } {
+    let .Some(v) = n.get(key) else { fail Bad { reason: "missing $key" } }
+    v
+}
+priv fn text(n: std.json.DocNode, key: str) -> str fails { Bad } {
+    let .Some(v) = field(n, key)?.as_str() else { fail Bad { reason: "$key must be a string" } }
+    v
+}
+priv fn optional_text(n: std.json.DocNode, key: str) -> str fails { Bad } {
+    let .Some(v) = n.get(key) else { return "" }
+    if v.is_null() { return "" }
+    let .Some(t) = v.as_str() else { fail Bad { reason: "$key must be a string" } }
+    t
+}
+priv fn object(n: std.json.DocNode) fails { Bad } {
+    if !n.is_object() { fail Bad { reason: "expected an object" } }
+}
+priv fn rpc_id(n: std.json.DocNode) -> agent.RequestId fails { Bad } {
+    if n.as_str() is .Some(v) { return .Text { value: v } }
+    if n.as_i64() is .Some(v) { return .Number { value: v } }
+    fail Bad { reason: "invalid request id" }
+}
+priv fn protocol(mut out: Output, id: Option<u64>, reason: str) {
+    out.events.push(.ProtocolError { request_id: id, reason: reason.clone() })
+}
+priv fn count_ignored(mut s: State) {
+    if s.ignored < std.u64.MAX { s.ignored += 1 }
+}
+
+/// Buffers at most MAX_LINE bytes; overlong records are discarded through their next newline.
+pub fn State.feed(mut s: State, bytes: [u8]) -> Output {
+    let out = Output {}
+    if s.closed {
+        protocol(mut out, .None, "output after EOF")
+        return out
+    }
+    for byte in bytes {
+        if byte == '\n' {
+            if !s.dropping && !s.line.is_empty() {
+                let line = std.mem.take(mut s.line)
+                receive(mut s, line.view_of(), mut out)
+            }
+            s.line.clear()
+            s.dropping = false
+        } else if !s.dropping {
+            if s.line.len() == MAX_LINE {
+                s.line.clear()
+                s.dropping = true
+                protocol(mut out, .None, "line too long")
+            } else { s.line.push_byte(byte) }
+        }
+    }
+    out
+}
+
+/// Call once on stdout EOF. Pending sends remain unacknowledged, never retried by this adapter.
+pub fn State.finish(mut s: State) -> Output {
+    let out = Output {}
+    if s.closed { return out }
+    if !s.line.is_empty() { protocol(mut out, .None, "truncated line at EOF") }
+    for id in s.pending.keys_view() { protocol(mut out, .Some(id), "EOF before reply; delivery unconfirmed") }
+    if s.turn is .Running { request_id, .. } { protocol(mut out, .Some(request_id), "EOF during turn; completion unknown") }
+    s.pending.clear()
+    s.approvals.clear()
+    s.early_ends.clear()
+    s.line.clear()
+    s.closed = true
+    out
+}
+
+priv fn receive(mut s: State, bytes: [u8], mut out: Output) {
+    let doc = try std.json.Doc.parse_bytes(bytes)
+    match move doc {
+        .Err(_) => protocol(mut out, .None, "malformed JSON"),
+        .Ok(doc) => {
+            handle(mut s, doc.root(), mut out) catch { Bad { reason } => protocol(mut out, .None, reason) }
+        },
+    }
+}
+
+priv fn handle(mut s: State, n: std.json.DocNode, mut out: Output) fails { Bad } {
+    object(n)?
+    if n.get("method") is .Some(method) {
+        let .Some(method) = method.as_str() else { fail Bad { reason: "method must be a string" } }
+        if n.get("id") is .Some(id) {
+            server_request(mut s, method, rpc_id(id)?, field(n, "params")?, mut out)?
+        } else {
+            notification(mut s, method, n, mut out)?
+        }
+    } else { reply(mut s, n, mut out)? }
+}
+
+priv fn reply(mut s: State, n: std.json.DocNode, mut out: Output) fails { Bad } {
+    let .Some(id) = field(n, "id")?.as_u64() else { fail Bad { reason: "invalid reply id" } }
+    let .Some(pending) = s.pending.get_cloned(id) else { fail Bad { reason: "unknown reply id" } }
+    // A malformed reply consumes its own request and reports that request's id.
+    s.pending.remove(id)
+    apply_reply(mut s, n, id, pending, mut out) catch { Bad { reason } => {
+        if pending is .Start {
+            s.turn = dispatch(s.turn, .Reject { request_id: id }) ?? s.turn
+            s.early_ends.clear()
+        }
+        protocol(mut out, .Some(id), reason)
+    } }
+}
+
+priv fn apply_reply(mut s: State, n: std.json.DocNode, id: u64, pending: Pending, mut out: Output) fails { Bad } {
+    if n.get("error") is .Some(error) {
+        if n.get("result").is_some() { fail Bad { reason: "reply has both result and error" } }
+        let reason = text(error, "message")?
+        if pending is .Start {
+            s.turn = dispatch(s.turn, .Reject { request_id: id }) ?? s.turn
+            s.early_ends.clear()
+        }
+        protocol(mut out, .Some(id), reason)
+        return
+    }
+    let result = field(n, "result")?
+    object(result)?
+    match pending {
+        .Initialize => {
+            out.bytes.push_str("{\"method\":\"initialized\"}\n")
+            let .Some(opening) = s.opening else { fail Bad { reason: "no thread requested" } }
+            let req = try { match opening {
+                .Start { cwd } => request(mut s, "thread/start", "{\"cwd\":${std.json.encode(cwd)}}", .Open)?,
+                .Resume { thread_id, cwd } => request(mut s, "thread/resume", "{\"threadId\":${std.json.encode(thread_id)},\"cwd\":${std.json.encode(cwd)}}", .Open)?,
+            } } catch { _ => fail Bad { reason: "cannot open thread" } }
+            out.bytes.push_bytes(req.bytes)
+        },
+        .Open => {
+            let thread = text(field(result, "thread")?, "id")?
+            s.thread_id = .Some(thread.clone())
+            s.opening = .None
+            out.events.push(.SessionReady { thread_id: thread })
+        },
+        .Start => {
+            let turn = text(field(result, "turn")?, "id")?
+            let .Some(next) = dispatch(s.turn, .Reply { request_id: id, turn_id: turn.clone() }) else { fail Bad { reason: "unexpected turn reply" } }
+            s.turn = next
+            out.events.push(.TurnStarted { request_id: id, turn_id: turn.clone() })
+            if s.early_ends.remove(turn) is .Some(outcome) { end_turn(mut s, turn, outcome, mut out) }
+            s.early_ends.clear()
+        },
+        .Steer => { let _ = text(result, "turnId")? },
+        .Interrupt => (),
+    }
+}
+
+priv fn end_turn(mut s: State, turn: str, outcome: agent.Outcome, mut out: Output) {
+    if s.turn is .Running { request_id, turn_id } && turn_id == turn {
+        s.turn = dispatch(s.turn, .End { turn_id: turn.clone() }) ?? s.turn
+        s.approvals.clear()
+        out.events.push(.TurnEnded { request_id, turn_id: turn.clone(), outcome: outcome.clone() })
+    }
+}
+
+priv fn outcome(turn: std.json.DocNode) -> agent.Outcome fails { Bad } {
+    match text(turn, "status")? {
+        "completed" => .Completed,
+        "interrupted" => .Interrupted,
+        "failed" => .Failed { reason: text(field(turn, "error")?, "message")? },
+        _ => fail Bad { reason: "unknown terminal turn status" },
+    }
+}
+
+priv fn notification(mut s: State, method: str, n: std.json.DocNode, mut out: Output) fails { Bad } {
+    // Unknown notifications need not even have params. They never alter lifecycle state.
+    match method {
+        "turn/started" | "turn/completed" | "item/started" | "item/completed" |
+        "item/agentMessage/delta" | "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" |
+        "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => (),
+        _ => { count_ignored(mut s)
+            return
+        },
+    }
+    let p = field(n, "params")?
+    let thread = text(p, "threadId")?
+    if s.thread_id != .Some(thread) { return }
+    match method {
+        "turn/started" => { let _ = text(field(p, "turn")?, "id")? },
+        "turn/completed" => {
+            let turn = field(p, "turn")?
+            let id = text(turn, "id")?
+            let result = outcome(turn)?
+            if s.turn is .Waiting { .. } {
+                if !s.early_ends.contains(id) {
+                    if s.early_ends.len() >= MAX_PENDING { fail Bad { reason: "too many early turn ends" } }
+                    s.early_ends.insert(id, result)
+                }
+            } else { end_turn(mut s, id, result, mut out) }
+        },
+        "item/started" | "item/completed" => {
+            let turn_id = text(p, "turnId")?
+            let .Some(item) = item(field(p, "item")?)? else { count_ignored(mut s)
+                return
+            }
+            out.events.push(if method == "item/started" { .ItemStarted { turn_id, item } } else { .ItemFinished { turn_id, item } })
+        },
+        _ => out.events.push(.ItemTextDelta { turn_id: text(p, "turnId")?, item_id: text(p, "itemId")?, text: text(p, "delta")? }),
+    }
+}
+
+priv fn array(n: std.json.DocNode) fails { Bad } {
+    if !n.is_array() { fail Bad { reason: "expected an array" } }
+}
+
+priv fn reasoning_text(n: std.json.DocNode, key: str) -> str fails { Bad } {
+    let .Some(parts) = n.get(key) else { return "" }
+    array(parts)?
+    let chunks: Vec<str> = []
+    let it = parts.elems()
+    while it.next(parts) is .Some(part) {
+        let .Some(value) = part.as_str() else { fail Bad { reason: "$key must contain strings" } }
+        chunks.push(value)
+    }
+    std.text.join(chunks, "\n")
+}
+
+priv fn message_text(n: std.json.DocNode) -> str fails { Bad } {
+    if text(n, "type")? == "agentMessage" { return text(n, "text")? }
+    let parts = field(n, "content")?
+    array(parts)?
+    let result: str = ""
+    let it = parts.elems()
+    while it.next(parts) is .Some(part) {
+        if text(part, "type")? == "text" { result.push(text(part, "text")?) }
+    }
+    result
+}
+
+priv fn item(n: std.json.DocNode) -> Option<agent.Item> fails { Bad } {
+    let id = text(n, "id")?
+    let kind: agent.ItemKind = match text(n, "type")? {
+        "agentMessage" | "userMessage" => agent.ItemKind.Message,
+        "reasoning" => .Reasoning,
+        "commandExecution" => .Command,
+        "fileChange" => .FileChange,
+        "mcpToolCall" | "dynamicToolCall" | "collabAgentToolCall" => .ToolCall,
+        _ => return .None,
+    }
+    let content = match kind {
+        .Message => message_text(n)?,
+        .Reasoning => {
+            let summary = reasoning_text(n, "summary")?
+            if summary.is_empty() { reasoning_text(n, "content")? } else { summary }
+        },
+        .Command => optional_text(n, "aggregatedOutput")?,
+        _ => "",
+    }
+    .Some(agent.Item { id, kind, text: content, data: n.encode() })
+}
+
+priv fn server_request(mut s: State, method: str, id: agent.RequestId, p: std.json.DocNode, mut out: Output) fails { Bad } {
+    let kind: agent.ItemKind = match method {
+        "item/commandExecution/requestApproval" => agent.ItemKind.Command,
+        "item/fileChange/requestApproval" => .FileChange,
+        _ => {
+            out.bytes.push_str("{\"id\":${id_json(id)},\"error\":{\"code\":-32601,\"message\":\"unsupported method\"}}\n")
+            fail Bad { reason: "unsupported server request" }
+        },
+    }
+    if s.thread_id != .Some(text(p, "threadId")?) { fail Bad { reason: "approval for another thread" } }
+    let turn_id = text(p, "turnId")?
+    let item_id = text(p, "itemId")?
+    let reason = optional_text(p, "reason")?
+    let key = id_key(id)
+    if s.approvals.contains(key) { fail Bad { reason: "duplicate approval id" } }
+    if s.approvals.len() >= MAX_PENDING { fail Bad { reason: "too many approvals" } }
+    s.approvals.insert(key, true)
+    out.events.push(.ApprovalRequested { id: id.clone(), turn_id, item_id, kind, reason, data: p.encode() })
+}
