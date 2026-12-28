@@ -1,4 +1,0 @@
-{
-  "extends": "./core.json",
-  "include": ["package.json"]
-}

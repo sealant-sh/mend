@@ -1,7 +1,0 @@
-{
-  "extends": "@mend/typescript/core.json",
-  "compilerOptions": {
-    "types": []
-  },
-  "include": ["src/**/*.ts", "test/**/*.ts"]
-}

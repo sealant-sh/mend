@@ -1,0 +1,60 @@
+namespace vmm.ch
+
+/// The Cloud Hypervisor major version these flags are written for.
+pub const MAJOR: u32 = 54
+
+@derive(Copy, Eq)
+pub enum Access { Read, ReadWrite }
+
+/// A path the monitor may still reach once Landlock is on.
+pub struct Rule {
+    pub path: str
+    pub access: Access
+}
+
+/// Cloud Hypervisor's arguments for `machine`: seccomp and Landlock on, the TAP handed over by
+/// descriptor, and free pages reported back to the host.
+pub fn args(machine: vmm.Machine, rules: [Rule]) -> Vec<str> fails { vmm.Error } {
+    machine.validate()?
+    let out: Vec<str> = []
+    out.push("--kernel")
+    out.push(machine.kernel.clone())
+    out.push("--cmdline")
+    out.push(machine.cmdline.clone())
+    out.push("--cpus")
+    out.push("boot=${machine.vcpus}")
+    out.push("--memory")
+    out.push("size=${machine.memory_mib}M")
+    out.push("--seccomp")
+    out.push("true")
+    out.push("--landlock")
+    if rules.len() > 0 {
+        out.push("--landlock-rules")
+        for rule in rules {
+            let access = if rule.access == Access.Read { "r" } else { "rw" }
+            out.push("path=${rule.path},access=$access")
+        }
+    }
+    if machine.nic is .Some(nic) {
+        out.push("--net")
+        out.push("fd=${nic.tap_fd},mac=${nic.mac}")
+    }
+    out.push("--vsock")
+    out.push("cid=${machine.guest_cid},socket=${machine.vsock_socket}")
+    out.push("--disk")
+    for disk in machine.disks {
+        let mode = if disk.read_only { ",readonly=on" } else { "" }
+        out.push("path=${disk.path}$mode,image_type=raw")
+    }
+    out.push("--balloon")
+    out.push("size=0,free_page_reporting=on")
+    out.push("--rng")
+    out.push("src=/dev/urandom")
+    out.push("--serial")
+    out.push("tty")
+    out.push("--console")
+    out.push("off")
+    out.push("--api-socket")
+    out.push("path=${machine.api_socket}")
+    out
+}

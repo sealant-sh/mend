@@ -1,0 +1,8 @@
+namespace mend
+
+test "an unknown command is refused with the usage" {
+    let args: Vec<str> = ["nope"]
+    let (text, ok) = answer(args)
+    assert !ok
+    assert text.starts_with("usage:")
+}

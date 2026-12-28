@@ -1,0 +1,24 @@
+namespace vmm.ch
+
+test "the monitor is jailed and the base disk stays read-only" {
+    let machine = vmm.Machine {
+        kernel: "/vm/vmlinux"
+        cmdline: "console=ttyS0 root=/dev/vda ro"
+        vcpus: 4
+        memory_mib: 8192
+        disks: [
+            vmm.Disk { path: "/images/base.img", read_only: true },
+            vmm.Disk { path: "/data/data.img", read_only: false },
+        ]
+        nic: .Some(vmm.Nic { tap_fd: 3, mac: "02:aa:bb:cc:dd:ee" })
+        guest_cid: 3
+        vsock_socket: "/run/vm/vsock.sock"
+        api_socket: "/run/vm/api.sock"
+    }
+    let rules: Vec<Rule> = [
+        Rule { path: "/images", access: .Read },
+        Rule { path: "/run/vm", access: .ReadWrite },
+    ]
+    let got = std.text.join(args(machine, rules)?, " ")
+    assert got == "--kernel /vm/vmlinux --cmdline console=ttyS0 root=/dev/vda ro --cpus boot=4 --memory size=8192M --seccomp true --landlock --landlock-rules path=/images,access=r path=/run/vm,access=rw --net fd=3,mac=02:aa:bb:cc:dd:ee --vsock cid=3,socket=/run/vm/vsock.sock --disk path=/images/base.img,readonly=on,image_type=raw path=/data/data.img,image_type=raw --balloon size=0,free_page_reporting=on --rng src=/dev/urandom --serial tty --console off --api-socket path=/run/vm/api.sock"
+}

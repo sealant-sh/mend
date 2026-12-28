@@ -1,0 +1,6 @@
+Package {
+    name: "mend"
+    version: "0.1.0"
+    entry: "mend.main"
+    caps: [.Env, .Stdio]
+}

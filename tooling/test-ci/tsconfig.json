@@ -1,8 +1,0 @@
-{
-  "extends": "@mend/typescript/core.json",
-  "compilerOptions": {
-    "noImplicitOverride": true,
-    "noFallthroughCasesInSwitch": true
-  },
-  "include": ["src/**/*.ts", "test/**/*.ts"]
-}

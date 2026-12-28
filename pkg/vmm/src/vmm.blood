@@ -1,0 +1,81 @@
+namespace vmm
+
+/// How the guest should come up: a normal boot, or a boot that only recovers its data disk.
+@derive(Copy, Eq, Show)
+pub enum BootMode { Normal, Recover }
+
+pub fn BootMode.name(m: BootMode) -> str {
+    match m {
+        .Normal => "normal",
+        .Recover => "recover",
+    }
+}
+
+pub struct Disk {
+    pub path: str
+    pub read_only: bool
+}
+
+/// An already-open TAP queue. The runner opens it before it drops its capabilities, so a monitor
+/// inherits the descriptor and never creates network devices itself.
+pub struct Nic {
+    pub tap_fd: i32
+    pub mac: str
+}
+
+/// One microVM, in terms every monitor can honour. Disks attach in order: the first is `/dev/vda`.
+pub struct Machine {
+    pub kernel: str
+    pub cmdline: str
+    pub vcpus: u32
+    pub memory_mib: u64
+    pub disks: Vec<Disk>
+    pub nic: Option<Nic>
+    pub guest_cid: u32
+    pub vsock_socket: str
+    pub api_socket: str
+}
+
+/// A started monitor process.
+@derive(Copy, Eq, Show)
+pub struct Handle { pub pid: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum Exit { Running, Clean, Failed { code: i32 } }
+
+/// What a monitor can do beyond starting and stopping a guest.
+@derive(Copy, Eq, Show)
+pub struct Features {
+    pub snapshot: bool
+    pub balloon: bool
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    Invalid { why: str }
+    Unsupported { what: str }
+    Host { why: str }
+}
+
+/// A microVM monitor. Cloud Hypervisor, Virtualization.framework and Marrow each provide a layer.
+pub service Vmm {
+    fn features() -> Features
+    fn start(machine: Machine) -> Handle fails { Error }
+    /// Asks the guest to power off. The guest may take its time: follow it with `poll`.
+    fn power_off(handle: Handle, machine: Machine) fails { Error }
+    fn kill(handle: Handle) fails { Error }
+    fn poll(handle: Handle) -> Exit fails { Error }
+}
+
+/// Refuses a machine no monitor could boot.
+pub fn Machine.validate(m: Machine) fails { Error } {
+    if m.kernel.is_empty() { fail Error.Invalid { why: "no kernel" } }
+    if m.vcpus == 0 { fail Error.Invalid { why: "no vCPUs" } }
+    if m.memory_mib < 64 { fail Error.Invalid { why: "less than 64 MiB of memory" } }
+    if m.disks.is_empty() { fail Error.Invalid { why: "no root disk" } }
+    if m.guest_cid < 3 { fail Error.Invalid { why: "vsock CIDs 0 to 2 are reserved" } }
+    // sun_path holds 108 bytes including its NUL.
+    if m.vsock_socket.len() > 107 || m.api_socket.len() > 107 {
+        fail Error.Invalid { why: "socket path longer than 107 bytes" }
+    }
+}

@@ -1,0 +1,16 @@
+namespace mend
+
+pub const VERSION: str = "0.1.0-blood"
+
+/// The text for one command line, and whether it was understood.
+priv fn answer(args: [str]) -> (str, bool) {
+    if args.len() == 1 && args[0] == "--version" { return ("mend $VERSION\n", true) }
+    ("usage: mend --version\n", args.len() == 0)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let (text, ok) = answer(args)
+    std.sys.Stdio.write_out(text)?
+    if ok { 0 } else { 2 }
+}

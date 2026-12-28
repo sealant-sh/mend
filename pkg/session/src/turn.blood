@@ -1,0 +1,77 @@
+namespace session
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Outcome { Completed, Failed, Interrupted }
+
+/// Where one prompt has got to.
+@derive(Copy, Eq, Hash, Show)
+pub enum Phase {
+    /// Saved, and not yet given to the agent.
+    Queued
+    /// Being given to the agent. A crash here leaves delivery unknown.
+    Sending
+    /// The agent acknowledged it.
+    Running
+    Settled { outcome: Outcome }
+}
+
+/// A turn and the lease on it. `epoch` rises each time a runner takes the lease, so a runner that
+/// lost it can no longer write.
+@derive(Copy, Eq, Hash, Show)
+pub struct Turn {
+    pub phase: Phase = .Queued
+    pub epoch: u32 = 0
+    pub held: bool = false
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Event {
+    Send
+    Acknowledge
+    Settle { outcome: Outcome }
+}
+
+/// The lease is taken by whoever finds it free. A prompt whose delivery is unknown is never sent
+/// again: it settles as interrupted, and the person decides whether to repeat it.
+pub fn Turn.claim(t: Turn) -> Option<Turn> {
+    if t.held || t.phase is .Settled { .. } { return .None }
+    let next = t
+    next.held = true
+    next.epoch += 1
+    if t.phase == Phase.Sending {
+        next.phase = .Settled { outcome: .Interrupted }
+        next.held = false
+    }
+    .Some(next)
+}
+
+/// The holder stopped renewing.
+pub fn Turn.expire(t: Turn) -> Option<Turn> {
+    if !t.held { return .None }
+    let next = t
+    next.held = false
+    .Some(next)
+}
+
+/// Applies what the runner holding `epoch` reports. `None` refuses it: a stale runner, or an event
+/// that does not follow from where the turn is.
+pub fn Turn.apply(t: Turn, epoch: u32, event: Event) -> Option<Turn> {
+    if !t.held || epoch != t.epoch { return .None }
+    let next = t
+    match event {
+        .Send => {
+            if t.phase != Phase.Queued { return .None }
+            next.phase = .Sending
+        },
+        .Acknowledge => {
+            if t.phase != Phase.Sending { return .None }
+            next.phase = .Running
+        },
+        .Settle { outcome } => {
+            if t.phase is .Settled { .. } { return .None }
+            next.phase = .Settled { outcome }
+            next.held = false
+        },
+    }
+    .Some(next)
+}

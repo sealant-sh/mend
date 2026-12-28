@@ -1,0 +1,103 @@
+namespace session
+
+/// Two runners race for one turn. Each remembers the epoch it was given, even after losing the
+/// lease, and the agent counts how often the prompt reached it.
+@derive(Copy, Eq, Hash)
+priv struct World {
+    turn: Turn
+    known: [u32; 2]
+    sends: u8
+    deliveries: u8
+    settles: u8
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Act { Claim { runner: u8 }, Report { runner: u8, event: Event }, Deliver { runner: u8 }, Expire }
+
+@derive(Copy)
+priv struct TurnModel { max_epoch: u32, resend_unknown: bool = false }
+
+impl verify.Named<Act> for TurnModel {
+    fn action_name(_m: TurnModel, a: Act) -> str {
+        match a {
+            .Claim { .. } => "claim",
+            .Report { .. } => "report",
+            .Deliver { .. } => "deliver",
+            .Expire => "expire",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for TurnModel {
+    fn init(_m: TurnModel, mut out: Vec<World>) {
+        out.push(World { turn: Turn {}, known: [0, 0], sends: 0, deliveries: 0, settles: 0 })
+    }
+
+    fn actions(_m: TurnModel, _s: World, mut out: Vec<Act>) {
+        out.push(.Expire)
+        for r in 0u8..2 {
+            out.push(.Claim { runner: r })
+            out.push(.Deliver { runner: r })
+            out.push(.Report { runner: r, event: .Send })
+            out.push(.Report { runner: r, event: .Acknowledge })
+            out.push(.Report { runner: r, event: .Settle { outcome: .Completed } })
+        }
+    }
+
+    fn step(m: TurnModel, s: World, a: Act) -> Option<World> {
+        let n = s
+        match a {
+            .Claim { runner } => {
+                if s.turn.epoch >= m.max_epoch { return .None }
+                let from = s.turn
+                if m.resend_unknown && from.phase == Phase.Sending { from.phase = .Queued }
+                let .Some(turn) = from.claim() else { return .None }
+                n.turn = turn
+                n.known[runner.to_u64()] = turn.epoch
+            },
+            .Expire => {
+                let .Some(turn) = s.turn.expire() else { return .None }
+                n.turn = turn
+            },
+            // The prompt reaches the agent once per `Send`, at any moment before the acknowledgement.
+            .Deliver { runner } => {
+                let mine = s.turn.held && s.known[runner.to_u64()] == s.turn.epoch
+                if !mine || s.turn.phase != Phase.Sending || s.deliveries >= s.sends { return .None }
+                n.deliveries += 1
+            },
+            .Report { runner, event } => {
+                if event == Event.Acknowledge && s.deliveries == 0 { return .None }
+                let .Some(turn) = s.turn.apply(s.known[runner.to_u64()], event) else { return .None }
+                n.turn = turn
+                if event == Event.Send { n.sends += 1 }
+            },
+        }
+        if n.turn.phase is .Settled { .. } && n.turn != s.turn { n.settles += 1 }
+        .Some(n)
+    }
+
+    fn check(_m: TurnModel, s: World, mut broken: Vec<verify.FailureId>) {
+        if s.settles > 1 { broken.push(verify.FailureId.invariant("state", .Custom("settled twice"))) }
+        if s.turn.phase is .Settled { .. } && s.turn.held {
+            broken.push(verify.FailureId.invariant("state", .Custom("settled turn still leased")))
+        }
+        if s.deliveries > 1 { broken.push(verify.FailureId.invariant("state", .Custom("prompt delivered twice"))) }
+    }
+}
+
+test "no crash or stale runner settles a turn twice or repeats a prompt" {
+    let _ = verify.spec<TurnModel, World, Act>(TurnModel { max_epoch: 3 }).explore(.{ name: "turn" })
+}
+
+test "the model catches a runner that sends again after an unknown delivery" {
+    let bad = verify.spec<TurnModel, World, Act>(TurnModel { max_epoch: 3, resend_unknown: true })
+    bad.try_explore(.{ name: "turn" }).verdict.assert_violated()
+}
+
+test "a runner that lost the lease cannot write" {
+    let first = Turn {}.claim().unwrap_or(Turn {})
+    let second = (first.expire() ?? Turn {}).claim().unwrap_or(Turn {})
+    assert second.epoch == 2
+    assert second.apply(first.epoch, .Send) is .None
+    assert second.apply(second.epoch, .Send) is .Some(_)
+}

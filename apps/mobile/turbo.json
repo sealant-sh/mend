@@ -1,8 +1,0 @@
-{
-  "extends": ["//"],
-  "tasks": {
-    "test": {
-      "inputs": ["$TURBO_EXTENDS$", "$TURBO_ROOT$/.oxlintrc.json"]
-    }
-  }
-}
