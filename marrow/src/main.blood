@@ -1,5 +1,67 @@
 namespace marrow
 
+/// A kernel file larger than this is refused before it is read. A vmlinux with full debug info
+/// runs to a few hundred MiB.
+const KERNEL_FILE_MAX: u64 = 1 << 30
+
+const USAGE: str = "usage: marrow run --kernel <vmlinux> --memory-mib <n> [--cmdline <text>] [--timeout-secs <n>]"
+
+/// What the command line asked for.
+@derive(Show, Eq)
+pub enum Command {
+    /// No arguments: run a built-in guest to prove KVM works here.
+    SelfTest
+    Run { kernel: str, memory_mib: u64, cmdline: str, timeout_secs: u64 }
+}
+
+@derive(Show, Eq)
+pub struct Usage {
+    pub message: str
+}
+
+/// Parses `args`, which start after the program's name.
+pub fn parse_args(args: Vec<str>) -> Command fails { Usage } {
+    if args.is_empty() { return .SelfTest }
+    if args[0] != "run" { fail Usage { message: "unknown command `${args[0]}`" } }
+    let kernel: Option<str> = .None
+    let memory: Option<u64> = .None
+    let cmdline: str = "console=ttyS0"
+    let timeout: u64 = 0
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i].clone()
+        if i + 1 >= args.len() { fail Usage { message: "$flag needs a value" } }
+        let value = args[i + 1].clone()
+        i += 2
+        if flag == "--kernel" {
+            kernel = .Some(value)
+        } else if flag == "--cmdline" {
+            cmdline = value
+        } else if flag == "--memory-mib" || flag == "--timeout-secs" {
+            let n = std.num.parse_u64(value) catch { _ => fail Usage { message: "$flag wants a whole number, not `$value`" } }
+            if flag == "--memory-mib" { memory = .Some(n) } else { timeout = n }
+        } else {
+            fail Usage { message: "unknown flag $flag" }
+        }
+    }
+    let .Some(k) = kernel else { fail Usage { message: "--kernel is required" } }
+    let .Some(m) = memory else { fail Usage { message: "--memory-mib is required" } }
+    if m < 2 || m > MEMORY_MAX / (1 << 20) { fail Usage { message: "--memory-mib must be between 2 and ${MEMORY_MAX / (1 << 20)}" } }
+    if timeout > 1_000_000 { fail Usage { message: "--timeout-secs must be at most 1000000" } }
+    .Run { kernel: k, memory_mib: m, cmdline, timeout_secs: timeout }
+}
+
+/// What a finished run prints on stderr, and the exit status it leaves.
+pub fn describe(exit: Exit) -> (str, u8) {
+    match exit {
+        .Reset { cause: .Keyboard } => ("the guest reset itself through the keyboard controller", 0),
+        .Reset { cause: .TripleFault } => ("the guest triple-faulted, which resets the CPU", 0),
+        .Halted => ("the guest halted", 0),
+        .SystemEvent { kind } => ("the guest raised system event $kind", 0),
+        .TimedOut => ("the guest was stopped at the timeout", 3),
+    }
+}
+
 /// mov dx, 0x3f8; then `mov al, c; out dx, al` for each letter; then hlt.
 priv fn hello() -> Vec<u8> {
     let code: Vec<u8> = [0xba, 0xf8, 0x03]
@@ -12,11 +74,53 @@ priv fn hello() -> Vec<u8> {
     code
 }
 
-/// Runs a built-in guest and prints what it wrote: proof that KVM works on this host.
-pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let ran = provide { Sys, std.Unsafe } { try run_flat(hello(), 0x10000) }
-    match ran {
-        .Ok(out) => { std.sys.Stdio.write_out(out)?; 0 },
-        .Err(e) => { std.sys.Stdio.eprintln("marrow: $e"); 1 },
+priv fn run_kernel(path: str, config: BootConfig) -> u8 needs { Sys, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let size = try { std.sys.Fs.stat(path)?.len } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("marrow: cannot read $path: $kind")
+            return 1
+        }
+    }
+    if size > KERNEL_FILE_MAX {
+        std.sys.Stdio.eprintln("marrow: $path is $size bytes, more than the $KERNEL_FILE_MAX a kernel may be")
+        return 1
+    }
+    let kernel = std.sys.Fs.read(path)?
+    let exit = try { boot<std.sys.IoError>(kernel, config) { bytes => std.sys.Stdio.write_out(bytes)? }? } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("marrow: writing the console failed: $kind")
+            return 1
+        }
+        e => {
+            std.sys.Stdio.eprintln("marrow: $e")
+            return 1
+        }
+    }
+    let (what, status) = describe(exit)
+    std.sys.Stdio.eprintln("marrow: $what")
+    status
+}
+
+/// `marrow run ...` boots a kernel with its serial console on stdout. With no arguments, Marrow
+/// runs a built-in guest and prints what it wrote: proof that KVM works on this host.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let command = try { parse_args(std.os.args())? } catch {
+        Usage { message } => {
+            std.sys.Stdio.eprintln("marrow: $message\n$USAGE")
+            return 2
+        }
+    }
+    match command {
+        .SelfTest => {
+            let ran = provide { Sys, std.Unsafe } { try run_flat(hello(), 0x10000) }
+            match ran {
+                .Ok(out) => { std.sys.Stdio.write_out(out)?; 0 },
+                .Err(e) => { std.sys.Stdio.eprintln("marrow: $e"); 1 },
+            }
+        },
+        .Run { kernel, memory_mib, cmdline, timeout_secs } => {
+            let config = BootConfig { memory: memory_mib << 20, cmdline, timeout_ms: timeout_secs * 1000 }
+            provide { Sys, std.Unsafe } { run_kernel(kernel, config)? }
+        },
     }
 }

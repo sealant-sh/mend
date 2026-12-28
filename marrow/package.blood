@@ -2,6 +2,7 @@ Package {
     name: "marrow"
     version: "0.1.0"
     entry: "marrow.main"
-    caps: [.Env, .Stdio]
-    ffi: Ffi { symbols: ["open", "close", "ioctl", "mmap", "munmap"] }
+    caps: [.Env, .Fs, .Stdio]
+    ffi: Ffi { symbols: ["open", "close", "ioctl", "mmap", "munmap", "memcpy", "gettid", "pthread_sigmask", "timer_create", "timer_settime", "timer_delete", "sigtimedwait"] }
+    deps: [Dep { name: "binfmt", source: .Blood }]
 }

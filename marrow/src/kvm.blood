@@ -1,35 +1,72 @@
 namespace marrow
 
-/// The Linux calls Marrow makes. `ioctl` is bound once per argument shape KVM uses.
+/// The Linux calls Marrow makes. `ioctl` is bound once per argument shape KVM uses; a struct the
+/// kernel reads or fills goes through a scratch page by address.
 pub extern service Sys {
     fn open(path: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "open"
     fn close(fd: i32) -> i32 = "close"
     fn ioctl(fd: i32, request: u64, ...arg: u64) -> i32 fails { std.os.Errno } = "ioctl"
     fn ioctl_region(fd: i32, request: u64, ...slot: MemoryRegion) -> i32 fails { std.os.Errno } = "ioctl"
     fn ioctl_regs(fd: i32, request: u64, ...mut regs: Regs) -> i32 fails { std.os.Errno } = "ioctl"
-    fn ioctl_sregs(fd: i32, request: u64, ...mut sregs: Sregs) -> i32 fails { std.os.Errno } = "ioctl"
     fn mmap(hint: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> i64 = "mmap"
     fn munmap(addr: u64, len: u64) -> i32 = "munmap"
+    fn memcpy(dst: u64, @ptr src: [u8], len: u64) -> u64 = "memcpy"
+    fn gettid() -> i32 = "gettid"
+    /// Returns an error number rather than setting errno.
+    fn pthread_sigmask(how: i32, set: u64, old: u64) -> i32 = "pthread_sigmask"
+    fn timer_create(clock: i32, event: u64, timer: u64) -> i32 fails { std.os.Errno } = "timer_create"
+    fn timer_settime(timer: u64, flags: i32, value: u64, old: u64) -> i32 fails { std.os.Errno } = "timer_settime"
+    fn timer_delete(timer: u64) -> i32 = "timer_delete"
+    fn sigtimedwait(set: u64, info: u64, timeout: u64) -> i32 = "sigtimedwait"
 }
 
-const O_RDWR_CLOEXEC: i32 = 524290
-const PROT_READ_WRITE: i32 = 3
-const MAP_SHARED: i32 = 1
-// MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
-const MAP_GUEST: i32 = 16418
+pub const O_RDWR_CLOEXEC: i32 = 524290
+pub const PROT_READ_WRITE: i32 = 3
+pub const MAP_SHARED: i32 = 1
+/// MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
+pub const MAP_GUEST: i32 = 16418
 
-const KVM_GET_API_VERSION: u64 = 0xAE00
-const KVM_CREATE_VM: u64 = 0xAE01
-const KVM_GET_VCPU_MMAP_SIZE: u64 = 0xAE04
-const KVM_CREATE_VCPU: u64 = 0xAE41
-const KVM_RUN: u64 = 0xAE80
-const KVM_SET_USER_MEMORY_REGION: u64 = 0x4020AE46
-const KVM_SET_REGS: u64 = 0x4090AE82
-const KVM_GET_SREGS: u64 = 0x8138AE83
-const KVM_SET_SREGS: u64 = 0x4138AE84
+pub const KVM_GET_API_VERSION: u64 = 0xAE00
+pub const KVM_CREATE_VM: u64 = 0xAE01
+pub const KVM_GET_VCPU_MMAP_SIZE: u64 = 0xAE04
+pub const KVM_GET_SUPPORTED_CPUID: u64 = 0xC008AE05
+pub const KVM_CREATE_VCPU: u64 = 0xAE41
+pub const KVM_SET_USER_MEMORY_REGION: u64 = 0x4020AE46
+pub const KVM_SET_TSS_ADDR: u64 = 0xAE47
+pub const KVM_SET_IDENTITY_MAP_ADDR: u64 = 0x4008AE48
+pub const KVM_CREATE_IRQCHIP: u64 = 0xAE60
+pub const KVM_IRQ_LINE: u64 = 0x4008AE61
+pub const KVM_CREATE_PIT2: u64 = 0x4040AE77
+pub const KVM_RUN: u64 = 0xAE80
+pub const KVM_SET_REGS: u64 = 0x4090AE82
+pub const KVM_GET_SREGS: u64 = 0x8138AE83
+pub const KVM_SET_SREGS: u64 = 0x4138AE84
+pub const KVM_SET_SIGNAL_MASK: u64 = 0x4004AE8B
+pub const KVM_GET_LAPIC: u64 = 0x8400AE8E
+pub const KVM_SET_LAPIC: u64 = 0x4400AE8F
+pub const KVM_SET_CPUID2: u64 = 0x4008AE90
 
 /// The API version every Linux since 2.6.22 reports.
-const API_VERSION: i32 = 12
+pub const API_VERSION: i32 = 12
+
+// `kvm_run.exit_reason` values.
+pub const EXIT_IO: u32 = 2
+pub const EXIT_HLT: u32 = 5
+pub const EXIT_MMIO: u32 = 6
+pub const EXIT_SHUTDOWN: u32 = 8
+pub const EXIT_FAIL_ENTRY: u32 = 9
+pub const EXIT_INTERNAL_ERROR: u32 = 17
+pub const EXIT_SYSTEM_EVENT: u32 = 24
+
+/// The PIT's speaker port reads back as a dummy, so the guest cannot beep through the host.
+pub const PIT_SPEAKER_DUMMY: u32 = 1
+
+pub const EINTR: i32 = 4
+pub const SIGALRM: i32 = 14
+pub const SIG_BLOCK: i32 = 0
+pub const SIG_SETMASK: i32 = 2
+pub const SIGEV_THREAD_ID: i32 = 4
+pub const CLOCK_MONOTONIC: i32 = 1
 
 @repr(C) @derive(Copy)
 pub struct MemoryRegion {
@@ -48,14 +85,4 @@ pub struct Regs {
     r12: u64 = 0, r13: u64 = 0, r14: u64 = 0, r15: u64 = 0
     rip: u64 = 0
     rflags: u64 = 2
-}
-
-/// `struct kvm_sregs`: 312 bytes. The code segment comes first; the rest is kept as KVM gave it.
-@repr(C)
-pub struct Sregs {
-    cs_base: u64 = 0
-    cs_limit: u32 = 0
-    cs_selector: u16 = 0
-    cs_attributes: [u8; 10] = [0; 10]
-    rest: [u64; 36] = [0; 36]
 }

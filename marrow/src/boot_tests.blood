@@ -1,0 +1,97 @@
+namespace marrow
+
+test "the GDT holds the flat descriptors PVH entry expects" {
+    assert gdt_entry(CODE32) == 0x00cf_9b00_0000_ffff
+    assert gdt_entry(DATA32) == 0x00cf_9300_0000_ffff
+    assert gdt_entry(TSS32) == 0x0000_8b00_0000_0067
+    let g = gdt()
+    assert g.len() == 32
+    assert std.bytes.load_u64_le(g, 8) == gdt_entry(CODE32)
+}
+
+test "segment limits expand to bytes only when page-granular" {
+    assert byte_limit(CODE32) == 0xffff_ffff
+    assert byte_limit(TSS32) == 0x67
+}
+
+test "PVH sregs are 32-bit protected mode with paging off" {
+    let s: Vec<u8> = Vec.filled(SREGS_LEN, 0xaa)
+    pvh_sregs(mut s)
+    // cs: base 0, limit 4 GiB, selector 8, type 0xb, present, 32-bit, code/data, granular.
+    assert std.bytes.load_u64_le(s, 0) == 0
+    assert std.bytes.load_u32_le(s, 8) == 0xffff_ffff
+    assert std.bytes.load_u16_le(s, 12) == 0x08
+    assert s[14] == 0xb && s[15] == 1 && s[17] == 1 && s[18] == 1 && s[19] == 0 && s[20] == 1
+    // ss is data.
+    assert std.bytes.load_u16_le(s, 120 + 12) == 0x10
+    assert s[120 + 14] == 0x3
+    // tr is a busy system TSS.
+    assert std.bytes.load_u16_le(s, 144 + 12) == 0x18
+    assert s[144 + 14] == 0xb && s[144 + 18] == 0
+    assert std.bytes.load_u64_le(s, 192) == GDT_ADDR
+    assert std.bytes.load_u16_le(s, 200) == 31
+    assert std.bytes.load_u64_le(s, 224) == 1
+    assert std.bytes.load_u64_le(s, 248) == 0
+    assert std.bytes.load_u64_le(s, 264) == 0
+    // apic_base, after efer, is left as KVM set it.
+    assert std.bytes.load_u64_le(s, 272) == 0xaaaa_aaaa_aaaa_aaaa
+}
+
+test "the memory map covers low RAM, the BIOS hole and RAM from 1 MiB" {
+    let m = memory_map(0x800_0000)
+    assert m.len() == 72
+    assert std.bytes.load_u64_le(m, 0) == 0 && std.bytes.load_u64_le(m, 8) == EBDA_START
+    assert std.bytes.load_u32_le(m, 16) == 1
+    assert std.bytes.load_u32_le(m, 24 + 16) == 2
+    assert std.bytes.load_u64_le(m, 48) == HIGH_RAM_START
+    assert std.bytes.load_u64_le(m, 56) == 0x800_0000 - HIGH_RAM_START
+}
+
+test "the start info names the command line and the memory map" {
+    let s = start_info(3)
+    assert s.len() == 56
+    assert std.bytes.load_u32_le(s, 0) == 0x336e_c578
+    assert std.bytes.load_u32_le(s, 4) == 1
+    assert std.bytes.load_u64_le(s, 24) == CMDLINE_ADDR
+    assert std.bytes.load_u64_le(s, 40) == MEMMAP_ADDR
+    assert std.bytes.load_u32_le(s, 48) == 3
+    assert START_INFO_ADDR + s.len() <= MEMMAP_ADDR
+}
+
+test "the boot blobs end the command line with NUL and refuse bad input" {
+    let blobs = boot_blobs(0x800_0000, "console=ttyS0")?
+    assert blobs.len() == 4
+    assert blobs[3].addr == CMDLINE_ADDR
+    assert blobs[3].bytes.len() == 14 && blobs[3].bytes[13] == 0
+    assert (try boot_blobs(0x10_0000, "")).err() == .Some(BootError.MemoryTooSmall { memory: 0x10_0000, min: 0x20_0000 })
+    assert (try boot_blobs(0x1_0000_0000, "")).err() == .Some(BootError.MemoryTooLarge { memory: 0x1_0000_0000, max: MEMORY_MAX })
+    let long: str = ""
+    for _ in 0..CMDLINE_MAX { long.push("x") }
+    assert (try boot_blobs(0x800_0000, long)).err() == .Some(BootError.CmdlineTooLong { len: CMDLINE_MAX, max: CMDLINE_MAX - 1 })
+    let nul: str = "a"
+    nul.push(std.text.from_utf8([0])?)
+    assert (try boot_blobs(0x800_0000, nul)).err() == .Some(BootError.CmdlineHasNul)
+}
+
+test "the LAPIC wires LINT0 to the PIC and LINT1 to NMI, keeping other bits" {
+    let l: Vec<u8> = Vec.filled(LAPIC_LEN, 0)
+    std.bytes.store_u32_le(mut l.items, 0x350, 0x1_0000)
+    wire_lapic(mut l)
+    assert std.bytes.load_u32_le(l, 0x350) == 0x1_0700
+    assert std.bytes.load_u32_le(l, 0x360) == 0x400
+}
+
+test "CPUID gets APIC ID 0, one logical CPU and the hypervisor bit" {
+    let c: Vec<u8> = Vec.filled(CPUID_HEADER_LEN + 3 * CPUID_ENTRY_LEN, 0)
+    let one = CPUID_HEADER_LEN + CPUID_ENTRY_LEN
+    std.bytes.store_u32_le(mut c.items, one, 1)
+    std.bytes.store_u32_le(mut c.items, one + 16, 0x0708_0800)
+    let topo = CPUID_HEADER_LEN + 2 * CPUID_ENTRY_LEN
+    std.bytes.store_u32_le(mut c.items, topo, 0xb)
+    std.bytes.store_u32_le(mut c.items, topo + 28, 9)
+    // A count past the buffer stops at its end instead of reading beyond it.
+    patch_cpuid(mut c, 10)
+    assert std.bytes.load_u32_le(c, one + 16) == 0x0001_0800
+    assert std.bytes.load_u32_le(c, one + 20) == 0x8000_0000
+    assert std.bytes.load_u32_le(c, topo + 28) == 0
+}
