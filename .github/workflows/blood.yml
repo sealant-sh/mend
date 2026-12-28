@@ -29,6 +29,8 @@ jobs:
       # The Marrow tests start real guests.
       - name: Open /dev/kvm to the runner's user
         run: sudo chmod 0666 /dev/kvm
+      # Every later step is offline and refuses a package.lock that is out of date.
+      - run: blood pkg fetch
       - run: blood --frozen check
       - run: blood --frozen lint
       - run: blood --frozen test
