@@ -3,8 +3,9 @@ namespace agent
 @derive(Eq, Show)
 pub enum RequestId { Number { value: i64 }, Text { value: str } }
 
+/// `Prompt` is the person's own text, echoed back by the agent.
 @derive(Copy, Eq, Show)
-pub enum ItemKind { Message, Reasoning, Command, FileChange, ToolCall }
+pub enum ItemKind { Prompt, Message, Reasoning, Command, FileChange, ToolCall }
 
 @derive(Eq, Show)
 pub struct Item {

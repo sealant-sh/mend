@@ -1,6 +1,7 @@
 namespace agent.codex
 
-pub const MAX_LINE: u64 = 1048576
+/// One finished item can hold a whole command's output, so a line may be large.
+pub const MAX_LINE: u64 = 67108864
 priv const MAX_PENDING: u64 = 128
 
 @derive(Copy, Eq, Show)
@@ -39,6 +40,7 @@ priv fn dispatch(d: Dispatch, signal: Signal) -> Option<Dispatch> {
 
 pub struct State {
     priv line: std.bytes.Bytes
+    priv max_line: u64
     priv dropping: bool
     priv closed: bool
     priv next_id: u64
@@ -52,9 +54,9 @@ pub struct State {
 }
 
 /// Supply a fresh secret SipHash key from the host. The adapter itself needs no capabilities.
-pub fn State.new(key: std.crypto.SipKey) -> State {
+pub fn State.new(key: std.crypto.SipKey, max_line: u64 = MAX_LINE) -> State {
     State {
-        line: std.bytes.Bytes.new(), dropping: false, closed: false, next_id: 1,
+        line: std.bytes.Bytes.new(), max_line, dropping: false, closed: false, next_id: 1,
         pending: std.SecureMap.with_key(key), approvals: std.SecureMap.with_key(key),
         early_ends: std.SecureMap.with_key(key), opening: .None, thread_id: .None,
         turn: .Idle, ignored: 0,
@@ -168,7 +170,7 @@ priv fn count_ignored(mut s: State) {
     if s.ignored < std.u64.MAX { s.ignored += 1 }
 }
 
-/// Buffers at most MAX_LINE bytes; overlong records are discarded through their next newline.
+/// Buffers at most `max_line` bytes; overlong records are discarded through their next newline.
 pub fn State.feed(mut s: State, bytes: [u8]) -> Output {
     let out = Output {}
     if s.closed {
@@ -184,7 +186,7 @@ pub fn State.feed(mut s: State, bytes: [u8]) -> Output {
             s.line.clear()
             s.dropping = false
         } else if !s.dropping {
-            if s.line.len() == MAX_LINE {
+            if s.line.len() == s.max_line {
                 s.line.clear()
                 s.dropping = true
                 protocol(mut out, .None, "line too long")
@@ -264,7 +266,7 @@ priv fn apply_reply(mut s: State, n: std.json.DocNode, id: u64, pending: Pending
             let .Some(opening) = s.opening else { fail Bad { reason: "no thread requested" } }
             let req = try { match opening {
                 .Start { cwd } => request(mut s, "thread/start", "{\"cwd\":${std.json.encode(cwd)}}", .Open)?,
-                .Resume { thread_id, cwd } => request(mut s, "thread/resume", "{\"threadId\":${std.json.encode(thread_id)},\"cwd\":${std.json.encode(cwd)}}", .Open)?,
+                .Resume { thread_id, cwd } => request(mut s, "thread/resume", "{\"threadId\":${std.json.encode(thread_id)},\"cwd\":${std.json.encode(cwd)},\"excludeTurns\":true}", .Open)?,
             } } catch { _ => fail Bad { reason: "cannot open thread" } }
             out.bytes.push_bytes(req.bytes)
         },
@@ -372,7 +374,8 @@ priv fn message_text(n: std.json.DocNode) -> str fails { Bad } {
 priv fn item(n: std.json.DocNode) -> Option<agent.Item> fails { Bad } {
     let id = text(n, "id")?
     let kind: agent.ItemKind = match text(n, "type")? {
-        "agentMessage" | "userMessage" => agent.ItemKind.Message,
+        "userMessage" => agent.ItemKind.Prompt,
+        "agentMessage" => .Message,
         "reasoning" => .Reasoning,
         "commandExecution" => .Command,
         "fileChange" => .FileChange,
@@ -380,7 +383,7 @@ priv fn item(n: std.json.DocNode) -> Option<agent.Item> fails { Bad } {
         _ => return .None,
     }
     let content = match kind {
-        .Message => message_text(n)?,
+        .Prompt | .Message => message_text(n)?,
         .Reasoning => {
             let summary = reasoning_text(n, "summary")?
             if summary.is_empty() { reasoning_text(n, "content")? } else { summary }

@@ -8,7 +8,7 @@ Pure stdin/stdout adapter for Codex app-server's JSON-RPC v2 API, checked agains
 2. Call `start_thread(cwd)` or `resume_thread(thread_id, cwd)` and write `Request.bytes` to stdin.
 3. Pass stdout bytes to `feed`. Write `Output.bytes` to stdin and handle `Output.events` in order.
    The initialize reply produces `initialized` and the thread request. `SessionReady` comes from
-   the thread request's own reply. Resume does not replay stored historical turns.
+   the thread request's own reply. Resume asks Codex to leave the stored turns out.
 4. After readiness, call `start_turn(text)`. Keep its `Request.id`. `TurnStarted.request_id`
    acknowledges precisely that request. Only one start can be pending or active at a time.
 5. Use `steer(turn_id, text)` or `interrupt(turn_id)` for the acknowledged active turn. Interrupt's
@@ -18,7 +18,8 @@ Pure stdin/stdout adapter for Codex app-server's JSON-RPC v2 API, checked agains
    turn with unknown completion. Subsequent writes fail with `Closed`.
 
 `Request.bytes` and `Output.bytes` are complete newline-terminated frames. Feed accepts arbitrary
-chunk boundaries, including inside UTF-8. A record is limited to 1 MiB, excluding the newline.
+chunk boundaries, including inside UTF-8. A record is limited to 64 MiB by default,
+excluding the newline, because one finished item can hold a whole command's output.
 An overlong record produces one error and is discarded through the next newline; parsing then
 continues. Pending requests, approvals and completions arriving before their reply are each
 limited to 128. Unknown notifications and item types are ignored and counted with a saturating
@@ -45,9 +46,9 @@ tool results. Command and file approvals support accept, accept for session, dec
 There is no image/audio input, permission-policy configuration, dynamic tool execution, provider
 login or process management here.
 
-`src/fixtures_tests.blood` holds synthetic sanitized transcripts based on the 0.180.0 schema: normal
-text, approvals, interruption, failure and resume, plus reasoning, file and tool items. All paths and
-identifiers are invented. The tests replay the transcripts, split a Unicode transcript at every
+`src/fixtures_tests.blood` holds one real 0.180.0 exchange with its ids, times and paths replaced, and
+synthetic transcripts based on the schema: normal
+text, approvals, interruption, failure and resume, plus reasoning, file and tool items. The tests replay the transcripts, split a Unicode transcript at every
 byte position, feed single bytes, and exercise malformed, deeply nested, overlong and truncated
 records. A taped property mixes random bytes with truncated transcript prefixes and checks bounds.
-No live model exchange was used to generate these fixtures.
+Approvals, interruption, failure and resume have not been recorded from a live Codex yet.

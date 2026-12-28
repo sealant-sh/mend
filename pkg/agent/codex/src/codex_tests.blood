@@ -1,6 +1,9 @@
 namespace agent.codex
 
-priv fn fresh() -> State { State.new(std.crypto.SipKey.from_bytes([0; 16])) }
+/// Small enough to fill in a test. The product limit only changes the number.
+priv const TEST_LINE: u64 = 1048576
+
+priv fn fresh() -> State { State.new(std.crypto.SipKey.from_bytes([0; 16]), TEST_LINE) }
 
 priv fn feed_text(mut s: State, text: str) -> Output {
     let bytes = std.bytes.of_str(text)
@@ -83,7 +86,7 @@ test "resume transcript opens the requested thread without replaying historical 
     assert s.resume_thread("thread-1", "/workspace")?.id == 1
     let out = replay(mut s, resume_fixture())
     assert out.events == [agent.Event.SessionReady { thread_id: "thread-1" }]
-    assert (out.bytes.to_str() ?? "") == "{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"thread/resume\",\"params\":{\"threadId\":\"thread-1\",\"cwd\":\"/workspace\"}}\n"
+    assert (out.bytes.to_str() ?? "") == "{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"thread/resume\",\"params\":{\"threadId\":\"thread-1\",\"cwd\":\"/workspace\",\"excludeTurns\":true}}\n"
     assert s.start_turn("next")?.id == 3
 }
 
@@ -206,7 +209,7 @@ test "arbitrary and truncated bytes never trap and keep the line buffer bounded"
         let _ = s.feed(valid.view_of()[0..cut])
         for byte in data { let _ = s.feed([byte]) }
         let _ = s.feed([10])
-        assert s.buffered_bytes() <= MAX_LINE
+        assert s.buffered_bytes() <= TEST_LINE
         assert s.pending_requests() <= MAX_PENDING
     }
     let _ = s.finish()
@@ -215,7 +218,7 @@ test "arbitrary and truncated bytes never trap and keep the line buffer bounded"
 
 test "overlong lines discard through newline and the next valid line still parses" {
     let s = fresh()
-    let line = std.bytes.Bytes.zeroed(MAX_LINE + 1)
+    let line = std.bytes.Bytes.zeroed(TEST_LINE + 1)
     assert_protocol(s.feed(line.view_of()))
     assert s.buffered_bytes() == 0
     assert feed_text(mut s, "ignored remainder").events.is_empty()
@@ -271,9 +274,9 @@ test "a line exactly at the limit is accepted" {
     let s = fresh()
     let line = std.bytes.Bytes.new()
     line.push_str("{\"method\":\"future/method\"}")
-    line.resize(MAX_LINE, ' ')
+    line.resize(TEST_LINE, ' ')
     assert s.feed(line.view_of()).events.is_empty()
-    assert s.buffered_bytes() == MAX_LINE
+    assert s.buffered_bytes() == TEST_LINE
     assert s.feed([10]).events.is_empty()
     assert s.ignored_notifications() == 1
 }
@@ -319,4 +322,35 @@ test "EOF during an acknowledged turn reports uncertainty and disables all write
     assert (try s.interrupt("turn-1")).err() == .Some(Error.Closed)
     assert (try s.steer("turn-1", "more")).err() == .Some(Error.Closed)
     assert (try s.start_thread("/workspace")).err() == .Some(Error.Closed)
+}
+
+test "a recorded Codex exchange yields the prompt, the streamed reply and a completion" {
+    let s = fresh()
+    let _ = s.start_thread("/workspace")?
+    let lines = recorded_fixture().trim().lines()
+    let start_id: u64 = 0
+    let streamed: str = ""
+    let prompts: u64 = 0
+    let replies: Vec<str> = []
+    let ended: Vec<agent.Event> = []
+    for line in lines {
+        let out = replay(mut s, line)
+        for event in out.events {
+            match event {
+                .SessionReady { thread_id } => {
+                    assert thread_id == "id-1"
+                    start_id = s.start_turn("Reply with exactly: hello from codex")?.id
+                },
+                .ItemTextDelta { text, .. } => streamed.push(text),
+                .ItemFinished { item, .. } => if item.kind == agent.ItemKind.Prompt { prompts += 1 } else { replies.push(item.text.clone()) },
+                .TurnEnded { .. } => ended.push(event.clone()),
+                .ProtocolError { .. } => assert false,
+                _ => (),
+            }
+        }
+    }
+    assert streamed == "hello from codex"
+    assert prompts == 1
+    assert replies == ["hello from codex"]
+    assert ended == [agent.Event.TurnEnded { request_id: start_id, turn_id: "id-2", outcome: .Completed }]
 }
