@@ -1,0 +1,75 @@
+namespace agent.codex
+
+@derive(Eq, Hash)
+priv struct World {
+    phase: Dispatch
+    sent: bool = false
+    replied: bool = false
+    ended: bool = false
+}
+
+@derive(Copy)
+priv struct DispatchModel { provisional_bind: bool = false }
+@derive(Copy, Eq, Hash)
+priv enum Action { Send, OwnReply, OtherReply, OwnNotification, OtherNotification, OwnEnd, OtherEnd, Reject }
+
+impl verify.Named<Action> for DispatchModel {
+    fn action_name(_m: DispatchModel, a: Action) -> str {
+        match a {
+            .Send => "send", .OwnReply => "own reply", .OtherReply => "other reply",
+            .OwnNotification => "own start notification", .OtherNotification => "other start notification",
+            .OwnEnd => "own completion", .OtherEnd => "other completion", .Reject => "reject",
+        }
+    }
+}
+
+impl verify.Model<World, Action> for DispatchModel {
+    fn init(_m: DispatchModel, mut out: Vec<World>) { out.push(World { phase: .Idle }) }
+    fn actions(_m: DispatchModel, _s: World, mut out: Vec<Action>) {
+        for a in [Action.Send, .OwnReply, .OtherReply, .OwnNotification, .OtherNotification, .OwnEnd, .OtherEnd, .Reject] { out.push(a) }
+    }
+    fn step(m: DispatchModel, s: World, a: Action) -> Option<World> {
+        let n = s.clone()
+        let next: Option<Dispatch> = match a {
+            .Send => {
+                if s.sent { return .None }
+                n.sent = true
+                dispatch(s.phase, .Send { request_id: 7 })
+            },
+            .OwnReply => {
+                n.replied = true
+                dispatch(s.phase, .Reply { request_id: 7, turn_id: "own" })
+            },
+            .OtherReply => dispatch(s.phase, .Reply { request_id: 99, turn_id: "other" }),
+            .OwnNotification => .None,
+            .OtherNotification => if m.provisional_bind {
+                // The old bug: a notification provisionally acknowledges a pending send.
+                dispatch(s.phase, .Reply { request_id: 7, turn_id: "other" })
+            } else { .None },
+            .OwnEnd => dispatch(s.phase, .End { turn_id: "own" }),
+            .OtherEnd => dispatch(s.phase, .End { turn_id: "other" }),
+            .Reject => dispatch(s.phase, .Reject { request_id: 7 }),
+        }
+        let .Some(next) = next else { return .None }
+        if next == Dispatch.Idle && s.phase is .Running { .. } { n.ended = true }
+        n.phase = next
+        .Some(n)
+    }
+    fn check(_m: DispatchModel, s: World, mut broken: Vec<verify.FailureId>) {
+        if s.phase is .Running { request_id, turn_id } && (!s.replied || request_id != 7 || turn_id != "own") {
+            broken.push(verify.FailureId.invariant("correlation", .Custom("notification or unrelated reply acknowledged a send")))
+        }
+        if s.ended && !s.replied {
+            broken.push(verify.FailureId.invariant("correlation", .Custom("completed without its own reply")))
+        }
+    }
+}
+
+test "exhaustive dispatch model binds only its own reply and ends only its own turn" {
+    let _ = verify.spec<DispatchModel, World, Action>(DispatchModel {}).explore(.{ name: "codex dispatch" })
+}
+
+test "dispatch model catches the provisional notification binding bug" {
+    let mutant = verify.spec<DispatchModel, World, Action>(DispatchModel { provisional_bind: true })
+    mutant.try_explore(.{ name: "provisional binding" }).verdict.assert_violated()
+}

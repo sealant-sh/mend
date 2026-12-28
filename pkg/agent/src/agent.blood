@@ -1,0 +1,37 @@
+namespace agent
+
+@derive(Eq, Show)
+pub enum RequestId { Number { value: i64 }, Text { value: str } }
+
+/// `Prompt` is the person's own text, echoed back by the agent.
+@derive(Copy, Eq, Show)
+pub enum ItemKind { Prompt, Message, Reasoning, Command, FileChange, ToolCall }
+
+@derive(Eq, Show)
+pub struct Item {
+    pub id: str
+    pub kind: ItemKind
+    pub text: str
+    /// Original JSON item, preserving command, patch and tool details without interpreting them.
+    pub data: str
+}
+
+@derive(Eq, Show)
+pub enum Outcome { Completed, Interrupted, Failed { reason: str } }
+
+@derive(Copy, Eq, Show)
+pub enum Decision { Accept, AcceptForSession, Decline, Cancel }
+
+@derive(Eq, Show)
+pub enum Event {
+    SessionReady { thread_id: str }
+    /// Acknowledgement of this exact outgoing request, never inferred from a notification.
+    TurnStarted { request_id: u64, turn_id: str }
+    ItemStarted { turn_id: str, item: Item }
+    ItemTextDelta { turn_id: str, item_id: str, text: str }
+    ItemFinished { turn_id: str, item: Item }
+    ApprovalRequested { id: RequestId, turn_id: str, item_id: str, kind: ItemKind, reason: str, data: str }
+    TurnEnded { request_id: u64, turn_id: str, outcome: Outcome }
+    /// A request id, when present, names the outgoing operation that failed.
+    ProtocolError { request_id: Option<u64>, reason: str }
+}
