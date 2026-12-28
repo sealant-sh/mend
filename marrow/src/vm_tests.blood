@@ -13,3 +13,96 @@ test "an image larger than guest memory is refused before KVM is opened" {
         assert (try run_flat(hello(), 0x1000)).is_err()
     }
 }
+
+/// A PVH kernel whose 32-bit entry at 16 MiB runs `code`.
+priv fn pvh_kernel(code: [u8]) -> Vec<u8> {
+    let body: Vec<u8> = []
+    for b in code { body.push(b) }
+    let code_len = body.len()
+    let note = pvh_note(0x100_0000)
+    let note_len = note.len()
+    for b in note { body.push(b) }
+    test_elf(62, [
+        TestPhdr { kind: 1, offset: 0x100, paddr: 0x100_0000, filesz: code_len, memsz: 0x1000 },
+        TestPhdr { kind: 4, offset: 0x100 + code_len, paddr: 0, filesz: note_len, memsz: note_len },
+    ], body)
+}
+
+/// 32-bit code: `mov dx, port; mov al, value; out dx, al`.
+priv fn out_byte(mut code: Vec<u8>, port: u16, value: u8) {
+    for b in [0x66u8, 0xba, (port & 0xff).to_u8(), (port >> 8).to_u8(), 0xb0, value, 0xee] { code.push(b) }
+}
+
+/// Boots `kernel` in 32 MiB, bounded by `timeout_ms`, collecting what it prints.
+priv fn boot_capture(kernel: [u8], timeout_ms: u64) -> (Exit, str) needs { Sys, std.Unsafe } fails { Error, std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    let config = BootConfig { memory: 32 << 20, cmdline: "", timeout_ms }
+    let exit = boot<NotFound>(kernel, config) { bytes => out.push_bytes(bytes) }?
+    (exit, out.to_str()?)
+}
+
+@tag("kvm")
+test "a PVH guest prints through COM1 and resets through the keyboard controller" {
+    let code: Vec<u8> = []
+    for c in std.bytes.of_str("pvh\n") { out_byte(mut code, COM1, c) }
+    out_byte(mut code, I8042_COMMAND, I8042_RESET)
+    // jmp $, never reached.
+    code.push(0xeb)
+    code.push(0xfe)
+    provide { Sys, std.Unsafe } {
+        let (exit, out) = boot_capture(pvh_kernel(code), 5000)?
+        assert exit == .Reset { cause: .Keyboard }
+        assert out == "pvh\n"
+    }
+}
+
+@tag("kvm")
+test "a triple fault ends the run as a reset" {
+    // ud2 with an empty IDT: #UD, then #DF, then shutdown.
+    provide { Sys, std.Unsafe } {
+        let (exit, _) = boot_capture(pvh_kernel([0x0f, 0x0b]), 5000)?
+        assert exit == .Reset { cause: .TripleFault }
+    }
+}
+
+@tag("kvm")
+test "a guest that spins is stopped at the timeout" {
+    provide { Sys, std.Unsafe } {
+        let (exit, _) = boot_capture(pvh_kernel([0xeb, 0xfe]), 200)?
+        assert exit == .TimedOut
+        // The thread's signal mask is back, so a second bounded run works the same way.
+        let (again, _) = boot_capture(pvh_kernel([0xeb, 0xfe]), 100)?
+        assert again == .TimedOut
+    }
+}
+
+test "a kernel that does not fit guest memory is refused before KVM is opened" {
+    provide { Sys, std.Unsafe } {
+        let config = BootConfig { memory: 8 << 20, cmdline: "" }
+        let r = try boot<NotFound>(pvh_kernel([0xeb, 0xfe]), config) { _ => {} }
+        assert r.is_err()
+    }
+}
+
+/// Boots the vmlinux that `MARROW_KERNEL` names, such as Linux 6.12 built with CONFIG_PVH and no
+/// root device: it should print its banner, find ttyS0, panic on the missing root and, with
+/// `panic=-1`, reset.
+@tag("kvm")
+test "Linux boots to its serial console and its reset ends the run" {
+    provide { Sys, std.Unsafe, std.sys.Host } {
+        let .Some(path) = std.sys.Env.var("MARROW_KERNEL") else {
+            std.test.skip("MARROW_KERNEL is unset; set it to a vmlinux path to boot Linux")
+            return
+        }
+        let kernel = std.sys.Fs.read(path)?
+        let out = std.bytes.Bytes.new()
+        let config = BootConfig { memory: 256 << 20, cmdline: "console=ttyS0 earlyprintk=serial panic=-1", timeout_ms: 30_000 }
+        let exit = boot<NotFound>(kernel, config) { bytes => out.push_bytes(bytes) }?
+        let text = out.to_str()?
+        assert text.starts_with("Linux version ")
+        assert text.contains("serial8250: ttyS0 at I/O 0x3f8 (irq = 4, base_baud = 115200) is a 16550A")
+        assert text.contains("Kernel panic - not syncing: VFS: Unable to mount root fs")
+        assert exit == .Reset { cause: .Keyboard }
+    }
+}
+

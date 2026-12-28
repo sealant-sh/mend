@@ -1,0 +1,227 @@
+namespace marrow
+
+// Guest physical layout below 1 MiB, where Marrow puts what PVH entry reads.
+pub const GDT_ADDR: u64 = 0x500
+pub const START_INFO_ADDR: u64 = 0x6000
+pub const MEMMAP_ADDR: u64 = 0x6040
+pub const CMDLINE_ADDR: u64 = 0x2_0000
+/// Linux's `COMMAND_LINE_SIZE` on x86, counting the closing NUL.
+pub const CMDLINE_MAX: u64 = 2048
+/// Low RAM ends where the EBDA would start on a PC.
+pub const EBDA_START: u64 = 0x9_fc00
+pub const HIGH_RAM_START: u64 = 0x10_0000
+/// Guest RAM stays below 3 GiB: the 32-bit space above it is left for device MMIO (the IOAPIC and
+/// LAPIC sit there now; virtio-mmio devices go there next).
+pub const MEMORY_MAX: u64 = 0xC000_0000
+/// The guest's PCI hole, where an MMIO device bus will live. Nothing is mapped there yet.
+pub const MMIO_START: u64 = 0xC000_0000
+
+// Where KVM's own pages go on Intel: the real-mode TSS (three pages) and the identity map page.
+// Both sit just below the BIOS ROM area at the top of 4 GiB.
+pub const TSS_ADDR: u64 = 0xfffb_d000
+pub const IDENTITY_MAP_ADDR: u64 = 0xfffb_c000
+
+const HVM_START_MAGIC: u32 = 0x336e_c578
+const E820_RAM: u32 = 1
+const E820_RESERVED: u32 = 2
+
+/// `struct kvm_sregs` is 312 bytes; these are its fields' offsets.
+pub const SREGS_LEN: u64 = 312
+const SREGS_CS: u64 = 0
+const SREGS_DS: u64 = 24
+const SREGS_ES: u64 = 48
+const SREGS_FS: u64 = 72
+const SREGS_GS: u64 = 96
+const SREGS_SS: u64 = 120
+const SREGS_TR: u64 = 144
+const SREGS_LDT: u64 = 168
+const SREGS_GDT: u64 = 192
+const SREGS_IDT: u64 = 208
+const SREGS_CR0: u64 = 224
+const SREGS_CR3: u64 = 240
+const SREGS_CR4: u64 = 248
+const SREGS_EFER: u64 = 264
+const CR0_PE: u64 = 1
+
+/// `struct kvm_lapic_state` is the 1 KiB register page.
+pub const LAPIC_LEN: u64 = 1024
+const LAPIC_LVT0: u64 = 0x350
+const LAPIC_LVT1: u64 = 0x360
+const APIC_MODE_NMI: u32 = 4
+const APIC_MODE_EXTINT: u32 = 7
+
+/// `struct kvm_cpuid_entry2` is 40 bytes, after the 8-byte `struct kvm_cpuid2` header.
+pub const CPUID_ENTRY_LEN: u64 = 40
+pub const CPUID_HEADER_LEN: u64 = 8
+
+/// Bytes Marrow writes into guest memory before the first instruction.
+@derive(Show)
+pub struct Blob {
+    pub addr: u64
+    pub bytes: Vec<u8>
+}
+
+@derive(Copy, Show, Eq)
+pub enum BootError {
+    MemoryTooSmall { memory: u64, min: u64 }
+    MemoryTooLarge { memory: u64, max: u64 }
+    CmdlineTooLong { len: u64, max: u64 }
+    CmdlineHasNul
+}
+
+/// A segment as both the GDT and `struct kvm_segment` describe it. `limit` is the descriptor's
+/// raw 20-bit field, in pages when `granular`.
+@derive(Copy, Show, Eq)
+pub struct Seg {
+    pub selector: u16
+    pub kind: u8
+    pub system: bool = false
+    pub limit: u32 = 0xf_ffff
+    pub granular: bool = true
+    pub big: bool = true
+}
+
+pub const CODE32: Seg = Seg { selector: 0x08, kind: 0xb, system: false }
+pub const DATA32: Seg = Seg { selector: 0x10, kind: 0x3, system: false }
+/// A busy 32-bit TSS: PVH entry requires TR to hold one.
+pub const TSS32: Seg = Seg { selector: 0x18, kind: 0xb, system: true, limit: 0x67, granular: false, big: false }
+
+/// The 8-byte GDT descriptor for `s`, with base 0.
+pub fn gdt_entry(s: Seg) -> u64 {
+    let limit = s.limit.to_u64()
+    let access = s.kind.to_u64() | (if s.system { 0 } else { 0x10 }) | 0x80
+    let flags = (if s.big { 0x4 } else { 0 }) | (if s.granular { 0x8 } else { 0 })
+    (limit & 0xffff) | (access << 40) | (((limit >> 16) & 0xf) << 48) | (flags << 52)
+}
+
+/// The byte limit KVM wants, which expands a page-granular limit.
+pub fn byte_limit(s: Seg) -> u32 {
+    if s.granular { (s.limit << 12) | 0xfff } else { s.limit }
+}
+
+/// The GDT Marrow writes at `GDT_ADDR`: null, code, data, TSS.
+pub fn gdt() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(0)
+    b.push_u64_le(gdt_entry(CODE32))
+    b.push_u64_le(gdt_entry(DATA32))
+    b.push_u64_le(gdt_entry(TSS32))
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn put_segment(mut sregs: Vec<u8>, at: u64, s: Seg) {
+    std.bytes.store_u64_le(mut sregs.items, at, 0)
+    std.bytes.store_u32_le(mut sregs.items, at + 8, byte_limit(s))
+    std.bytes.store_u16_le(mut sregs.items, at + 12, s.selector)
+    sregs[at + 14] = s.kind
+    sregs[at + 15] = 1
+    sregs[at + 16] = 0
+    sregs[at + 17] = if s.big { 1 } else { 0 }
+    sregs[at + 18] = if s.system { 0 } else { 1 }
+    sregs[at + 19] = 0
+    sregs[at + 20] = if s.granular { 1 } else { 0 }
+    sregs[at + 21] = 0
+    sregs[at + 22] = 0
+}
+
+/// Sets `sregs` (as `KVM_GET_SREGS` gave them) to the state PVH entry wants: 32-bit protected mode,
+/// paging off, flat code and data, a busy TSS, and the GDT at `GDT_ADDR`.
+pub fn pvh_sregs(mut sregs: Vec<u8>) {
+    put_segment(mut sregs, SREGS_CS, CODE32)
+    for at in [SREGS_DS, SREGS_ES, SREGS_FS, SREGS_GS, SREGS_SS] { put_segment(mut sregs, at, DATA32) }
+    put_segment(mut sregs, SREGS_TR, TSS32)
+    // An unusable LDT: selector 0, not present.
+    for i in 0..24 { sregs[SREGS_LDT + i] = 0 }
+    sregs[SREGS_LDT + 14] = 2
+    sregs[SREGS_LDT + 22] = 1
+    std.bytes.store_u64_le(mut sregs.items, SREGS_GDT, GDT_ADDR)
+    std.bytes.store_u16_le(mut sregs.items, SREGS_GDT + 8, 4 * 8 - 1)
+    std.bytes.store_u64_le(mut sregs.items, SREGS_IDT, 0)
+    std.bytes.store_u16_le(mut sregs.items, SREGS_IDT + 8, 0)
+    std.bytes.store_u64_le(mut sregs.items, SREGS_CR0, CR0_PE)
+    std.bytes.store_u64_le(mut sregs.items, SREGS_CR3, 0)
+    std.bytes.store_u64_le(mut sregs.items, SREGS_CR4, 0)
+    std.bytes.store_u64_le(mut sregs.items, SREGS_EFER, 0)
+}
+
+/// Points LINT0 at the 8259 PIC (ExtINT) and LINT1 at NMI, as on a PC.
+pub fn wire_lapic(mut lapic: Vec<u8>) {
+    for (at, mode) in [(LAPIC_LVT0, APIC_MODE_EXTINT), (LAPIC_LVT1, APIC_MODE_NMI)] {
+        let v = std.bytes.load_u32_le(lapic, at)
+        std.bytes.store_u32_le(mut lapic.items, at, (v & 0xffff_f8ff) | (mode << 8))
+    }
+}
+
+/// Adjusts the `count` CPUID entries in a `struct kvm_cpuid2` buffer for one vCPU with APIC ID 0,
+/// and tells the guest it runs under a hypervisor.
+pub fn patch_cpuid(mut cpuid: Vec<u8>, count: u64) {
+    for i in 0..count {
+        let at = CPUID_HEADER_LEN + i * CPUID_ENTRY_LEN
+        if !fits(at, CPUID_ENTRY_LEN, cpuid.len()) { return }
+        let function = std.bytes.load_u32_le(cpuid, at)
+        if function == 1 {
+            let ebx = std.bytes.load_u32_le(cpuid, at + 16)
+            std.bytes.store_u32_le(mut cpuid.items, at + 16, (ebx & 0xffff) | (1 << 16))
+            let ecx = std.bytes.load_u32_le(cpuid, at + 20)
+            std.bytes.store_u32_le(mut cpuid.items, at + 20, ecx | (1 << 31))
+        }
+        // The x2APIC ID each topology leaf reports.
+        if function == 0xb || function == 0x1f { std.bytes.store_u32_le(mut cpuid.items, at + 28, 0) }
+    }
+}
+
+/// Checks the guest's memory size against what the PVH layout needs.
+pub fn check_memory(memory: u64) fails { BootError } {
+    let min = HIGH_RAM_START * 2
+    if memory < min { fail .MemoryTooSmall { memory, min } }
+    if memory > MEMORY_MAX { fail .MemoryTooLarge { memory, max: MEMORY_MAX } }
+}
+
+/// The memory map the guest sees: low RAM, the EBDA and BIOS hole, then RAM from 1 MiB.
+pub fn memory_map(memory: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for (addr, size, kind) in [
+        (0u64, EBDA_START, E820_RAM),
+        (EBDA_START, HIGH_RAM_START - EBDA_START, E820_RESERVED),
+        (HIGH_RAM_START, memory - HIGH_RAM_START, E820_RAM),
+    ] {
+        b.push_u64_le(addr)
+        b.push_u64_le(size)
+        b.push_u32_le(kind)
+        b.push_u32_le(0)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// `struct hvm_start_info`, version 1, pointing at the memory map and the command line.
+pub fn start_info(map_entries: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(HVM_START_MAGIC)
+    b.push_u32_le(1)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_u64_le(0)
+    b.push_u64_le(CMDLINE_ADDR)
+    b.push_u64_le(0)
+    b.push_u64_le(MEMMAP_ADDR)
+    b.push_u32_le(map_entries)
+    b.push_u32_le(0)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Everything Marrow writes below 1 MiB for a PVH boot of `memory` bytes with `cmdline`.
+pub fn boot_blobs(memory: u64, cmdline: str) -> Vec<Blob> fails { BootError } {
+    check_memory(memory)?
+    if cmdline.len() >= CMDLINE_MAX { fail .CmdlineTooLong { len: cmdline.len(), max: CMDLINE_MAX - 1 } }
+    let line = std.bytes.of_str(cmdline)
+    if line.contains(0) { fail .CmdlineHasNul }
+    line.push(0)
+    let map = memory_map(memory)
+    let entries = (map.len() / 24).to_u32()
+    [
+        Blob { addr: GDT_ADDR, bytes: gdt() },
+        Blob { addr: START_INFO_ADDR, bytes: start_info(entries) },
+        Blob { addr: MEMMAP_ADDR, bytes: map },
+        Blob { addr: CMDLINE_ADDR, bytes: line },
+    ]
+}

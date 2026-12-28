@@ -1,0 +1,127 @@
+namespace marrow
+
+/// The first serial port's I/O base and its ISA interrupt.
+pub const COM1: u16 = 0x3f8
+pub const COM1_IRQ: u32 = 4
+
+// Registers by offset from the port base: 0 data (or divisor low), 1 IER (or divisor high),
+// 2 IIR on read and FCR on write, 3 LCR, 4 MCR, 5 LSR, 6 MSR, 7 scratch.
+const IER_RX: u8 = 0x01
+const IER_THRE: u8 = 0x02
+const IIR_NONE: u8 = 0x01
+const IIR_THRE: u8 = 0x02
+const IIR_RX: u8 = 0x04
+const IIR_FIFO: u8 = 0xc0
+const LCR_DLAB: u8 = 0x80
+const MCR_OUT2: u8 = 0x08
+const MCR_LOOP: u8 = 0x10
+const LSR_DR: u8 = 0x01
+const LSR_THRE: u8 = 0x20
+const LSR_TEMT: u8 = 0x40
+/// Carrier, data set ready and clear to send: a cable with someone at the other end.
+const MSR_CONNECTED: u8 = 0xb0
+
+/// A 16550A UART. Transmitted bytes leave at once, so the transmitter is always empty; nothing
+/// arrives from the host yet, but loopback mode receives what the guest sends, as Linux's probe
+/// checks.
+@derive(Show)
+pub struct Uart {
+    ier: u8 = 0
+    lcr: u8 = 0
+    mcr: u8 = 0
+    scr: u8 = 0
+    dll: u8 = 0x0c
+    dlm: u8 = 0
+    fifo: bool = false
+    thre_pending: bool = false
+    rx: Option<u8> = .None
+}
+
+/// What one register write did: a byte for the console, and whether the UART's interrupt line
+/// should be pulsed.
+@derive(Copy, Show, Eq)
+pub struct UartEffect {
+    pub out: Option<u8> = .None
+    pub irq: bool = false
+}
+
+/// The interrupt line reaches the PIC only through OUT2, as on a PC; loopback cuts it.
+priv fn irq_wired(u: Uart) -> bool {
+    (u.mcr & MCR_OUT2) != 0 && (u.mcr & MCR_LOOP) == 0
+}
+
+priv fn pending(u: Uart) -> u8 {
+    if (u.ier & IER_RX) != 0 && u.rx.is_some() { return IIR_RX }
+    if u.thre_pending { return IIR_THRE }
+    IIR_NONE
+}
+
+/// Reads register `offset` (0 to 7). Reading IIR acknowledges a transmitter-empty interrupt and
+/// reading the data register takes the received byte.
+pub fn Uart.read(mut u: Uart, offset: u64) -> u8 {
+    let dlab = (u.lcr & LCR_DLAB) != 0
+    match offset {
+        0 if dlab => u.dll,
+        1 if dlab => u.dlm,
+        0 => {
+            let b = u.rx ?? 0
+            u.rx = .None
+            b
+        },
+        1 => u.ier,
+        2 => {
+            let id = pending(u)
+            if id == IIR_THRE { u.thre_pending = false }
+            id | (if u.fifo { IIR_FIFO } else { 0 })
+        },
+        3 => u.lcr,
+        4 => u.mcr,
+        5 => LSR_THRE | LSR_TEMT | (if u.rx.is_some() { LSR_DR } else { 0 }),
+        6 => {
+            if (u.mcr & MCR_LOOP) == 0 { return MSR_CONNECTED }
+            // In loopback the modem inputs read back the outputs: RTS to CTS, DTR to DSR, OUT1 to
+            // RI and OUT2 to DCD.
+            let m = u.mcr
+            ((m & 0x02) << 3) | ((m & 0x01) << 5) | ((m & 0x04) << 4) | ((m & 0x08) << 4)
+        },
+        7 => u.scr,
+        _ => 0xff,
+    }
+}
+
+/// Writes `value` to register `offset` (0 to 7).
+pub fn Uart.write(mut u: Uart, offset: u64, value: u8) -> UartEffect {
+    let dlab = (u.lcr & LCR_DLAB) != 0
+    match offset {
+        0 if dlab => { u.dll = value; UartEffect {} },
+        1 if dlab => { u.dlm = value; UartEffect {} },
+        0 => {
+            if (u.mcr & MCR_LOOP) != 0 {
+                u.rx = .Some(value)
+                return UartEffect {}
+            }
+            u.thre_pending = (u.ier & IER_THRE) != 0
+            UartEffect { out: .Some(value), irq: u.thre_pending && irq_wired(u) }
+        },
+        1 => {
+            let was = u.ier
+            u.ier = value & 0x0f
+            let thre_on = (u.ier & IER_THRE) != 0
+            if !thre_on { u.thre_pending = false }
+            if thre_on && (was & IER_THRE) == 0 { u.thre_pending = true }
+            UartEffect { irq: pending(u) != IIR_NONE && irq_wired(u) }
+        },
+        2 => {
+            u.fifo = (value & 0x01) != 0
+            if (value & 0x02) != 0 { u.rx = .None }
+            UartEffect {}
+        },
+        3 => { u.lcr = value; UartEffect {} },
+        4 => {
+            u.mcr = value & 0x1f
+            UartEffect { irq: pending(u) != IIR_NONE && irq_wired(u) }
+        },
+        7 => { u.scr = value; UartEffect {} },
+        _ => UartEffect {},
+    }
+}
