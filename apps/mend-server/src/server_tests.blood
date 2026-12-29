@@ -318,6 +318,60 @@ test "a stream that reconnects while events commit gets each one once, in order"
     }
 }
 
+/// Makes the first write of each engine event kind fail, as a full disk or a lost transaction would.
+priv const FAIL_FIRST_WRITES: str = r#"
+CREATE SEQUENCE test_hits_running;
+CREATE SEQUENCE test_hits_text;
+CREATE SEQUENCE test_hits_settled;
+CREATE FUNCTION test_fail_first() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    -- A sequence keeps its count when the transaction rolls back.
+    IF nextval('test_hits_' || substr(NEW.kind, 6)) = 1 THEN
+        RAISE EXCEPTION 'planted failure' USING ERRCODE = '53100';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER test_fail_first BEFORE INSERT ON session_events FOR EACH ROW
+    WHEN (NEW.kind IN ('turn.running', 'turn.text', 'turn.settled')) EXECUTE FUNCTION test_fail_first();
+"#
+
+@tag("db")
+test "a reply survives the database refusing the first write of each kind" {
+    provide { std.sys.Host } {
+        let .Some((url, bin)) = needs_server("a reply survives the database refusing the first write of each kind") else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let failures: Vec<str> = []
+        let key = create_person_key(bin, db_url, "Ada")?
+        let admin = pg.connect(config)?
+        let planted = try admin.simple_query(FAIL_FIRST_WRITES)
+        admin.close()
+        check(mut failures, planted.is_ok(), "the failures were planted")
+        let srv = start_server(bin, db_url, ["--echo-piece-ms", "50"])?
+        let ran = try {
+            let sid = new_session(srv.port, key, mut failures)?
+            let _ = call(srv.port, "POST", "/sessions/$sid/prompts", key, r#"{"text":"one two three four"}"#)?
+            let seen: Vec<Seen> = []
+            let got = read_stream(srv.port, key, sid, .None, mut seen, 15_000, { s => count_kind(s, "turn.settled") >= 1 })?
+            check(mut failures, got, "the turn settled")
+            check(mut failures, runs_from_one(seen.view_of()), "each event once, in order")
+            check(mut failures, count_kind(seen.view_of(), "turn.running") == 1, "acknowledged once")
+            check(mut failures, count_kind(seen.view_of(), "turn.text") == 5, "every piece of the reply was kept: ${count_kind(seen.view_of(), "turn.text")}")
+            check(mut failures, last_is(seen.view_of(), "turn.settled", "\"completed\""), "the turn completed")
+        }
+        let (_, log) = stop_server(move srv)?
+        check(mut failures, ran.is_ok(), "ran without I/O errors")
+        check(mut failures, log.contains("engine tick failed"), "the planted failures reached the engine: $log")
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}
+
 @tag("db")
 test "a second server on the same database refuses to start while the first holds the lease" {
     provide { std.sys.Host } {
