@@ -51,7 +51,7 @@ jobs:
       - run: blood pkg fetch
       - run: blood --frozen check
       - run: blood --frozen lint
-      - run: blood --frozen test --skip-tag db --skip-tag docker --skip-tag vm --skip-tag marrow --skip-tag git --skip-tag capture-bin
+      - run: blood --frozen test --skip-tag db --skip-tag docker --skip-tag vm --skip-tag marrow --skip-tag git --skip-tag capture-bin --skip-tag guest-bin
       - name: Build and run the CLI and the server
         run: |
           mkdir -p out
@@ -262,6 +262,38 @@ jobs:
           id=$(out/mend-capture-static snap pkg "$d/store" | cut -d' ' -f1 | cut -d= -f2)
           out/mend-capture-static restore "$d/store" "$id" "$d/out"
           diff -r pkg "$d/out"
+
+  # The guest saving a workspace and bringing it back, as the built program in user and PID
+  # namespaces of the test's own, as it runs in a container or a microVM: killed at every moment of
+  # a save and of a restore, writers that never stop, a full and a read-only disk, a directory it
+  # cannot read, links swapped in while it reads as root, a tree too deep, a million files. A
+  # skipped test fails it.
+  saves:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BLOOD_CC: clang-18
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Ubuntu 24.04's AppArmor keeps unprivileged users from user namespaces, which each guest
+      # under test is the first process of.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Install Blood
+        run: |
+          ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - name: A workspace saves itself and comes back
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p out
+          blood --frozen build guest.main -o out/mend-guest
+          MEND_GUEST_BIN="$PWD/out/mend-guest" blood --frozen test --tag guest-bin --show-output 2>&1 | tee saves.log
+          if grep -q 'SKIPPED' saves.log; then echo "a save test was skipped, which proves nothing" >&2; exit 1; fi
+          grep -q ' skipped=0 refused=0' saves.log || { echo "a save test was skipped or refused" >&2; exit 1; }
 
   vm:
     runs-on: ubuntu-24.04

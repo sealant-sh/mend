@@ -15,6 +15,8 @@ pub const TREE_OBJECT_MAX: u64 = 64 * MIB
 pub const ENTRIES_MAX: u64 = 1_048_576
 pub const NAME_MAX: u64 = 255
 pub const TARGET_MAX: u64 = 4_095
+/// A file's `link`: the path of another name of it in another chain.
+pub const LINK_MAX: u64 = 16_384
 pub const DEPTH_MAX: u64 = 4_096
 /// Objects named by all of a capture's packs together.
 pub const CAPTURE_OBJECTS_MAX: u64 = 8_388_608

@@ -18,14 +18,16 @@ rules describe `main` and do not apply here.
   Postgres, the server and a node on this machine.
 - `apps/mend-server`: the API, the engine and the event streams, on Postgres.
 - `apps/mend-node`: runs sessions on a machine and keeps their durable logs.
-- `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output.
+- `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output,
+  and saves the workspace into a store on its own disk (`saver.blood`, `saves.blood`, `watch.blood`)
+  and restores a save before anything runs. `docs/blood-capture.md` step 2.
 - `pkg/session`: the turn rules on both sides, with their models. `pkg/store`: SQL and migrations.
 - `pkg/capture`: the capture queue and the server's chain, pure, with their model. `pkg/removal`:
   when a workspace may be removed, the same way. `docs/blood-capture.md` is Phase 3's design.
 - `pkg/capture/format`: the one capture format (chunks, packs, directory objects, manifests),
   pure, with decoders that take hostile bytes, and the `Store` service. `pkg/capture/disk`: reading
-  a directory into it and writing one back, with `openat`-style calls in its own C, and a store on
-  disk. `pkg/czstd`: zstd 1.5.7, vendored C. `apps/mend-capture`: both by hand, to measure.
+  a directory into it and writing one back, with `openat`-style calls in its own C, a store on
+  disk, and which names of a root are each chain's (`select.blood`). `pkg/czstd`: zstd 1.5.7, vendored C. `apps/mend-capture`: both by hand, to measure.
 - `pkg/api`, `pkg/nodeproto`, `pkg/guestproto`, `pkg/wire`: what is said between them.
 - `pkg/runtime`, `pkg/runtime/docker` and `pkg/runtime/vm`: starting workspaces. `pkg/guesthost`:
   talking to a guest.

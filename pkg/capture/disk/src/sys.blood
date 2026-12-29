@@ -29,12 +29,15 @@ pub shareable extern service Sys {
     fn symlink_at(target: [u8], dir: i32, name: [u8]) -> i32 = "cd_symlink_at"
     fn unlink_at(dir: i32, name: [u8], is_dir: i32) -> i32 = "cd_unlink_at"
     fn fsync(fd: i32) -> i32 = "cd_fsync"
+    fn fchown(fd: i32, uid: i64, gid: i64) -> i32 = "cd_fchown"
+    fn lchown_at(dir: i32, name: [u8], uid: i64, gid: i64) -> i32 = "cd_lchown_at"
     fn now_ns() -> i64 = "cd_now_ns"
     fn getpid() -> i32 = "cd_getpid"
     fn peak_rss_kib() -> i64 = "cd_peak_rss_kib"
     fn sleep_ms(ms: i32) -> i32 = "cd_sleep_ms"
     fn open_path(path: [u8], create: i32) -> i32 = "cd_open_path"
     fn mkdir_path(path: [u8]) -> i32 = "cd_mkdir_path"
+    fn open_path_write(path: [u8]) -> i32 = "cd_open_path_write"
     fn rename_path(a: [u8], b: [u8]) -> i32 = "cd_rename_path"
     fn unlink_path(path: [u8]) -> i32 = "cd_unlink_path"
     fn stat_path(path: [u8], mut st: [i64]) -> i32 = "cd_stat_path"
@@ -76,12 +79,20 @@ pub struct Stat {
     pub dev: u64
     pub nlink: u64
     pub blocks: u64
+    pub uid: u32 = 0
+    pub gid: u32 = 0
 }
 
 pub fn Stat.is_file(s: Stat) -> bool { s.mode & S_IFMT == S_IFREG }
 pub fn Stat.is_dir(s: Stat) -> bool { s.mode & S_IFMT == S_IFDIR }
 pub fn Stat.is_link(s: Stat) -> bool { s.mode & S_IFMT == S_IFLNK }
 pub fn Stat.perm(s: Stat) -> u32 { s.mode & 0o7777 }
+
+/// Whether two stats of a directory say it is unchanged: its mode, size and times. Not its
+/// inode: overlayfs over two filesystems numbers a directory afresh each time it reads it in.
+pub fn Stat.same_dir(a: Stat, b: Stat) -> bool {
+    a.size == b.size && a.sec == b.sec && a.nsec == b.nsec && a.csec == b.csec && a.cnsec == b.cnsec && a.mode == b.mode
+}
 
 /// Whether two stats are of the same unchanged file: the change key.
 pub fn Stat.same(a: Stat, b: Stat) -> bool {
@@ -91,7 +102,7 @@ pub fn Stat.same(a: Stat, b: Stat) -> bool {
 priv fn stat_of(st: [i64]) -> Stat {
     Stat {
         mode: st[0].to_u32(), size: st[1].to_u64(), sec: st[2], nsec: st[3].to_u32(), csec: st[4], cnsec: st[5].to_u32(),
-        ino: st[6].to_u64(), dev: st[7].to_u64(), nlink: st[8].to_u64(), blocks: st[9].to_u64(),
+        ino: st[6].to_u64(), dev: st[7].to_u64(), nlink: st[8].to_u64(), blocks: st[9].to_u64(), uid: st[10].to_u32(), gid: st[12].to_u32(),
     }
 }
 
@@ -100,22 +111,30 @@ priv fn stat_of(st: [i64]) -> Stat {
 pub struct Errno { pub code: i64 }
 
 pub fn lstat_at(dir: i32, name: [u8]) -> Stat needs { Sys } fails { Errno } {
-    let st: Vec<i64> = Vec.filled(12, 0i64)
-    let r = Sys.lstat_at(dir, name, mut st.items.slice_mut(0, 12))
+    let st: Vec<i64> = Vec.filled(13, 0i64)
+    let r = Sys.lstat_at(dir, name, mut st.items.slice_mut(0, 13))
     if r < 0 { fail Errno { code: -r.to_i64() } }
     stat_of(st.view_of())
 }
 
 pub fn fstat(fd: i32) -> Stat needs { Sys } fails { Errno } {
-    let st: Vec<i64> = Vec.filled(12, 0i64)
-    let r = Sys.fstat(fd, mut st.items.slice_mut(0, 12))
+    let st: Vec<i64> = Vec.filled(13, 0i64)
+    let r = Sys.fstat(fd, mut st.items.slice_mut(0, 13))
+    if r < 0 { fail Errno { code: -r.to_i64() } }
+    stat_of(st.view_of())
+}
+
+/// `lstat` of a path given as bytes, which may be any.
+pub fn stat_bytes(path: [u8]) -> Stat needs { Sys } fails { Errno } {
+    let st: Vec<i64> = Vec.filled(13, 0i64)
+    let r = Sys.stat_path(path, mut st.items.slice_mut(0, 13))
     if r < 0 { fail Errno { code: -r.to_i64() } }
     stat_of(st.view_of())
 }
 
 pub fn stat_path(path: str) -> Stat needs { Sys } fails { Errno } {
-    let st: Vec<i64> = Vec.filled(12, 0i64)
-    let r = Sys.stat_path(std.bytes.of_str(path).view_of(), mut st.items.slice_mut(0, 12))
+    let st: Vec<i64> = Vec.filled(13, 0i64)
+    let r = Sys.stat_path(std.bytes.of_str(path).view_of(), mut st.items.slice_mut(0, 13))
     if r < 0 { fail Errno { code: -r.to_i64() } }
     stat_of(st.view_of())
 }

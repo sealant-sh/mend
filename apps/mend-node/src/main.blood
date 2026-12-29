@@ -10,6 +10,10 @@ usage: mend-node [--runtime docker|vm] COMMAND ...
        mend-node ls
        mend-node exec NAME [--user USER] -- COMMAND...
        mend-node stop NAME
+       mend-node save NAME [--final]
+       mend-node saves NAME
+       mend-node thaw NAME
+       mend-node run --image IMAGE --from OTHER [--name NAME] [--user USER] -- COMMAND...
        mend-node rm NAME
        mend-node --version
 
@@ -148,12 +152,13 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { runtime.Ru
     {
         match command {
             "run" => {
-                let p = parse(rest, ["--image", "--repo", "--name", "--user", "--access", "--allow"], [])
+                let p = parse(rest, ["--image", "--repo", "--name", "--user", "--access", "--allow", "--from"], [])
                 let image = flag(p, "--image", "")
-                let repo = flag(p, "--repo", "")
+                let from = flag(p, "--from", "")
+                let repo = flag(p, "--repo", if from.is_empty() { "" } else { "saves of $from" })
                 if p.bad.is_some() || image.is_empty() || repo.is_empty() || p.words.is_empty() { return usage() }
                 let id = flag(p, "--name", "")
-                let w = Want { id: if id.is_empty() { new_id()? } else { id }, image, repo, user: flag(p, "--user", "agent"), access: access_flags(p)? }
+                let w = Want { id: if id.is_empty() { new_id()? } else { id }, image, repo, user: flag(p, "--user", "agent"), access: access_flags(p)?, from }
                 if !runtime.valid_id(w.id) { fail broke("${w.id} is not a workspace name: use a-z, 0-9 and -") }
                 std.sys.Stdio.eprintln("mend-node: workspace ${w.id}")
                 cmd_run(ctx, w, p.words)?
@@ -176,6 +181,13 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { runtime.Ru
             "ls" => if rest.is_empty() { cmd_ls(ctx)? } else { usage() },
             "rm" => if rest.len() == 1 { cmd_rm(ctx, rest[0])? } else { usage() },
             "stop" => if rest.len() == 1 { cmd_stop(ctx, rest[0])? } else { usage() },
+            "save" => {
+                let p = parse(rest, [], ["--final"])
+                if p.bad.is_some() || p.words.len() != 1 { return usage() }
+                cmd_save(ctx, p.words[0], p.switches.contains("--final"))?
+            },
+            "saves" => if rest.len() == 1 { cmd_saves(ctx, rest[0])? } else { usage() },
+            "thaw" => if rest.len() == 1 { cmd_thaw(ctx, rest[0])? } else { usage() },
             "exec" => {
                 let p = parse(rest, ["--user"], [])
                 if p.bad.is_some() || p.words.len() < 2 { return usage() }

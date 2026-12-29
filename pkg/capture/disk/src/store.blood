@@ -29,8 +29,8 @@ priv fn io(code: i64) -> capture.format.StoreError {
 pub layer DiskStore(root: str): capture.format.Store needs { Sys } {
     fn put(space: capture.format.Space, key: capture.format.Key, bytes: [u8]) fails { capture.format.StoreError } {
         let path = object_path(root, space, key)
-        let st: Vec<i64> = Vec.filled(12, 0i64)
-        if Sys.stat_path(bytes_of(path).view_of(), mut st.items.slice_mut(0, 12)) == 0 { return }
+        let st: Vec<i64> = Vec.filled(13, 0i64)
+        if Sys.stat_path(bytes_of(path).view_of(), mut st.items.slice_mut(0, 13)) == 0 { return }
         let pid = Sys.getpid()
         let fd: i32 = -1
         let tmp = ""
@@ -56,8 +56,8 @@ pub layer DiskStore(root: str): capture.format.Store needs { Sys } {
     }
 
     fn size(space: capture.format.Space, key: capture.format.Key) -> u64 fails { capture.format.StoreError } {
-        let st: Vec<i64> = Vec.filled(12, 0i64)
-        let r = Sys.stat_path(bytes_of(object_path(root, space, key)).view_of(), mut st.items.slice_mut(0, 12))
+        let st: Vec<i64> = Vec.filled(13, 0i64)
+        let r = Sys.stat_path(bytes_of(object_path(root, space, key)).view_of(), mut st.items.slice_mut(0, 13))
         if r < 0 { fail io(-r.to_i64()) }
         if st[0].to_u32() & S_IFMT != S_IFREG { fail .Io { errno: EINVAL } }
         st[1].to_u64()

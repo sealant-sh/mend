@@ -100,9 +100,15 @@ priv struct Pending {
 pub struct PackBuilder {
     priv objects: Map<Key, Pending> = Map.new()
     priv frames: u64 = 0
+    /// The size past which it takes no more, PACK_MAX at most: a smaller one keeps less in
+    /// memory while it fills.
+    priv target: u64 = PACK_MAX
 }
 
 pub fn PackBuilder.new() -> PackBuilder { PackBuilder {} }
+
+/// A builder that takes no more once it is `target` bytes, or PACK_MAX.
+pub fn PackBuilder.with_target(target: u64) -> PackBuilder { PackBuilder { target: std.num.min(target, PACK_MAX) } }
 
 pub fn PackBuilder.count(b: PackBuilder) -> u64 { b.objects.len() }
 
@@ -113,7 +119,8 @@ pub fn PackBuilder.holds(b: PackBuilder, key: Key) -> bool { b.objects.contains(
 pub fn PackBuilder.fits(b: PackBuilder, len: u64) -> bool {
     let n = b.objects.len() + 1
     if n > PACK_OBJECTS_MAX { return false }
-    b.frames + len + n * SLOT_BYTES_MAX + INDEX_HEAD_MAX + TRAILER <= PACK_MAX
+    let total = b.frames + len + n * SLOT_BYTES_MAX + INDEX_HEAD_MAX + TRAILER
+    total <= PACK_MAX && (total <= b.target || b.objects.len() == 0)
 }
 
 /// Adds an object already compressed. The caller has checked `fits`.

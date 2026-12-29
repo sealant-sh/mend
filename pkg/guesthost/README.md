@@ -17,3 +17,7 @@ The host side of the guest protocol, over any byte stream. `caps: []`.
 
 A `Gap` means output was lost. For a process whose output is a conversation, such as Codex's JSON
 lines, that conversation cannot be read on, and `mend-node` reports it as broken.
+
+`saves.blood` is the host's side of a workspace's saves: `keep`, `save` (a final one stops every
+process until `thaw`), `saves`, `restore`, and `copy_save`, which moves a save's manifests and packs
+from one guest's store to another's a part at a time.

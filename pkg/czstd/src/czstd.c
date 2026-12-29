@@ -6,12 +6,15 @@
  * One frame per object: its content size declared, no dictionary, no checksum (the object's key
  * is its SHA-256). A frame from anyone else is checked to be exactly that before it is
  * decompressed, and is decompressed only into a buffer of exactly the size it declares, so it
- * cannot take more memory than that. Each thread keeps one compression and one decompression
- * context. Returns are a count, or a negative code from the list below.
+ * cannot take more memory than that. Compression contexts are kept in one list for every thread,
+ * so there are only ever as many as compressed at once (each is a few MB at level 3, and a pool of
+ * 32 threads each keeping its own held 200 MB); each thread keeps one decompression context.
+ * Returns are a count, or a negative code from the list below.
  */
 #define ZSTD_STATIC_LINKING_ONLY
 #include <stddef.h>
 #include <stdint.h>
+#include <pthread.h>
 
 #include "zstd.h"
 
@@ -24,8 +27,29 @@
 #define ZS_SIZE -7        /* decompressed to another size than declared */
 #define ZS_NOMEM -8
 
-static _Thread_local ZSTD_CCtx *cctx = NULL;
+#define SPARE_MAX 16
+static pthread_mutex_t spare_lock = PTHREAD_MUTEX_INITIALIZER;
+static ZSTD_CCtx *spare[SPARE_MAX];
+static int spares = 0;
 static _Thread_local ZSTD_DCtx *dctx = NULL;
+
+static ZSTD_CCtx *take_cctx(void) {
+    ZSTD_CCtx *c = NULL;
+    pthread_mutex_lock(&spare_lock);
+    if (spares > 0) c = spare[--spares];
+    pthread_mutex_unlock(&spare_lock);
+    return c != NULL ? c : ZSTD_createCCtx();
+}
+
+static void give_cctx(ZSTD_CCtx *c) {
+    pthread_mutex_lock(&spare_lock);
+    if (spares < SPARE_MAX) {
+        spare[spares++] = c;
+        c = NULL;
+    }
+    pthread_mutex_unlock(&spare_lock);
+    if (c != NULL) ZSTD_freeCCtx(c);
+}
 
 int64_t zs_bound(uint64_t n) {
     size_t b = ZSTD_compressBound((size_t)n);
@@ -34,18 +58,19 @@ int64_t zs_bound(uint64_t n) {
 }
 
 int64_t zs_compress(const uint8_t *src, size_t n, uint8_t *dst, size_t cap, int32_t level) {
-    if (cctx == NULL) {
-        cctx = ZSTD_createCCtx();
-        if (cctx == NULL) return ZS_NOMEM;
-    }
+    ZSTD_CCtx *cctx = take_cctx();
+    if (cctx == NULL) return ZS_NOMEM;
+    int64_t out = ZS_FAILED;
     ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters);
-    if (ZSTD_isError(ZSTD_CCtx_setParameter(cctx, ZSTD_c_compressionLevel, level))) return ZS_FAILED;
-    if (ZSTD_isError(ZSTD_CCtx_setParameter(cctx, ZSTD_c_contentSizeFlag, 1))) return ZS_FAILED;
-    if (ZSTD_isError(ZSTD_CCtx_setParameter(cctx, ZSTD_c_checksumFlag, 0))) return ZS_FAILED;
-    if (ZSTD_isError(ZSTD_CCtx_setParameter(cctx, ZSTD_c_dictIDFlag, 0))) return ZS_FAILED;
-    size_t r = ZSTD_compress2(cctx, dst, cap, src, n);
-    if (ZSTD_isError(r)) return ZS_FAILED;
-    return (int64_t)r;
+    if (!ZSTD_isError(ZSTD_CCtx_setParameter(cctx, ZSTD_c_compressionLevel, level)) &&
+        !ZSTD_isError(ZSTD_CCtx_setParameter(cctx, ZSTD_c_contentSizeFlag, 1)) &&
+        !ZSTD_isError(ZSTD_CCtx_setParameter(cctx, ZSTD_c_checksumFlag, 0)) &&
+        !ZSTD_isError(ZSTD_CCtx_setParameter(cctx, ZSTD_c_dictIDFlag, 0))) {
+        size_t r = ZSTD_compress2(cctx, dst, cap, src, n);
+        if (!ZSTD_isError(r)) out = (int64_t)r;
+    }
+    give_cctx(cctx);
+    return out;
 }
 
 /* The size a frame declares, after checking it is exactly one plain frame of exactly n bytes. */

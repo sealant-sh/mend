@@ -26,8 +26,19 @@ priv fn every_request() -> Vec<Request> {
         .Remove { name: "a" },
         .Shutdown { grace_ms: 0 },
         .WriteFile { path: "/home/agent/.codex/auth.json", data: [123, 125], mode: 384, user: .Name { name: "agent" }, append: false },
+        .Keep { keep: sample_keep() },
+        .Save { final_save: true },
+        .Thaw,
+        .Saves,
+        .Restore { heads: [sample_head()], keep: sample_keep() },
+        .ReadObject { space: .Packs, key: [7u8; 32].to_vec(), at: 3, len: 4096 },
+        .PutObject { space: .Manifests, key: [8u8; 32].to_vec(), at: 0, data: [1, 2], last: true },
     ]
 }
+
+priv fn sample_keep() -> Keep { Keep { repo: "/workspace/repo", home: "/home/agent", user: "agent" } }
+
+priv fn sample_head() -> Head { Head { chain: "bulk-linux-x86_64-gnu", id: [9u8; 32].to_vec(), n: 12 } }
 
 priv fn every_event() -> Vec<Event> {
     let info = Info { name: "a", pid: 7, pty: false, state: .Exited { exit: .Signal { signal: 9, core: false } }, first: 3, next: 9 }
@@ -42,6 +53,12 @@ priv fn every_event() -> Vec<Event> {
         .Output { name: "a", seq: 0, stream: .Stderr, data: [27, 91, 109] },
         .Gap { name: "a", from: 0, to: 2 },
         .Exited { name: "a", seq: 9, exit: .Code { code: 0 } },
+        .Reply { id: 8, reply: .Saved { heads: [sample_head()] } },
+        .Reply { id: 9, reply: .Saves { chains: [Chain { chain: "repo", id: [1u8; 32].to_vec(), n: 3, saved_at: 10, pending: true, watched: false, error: "x", unreadable: 1, saves: 2 }], frozen: true, restoring: false, keep: .Some(sample_keep()) } },
+        .Reply { id: 10, reply: .Object { data: [0, 1], size: 2 } },
+        .Reply { id: 11, reply: .Restored { heads: [] } },
+        .Reply { id: 12, reply: .Failed { error: .NotSaved { why: .Changing, detail: "d", paths: [[0xffu8, 0x2f].to_vec()], count: 4 } } },
+        .Reply { id: 13, reply: .Failed { error: .NotRestored { detail: "x" } } },
     ]
 }
 
@@ -66,15 +83,15 @@ test "every event survives encoding" {
 // so a toolchain upgrade that changes it fails here instead of between a new host and an old guest.
 test "the encoding of a call is pinned" {
     let got = encode_call(Call { id: 300, request: .Attach { name: "ab", from: 5 } })
-    let want: Vec<u8> = [0x4d, 0x47, 1, 0xac, 0x02, 8, 2, 0x61, 0x62, 5]
+    let want: Vec<u8> = [0x4d, 0x47, 2, 0xac, 0x02, 8, 2, 0x61, 0x62, 5]
     assert got == want
 }
 
 test "another version is named, not misread" {
     let bytes = encode_call(Call { id: 1, request: .Health })
-    let _ = bytes.replace(2, 2) ?? 0
+    let _ = bytes.replace(2, 1) ?? 0
     let got = try decode_call(bytes.view_of())
-    assert got is .Err(Bad { version: .Some(2), .. })
+    assert got is .Err(Bad { version: .Some(1), .. })
 }
 
 test "truncated and padded messages are refused" {
@@ -140,4 +157,27 @@ test "a file write names what is wrong with it" {
     let big: Vec<u8> = Vec.filled(MAX_FILE + 1, 0)
     assert write_file_problem("/a", big, 384, user) == .Some("data")
     assert write_file_problem("/a", [1], 384, .Name { name: "a:b" }) == .Some("user")
+}
+
+test "a keep names two roots apart, absolute and plain, and a user" {
+    assert keep_problem(sample_keep()).is_none()
+    let bad: Vec<Keep> = [
+        Keep { repo: "workspace/repo", home: "/home/agent", user: "agent" },
+        Keep { repo: "/workspace/../etc", home: "/home/agent", user: "agent" },
+        Keep { repo: "/home/agent/repo", home: "/home/agent", user: "agent" },
+        Keep { repo: "/home", home: "/home/agent", user: "agent" },
+        Keep { repo: "/w", home: "/w", user: "agent" },
+        Keep { repo: "/w/", home: "/h", user: "agent" },
+        Keep { repo: "/w", home: "/h", user: "" },
+        Keep { repo: "/w", home: "/h", user: "a:b" },
+    ]
+    for k in bad { assert keep_problem(k).is_some() }
+}
+
+test "a head names a chain plainly and an id of 32 bytes" {
+    assert head_ok(sample_head())
+    assert !head_ok(Head { chain: "repo", id: [1u8; 31].to_vec(), n: 1 })
+    assert !head_ok(Head { chain: "Repo", id: [1u8; 32].to_vec(), n: 1 })
+    assert !head_ok(Head { chain: "../x", id: [1u8; 32].to_vec(), n: 1 })
+    assert !head_ok(Head { chain: "", id: [1u8; 32].to_vec(), n: 1 })
 }

@@ -19,6 +19,11 @@ pub struct RestoreOptions {
     /// Stops with `Stopped` after this many steps, 0 for never: the tests cut a restore short at
     /// every step with it.
     pub stop_after: u64 = 0
+    /// Which names of the root are this chain's: no other is written or removed.
+    pub select: Select = .All
+    /// The owner of everything written, -1 for whoever runs the restore.
+    pub uid: i64 = -1
+    pub gid: i64 = -1
 }
 
 @derive(Copy, Eq, Show)
@@ -31,6 +36,10 @@ pub struct RestoreStats {
     pub dirs: u64 = 0
     pub removed: u64 = 0
     pub left_out: u64 = 0
+    /// Names in the capture that are not this chain's, left out.
+    pub not_ours: u64 = 0
+    /// Files linked to a name of another chain.
+    pub peer_links: u64 = 0
     pub steps: u64 = 0
 }
 
@@ -38,6 +47,8 @@ pub struct Restored {
     pub stats: RestoreStats
     /// The change index of what was written, so the next capture need not read it again.
     pub index: Index
+    /// Files of another chain this one linked to: their change keys moved.
+    pub linked: Vec<Vec<u8>> = []
 }
 
 @derive(Copy, Eq, Show)
@@ -105,7 +116,7 @@ priv struct Plan {
     manifest: capture.format.Manifest
 }
 
-priv const CACHE_BUDGET: u64 = 268_435_456
+priv const CACHE_BUDGET: u64 = 33_554_432
 
 priv fn Plan.dir(mut p: Plan, key: capture.format.Key, path: [u8]) -> Vec<capture.format.Entry> needs { capture.format.Store, czstd.Sys } fails { RestoreError } {
     if p.cache.get_view(key) is .Some(bytes) {
@@ -198,12 +209,20 @@ priv struct DirRec {
     mode: u32
     sec: i64
     nsec: u32
+    /// Its path from the root.
+    path: Vec<u8> = []
+    /// Another chain's directory this one only passes through: given back the mode and mtime
+    /// it had (`before`), or the capture's when this restore made it.
+    skeleton: bool = false
+    before: Option<Stat> = .None
 }
 
 priv struct WFrame {
     id: u64
     fd: i32
     scope: u64
+    part: Part
+    plain: bool
     entries: Vec<capture.format.Entry>
     next: u64
     existing: Map<Vec<u8>, Stat>
@@ -231,6 +250,9 @@ priv struct Writer {
     index: Index
     index_bytes: u64
     index_full: bool
+    linked: Vec<Vec<u8>>
+    /// Groups a second name was linked to.
+    joined: Set<LinkGroup>
 }
 
 priv const INDEX_PATH_BUDGET: u64 = 268_435_456
@@ -242,21 +264,12 @@ priv fn Writer.step(mut w: Writer, path: [u8]) needs { Sys } fails { RestoreErro
 }
 
 /// The path of a directory of the table, as bytes.
-priv fn Writer.path_of(w: Writer, id: u64) -> Vec<u8> {
-    let parts: Vec<u64> = []
-    let at = id
-    while at != 0 {
-        parts.push(at)
-        at = w.dirs[at].parent
-    }
-    let out: Vec<u8> = []
-    let i = parts.len()
-    while i > 0 {
-        i -= 1
-        if !out.is_empty() { out.push('/') }
-        for b in w.dirs[parts[i]].name { out.push(b) }
-    }
-    out
+priv fn Writer.path_of(w: Writer, id: u64) -> Vec<u8> { w.dirs[id].path.clone() }
+
+/// Gives what a descriptor names its owner, when the restore maps owners.
+priv fn Writer.own(w: Writer, fd: i32) -> i32 needs { Sys } {
+    if w.opts.uid < 0 { return 0 }
+    Sys.fchown(fd, w.opts.uid, w.opts.gid)
 }
 
 /// A fresh name in `dir` that nothing has: made with O_EXCL, never reused.
@@ -383,9 +396,15 @@ priv fn Writer.write_file(mut w: Writer, plan: Plan, dir: i32, dir_id: u64, e: c
     let path = join(w.path_of(dir_id).view_of(), e.name.view_of())
     if existing is .Some(s) {
         if holds(dir, e.name.view_of(), s, e, xs) {
-            if s.perm() != e.mode || s.sec != e.sec || s.nsec != e.nsec {
+            let owned = w.opts.uid < 0 || (s.uid.to_i64() == w.opts.uid && s.gid.to_i64() == w.opts.gid)
+            if s.perm() != e.mode || s.sec != e.sec || s.nsec != e.nsec || !owned {
                 let fd = Sys.open_file_at(dir, e.name.view_of())
                 if fd < 0 { fail rfail(.Io, path.view_of(), -fd.to_i64()) }
+                let o = w.own(fd)
+                if o < 0 {
+                    let _ = Sys.close(fd)
+                    fail rfail(.Io, path.view_of(), -o.to_i64())
+                }
                 let a = Sys.fchmod(fd, e.mode)
                 let b = Sys.futimens(fd, e.sec, e.nsec.to_i64())
                 let _ = Sys.close(fd)
@@ -422,7 +441,9 @@ priv fn Writer.write_file(mut w: Writer, plan: Plan, dir: i32, dir_id: u64, e: c
         w.stats.bytes_written += r.to_u64()
     }
     if failed.is_none() {
-        let a = Sys.ftruncate(fd, e.size.to_i64())
+        let a0 = Sys.ftruncate(fd, e.size.to_i64())
+        // The owner before the mode: a change of owner clears the set-user-ID bits.
+        let a = if a0 == 0 { w.own(fd) } else { a0 }
         let b = if a == 0 { Sys.fchmod(fd, e.mode) } else { a }
         let c = if b == 0 { Sys.futimens(fd, e.sec, e.nsec.to_i64()) } else { b }
         if c < 0 { failed = .Some(rfail(.Io, path.view_of(), -c.to_i64())) }
@@ -476,7 +497,7 @@ priv fn Writer.note(mut w: Writer, dir_id: u64, e: capture.format.Entry, s: Stat
         }
         let ext: Vec<capture.format.Extent> = []
         for x in xs { ext.push(x) }
-        w.index.recs.insert(path, Rec { stat: s, entry: e.clone(), extents: ext, racy: false })
+        w.index.add(w.dirs[dir_id].path.view_of(), Rec { stat: s, entry: e.clone(), extents: ext, racy: false })
     }
 }
 
@@ -484,18 +505,22 @@ priv fn Writer.note(mut w: Writer, dir_id: u64, e: capture.format.Entry, s: Stat
 pub fn restore(root: str, id: capture.format.Key, move options: RestoreOptions) -> Restored needs { Sys, capture.format.Store, czstd.Sys } fails { RestoreError } {
     let _ = Sys.raise_fds()
     let p = plan(id)?
+    let before = try stat_path(root)
     let made = Sys.make_root(bytes_of(root).view_of())
     if made < 0 && made.to_i64() != -EEXIST { fail rfail(.Io, [], -made.to_i64()) }
     let rfd = Sys.enter_root(bytes_of(root).view_of())
     if rfd < 0 { fail rfail(.Io, [], -rfd.to_i64()) }
+    let sel = options.select
+    let top = DirRec { parent: 0, name: [], mode: p.manifest.root_mode, sec: p.manifest.root_sec, nsec: p.manifest.root_nsec, skeleton: root_part(sel) == .Skeleton, before: before.ok() }
     let w = Writer {
-        opts: options, stats: RestoreStats {}, dirs: [DirRec { parent: 0, name: [], mode: p.manifest.root_mode, sec: p.manifest.root_sec, nsec: p.manifest.root_nsec }],
+        opts: options, stats: RestoreStats {}, dirs: [top],
         root: rfd, pid: Sys.getpid(), counter: 0, first: Map.new(), scopes: 0, links: [], symlinks: [], index: Index {}, index_bytes: 0, index_full: false,
+        linked: [], joined: Set.new(),
     }
     let result = try w.run(mut p, rfd)
     let _ = Sys.close(rfd)
     result?
-    Restored { stats: w.stats, index: std.mem.replace(mut w.index, Index {}) }
+    Restored { stats: w.stats, index: std.mem.replace(mut w.index, Index {}), linked: std.mem.replace(mut w.linked, []) }
 }
 
 priv fn existing_of(fd: i32, path: [u8]) -> Map<Vec<u8>, Stat> needs { Sys } fails { RestoreError } {
@@ -507,15 +532,18 @@ priv fn existing_of(fd: i32, path: [u8]) -> Map<Vec<u8>, Stat> needs { Sys } fai
     out
 }
 
-/// Removes every name in a directory that the capture does not have.
-priv fn Writer.sweep(mut w: Writer, fd: i32, path: [u8], entries: [capture.format.Entry], mut existing: Map<Vec<u8>, Stat>) needs { Sys } fails { RestoreError } {
+/// Removes every name in a directory that the capture does not have and that is this chain's.
+priv fn Writer.sweep(mut w: Writer, fd: i32, path: [u8], part: Part, plain: bool, entries: [capture.format.Entry], mut existing: Map<Vec<u8>, Stat>) needs { Sys } fails { RestoreError } {
     let wanted: Set<Vec<u8>> = Set.new()
     for e in entries {
         if e.flags & capture.format.ABSENT == 0 { let _ = wanted.insert(e.name.clone()) }
     }
     let gone: Vec<Vec<u8>> = []
-    for n in existing.keys_view() {
-        if !wanted.contains(n) { gone.push(n.clone()) }
+    existing.for_each { n, st =>
+        if !wanted.contains(n) {
+            let here = join(path, n.view_of())
+            if part_of(w.opts.select, part, here.view_of(), n.view_of(), st.is_dir(), plain) == .Here { gone.push(n.clone()) }
+        }
     }
     for n in gone {
         let .Some(s) = existing.get_view(n) else { continue }
@@ -527,12 +555,81 @@ priv fn Writer.sweep(mut w: Writer, fd: i32, path: [u8], entries: [capture.forma
     }
 }
 
+/// The area below a directory of the capture: whether a name in it is outside any git directory.
+priv fn plain_below(plain: bool, entries: [capture.format.Entry]) -> bool {
+    if !plain { return false }
+    let head = false
+    let objects = false
+    for e in entries {
+        if e.name == std.bytes.of_str("HEAD") { head = true }
+        if e.name == std.bytes.of_str("objects") && e.kind == .Dir { objects = true }
+    }
+    !(head && objects)
+}
+
+/// Links `e` to the name of it at `e.link` in another chain, when that name holds exactly its
+/// bytes. False when it does not, and the file is then written as any other.
+priv fn Writer.link_peer(mut w: Writer, dir: i32, e: capture.format.Entry, xs: [capture.format.Extent], existing: Option<Stat>) -> bool needs { Sys } fails { RestoreError } {
+    let parts: Vec<Vec<u8>> = []
+    let cur: Vec<u8> = []
+    for b in e.link {
+        if b == '/' {
+            parts.push(std.mem.replace(mut cur, []))
+        } else {
+            cur.push(b)
+        }
+    }
+    let name = cur
+    let at: i32 = w.root
+    for part in parts {
+        let next = Sys.open_dir_at(at, part.view_of())
+        if at != w.root { let _ = Sys.close(at) }
+        if next < 0 { return false }
+        at = next
+    }
+    let close_at = at != w.root
+    let peer = try lstat_at(at, name.view_of())
+    let .Ok(ps) = peer else {
+        if close_at { let _ = Sys.close(at) }
+        return false
+    }
+    if !ps.is_file() || !holds(at, name.view_of(), ps, e, xs) {
+        if close_at { let _ = Sys.close(at) }
+        return false
+    }
+    let same = if existing is .Some(s) { s.ino == ps.ino && s.dev == ps.dev } else { false }
+    let path = join(w.path_of(0).view_of(), e.link.view_of())
+    if !same {
+        let tmp = w.temp_name()
+        let r = Sys.link_at(at, name.view_of(), dir, tmp.view_of())
+        if r < 0 {
+            if close_at { let _ = Sys.close(at) }
+            return false
+        }
+        if existing is .Some(s) {
+            if s.is_dir() { remove_any(dir, e.name.view_of(), s, e.name.view_of())? }
+        }
+        let m = Sys.rename_at(dir, tmp.view_of(), dir, e.name.view_of(), 0)
+        if m < 0 {
+            let _ = Sys.unlink_at(dir, tmp.view_of(), 0)
+            if close_at { let _ = Sys.close(at) }
+            fail rfail(.Io, e.name.view_of(), -m.to_i64())
+        }
+        w.linked.push(path)
+    }
+    if close_at { let _ = Sys.close(at) }
+    w.stats.peer_links += 1
+    true
+}
+
 priv fn Writer.run(mut w: Writer, mut p: Plan, rfd: i32) needs { Sys, capture.format.Store, czstd.Sys } fails { RestoreError } {
     let root_entries = p.dir(p.manifest.root, [])?
     let root_existing = existing_of(rfd, [])?
-    if !w.opts.resume && root_existing.len() > 0 { fail rfail(.NotEmpty, [], 0) }
-    w.sweep(rfd, [], root_entries.view_of(), mut root_existing)?
-    let stack: Vec<WFrame> = [WFrame { id: 0, fd: rfd, scope: 0, entries: root_entries, next: 0, existing: root_existing }]
+    let root_part_is = root_part(w.opts.select)
+    if !w.opts.resume && root_part_is == .Here && root_existing.len() > 0 { fail rfail(.NotEmpty, [], 0) }
+    let root_plain = plain_below(true, root_entries.view_of())
+    w.sweep(rfd, [], root_part_is, root_plain, root_entries.view_of(), mut root_existing)?
+    let stack: Vec<WFrame> = [WFrame { id: 0, fd: rfd, scope: 0, part: root_part_is, plain: root_plain, entries: root_entries, next: 0, existing: root_existing }]
     while stack.len() > 0 {
         let top = stack.len() - 1
         if stack[top].next >= stack[top].entries.len() {
@@ -545,6 +642,8 @@ priv fn Writer.run(mut w: Writer, mut p: Plan, rfd: i32) needs { Sys, capture.fo
         let dir_id = stack[top].id
         let fd = stack[top].fd
         let scope = stack[top].scope
+        let fpart = stack[top].part
+        let plain = stack[top].plain
         let group = LinkGroup { scope, group: e.group }
         if e.flags & capture.format.ABSENT != 0 {
             w.stats.left_out += 1
@@ -552,29 +651,45 @@ priv fn Writer.run(mut w: Writer, mut p: Plan, rfd: i32) needs { Sys, capture.fo
         }
         let existing = stack[top].existing.get_cloned(e.name)
         let path = join(w.path_of(dir_id).view_of(), e.name.view_of())
+        let part = part_of(w.opts.select, fpart, path.view_of(), e.name.view_of(), e.kind == .Dir, plain)
+        // A name another chain has: not this one's to write, whatever the capture says.
+        if part == .Skip || (part == .Skeleton && e.kind != .Dir) {
+            w.stats.not_ours += 1
+            continue
+        }
         match e.kind {
             .Dir => {
                 let have_dir = if existing is .Some(s) { s.is_dir() } else { false }
                 if !have_dir {
-                    if existing is .Some(s) { remove_any(fd, e.name.view_of(), s, path.view_of())? }
+                    if existing is .Some(s) {
+                        if part == .Skeleton {
+                            // Another chain's name, not a directory: what passes through it
+                            // stays out.
+                            w.stats.not_ours += 1
+                            continue
+                        }
+                        remove_any(fd, e.name.view_of(), s, path.view_of())?
+                    }
                     let r = Sys.mkdir_at(fd, e.name.view_of(), 0o700)
                     if r < 0 { fail rfail(.Io, path.view_of(), -r.to_i64()) }
                 }
                 let cfd = Sys.enter_dir_at(fd, e.name.view_of())
                 if cfd < 0 { fail rfail(.Io, path.view_of(), -cfd.to_i64()) }
                 let id = w.dirs.len()
-                w.dirs.push(DirRec { parent: dir_id, name: e.name.clone(), mode: e.mode, sec: e.sec, nsec: e.nsec })
+                let before: Option<Stat> = if have_dir { existing } else { .None }
+                w.dirs.push(DirRec { parent: dir_id, name: e.name.clone(), mode: e.mode, sec: e.sec, nsec: e.nsec, path: path.clone(), skeleton: part == .Skeleton, before })
                 w.stats.dirs += 1
                 let key = e.tree() ?? capture.format.Key { b: [0; 32] }
                 let entries = p.dir(key, path.view_of())?
                 let ex = if have_dir { existing_of(cfd, path.view_of())? } else { Map.new() }
-                w.sweep(cfd, path.view_of(), entries.view_of(), mut ex)?
+                let inner_plain = plain_below(plain, entries.view_of())
+                w.sweep(cfd, path.view_of(), part, inner_plain, entries.view_of(), mut ex)?
                 let inner = scope
                 if e.carried() {
                     w.scopes += 1
                     inner = w.scopes
                 }
-                stack.push(WFrame { id, fd: cfd, scope: inner, entries, next: 0, existing: ex })
+                stack.push(WFrame { id, fd: cfd, scope: inner, part, plain: inner_plain, entries, next: 0, existing: ex })
                 w.step(path.view_of())?
             }
             .File => {
@@ -583,7 +698,8 @@ priv fn Writer.run(mut w: Writer, mut p: Plan, rfd: i32) needs { Sys, capture.fo
                     continue
                 }
                 let xs = p.extents(e, path.view_of())?
-                w.write_file(p, fd, dir_id, e, xs.view_of(), existing)?
+                let linked = !e.link.is_empty() && w.link_peer(fd, e, xs.view_of(), existing)?
+                if !linked { w.write_file(p, fd, dir_id, e, xs.view_of(), existing)? } else { w.step(path.view_of())? }
                 if e.group != 0 { w.first.insert(group, (dir_id, e.name.clone())) }
                 if (try lstat_at(fd, e.name.view_of())) is .Ok(s) { w.note(dir_id, e, s, xs.view_of()) }
             }
@@ -598,7 +714,7 @@ priv fn Writer.run(mut w: Writer, mut p: Plan, rfd: i32) needs { Sys, capture.fo
         }
     }
     w.make_symlinks()?
-    w.make_links()?
+    w.make_links(mut p)?
     w.set_dirs()?
 }
 
@@ -611,7 +727,7 @@ priv fn Writer.make_symlinks(mut w: Writer) needs { Sys } fails { RestoreError }
         let now = try lstat_at(fd, e.name.view_of())
         let keep = false
         if now is .Ok(s) {
-            if s.is_link() {
+            if s.is_link() && (w.opts.uid < 0 || (s.uid.to_i64() == w.opts.uid && s.gid.to_i64() == w.opts.gid)) {
                 let buf = Vec.filled(4_096, 0u8)
                 let n = Sys.readlink_at(fd, e.name.view_of(), mut buf.items.slice_mut(0, 4_096))
                 if n >= 0 && buf.slice(0, n.to_u64()) == e.target { keep = true }
@@ -621,6 +737,13 @@ priv fn Writer.make_symlinks(mut w: Writer) needs { Sys } fails { RestoreError }
             let tmp = w.temp_name()
             let r = Sys.symlink_at(e.target.view_of(), fd, tmp.view_of())
             if r < 0 { fail rfail(.Io, path.view_of(), -r.to_i64()) }
+            if w.opts.uid >= 0 {
+                let o = Sys.lchown_at(fd, tmp.view_of(), w.opts.uid, w.opts.gid)
+                if o < 0 {
+                    let _ = Sys.unlink_at(fd, tmp.view_of(), 0)
+                    fail rfail(.Io, path.view_of(), -o.to_i64())
+                }
+            }
             if now is .Ok(s) {
                 if s.is_dir() { remove_any(fd, e.name.view_of(), s, path.view_of())? }
             }
@@ -639,12 +762,14 @@ priv fn Writer.make_symlinks(mut w: Writer) needs { Sys } fails { RestoreError }
     }
 }
 
-priv fn Writer.make_links(mut w: Writer) needs { Sys } fails { RestoreError } {
+priv fn Writer.make_links(mut w: Writer, mut p: Plan) needs { Sys, capture.format.Store, czstd.Sys } fails { RestoreError } {
     let todo = std.mem.replace(mut w.links, [])
     for d in todo {
         let e = d.entry
         let path = join(w.path_of(d.dir).view_of(), e.name.view_of())
-        let .Some(first) = w.first.get_cloned(LinkGroup { scope: d.scope, group: e.group }) else { fail rfail(.BadLinks, path.view_of(), 0) }
+        let lg = LinkGroup { scope: d.scope, group: e.group }
+        let .Some(first) = w.first.get_cloned(lg) else { fail rfail(.BadLinks, path.view_of(), 0) }
+        let _ = w.joined.insert(lg)
         let (fdir, fname) = first
         let ffd = if fdir == 0 { w.root } else { w.open_dir(fdir)? }
         let fd = if d.dir == 0 { w.root } else { w.open_dir(d.dir)? }
@@ -665,9 +790,7 @@ priv fn Writer.make_links(mut w: Writer) needs { Sys } fails { RestoreError } {
             }
         }
         if (try lstat_at(fd, e.name.view_of())) is .Ok(s) {
-            // The first name's extents, the same file's: an entry names only its first 16.
-            let at_first = join(w.path_of(fdir).view_of(), fname.view_of())
-            let xs = if w.index.recs.get_view(at_first) is .Some(rec) { rec.extents.clone() } else { [] }
+            let xs = if e.kind == .File { p.extents(e, path.view_of())? } else { [] }
             w.note(d.dir, e, s, xs.view_of())
         }
         if fdir != 0 { let _ = Sys.close(ffd) }
@@ -677,20 +800,34 @@ priv fn Writer.make_links(mut w: Writer) needs { Sys } fails { RestoreError } {
     }
     // Linking moved each first name's ctime and count: what the index holds for it is stale.
     let firsts: Vec<(u64, Vec<u8>)> = []
-    w.first.for_each { _g, f => firsts.push(f.clone()) }
+    w.first.for_each { g, f => if w.joined.contains(g) { firsts.push(f.clone()) } }
+    let stats: Vec<(Vec<u8>, Stat)> = []
     for f in firsts {
         let (dir, name) = f
         let path = join(w.path_of(dir).view_of(), name.view_of())
         let fd = if dir == 0 { w.root } else { w.open_dir(dir)? }
         let now = try lstat_at(fd, name.view_of())
         if dir != 0 { let _ = Sys.close(fd) }
-        if now is .Ok(s) {
-            if w.index.recs.get_cloned(path) is .Some(rec) {
-                rec.stat = s
-                w.index.recs.insert(path, rec)
-            }
+        if now is .Ok(s) { stats.push((path, s)) }
+    }
+    w.index.restat(stats.view_of())
+}
+
+/// Gives a directory of the table its owner, mode and mtime: the capture's, or for another
+/// chain's directory that was there, what it had.
+priv fn Writer.finish_dir(w: Writer, fd: i32, d: DirRec) -> i32 needs { Sys } {
+    if d.skeleton {
+        if d.before is .Some(b) {
+            let a = Sys.fchmod(fd, b.perm())
+            if a < 0 { return a }
+            return Sys.futimens(fd, b.sec, b.nsec.to_i64())
         }
     }
+    let o = w.own(fd)
+    if o < 0 { return o }
+    let a = Sys.fchmod(fd, d.mode)
+    if a < 0 { return a }
+    Sys.futimens(fd, d.sec, d.nsec.to_i64())
 }
 
 /// Each directory's mode and mtime, deepest first: a child's place in the table is after its
@@ -700,17 +837,14 @@ priv fn Writer.set_dirs(mut w: Writer) needs { Sys } fails { RestoreError } {
     while i > 1 {
         i -= 1
         let fd = w.open_dir(i)?
-        let d = w.dirs[i].mode
         let path = w.path_of(i)
-        let a = Sys.fchmod(fd, d)
-        let b = Sys.futimens(fd, w.dirs[i].sec, w.dirs[i].nsec.to_i64())
+        let r = w.finish_dir(fd, w.dirs[i])
         let _ = Sys.close(fd)
-        if a < 0 || b < 0 { fail rfail(.Io, path.view_of(), -(std.num.min(a, b)).to_i64()) }
+        if r < 0 { fail rfail(.Io, path.view_of(), -r.to_i64()) }
         w.step(path.view_of())?
     }
-    let a = Sys.fchmod(w.root, w.dirs[0].mode)
-    let b = Sys.futimens(w.root, w.dirs[0].sec, w.dirs[0].nsec.to_i64())
-    if a < 0 || b < 0 { fail rfail(.Io, [], -(std.num.min(a, b)).to_i64()) }
+    let r = w.finish_dir(w.root, w.dirs[0])
+    if r < 0 { fail rfail(.Io, [], -r.to_i64()) }
     w.step([])?
 }
 

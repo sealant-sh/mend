@@ -1,0 +1,484 @@
+namespace guest
+
+// How a workspace saves itself, on the guest's own disk, and the two programs that do the work:
+// `mend-guest save` reads chains into the store and `mend-guest restore` writes them back. The
+// daemon runs them as children of its own, so a save never holds up its loop, and one the kernel
+// ends for memory ends alone.
+//
+// Everything is under `<state>/capture`, made 0700 and root's, so the workspace's user can
+// neither read nor change it:
+//
+//   store/{packs,manifests,tmp}   the captures, written once by their keys (capture.disk.DiskStore)
+//   keep                           what is saved: the roots, the user, the platform
+//   restore                        a restore asked for and not done; nothing runs while it is here
+//   chains/<chain>/head            the chain's newest capture: its id and n
+//   chains/<chain>/index           the change index of that capture's read
+//   chains/<chain>/shared          the repository's files with more than one name, for its build chain
+//   chains/<chain>/result          what the last run of a worker on it ended with
+//   chains/<chain>/queue           step 3's queue file, and the register beside it: not written yet
+//
+// Each file is written whole to a fresh name, fsynced, renamed over the old one and its directory
+// fsynced, so a kill at any moment leaves the old file or the new one. An index or a head that
+// cannot be read is said in the log and the chain is read whole again: a wrong save is never made
+// of one.
+
+/// What a workspace keeps, as the guest stores it.
+@derive(std.Json, Eq, Show)
+pub struct KeepFile {
+    pub repo: str
+    pub home: str
+    pub user: str
+    pub uid: i64
+    pub gid: i64
+    pub platform: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct HeadText {
+    pub chain: str
+    pub id: str
+    pub n: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RestoreFile {
+    pub heads: Vec<HeadText>
+    pub keep: KeepFile
+}
+
+/// What a worker's run on a chain ended with.
+@derive(std.Json, Eq, Show)
+pub struct ResultFile {
+    pub ok: bool
+    pub chain: str
+    /// The run of the worker that wrote it, as the daemon named it: a result of an earlier run
+    /// is never taken for this one's.
+    pub run: str = ""
+    pub id: str = ""
+    pub n: u64 = 0
+    pub unchanged: bool = false
+    /// A `guestproto.SaveFault`'s name, when not `ok`.
+    pub fault: str = ""
+    pub detail: str = ""
+    /// Paths as hex of their bytes: they are any bytes.
+    pub paths: Vec<str> = []
+    pub count: u64 = 0
+    pub unreadable: u64 = 0
+    pub torn: u64 = 0
+    pub ms: u64 = 0
+    pub peak_rss_kib: i64 = 0
+    pub files_read: u64 = 0
+    pub bytes_read: u64 = 0
+    pub bytes_new: u64 = 0
+    pub entries: u64 = 0
+}
+
+/// One chain of a workspace: its name, its root, which names of the root are its, and its
+/// cadence: a save `quiet_ms` after the last change and at most `max_ms` after the first, and a
+/// walk every `reconcile_ms` when nothing was seen to change.
+@derive(Eq, Show)
+pub struct ChainDef {
+    pub name: str
+    pub root: str
+    pub select: capture.disk.Select
+    pub quiet_ms: u64
+    pub max_ms: u64
+    pub reconcile_ms: u64
+    pub bulk: bool
+}
+
+pub const SMALL_QUIET_MS: u64 = 2_000
+pub const SMALL_MAX_MS: u64 = 10_000
+pub const SMALL_RECONCILE_MS: u64 = 300_000
+pub const BULK_QUIET_MS: u64 = 30_000
+pub const BULK_MAX_MS: u64 = 120_000
+pub const BULK_RECONCILE_MS: u64 = 1_800_000
+
+/// The chains of a workspace, in the order a restore writes them: the repository first, so its
+/// build chain can link to its files, and the home last.
+pub fn chain_defs(k: KeepFile) -> Vec<ChainDef> {
+    [
+        ChainDef { name: "repo", root: k.repo.clone(), select: .Source, quiet_ms: SMALL_QUIET_MS, max_ms: SMALL_MAX_MS, reconcile_ms: SMALL_RECONCILE_MS, bulk: false },
+        ChainDef { name: "bulk-${k.platform}", root: k.repo.clone(), select: .Bulk, quiet_ms: BULK_QUIET_MS, max_ms: BULK_MAX_MS, reconcile_ms: BULK_RECONCILE_MS, bulk: true },
+        ChainDef { name: "home", root: k.home.clone(), select: .Home, quiet_ms: SMALL_QUIET_MS, max_ms: SMALL_MAX_MS, reconcile_ms: SMALL_RECONCILE_MS, bulk: false },
+    ]
+}
+
+pub fn capture_dir(state: str) -> str { "$state/capture" }
+pub fn store_dir(state: str) -> str { "$state/capture/store" }
+pub fn chain_dir(state: str, chain: str) -> str { "$state/capture/chains/$chain" }
+
+/// The platform of the workspace's userland, which its build directories are for: the
+/// architecture and the C library, as today's `linux-x86_64-gnu`.
+pub fn platform_key() -> str needs { Sys, std.sys.Fs } {
+    let buf = std.bytes.Bytes.zeroed(64)
+    let n = Sys.machine(mut buf.slice_mut(0, 64))
+    let arch = if n > 0 { buf.view_range(0, n.to_u64()).to_str() ?? "unknown" } else { "unknown" }
+    let libc = "gnu"
+    let names = try std.sys.Fs.list("/lib")
+    if names is .Ok(list) {
+        for e in list {
+            if e.name.starts_with("ld-musl-") && e.name.ends_with(".so.1") { libc = "musl" }
+        }
+    }
+    "linux-$arch-$libc"
+}
+
+priv fn b(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+/// Makes `path` and its parents, 0700, as root's.
+pub fn make_private(path: str) -> bool needs { capture.disk.Sys } {
+    let parts = path.split("/")
+    let at = ""
+    for p in parts {
+        if p.is_empty() { continue }
+        at = "$at/$p"
+        let r = capture.disk.Sys.mkdir_path(b(at).view_of())
+        if r < 0 && r.to_i64() != -capture.disk.EEXIST { return false }
+    }
+    true
+}
+
+/// Writes `bytes` as `dir/name`, whole or not at all: a fresh name, fsync, rename, fsync of the
+/// directory. Returns 0 or the errno.
+pub fn put_file(dir: str, name: str, bytes: [u8]) -> i64 needs { capture.disk.Sys } {
+    let tmp = "$dir/.$name.${capture.disk.Sys.getpid()}.${capture.disk.Sys.now_ns()}"
+    let fd = capture.disk.Sys.open_path(b(tmp).view_of(), 1)
+    if fd < 0 { return -fd.to_i64() }
+    let w = capture.disk.Sys.pwrite(fd, bytes, 0)
+    let s = if w == bytes.len().to_i64() { capture.disk.Sys.fsync(fd).to_i64() } else if w < 0 { w } else { -capture.disk.ENOSPC }
+    let _ = capture.disk.Sys.close(fd)
+    if s < 0 {
+        let _ = capture.disk.Sys.unlink_path(b(tmp).view_of())
+        return -s
+    }
+    let r = capture.disk.Sys.rename_path(b(tmp).view_of(), b("$dir/$name").view_of())
+    if r < 0 {
+        let _ = capture.disk.Sys.unlink_path(b(tmp).view_of())
+        return -r.to_i64()
+    }
+    let d = capture.disk.Sys.sync_dir_path(b(dir).view_of())
+    if d < 0 { -d.to_i64() } else { 0 }
+}
+
+/// The bytes of a file, or none when it is not there or cannot be read whole.
+pub fn get_file(path: str) -> Option<Vec<u8>> needs { capture.disk.Sys } {
+    let st = try capture.disk.stat_path(path)
+    let .Ok(s) = st else { return .None }
+    if !s.is_file() { return .None }
+    let fd = capture.disk.Sys.open_path(b(path).view_of(), 0)
+    if fd < 0 { return .None }
+    let buf = Vec.filled(s.size, 0u8)
+    let n = capture.disk.Sys.pread(fd, mut buf.items.slice_mut(0, s.size), 0)
+    let _ = capture.disk.Sys.close(fd)
+    if n < 0 || n.to_u64() != s.size { return .None }
+    .Some(buf)
+}
+
+pub fn remove_file(path: str) needs { capture.disk.Sys } {
+    let _ = capture.disk.Sys.unlink_path(b(path).view_of())
+}
+
+priv fn json_of<T: std.Json>(path: str) -> Option<T> needs { capture.disk.Sys } {
+    let .Some(bytes) = get_file(path) else { return .None }
+    let text = try std.text.from_utf8(bytes)
+    let .Ok(t) = text else { return .None }
+    let v: std.Result<T, std.json.Bad> = try std.json.decode<T>(t)
+    v.ok()
+}
+
+pub fn read_keep(state: str) -> Option<KeepFile> needs { capture.disk.Sys } { json_of<KeepFile>("${capture_dir(state)}/keep") }
+pub fn read_restore(state: str) -> Option<RestoreFile> needs { capture.disk.Sys } { json_of<RestoreFile>("${capture_dir(state)}/restore") }
+pub fn read_result(state: str, chain: str) -> Option<ResultFile> needs { capture.disk.Sys } { json_of<ResultFile>("${chain_dir(state, chain)}/result") }
+
+pub fn write_keep(state: str, k: KeepFile) -> i64 needs { capture.disk.Sys } {
+    put_file(capture_dir(state), "keep", b(std.json.encode(k)).view_of())
+}
+
+pub fn write_restore(state: str, r: RestoreFile) -> i64 needs { capture.disk.Sys } {
+    put_file(capture_dir(state), "restore", b(std.json.encode(r)).view_of())
+}
+
+/// The head of a chain: `<id in hex> <n>`.
+pub fn read_head(state: str, chain: str) -> Option<HeadText> needs { capture.disk.Sys } {
+    let .Some(bytes) = get_file("${chain_dir(state, chain)}/head") else { return .None }
+    let text = std.text.from_utf8(bytes) ?? ""
+    let parts = text.trim().split(" ")
+    if parts.len() != 2 || capture.format.Key.parse(parts[0]) is .None { return .None }
+    let n: Option<u64> = try std.num.parse_u64(parts[1])
+    let .Some(nn) = n else { return .None }
+    .Some(HeadText { chain: chain.clone(), id: parts[0].clone(), n: nn })
+}
+
+pub fn write_head(state: str, h: HeadText) -> i64 needs { capture.disk.Sys } {
+    put_file(chain_dir(state, h.chain), "head", b("${h.id} ${h.n}\n").view_of())
+}
+
+/// Hex of bytes, for a path in a result file.
+pub fn hex_of(p: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let digits = "0123456789abcdef"
+    for x in p {
+        out.push_byte(digits.byte((x >> 4).to_u64()))
+        out.push_byte(digits.byte((x & 15).to_u64()))
+    }
+    out.to_str() ?? ""
+}
+
+pub fn unhex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        let hi = hex_digit(s.byte(i))
+        let lo = hex_digit(s.byte(i + 1))
+        out.push((hi << 4) | lo)
+        i += 2
+    }
+    out
+}
+
+priv fn hex_digit(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { return c - '0' }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+    0
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-guest: $line") }
+
+/// What a capture's failure is to a person.
+priv fn fault_of(e: capture.disk.CaptureError) -> (str, str) {
+    match e.fault {
+        .Unreadable => ("Unreadable", "work that cannot be read"),
+        .Unsettled => ("Unsettled", "a .git that kept changing"),
+        .Changing => ("Changing", "files that changed each time they were read"),
+        .Store(s) => {
+            match s {
+                .Io { errno } => ("Disk", "the guest's disk: errno $errno"),
+                _ => ("Disk", "the guest's store: ${std.text.show(s)}"),
+            }
+        }
+        .Io => ("Failed", "cannot read '${capture.disk.show_path(e.path.view_of())}': errno ${e.errno}"),
+        .RootNotDir => ("Failed", "the root is not a directory (errno ${e.errno})"),
+        f => ("Failed", "${std.text.show(f)} at '${capture.disk.show_path(e.path.view_of())}'"),
+    }
+}
+
+/// Fills in what failed, and writes it.
+/// A worker that cannot write what it did exits with this: its disk cannot be written.
+pub const EXIT_NO_RESULT: u8 = 75
+
+/// Writes what a run ended with; false when it cannot be written.
+priv fn write_result(state: str, r: ResultFile) -> bool needs { capture.disk.Sys, std.sys.Stdio } {
+    let e = put_file(chain_dir(state, r.chain), "result", b(std.json.encode(r)).view_of())
+    if e != 0 { say("cannot write the result of ${r.chain}: errno $e") }
+    e == 0
+}
+
+/// A worker's exit status for a run that `ok` or not, and whose result was `written` or not.
+priv fn status_of(ok: bool, written: bool) -> u8 { if !written { EXIT_NO_RESULT } else if ok { 0 } else { 1 } }
+
+/// Saves one chain: reads it into the store against its last capture and index, then writes its
+/// index and head. Returns whether it is saved.
+pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, slow_ms: u64, run: str) -> u8 needs { capture.disk.Sys, czstd.Sys, std.tasks.Tasks, std.sys.Stdio } {
+    let dir = chain_dir(state, def.name)
+    let t0 = capture.disk.Sys.now_ns()
+    let result = ResultFile { ok: false, chain: def.name.clone(), run: run.clone() }
+    if !make_private(dir) {
+        result.fault = "Disk"
+        result.detail = "cannot make $dir"
+        let w = write_result(state, result)
+        return status_of(false, w)
+    }
+    remove_file("$dir/result")
+    let parent: Option<capture.format.Manifest> = .None
+    let parent_id: Option<capture.format.Key> = .None
+    let n: u64 = 1
+    let prev = capture.disk.Index.empty()
+    if read_head(state, def.name) is .Some(h) {
+        let id = capture.format.Key.parse(h.id) ?? capture.format.Key { b: [0; 32] }
+        let loaded = provide { capture.disk.DiskStore(store_dir(state)) } { try capture.format.load_manifest(id) }
+        match loaded {
+            .Ok(m) => {
+                n = h.n + 1
+                parent = .Some(m)
+                parent_id = .Some(id)
+                if get_file("$dir/index") is .Some(bytes) {
+                    let decoded = try capture.disk.decode_index(bytes.view_of())
+                    match decoded {
+                        .Ok(ix) => prev = ix,
+                        .Err(m) => say("the change index of ${def.name} is damaged (${std.text.show(m.why)} at ${m.at}): reading all of it again"),
+                    }
+                }
+            }
+            .Err(d) => say("the last capture of ${def.name} cannot be read (${std.text.show(d.problem)}): reading all of it again"),
+        }
+    } else if get_file("$dir/head") is .Some(_) {
+        say("the head of ${def.name} is damaged: reading all of it again")
+    }
+    let peers: Vec<capture.disk.Peer> = []
+    if def.bulk {
+        if get_file("${chain_dir(state, "repo")}/shared") is .Some(bytes) {
+            let decoded = try capture.disk.decode_peers(bytes.view_of())
+            if decoded is .Ok(p) { peers = p } else { say("the repository's table of linked files is damaged: its links are not kept until its next save") }
+        }
+    }
+    let opts = capture.disk.Options {
+        kind, chain: std.bytes.of_str(def.name), n, parent: parent_id, select: def.select, peers,
+        keep_shared: def.name == "repo", skip_unchanged: kind == .Auto, slow_ms,
+        // An automatic save compresses one object at a time, beside the agent's work; a final
+        // one, with every process stopped, as many as half the cores.
+        workers: if kind == .Auto { 1 } else { 0 },
+    }
+    let got = provide { capture.disk.DiskStore(store_dir(state)) } { try capture.disk.capture(def.root, move prev, parent, move opts) }
+    result.ms = (capture.disk.Sys.now_ns() - t0).to_u64() / 1_000_000
+    result.peak_rss_kib = capture.disk.Sys.peak_rss_kib()
+    match got {
+        .Ok(s) => {
+            result.unreadable = s.unreadable.len()
+            result.torn = s.torn.len()
+            result.files_read = s.stats.files_read
+            result.bytes_read = s.stats.bytes_read
+            result.bytes_new = s.stats.bytes_new
+            result.entries = s.stats.entries
+            let e1 = put_file(dir, "index", capture.disk.encode_index(s.index).view_of())
+            let e2 = if def.name == "repo" { put_file(dir, "shared", capture.disk.encode_peers(s.shared.view_of()).view_of()) } else { 0 }
+            let e3 = if s.unchanged { 0 } else { write_head(state, HeadText { chain: def.name.clone(), id: s.id.hex(), n }) }
+            if e1 != 0 || e2 != 0 || e3 != 0 {
+                result.fault = "Disk"
+                result.detail = "cannot write the state of ${def.name}: errno ${std.num.max(e1, std.num.max(e2, e3))}"
+            } else {
+                result.ok = true
+                result.id = s.id.hex()
+                result.n = if s.unchanged { n - 1 } else { n }
+                result.unchanged = s.unchanged
+                for p in s.unreadable {
+                    if result.paths.len() < guestproto.MAX_PATHS { result.paths.push(hex_of(p.view_of())) }
+                }
+                result.count = s.unreadable.len()
+            }
+        }
+        .Err(e) => {
+            let (f, d) = fault_of(e)
+            result.fault = f
+            result.detail = d
+            result.count = e.paths.len()
+            for p in e.paths {
+                if result.paths.len() < guestproto.MAX_PATHS { result.paths.push(hex_of(p.view_of())) }
+            }
+        }
+    }
+    let ok = result.ok
+    let w = write_result(state, result)
+    status_of(ok, w)
+}
+
+/// `mend-guest save --state DIR (--chain NAME | --all) [--final]`.
+pub fn run_save(state: str, chain: str, final_save: bool, run: str) -> u8 needs { capture.disk.Sys, czstd.Sys, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, Sys } {
+    let slow: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_GUEST_SLOW_MS") ?? "0")
+    let slow_ms = slow ?? 0
+    // An automatic save gives way to the workspace; a final one has the machine to itself.
+    if !final_save { let _ = Sys.give_way(500) } else { let _ = Sys.give_way(300) }
+    let .Some(k) = read_keep(state) else {
+        say("nothing to save: no keep in $state")
+        return 1
+    }
+    let _ = try capture.disk.make_store(store_dir(state))
+    let kind: capture.format.CaptureKind = if final_save { .Final } else { .Auto }
+    let worst: u8 = 0
+    for def in chain_defs(k) {
+        if chain != "all" && def.name != chain { continue }
+        worst = std.num.max(worst, save_chain(state, def, kind, slow_ms, run))
+    }
+    worst
+}
+
+/// `mend-guest restore --state DIR`: the restore in `<state>/capture/restore`, every chain of it
+/// in order, each over whatever an earlier run of it left. The marker goes last.
+pub fn run_restore(state: str, run: str) -> u8 needs { capture.disk.Sys, czstd.Sys, std.sys.Stdio, std.sys.Env } {
+    let slow: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_GUEST_SLOW_MS") ?? "0")
+    let slow_ms = slow ?? 0
+    let .Some(r) = read_restore(state) else {
+        say("no restore to do in $state")
+        return 1
+    }
+    let result = ResultFile { ok: false, chain: "restore", run: run.clone() }
+    let _ = make_private(chain_dir(state, "restore"))
+    let t0 = capture.disk.Sys.now_ns()
+    let linked: Vec<Vec<u8>> = []
+    let repo_index: Option<capture.disk.Index> = .None
+    for def in chain_defs(r.keep) {
+        let .Some(h) = r.heads.find { h => h.chain == def.name } else {
+            // A chain the restore has no head for starts again: what this disk saved of it
+            // before is of another tree.
+            for f in ["head", "index", "shared", "result"] { remove_file("${chain_dir(state, def.name)}/$f") }
+            continue
+        }
+        let .Some(id) = capture.format.Key.parse(h.id) else { continue }
+        if !make_private(chain_dir(state, def.name)) {
+            result.fault = "Disk"
+            result.detail = "cannot make the state of ${def.name}"
+            return status_of(false, write_result(state, result))
+        }
+        let opts = capture.disk.RestoreOptions { resume: true, select: def.select, uid: r.keep.uid, gid: r.keep.gid, slow_ms }
+        let got = provide { capture.disk.DiskStore(store_dir(state)) } { try capture.disk.restore(def.root, id, move opts) }
+        match got {
+            .Ok(done) => {
+                for p in done.linked { linked.push(p.clone()) }
+                if def.name == "repo" {
+                    repo_index = .Some(done.index)
+                } else {
+                    let e = put_file(chain_dir(state, def.name), "index", capture.disk.encode_index(done.index).view_of())
+                    if e != 0 { say("cannot write the index of ${def.name}: errno $e") }
+                }
+                let e = write_head(state, HeadText { chain: def.name.clone(), id: h.id.clone(), n: h.n })
+                if e != 0 {
+                    result.fault = "Disk"
+                    result.detail = "cannot write the head of ${def.name}: errno $e"
+                    return status_of(false, write_result(state, result))
+                }
+            }
+            .Err(e) => {
+                result.fault = "Failed"
+                result.detail = "restoring ${def.name}: ${std.text.show(e.fault)} at '${capture.disk.show_path(e.path.view_of())}' errno ${e.errno}"
+                result.paths = [hex_of(e.path.view_of())]
+                result.count = 1
+                return status_of(false, write_result(state, result))
+            }
+        }
+    }
+    // The repository's files the build chain linked to: their change keys moved, and they are
+    // the build chain's links next time.
+    let shared: Vec<capture.disk.Peer> = []
+    if repo_index is .Some(ix) {
+        let stats: Vec<(Vec<u8>, capture.disk.Stat)> = []
+        for p in linked {
+            let full = b("${r.keep.repo}/")
+            for x in p { full.push(x) }
+            let st = try capture.disk.stat_bytes(full.view_of())
+            if st is .Ok(s) {
+                shared.push(capture.disk.Peer { path: p.clone(), stat: s })
+                stats.push((p.clone(), s))
+            }
+        }
+        ix.restat(stats.view_of())
+        let dir = chain_dir(state, "repo")
+        let e1 = put_file(dir, "index", capture.disk.encode_index(ix).view_of())
+        let e2 = put_file(dir, "shared", capture.disk.encode_peers(shared.view_of()).view_of())
+        if e1 != 0 || e2 != 0 { say("cannot write the index of repo: errno ${std.num.max(e1, e2)}") }
+    }
+    let ek = write_keep(state, r.keep)
+    if ek != 0 {
+        result.fault = "Disk"
+        result.detail = "cannot write what is kept: errno $ek"
+        return status_of(false, write_result(state, result))
+    }
+    result.ok = true
+    result.ms = (capture.disk.Sys.now_ns() - t0).to_u64() / 1_000_000
+    result.peak_rss_kib = capture.disk.Sys.peak_rss_kib()
+    // The result first, the marker last: a restore whose end cannot be written is still to do,
+    // and is done again, which writes nothing it need not.
+    if !write_result(state, result) { return EXIT_NO_RESULT }
+    remove_file("${capture_dir(state)}/restore")
+    let _ = capture.disk.Sys.sync_dir_path(b(capture_dir(state)).view_of())
+    0
+}

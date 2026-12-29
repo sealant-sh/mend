@@ -19,7 +19,8 @@ Kept, byte for byte:
   are work.
 - Build and dependency directories (`node_modules`, `target`, `dist`, `.next` and the rest of
   today's list). They travel on a chain of their own, keyed by platform, so a slow 800 MB upload never
-  holds up a one-line edit.
+  holds up a one-line edit. They are known by name alone, outside a git directory, so a tracked
+  `build/` or `dist/` directory travels on that chain too and is saved at its slower cadence.
 - The agent's session files in its home (`~/.codex`, `~/.claude` and the others today's tables name),
   so a resume continues the conversation.
 - Names that are not UTF-8, exact modes, nanosecond mtimes, symlinks (never followed), hard links,
@@ -34,6 +35,8 @@ after the first (30 s and 120 s for the build directories). A change is safe onc
 registered it on its chain, typically 3 to 12 s after the write. A machine that dies loses at most
 the changes since then. Stopping a session makes a final save: the agent and every process stop, the
 last changes are snapped, and the guest reports `saved` only once every capture is registered.
+The processes are stopped with SIGSTOP, not ended, so a save that fails leaves the workspace as it
+was: they go on when the person retries or keeps working, and end with the workspace.
 
 **When it cannot be saved**, the workspace is kept and nothing removes it. A person sees
 `not saved · <why> · workspace kept` with the reason (no answer from the workspace, a refused
@@ -115,9 +118,11 @@ The edge cases, each a test ported from sealantd before the code:
 - Sparse files: read with `SEEK_DATA`, and runs of zeros written back as holes. Huge files are
   streamed, and objects of 16 MiB or more go up in parts.
 - A file that changes while it is read: `lstat` before and after, three attempts, then shipped marked
-  torn and read again on the next snap. Size, mtime, ctime, inode, device and mode make the change key,
-  with a 2 s racy window: a file whose ctime is within 2 s of the start of its read is read again
-  next time. A restore leaves an index of what it wrote, so the capture after it reads nothing.
+  torn and read again on the next snap; a final save fails `changing` instead, naming it, since every
+  process was stopped and something still writes. Size, mtime, ctime, inode, device and mode make the
+  change key, with a 2 s racy window: a file whose ctime is within 2 s of the start of its read is
+  read again next time. A restore leaves an index of what it wrote, so the capture after it reads
+  only the first part of each `.git`, which every capture reads to see it settled.
 - A file it cannot read is never a deletion. An automatic snap carries the last content, and a final
   save fails `unreadable`.
 - A repository in the middle of anything. `.git` is read as files: refs, `HEAD`, the index and
@@ -134,7 +139,14 @@ The edge cases, each a test ported from sealantd before the code:
   rounds is shipped marked torn, never as a final save. If the machine dies while that is the last
   save, a person gets every file of it, and the `.git` of the last whole save: commits made in those
   seconds are lost, their files are not.
-- Modes are `st_mode & 07777` exactly, and hard links within and across a root's chains are kept.
+- Modes are `st_mode & 07777` exactly, and hard links within and across a root's chains are kept. A
+  hard-link group keeps the number it had in the last capture, while its name there is the same
+  inode, and is otherwise numbered from its inode, so a new link leaves every other directory object
+  as it was, also after a restore (numbered in the order met, one new link early in a pnpm
+  `node_modules` stored 31,847 directory objects, 12.5 MB, again; now one, of 6 KB). Across chains, the build chain's entry for a file that
+  also has a name in the repository chain names that path (`link`); a restore of the build chain,
+  after the repository's, links to it when the file there holds exactly the entry's bytes, and
+  writes the bytes itself otherwise.
 
 ### What crosses from the guest is hostile
 
@@ -302,8 +314,10 @@ lifetimes, the old-writer trigger, the drain and recovery claims, and the remova
 1. **The format.** Chunker, packs, directory objects, manifests, and a round trip through a local store,
    with every edge case above as a test. Nothing runs in a workspace yet. Built: `pkg/capture/format`,
    `pkg/capture/disk`, `pkg/czstd` and `apps/mend-capture`.
-2. **Snap and restore in the guest.** `mend-guest` snaps a directory and restores it into another,
-   with the sealantd scenarios ported as a list first, against an in-process store.
+2. **Snap and restore in the guest.** `mend-guest` saves the workspace's three chains into a store on
+   its own disk, on the cadence above, makes the final save from a frozen workspace, and restores a
+   save before anything runs, with the sealantd scenarios ported as a list first
+   (`apps/mend-guest/README.md`). Built.
 3. **Ship and register.** The queue (`pkg/capture`), the node relay, the server's chain and lease in
    `pkg/store`, and objects on disk or S3. Killing the guest, the node and the server at every step
    in Docker loses nothing. A person sees `saved` after a Stop.

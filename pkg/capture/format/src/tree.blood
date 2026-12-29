@@ -50,6 +50,24 @@ pub struct Entry {
     pub flags: u64 = 0
     /// For a directory marked torn, the last whole read of it, which a restore takes instead.
     pub whole: Option<Key> = .None
+    /// For a file, the path from the root of another name of the same file in another chain of
+    /// that root, as it was when this was read. A restore links to it when the file there holds
+    /// exactly this entry's bytes, and writes them itself otherwise.
+    pub link: Vec<u8> = []
+}
+
+/// Whether `p` may be a file's `link`: 1 to LINK_MAX bytes of names joined by `/`, each one a
+/// name an entry may have.
+pub fn link_ok(p: [u8]) -> bool {
+    if p.is_empty() || p.len() > LINK_MAX { return false }
+    let start: u64 = 0
+    for i in 0..p.len() + 1 {
+        if i == p.len() || p[i] == '/' {
+            if !name_ok(p[start..i]) { return false }
+            start = i + 1
+        }
+    }
+    true
 }
 
 /// The directory object a restore takes for a directory entry: the last whole one of a torn
@@ -109,6 +127,7 @@ priv fn put_entry(mut out: std.bytes.Bytes, e: Entry) {
     if e.group != 0 { fields += 1 }
     if e.flags != 0 { fields += 1 }
     if e.whole.is_some() { fields += 1 }
+    if !e.link.is_empty() { fields += 1 }
     put_map(mut out, fields)
     put_uint(mut out, 0)
     put_bytes(mut out, e.name.view_of())
@@ -161,6 +180,10 @@ priv fn put_entry(mut out: std.bytes.Bytes, e: Entry) {
         put_uint(mut out, 12)
         put_key(mut out, k)
     }
+    if !e.link.is_empty() {
+        put_uint(mut out, 13)
+        put_bytes(mut out, e.link.view_of())
+    }
 }
 
 /// The directory object of `entries`, which must already be valid and sorted (`check_dir`).
@@ -209,7 +232,7 @@ pub fn check_extents(xs: [Extent], size: u64) -> bool {
 
 priv fn read_entry(mut r: Reader, data: [u8]) -> Entry fails { Malformed } {
     let at = r.pos
-    let fields = r.map(data, 13)?
+    let fields = r.map(data, 14)?
     let e = Entry { name: [] }
     let prev: u64 = 0
     let have_name = false
@@ -266,6 +289,10 @@ priv fn read_entry(mut r: Reader, data: [u8]) -> Entry fails { Malformed } {
             e.flags = v
         } else if k == 12 {
             e.whole = .Some(r.key(data)?)
+        } else if k == 13 {
+            let l = r.bytes(data, LINK_MAX)?
+            if l.is_empty() { fail bad_at(.Default, fat) }
+            e.link = l
         } else {
             fail bad_at(.UnknownField, fat)
         }
@@ -281,6 +308,7 @@ pub fn shape_ok(e: Entry) -> bool {
     if e.flags & ABSENT != 0 && e.flags & UNREAD == 0 { return false }
     let absent = e.flags & ABSENT != 0
     if e.whole.is_some() && (e.kind != .Dir || e.flags & TORN == 0) { return false }
+    if !e.link.is_empty() && (e.kind != .File || !link_ok(e.link.view_of())) { return false }
     match e.kind {
         .File => {
             if e.child.is_some() || !e.target.is_empty() { return false }

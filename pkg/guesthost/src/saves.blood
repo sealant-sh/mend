@@ -1,0 +1,113 @@
+namespace guesthost
+
+// The host's side of a workspace's saves: what to keep, a save now or a final one, the state of
+// each chain, a restore, and the objects of a save, read from one guest's store and put in
+// another's. Shipping saves off the machine is the node's (step 3); this is what its tests and a
+// restore on the same node need.
+
+/// Tells the guest what to save from now on.
+pub fn Conn.keep<S: ?Discard + Stream>(mut c: Conn<S>, k: guestproto.Keep) needs { std.sys.Clock } fails { Error } {
+    c.done(.Keep { keep: k.clone() })?
+}
+
+/// Saves every chain now, waiting up to `ms`: the head of each. A final save stops every process
+/// first, and they stay stopped until `thaw` or a shutdown.
+pub fn Conn.save<S: ?Discard + Stream>(mut c: Conn<S>, final_save: bool, ms: u64) -> Vec<guestproto.Head> needs { std.sys.Clock } fails { Error } {
+    match c.call_within(.Save { final_save }, ms)? {
+        .Saved { heads } => heads,
+        .Failed { error } => fail Error.Refused { error },
+        other => fail Error.Unexpected { reply: std.text.show(other) },
+    }
+}
+
+pub fn Conn.thaw<S: ?Discard + Stream>(mut c: Conn<S>) needs { std.sys.Clock } fails { Error } {
+    c.done(.Thaw)?
+}
+
+/// What each chain has saved.
+pub struct Saves {
+    pub chains: Vec<guestproto.Chain>
+    pub frozen: bool
+    pub restoring: bool
+    pub keep: Option<guestproto.Keep>
+}
+
+pub fn Conn.saves<S: ?Discard + Stream>(mut c: Conn<S>) -> Saves needs { std.sys.Clock } fails { Error } {
+    match c.call(.Saves)? {
+        .Saves { chains, frozen, restoring, keep } => Saves { chains, frozen, restoring, keep },
+        .Failed { error } => fail Error.Refused { error },
+        other => fail Error.Unexpected { reply: std.text.show(other) },
+    }
+}
+
+/// The heads of every chain that has saved anything.
+pub fn Saves.heads(s: Saves) -> Vec<guestproto.Head> {
+    let out: Vec<guestproto.Head> = []
+    for c in s.chains {
+        if c.id.len() == 32 { out.push(guestproto.Head { chain: c.chain.clone(), id: c.id.clone(), n: c.n }) }
+    }
+    out
+}
+
+/// Restores `heads`, which must be in the guest's store, waiting up to `ms`.
+pub fn Conn.restore<S: ?Discard + Stream>(mut c: Conn<S>, heads: Vec<guestproto.Head>, k: guestproto.Keep, ms: u64) needs { std.sys.Clock } fails { Error } {
+    match c.call_within(.Restore { heads: heads.clone(), keep: k.clone() }, ms)? {
+        .Restored { .. } => {},
+        .Failed { error } => fail Error.Refused { error },
+        other => fail Error.Unexpected { reply: std.text.show(other) },
+    }
+}
+
+/// All of one object of a guest's store.
+pub fn Conn.read_object<S: ?Discard + Stream>(mut c: Conn<S>, space: guestproto.Space, key: [u8]) -> Vec<u8> needs { std.sys.Clock } fails { Error } {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    loop {
+        match c.call(.ReadObject { space, key: key.to_vec(), at, len: guestproto.MAX_FILE })? {
+            .Object { data, size } => {
+                let limit = if space == .Packs { capture.format.PACK_MAX } else { capture.format.MANIFEST_MAX }
+                if size > limit { fail Error.Garbled { why: "an object of $size bytes" } }
+                out.push_bytes(data.view_of())
+                at += data.len()
+                if at >= size || data.is_empty() { break }
+            }
+            .Failed { error } => fail Error.Refused { error },
+            other => fail Error.Unexpected { reply: std.text.show(other) },
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Puts an object in a guest's store, a part at a time; the guest checks it against its key.
+pub fn Conn.put_object<S: ?Discard + Stream>(mut c: Conn<S>, space: guestproto.Space, key: [u8], bytes: [u8]) needs { std.sys.Clock } fails { Error } {
+    let at: u64 = 0
+    loop {
+        let end = std.num.min(at + guestproto.MAX_FILE, bytes.len())
+        let last = end >= bytes.len()
+        c.done(.PutObject { space, key: key.to_vec(), at, data: bytes[at..end].to_vec(), last })?
+        at = end
+        if last { break }
+    }
+}
+
+/// Copies the captures `heads` name, and every pack they need, from one guest's store to
+/// another's. Returns the bytes copied.
+pub fn copy_save<S: ?Discard + Stream, T: ?Discard + Stream>(mut from: Conn<S>, mut to: Conn<T>, heads: [guestproto.Head]) -> u64 needs { std.sys.Clock } fails { Error } {
+    let copied: u64 = 0
+    let done: Set<Vec<u8>> = Set.new()
+    for h in heads {
+        let m = from.read_object(.Manifests, h.id.view_of())?
+        let manifest = capture.format.decode_manifest(m.view_of()) catch { e => fail Error.Garbled { why: "a manifest: ${std.text.show(e.why)} at ${e.at}" } }
+        for p in manifest.packs {
+            let key: Vec<u8> = p.b.to_vec()
+            if done.contains(key) { continue }
+            let bytes = from.read_object(.Packs, key.view_of())?
+            to.put_object(.Packs, key.view_of(), bytes.view_of())?
+            copied += bytes.len()
+            let _ = done.insert(key)
+        }
+        to.put_object(.Manifests, h.id.view_of(), m.view_of())?
+        copied += m.len()
+    }
+    copied
+}

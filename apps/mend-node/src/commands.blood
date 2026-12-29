@@ -20,6 +20,46 @@ pub struct Want {
     pub user: str
     /// What a new workspace may reach. One that exists keeps its own.
     pub access: runtime.Access = runtime.Access {}
+    /// Another workspace of this node whose last saves a new one starts from, instead of the
+    /// code of `repo`.
+    pub from: str = ""
+}
+
+/// What a workspace saves: its code and the agent's sessions in `user`'s home.
+pub fn keep_of(user: str) -> guestproto.Keep {
+    guestproto.Keep { repo: REPO, home: if user == "root" { "/root" } else { "/home/$user" }, user: user.clone() }
+}
+
+/// How long a restore of a large save may take.
+pub const RESTORE_MS: u64 = 1_800_000
+
+/// Copies the last saves of workspace `from` into the guest of `c`'s, and restores them there
+/// before anything runs. Returns the commit the repository is at.
+pub fn restore_from(mut c: guesthost.Conn<runtime.Channel>, from: str, user: str) -> str needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Broke } {
+    let src = connect(from, 20_000)?
+    let saves = try src.saves()
+    let heads = match saves {
+        .Ok(s) => s.heads(),
+        .Err(e) => {
+            hang_up(src)
+            fail guest_failed("the saves of $from", e)
+        },
+    }
+    if heads.is_empty() {
+        hang_up(src)
+        fail broke("$from has saved nothing yet")
+    }
+    let copied = try guesthost.copy_save(mut src, mut c, heads.view_of())
+    hang_up(src)
+    let bytes = match copied {
+        .Ok(b) => b,
+        .Err(e) => fail guest_failed("copying the saves of $from", e),
+    }
+    std.sys.Stdio.eprintln("mend-node: copied $bytes bytes of saves from $from")
+    c.restore(heads, keep_of(user), RESTORE_MS) catch { e => fail guest_failed("restoring the saves of $from", e) }
+    let head = exec(mut c, user, ["git", "-C", REPO, "rev-parse", "HEAD"], "/", [])?
+    if !head.ok() { fail broke("the restored repository has no HEAD: ${head.why()}") }
+    (head.out.to_str() ?? "").trim()
 }
 
 /// Says once, for a workspace made before Docker workspaces had a proxy, that it still has
@@ -55,8 +95,17 @@ pub fn open_workspace(ctx: Ctx, w: Want) -> (WorkspaceRecord, guesthost.Conn<run
     if ws.open_network { say_open_network(dir, w.id) }
     let c = connect(w.id, 20_000)?
     if rec.base.is_empty() {
-        std.sys.Stdio.eprintln("mend-node: bringing ${w.repo} into ${w.id}")
-        let based = try bring_code(mut c, w.user, w.repo)
+        let based = if !w.from.is_empty() {
+            std.sys.Stdio.eprintln("mend-node: restoring ${w.id} from the saves of ${w.from}")
+            try restore_from(mut c, w.from, w.user)
+        } else {
+            std.sys.Stdio.eprintln("mend-node: bringing ${w.repo} into ${w.id}")
+            try { 
+                let b = bring_code(mut c, w.user, w.repo)?
+                c.keep(keep_of(w.user)) catch { e => fail guest_failed("telling ${w.id} what to save", e) }
+                b
+            }
+        }
         match based {
             .Ok(base) => rec.base = base,
             .Err(e) => {
@@ -261,4 +310,73 @@ pub fn cmd_rm(ctx: Ctx, id: str) -> u8 needs { runtime.Runtime, std.sys.Fs, std.
     std.sys.Fs.remove_tree(dir) catch { e => fail io("remove", e) }
     std.sys.Stdio.eprintln("mend-node: removed $id")
     0
+}
+
+/// `mend-node save NAME [--final]`: every chain saved now, each head printed. A final save stops
+/// every process of the workspace first; `thaw` lets them go on.
+pub fn cmd_save(ctx: Ctx, id: str, final_save: bool) -> u8 needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    let _ = find_record(ctx, id)?
+    let c = connect(id, 10_000)?
+    let got = try c.save(final_save, RESTORE_MS)
+    hang_up(c)
+    match got {
+        .Ok(heads) => {
+            for h in heads {
+                let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${h.chain} ${h.n} ${std.text.to_hex(h.id)}\n").view_of())
+            }
+            0
+        }
+        .Err(.Refused { error: .NotSaved { why, detail, paths, count } }) => {
+            let shown: Vec<str> = []
+            for p in paths { shown.push(printable(p.view_of())) }
+            std.sys.Stdio.eprintln("mend-node: not saved: ${std.text.show(why)}: $detail ($count paths) ${std.text.join(shown, " ")}")
+            3
+        }
+        .Err(e) => fail guest_failed("saving $id", e),
+    }
+}
+
+/// `mend-node saves NAME`: each chain, one line.
+pub fn cmd_saves(ctx: Ctx, id: str) -> u8 needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    let _ = find_record(ctx, id)?
+    let c = connect(id, 10_000)?
+    let got = try c.saves()
+    hang_up(c)
+    let s = match got {
+        .Ok(v) => v,
+        .Err(e) => fail guest_failed("the saves of $id", e),
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("frozen=${s.frozen} restoring=${s.restoring}\n")
+    for ch in s.chains {
+        out.push_str("${ch.chain} n=${ch.n} saves=${ch.saves} pending=${ch.pending} watched=${ch.watched} unreadable=${ch.unreadable} error=${ch.error}\n")
+    }
+    let _ = try std.sys.Stdio.write_out(out.view_of())
+    0
+}
+
+/// `mend-node thaw NAME`: the processes a final save stopped go on.
+pub fn cmd_thaw(ctx: Ctx, id: str) -> u8 needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    let _ = find_record(ctx, id)?
+    let c = connect(id, 10_000)?
+    let got = try c.thaw()
+    hang_up(c)
+    if got is .Err(e) { fail guest_failed("thawing $id", e) }
+    0
+}
+
+/// A path of any bytes as text, every byte that is not printable written as `\\xNN`.
+priv fn printable(p: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let hex = "0123456789abcdef"
+    for b in p {
+        if b >= 0x20 && b < 0x7f && b != '\\' {
+            out.push_byte(b)
+        } else {
+            out.push_str("\\x")
+            out.push_byte(hex.byte((b >> 4).to_u64()))
+            out.push_byte(hex.byte((b & 15).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
 }
