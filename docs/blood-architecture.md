@@ -116,7 +116,6 @@ pkg/
   tenancy       organizations, roles, access decisions
   store         SQL, one file per area, and migrations
   api           route types, shared by the server and the CLI
-marrow/         the microVM monitor
 web/            the TypeScript console
 kernel/         guest kernel config and build
 ```
@@ -207,8 +206,7 @@ conversation with terminal and change, workspaces, nodes, settings, logs.
 
 Each phase ends with something a person can do, run on a real machine.
 
-**Phase 0. Foundations. Done.** The workspace, CI with real KVM, the `Vmm` contract, the turn model,
-Marrow running guest code.
+**Phase 0. Foundations. Done.** The workspace, CI, the `Vmm` contract, the turn model.
 
 **Phase 1. First session, in Docker.** `mend server`, `mend project add`, `mend codex "..."`. The
 agent runs in a container on this machine, its reply streams to the CLI, and killing the server
@@ -229,17 +227,12 @@ Claude Code, login refresh, hot standbys, macOS, SSH.
 **Cut-over.** The owner decides when. `main` moves to `ts-legacy`, `blood` becomes `main`, and the
 sealant and sealantd repos are archived. Existing installs start fresh.
 
-### Marrow, in parallel
+### Marrow, in its own repo
 
-| Step | Done when |
-| :--- | :--- |
-| M0 | A flat guest prints through the serial port. Done. |
-| M1 | Linux 6.12 boots to its serial console. In progress. |
-| M2 | virtio-mmio and virtio-blk: Linux mounts a root disk and runs a shell. Needs `VIRTIO_MMIO` in our kernel. |
-| M3 | virtio-net on a TAP, and virtio-vsock with the socket convention above. |
-| M4 | Several vCPUs, entropy, power off through the API socket, seccomp, Landlock and no capabilities. |
-| M5 | `vmm.marrow` passes the same tests as `vmm.ch` and runs a Mend session. |
-| M6 | Snapshot and restore, with a measured start time. Nothing in Mend needs this today. |
+Marrow is a separate project, `sealant-sh/marrow`, with its own roadmap. It runs on its own schedule
+and no phase here waits for it. Mend's part is one layer, `pkg/vmm/marrow`, that starts the `marrow`
+program and talks to its sockets. We write it once Marrow has disks, networking and vsock. It must
+pass the same tests as `vmm.ch`.
 
 Cloud Hypervisor stays the default until someone outside the team has reviewed Marrow's isolation.
 
