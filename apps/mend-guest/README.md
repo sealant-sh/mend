@@ -78,7 +78,12 @@ disk, and a new workspace comes back from a save. Shipping saves off the machine
   chain whose watches run out is walked at its longest interval; lost events make it due and its
   watches start again; a write inotify cannot see (through mmap, or through a name outside the
   chain, such as pnpm's store) is found by the next walk. A missed event delays a save, never
-  loses a change: every save reads the chain against its index.
+  loses a change: every save reads the chain against its index. The limit on watches is the
+  kernel's for each user: a microVM's guest raises its own to 1,048,576 at boot (next.js needs
+  54,000; the default for 2 GiB is less); in Docker it is the machine's, shared by the root of every
+  container, so a node should set `fs.inotify.max_user_watches` high. A chain that could not watch
+  all of itself tries again every 10 minutes. A directory deeper than 256 levels is not watched,
+  as adding its watch from the root down would cost the loop the square of its depth.
 - **Workers.** `mend-guest save` and `mend-guest restore` run as children of the daemon through
   `/proc/self/exe`, so a save never holds up its loop. An automatic save runs at the lowest CPU
   and I/O priority with `oom_score_adj` 500, so the kernel ends it, not the agent or the guest,
@@ -131,7 +136,31 @@ once, contexts shared), and two pack builders of 64 MiB (now written at 16 MiB).
 with the number of objects: the catalog of the last save's packs and the hard-link table, which a
 pnpm tree fills with every file.
 
-The guest's own numbers, in Docker and a microVM, are in the PR.
+In a workspace, the same tree with pnpm's store beside it in the home (the store is no chain's),
+through `mend-node` on this machine: Docker, and a microVM of 2 GiB. The chains are `repo` (36,452
+files, 213 MB), `bulk` (130,133 files, 1.73 GB, 145,000 of them with a second name in the store) and
+`home`. Times are the workers' own; a `Save` through `mend-node` adds about 0.3 s.
+
+| | Docker | microVM |
+| :--- | ---: | ---: |
+| First save: `repo` | 1.4 s, 86 MB | 2.4 s, 88 MB |
+| First save: `bulk` (one compression worker) | 7.9 s, 208 MB | 12.0 s, 208 MB |
+| A save of all three with nothing changed | 1.6 s, 154 MB | 1.8 s, 154 MB |
+| A save with one file changed (reads 32 files: the file and `.git`'s first part) | 1.6 s | 1.65 s |
+| The final save after that, every process stopped | 1.6 s | 1.75 s |
+| Copying the 602 MB of the save to a new workspace, and restoring it | 14.9 s, of which the restore 10.2 s at 126 MB | 22.2 s, the restore 16.7 s at 126 MB |
+| The first save after the restore | reads `.git`'s first part, stores nothing | the same |
+| An idle hour, every chain watched (CPU of the guest and its workers) | 6.4 s | see the PR |
+| An idle hour with the watches run out (walked every 10 s and 120 s) | | 275 s |
+| The daemon itself, every directory watched | 15 MB | |
+
+A build beside the first save of `bulk`: `git repack -adf --window=200` of next.js on four pinned
+CPUs takes 4.5 s alone and 4.9 to 5.3 s while the save runs on the same four, a save that reads and
+hashes 1.7 GB. With one compression worker instead of two it was no better, so the cost is the
+reading, not the compression. Saves after the first read only what changed.
+
+A new hard link early in the pnpm tree: step 1 numbered groups in the order met and stored 31,847
+directory objects (12.5 MB) again; a group now keeps its number, and the save stores one (6 KB).
 
 ### Scenarios from sealantd (step 2)
 
