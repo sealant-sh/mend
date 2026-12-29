@@ -2,6 +2,7 @@ Package {
     name: "linux"
     version: "0.1.0"
     caps: []
+    test_caps: [.Fs, .Process, .Env, .Clock, .Net, .Random, .Stdio]
     ffi: Ffi {
         symbols: ["lx_*"]
         linux: Link { c_sources: ["src/linux.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"] }

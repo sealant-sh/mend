@@ -95,6 +95,8 @@ workspace or a Codex that never answers holds up no other session.
   goes in as a `git bundle` of its branches, streamed in pieces. Uncommitted changes there are not
   in it. The change comes out as `git diff` against the commit it started from, with new files,
   through a separate index so the workspace's own is left alone.
+- **The state directory is private.** The node makes it with mode 0700, since workspaces' disks,
+  prompts and replies are in it. One that is already there keeps its mode.
 - **One mend-node per workspace**, held by a lock in its state directory.
 
 ## Tests

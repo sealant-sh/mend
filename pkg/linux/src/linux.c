@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -60,20 +61,47 @@ static size_t decimal(char *out, long n) {
     return len;
 }
 
+// The most the console file holds. Past it the file becomes `<console>.1`, in place of the one
+// before it, and a new one starts: what a guest writes costs its host at most twice this.
+#define CONSOLE_MAX (1024 * 1024)
+
+static int open_console(const char *path) { return open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600); }
+
+// Appends what comes from `in` to the console until every writer has closed it. It reads on when
+// the file cannot be written, so a full disk never stops the monitor.
+static void keep_console(int in, int out, const char *path, const char *older) {
+    static char buf[16384];
+    struct stat st;
+    size_t held = out >= 0 && fstat(out, &st) == 0 ? (size_t)st.st_size : 0;
+    for (;;) {
+        ssize_t r = read(in, buf, sizeof buf);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return;
+        if (held + (size_t)r > CONSOLE_MAX) {
+            if (out >= 0) close(out);
+            if (rename(path, older) < 0) unlink(path);
+            out = open_console(path);
+            held = 0;
+        }
+        if (out >= 0) put_all(out, buf, (size_t)r);
+        held += (size_t)r;
+    }
+}
+
 // Starts `argv` (NUL-separated, the program first, found by path) with environment `env`, so
 // that it belongs to no process of the caller's:
 //
 //   caller -> forks A, waits for it.  A: a new session, forks B, exits.
-//   B, the keeper, now a child of init: stdin /dev/null, stdout and stderr appended to `console`,
-//   every other descriptor closed; forks the monitor, says its pid, waits for it, and writes how
-//   it ended to `exit_path` ("exit N" or "signal N", through a new file and a rename).
+//   B, the keeper, now a child of init: stdin /dev/null, every other
+//   descriptor closed; forks the monitor with its stdout and stderr on a pipe, says its pid, copies
+//   the pipe to `console` (at most CONSOLE_MAX, and as much before it), waits for it, and writes how it ended to `exit_path` ("exit N" or "signal N", through a new file and a rename).
 //
 // So a kill of the caller, or of its whole process group, leaves the monitor running, and its
 // status is kept for a later caller that is not its parent. Returns the monitor's pid or -errno.
 int64_t lx_spawn_monitor(const uint8_t *argv_blob, size_t argv_len, const uint8_t *env_blob, size_t env_len,
                  const uint8_t *console_b, size_t console_n, const uint8_t *exit_b, size_t exit_n) {
     const char *console = cstr(console_b, console_n), *exit_path = cstr(exit_b, exit_n);
-    if (console == NULL || exit_path == NULL || exit_n + 8 > 4096) return -EINVAL;
+    if (console == NULL || exit_path == NULL || exit_n + 8 > 4096 || console_n + 8 > 4096) return -EINVAL;
     char **argv = split(argv_blob, argv_len);
     char **envp = split(env_blob, env_len);
     if (argv == NULL || envp == NULL || argv[0] == NULL) {
@@ -84,6 +112,9 @@ int64_t lx_spawn_monitor(const uint8_t *argv_blob, size_t argv_len, const uint8_
     char tmp[4096];
     memcpy(tmp, exit_path, exit_n - 1);
     memcpy(tmp + exit_n - 1, ".tmp", 5);
+    char older[4096];
+    memcpy(older, console, console_n - 1);
+    memcpy(older + console_n - 1, ".1", 3);
     int report[2];
     if (pipe2(report, O_CLOEXEC) < 0) {
         int e = neg();
@@ -113,7 +144,7 @@ int64_t lx_spawn_monitor(const uint8_t *argv_blob, size_t argv_len, const uint8_
         // The keeper.
         int w = report[1];
         int null_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
-        int log_fd = open(console, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+        int log_fd = open_console(console);
         if (null_fd < 0 || log_fd < 0) {
             int32_t err = -errno;
             put_all(w, (const char *)&err, sizeof err);
@@ -129,8 +160,16 @@ int64_t lx_spawn_monitor(const uint8_t *argv_blob, size_t argv_len, const uint8_
         if (closed != 0) {
             for (int fd = 3; fd < 65536; fd++) if (fd != w) close(fd);
         }
+        int out_pipe[2];
+        if (pipe2(out_pipe, O_CLOEXEC) < 0) {
+            int32_t err = -errno;
+            put_all(w, (const char *)&err, sizeof err);
+            _exit(1);
+        }
         pid_t m = fork();
         if (m == 0) {
+            dup2(out_pipe[1], 1);
+            dup2(out_pipe[1], 2);
             execve(argv[0], argv, envp);
             _exit(127);
         }
@@ -142,6 +181,10 @@ int64_t lx_spawn_monitor(const uint8_t *argv_blob, size_t argv_len, const uint8_
         int32_t pid = (int32_t)m;
         put_all(w, (const char *)&pid, sizeof pid);
         close(w);
+        close(out_pipe[1]);
+        // Descriptor 1 is the console, and the only one the keeper has on it.
+        close(2);
+        keep_console(out_pipe[0], 1, console, older);
         int st = 0;
         while (waitpid(m, &st, 0) < 0 && errno == EINTR) {}
         char line[48];
@@ -180,7 +223,6 @@ int64_t lx_spawn_monitor(const uint8_t *argv_blob, size_t argv_len, const uint8_
 
 #include <poll.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/un.h>
 
 static int unix_addr(const char *p, struct sockaddr_un *addr) {
