@@ -93,6 +93,9 @@ pub fn port_taken(o: std.sys.Output) -> bool {
     s.contains("port is already allocated") || s.contains("address already in use") || s.contains("Address already in use")
 }
 
+/// Whether docker's words say a container of that name is there already.
+pub fn name_taken(o: std.sys.Output) -> bool { o.stderr.contains("is already in use by container") }
+
 /// Creates the install's Postgres container, publishing it on `port` on loopback only. The
 /// password reaches Postgres as a mounted file, so it is in no argument, variable or label.
 /// Postgres runs as this user, so it can read that file of mode 0600. Its log is kept by

@@ -150,6 +150,18 @@ priv fn ensure_postgres(root: str, mut inst: Install) -> (u64, bool) needs { std
         wait_postgres(name)?
         return (c.port, false)
     }
+    if !inst.postgres_made {
+        // Postgres stopped before it had once answered. The image takes a half-made database for
+        // a finished one and never mends it. Nothing was stored in it yet: make it again.
+        if c.exists { let _ = docker(["rm", "--force", name.clone()])? }
+        let half = find_volume(volume_name(inst.id))?
+        check_ours(half, "volume", volume_name(inst.id), inst.id)?
+        if half.exists {
+            let gone = docker(["volume", "rm", volume_name(inst.id)])?
+            if !succeeded(gone) { fail stuck("could not clear the database a stopped first start left: ${first_words(gone)}. Run docker volume rm ${volume_name(inst.id)}, then mend server start again.") }
+        }
+        c = Found { exists: false }
+    }
     if c.exists {
         let started = docker(["start", name.clone()])?
         if succeeded(started) {
@@ -177,9 +189,25 @@ priv fn ensure_postgres(root: str, mut inst: Install) -> (u64, bool) needs { std
         }
         let ran = run_postgres(root, inst.id, port)?
         if succeeded(ran) { break }
+        // A start killed a moment ago had asked for it, and Docker made it after the look above.
+        // It may be making its database now, so it is given time before it is taken away.
+        if name_taken(ran) {
+            let until = now_ms() + 5_000
+            loop {
+                let late = find_container(name)?
+                check_ours(late, "container", name, inst.id)?
+                if late.exists && late.status == "running" {
+                    wait_postgres(name)?
+                    return (late.port, true)
+                }
+                if !late.exists || now_ms() > until { break }
+                pause(100)
+            }
+        }
         // A container docker made but could not start is left behind; it is this install's.
         let _ = docker(["rm", "--force", name.clone()])?
         tries += 1
+        if name_taken(ran) && tries < 8 { continue }
         if !port_taken(ran) || tries >= 8 { fail stuck("Postgres would not start: ${first_words(ran)}") }
         // Another install took it at the same moment: try further on, where it is less likely to.
         inst.postgres_port = pick_port(DEFAULT_POSTGRES_PORT.to_u64() + 1 + random_below(2_000)?, port)?
@@ -464,8 +492,10 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
     let _ = ensure_secret(secret_path(root, "node-token"), "mendnode_${random_hex(32)?}")?
     let key = ensure_secret(secret_path(root, "access-key"), "${api.KEY_PREFIX}${random_hex(32)?}")?
     let (pg_port, pg_started) = ensure_postgres(root, mut inst)?
-    if pg_port != inst.postgres_port {
+    // Saved before anything is stored in it.
+    if pg_port != inst.postgres_port || !inst.postgres_made {
         inst.postgres_port = pg_port
+        inst.postgres_made = true
         save_install(root, inst)?
     }
     let url_path = secret_path(root, "database-url")

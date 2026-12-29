@@ -514,16 +514,26 @@ test "a taken port is refused when asked for, and otherwise another is chosen an
         let s = new_site(kit, [])?
         let failures: Vec<str> = []
         let ran = try {
+            // Ports no parallel test looks at: one of those could hold a port here and let go of it
+            // between the two starts below.
+            let server_port = pick_port(30_000 + (random_below(10_000) ?? 0), 0) ?? 0
+            let postgres_port = pick_port(20_000 + (random_below(10_000) ?? 0), 0) ?? 0
+            let ready = try {
+                private_dirs(s.state)?
+                save_install(s.state, Install { id: random_hex(6)?, made_by: VERSION, server_port, postgres_port })?
+            }
+            check(mut failures, ready.is_ok(), "saved an install with its ports: ${std.text.show(ready)}")
             let first = start_site(s)?
             check(mut failures, first.code == 0, "start: $first")
             let .Some(i1) = site_install(s) else { fail std.sys.IoError { kind: .NotFound, path: "install.json" } }
+            check(mut failures, i1.server_port == server_port && i1.postgres_port == postgres_port, "it took the remembered ports: $i1")
             let repo = make_web_repo(s.dir, 5, "0.01")?
             let added = mend_run(s, ["project", "add", repo], 60_000)?
             check(mut failures, added.code == 0, "project add: $added")
             let stopped = mend_run(s, ["server", "stop"], 180_000)?
             check(mut failures, stopped.code == 0, "stop: $stopped")
             // Another program takes both ports while Mend is stopped.
-            let holder = spawn_cli("python3", s.env, ["-c", "import socket,time\nss=[]\nfor p in (${i1.server_port},${i1.postgres_port}):\n  s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n  try:\n    s.bind(('127.0.0.1',p)); s.listen(); ss.append(s)\n  except OSError:\n    pass  # another program has it, which is as good\nprint('held', flush=True)\ntime.sleep(600)"], "")?
+            let holder = spawn_cli("python3", s.env, ["-c", "import socket,time\nss=[]\nfor p in (${i1.server_port},${i1.postgres_port}):\n  s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n  s.bind(('127.0.0.1',p)); s.listen(); ss.append(s)\nprint('held', flush=True)\ntime.sleep(600)"], "")?
             let held = try pump_until(mut holder, 30_000, { out, _ => out.contains("held") })
             check(mut failures, held is .Ok(true), "the ports are held: ${err_of(holder)}")
             let inner = try {

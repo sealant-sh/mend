@@ -46,6 +46,9 @@ pub struct Install {
     pub made_by: str
     pub server_port: u64 = 0
     pub postgres_port: u64 = 0
+    /// Postgres has made its database and answered. Until then nothing was stored in it, so a
+    /// first start that was cut short is made again from nothing.
+    pub postgres_made: bool = false
     pub runtime: str = "docker"
     pub image: str = ""
     pub codex_login: str = ""
