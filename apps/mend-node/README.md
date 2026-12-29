@@ -92,6 +92,7 @@ workspace or a Codex that never answers holds up no other session.
 | `MEND_NODE_RUNTIME` | `docker`; `vm` for microVMs |
 | `MEND_NODE_KERNEL` | `$MEND_NODE_STATE/vm/vmlinux` |
 | `MEND_NODE_CLOUD_HYPERVISOR` | `cloud-hypervisor` on `PATH` |
+| `MEND_NODE_MARROW` | not set. The path of a static `marrow` runs microVMs on it instead of Cloud Hypervisor: see `pkg/vmm/marrow`. |
 | `MEND_NODE_MKE2FS` | `mke2fs` |
 | `MEND_NODE_VM_MEMORY_MIB`, `MEND_NODE_VM_CPUS`, `MEND_NODE_VM_DISK_GIB` | 2048, 2, 20: a new microVM workspace's memory, vCPUs and data disk |
 | `MEND_NODE_RUNNER`, `MEND_NODE_EGRESS` | `mend-runner` and `mend-egress` beside this program. `mend-egress` is needed for both runtimes. |
@@ -140,6 +141,10 @@ writes (`MEND_VM_CRASH_ROUNDS`, `MEND_VM_CRASH_SEED`), and `src/vm_preflight_tes
 a machine that cannot run a microVM and a data disk that cannot be mounted. With
 `MEND_NODE_TEST_RUNTIME=vm`, the server's node tests run their scripted Codex in microVMs. CI's
 `vm` job runs them all.
+
+With `MEND_NODE_MARROW` set, and `MEND_NODE_KERNEL` a kernel with virtio-mmio, every `vm` test runs on
+Marrow. `src/marrow_tests.blood`, tagged `marrow`, takes one workspace on it from start to removal.
+No CI job runs either on Marrow.
 
 
 The server's tests in `apps/mend-server/src/join_tests.blood` run this node against a real

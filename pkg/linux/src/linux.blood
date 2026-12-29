@@ -20,6 +20,7 @@ pub shareable extern service Sys {
     fn recv_fds(sock: i32, mut buf: [u8], mut fds: [i32], mut got: [i32], ms: i32) -> i32 = "lx_recv_fds"
     fn original_dst(fd: i32, mut out: [u8]) -> i32 = "lx_original_dst"
     fn peer_uid(fd: i32) -> i64 = "lx_peer_uid"
+    fn peer_pid(fd: i32) -> i64 = "lx_peer_pid"
     fn peer_same_userns(fd: i32) -> i32 = "lx_peer_same_userns"
     fn file_gid(path: [u8]) -> i64 = "lx_file_gid"
     fn private_dir(path: [u8]) -> i32 = "lx_private_dir"

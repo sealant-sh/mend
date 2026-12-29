@@ -132,7 +132,7 @@ priv struct Setup {
     ctx: Ctx
     rest: Vec<str>
     docker: runtime.docker.Config
-    vm: Option<(vmm.ch.Config, runtime.vm.Config)>
+    vm: Option<(Monitor, runtime.vm.Config)>
 }
 
 priv fn setup(name: str, rest: Vec<str>) -> Setup needs { std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Fs, linux.Sys } fails { Broke } {
@@ -140,7 +140,7 @@ priv fn setup(name: str, rest: Vec<str>) -> Setup needs { std.sys.Env, std.sys.P
     let node = node_id(root)?
     let ctx = Ctx { root: root.clone(), node: node.clone(), guest: guest_binary(), runtime: name.clone(), tend_ms: tend_ms() }
     let d = docker_config(root, node)?
-    let vm: Option<(vmm.ch.Config, runtime.vm.Config)> = if name == "vm" { .Some(vm_config(root, node, ctx.guest)?) } else { .None }
+    let vm: Option<(Monitor, runtime.vm.Config)> = if name == "vm" { .Some(vm_config(root, node, ctx.guest)?) } else { .None }
     Setup { ctx, rest: rest.clone(), docker: d, vm }
 }
 
@@ -208,7 +208,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Process, std.sys.C
             return 1
         }
         let ran = match su.vm {
-            .Some((ch, v)) => provide { vmm.ch.Vmm.CloudHypervisor(ch), runtime.vm.Runtime.Vm(v) } { try on_runtime(su.ctx, command, su.rest) },
+            .Some((.CloudHypervisor(m), v)) => provide { vmm.ch.Vmm.CloudHypervisor(m), runtime.vm.Runtime.Vm(v) } { try on_runtime(su.ctx, command, su.rest) },
+            .Some((.Marrow(m), v)) => provide { vmm.marrow.Vmm.Marrow(m), runtime.vm.Runtime.Vm(v) } { try on_runtime(su.ctx, command, su.rest) },
             .None => provide { runtime.docker.Runtime.Docker(su.docker) } { try on_runtime(su.ctx, command, su.rest) },
         }
         match ran {

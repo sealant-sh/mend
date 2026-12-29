@@ -83,7 +83,7 @@ between `docker create` and its answer.
 ## runtime.vm
 
 `Runtime.Vm(Config { owner, root, sockets, kernel, guest, ... })` runs each workspace as a
-microVM, through any `vmm.Vmm` (`vmm.ch`'s Cloud Hypervisor today). Three disks, in this order:
+microVM, through any `vmm.Vmm` (`vmm.ch`'s Cloud Hypervisor, or `vmm.marrow`). Three disks, in this order:
 
 | Disk | What | Made |
 | :--- | :--- | :--- |

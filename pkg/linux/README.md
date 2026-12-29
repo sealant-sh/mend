@@ -20,7 +20,8 @@ The Linux calls of the host side of a workspace, behind one `shareable extern se
   a pidfd, for a runner that adopts it.
 - Descriptors between processes (`send_fds`, `recv_fds`, `recv_message`), the original destination
   of a redirected connection (`original_dst`), marked datagrams (`want_marks`, `recv_marked`),
-  peers in another user namespace (`peer_same_userns`), pidfds, `poll`, and `spawn_detached`, a
+  the process at the other end of a Unix socket (`peer_pid`) and whether it is in another user
+  namespace (`peer_same_userns`), pidfds, `poll`, and `spawn_detached`, a
   process under init with its output appended to a file.
 
 Only `main` and tests provide it. The guest's own calls (mounts, vsock, power) are in

@@ -40,7 +40,8 @@ test "vm: no KVM, too little memory or another Cloud Hypervisor is a plain error
         want(yes.starts_with("/") && no.starts_with("/"), "true and false are on PATH")?
         refused_with(k, state.path(), repo.path(), "no-kvm", ["MEND_NODE_TEST_KVM=/nonexistent/kvm"], "has no /nonexistent/kvm: turn on virtualization")?
         refused_with(k, state.path(), repo.path(), "no-memory", ["MEND_NODE_VM_MEMORY_MIB=1048576"], "MiB for its monitor: free some, or give workspaces less with MEND_NODE_VM_MEMORY_MIB")?
-        refused_with(k, state.path(), repo.path(), "other-ch", ["MEND_NODE_CLOUD_HYPERVISOR=$yes"], "is not Cloud Hypervisor")?
+        let (var, name) = if k.marrow { ("MEND_NODE_MARROW", "Marrow") } else { ("MEND_NODE_CLOUD_HYPERVISOR", "Cloud Hypervisor") }
+        refused_with(k, state.path(), repo.path(), "other-ch", ["$var=$yes"], "is not $name")?
         refused_with(k, state.path(), repo.path(), "no-kernel", ["MEND_NODE_KERNEL=/nonexistent/vmlinux"], "no guest kernel at /nonexistent/vmlinux")?
         // Its network: no nft, an nft that refuses the rules, and a monitor whose jail does not
         // hold each keep the microVM from starting.

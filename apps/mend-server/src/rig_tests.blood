@@ -80,7 +80,8 @@ done
 
 /// What a node test needs: the server, the node, the guest, the image and the docker program.
 /// With `MEND_NODE_TEST_RUNTIME=vm` the node runs its workspaces as microVMs, and also needs
-/// /dev/kvm, `MEND_NODE_KERNEL` and `MEND_NODE_CLOUD_HYPERVISOR`.
+/// /dev/kvm, `MEND_NODE_KERNEL` and `MEND_NODE_CLOUD_HYPERVISOR`, or `MEND_NODE_MARROW` to run them on
+/// Marrow.
 priv struct Kit {
     url: str
     server: str
@@ -93,7 +94,7 @@ priv struct Kit {
 }
 
 /// The variables a node passes on for microVMs.
-priv const VM_VARS: [str; 9] = ["MEND_NODE_KERNEL", "MEND_NODE_CLOUD_HYPERVISOR", "MEND_NODE_MKE2FS", "MEND_NODE_VM_MEMORY_MIB", "XDG_RUNTIME_DIR", "MEND_NODE_NFT", "MEND_NODE_RUNNER", "MEND_NODE_EGRESS", "MEND_NODE_EGRESS_DNS"]
+priv const VM_VARS: [str; 10] = ["MEND_NODE_KERNEL", "MEND_NODE_CLOUD_HYPERVISOR", "MEND_NODE_MARROW", "MEND_NODE_MKE2FS", "MEND_NODE_VM_MEMORY_MIB", "XDG_RUNTIME_DIR", "MEND_NODE_NFT", "MEND_NODE_RUNNER", "MEND_NODE_EGRESS", "MEND_NODE_EGRESS_DNS"]
 
 priv fn sh_run(script: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     let c = std.sys.command("sh")
@@ -135,8 +136,9 @@ priv fn needs_node(name: str) -> Option<Kit> needs { std.sys.Env, std.sys.Stdio,
         return .None
     }
     let runtime = std.sys.Env.var("MEND_NODE_TEST_RUNTIME") ?? ""
-    if runtime == "vm" && ((std.sys.Env.var("MEND_NODE_KERNEL") ?? "").is_empty() || (std.sys.Env.var("MEND_NODE_CLOUD_HYPERVISOR") ?? "").is_empty()) {
-        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs a node with microVMs; set MEND_NODE_KERNEL and MEND_NODE_CLOUD_HYPERVISOR")
+    let monitor = "${std.sys.Env.var("MEND_NODE_CLOUD_HYPERVISOR") ?? ""}${std.sys.Env.var("MEND_NODE_MARROW") ?? ""}"
+    if runtime == "vm" && ((std.sys.Env.var("MEND_NODE_KERNEL") ?? "").is_empty() || monitor.is_empty()) {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs a node with microVMs; set MEND_NODE_KERNEL and MEND_NODE_CLOUD_HYPERVISOR (or MEND_NODE_MARROW)")
         return .None
     }
     .Some(Kit { url, server, node, guest, image, docker: docker.trim(), runtime: if runtime.is_empty() { "docker" } else { runtime } })
