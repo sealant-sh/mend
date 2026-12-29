@@ -4,7 +4,7 @@ namespace node
 // the `docker` program, a built mend-node in $MEND_NODE_TEST_BIN, a static mend-guest in
 // $MEND_GUEST and an image with an `agent` user and a /workspace it owns in
 // $MEND_NODE_TEST_IMAGE (images/base). The microVM ones also need /dev/kvm,
-// $MEND_NODE_KERNEL and $MEND_NODE_CLOUD_HYPERVISOR. Without them each test is reported as
+// $MEND_NODE_KERNEL and $MEND_NODE_CLOUD_HYPERVISOR, or $MEND_NODE_MARROW. Without them each test is reported as
 // skipped, never as passed. CI's `checks` job sets them all and fails on a skip.
 //
 // Docker's are tagged `docker` and the microVMs' `vm`, and each pair runs the same body.
@@ -18,6 +18,8 @@ priv struct Kit {
     runtime: str
     /// What the node needs for microVMs, as `NAME=value`.
     vm_env: Vec<str>
+    /// The monitor is Marrow, not Cloud Hypervisor.
+    marrow: bool = false
 }
 
 priv fn docker_kit() -> Option<Kit> needs { std.sys.Env, std.sys.Process } {
@@ -41,13 +43,15 @@ priv fn kit(runtime: str) -> Option<Kit> needs { std.sys.Env, std.sys.Process, s
     let .Some(k) = docker_kit() else { return .None }
     if runtime == "docker" { return .Some(k) }
     let kernel = std.sys.Env.var("MEND_NODE_KERNEL") ?? ""
-    let ch = std.sys.Env.var("MEND_NODE_CLOUD_HYPERVISOR") ?? ""
-    if kernel.is_empty() || ch.is_empty() || !(std.sys.Fs.exists("/dev/kvm") ?? false) { return .None }
-    let env: Vec<str> = ["MEND_NODE_KERNEL=$kernel", "MEND_NODE_CLOUD_HYPERVISOR=$ch", "MEND_NODE_VM_MEMORY_MIB=1024"]
+    // Marrow when it is set, as for a node: then every test here is a test of it.
+    let marrow = std.sys.Env.var("MEND_NODE_MARROW") ?? ""
+    let (var, monitor) = if marrow.is_empty() { ("MEND_NODE_CLOUD_HYPERVISOR", std.sys.Env.var("MEND_NODE_CLOUD_HYPERVISOR") ?? "") } else { ("MEND_NODE_MARROW", marrow.clone()) }
+    if kernel.is_empty() || monitor.is_empty() || !(std.sys.Fs.exists("/dev/kvm") ?? false) { return .None }
+    let env: Vec<str> = ["MEND_NODE_KERNEL=$kernel", "$var=$monitor", "MEND_NODE_VM_MEMORY_MIB=1024"]
     for name in ["MEND_NODE_MKE2FS", "XDG_RUNTIME_DIR", "MEND_NODE_NFT", "MEND_NODE_RUNNER", "MEND_NODE_EGRESS", "MEND_NODE_EGRESS_DNS"] {
         if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
     }
-    .Some(Kit { bin: k.bin, guest: k.guest, image: k.image, docker: k.docker, runtime: "vm", vm_env: env })
+    .Some(Kit { bin: k.bin, guest: k.guest, image: k.image, docker: k.docker, runtime: "vm", vm_env: env, marrow: !marrow.is_empty() })
 }
 
 priv const SKIP: str = "needs docker, MEND_NODE_TEST_BIN, MEND_GUEST and MEND_NODE_TEST_IMAGE"
@@ -90,8 +94,9 @@ priv fn instances(k: Kit, state: str, owner: str, id: str) -> Vec<str> needs { s
     let script = if k.runtime == "docker" {
         "'${k.docker}' ps --all --quiet --no-trunc --filter label=sh.mend.owner=$owner --filter label=sh.mend.workspace=$id"
     } else {
-        // Only processes whose program is cloud-hypervisor, so this shell's own is not one.
-        "for p in $$(pgrep -f '^[^ ]*cloud-hypervisor '); do grep -qaF 'path=$sockets/${runtime.socket_name(id)}/api' /proc/$$p/cmdline 2>/dev/null && echo $$p; done; true"
+        // Only processes whose program is the monitor, so this shell's own is not one. Marrow has a
+        // helper, its child, with the same arguments.
+        "for p in $$(pgrep -f '^[^ ]*(cloud-hypervisor|marrow[^ /]*) '); do grep -qaF '$sockets/${runtime.socket_name(id)}/api' /proc/$$p/cmdline 2>/dev/null && ! cmp -s /proc/$$p/cmdline /proc/$$(ps -o ppid= -p $$p | tr -d ' ')/cmdline && echo $$p; done; true"
     }
     let out = sh(script)?
     let ids: Vec<str> = []
@@ -474,8 +479,10 @@ priv fn connect_and_check(k: Kit, state: str, owner: str, id: str) needs { std.s
     if k.runtime == "docker" {
         return provide { runtime.docker.Runtime.Docker(runtime.docker.Config { program: k.docker.clone(), owner: owner.clone() }) } { checked(k, id)? }
     }
-    let (ch, v) = vm_config(state, owner, k.guest)?
-    provide { vmm.ch.Vmm.CloudHypervisor(ch), runtime.vm.Runtime.Vm(v) } { checked(k, id)? }
+    match vm_config(state, owner, k.guest)? {
+        (.CloudHypervisor(m), v) => provide { vmm.ch.Vmm.CloudHypervisor(m), runtime.vm.Runtime.Vm(v) } { checked(k, id)? },
+        (.Marrow(m), v) => provide { vmm.marrow.Vmm.Marrow(m), runtime.vm.Runtime.Vm(v) } { checked(k, id)? },
+    }
 }
 
 priv fn checked(k: Kit, id: str) needs { runtime.Runtime, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Broke } {

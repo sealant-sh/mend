@@ -292,8 +292,8 @@ sealant and sealantd repos are archived. Existing installs start fresh.
 
 Marrow is a separate project, `sealant-sh/marrow`, with its own roadmap. It runs on its own schedule
 and no phase here waits for it. Mend's part is one layer, `pkg/vmm/marrow`, that starts the `marrow`
-program and talks to its sockets. We write it once Marrow has disks, networking and vsock. It must
-pass the same tests as `vmm.ch`.
+program and talks to its sockets. It is written, and passes the
+same tests as `vmm.ch`. A node uses it when `MEND_NODE_MARROW` names the program.
 
 Cloud Hypervisor stays the default until someone outside the team has reviewed Marrow's isolation.
 

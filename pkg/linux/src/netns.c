@@ -747,6 +747,15 @@ int64_t lx_peer_uid(int32_t fd) {
     return (int64_t)cred.uid;
 }
 
+// The pid of the process at the other end of a Unix socket: for a connection made, the one that
+// listens.
+int64_t lx_peer_pid(int32_t fd) {
+    struct ucred cred;
+    socklen_t n = sizeof cred;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &n) < 0) return neg();
+    return (int64_t)cred.pid;
+}
+
 int32_t lx_pidfd_open(int64_t pid) {
     long r = syscall(SYS_pidfd_open, (pid_t)pid, 0);
     return r < 0 ? neg() : (int32_t)r;

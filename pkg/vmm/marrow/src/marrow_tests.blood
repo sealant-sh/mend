@@ -1,0 +1,97 @@
+namespace vmm.marrow
+
+priv fn a_machine() -> vmm.Machine {
+    vmm.Machine {
+        kernel: "/vm/vmlinux"
+        cmdline: "console=ttyS0 root=/dev/vda ro -- vm"
+        vcpus: 4
+        memory_mib: 8192
+        disks: [vmm.Disk { path: "/images/base.ext4", read_only: true }, vmm.Disk { path: "/w/data.ext4", read_only: false }]
+        nic: .Some(vmm.Nic { tap_fd: 3, mac: "02:aa:bb:cc:dd:ee" })
+        guest_cid: 3
+        vsock_socket: "/run/vm/v"
+        api_socket: "/run/vm/api"
+        console: "/w/console.log"
+        exit_file: "/w/exit"
+    }
+}
+
+test "Marrow gets the whole machine, with its base disk read-only and nothing about its sandbox" {
+    let got = std.text.join(args(a_machine())?, " ")
+    assert got == "run --kernel /vm/vmlinux --cmdline console=ttyS0 root=/dev/vda ro -- vm --cpus 4 --memory-mib 8192 --disk /images/base.ext4,ro --disk /w/data.ext4 --net fd=3,mac=02:aa:bb:cc:dd:ee --vsock cid=3,socket=/run/vm/v --api-socket /run/vm/api"
+}
+
+test "a machine that is more than Marrow can run is refused before anything starts" {
+    let m = a_machine()
+    m.vcpus = MAX_VCPUS
+    assert (try args(m)).is_ok()
+    m.vcpus += 1
+    assert (try args(m)) is .Err(vmm.Error.Unsupported { .. })
+    m = a_machine()
+    while m.disks.len() < MAX_DISKS { m.disks.push(vmm.Disk { path: "/w/more", read_only: false }) }
+    assert (try args(m)).is_ok()
+    m.disks.push(vmm.Disk { path: "/w/more", read_only: false })
+    assert (try args(m)) is .Err(vmm.Error.Unsupported { .. })
+    m = a_machine()
+    m.disks.push(vmm.Disk { path: "/w/odd,ro", read_only: false })
+    assert (try args(m)) is .Err(vmm.Error.Invalid { .. })
+    // And what no monitor could boot.
+    m = a_machine()
+    m.disks = []
+    assert (try args(m)) is .Err(vmm.Error.Invalid { .. })
+}
+
+test "the monitor's file tree is its program, KVM and the machine's own files" {
+    let shown: Vec<str> = []
+    for r in tree_for("/opt/marrow", a_machine()) { shown.push("${r.path}:${if r.write { "rw" } else { "r" }}") }
+    assert shown == ["/opt/marrow:r", "/dev/kvm:rw", "/vm/vmlinux:r", "/images/base.ext4:r", "/w/data.ext4:rw", "/run/vm:rw"]
+}
+
+test "only Marrow's own version line is read as a version" {
+    assert is_version("marrow 0.1.0\n") && is_version("marrow 12.3.45")
+    for bad in ["", "marrow", "marrow 0.1", "marrow v0.1.0", "marrow 0.1.x", "marrow 0.1.0 dirty", "cloud-hypervisor v54.0", "0.1.0"] { assert !is_version(bad) }
+}
+
+/// Answers one connection to `l` with `answer`, once a whole line came, and returns that line.
+priv fn answer_once(l: i32, answer: str) -> str needs { linux.Sys } {
+    let c = linux.Sys.unix_accept(l, 10_000)
+    if c < 0 { return "nobody came" }
+    let heard = std.bytes.Bytes.new()
+    let tries: u64 = 0
+    while !(heard.to_str() ?? "").contains("\n") && tries < 200 {
+        if linux.recv_some(c, mut heard, 64, 50) is .None { break }
+        tries += 1
+    }
+    let _ = linux.Sys.send_all(c, std.bytes.of_str(answer).view_of(), 5_000)
+    let _ = linux.Sys.close(c)
+    heard.to_str() ?? ""
+}
+
+@timeout(ms: 60_000)
+test "the API is believed only from the monitor's own process, and only when it says so" {
+    provide { std.sys.Host, std.tasks.PoolTasks, linux.Sys } {
+        let dir = std.r#test.TempDir.with_prefix("vmm-marrow")?
+        defer std.r#test.TempDir.close(move dir)?
+        let m = a_machine()
+        m.api_socket = std.path.join(dir.path(), "api")
+        let l = linux.Sys.unix_listen(linux.cpath(m.api_socket).view_of(), 0o600)
+        assert l >= 0
+        // This process listens, so it is the monitor here.
+        let me = std.sys.Process.pid().to_u64()
+        for (answer, want) in [("running\n", "running"), ("error unknown request\n", "error unknown request"), ("ok\nmore\n", "ok"), ("running", ""), ("", "")] {
+            let said = ""
+            let heard = ""
+            scope {
+                let other = fork { answer_once(l, answer) }
+                said = (try api_call(m.api_socket, me, "status", 5_000)).ok() ?? ""
+                heard = other.join_ok()
+            }
+            assert said == want && heard == "status\n"
+        }
+        // Any other pid is not the one that listens, and is told nothing.
+        assert (try api_call(m.api_socket, me + 1, "power-off", 1_000)) is .Err(vmm.Error.Host { .. })
+        assert answer_once(l, "ok\n") == ""
+        let _ = linux.Sys.close(l)
+        assert (try api_call(m.api_socket, me, "status", 1_000)) is .Err(vmm.Error.Host { .. })
+    }
+}

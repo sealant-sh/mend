@@ -102,19 +102,30 @@ pub fn docker_config(root: str, node: str) -> runtime.docker.Config needs { std.
     }
 }
 
+/// The monitor this node starts microVMs with. Both take the same settings, for the runner that
+/// starts them is the same.
+pub enum Monitor {
+    CloudHypervisor(vmm.ch.Config)
+    Marrow(vmm.ch.Config)
+}
+
 /// The microVM runtime's settings, from the environment:
 ///
 /// | Variable | Default |
 /// | :--- | :--- |
 /// | `MEND_NODE_KERNEL` | `<state>/vm/vmlinux` |
 /// | `MEND_NODE_CLOUD_HYPERVISOR` | `cloud-hypervisor` on `PATH` |
+/// | `MEND_NODE_MARROW` | not set; the path of a static `marrow` runs microVMs on it instead |
 /// | `MEND_NODE_MKE2FS` | `mke2fs` (e2fsprogs 1.47.1 or newer) |
 /// | `MEND_NODE_VM_MEMORY_MIB`, `MEND_NODE_VM_CPUS`, `MEND_NODE_VM_DISK_GIB` | 2048, 2, 20 |
-pub fn vm_config(root: str, node: str, guest: str) -> (vmm.ch.Config, runtime.vm.Config) needs { std.sys.Env, std.sys.Fs, std.sys.Process, linux.Sys } fails { Broke } {
+pub fn vm_config(root: str, node: str, guest: str) -> (Monitor, runtime.vm.Config) needs { std.sys.Env, std.sys.Fs, std.sys.Process, linux.Sys } fails { Broke } {
     let vm_root = std.path.join(root, "vm")
     let kernel = std.sys.Env.var("MEND_NODE_KERNEL") ?? ""
     let ch = std.sys.Env.var("MEND_NODE_CLOUD_HYPERVISOR") ?? ""
-    let program = if !ch.is_empty() {
+    let marrow = std.sys.Env.var("MEND_NODE_MARROW") ?? ""
+    let program = if !marrow.is_empty() {
+        std.sys.Fs.resolve(marrow) catch { _ => fail broke("MEND_NODE_MARROW names $marrow, which is not there") }
+    } else if !ch.is_empty() {
         std.sys.Fs.resolve(ch) catch { _ => fail broke("MEND_NODE_CLOUD_HYPERVISOR names $ch, which is not there") }
     } else {
         on_path("cloud-hypervisor") ?? fail broke("no cloud-hypervisor on PATH: install Cloud Hypervisor v${vmm.ch.MAJOR}, or set MEND_NODE_CLOUD_HYPERVISOR to it")
@@ -147,12 +158,12 @@ pub fn vm_config(root: str, node: str, guest: str) -> (vmm.ch.Config, runtime.vm
     } else {
         on_path("nft") ?? fail broke("no nft on PATH: install nftables, or set MEND_NODE_NFT to it. A microVM's network is shut by its rules, so it does not start without them")
     }
-    let ch_cfg = vmm.ch.Config {
+    let monitor = vmm.ch.Config {
         program
         runner: cfg.runner.clone()
         nft
         kvm_gid: kvm_gid(cfg.kvm)
         plant: (std.sys.Env.var("MEND_NODE_TEST_PLANT_JAIL") ?? "") == "1"
     }
-    (ch_cfg, cfg)
+    (if marrow.is_empty() { .CloudHypervisor(monitor) } else { .Marrow(monitor) }, cfg)
 }

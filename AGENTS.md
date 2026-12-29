@@ -29,14 +29,14 @@ rules describe `main` and do not apply here.
   way out is the workspace's proxy, jails it, and keeps it. `pkg/runnerproto`: its plan, rules
   and jail check, pure. `pkg/linux`: the host's Linux calls, the only C on the host side.
 - `pkg/agent/codex`: Codex's app-server protocol.
-- `pkg/vmm`: the `Vmm` service, and `pkg/vmm/ch` for Cloud Hypervisor v54.
+- `pkg/vmm`: the `Vmm` service, `pkg/vmm/ch` for Cloud Hypervisor v54, and `pkg/vmm/marrow` for Marrow.
 - `apps/mend-egress` and `pkg/egress`: a workspace's only way to the network, and its pure rules.
   `pkg/ossl` is the small OpenSSL 3 binding it does TLS and certificates through. On NixOS, source
   `tooling/env-openssl.sh` before building anything that links it. `pkg/egress/node`: how a node
   runs one proxy for each workspace.
 
-Marrow, our own microVM monitor, is a separate repo, `../marrow` (`sealant-sh/marrow`). Mend will start
-its program through a `Vmm` layer, as it does with Cloud Hypervisor.
+Marrow, our own microVM monitor, is a separate repo, `../marrow` (`sealant-sh/marrow`). Mend starts
+its program through a `Vmm` layer, as it does with Cloud Hypervisor, when `MEND_NODE_MARROW` names it.
 
 ## Working here
 
@@ -56,7 +56,8 @@ blood test
 
 - Give every package a `caps` list. A pure package has `caps: []`, and only an app provides
   `std.sys.Host`.
-- A test that needs Postgres is tagged `db`, and one that needs Docker `docker`. A skipped test has
+- A test that needs Postgres is tagged `db`, one that needs Docker `docker`, and one that needs the
+  private `marrow` program `marrow`, which no CI job runs. A skipped test has
   proved nothing: say so, and make CI fail on it.
 - Tests wait for a condition with a generous deadline, never for a fixed short time.
 - Output from an agent, a repository or a diff may be any bytes. Never turn a decoding failure into

@@ -1,0 +1,82 @@
+namespace node
+
+// One real workspace on Marrow, from its start to its removal. It needs what the microVM network
+// tests need (see vm_net_tests.blood), with the path of a static `marrow` in $MEND_NODE_MARROW.
+// Marrow is private, so no CI job runs this. Every `vm` test runs on Marrow too when that
+// variable is set:
+//
+//   MEND_NODE_MARROW=... blood test --tag marrow
+//   MEND_NODE_MARROW=... blood test --tag vm
+
+priv const SKIP_MARROW: str = "needs MEND_NODE_MARROW, the microVM kit, MEND_NODE_NET_TEST_IMAGE, unshare, nsenter, nft, openssl and python3"
+
+priv fn one_life(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+    let repo = std.r#test.TempDir.with_prefix("mend-net-repo")?
+    defer std.r#test.TempDir.close(move repo)?
+    make_repo(repo.path())?
+    let id = "net-m"
+    start_ws(r, repo.path(), id, [])?
+    let mon = net_monitor(r, id)?
+    let ns = sh("readlink /proc/$mon/ns/net")?.stdout.trim()
+    let program = sh("tr '\\0' ' ' < /proc/$mon/cmdline")?.stdout
+    want(program.contains("marrow") && program.contains(" run --kernel "), "the monitor is Marrow: $program")?
+    // Its helper is confined as it is.
+    let helper = sh("pgrep -P $mon")?.stdout.trim()
+    for p in [mon.clone(), helper] {
+        let status = std.sys.Fs.read_text("/proc/$p/status")?
+        for line in ["CapPrm:\t0000000000000000", "CapEff:\t0000000000000000", "CapBnd:\t0000000000000000", "NoNewPrivs:\t1", "Seccomp:\t2"] { want(status.contains(line), "the status of $p holds `$line`")? }
+    }
+
+    let code = "curl -sS -m 10 -o /dev/null -w '%{http_code}'"
+    let tries = std.text.join([
+        "echo https=$$($code --cacert /workspace/inet.pem https://web.test/hello 2>&1)",
+        "echo plain=$$($code http://web.test/hello 2>&1)",
+        "echo lan=$$($code http://10.88.0.9/ 2>&1)",
+        "echo meta=$$($code http://169.254.169.254/latest/meta-data/ 2>&1)",
+    ], "\n")
+    // Standard access leaves TLS alone, so the guest checks the stand-in internet's own certificate.
+    let ca = std.sys.Fs.read_text("${r.dir}/internet-ca.pem")?
+    let _ = guest(r, id, "agent", "cat > /workspace/inet.pem <<'EOF'\n${ca}EOF")?
+    let _ = guest(r, id, "agent", "echo kept > /workspace/kept.txt")?
+    let first = guest(r, id, "agent", tries)?
+    // Each command is a node of its own, which found the monitor the first one started.
+    same("the monitor after two more nodes", net_monitor(r, id)?, mon)?
+
+    let stopped = node_run(r, ["stop", id.clone()])?
+    want(ok_out(stopped), "stop $id: ${stopped.stderr}")?
+    want(!(std.sys.Fs.exists("/proc/$mon") ?? true), "the monitor is gone after stop")?
+    let last = std.sys.Fs.read_text("${r.state}/vm/workspaces/$id/last-stop.json")?
+    want(last.contains("\"synced\":true") && last.contains("\"killed\":false"), "the guest powered itself off, its disk written: $last")?
+    same("how the monitor ended", std.sys.Fs.read_text("${r.state}/vm/workspaces/$id/exit")?.trim(), "exit 0")?
+
+    start_ws(r, repo.path(), id, [])?
+    let again_mon = net_monitor(r, id)?
+    want(again_mon != mon, "a new monitor runs it")?
+    same("the file from before the stop", guest(r, id, "agent", "cat /workspace/kept.txt")?.trim(), "kept")?
+    let again = guest(r, id, "agent", tries)?
+    for (when, got) in [("at first", first), ("after a stop", again)] {
+        std.sys.Stdio.eprintln("$when:\n$got")
+        same("an allowed host over HTTPS $when", field_of(got, "https"), "200")?
+        same("an allowed host over HTTP $when", field_of(got, "plain"), "200")?
+        same("an address of the LAN $when", field_of(got, "lan"), "403")?
+        same("the metadata address $when", field_of(got, "meta"), "403")?
+    }
+    let again_ns = sh("readlink /proc/$again_mon/ns/net")?.stdout.trim()
+    want(in_namespace(ns)?.is_empty(), "the first namespace is gone")?
+    removed_clean(r, id, again_ns)?
+}
+
+@tag("marrow")
+@timeout(ms: 600_000)
+test "marrow: a workspace starts, reaches the internet through its proxy alone, stops, starts again with its files, and is removed" {
+    provide { std.sys.Host } {
+        let kit: Option<(Kit, str, str)> = if (std.sys.Env.var("MEND_NODE_MARROW") ?? "").is_empty() { .None } else { net_kit() }
+        let .Some((k, image, nft)) = kit else {
+            std.test.skip(SKIP_MARROW)
+            return
+        }
+        let r = open_net(k, image, nft)?
+        defer close_net(r)
+        one_life(r)?
+    }
+}

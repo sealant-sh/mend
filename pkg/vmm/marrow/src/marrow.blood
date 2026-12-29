@@ -1,0 +1,141 @@
+namespace vmm.marrow
+
+// Marrow, our own monitor, from its own private repo (`sealant-sh/marrow`). This package starts its
+// program and talks to its API socket, and knows nothing else of it.
+//
+// Marrow puts its own seccomp and Landlock on, and has no flag for either: it lets itself reach no
+// path at all once its machine is set up. The runner, its jail and the monitor's record are
+// `vmm.ch`'s, as they are the same for every monitor.
+
+/// The most vCPUs and disks Marrow gives a guest.
+pub const MAX_VCPUS: u32 = 32
+pub const MAX_DISKS: u64 = 5
+
+priv fn host(why: str) -> vmm.Error { .Host { why: why.clone() } }
+
+/// Whether `text` is what `marrow --version` prints, such as `marrow 0.1.0`.
+pub fn is_version(text: str) -> bool {
+    let w = text.trim().split(" ")
+    if w.len() != 2 || w[0] != "marrow" { return false }
+    let parts = w[1].split(".")
+    parts.len() == 3 && parts.all { p =>
+        let n: Option<u64> = try std.num.parse_u64(p)
+        n.is_some()
+    }
+}
+
+/// Fails, saying what to do, unless `program` is Marrow.
+pub fn check_version(program: str) needs { std.sys.Process } fails { vmm.Error } {
+    let cmd = std.sys.command(program)
+    cmd.args = ["--version"]
+    cmd.timeout_ns = 10_000_000_000
+    let out = std.sys.Process.run_status(cmd) catch { e => fail host("cannot run $program (${std.text.show(e.kind)}): set MEND_NODE_MARROW to a static build of Marrow") }
+    if !is_version(out.stdout) {
+        let said = out.stdout.trim().lines()
+        fail host("$program is not Marrow (its --version says: ${if said.is_empty() { "nothing" } else { said[0].clone() }}): set MEND_NODE_MARROW to a static build of Marrow")
+    }
+}
+
+/// Marrow's arguments for `machine`.
+pub fn args(machine: vmm.Machine) -> Vec<str> fails { vmm.Error } {
+    machine.validate()?
+    if machine.vcpus > MAX_VCPUS { fail vmm.Error.Unsupported { what: "${machine.vcpus} vCPUs: Marrow gives a guest at most $MAX_VCPUS" } }
+    if machine.disks.len() > MAX_DISKS { fail vmm.Error.Unsupported { what: "${machine.disks.len()} disks: Marrow gives a guest at most $MAX_DISKS" } }
+    let out: Vec<str> = ["run", "--kernel", machine.kernel.clone(), "--cmdline", machine.cmdline.clone(), "--cpus", "${machine.vcpus}", "--memory-mib", "${machine.memory_mib}"]
+    for d in machine.disks {
+        // Marrow would take the end of such a name for its own mark.
+        if d.path.ends_with(",ro") { fail vmm.Error.Invalid { why: "the disk ${d.path}: its name may not end in `,ro`" } }
+        out.push("--disk")
+        out.push(if d.read_only { "${d.path},ro" } else { d.path.clone() })
+    }
+    // It never offers UDP fragmentation offload, so there is none for `no_ufo` to turn off.
+    if machine.nic is .Some(nic) {
+        out.push("--net")
+        out.push("fd=${nic.tap_fd},mac=${nic.mac}")
+    }
+    for a in ["--vsock", "cid=${machine.guest_cid},socket=${machine.vsock_socket}", "--api-socket", machine.api_socket.clone()] { out.push(a.clone()) }
+    out
+}
+
+/// The monitor's whole file tree: its program, KVM and the machine's own files. Marrow opens nothing
+/// else of the host.
+pub fn tree_for(program: str, m: vmm.Machine) -> Vec<runnerproto.PathRule> {
+    let out: Vec<runnerproto.PathRule> = [
+        runnerproto.PathRule { path: program.clone() },
+        runnerproto.PathRule { path: "/dev/kvm", write: true },
+    ]
+    for r in vmm.ch.rules_for(m, []) { out.push(runnerproto.PathRule { path: r.path.clone(), write: r.access == vmm.ch.Access.ReadWrite }) }
+    out
+}
+
+/// The longest answer of Marrow's API, with room to spare.
+const ANSWER_MAX: u64 = 256
+
+/// Says `ask` to the monitor on `socket`, which must be the process `pid`, and returns its answer,
+/// one line without its end, within `ms`.
+pub fn api_call(socket: str, pid: u64, ask: str, ms: u64) -> str needs { linux.Sys } fails { vmm.Error } {
+    let fd = linux.Sys.unix_connect(linux.cpath(socket).view_of())
+    if fd < 0 { fail host("cannot reach the monitor's API at $socket: errno ${-fd}") }
+    let got = try exchange(fd, pid, ask, ms)
+    let _ = linux.Sys.close(fd)
+    got?
+}
+
+priv fn exchange(fd: i32, pid: u64, ask: str, ms: u64) -> str needs { linux.Sys } fails { vmm.Error } {
+    // Who listens is the kernel's to say, so another program's answer is never taken for the monitor's.
+    let peer = linux.Sys.peer_pid(fd)
+    if peer != pid.to_i64() { fail host("process $peer listens on the monitor's API socket, not $pid") }
+    let sent = linux.Sys.send_all(fd, std.bytes.of_str("$ask\n").view_of(), ms.to_i32())
+    if sent < 0 { fail host("the monitor's API: errno ${-sent}") }
+    let buf = std.bytes.Bytes.new()
+    let waited: u64 = 0
+    loop {
+        let text = std.text.from_utf8_lossy(buf.view_of())
+        if text.contains("\n") { return text.lines()[0].clone() }
+        if buf.len() > ANSWER_MAX { fail host("the monitor's API sent too much") }
+        if waited >= ms { fail host("no answer from the monitor's API within $ms ms") }
+        let .Some(n) = linux.recv_some(fd, mut buf, ANSWER_MAX, 50) else { fail host("the monitor's API closed before its whole answer") }
+        if n == 0 { waited += 50 }
+    }
+}
+
+/// See `vmm.Presence`.
+pub fn presence_of(h: vmm.Handle, m: vmm.Machine) -> vmm.Presence needs { std.sys.Fs, linux.Sys, std.sys.Clock } {
+    vmm.ch.presence_when(h) { =>
+        let said = try api_call(m.api_socket, h.pid, "status", 2_000)
+        said is .Ok(s) && s == "running"
+    }
+}
+
+/// Marrow, started and kept by a runner as Cloud Hypervisor is. `config.program` is the `marrow`
+/// program, which must be static: its file tree has no libraries.
+pub layer Vmm.Marrow(config: vmm.ch.Config): vmm.Vmm needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    fn features() -> vmm.Features { vmm.Features { snapshot: false, balloon: true } }
+
+    fn start(machine: vmm.Machine) -> vmm.Handle fails { vmm.Error } {
+        if !config.program.starts_with("/") { fail vmm.Error.Invalid { why: "the marrow program must be an absolute path, not ${config.program}" } }
+        let argv: Vec<str> = [config.program.clone()]
+        for a in args(machine)? { argv.push(a.clone()) }
+        vmm.ch.check_jail(config, machine)?
+        check_version(config.program)?
+        vmm.ch.start_jailed(config, machine, argv, tree_for(config.program, machine))?
+    }
+
+    fn presence(handle: vmm.Handle, machine: vmm.Machine) -> vmm.Presence { presence_of(handle, machine) }
+
+    fn power_off(handle: vmm.Handle, machine: vmm.Machine) fails { vmm.Error } {
+        if !vmm.ch.alive(handle) { return }
+        let said = api_call(machine.api_socket, handle.pid, "power-off", 5_000)?
+        if said != "ok" { fail host("the monitor refused the power button: $said") }
+    }
+
+    fn kill(handle: vmm.Handle, machine: vmm.Machine) fails { vmm.Error } {
+        match presence_of(handle, machine) {
+            .Gone => {},
+            .Silent => fail host("process ${handle.pid} does not answer as the monitor on ${machine.api_socket}: it is not killed"),
+            .Running => std.sys.Process.kill(handle.pid, 9) catch { e => fail host("cannot kill monitor ${handle.pid}: errno ${e.code}") },
+        }
+    }
+
+    fn poll(handle: vmm.Handle, machine: vmm.Machine) -> vmm.Exit fails { vmm.Error } { vmm.ch.exit_of(handle, machine) }
+}

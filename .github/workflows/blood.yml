@@ -51,7 +51,7 @@ jobs:
       - run: blood pkg fetch
       - run: blood --frozen check
       - run: blood --frozen lint
-      - run: blood --frozen test --skip-tag db --skip-tag docker --skip-tag vm
+      - run: blood --frozen test --skip-tag db --skip-tag docker --skip-tag vm --skip-tag marrow
       - name: Build and run the CLI and the server
         run: |
           mkdir -p out
