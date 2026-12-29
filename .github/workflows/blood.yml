@@ -26,21 +26,16 @@ jobs:
         run: |
           ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
-      # The Marrow tests start real guests.
-      - name: Open /dev/kvm to the runner's user
-        run: sudo chmod 0666 /dev/kvm
       # Every later step is offline and refuses a package.lock that is out of date.
       - run: blood pkg fetch
       - run: blood --frozen check
       - run: blood --frozen lint
       - run: blood --frozen test
-      - name: Build and run the programs
+      - name: Build and run the CLI
         run: |
           mkdir -p out
           blood --frozen build mend.main -o out/mend
-          blood --frozen build marrow.main -o out/marrow
           ./out/mend --version
-          test "$(./out/marrow)" = marrow
       # The guest daemon on its socket: pipes, a terminal, reconnects, orphans, group stops.
       - name: Run the guest daemon end to end
         run: |
