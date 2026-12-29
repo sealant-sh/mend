@@ -29,6 +29,10 @@ pub enum Removal {
     Removed { basis: Basis }
 }
 
+/// Asks open at once, at most. A further ask waits until one is answered; over a workspace's life
+/// there is no limit.
+pub const OPEN_ASKS: u64 = 4
+
 /// The ledger's row for one workspace.
 @derive(Copy, Eq, Hash, Show)
 pub struct Row {
@@ -39,24 +43,36 @@ pub struct Row {
     pub saved: bool = false
     /// The owner chose to discard what is not saved. Final, and nothing is asked of it after.
     pub discarded: bool = false
-    /// Asks open: one bit each. An ask is anything that may change the workspace's work (a
-    /// resume, a recovery boot, a flush). It is open from before it is sent until a status that
-    /// covers it is recorded, or the node says it never delivered it and never will.
-    pub asks: u32 = 0
+    /// The asks open, by number; 0 is an empty place. An ask is anything that may change the
+    /// workspace's work (a resume, a recovery boot, a flush). It is open from before it is sent
+    /// until a status records that the guest took it or a later one.
+    pub asks: [u32; 4] = [0, 0, 0, 0]
+    /// The number of the last ask opened. Asks are numbered up from 1 and never reused.
+    pub last_ask: u32 = 0
+    /// From the newest status recorded: the highest ask its guest had taken, and its place in
+    /// the guest's own count of statuses.
+    pub taken: u32 = 0
+    pub seq: u32 = 0
     pub removal: Removal = .None
     /// The remover holding the removal still renews it.
     pub hold: bool = false
     pub next_token: u32 = 1
 }
 
-/// A status of the workspace's work: from its guest over the node, or from the store.
+/// A status of the workspace's work, from its guest. The store's record of a final save is the
+/// status that save carried. Statuses may arrive late, twice, or out of order: over a reconnect,
+/// on an older connection's thread, or from the store.
 @derive(Copy, Eq, Hash, Show)
 pub struct Status {
     /// Frozen, every change captured and registered, and the final save recorded on the chain.
     pub saved: bool
-    /// The asks the guest had taken when it wrote this status. A status covers no ask it came
-    /// before: one that came before an ask says nothing of what the ask changed.
-    pub covers: u32 = 0
+    /// The highest ask the guest had taken when it wrote this status. The node delivers asks in
+    /// rising order and refuses one at or below the highest it delivered, so every ask up to this
+    /// one either reached the guest before the status, or never will.
+    pub taken: u32 = 0
+    /// The guest's count of its statuses, kept on its disk. A status at or below the newest
+    /// recorded is old and changes nothing.
+    pub seq: u32
 }
 
 priv fn Row.bump(r: Row) -> Row {
@@ -70,33 +86,63 @@ priv fn Row.bump(r: Row) -> Row {
     next
 }
 
-/// Opens an ask before it is sent. `None` refuses it: the workspace is removed, discarded, or a
-/// removal is issued (whatever its hold: a request already sent cannot be called back) or held.
-pub fn Row.open(r: Row, ask: u32) -> Option<Row> {
-    if r.discarded || ask >= 32 { return .None }
+/// Any ask open.
+pub fn Row.asked(r: Row) -> bool {
+    for a in r.asks {
+        if a != 0 { return true }
+    }
+    false
+}
+
+/// Ask `ask` is open.
+pub fn Row.open_ask(r: Row, ask: u32) -> bool {
+    if ask == 0 { return false }
+    for a in r.asks {
+        if a == ask { return true }
+    }
+    false
+}
+
+/// An ask opened, and its number.
+@derive(Copy, Eq, Hash, Show)
+pub struct Opened {
+    pub row: Row
+    pub ask: u32
+}
+
+/// Opens an ask before it is sent. `None` refuses it: the workspace is removed, discarded, a
+/// removal is issued (whatever its hold: a request already sent cannot be called back) or held,
+/// or `OPEN_ASKS` are open already.
+pub fn Row.open(r: Row) -> Option<Opened> {
+    if r.discarded { return .None }
     match r.removal {
         .Removed { .. } | .Issued { .. } => return .None,
         .Authorized { .. } => if r.hold { return .None },
         .None => {},
     }
     let next = r.bump()
-    next.asks = r.asks | (1u32 << ask)
-    .Some(next)
+    let ask = r.last_ask + 1
+    for i in 0u64..OPEN_ASKS {
+        if r.asks[i] == 0 {
+            next.asks[i] = ask
+            next.last_ask = ask
+            return .Some(Opened { row: next, ask })
+        }
+    }
+    .None
 }
 
-/// Records a status. It closes the asks it covers and no others.
+/// Records a status, unless it is older than the newest recorded. It closes the asks up to the
+/// highest its guest had taken, and no others.
 pub fn Row.record(r: Row, st: Status) -> Row {
+    if st.seq <= r.seq || st.taken < r.taken { return r }
     let next = r.bump()
     next.saved = st.saved
-    next.asks = r.asks & (r.asks ^ st.covers)
-    next
-}
-
-/// The node says it never delivered `ask` and will refuse it if it comes: it changed nothing.
-pub fn Row.abandon(r: Row, ask: u32) -> Row {
-    if ask >= 32 { return r }
-    let next = r.bump()
-    next.asks = r.asks & (r.asks ^ (1u32 << ask))
+    next.taken = st.taken
+    next.seq = st.seq
+    for i in 0u64..OPEN_ASKS {
+        if r.asks[i] <= st.taken { next.asks[i] = 0 }
+    }
     next
 }
 
@@ -119,7 +165,7 @@ pub enum Decision {
 pub fn decide(r: Row, gone: bool) -> Decision {
     if gone { return .Remove { basis: .Missing } }
     if r.discarded { return .Remove { basis: .Discarded } }
-    if r.saved && r.asks == 0 { return .Remove { basis: .Saved } }
+    if r.saved && !r.asked() { return .Remove { basis: .Saved } }
     .Keep
 }
 
@@ -146,7 +192,7 @@ pub fn Row.authorize(r: Row, read: u32) -> Grant {
         .Authorized { .. } => if r.hold { return .Held },
         .None => {},
     }
-    if r.asks != 0 { return .Asked }
+    if r.asked() { return .Asked }
     if r.version != read { return .Changed }
     let next = r
     next.removal = .Authorized { token: r.next_token, version: r.version }
@@ -170,7 +216,7 @@ pub enum Issue {
 pub fn Row.issue(r: Row, token: u32) -> Issue {
     let .Authorized { token: held, version } = r.removal else { return .Lost }
     if held != token { return .Lost }
-    if r.version != version || r.asks != 0 {
+    if r.version != version || r.asked() {
         let next = r
         next.removal = .None
         next.hold = false
@@ -250,7 +296,7 @@ pub fn label(r: Row) -> Label {
         },
         .Issued { .. } | .Authorized { .. } => .Removing,
         .None => {
-            if r.asks != 0 { .Saving } else if r.saved { .Saved } else { .Kept }
+            if r.asked() { .Saving } else if r.saved { .Saved } else { .Kept }
         },
     }
 }
