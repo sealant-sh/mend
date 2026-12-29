@@ -1,0 +1,210 @@
+"""A stand-in internet for mend-egress's end-to-end tests. Nothing here reaches a real service.
+
+  python3 internet.py DIR
+
+DIR holds names.json ({"name": ["address", ...]}), read again for every DNS question so a test
+can change an answer; tls/<name>.pem and tls/<name>.key, one certificate per server name; and
+for git, git/ (served read-only over HTTPS as a dumb-HTTP repository). It writes ports.json once
+it listens, and seen.log: one line per request with the Authorization header the server got,
+so a test can see what reached the "internet" without the workspace seeing it.
+
+Routes on both the HTTP and the HTTPS port:
+  /hello            200 "hello"
+  /echo             200, with an X-Echo header carrying the request's Authorization
+  /slow?n=N         N chunks of 1 KiB, one every 50 ms
+  /ws               a WebSocket that echoes text frames
+  /git/...          files under DIR/git
+"""
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import socket
+import ssl
+import struct
+import sys
+
+DIR = sys.argv[1]
+
+
+def log_seen(line):
+    with open(os.path.join(DIR, "seen.log"), "a") as f:
+        f.write(line + "\n")
+
+
+def names():
+    try:
+        with open(os.path.join(DIR, "names.json")) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+class Dns(asyncio.DatagramProtocol):
+    def connection_made(self, transport):
+        self.t = transport
+
+    def datagram_received(self, data, addr):
+        try:
+            reply = answer(data)
+        except Exception:
+            return
+        if reply:
+            self.t.sendto(reply, addr)
+
+
+def answer(q):
+    qid = q[:2]
+    qd = struct.unpack(">H", q[4:6])[0]
+    if qd != 1:
+        return None
+    i = 12
+    labels = []
+    while q[i] != 0:
+        n = q[i]
+        labels.append(q[i + 1:i + 1 + n].decode().lower())
+        i += 1 + n
+    qname_end = i + 1
+    qtype, qclass = struct.unpack(">HH", q[qname_end:qname_end + 4])
+    question = q[12:qname_end + 4]
+    name = ".".join(labels)
+    table = names()
+    log_seen(f"dns {name} {qtype}")
+    if name not in table:
+        return qid + b"\x81\x83" + b"\x00\x01\x00\x00\x00\x00\x00\x00" + question
+    answers = []
+    for a in table[name]:
+        try:
+            if qtype == 1 and ":" not in a:
+                answers.append(b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 1, 4) + socket.inet_aton(a))
+            elif qtype == 28 and ":" in a:
+                answers.append(b"\xc0\x0c" + struct.pack(">HHIH", 28, 1, 1, 16) + socket.inet_pton(socket.AF_INET6, a))
+        except OSError:
+            pass
+    return qid + b"\x81\x80" + struct.pack(">HHHH", 1, len(answers), 0, 0) + question + b"".join(answers)
+
+
+async def read_head(reader):
+    data = await reader.readuntil(b"\r\n\r\n")
+    lines = data.decode("latin-1").split("\r\n")
+    method, target, _ = lines[0].split(" ", 2)
+    headers = {}
+    for line in lines[1:]:
+        if ":" in line:
+            k, v = line.split(":", 1)
+            headers[k.strip().lower()] = v.strip()
+    return method, target, headers
+
+
+async def serve_http(reader, writer, scheme):
+    try:
+        while True:
+            try:
+                method, target, headers = await read_head(reader)
+            except (asyncio.IncompleteReadError, ConnectionError, ValueError):
+                return
+            length = int(headers.get("content-length", "0") or "0")
+            if length:
+                await reader.readexactly(length)
+            auth = headers.get("authorization", "-")
+            log_seen(f"{scheme} {method} {target} host={headers.get('host', '-')} auth={auth} x-other={headers.get('x-other', '-')}")
+            path = target.split("?")[0]
+            if path == "/ws" and headers.get("upgrade", "").lower() == "websocket":
+                await websocket(reader, writer, headers)
+                return
+            if path == "/slow":
+                n = int(target.split("n=")[1]) if "n=" in target else 100
+                writer.write(f"HTTP/1.1 200 OK\r\nContent-Length: {n * 1024}\r\n\r\n".encode())
+                for _ in range(n):
+                    writer.write(b"x" * 1024)
+                    await writer.drain()
+                    await asyncio.sleep(0.05)
+                continue
+            if path.startswith("/git/"):
+                fp = os.path.normpath(os.path.join(DIR, "git", path[5:]))
+                if not fp.startswith(os.path.join(DIR, "git")) or not os.path.isfile(fp):
+                    body = b"not found"
+                    writer.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+                else:
+                    with open(fp, "rb") as f:
+                        body = f.read()
+                    writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+                await writer.drain()
+                continue
+            body = b"hello" if path == "/hello" else b"ok"
+            extra = f"X-Echo: {auth}\r\n" if path == "/echo" else ""
+            writer.write(f"HTTP/1.1 200 OK\r\n{extra}Content-Length: {len(body)}\r\n\r\n".encode() + body)
+            await writer.drain()
+    except (ConnectionError, asyncio.IncompleteReadError):
+        pass
+    finally:
+        try:
+            writer.close()
+        except Exception:
+            pass
+
+
+async def websocket(reader, writer, headers):
+    key = headers.get("sec-websocket-key", "")
+    accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+    writer.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                  f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode())
+    await writer.drain()
+    while True:
+        h = await reader.readexactly(2)
+        op = h[0] & 0x0F
+        n = h[1] & 0x7F
+        if n == 126:
+            n = struct.unpack(">H", await reader.readexactly(2))[0]
+        elif n == 127:
+            n = struct.unpack(">Q", await reader.readexactly(8))[0]
+        mask = await reader.readexactly(4) if h[1] & 0x80 else b"\0\0\0\0"
+        data = bytes(b ^ mask[i % 4] for i, b in enumerate(await reader.readexactly(n)))
+        if op == 8:
+            writer.write(b"\x88\x00")
+            await writer.drain()
+            return
+        frame = bytes([0x81]) + (bytes([len(data)]) if len(data) < 126 else b"\x7e" + struct.pack(">H", len(data))) + data
+        writer.write(frame)
+        await writer.drain()
+
+
+def tls_context():
+    tls_dir = os.path.join(DIR, "tls")
+    contexts = {}
+    for f in os.listdir(tls_dir):
+        if f.endswith(".pem"):
+            name = f[:-4]
+            c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            c.load_cert_chain(os.path.join(tls_dir, f), os.path.join(tls_dir, name + ".key"))
+            contexts[name] = c
+    default = contexts["api.test"]
+
+    def pick(sock, server_name, _ctx):
+        if server_name in contexts:
+            sock.context = contexts[server_name]
+        # Any other name gets api.test's certificate: a name mismatch.
+
+    default.sni_callback = pick
+    return default
+
+
+async def main():
+    loop = asyncio.get_running_loop()
+    dns_t, _ = await loop.create_datagram_endpoint(Dns, local_addr=("127.0.0.2", 0))
+    http = await asyncio.start_server(lambda r, w: serve_http(r, w, "http"), "127.0.0.2", 0)
+    https = await asyncio.start_server(lambda r, w: serve_http(r, w, "https"), "127.0.0.2", 0, ssl=tls_context())
+    ports = {
+        "dns": dns_t.get_extra_info("sockname")[1],
+        "http": http.sockets[0].getsockname()[1],
+        "https": https.sockets[0].getsockname()[1],
+    }
+    with open(os.path.join(DIR, "ports.json.tmp"), "w") as f:
+        json.dump(ports, f)
+    os.rename(os.path.join(DIR, "ports.json.tmp"), os.path.join(DIR, "ports.json"))
+    await asyncio.gather(http.serve_forever(), https.serve_forever())
+
+
+asyncio.run(main())

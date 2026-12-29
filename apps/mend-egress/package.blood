@@ -1,0 +1,11 @@
+Package {
+    name: "mend-egress"
+    version: "0.1.0"
+    entry: "proxy.main"
+    caps: [.Env, .Stdio, .Fs, .Net, .Clock, .Random, .Process]
+    deps: [
+        Dep { name: "egress", caps: [] }
+        Dep { name: "ossl", caps: [.Random], allow_ffi: true }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

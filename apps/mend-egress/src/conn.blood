@@ -1,0 +1,376 @@
+namespace proxy
+
+/// The most bytes buffered for one direction of one connection. A side that has this much
+/// waiting is not read until its peer takes some.
+pub const BUF_MAX: u64 = 262_144
+priv const READ_CHUNK: u64 = 16_384
+priv const HELLO_MS: u64 = 10_000
+priv const RESOLVE_MS: u64 = 8_000
+
+@derive(Copy, Eq, Show)
+pub enum Stage { Free, Proxy, Head, Hello, Resolve, Connect, UpTls, DownTls, Http, Relay, Drain, Admin, DnsTcp }
+
+@derive(Copy, Eq, Show)
+pub enum Ingress { Explicit, THttp, THttps, TTcp, Admin, Dns }
+
+pub fn Ingress.text(i: Ingress) -> str {
+    match i {
+        .Explicit => "explicit", .THttp => "transparent_http", .THttps => "transparent_https",
+        .TTcp => "transparent_tcp", .Admin => "admin", .Dns => "dns_tcp",
+    }
+}
+
+/// What happens once the upstream connection is open.
+@derive(Copy, Eq, Show)
+pub enum Next { None, ConnectIntercept, ConnectPass, Intercept, Pass, PlainHttp }
+
+@derive(Copy, Eq, Show)
+pub enum Phase { Head, Body, Done }
+
+/// One end of a connection: its socket, its TLS if the proxy ends it, and its buffers.
+pub struct Side {
+    pub fd: i32 = -1
+    pub tls: Option<ossl.Conn> = .None
+    /// Plaintext that arrived and was not used yet.
+    pub plain: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// Bytes for the wire, from `sent` on.
+    pub out: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub sent: u64 = 0
+    pub eof: bool = false
+    pub failed: bool = false
+    /// Close our write half once `out` is sent.
+    pub want_shut: bool = false
+    pub shut: bool = false
+    /// Bytes read from the wire.
+    pub bytes: u64 = 0
+    /// What the poller watches for: 0 not registered, else 4 plus 1 read and 2 write.
+    pub watching: u64 = 0
+    pub dialing: bool = false
+    pub writable: bool = false
+}
+
+pub fn Side.pending(s: Side) -> u64 { s.out.len() - s.sent }
+
+/// One connection from the workspace, or to the admin socket or the TCP resolver.
+pub struct Conn {
+    pub stage: Stage = .Free
+    pub ingress: Ingress = .Explicit
+    pub client: Side = Side {}
+    pub up: Side = Side {}
+    pub deadline: u64 = 0
+    pub opened: u64 = 0
+    /// The host it was decided for, empty when it went by address.
+    pub host: str = ""
+    pub port: u16 = 0
+    pub ip: Option<egress.Ip> = .None
+    pub dst: Option<egress.Endpoint> = .None
+    pub intercept: bool = false
+    pub next: Next = .None
+    /// Addresses left to try, each already allowed.
+    pub candidates: Vec<egress.Ip> = []
+    pub tags: Option<egress.Tags> = .None
+    /// The first request of a plain HTTP connection, sent once the upstream is open.
+    pub first: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub first_framing: egress.Framing = .Empty
+    pub first_method: str = ""
+    pub first_upgrade: bool = false
+    // The request and response in flight.
+    pub req: Phase = .Head
+    pub resp: Phase = .Done
+    pub req_framing: egress.Framing = .Empty
+    pub req_left: u64 = 0
+    pub req_chunk: egress.Chunked = egress.Chunked.new(false)
+    pub resp_framing: egress.Framing = .Empty
+    pub resp_left: u64 = 0
+    pub resp_chunk: egress.Chunked = egress.Chunked.new(false)
+    pub method: str = ""
+    pub upgrade: bool = false
+    pub close_after: bool = false
+    pub served: u64 = 0
+    /// A plain HTTP connection: one request, then it closes.
+    pub single: bool = false
+    pub decision: str = "pending"
+    pub reason: str = ""
+    pub done: bool = false
+    /// How far the client's and the upstream's buffered bytes were searched for a head's end,
+    /// and how many bytes the ClientHello needs before it is read again.
+    pub scan: u64 = 0
+    pub uscan: u64 = 0
+    pub hello_at: u64 = 0
+}
+
+// ---------------------------------------------------------------------------------------------
+// Moving bytes.
+
+priv fn tls_take(mut s: Side) needs { ossl.Sys } {
+    if s.tls is .Some(t) { t.take(mut s.out) }
+}
+
+/// Decrypts whatever plaintext the TLS connection has.
+priv fn tls_read(mut s: Side) needs { ossl.Sys } {
+    let Some(t) = s.tls else { return }
+    loop {
+        if s.plain.len() >= BUF_MAX { break }
+        match t.read(mut s.plain, READ_CHUNK) {
+            .Bytes(_) => continue,
+            .More => break,
+            .Closed => {
+                s.eof = true
+                break
+            },
+            .Failed => {
+                s.failed = true
+                break
+            },
+        }
+    }
+    tls_take(mut s)
+}
+
+/// Reads once from the side's socket. Returns whether anything happened.
+pub fn pump_in(mut s: Side, handshaken: bool) -> bool needs { std.sys.Net, ossl.Sys } {
+    if s.fd < 0 || s.eof || s.failed || s.dialing { return false }
+    let tmp = std.bytes.Bytes.with_capacity(READ_CHUNK)
+    match net_recv(s.fd, mut tmp, READ_CHUNK) {
+        .Got(n) => {
+            s.bytes += n
+            match s.tls {
+                .Some(t) => {
+                    if !t.feed(tmp.view_of()) { s.failed = true }
+                    if handshaken { tls_read(mut s) }
+                },
+                .None => s.plain.push_bytes(tmp.view_of()),
+            }
+            true
+        },
+        .Eof => {
+            s.eof = true
+            true
+        },
+        .Again => false,
+        .Fail => {
+            s.failed = true
+            true
+        },
+    }
+}
+
+/// Queues plaintext for the side, sealing it when the proxy ends its TLS.
+pub fn write_plain(mut s: Side, bytes: [u8]) needs { ossl.Sys } {
+    if bytes.len() == 0 { return }
+    match s.tls {
+        .Some(t) => {
+            if !t.write(bytes) { s.failed = true }
+            t.take(mut s.out)
+        },
+        .None => s.out.push_bytes(bytes),
+    }
+}
+
+/// Sends what the side has queued. Returns whether anything went.
+pub fn flush(mut s: Side) -> bool needs { std.sys.Net, ossl.Sys } {
+    if s.fd < 0 || s.dialing || s.failed { return false }
+    let moved = false
+    while s.sent < s.out.len() {
+        match net_send(s.fd, s.out, s.sent) {
+            .Got(n) => {
+                if n == 0 { break }
+                s.sent += n
+                moved = true
+            },
+            .Again => break,
+            .Eof | .Fail => {
+                s.failed = true
+                break
+            },
+        }
+    }
+    if s.sent >= s.out.len() && s.sent > 0 {
+        s.out.clear()
+        s.sent = 0
+    }
+    if s.want_shut && !s.shut && s.pending() == 0 {
+        if s.tls is .Some(t) {
+            t.close_notify()
+            t.take(mut s.out)
+            if s.out.len() > 0 { return true }
+        }
+        net_shutdown_write(s.fd)
+        s.shut = true
+        moved = true
+    }
+    moved
+}
+
+/// Whether to read more from `s`, whose plaintext goes to `peer`.
+pub fn wants_read(s: Side, peer: Side) -> bool {
+    s.fd >= 0 && !s.eof && !s.failed && !s.dialing && s.plain.len() < BUF_MAX && peer.pending() < BUF_MAX
+}
+
+/// The bytes of `b` after the first `n`.
+pub fn drop_front(mut b: std.bytes.Bytes, n: u64) {
+    if n == 0 { return }
+    if n >= b.len() {
+        b.clear()
+        return
+    }
+    let rest = std.bytes.Bytes.with_capacity(b.len() - n)
+    rest.push_bytes(b.view_of()[n..])
+    b = rest
+}
+
+/// Moves up to `max` bytes of `from`'s plaintext to `to`. Returns how many.
+pub fn shift(mut from: Side, mut to: Side, max: u64) -> u64 needs { ossl.Sys } {
+    let n = std.num.min(from.plain.len(), max)
+    if n == 0 { return 0 }
+    let room = if to.pending() >= BUF_MAX { 0 } else { BUF_MAX - to.pending() }
+    let m = std.num.min(n, room)
+    if m == 0 { return 0 }
+    write_plain(mut to, from.plain.view_of()[0..m])
+    drop_front(mut from.plain, m)
+    m
+}
+
+/// Ends the connection with a short response the proxy writes itself.
+pub fn reply_and_close(mut c: Conn, status: u64, reason: str) needs { ossl.Sys } {
+    write_plain(mut c.client, egress.simple_response(status, reason).view_of())
+    c.client.want_shut = true
+    deny(mut c, reason)
+    c.stage = .Drain
+}
+
+pub fn deny(mut c: Conn, reason: str) {
+    if c.decision == "pending" || c.decision == "allow" { c.decision = "deny" }
+    if c.reason.is_empty() { c.reason = reason.clone() }
+}
+
+pub fn close(mut c: Conn, reason: str) {
+    if c.reason.is_empty() { c.reason = reason.clone() }
+    c.done = true
+}
+
+// ---------------------------------------------------------------------------------------------
+// HTTP: a request and its response at a time, checked, relayed, and for brokered hosts rewritten.
+
+/// Moves the body of the request in flight to the upstream. Returns whether it moved any.
+priv fn relay_req_body(mut c: Conn) -> bool needs { ossl.Sys } fails { egress.Bad } {
+    if c.req != .Body { return false }
+    match c.req_framing {
+        .Length(_) => {
+            let n = shift(mut c.client, mut c.up, c.req_left)
+            c.req_left -= n
+            if c.req_left == 0 { c.req = .Done }
+            n > 0
+        },
+        .Chunked => {
+            if c.client.plain.len() == 0 || c.up.pending() >= BUF_MAX { return false }
+            let out = std.bytes.Bytes.new()
+            let used = c.req_chunk.feed(c.client.plain.view_of(), mut out)?
+            write_plain(mut c.up, out.view_of())
+            drop_front(mut c.client.plain, used)
+            if c.req_chunk.done() { c.req = .Done }
+            used > 0
+        },
+        _ => {
+            c.req = .Done
+            true
+        },
+    }
+}
+
+priv fn relay_resp_body(mut c: Conn) -> bool needs { ossl.Sys } fails { egress.Bad } {
+    if c.resp != .Body { return false }
+    match c.resp_framing {
+        .Length(_) => {
+            let n = shift(mut c.up, mut c.client, c.resp_left)
+            c.resp_left -= n
+            if c.resp_left == 0 { c.resp = .Done }
+            n > 0
+        },
+        .Chunked => {
+            if c.up.plain.len() == 0 || c.client.pending() >= BUF_MAX { return false }
+            let out = std.bytes.Bytes.new()
+            let used = c.resp_chunk.feed(c.up.plain.view_of(), mut out)?
+            write_plain(mut c.client, out.view_of())
+            drop_front(mut c.up.plain, used)
+            if c.resp_chunk.done() { c.resp = .Done }
+            used > 0
+        },
+        .UntilClose => {
+            let n = shift(mut c.up, mut c.client, BUF_MAX)
+            if c.up.eof && c.up.plain.len() == 0 { c.resp = .Done }
+            n > 0 || c.resp == .Done
+        },
+        .Empty => {
+            c.resp = .Done
+            true
+        },
+    }
+}
+
+/// Starts relaying a request whose head the proxy has already sent.
+priv fn begin_request(mut c: Conn, framing: egress.Framing, method: str, upgrade: bool, intercepted: bool) {
+    c.req_framing = framing
+    c.req_left = match framing { .Length(n) => n, _ => 0 }
+    c.req_chunk = egress.Chunked.new(false)
+    c.req = match framing { .Empty => .Done, _ => .Body }
+    c.method = method.clone()
+    c.upgrade = upgrade
+    c.resp = .Head
+    c.resp_chunk = egress.Chunked.new(intercepted)
+}
+
+/// Every secret value that could come back for this connection's host, with its placeholder.
+priv fn redactions(p: egress.Policy, host: str, port: u16) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let out: Vec<(Vec<u8>, Vec<u8>)> = []
+    for s in p.secrets {
+        if s.hosts.contains(host) && s.ports.contains(port) {
+            out.push((std.bytes.of_str(s.value), std.bytes.of_str(s.placeholder)))
+        }
+    }
+    out
+}
+
+/// Reads and relays a response head. 1xx heads pass and the wait goes on; 101 turns the
+/// connection into a tunnel when an upgrade was asked for.
+priv fn relay_resp_head(mut c: Conn, policy: Option<view egress.Policy>) -> bool needs { ossl.Sys } fails { egress.Bad } {
+    if c.resp != .Head { return false }
+    let Some(end) = egress.head_end_from(c.up.plain.view_of(), c.uscan) else {
+        if c.up.plain.len() > egress.MAX_HEAD { fail egress.Bad.TooLarge }
+        c.uscan = c.up.plain.len()
+        return false
+    }
+    c.uscan = 0
+    let raw = std.bytes.Bytes.new()
+    raw.push_bytes(c.up.plain.view_of()[0..end])
+    let r = egress.parse_response(raw.view_of())?
+    drop_front(mut c.up.plain, end)
+    // An echoed secret goes back to its placeholder before the workspace sees the head.
+    if c.intercept {
+        if policy is .Some(pol) {
+            for (value, placeholder) in redactions(pol, c.host, c.port) {
+                raw = egress.replace_bytes(raw.view_of(), value.view_of(), placeholder.view_of())
+            }
+        }
+    }
+    if r.status == 101 {
+        if !c.upgrade { fail egress.Bad.Status }
+        write_plain(mut c.client, raw.view_of())
+        c.resp = .Done
+        c.req = .Done
+        c.stage = .Relay
+        return true
+    }
+    if r.status < 200 {
+        write_plain(mut c.client, raw.view_of())
+        return true
+    }
+    let framing = r.framing(c.method)?
+    let head = if c.single { egress.closing_head(raw.view_of()) } else { raw }
+    write_plain(mut c.client, head.view_of())
+    c.resp_framing = framing
+    c.resp_left = match framing { .Length(n) => n, _ => 0 }
+    c.resp = if framing == .Empty { .Done } else { .Body }
+    if !r.keep_alive() || framing == .UntilClose { c.close_after = true }
+    true
+}

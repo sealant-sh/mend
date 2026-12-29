@@ -1,0 +1,387 @@
+namespace proxy
+
+// The rig for the end-to-end tests: the built mend-egress, a stand-in internet
+// (testdata/internet.py: DNS with answers a test can change, HTTP and HTTPS servers, a slow
+// download, a WebSocket echo), certificates from test CAs made here, and curl as the client.
+// The stand-ins listen on 127.0.0.2, the only range the proxy's config opens: 127.0.0.1 and the
+// host's own services stay refused, as everything else does.
+
+priv const BIN_ENV: str = "MEND_EGRESS_BIN"
+priv const PLACEHOLDER: str = "mend_sec_PLACEHOLDER0001"
+priv const SECRET: str = "real-secret-0001"
+
+priv fn pause_ms(ms: u64) {
+    let flag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(ms * 1_000_000)
+}
+
+priv fn sh(script: str) -> std.sys.Output needs { std.sys.Process } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", script.clone()]
+    c.timeout_ns = 120_000_000_000
+    std.sys.Process.run_status(c) ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "could not run sh" }
+}
+
+priv fn quote_sh(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+@derive(std.Json, Copy)
+priv struct InetPorts { dns: u64, http: u64, https: u64 }
+
+@derive(std.Json, Copy)
+priv struct ProxyPorts { explicit: u64, transparent_http: u64, transparent_https: u64, transparent_tcp: u64, dns: u64, dns_tcp: u64 }
+
+/// One stand-in internet and one proxy, in their own directory.
+priv struct Rig {
+    dir: str
+    bin: str
+    inet: InetPorts
+    ports: ProxyPorts
+    inet_pid: str
+    proxy_pid: str
+    admin: str
+}
+
+priv fn testdata() -> str needs { std.sys.Env, std.sys.Fs } {
+    // Run from the workspace root (blood test) or from the package.
+    let from_env = std.sys.Env.var("MEND_EGRESS_TESTDATA") ?? ""
+    if !from_env.is_empty() { return from_env }
+    for c in ["apps/mend-egress/testdata", "testdata", "../testdata"] {
+        if std.sys.Fs.exists("$c/internet.py") ?? false { return c.clone() }
+    }
+    "apps/mend-egress/testdata"
+}
+
+priv fn wait_file(path: str, ms: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let until = now_ms() + ms
+    while now_ms() < until {
+        if std.sys.Fs.exists(path) ?? false {
+            let t = std.sys.Fs.read_text(path) ?? ""
+            if !t.is_empty() { return t }
+        }
+        pause_ms(20)
+    }
+    ""
+}
+
+priv fn write(path: str, text: str) needs { std.sys.Fs } {
+    std.sys.write_text(path, text) ?? ()
+}
+
+/// The names the stand-in DNS answers, and what for.
+priv const NAMES: str = r#"{
+  "api.test": ["127.0.0.2"], "other.test": ["127.0.0.2"], "web.test": ["127.0.0.2"],
+  "expired.test": ["127.0.0.2"], "wrong.test": ["127.0.0.2"], "git.test": ["127.0.0.2"],
+  "flip.test": ["127.0.0.2"], "meta.test": ["169.254.169.254"], "private.test": ["10.1.2.3"],
+  "mapped.test": ["::ffff:169.254.169.254"], "six.test": ["fd00:ec2::254"]
+}"#
+
+/// Starts the stand-in internet and the proxy. The proxy starts closed.
+priv fn open_rig(bin: str) -> Option<Rig> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, ossl.Sys } {
+    let made = sh("mktemp -d /tmp/mend-egress-e2e.XXXXXX")
+    let dir = made.stdout.trim()
+    if dir.is_empty() { return .None }
+    let _ = sh("mkdir -p $dir/tls $dir/git")
+    // The internet's own CA, the roots the proxy trusts upstream.
+    let Ok((icert, ikey)) = try ossl.make_ca("internet-ca") else { return .None }
+    write("$dir/internet-ca.pem", icert)
+    let Ok(ica) = try ossl.Ca.load(std.bytes.of_str(icert), std.bytes.of_str(ikey)) else { return .None }
+    for (name, days) in [("api.test", 7i32), ("other.test", 7), ("git.test", 7), ("expired.test", -2)] {
+        let Ok((c, k)) = try ica.issue(name, days) else { return .None }
+        write("$dir/tls/$name.pem", c)
+        write("$dir/tls/$name.key", k)
+    }
+    ica.free()
+    // The workspace's CA, whose leaves the proxy shows for brokered hosts.
+    let Ok((wcert, wkey)) = try ossl.make_ca("workspace-ca") else { return .None }
+    write("$dir/ws-ca.pem", wcert)
+    write("$dir/ws-ca.key", wkey)
+    write("$dir/names.json", NAMES)
+    let td = sh("cd ${quote_sh(testdata())} && pwd").stdout.trim()
+    let started = sh("cd $dir && (python3 ${quote_sh(td)}/internet.py $dir > $dir/internet.out 2>&1 & echo $$!)")
+    let inet_pid = started.stdout.trim()
+    let ports_text = wait_file("$dir/ports.json", 20_000)
+    let Ok(inet) = try std.json.decode<InetPorts>(ports_text) else {
+        std.sys.Stdio.eprintln("the stand-in internet did not start: ${std.sys.Fs.read_text("$dir/internet.out") ?? ""}")
+        let _ = sh("kill $inet_pid")
+        return .None
+    }
+    let config = std.text.join([
+        "{\"explicit\": \"127.0.0.1:0\", \"transparent_http\": \"127.0.0.1:0\", \"transparent_https\": \"127.0.0.1:0\",",
+        " \"transparent_tcp\": \"127.0.0.1:0\", \"dns\": \"127.0.0.1:0\", \"upstream_dns\": \"127.0.0.2:${inet.dns}\",",
+        " \"roots\": \"$dir/internet-ca.pem\", \"open_for_tests\": [\"127.0.0.2/32\"], \"ports_file\": \"$dir/proxy-ports.json\",",
+        " \"max_connections\": 512, \"connect_timeout_ms\": 5000, \"head_timeout_ms\": 20000, \"idle_timeout_ms\": 60000}",
+    ], "")
+    write("$dir/config.json", config)
+    let admin = "$dir/admin.sock"
+    let p = sh("(${quote_sh(bin)} serve --config $dir/config.json --admin $admin 2> $dir/proxy.log & echo $$!)")
+    let proxy_pid = p.stdout.trim()
+    let pp = wait_file("$dir/proxy-ports.json", 20_000)
+    let Ok(ports) = try std.json.decode<ProxyPorts>(pp) else {
+        std.sys.Stdio.eprintln("mend-egress did not start: ${std.sys.Fs.read_text("$dir/proxy.log") ?? ""}")
+        let _ = sh("kill $inet_pid $proxy_pid")
+        return .None
+    }
+    .Some(Rig { dir: dir.clone(), bin: bin.clone(), inet, ports, inet_pid, proxy_pid, admin })
+}
+
+/// Stops both processes and removes the directory. Every test calls it, also when it fails.
+priv fn close_rig(r: Rig) needs { std.sys.Process } {
+    let _ = sh("kill ${r.proxy_pid} ${r.inet_pid} 2>/dev/null; sleep 0.1; kill -9 ${r.proxy_pid} ${r.inet_pid} 2>/dev/null; rm -rf ${quote_sh(r.dir)}")
+}
+
+priv fn needs_bin(name: str) -> Option<str> needs { std.sys.Env, std.sys.Stdio } {
+    let bin = std.sys.Env.var(BIN_ENV) ?? ""
+    if bin.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the built mend-egress; set $BIN_ENV to it")
+        return .None
+    }
+    .Some(bin)
+}
+
+/// Sends `body` to the admin socket. Returns the status line's code and the body.
+priv fn admin(r: Rig, method: str, path: str, body: str) -> (str, str) needs { std.sys.Process, std.sys.Fs } {
+    write("${r.dir}/admin-body.json", body)
+    let o = sh("curl -sS -m 10 --unix-socket ${r.admin} -X $method -o ${r.dir}/admin-out -w '%{http_code}' --data-binary @${r.dir}/admin-body.json http://proxy$path")
+    (o.stdout.trim(), std.sys.Fs.read_text("${r.dir}/admin-out") ?? "")
+}
+
+priv fn load(r: Rig, policy: str) -> (str, str) needs { std.sys.Process, std.sys.Fs } {
+    admin(r, "PUT", "/v1/policy", policy)
+}
+
+/// The workspace CA as JSON fields for a policy.
+priv fn ca_json(r: Rig) -> str needs { std.sys.Fs } {
+    let cert = std.sys.Fs.read_text("${r.dir}/ws-ca.pem") ?? ""
+    let key = std.sys.Fs.read_text("${r.dir}/ws-ca.key") ?? ""
+    let c = std.bytes.Bytes.new()
+    let k = std.bytes.Bytes.new()
+    std.json.push_str_with(mut c, cert, std.json.PutStrOptions {})
+    std.json.push_str_with(mut k, key, std.json.PutStrOptions {})
+    "\"ca\": {\"cert\": ${c.to_str() ?? ""}, \"key\": ${k.to_str() ?? ""}}"
+}
+
+/// What curl got through the explicit proxy.
+@derive(Show)
+priv struct Got {
+    /// The HTTP status, or the CONNECT status when the tunnel was refused.
+    code: str
+    connect: str
+    exit: str
+    body: str
+    headers: str
+}
+
+priv fn curl(r: Rig, args: str) -> Got needs { std.sys.Process, std.sys.Fs } {
+    let o = sh("curl -sS -m 15 -x http://127.0.0.1:${r.ports.explicit} -o ${r.dir}/body -D ${r.dir}/headers -w '%{http_code} %{http_connect}' $args; echo \" $$?\"")
+    let parts = o.stdout.trim().split(" ")
+    let code = parts.get_cloned(0) ?? ""
+    let connect = parts.get_cloned(1) ?? ""
+    let exit = parts.get_cloned(2) ?? ""
+    let body = std.sys.Fs.read_text("${r.dir}/body") ?? ""
+    let headers = std.sys.Fs.read_text("${r.dir}/headers") ?? ""
+    let _ = sh("rm -f ${r.dir}/body ${r.dir}/headers")
+    Got { code, connect, exit, body, headers }
+}
+
+priv fn seen(r: Rig) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${r.dir}/seen.log") ?? "" }
+
+priv fn proxy_log(r: Rig) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${r.dir}/proxy.log") ?? "" }
+
+priv fn check(mut failures: Vec<str>, ok: bool, what: str) {
+    if !ok { failures.push(what.clone()) }
+}
+
+/// Ends a test: the rig goes, then any failures are reported.
+priv fn finish_test(r: Rig, failures: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    if !failures.is_empty() {
+        std.sys.Stdio.eprintln("--- proxy log\n${proxy_log(r)}--- seen\n${seen(r)}---")
+    }
+    close_rig(r)
+    std.text.join(failures, "\n")
+}
+
+/// Asks the proxy's DNS one question over UDP. Returns the reply's code and addresses.
+priv fn dns_ask(r: Rig, host: str, qtype: u64) -> (u64, Vec<egress.Ip>) needs { std.sys.Net, std.sys.Clock } {
+    let Ok(sock) = try std.sys.Net.socket(.V4, .Datagram) else { return (99, []) }
+    let q = egress.build_query(4242, host, qtype)
+    let to = std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 2130706433 }, r.ports.dns.to_u16())
+    let _ = try std.sys.Net.send_to(sock, to, q.view_of())
+    let _ = try std.sys.Net.set_nonblocking(sock, true)
+    let until = now_ms() + 5000
+    let result: (u64, Vec<egress.Ip>) = (98, [])
+    while now_ms() < until {
+        let buf = std.bytes.Bytes.with_capacity(2048)
+        match try std.sys.Net.recv_from(sock, mut buf, 2048) {
+            .Ok(_) => {
+                if (try egress.parse_answer(buf.view_of(), 4242, host, qtype)) is .Ok(a) { result = (a.rcode, a.ips) }
+                break
+            },
+            .Err(_) => pause_ms(10),
+        }
+    }
+    std.sys.Net.close_quiet(move sock)
+    result
+}
+
+/// A raw TCP connection to a local port, non-blocking.
+priv fn dial_local(port: u64) -> i32 needs { std.sys.Net } {
+    let to = std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 2130706433 }, port.to_u16())
+    let Ok(fd) = try std.sys.Net.connect(to, .Some(std.os.Timespec { sec: 5, nsec: 0 })) else { return -1 }
+    let raw = std.os.into_raw(move fd)
+    if !net_nonblocking(raw) {
+        net_close(raw)
+        return -1
+    }
+    raw
+}
+
+priv fn send_all(fd: i32, bytes: [u8]) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(bytes)
+    let from: u64 = 0
+    let until = now_ms() + 5000
+    while from < b.len() && now_ms() < until {
+        match net_send(fd, b, from) {
+            .Got(n) => from += n,
+            .Again => pause_ms(2),
+            _ => return false,
+        }
+    }
+    from == b.len()
+}
+
+/// Reads until `want` appears, the peer closes, or `ms` pass. Returns what came.
+priv fn read_for(fd: i32, want: str, ms: u64) -> str needs { std.sys.Net, std.sys.Clock } {
+    let got = std.bytes.Bytes.new()
+    let until = now_ms() + ms
+    while now_ms() < until {
+        match net_recv(fd, mut got, 65_536) {
+            .Got(_) => {
+                let text = ascii_text(got)
+                if !want.is_empty() && text.contains(want) { return text }
+            },
+            .Again => pause_ms(5),
+            _ => break,
+        }
+    }
+    ascii_text(got)
+}
+
+/// The bytes as text, with every byte outside ASCII shown as `?`.
+priv fn ascii_text(b: std.bytes.Bytes) -> str {
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    for x in b.view_of() { out.push_byte(if x < 128 { x } else { 63 }) }
+    out.to_str() ?? ""
+}
+
+/// Whether the peer closed `fd` within `ms`.
+priv fn closed_within(fd: i32, ms: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let until = now_ms() + ms
+    let junk = std.bytes.Bytes.new()
+    while now_ms() < until {
+        match net_recv(fd, mut junk, 65_536) {
+            .Eof | .Fail => return true,
+            .Got(_) => junk.clear(),
+            .Again => pause_ms(10),
+        }
+    }
+    false
+}
+
+/// A masked WebSocket text frame, as a client sends it.
+priv fn ws_frame(text: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(129)
+    out.push_byte((128 + text.len()).to_u8())
+    let mask: Vec<u8> = [1, 2, 3, 4]
+    out.push_bytes(mask.view_of())
+    let b = std.bytes.of_str(text)
+    for i in 0u64..b.len() { out.push_byte(b[i] ^ mask[i % 4]) }
+    out
+}
+
+priv const WS_UPGRADE: str = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+
+/// Waits until the stand-in has seen a line containing `what`.
+priv fn wait_seen(r: Rig, what: str, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let until = now_ms() + ms
+    while now_ms() < until {
+        if seen(r).contains(what) { return true }
+        pause_ms(20)
+    }
+    false
+}
+
+/// Whether process `pid` has ended within `ms`.
+priv fn ended_within(pid: str, ms: u64) -> bool needs { std.sys.Process, std.sys.Clock } {
+    let until = now_ms() + ms
+    while now_ms() < until {
+        if sh("kill -0 $pid 2>/dev/null").status != (std.sys.Exit.Code { code: 0 }) { return true }
+        pause_ms(50)
+    }
+    false
+}
+
+priv fn size_of(path: str) -> u64 needs { std.sys.Fs } {
+    (std.sys.Fs.read(path) ?? []).len()
+}
+
+/// A TLS client over a raw connection to a local port: `prefix` goes first in the clear (a PROXY
+/// v2 header), then a handshake naming `host` against the roots in `ca_file`, then `request`.
+/// Returns what came back in the clear until `want` appears, or why it stopped.
+priv fn tls_exchange(port: u64, prefix: [u8], host: str, ca_file: str, request: str, want: str, ms: u64) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Fs, ossl.Sys } {
+    let roots = std.sys.Fs.read(ca_file) ?? []
+    let Ok((ctx, _)) = try ossl.Ctx.client(roots.view_of()) else { return "no roots" }
+    let fd = dial_local(port)
+    if fd < 0 { return "no connection" }
+    let out = tls_talk(fd, ctx, prefix, host, request, want, ms)
+    net_close(fd)
+    ctx.free()
+    out
+}
+
+priv fn tls_talk(fd: i32, ctx: ossl.Ctx, prefix: [u8], host: str, request: str, want: str, ms: u64) -> str needs { std.sys.Net, std.sys.Clock, ossl.Sys } {
+    if prefix.len() > 0 && !send_all(fd, prefix) { return "prefix not sent" }
+    let Ok(c) = try ossl.Conn.client(ctx, host) else { return "no client" }
+    let until = now_ms() + ms
+    let sent_request = false
+    let plain = std.bytes.Bytes.new()
+    let result = ""
+    while now_ms() < until {
+        let state = c.handshake()
+        if state == .Failed {
+            result = "handshake failed: verify ${c.verify_result()}"
+            break
+        }
+        if state == .Done && !sent_request {
+            let _ = c.write(std.bytes.of_str(request))
+            sent_request = true
+        }
+        let wire = std.bytes.Bytes.new()
+        c.take(mut wire)
+        if wire.len() > 0 && !send_all(fd, wire.view_of()) {
+            result = "send failed"
+            break
+        }
+        let got = std.bytes.Bytes.new()
+        match net_recv(fd, mut got, 65_536) {
+            .Got(_) => { let _ = c.feed(got.view_of()) },
+            .Again => pause_ms(5),
+            _ => {
+                let _ = c.read(mut plain, 1_048_576)
+                result = "closed: ${ascii_text(plain)}"
+                break
+            },
+        }
+        if state == .Done {
+            let _ = c.read(mut plain, 1_048_576)
+            let text = ascii_text(plain)
+            if text.contains(want) {
+                result = text
+                break
+            }
+        }
+    }
+    c.free()
+    if result.is_empty() { "timed out: ${ascii_text(plain)}" } else { result }
+}

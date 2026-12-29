@@ -1,0 +1,103 @@
+namespace egress
+
+priv fn is_label_byte(b: u8) -> bool {
+    (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95
+}
+
+priv fn lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+/// A host as the proxy compares it: a lowercase DNS name with no trailing dot, or the short text of
+/// an IP literal (brackets taken off IPv6). Wildcards, spaces, `@`, ports and the numeric forms
+/// `inet_aton` reads as addresses (`127.1`, `0x7f.1`, `2130706433`) are not hosts.
+pub fn normalize_host(raw: str) -> Option<str> {
+    let n = raw.len()
+    if n == 0 || n > 254 { return .None }
+    if raw.byte(0) == 91 {
+        if n < 4 || raw.byte(n - 1) != 93 { return .None }
+        let inner: view str = raw[1..n - 1]
+        let ip = parse_v6(inner)?
+        return .Some(ip.text())
+    }
+    if raw.contains(":") { return .None }
+    if parse_v4(raw) is .Some(a) { return .Some(Ip.V4(a).text()) }
+    let end = if raw.byte(n - 1) == 46 { n - 1 } else { n }
+    if end == 0 || end > 253 { return .None }
+    let out = std.bytes.Bytes.with_capacity(end)
+    let label: u64 = 0
+    let label_start: u64 = 0
+    for i in 0u64..end {
+        let b = lower(raw.byte(i))
+        if b == 46 {
+            if label == 0 { return .None }
+            label = 0
+            label_start = i + 1
+        } else {
+            if !is_label_byte(b) { return .None }
+            label += 1
+            if label > 63 { return .None }
+        }
+        out.push_byte(b)
+    }
+    if label == 0 { return .None }
+    // A last label that is all digits, or hex with 0x, makes the name an address to some parsers.
+    let all_digits = true
+    for i in label_start..end {
+        let b = raw.byte(i)
+        if b < 48 || b > 57 { all_digits = false }
+    }
+    if all_digits { return .None }
+    if end - label_start >= 2 && raw.byte(label_start) == 48 && lower(raw.byte(label_start + 1)) == 120 {
+        return .None
+    }
+    .Some(out.to_str() ?? "")
+}
+
+/// Whether `host` (normalized) is an IP literal.
+pub fn is_ip_host(host: str) -> bool {
+    parse_ip(host).is_some()
+}
+
+/// A host and maybe a port, from `host`, `host:port`, `[v6]` or `[v6]:port`.
+@derive(std.Eq, std.Show)
+pub struct Authority { pub host: str, pub port: Option<u16> }
+
+priv fn parse_port(s: str) -> Option<u16> {
+    if s.len() == 0 || s.len() > 5 { return .None }
+    let v: u64 = 0
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return .None }
+        v = v * 10 + (b - 48).to_u64()
+    }
+    if v == 0 || v > 65535 { return .None }
+    .Some(v.to_u16())
+}
+
+pub fn split_authority(text: str) -> Option<Authority> {
+    let n = text.len()
+    if n == 0 { return .None }
+    if text.byte(0) == 91 {
+        let close = text.find("]") ?? n
+        if close == n { return .None }
+        let bracket: view str = text[0..close + 1]
+        let host = normalize_host(bracket)?
+        if close + 1 == n { return .Some(Authority { host, port: .None }) }
+        if text.byte(close + 1) != 58 { return .None }
+        let rest: view str = text[close + 2..]
+        let port = parse_port(rest)?
+        return .Some(Authority { host, port: .Some(port) })
+    }
+    let colon = text.find(":") ?? n
+    if colon == n {
+        let host = normalize_host(text)?
+        return .Some(Authority { host, port: .None })
+    }
+    let head: view str = text[0..colon]
+    let tail: view str = text[colon + 1..]
+    if tail.contains(":") { return .None }
+    let host = normalize_host(head)?
+    let port = parse_port(tail)?
+    .Some(Authority { host, port: .Some(port) })
+}

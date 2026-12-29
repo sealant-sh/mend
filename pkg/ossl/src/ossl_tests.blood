@@ -1,0 +1,121 @@
+namespace ossl
+
+/// Moves ciphertext between two connections until both handshakes finish or one fails.
+priv fn shake(client: Conn, server: Conn) -> (Shake, Shake) needs { Sys } {
+    let c = Shake.More
+    let s = Shake.More
+    for _ in 0u64..50 {
+        if c == .More { c = client.handshake() }
+        let out = std.bytes.Bytes.new()
+        client.take(mut out)
+        if !server.feed(out.view_of()) { return (c, .Failed) }
+        if s == .More { s = server.handshake() }
+        let back = std.bytes.Bytes.new()
+        server.take(mut back)
+        if !client.feed(back.view_of()) { return (.Failed, s) }
+        if c != .More && s != .More { break }
+    }
+    (c, s)
+}
+
+priv fn ctx_for(ca_pem: str) -> Ctx needs { Sys } fails { Error } {
+    let (ctx, n) = Ctx.client(std.bytes.of_str(ca_pem))?
+    assert n == 1
+    ctx
+}
+
+test "a minted leaf verifies, names its host, and carries bytes both ways" {
+    provide { Sys } {
+        let (cert, key) = make_ca("workspace-ca")?
+        let ca = Ca.load(std.bytes.of_str(cert), std.bytes.of_str(key))?
+        let server_ctx = ca.server_for("api.test")?
+        let client_ctx = ctx_for(cert)?
+        let client = Conn.client(client_ctx, "api.test")?
+        let server = Conn.server(server_ctx)?
+        let (c, s) = shake(client, server)
+        assert c == .Done
+        assert s == .Done
+        assert client.verify_result() == 0
+        assert server.sni() == "api.test"
+        assert client.http1()
+        assert client.write(std.bytes.of_str("GET / HTTP/1.1\r\n\r\n"))
+        let wire = std.bytes.Bytes.new()
+        client.take(mut wire)
+        assert server.feed(wire.view_of())
+        let plain = std.bytes.Bytes.new()
+        assert server.read(mut plain, 4096) == .Bytes(18)
+        assert (plain.to_str() ?? "") == "GET / HTTP/1.1\r\n\r\n"
+        server.close_notify()
+        let bye = std.bytes.Bytes.new()
+        server.take(mut bye)
+        assert client.feed(bye.view_of())
+        let none = std.bytes.Bytes.new()
+        assert client.read(mut none, 4096) == .Closed
+        client.free()
+        server.free()
+        server_ctx.free()
+        client_ctx.free()
+        ca.free()
+    }
+}
+
+test "a client refuses a wrong host, an unknown CA and an expired leaf" {
+    provide { Sys } {
+        let (cert, key) = make_ca("workspace-ca")?
+        let (other, _) = make_ca("someone-else")?
+        let ca = Ca.load(std.bytes.of_str(cert), std.bytes.of_str(key))?
+        let leaf = ca.server_for("api.test")?
+        let trusting = ctx_for(cert)?
+        let stranger = ctx_for(other)?
+
+        let wrong = Conn.client(trusting, "evil.test")?
+        let s1 = Conn.server(leaf)?
+        let (c, _) = shake(wrong, s1)
+        assert c == .Failed
+        assert wrong.verify_result() != 0
+
+        let unknown = Conn.client(stranger, "api.test")?
+        let s2 = Conn.server(leaf)?
+        let (c2, _) = shake(unknown, s2)
+        assert c2 == .Failed
+
+        let (old_cert, old_key) = ca.issue("api.test", -2)?
+        let expired = Ctx.server_pem(std.bytes.of_str(old_cert), std.bytes.of_str(old_key))?
+        let late = Conn.client(trusting, "api.test")?
+        let s3 = Conn.server(expired)?
+        let (c3, _) = shake(late, s3)
+        assert c3 == .Failed
+        assert late.verify_result() == 10
+
+        let (good_cert, good_key) = ca.issue("api.test", 7)?
+        let fresh = Ctx.server_pem(std.bytes.of_str(good_cert), std.bytes.of_str(good_key))?
+        let ok = Conn.client(trusting, "api.test")?
+        let s4 = Conn.server(fresh)?
+        let (c4, s4r) = shake(ok, s4)
+        assert c4 == .Done
+        assert s4r == .Done
+        for x in [wrong, s1, unknown, s2, late, s3, ok, s4] { x.free() }
+        for x in [leaf, trusting, stranger, expired, fresh] { x.free() }
+        ca.free()
+    }
+}
+
+test "a CA must be a CA and own its key" {
+    provide { Sys } {
+        let (cert, key) = make_ca("workspace-ca")?
+        let (_, other_key) = make_ca("other")?
+        let mismatched = try Ca.load(std.bytes.of_str(cert), std.bytes.of_str(other_key))
+        assert mismatched.is_err()
+        let ca = Ca.load(std.bytes.of_str(cert), std.bytes.of_str(key))?
+        let (leaf, leaf_key) = ca.issue("api.test", 7)?
+        let not_ca = try Ca.load(std.bytes.of_str(leaf), std.bytes.of_str(leaf_key))
+        assert not_ca.is_err()
+        assert (try Ca.load(std.bytes.of_str("garbage"), std.bytes.of_str(key))).is_err()
+        assert ca.in_roots(std.bytes.of_str(cert))
+        assert !ca.in_roots(std.bytes.of_str(leaf))
+        assert (try Ctx.client(std.bytes.of_str("no roots here"))).is_err()
+        let bad_host = try ca.server_for("a,DNS:evil.test")
+        assert bad_host.is_err()
+        ca.free()
+    }
+}

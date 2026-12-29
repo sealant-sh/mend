@@ -1,0 +1,430 @@
+namespace proxy
+
+// End to end: the built mend-egress against the stand-in internet. Each test makes its own rig
+// and removes it, also when it fails.
+
+priv fn secret_json(r: Rig, hosts: str) -> str {
+    "\"secrets\": [{\"id\": \"s1\", \"placeholder\": \"$PLACEHOLDER\", \"value\": \"$SECRET\", \"headers\": [\"authorization\"], \"hosts\": [$hosts], \"ports\": [${r.inet.https}]}]"
+}
+
+priv fn brokered_policy(r: Rig, revision: u64, lease_ms: u64) -> str needs { std.sys.Fs } {
+    "{\"mode\": \"standard\", \"revision\": $revision, \"lease_ms\": $lease_ms, ${ca_json(r)}, ${secret_json(r, "\"api.test\", \"expired.test\", \"wrong.test\"")}}"
+}
+
+@tag("egress")
+test "standard access: public names pass, every refused range does not, whatever names it" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("standard access") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        let before = curl(r, "http://web.test:${r.inet.http}/hello")
+        check(mut f, before.code == "503" && before.body.contains("not_initialized"), "closed before a policy: $before")
+        let (code, body) = load(r, r#"{"mode": "standard", "revision": 1}"#)
+        check(mut f, code == "200", "policy loaded: $code $body")
+        let hello = curl(r, "http://web.test:${r.inet.http}/hello")
+        check(mut f, hello.code == "200" && hello.body == "hello", "plain HTTP by name: $hello")
+        let tls = curl(r, "--cacert ${r.dir}/internet-ca.pem https://api.test:${r.inet.https}/hello")
+        check(mut f, tls.code == "200" && tls.body == "hello", "HTTPS through CONNECT, verified by curl: $tls")
+        for (url, why) in [
+            ("http://meta.test/", "blocked:cloud_metadata"), ("http://private.test/", "blocked:private"),
+            ("http://mapped.test/", "blocked:cloud_metadata"), ("http://six.test/", "blocked:cloud_metadata"),
+            ("http://169.254.169.254/latest/meta-data/", "blocked:cloud_metadata"),
+            ("http://[::ffff:169.254.169.254]/", "blocked:cloud_metadata"), ("http://[fd00:ec2::254]/", "blocked:cloud_metadata"),
+            ("http://10.0.0.1/", "blocked:private"), ("http://100.64.0.1/", "blocked:carrier_grade_nat"),
+            ("http://[::1]/", "blocked:loopback"), ("http://[fe80::1]/", "blocked:link_local"),
+            ("http://224.0.0.1/", "blocked:multicast"), ("http://[::127.0.0.1]/", "blocked:embedded_ipv4"),
+            ("http://[64:ff9b::a9fe:a9fe]/", "blocked:nat64"), ("http://nowhere.test/", "nxdomain"),
+        ] {
+            let g = curl(r, url)
+            check(mut f, g.code == "403" || (why == "nxdomain" && g.code == "502"), "$url refused: $g")
+            check(mut f, g.body.contains(why), "$url says $why: ${g.body}")
+        }
+        // Numeric forms some parsers read as addresses are not hosts at all. curl rewrites them
+        // itself, so they go raw.
+        for host in ["0x7f.1", "2130706433", "0177.0.0.1", "127.1", "0x7f000001"] {
+            let fd = dial_local(r.ports.explicit)
+            let _ = send_all(fd, std.bytes.of_str("GET http://$host/ HTTP/1.1\r\nHost: $host\r\n\r\n"))
+            let got = read_for(fd, "\r\n\r\n", 5000)
+            check(mut f, got.starts_with("HTTP/1.1 400"), "$host is not a host: $got")
+            net_close(fd)
+        }
+        // The loopback address the stand-ins do not use stays refused, also by name.
+        let lo = curl(r, "http://127.0.0.1:${r.inet.http}/hello")
+        check(mut f, lo.code == "403" && lo.body.contains("blocked:loopback"), "127.0.0.1 refused: $lo")
+        let tunnel = curl(r, "--cacert ${r.dir}/internet-ca.pem https://meta.test/")
+        check(mut f, tunnel.connect == "403", "CONNECT to metadata refused: $tunnel")
+        let log = proxy_log(r)
+        check(mut f, log.contains("host=web.test port=${r.inet.http} ip=127.0.0.2 decision=allow"), "the log names host, port, address and decision")
+        check(mut f, !log.contains("/hello") && !log.contains("meta-data"), "the log has no paths")
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}
+
+@tag("egress")
+test "restricted access: listed hosts, ports, methods and paths only; DNS only for listed names" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("restricted access") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        let policy = "{\"mode\": \"restricted\", \"revision\": 1, ${ca_json(r)}, \"allow\": [{\"host\": \"web.test\", \"ports\": [${r.inet.http}], \"methods\": [\"GET\"], \"paths\": [\"/hello\"]}, {\"host\": \"other.test\", \"ports\": [${r.inet.https}]}]}"
+        let (code, body) = load(r, policy)
+        check(mut f, code == "200", "policy: $code $body")
+        let ok = curl(r, "http://web.test:${r.inet.http}/hello")
+        check(mut f, ok.code == "200", "the listed host, port, method and path: $ok")
+        let post = curl(r, "-X POST -d x http://web.test:${r.inet.http}/hello")
+        check(mut f, post.code == "403" && post.body.contains("method_or_path_not_allowed"), "another method: $post")
+        let path = curl(r, "http://web.test:${r.inet.http}/echo")
+        check(mut f, path.code == "403", "another path: $path")
+        let dots = curl(r, "--path-as-is http://web.test:${r.inet.http}/hello/../echo")
+        check(mut f, dots.code == "403", "a dot segment past the prefix: $dots")
+        let port = curl(r, "http://web.test:${r.inet.https}/hello")
+        check(mut f, port.code == "403" && port.body.contains("not_allowed"), "another port: $port")
+        let other = curl(r, "http://api.test:${r.inet.http}/hello")
+        check(mut f, other.code == "403" && other.body.contains("not_allowed"), "an unlisted host: $other")
+        let tunnel = curl(r, "--cacert ${r.dir}/internet-ca.pem https://other.test:${r.inet.https}/hello")
+        check(mut f, tunnel.code == "200", "a listed host through CONNECT: $tunnel")
+        let denied = curl(r, "--cacert ${r.dir}/internet-ca.pem https://api.test:${r.inet.https}/hello")
+        check(mut f, denied.connect == "403", "an unlisted host through CONNECT: $denied")
+        let (rc, ips) = dns_ask(r, "web.test", egress.DNS_A)
+        check(mut f, rc == 0 && ips == [egress.Ip.V4(2130706434)], "DNS answers a listed name: $rc")
+        let (rc2, _) = dns_ask(r, "api.test", egress.DNS_A)
+        check(mut f, rc2 == egress.RCODE_REFUSED, "DNS refuses an unlisted name: $rc2")
+        let (rc3, _) = dns_ask(r, "web.test", 16)
+        check(mut f, rc3 == egress.RCODE_REFUSED, "DNS refuses TXT under Restricted access: $rc3")
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}
+
+@tag("egress")
+test "a brokered secret goes only into its header on its host, and its echo comes back out" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("brokered secret") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        let (code, body) = load(r, brokered_policy(r, 1, 120_000))
+        check(mut f, code == "200", "policy: $code $body")
+        let ws = "--cacert ${r.dir}/ws-ca.pem"
+        let g = curl(r, "$ws -H 'Authorization: Bearer $PLACEHOLDER' -H 'X-Other: $PLACEHOLDER' 'https://api.test:${r.inet.https}/echo?q=$PLACEHOLDER'")
+        check(mut f, g.code == "200", "the brokered request: $g")
+        let s = seen(r)
+        check(mut f, s.contains("auth=Bearer $SECRET"), "the upstream got the secret in Authorization")
+        check(mut f, s.contains("x-other=$PLACEHOLDER"), "another header kept the placeholder")
+        check(mut f, s.contains("/echo?q=$PLACEHOLDER"), "the URL kept the placeholder")
+        check(mut f, g.headers.contains("X-Echo: Bearer $PLACEHOLDER"), "the echoed header went back to the placeholder: ${g.headers}")
+        check(mut f, !g.headers.contains(SECRET) && !g.body.contains(SECRET), "the workspace never saw the secret")
+        // SNI, CONNECT and Host must agree.
+        let host = curl(r, "$ws -H 'Host: other.test' -H 'Authorization: Bearer $PLACEHOLDER' https://api.test:${r.inet.https}/echo")
+        check(mut f, host.code == "403" && host.body.contains("sni_host_mismatch"), "a Host naming another host: $host")
+        // curl sends one Host whatever it is given, so two go raw, as plain HTTP.
+        let fd = dial_local(r.ports.explicit)
+        let _ = send_all(fd, std.bytes.of_str("GET http://web.test:${r.inet.http}/hello HTTP/1.1\r\nHost: web.test:${r.inet.http}\r\nHost: other.test\r\n\r\n"))
+        let two = read_for(fd, "\r\n\r\n", 5000)
+        check(mut f, two.starts_with("HTTP/1.1 400"), "two Host headers: $two")
+        net_close(fd)
+        let smuggle = curl(r, "$ws -H 'Content-Length: 3' -H 'Transfer-Encoding: chunked' -d abc https://api.test:${r.inet.https}/echo")
+        check(mut f, smuggle.code == "400", "a length and a coding: $smuggle")
+        // A host with no secret passes through untouched: curl sees the internet's certificate.
+        let other = curl(r, "--cacert ${r.dir}/internet-ca.pem -H 'Authorization: Bearer $PLACEHOLDER' https://other.test:${r.inet.https}/echo")
+        check(mut f, other.code == "200" && other.headers.contains("X-Echo: Bearer $PLACEHOLDER"), "no secret for another host: $other")
+        check(mut f, seen(r).contains("host=other.test:${r.inet.https} auth=Bearer $PLACEHOLDER"), "the other host got the placeholder")
+        // The secret's host with a bad certificate upstream gets nothing.
+        for name in ["expired.test", "wrong.test"] {
+            let bad = curl(r, "$ws -H 'Authorization: Bearer $PLACEHOLDER' https://$name:${r.inet.https}/echo")
+            check(mut f, bad.code != "200", "$name upstream refused: $bad")
+            check(mut f, !seen(r).contains("host=$name"), "$name never got a request")
+        }
+        let log = proxy_log(r)
+        check(mut f, log.contains("upstream_certificate"), "the log says why")
+        check(mut f, !log.contains(SECRET) && !log.contains(PLACEHOLDER) && !log.contains("/echo"), "the log has no secret, header or path")
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}
+
+@tag("egress")
+test "a name whose answer changes between the check and the connect is refused at the connect" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("changed answer") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        let _ = load(r, r#"{"mode": "standard", "revision": 1}"#)
+        let (rc, ips) = dns_ask(r, "flip.test", egress.DNS_A)
+        check(mut f, rc == 0 && ips == [egress.Ip.V4(2130706434)], "first answer is a public stand-in: $rc")
+        let first = curl(r, "http://flip.test:${r.inet.http}/hello")
+        check(mut f, first.code == "200", "first connect: $first")
+        write("${r.dir}/names.json", NAMES.replace(r#""flip.test": ["127.0.0.2"]"#, r#""flip.test": ["169.254.169.254", "10.9.9.9"]"#))
+        // The answers live for a second.
+        pause_ms(1300)
+        let (rc2, ips2) = dns_ask(r, "flip.test", egress.DNS_A)
+        check(mut f, rc2 == 0 && ips2.is_empty(), "the workspace's DNS gets no refused address: $rc2")
+        let second = curl(r, "http://flip.test:${r.inet.http}/hello")
+        check(mut f, second.code == "403" && second.body.contains("blocked:"), "second connect refused: $second")
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}
+
+@tag("egress")
+test "a revocation closes a download in the middle before it is acknowledged" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("revocation") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        let _ = load(r, brokered_policy(r, 1, 120_000))
+        let brokered = sh("(curl -sS -m 60 -x http://127.0.0.1:${r.ports.explicit} --cacert ${r.dir}/ws-ca.pem -H 'Authorization: Bearer $PLACEHOLDER' -o ${r.dir}/dl1 'https://api.test:${r.inet.https}/slow?n=400' 2>${r.dir}/dl1.err & echo $$!)").stdout.trim()
+        let plain = sh("(curl -sS -m 60 -x http://127.0.0.1:${r.ports.explicit} --cacert ${r.dir}/internet-ca.pem -o ${r.dir}/dl2 'https://other.test:${r.inet.https}/slow?n=100' 2>${r.dir}/dl2.err & echo $$!)").stdout.trim()
+        check(mut f, wait_seen(r, "/slow?n=400", 10_000) && wait_seen(r, "/slow?n=100", 10_000), "both downloads started")
+        pause_ms(300)
+        let (code, body) = admin(r, "POST", "/v1/revoke", r#"{"revision": 2, "secrets": ["s1"]}"#)
+        check(mut f, code == "200" && body.contains("\"closed\":1"), "the revocation closed one connection before it answered: $code $body")
+        check(mut f, ended_within(brokered, 5000), "the brokered download ended")
+        check(mut f, size_of("${r.dir}/dl1") < 400 * 1024, "it ended in the middle")
+        check(mut f, !ended_within(plain, 300), "the unrelated download goes on")
+        check(mut f, ended_within(plain, 20_000) && size_of("${r.dir}/dl2") == 100 * 1024, "and finishes whole")
+        // The secret is gone: the placeholder goes through as it is.
+        let again = curl(r, "--cacert ${r.dir}/internet-ca.pem -H 'Authorization: Bearer $PLACEHOLDER' https://api.test:${r.inet.https}/echo")
+        check(mut f, again.code == "200" && seen(r).contains("host=api.test:${r.inet.https} auth=Bearer $PLACEHOLDER"), "after it, no secret: $again")
+        // A policy re-sent at the revocation's revision cannot bring it back.
+        let (c2, _) = load(r, brokered_policy(r, 2, 120_000))
+        let still = curl(r, "--cacert ${r.dir}/internet-ca.pem https://api.test:${r.inet.https}/hello")
+        check(mut f, c2 == "200" && still.code == "200", "a same-revision retry keeps it revoked: $still")
+        let (c3, b3) = load(r, brokered_policy(r, 1, 120_000))
+        check(mut f, c3 == "409", "an older revision is refused: $c3 $b3")
+        let _ = sh("kill $brokered $plain 2>/dev/null")
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}
+
+@tag("egress")
+test "without a heartbeat for the lease, secrets and restricted access stop; standard goes on" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("lease") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        let _ = load(r, brokered_policy(r, 1, 2000))
+        let brokered = sh("(curl -sS -m 60 -x http://127.0.0.1:${r.ports.explicit} --cacert ${r.dir}/ws-ca.pem -H 'Authorization: Bearer $PLACEHOLDER' -o ${r.dir}/dl1 'https://api.test:${r.inet.https}/slow?n=400' 2>/dev/null & echo $$!)").stdout.trim()
+        let plain = sh("(curl -sS -m 60 -x http://127.0.0.1:${r.ports.explicit} -o ${r.dir}/dl2 'http://web.test:${r.inet.http}/slow?n=100' 2>/dev/null & echo $$!)").stdout.trim()
+        check(mut f, wait_seen(r, "/slow?n=400", 10_000), "the brokered download started")
+        check(mut f, ended_within(brokered, 6000), "the brokered download ended when the lease ran out")
+        check(mut f, !ended_within(plain, 200), "the standard download goes on")
+        let refused = curl(r, "--cacert ${r.dir}/ws-ca.pem -H 'Authorization: Bearer $PLACEHOLDER' https://api.test:${r.inet.https}/echo")
+        check(mut f, refused.connect == "403", "no new brokered connection: $refused")
+        let (hc, hb) = admin(r, "POST", "/v1/heartbeat", r#"{"revision": 1}"#)
+        check(mut f, hc == "200" && hb.contains("\"lease_ok\":true"), "a heartbeat renews it: $hb")
+        let back = curl(r, "--cacert ${r.dir}/ws-ca.pem -H 'Authorization: Bearer $PLACEHOLDER' https://api.test:${r.inet.https}/echo")
+        check(mut f, back.code == "200", "brokering again: $back")
+        // A heartbeat naming a revision the proxy has not seen shuts lease-bound traffic.
+        let (_, ahead) = admin(r, "POST", "/v1/heartbeat", r#"{"revision": 5}"#)
+        check(mut f, ahead.contains("\"lease_ok\":false"), "a revision ahead: $ahead")
+        check(mut f, ended_within(plain, 20_000) && size_of("${r.dir}/dl2") == 100 * 1024, "the standard download finished whole")
+        // Restricted access stops with the lease too.
+        let _ = load(r, "{\"mode\": \"restricted\", \"revision\": 6, \"lease_ms\": 1000, \"allow\": [{\"host\": \"web.test\", \"ports\": [${r.inet.http}]}]}")
+        let ok = curl(r, "http://web.test:${r.inet.http}/hello")
+        check(mut f, ok.code == "200", "restricted, leased: $ok")
+        pause_ms(1500)
+        let late = curl(r, "http://web.test:${r.inet.http}/hello")
+        check(mut f, late.code == "403" && late.body.contains("lease_expired"), "restricted, lapsed: $late")
+        let (rc, _) = dns_ask(r, "web.test", egress.DNS_A)
+        check(mut f, rc == egress.RCODE_REFUSED, "no DNS either: $rc")
+        let _ = sh("kill $brokered $plain 2>/dev/null")
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}
+
+@tag("egress")
+test "200 connections at once, half of them silent, and none holds up another" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("200 connections") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        let _ = load(r, r#"{"mode": "standard", "revision": 1}"#)
+        let silent: Vec<i32> = []
+        let talking: Vec<i32> = []
+        for k in 0u64..200 {
+            let fd = dial_local(r.ports.explicit)
+            if fd < 0 { continue }
+            if k % 2 == 0 { silent.push(fd) } else { talking.push(fd) }
+        }
+        check(mut f, silent.len() == 100 && talking.len() == 100, "200 connections opened")
+        let req = std.bytes.of_str("GET http://web.test:${r.inet.http}/hello HTTP/1.1\r\nHost: web.test:${r.inet.http}\r\n\r\n")
+        for fd in talking { let _ = send_all(fd, req.view_of()) }
+        let answered: u64 = 0
+        for fd in talking {
+            if read_for(fd, "hello", 20_000).contains("200 OK") { answered += 1 }
+        }
+        check(mut f, answered == 100, "every talking connection was answered: $answered")
+        let meanwhile = curl(r, "http://web.test:${r.inet.http}/hello")
+        check(mut f, meanwhile.code == "200", "a new one too: $meanwhile")
+        let (hc, health) = admin(r, "GET", "/v1/health", "")
+        check(mut f, hc == "200" && health.contains("\"connections\":"), "health: $health")
+        for fd in silent { net_close(fd) }
+        for fd in talking { net_close(fd) }
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}
+
+@tag("egress")
+test "transparent listeners route by the PROXY v2 destination and refuse a bad one" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("transparent") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        let _ = load(r, r#"{"mode": "standard", "revision": 1}"#)
+        let src = egress.Endpoint { ip: .V4(167772162), port: 40000 }
+        let to_web = egress.Endpoint { ip: .V4(2130706434), port: r.inet.http.to_u16() }
+        let h = egress.encode_proxy(src, to_web)
+        h.push_str("GET /hello HTTP/1.1\r\nHost: web.test\r\n\r\n")
+        let a = dial_local(r.ports.transparent_http)
+        let _ = send_all(a, h.view_of())
+        let got = read_for(a, "hello", 10_000)
+        check(mut f, got.contains("200 OK") && got.contains("hello"), "transparent HTTP: $got")
+        net_close(a)
+        let meta = egress.encode_proxy(src, egress.Endpoint { ip: .V4(2852039166), port: 80 })
+        meta.push_str("GET / HTTP/1.1\r\nHost: web.test\r\n\r\n")
+        let b = dial_local(r.ports.transparent_http)
+        let _ = send_all(b, meta.view_of())
+        let refused = read_for(b, "blocked", 10_000)
+        check(mut f, refused.contains("403") && refused.contains("blocked:cloud_metadata"), "transparent HTTP to metadata: $refused")
+        net_close(b)
+        let tcp = egress.encode_proxy(src, to_web)
+        tcp.push_str("GET /hello HTTP/1.1\r\nHost: web.test\r\nConnection: close\r\n\r\n")
+        let c = dial_local(r.ports.transparent_tcp)
+        let _ = send_all(c, tcp.view_of())
+        let raw = read_for(c, "hello", 10_000)
+        check(mut f, raw.contains("hello"), "transparent TCP: $raw")
+        net_close(c)
+        let mapped = egress.encode_proxy(egress.Endpoint { ip: .V6(0, 1), port: 1 }, egress.Endpoint { ip: .V6(0, 281473533749502), port: 80 })
+        let d = dial_local(r.ports.transparent_tcp)
+        let _ = send_all(d, mapped.view_of())
+        check(mut f, closed_within(d, 5000), "transparent TCP to mapped metadata is closed")
+        net_close(d)
+        let junk = dial_local(r.ports.transparent_tcp)
+        let _ = send_all(junk, std.bytes.of_str("GET / HTTP/1.1\r\n\r\n"))
+        check(mut f, closed_within(junk, 5000), "no PROXY header, no connection")
+        net_close(junk)
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}
+
+@tag("egress")
+test "a WebSocket works through plain HTTP and through a CONNECT tunnel" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("websocket") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        let _ = load(r, r#"{"mode": "standard", "revision": 1}"#)
+        let a = dial_local(r.ports.explicit)
+        let _ = send_all(a, std.bytes.of_str("GET http://web.test:${r.inet.http}/ws HTTP/1.1\r\nHost: web.test:${r.inet.http}\r\n$WS_UPGRADE\r\n"))
+        let up = read_for(a, "\r\n\r\n", 10_000)
+        check(mut f, up.contains("101 Switching Protocols"), "plain upgrade: $up")
+        let _ = send_all(a, ws_frame("ping-one").view_of())
+        check(mut f, read_for(a, "ping-one", 5000).contains("ping-one"), "plain echo")
+        net_close(a)
+        let b = dial_local(r.ports.explicit)
+        let _ = send_all(b, std.bytes.of_str("CONNECT web.test:${r.inet.http} HTTP/1.1\r\nHost: web.test:${r.inet.http}\r\n\r\n"))
+        let est = read_for(b, "\r\n\r\n", 10_000)
+        check(mut f, est.contains("200 Connection Established"), "tunnel: $est")
+        let _ = send_all(b, std.bytes.of_str("GET /ws HTTP/1.1\r\nHost: web.test\r\n$WS_UPGRADE\r\n"))
+        check(mut f, read_for(b, "\r\n\r\n", 10_000).contains("101"), "upgrade in the tunnel")
+        let _ = send_all(b, ws_frame("ping-two").view_of())
+        check(mut f, read_for(b, "ping-two", 5000).contains("ping-two"), "tunnel echo")
+        net_close(b)
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}
+
+@tag("egress")
+test "the admin socket is the owner's alone and refuses what it cannot read" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("admin") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        let mode = sh("stat -c %a ${r.admin}").stdout.trim()
+        check(mut f, mode == "600", "mode 0600: $mode")
+        let (c1, _) = load(r, "{")
+        check(mut f, c1 == "400", "bad JSON: $c1")
+        let (c2, b2) = load(r, r#"{"mode": "standard", "revision": 1, "secrets": [{"id": "s", "placeholder": "mend_sec_abcdefgh", "value": "hunter2-value", "headers": ["host"], "hosts": ["a.test"]}]}"#)
+        check(mut f, c2 == "400" && !b2.contains("hunter2"), "a refusal never quotes the secret: $b2")
+        let trusted = "{\"mode\": \"standard\", \"revision\": 1, \"ca\": {\"cert\": ${quote(std.sys.Fs.read_text("${r.dir}/internet-ca.pem") ?? "")}, \"key\": \"x\"}, ${secret_json(r, "\"api.test\"")}}"
+        let (c3, _) = load(r, trusted)
+        check(mut f, c3 == "400", "a CA that does not load is refused: $c3")
+        let (c4, _) = admin(r, "POST", "/v1/heartbeat", r#"{"revision": 1}"#)
+        check(mut f, c4 == "409", "no heartbeat before a policy: $c4")
+        let (c5, _) = admin(r, "GET", "/v1/nothing", "")
+        check(mut f, c5 == "404", "an unknown route: $c5")
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}
+
+@tag("egress")
+test "transparent TLS: a brokered name is ended and rewritten, another passes through, by SNI" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("transparent TLS") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        let _ = load(r, brokered_policy(r, 1, 120_000))
+        let src = egress.Endpoint { ip: .V4(167772162), port: 40000 }
+        // The guest's destination address is not used for a brokered name: the proxy resolves it.
+        let elsewhere = egress.encode_proxy(src, egress.Endpoint { ip: .V4(16843009), port: r.inet.https.to_u16() })
+        let brokered = tls_exchange(r.ports.transparent_https, elsewhere.view_of(), "api.test", "${r.dir}/ws-ca.pem",
+            "GET /echo HTTP/1.1\r\nHost: api.test\r\nAuthorization: Bearer $PLACEHOLDER\r\n\r\n", "\r\n\r\nok", 10_000)
+        check(mut f, brokered.contains("200 OK") && brokered.contains("X-Echo: Bearer $PLACEHOLDER"), "brokered over the transparent listener: $brokered")
+        check(mut f, seen(r).contains("auth=Bearer $SECRET"), "the upstream got the secret")
+        // The proxy's leaf is for api.test only: a client that asks for another name under it fails.
+        let to_stand_in = egress.encode_proxy(src, egress.Endpoint { ip: .V4(2130706434), port: r.inet.https.to_u16() })
+        let passed = tls_exchange(r.ports.transparent_https, to_stand_in.view_of(), "other.test", "${r.dir}/internet-ca.pem",
+            "GET /hello HTTP/1.1\r\nHost: other.test\r\n\r\n", "hello", 10_000)
+        check(mut f, passed.contains("200 OK"), "passed through, the internet's own certificate: $passed")
+        let metadata = egress.encode_proxy(src, egress.Endpoint { ip: .V4(2852039166), port: 443 })
+        let refused = tls_exchange(r.ports.transparent_https, metadata.view_of(), "other.test", "${r.dir}/internet-ca.pem",
+            "GET / HTTP/1.1\r\nHost: other.test\r\n\r\n", "HTTP", 5000)
+        check(mut f, !refused.contains("200 OK"), "passed through to metadata is refused: $refused")
+        // A WebSocket inside a brokered connection.
+        let ws = tls_exchange(r.ports.transparent_https, elsewhere.view_of(), "api.test", "${r.dir}/ws-ca.pem",
+            "GET /ws HTTP/1.1\r\nHost: api.test\r\n$WS_UPGRADE\r\n", "101 Switching", 10_000)
+        check(mut f, ws.contains("101 Switching Protocols"), "a WebSocket upgrade on a brokered host: $ws")
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}

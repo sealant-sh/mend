@@ -1,0 +1,423 @@
+namespace egress
+
+/// The longest a lease may run without a heartbeat: brokered secrets and restricted access stop
+/// this long after the node last renewed it.
+pub const MAX_LEASE_MS: u64 = 120_000
+
+// ---------------------------------------------------------------------------------------------
+// The document the node sends over the admin socket.
+
+@derive(std.Json)
+pub struct RuleDoc {
+    pub host: str
+    pub ports: Vec<u64> = [443]
+    /// Empty: any method.
+    pub methods: Vec<str> = []
+    /// Empty: any path.
+    pub paths: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct SecretDoc {
+    pub id: str
+    pub placeholder: str
+    pub value: str
+    /// The header names the placeholder is replaced in. Nowhere else.
+    pub headers: Vec<str>
+    pub hosts: Vec<str>
+    pub ports: Vec<u64> = [443]
+    pub methods: Vec<str> = []
+    pub paths: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct CaDoc {
+    pub cert: str = ""
+    pub key: str = ""
+}
+
+@derive(std.Json)
+pub struct PolicyDoc {
+    /// `standard` or `restricted`.
+    pub mode: str
+    /// Grows with every revocation. A policy or revocation behind the proxy's is refused.
+    pub revision: u64
+    pub lease_ms: u64 = 120_000
+    pub allow: Vec<RuleDoc> = []
+    pub secrets: Vec<SecretDoc> = []
+    pub ca: CaDoc = CaDoc {}
+    /// Tombstones the node holds: refused whatever the rest of the document says.
+    pub revoked_hosts: Vec<str> = []
+    pub revoked_secrets: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct RevokeDoc {
+    pub revision: u64
+    pub hosts: Vec<str> = []
+    pub secrets: Vec<str> = []
+    /// Every grant: rules and secrets. Standard access goes on.
+    pub all: bool = false
+}
+
+@derive(std.Json, Copy)
+pub struct HeartbeatDoc { pub revision: u64 }
+
+// ---------------------------------------------------------------------------------------------
+// The validated policy.
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Mode { Standard, Restricted }
+
+@derive(std.Eq, std.Show)
+pub struct Rule {
+    pub host: str
+    pub ports: Vec<u16>
+    pub methods: Vec<str>
+    pub paths: Vec<str>
+}
+
+/// A brokered secret. It has no `Show`: its value is never printed.
+pub struct Secret {
+    pub id: str
+    pub placeholder: str
+    pub value: str
+    /// Lowercase.
+    pub headers: Vec<str>
+    pub hosts: Vec<str>
+    pub ports: Vec<u16>
+    pub methods: Vec<str>
+    pub paths: Vec<str>
+}
+
+/// What the proxy enforces. It has no `Show`: it holds secret values and the CA key.
+pub struct Policy {
+    pub mode: Mode
+    pub revision: u64
+    pub lease_ms: u64
+    pub rules: Vec<Rule>
+    pub secrets: Vec<Secret>
+    pub ca_cert: str
+    pub ca_key: str
+    /// Hosts revoked since the policy loaded, or named as tombstones: refused in every mode.
+    pub denied: Vec<str>
+    pub revoked_secrets: Vec<str>
+}
+
+/// Why a document was refused. The message names fields and IDs, never a value.
+@derive(std.Eq, std.Show)
+pub struct Invalid { pub message: str }
+
+priv fn invalid(message: str) -> Invalid { Invalid { message: message.clone() } }
+
+/// Headers that frame or route a request, or talk to the proxy itself: no secret goes in them.
+priv fn framing_header(name: str) -> bool {
+    for h in ["host", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer",
+              "keep-alive", "proxy-authorization", "proxy-connection", "expect"] {
+        if name == h { return true }
+    }
+    false
+}
+
+priv fn tchar(b: u8) -> bool {
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { return true }
+    // ! # $ % & ' * + - . ^ _ ` | ~
+    for c in [33u8, 35, 36, 37, 38, 39, 42, 43, 45, 46, 94, 95, 96, 124, 126] {
+        if b == c { return true }
+    }
+    false
+}
+
+/// Whether `s` is an HTTP token (RFC 9110 section 5.6.2): a method or header name.
+pub fn is_token(s: str) -> bool {
+    if s.len() == 0 || s.len() > 256 { return false }
+    for i in 0u64..s.len() {
+        if !tchar(s.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() { out.push_byte(lower(s.byte(i))) }
+    out.to_str() ?? ""
+}
+
+pub fn ascii_upper(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 97 && b <= 122 { b - 32 } else { b })
+    }
+    out.to_str() ?? ""
+}
+
+/// No dot segments, empty segments, `;` parameters, backslashes, `%` escapes of `.`, `/` or `\`,
+/// fragments or control bytes: a path a prefix check reads the way the origin does.
+pub fn path_is_canonical(path: str) -> bool {
+    let n = path.len()
+    if n == 0 || path.byte(0) != 47 { return false }
+    if path.contains("//") || path.contains(";") || path.contains("\\") || path.contains("#") { return false }
+    let low = ascii_lower(path)
+    if low.contains("%2e") || low.contains("%2f") || low.contains("%5c") || low.contains("%00") { return false }
+    for i in 0u64..n {
+        let b = path.byte(i)
+        if b <= 32 || b >= 127 { return false }
+    }
+    for seg in path.split("/") {
+        if seg == "." || seg == ".." { return false }
+    }
+    true
+}
+
+priv fn host_list(field: str, raw: Vec<str>, names_only: bool) -> Vec<str> fails { Invalid } {
+    let out: Vec<str> = []
+    for h in raw {
+        if h.contains("*") { fail invalid("$field: wildcards are not hosts; name each host") }
+        let Some(n) = normalize_host(h) else { fail invalid("$field: '$h' is not a host name") }
+        if names_only && is_ip_host(n) { fail invalid("$field: '$h' is an address; secrets bind to names") }
+        if !out.contains(n) { out.push(n) }
+    }
+    out
+}
+
+priv fn port_list(field: str, raw: Vec<u64>) -> Vec<u16> fails { Invalid } {
+    if raw.is_empty() { fail invalid("$field: name at least one port") }
+    let out: Vec<u16> = []
+    for p in raw {
+        if p == 0 || p > 65535 { fail invalid("$field: ports are 1-65535") }
+        if !out.contains(p.to_u16()) { out.push(p.to_u16()) }
+    }
+    out
+}
+
+priv fn method_list(field: str, raw: Vec<str>) -> Vec<str> fails { Invalid } {
+    let out: Vec<str> = []
+    for m in raw {
+        if !is_token(m) { fail invalid("$field: '$m' is not an HTTP method") }
+        out.push(ascii_upper(m))
+    }
+    out
+}
+
+priv fn path_list(field: str, raw: Vec<str>) -> Vec<str> fails { Invalid } {
+    for p in raw {
+        if !path_is_canonical(p) { fail invalid("$field: path prefixes start with / and have no dot segments or escapes") }
+    }
+    raw.clone()
+}
+
+priv fn visible(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b < 33 || b > 126 { return false }
+    }
+    true
+}
+
+priv fn header_safe(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 127 || (b < 32 && b != 9) { return false }
+    }
+    true
+}
+
+/// Validates a document. Every refusal names the field and, for a secret, its ID.
+pub fn Policy.parse(doc: PolicyDoc) -> Policy fails { Invalid } {
+    let mode: Mode = if doc.mode == "standard" { .Standard } else if doc.mode == "restricted" { .Restricted } else {
+        fail invalid("mode: standard or restricted")
+    }
+    if doc.lease_ms == 0 || doc.lease_ms > MAX_LEASE_MS { fail invalid("lease_ms: 1 to $MAX_LEASE_MS") }
+    let rules: Vec<Rule> = []
+    for r in doc.allow {
+        let hosts = host_list("allow", [r.host.clone()], false)?
+        rules.push(Rule {
+            host: hosts[0].clone(),
+            ports: port_list("allow ${hosts[0]}", r.ports)?,
+            methods: method_list("allow ${hosts[0]}", r.methods)?,
+            paths: path_list("allow ${hosts[0]}", r.paths)?,
+        })
+    }
+    let secrets: Vec<Secret> = []
+    for s in doc.secrets {
+        let id = s.id.clone()
+        if id.len() == 0 || id.len() > 128 || !visible(id) { fail invalid("secrets: an id is 1-128 visible characters") }
+        for other in secrets {
+            if other.id == id { fail invalid("secrets: '$id' appears twice") }
+        }
+        if s.placeholder.len() < 8 || s.placeholder.len() > 256 || !visible(s.placeholder) {
+            fail invalid("secret $id: the placeholder is 8-256 visible characters")
+        }
+        if s.value.len() == 0 || s.value.len() > 8192 || !header_safe(s.value) {
+            fail invalid("secret $id: the value must be one header line")
+        }
+        if s.value.contains(s.placeholder) || s.placeholder.contains(s.value) {
+            fail invalid("secret $id: the placeholder and the value must not contain each other")
+        }
+        for other in secrets {
+            if other.placeholder.contains(s.placeholder) || s.placeholder.contains(other.placeholder) {
+                fail invalid("secret $id: its placeholder overlaps secret ${other.id}'s")
+            }
+        }
+        if s.headers.is_empty() { fail invalid("secret $id: name at least one header") }
+        let headers: Vec<str> = []
+        for h in s.headers {
+            if !is_token(h) { fail invalid("secret $id: '$h' is not a header name") }
+            let low = ascii_lower(h)
+            if framing_header(low) { fail invalid("secret $id: header '$h' frames or routes the request and cannot carry a secret") }
+            if !headers.contains(low) { headers.push(low) }
+        }
+        let hosts = host_list("secret $id hosts", s.hosts, true)?
+        if hosts.is_empty() { fail invalid("secret $id: name at least one host") }
+        secrets.push(Secret {
+            id: id.clone(),
+            placeholder: s.placeholder.clone(),
+            value: s.value.clone(),
+            headers,
+            hosts,
+            ports: port_list("secret $id", s.ports)?,
+            methods: method_list("secret $id", s.methods)?,
+            paths: path_list("secret $id", s.paths)?,
+        })
+    }
+    let p = Policy {
+        mode, revision: doc.revision, lease_ms: doc.lease_ms, rules, secrets,
+        ca_cert: doc.ca.cert.clone(), ca_key: doc.ca.key.clone(), denied: [], revoked_secrets: [],
+    }
+    if (p.ca_cert.is_empty()) != (p.ca_key.is_empty()) { fail invalid("ca: give the certificate and the key together") }
+    if p.ca_cert.is_empty() && p.needs_ca() {
+        fail invalid("ca: secrets, and rules that limit methods or paths, need the workspace CA")
+    }
+    for h in doc.revoked_hosts {
+        let Some(n) = normalize_host(h) else { fail invalid("revoked_hosts: '$h' is not a host name") }
+        p.revoke_host(n)
+    }
+    for id in doc.revoked_secrets { p.revoke_secret(id) }
+    p
+}
+
+/// Whether any host is intercepted, so the CA is needed.
+pub fn Policy.needs_ca(p: Policy) -> bool {
+    if !p.secrets.is_empty() { return true }
+    for r in p.rules {
+        if !r.methods.is_empty() || !r.paths.is_empty() { return true }
+    }
+    false
+}
+
+pub fn Policy.denies(p: Policy, host: str) -> bool {
+    p.denied.contains(host)
+}
+
+/// The rule for `host` on `port`, if one names both.
+pub fn Policy.rule_index(p: Policy, host: str, port: u16) -> Option<u64> {
+    for i in 0u64..p.rules.len() {
+        let r = p.rules[i]
+        if r.host == host && r.ports.contains(port) { return .Some(i) }
+    }
+    .None
+}
+
+/// The IDs of the secrets bound to `host` on `port`, in order.
+pub fn Policy.secret_ids(p: Policy, host: str, port: u16) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in p.secrets {
+        if s.hosts.contains(host) && s.ports.contains(port) { out.push(s.id.clone()) }
+    }
+    out.sort()
+    out
+}
+
+/// Whether Restricted access allows `host` on `port`: a rule names both, or a secret is bound to
+/// the host on that port.
+pub fn Policy.restricted_allows(p: Policy, host: str, port: u16) -> bool {
+    if p.denies(host) { return false }
+    if p.rule_index(host, port).is_some() { return true }
+    for s in p.secrets {
+        if s.hosts.contains(host) && s.ports.contains(port) { return true }
+    }
+    false
+}
+
+/// Whether DNS answers for `name` under Restricted access.
+pub fn Policy.restricted_name(p: Policy, name: str) -> bool {
+    if p.denies(name) { return false }
+    for r in p.rules {
+        if r.host == name { return true }
+    }
+    for s in p.secrets {
+        if s.hosts.contains(name) { return true }
+    }
+    false
+}
+
+/// Whether TLS to `host` on `port` is ended at the proxy: a secret is bound there, or under
+/// Restricted access the rule limits methods or paths. Anything else passes through untouched.
+pub fn Policy.intercepts(p: Policy, host: str, port: u16) -> bool {
+    if p.denies(host) { return false }
+    if !p.secret_ids(host, port).is_empty() { return true }
+    if p.mode == .Restricted {
+        if p.rule_index(host, port) is .Some(i) {
+            let r = p.rules[i]
+            return !r.methods.is_empty() || !r.paths.is_empty()
+        }
+    }
+    false
+}
+
+priv fn scope_allows(methods: Vec<str>, paths: Vec<str>, method: str, path: str) -> bool {
+    if !methods.is_empty() && !methods.contains(method) { return false }
+    if paths.is_empty() { return true }
+    for prefix in paths {
+        if path.starts_with(prefix) { return true }
+    }
+    false
+}
+
+/// Whether a request on `host`:`port` with this method and path passes the host's rule. Paths are
+/// checked only when canonical, so `/v1/../admin` cannot pass as `/v1/`.
+pub fn Policy.request_allowed(p: Policy, host: str, port: u16, method: str, path: str) -> bool {
+    let Some(i) = p.rule_index(host, port) else { return p.mode == .Standard || p.restricted_allows(host, port) }
+    let r = p.rules[i]
+    if !r.paths.is_empty() && !path_is_canonical(path) { return false }
+    scope_allows(r.methods, r.paths, method, path)
+}
+
+/// Whether secret `s` may be added to a request with this method and path.
+pub fn Secret.allows(s: Secret, method: str, path: str) -> bool {
+    if !s.paths.is_empty() && !path_is_canonical(path) { return false }
+    scope_allows(s.methods, s.paths, method, path)
+}
+
+/// Revokes a host: its rule and its secrets' bindings go, and it is refused until the next policy.
+pub fn Policy.revoke_host(mut p: Policy, host: str) {
+    p.rules.retain { r => r.host != host }
+    for s in mut p.secrets { s.hosts.retain { h => h != host } }
+    p.secrets.retain { s => !s.hosts.is_empty() }
+    if !p.denied.contains(host) { p.denied.push(host.clone()) }
+}
+
+pub fn Policy.revoke_secret(mut p: Policy, id: str) {
+    p.secrets.retain { s => s.id != id }
+    if !p.revoked_secrets.contains(id) { p.revoked_secrets.push(id.clone()) }
+}
+
+/// Revokes every rule and secret, and refuses their hosts. Standard access goes on.
+pub fn Policy.revoke_all(mut p: Policy) {
+    let hosts: Vec<str> = []
+    for r in p.rules { hosts.push(r.host.clone()) }
+    for s in p.secrets {
+        for h in s.hosts { hosts.push(h.clone()) }
+    }
+    let ids: Vec<str> = []
+    for s in p.secrets { ids.push(s.id.clone()) }
+    for h in hosts { p.revoke_host(h) }
+    for id in ids { p.revoke_secret(id) }
+}
+
+/// Parses a policy from JSON text. A refusal never quotes the text.
+pub fn Policy.from_json(text: str) -> Policy fails { Invalid } {
+    let doc = std.json.decode<PolicyDoc>(text) catch { _ => fail invalid("the policy is not the expected JSON") }
+    Policy.parse(doc)?
+}
