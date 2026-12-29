@@ -1,0 +1,351 @@
+namespace node
+
+// Tests against a real Docker. They need the `docker` program, a built mend-node in
+// $MEND_NODE_TEST_BIN, a static mend-guest in $MEND_GUEST and an image with an `agent` user and
+// a /workspace it owns in $MEND_NODE_TEST_IMAGE (images/base). Without them each test is
+// reported as skipped, never as passed. CI's `node-docker` job sets them all.
+
+priv struct Kit {
+    bin: str
+    guest: str
+    image: str
+    docker: str
+}
+
+priv fn kit() -> Option<Kit> needs { std.sys.Env, std.sys.Process } {
+    let bin = std.sys.Env.var("MEND_NODE_TEST_BIN") ?? ""
+    let guest = std.sys.Env.var("MEND_GUEST") ?? ""
+    let image = std.sys.Env.var("MEND_NODE_TEST_IMAGE") ?? ""
+    if bin.is_empty() || guest.is_empty() || image.is_empty() { return .None }
+    let which = std.sys.command("sh")
+    which.args = ["-c", "command -v docker"]
+    let found = std.sys.Process.run_status(which) catch { std.sys.IoError { .. } => return .None }
+    let docker = found.stdout.trim()
+    if docker.is_empty() { return .None }
+    let v = std.sys.command(docker)
+    v.args = ["version", "--format", "{{.Server.Version}}"]
+    let up = std.sys.Process.run_status(v) catch { std.sys.IoError { .. } => return .None }
+    if up.status != (std.sys.Exit.Code { code: 0 }) { return .None }
+    .Some(Kit { bin, guest, image, docker })
+}
+
+priv const SKIP: str = "needs docker, MEND_NODE_TEST_BIN, MEND_GUEST and MEND_NODE_TEST_IMAGE"
+
+priv fn sh(script: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", script.clone()]
+    std.sys.Process.run_status(c)?
+}
+
+/// A git repository with one commit, in `dir`.
+priv fn make_repo(dir: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let out = sh("set -e; cd '$dir'; git init -q -b main; git config user.email t@example.com; git config user.name t; printf 'hello\\n' > a.txt; git add a.txt; git commit -qm init")?
+    assert out.status == (std.sys.Exit.Code { code: 0 })
+}
+
+/// mend-node, run as a test drives it: its own state, and the docker program `docker`.
+priv fn node_cmd(k: Kit, state: str, docker: str, args: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
+    let c = std.sys.command(k.bin)
+    c.args = args.clone()
+    let env: Vec<str> = ["MEND_NODE_STATE=$state", "MEND_GUEST=${k.guest}", "MEND_NODE_DOCKER=$docker"]
+    for name in ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"] {
+        if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
+    }
+    c.env = .Some(env)
+    c
+}
+
+priv fn node_id_in(state: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(std.path.join(state, "node-id"))?.trim()
+}
+
+/// Containers with this owner's label and this workspace's: their ids.
+priv fn containers(k: Kit, owner: str, id: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let out = sh("'${k.docker}' ps --all --quiet --no-trunc --filter label=sh.mend.owner=$owner --filter label=sh.mend.workspace=$id")?
+    let ids: Vec<str> = []
+    for l in out.stdout.lines() { if !l.trim().is_empty() { ids.push(l.trim()) } }
+    ids
+}
+
+priv fn remove(k: Kit, state: str, id: str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let out = std.sys.Process.run_status(node_cmd(k, state, k.docker, ["rm", id.clone()]))?
+    assert out.status == (std.sys.Exit.Code { code: 0 })
+}
+
+/// Removes the workspace however the test ended, so a failing test leaves no container behind.
+priv fn cleanup(k: Kit, state: str, id: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let out = try std.sys.Process.run_status(node_cmd(k, state, k.docker, ["rm", id.clone()]))
+    if out is .Err(e) { std.sys.Stdio.eprintln("cannot remove $id: ${std.text.show(e.kind)}") }
+}
+
+/// Reads `child`'s output into `seen` until it holds `n` lines.
+priv fn read_lines(mut child: std.sys.IoChild, mut seen: std.bytes.Bytes, n: u64) fails { Broke } {
+    while count_lines(seen) < n {
+        let got = child.read_stdout_within(mut seen, 60_000_000_000) catch { e => fail io("read mend-node's output", e) }
+        if got == 0 { fail broke("mend-node ended after ${count_lines(seen)} lines") }
+    }
+}
+
+priv fn count_lines(b: std.bytes.Bytes) -> u64 {
+    let n: u64 = 0
+    for x in b.view_of() { if x == '\n' { n += 1 } }
+    n
+}
+
+@tag("docker")
+@timeout(ms: 300_000)
+test "a node killed mid-output loses and repeats no line" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit() else {
+            std.test.skip(SKIP)
+            return
+        }
+        let state = std.r#test.TempDir.with_prefix("mend-node-state")?
+        defer std.r#test.TempDir.close(move state)?
+        let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
+        defer std.r#test.TempDir.close(move repo)?
+        make_repo(repo.path())?
+        let id = "kill-mid-${random_hex(3)?}"
+        let state_dir = state.path()
+        defer cleanup(k, state_dir, id)
+        let lines: u64 = 400
+        let script = "i=0; while [ $$i -lt $lines ]; do echo \"line $$i\"; i=$$((i+1)); sleep 0.005; done"
+        let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "sh", "-c", script]
+        let first = std.sys.spawn_io(node_cmd(k, state.path(), k.docker, args), std.sys.SpawnOptions.piped())?
+        first.close_stdin()
+        let seen = std.bytes.Bytes.new()
+        let reading = try read_lines(mut first, mut seen, 60)
+        let killed = try std.sys.Process.kill(first.pid().to_u64(), 9)
+        // What the first one wrote before it died is still in the pipe.
+        let rest = first.close()?
+        reading?
+        assert killed.is_ok()
+        assert rest.status == (std.sys.Exit.Signal { number: 9 })
+        seen.push_str(rest.stdout)
+        let killed_at = count_lines(seen)
+        assert killed_at < lines
+        let second = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
+        assert second.status == (std.sys.Exit.Code { code: 0 })
+        seen.push_str(second.stdout)
+        let want = ""
+        for i in 0..lines { want.push("line $i\n") }
+        let got = seen.to_str()?
+        std.test.assert_eq_str("the output of both runs", got, want)
+        // The delivery log holds every sequence once, in order.
+        let runs = load_runs(workspace_dir(state.path(), id))?
+        assert runs.len() == 1 && runs[0].done
+        let log = Log.open(log_path(workspace_dir(state.path(), id), runs[0].name))?
+        let out = std.bytes.Bytes.new()
+        let next: u64 = 0
+        for r in log.records()? {
+            assert r.seq == next
+            next = r.seq + 1
+            if r.kind == KIND_STDOUT { out.push_bytes(r.data.view_of()) }
+        }
+        assert out.to_str()? == want
+        assert log.exit == .Some(guestproto.Exit.Code { code: 0 })
+        std.sys.Stdio.eprintln("killed after $killed_at of $lines lines; ${log.next} records")
+        assert containers(k, node_id_in(state.path())?, id)?.len() == 1
+    }
+}
+
+@tag("docker")
+@timeout(ms: 300_000)
+test "a node killed before it learns its container exists makes no second one" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit() else {
+            std.test.skip(SKIP)
+            return
+        }
+        let state = std.r#test.TempDir.with_prefix("mend-node-state")?
+        defer std.r#test.TempDir.close(move state)?
+        let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
+        defer std.r#test.TempDir.close(move repo)?
+        let tools = std.r#test.TempDir.with_prefix("mend-node-tools")?
+        defer std.r#test.TempDir.close(move tools)?
+        make_repo(repo.path())?
+        // Runs the real `docker create`, then kills mend-node before it reads the answer.
+        let crash = std.path.join(tools.path(), "docker-crash")
+        std.sys.Fs.write(crash, std.bytes.of_str("#!/bin/sh\nif [ \"$$1\" = create ]; then '${k.docker}' \"$$@\" >/dev/null 2>&1; kill -9 $$PPID; sleep 5; exit 0; fi\nexec '${k.docker}' \"$$@\"\n"))?
+        assert sh("chmod 755 '$crash'")?.status == (std.sys.Exit.Code { code: 0 })
+        let id = "kill-create-${random_hex(3)?}"
+        let state_dir = state.path()
+        defer cleanup(k, state_dir, id)
+        let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "cat", "a.txt"]
+        let first = std.sys.Process.run_status(node_cmd(k, state.path(), crash, args))?
+        assert first.status == (std.sys.Exit.Signal { number: 9 })
+        let owner = node_id_in(state.path())?
+        let made = containers(k, owner, id)?
+        assert made.len() == 1
+        let again = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
+        std.test.assert_eq_str("the retry's output", again.stdout, "hello\n")
+        assert again.status == (std.sys.Exit.Code { code: 0 })
+        let after = containers(k, owner, id)?
+        assert after == made
+        // And a third try, from scratch knowledge, still finds the same one.
+        let third = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
+        assert third.status == (std.sys.Exit.Code { code: 0 })
+        assert containers(k, owner, id)? == made
+        remove(k, state.path(), id)?
+        assert containers(k, owner, id)?.is_empty()
+    }
+}
+
+priv fn text(r: Ran) -> str { r.out.to_str() ?? "" }
+
+priv fn write_login(mut c: guesthost.Conn<runtime.Channel>, path: str, user: guestproto.User) needs { std.sys.Clock } fails { Broke } {
+    c.write_file(path, std.bytes.of_str("{\"token\":\"not-a-secret\"}").view_of(), 384, user) catch { e => fail guest_failed("write $path", e) }
+}
+
+/// From inside the workspace as the agent: its own login is its own, and the guest's socket,
+/// another user's login and Docker are out of reach, with no capability to change that.
+priv fn isolation_checks(mut c: guesthost.Conn<runtime.Channel>) needs { std.sys.Clock, std.sys.Random, std.sys.Stdio, std.test.Asserts } fails { Broke } {
+    write_login(mut c, "/home/agent/.codex/auth.json", .Name { name: "agent" })?
+    write_login(mut c, "/root/.codex/auth.json", .Current)?
+    write_login(mut c, "/tmp/other/.codex/auth.json", .Id { uid: 1001, gid: 1001 })?
+    let own = as_user(mut c, "agent", "stat -c '%U %a' /home/agent/.codex/auth.json /home/agent/.codex")?
+    std.test.assert_eq_str("the agent's own login", text(own), "agent 600\nagent 700\n")
+    let tries = as_user(mut c, "agent", """
+        id -u
+        for f in /root/.codex/auth.json /tmp/other/.codex/auth.json; do cat "$$f" >/dev/null 2>&1 && echo "read $$f"; done
+        /.mend-guest probe --socket /var/lib/mend-guest/guest.sock 2>/dev/null; echo "probe $$?"
+        ls /var/lib/mend-guest >/dev/null 2>&1 && echo "listed the guest's state"
+        for s in /var/run/docker.sock /run/docker.sock; do [ -e "$$s" ] && echo "found $$s"; done
+        grep -c docker.sock /proc/self/mountinfo
+        grep -E '^(CapPrm|CapEff|NoNewPrivs)' /proc/self/status
+        """)?
+    std.sys.Stdio.eprintln("as the agent:\n${text(tries)}")
+    std.test.assert_eq_str("what the agent reached", text(tries), "1000\nprobe 1\n0\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nNoNewPrivs:\t1\n")
+    // The guest still answers root, through the relay.
+    let v = c.health(2_000) catch { e => fail guest_failed("health", e) }
+    assert v == guestproto.VERSION
+}
+
+/// Runs `script` in the workspace as `user` through the guest and returns what it printed.
+priv fn as_user(mut c: guesthost.Conn<runtime.Channel>, user: str, script: str) -> Ran needs { std.sys.Clock, std.sys.Random } fails { Broke } {
+    exec(mut c, user, ["sh", "-c", script.clone()], "/", [])?
+}
+
+@tag("docker")
+@timeout(ms: 300_000)
+test "the agent cannot reach the guest, another user's login or Docker" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit() else {
+            std.test.skip(SKIP)
+            return
+        }
+        let state = std.r#test.TempDir.with_prefix("mend-node-state")?
+        defer std.r#test.TempDir.close(move state)?
+        let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
+        defer std.r#test.TempDir.close(move repo)?
+        make_repo(repo.path())?
+        let id = "isolation-${random_hex(3)?}"
+        let state_dir = state.path()
+        defer cleanup(k, state_dir, id)
+        let made = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "true"]))?
+        assert made.status == (std.sys.Exit.Code { code: 0 })
+        let owner = node_id_in(state.path())?
+        provide { runtime.docker.Runtime.Docker(runtime.docker.Config { program: k.docker.clone(), owner }) } {
+            let c = connect(id, 20_000)?
+            let checked = try isolation_checks(mut c)
+            hang_up(c)
+            checked?
+        }
+    }
+}
+
+/// Stands in for `codex app-server`: it answers the adapter's three requests, streams a reply a
+/// word at a time, changes a file and ends the turn, and keeps every line it was sent.
+const FAKE_CODEX: str = """
+#!/bin/sh
+log=/tmp/fake-codex.in
+read -r l; echo "$$l" >> $$log; echo '{"id":1,"result":{}}'
+read -r l; echo "$$l" >> $$log
+read -r l; echo "$$l" >> $$log; echo '{"id":2,"result":{"thread":{"id":"t1"}}}'
+read -r l; echo "$$l" >> $$log; echo '{"id":3,"result":{"turn":{"id":"u1"}}}'
+echo '{"method":"item/started","params":{"threadId":"t1","turnId":"u1","item":{"type":"agentMessage","id":"m1","text":""}}}'
+i=0
+while [ $$i -lt 150 ]; do
+  echo '{"method":"item/agentMessage/delta","params":{"threadId":"t1","turnId":"u1","itemId":"m1","delta":"w'"$$i"' "}}'
+  i=$$((i+1))
+  sleep 0.01
+done
+echo changed > /workspace/repo/a.txt
+echo '{"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"type":"agentMessage","id":"m1","text":"done"}}}'
+echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}'
+while read -r l; do echo "$$l" >> $$log; done
+
+"""
+
+/// Reads `child`'s output into `seen` until it holds `text`.
+priv fn read_until(mut child: std.sys.IoChild, mut seen: std.bytes.Bytes, text: str) fails { Broke } {
+    while !(seen.to_str() ?? "").contains(text) {
+        let got = child.read_stdout_within(mut seen, 60_000_000_000) catch { e => fail io("read mend-node's output", e) }
+        if got == 0 { fail broke("mend-node ended before '$text': ${seen.to_str() ?? ""}") }
+    }
+}
+
+/// The lines the stand-in Codex in workspace `id` was sent.
+priv fn sent_to_codex(id: str) -> Vec<str> needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Broke } {
+    let c = connect(id, 20_000)?
+    let sent = try exec(mut c, "agent", ["cat", "/tmp/fake-codex.in"], "/", [])
+    hang_up(c)
+    (sent?.out.to_str() ?? "").lines()
+}
+
+@tag("docker")
+@timeout(ms: 300_000)
+test "a node killed mid-reply resumes the turn without sending anything twice" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit() else {
+            std.test.skip(SKIP)
+            return
+        }
+        let state = std.r#test.TempDir.with_prefix("mend-node-state")?
+        defer std.r#test.TempDir.close(move state)?
+        let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
+        defer std.r#test.TempDir.close(move repo)?
+        let tools = std.r#test.TempDir.with_prefix("mend-node-tools")?
+        defer std.r#test.TempDir.close(move tools)?
+        make_repo(repo.path())?
+        std.sys.Fs.write(std.path.join(repo.path(), "fake-codex.sh"), std.bytes.of_str(FAKE_CODEX))?
+        assert sh("cd '${repo.path()}' && git add fake-codex.sh && git commit -qm fake")?.status == (std.sys.Exit.Code { code: 0 })
+        let login = std.path.join(tools.path(), "auth.json")
+        std.sys.Fs.write(login, std.bytes.of_str("{\"token\":\"not-a-secret\"}"))?
+        let id = "codex-kill-${random_hex(3)?}"
+        let state_dir = state.path()
+        defer cleanup(k, state_dir, id)
+        let args: Vec<str> = ["codex", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--login", login, "change a.txt"]
+        let cmd = node_cmd(k, state.path(), k.docker, args)
+        let env = cmd.env ?? []
+        env.push("MEND_NODE_CODEX=sh /workspace/repo/fake-codex.sh")
+        cmd.env = .Some(env)
+        let first = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        first.close_stdin()
+        let seen = std.bytes.Bytes.new()
+        let reading = try read_until(mut first, mut seen, "w40 ")
+        let killed = try std.sys.Process.kill(first.pid().to_u64(), 9)
+        let rest = first.close()?
+        reading?
+        assert killed.is_ok()
+        seen.push_str(rest.stdout)
+        let second = std.sys.Process.run_status(cmd)?
+        std.sys.Stdio.eprintln("second run said: ${second.stderr}")
+        assert second.status == (std.sys.Exit.Code { code: 0 })
+        seen.push_str(second.stdout)
+        let got = seen.to_str()?
+        let reply = ""
+        for i in 0..150 { reply.push("w$i ") }
+        reply.push("\n")
+        std.test.assert_eq_str("the reply across both runs", got[0..reply.len()], reply)
+        assert got.contains("--- the change in $id ---") && got.contains("-hello\n+changed\n")
+        // Codex was sent the three requests and the initialized notification once each.
+        let owner = node_id_in(state.path())?
+        provide { runtime.docker.Runtime.Docker(runtime.docker.Config { program: k.docker.clone(), owner }) } {
+            let lines = sent_to_codex(id)?
+            assert lines.len() == 4
+            assert lines[0].contains("\"initialize\"") && lines[1].contains("\"initialized\"")
+            assert lines[2].contains("\"thread/start\"") && lines[3].contains("\"turn/start\"")
+        }
+    }
+}

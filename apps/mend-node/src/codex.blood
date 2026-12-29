@@ -17,6 +17,16 @@ sandbox_mode = "danger-full-access"
 
 """
 
+/// The app-server command: `codex app-server`, or the words of `$MEND_NODE_CODEX`, which tests
+/// set to a scripted stand-in.
+priv fn app_server() -> Vec<str> needs { std.sys.Env } {
+    let words: Vec<str> = []
+    for w in (std.sys.Env.var("MEND_NODE_CODEX") ?? "").split(" ") {
+        if !w.is_empty() { words.push(w.clone()) }
+    }
+    if words.is_empty() { ["codex", "app-server"] } else { words }
+}
+
 priv struct Driver {
     adapter: agent.codex.State
     name: str
@@ -112,7 +122,7 @@ priv fn on_stdout(mut d: Driver, mut c: guesthost.Conn<runtime.Channel>, dir: st
     }
 }
 
-pub fn cmd_codex(ctx: Ctx, w: Want, login: str, prompt: str, verbose: bool) -> u8 needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+pub fn cmd_codex(ctx: Ctx, w: Want, login: str, prompt: str, verbose: bool) -> u8 needs { std.sys.Env, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
     // The login is read here and goes only to the guest, as a file. It is never shown.
     let secret = std.sys.Fs.read(login) catch { _ => fail broke("cannot read the login file $login") }
     let dir = workspace_dir(ctx.root, w.id)
@@ -124,8 +134,8 @@ pub fn cmd_codex(ctx: Ctx, w: Want, login: str, prompt: str, verbose: bool) -> u
     r?
 }
 
-priv fn drive_codex(mut c: guesthost.Conn<runtime.Channel>, dir: str, w: Want, base: str, secret: Vec<u8>, prompt: str, verbose: bool) -> u8 needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
-    let argv: Vec<str> = ["codex", "app-server"]
+priv fn drive_codex(mut c: guesthost.Conn<runtime.Channel>, dir: str, w: Want, base: str, secret: Vec<u8>, prompt: str, verbose: bool) -> u8 needs { std.sys.Env, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    let argv = app_server()
     let rec = pick_run(dir, "codex", argv, prompt)?
     let log = Log.open(log_path(dir, rec.name)) catch { e => fail io("open", e) }
     if log.exit is .Some(exit) {

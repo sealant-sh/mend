@@ -9,7 +9,12 @@ in a microVM on vsock. The socket calls are all in `sys.c` (`mg_listen`, `mg_acc
 mend-guest serve --socket /run/guest.sock --state /var/lib/mend-guest [--journal-bytes N]
 mend-guest selftest [--socket PATH]   # drives a guest over its socket, its own or a running one
 mend-guest probe --socket PATH        # 0 answered, 3 refused, 1 unreachable
+mend-guest connect --socket PATH      # joins stdin and stdout to the socket, byte for byte
 ```
+
+`connect` is how a host reaches a guest in a container: `docker exec -i -u 0` runs it beside the
+guest as root, and the host speaks the protocol over its pipes. The socket itself is never opened
+to the container's other users.
 
 ## What holds
 
@@ -30,6 +35,12 @@ mend-guest probe --socket PATH        # 0 answered, 3 refused, 1 unreachable
   journal. Neither the process nor other clients wait for it.
 - **Peers.** The socket is 0600 from the moment it exists. A peer whose uid is neither the
   guest's nor root is closed on accept.
+- **Files.** `WriteFile` writes up to 512 KiB as a given user, in a child that has become that
+  user, so that user's own permissions decide what it reaches. A replace writes a new file beside
+  the path and renames it over, so a link planted there is replaced, never followed. An append
+  refuses a link. Missing parents are made 0700. Paths must be absolute with no `.` or `..`
+  parts, and modes may not set the set-user-ID, set-group-ID or sticky bits. It is how a login
+  goes in without ever being in an argument or the environment.
 
 ## Layout
 
