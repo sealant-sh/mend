@@ -48,8 +48,8 @@ test "the migrations make every table, apply once and stay recorded" {
             provide { sql.pg.Pooled(pool) } {
                 assert migrate()? == 1
                 assert migrate()? == 0
-                let tables = sql"SELECT count(*)::bigint FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('people', 'access_keys', 'projects', 'repositories', 'sessions', 'turns', 'session_events', 'engine_lease')".scalar<i64>()?
-                assert tables == 8
+                let tables = sql"SELECT count(*)::bigint FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('people', 'access_keys', 'projects', 'repositories', 'sessions', 'turns', 'session_events', 'engine_lease', 'nodes')".scalar<i64>()?
+                assert tables == 9
             }
         }
         pool.close()
@@ -123,6 +123,12 @@ test "someone else's project, session and turns read as missing" {
                 assert list_sessions(bob.id)?.is_empty()
                 assert list_sessions(ada.id)?.len() == 1
                 assert queue_prompt(bob.id, s.id, "hi")? is .None
+                assert project_repository_count(bob.id, project.id)? is .None
+                assert project_repository_count(ada.id, project.id)? == .Some(2)
+                let made = create_node("laptop", key_of(9))?
+                assert made.name == "laptop" && node_token_hashes()? == [key_of(9)]
+                // A node's token is no person's key.
+                assert person_for_key(key_of(9))? is .None
                 assert request_stop(bob.id, s.id)? is .None
                 assert get_session(ada.id, s.id)?.map({ move r => r.last_seq }) == .Some(0)
             }
@@ -134,9 +140,9 @@ test "someone else's project, session and turns read as missing" {
 }
 
 @tag("db")
-test "a turn steps through its lease and a restart settles an unknown delivery as interrupted" {
+test "a turn steps through its lease and a restart keeps a turn that was being sent" {
     provide { std.sys.Host } {
-        let .Some(url) = test_database_url("a turn steps through its lease and a restart settles an unknown delivery as interrupted") else {
+        let .Some(url) = test_database_url("a turn steps through its lease and a restart keeps a turn that was being sent") else {
             assert database_unset()
             return
         }
@@ -148,11 +154,12 @@ test "a turn steps through its lease and a restart settles an unknown delivery a
             provide { sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let ada = create_person("Ada", key_of(1), "")?
-                let project = create_project(ada.id, "web", [])?
+                let project = create_project(ada.id, "web", ["/tmp/repo"])?
+                assert project_repository_count(ada.id, project.id)? == .Some(1)
                 let s = create_session(ada.id, project.id, "")? ?? fail sql.Error.NotFound
                 let first = queue_prompt(ada.id, s.id, "one")? ?? fail sql.Error.NotFound
                 let second = queue_prompt(ada.id, s.id, "two")? ?? fail sql.Error.NotFound
-                assert first.ordinal == 1 && second.ordinal == 2
+                assert first.ordinal == 1 && second.ordinal == 2 && first.repo == "/tmp/repo"
                 // Only the oldest queued turn of a session is ready.
                 let ready = ready_turns(10)?
                 assert ready.len() == 1 && ready.get_view(0) is .Some(r) && r.id == first.id
@@ -165,38 +172,66 @@ test "a turn steps through its lease and a restart settles an unknown delivery a
                 // While it sends, the session has nothing ready.
                 assert ready_turns(10)?.is_empty()
 
-                // The server dies here. The next one recovers the turn without sending it again.
+                // The server dies here. The next one takes the turn and keeps it sending, to ask.
                 let recovered = step_turn(first.id, 0, .Recover)? ?? fail sql.Error.NotFound
-                assert recovered.phase == session.Phase.Settled { outcome: .Interrupted }
-                assert !recovered.held
+                assert recovered.phase == session.Phase.Sending && recovered.held && recovered.epoch == 2
                 // The old runner's acknowledgement is refused.
                 assert step_turn(first.id, claimed.epoch, .Acknowledge)? is .None
+                // The node never had it: it stays sending.
+                assert step_turn(first.id, recovered.epoch, .Unknown)? == .Some(recovered)
 
-                // The second turn runs, takes text and completes.
+                // The node's log: taken, text, a repeat after a lost acknowledgement, the end.
+                let t1 = first.id.clone()
+                let entries: Vec<nodeproto.Entry> = [
+                    nodeproto.Entry { pos: 1, turn: t1.clone(), body: .Taken },
+                    nodeproto.Entry { pos: 2, turn: t1.clone(), body: .Text { text: "a\u{0}b" } },
+                ]
+                assert apply_entries(s.id, entries)? == .Some(Applied { upto: 2, skipped: 0, gap: false, running: [t1.clone()] })
+                let again: Vec<nodeproto.Entry> = [
+                    nodeproto.Entry { pos: 2, turn: t1.clone(), body: .Text { text: "a\u{0}b" } },
+                    nodeproto.Entry { pos: 3, turn: t1.clone(), body: .Text { text: "c" } },
+                    nodeproto.Entry { pos: 4, turn: t1.clone(), body: .Ended { outcome: .Completed, reason: "" } },
+                    nodeproto.Entry { pos: 5, turn: t1.clone(), body: .Change { part: 0, data: [0x2b, 0xe9], last: false, size: 3 } },
+                    nodeproto.Entry { pos: 6, turn: t1.clone(), body: .Change { part: 1, data: [0x0a], last: true, size: 3 } },
+                ]
+                assert apply_entries(s.id, again)? == .Some(Applied { upto: 6, skipped: 1, gap: false, settled: [t1.clone()] })
+                let ahead: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 9, turn: t1.clone(), body: .Taken }]
+                assert apply_entries(s.id, ahead)? == .Some(Applied { upto: 6, skipped: 0, gap: true })
+                let change = session_change(ada.id, s.id)? ?? fail sql.Error.NotFound
+                assert change.change == .Some([0x2b, 0xe9, 0x0a]) && change.change_complete && change.change_size == 3
+                assert session_change(create_person("Bob", key_of(2), "")?.id, s.id)? is .None
+
+                // The second turn runs, the node takes it and then forgets it.
                 let c2 = step_turn(second.id, 0, .Claim)? ?? fail sql.Error.NotFound
                 let _ = step_turn(second.id, c2.epoch, .Send)? ?? fail sql.Error.NotFound
-                assert step_turn(second.id, c2.epoch, .Text { pieces: ["early"] })? is .None
-                let _ = step_turn(second.id, c2.epoch, .Acknowledge)? ?? fail sql.Error.NotFound
-                assert step_turn(second.id, c2.epoch + 1, .Text { pieces: ["stale"] })? is .None
-                let _ = step_turn(second.id, c2.epoch, .Text { pieces: ["a", "b"] })? ?? fail sql.Error.NotFound
-                // A stop while it runs marks it; the agent's answer settles it.
+                let taken: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 7, turn: second.id.clone(), body: .Taken }]
+                assert apply_entries(s.id, taken)? == .Some(Applied { upto: 7, skipped: 0, gap: false, running: [second.id.clone()] })
                 assert request_stop(ada.id, s.id)? == .Some(StopResult.Stopping { turn_id: second.id.clone() })
                 assert stopping([second.id.clone()])? == [second.id.clone()]
-                let done = step_turn(second.id, c2.epoch, .Settle { outcome: .Interrupted, reason: "" })? ?? fail sql.Error.NotFound
-                assert done.phase == session.Phase.Settled { outcome: .Interrupted }
+                let lost = step_turn(second.id, c2.epoch, .Unknown)? ?? fail sql.Error.NotFound
+                assert lost.phase == session.Phase.Settled { outcome: .Interrupted }
                 assert request_stop(ada.id, s.id)? == .Some(StopResult.Idle)
 
                 let events = events_after(s.id, 0, 100)?
                 let kinds: Vec<str> = []
                 for e in events { kinds.push(e.kind.clone()) }
-                assert kinds == ["turn.queued", "turn.queued", "turn.settled", "turn.running", "turn.text", "turn.text", "turn.stopping", "turn.settled"]
+                assert kinds == ["turn.queued", "turn.queued", "turn.running", "turn.text", "turn.text", "turn.settled", "turn.running", "turn.stopping", "turn.settled"]
+                let text = events.get_view(3) ?? fail sql.Error.NotFound
+                assert text.data.contains("a\u{fffd}b") || text.data.contains("a\\ufffdb") || text.data.contains("a�b")
                 assert open_turns()?.is_empty()
-                assert_seqs_run(s.id, 8)?
+                assert_seqs_run(s.id, 9)?
 
                 // A queued turn stopped by its person settles without being sent.
                 let third = queue_prompt(ada.id, s.id, "three")? ?? fail sql.Error.NotFound
                 assert request_stop(ada.id, s.id)? == .Some(StopResult.Settled { turn_id: third.id.clone() })
                 assert step_turn(third.id, 0, .Claim)? is .None
+
+                // Waiting for a machine is said once until something is sent.
+                let fourth = queue_prompt(ada.id, s.id, "four")? ?? fail sql.Error.NotFound
+                assert mark_waiting(s.id, fourth.id)?
+                assert !mark_waiting(s.id, fourth.id)?
+                clear_waiting(s.id)?
+                assert mark_waiting(s.id, fourth.id)?
             }
         }
         pool.close()

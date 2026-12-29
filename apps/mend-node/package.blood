@@ -2,12 +2,15 @@ Package {
     name: "mend-node"
     version: "0.1.0"
     entry: "node.main"
-    caps: [.Env, .Stdio, .Fs, .Process, .Clock, .Random]
+    caps: [.Env, .Stdio, .Fs, .Net, .Process, .Clock, .Random, .Scheduler]
     deps: [
         Dep { name: "guestproto", caps: [] }
         Dep { name: "guesthost", caps: [] }
+        Dep { name: "nodeproto", caps: [] }
         Dep { name: "runtime", caps: [.Process] }
         Dep { name: "runtime.docker", caps: [.Process] }
+        Dep { name: "session", caps: [] }
+        Dep { name: "wire", caps: [] }
         Dep { name: "agent", caps: [] }
         Dep { name: "agent.codex", caps: [] }
     ]

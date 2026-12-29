@@ -80,6 +80,43 @@ pub fn create_person_command(url: str, name: str) -> u8 needs { std.sys.Net, std
     }
 }
 
+/// `create-node`: records a node and prints its token, the only time it is shown. The node reads
+/// it from a file with `mend-node serve --token-file`.
+pub fn create_node_command(url: str, name: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    if url.is_empty() {
+        say("no database URL: pass --database-url or set $DATABASE_ENV")
+        return 2
+    }
+    let made = try {
+        let config = store.pg_config(url)?
+        let control = store.Control.open(config)?
+        let opened = try open_and_migrate(config, mut control)
+        control.close()
+        let pool = opened?
+        let token = new_node_token() catch { _ => {
+            pool.close()
+            fail store.ControlError.Db { why: "no randomness for the token" }
+        } }
+        let node = provide { sql.pg.Pooled(pool) } { try store.create_node(name.trim(), key_hash(token)) }
+        pool.close()
+        match move node {
+            .Ok(n) => (n, token),
+            .Err(e) => fail store.ControlError.Db { why: "cannot record the node: ${std.text.show(e)}" },
+        }
+    }
+    match made {
+        .Ok((node, token)) => {
+            say("made node ${node.name} (${node.id}); its token follows and is not shown again")
+            std.sys.Stdio.write_out("$token\n") ?? ()
+            0
+        },
+        .Err(e) => {
+            say(control_problem(e))
+            1
+        },
+    }
+}
+
 /// Serves HTTP on the calling thread until SIGINT or SIGTERM, or until the engine stops it.
 /// Returns whether it stopped cleanly.
 priv fn run_front(move srv: http.BoundServer, lane: http.WorkerPool, signals: std.sys.SignalWatcher) -> bool needs { Hub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } {
@@ -100,7 +137,7 @@ priv fn run_front(move srv: http.BoundServer, lane: http.WorkerPool, signals: st
 
 /// The engine's thread: takes the lease connection from `control`, runs until the server stops,
 /// then closes the connection, which frees the lease.
-priv fn engine_thread(pool: sql.pg.Pool, control: std.sync.Channel<store.Control>, handle: http.ServerHandle) -> u8 needs { Hub, session.Agent, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv fn engine_thread(pool: sql.pg.Pool, control: std.sync.Channel<store.Control>, handle: http.ServerHandle) -> u8 needs { Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     let got = try control.recv()
     match move got {
         .Err(_) => {
@@ -197,7 +234,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
         return 1
     }
     say("listening on http://${addr_text(o.listen_addr)}:${srv.port()}")
-    let code = provide { Hub.Memory, session.Agent.Echo(o.echo) } {
+    let code = provide { Hub.Memory } {
         // The lease connection is linear, so it reaches the engine's thread through a channel.
         let to_engine: std.sync.Channel<store.Control> = std.sync.Channel.new(1)
         match move to_engine.send(move control) {

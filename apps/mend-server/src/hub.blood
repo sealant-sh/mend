@@ -31,7 +31,14 @@ priv struct Stream {
 priv struct HubState {
     streams: Map<u64, Stream>
     next_flight: u64
+    /// The hashes of the node tokens that may open the node channel.
+    tokens: Vec<Vec<u8>>
+    /// Node channels the reactor upgraded and the engine has not taken yet, as raw descriptors.
+    nodes: Vec<i32>
 }
+
+/// The most upgraded node channels waiting for the engine. More are refused and closed.
+pub const MAX_WAITING_NODES: u64 = 4
 
 /// A stream the feeder should fill.
 @derive(Eq, Show)
@@ -77,10 +84,18 @@ pub shareable service Hub {
     /// Rings the feeder's doorbell.
     fn ring_feeder()
     fn feeder_rang() -> bool
+    /// Replaces the node tokens the channel accepts.
+    fn set_node_tokens(hashes: Vec<Vec<u8>>)
+    /// Whether `hash` is the hash of a node token the channel accepts.
+    fn node_token_ok(hash: Vec<u8>) -> bool
+    /// Hands an upgraded node channel to the engine. `false` when too many wait: close it.
+    fn offer_node(fd: i32) -> bool
+    /// The oldest node channel waiting for the engine.
+    fn take_node() -> Option<i32>
 }
 
 pub layer mend.server.Hub.Memory: Hub {
-    let st: std.sync.Shared<std.sync.Mutex<HubState>> = std.sync.Shared.new_mutex<HubState>(HubState { streams: Map.new(), next_flight: 1 })
+    let st: std.sync.Shared<std.sync.Mutex<HubState>> = std.sync.Shared.new_mutex<HubState>(HubState { streams: Map.new(), next_flight: 1, tokens: [], nodes: [] })
     let engine_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     let feeder_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 
@@ -206,6 +221,36 @@ pub layer mend.server.Hub.Memory: Hub {
     fn kicked() -> bool { engine_bell.swap(0, .AcqRel) != 0 }
     fn ring_feeder() { feeder_bell.store(1, .Release) }
     fn feeder_rang() -> bool { feeder_bell.swap(0, .AcqRel) != 0 }
+
+    fn set_node_tokens(hashes: Vec<Vec<u8>>) {
+        std.sync.Shared.with_mutex(st, { mut s => s.tokens = hashes.clone() })
+    }
+
+    fn node_token_ok(hash: Vec<u8>) -> bool {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let found = false
+            for t in s.tokens { if std.crypto.ct_eq(t.view_of(), hash.view_of()) { found = true } }
+            found
+        })
+    }
+
+    fn offer_node(fd: i32) -> bool {
+        let taken = std.sync.Shared.with_mutex(st, { mut s =>
+            if s.nodes.len() >= MAX_WAITING_NODES { return false }
+            s.nodes.push(fd)
+            true
+        })
+        if taken { engine_bell.store(1, .Release) }
+        taken
+    }
+
+    fn take_node() -> Option<i32> {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.nodes.is_empty() { return .None }
+            let fd = s.nodes.remove(0) catch { std.NotFound { .. } => return .None }
+            .Some(fd)
+        })
+    }
 }
 
 /// Sleeps `ms` milliseconds without a task layer.

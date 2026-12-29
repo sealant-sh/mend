@@ -1,6 +1,7 @@
 namespace store
 
-/// People, their access keys, projects, sessions, turns, the session record and the engine lease.
+/// People, their access keys, nodes, projects, sessions, turns, the session record and the engine
+/// lease.
 pub const M0001_INITIAL: str = r#"
 CREATE TABLE people (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -18,6 +19,16 @@ CREATE TABLE access_keys (
     revoked_at timestamptz
 );
 CREATE INDEX access_keys_person ON access_keys (person_id);
+
+-- Machines that run workspaces. Like access keys, only the SHA-256 of a node's token is kept, and
+-- a token opens the node channel and nothing else.
+CREATE TABLE nodes (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    name text NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
+    token_sha256 bytea NOT NULL UNIQUE CHECK (length(token_sha256) = 32),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    revoked_at timestamptz
+);
 
 CREATE TABLE projects (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -44,6 +55,18 @@ CREATE TABLE sessions (
     -- The sequence number of the latest event. Appending takes this row's lock, so sequence numbers
     -- commit in order and without gaps.
     last_seq bigint NOT NULL DEFAULT 0 CHECK (last_seq >= 0),
+    -- The last position of the node's log for this session that the server has. It is written in
+    -- the same transaction as what the entry at that position changed, so nothing is applied twice.
+    node_pos bigint NOT NULL DEFAULT 0 CHECK (node_pos >= 0),
+    -- The session's `session.waiting` event says no machine is connected, and nothing has been
+    -- sent since.
+    waiting boolean NOT NULL DEFAULT false,
+    -- The change after the latest turn that reported one, as `git diff` bytes. `change_size` is
+    -- its whole size, and `change_complete` says every part arrived.
+    change bytea,
+    change_size bigint NOT NULL DEFAULT 0,
+    change_complete boolean NOT NULL DEFAULT false,
+    change_turn uuid,
     created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX sessions_owner ON sessions (owner_id, created_at);

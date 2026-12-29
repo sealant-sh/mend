@@ -1,0 +1,246 @@
+namespace node
+
+// What a node keeps for one session, in `sessions/<id>/` of its state directory:
+//
+// - `log`: the session's log, what the server is told, in order. An entry is appended here before
+//   anything about it is sent, and the server stores each entry's position with what it changed,
+//   so nothing is lost or applied twice whatever the moment of a crash. Each record is a `wire`
+//   frame of the entry's source (below) and the entry, encoded as `nodeproto`. A torn last record
+//   is cut off when the log is opened.
+// - `state.json`: the turns and the current Codex process, rewritten whole on each change.
+// - `prompts/<turn>`: each turn's prompt, written before the turn is logged.
+//
+// An entry made from Codex's output carries its source: the run, the sequence of the output
+// record and its place among the entries that record made. A node that restarts reads Codex's
+// output again from its delivery log and appends only entries whose source is past the last one
+// logged, so a piece of the reply is logged once even when the node died between reading it and
+// logging it.
+
+/// Where an entry came from. `run` 0 means it did not come from Codex's output.
+@derive(Copy, Eq, Show)
+pub struct Src {
+    pub run: u32
+    pub seq: u64
+    pub idx: u32
+}
+
+pub const NO_SRC: Src = Src { run: 0, seq: 0, idx: 0 }
+
+/// Whether `a` comes after `b`.
+pub fn Src.after(a: Src, b: Src) -> bool {
+    if a.run != b.run { return a.run > b.run }
+    if a.seq != b.seq { return a.seq > b.seq }
+    a.idx > b.idx
+}
+
+priv const SRC_BYTES: u64 = 16
+
+priv fn be_at(b: [u8], at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v = (v << 8) | b[at + i].to_u64() }
+    v
+}
+
+pub fn encode_record(session: str, e: nodeproto.Entry, src: Src) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(src.run)
+    b.push_u64_be(src.seq)
+    b.push_u32_be(src.idx)
+    let body = nodeproto.encode_to_server(.Entries { session: session.clone(), entries: [e.clone()] })
+    b.push_bytes(body.view_of())
+    // An entry is at most a prompt-sized text or a change part, far below the frame limit.
+    wire.frame(b.view_of(), nodeproto.MAX_FRAME) ?? []
+}
+
+/// The whole records at the start of `bytes`, and how many bytes they take. A record that does
+/// not decode ends the log there, as a torn one does.
+pub fn decode_session_records(bytes: [u8]) -> (Vec<(nodeproto.Entry, Src)>, u64) {
+    let out: Vec<(nodeproto.Entry, Src)> = []
+    let dec = wire.Decoder.new(nodeproto.MAX_FRAME)
+    dec.push(bytes)
+    let used: u64 = 0
+    loop {
+        let next = try dec.next()
+        let .Ok(.Some(body)) = next else { break }
+        if body.len() < SRC_BYTES { break }
+        let src = Src { run: be_at(body.view_of(), 0, 4).to_u32(), seq: be_at(body.view_of(), 4, 8), idx: be_at(body.view_of(), 12, 4).to_u32() }
+        let decoded = try nodeproto.decode_to_server(body.view_of()[SRC_BYTES..])
+        let .Ok(.Entries { entries, .. }) = decoded else { break }
+        let .Some(e) = entries.get_cloned(0) else { break }
+        out.push((e, src))
+        used += wire.HEADER + body.len()
+    }
+    (out, used)
+}
+
+/// A session's log, open for appending.
+pub struct SessionLog {
+    pub path: str
+    pub session: str
+    /// The position the next entry gets.
+    pub next: u64
+    pub last_src: Src
+}
+
+/// Reads the log at `path`, cutting off a torn record at its end. Returns it with every entry.
+pub fn SessionLog.open(path: str, session: str) -> (SessionLog, Vec<nodeproto.Entry>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let log = SessionLog { path: path.clone(), session: session.clone(), next: 1, last_src: NO_SRC }
+    if !std.sys.Fs.exists(path)? { return (log, []) }
+    let bytes = std.sys.Fs.read(path)?
+    let (records, used) = decode_session_records(bytes.view_of())
+    if used < bytes.len() {
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)?
+        let cut = try std.sys.Fs.truncate(fd, used)
+        std.sys.Fs.close(fd)?
+        cut?
+    }
+    let entries: Vec<nodeproto.Entry> = []
+    for (e, src) in move records {
+        log.next = e.pos + 1
+        if src.after(log.last_src) { log.last_src = src }
+        entries.push(e)
+    }
+    (log, entries)
+}
+
+/// Appends an entry for `turn` in one write and returns it with its position.
+pub fn SessionLog.append(mut l: SessionLog, turn: str, move body: nodeproto.Body, src: Src) -> nodeproto.Entry needs { std.sys.Fs } fails { std.sys.IoError } {
+    let e = nodeproto.Entry { pos: l.next, turn: turn.clone(), body }
+    let fd = std.sys.Fs.open(l.path, std.sys.OpenHow.Append)?
+    let put = try std.sys.Fs.write_all(fd, encode_record(l.session, e, src).view_of())
+    std.sys.Fs.close(fd)?
+    put?
+    l.next += 1
+    if src.after(l.last_src) { l.last_src = src }
+    e
+}
+
+/// The entries of the log at `path` after position `after`.
+pub fn entries_after(path: str, after: u64) -> Vec<nodeproto.Entry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return [] }
+    let bytes = std.sys.Fs.read(path)?
+    let (records, _) = decode_session_records(bytes.view_of())
+    let out: Vec<nodeproto.Entry> = []
+    for (e, _) in move records { if e.pos > after { out.push(e) } }
+    out
+}
+
+/// One turn as `state.json` keeps it.
+@derive(std.Json, Eq, Show)
+pub struct TurnRec {
+    pub turn: str
+    /// `taken`, `delivering`, `delivered` or `ended`.
+    pub held: str
+    /// For an ended turn: `completed`, `failed` or `interrupted`.
+    pub outcome: str
+    pub stop: bool
+    pub reason: str
+    /// Codex's id for the turn, once Codex said it started.
+    pub codex: str
+}
+
+/// What the current Codex process was given, at which point of its output: the start of a turn,
+/// or a stop. Replayed at the same points after a restart, so the adapter asks for the same writes.
+@derive(std.Json, Eq, Show)
+pub struct InputRec {
+    pub at: u64
+    pub turn: str
+    pub stop: bool
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SessionState {
+    pub session: str
+    pub workspace: str
+    pub repo: str
+    /// Codex's thread, once it said which. Each later process resumes it.
+    pub thread: str
+    /// The current `codex app-server` process in the guest, or "".
+    pub run: str
+    /// How many processes this session has had: the `run` of a `Src`.
+    pub run_no: u32
+    pub started: bool
+    /// The thread the current process was opened on, or "" for a new one.
+    pub opened_with: str
+    /// Writes to its input known to be taken, and whether one more was in flight.
+    pub writes: u64
+    pub writing: bool
+    pub inputs: Vec<InputRec>
+    /// The current process is in a state nobody can know and must be stopped.
+    pub doomed: bool
+    pub turns: Vec<TurnRec>
+    /// The SHA-256 of the login copy last written into the workspace, in hex.
+    pub login_hash: str
+}
+
+pub fn session_dir(root: str, session: str) -> str { std.path.join(std.path.join(root, "sessions"), session) }
+
+pub fn load_state(dir: str) -> Option<SessionState> needs { std.sys.Fs } fails { Broke } {
+    let path = std.path.join(dir, "state.json")
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(t) = text else { return .None }
+    let st = std.json.decode<SessionState>(t) catch { _ => fail broke("$path is not a session record") }
+    .Some(st)
+}
+
+pub fn save_state(dir: str, st: SessionState) needs { std.sys.Fs } fails { Broke } {
+    std.sys.Fs.make_dir_all(std.path.join(dir, "prompts")) catch { e => fail io("make", e) }
+    std.sys.Fs.write_atomic(std.path.join(dir, "state.json"), std.bytes.of_str(std.json.encode(st)).view_of()) catch { e => fail io("write", e) }
+}
+
+pub fn prompt_path(dir: str, turn: str) -> str { std.path.join(std.path.join(dir, "prompts"), turn) }
+
+priv fn outcome_name(o: session.Outcome) -> str {
+    match o {
+        .Completed => "completed",
+        .Failed => "failed",
+        .Interrupted => "interrupted",
+    }
+}
+
+priv fn outcome_of(s: str) -> session.Outcome {
+    match s {
+        "completed" => .Completed,
+        "failed" => .Failed,
+        _ => .Interrupted,
+    }
+}
+
+pub fn wire_outcome(o: session.Outcome) -> nodeproto.Outcome {
+    match o {
+        .Completed => .Completed,
+        .Failed => .Failed,
+        .Interrupted => .Interrupted,
+    }
+}
+
+pub fn session_outcome(o: nodeproto.Outcome) -> session.Outcome {
+    match o {
+        .Completed => .Completed,
+        .Failed => .Failed,
+        .Interrupted => .Interrupted,
+    }
+}
+
+pub fn TurnRec.state(r: TurnRec) -> session.NodeTurn {
+    let held: session.Held = match r.held {
+        "taken" => .Taken,
+        "delivering" => .Delivering,
+        "delivered" => .Delivered,
+        _ => .Ended { outcome: outcome_of(r.outcome) },
+    }
+    session.NodeTurn { held, stop: r.stop }
+}
+
+pub fn TurnRec.set(mut r: TurnRec, t: session.NodeTurn) {
+    r.stop = t.stop
+    match t.held {
+        .Taken => r.held = "taken",
+        .Delivering => r.held = "delivering",
+        .Delivered => r.held = "delivered",
+        .Ended { outcome } => {
+            r.held = "ended"
+            r.outcome = outcome_name(outcome)
+        },
+    }
+}

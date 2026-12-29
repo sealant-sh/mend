@@ -6,6 +6,7 @@ Package {
     test_caps: [.Env, .Stdio, .Scheduler, .Process, .Db]
     deps: [
         Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "nodeproto", caps: [] }
         Dep { name: "session", caps: [] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
     ]

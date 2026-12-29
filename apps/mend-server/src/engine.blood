@@ -1,154 +1,367 @@
 namespace mend.server
 
-/// How often the engine polls the agent when nothing rings its doorbell.
+// The engine runs every turn on the node, over the channel the node opened. Nothing here waits for
+// the node: frames out go into a buffer written as the socket takes them, and frames in are read
+// as they arrive. The node is the durable side of the agent. It logs what happens to each turn,
+// in order, before it sends it, and the engine stores each entry's position in the same
+// transaction as what it changed, so a crash of either side repeats nothing and loses nothing.
+
+/// How often the engine looks for work when nothing rings its doorbell.
 pub const ENGINE_TICK_MS: u64 = 20
 /// How often the engine checks that it still holds its lease.
 pub const LEASE_CHECK_MS: u64 = 2_000
+/// How often the engine reloads the node tokens the channel accepts.
+pub const TOKEN_REFRESH_MS: u64 = 1_000
+/// The most bytes read from the node in one tick, so a busy node never starves the rest.
+pub const READ_BUDGET: u64 = 4_194_304
+/// A node that has this many bytes unread from the server is dropped. It reconnects and is told
+/// again what it needs.
+pub const MAX_UNSENT: u64 = 67_108_864
+/// A channel that says no hello in this long is closed.
+pub const HELLO_MS: u64 = 10_000
 
-/// A turn this engine holds and the agent has.
+/// A turn this engine holds and a node has, or is being given.
 priv struct Active {
     session_id: str
     epoch: u32
-    /// The agent acknowledged it, and the database says so.
-    acked: bool
-    /// The agent was asked to stop it.
+    /// `Sending` or `Running`.
+    phase: session.Phase
+    stop: bool
+    prompt: str
+    repo: str
+    /// The current channel was given the turn (`Sending`) or asked about it (`Running`).
+    told: bool
+    /// The current channel was asked to stop it.
     interrupted: bool
-    /// What the agent reported and the database does not have yet. It stays here until it is
-    /// written, so a failed write loses nothing.
-    pieces: Vec<str> = []
-    done: Option<Ending> = .None
 }
 
-priv struct Ending { outcome: session.Outcome, reason: str }
+/// The node's channel. `raw` is -1 when no node is connected.
+priv struct Link {
+    raw: i32
+    dec: wire.Decoder
+    out: std.bytes.Bytes
+    sent: u64
+    hello: bool
+    node: str
+    opened_ms: u64
+}
 
-/// The engine's view of the turns it runs. Only the engine thread touches it.
-priv struct Engine { active: Map<str, Active> }
+priv fn no_link() -> Link {
+    Link { raw: -1, dec: wire.Decoder.new(nodeproto.MAX_FRAME), out: std.bytes.Bytes.new(), sent: 0, hello: false, node: "", opened_ms: 0 }
+}
+
+/// The engine's view of the turns it runs and of the node. Only the engine thread touches it.
+priv struct Engine {
+    active: Map<str, Active>
+    link: Link
+}
 
 priv fn log(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-server: $line") }
 
-/// Settles every turn a dead server left behind. A queued turn goes back to the queue; one whose
-/// delivery is unknown settles as interrupted and is never sent again; one the agent acknowledged
-/// is claimed, and the agent is asked about it like any other. Turns this engine is running are left
-/// alone, so it also picks up a turn that a failed write made it lose track of.
+priv fn net_recv(raw: i32, mut into: std.bytes.Bytes, max: u64) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(raw)
+    let got = try std.sys.Net.recv_upto(fd, mut into, max)
+    let _ = std.os.into_raw(move fd)
+    got?
+}
+
+priv fn net_send_from(raw: i32, tx: std.bytes.Bytes, from: u64) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(raw)
+    let n = try std.sys.Net.send_from(fd, tx, from)
+    let _ = std.os.into_raw(move fd)
+    n?
+}
+
+priv fn net_nonblocking(raw: i32) -> bool needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let ok = (try std.sys.Net.set_nonblocking(fd, true)).is_ok()
+    let _ = std.os.into_raw(move fd)
+    ok
+}
+
+/// Closes the channel. The node reconnects, and every turn is told again on the next one.
+priv fn drop_link(mut e: Engine, why: str) needs { std.sys.Net, std.sys.Stdio } {
+    if e.link.raw < 0 { return }
+    std.sys.Net.close_quiet(std.os.from_raw(e.link.raw))
+    let who = if e.link.node.is_empty() { "a node" } else { "node ${e.link.node}" }
+    log("$who disconnected: $why")
+    e.link = no_link()
+    untell(mut e)
+}
+
+priv fn untell(mut e: Engine) {
+    let ids: Vec<str> = []
+    for id in e.active.keys_view() { ids.push(id.clone()) }
+    for id in ids {
+        if e.active.remove(id) is .Some(a) {
+            let mine = a
+            mine.told = false
+            mine.interrupted = false
+            e.active.insert(id.clone(), mine)
+        }
+    }
+}
+
+/// Queues `m` for the node.
+priv fn tell(mut e: Engine, m: nodeproto.ToNode) needs { std.sys.Stdio } {
+    if e.link.raw < 0 { return }
+    let body = nodeproto.encode_to_node(m)
+    wire.put(mut e.link.out, body.view_of(), nodeproto.MAX_FRAME) catch { wire.TooLarge { len, .. } => log("a message of $len bytes for the node is over the frame limit; not sent") }
+}
+
+/// Writes what the socket takes now. Returns why the channel must close, or "".
+priv fn flush(mut e: Engine) -> str needs { std.sys.Net } {
+    if e.link.raw < 0 { return "" }
+    while e.link.sent < e.link.out.len() {
+        let n = try net_send_from(e.link.raw, e.link.out, e.link.sent)
+        match n {
+            .Ok(0) => break,
+            .Ok(k) => e.link.sent += k,
+            .Err(err) => {
+                if err.kind is .WouldBlock { break }
+                return "writing: ${std.text.show(err.kind)}"
+            },
+        }
+    }
+    if e.link.sent == e.link.out.len() {
+        e.link.out.clear()
+        e.link.sent = 0
+    } else if e.link.sent >= 1_048_576 {
+        let rest = e.link.out.len() - e.link.sent
+        e.link.out.copy_within(0, e.link.sent, rest)
+        e.link.out.truncate(rest)
+        e.link.sent = 0
+    }
+    if e.link.out.len() - e.link.sent > MAX_UNSENT { return "it reads too slowly" }
+    ""
+}
+
+/// Reads what the node sent. Returns the bytes read, or fails with why the channel must close.
+priv fn read_link(mut e: Engine) -> u64 needs { std.sys.Net } fails { Broke } {
+    let buf = std.bytes.Bytes.new()
+    let total: u64 = 0
+    while total < READ_BUDGET {
+        buf.clear()
+        let got = try net_recv(e.link.raw, mut buf, 65_536)
+        match got {
+            .Ok(0) => fail Broke { why: "it closed the channel" },
+            .Ok(n) => {
+                e.link.dec.push(buf.view_of())
+                total += n
+            },
+            .Err(err) => {
+                if err.kind is .WouldBlock { break }
+                fail Broke { why: "reading: ${std.text.show(err.kind)}" }
+            },
+        }
+    }
+    total
+}
+
+/// Why the node channel must close.
+@derive(Eq, Show)
+priv struct Broke { why: str }
+
+/// Settles every turn a dead server left behind. A queued turn goes back to the queue. Any other is
+/// claimed and keeps its phase: the next node channel is given it again or asked about it. Turns
+/// this engine is running are left alone, so it also picks up a turn that a failed write made it
+/// lose track of.
 priv fn recover(mut e: Engine) -> u64 needs { sql.Db, Hub } fails { sql.Error } {
     let n: u64 = 0
     for row in move store.open_turns()? {
         if e.active.contains(row.id) { continue }
         let .Some(t) = store.step_turn(row.id, 0, .Recover)? else { continue }
-        n += 1
-        Hub.changed(row.session_id)
-        if t.phase == session.Phase.Running {
-            e.active.insert(row.id, Active { session_id: row.session_id, epoch: t.epoch, acked: true, interrupted: false })
+        if t.phase == session.Phase.Sending || t.phase == session.Phase.Running {
+            n += 1
+            e.active.insert(row.id.clone(), Active {
+                session_id: row.session_id.clone(), epoch: t.epoch, phase: t.phase, stop: t.stop,
+                prompt: row.prompt.clone(), repo: row.repo.clone(), told: false, interrupted: false,
+            })
         }
+        Hub.changed(row.session_id)
     }
     n
 }
 
-/// Sends one claimed turn and records what the agent said.
-priv fn send(mut e: Engine, row: store.TurnRow, epoch: u32) needs { sql.Db, Hub, session.Agent, std.sys.Stdio } fails { sql.Error } {
-    let .Some(_) = store.step_turn(row.id, epoch, .Send)? else { return }
-    // From here until the acknowledgement is written, a crash leaves delivery unknown.
-    let delivered = try session.Agent.deliver(row.id, row.prompt)
-    match delivered {
-        .Ok(()) => {
-            e.active.insert(row.id.clone(), Active { session_id: row.session_id.clone(), epoch, acked: false, interrupted: false })
-            if store.step_turn(row.id, epoch, .Acknowledge)? is .Some(_) {
-                if e.active.remove(row.id) is .Some(a) {
-                    let mine = a
-                    mine.acked = true
-                    e.active.insert(row.id.clone(), mine)
-                }
-            }
-        },
-        .Err(.Refused) => {
-            let _ = store.step_turn(row.id, epoch, .Settle { outcome: .Failed, reason: "the agent refused it" })?
-        },
-        .Err(.Unavailable) => {
-            log("the agent was unavailable for turn ${row.id}; settling it as interrupted")
-            let _ = store.step_turn(row.id, epoch, .Settle { outcome: .Interrupted, reason: "the agent could not be reached" })?
-        },
-    }
-    Hub.changed(row.session_id)
-}
-
-/// Claims and sends the turns that are ready.
-priv fn dispatch(mut e: Engine) needs { sql.Db, Hub, session.Agent, std.sys.Stdio } fails { sql.Error } {
-    for row in move store.ready_turns(16)? {
-        let .Some(t) = store.step_turn(row.id, 0, .Claim)? else { continue }
-        send(mut e, row, t.epoch)?
-    }
-}
-
-/// Moves one turn on: retries an acknowledgement the database missed, then writes what the agent
-/// reported. Returns whether the engine still runs the turn. When a write fails, `a` still holds
-/// everything unwritten and the next tick tries again.
-priv fn pump_one(id: str, mut a: Active) -> bool needs { sql.Db, Hub, session.Agent } fails { sql.Error } {
-    if !a.acked {
-        let acked = store.step_turn(id, a.epoch, .Acknowledge)?
-        Hub.changed(a.session_id)
-        // Refused: someone else changed the turn, so it is no longer ours to run.
-        if acked is .None { return false }
-        a.acked = true
-    }
-    if a.done is .None {
-        let report = session.Agent.poll(id)
-        for ev in move report.events {
-            match move ev {
-                .Text { text } => a.pieces.push(text),
-                .Done { outcome } => a.done = .Some(Ending { outcome, reason: "" }),
-            }
-        }
-        if !report.known { a.done = .Some(Ending { outcome: .Interrupted, reason: "the agent no longer has it" }) }
-    }
-    if !a.pieces.is_empty() {
-        let written = store.step_turn(id, a.epoch, .Text { pieces: a.pieces.clone() })?
-        a.pieces.clear()
-        Hub.changed(a.session_id)
-        if written is .None { return false }
-    }
-    let .Some(end) = a.done else { return true }
-    let _ = store.step_turn(id, a.epoch, .Settle { outcome: end.outcome, reason: end.reason.clone() })?
-    Hub.changed(a.session_id)
-    false
-}
-
-/// Passes on stop requests and moves every running turn on. One turn's failed write does not hold
-/// up the others.
-priv fn pump(mut e: Engine) needs { sql.Db, Hub, session.Agent } fails { sql.Error } {
-    if e.active.is_empty() { return }
+/// The node said hello: welcome it, tell it what the server has of each of its logs, and give or
+/// ask about every turn again.
+priv fn on_hello(mut e: Engine, node: str, marks: Vec<nodeproto.Mark>) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    e.link.hello = true
+    e.link.node = node.clone()
+    log("node $node connected")
+    tell(mut e, .Welcome { version: nodeproto.VERSION })
     let ids: Vec<str> = []
-    for id in e.active.keys_view() { ids.push(id.clone()) }
-    for id in move store.stopping(ids)? {
-        if e.active.remove(id) is .Some(a) {
-            let mine = a
-            if !mine.interrupted {
-                session.Agent.interrupt(id)
-                mine.interrupted = true
-            }
+    for m in marks { ids.push(m.session.clone()) }
+    let have: Map<str, i64> = Map.new()
+    for p in move store.node_positions(ids)? { have.insert(p.id.clone(), p.node_pos) }
+    for m in marks {
+        let stored = have.lookup(m.session) ?? -1
+        // A session the server does not have is acknowledged as it is, so the node stops sending it.
+        let upto: u64 = if stored < 0 { m.last } else { stored.to_u64() }
+        if stored >= 0 && upto > m.last {
+            log("node $node has fewer entries for session ${m.session} than the server (${m.last} of $upto); its log was lost")
+        }
+        tell(mut e, .Ack { session: m.session.clone(), upto })
+    }
+    untell(mut e)
+}
+
+/// Stores entries of a node's log and acknowledges them.
+priv fn on_entries(mut e: Engine, session_id: str, entries: Vec<nodeproto.Entry>) needs { sql.Db, Hub, std.sys.Stdio } fails { sql.Error, Broke } {
+    let last: u64 = 0
+    for x in entries { last = x.pos }
+    let .Some(a) = store.apply_entries(session_id, entries)? else {
+        tell(mut e, .Ack { session: session_id.clone(), upto: last })
+        return
+    }
+    if a.gap { fail Broke { why: "its log for session $session_id skipped from ${a.upto}" } }
+    tell(mut e, .Ack { session: session_id.clone(), upto: a.upto })
+    for id in a.running {
+        if e.active.remove(id) is .Some(x) {
+            let mine = x
+            mine.phase = .Running
             e.active.insert(id.clone(), mine)
         }
     }
-    let failed: Option<sql.Error> = .None
+    for id in a.settled { let _ = e.active.remove(id) }
+    Hub.changed(session_id)
+}
+
+/// The node answered whether it knows a turn.
+priv fn on_know(mut e: Engine, turn: str, known: bool) needs { sql.Db, Hub } fails { sql.Error } {
+    if known { return }
+    let .Some(a) = e.active.remove(turn) else { return }
+    let mine = a
+    let .Some(t) = store.step_turn(turn, mine.epoch, .Unknown)? else { return }
+    Hub.changed(mine.session_id)
+    if t.phase is .Settled { .. } { return }
+    // The node never had it: give it again.
+    mine.phase = t.phase
+    mine.told = false
+    e.active.insert(turn.clone(), mine)
+}
+
+priv fn on_message(mut e: Engine, m: nodeproto.ToServer) needs { sql.Db, Hub, std.sys.Stdio } fails { sql.Error, Broke } {
+    if m.problem() is .Some(why) { fail Broke { why: "a message with a bad $why" } }
+    match m {
+        .Hello { node, sessions, .. } => {
+            if e.link.hello { fail Broke { why: "a second hello" } }
+            on_hello(mut e, node, sessions)?
+        },
+        .Entries { session, entries } => {
+            if !e.link.hello { fail Broke { why: "entries before its hello" } }
+            on_entries(mut e, session, entries)?
+        },
+        .Know { turn, known, .. } => {
+            if !e.link.hello { fail Broke { why: "an answer before its hello" } }
+            on_know(mut e, turn, known)?
+        },
+    }
+}
+
+/// Handles every whole frame the node sent. Returns why the channel must close, or "".
+priv fn take_frames(mut e: Engine) -> str needs { sql.Db, Hub, std.sys.Stdio } fails { sql.Error } {
+    loop {
+        let next = try e.link.dec.next()
+        let body = match move next {
+            .Ok(.Some(b)) => b,
+            .Ok(.None) => return "",
+            .Err(_) => return "a frame over ${nodeproto.MAX_FRAME} bytes",
+        }
+        let decoded = try nodeproto.decode_to_server(body.view_of())
+        let m = match move decoded {
+            .Ok(m) => m,
+            .Err(bad) => {
+                if bad.version is .Some(v) { return "it speaks node protocol version $v, not ${nodeproto.VERSION}" }
+                return "an unreadable message"
+            },
+        }
+        on_message(mut e, m) catch {
+            Broke { why } => return why,
+            _ => ?,
+        }
+    }
+}
+
+/// Gives the node what it needs: turns it was not given on this channel, questions about turns it
+/// may have lost, stops, and the next prompt of each idle session. Without a node, a ready prompt
+/// stays queued and its session says it waits for a machine.
+priv fn tend(mut e: Engine) needs { sql.Db, Hub, std.sys.Stdio } fails { sql.Error } {
+    if !e.active.is_empty() {
+        let ids: Vec<str> = []
+        for id in e.active.keys_view() { ids.push(id.clone()) }
+        for id in move store.stopping(ids)? {
+            if e.active.remove(id) is .Some(a) {
+                let mine = a
+                mine.stop = true
+                e.active.insert(id.clone(), mine)
+            }
+        }
+    }
+    if e.link.raw < 0 || !e.link.hello {
+        for row in move store.ready_turns(16)? {
+            if store.mark_waiting(row.session_id, row.id)? { Hub.changed(row.session_id) }
+        }
+        return
+    }
+    let ids: Vec<str> = []
+    for id in e.active.keys_view() { ids.push(id.clone()) }
     for id in ids {
         let .Some(a) = e.active.remove(id) else { continue }
         let mine = a
-        match try pump_one(id, mut mine) {
-            .Ok(true) => e.active.insert(id.clone(), mine),
-            .Ok(false) => (),
-            .Err(err) => {
-                failed = .Some(err)
-                e.active.insert(id.clone(), mine)
-            },
+        if !mine.told {
+            if mine.phase == session.Phase.Sending {
+                if !mine.stop { tell(mut e, .Run { session: mine.session_id.clone(), turn: id.clone(), prompt: mine.prompt.clone(), repo: mine.repo.clone() }) }
+            } else {
+                tell(mut e, .Ask { session: mine.session_id.clone(), turn: id.clone() })
+            }
+            mine.told = true
         }
+        if mine.stop && !mine.interrupted {
+            tell(mut e, .Interrupt { session: mine.session_id.clone(), turn: id.clone() })
+            mine.interrupted = true
+        }
+        e.active.insert(id.clone(), mine)
     }
-    if failed is .Some(err) { fail err }
+    for row in move store.ready_turns(16)? {
+        if e.active.contains(row.id) { continue }
+        let .Some(c) = store.step_turn(row.id, 0, .Claim)? else { continue }
+        let .Some(_) = store.step_turn(row.id, c.epoch, .Send)? else { continue }
+        store.clear_waiting(row.session_id)?
+        tell(mut e, .Run { session: row.session_id.clone(), turn: row.id.clone(), prompt: row.prompt.clone(), repo: row.repo.clone() })
+        e.active.insert(row.id.clone(), Active {
+            session_id: row.session_id.clone(), epoch: c.epoch, phase: .Sending, stop: false,
+            prompt: row.prompt.clone(), repo: row.repo.clone(), told: true, interrupted: false,
+        })
+        Hub.changed(row.session_id)
+    }
+}
+
+/// Takes the newest channel the reactor upgraded. A node that reconnects replaces its old channel,
+/// which may be dead without either side knowing yet.
+priv fn accept(mut e: Engine) needs { Hub, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    while Hub.take_node() is .Some(raw) {
+        if !net_nonblocking(raw) {
+            std.sys.Net.close_quiet(std.os.from_raw(raw))
+            continue
+        }
+        drop_link(mut e, "it opened a new channel")
+        e.link = no_link()
+        e.link.raw = raw
+        e.link.opened_ms = now_ms()
+    }
 }
 
 /// Runs the engine until the server stops. Between ticks it checks the lease; a server that has
 /// lost it stops at once, so two engines never run.
-pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.ServerHandle) -> u8 needs { Hub, session.Agent, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
-    let e = Engine { active: Map.new() }
-    let recovered = provide { sql.pg.Pooled(pool) } { try recover(mut e) }
+pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.ServerHandle) -> u8 needs { Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let e = Engine { active: Map.new(), link: no_link() }
+    let recovered = provide { sql.pg.Pooled(pool) } {
+        try {
+            Hub.set_node_tokens(store.node_token_hashes()?)
+            recover(mut e)?
+        }
+    }
     match recovered {
         .Ok(n) => if n > 0 { log("recovered $n open turns") },
         .Err(err) => {
@@ -157,19 +370,54 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
         },
     }
     let next_check = now_ms() + LEASE_CHECK_MS
+    let next_tokens = now_ms() + TOKEN_REFRESH_MS
     // Set by a failed tick: a turn may be held in the database and unknown here.
     let lost_track = false
     loop {
-        if handle.is_stopping() || handle.is_done() { return 0 }
+        if handle.is_stopping() || handle.is_done() {
+            drop_link(mut e, "the server is stopping")
+            return 0
+        }
         let now = now_ms()
         if now >= next_check {
             let checked = try control.check()
             if checked is .Err(why) {
                 log("lost the engine lease (${std.text.show(why)}); stopping")
+                drop_link(mut e, "the server lost its lease")
                 handle.shutdown()
                 return 1
             }
             next_check = now + LEASE_CHECK_MS
+        }
+        if now >= next_tokens {
+            let tokens = provide { sql.pg.Pooled(pool) } { try store.node_token_hashes() }
+            if tokens is .Ok(hashes) { Hub.set_node_tokens(hashes) }
+            next_tokens = now + TOKEN_REFRESH_MS
+        }
+        accept(mut e)
+        let busy = false
+        if e.link.raw >= 0 && !e.link.hello && now > e.link.opened_ms + HELLO_MS { drop_link(mut e, "it sent no hello") }
+        if e.link.raw >= 0 {
+            let read = try read_link(mut e)
+            let gone: str = match read {
+                .Ok(n) => {
+                    if n > 0 { busy = true }
+                    ""
+                },
+                .Err(b) => b.why.clone(),
+            }
+            let handled = provide { sql.pg.Pooled(pool) } { try take_frames(mut e) }
+            match handled {
+                .Ok(why) => if !why.is_empty() { drop_link(mut e, why) },
+                .Err(err) => {
+                    // A failed write is not applied: the node sends the entries again after it
+                    // reconnects, from what the server acknowledged.
+                    log("node message failed: ${std.text.show(err)}")
+                    lost_track = true
+                    drop_link(mut e, "its message could not be applied")
+                },
+            }
+            if !gone.is_empty() { drop_link(mut e, gone) }
         }
         let ran = provide { sql.pg.Pooled(pool) } {
             try {
@@ -177,8 +425,7 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
                     let _ = recover(mut e)?
                     lost_track = false
                 }
-                dispatch(mut e)?
-                pump(mut e)?
+                tend(mut e)?
             }
         }
         if ran is .Err(err) {
@@ -186,6 +433,8 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
             lost_track = true
             sleep_ms(500)
         }
-        if !Hub.kicked() { sleep_ms(ENGINE_TICK_MS) }
+        let why = flush(mut e)
+        if !why.is_empty() { drop_link(mut e, why) }
+        if !busy && !Hub.kicked() { sleep_ms(ENGINE_TICK_MS) }
     }
 }

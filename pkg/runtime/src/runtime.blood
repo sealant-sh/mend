@@ -74,7 +74,7 @@ pub enum Error {
 
 /// What a node uses to run workspaces. Docker and microVMs each provide a layer. Every operation
 /// is safe to repeat: a caller that crashed, or lost a reply, calls again.
-pub service Runtime {
+pub shareable service Runtime {
     /// Makes `image` available here and says which content it is.
     fn prepare(image: str) -> Image fails { Error }
     /// The workspace `spec.id`, made and started if it is not there yet. Never makes a second.

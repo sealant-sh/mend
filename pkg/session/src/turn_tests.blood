@@ -1,52 +1,135 @@
 namespace session
 
-/// Two runners race for one turn while its person may ask to stop it. Each runner remembers the
-/// epoch it was given, even after losing the lease, and the agent counts how often the prompt
-/// reached it.
+// The server's turn and the node's record of it, explored together. Two runners race for the
+// server's lease while the person may ask to stop. The node records what it is given, writes it to
+// the agent, and appends what happens to an ordered log that the server reads once, in order. The
+// node may stop at any moment. The agent counts how often the prompt reached it.
+
+priv const LOG_MAX: u64 = 4
+priv const TAKEN: u8 = 1
+
+priv fn ended_code(o: Outcome) -> u8 {
+    match o {
+        .Completed => 2,
+        .Interrupted => 3,
+        .Failed => 4,
+    }
+}
+
 @derive(Copy, Eq, Hash)
 priv struct World {
     turn: Turn
     known: [u32; 2]
     sends: u8
+    /// The node's record of the turn.
+    has: bool
+    node: NodeTurn
+    /// The write in flight reached the agent.
+    landed: bool
     deliveries: u8
+    log: [u8; 4]
+    log_len: u8
+    /// How much of the log the server has read.
+    read: u8
+    crashes: u8
     settles: u8
     /// The person asked to stop while the turn was still queued.
     stopped_queued: bool
 }
 
 @derive(Copy, Eq, Hash)
-priv enum Act { Claim { runner: u8 }, Report { runner: u8, event: Event }, Deliver { runner: u8 }, Expire, Stop }
+priv enum Act {
+    Claim { runner: u8 }
+    Expire
+    Stop
+    Send { runner: u8 }
+    /// The runner gives the node the turn.
+    Give { runner: u8 }
+    /// The runner asks the node what it knows about the turn.
+    Ask { runner: u8 }
+    /// The runner passes on the person's stop.
+    Interrupt { runner: u8 }
+    /// The runner reads the next entry of the node's log.
+    Read { runner: u8 }
+    NodeBegin
+    NodeLand
+    NodeWritten
+    NodeFinish { outcome: Outcome }
+    NodeCrash
+}
 
 @derive(Copy)
-priv struct TurnModel { max_epoch: u32, resend_unknown: bool = false, lose_queued_stop: bool = false }
+priv struct TurnModel {
+    max_epoch: u32
+    /// A node that writes a turn again after a write it cannot be sure of.
+    redeliver_uncertain: bool = false
+    lose_queued_stop: bool = false
+    /// A node that forgets a turn it was given when it stops.
+    forget: bool = false
+}
 
 impl verify.Named<Act> for TurnModel {
     fn action_name(_m: TurnModel, a: Act) -> str {
         match a {
             .Claim { .. } => "claim",
-            .Report { .. } => "report",
-            .Deliver { .. } => "deliver",
             .Expire => "expire",
             .Stop => "stop",
+            .Send { .. } => "send",
+            .Give { .. } => "give",
+            .Ask { .. } => "ask",
+            .Interrupt { .. } => "interrupt",
+            .Read { .. } => "read",
+            .NodeBegin => "node begin",
+            .NodeLand => "node land",
+            .NodeWritten => "node written",
+            .NodeFinish { .. } => "node finish",
+            .NodeCrash => "node crash",
         }
     }
 }
 
+priv fn holds(s: World, runner: u8) -> bool { s.turn.held && s.known[runner.to_u64()] == s.turn.epoch }
+
+priv fn append(mut n: World, code: u8) -> bool {
+    if n.log_len.to_u64() >= LOG_MAX { return false }
+    n.log[n.log_len.to_u64()] = code
+    n.log_len += 1
+    true
+}
+
+/// The node's record becomes `next`, logging an end it did not have.
+priv fn node_to(mut n: World, next: NodeTurn) -> bool {
+    let was_ended = n.has && n.node.ended()
+    n.has = true
+    n.node = next
+    if !was_ended && next.held is .Ended { outcome } { return append(mut n, ended_code(outcome)) }
+    true
+}
+
 impl verify.Model<World, Act> for TurnModel {
     fn init(_m: TurnModel, mut out: Vec<World>) {
-        out.push(World { turn: Turn {}, known: [0, 0], sends: 0, deliveries: 0, settles: 0, stopped_queued: false })
+        out.push(World {
+            turn: Turn {}, known: [0, 0], sends: 0, has: false, node: NodeTurn {}, landed: false, deliveries: 0,
+            log: [0, 0, 0, 0], log_len: 0, read: 0, crashes: 0, settles: 0, stopped_queued: false,
+        })
     }
 
     fn actions(_m: TurnModel, _s: World, mut out: Vec<Act>) {
         out.push(.Expire)
         out.push(.Stop)
+        out.push(.NodeBegin)
+        out.push(.NodeLand)
+        out.push(.NodeWritten)
+        out.push(.NodeFinish { outcome: .Completed })
+        out.push(.NodeFinish { outcome: .Interrupted })
+        out.push(.NodeCrash)
         for r in 0u8..2 {
             out.push(.Claim { runner: r })
-            out.push(.Deliver { runner: r })
-            out.push(.Report { runner: r, event: .Send })
-            out.push(.Report { runner: r, event: .Acknowledge })
-            out.push(.Report { runner: r, event: .Settle { outcome: .Completed } })
-            out.push(.Report { runner: r, event: .Settle { outcome: .Interrupted } })
+            out.push(.Send { runner: r })
+            out.push(.Give { runner: r })
+            out.push(.Ask { runner: r })
+            out.push(.Interrupt { runner: r })
+            out.push(.Read { runner: r })
         }
     }
 
@@ -55,9 +138,7 @@ impl verify.Model<World, Act> for TurnModel {
         match a {
             .Claim { runner } => {
                 if s.turn.epoch >= m.max_epoch { return .None }
-                let from = s.turn
-                if m.resend_unknown && from.phase == Phase.Sending { from.phase = .Queued }
-                let .Some(turn) = from.claim() else { return .None }
+                let .Some(turn) = s.turn.claim() else { return .None }
                 n.turn = turn
                 n.known[runner.to_u64()] = turn.epoch
             },
@@ -73,20 +154,83 @@ impl verify.Model<World, Act> for TurnModel {
                 let .Some(turn) = s.turn.request_stop() else { return .None }
                 n.turn = turn
             },
-            // The prompt reaches the agent once per `Send`, at any moment before the acknowledgement.
-            .Deliver { runner } => {
-                let mine = s.turn.held && s.known[runner.to_u64()] == s.turn.epoch
-                if !mine || s.turn.phase != Phase.Sending || s.deliveries >= s.sends { return .None }
+            .Send { runner } => {
+                let .Some(turn) = s.turn.apply(s.known[runner.to_u64()], .Send) else { return .None }
+                n.turn = turn
+                n.sends += 1
+            },
+            .Give { runner } => {
+                if !holds(s, runner) || s.turn.phase != Phase.Sending || s.turn.stop { return .None }
+                if !s.has {
+                    n.has = true
+                    n.node = NodeTurn.run(.None)
+                    if !append(mut n, TAKEN) { return .None }
+                }
+            },
+            .Ask { runner } => {
+                if !holds(s, runner) || s.has { return .None }
+                let .Some(turn) = s.turn.apply(s.turn.epoch, .Unknown) else { return .None }
+                n.turn = turn
+            },
+            .Interrupt { runner } => {
+                if !holds(s, runner) || !s.turn.stop { return .None }
+                let have: Option<NodeTurn> = if s.has { .Some(s.node) } else { .None }
+                if !node_to(mut n, NodeTurn.interrupt(have)) { return .None }
+            },
+            .Read { runner } => {
+                if !holds(s, runner) || s.read >= s.log_len { return .None }
+                let code = s.log[s.read.to_u64()]
+                let event: Event = if code == TAKEN {
+                    .Acknowledge
+                } else if code == 2 {
+                    .Settle { outcome: .Completed }
+                } else if code == 3 {
+                    .Settle { outcome: .Interrupted }
+                } else {
+                    .Settle { outcome: .Failed }
+                }
+                // An entry the turn cannot take, such as an acknowledgement after it settled, is read
+                // and does nothing.
+                if s.turn.apply(s.turn.epoch, event) is .Some(turn) { n.turn = turn }
+                n.read += 1
+            },
+            .NodeBegin => {
+                if !s.has { return .None }
+                let .Some(next) = s.node.begin() else { return .None }
+                n.node = next
+                n.landed = false
+            },
+            .NodeLand => {
+                if !s.has || s.node.held != Held.Delivering || s.landed { return .None }
+                n.landed = true
                 n.deliveries += 1
             },
-            .Report { runner, event } => {
-                if event == Event.Acknowledge && s.deliveries == 0 { return .None }
-                let .Some(turn) = s.turn.apply(s.known[runner.to_u64()], event) else { return .None }
-                n.turn = turn
-                if event == Event.Send { n.sends += 1 }
+            .NodeWritten => {
+                if !s.has || !s.landed { return .None }
+                let .Some(next) = s.node.written() else { return .None }
+                n.node = next
+            },
+            .NodeFinish { outcome } => {
+                if !s.has { return .None }
+                // The agent ends an interrupted turn as interrupted, and only once it was asked to.
+                if outcome == Outcome.Interrupted && !s.node.stop { return .None }
+                let .Some(next) = s.node.finish(outcome) else { return .None }
+                if !node_to(mut n, next) { return .None }
+            },
+            .NodeCrash => {
+                if s.crashes >= 2 || !s.has { return .None }
+                n.crashes += 1
+                if m.forget && !s.node.ended() {
+                    n.has = false
+                    n.node = NodeTurn {}
+                } else if m.redeliver_uncertain && s.node.held == Held.Delivering {
+                    n.node.held = .Taken
+                } else {
+                    if !node_to(mut n, s.node.restart()) { return .None }
+                }
             },
         }
-        if n.turn.phase is .Settled { .. } && n.turn != s.turn { n.settles += 1 }
+        if n.turn.phase is .Settled { .. } && !(s.turn.phase is .Settled { .. }) { n.settles += 1 }
         .Some(n)
     }
 
@@ -99,15 +243,18 @@ impl verify.Model<World, Act> for TurnModel {
         if s.stopped_queued && s.sends > 0 {
             broken.push(verify.FailureId.invariant("state", .Custom("stopped prompt sent")))
         }
+        if s.turn.phase == (Phase.Settled { outcome: .Completed }) && s.deliveries != 1 {
+            broken.push(verify.FailureId.invariant("state", .Custom("completed without the agent having it")))
+        }
     }
 }
 
-test "no crash or stale runner settles a turn twice or repeats a prompt" {
+test "no crash, stale runner or lost reply settles a turn twice or repeats a prompt" {
     let _ = verify.spec<TurnModel, World, Act>(TurnModel { max_epoch: 3 }).explore(.{ name: "turn" })
 }
 
-test "the model catches a runner that sends again after an unknown delivery" {
-    let bad = verify.spec<TurnModel, World, Act>(TurnModel { max_epoch: 3, resend_unknown: true })
+test "the model catches a node that writes again after a write it cannot be sure of" {
+    let bad = verify.spec<TurnModel, World, Act>(TurnModel { max_epoch: 3, redeliver_uncertain: true })
     bad.try_explore(.{ name: "turn" }).verdict.assert_violated()
 }
 
@@ -116,7 +263,12 @@ test "the model catches a stop that a queued turn loses" {
     bad.try_explore(.{ name: "turn" }).verdict.assert_violated()
 }
 
-test "a stopped queued turn settles at once and a stopped running one waits for the agent" {
+test "the model catches a node that forgets a turn it was given" {
+    let bad = verify.spec<TurnModel, World, Act>(TurnModel { max_epoch: 3, forget: true })
+    bad.try_explore(.{ name: "turn" }).verdict.assert_violated()
+}
+
+test "a stopped queued turn settles at once and a stopped running one waits for the node" {
     let queued = Turn {}.request_stop().unwrap_or(Turn {})
     assert queued.phase == Phase.Settled { outcome: .Interrupted }
     assert queued.request_stop() is .None
@@ -129,10 +281,43 @@ test "a stopped queued turn settles at once and a stopped running one waits for 
     assert done.phase == Phase.Settled { outcome: .Interrupted } && !done.held
 }
 
+test "a turn caught while it was sent keeps its phase, and the node's answer decides" {
+    let held = Turn {}.claim().unwrap_or(Turn {})
+    let sent = held.apply(held.epoch, .Send).unwrap_or(held)
+    let again = (sent.expire() ?? sent).claim().unwrap_or(sent)
+    assert again.phase == Phase.Sending && again.held && again.epoch == 2
+    // The node never had it: still sending, to be given again.
+    assert again.apply(again.epoch, .Unknown) == .Some(again)
+    // The node recorded it and then lost it: settled, never sent again.
+    let running = again.apply(again.epoch, .Acknowledge).unwrap_or(again)
+    let lost = running.apply(running.epoch, .Unknown).unwrap_or(running)
+    assert lost.phase == Phase.Settled { outcome: .Interrupted } && !lost.held
+    assert Turn {}.apply(0, .Unknown) is .None
+}
+
 test "a runner that lost the lease cannot write" {
     let first = Turn {}.claim().unwrap_or(Turn {})
     let second = (first.expire() ?? Turn {}).claim().unwrap_or(Turn {})
     assert second.epoch == 2
     assert second.apply(first.epoch, .Send) is .None
     assert second.apply(second.epoch, .Send) is .Some(_)
+}
+
+test "a node gives a turn to the agent at most once and ends what it cannot be sure of" {
+    let t = NodeTurn.run(.None)
+    assert t.held == Held.Taken
+    let d = t.begin() ?? t
+    assert NodeTurn.run(.Some(d)) == d
+    assert d.begin() is .None
+    assert d.restart().held == Held.Ended { outcome: .Interrupted }
+    let w = d.written() ?? d
+    assert w.restart() == w
+    assert w.lose().held == Held.Ended { outcome: .Interrupted }
+    assert (w.finish(.Completed) ?? w).held == Held.Ended { outcome: .Completed }
+    assert t.restart() == t && t.lose() == t
+    assert NodeTurn.interrupt(.None).held == Held.Ended { outcome: .Interrupted }
+    assert NodeTurn.interrupt(.Some(t)).held == Held.Ended { outcome: .Interrupted }
+    assert NodeTurn.interrupt(.Some(w)).stop
+    assert (t.refuse() ?? t).held == Held.Ended { outcome: .Failed }
+    assert w.refuse() is .None
 }

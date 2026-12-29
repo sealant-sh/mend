@@ -1,0 +1,439 @@
+namespace node
+
+/// Codex's own settings in the workspace. The workspace is the sandbox, so Codex adds none of its
+/// own and asks for no approvals; any it asks for anyway are declined.
+const CONFIG: str = """
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+"""
+
+/// The app-server command: `codex app-server`, or the words of `$MEND_NODE_CODEX`, which tests
+/// set to a scripted stand-in.
+pub fn app_server() -> Vec<str> needs { std.sys.Env } {
+    let words: Vec<str> = []
+    for w in (std.sys.Env.var("MEND_NODE_CODEX") ?? "").split(" ") {
+        if !w.is_empty() { words.push(w.clone()) }
+    }
+    if words.is_empty() { ["codex", "app-server"] } else { words }
+}
+
+/// One `codex app-server` process as this node drives it.
+priv struct Run {
+    adapter: agent.codex.State
+    follow: guesthost.Follow
+    out: Log
+    /// Writes asked for so far by the adapter, replayed or live.
+    asked: u64
+    /// The process answered its thread request.
+    ready: bool
+    /// Inputs are given as they come, not replayed.
+    live: bool
+    /// The start of a turn, waiting for Codex to say it began: its request and the turn.
+    starting: Option<(u64, str)>
+    /// The turn Codex is running: ours and its own id.
+    active: Option<(str, str)>
+    /// Turns Codex was asked to stop by this process.
+    stopped: Vec<str>
+    messages: Vec<str>
+    streamed: Vec<str>
+}
+
+/// Our turn that Codex's turn `theirs` belongs to. Codex may report items before the reply to
+/// the turn's start, and only one turn runs at a time.
+priv fn turn_for(r: Run, theirs: str) -> Option<str> {
+    if r.active is .Some((ours, t)) && t == theirs { return .Some(ours.clone()) }
+    if r.active is .None && r.starting is .Some((_, ours)) { return .Some(ours.clone()) }
+    .None
+}
+
+/// Why the process can be used no more.
+@derive(Eq, Show)
+priv struct Lost { why: str }
+
+priv fn home_of(user: str) -> str { if user == "root" { "/root" } else { "/home/$user" } }
+
+priv fn now_s() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000_000 }
+
+/// A copy of the node's Codex login that cannot refresh, or why there is none.
+priv fn fresh_login(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock } fails { BadLogin } {
+    let bytes = std.sys.Fs.read(path) catch { _ => fail BadLogin { why: "the node cannot read its Codex login file" } }
+    login_copy(bytes.view_of(), now_s())?
+}
+
+/// Writes the login copy into the workspace when it differs from the one there.
+priv fn put_login(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, copy: [u8]) needs { std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
+    let digest = std.crypto.sha256(copy)
+    let bytes: Vec<u8> = []
+    for b in digest { bytes.push(b) }
+    let hash = std.enc.hex_str(bytes.view_of())
+    if hash == s.st.login_hash { return }
+    c.write_file("${home_of(s.cfg.user)}/.codex/auth.json", copy, 384, .Name { name: s.cfg.user.clone() }) catch { e => fail Lost { why: "writing the Codex login: ${show_error(e)}" } }
+    s.st.login_hash = hash
+    save(s)?
+}
+
+/// Sends one write the adapter asked for, unless this process already took it. `delivered`
+/// names a turn that the write gives to Codex: it is marked delivered in the same save that says
+/// the write was taken.
+priv fn write(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, bytes: [u8], delivered: str) needs { std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
+    if bytes.is_empty() { return }
+    let k = r.asked
+    r.asked += 1
+    if k < s.st.writes { return }
+    s.st.writing = true
+    save(s)?
+    c.write_input(s.st.run, bytes) catch { e => fail Lost { why: "writing to Codex: ${show_error(e)}" } }
+    s.st.writes = k + 1
+    s.st.writing = false
+    if !delivered.is_empty() && find(s.st, delivered) is .Some(i) {
+        let t = s.st.turns[i].state()
+        let r2 = s.st.turns[i].clone()
+        r2.set(t.written() ?? t)
+        s.st.turns[i] = r2
+    }
+    save(s)?
+}
+
+/// Logs a piece of the reply to turn `turn`, unless an earlier run of this node logged it.
+priv fn emit_text(mut s: Slot, up: std.sync.Channel<Up>, turn: str, text: str, src: Src) needs { std.sys.Fs } fails { Broke } {
+    if !src.after(s.log.last_src) || text.is_empty() { return }
+    // A piece is split only if it is too long for one entry, and then at character boundaries.
+    let at: u64 = 0
+    let sub: u32 = 0
+    while at < text.len() {
+        let end = if text.len() - at <= nodeproto.MAX_TEXT { text.len() } else { text.floor_char_boundary(at + nodeproto.MAX_TEXT) }
+        let piece: str = text[at..end].clone()
+        log_entry(mut s, up, turn, .Text { text: piece }, Src { run: src.run, seq: src.seq, idx: src.idx * 1024 + sub })?
+        sub += 1
+        at = end
+    }
+}
+
+/// Codex ended turn `turn`: its change goes into the log, then its end.
+priv fn finish(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, base: str, turn: str, outcome: session.Outcome, reason: str) needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    let .Some(i) = find(s.st, turn) else { return }
+    let t = s.st.turns[i].state()
+    if t.ended() { return }
+    let change = try diff(mut c, s.cfg.user, base)
+    match move change {
+        .Ok(bytes) => {
+            let size = bytes.len()
+            if size > nodeproto.MAX_CHANGE {
+                log_entry(mut s, up, turn, .Change { part: 0, data: [], last: true, size }, NO_SRC)?
+            } else {
+                let at: u64 = 0
+                let part: u32 = 0
+                loop {
+                    let end = std.num.min(at + nodeproto.MAX_CHANGE_PART, size)
+                    let piece = std.bytes.Bytes.with_capacity(end - at)
+                    piece.push_bytes(bytes.view_range(at, end))
+                    log_entry(mut s, up, turn, .Change { part, data: piece.into_vec(), last: end >= size, size }, NO_SRC)?
+                    part += 1
+                    at = end
+                    if at >= size { break }
+                }
+            }
+        },
+        .Err(b) => say("session ${s.st.session}: no change after turn $turn: ${b.why}"),
+    }
+    let ended = t.finish(outcome) ?? session.NodeTurn { held: .Ended { outcome } }
+    turn_to(mut s, up, i, ended, reason)?
+}
+
+/// Feeds one record of Codex's output to the adapter and acts on what it says.
+priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, base: str, data: [u8], seq: u64) needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke, Lost } {
+    let out = r.adapter.feed(data)
+    write(mut s, mut r, mut c, out.bytes.view_of(), "")?
+    let idx: u32 = 0
+    for e in out.events {
+        match e {
+            .SessionReady { thread_id } => {
+                r.ready = true
+                if s.st.thread != thread_id {
+                    s.st.thread = thread_id.clone()
+                    save(s)?
+                }
+            },
+            .TurnStarted { request_id, turn_id } => {
+                let starting: Option<(u64, str)> = r.starting.clone()
+                if starting is .Some((req, ours)) && req == request_id {
+                    r.active = .Some((ours.clone(), turn_id.clone()))
+                    r.starting = .None
+                    if find(s.st, ours) is .Some(i) && s.st.turns[i].codex != turn_id {
+                        s.st.turns[i].codex = turn_id.clone()
+                        save(s)?
+                    }
+                }
+            },
+            .ItemStarted { item, .. } => if item.kind == agent.ItemKind.Message { r.messages.push(item.id.clone()) },
+            .ItemTextDelta { turn_id, item_id, text } => {
+                if r.messages.contains(item_id) {
+                    if !r.streamed.contains(item_id) { r.streamed.push(item_id.clone()) }
+                    if turn_for(r, turn_id) is .Some(ours) { emit_text(mut s, up, ours, text, Src { run: s.st.run_no, seq, idx })? }
+                    idx += 1
+                }
+            },
+            .ItemFinished { turn_id, item } => {
+                if item.kind == agent.ItemKind.Message && !r.streamed.contains(item.id) {
+                    if turn_for(r, turn_id) is .Some(ours) { emit_text(mut s, up, ours, item.text, Src { run: s.st.run_no, seq, idx })? }
+                    idx += 1
+                }
+            },
+            .ApprovalRequested { id, .. } => {
+                let answer = r.adapter.answer_approval(id, .Decline) catch { _ => fail Lost { why: "the adapter refused to answer an approval" } }
+                write(mut s, mut r, mut c, answer.view_of(), "")?
+            },
+            .TurnEnded { turn_id, outcome, .. } => {
+                if r.active is .Some((ours, theirs)) && theirs == turn_id {
+                    let (o, reason) = match outcome {
+                        .Completed => (session.Outcome.Completed, ""),
+                        .Interrupted => (session.Outcome.Interrupted, "Codex stopped the turn"),
+                        .Failed { reason } => (session.Outcome.Failed, "Codex: $reason"),
+                    }
+                    finish(mut s, mut c, up, base, ours, o, reason)?
+                    r.active = .None
+                }
+            },
+            .ProtocolError { request_id, reason } => {
+                if request_id is .Some(id) {
+                    let starting: Option<(u64, str)> = r.starting.clone()
+                    if starting is .Some((req, ours)) && req == id {
+                        // Codex refused the turn's start: it has the prompt and will not run it.
+                        r.starting = .None
+                        if find(s.st, ours) is .Some(i) {
+                            let t = s.st.turns[i].state()
+                            turn_to(mut s, up, i, t.finish(.Failed) ?? session.NodeTurn { held: .Ended { outcome: .Failed } }, "Codex refused the turn: $reason")?
+                        }
+                    } else {
+                        fail Lost { why: "Codex: $reason" }
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// Gives the process an input: the start of turn `turn`, or a stop of it.
+priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, input: InputRec) needs { std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
+    // Replayed, an input's writes were all taken before: one that would go out now is a turn
+    // reaching Codex a second time.
+    if !r.live && r.asked >= s.st.writes { fail Lost { why: "the replay of Codex's conversation does not match what was sent" } }
+    if input.stop {
+        let .Some((ours, theirs)) = r.active else { return }
+        if ours != input.turn { return }
+        // Refused when Codex's turn already ended: nothing to stop.
+        let asked = try r.adapter.interrupt(theirs)
+        let .Ok(req) = asked else { return }
+        r.stopped.push(ours.clone())
+        write(mut s, mut r, mut c, req.bytes.view_of(), "")?
+        return
+    }
+    let prompt = std.sys.Fs.read_text(prompt_path(s.dir, input.turn)) catch { _ => fail Lost { why: "the prompt of turn ${input.turn} is not on this node" } }
+    let req = r.adapter.start_turn(prompt) catch { _ => fail Lost { why: "the adapter refused to start a turn" } }
+    r.starting = .Some((req.id, input.turn.clone()))
+    write(mut s, mut r, mut c, req.bytes.view_of(), input.turn)?
+}
+
+/// Starts a new `codex app-server` for the session, resuming its thread when it has one.
+priv fn start_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke, Lost } {
+    s.st.run_no += 1
+    s.st.run = "codex-${s.st.run_no}-${random_hex(4)?}"
+    s.st.started = false
+    s.st.opened_with = s.st.thread.clone()
+    s.st.writes = 0
+    s.st.writing = false
+    s.st.inputs = []
+    s.st.doomed = false
+    s.st.login_hash = ""
+    save(s)?
+    let user: guestproto.User = .Name { name: s.cfg.user.clone() }
+    c.write_file("${home_of(s.cfg.user)}/.codex/config.toml", std.bytes.of_str(CONFIG).view_of(), 384, user) catch { e => fail Lost { why: "writing Codex's settings: ${show_error(e)}" } }
+    // Codex reads its login when it starts. A login that cannot be used is reported when a turn
+    // would start.
+    if (try fresh_login(s.cfg.login)) is .Ok(copy) { put_login(mut s, mut c, copy.view_of())? }
+    let start = guestproto.Start { name: s.st.run.clone(), argv: s.cfg.codex.clone(), env: agent_env(s.cfg.user, []), cwd: REPO, user, io: .Pipes }
+    c.start(start) catch { e => fail Lost { why: "starting Codex: ${show_error(e)}" } }
+    s.st.started = true
+    save(s)?
+}
+
+/// Attaches to the process and feeds the adapter everything it already said, with the inputs at
+/// the points they were given.
+priv fn resume(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, base: str) -> Run needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke, Lost } {
+    let ws = workspace_dir(s.cfg.ctx.root, s.st.workspace)
+    std.sys.Fs.make_dir_all(std.path.join(ws, "runs")) catch { e => fail io("make", e) }
+    let out = Log.open(log_path(ws, s.st.run)) catch { e => fail io("open", e) }
+    let key = std.crypto.SipKey.random() catch { _ => fail broke("no randomness") }
+    let r = Run {
+        adapter: agent.codex.State.new(key), follow: guesthost.Follow.new(s.st.run, out.next), out, asked: 0, ready: false,
+        live: false, starting: .None, active: .None, stopped: [], messages: [], streamed: [],
+    }
+    let attached = try c.attach(s.st.run, r.out.next)
+    match attached {
+        .Ok(_) => {},
+        .Err(.Refused { error: .UnknownProcess }) => fail Lost { why: "Codex is gone from the workspace" },
+        .Err(e) => fail Lost { why: "attaching to Codex: ${show_error(e)}" },
+    }
+    let open = if s.st.opened_with.is_empty() { try r.adapter.start_thread(REPO) } else { try r.adapter.resume_thread(s.st.opened_with, REPO) }
+    let .Ok(req) = open else { fail Lost { why: "the adapter refused to open a thread" } }
+    write(mut s, mut r, mut c, req.bytes.view_of(), "")?
+    let inputs = s.st.inputs.clone()
+    let next_input: u64 = 0
+    let earlier = r.out.records() catch { e => fail io("read", e) }
+    for rec in earlier {
+        while next_input < inputs.len() && inputs[next_input].at <= rec.seq {
+            give(mut s, mut r, mut c, inputs[next_input])?
+            next_input += 1
+        }
+        if rec.kind == KIND_GAP { fail Lost { why: "some of Codex's output was lost before the node read it" } }
+        if rec.kind == KIND_EXIT { fail Lost { why: "Codex stopped (${std.text.show(exit_of(rec.data.view_of()))})" } }
+        if rec.kind == KIND_STDOUT { on_stdout(mut s, mut r, mut c, up, base, rec.data.view_of(), rec.seq)? }
+    }
+    while next_input < inputs.len() {
+        give(mut s, mut r, mut c, inputs[next_input])?
+        next_input += 1
+    }
+    r.live = true
+    r
+}
+
+/// What the session should do next with a ready process: start the next turn, or stop one.
+priv fn advance(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>) needs { std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
+    if r.active is .Some((ours, _)) {
+        if find(s.st, ours) is .Some(i) && s.st.turns[i].stop && !r.stopped.contains(ours) {
+            let input = InputRec { at: r.follow.next, turn: ours.clone(), stop: true }
+            s.st.inputs.push(input.clone())
+            give(mut s, mut r, mut c, input)?
+        }
+        return
+    }
+    if r.starting.is_some() || !r.ready { return }
+    for i in 0..s.st.turns.len() {
+        let t = s.st.turns[i].state()
+        if t.held != session.Held.Taken { continue }
+        let turn = s.st.turns[i].turn.clone()
+        let login = try fresh_login(s.cfg.login)
+        let copy = match move login {
+            .Ok(x) => x,
+            .Err(bad) => {
+                turn_to(mut s, up, i, t.refuse() ?? t, bad.why)?
+                return
+            },
+        }
+        put_login(mut s, mut c, copy.view_of())?
+        let .Some(next) = t.begin() else { return }
+        let r2 = s.st.turns[i].clone()
+        r2.set(next)
+        s.st.turns[i] = r2
+        let input = InputRec { at: r.follow.next, turn, stop: false }
+        s.st.inputs.push(input.clone())
+        give(mut s, mut r, mut c, input)?
+        return
+    }
+}
+
+/// The process is lost: the turn Codex had ends as interrupted, and the process is stopped so a
+/// new one, resuming the thread, can take the next turn.
+priv fn lose_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, why: str, ready: bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    say("session ${s.st.session}: $why")
+    for i in 0..s.st.turns.len() {
+        let t = s.st.turns[i].state()
+        if t.held == session.Held.Delivering {
+            turn_to(mut s, up, i, t.restart(), if s.st.writing { UNCERTAIN } else { "Codex went away: $why" })?
+        } else if t.held == session.Held.Delivered {
+            turn_to(mut s, up, i, t.lose(), "Codex went away: $why")?
+        }
+    }
+    // A process that never became ready takes the turn waiting for it along: another try would
+    // fail the same way.
+    if !ready {
+        for i in 0..s.st.turns.len() {
+            let t = s.st.turns[i].state()
+            if t.held == session.Held.Taken {
+                turn_to(mut s, up, i, t.refuse() ?? t, "Codex did not start: $why")?
+                break
+            }
+        }
+    }
+    if !s.st.run.is_empty() && s.st.started {
+        let _ = try c.done(.Stop { name: s.st.run.clone(), grace_ms: 2_000 })
+    }
+    s.st.run = ""
+    s.st.started = false
+    s.st.writing = false
+    s.st.doomed = false
+    save(s)?
+}
+
+/// Drives the session's Codex until it has been idle for `IDLE_HANG_UP_MS`. Returns false when
+/// the link closed.
+priv fn drive(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    if s.st.doomed { lose_run(mut s, mut c, up, "its process was left in a state that cannot be known", true)? }
+    loop {
+        if !has_work(s) { return true }
+        if s.st.run.is_empty() {
+            let lost = try {
+                start_run(mut s, mut c)?
+                ""
+            } catch {
+                Lost { why } => why,
+                _ => ?,
+            }
+            if !lost.is_empty() {
+                lose_run(mut s, mut c, up, lost, false)?
+                continue
+            }
+        }
+        let opened: Option<Run> = .None
+        let why = try {
+            opened = .Some(resume(mut s, mut c, up, base)?)
+            ""
+        } catch {
+            Lost { why } => why,
+            _ => ?,
+        }
+        let .Some(r) = opened else {
+            lose_run(mut s, mut c, up, why, true)?
+            continue
+        }
+        let done: Option<bool> = .None
+        let lost = try {
+            done = .Some(pump_run(mut s, mut r, mut c, base, inbox, up)?)
+            ""
+        } catch {
+            Lost { why } => why,
+            _ => ?,
+        }
+        if done is .Some(b) { return b }
+        lose_run(mut s, mut c, up, lost, r.ready)?
+    }
+}
+
+/// Reads Codex's output and gives it inputs until the session is idle long enough.
+priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke, Lost } {
+    let idle_since = now_ms()
+    loop {
+        if !take_msgs(mut s, inbox, up)? { return false }
+        if has_work(s) {
+            idle_since = now_ms()
+        } else if now_ms() > idle_since + IDLE_HANG_UP_MS {
+            return true
+        }
+        advance(mut s, mut r, mut c, up)?
+        match pump(mut c, mut r.follow, mut r.out, PUMP_MS)? {
+            .Idle => {},
+            .Lost { why } => {
+                say("session ${s.st.session}: $why; connecting again")
+                let _ = reattach(s.st.workspace, mut c, r.follow) catch { b => fail Lost { why: b.why } }
+            },
+            .Step { step } => match step {
+                .Output { stream, data, seq } => if stream == guestproto.Stream.Stdout { on_stdout(mut s, mut r, mut c, up, base, data.view_of(), seq)? },
+                .Gap { .. } => fail Lost { why: "some of Codex's output was lost before the node read it" },
+                .Exited { exit } => fail Lost { why: "Codex stopped (${std.text.show(exit)})" },
+                .Broken { why } => fail Lost { why },
+                .Repeat | .Other => {},
+            },
+        }
+    }
+}

@@ -13,3 +13,9 @@ pub fn key_hash(key: str) -> Vec<u8> {
     for b in digest { out.push(b) }
     out
 }
+
+/// A new node token: `mendnode_` and the hex of 32 random bytes. Shown once; only its hash is kept.
+pub fn new_node_token() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes = std.sys.Random.bytes(32)?
+    "${nodeproto.TOKEN_PREFIX}${std.enc.hex_str(bytes.view_of())}"
+}

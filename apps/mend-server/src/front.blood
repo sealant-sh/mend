@@ -10,11 +10,50 @@ priv fn json_reply<T: std.Json>(status: u16, value: T) -> http.Outcome { .Reply(
 
 priv fn not_found() -> http.Outcome { error_reply(404, "not_found", "no such resource") }
 
+/// The router's id for the node channel. API routes use small numbers from `api.Route.id`.
+pub const NODE_ROUTE_ID: u32 = 100
+
+/// The token in an `Authorization: Bearer <token>` header value when it has a node token's shape.
+pub fn node_bearer(header: str) -> Option<str> {
+    let h = header.trim()
+    if h.len() < 7 || !h.is_char_boundary(7) { return .None }
+    let scheme: view str = h[0..7]
+    if !scheme.eq_ignore_ascii_case("Bearer ") { return .None }
+    let rest: view str = h[7..]
+    let token = rest.trim()
+    if nodeproto.is_token(token) { .Some(token) } else { .None }
+}
+
+/// The answer to a node asking for its channel: a switch to the node protocol for a live node
+/// token, and 401 for anything else, a person's access key included. Only a hash lookup in memory
+/// happens here, on the reactor; the engine keeps the hashes current.
+priv fn node_upgrade(req: http.Request) -> http.Outcome needs { Hub } {
+    let wanted = req.header("Upgrade") ?? ""
+    if !wanted.trim().eq_ignore_ascii_case(nodeproto.PROTOCOL) {
+        return error_reply(426, "upgrade_required", "send Upgrade: ${nodeproto.PROTOCOL}")
+    }
+    let .Some(token) = node_bearer(req.header("Authorization") ?? "") else {
+        return error_reply(401, "unauthorized", "send Authorization: Bearer <node token>")
+    }
+    if !Hub.node_token_ok(key_hash(token)) {
+        return error_reply(401, "unauthorized", "send Authorization: Bearer <node token>")
+    }
+    let made = try {
+        let h = http.ResponseHead.new(101).with_header("Connection", "Upgrade")?
+        h.with_header("Upgrade", nodeproto.PROTOCOL)?
+    }
+    match move made {
+        .Ok(head) => .Upgrade { head, flight: http.FlightId.new(1) },
+        .Err(_) => error_reply(500, "internal", "the server could not answer"),
+    }
+}
+
 /// The reactor's side of the API. Health answers here, on the reactor, and touches nothing else.
 /// Every other route runs on a worker, so a slow query never holds up the reactor. Event streams
 /// are pulled from `Hub`, which the feeder fills from the session record.
-pub layer mend.server.Front: http.Exchange needs { Hub, std.sys.Clock } {
+pub layer mend.server.Front: http.Exchange needs { Hub, std.sys.Clock, std.sys.Net } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Get, nodeproto.PATH, NODE_ROUTE_ID, .Discard)?
         for r in api.Route.all() {
             let plan: http.BodyPlan = if r == api.Route.Health {
                 .Discard
@@ -28,6 +67,7 @@ pub layer mend.server.Front: http.Exchange needs { Hub, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
         if meta.route_id == api.Route.Health.id() { return json_reply(200, api.Health { ok: true }) }
+        if meta.route_id == NODE_ROUTE_ID { return node_upgrade(req) }
         // Worker routes only land here when no worker lane is wired.
         error_reply(503, "unavailable", "the server is starting or stopping")
     }
@@ -38,6 +78,16 @@ pub layer mend.server.Front: http.Exchange needs { Hub, std.sys.Clock } {
             .Empty => .Wait,
             .Gone => .Done,
         }
+    }
+
+    /// The node channel, after its `101` went out: handed to the engine, which reads and writes it
+    /// from then on. A node that sent bytes before the switch is not following the protocol.
+    fn on_upgrade(_meta: http.RequestMeta, _flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
+        if detached.buffered_view().len() > 0 { return .Some(detached) }
+        let (fd, _rest) = detached.into_fd()
+        let raw = std.os.into_raw(move fd)
+        if !Hub.offer_node(raw) { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
+        .None
     }
 
     fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
@@ -111,7 +161,7 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
     }
     // A session route's id: anything that is not a UUID cannot name a session.
     let id = req.param(0) ?? ""
-    let needs_id = route == api.Route.GetSession || route == api.Route.SendPrompt || route == api.Route.Interrupt || route == api.Route.Events
+    let needs_id = route == api.Route.GetSession || route == api.Route.SendPrompt || route == api.Route.Interrupt || route == api.Route.Events || route == api.Route.Diff
     if needs_id && !api.is_uuid(id) { return not_found() }
     match route {
         .Health => json_reply(200, api.Health { ok: true }),
@@ -143,6 +193,10 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             let problem = draft.problem()
             if !problem.is_empty() { return error_reply(400, "invalid", problem) }
             if !api.is_uuid(draft.project_id) { return not_found() }
+            let .Some(repos) = store.project_repository_count(person, draft.project_id)? else { return not_found() }
+            if repos != 1 {
+                return error_reply(400, "invalid", "a session needs a project with exactly one repository for now, and this project has $repos")
+            }
             let .Some(made) = store.create_session(person, draft.project_id, draft.title)? else { return not_found() }
             json_reply(201, session_of(move made))
         },
@@ -174,6 +228,15 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
                 .Stopping { turn_id } => api.InterruptResult { result: "stopping", turn_id: .Some(turn_id) },
             }
             json_reply(200, body)
+        },
+        .Diff => {
+            let .Some(c) = store.session_change(person, id)? else { return not_found() }
+            if c.change_turn is .None { return error_reply(404, "no_change", "no turn of this session has reported its change yet") }
+            if c.change_size > nodeproto.MAX_CHANGE.to_i64() {
+                return error_reply(413, "too_large", "the change is ${c.change_size} bytes, more than the ${nodeproto.MAX_CHANGE} the server keeps")
+            }
+            if !c.change_complete { return error_reply(503, "unavailable", "the change is still arriving; try again") }
+            .Reply(http.Response.bytes(200, c.change ?? []).with_content_type("text/x-diff"))
         },
         .Events => {
             let after: i64 = match req.header("Last-Event-ID") {

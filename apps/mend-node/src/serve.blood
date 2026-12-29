@@ -1,0 +1,475 @@
+namespace node
+
+// `mend-node serve`: the node opens one channel to the server, an HTTP upgrade on
+// `nodeproto.PATH` carrying `wire` frames, and keeps it open, reconnecting with backoff. The server
+// never dials the node. Every session runs in a slot of its own, so the channel's thread never
+// waits on a workspace. What a slot logs reaches the channel through a queue, and the channel
+// sends each session's entries from just after what the server last acknowledged.
+
+/// The most sessions one node runs at once. A session keeps its slot while the node runs.
+pub const MAX_SLOTS: u64 = 32
+/// The longest pause between tries to reach the server.
+pub const MAX_BACKOFF_MS: u64 = 5_000
+/// How long the server has to answer the upgrade.
+pub const HANDSHAKE_MS: u64 = 10_000
+/// The most bytes of entries in flight to the server for one session before its acknowledgement.
+pub const IN_FLIGHT_BYTES: u64 = 8_388_608
+
+/// Where the server is: an IPv4 loopback address and a port.
+@derive(Copy, Eq, Show)
+pub struct Server {
+    pub addr: u32
+    pub port: u16
+}
+
+/// The server's URL as `http://HOST:PORT`, with HOST `localhost` or a 127.x.x.x address. The node
+/// speaks plain HTTP only to this machine: Blood's TLS is unaudited, so a remote server is reached
+/// through a tunnel that ends here.
+pub fn parse_server(url: str) -> Server fails { Broke } {
+    let refused = broke("--server must be http://127.0.0.1:PORT or http://localhost:PORT; reach a remote server through a tunnel or a proxy on this machine")
+    if !url.starts_with("http://") { fail refused }
+    let rest: str = url[7..].clone()
+    let hostport: str = if rest.ends_with("/") { rest[0..rest.len() - 1].clone() } else { rest }
+    let colon = hostport.find(":") ?? fail refused
+    let host: str = hostport[0..colon].clone()
+    let port_text: str = hostport[colon + 1..].clone()
+    let port = std.num.parse_u64(port_text) catch { _ => fail refused }
+    if port == 0 || port > 65_535 { fail refused }
+    if host == "localhost" { return Server { addr: 0x7f000001, port: port.to_u16() } }
+    let parts = host.split(".")
+    if parts.len() != 4 { fail refused }
+    let addr: u32 = 0
+    for p in parts {
+        if p.is_empty() || p.len() > 3 { fail refused }
+        let n = std.num.parse_u64(p) catch { _ => fail refused }
+        if n > 255 { fail refused }
+        addr = (addr << 8) | n.to_u32()
+    }
+    if (addr >> 24) != 127 { fail refused }
+    Server { addr, port: port.to_u16() }
+}
+
+/// What the channel knows of one session's log.
+priv struct Book {
+    /// The last position this node has.
+    last: u64
+    /// The last position the server acknowledged on this channel.
+    acked: u64
+    /// The last position sent on this channel.
+    sent: u64
+    /// The server said where it is, so entries can go.
+    synced: bool
+    /// Entries after `acked`, in order.
+    pending: Vec<nodeproto.Entry>
+    slot: Option<u64>
+}
+
+priv fn new_book() -> Book { Book { last: 0, acked: 0, sent: 0, synced: false, pending: [], slot: .None } }
+
+/// The channel to the server, when there is one.
+priv struct Chan {
+    raw: i32
+    dec: wire.Decoder
+    out: std.bytes.Bytes
+    sent: u64
+}
+
+priv fn with_fd_recv(raw: i32, mut into: std.bytes.Bytes, max: u64) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(raw)
+    let got = try std.sys.Net.recv_upto(fd, mut into, max)
+    let _ = std.os.into_raw(move fd)
+    got?
+}
+
+priv fn with_fd_send(raw: i32, tx: std.bytes.Bytes, from: u64) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(raw)
+    let n = try std.sys.Net.send_from(fd, tx, from)
+    let _ = std.os.into_raw(move fd)
+    n?
+}
+
+/// Opens the channel: a TCP connection, the upgrade, and the hello. Fails with why, saying
+/// nothing of the token.
+priv fn open_chan(srv: Server, token: str) -> Chan needs { std.sys.Net, std.sys.Clock } fails { Broke } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(srv.addr), srv.port), .Some(std.os.Timespec { sec: 3, nsec: 0 })) catch { e => fail broke("cannot reach the server: ${std.text.show(e.kind)}") }
+    let raw = std.os.into_raw(move fd)
+    let opened = try handshake(raw, srv, token)
+    match move opened {
+        .Ok(rest) => {
+            let c = Chan { raw, dec: wire.Decoder.new(nodeproto.MAX_FRAME), out: std.bytes.Bytes.new(), sent: 0 }
+            c.dec.push(rest.view_of())
+            c
+        },
+        .Err(b) => {
+            std.sys.Net.close_quiet(std.os.from_raw(raw))
+            fail b
+        },
+    }
+}
+
+/// Asks for the switch and reads the answer. Returns the bytes that came after it.
+priv fn handshake(raw: i32, srv: Server, token: str) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock } fails { Broke } {
+    let host = "127.0.0.1:${srv.port}"
+    let req = "GET ${nodeproto.PATH} HTTP/1.1\r\nHost: $host\r\nConnection: Upgrade\r\nUpgrade: ${nodeproto.PROTOCOL}\r\nAuthorization: Bearer $token\r\n\r\n"
+    let fd = std.os.from_raw(raw)
+    let set = try std.sys.Net.set_nonblocking(fd, true)
+    let sent = try std.sys.Net.send(fd, std.bytes.of_str(req).view_of())
+    let _ = std.os.into_raw(move fd)
+    if set.is_err() || sent.is_err() { fail broke("the server closed the connection") }
+    let got = std.bytes.Bytes.new()
+    let deadline = now_ms() + HANDSHAKE_MS
+    loop {
+        let text = std.bytes.to_str(got.view_of()) ?? ""
+        if (try text.find("\r\n\r\n")) is .Ok(end) {
+            if !text.starts_with("HTTP/1.1 101") {
+                let status: str = if text.len() >= 12 { text[9..12].clone() } else { "?" }
+                if status == "401" { fail broke("the server refused this node's token") }
+                fail broke("the server answered $status to the channel")
+            }
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(got.view_of()[end + 4..])
+            return rest
+        }
+        if got.len() > 16_384 { fail broke("the server's answer is too long") }
+        if now_ms() > deadline { fail broke("the server did not answer the channel in time") }
+        let n = try with_fd_recv(raw, mut got, 4_096)
+        match n {
+            .Ok(0) => fail broke("the server closed the connection"),
+            .Ok(_) => {},
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail broke("reading the server's answer: ${std.text.show(e.kind)}") }
+                sleep_ms(5)
+            },
+        }
+    }
+}
+
+priv fn sleep_ms(ms: u64) {
+    let flag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(ms * 1_000_000)
+}
+
+priv fn put(mut c: Chan, m: nodeproto.ToServer) {
+    let body = nodeproto.encode_to_server(m)
+    wire.put(mut c.out, body.view_of(), nodeproto.MAX_FRAME) ?? ()
+}
+
+/// Writes what the socket takes. Fails when the channel broke.
+priv fn flush_chan(mut c: Chan) needs { std.sys.Net } fails { Broke } {
+    while c.sent < c.out.len() {
+        let n = try with_fd_send(c.raw, c.out, c.sent)
+        match n {
+            .Ok(0) => break,
+            .Ok(k) => c.sent += k,
+            .Err(e) => {
+                if e.kind is .WouldBlock { break }
+                fail broke("writing to the server: ${std.text.show(e.kind)}")
+            },
+        }
+    }
+    if c.sent == c.out.len() {
+        c.out.clear()
+        c.sent = 0
+    } else if c.sent >= 1_048_576 {
+        let rest = c.out.len() - c.sent
+        c.out.copy_within(0, c.sent, rest)
+        c.out.truncate(rest)
+        c.sent = 0
+    }
+}
+
+/// Reads what the server sent. Returns whether anything came.
+priv fn read_chan(mut c: Chan) -> bool needs { std.sys.Net } fails { Broke } {
+    let buf = std.bytes.Bytes.new()
+    let any = false
+    for _ in 0u64..64 {
+        buf.clear()
+        let got = try with_fd_recv(c.raw, mut buf, 65_536)
+        match got {
+            .Ok(0) => fail broke("the server closed the channel"),
+            .Ok(_) => {
+                c.dec.push(buf.view_of())
+                any = true
+            },
+            .Err(e) => {
+                if e.kind is .WouldBlock { break }
+                fail broke("reading from the server: ${std.text.show(e.kind)}")
+            },
+        }
+    }
+    any
+}
+
+/// Every session this node has on disk, with how far its log goes, and those with work left.
+priv fn scan_sessions(root: str, mut books: Map<str, Book>) -> Vec<str> needs { std.sys.Fs } {
+    let busy: Vec<str> = []
+    let base = std.path.join(root, "sessions")
+    if !(std.sys.Fs.exists(base) ?? false) { return busy }
+    for e in std.sys.Fs.list(base) ?? [] {
+        if !nodeproto.is_uuid(e.name) { continue }
+        let dir = session_dir(root, e.name)
+        let (log, _) = SessionLog.open(std.path.join(dir, "log"), e.name) ?? continue
+        let b = new_book()
+        b.last = log.next - 1
+        books.insert(e.name.clone(), b)
+        let loaded: Option<SessionState> = load_state(dir) ?? .None
+        if loaded is .Some(st) {
+            let open = st.doomed
+            for t in st.turns { if t.held != "ended" { open = true } }
+            if open { busy.push(e.name.clone()) }
+        }
+    }
+    busy
+}
+
+/// The slot of `session`, giving it one if it has none. `None` when every slot is taken.
+priv fn slot_for(mut books: Map<str, Book>, mut free: Vec<u64>, inboxes: Vec<std.sync.Channel<SlotMsg>>, session: str) -> Option<u64> needs { std.sys.Stdio } {
+    if !books.contains(session) { books.insert(session.clone(), new_book()) }
+    let .Some(b) = books.remove(session) else { return .None }
+    let mine = b
+    if mine.slot is .None {
+        if free.is_empty() {
+            books.insert(session.clone(), mine)
+            say("every one of the $MAX_SLOTS session slots is taken; session $session waits")
+            return .None
+        }
+        let i = free.remove(0) ?? 0
+        let _ = inboxes[i].send(.Assign { session: session.clone() })
+        mine.slot = .Some(i)
+    }
+    let slot = mine.slot
+    books.insert(session.clone(), mine)
+    slot
+}
+
+/// Hands a message from the server to the session's slot.
+priv fn route(mut books: Map<str, Book>, mut free: Vec<u64>, inboxes: Vec<std.sync.Channel<SlotMsg>>, session: str, move m: SlotMsg) needs { std.sys.Stdio } {
+    let .Some(i) = slot_for(mut books, mut free, inboxes, session) else { return }
+    let _ = inboxes[i].send(move m)
+}
+
+/// Acts on one message from the server.
+priv fn on_server(mut c: Chan, mut books: Map<str, Book>, mut free: Vec<u64>, inboxes: Vec<std.sync.Channel<SlotMsg>>, root: str, move m: nodeproto.ToNode) needs { std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    if m.problem() is .Some(why) { fail broke("the server sent a message with a bad $why") }
+    // A session the hello did not name is new to the server too: its log goes from the start.
+    let sid = m.session()
+    if !sid.is_empty() && !books.contains(sid) {
+        let b = new_book()
+        b.synced = true
+        books.insert(sid.clone(), b)
+    }
+    match move m {
+        .Welcome { .. } => {},
+        .Run { session, turn, prompt, repo } => route(mut books, mut free, inboxes, session, .Run { turn, prompt, repo }),
+        .Interrupt { session, turn } => route(mut books, mut free, inboxes, session, .Interrupt { turn }),
+        .Ask { session, turn } => {
+            if books.contains(session) {
+                route(mut books, mut free, inboxes, session, .Ask { turn })
+            } else {
+                put(mut c, .Know { session, turn, known: false })
+            }
+        },
+        .Ack { session, upto } => {
+            if !books.contains(session) { books.insert(session.clone(), new_book()) }
+            let .Some(b) = books.remove(session) else { return }
+            let mine = b
+            if upto > mine.acked || !mine.synced { mine.acked = upto }
+            if !mine.synced || upto > mine.sent { mine.sent = upto }
+            mine.synced = true
+            mine.pending.retain { e => e.pos > mine.acked }
+            let first: u64 = if mine.pending.get_view(0) is .Some(e) { e.pos } else { mine.last + 1 }
+            if first > mine.acked + 1 && mine.last > mine.acked {
+                mine.pending = entries_after(std.path.join(session_dir(root, session), "log"), mine.acked) catch { e => fail io("read the session log", e) }
+            }
+            books.insert(session.clone(), mine)
+        },
+    }
+}
+
+/// Puts each synced session's entries after what was sent on the channel, a batch at a time.
+priv fn send_entries(mut c: Chan, mut books: Map<str, Book>) {
+    let ids: Vec<str> = []
+    for id in books.keys_view() { ids.push(id.clone()) }
+    for id in ids {
+        let .Some(b) = books.remove(id) else { continue }
+        let mine = b
+        if mine.synced && mine.last > mine.sent {
+            let batch: Vec<nodeproto.Entry> = []
+            let bytes: u64 = 0
+            for e in mine.pending {
+                if e.pos <= mine.sent { continue }
+                if bytes >= nodeproto.BATCH_BYTES || batch.len() >= nodeproto.MAX_ENTRIES { break }
+                let size: u64 = match e.body {
+                    .Text { text } => text.len(),
+                    .Change { data, .. } => data.len(),
+                    .Ended { reason, .. } => reason.len(),
+                    .Taken => 0,
+                }
+                // In flight beyond the budget waits for the server's acknowledgement.
+                if mine.sent - mine.acked > 0 && bytes + size > IN_FLIGHT_BYTES { break }
+                bytes += size + 64
+                batch.push(e.clone())
+            }
+            if batch.get_view(batch.len().saturating_sub(1)) is .Some(last) { mine.sent = last.pos }
+            if !batch.is_empty() { put(mut c, .Entries { session: id.clone(), entries: batch }) }
+        }
+        books.insert(id.clone(), mine)
+    }
+}
+
+priv fn close_chan(move c: Chan) needs { std.sys.Net } {
+    let Chan { raw, .. } = c
+    std.sys.Net.close_quiet(std.os.from_raw(raw))
+}
+
+/// Takes everything the slots said.
+priv fn take_up(up: std.sync.Channel<Up>, mut books: Map<str, Book>, mut gone: u64, mut answers: Vec<nodeproto.ToServer>, connected: bool) -> bool needs { std.sys.Stdio } {
+    let any = false
+    loop {
+        let got = up.try_recv()
+        let .Ok(m) = got else { return any }
+        any = true
+        match m {
+            .Logged { session, entries } => {
+                if !books.contains(session) {
+                    let b = new_book()
+                    // A session first logged while connected starts at 0 on the server.
+                    b.synced = connected
+                    books.insert(session.clone(), b)
+                }
+                let .Some(b) = books.remove(session) else { continue }
+                let mine = b
+                for e in entries {
+                    if e.pos > mine.last {
+                        mine.last = e.pos
+                        mine.pending.push(e.clone())
+                    }
+                }
+                books.insert(session.clone(), mine)
+            },
+            .Know { session, turn, known } => answers.push(.Know { session, turn, known }),
+            .Released { session, .. } => {
+                say("session $session stopped; it runs again when the node starts again")
+                if books.remove(session) is .Some(b) {
+                    let mine = b
+                    mine.slot = .None
+                    books.insert(session.clone(), mine)
+                }
+                // A slot whose thread ended is not given out again.
+                gone += 1
+            },
+        }
+    }
+}
+
+/// Passes messages both ways on an open channel until it breaks, or every slot is gone.
+priv fn talk(mut c: Chan, cfg: Serve, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, mut books: Map<str, Book>, mut free: Vec<u64>, mut gone: u64, mut answers: Vec<nodeproto.ToServer>, mut backoff: u64) needs { std.sys.Net, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    loop {
+        if gone >= MAX_SLOTS { return }
+        let busy = take_up(up, mut books, mut gone, mut answers, true)
+        for a in answers { put(mut c, a) }
+        answers.clear()
+        let got = read_chan(mut c)?
+        loop {
+            let next = try c.dec.next()
+            let body = match move next {
+                .Ok(.Some(b)) => b,
+                .Ok(.None) => break,
+                .Err(_) => fail broke("the server sent a frame over the limit"),
+            }
+            let m = nodeproto.decode_to_node(body.view_of()) catch { bad => {
+                if bad.version is .Some(v) { fail broke("the server speaks node protocol version $v, not ${nodeproto.VERSION}") }
+                fail broke("the server sent an unreadable message")
+            } }
+            if m is .Welcome { .. } { backoff = 100 }
+            on_server(mut c, mut books, mut free, inboxes, cfg.ctx.root, move m)?
+        }
+        send_entries(mut c, mut books)
+        flush_chan(mut c)?
+        if !busy && !got { sleep_ms(5) }
+    }
+}
+
+/// Runs the channel until the slots are gone: connects, says hello, and passes messages both ways.
+priv fn run_link(cfg: Serve, srv: Server, token: str, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } {
+    let books: Map<str, Book> = Map.new()
+    let free: Vec<u64> = []
+    for i in 0..MAX_SLOTS { free.push(i) }
+    for s in scan_sessions(cfg.ctx.root, mut books) { let _ = slot_for(mut books, mut free, inboxes, s) }
+    let backoff: u64 = 100
+    let gone: u64 = 0
+    let answers: Vec<nodeproto.ToServer> = []
+    loop {
+        let _ = take_up(up, mut books, mut gone, mut answers, false)
+        if gone >= MAX_SLOTS { return }
+        let opened = try open_chan(srv, token)
+        let c = match move opened {
+            .Ok(c) => c,
+            .Err(b) => {
+                say("${b.why}; trying again in ${backoff} ms")
+                let jitter = (std.sys.Random.bytes(1) ?? [0]).get_cloned(0) ?? 0
+                sleep_ms(backoff + jitter.to_u64())
+                backoff = std.num.min(backoff * 2, MAX_BACKOFF_MS)
+                continue
+            },
+        }
+        say("connected to the server")
+        let marks: Vec<nodeproto.Mark> = []
+        let ids: Vec<str> = []
+        for id in books.keys_view() { ids.push(id.clone()) }
+        for id in ids {
+            if books.remove(id) is .Some(b) {
+                let mine = b
+                mine.synced = false
+                mine.sent = 0
+                if mine.last > 0 { marks.push(nodeproto.Mark { session: id.clone(), last: mine.last }) }
+                books.insert(id.clone(), mine)
+            }
+        }
+        put(mut c, .Hello { version: nodeproto.VERSION, node: cfg.ctx.node.clone(), sessions: marks })
+        answers.clear()
+        let ended = try talk(mut c, cfg, inboxes, up, mut books, mut free, mut gone, mut answers, mut backoff)
+        close_chan(move c)
+        if ended is .Err(b) { say("${b.why}; connecting again") }
+        sleep_ms(backoff)
+        backoff = std.num.min(backoff * 2, MAX_BACKOFF_MS)
+    }
+}
+
+/// `mend-node serve`: runs this node's sessions for the server until the process is stopped.
+pub fn cmd_serve(cfg: Serve, server: str, token_file: str) -> u8 needs { runtime.Runtime, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Broke } {
+    let srv = parse_server(server)?
+    let token_text = std.sys.Fs.read_text(token_file) catch { _ => fail broke("cannot read the node token file $token_file") }
+    let token = token_text.trim()
+    if !nodeproto.is_token(token) { fail broke("$token_file does not hold a node token; make one with `mend-server create-node`") }
+    if !(std.sys.Fs.exists(cfg.login) ?? false) { fail broke("no Codex login file at ${cfg.login}") }
+    std.sys.Fs.make_dir_all(std.path.join(cfg.ctx.root, "sessions")) catch { e => fail io("make", e) }
+    let lock_fd = std.sys.Fs.open(std.path.join(cfg.ctx.root, "serve.lock"), std.sys.OpenHow.ReadWriteCreate) catch { e => fail io("open", e) }
+    let locked = try std.sys.Fs.lock(lock_fd, std.os.FlockMode.ExclusiveNonBlocking)
+    if locked is .Err(_) {
+        std.sys.Fs.close_quiet(move lock_fd)
+        fail broke("another mend-node serve runs on ${cfg.ctx.root}")
+    }
+    say("node ${cfg.ctx.node} serving http://${addr_text(srv.addr)}:${srv.port}")
+    let up: std.sync.Channel<Up> = std.sync.Channel.new(0)
+    let inboxes: Vec<std.sync.Channel<SlotMsg>> = Vec.new_linear<std.sync.Channel<SlotMsg>>()
+    for _ in 0..MAX_SLOTS { inboxes.push_linear(std.sync.Channel.new(0)) }
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..MAX_SLOTS {
+            let t = fork { run_slot(cfg, i, inboxes[i], up) }
+            tasks.push_linear(move t)
+        }
+        run_link(cfg, srv, token, inboxes, up)
+        for i in 0..MAX_SLOTS { std.sync.Channel.close(inboxes[i]) }
+        tasks.drain_with { move t => std.tasks.Task.join_ok(move t) }
+    }
+    std.sync.Channel.release(move up)
+    inboxes.drain_with { move c => std.sync.Channel.release(move c) }
+    std.sys.Fs.close_quiet(move lock_fd)
+    0
+}
+
+pub fn addr_text(addr: u32) -> str {
+    "${(addr >> 24) & 255}.${(addr >> 16) & 255}.${(addr >> 8) & 255}.${addr & 255}"
+}
