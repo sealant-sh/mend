@@ -148,9 +148,9 @@ files, 213 MB), `bulk` (130,133 files, 1.73 GB, 145,000 of them with a second na
 | A save of all three with nothing changed | 1.6 s, 154 MB | 1.8 s, 154 MB |
 | A save with one file changed (reads 32 files: the file and `.git`'s first part) | 1.6 s | 1.65 s |
 | The final save after that, every process stopped | 1.6 s | 1.75 s |
-| Copying the 602 MB of the save to a new workspace, and restoring it | 14.9 s, of which the restore 10.2 s at 126 MB | 22.2 s, the restore 16.7 s at 126 MB |
+| Copying the 602 MB of the save to a new workspace, and restoring it | 14.9 s, of which the restore 10.2 s at 126 MB | 23.8 s, the restore 17.6 s at 126 MB |
 | The first save after the restore | reads `.git`'s first part, stores nothing | the same |
-| An idle hour, every chain watched (CPU of the guest and its workers) | 6.4 s | see the PR |
+| An idle hour, every chain watched (CPU of the guest and its workers) | 6.4 s | 3.2 s |
 | An idle hour with the watches run out (walked every 10 s and 120 s) | | 275 s |
 | The daemon itself, every directory watched | 15 MB | |
 
