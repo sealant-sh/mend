@@ -1,0 +1,77 @@
+namespace proxy
+
+/// The file `--config` names. The node writes it; the workspace never sees it.
+@derive(std.Json)
+pub struct ConfigDoc {
+    /// The explicit HTTP proxy (`HTTP_PROXY`, `HTTPS_PROXY`): plain HTTP and CONNECT.
+    pub explicit: str = ""
+    /// Transparent listeners the runner redirects to, each connection behind a PROXY v2 header.
+    pub transparent_http: str = ""
+    pub transparent_https: str = ""
+    pub transparent_tcp: str = ""
+    /// The workspace's resolver, UDP and TCP on the same address.
+    pub dns: str = ""
+    /// The resolver the proxy itself asks, `address:port`.
+    pub upstream_dns: str
+    /// A PEM bundle of the roots upstream certificates must chain to. Never the workspace CA.
+    pub roots: str = "/etc/ssl/certs/ca-certificates.crt"
+    /// The host's own addresses, refused like private ones. The ones its interfaces
+    /// have, and the IPv6 networks they are on, are added and kept up to date.
+    pub host_addresses: Vec<str> = []
+    /// More ranges to refuse.
+    pub refuse: Vec<str> = []
+    /// For tests only: ranges to open for servers that stand in for the internet. Metadata,
+    /// link-local, NAT64 and the embedded forms stay shut.
+    pub open_for_tests: Vec<str> = []
+    /// When set, the proxy writes the ports it bound here as JSON once it listens.
+    pub ports_file: str = ""
+    pub max_connections: u64 = 1024
+    pub connect_timeout_ms: u64 = 10_000
+    pub head_timeout_ms: u64 = 30_000
+    pub idle_timeout_ms: u64 = 300_000
+}
+
+pub struct Config {
+    pub doc: ConfigDoc
+    pub addresses: egress.Addresses
+    /// `host_addresses` alone, without what the interfaces add.
+    pub configured_host: Vec<egress.Cidr>
+    pub upstream_dns: std.sys.SocketAddr
+    pub roots_pem: Vec<u8>
+}
+
+@derive(Eq, Show)
+pub struct Trouble { pub message: str }
+
+priv fn cidrs(field: str, items: Vec<str>) -> Vec<egress.Cidr> fails { Trouble } {
+    let out: Vec<egress.Cidr> = []
+    for t in items {
+        let Some(c) = egress.Cidr.parse(t) else { fail Trouble { message: "$field: '$t' is not an address or range" } }
+        out.push(c)
+    }
+    out
+}
+
+pub fn with_all(a: Vec<egress.Cidr>, b: Vec<egress.Cidr>) -> Vec<egress.Cidr> {
+    let out = a.clone()
+    for c in b { out.push(c) }
+    out
+}
+
+pub fn load_config(path: str) -> Config needs { std.sys.Fs, std.sys.Net } fails { Trouble } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Trouble { message: "cannot read $path" } }
+    let doc = std.json.decode<ConfigDoc>(text) catch { _ => fail Trouble { message: "$path is not a mend-egress config" } }
+    let upstream = std.sys.SocketAddr.parse(doc.upstream_dns) catch { _ => fail Trouble { message: "upstream_dns: '${doc.upstream_dns}' is not address:port" } }
+    let host = cidrs("host_addresses", doc.host_addresses)?
+    let Some(own) = host_networks() else { fail Trouble { message: "cannot read the host's addresses" } }
+    let addresses = egress.Addresses {
+        host: with_all(host, own),
+        refuse: cidrs("refuse", doc.refuse)?,
+        open: cidrs("open_for_tests", doc.open_for_tests)?,
+    }
+    let roots = std.sys.Fs.read(doc.roots) catch { _ => fail Trouble { message: "cannot read the roots at ${doc.roots}" } }
+    if doc.max_connections == 0 || doc.max_connections > 65_536 { fail Trouble { message: "max_connections: 1 to 65536" } }
+    // Two descriptors a connection: past the limit even the admin socket could not accept.
+    doc.max_connections = std.num.min(doc.max_connections, connection_room(std.sys.Fs.read_text("/proc/self/limits") ?? ""))
+    Config { doc, addresses, configured_host: host, upstream_dns: upstream, roots_pem: roots }
+}

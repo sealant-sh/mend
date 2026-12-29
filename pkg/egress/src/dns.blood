@@ -1,0 +1,355 @@
+namespace egress
+
+pub const DNS_A: u64 = 1
+pub const DNS_CNAME: u64 = 5
+pub const DNS_AAAA: u64 = 28
+pub const DNS_OPT: u64 = 41
+pub const DNS_SVCB: u64 = 64
+pub const DNS_HTTPS: u64 = 65
+pub const DNS_IN: u64 = 1
+
+pub const RCODE_OK: u64 = 0
+pub const RCODE_FORMERR: u64 = 1
+pub const RCODE_SERVFAIL: u64 = 2
+pub const RCODE_NXDOMAIN: u64 = 3
+pub const RCODE_NOTIMP: u64 = 4
+pub const RCODE_REFUSED: u64 = 5
+
+/// The EDNS buffer size the proxy offers and keeps to (DNS flag day 2020).
+pub const EDNS_SIZE: u64 = 1232
+pub const MAX_DNS: u64 = 65_535
+
+/// A client's question.
+@derive(std.Eq, std.Show)
+pub struct Query {
+    pub id: u64
+    /// Recursion desired, echoed back.
+    pub rd: bool
+    /// The name as the wire labels spelled it, for the reply.
+    pub labels: Vec<Vec<u8>>
+    /// The normalized host, or empty when the labels are not a host name.
+    pub host: str
+    pub qtype: u64
+    pub qclass: u64
+    /// The client's EDNS buffer size, 0 without EDNS.
+    pub edns: u64
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum DnsBad { Short, Response, Opcode, Count, Name }
+
+/// A name at `p` (which it steps past), following backward compression pointers at most 16 times.
+priv fn read_name(buf: [u8], mut p: Pos) -> Vec<Vec<u8>> fails { Short, DnsBad } {
+    let labels: Vec<Vec<u8>> = []
+    let at = p.at
+    let jumped = false
+    let jumps: u64 = 0
+    let total: u64 = 1
+    loop {
+        if at >= buf.len() { fail Short {} }
+        let len = buf[at].to_u64()
+        if len == 0 {
+            if !jumped { p.at = at + 1 }
+            break
+        }
+        let kind = len & 192
+        if kind == 192 {
+            if at + 1 >= buf.len() { fail Short {} }
+            let target = ((len & 63) << 8) | buf[at + 1].to_u64()
+            if target >= at { fail DnsBad.Name }
+            jumps += 1
+            if jumps > 16 { fail DnsBad.Name }
+            if !jumped { p.at = at + 2 }
+            jumped = true
+            at = target
+            continue
+        }
+        if kind != 0 { fail DnsBad.Name }
+        if at + 1 + len > buf.len() { fail Short {} }
+        total += len + 1
+        if total > 255 { fail DnsBad.Name }
+        let label: Vec<u8> = []
+        for k in at + 1..at + 1 + len { label.push(buf[k]) }
+        labels.push(label)
+        at += 1 + len
+    }
+    if p.at > p.end { fail Short {} }
+    labels
+}
+
+/// The host a list of labels spells, or empty when one is not a host label (a dot inside a label
+/// would read as two).
+pub fn labels_host(labels: Vec<Vec<u8>>) -> str {
+    if labels.is_empty() { return "" }
+    let text = std.bytes.Bytes.new()
+    for k in 0u64..labels.len() {
+        if k > 0 { text.push_byte(46) }
+        for b in labels[k] {
+            if b == 46 { return "" }
+            text.push_byte(b)
+        }
+    }
+    let Ok(s) = try text.to_str() else { return "" }
+    let Some(h) = normalize_host(s) else { return "" }
+    if is_ip_host(h) { "" } else { h }
+}
+
+/// Parses a client's query: one question, the standard opcode, maybe an EDNS OPT record.
+pub fn parse_query(buf: [u8]) -> Query fails { DnsBad } {
+    parse_query_inner(buf) catch {
+        Short { .. } => fail DnsBad.Short,
+        e => fail e,
+    }
+}
+
+priv fn parse_query_inner(buf: [u8]) -> Query fails { Short, DnsBad } {
+    let p = Pos.over(buf)
+    if buf.len() > MAX_DNS { fail DnsBad.Count }
+    let id = p.u16(buf)?
+    let flags = p.u16(buf)?
+    if (flags & 32768) != 0 { fail DnsBad.Response }
+    if ((flags >> 11) & 15) != 0 { fail DnsBad.Opcode }
+    let qd = p.u16(buf)?
+    let an = p.u16(buf)?
+    let ns = p.u16(buf)?
+    let ar = p.u16(buf)?
+    if qd != 1 || an != 0 || ns != 0 || ar > 1 { fail DnsBad.Count }
+    let labels = read_name(buf, mut p)?
+    let qtype = p.u16(buf)?
+    let qclass = p.u16(buf)?
+    let edns: u64 = 0
+    if ar == 1 {
+        let owner = read_name(buf, mut p)?
+        let rtype = p.u16(buf)?
+        let size = p.u16(buf)?
+        p.skip(4)?
+        let rdlen = p.u16(buf)?
+        p.skip(rdlen)?
+        if rtype == DNS_OPT && owner.is_empty() { edns = std.num.max(size, 512) }
+    }
+    let host = labels_host(labels)
+    Query { id, rd: (flags & 256) != 0, labels, host, qtype, qclass, edns }
+}
+
+/// The ID of a message too broken to parse, for a FORMERR reply.
+pub fn peek_id(buf: [u8]) -> Option<u64> {
+    if buf.len() < 12 { return .None }
+    .Some((buf[0].to_u64() << 8) | buf[1].to_u64())
+}
+
+priv fn push_labels(mut out: std.bytes.Bytes, labels: Vec<Vec<u8>>) {
+    for l in labels {
+        out.push_byte(l.len().to_u8())
+        out.push_bytes(l.view_of())
+    }
+    out.push_byte(0)
+}
+
+priv fn push_opt(mut out: std.bytes.Bytes) {
+    out.push_byte(0)
+    out.push_u16_be(DNS_OPT.to_u16())
+    out.push_u16_be(EDNS_SIZE.to_u16())
+    out.push_u32_be(0)
+    out.push_u16_be(0)
+}
+
+/// The labels of `host` (normalized).
+pub fn host_labels(host: str) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for part in host.split(".") { out.push(std.bytes.of_str(part)) }
+    out
+}
+
+/// A query the proxy's own resolver sends upstream.
+pub fn build_query(id: u64, host: str, qtype: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(64)
+    out.push_u16_be(id.to_u16())
+    out.push_u16_be(256)
+    out.push_u16_be(1)
+    out.push_u16_be(0)
+    out.push_u16_be(0)
+    out.push_u16_be(1)
+    push_labels(mut out, host_labels(host))
+    out.push_u16_be(qtype.to_u16())
+    out.push_u16_be(DNS_IN.to_u16())
+    push_opt(mut out)
+    out
+}
+
+/// A reply to a client's query, with these addresses as answers. When it would not fit in
+/// `limit` bytes, it is sent truncated, with no answers, so the client asks again over TCP.
+pub fn build_reply(q: Query, rcode: u64, ips: Vec<Ip>, ttl: u64, limit: u64) -> std.bytes.Bytes {
+    let full = encode_reply(q, rcode, ips, ttl, false)
+    if full.len() <= limit { return full }
+    encode_reply(q, rcode, [], 0, true)
+}
+
+priv fn encode_reply(q: Query, rcode: u64, ips: Vec<Ip>, ttl: u64, truncated: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(128)
+    let flags: u64 = 32768 | 128 | (rcode & 15) | (if q.rd { 256 } else { 0 }) | (if truncated { 512 } else { 0 })
+    out.push_u16_be(q.id.to_u16())
+    out.push_u16_be(flags.to_u16())
+    out.push_u16_be(1)
+    out.push_u16_be(ips.len().to_u16())
+    out.push_u16_be(0)
+    out.push_u16_be(if q.edns > 0 { 1 } else { 0 })
+    push_labels(mut out, q.labels)
+    out.push_u16_be(q.qtype.to_u16())
+    out.push_u16_be(q.qclass.to_u16())
+    for ip in ips {
+        push_labels(mut out, q.labels)
+        match ip {
+            .V4(a) => {
+                out.push_u16_be(DNS_A.to_u16())
+                out.push_u16_be(DNS_IN.to_u16())
+                out.push_u32_be(ttl.to_u32())
+                out.push_u16_be(4)
+                out.push_u32_be(a)
+            },
+            .V6(hi, lo) => {
+                out.push_u16_be(DNS_AAAA.to_u16())
+                out.push_u16_be(DNS_IN.to_u16())
+                out.push_u32_be(ttl.to_u32())
+                out.push_u16_be(16)
+                out.push_u64_be(hi)
+                out.push_u64_be(lo)
+            },
+        }
+    }
+    if q.edns > 0 { push_opt(mut out) }
+    out
+}
+
+/// A bare error reply to bytes that did not parse.
+pub fn formerr(id: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(12)
+    out.push_u16_be(id.to_u16())
+    out.push_u16_be((32768 | 128 | RCODE_FORMERR).to_u16())
+    for _ in 0u64..4 { out.push_u16_be(0) }
+    out
+}
+
+/// What the upstream answered: its code, the addresses for the name, the smallest TTL.
+@derive(std.Eq, std.Show)
+pub struct Answer {
+    pub rcode: u64
+    pub ips: Vec<Ip>
+    pub ttl: u64
+    pub truncated: bool
+}
+
+priv fn same_name(a: Vec<Vec<u8>>, b: Vec<Vec<u8>>) -> bool {
+    if a.len() != b.len() { return false }
+    for k in 0u64..a.len() {
+        let x = a[k]
+        let y = b[k]
+        if x.len() != y.len() { return false }
+        for i in 0u64..x.len() {
+            if lower(x[i]) != lower(y[i]) { return false }
+        }
+    }
+    true
+}
+
+/// Reads the upstream's reply to `build_query(id, host, qtype)`. A reply for another ID or another
+/// question is refused: it may be forged. Addresses come only from records of the asked type.
+pub fn parse_answer(buf: [u8], id: u64, host: str, qtype: u64) -> Answer fails { DnsBad } {
+    parse_answer_inner(buf, id, host, qtype) catch {
+        Short { .. } => fail DnsBad.Short,
+        e => fail e,
+    }
+}
+
+priv fn parse_answer_inner(buf: [u8], id: u64, host: str, qtype: u64) -> Answer fails { Short, DnsBad } {
+    let p = Pos.over(buf)
+    let got_id = p.u16(buf)?
+    let flags = p.u16(buf)?
+    if got_id != id || (flags & 32768) == 0 { fail DnsBad.Response }
+    let qd = p.u16(buf)?
+    let an = p.u16(buf)?
+    p.skip(4)?
+    if qd != 1 { fail DnsBad.Count }
+    let qname = read_name(buf, mut p)?
+    let qt = p.u16(buf)?
+    let qc = p.u16(buf)?
+    if !same_name(qname, host_labels(host)) || qt != qtype || qc != DNS_IN { fail DnsBad.Name }
+    let ips: Vec<Ip> = []
+    let ttl: u64 = 300
+    for _ in 0u64..an {
+        let _ = read_name(buf, mut p)?
+        let rtype = p.u16(buf)?
+        let rclass = p.u16(buf)?
+        let rttl = p.u32(buf)?
+        let rdlen = p.u16(buf)?
+        let rd = p.sub(rdlen)?
+        if rclass != DNS_IN || rtype != qtype { continue }
+        if rtype == DNS_A && rdlen == 4 {
+            let a = rd.u32(buf)?
+            ips.push(.V4(a.to_u32()))
+        } else if rtype == DNS_AAAA && rdlen == 16 {
+            let h1 = rd.u32(buf)?
+            let h2 = rd.u32(buf)?
+            let l1 = rd.u32(buf)?
+            let l2 = rd.u32(buf)?
+            ips.push(.V6((h1 << 32) | h2, (l1 << 32) | l2))
+        } else {
+            continue
+        }
+        if rttl < ttl { ttl = rttl }
+    }
+    Answer { rcode: flags & 15, ips, ttl, truncated: (flags & 512) != 0 }
+}
+
+/// Every A and AAAA address in any section of a message, for checking a reply the proxy forwards
+/// as it came.
+pub fn all_addresses(buf: [u8]) -> Vec<Ip> fails { DnsBad } {
+    all_addresses_inner(buf) catch {
+        Short { .. } => fail DnsBad.Short,
+        e => fail e,
+    }
+}
+
+priv fn all_addresses_inner(buf: [u8]) -> Vec<Ip> fails { Short, DnsBad } {
+    let p = Pos.over(buf)
+    p.skip(4)?
+    let qd = p.u16(buf)?
+    let an = p.u16(buf)?
+    let ns = p.u16(buf)?
+    let ar = p.u16(buf)?
+    for _ in 0u64..qd {
+        let _ = read_name(buf, mut p)?
+        p.skip(4)?
+    }
+    let out: Vec<Ip> = []
+    for _ in 0u64..(an + ns + ar) {
+        let _ = read_name(buf, mut p)?
+        let rtype = p.u16(buf)?
+        p.skip(6)?
+        let rdlen = p.u16(buf)?
+        let rd = p.sub(rdlen)?
+        if rtype == DNS_A {
+            if rdlen != 4 { fail DnsBad.Count }
+            out.push(.V4(rd.u32(buf)?.to_u32()))
+        } else if rtype == DNS_AAAA {
+            if rdlen != 16 { fail DnsBad.Count }
+            let h1 = rd.u32(buf)?
+            let h2 = rd.u32(buf)?
+            let l1 = rd.u32(buf)?
+            let l2 = rd.u32(buf)?
+            out.push(.V6((h1 << 32) | h2, (l1 << 32) | l2))
+        } else if rtype == DNS_SVCB || rtype == DNS_HTTPS {
+            // Their address hints would get past the filter.
+            fail DnsBad.Count
+        }
+    }
+    if p.at != buf.len() { fail DnsBad.Count }
+    out
+}
+
+/// A copy of a message with its ID set to `id`.
+pub fn with_id(buf: [u8], id: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(buf.len())
+    out.push_u16_be(id.to_u16())
+    if buf.len() > 2 { out.push_bytes(buf[2..]) }
+    out
+}

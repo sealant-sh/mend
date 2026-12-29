@@ -1,0 +1,503 @@
+namespace egress
+
+/// The largest request or response head the proxy reads.
+pub const MAX_HEAD: u64 = 65_536
+pub const MAX_HEADERS: u64 = 100
+pub const MAX_TARGET: u64 = 8192
+
+/// Why a head was refused. Never carries the bytes.
+@derive(Copy, std.Eq, std.Show)
+pub enum Bad {
+    TooLarge, Line, Method, Target, Version, HeaderName, HeaderValue, Folded, TooMany,
+    NoHost, TwoHosts, BadHost, LengthAndChunked, BadLength, BadCoding, Status,
+}
+
+pub fn Bad.text(b: Bad) -> str {
+    match b {
+        .TooLarge => "head_too_large", .Line => "bad_line_ending", .Method => "bad_method",
+        .Target => "bad_target", .Version => "bad_version", .HeaderName => "bad_header_name",
+        .HeaderValue => "bad_header_value", .Folded => "folded_header", .TooMany => "too_many_headers",
+        .NoHost => "no_host", .TwoHosts => "two_host_headers", .BadHost => "bad_host",
+        .LengthAndChunked => "length_and_chunked", .BadLength => "bad_content_length",
+        .BadCoding => "bad_transfer_encoding", .Status => "bad_status_line",
+    }
+}
+
+@derive(std.Eq, std.Show)
+pub struct Field { pub name: str, pub value: str }
+
+/// How a body is delimited.
+@derive(Copy, std.Eq, std.Show)
+pub enum Framing { Empty, Length(u64), Chunked, UntilClose }
+
+@derive(std.Eq, std.Show)
+pub struct Request {
+    pub method: str
+    pub target: str
+    /// 0 or 1: HTTP/1.0 or HTTP/1.1.
+    pub minor: u64
+    pub fields: Vec<Field>
+}
+
+/// Where a head ends: the index just past its blank line, if it is all here.
+pub fn head_end(buf: [u8]) -> Option<u64> {
+    head_end_from(buf, 0)
+}
+
+/// `head_end`, looking only at what came after the first `from` bytes (and the three before
+/// them), so a head that arrives a byte at a time is scanned once, not once per byte.
+pub fn head_end_from(buf: [u8], from: u64) -> Option<u64> {
+    let n = buf.len()
+    if n < 4 { return .None }
+    let start = if from > 3 { std.num.min(from - 3, n) } else { 0 }
+    if start >= n - 3 { return .None }
+    for i in start..(n - 3) {
+        if buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10 { return .Some(i + 4) }
+    }
+    .None
+}
+
+/// The lines of a head ended by CRLF CRLF, without their endings. A bare CR or LF anywhere is refused.
+priv fn head_lines(head: [u8]) -> Vec<str> fails { Bad } {
+    let n = head.len()
+    if n > MAX_HEAD { fail .TooLarge }
+    if n < 4 || head[n - 4] != 13 || head[n - 3] != 10 || head[n - 2] != 13 || head[n - 1] != 10 { fail .Line }
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    let body_end = n - 2
+    while i < body_end {
+        let b = head[i]
+        if b == 13 {
+            if i + 1 >= n || head[i + 1] != 10 { fail .Line }
+            let line = std.text.from_utf8_slice(head[start..i]) catch { _ => fail .HeaderValue }
+            out.push(line)
+            i += 2
+            start = i
+            continue
+        }
+        if b == 10 || b == 0 { fail .Line }
+        i += 1
+    }
+    out
+}
+
+priv fn trim_ows(s: str) -> str {
+    let a: u64 = 0
+    let b = s.len()
+    while a < b && (s.byte(a) == 32 || s.byte(a) == 9) { a += 1 }
+    while b > a && (s.byte(b - 1) == 32 || s.byte(b - 1) == 9) { b -= 1 }
+    let v: view str = s[a..b]
+    v.to_owned()
+}
+
+priv fn parse_field(line: str, strict_value: bool) -> Field fails { Bad } {
+    if line.len() == 0 { fail .HeaderName }
+    let first = line.byte(0)
+    if first == 32 || first == 9 { fail .Folded }
+    let colon = line.find(":") ?? line.len()
+    if colon == line.len() || colon == 0 { fail .HeaderName }
+    let name: view str = line[0..colon]
+    if !is_token(name) { fail .HeaderName }
+    let rest: view str = line[colon + 1..]
+    let value = trim_ows(rest)
+    for i in 0u64..value.len() {
+        let b = value.byte(i)
+        let ok = b == 9 || (b >= 32 && b != 127 && (b < 128 || !strict_value))
+        if !ok { fail .HeaderValue }
+    }
+    Field { name: name.to_owned(), value }
+}
+
+/// Parses a request head through its blank line. Refuses what two HTTP parsers could read two
+/// ways: bare line feeds, folded lines, a space before a colon, two `Host` headers, both
+/// `Content-Length` and `Transfer-Encoding`, any coding but `chunked`, and non-ASCII values.
+pub fn parse_request(head: [u8]) -> Request fails { Bad } {
+    let lines = head_lines(head)?
+    if lines.is_empty() { fail .Line }
+    let line = lines[0]
+    let sp1 = line.find(" ") ?? line.len()
+    if sp1 == line.len() { fail .Method }
+    let method: view str = line[0..sp1]
+    if !is_token(method) { fail .Method }
+    let after: view str = line[sp1 + 1..]
+    let sp2 = after.find(" ") ?? after.len()
+    if sp2 == after.len() || sp2 == 0 { fail .Target }
+    let target: view str = after[0..sp2]
+    if target.len() > MAX_TARGET { fail .Target }
+    for i in 0u64..target.len() {
+        let b = target.byte(i)
+        if b < 33 || b > 126 { fail .Target }
+    }
+    let version: view str = after[sp2 + 1..]
+    let minor: u64 = if version == "HTTP/1.1" { 1 } else if version == "HTTP/1.0" { 0 } else { fail .Version }
+    if lines.len() - 1 > MAX_HEADERS { fail .TooMany }
+    let fields: Vec<Field> = []
+    for k in 1u64..lines.len() { fields.push(parse_field(lines[k], true)?) }
+    let r = Request { method: method.to_owned(), target: target.to_owned(), minor, fields }
+    let _ = r.framing()?
+    r
+}
+
+/// Every value of the header `name` (any case).
+pub fn values(fields: Vec<Field>, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in fields {
+        if ascii_lower(f.name) == name { out.push(f.value.clone()) }
+    }
+    out
+}
+
+/// Whether a comma-separated header lists `token` (any case).
+pub fn lists(fields: Vec<Field>, name: str, token: str) -> bool {
+    for v in values(fields, name) {
+        for part in v.split(",") {
+            if ascii_lower(trim_ows(part)) == token { return true }
+        }
+    }
+    false
+}
+
+priv fn parse_length(v: str) -> u64 fails { Bad } {
+    if v.len() == 0 || v.len() > 18 { fail .BadLength }
+    let n: u64 = 0
+    for i in 0u64..v.len() {
+        let b = v.byte(i)
+        if b < 48 || b > 57 { fail .BadLength }
+        n = n * 10 + (b - 48).to_u64()
+    }
+    n
+}
+
+/// How the request body is delimited.
+pub fn Request.framing(r: Request) -> Framing fails { Bad } {
+    let lengths = values(r.fields, "content-length")
+    let codings = values(r.fields, "transfer-encoding")
+    if !lengths.is_empty() && !codings.is_empty() { fail .LengthAndChunked }
+    if lengths.len() > 1 { fail .BadLength }
+    if codings.len() > 1 { fail .BadCoding }
+    if codings.len() == 1 {
+        if r.minor == 0 || ascii_lower(codings[0]) != "chunked" { fail .BadCoding }
+        return .Chunked
+    }
+    if lengths.len() == 1 {
+        let n = parse_length(lengths[0])?
+        return if n == 0 { .Empty } else { .Length(n) }
+    }
+    .Empty
+}
+
+/// The request's one `Host` header, split. None, two, or one that is not a plain authority is refused.
+pub fn Request.host(r: Request) -> Authority fails { Bad } {
+    let hosts = values(r.fields, "host")
+    if hosts.is_empty() { fail .NoHost }
+    if hosts.len() > 1 { fail .TwoHosts }
+    let h = hosts[0]
+    if h.contains("@") || h.contains("/") || h.contains(",") || h.contains(" ") || h.contains("\\") { fail .BadHost }
+    split_authority(h) ?? { fail .BadHost }
+}
+
+/// Whether the target is origin form (`/path`), or `*` for OPTIONS.
+pub fn Request.origin_form(r: Request) -> bool {
+    (r.target.starts_with("/") && !r.target.contains("#")) || (r.target == "*" && r.method == "OPTIONS")
+}
+
+/// The path of an origin-form target, without its query.
+pub fn Request.path(r: Request) -> str {
+    let q = r.target.find("?") ?? r.target.len()
+    let p: view str = r.target[0..q]
+    if p.len() == 0 { "/" } else { p.to_owned() }
+}
+
+/// An absolute `http://authority/path` target, as the explicit proxy receives plain HTTP.
+@derive(std.Eq, std.Show)
+pub struct Absolute { pub authority: Authority, pub rest: str }
+
+pub fn split_absolute(target: str) -> Option<Absolute> {
+    if target.len() < 8 { return .None }
+    let scheme: view str = target[0..7]
+    if ascii_lower(scheme) != "http://" { return .None }
+    let after: view str = target[7..]
+    let slash = after.find("/") ?? after.len()
+    let q = after.find("?") ?? after.len()
+    let end = std.num.min(slash, q)
+    let auth: view str = after[0..end]
+    if auth.len() == 0 || auth.contains("@") { return .None }
+    let authority = split_authority(auth)?
+    let tail: view str = after[end..]
+    let rest = if tail.len() == 0 { "/" } else if tail.starts_with("?") { "/$tail" } else { tail.to_owned() }
+    if rest.contains("#") { return .None }
+    .Some(Absolute { authority, rest })
+}
+
+pub fn Request.wants_upgrade(r: Request) -> bool {
+    !values(r.fields, "upgrade").is_empty() && lists(r.fields, "connection", "upgrade")
+}
+
+pub fn Request.is_websocket(r: Request) -> bool {
+    r.wants_upgrade() && lists(r.fields, "upgrade", "websocket")
+}
+
+pub fn Request.keep_alive(r: Request) -> bool {
+    if r.minor == 0 { lists(r.fields, "connection", "keep-alive") } else { !lists(r.fields, "connection", "close") }
+}
+
+/// Removes every header named `name` (any case).
+pub fn Request.remove(mut r: Request, name: str) {
+    r.fields.retain { f => ascii_lower(f.name) != name }
+}
+
+pub fn Request.set(mut r: Request, name: str, value: str) {
+    r.remove(ascii_lower(name))
+    r.fields.push(Field { name: name.clone(), value: value.clone() })
+}
+
+/// The head the proxy sends: rebuilt from what it parsed, so the upstream reads what was checked.
+pub fn Request.encode(r: Request) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str(r.method)
+    out.push_str(" ")
+    out.push_str(r.target)
+    out.push_str(if r.minor == 0 { " HTTP/1.0\r\n" } else { " HTTP/1.1\r\n" })
+    for f in r.fields {
+        out.push_str(f.name)
+        out.push_str(": ")
+        out.push_str(f.value)
+        out.push_str("\r\n")
+    }
+    out.push_str("\r\n")
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Responses
+
+@derive(std.Eq, std.Show)
+pub struct Response {
+    pub status: u64
+    pub minor: u64
+    pub fields: Vec<Field>
+}
+
+/// Parses a response head. Values may carry obs-text bytes; the line rules are as strict as for
+/// requests, and a length with a coding, or two lengths, is refused.
+pub fn parse_response(head: [u8]) -> Response fails { Bad } {
+    let n = head.len()
+    if n > MAX_HEAD { fail .TooLarge }
+    // Responses may carry bytes that are not UTF-8: judge the lines on a Latin-1 copy.
+    let text = std.bytes.Bytes.with_capacity(n)
+    for b in head {
+        if b < 128 { text.push_byte(b) } else { text.push_byte(63) }
+    }
+    let lines = head_lines(text.view_of())?
+    if lines.is_empty() { fail .Status }
+    let line = lines[0]
+    if line.len() < 12 { fail .Status }
+    let proto: view str = line[0..9]
+    let minor: u64 = if proto == "HTTP/1.1 " { 1 } else if proto == "HTTP/1.0 " { 0 } else { fail .Status }
+    let code: view str = line[9..12]
+    let status = parse_length(code) catch { _ => fail .Status }
+    if status < 100 || status > 599 { fail .Status }
+    if line.len() > 12 && line.byte(12) != 32 { fail .Status }
+    if lines.len() - 1 > MAX_HEADERS { fail .TooMany }
+    let fields: Vec<Field> = []
+    for k in 1u64..lines.len() { fields.push(parse_field(lines[k], false)?) }
+    let r = Response { status, minor, fields }
+    let lengths = values(r.fields, "content-length")
+    let codings = values(r.fields, "transfer-encoding")
+    if !lengths.is_empty() && !codings.is_empty() { fail .LengthAndChunked }
+    if lengths.len() > 1 { fail .BadLength }
+    if lengths.len() == 1 { let _ = parse_length(lengths[0])? }
+    r
+}
+
+/// How the response body is delimited, given the request's method.
+pub fn Response.framing(r: Response, method: str) -> Framing fails { Bad } {
+    if method == "HEAD" || (r.status >= 100 && r.status < 200) || r.status == 204 || r.status == 304 {
+        return .Empty
+    }
+    let codings = values(r.fields, "transfer-encoding")
+    if !codings.is_empty() {
+        let last = ""
+        for v in codings {
+            for part in v.split(",") {
+                let t = trim_ows(part)
+                if t.len() > 0 { last = ascii_lower(t) }
+            }
+        }
+        return if last == "chunked" { .Chunked } else { .UntilClose }
+    }
+    let lengths = values(r.fields, "content-length")
+    if lengths.len() == 1 {
+        let n = parse_length(lengths[0])?
+        return if n == 0 { .Empty } else { .Length(n) }
+    }
+    .UntilClose
+}
+
+pub fn Response.keep_alive(r: Response) -> bool {
+    if r.minor == 0 { lists(r.fields, "connection", "keep-alive") } else { !lists(r.fields, "connection", "close") }
+}
+
+/// `head` with every occurrence of `find` replaced by `with`.
+pub fn replace_bytes(head: [u8], find: [u8], with: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(head.len())
+    let n = head.len()
+    let m = find.len()
+    let i: u64 = 0
+    while i < n {
+        if m > 0 && i + m <= n && head[i..i + m] == find {
+            out.push_bytes(with)
+            i += m
+            continue
+        }
+        out.push_byte(head[i])
+        i += 1
+    }
+    out
+}
+
+/// The response head with its `Connection` header replaced by `Connection: close`.
+pub fn closing_head(head: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(head.len() + 20)
+    let n = head.len()
+    let start: u64 = 0
+    let first = true
+    let i: u64 = 0
+    while i + 1 < n {
+        if head[i] == 13 && head[i + 1] == 10 {
+            let line = head[start..i]
+            if line.len() == 0 { break }
+            let drop = !first && (starts_with_ci(line, "connection:") || starts_with_ci(line, "keep-alive:"))
+            if !drop {
+                out.push_bytes(line)
+                out.push_str("\r\n")
+            }
+            first = false
+            i += 2
+            start = i
+            continue
+        }
+        i += 1
+    }
+    out.push_str("Connection: close\r\n\r\n")
+    out
+}
+
+priv fn starts_with_ci(line: [u8], prefix: str) -> bool {
+    if line.len() < prefix.len() { return false }
+    for k in 0u64..prefix.len() {
+        if lower(line[k]) != prefix.byte(k) { return false }
+    }
+    true
+}
+
+/// A short response the proxy sends itself, closing the connection. `reason` is a fixed code.
+pub fn simple_response(status: u64, reason: str) -> std.bytes.Bytes {
+    let phrase = match status {
+        400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed",
+        409 => "Conflict", 413 => "Payload Too Large", 500 => "Internal Server Error",
+        502 => "Bad Gateway", 503 => "Service Unavailable", 504 => "Gateway Timeout", _ => "Error",
+    }
+    let body = "$reason\n"
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 $status $phrase\r\nContent-Type: text/plain\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Chunked bodies, relayed as they come.
+
+@derive(Copy, std.Eq, std.Show)
+priv enum ChunkAt { Size, Data, DataEnd, Trailer, Done }
+
+/// Relays a chunked body byte for byte, checking its framing as it goes, and finds where it ends.
+/// With `drop_trailers`, trailer fields are left out (an echoed secret could sit there).
+pub struct Chunked {
+    priv at: ChunkAt = .Size
+    priv left: u64 = 0
+    priv line: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv drop_trailers: bool = false
+}
+
+pub fn Chunked.new(drop_trailers: bool) -> Chunked {
+    Chunked { drop_trailers }
+}
+
+pub fn Chunked.done(c: Chunked) -> bool { c.at == .Done }
+
+priv fn chunk_size(line: [u8]) -> u64 fails { Bad } {
+    let digits: u64 = 0
+    let n: u64 = 0
+    for b in line {
+        if b == 59 { break }
+        let Some(d) = hex_value(b) else { fail .BadLength }
+        digits += 1
+        if digits > 15 { fail .BadLength }
+        n = n * 16 + d
+    }
+    if digits == 0 { fail .BadLength }
+    n
+}
+
+/// Takes bytes from `input`, appends what goes on to `out`, and returns how many it took. It stops
+/// at the end of the body; what is left belongs to the next message.
+pub fn Chunked.feed(mut c: Chunked, input: [u8], mut out: std.bytes.Bytes) -> u64 fails { Bad } {
+    let i: u64 = 0
+    let n = input.len()
+    while i < n && c.at != .Done {
+        match c.at {
+            .Data => {
+                let take = std.num.min(c.left, n - i)
+                out.push_bytes(input[i..i + take])
+                c.left -= take
+                i += take
+                if c.left == 0 { c.at = .DataEnd }
+            },
+            _ => {
+                let b = input[i]
+                i += 1
+                c.line.push_byte(b)
+                if c.line.len() > 4096 { fail .BadLength }
+                let len = c.line.len()
+                if b == 10 {
+                    if len < 2 || c.line.view_of()[len - 2] != 13 { fail .Line }
+                    let body = c.line.view_of()[0..len - 2]
+                    match c.at {
+                        .Size => {
+                            c.left = chunk_size(body)?
+                            for k in body {
+                                if k < 32 || k > 126 { if k != 9 { fail .BadLength } }
+                            }
+                            out.push_bytes(c.line.view_of())
+                            c.at = if c.left == 0 { .Trailer } else { .Data }
+                        },
+                        .DataEnd => {
+                            if len != 2 { fail .Line }
+                            out.push_str("\r\n")
+                            c.at = .Size
+                        },
+                        _ => {
+                            if len == 2 {
+                                out.push_str("\r\n")
+                                c.at = .Done
+                            } else {
+                                let line = std.text.from_utf8_slice(body) catch { _ => fail .HeaderValue }
+                                let _ = parse_field(line, false)?
+                                if !c.drop_trailers { out.push_bytes(c.line.view_of()) }
+                            }
+                        },
+                    }
+                    c.line.clear()
+                } else if b == 13 {
+                    // CR only as the end of a line.
+                } else if len >= 2 && c.line.view_of()[len - 2] == 13 {
+                    fail .Line
+                } else if c.at == .DataEnd {
+                    fail .Line
+                }
+            },
+        }
+    }
+    i
+}

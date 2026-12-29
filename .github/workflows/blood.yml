@@ -113,6 +113,42 @@ jobs:
           blood --frozen test --tag docker --show-output 2>&1 | tee out/docker-tests.txt
           grep -q ' skipped=0 refused=0' out/docker-tests.txt || { echo "a Docker test was skipped or refused" >&2; exit 1; }
 
+  # mend-egress: its OpenSSL binding, the pure policy core, and the built proxy end to end
+  # against the stand-in internet in apps/mend-egress/testdata. A skipped test fails it.
+  egress:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_CC: clang-18
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Blood and OpenSSL 3 headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libssl-dev
+          ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - run: blood --frozen test pkg/ossl pkg/egress
+      - name: Build mend-egress
+        run: |
+          mkdir -p out
+          blood --frozen build proxy.main -o out/mend-egress
+          ./out/mend-egress --version
+      - name: mend-egress end to end
+        shell: bash
+        env:
+          MEND_EGRESS_BIN: ${{ github.workspace }}/out/mend-egress
+        run: |
+          set -o pipefail
+          blood --frozen test --tag egress --show-output 2>&1 | tee out/egress-tests.txt
+          if grep -q 'SKIPPED' out/egress-tests.txt; then
+            echo "an egress test was skipped, which proves nothing" >&2
+            exit 1
+          fi
+          grep -q ' skipped=0 refused=0' out/egress-tests.txt || { echo "an egress test was skipped or refused" >&2; exit 1; }
+
   # Workspaces as Cloud Hypervisor microVMs: the node's tests on the microVM runtime, the server
   # and a node with a scripted Codex in microVMs (the crash rounds among them), the monitor
   # killed in the middle of writes, and an image's fidelity. The kernel is built from kernel/ in a

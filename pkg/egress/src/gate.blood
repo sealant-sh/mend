@@ -1,0 +1,115 @@
+namespace egress
+
+/// The proxy's control state, apart from the policy itself: the revision it has seen, and the
+/// lease the node renews. The node is the only writer, but its changes race the lease running out
+/// and connections being admitted, so every change goes through `Gate.step`.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub struct Gate {
+    /// A policy has been loaded.
+    pub loaded: bool = false
+    /// The highest revision seen. Nothing older is taken.
+    pub revision: u64 = 0
+    /// When the lease runs out, on the monotonic clock in milliseconds.
+    pub until: u64 = 0
+    /// A heartbeat named a revision the proxy has no policy for: lease-bound traffic stays shut
+    /// until a policy at that revision arrives.
+    pub behind: bool = false
+}
+
+/// A change to the gate.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum Change {
+    /// A policy at this revision, with this lease.
+    Load { revision: u64, lease_ms: u64 }
+    Revoke { revision: u64 }
+    Heartbeat { revision: u64, lease_ms: u64 }
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Refused { NoPolicy, Behind }
+
+pub fn Refused.text(r: Refused) -> str {
+    match r { .NoPolicy => "no_policy", .Behind => "revision_behind" }
+}
+
+/// The gate after `c` at time `now`, or why it was refused. A refused change leaves it as it was.
+pub fn Gate.step(g: Gate, c: Change, now: u64) -> Result<Gate, Refused> {
+    match c {
+        .Load { revision, lease_ms } => {
+            if revision < g.revision { return .Err(.Behind) }
+            .Ok(Gate { loaded: true, revision, until: now + lease_ms, behind: false })
+        },
+        .Revoke { revision } => {
+            if !g.loaded { return .Err(.NoPolicy) }
+            if revision < g.revision { return .Err(.Behind) }
+            .Ok(Gate { loaded: true, revision, until: g.until, behind: g.behind })
+        },
+        .Heartbeat { revision, lease_ms } => {
+            if !g.loaded { return .Err(.NoPolicy) }
+            if revision < g.revision { return .Err(.Behind) }
+            let behind = g.behind || revision > g.revision
+            .Ok(Gate { loaded: true, revision, until: now + lease_ms, behind })
+        },
+    }
+}
+
+/// Whether brokered secrets and restricted access may be used at `now`.
+pub fn Gate.lease_ok(g: Gate, now: u64) -> bool {
+    g.loaded && !g.behind && now < g.until
+}
+
+/// Which lease a connection rides on.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum Class {
+    /// Standard access with no secret: it goes on when the lease runs out.
+    Open,
+    /// Restricted access: it stops with the lease.
+    Restricted,
+    /// It carries brokered secrets: it stops with the lease.
+    Brokered,
+}
+
+/// What a live connection was admitted for, so that any later change can judge it again.
+@derive(std.Eq, std.Show)
+pub struct Tags {
+    /// The host it was admitted for, empty when it went by address alone.
+    pub host: str
+    pub port: u16
+    /// The address it connected to.
+    pub ip: Option<Ip>
+    /// The proxy ends its TLS.
+    pub intercepted: bool
+    /// The secrets bound to its host and port when it was admitted.
+    pub secrets: Vec<str>
+    pub class: Class
+}
+
+/// The class a connection with these tags rides on under `p`.
+pub fn class_for(p: Policy, intercepted: bool, secrets: Vec<str>) -> Class {
+    if intercepted && !secrets.is_empty() { .Brokered } else if p.mode == .Restricted { .Restricted } else { .Open }
+}
+
+/// The tags for a connection to `host`:`port` at `ip` under `p`.
+pub fn Tags.admit(p: Policy, host: str, port: u16, ip: Option<Ip>, intercepted: bool) -> Tags {
+    let secrets: Vec<str> = if intercepted && host.len() > 0 { p.secret_ids(host, port) } else { [] }
+    let class = class_for(p, intercepted, secrets)
+    Tags { host: host.clone(), port, ip, intercepted, secrets, class }
+}
+
+/// Whether a connection admitted with `t` may stay open under policy `p`, gate `g`, at `now`. A
+/// revoked host or secret, a changed set of secrets, a new mode, an address now refused, or a
+/// lapsed lease on a lease-bound connection closes it.
+pub fn still_allowed(p: Policy, a: Addresses, g: Gate, now: u64, t: Tags) -> bool {
+    let now_secrets: Vec<str> = if t.intercepted && t.host.len() > 0 { p.secret_ids(t.host, t.port) } else { [] }
+    if !lease_and_grant_ok(g, now, t.class, now_secrets == t.secrets) { return false }
+    if t.host.len() > 0 && p.denies(t.host) { return false }
+    if class_for(p, t.intercepted, now_secrets) != t.class { return false }
+    if t.ip is .Some(ip) {
+        if !a.verdict(ip).allowed() { return false }
+    }
+    if t.intercepted && t.host.len() > 0 && !p.intercepts(t.host, t.port) { return false }
+    if p.mode == .Restricted {
+        if t.host.len() == 0 || !p.restricted_allows(t.host, t.port) { return false }
+    }
+    true
+}

@@ -1,0 +1,441 @@
+namespace egress
+
+/// An IP address. IPv6 is its 128 bits as two halves.
+@derive(Copy, std.Eq, std.Show, std.Hash)
+pub enum Ip { V4(u32), V6(u64, u64) }
+
+/// Why an address is refused.
+@derive(Copy, std.Eq, std.Show)
+pub enum Block {
+    Unspecified,
+    Loopback,
+    LinkLocal,
+    CloudMetadata,
+    Nat64,
+    /// An IPv4 address carried in IPv4-compatible, SIIT, 6to4 or Teredo form.
+    EmbeddedIpv4,
+    HostAddress,
+    CarrierGradeNat,
+    Multicast,
+    Broadcast,
+    /// Documentation, benchmarking and other ranges that are not on the public internet.
+    Reserved,
+    Private,
+    /// A range the node's config refuses as well.
+    Configured,
+}
+
+pub fn Block.text(b: Block) -> str {
+    match b {
+        .Unspecified => "unspecified",
+        .Loopback => "loopback",
+        .LinkLocal => "link_local",
+        .CloudMetadata => "cloud_metadata",
+        .Nat64 => "nat64",
+        .EmbeddedIpv4 => "embedded_ipv4",
+        .HostAddress => "host_address",
+        .CarrierGradeNat => "carrier_grade_nat",
+        .Multicast => "multicast",
+        .Broadcast => "broadcast",
+        .Reserved => "reserved",
+        .Private => "private",
+        .Configured => "configured",
+    }
+}
+
+/// Whether a test config may open this block for servers that stand in for the internet. Metadata,
+/// NAT64, the embedded forms and the never-routable ranges stay shut whatever a config says.
+pub fn Block.openable(b: Block) -> bool {
+    match b {
+        .Loopback | .Private | .CarrierGradeNat | .Configured => true,
+        _ => false,
+    }
+}
+
+/// A network: an address and how many leading bits of it count.
+@derive(Copy, std.Eq, std.Show)
+pub struct Cidr { pub ip: Ip, pub prefix: u64 }
+
+priv fn mask64(bits: u64) -> u64 {
+    if bits == 0 { 0 } else if bits >= 64 { std.u64.MAX } else { std.u64.MAX << (64 - bits) }
+}
+
+priv fn mask32(bits: u64) -> u32 {
+    if bits == 0 { 0 } else if bits >= 32 { std.u32.MAX } else { std.u32.MAX << (32 - bits).to_u32() }
+}
+
+/// `ip` with all but its first `prefix` bits cleared.
+pub fn Ip.masked(ip: Ip, prefix: u64) -> Ip {
+    match ip {
+        .V4(a) => .V4(a & mask32(prefix)),
+        .V6(hi, lo) => .V6(hi & mask64(prefix), lo & mask64(if prefix > 64 { prefix - 64 } else { 0 })),
+    }
+}
+
+pub fn Cidr.new(ip: Ip, prefix: u64) -> Option<Cidr> {
+    let max: u64 = match ip { .V4(_) => 32, .V6(_, _) => 128 }
+    if prefix > max { return .None }
+    .Some(Cidr { ip: ip.masked(prefix), prefix })
+}
+
+/// Whether `ip` is inside the network. Families never match each other: callers normalize first.
+pub fn Cidr.contains(c: Cidr, ip: Ip) -> bool {
+    match (c.ip, ip) {
+        (.V4(_), .V4(_)) => ip.masked(c.prefix) == c.ip,
+        (.V6(_, _), .V6(_, _)) => ip.masked(c.prefix) == c.ip,
+        _ => false,
+    }
+}
+
+/// Parses `a.b.c.d` or `a:b::c/len`. An IPv4-mapped IPv6 network is the IPv4 network it maps.
+pub fn Cidr.parse(text: str) -> Option<Cidr> {
+    let t = text.trim()
+    let slash = t.find("/") ?? t.len()
+    let head: view str = t[0..slash]
+    let ip = parse_ip(head)?
+    if slash == t.len() {
+        let full: u64 = match ip { .V4(_) => 32, .V6(_, _) => 128 }
+        return Cidr.new(normalize_mapped(ip), full)
+    }
+    let tail: view str = t[slash + 1..]
+    if tail.len() == 0 || tail.len() > 3 { return .None }
+    let prefix = parse_decimal(tail)?
+    if is_mapped(ip) && prefix >= 96 {
+        return Cidr.new(normalize_mapped(ip), prefix - 96)
+    }
+    Cidr.new(ip, prefix)
+}
+
+priv fn parse_decimal(s: str) -> Option<u64> {
+    if s.len() == 0 { return .None }
+    let v: u64 = 0
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return .None }
+        v = v * 10 + (b - 48).to_u64()
+    }
+    .Some(v)
+}
+
+/// Parses strict dotted-quad IPv4: four decimal parts, no leading zeros, nothing else. The forms
+/// `inet_aton` also takes (`127.1`, `0x7f.0.0.1`, `017700000001`, `2130706433`) are not addresses.
+pub fn parse_v4(s: str) -> Option<u32> {
+    let n = s.len()
+    if n < 7 || n > 15 { return .None }
+    let value: u64 = 0
+    let part: u64 = 0
+    let digits: u64 = 0
+    let parts: u64 = 0
+    let lead_zero = false
+    for i in 0u64..n {
+        let b = s.byte(i)
+        if b == 46 {
+            if digits == 0 { return .None }
+            value = value * 256 + part
+            parts += 1
+            part = 0
+            digits = 0
+            lead_zero = false
+            continue
+        }
+        if b < 48 || b > 57 { return .None }
+        if lead_zero { return .None }
+        if digits == 0 && b == 48 { lead_zero = true }
+        part = part * 10 + (b - 48).to_u64()
+        digits += 1
+        if digits > 3 || part > 255 { return .None }
+    }
+    if digits == 0 || parts != 3 { return .None }
+    value = value * 256 + part
+    .Some(value.to_u32())
+}
+
+priv fn hex_value(b: u8) -> Option<u64> {
+    if b >= 48 && b <= 57 { return .Some((b - 48).to_u64()) }
+    if b >= 97 && b <= 102 { return .Some((b - 87).to_u64()) }
+    if b >= 65 && b <= 70 { return .Some((b - 55).to_u64()) }
+    .None
+}
+
+/// The 16-bit groups of `s[from..to]`, split on single colons. The last group may be a dotted
+/// quad when `v4_tail`, and then counts as two.
+priv fn v6_groups(s: str, from: u64, to: u64, v4_tail: bool) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    if from == to { return .Some(out) }
+    let start = from
+    let i = from
+    loop {
+        if i == to || s.byte(i) == 58 {
+            if i == start { return .None }
+            let piece: view str = s[start..i]
+            if piece.contains(".") {
+                if !v4_tail || i != to { return .None }
+                let v4 = parse_v4(piece)?
+                out.push((v4 >> 16).to_u64())
+                out.push((v4 & 65535).to_u64())
+                return .Some(out)
+            }
+            if piece.len() > 4 { return .None }
+            let g: u64 = 0
+            for k in 0u64..piece.len() {
+                g = g * 16 + hex_value(piece.byte(k))?
+            }
+            out.push(g)
+            if out.len() > 8 { return .None }
+            if i == to { return .Some(out) }
+            start = i + 1
+        }
+        i += 1
+    }
+}
+
+/// Parses IPv6 text (RFC 4291 section 2.2): eight groups, one `::` at most, an optional dotted
+/// quad at the end. Zone indexes and brackets are not part of an address.
+pub fn parse_v6(s: str) -> Option<Ip> {
+    let n = s.len()
+    if n < 2 || n > 45 { return .None }
+    let gap = s.find("::") ?? n
+    let groups: Vec<u64> = []
+    if gap == n {
+        groups = v6_groups(s, 0, n, true)?
+        if groups.len() != 8 { return .None }
+    } else {
+        let rest: view str = s[gap + 2..]
+        if rest.contains("::") { return .None }
+        let left = v6_groups(s, 0, gap, false)?
+        let right = v6_groups(s, gap + 2, n, true)?
+        if left.len() + right.len() > 7 { return .None }
+        for g in left { groups.push(g) }
+        for _ in 0u64..(8 - left.len() - right.len()) { groups.push(0) }
+        for g in right { groups.push(g) }
+    }
+    let hi: u64 = 0
+    let lo: u64 = 0
+    for k in 0u64..4 { hi = (hi << 16) | groups[k] }
+    for k in 4u64..8 { lo = (lo << 16) | groups[k] }
+    .Some(.V6(hi, lo))
+}
+
+/// Parses an IPv4 or IPv6 literal, strictly.
+pub fn parse_ip(s: str) -> Option<Ip> {
+    if s.contains(":") { return parse_v6(s) }
+    let v4 = parse_v4(s)?
+    .Some(.V4(v4))
+}
+
+priv fn is_mapped(ip: Ip) -> bool {
+    match ip { .V6(hi, lo) => hi == 0 && (lo >> 32) == 65535, _ => false }
+}
+
+priv fn normalize_mapped(ip: Ip) -> Ip {
+    match ip {
+        .V6(hi, lo) => if hi == 0 && (lo >> 32) == 65535 { .V4((lo & 4294967295).to_u32()) } else { ip },
+        _ => ip,
+    }
+}
+
+/// The address to judge: an IPv4-mapped IPv6 address is the IPv4 address it carries. The other
+/// IPv6 forms that embed IPv4 are refused, not unpacked.
+pub fn normalize(ip: Ip) -> Result<Ip, Block> {
+    match ip {
+        .V4(_) => .Ok(ip),
+        .V6(hi, lo) => {
+            if hi == 0 && (lo >> 32) == 65535 { return .Ok(normalize_mapped(ip)) }
+            // IPv4-compatible `::a.b.c.d` (deprecated): everything but `::` and `::1`.
+            if hi == 0 && (lo >> 32) == 0 && lo > 1 { return .Err(.EmbeddedIpv4) }
+            // SIIT `::ffff:0:a.b.c.d`.
+            if hi == 0 && (lo >> 32) == 4294901760 { return .Err(.EmbeddedIpv4) }
+            .Ok(ip)
+        },
+    }
+}
+
+/// An IPv6 address from its first four groups and its low 64 bits.
+priv fn v6(a: u64, b: u64, c: u64, d: u64, lo: u64) -> Ip {
+    .V6((a << 48) | (b << 32) | (c << 16) | d, lo)
+}
+
+priv fn v4(a: u64, b: u64, c: u64, d: u64) -> Ip {
+    .V4(((a << 24) | (b << 16) | (c << 8) | d).to_u32())
+}
+
+@derive(Copy)
+priv struct Range { net: Cidr, why: Block }
+
+priv fn range(ip: Ip, prefix: u64, why: Block) -> Range {
+    Range { net: Cidr { ip: ip.masked(prefix), prefix }, why }
+}
+
+/// The fixed list, most specific first: the first match names the reason.
+priv fn rules() -> Vec<Range> {
+    [
+        range(v4(169, 254, 169, 254), 32, .CloudMetadata),
+        range(v4(169, 254, 170, 2), 32, .CloudMetadata),
+        range(v4(169, 254, 170, 23), 32, .CloudMetadata),
+        range(v4(100, 100, 100, 200), 32, .CloudMetadata),
+        range(v4(168, 63, 129, 16), 32, .CloudMetadata),
+        range(v4(255, 255, 255, 255), 32, .Broadcast),
+        range(v4(0, 0, 0, 0), 8, .Unspecified),
+        range(v4(127, 0, 0, 0), 8, .Loopback),
+        range(v4(169, 254, 0, 0), 16, .LinkLocal),
+        range(v4(100, 64, 0, 0), 10, .CarrierGradeNat),
+        range(v4(10, 0, 0, 0), 8, .Private),
+        range(v4(172, 16, 0, 0), 12, .Private),
+        range(v4(192, 168, 0, 0), 16, .Private),
+        range(v4(224, 0, 0, 0), 4, .Multicast),
+        range(v4(240, 0, 0, 0), 4, .Reserved),
+        range(v4(192, 0, 0, 0), 24, .Reserved),
+        range(v4(192, 0, 2, 0), 24, .Reserved),
+        range(v4(198, 51, 100, 0), 24, .Reserved),
+        range(v4(203, 0, 113, 0), 24, .Reserved),
+        range(v4(198, 18, 0, 0), 15, .Reserved),
+        range(v4(192, 88, 99, 0), 24, .EmbeddedIpv4),
+        range(.V6(0, 0), 128, .Unspecified),
+        range(.V6(0, 1), 128, .Loopback),
+        // AWS (fd00:ec2::254, ::23) and GCP (fd20:ce::254) metadata over IPv6.
+        range(v6(0xfd00, 0x0ec2, 0, 0, 0x254), 128, .CloudMetadata),
+        range(v6(0xfd00, 0x0ec2, 0, 0, 0x23), 128, .CloudMetadata),
+        range(v6(0xfd20, 0x00ce, 0, 0, 0x254), 128, .CloudMetadata),
+        // NAT64: an IPv4 address the network translates.
+        range(v6(0x0064, 0xff9b, 0, 0, 0), 96, .Nat64),
+        range(v6(0x0064, 0xff9b, 0x0001, 0, 0), 48, .Nat64),
+        range(v6(0xfe80, 0, 0, 0, 0), 10, .LinkLocal),
+        range(v6(0xfec0, 0, 0, 0, 0), 10, .Private),
+        range(v6(0xfc00, 0, 0, 0, 0), 7, .Private),
+        range(v6(0xff00, 0, 0, 0, 0), 8, .Multicast),
+        // 6to4 and Teredo.
+        range(v6(0x2002, 0, 0, 0, 0), 16, .EmbeddedIpv4),
+        range(v6(0x2001, 0, 0, 0, 0), 32, .EmbeddedIpv4),
+        range(v6(0x2001, 0x0db8, 0, 0, 0), 32, .Reserved),
+        range(v6(0x2001, 0x0002, 0, 0, 0), 48, .Reserved),
+        range(v6(0x2001, 0x0010, 0, 0, 0), 28, .Reserved),
+        range(v6(0x2001, 0x0020, 0, 0, 0), 28, .Reserved),
+        range(v6(0x3fff, 0, 0, 0, 0), 20, .Reserved),
+        range(v6(0x0100, 0, 0, 0, 0), 64, .Reserved),
+        range(v6(0x5f00, 0, 0, 0, 0), 16, .Reserved),
+    ]
+}
+
+/// The first rule in the fixed list `ip` falls in.
+priv fn listed(ip: Ip) -> Option<Block> {
+    for r in rules() {
+        if r.net.contains(ip) { return .Some(r.why) }
+    }
+    .None
+}
+
+/// The fixed reason a normalized address is refused, if any.
+pub fn classify(ip: Ip) -> Option<Block> {
+    if listed(ip) is .Some(why) { return .Some(why) }
+    match ip {
+        // Everything outside global unicast 2000::/3 is unassigned or special.
+        .V6(hi, _) => if (hi >> 61) != 1 { .Some(.Reserved) } else { .None },
+        _ => .None,
+    }
+}
+
+/// What the node's config adds to the fixed list: the host's own addresses, more ranges to refuse,
+/// and, for tests only, ranges to open for servers that stand in for the internet.
+pub struct Addresses {
+    pub host: Vec<Cidr> = []
+    pub refuse: Vec<Cidr> = []
+    pub open: Vec<Cidr> = []
+}
+
+/// The verdict on one address.
+@derive(Copy, std.Eq, std.Show)
+pub enum Verdict { Allow(Ip), Refuse(Block) }
+
+/// Whether the proxy may connect to `ip`, or hand it out in a DNS answer.
+pub fn Addresses.verdict(a: Addresses, ip: Ip) -> Verdict {
+    let n = match normalize(ip) {
+        .Ok(n) => n,
+        .Err(why) => return .Refuse(why),
+    }
+    let why: Option<Block> = classify(n)
+    if why is .Some(w) {
+        if !w.openable() { return .Refuse(w) }
+    }
+    for c in a.host {
+        if c.contains(n) { return .Refuse(.HostAddress) }
+    }
+    if why.is_none() {
+        for c in a.refuse {
+            if c.contains(n) { return .Refuse(.Configured) }
+        }
+    }
+    let Some(w) = why else { return .Allow(n) }
+    for c in a.open {
+        if c.contains(n) { return .Allow(n) }
+    }
+    .Refuse(w)
+}
+
+pub fn Verdict.allowed(v: Verdict) -> bool {
+    match v { .Allow(_) => true, _ => false }
+}
+
+priv fn push_hex(mut out: str, v: u64) {
+    let digits = "0123456789abcdef"
+    if v == 0 {
+        out.push("0")
+        return
+    }
+    let started = false
+    for k in 0u64..4 {
+        let d = (v >> ((3 - k) * 4)) & 15
+        if d != 0 || started {
+            let one: view str = digits[d..d + 1]
+            out.push(one)
+            started = true
+        }
+    }
+}
+
+priv fn group(ip: Ip, k: u64) -> u64 {
+    match ip {
+        .V6(hi, lo) => if k < 4 { (hi >> ((3 - k) * 16)) & 65535 } else { (lo >> ((7 - k) * 16)) & 65535 },
+        _ => 0,
+    }
+}
+
+/// The address as text: dotted IPv4, or IPv6 with its longest run of zero groups shortened.
+pub fn Ip.text(ip: Ip) -> str {
+    match ip {
+        .V4(a) => {
+            let x = a.to_u64()
+            "${(x >> 24) & 255}.${(x >> 16) & 255}.${(x >> 8) & 255}.${x & 255}"
+        },
+        .V6(_, _) => {
+            let best_at: u64 = 8
+            let best_len: u64 = 1
+            let k: u64 = 0
+            while k < 8 {
+                if group(ip, k) == 0 {
+                    let j = k
+                    while j < 8 && group(ip, j) == 0 { j += 1 }
+                    if j - k > best_len {
+                        best_at = k
+                        best_len = j - k
+                    }
+                    k = j
+                } else {
+                    k += 1
+                }
+            }
+            let out = ""
+            let i: u64 = 0
+            while i < 8 {
+                if i == best_at {
+                    out.push("::")
+                    i += best_len
+                    continue
+                }
+                if i > 0 && i != best_at + best_len { out.push(":") }
+                push_hex(mut out, group(ip, i))
+                i += 1
+            }
+            out
+        },
+    }
+}

@@ -23,6 +23,9 @@ rules describe `main` and do not apply here.
 - `pkg/runtime` and `pkg/runtime/docker`: starting workspaces. `pkg/guesthost`: talking to a guest.
 - `pkg/agent/codex`: Codex's app-server protocol.
 - `pkg/vmm`: the `Vmm` service, and `pkg/vmm/ch` for Cloud Hypervisor v54.
+- `apps/mend-egress` and `pkg/egress`: a workspace's only way to the network, and its pure rules.
+  `pkg/ossl` is the small OpenSSL 3 binding it does TLS and certificates through. On NixOS, source
+  `tooling/env-openssl.sh` before building anything that links it.
 
 Marrow, our own microVM monitor, is a separate repo, `../marrow` (`sealant-sh/marrow`). Mend will start
 its program through a `Vmm` layer, as it does with Cloud Hypervisor.

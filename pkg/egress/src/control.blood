@@ -1,0 +1,95 @@
+namespace egress
+
+/// Whether a policy loaded at `revision` must keep the revocations made at `tomb_revision`. A
+/// policy at the same revision may have been computed before them (a retry); a later one is the
+/// node's whole state and carries its tombstones itself.
+pub fn keeps_tombstones(tomb_revision: u64, revision: u64) -> bool {
+    revision == tomb_revision
+}
+
+/// Whether a connection of `class` may go on, given whether its secrets still match the policy.
+pub fn lease_and_grant_ok(g: Gate, now: u64, class: Class, secrets_match: bool) -> bool {
+    if !secrets_match { return false }
+    class == .Open || g.lease_ok(now)
+}
+
+/// The policy, the gate, and what revocations at the current revision removed.
+pub struct Control {
+    pub gate: Gate = Gate {}
+    pub policy: Option<Policy> = .None
+    priv tomb_revision: u64 = 0
+    priv tomb_hosts: Vec<str> = []
+    priv tomb_secrets: Vec<str> = []
+    priv tomb_all: bool = false
+}
+
+pub fn Control.new() -> Control { Control {} }
+
+/// Loads a policy. One behind the current revision is refused.
+pub fn Control.load(mut c: Control, move p: Policy, now: u64) fails { Refused } {
+    let next = match c.gate.step(.Load { revision: p.revision, lease_ms: p.lease_ms }, now) {
+        .Ok(g) => g,
+        .Err(why) => fail why,
+    }
+    if keeps_tombstones(c.tomb_revision, p.revision) {
+        if c.tomb_all { p.revoke_all() }
+        for h in c.tomb_hosts { p.revoke_host(h) }
+        for id in c.tomb_secrets { p.revoke_secret(id) }
+    } else {
+        c.tomb_revision = p.revision
+        c.tomb_hosts = []
+        c.tomb_secrets = []
+        c.tomb_all = false
+    }
+    c.gate = next
+    c.policy = .Some(move p)
+}
+
+/// Revokes hosts and secrets, or every grant.
+pub fn Control.revoke(mut c: Control, r: RevokeDoc, now: u64) fails { Refused, Invalid } {
+    let next = match c.gate.step(.Revoke { revision: r.revision }, now) {
+        .Ok(g) => g,
+        .Err(why) => fail why,
+    }
+    let hosts: Vec<str> = []
+    for h in r.hosts {
+        let Some(n) = normalize_host(h) else { fail Invalid { message: "hosts: '$h' is not a host name" } }
+        hosts.push(n)
+    }
+    if r.revision > c.tomb_revision {
+        c.tomb_revision = r.revision
+        c.tomb_hosts = []
+        c.tomb_secrets = []
+        c.tomb_all = false
+    }
+    if c.policy.is_none() { fail Refused.NoPolicy }
+    let taken: Option<Policy> = std.mem.replace(mut c.policy, .None)
+    let Some(p) = move taken else { fail Refused.NoPolicy }
+    if r.all {
+        p.revoke_all()
+        c.tomb_all = true
+    }
+    for h in hosts {
+        p.revoke_host(h)
+        if !c.tomb_hosts.contains(h) { c.tomb_hosts.push(h.clone()) }
+    }
+    for id in r.secrets {
+        p.revoke_secret(id)
+        if !c.tomb_secrets.contains(id) { c.tomb_secrets.push(id.clone()) }
+    }
+    p.revision = r.revision
+    c.policy = .Some(move p)
+    c.gate = next
+}
+
+/// Renews the lease. A revision ahead of the proxy's means revocations it has not been given:
+/// lease-bound traffic stays shut until a policy at that revision comes.
+pub fn Control.heartbeat(mut c: Control, revision: u64, now: u64) fails { Refused } {
+    let lease = match c.policy { .Some(p) => p.lease_ms, .None => fail Refused.NoPolicy }
+    match c.gate.step(.Heartbeat { revision, lease_ms: lease }, now) {
+        .Ok(g) => c.gate = g,
+        .Err(why) => fail why,
+    }
+}
+
+pub fn Control.lease_ok(c: Control, now: u64) -> bool { c.gate.lease_ok(now) }

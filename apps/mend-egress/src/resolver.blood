@@ -1,0 +1,172 @@
+namespace proxy
+
+/// The most names the proxy keeps answers for.
+priv const CACHE_MAX: u64 = 4096
+/// Questions in flight at once. More wait their turn as SERVFAIL.
+priv const ASKING_MAX: u64 = 256
+priv const MIN_TTL: u64 = 1
+priv const MAX_TTL: u64 = 300
+priv const RETRY_MS: u64 = 1000
+priv const TRIES: u64 = 3
+
+priv struct Cached {
+    rcode: u64
+    ips: Vec<egress.Ip>
+    until: u64
+    ttl: u64
+}
+
+priv struct Asking {
+    id: u64
+    host: str
+    qtype: u64
+    sent: u64
+    tries: u64
+}
+
+/// The proxy's own resolver: the only source of the addresses it connects to by name, and of
+/// the addresses it gives the workspace. Answers are cached for their TTL, 1 to 300 seconds.
+pub struct Resolver {
+    pub fd: i32
+    upstream: std.sys.SocketAddr
+    next: u64
+    asking: Vec<Asking>
+    cache: std.SecureMap<str, Cached>
+    /// Answers arrived since the loop last looked: waiting connections should look again.
+    pub changed: bool
+}
+
+/// What a lookup found.
+@derive(Eq, Show)
+pub enum Found {
+    Waiting,
+    Done { rcode: u64, ips: Vec<egress.Ip>, ttl: u64 },
+}
+
+pub fn Resolver.open(upstream: std.sys.SocketAddr) -> Resolver needs { std.sys.Net, std.sys.Random } fails { Trouble } {
+    let family: std.sys.IpFamily = if upstream.is_v4() { .V4 } else { .V6 }
+    let fd = std.sys.Net.socket(family, .Datagram) catch { _ => fail Trouble { message: "cannot open the resolver's socket" } }
+    let raw = std.os.into_raw(move fd)
+    if !net_nonblocking(raw) { fail Trouble { message: "cannot make the resolver's socket non-blocking" } }
+    let seed = std.sys.Random.bytes(2) catch { _ => fail Trouble { message: "no randomness" } }
+    let cache = std.SecureMap.new<str, Cached>() catch { _ => fail Trouble { message: "no randomness" } }
+    Resolver {
+        fd: raw, upstream, next: (seed[0].to_u64() << 8) | seed[1].to_u64(), asking: [], cache, changed: false,
+    }
+}
+
+priv fn key(host: str, qtype: u64) -> str { "$qtype $host" }
+
+/// The answer for `host` and `qtype`, asking upstream when it is not cached.
+pub fn Resolver.lookup(mut r: Resolver, host: str, qtype: u64, now: u64) -> Found needs { std.sys.Net } {
+    let k = key(host, qtype)
+    if r.cache.get_view(k) is .Some(hit) {
+        if hit.until > now {
+            let left = (hit.until - now) / 1000
+            return .Done { rcode: hit.rcode, ips: hit.ips.clone(), ttl: std.num.max(left, MIN_TTL) }
+        }
+    }
+    for a in r.asking {
+        if a.host == host && a.qtype == qtype { return .Waiting }
+    }
+    if r.asking.len() >= ASKING_MAX { return .Done { rcode: egress.RCODE_SERVFAIL, ips: [], ttl: 0 } }
+    r.next = (r.next * 25173 + 13849) & 65535
+    let id = r.next
+    r.asking.push(Asking { id, host: host.clone(), qtype, sent: now, tries: 1 })
+    send_query(r, id, host, qtype)
+    .Waiting
+}
+
+priv fn send_query(r: Resolver, id: u64, host: str, qtype: u64) needs { std.sys.Net } {
+    let q = egress.build_query(id, host, qtype)
+    let fd = std.os.from_raw(r.fd)
+    let _ = try std.sys.Net.send_to(fd, r.upstream, q.view_of())
+    let _ = std.os.into_raw(move fd)
+}
+
+/// The addresses of `host`: IPv4 first, then IPv6. An address literal is itself.
+pub fn Resolver.addresses(mut r: Resolver, host: str, now: u64) -> Found needs { std.sys.Net } {
+    if egress.parse_ip(host) is .Some(ip) { return .Done { rcode: egress.RCODE_OK, ips: [ip], ttl: 0 } }
+    let a = r.lookup(host, egress.DNS_A, now)
+    let b = r.lookup(host, egress.DNS_AAAA, now)
+    match (a, b) {
+        (.Done { rcode: ra, ips: ia, ttl: ta }, .Done { rcode: rb, ips: ib, ttl: tb }) => {
+            let ips = ia.clone()
+            for ip in ib { ips.push(ip) }
+            let rcode = if ra == egress.RCODE_OK || rb == egress.RCODE_OK { egress.RCODE_OK } else { ra }
+            .Done { rcode, ips, ttl: std.num.min(ta, tb) }
+        },
+        _ => .Waiting,
+    }
+}
+
+priv fn store(mut r: Resolver, host: str, qtype: u64, rcode: u64, ips: Vec<egress.Ip>, ttl: u64, now: u64) {
+    if r.cache.len() >= CACHE_MAX {
+        r.cache.retain { _k, v => v.until > now }
+        if r.cache.len() >= CACHE_MAX { r.cache.clear() }
+    }
+    let t = std.num.clamp(ttl, MIN_TTL, MAX_TTL)
+    r.cache.insert(key(host, qtype), Cached { rcode, ips: ips.clone(), until: now + t * 1000, ttl: t })
+}
+
+/// Reads every answer waiting on the socket.
+pub fn Resolver.on_readable(mut r: Resolver, now: u64) needs { std.sys.Net } {
+    for _ in 0u64..256 {
+        let buf = std.bytes.Bytes.with_capacity(4096)
+        let fd = std.os.from_raw(r.fd)
+        let got = try std.sys.Net.recv_from(fd, mut buf, 4096)
+        let _ = std.os.into_raw(move fd)
+        let Ok(info) = got else { return }
+        // Only the upstream answers count.
+        if info.addr != r.upstream { continue }
+        let Some(id) = egress.peek_id(buf.view_of()) else { continue }
+        let at = r.asking.find_index { a => a.id == id } ?? r.asking.len()
+        if at == r.asking.len() { continue }
+        let host = r.asking[at].host.clone()
+        let qtype = r.asking[at].qtype
+        let Ok(ans) = try egress.parse_answer(buf.view_of(), id, host, qtype) else { continue }
+        if ans.truncated {
+            // Rare for A and AAAA; treat it as a failure rather than trust part of an answer.
+            store(mut r, host, qtype, egress.RCODE_SERVFAIL, [], 2, now)
+        } else if ans.rcode == egress.RCODE_OK || ans.rcode == egress.RCODE_NXDOMAIN {
+            let ttl = if ans.ips.is_empty() { 5 } else { ans.ttl }
+            store(mut r, host, qtype, ans.rcode, ans.ips, ttl, now)
+        } else {
+            store(mut r, host, qtype, egress.RCODE_SERVFAIL, [], 2, now)
+        }
+        let _ = try r.asking.remove(at)
+        r.changed = true
+    }
+}
+
+/// Asks again, or gives up on, questions with no answer yet.
+pub fn Resolver.tick(mut r: Resolver, now: u64) needs { std.sys.Net } {
+    let i: u64 = 0
+    while i < r.asking.len() {
+        let a = r.asking[i]
+        if now < a.sent + RETRY_MS {
+            i += 1
+            continue
+        }
+        if a.tries >= TRIES {
+            let host = a.host.clone()
+            let qtype = a.qtype
+            store(mut r, host, qtype, egress.RCODE_SERVFAIL, [], 2, now)
+            let _ = try r.asking.remove(i)
+            r.changed = true
+            continue
+        }
+        let id = a.id
+        let host = a.host.clone()
+        let qtype = a.qtype
+        r.asking[i].tries += 1
+        r.asking[i].sent = now
+        send_query(r, id, host, qtype)
+        i += 1
+    }
+}
+
+/// Forgets every answer: a test that changes what a name points at.
+pub fn Resolver.forget(mut r: Resolver) {
+    r.cache.clear()
+}

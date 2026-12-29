@@ -1,0 +1,14 @@
+Package {
+    name: "ossl"
+    version: "0.1.0"
+    caps: [.Random]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["eo_*"]
+        linux: Link {
+            c_sources: ["src/ossl.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
+            libs: ["ssl", "crypto"]
+        }
+    }
+}
