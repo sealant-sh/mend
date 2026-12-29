@@ -1,0 +1,355 @@
+namespace capture.format
+
+// Directory objects and chunk lists. A directory object is a CBOR array of entries sorted by their
+// name bytes; an entry is a map whose fields at their default are left out. A file's data is a list
+// of extents, each a chunk at an offset; the gaps between them are holes. A file of more than
+// INLINE_EXTENTS_MAX extents keeps them in a chunk list of its own, so a directory object stays
+// small when one of its files is large.
+
+@derive(Copy, Eq, Show)
+pub enum Kind { File, Dir, Symlink }
+
+/// Read three times and changing each time: shipped as last read, and read again next time.
+pub const TORN: u64 = 1
+/// Could not be read: an automatic capture carries what was last read.
+pub const UNREAD: u64 = 2
+/// Could not be read and never was: there is no content to carry, and a restore leaves it out.
+pub const ABSENT: u64 = 4
+priv const FLAGS_ALL: u64 = 7
+
+/// A chunk of a file at `offset`.
+@derive(Copy, Eq, Show)
+pub struct Extent {
+    pub offset: u64
+    pub len: u64
+    pub key: Key
+}
+
+@derive(Eq, Show)
+pub struct Entry {
+    pub name: Vec<u8>
+    pub kind: Kind = .File
+    /// `st_mode & 07777`.
+    pub mode: u32 = 0
+    /// The mtime, in signed seconds and nanoseconds.
+    pub sec: i64 = 0
+    pub nsec: u32 = 0
+    /// A file's size; the bytes past its last extent, and between extents, are holes.
+    pub size: u64 = 0
+    /// A file's extents, written in the entry when there are at most INLINE_EXTENTS_MAX.
+    pub extents: Vec<Extent> = []
+    /// A file's chunk list, when it has more extents than that.
+    pub list: Option<Key> = .None
+    /// A directory's object.
+    pub child: Option<Key> = .None
+    /// A symlink's target, as bytes.
+    pub target: Vec<u8> = []
+    /// Entries with the same group are one inode. 0: none. A directory carried from an earlier
+    /// capture (`carried`) was numbered by that one, so its groups are its own.
+    pub group: u64 = 0
+    pub flags: u64 = 0
+    /// For a directory marked torn, the last whole read of it, which a restore takes instead.
+    pub whole: Option<Key> = .None
+}
+
+/// The directory object a restore takes for a directory entry: the last whole one of a torn
+/// `.git`, or its own.
+pub fn Entry.tree(e: Entry) -> Option<Key> {
+    if e.flags & TORN != 0 && e.whole.is_some() { return e.whole }
+    e.child
+}
+
+/// Whether that object was written by an earlier capture. Its hard-link groups then have nothing
+/// to do with this one's, though their numbers may be the same.
+pub fn Entry.carried(e: Entry) -> bool {
+    e.kind == .Dir && (e.flags & UNREAD != 0 || (e.flags & TORN != 0 && e.whole.is_some()))
+}
+
+/// Whether `name` may be one entry's name: 1 to 255 bytes, no `/` or NUL, not `.` or `..`.
+pub fn name_ok(name: [u8]) -> bool {
+    let n = name.len()
+    if n == 0 || n > NAME_MAX { return false }
+    if n == 1 && name[0] == '.' { return false }
+    if n == 2 && name[0] == '.' && name[1] == '.' { return false }
+    for b in name { if b == '/' || b == 0 { return false } }
+    true
+}
+
+/// Whether `a` sorts strictly before `b`, byte by byte.
+pub fn name_before(a: [u8], b: [u8]) -> bool {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    a.len() < b.len()
+}
+
+priv fn kind_code(k: Kind) -> u64 {
+    match k { .File => 0, .Dir => 1, .Symlink => 2 }
+}
+
+priv fn put_extent(mut out: std.bytes.Bytes, e: Extent) {
+    put_array(mut out, 3)
+    put_uint(mut out, e.offset)
+    put_uint(mut out, e.len)
+    put_key(mut out, e.key)
+}
+
+priv fn put_entry(mut out: std.bytes.Bytes, e: Entry) {
+    let fields: u64 = 1
+    if e.kind != .File { fields += 1 }
+    if e.mode != 0 { fields += 1 }
+    if e.sec != 0 { fields += 1 }
+    if e.nsec != 0 { fields += 1 }
+    if e.size != 0 { fields += 1 }
+    if !e.extents.is_empty() { fields += 1 }
+    if e.list.is_some() { fields += 1 }
+    if e.child.is_some() { fields += 1 }
+    if !e.target.is_empty() { fields += 1 }
+    if e.group != 0 { fields += 1 }
+    if e.flags != 0 { fields += 1 }
+    if e.whole.is_some() { fields += 1 }
+    put_map(mut out, fields)
+    put_uint(mut out, 0)
+    put_bytes(mut out, e.name.view_of())
+    if e.kind != .File {
+        put_uint(mut out, 1)
+        put_uint(mut out, kind_code(e.kind))
+    }
+    if e.mode != 0 {
+        put_uint(mut out, 2)
+        put_uint(mut out, e.mode.to_u64())
+    }
+    if e.sec != 0 {
+        put_uint(mut out, 3)
+        put_int(mut out, e.sec)
+    }
+    if e.nsec != 0 {
+        put_uint(mut out, 4)
+        put_uint(mut out, e.nsec.to_u64())
+    }
+    if e.size != 0 {
+        put_uint(mut out, 5)
+        put_uint(mut out, e.size)
+    }
+    if !e.extents.is_empty() {
+        put_uint(mut out, 6)
+        put_array(mut out, e.extents.len())
+        for x in e.extents { put_extent(mut out, x) }
+    }
+    if e.list is .Some(k) {
+        put_uint(mut out, 7)
+        put_key(mut out, k)
+    }
+    if e.child is .Some(k) {
+        put_uint(mut out, 8)
+        put_key(mut out, k)
+    }
+    if !e.target.is_empty() {
+        put_uint(mut out, 9)
+        put_bytes(mut out, e.target.view_of())
+    }
+    if e.group != 0 {
+        put_uint(mut out, 10)
+        put_uint(mut out, e.group)
+    }
+    if e.flags != 0 {
+        put_uint(mut out, 11)
+        put_uint(mut out, e.flags)
+    }
+    if e.whole is .Some(k) {
+        put_uint(mut out, 12)
+        put_key(mut out, k)
+    }
+}
+
+/// The directory object of `entries`, which must already be valid and sorted (`check_dir`).
+pub fn encode_dir(entries: [Entry]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_array(mut out, entries.len())
+    for e in entries { put_entry(mut out, e) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn bad_at(why: Why, at: u64) -> Malformed {
+    Malformed { why, at }
+}
+
+priv fn read_extent(mut r: Reader, data: [u8]) -> Extent fails { Malformed } {
+    let at = r.pos
+    let n = r.array(data, 3, 1)?
+    if n != 3 { fail bad_at(.Shape, at) }
+    let offset = r.uint(data)?
+    let len = r.uint(data)?
+    let key = r.key(data)?
+    if len == 0 || len > CHUNK_MAX { fail bad_at(.Invalid, at) }
+    if offset > std.u64.MAX - len { fail bad_at(.Invalid, at) }
+    Extent { offset, len, key }
+}
+
+/// Extents must be in order, apart, and inside the file: checked again against its size by
+/// `check_extents`.
+priv fn extents_ordered(xs: [Extent]) -> bool {
+    for i in 1..xs.len() {
+        let prev = xs[i - 1]
+        if xs[i].offset < prev.offset + prev.len { return false }
+    }
+    true
+}
+
+/// Whether `xs` are in order, apart, and end within `size`.
+pub fn check_extents(xs: [Extent], size: u64) -> bool {
+    if !extents_ordered(xs) { return false }
+    if xs.len() > 0 {
+        let last = xs[xs.len() - 1]
+        if last.offset + last.len > size { return false }
+    }
+    true
+}
+
+priv fn read_entry(mut r: Reader, data: [u8]) -> Entry fails { Malformed } {
+    let at = r.pos
+    let fields = r.map(data, 13)?
+    let e = Entry { name: [] }
+    let prev: u64 = 0
+    let have_name = false
+    for i in 0..fields {
+        let fat = r.pos
+        let k = r.field(data, prev, i == 0)?
+        prev = k
+        if k == 0 {
+            e.name = r.bytes(data, NAME_MAX)?
+            have_name = true
+        } else if k == 1 {
+            let v = r.uint(data)?
+            if v == 0 { fail bad_at(.Default, fat) }
+            if v == 1 { e.kind = .Dir } else if v == 2 { e.kind = .Symlink } else { fail bad_at(.Invalid, fat) }
+        } else if k == 2 {
+            let v = r.uint(data)?
+            if v == 0 { fail bad_at(.Default, fat) }
+            if v > 4_095 { fail bad_at(.Invalid, fat) }
+            e.mode = v.to_u32()
+        } else if k == 3 {
+            let v = r.int(data)?
+            if v == 0 { fail bad_at(.Default, fat) }
+            e.sec = v
+        } else if k == 4 {
+            let v = r.uint(data)?
+            if v == 0 { fail bad_at(.Default, fat) }
+            if v >= 1_000_000_000 { fail bad_at(.Invalid, fat) }
+            e.nsec = v.to_u32()
+        } else if k == 5 {
+            let v = r.uint(data)?
+            if v == 0 { fail bad_at(.Default, fat) }
+            if v > std.i64.MAX.to_u64() { fail bad_at(.Invalid, fat) }
+            e.size = v
+        } else if k == 6 {
+            let n = r.array(data, INLINE_EXTENTS_MAX, 36)?
+            if n == 0 { fail bad_at(.Default, fat) }
+            for _ in 0..n { e.extents.push(read_extent(mut r, data)?) }
+        } else if k == 7 {
+            e.list = .Some(r.key(data)?)
+        } else if k == 8 {
+            e.child = .Some(r.key(data)?)
+        } else if k == 9 {
+            let t = r.bytes(data, TARGET_MAX)?
+            if t.is_empty() { fail bad_at(.Default, fat) }
+            e.target = t
+        } else if k == 10 {
+            let v = r.uint(data)?
+            if v == 0 { fail bad_at(.Default, fat) }
+            e.group = v
+        } else if k == 11 {
+            let v = r.uint(data)?
+            if v == 0 { fail bad_at(.Default, fat) }
+            if v & FLAGS_ALL != v { fail bad_at(.Invalid, fat) }
+            e.flags = v
+        } else if k == 12 {
+            e.whole = .Some(r.key(data)?)
+        } else {
+            fail bad_at(.UnknownField, fat)
+        }
+    }
+    if !have_name { fail bad_at(.Shape, at) }
+    if !name_ok(e.name.view_of()) { fail bad_at(.Invalid, at) }
+    if !shape_ok(e) { fail bad_at(.Shape, at) }
+    e
+}
+
+/// Whether an entry has the fields its kind and flags need, and none it must not have.
+pub fn shape_ok(e: Entry) -> bool {
+    if e.flags & ABSENT != 0 && e.flags & UNREAD == 0 { return false }
+    let absent = e.flags & ABSENT != 0
+    if e.whole.is_some() && (e.kind != .Dir || e.flags & TORN == 0) { return false }
+    match e.kind {
+        .File => {
+            if e.child.is_some() || !e.target.is_empty() { return false }
+            if e.list.is_some() && !e.extents.is_empty() { return false }
+            if absent && (e.size != 0 || e.list.is_some() || !e.extents.is_empty()) { return false }
+            if e.extents.len() > INLINE_EXTENTS_MAX { return false }
+            check_extents(e.extents.view_of(), e.size)
+        }
+        .Dir => {
+            if e.size != 0 || !e.extents.is_empty() || e.list.is_some() || !e.target.is_empty() || e.group != 0 { return false }
+            if absent { e.child.is_none() } else { e.child.is_some() }
+        }
+        .Symlink => {
+            if e.size != 0 || !e.extents.is_empty() || e.list.is_some() || e.child.is_some() || e.flags != 0 { return false }
+            if e.target.is_empty() { return false }
+            for b in e.target { if b == 0 { return false } }
+            true
+        }
+    }
+}
+
+/// A directory object from bytes anyone may have written. Refuses every encoding but the one
+/// `encode_dir` writes.
+pub fn decode_dir(data: [u8]) -> Vec<Entry> fails { Malformed } {
+    if data.len() > TREE_OBJECT_MAX { fail bad_at(.TooLarge, 0) }
+    let r = Reader {}
+    let n = r.array(data, ENTRIES_MAX, 4)?
+    let out: Vec<Entry> = Vec.with_capacity(n)
+    for i in 0..n {
+        let at = r.pos
+        let e = read_entry(mut r, data)?
+        if i > 0 && !name_before(out[i - 1].name.view_of(), e.name.view_of()) { fail bad_at(.OutOfOrder, at) }
+        out.push(e)
+    }
+    r.done(data)?
+    out
+}
+
+/// Whether `entries` is what a directory object may hold: valid names and shapes, sorted, at most
+/// ENTRIES_MAX. The encoder takes only this.
+pub fn check_dir(entries: [Entry]) -> bool {
+    if entries.len() > ENTRIES_MAX { return false }
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if !name_ok(e.name.view_of()) || !shape_ok(e) { return false }
+        if e.mode > 4_095 || e.nsec >= 1_000_000_000 || e.size > std.i64.MAX.to_u64() { return false }
+        if e.target.len() > TARGET_MAX { return false }
+        if i > 0 && !name_before(entries[i - 1].name.view_of(), e.name.view_of()) { return false }
+    }
+    true
+}
+
+/// A chunk list: the extents of one file, more than INLINE_EXTENTS_MAX of them.
+pub fn encode_list(xs: [Extent]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_array(mut out, xs.len())
+    for x in xs { put_extent(mut out, x) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A chunk list from bytes anyone may have written.
+pub fn decode_list(data: [u8]) -> Vec<Extent> fails { Malformed } {
+    if data.len() > TREE_OBJECT_MAX { fail bad_at(.TooLarge, 0) }
+    let r = Reader {}
+    let n = r.array(data, TREE_OBJECT_MAX / 36, 36)?
+    if n <= INLINE_EXTENTS_MAX { fail bad_at(.Shape, 0) }
+    let out: Vec<Extent> = Vec.with_capacity(n)
+    for _ in 0..n { out.push(read_extent(mut r, data)?) }
+    r.done(data)?
+    if !extents_ordered(out.view_of()) { fail bad_at(.OutOfOrder, 0) }
+    out
+}

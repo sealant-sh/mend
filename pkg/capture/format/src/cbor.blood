@@ -1,0 +1,209 @@
+namespace capture.format
+
+// The deterministic CBOR every object and manifest is written in, and a reader that takes only
+// that: unsigned and negative integers in their shortest form, byte strings, and arrays and maps of
+// definite length. No tags, floats, simple values, text strings or indefinite lengths. A map's keys
+// are small unsigned integers in increasing order. Writing one value has one encoding, and reading
+// refuses every other.
+
+/// Why bytes were refused, and where.
+@derive(Copy, Eq, Show)
+pub struct Malformed {
+    pub why: Why
+    /// The offset into the object at which it was seen.
+    pub at: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum Why {
+    Truncated
+    /// An integer or length not in its shortest form.
+    NotShortest
+    Indefinite
+    /// A major type this format never writes, or a reserved encoding.
+    WrongType
+    /// A count or length past its bound.
+    TooLarge
+    /// Bytes after the value.
+    Trailing
+    /// Map keys not strictly increasing, or entries not strictly sorted.
+    OutOfOrder
+    /// A field written at its default value, which is left out.
+    Default
+    /// A map key this format does not have.
+    UnknownField
+    /// A field the value needs is not there, or one it must not have is.
+    Shape
+    /// A name, target, mode, time or offset that is not allowed.
+    Invalid
+    /// A version of the format this code does not read.
+    Version
+}
+
+priv const UINT: u8 = 0
+priv const NEG: u8 = 1
+priv const BYTES: u8 = 2
+priv const ARRAY: u8 = 4
+priv const MAP: u8 = 5
+
+priv fn put_head(mut out: std.bytes.Bytes, major: u8, v: u64) {
+    let m = major << 5
+    if v < 24 {
+        out.push_byte(m | v.to_u8())
+    } else if v < 256 {
+        out.push_byte(m | 24)
+        out.push_byte(v.to_u8())
+    } else if v < 65_536 {
+        out.push_byte(m | 25)
+        out.push_u16_be(v.to_u16())
+    } else if v < 4_294_967_296 {
+        out.push_byte(m | 26)
+        out.push_u32_be(v.to_u32())
+    } else {
+        out.push_byte(m | 27)
+        out.push_u64_be(v)
+    }
+}
+
+pub fn put_uint(mut out: std.bytes.Bytes, v: u64) {
+    put_head(mut out, UINT, v)
+}
+
+pub fn put_int(mut out: std.bytes.Bytes, v: i64) {
+    if v >= 0 {
+        put_head(mut out, UINT, v.to_u64())
+    } else {
+        // -1 - v, without overflow at i64 MIN.
+        put_head(mut out, NEG, (-(v + 1)).to_u64())
+    }
+}
+
+pub fn put_bytes(mut out: std.bytes.Bytes, b: [u8]) {
+    put_head(mut out, BYTES, b.len())
+    out.push_bytes(b)
+}
+
+pub fn put_key(mut out: std.bytes.Bytes, k: Key) {
+    put_head(mut out, BYTES, 32)
+    out.push_bytes(k.b[0..32])
+}
+
+pub fn put_array(mut out: std.bytes.Bytes, n: u64) {
+    put_head(mut out, ARRAY, n)
+}
+
+pub fn put_map(mut out: std.bytes.Bytes, n: u64) {
+    put_head(mut out, MAP, n)
+}
+
+/// A position in bytes being read.
+pub struct Reader {
+    pub pos: u64 = 0
+}
+
+priv fn bad(why: Why, at: u64) -> Malformed {
+    Malformed { why, at }
+}
+
+/// The next head: its major type and its value, in shortest form.
+pub fn Reader.head(mut r: Reader, data: [u8]) -> (u8, u64) fails { Malformed } {
+    let at = r.pos
+    if at >= data.len() { fail bad(.Truncated, at) }
+    let ib = data[at]
+    let major = ib >> 5
+    let ai = ib & 31
+    if major == 6 || major == 7 || major == 3 { fail bad(.WrongType, at) }
+    if ai < 24 {
+        r.pos = at + 1
+        return (major, ai.to_u64())
+    }
+    if ai == 31 { fail bad(.Indefinite, at) }
+    if ai > 27 { fail bad(.WrongType, at) }
+    let width: u64 = if ai == 24 { 1 } else if ai == 25 { 2 } else if ai == 26 { 4 } else { 8 }
+    if data.len() - at - 1 < width { fail bad(.Truncated, at) }
+    let v: u64 = 0
+    for i in 0..width { v = (v << 8) | data[at + 1 + i].to_u64() }
+    let least: u64 = if ai == 24 { 24 } else if ai == 25 { 256 } else if ai == 26 { 65_536 } else { 4_294_967_296 }
+    if v < least { fail bad(.NotShortest, at) }
+    r.pos = at + 1 + width
+    (major, v)
+}
+
+pub fn Reader.uint(mut r: Reader, data: [u8]) -> u64 fails { Malformed } {
+    let at = r.pos
+    let (major, v) = r.head(data)?
+    if major != UINT { fail bad(.WrongType, at) }
+    v
+}
+
+pub fn Reader.int(mut r: Reader, data: [u8]) -> i64 fails { Malformed } {
+    let at = r.pos
+    let (major, v) = r.head(data)?
+    if v > std.i64.MAX.to_u64() { fail bad(.TooLarge, at) }
+    if major == UINT { return v.to_i64() }
+    if major == NEG { return -1 - v.to_i64() }
+    fail bad(.WrongType, at)
+}
+
+/// The next byte string, at most `max` bytes, as its start and end in `data`.
+pub fn Reader.span(mut r: Reader, data: [u8], max: u64) -> (u64, u64) fails { Malformed } {
+    let at = r.pos
+    let (major, n) = r.head(data)?
+    if major != BYTES { fail bad(.WrongType, at) }
+    if n > max { fail bad(.TooLarge, at) }
+    if n > data.len() - r.pos { fail bad(.Truncated, at) }
+    let start = r.pos
+    r.pos = start + n
+    (start, start + n)
+}
+
+/// The next byte string, at most `max` bytes, copied.
+pub fn Reader.bytes(mut r: Reader, data: [u8], max: u64) -> Vec<u8> fails { Malformed } {
+    let (a, b) = r.span(data, max)?
+    let out = Vec.with_capacity(b - a)
+    for i in a..b { out.push(data[i]) }
+    out
+}
+
+pub fn Reader.key(mut r: Reader, data: [u8]) -> Key fails { Malformed } {
+    let at = r.pos
+    let (a, b) = r.span(data, 32)?
+    if b - a != 32 { fail bad(.Invalid, at) }
+    let k: [u8; 32] = [0; 32]
+    for i in 0..32 { k[i] = data[a + i] }
+    Key { b: k }
+}
+
+/// The next array's count, at most `max`, and no more than the bytes left could hold, `least`
+/// bytes for each element.
+pub fn Reader.array(mut r: Reader, data: [u8], max: u64, least: u64) -> u64 fails { Malformed } {
+    let at = r.pos
+    let (major, n) = r.head(data)?
+    if major != ARRAY { fail bad(.WrongType, at) }
+    if n > max { fail bad(.TooLarge, at) }
+    if least > 0 && n > (data.len() - r.pos) / least { fail bad(.Truncated, at) }
+    n
+}
+
+/// The next map's count of fields, at most `max`.
+pub fn Reader.map(mut r: Reader, data: [u8], max: u64) -> u64 fails { Malformed } {
+    let at = r.pos
+    let (major, n) = r.head(data)?
+    if major != MAP { fail bad(.WrongType, at) }
+    if n > max { fail bad(.TooLarge, at) }
+    if n > (data.len() - r.pos) / 2 { fail bad(.Truncated, at) }
+    n
+}
+
+/// The next field's key, which must be above `prev` (or any, when `first`).
+pub fn Reader.field(mut r: Reader, data: [u8], prev: u64, first: bool) -> u64 fails { Malformed } {
+    let at = r.pos
+    let k = r.uint(data)?
+    if !first && k <= prev { fail bad(.OutOfOrder, at) }
+    k
+}
+
+/// Refuses bytes after the value.
+pub fn Reader.done(r: Reader, data: [u8]) fails { Malformed } {
+    if r.pos != data.len() { fail bad(.Trailing, r.pos) }
+}

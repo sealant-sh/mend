@@ -1,0 +1,26 @@
+Package {
+    name: "czstd"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: ["zs_*"]
+        common: Link {
+            c_sources: [
+                "src/czstd.c",
+                "vendor/zstd/lib/common/debug.c", "vendor/zstd/lib/common/entropy_common.c", "vendor/zstd/lib/common/error_private.c",
+                "vendor/zstd/lib/common/fse_decompress.c", "vendor/zstd/lib/common/pool.c", "vendor/zstd/lib/common/threading.c",
+                "vendor/zstd/lib/common/xxhash.c", "vendor/zstd/lib/common/zstd_common.c",
+                "vendor/zstd/lib/compress/fse_compress.c", "vendor/zstd/lib/compress/hist.c", "vendor/zstd/lib/compress/huf_compress.c",
+                "vendor/zstd/lib/compress/zstd_compress.c", "vendor/zstd/lib/compress/zstd_compress_literals.c",
+                "vendor/zstd/lib/compress/zstd_compress_sequences.c", "vendor/zstd/lib/compress/zstd_compress_superblock.c",
+                "vendor/zstd/lib/compress/zstd_double_fast.c", "vendor/zstd/lib/compress/zstd_fast.c", "vendor/zstd/lib/compress/zstd_lazy.c",
+                "vendor/zstd/lib/compress/zstd_ldm.c", "vendor/zstd/lib/compress/zstd_opt.c", "vendor/zstd/lib/compress/zstd_preSplit.c",
+                "vendor/zstd/lib/compress/zstdmt_compress.c",
+                "vendor/zstd/lib/decompress/huf_decompress.c", "vendor/zstd/lib/decompress/zstd_ddict.c",
+                "vendor/zstd/lib/decompress/zstd_decompress.c", "vendor/zstd/lib/decompress/zstd_decompress_block.c",
+            ]
+            include_dirs: ["vendor/zstd/lib", "vendor/zstd/lib/common"]
+            c_flags: ["-O2", "-DZSTD_DISABLE_ASM=1", "-DZSTD_LEGACY_SUPPORT=0", "-DXXH_NAMESPACE=ZSTD_", "-DZSTD_TRACE=0", "-DDEBUGLEVEL=0"]
+        }
+    }
+}

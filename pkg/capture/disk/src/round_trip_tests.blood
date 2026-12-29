@@ -1,0 +1,71 @@
+namespace capture.disk
+
+@timeout(ms: 120_000)
+test "a small tree comes back as tar sees it" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("small")?
+        let root = "$d/src"
+        let _ = sh("""
+            mkdir -p '$root/a/b' '$root/empty'
+            printf hi > '$root/a/f'
+            : > '$root/zero'
+            printf x > '$root/one'
+            ln -s ../nowhere '$root/a/dangling'
+            ln -s /etc/passwd '$root/outside'
+            ln '$root/a/f' '$root/a/b/twin'
+            chmod 0750 '$root/a'
+            chmod 0444 '$root/one'
+            touch -h -d '1960-01-01 00:00:00.123456789' '$root/a/dangling'
+            touch -d '2001-02-03 04:05:06.987654321' '$root/a/f'
+            touch -d '1969-12-31 23:59:59.5' '$root/empty'
+        """)?
+        let snap = snap_once(root, "$d/store")?
+        let _ = restore_into("$d/out", "$d/store", snap.id, false)?
+        let same = same_tree(root, "$d/out", d)?
+        done(d)
+        assert same
+    }
+}
+
+// The comparison is what every other test rests on, so it must see each thing a restore could
+// get wrong. Each change here is to a copy of a tree that compares equal.
+@timeout(ms: 120_000)
+test "the tree comparison sees a nanosecond, a mode bit, a split hard link, a target and a hole" {
+    provide { std.sys.Host } {
+        let d = scratch("compare")?
+        let _ = sh("""
+            mkdir -p '$d/a/x'
+            printf hello > '$d/a/f'
+            ln '$d/a/f' '$d/a/x/g'
+            ln -s t1 '$d/a/l'
+            truncate -s 1M '$d/a/sparse'
+            printf data | dd of='$d/a/sparse' bs=1 seek=4096 conv=notrunc status=none
+            touch -d '2020-01-01 00:00:00.000000001' '$d/a/f'
+            touch -d '2020-01-01' '$d/a/x' '$d/a'
+        """)?
+        let changes: Vec<str> = [
+            "touch -d '2020-01-01 00:00:00.000000002' b/f",
+            "chmod g+w b/f",
+            "chmod g+s b/x",
+            "rm b/x/g && cp -p b/f b/x/g && touch -d '2020-01-01' b/x",
+            "rm b/l && ln -s t2 b/l && touch -h -r a/l b/l && touch -d '2020-01-01' b",
+            "dd if=/dev/zero of=b/sparse bs=4096 seek=100 count=1 conv=notrunc status=none && touch -r a/sparse b/sparse",
+            "printf hellp > b/f && touch -d '2020-01-01 00:00:00.000000001' b/f",
+            "touch -d '2020-01-01 00:00:01' b",
+            "mkdir b/new && touch -d '2020-01-01' b",
+        ]
+        let seen: u64 = 0
+        let seen_plain: u64 = 0
+        for c in changes {
+            let _ = sh("cd '$d' && rm -rf b && cp -a a b")?
+            assert same_holes("$d/a", "$d/b", d)?
+            let _ = sh("cd '$d' && $c")?
+            if !same_holes("$d/a", "$d/b", d)? { seen += 1 }
+            if !same_tree("$d/a", "$d/b", d)? { seen_plain += 1 }
+        }
+        done(d)
+        assert seen == changes.len()
+        // Only the zeros written into a hole look the same when holes are read as zeros.
+        assert seen_plain == changes.len() - 1
+    }
+}

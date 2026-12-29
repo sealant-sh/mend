@@ -1,0 +1,8 @@
+Package {
+    name: "capture.format"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "czstd", caps: [], allow_ffi: true }]
+    test_caps: [.Stdio]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

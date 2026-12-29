@@ -1,0 +1,388 @@
+namespace capture.format
+
+// Every decoder takes bytes anyone may have written. These check that what is encoded decodes to
+// itself, and, the stronger half, that any bytes a decoder accepts are the one encoding of what
+// they decode to: decode(b) == x implies encode(x) == b. A second encoding of a value is
+// refused by construction then, and the fuzz tests try to find one.
+
+priv fn draw_key(mut t: std.Tape) -> Key {
+    let b: [u8; 32] = [0; 32]
+    // Few distinct keys, so equal keys come up.
+    let seed = t.pick(6)
+    for i in 0..32 { b[i] = ((seed * 37 + i * 11) & 0xff).to_u8() }
+    Key { b }
+}
+
+/// A name of 1 to 255 bytes, any but `/` and NUL, sometimes not UTF-8 or with a newline.
+priv fn draw_name(mut t: std.Tape) -> Vec<u8> {
+    let alphabet: Vec<u8> = ['a', 'b', '.', '\n', ' ', 0xe9, 0xff, 0x80, 'Z', '-']
+    let long = t.pick(10) == 0
+    let n = if long { 200 + t.pick(56) } else { 1 + t.pick(4) }
+    let out: Vec<u8> = []
+    for _ in 0..n { out.push(alphabet[t.pick(alphabet.len())]) }
+    if !name_ok(out.view_of()) { out.push('x') }
+    out
+}
+
+priv fn draw_time(mut t: std.Tape) -> (i64, u32) {
+    let sec = match t.pick(4) {
+        0 => 0,
+        1 => t.int_span(-10_000_000_001, 10_000_000_000),
+        2 => std.i64.MIN + t.int_span(0, 3),
+        _ => std.i64.MAX - t.int_span(0, 3),
+    }
+    let nsec = if t.bool() { 0 } else { t.uint_span(1, 999_999_999).to_u32() }
+    (sec, nsec)
+}
+
+priv fn draw_extents(mut t: std.Tape, max: u64) -> (Vec<Extent>, u64) {
+    let n = t.pick(max + 1)
+    let out: Vec<Extent> = []
+    let at: u64 = 0
+    for _ in 0..n {
+        at += t.pick(3) * 4_096
+        let len = 1 + t.pick(CHUNK_MAX)
+        out.push(Extent { offset: at, len, key: draw_key(mut t) })
+        at += len
+    }
+    (out, at + t.pick(3) * 1_000)
+}
+
+priv fn draw_entry(mut t: std.Tape, move name: Vec<u8>) -> Entry {
+    let (sec, nsec) = draw_time(mut t)
+    let mode = if t.bool() { 0 } else { t.pick(4_096).to_u32() }
+    match t.pick(3) {
+        0 => {
+            let e = Entry { name, kind: .File, mode, sec, nsec }
+            if t.pick(6) == 0 {
+                e.flags = UNREAD | ABSENT
+            } else {
+                let (xs, size) = draw_extents(mut t, INLINE_EXTENTS_MAX)
+                e.size = size
+                if t.pick(5) == 0 { e.list = .Some(draw_key(mut t)) } else { e.extents = xs }
+                e.flags = t.pick(4)
+            }
+            if t.bool() { e.group = 1 + t.pick(3) }
+            e
+        }
+        1 => {
+            let e = Entry { name, kind: .Dir, mode, sec, nsec }
+            if t.pick(6) == 0 {
+                e.flags = UNREAD | ABSENT
+            } else {
+                e.child = .Some(draw_key(mut t))
+                e.flags = t.pick(4)
+                if e.flags & TORN != 0 && t.bool() { e.whole = .Some(draw_key(mut t)) }
+            }
+            e
+        }
+        _ => {
+            let target = draw_name(mut t)
+            if t.bool() { target.push('/'); target.push('y') }
+            let e = Entry { name, kind: .Symlink, mode, sec, nsec, target }
+            if t.bool() { e.group = 1 + t.pick(3) }
+            e
+        }
+    }
+}
+
+priv fn draw_dir(mut t: std.Tape) -> Vec<Entry> {
+    let names: Vec<Vec<u8>> = []
+    let n = t.pick(8)
+    for _ in 0..n {
+        let name = draw_name(mut t)
+        if !names.contains(name) { names.push(name) }
+    }
+    names.sort_by { a, b => if name_before(a.view_of(), b.view_of()) { Ordering.Less } else if a == b { Ordering.Equal } else { Ordering.Greater } }
+    let out: Vec<Entry> = []
+    for name in names { out.push(draw_entry(mut t, name.clone())) }
+    out
+}
+
+priv fn draw_manifest(mut t: std.Tape) -> Manifest {
+    let (sec, nsec) = draw_time(mut t)
+    let m = Manifest { root: draw_key(mut t), root_sec: sec, root_nsec: nsec }
+    if t.bool() { m.worktree = draw_name(mut t) }
+    if t.bool() { m.chain = std.bytes.of_str("src") }
+    m.n = t.pick(3) * 1_000_000_007
+    if t.bool() { m.parent = .Some(draw_key(mut t)) }
+    m.epoch = t.pick(3)
+    m.kind = match t.pick(3) { 0 => .Auto, 1 => .Mark, _ => .Final }
+    m.root_mode = t.pick(4_096).to_u32()
+    let packs: Vec<Key> = []
+    for _ in 0..t.pick(5) {
+        let k = draw_key(mut t)
+        if !packs.contains(k) { packs.push(k) }
+    }
+    packs.sort()
+    m.packs = packs
+    if m.kind == .Final && t.bool() {
+        m.sealed.push(Head { chain: std.bytes.of_str("bulk:x86_64-linux-gnu"), n: 4, id: draw_key(mut t) })
+        m.sealed.push(Head { chain: std.bytes.of_str("src"), n: 9, id: draw_key(mut t) })
+    }
+    m
+}
+
+/// A change of one kind to `b`: a byte flipped, a byte inserted, a byte removed, or a cut.
+priv fn mutate(mut t: std.Tape, b: Vec<u8>) -> Vec<u8> {
+    let out = b.clone()
+    if out.is_empty() { return [t.pick(256).to_u8()] }
+    let i = t.pick(out.len())
+    match t.pick(4) {
+        0 => { out[i] = out[i] ^ (1u8 << t.pick(8).to_u8()) }
+        1 => { out[i] = t.pick(256).to_u8() }
+        2 => {
+            let cut = out.slice(0, i)
+            return cut
+        }
+        _ => {
+            let grown: Vec<u8> = []
+            for j in 0..out.len() {
+                if j == i { grown.push(t.pick(256).to_u8()) }
+                grown.push(out[j])
+            }
+            return grown
+        }
+    }
+    out
+}
+
+test "a directory object decodes to the entries it was encoded from" {
+    verify.property(seed: 1792, trials: 3000) { mut t =>
+        let dir = draw_dir(mut t)
+        if !check_dir(dir.view_of()) { return false }
+        let bytes = encode_dir(dir.view_of())
+        match try decode_dir(bytes.view_of()) {
+            .Ok(back) => back == dir,
+            .Err(_) => false,
+        }
+    }
+}
+
+test "any bytes a directory decoder takes are the one encoding of what they decode to" {
+    verify.property(seed: 29, trials: 6000) { mut t =>
+        let bytes = mutate(mut t, encode_dir(draw_dir(mut t).view_of()))
+        match try decode_dir(bytes.view_of()) {
+            .Ok(back) => check_dir(back.view_of()) && encode_dir(back.view_of()) == bytes,
+            .Err(_) => true,
+        }
+    }
+}
+
+test "a manifest decodes to itself, and any manifest bytes taken are its one encoding" {
+    verify.property(seed: 3, trials: 3000) { mut t =>
+        let m = draw_manifest(mut t)
+        if !check_manifest(m) { return false }
+        let bytes = encode_manifest(m)
+        let back_ok = match try decode_manifest(bytes.view_of()) { .Ok(back) => back == m, .Err(_) => false }
+        let other = mutate(mut t, bytes)
+        let other_ok = match try decode_manifest(other.view_of()) {
+            .Ok(back) => check_manifest(back) && encode_manifest(back) == other,
+            .Err(_) => true,
+        }
+        back_ok && other_ok
+    }
+}
+
+test "a chunk list and a pack index decode to themselves, and nothing else is taken" {
+    verify.property(seed: 5, trials: 3000) { mut t =>
+        let (xs, _) = draw_extents(mut t, 40)
+        let list = encode_list(xs.view_of())
+        let list_ok = match try decode_list(list.view_of()) {
+            .Ok(back) => xs.len() > INLINE_EXTENTS_MAX && back == xs,
+            .Err(_) => xs.len() <= INLINE_EXTENTS_MAX,
+        }
+        let other = mutate(mut t, list)
+        let other_ok = match try decode_list(other.view_of()) { .Ok(back) => encode_list(back.view_of()) == other, .Err(_) => true }
+        let slots: Vec<Slot> = []
+        let at: u64 = 0
+        let keys: Vec<Key> = []
+        for _ in 0..t.pick(6) {
+            let k = draw_key(mut t)
+            if !keys.contains(k) { keys.push(k) }
+        }
+        keys.sort()
+        for k in keys {
+            let len = 1 + t.pick(1_000)
+            slots.push(Slot { key: k, kind: .Chunk, size: 1 + t.pick(CHUNK_MAX), offset: at, len })
+            at += len
+        }
+        let index = encode_index(slots.view_of())
+        let index_ok = match try decode_index(index.view_of(), at) { .Ok(back) => back == slots, .Err(_) => false }
+        let bent = mutate(mut t, index)
+        let bent_ok = match try decode_index(bent.view_of(), at) { .Ok(back) => encode_index(back.view_of()) == bent, .Err(_) => true }
+        list_ok && other_ok && index_ok && bent_ok
+    }
+}
+
+priv fn refused_dir(bytes: [u8], why: Why) -> bool {
+    match try decode_dir(bytes) {
+        .Err(m) => m.why == why,
+        .Ok(_) => false,
+    }
+}
+
+test "second encodings of a directory are refused, each for its reason" {
+    // [ {0: "a"} ]
+    let one: Vec<u8> = [0x81, 0xa1, 0x00, 0x41, 'a']
+    assert decode_dir(one.view_of())?.len() == 1
+    // The count 1 written in a byte of its own.
+    assert refused_dir([0x98, 0x01, 0xa1, 0x00, 0x41, 'a'], .NotShortest)
+    // The name's length in two bytes.
+    assert refused_dir([0x81, 0xa1, 0x00, 0x59, 0x00, 0x01, 'a'], .NotShortest)
+    // kind 0 written out: a field at its default.
+    assert refused_dir([0x81, 0xa2, 0x00, 0x41, 'a', 0x01, 0x00], .Default)
+    // mode before name.
+    assert refused_dir([0x81, 0xa2, 0x02, 0x01, 0x00, 0x41, 'a'], .OutOfOrder)
+    // The same key twice.
+    assert refused_dir([0x81, 0xa2, 0x00, 0x41, 'a', 0x00, 0x41, 'b'], .OutOfOrder)
+    // A field this format does not have.
+    assert refused_dir([0x81, 0xa2, 0x00, 0x41, 'a', 0x0d, 0x01], .UnknownField)
+    // An indefinite array.
+    assert refused_dir([0x9f, 0xa1, 0x00, 0x41, 'a', 0xff], .Indefinite)
+    // A tag.
+    assert refused_dir([0xc0, 0x80], .WrongType)
+    // A text string for the name.
+    assert refused_dir([0x81, 0xa1, 0x00, 0x61, 'a'], .WrongType)
+    // Bytes after the value.
+    assert refused_dir([0x81, 0xa1, 0x00, 0x41, 'a', 0x00], .Trailing)
+    // Two entries out of order, and the same name twice.
+    assert refused_dir([0x82, 0xa1, 0x00, 0x41, 'b', 0xa1, 0x00, 0x41, 'a'], .OutOfOrder)
+    assert refused_dir([0x82, 0xa1, 0x00, 0x41, 'a', 0xa1, 0x00, 0x41, 'a'], .OutOfOrder)
+    // More entries than the bytes could hold.
+    assert refused_dir([0x9a, 0x00, 0x10, 0x00, 0x01], .TooLarge)
+    assert refused_dir([0x99, 0x01, 0x00], .Truncated)
+}
+
+test "names and links a restore could be led astray by are refused" {
+    let bad_names: Vec<Vec<u8>> = [[], ['.'], ['.', '.'], ['a', '/', 'b'], ['/'], ['a', 0]]
+    for name in bad_names {
+        let bytes = std.bytes.Bytes.new()
+        put_array(mut bytes, 1)
+        put_map(mut bytes, 1)
+        put_uint(mut bytes, 0)
+        put_bytes(mut bytes, name.view_of())
+        // An empty name is too short to be an entry at all.
+        assert refused_dir(bytes.view_of(), .Invalid) || (name.is_empty() && refused_dir(bytes.view_of(), .Truncated))
+    }
+    let long: Vec<u8> = Vec.filled(256, 110u8)
+    let bytes = std.bytes.Bytes.new()
+    put_array(mut bytes, 1)
+    put_map(mut bytes, 1)
+    put_uint(mut bytes, 0)
+    put_bytes(mut bytes, long.view_of())
+    assert refused_dir(bytes.view_of(), .TooLarge)
+    let n255: Vec<u8> = Vec.filled(255, 110u8)
+    assert name_ok(n255.view_of())
+    // A symlink whose target holds a NUL, and one with no target.
+    let nul = Entry { name: ['l'], kind: .Symlink, target: ['a', 0, 'b'] }
+    assert !shape_ok(nul)
+    let empty = Entry { name: ['l'], kind: .Symlink }
+    assert !shape_ok(empty)
+    // A directory with data, a file with a child, overlapping extents, an extent past the end.
+    let k = Key { b: [1; 32] }
+    assert !shape_ok(Entry { name: ['d'], kind: .Dir, child: .Some(k), size: 3 })
+    assert !shape_ok(Entry { name: ['f'], child: .Some(k) })
+    assert !shape_ok(Entry { name: ['f'], size: 10, extents: [Extent { offset: 0, len: 6, key: k }, Extent { offset: 5, len: 2, key: k }] })
+    assert !shape_ok(Entry { name: ['f'], size: 10, extents: [Extent { offset: 8, len: 3, key: k }] })
+    assert shape_ok(Entry { name: ['f'], size: 11, extents: [Extent { offset: 8, len: 3, key: k }] })
+    // `whole` belongs only to a torn directory.
+    assert !shape_ok(Entry { name: ['d'], kind: .Dir, child: .Some(k), whole: .Some(k) })
+    assert shape_ok(Entry { name: ['d'], kind: .Dir, child: .Some(k), whole: .Some(k), flags: TORN })
+    // Absent needs unread.
+    assert !shape_ok(Entry { name: ['f'], flags: ABSENT })
+}
+
+test "a manifest of another version is refused before the rest is read" {
+    let m = Manifest { root: Key { b: [7; 32] }, n: 3 }
+    let bytes = encode_manifest(m)
+    assert decode_manifest(bytes.view_of())? == m
+    let v2 = bytes.clone()
+    // {0: 1, ...}: the version is the byte after the map head and the key 0.
+    assert v2[2] == 1
+    v2[2] = 2
+    assert (try decode_manifest(v2.view_of())).err() == .Some(Malformed { why: .Version, at: 2 })
+    // Without a version, or with garbage after a wrong one.
+    let none: Vec<u8> = [0xa1, 0x07, 0x58, 0x20]
+    assert (try decode_manifest(none.view_of())).err() == .Some(Malformed { why: .Version, at: 0 })
+    let garbage: Vec<u8> = [0xa2, 0x00, 0x02, 0xff, 0xff]
+    assert (try decode_manifest(garbage.view_of())).err() == .Some(Malformed { why: .Version, at: 2 })
+}
+
+test "a pack trailer and index that do not add up are refused" {
+    let magic = std.bytes.of_str(PACK_MAGIC)
+    let tail: Vec<u8> = [0, 0, 0, 5]
+    for b in magic { tail.push(b) }
+    assert read_trailer(tail.view_of(), 100)? == (83, 5)
+    assert (try read_trailer(tail.view_of(), 16)).is_err()
+    assert (try read_trailer(tail.view_of(), PACK_MAX + 1)).is_err()
+    let wrong = tail.clone()
+    wrong[11] = 'X'
+    assert (try read_trailer(wrong.view_of(), 100)).is_err()
+    let k = Key { b: [2; 32] }
+    let slots: Vec<Slot> = [Slot { key: k, kind: .Chunk, size: 10, offset: 0, len: 7 }]
+    let index = encode_index(slots.view_of())
+    assert decode_index(index.view_of(), 7)? == slots
+    // Frames that do not fill the space before the index, or run past it.
+    assert (try decode_index(index.view_of(), 8)).is_err()
+    assert (try decode_index(index.view_of(), 6)).is_err()
+    // A chunk past 4 MiB, a directory past 64 MiB, an empty object.
+    let big: Vec<Slot> = [Slot { key: k, kind: .Chunk, size: CHUNK_MAX + 1, offset: 0, len: 7 }]
+    assert (try decode_index(encode_index(big.view_of()).view_of(), 7)).is_err()
+    let dir: Vec<Slot> = [Slot { key: k, kind: .Dir, size: TREE_OBJECT_MAX, offset: 0, len: 7 }]
+    assert decode_index(encode_index(dir.view_of()).view_of(), 7)? == dir
+    let huge: Vec<Slot> = [Slot { key: k, kind: .Dir, size: TREE_OBJECT_MAX + 1, offset: 0, len: 7 }]
+    assert (try decode_index(encode_index(huge.view_of()).view_of(), 7)).is_err()
+    let empty: Vec<Slot> = [Slot { key: k, kind: .Chunk, size: 0, offset: 0, len: 7 }]
+    assert (try decode_index(encode_index(empty.view_of()).view_of(), 7)).is_err()
+    // Two slots of one key.
+    let twice: Vec<Slot> = [Slot { key: k, kind: .Chunk, size: 1, offset: 0, len: 1 }, Slot { key: k, kind: .Chunk, size: 1, offset: 1, len: 1 }]
+    assert (try decode_index(encode_index(twice.view_of()).view_of(), 2)).is_err()
+}
+
+test "a pack builder never makes a pack past 64 MiB, counting the index at its largest" {
+    let b = PackBuilder {}
+    let frame_len = 4 * MIB
+    let n: u64 = 0
+    while b.fits(frame_len) {
+        let k: [u8; 32] = [0; 32]
+        k[0] = n.to_u8()
+        b.add(Key { b: k }, .Chunk, frame_len, Vec.filled(frame_len, 1u8))
+        n += 1
+    }
+    assert n == 15
+    // The last 4 MiB frame that still fits leaves less room than one more slot and the trailer.
+    let (bytes, key, slots) = PackBuilder.finish(move b)
+    assert bytes.len() <= PACK_MAX
+    assert slots.len() == 15
+    assert key == Key.of(bytes.view_of())
+    // What fills it to the byte: frames that leave exactly the room the index can take.
+    let c = PackBuilder {}
+    let room = PACK_MAX - (SLOT_BYTES_MAX + INDEX_HEAD_MAX + TRAILER)
+    assert c.fits(room)
+    assert !c.fits(room + 1)
+}
+
+// The fuzz tests: random bytes, and bytes near a valid encoding, into every decoder. Run longer
+// with `blood test pkg/capture/format -k fuzz --fuzz 60s`.
+
+test "fuzz: no bytes make the directory, list, manifest or index decoders trap" (_seed: u64, mut tape: std.Tape) {
+    for _ in 0u64..32 {
+        let bytes = if tape.bool() { tape.bytes(200) } else { mutate(mut tape, encode_dir(draw_dir(mut tape).view_of())) }
+        let dir_ok = match try decode_dir(bytes.view_of()) { .Ok(d) => encode_dir(d.view_of()) == bytes, .Err(_) => true }
+        let list_ok = match try decode_list(bytes.view_of()) { .Ok(l) => encode_list(l.view_of()) == bytes, .Err(_) => true }
+        let manifest_ok = match try decode_manifest(bytes.view_of()) { .Ok(m) => encode_manifest(m) == bytes, .Err(_) => true }
+        let frames = tape.pick(5_000)
+        let index_ok = match try decode_index(bytes.view_of(), frames) { .Ok(s) => encode_index(s.view_of()) == bytes, .Err(_) => true }
+        assert dir_ok && list_ok && manifest_ok && index_ok
+        if bytes.len() >= TRAILER { let _ = try read_trailer(bytes.view_of()[bytes.len() - TRAILER..bytes.len()], bytes.len()) }
+    }
+}
+
+test "fuzz: no bytes near a manifest make its decoder trap or take two encodings" (_seed: u64, mut tape: std.Tape) {
+    for _ in 0u64..32 {
+        let bytes = mutate(mut tape, encode_manifest(draw_manifest(mut tape)))
+        let one = match try decode_manifest(bytes.view_of()) { .Ok(m) => encode_manifest(m) == bytes, .Err(_) => true }
+        assert one
+    }
+}

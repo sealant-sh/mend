@@ -1,0 +1,198 @@
+namespace capture.disk
+
+/// The Linux calls of `disk.c`. Each returns a value or a negative errno. Names are one path
+/// component, relative to an open directory.
+pub shareable extern service Sys {
+    fn raise_fds() -> i64 = "cd_raise_fds"
+    fn open_root(path: [u8]) -> i32 = "cd_open_root"
+    fn make_root(path: [u8]) -> i32 = "cd_make_root"
+    fn enter_root(path: [u8]) -> i32 = "cd_enter_root"
+    fn open_dir_at(dir: i32, name: [u8]) -> i32 = "cd_open_dir_at"
+    fn enter_dir_at(dir: i32, name: [u8]) -> i32 = "cd_enter_dir_at"
+    fn open_file_at(dir: i32, name: [u8]) -> i32 = "cd_open_file_at"
+    fn lstat_at(dir: i32, name: [u8], mut st: [i64]) -> i32 = "cd_lstat_at"
+    fn fstat(fd: i32, mut st: [i64]) -> i32 = "cd_fstat"
+    fn list(dir: i32, mut buf: [u8]) -> i64 = "cd_list"
+    fn pread(fd: i32, mut buf: [u8], off: i64) -> i64 = "cd_pread"
+    fn seek(fd: i32, off: i64, whence: i32) -> i64 = "cd_seek"
+    fn readlink_at(dir: i32, name: [u8], mut buf: [u8]) -> i64 = "cd_readlink_at"
+    fn close(fd: i32) -> i32 = "cd_close"
+    fn mkdir_at(dir: i32, name: [u8], mode: u32) -> i32 = "cd_mkdir_at"
+    fn create_at(dir: i32, name: [u8], mode: u32) -> i32 = "cd_create_at"
+    fn pwrite(fd: i32, buf: [u8], off: i64) -> i64 = "cd_pwrite"
+    fn ftruncate(fd: i32, size: i64) -> i32 = "cd_ftruncate"
+    fn fchmod(fd: i32, mode: u32) -> i32 = "cd_fchmod"
+    fn futimens(fd: i32, sec: i64, nsec: i64) -> i32 = "cd_futimens"
+    fn utimens_at(dir: i32, name: [u8], sec: i64, nsec: i64) -> i32 = "cd_utimens_at"
+    fn rename_at(from_dir: i32, a: [u8], to_dir: i32, b: [u8], noreplace: i32) -> i32 = "cd_rename_at"
+    fn link_at(from_dir: i32, a: [u8], to_dir: i32, b: [u8]) -> i32 = "cd_link_at"
+    fn symlink_at(target: [u8], dir: i32, name: [u8]) -> i32 = "cd_symlink_at"
+    fn unlink_at(dir: i32, name: [u8], is_dir: i32) -> i32 = "cd_unlink_at"
+    fn fsync(fd: i32) -> i32 = "cd_fsync"
+    fn now_ns() -> i64 = "cd_now_ns"
+    fn getpid() -> i32 = "cd_getpid"
+    fn peak_rss_kib() -> i64 = "cd_peak_rss_kib"
+    fn sleep_ms(ms: i32) -> i32 = "cd_sleep_ms"
+    fn open_path(path: [u8], create: i32) -> i32 = "cd_open_path"
+    fn mkdir_path(path: [u8]) -> i32 = "cd_mkdir_path"
+    fn rename_path(a: [u8], b: [u8]) -> i32 = "cd_rename_path"
+    fn unlink_path(path: [u8]) -> i32 = "cd_unlink_path"
+    fn stat_path(path: [u8], mut st: [i64]) -> i32 = "cd_stat_path"
+    fn sync_dir_path(path: [u8]) -> i32 = "cd_sync_dir_path"
+}
+
+pub const ENOENT: i64 = 2
+pub const EIO: i64 = 5
+pub const EACCES: i64 = 13
+pub const EEXIST: i64 = 17
+pub const ENOTDIR: i64 = 20
+pub const EISDIR: i64 = 21
+pub const EINVAL: i64 = 22
+pub const ENOSPC: i64 = 28
+pub const E2BIG: i64 = 7
+pub const ENXIO: i64 = 6
+pub const ELOOP: i64 = 40
+pub const ENOTEMPTY: i64 = 39
+pub const ENAMETOOLONG: i64 = 36
+
+pub const SEEK_DATA: i32 = 3
+pub const SEEK_HOLE: i32 = 4
+
+pub const S_IFMT: u32 = 0o170000
+pub const S_IFREG: u32 = 0o100000
+pub const S_IFDIR: u32 = 0o040000
+pub const S_IFLNK: u32 = 0o120000
+
+/// What `lstat` says. The change key is size, mtime, ctime, inode, device and mode.
+@derive(Copy, Eq, Show)
+pub struct Stat {
+    pub mode: u32
+    pub size: u64
+    pub sec: i64
+    pub nsec: u32
+    pub csec: i64
+    pub cnsec: u32
+    pub ino: u64
+    pub dev: u64
+    pub nlink: u64
+    pub blocks: u64
+}
+
+pub fn Stat.is_file(s: Stat) -> bool { s.mode & S_IFMT == S_IFREG }
+pub fn Stat.is_dir(s: Stat) -> bool { s.mode & S_IFMT == S_IFDIR }
+pub fn Stat.is_link(s: Stat) -> bool { s.mode & S_IFMT == S_IFLNK }
+pub fn Stat.perm(s: Stat) -> u32 { s.mode & 0o7777 }
+
+/// Whether two stats are of the same unchanged file: the change key.
+pub fn Stat.same(a: Stat, b: Stat) -> bool {
+    a.size == b.size && a.sec == b.sec && a.nsec == b.nsec && a.csec == b.csec && a.cnsec == b.cnsec && a.ino == b.ino && a.dev == b.dev && a.mode == b.mode
+}
+
+priv fn stat_of(st: [i64]) -> Stat {
+    Stat {
+        mode: st[0].to_u32(), size: st[1].to_u64(), sec: st[2], nsec: st[3].to_u32(), csec: st[4], cnsec: st[5].to_u32(),
+        ino: st[6].to_u64(), dev: st[7].to_u64(), nlink: st[8].to_u64(), blocks: st[9].to_u64(),
+    }
+}
+
+/// A call that failed, with its errno.
+@derive(Copy, Eq, Show)
+pub struct Errno { pub code: i64 }
+
+pub fn lstat_at(dir: i32, name: [u8]) -> Stat needs { Sys } fails { Errno } {
+    let st: Vec<i64> = Vec.filled(12, 0i64)
+    let r = Sys.lstat_at(dir, name, mut st.items.slice_mut(0, 12))
+    if r < 0 { fail Errno { code: -r.to_i64() } }
+    stat_of(st.view_of())
+}
+
+pub fn fstat(fd: i32) -> Stat needs { Sys } fails { Errno } {
+    let st: Vec<i64> = Vec.filled(12, 0i64)
+    let r = Sys.fstat(fd, mut st.items.slice_mut(0, 12))
+    if r < 0 { fail Errno { code: -r.to_i64() } }
+    stat_of(st.view_of())
+}
+
+pub fn stat_path(path: str) -> Stat needs { Sys } fails { Errno } {
+    let st: Vec<i64> = Vec.filled(12, 0i64)
+    let r = Sys.stat_path(std.bytes.of_str(path).view_of(), mut st.items.slice_mut(0, 12))
+    if r < 0 { fail Errno { code: -r.to_i64() } }
+    stat_of(st.view_of())
+}
+
+pub const DT_DIR: u8 = 4
+pub const DT_REG: u8 = 8
+pub const DT_LNK: u8 = 10
+
+/// One name in a directory, as `getdents` gave it.
+@derive(Eq, Show)
+pub struct Listed {
+    pub name: Vec<u8>
+    pub dtype: u8
+}
+
+/// The names in a directory, sorted by their bytes. At most `ENTRIES_MAX` + 1, so a directory
+/// past the bound is seen to be.
+pub fn list(dir: i32) -> Vec<Listed> needs { Sys } fails { Errno } {
+    let cap: u64 = 65_536
+    loop {
+        let buf = Vec.filled(cap, 0u8)
+        let n = Sys.list(dir, mut buf.items.slice_mut(0, cap))
+        if n == -E2BIG {
+            // 1,048,577 names of 255 bytes and their 3 bytes of header.
+            if cap >= 270_532_866 { fail Errno { code: E2BIG } }
+            cap = std.num.min(cap * 4, 270_532_866)
+            continue
+        }
+        if n < 0 { fail Errno { code: -n } }
+        let out: Vec<Listed> = []
+        let at: u64 = 0
+        let end = n.to_u64()
+        while at < end {
+            let dtype = buf[at]
+            let len = (buf[at + 1].to_u64() << 8) | buf[at + 2].to_u64()
+            let name: Vec<u8> = Vec.with_capacity(len)
+            for i in 0..len { name.push(buf[at + 3 + i]) }
+            out.push(Listed { name, dtype })
+            at += 3 + len
+        }
+        out.sort_by { a, b => compare_names(a.name.view_of(), b.name.view_of()) }
+        return out
+    }
+}
+
+pub fn compare_names(a: [u8], b: [u8]) -> Ordering {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        if a[i] != b[i] { return if a[i] < b[i] { Ordering.Less } else { Ordering.Greater } }
+    }
+    if a.len() < b.len() { Ordering.Less } else if a.len() > b.len() { Ordering.Greater } else { Ordering.Equal }
+}
+
+/// A path's bytes, for the calls that take one.
+pub fn bytes_of(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+/// `path` and `name` joined with `/`, as bytes: the index's keys and error messages.
+pub fn join(path: [u8], name: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(path.len() + 1 + name.len())
+    for b in path { out.push(b) }
+    if !path.is_empty() { out.push('/') }
+    for b in name { out.push(b) }
+    out
+}
+
+/// A path for a message: its bytes as text, with every byte that is not printable UTF-8 escaped.
+pub fn show_path(p: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let hex = "0123456789abcdef"
+    for b in p {
+        if b >= 0x20 && b < 0x7f && b != '\\' {
+            out.push_byte(b)
+        } else {
+            out.push_str("\\x")
+            out.push_byte(hex.byte((b >> 4).to_u64()))
+            out.push_byte(hex.byte((b & 15).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}

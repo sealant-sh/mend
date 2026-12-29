@@ -1,0 +1,172 @@
+namespace capture.disk
+
+/// Captures `root`, restores it into a new directory, and says whether tar sees the same tree.
+priv fn round_trip(d: str, root: str) -> bool needs { std.sys.Process, std.sys.Stdio, Sys, czstd.Sys, std.tasks.Tasks } fails { CaptureError, Errno, RestoreError, std.sys.IoError, std.sys.Nonzero } {
+    let snap = snap_once(root, "$d/store")?
+    let _ = restore_into("$d/out", "$d/store", snap.id, false)?
+    same_tree(root, "$d/out", d)?
+}
+
+@timeout(ms: 120_000)
+test "every mode bit, nanosecond times before 1970 and after 2262, and names of any bytes" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("meta")?
+        let root = "$d/src"
+        let _ = sh("""
+            mkdir -p '$root'
+            cd '$root'
+            for m in 0600 0750 0444 0640 0604 0400 4755 2755 1777 6711 7777; do printf "$$m" > "f$$m"; chmod "$$m" "f$$m"; done
+            for m in 0700 0711 0750 0755 0775 1777 2755 0555 0701; do mkdir "d$$m"; printf in > "d$$m/child"; mkdir "d$$m/sub"; done
+            for m in 0700 0711 0750 0755 0775 1777 2755 0555 0701; do chmod "$$m" "d$$m"; done
+            printf a > "$$(printf 'caf\\351')"
+            printf b > "$$(printf 'caf\\350')"
+            mkdir "$$(printf 'empty\\377')"
+            printf c > "$$(printf 'new\\nline')"
+            printf d > "$$(printf ' lead and trail ')"
+            printf e > "$$(printf 'n%.0s' $$(seq 255))"
+            ln -s "$$(printf 'target\\377\\n')" "$$(printf 'link\\376')"
+            ln -s . self
+            touch -d '1653-01-01 00:00:00.876543211' f0600
+            touch -d '1969-12-31 23:59:59.999999999' f0640
+            touch -d '2286-11-20 17:46:40.123456789' f0750
+            touch -d '1970-01-01 00:00:00.000000001' f0444
+            touch -h -d '1900-06-07 08:09:10.111111111' self
+            touch -d '1960-05-05 05:05:05.5' "$$(printf 'empty\\377')"
+        """)?
+        let same = round_trip(d, root)?
+        done(d)
+        assert same
+    }
+}
+
+@timeout(ms: 120_000)
+test "hard links within a directory and across, three names on one inode, and a linked symlink" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("links")?
+        let root = "$d/src"
+        let _ = sh("""
+            mkdir -p '$root/a/deep/er' '$root/b' '$root/node_modules/.pnpm/x@1/node_modules/x'
+            printf one > '$root/a/f'
+            ln '$root/a/f' '$root/a/g'
+            ln '$root/a/f' '$root/b/f'
+            printf three > '$root/t'
+            ln '$root/t' '$root/a/deep/er/t'
+            ln '$root/t' '$root/node_modules/.pnpm/x@1/node_modules/x/index.js'
+            ln -s somewhere '$root/a/sl'
+            ln '$root/a/sl' '$root/b/sl'
+            chmod 0640 '$root/t'
+            touch -d '2010-10-10 10:10:10.101010101' '$root/t'
+        """)?
+        let same = round_trip(d, root)?
+        let counts = sh("cd '$d/out' && stat -c '%h %n' t a/f a/sl")?
+        done(d)
+        assert same
+        assert counts == "3 t\n3 a/f\n2 a/sl\n"
+    }
+}
+
+@timeout(ms: 300_000)
+test "files of 0 and 1 bytes, at each chunk boundary, of many chunks, and over two packs" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("sizes")?
+        let root = "$d/src"
+        let _ = sh("""
+            mkdir -p '$root'
+            cd '$root'
+            : > zero
+            printf 1 > one
+            for n in 262143 262144 262145 1048575 1048576 1048577 4194303 4194304 4194305 9437197; do head -c "$$n" /dev/urandom > "r$$n"; done
+            head -c 73400320 /dev/urandom > seventy
+            head -c 5000000 /dev/zero > zeros
+            yes 'a line of text that repeats' | head -c 3000000 > text
+        """)?
+        let snap = snap_once(root, "$d/store")?
+        let _ = restore_into("$d/out", "$d/store", snap.id, false)?
+        let same = same_tree(root, "$d/out", d)?
+        let diff_ok = sh_ok("diff -r '$root' '$d/out' >/dev/null")
+        let rsync_quiet = sh("rsync -n -a -H --checksum --itemize-changes '$root/' '$d/out/'")?
+        done(d)
+        assert same && diff_ok
+        assert rsync_quiet == ""
+        // 70 MiB of noise does not fit one pack of 64 MiB.
+        assert snap.stats.packs_written >= 3
+        assert snap.manifest.packs.len() == snap.stats.packs_written
+    }
+}
+
+@timeout(ms: 300_000)
+test "a sparse file of 1 TB comes back with its holes, and is read only where it has data" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("sparse")?
+        let root = "$d/src"
+        let _ = sh("""
+            mkdir -p '$root'
+            truncate -s 1T '$root/huge'
+            printf start | dd of='$root/huge' bs=1 conv=notrunc status=none
+            printf middle | dd of='$root/huge' bs=1 seek=500000000000 conv=notrunc status=none
+            printf end | dd of='$root/huge' bs=1 seek=1099511627773 conv=notrunc status=none
+            truncate -s 10M '$root/hole-only'
+        """)?
+        let snap = snap_once(root, "$d/store")?
+        let _ = restore_into("$d/out", "$d/store", snap.id, false)?
+        let same = same_holes(root, "$d/out", d)?
+        let used = sh("du -k '$d/out/huge' '$d/out/hole-only' | cut -f1")?
+        let size = sh("stat -c %s '$d/out/huge'")?
+        let tail = sh("tail -c 3 '$d/out/huge'")?
+        done(d)
+        assert same
+        assert size.trim() == "1099511627776"
+        assert tail == "end"
+        let kib = used.lines()
+        assert (std.num.parse_u64(kib[0].trim()) ?? 0) <= 64
+        assert (std.num.parse_u64(kib[1].trim()) ?? 1) == 0
+        assert snap.stats.bytes_read < 1_000_000
+    }
+}
+
+@timeout(ms: 300_000)
+test "paths far past PATH_MAX, 18 levels of 243-byte names, with a file, a link, a symlink and an empty directory at the bottom" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("long")?
+        let root = "$d/src"
+        let _ = sh("""
+            mkdir -p '$root'
+            cd '$root'
+            x=$$(printf 'x%.0s' $$(seq 240))
+            for i in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18; do mkdir "d$$i$$x"; cd "d$$i$$x"; done
+            printf work > work.txt
+            chmod 0640 work.txt
+            ln work.txt twin.txt
+            ln -s ../work.txt link
+            mkdir empty
+            printf z > "$$(printf 'f%.0s' $$(seq 251))"
+            touch -d '2023-11-14 22:13:21.000000001' work.txt
+            touch -h -d '2023-11-14 22:13:21.000000002' link
+            touch -d '2023-11-14 22:13:21.000000003' empty
+        """)?
+        let snap = snap_once(root, "$d/store")?
+        let _ = restore_into("$d/out", "$d/store", snap.id, false)?
+        let same = same_tree(root, "$d/out", d)?
+        let deepest = sh("cd '$d/out' && find . -name work.txt | wc -c")?
+        done(d)
+        assert same
+        assert (std.num.parse_u64(deepest.trim()) ?? 0) > 4_200
+    }
+}
+
+@tag("slow")
+@timeout(ms: 600_000)
+test "a directory of 100,000 entries" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("wide")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root/wide' && cd '$root/wide' && seq 100000 | sed 's/^/entry-/' | xargs touch && printf x > entry-50000")?
+        let snap = snap_once(root, "$d/store")?
+        let _ = restore_into("$d/out", "$d/store", snap.id, false)?
+        let same = same_tree(root, "$d/out", d)?
+        let n = sh("ls '$d/out/wide' | wc -l")?
+        done(d)
+        assert same
+        assert n.trim() == "100000"
+    }
+}

@@ -1,0 +1,73 @@
+namespace czstd
+
+/// zstd 1.5.7, vendored, through `czstd.c`. Every call returns a count or a negative `Code`.
+pub shareable extern service Sys {
+    fn bound(n: u64) -> i64 = "zs_bound"
+    fn compress(src: [u8], mut dst: [u8], level: i32) -> i64 = "zs_compress"
+    fn frame_size(src: [u8]) -> i64 = "zs_frame_size"
+    fn decompress(src: [u8], mut dst: [u8]) -> i64 = "zs_decompress"
+}
+
+/// Why a frame was refused.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// zstd refused it: corrupt, or not zstd at all.
+    Corrupt
+    /// Not exactly one frame of exactly the bytes given.
+    NotOneFrame
+    Skippable
+    /// It does not declare its decompressed size.
+    NoSize
+    Dictionary
+    Checksum
+    /// It declares another size than the one asked for, or decompressed to another.
+    WrongSize
+    /// It declares more than the caller allows.
+    TooLarge { size: u64, max: u64 }
+    OutOfMemory
+}
+
+priv fn error_of(code: i64) -> Error {
+    match code {
+        -2 => .NotOneFrame,
+        -3 => .Skippable,
+        -4 => .NoSize,
+        -5 => .Dictionary,
+        -6 => .Checksum,
+        -7 => .WrongSize,
+        -8 => .OutOfMemory,
+        _ => .Corrupt,
+    }
+}
+
+/// The compression level of every object.
+pub const LEVEL: i32 = 3
+
+/// `src` as one frame: its content size declared, no dictionary, no checksum.
+pub fn compress(src: [u8]) -> Vec<u8> needs { Sys } fails { Error } {
+    let bound = Sys.bound(src.len())
+    if bound < 0 { fail .Corrupt }
+    let out = Vec.filled(bound.to_u64(), 0u8)
+    let n = Sys.compress(src, mut out.items.slice_mut(0, bound.to_u64()), LEVEL)
+    if n < 0 { fail error_of(n) }
+    out.truncate(n.to_u64())
+    out
+}
+
+/// The size `frame` declares, after checking it is one plain frame, and at most `max`.
+pub fn declared(frame: [u8], max: u64) -> u64 needs { Sys } fails { Error } {
+    let n = Sys.frame_size(frame)
+    if n < 0 { fail error_of(n) }
+    if n.to_u64() > max { fail .TooLarge { size: n.to_u64(), max } }
+    n.to_u64()
+}
+
+/// Decompresses `frame`, which must declare exactly `size` bytes. Takes `size` bytes of memory
+/// and no more, whatever the frame says.
+pub fn decompress(frame: [u8], size: u64) -> Vec<u8> needs { Sys } fails { Error } {
+    let out = Vec.filled(size, 0u8)
+    let n = Sys.decompress(frame, mut out.items.slice_mut(0, size))
+    if n < 0 { fail error_of(n) }
+    if n.to_u64() != size { fail .WrongSize }
+    out
+}

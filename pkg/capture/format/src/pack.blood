@@ -1,0 +1,148 @@
+namespace capture.format
+
+// A pack: the zstd frames of its objects in key order, then its index, the index's length as 4
+// bytes big endian, then PACK_MAGIC. The index is a CBOR array of [key, kind, size, compressed];
+// each object's offset is where the one before it ended, so objects cannot overlap, leave a gap,
+// or point outside the pack. Its key is the SHA-256 of all its bytes.
+
+pub const PACK_MAGIC: str = "MENDPK01"
+pub const TRAILER: u64 = 12
+/// The most bytes one index slot takes: an array head, a key, a kind and two integers.
+pub const SLOT_BYTES_MAX: u64 = 54
+/// The most bytes the index's own array head takes.
+pub const INDEX_HEAD_MAX: u64 = 5
+
+@derive(Copy, Eq, Show)
+pub enum ObjectKind { Chunk, Dir, List }
+
+/// The largest an object of `kind` may be once decompressed.
+pub fn object_max(kind: ObjectKind) -> u64 {
+    match kind { .Chunk => CHUNK_MAX, .Dir => TREE_OBJECT_MAX, .List => TREE_OBJECT_MAX }
+}
+
+priv fn kind_of(v: u64) -> Option<ObjectKind> {
+    match v { 0 => .Some(.Chunk), 1 => .Some(.Dir), 2 => .Some(.List), _ => .None }
+}
+
+priv fn kind_val(k: ObjectKind) -> u64 {
+    match k { .Chunk => 0, .Dir => 1, .List => 2 }
+}
+
+/// One object in a pack.
+@derive(Copy, Eq, Show)
+pub struct Slot {
+    pub key: Key
+    pub kind: ObjectKind
+    /// Decompressed.
+    pub size: u64
+    pub offset: u64
+    /// Compressed.
+    pub len: u64
+}
+
+pub fn encode_index(slots: [Slot]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_array(mut out, slots.len())
+    for s in slots {
+        put_array(mut out, 4)
+        put_key(mut out, s.key)
+        put_uint(mut out, kind_val(s.kind))
+        put_uint(mut out, s.size)
+        put_uint(mut out, s.len)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Where the index of a pack of `total` bytes starts and how long it is, from its last 12 bytes.
+pub fn read_trailer(tail: [u8], total: u64) -> (u64, u64) fails { Malformed } {
+    if total > PACK_MAX { fail bad_at(.TooLarge, 0) }
+    if total < TRAILER || tail.len() != TRAILER { fail bad_at(.Truncated, 0) }
+    let magic = std.bytes.of_str(PACK_MAGIC)
+    for i in 0..8 { if tail[4 + i] != magic[i] { fail bad_at(.WrongType, total - 8) } }
+    let len = (tail[0].to_u64() << 24) | (tail[1].to_u64() << 16) | (tail[2].to_u64() << 8) | tail[3].to_u64()
+    if len > total - TRAILER { fail bad_at(.Truncated, total - TRAILER) }
+    (total - TRAILER - len, len)
+}
+
+/// The slots of an index whose frames fill exactly `frames` bytes before it. Refuses keys out of
+/// order or repeated, sizes past their kind's bound, and frames that do not fill the space.
+pub fn decode_index(data: [u8], frames: u64) -> Vec<Slot> fails { Malformed } {
+    let r = Reader {}
+    let n = r.array(data, PACK_OBJECTS_MAX, 38)?
+    let out: Vec<Slot> = Vec.with_capacity(n)
+    let offset: u64 = 0
+    for i in 0..n {
+        let at = r.pos
+        if r.array(data, 4, 1)? != 4 { fail bad_at(.Shape, at) }
+        let key = r.key(data)?
+        let kat = r.pos
+        let .Some(kind) = kind_of(r.uint(data)?) else { fail bad_at(.Invalid, kat) }
+        let size = r.uint(data)?
+        let len = r.uint(data)?
+        if size == 0 || size > object_max(kind) { fail bad_at(.Invalid, at) }
+        if len == 0 || len > frames - offset { fail bad_at(.Invalid, at) }
+        if i > 0 && !(out[i - 1].key < key) { fail bad_at(.OutOfOrder, at) }
+        out.push(Slot { key, kind, size, offset, len })
+        offset += len
+    }
+    r.done(data)?
+    if offset != frames { fail bad_at(.Shape, 0) }
+    out
+}
+
+priv struct Pending {
+    kind: ObjectKind
+    size: u64
+    frame: Vec<u8>
+}
+
+/// A pack being filled. Objects go in in any order and come out sorted by key.
+pub struct PackBuilder {
+    priv objects: Map<Key, Pending> = Map.new()
+    priv frames: u64 = 0
+}
+
+pub fn PackBuilder.new() -> PackBuilder { PackBuilder {} }
+
+pub fn PackBuilder.count(b: PackBuilder) -> u64 { b.objects.len() }
+
+pub fn PackBuilder.holds(b: PackBuilder, key: Key) -> bool { b.objects.contains(key) }
+
+/// Whether one more object whose frame is `len` bytes keeps the pack within PACK_MAX and
+/// PACK_OBJECTS_MAX, counting each index slot at its largest.
+pub fn PackBuilder.fits(b: PackBuilder, len: u64) -> bool {
+    let n = b.objects.len() + 1
+    if n > PACK_OBJECTS_MAX { return false }
+    b.frames + len + n * SLOT_BYTES_MAX + INDEX_HEAD_MAX + TRAILER <= PACK_MAX
+}
+
+/// Adds an object already compressed. The caller has checked `fits`.
+pub fn PackBuilder.add(mut b: PackBuilder, key: Key, kind: ObjectKind, size: u64, move frame: Vec<u8>) {
+    if b.objects.contains(key) { return }
+    b.frames += frame.len()
+    b.objects.insert(key, Pending { kind, size, frame })
+}
+
+/// The pack's bytes, its key and its slots.
+pub fn PackBuilder.finish(move b: PackBuilder) -> (Vec<u8>, Key, Vec<Slot>) {
+    let keys: Vec<Key> = []
+    for k in b.objects.keys_view() { keys.push(k) }
+    keys.sort()
+    let slots: Vec<Slot> = Vec.with_capacity(keys.len())
+    let out = std.bytes.Bytes.with_capacity(b.frames + keys.len() * SLOT_BYTES_MAX + INDEX_HEAD_MAX + TRAILER)
+    let objects = b.objects
+    let offset: u64 = 0
+    for k in keys {
+        let .Some(p) = objects.get_view(k) else { continue }
+        out.push_bytes(p.frame.view_of())
+        slots.push(Slot { key: k, kind: p.kind, size: p.size, offset, len: p.frame.len() })
+        offset += p.frame.len()
+    }
+    let index = encode_index(slots.view_of())
+    out.push_bytes(index.view_of())
+    out.push_u32_be(index.len().to_u32())
+    out.push_str(PACK_MAGIC)
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let key = Key.of(bytes.view_of())
+    (bytes, key, slots)
+}

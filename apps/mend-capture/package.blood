@@ -1,0 +1,13 @@
+Package {
+    name: "mend-capture"
+    version: "0.1.0"
+    entry: "mendcap.main"
+    ffi: Ffi {}
+    caps: [.Env, .Stdio, .Fs, .Scheduler]
+    test_caps: [.Process, .Clock]
+    deps: [
+        Dep { name: "capture.format", caps: [] }
+        Dep { name: "capture.disk", caps: [], allow_ffi: true }
+        Dep { name: "czstd", caps: [], allow_ffi: true }
+    ]
+}
