@@ -698,7 +698,8 @@ test "a tree deeper than a save may hold is said, earlier saves stay whole, and 
         assert settled(a, 1, 60_000)?
         let good = heads_of(saves(a)?.0.view_of())
         // 4,100 levels: past the format's 4,096.
-        let _ = bash("cd '${a.repo}' && for i in $$(seq 4100); do mkdir d && cd d; done && printf bottom > f")?
+        // A hundred levels at a time: bash resolves its working directory again at each `cd`.
+        let _ = bash("cd '${a.repo}' && p=$$(printf 'd/%.0s' $$(seq 100)) && for i in $$(seq 41); do mkdir -p $$p && cd $$p; done && printf bottom > f")?
         let deep = save(a, false)?
         let named = match deep {
             .Failed { error: .NotSaved { detail, .. } } => detail.contains("TooDeep"),

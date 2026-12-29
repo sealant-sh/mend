@@ -2,7 +2,7 @@ namespace guest
 
 pub const VERSION: str = "0.1.0-blood"
 
-const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N] [--proxy-socket PATH [--ca FILE]]\n       mend-guest forward --listen 127.0.0.1:3128 --to PATH\n       mend-guest vm                    # PID 1 of a microVM\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH | --vsock CID:PORT\n       mend-guest connect --socket PATH | --vsock PATH [--port N]\n       mend-guest save --state DIR --chain NAME|all [--final] [--run TOKEN]   # run by serve\n       mend-guest restore --state DIR [--run TOKEN]                           # run by serve\n       mend-guest --version\n"
+const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N] [--proxy-socket PATH [--ca FILE]]\n       mend-guest forward --listen 127.0.0.1:3128 --to PATH\n       mend-guest vm                    # PID 1 of a microVM\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH | --vsock CID:PORT\n       mend-guest connect --socket PATH | --vsock PATH [--port N]\n       mend-guest save --state DIR --chain NAME|all [--final] [--run TOKEN]   # run by serve\n       mend-guest restore --state DIR [--run TOKEN]                           # run by serve\n       mend-guest keep --socket PATH --repo DIR --home DIR --user NAME   # tells a guest what to save\n       mend-guest --version\n"
 
 /// The value after `flag` in `args`.
 priv fn flag(args: Vec<str>, name: str) -> Option<str> {
@@ -40,6 +40,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
             let final_save = args.contains("--final")
             if flags_known(rest, ["--state", "--chain", "--run"]) {
                 if flag(rest, "--state") is .Some(st) && flag(rest, "--chain") is .Some(ch) { return run_save(st, ch, final_save, flag(rest, "--run") ?? "") }
+            }
+        }
+        if command == "keep" && flags_known(args, ["--socket", "--repo", "--home", "--user"]) {
+            if flag(args, "--socket") is .Some(sock) && flag(args, "--repo") is .Some(repo) && flag(args, "--home") is .Some(home) && flag(args, "--user") is .Some(user) {
+                return keep_cmd(sock, guestproto.Keep { repo, home, user })
             }
         }
         if command == "restore" && flags_known(args, ["--state", "--run"]) {
@@ -102,5 +107,27 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
         }
         std.sys.Stdio.write_err_bytes(USAGE)?
         2
+    }
+}
+
+/// `mend-guest keep`: tells the guest on `socket` what to save, as a node does.
+priv fn keep_cmd(socket: str, k: guestproto.Keep) -> u8 needs { Sys, std.sys.Stdio } {
+    let opened = try Conn.open(socket)
+    let .Ok(c) = opened else {
+        std.sys.Stdio.eprintln("mend-guest: cannot reach $socket")
+        return 1
+    }
+    let got = try c.call(.Keep { keep: k.clone() })
+    c.close()
+    match got {
+        .Ok(.Done) => 0,
+        .Ok(other) => {
+            std.sys.Stdio.eprintln("mend-guest: ${std.text.show(other)}")
+            1
+        }
+        .Err(e) => {
+            std.sys.Stdio.eprintln("mend-guest: ${e.why}")
+            1
+        }
     }
 }

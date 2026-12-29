@@ -35,6 +35,18 @@ pub const WATCH_MASK: u32 = IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FR
 /// The most directories one chain watches; past it the chain is walked instead.
 pub const WATCH_MAX: u64 = 262_144
 
+/// The deepest directory watched. A watch is added from the root down, one name at a time, so a
+/// tree deeper than this, made one directory at a time, would cost the guest's loop the square of
+/// its depth: the chain is walked instead.
+pub const WATCH_DEPTH_MAX: u64 = 256
+
+priv fn depth_of(path: [u8]) -> u64 {
+    if path.is_empty() { return 0 }
+    let n: u64 = 1
+    for b in path { if b == '/' { n += 1 } }
+    n
+}
+
 /// Lost events start the watches again at most this often.
 pub const REWATCH_MS: u64 = 10_000
 
@@ -122,6 +134,7 @@ priv fn Watch.enter(mut w: Watch, fd: i32, move path: Vec<u8>, part: capture.dis
 /// could not be watched: the chain is then walked.
 pub fn Watch.add_tree(mut w: Watch, def: ChainDef, path: [u8], part: capture.disk.Part, plain: bool) -> bool needs { Sys, capture.disk.Sys } {
     if w.fd < 0 { return false }
+    if depth_of(path) > WATCH_DEPTH_MAX { return false }
     let top = open_under(def.root, path)
     if top < 0 { return top.to_i64() == -capture.disk.ENOENT }
     let stack: Vec<Level> = []
@@ -151,6 +164,10 @@ pub fn Watch.add_tree(mut w: Watch, def: ChainDef, path: [u8], part: capture.dis
         let pl = stack[i].plain
         let cp = capture.disk.part_of(def.select, stack[i].part, here.view_of(), l.name.view_of(), true, pl)
         if cp == .Skip { continue }
+        if stack.len() >= WATCH_DEPTH_MAX || depth_of(here.view_of()) > WATCH_DEPTH_MAX {
+            fine = false
+            continue
+        }
         let cfd = capture.disk.Sys.open_dir_at(fd, l.name.view_of())
         if cfd < 0 {
             // Gone since it was listed: its parent's watch says so.

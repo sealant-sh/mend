@@ -325,6 +325,9 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
     let opts = capture.disk.Options {
         kind, chain: std.bytes.of_str(def.name), n, parent: parent_id, select: def.select, peers,
         keep_shared: def.name == "repo", skip_unchanged: kind == .Auto, slow_ms,
+        // An automatic save compresses one object at a time, beside the agent's work; a final
+        // one, with every process stopped, as many as half the cores.
+        workers: if kind == .Auto { 1 } else { 0 },
     }
     let got = provide { capture.disk.DiskStore(store_dir(state)) } { try capture.disk.capture(def.root, move prev, parent, move opts) }
     result.ms = (capture.disk.Sys.now_ns() - t0).to_u64() / 1_000_000
