@@ -1,0 +1,142 @@
+namespace session
+
+@derive(Copy, Eq, Show)
+pub enum AgentError {
+    /// The agent could not be reached. The prompt may or may not have arrived.
+    Unavailable
+    /// The agent refused the prompt, so it was not taken.
+    Refused
+}
+
+/// Something the agent said about one turn.
+@derive(Eq, Show)
+pub enum AgentEvent {
+    /// More of the reply.
+    Text { text: str }
+    /// The turn ended. Nothing follows it.
+    Done { outcome: Outcome }
+}
+
+/// What an agent reported for one turn since the last poll.
+@derive(Eq, Show)
+pub struct AgentReport {
+    pub events: Vec<AgentEvent>
+    /// `false` when the agent has never heard of the turn, for example because it started again.
+    /// The runner settles such a turn as interrupted.
+    pub known: bool = true
+}
+
+/// The agent side of a session: Codex, Claude Code or a stand-in. Turns are named by the id the
+/// server gave them.
+pub shareable service Agent {
+    /// Gives `prompt` to the agent. Returning means the agent took it. On `Unavailable` the runner
+    /// cannot know whether it arrived, so it never sends it again.
+    fn deliver(turn: str, prompt: str) fails { AgentError }
+    /// Asks the agent to stop the turn. It reports `Done` once it has.
+    fn interrupt(turn: str)
+    /// Takes what the agent reported for `turn` since the last call.
+    fn poll(turn: str) -> AgentReport
+}
+
+/// How the echo agent paces its reply.
+@derive(Copy, Eq, Show)
+pub struct EchoConfig {
+    /// How long `deliver` takes before the agent acknowledges, in milliseconds.
+    pub ack_ms: u64 = 0
+    /// The gap before each piece of the reply, in milliseconds.
+    pub piece_ms: u64 = 100
+}
+
+priv struct EchoTurn {
+    pieces: Vec<str>
+    /// Pieces already reported.
+    sent: u64
+    /// When `deliver` returned, in clock nanoseconds.
+    started_ns: u64
+    stop: bool
+    done: bool
+}
+
+/// The words of the echo reply, each with the space that follows it, so they join back into it.
+pub fn echo_pieces(prompt: str) -> Vec<str> {
+    let out: Vec<str> = ["You said:"]
+    for word in prompt.split(" ") {
+        if word.is_empty() { continue }
+        out.push(" $word")
+    }
+    out
+}
+
+priv fn echo_sleep_ms(ms: u64) {
+    if ms == 0 { return }
+    let flag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(std.u64.saturating_mul(ms, 1_000_000))
+}
+
+/// What `turn` has to report at `now_ns`: every piece whose time has come, then `Done`.
+priv fn echo_report(mut t: EchoTurn, now_ns: u64, piece_ns: u64) -> Vec<AgentEvent> {
+    let out: Vec<AgentEvent> = []
+    if t.done { return out }
+    if t.stop {
+        t.done = true
+        out.push(.Done { outcome: .Interrupted })
+        return out
+    }
+    let elapsed = if now_ns > t.started_ns { now_ns - t.started_ns } else { 0 }
+    let due = if piece_ns == 0 { t.pieces.len() } else { std.num.min(elapsed / piece_ns, t.pieces.len()) }
+    while t.sent < due {
+        let text = t.pieces.get_view(t.sent) ?? break
+        out.push(.Text { text: text.to_owned() })
+        t.sent += 1
+    }
+    if t.sent >= t.pieces.len() && elapsed >= std.u64.saturating_mul(piece_ns, t.pieces.len() + 1) {
+        t.done = true
+        out.push(.Done { outcome: .Completed })
+    }
+    out
+}
+
+/// A stand-in agent that answers each prompt by repeating it a word at a time, `piece_ms` apart.
+/// It keeps its turns in memory, so after a restart it knows none of them.
+pub layer session.Agent.Echo(config: EchoConfig): Agent needs { std.sys.Clock } {
+    let turns: std.sync.Shared<std.sync.Mutex<Map<str, EchoTurn>>> = std.sync.Shared.new_mutex<Map<str, EchoTurn>>(Map.new())
+
+    fn deliver(turn: str, prompt: str) fails { AgentError } {
+        echo_sleep_ms(config.ack_ms)
+        let started_ns = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(turns, { mut ts =>
+            if !ts.contains(turn) {
+                ts.insert(turn.clone(), EchoTurn { pieces: echo_pieces(prompt), sent: 0, started_ns, stop: false, done: false })
+            }
+        })
+    }
+
+    fn interrupt(turn: str) {
+        std.sync.Shared.with_mutex(turns, { mut ts =>
+            if ts.get_view(turn) is .Some(t) && !t.done {
+                let found = ts.remove(turn)
+                if found is .Some(t) {
+                    let stopped = t
+                    stopped.stop = true
+                    ts.insert(turn.clone(), stopped)
+                }
+            }
+        })
+    }
+
+    fn poll(turn: str) -> AgentReport {
+        let now = std.sys.Clock.now()
+        let piece_ns = std.u64.saturating_mul(config.piece_ms, 1_000_000)
+        std.sync.Shared.with_mutex(turns, { mut ts =>
+            match ts.remove(turn) {
+                .None => AgentReport { events: [], known: false },
+                .Some(t) => {
+                    let mine = t
+                    let events = echo_report(mut mine, now, piece_ns)
+                    if !mine.done { ts.insert(turn.clone(), mine) }
+                    AgentReport { events }
+                },
+            }
+        })
+    }
+}

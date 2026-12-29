@@ -1,0 +1,240 @@
+namespace store
+
+@derive(sql.Row, Eq, Show)
+pub struct TurnRow {
+    pub id: str
+    pub session_id: str
+    pub ordinal: i64
+    pub prompt: str
+    pub phase: str
+    pub outcome: Option<str>
+    pub epoch: i64
+    pub held: bool
+    pub stop: bool
+    pub created_at: str
+}
+
+priv fn turn_select() -> str {
+    let created = iso("t.created_at")
+    "SELECT t.id::text AS id, t.session_id::text AS session_id, t.ordinal::bigint AS ordinal, t.prompt, t.phase, t.outcome, t.epoch, t.held, t.stop, $created AS created_at FROM turns t"
+}
+
+pub fn outcome_name(o: session.Outcome) -> str {
+    match o {
+        .Completed => "completed",
+        .Failed => "failed",
+        .Interrupted => "interrupted",
+    }
+}
+
+/// The `phase` and `outcome` columns for `p`.
+pub fn phase_columns(p: session.Phase) -> (str, Option<str>) {
+    match p {
+        .Queued => ("queued", .None),
+        .Sending => ("sending", .None),
+        .Running => ("running", .None),
+        .Settled { outcome } => ("settled", .Some(outcome_name(outcome))),
+    }
+}
+
+/// The turn the row holds. A row the schema should never allow fails with `Decode`.
+pub fn TurnRow.state(r: TurnRow) -> session.Turn fails { sql.Error } {
+    let phase: session.Phase = match r.phase {
+        "queued" => .Queued,
+        "sending" => .Sending,
+        "running" => .Running,
+        "settled" => {
+            let o = r.outcome ?? fail sql.Error.Decode
+            match o {
+                "completed" => .Settled { outcome: .Completed },
+                "failed" => .Settled { outcome: .Failed },
+                "interrupted" => .Settled { outcome: .Interrupted },
+                _ => fail sql.Error.Decode,
+            }
+        },
+        _ => fail sql.Error.Decode,
+    }
+    if r.epoch < 0 || r.epoch > std.u32.MAX.to_i64() { fail sql.Error.Decode }
+    session.Turn { phase, epoch: r.epoch.to_u64().to_u32(), held: r.held, stop: r.stop }
+}
+
+priv fn write_turn(tx: sql.Tx, id: str, t: session.Turn) needs { sql.Db } fails { sql.Error } {
+    let (phase, outcome) = phase_columns(t.phase)
+    let outcome_val: sql.Val = match move outcome {
+        .Some(o) => sql.text(o),
+        .None => sql.Val.Null,
+    }
+    let epoch = t.epoch.to_i64()
+    let held = t.held
+    let stop = t.stop
+    let _ = tx.exec(sql"UPDATE turns SET phase = $phase, outcome = $outcome_val, epoch = $epoch, held = $held, stop = $stop, settled_at = CASE WHEN $phase = 'settled' THEN coalesce(settled_at, now()) END WHERE id = $id::uuid")?
+}
+
+/// Locks the session of turn `id`, then the turn, always in that order so the API and the engine
+/// never deadlock, and returns the turn. `None` when there is no such turn.
+priv fn lock_turn(tx: sql.Tx, id: str) -> Option<TurnRow> needs { sql.Db } fails { sql.Error } {
+    let .Some(session_id) = tx.scalar_opt<str>(sql"SELECT session_id::text FROM turns WHERE id = $id::uuid")? else { return .None }
+    let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid FOR UPDATE")?
+    let select = turn_select()
+    tx.query_opt<TurnRow>(sql"${sql.frag(select)} WHERE t.id = $id::uuid FOR UPDATE")?
+}
+
+priv fn turn_data(turn_id: str) -> sql.Query { sql"jsonb_build_object('turn_id', $turn_id::text)" }
+
+priv fn settled_data(turn_id: str, outcome: session.Outcome, reason: str) -> sql.Query {
+    let name = outcome_name(outcome)
+    if reason.is_empty() {
+        sql"jsonb_build_object('turn_id', $turn_id::text, 'outcome', $name::text)"
+    } else {
+        sql"jsonb_build_object('turn_id', $turn_id::text, 'outcome', $name::text, 'reason', $reason::text)"
+    }
+}
+
+/// Queues `text` as the next turn of session `session_id`, with its `turn.queued` event. `None`
+/// when `owner` has no such session.
+pub fn queue_prompt(owner: str, session_id: str, text: str) -> Option<TurnRow> needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let locked = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid AND owner_id = $owner::uuid FOR UPDATE")?
+        if locked is .None { return .None }
+        let ordinal = tx.scalar<i64>(sql"SELECT coalesce(max(ordinal), 0)::bigint + 1 FROM turns WHERE session_id = $session_id::uuid")?
+        let id = tx.scalar<str>(sql"INSERT INTO turns (session_id, ordinal, prompt, phase) VALUES ($session_id::uuid, $ordinal, $text, 'queued') RETURNING id::text")?
+        let _ = append_event(tx, session_id, id, "turn.queued", sql"jsonb_build_object('turn_id', $id::text, 'ordinal', $ordinal::bigint, 'prompt', $text::text)")?
+        let select = turn_select()
+        .Some(tx.query_one<TurnRow>(sql"${sql.frag(select)} WHERE t.id = $id::uuid")?)
+    })?
+}
+
+/// What a person's stop did.
+@derive(Eq, Show)
+pub enum StopResult {
+    /// The session had no open turn.
+    Idle
+    /// The turn was still queued and settled as interrupted without being sent.
+    Settled { turn_id: str }
+    /// The agent may have the turn. The engine interrupts it.
+    Stopping { turn_id: str }
+}
+
+/// Asks to stop the oldest open turn of session `session_id`. `None` when `owner` has no such
+/// session.
+pub fn request_stop(owner: str, session_id: str) -> Option<StopResult> needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let locked = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid AND owner_id = $owner::uuid FOR UPDATE")?
+        if locked is .None { return .None }
+        let select = turn_select()
+        let open = tx.query_opt<TurnRow>(sql"${sql.frag(select)} WHERE t.session_id = $session_id::uuid AND t.phase <> 'settled' ORDER BY t.ordinal LIMIT 1 FOR UPDATE")?
+        let .Some(row) = open else { return .Some(StopResult.Idle) }
+        let id = row.id.clone()
+        let t = row.state()?
+        let .Some(next) = t.request_stop() else { return .Some(StopResult.Idle) }
+        if next == t { return .Some(StopResult.Stopping { turn_id: id }) }
+        write_turn(tx, id, next)?
+        if next.phase is .Settled { .. } {
+            let _ = append_event(tx, session_id, id, "turn.settled", settled_data(id, .Interrupted, "stopped before it was sent"))?
+            .Some(StopResult.Settled { turn_id: id })
+        } else {
+            let _ = append_event(tx, session_id, id, "turn.stopping", turn_data(id))?
+            .Some(StopResult.Stopping { turn_id: id })
+        }
+    })?
+}
+
+/// One change the engine makes to a turn it runs.
+@derive(Eq, Show)
+pub enum TurnStep {
+    /// After a restart: the lease of whoever held the turn has lapsed. A queued turn goes back to
+    /// the queue. Any other is claimed by the engine, and one caught between sending and the
+    /// agent's acknowledgement settles as interrupted.
+    Recover
+    /// Claims a queued turn so it can be sent.
+    Claim
+    Send
+    Acknowledge
+    Settle { outcome: session.Outcome, reason: str }
+    /// Pieces of the agent's reply. Taken only from the runner holding the turn while it runs.
+    Text { pieces: Vec<str> }
+}
+
+/// Applies `step` to turn `id` for the runner holding `epoch` (ignored by `Recover` and `Claim`),
+/// with the turn's row locked, and appends the events it makes. Returns the turn as it now is, or
+/// `None` when the transition function refused the step and nothing changed.
+pub fn step_turn(id: str, epoch: u32, step: TurnStep) -> Option<session.Turn> needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(row) = lock_turn(tx, id)? else { return .None }
+        let sid = row.session_id.clone()
+        let t = row.state()?
+        match step {
+            .Recover => {
+                let lapsed = t.expire() ?? t
+                if lapsed.phase == session.Phase.Queued {
+                    if lapsed != t { write_turn(tx, id, lapsed)? }
+                    return .Some(lapsed)
+                }
+                let .Some(next) = lapsed.claim() else { return .None }
+                write_turn(tx, id, next)?
+                if next.phase is .Settled { .. } {
+                    let _ = append_event(tx, sid, id, "turn.settled", settled_data(id, .Interrupted, "the server stopped while it was being sent"))?
+                }
+                .Some(next)
+            },
+            .Claim => {
+                if t.phase != session.Phase.Queued { return .None }
+                let .Some(next) = t.claim() else { return .None }
+                write_turn(tx, id, next)?
+                .Some(next)
+            },
+            .Send => {
+                let .Some(next) = t.apply(epoch, .Send) else { return .None }
+                write_turn(tx, id, next)?
+                .Some(next)
+            },
+            .Acknowledge => {
+                let .Some(next) = t.apply(epoch, .Acknowledge) else { return .None }
+                write_turn(tx, id, next)?
+                let _ = append_event(tx, sid, id, "turn.running", turn_data(id))?
+                .Some(next)
+            },
+            .Settle { outcome, reason } => {
+                let .Some(next) = t.apply(epoch, .Settle { outcome }) else { return .None }
+                write_turn(tx, id, next)?
+                let _ = append_event(tx, sid, id, "turn.settled", settled_data(id, outcome, reason))?
+                .Some(next)
+            },
+            .Text { pieces } => {
+                if !t.held || t.epoch != epoch || t.phase != session.Phase.Running { return .None }
+                for piece in pieces {
+                    let _ = append_event(tx, sid, id, "turn.text", sql"jsonb_build_object('turn_id', $id::text, 'text', $piece::text)")?
+                }
+                .Some(t)
+            },
+        }
+    })?
+}
+
+/// Every turn that has not settled, oldest first.
+pub fn open_turns() -> Vec<TurnRow> needs { sql.Db } fails { sql.Error } {
+    let select = turn_select()
+    sql"${sql.frag(select)} WHERE t.phase <> 'settled' ORDER BY t.created_at, t.ordinal".query_as<TurnRow>()?
+}
+
+/// The turns the engine may send now: in each session with nothing sending or running, its oldest
+/// queued turn.
+pub fn ready_turns(limit: i64) -> Vec<TurnRow> needs { sql.Db } fails { sql.Error } {
+    let select = turn_select()
+    sql"${sql.frag(select)} WHERE t.phase = 'queued' AND NOT t.held AND NOT EXISTS (SELECT 1 FROM turns a WHERE a.session_id = t.session_id AND a.phase IN ('sending', 'running')) AND t.ordinal = (SELECT min(q.ordinal) FROM turns q WHERE q.session_id = t.session_id AND q.phase = 'queued') ORDER BY t.created_at LIMIT $limit".query_as<TurnRow>()?
+}
+
+/// The turns of session `session_id`, oldest first.
+pub fn session_turns(session_id: str) -> Vec<TurnRow> needs { sql.Db } fails { sql.Error } {
+    let select = turn_select()
+    sql"${sql.frag(select)} WHERE t.session_id = $session_id::uuid ORDER BY t.ordinal".query_as<TurnRow>()?
+}
+
+/// Of the turns in `ids`, those the person asked to stop.
+pub fn stopping(ids: Vec<str>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    if ids.is_empty() { return [] }
+    let rows = sql"SELECT id::text AS id FROM turns WHERE stop AND phase <> 'settled' AND id IN ${sql.list(ids)}".query_as<IdRow>()?
+    let out: Vec<str> = []
+    for r in move rows { out.push(r.id) }
+    out
+}

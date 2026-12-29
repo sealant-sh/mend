@@ -1,0 +1,149 @@
+namespace mend.server
+
+pub const VERSION: str = "0.1.0-blood"
+pub const DEFAULT_LISTEN: str = "127.0.0.1:8470"
+/// Read when `--database-url` is not given, so the password stays out of the process list.
+pub const DATABASE_ENV: str = "MEND_DATABASE_URL"
+
+pub const USAGE: str = """
+    usage:
+      mend-server [--listen ADDR:PORT] [--database-url URL] [--echo-piece-ms N] [--echo-ack-ms N]
+      mend-server create-person --name NAME [--database-url URL]
+      mend-server --version
+
+    The database URL comes from --database-url or MEND_DATABASE_URL. The server listens on
+    127.0.0.1:8470 unless told otherwise; put TLS in front of it with a reverse proxy.
+
+    """
+
+/// A command line the server does not understand.
+@derive(Copy, Eq, Show)
+pub struct BadArgs {}
+
+@derive(Eq, Show)
+pub enum Command {
+    Serve
+    CreatePerson { name: str }
+    Version
+}
+
+@derive(Eq, Show)
+pub struct Options {
+    pub command: Command = .Serve
+    pub listen_addr: u32 = http.LOOPBACK
+    pub listen_port: u16 = 8470
+    pub database_url: str = ""
+    pub echo: session.EchoConfig = session.EchoConfig {}
+}
+
+/// `a.b.c.d:port` as an IPv4 address in host byte order and a port. Only an IPv4 literal is
+/// taken, so the server never binds somewhere a name happens to resolve to.
+pub fn parse_listen(s: str) -> (u32, u16) fails { BadArgs } {
+    // Byte by byte, so nothing here can slice inside a character or overflow.
+    let addr: u32 = 0
+    let octet: u64 = 0
+    let digits: u64 = 0
+    let dots: u64 = 0
+    let port: u64 = 0
+    let port_digits: u64 = 0
+    let in_port = false
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b >= '0' && b <= '9' {
+            let d = (b - '0').to_u64()
+            if in_port {
+                port = port * 10 + d
+                port_digits += 1
+                if port_digits > 5 || port > 65_535 { fail BadArgs {} }
+            } else {
+                octet = octet * 10 + d
+                digits += 1
+                if digits > 3 || octet > 255 { fail BadArgs {} }
+            }
+        } else if b == '.' && !in_port {
+            if digits == 0 || dots == 3 { fail BadArgs {} }
+            addr = (addr << 8) | octet.to_u32()
+            dots += 1
+            octet = 0
+            digits = 0
+        } else if b == ':' && !in_port {
+            if digits == 0 || dots != 3 { fail BadArgs {} }
+            addr = (addr << 8) | octet.to_u32()
+            in_port = true
+        } else {
+            fail BadArgs {}
+        }
+    }
+    if !in_port || port_digits == 0 { fail BadArgs {} }
+    (addr, port.to_u16())
+}
+
+priv fn parse_ms(s: str) -> u64 fails { BadArgs } {
+    let n = std.num.parse_u64(s) catch { _ => fail BadArgs {} }
+    if n > 600_000 { fail BadArgs {} }
+    n
+}
+
+/// Reads the command line. Fails with the message to print.
+pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
+    let o = Options {}
+    let i: u64 = 0
+    if args.get_view(0) is .Some(first) {
+        if first == "create-person" {
+            o.command = .CreatePerson { name: "" }
+            i = 1
+        } else if first == "--version" {
+            o.command = .Version
+            return o
+        }
+    }
+    while i < args.len() {
+        let flag = args.get_view(i) ?? fail BadArgs {}
+        let value = args.get_view(i + 1) ?? fail BadArgs {}
+        i += 2
+        if flag == "--listen" {
+            let (addr, port) = parse_listen(value)?
+            o.listen_addr = addr
+            o.listen_port = port
+        } else if flag == "--database-url" {
+            o.database_url = value.to_owned()
+        } else if flag == "--echo-piece-ms" {
+            o.echo.piece_ms = parse_ms(value)?
+        } else if flag == "--echo-ack-ms" {
+            o.echo.ack_ms = parse_ms(value)?
+        } else if flag == "--name" && o.command is .CreatePerson { .. } {
+            o.command = .CreatePerson { name: value.to_owned() }
+        } else {
+            fail BadArgs {}
+        }
+    }
+    if o.command is .CreatePerson { name } && (name.trim().is_empty() || name.len() > api.MAX_NAME_BYTES) {
+        fail BadArgs {}
+    }
+    o
+}
+
+pub fn addr_text(addr: u32) -> str {
+    "${(addr >> 24) & 255}.${(addr >> 16) & 255}.${(addr >> 8) & 255}.${addr & 255}"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let o = parse_args(args) catch {
+            _ => {
+                std.sys.Stdio.eprintln(USAGE)
+                return 2
+            },
+        }
+        if o.database_url.is_empty() { o.database_url = std.sys.Env.var(DATABASE_ENV) ?? "" }
+        match o.command {
+            .Version => {
+                std.sys.Stdio.write_out("mend-server $VERSION\n") ?? ()
+                0
+            },
+            .CreatePerson { name } => create_person_command(o.database_url, name),
+            .Serve => serve(o),
+        }
+    }
+}

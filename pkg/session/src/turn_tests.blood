@@ -1,7 +1,8 @@
 namespace session
 
-/// Two runners race for one turn. Each remembers the epoch it was given, even after losing the
-/// lease, and the agent counts how often the prompt reached it.
+/// Two runners race for one turn while its person may ask to stop it. Each runner remembers the
+/// epoch it was given, even after losing the lease, and the agent counts how often the prompt
+/// reached it.
 @derive(Copy, Eq, Hash)
 priv struct World {
     turn: Turn
@@ -9,13 +10,15 @@ priv struct World {
     sends: u8
     deliveries: u8
     settles: u8
+    /// The person asked to stop while the turn was still queued.
+    stopped_queued: bool
 }
 
 @derive(Copy, Eq, Hash)
-priv enum Act { Claim { runner: u8 }, Report { runner: u8, event: Event }, Deliver { runner: u8 }, Expire }
+priv enum Act { Claim { runner: u8 }, Report { runner: u8, event: Event }, Deliver { runner: u8 }, Expire, Stop }
 
 @derive(Copy)
-priv struct TurnModel { max_epoch: u32, resend_unknown: bool = false }
+priv struct TurnModel { max_epoch: u32, resend_unknown: bool = false, lose_queued_stop: bool = false }
 
 impl verify.Named<Act> for TurnModel {
     fn action_name(_m: TurnModel, a: Act) -> str {
@@ -24,23 +27,26 @@ impl verify.Named<Act> for TurnModel {
             .Report { .. } => "report",
             .Deliver { .. } => "deliver",
             .Expire => "expire",
+            .Stop => "stop",
         }
     }
 }
 
 impl verify.Model<World, Act> for TurnModel {
     fn init(_m: TurnModel, mut out: Vec<World>) {
-        out.push(World { turn: Turn {}, known: [0, 0], sends: 0, deliveries: 0, settles: 0 })
+        out.push(World { turn: Turn {}, known: [0, 0], sends: 0, deliveries: 0, settles: 0, stopped_queued: false })
     }
 
     fn actions(_m: TurnModel, _s: World, mut out: Vec<Act>) {
         out.push(.Expire)
+        out.push(.Stop)
         for r in 0u8..2 {
             out.push(.Claim { runner: r })
             out.push(.Deliver { runner: r })
             out.push(.Report { runner: r, event: .Send })
             out.push(.Report { runner: r, event: .Acknowledge })
             out.push(.Report { runner: r, event: .Settle { outcome: .Completed } })
+            out.push(.Report { runner: r, event: .Settle { outcome: .Interrupted } })
         }
     }
 
@@ -57,6 +63,14 @@ impl verify.Model<World, Act> for TurnModel {
             },
             .Expire => {
                 let .Some(turn) = s.turn.expire() else { return .None }
+                n.turn = turn
+            },
+            .Stop => {
+                if s.turn.phase == Phase.Queued {
+                    n.stopped_queued = true
+                    if m.lose_queued_stop { return .Some(n) }
+                }
+                let .Some(turn) = s.turn.request_stop() else { return .None }
                 n.turn = turn
             },
             // The prompt reaches the agent once per `Send`, at any moment before the acknowledgement.
@@ -82,6 +96,9 @@ impl verify.Model<World, Act> for TurnModel {
             broken.push(verify.FailureId.invariant("state", .Custom("settled turn still leased")))
         }
         if s.deliveries > 1 { broken.push(verify.FailureId.invariant("state", .Custom("prompt delivered twice"))) }
+        if s.stopped_queued && s.sends > 0 {
+            broken.push(verify.FailureId.invariant("state", .Custom("stopped prompt sent")))
+        }
     }
 }
 
@@ -92,6 +109,24 @@ test "no crash or stale runner settles a turn twice or repeats a prompt" {
 test "the model catches a runner that sends again after an unknown delivery" {
     let bad = verify.spec<TurnModel, World, Act>(TurnModel { max_epoch: 3, resend_unknown: true })
     bad.try_explore(.{ name: "turn" }).verdict.assert_violated()
+}
+
+test "the model catches a stop that a queued turn loses" {
+    let bad = verify.spec<TurnModel, World, Act>(TurnModel { max_epoch: 3, lose_queued_stop: true })
+    bad.try_explore(.{ name: "turn" }).verdict.assert_violated()
+}
+
+test "a stopped queued turn settles at once and a stopped running one waits for the agent" {
+    let queued = Turn {}.request_stop().unwrap_or(Turn {})
+    assert queued.phase == Phase.Settled { outcome: .Interrupted }
+    assert queued.request_stop() is .None
+    let held = Turn {}.claim().unwrap_or(Turn {})
+    let sent = held.apply(held.epoch, .Send).unwrap_or(held)
+    let running = sent.apply(sent.epoch, .Acknowledge).unwrap_or(sent)
+    let stopping = running.request_stop().unwrap_or(running)
+    assert stopping.phase == Phase.Running && stopping.stop && stopping.held
+    let done = stopping.apply(stopping.epoch, .Settle { outcome: .Interrupted }).unwrap_or(stopping)
+    assert done.phase == Phase.Settled { outcome: .Interrupted } && !done.held
 }
 
 test "a runner that lost the lease cannot write" {

@@ -1,0 +1,30 @@
+namespace session
+
+test "the echo reply joins back into the prompt" {
+    let pieces = echo_pieces("hello  there world")
+    assert pieces.len() == 4
+    assert std.text.join(pieces, "") == "You said: hello there world"
+}
+
+test "the echo agent reports its pieces as their time comes, then completes" {
+    provide { std.sys.Clock.Test, Agent.Echo(EchoConfig { piece_ms: 10 }) } {
+        Agent.deliver("t1", "a b")?
+        assert Agent.poll("t1").events.is_empty()
+        std.sys.Clock.TestControl.advance(std.time.millis(25))
+        let first = Agent.poll("t1")
+        assert first.events == [AgentEvent.Text { text: "You said:" }, AgentEvent.Text { text: " a" }]
+        std.sys.Clock.TestControl.advance(std.time.millis(100))
+        let rest = Agent.poll("t1")
+        assert rest.events == [AgentEvent.Text { text: " b" }, AgentEvent.Done { outcome: .Completed }]
+        assert !Agent.poll("t1").known
+    }
+}
+
+test "an interrupted echo turn ends as interrupted and an unknown turn says so" {
+    provide { std.sys.Clock.Test, Agent.Echo(EchoConfig { piece_ms: 10 }) } {
+        assert !Agent.poll("nobody").known
+        Agent.deliver("t2", "a b c")?
+        Agent.interrupt("t2")
+        assert Agent.poll("t2").events == [AgentEvent.Done { outcome: .Interrupted }]
+    }
+}

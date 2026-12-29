@@ -1,0 +1,14 @@
+namespace store
+
+/// Every migration, oldest first. Each lives in its own file under `migrations/`. A migration
+/// that has been applied anywhere never changes: add a new one instead.
+pub fn migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 1, name: "initial", up: M0001_INITIAL }]
+}
+
+/// Applies the migrations not yet applied, each in its own transaction, and records them in
+/// `schema_migrations` with a checksum. Returns how many it applied. Only one migrator may run at
+/// a time: hold the migration lock (`MigrationLock`) around it.
+pub fn migrate() -> u64 needs { sql.Db } fails { sql.Error } {
+    sql.migrate(migrations())?
+}

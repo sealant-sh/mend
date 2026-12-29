@@ -1,0 +1,220 @@
+namespace mend.server
+
+/// The pool's size. Workers, the engine and the feeder each hold at most one connection at a time.
+pub const DB_POOL_SIZE: u64 = 16
+/// The most API requests running on workers at once. Beyond it the server answers 503.
+pub const MAX_IN_FLIGHT: u64 = 64
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-server: $line") }
+
+priv fn control_problem(e: store.ControlError) -> str {
+    match e {
+        .Held => "another mend-server holds the engine lease on this database",
+        .NeedsTls => "the database URL asks for TLS, which would use Blood's unaudited TLS; reach Postgres over loopback or a tunnel",
+        .Db { why } => why.clone(),
+    }
+}
+
+/// Opens the pool and applies any new migrations under the migration lock.
+priv fn open_and_migrate(config: pg.Config, mut control: store.Control) -> sql.pg.Pool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { store.ControlError } {
+    let pc = sql.pg.PoolConfig.from_pg(config)
+    pc.max_size = DB_POOL_SIZE
+    let pool = sql.pg.Pool.open(pc) catch { e => fail store.ControlError.Db { why: "cannot open the database pool: ${std.text.show(e)}" } }
+    let migrated = try {
+        control.lock_migrations()?
+        let ran = provide { sql.pg.Pooled(pool) } { try store.migrate() }
+        let applied = match ran {
+            .Ok(n) => n,
+            .Err(e) => fail store.ControlError.Db { why: "migration failed: ${std.text.show(e)}" },
+        }
+        control.unlock_migrations()?
+        applied
+    }
+    match migrated {
+        .Ok(n) => {
+            if n > 0 { say("applied $n migrations") }
+            pool
+        },
+        .Err(e) => {
+            pool.close()
+            fail e
+        },
+    }
+}
+
+/// `create-person`: makes a person and prints their first access key, the only time it is shown.
+pub fn create_person_command(url: str, name: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    if url.is_empty() {
+        say("no database URL: pass --database-url or set $DATABASE_ENV")
+        return 2
+    }
+    let made = try {
+        let config = store.pg_config(url)?
+        let control = store.Control.open(config)?
+        let opened = try open_and_migrate(config, mut control)
+        control.close()
+        let pool = opened?
+        let key = new_access_key() catch { _ => {
+            pool.close()
+            fail store.ControlError.Db { why: "no randomness for the key" }
+        } }
+        let person = provide { sql.pg.Pooled(pool) } { try store.create_person(name.trim(), key_hash(key), "first key") }
+        pool.close()
+        match move person {
+            .Ok(p) => (p, key),
+            .Err(e) => fail store.ControlError.Db { why: "cannot create the person: ${std.text.show(e)}" },
+        }
+    }
+    match made {
+        .Ok((person, key)) => {
+            say("made ${person.name} (${person.id}); their access key follows and is not shown again")
+            std.sys.Stdio.write_out("$key\n") ?? ()
+            0
+        },
+        .Err(e) => {
+            say(control_problem(e))
+            1
+        },
+    }
+}
+
+/// Serves HTTP on the calling thread until SIGINT or SIGTERM, or until the engine stops it.
+/// Returns whether it stopped cleanly.
+priv fn run_front(move srv: http.BoundServer, lane: http.WorkerPool, signals: std.sys.SignalWatcher) -> bool needs { Hub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } {
+    let served = provide { http.WorkerLane.FromPool(lane), Front, http.Ticker.None, http.SseHub.None, http.PipeLane.None } {
+        try {
+            srv.run_on_signals(signals)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+            http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
+                | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. }
+                | http.RouteConflict.BacktrackLimitExceeded { .. } => false,
+        }
+    }
+    lane.close()
+    served
+}
+
+/// The engine's thread: takes the lease connection from `control`, runs until the server stops,
+/// then closes the connection, which frees the lease.
+priv fn engine_thread(pool: sql.pg.Pool, control: std.sync.Channel<store.Control>, handle: http.ServerHandle) -> u8 needs { Hub, session.Agent, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let got = try control.recv()
+    match move got {
+        .Err(_) => {
+            handle.shutdown()
+            1
+        },
+        .Ok(c) => {
+            let mine = c
+            let code = run_engine(pool, mut mine, handle)
+            handle.shutdown()
+            mine.close()
+            code
+        },
+    }
+}
+
+/// Runs the server: migrations, the engine lease, recovery, then the API, the feeder and the
+/// engine until SIGINT or SIGTERM.
+pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.tasks.Tasks } {
+    if o.database_url.is_empty() {
+        say("no database URL: pass --database-url or set $DATABASE_ENV")
+        return 2
+    }
+    // Before any thread starts, so every thread inherits the blocked signals and SIGTERM reaches
+    // the watcher instead of ending the process.
+    let watching = try std.sys.Signals.open([.Int, .Term])
+    let signals = match move watching {
+        .Ok(w) => w,
+        .Err(_) => {
+            say("cannot watch for signals")
+            return 1
+        },
+    }
+    let config = store.pg_config(o.database_url) catch { e => {
+        say(control_problem(e))
+        signals.close() ?? ()
+        return 1
+    } }
+    let control = store.Control.open(config) catch { e => {
+        say(control_problem(e))
+        signals.close() ?? ()
+        return 1
+    } }
+    let opened = try open_and_migrate(config, mut control)
+    let pool = match move opened {
+        .Ok(p) => p,
+        .Err(e) => {
+            say(control_problem(e))
+            control.close()
+            signals.close() ?? ()
+            return 1
+        },
+    }
+    let holder = "mend-server pid ${std.sys.Process.pid()}"
+    let taken = try control.take_engine(holder)
+    let epoch = match move taken {
+        .Ok(n) => n,
+        .Err(e) => {
+            say(control_problem(e))
+            control.close()
+            pool.close()
+            signals.close() ?? ()
+            return 1
+        },
+    }
+    say("holding the engine lease, epoch $epoch")
+    let bound = try http.BoundServer.bind(http.ServerConfig {
+        addr: o.listen_addr,
+        port: o.listen_port,
+        config: http.Config { max_body: api.MAX_BODY_BYTES },
+        drain_ms: 2_000,
+    })
+    let .Ok((srv, handle)) = bound else {
+        say("cannot listen on ${addr_text(o.listen_addr)}:${o.listen_port}")
+        control.close()
+        pool.close()
+        signals.close() ?? ()
+        return 1
+    }
+    let workers = try http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: MAX_IN_FLIGHT } })
+    let .Ok(wpool) = workers else {
+        say("cannot start the worker pool")
+        srv.close()
+        handle.release()
+        control.close()
+        pool.close()
+        signals.close() ?? ()
+        return 1
+    }
+    say("listening on http://${addr_text(o.listen_addr)}:${srv.port()}")
+    let code = provide { Hub.Memory, session.Agent.Echo(o.echo) } {
+        // The lease connection is linear, so it reaches the engine's thread through a channel.
+        let to_engine: std.sync.Channel<store.Control> = std.sync.Channel.new(1)
+        match move to_engine.send(move control) {
+            .Ok(()) => (),
+            .Err(.Full { item }) | .Err(.Closed { item }) => item.close(),
+        }
+        let result = scope {
+            let t_workers = fork { provide { Api(pool), http.SseHub.None } { wpool.run() } }
+            let t_feeder = fork { run_feeder(pool, handle) }
+            let t_engine = fork { engine_thread(pool, to_engine, handle) }
+            let served = run_front(move srv, wpool, signals)
+            handle.shutdown()
+            let engine_code = std.tasks.Task.join_ok(move t_engine)
+            std.tasks.Task.join_ok(move t_feeder)
+            wpool.close()
+            std.tasks.Task.join_ok(move t_workers)
+            if served { engine_code } else { 1 }
+        }
+        std.sync.Channel.close_drain(move to_engine) { move c => c.close() }
+        result
+    }
+    wpool.release()
+    handle.release()
+    signals.close() ?? ()
+    pool.close()
+    say("stopped")
+    code
+}

@@ -1,0 +1,86 @@
+namespace mend.server
+
+test "the listen address is an IPv4 literal and a port, and nothing else" {
+    assert parse_listen("127.0.0.1:8470")? == (http.LOOPBACK, 8470)
+    assert parse_listen("0.0.0.0:0")? == (0, 0)
+    assert addr_text(http.LOOPBACK) == "127.0.0.1"
+    for bad in ["", "127.0.0.1", "127.0.0.1:", ":80", "localhost:80", "256.0.0.1:80", "1.2.3:80", "1.2.3.4.5:80", "1.2.3.4:65536", "1.2.3.4:99999999", "1..3.4:80", "1.2.3.4:8a", "é.1.1.1:80"] {
+        assert (try parse_listen(bad)).is_err()
+    }
+}
+
+test "the command line is read strictly" {
+    let o = parse_args(["--listen", "127.0.0.1:9000", "--echo-piece-ms", "5", "--database-url", "postgres://x"])?
+    assert o.command == Command.Serve && o.listen_port == 9000 && o.echo.piece_ms == 5 && o.database_url == "postgres://x"
+    let c = parse_args(["create-person", "--name", "Ada"])?
+    assert c.command == Command.CreatePerson { name: "Ada" }
+    assert parse_args(["--version"])?.command == Command.Version
+    assert (try parse_args(["--listen"])).is_err()
+    assert (try parse_args(["--bogus", "1"])).is_err()
+    assert (try parse_args(["create-person"])).is_err()
+    assert (try parse_args(["--name", "Ada"])).is_err()
+    assert (try parse_args(["--echo-piece-ms", "-1"])).is_err()
+    assert parse_args([])?.listen_addr == http.LOOPBACK
+}
+
+test "an access key is 32 random bytes in hex and only its SHA-256 is kept" {
+    provide { std.sys.Random.Live } {
+        let a = new_access_key()?
+        let b = new_access_key()?
+        assert api.is_access_key(a) && api.is_access_key(b) && a != b
+    }
+    // FIPS 180-2 test vector.
+    assert std.enc.hex_str(key_hash("abc").view_of()) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert key_hash("abc").len() == 32
+}
+
+test "a stream is fed from its cursor, once, and a fill that read before a change keeps it behind" {
+    provide { Hub.Memory } {
+        let flight = Hub.open(7, 1, "s", 3, 0) ?? 0
+        assert flight != 0
+        let wants = Hub.wants()
+        assert wants == [Want { flight, session_id: "s", after: 3, gen: 1 }]
+        // An event commits after the feeder read but before it filled.
+        Hub.changed("s")
+        Hub.fill(flight, 1, "id: 4\n\n", 4, true, 0)
+        let again = Hub.wants()
+        assert again.len() == 1 && again.get_view(0) is .Some(w) && w.after == 4 && w.gen == 2
+        Hub.fill(flight, 2, "id: 5\n\n", 5, true, 0)
+        assert Hub.wants().is_empty()
+        // A fill that ends at or before the cursor adds nothing.
+        Hub.fill(flight, 2, "id: 5\n\n", 5, true, 0)
+        let out = std.bytes.Bytes.new()
+        assert Hub.take(flight, mut out, 4, 0) == Take.Wrote { more: true }
+        assert Hub.take(flight, mut out, 1_000, 0) == Take.Wrote { more: false }
+        assert out.to_str()? == "id: 4\n\nid: 5\n\n"
+        assert Hub.take(flight, mut out, 1_000, 0) == Take.Empty
+        Hub.close(7, 1)
+        assert Hub.take(flight, mut out, 1_000, 0) == Take.Gone
+        assert Hub.stream_count() == 0
+    }
+}
+
+test "the hub holds at most MAX_STREAMS streams and keeps idle ones alive" {
+    provide { Hub.Memory } {
+        for i in 0u64..MAX_STREAMS { assert Hub.open(i, 0, "s", 0, 0) is .Some(_) }
+        assert Hub.open(MAX_STREAMS, 0, "s", 0, 0) is .None
+        Hub.close(0, 0)
+        let flight = Hub.open(MAX_STREAMS, 0, "s", 0, 0) ?? 0
+        Hub.fill(flight, 1, "", 0, true, 0)
+        Hub.sweep(KEEPALIVE_MS)
+        let out = std.bytes.Bytes.new()
+        assert Hub.take(flight, mut out, 100, KEEPALIVE_MS) == Take.Wrote { more: false }
+        assert out.to_str()? == ": keepalive\n\n"
+    }
+}
+
+test "events render as SSE frames with the sequence number as their id" {
+    let out = std.bytes.Bytes.new()
+    render_event(store.EventRow { seq: 9, kind: "turn.text", data: r#"{"text": "hi"}"# }, mut out)
+    assert out.to_str()? == "event: turn.text\nid: 9\ndata: {\"text\": \"hi\"}\n\n"
+}
+
+test "a database URL gets another database name" {
+    assert url_with_database("postgres://u:p@h:5/db?sslmode=disable", "x") == "postgres://u:p@h:5/x?sslmode=disable"
+    assert url_with_database("postgres://u:p@h:5/db", "x") == "postgres://u:p@h:5/x"
+}

@@ -1,0 +1,69 @@
+namespace api
+
+/// Every route of the Mend API. The server registers them by `id`, and a client builds its paths
+/// from the same table.
+@derive(Copy, Eq, Show)
+pub enum Route {
+    Health
+    ListProjects
+    CreateProject
+    ListSessions
+    CreateSession
+    GetSession
+    SendPrompt
+    Interrupt
+    Events
+}
+
+pub fn Route.all() -> Vec<Route> {
+    [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events]
+}
+
+/// `GET` or `POST`.
+pub fn Route.method(r: Route) -> str {
+    match r {
+        .CreateProject | .CreateSession | .SendPrompt | .Interrupt => "POST",
+        _ => "GET",
+    }
+}
+
+/// The path pattern, with `{id}` for a session id.
+pub fn Route.pattern(r: Route) -> str {
+    match r {
+        .Health => "/health",
+        .ListProjects | .CreateProject => "/projects",
+        .ListSessions | .CreateSession => "/sessions",
+        .GetSession => "/sessions/{id}",
+        .SendPrompt => "/sessions/{id}/prompts",
+        .Interrupt => "/sessions/{id}/interrupt",
+        .Events => "/sessions/{id}/events",
+    }
+}
+
+/// The number the server's router uses for the route.
+pub fn Route.id(r: Route) -> u32 {
+    match r {
+        .Health => 1,
+        .ListProjects => 2,
+        .CreateProject => 3,
+        .ListSessions => 4,
+        .CreateSession => 5,
+        .GetSession => 6,
+        .SendPrompt => 7,
+        .Interrupt => 8,
+        .Events => 9,
+    }
+}
+
+pub fn Route.from_id(id: u32) -> Option<Route> {
+    for r in Route.all() {
+        if r.id() == id { return .Some(r) }
+    }
+    .None
+}
+
+/// Whether the route needs `Authorization: Bearer <key>`. Only health does not.
+pub fn Route.needs_key(r: Route) -> bool { r != Route.Health }
+
+/// The route's path for session `id`, for a client.
+pub fn Route.path_for(r: Route, id: str) -> str { r.pattern().replace("{id}", id) }

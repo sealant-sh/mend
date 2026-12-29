@@ -1,0 +1,219 @@
+namespace mend.server
+
+/// The most event streams open at once.
+pub const MAX_STREAMS: u64 = 1024
+/// A stream whose unsent frames reach this many bytes gets no more until its client reads them.
+pub const STREAM_HIGH_WATER: u64 = 262_144
+/// The most bytes one pull hands the reactor.
+pub const PULL_CHUNK: u64 = 65_536
+/// An idle stream gets a comment this often, so proxies keep it and dead clients show.
+pub const KEEPALIVE_MS: u64 = 15_000
+/// A stream the reactor has not pulled for this long, with frames waiting, is dropped.
+pub const STALE_MS: u64 = 120_000
+
+/// One open event stream. Its frames come only from the session record, in order, so `cursor`
+/// is the sequence number of the last frame queued: the next one queued is `cursor + 1`.
+priv struct Stream {
+    session_id: str
+    conn: u64
+    request: u64
+    cursor: i64
+    /// Frames rendered and not yet pulled.
+    buf: std.bytes.Bytes
+    /// The record may hold events after `cursor`.
+    more: bool
+    /// Rises whenever `more` is set, so a fill that read before the change cannot clear it.
+    gen: u64
+    pulled_ms: u64
+    fed_ms: u64
+}
+
+priv struct HubState {
+    streams: Map<u64, Stream>
+    next_flight: u64
+}
+
+/// A stream the feeder should fill.
+@derive(Eq, Show)
+pub struct Want {
+    pub flight: u64
+    pub session_id: str
+    pub after: i64
+    pub gen: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum Take {
+    /// Bytes were written. `more` says whether frames are still waiting.
+    Wrote { more: bool }
+    Empty
+    /// The stream is gone, so the response should end.
+    Gone
+}
+
+/// Shared between the reactor, the API workers, the engine and the feeder: open event streams,
+/// and the doorbells that tell the engine and the feeder there is work.
+pub shareable service Hub {
+    /// Opens a stream of `session_id` after sequence number `after`. `None` when too many are open.
+    fn open(conn: u64, request: u64, session_id: str, after: i64, now_ms: u64) -> Option<u64>
+    /// Moves up to `max` bytes of `flight`'s frames into `out`.
+    fn take(flight: u64, mut out: std.bytes.Bytes, max: u64, now_ms: u64) -> Take
+    /// The response of `request` on `conn` ended.
+    fn close(conn: u64, request: u64)
+    /// Streams that may be behind and have room.
+    fn wants() -> Vec<Want>
+    /// Queues `frames`, which run from after the stream's cursor to `last`. `complete` says the
+    /// read reached the end of the record as of `gen`.
+    fn fill(flight: u64, gen: u64, frames: str, last: i64, complete: bool, now_ms: u64)
+    /// New events of `session_id` committed.
+    fn changed(session_id: str)
+    /// Marks every stream as possibly behind, queues keepalives, and drops stale streams.
+    fn sweep(now_ms: u64)
+    fn stream_count() -> u64
+    /// Rings the engine's doorbell.
+    fn kick()
+    /// Takes the engine's doorbell: whether it rang since the last call.
+    fn kicked() -> bool
+    /// Rings the feeder's doorbell.
+    fn ring_feeder()
+    fn feeder_rang() -> bool
+}
+
+pub layer mend.server.Hub.Memory: Hub {
+    let st: std.sync.Shared<std.sync.Mutex<HubState>> = std.sync.Shared.new_mutex<HubState>(HubState { streams: Map.new(), next_flight: 1 })
+    let engine_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let feeder_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
+    fn open(conn: u64, request: u64, session_id: str, after: i64, now_ms: u64) -> Option<u64> {
+        let opened = std.sync.Shared.with_mutex(st, { mut s =>
+            if s.streams.len() >= MAX_STREAMS { return .None }
+            let flight = s.next_flight
+            s.next_flight += 1
+            s.streams.insert(flight, Stream {
+                session_id: session_id.clone(), conn, request, cursor: after, buf: std.bytes.Bytes.new(),
+                more: true, gen: 1, pulled_ms: now_ms, fed_ms: now_ms,
+            })
+            .Some(flight)
+        })
+        feeder_bell.store(1, .Release)
+        opened
+    }
+
+    fn take(flight: u64, mut out: std.bytes.Bytes, max: u64, now_ms: u64) -> Take {
+        let (taken, refill) = std.sync.Shared.with_mutex(st, { mut s =>
+            let .Some(stream) = s.streams.remove(flight) else { return (Take.Gone, false) }
+            let mine = stream
+            mine.pulled_ms = now_ms
+            let n = std.num.min(mine.buf.len(), max)
+            if n == 0 {
+                s.streams.insert(flight, mine)
+                return (Take.Empty, false)
+            }
+            out.push_bytes(mine.buf.view_of()[0..n])
+            let rest: std.bytes.Bytes = std.bytes.Bytes.new()
+            rest.push_bytes(mine.buf.view_of()[n..])
+            let was_full = mine.buf.len() >= STREAM_HIGH_WATER
+            mine.buf = rest
+            let more = mine.buf.len() > 0
+            let behind = mine.more
+            s.streams.insert(flight, mine)
+            (Take.Wrote { more }, was_full && behind)
+        })
+        if refill { feeder_bell.store(1, .Release) }
+        taken
+    }
+
+    fn close(conn: u64, request: u64) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let gone: Vec<u64> = []
+            for flight in s.streams.keys_view() {
+                if s.streams.get_view(flight) is .Some(x) && x.conn == conn && x.request == request { gone.push(flight) }
+            }
+            for flight in gone { let _ = s.streams.remove(flight) }
+        })
+    }
+
+    fn wants() -> Vec<Want> {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let out: Vec<Want> = []
+            for flight in s.streams.keys_view() {
+                if s.streams.get_view(flight) is .Some(x) && x.more && x.buf.len() < STREAM_HIGH_WATER {
+                    out.push(Want { flight, session_id: x.session_id.clone(), after: x.cursor, gen: x.gen })
+                }
+            }
+            out
+        })
+    }
+
+    fn fill(flight: u64, gen: u64, frames: str, last: i64, complete: bool, now_ms: u64) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let .Some(stream) = s.streams.remove(flight) else { return }
+            let mine = stream
+            // Only the feeder fills, one read at a time, so `frames` starts right after the cursor.
+            if last > mine.cursor {
+                mine.buf.push_str(frames)
+                mine.cursor = last
+                mine.fed_ms = now_ms
+            }
+            if complete && mine.gen == gen { mine.more = false }
+            s.streams.insert(flight, mine)
+        })
+    }
+
+    fn changed(session_id: str) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let hit: Vec<u64> = []
+            for flight in s.streams.keys_view() {
+                if s.streams.get_view(flight) is .Some(x) && x.session_id == session_id { hit.push(flight) }
+            }
+            for flight in hit {
+                if s.streams.remove(flight) is .Some(x) {
+                    let mine = x
+                    mine.more = true
+                    mine.gen += 1
+                    s.streams.insert(flight, mine)
+                }
+            }
+        })
+        feeder_bell.store(1, .Release)
+    }
+
+    fn sweep(now_ms: u64) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let flights: Vec<u64> = []
+            for flight in s.streams.keys_view() { flights.push(flight) }
+            for flight in flights {
+                let .Some(x) = s.streams.remove(flight) else { continue }
+                let mine = x
+                let unread = mine.buf.len() > 0
+                let idle_pull = if now_ms > mine.pulled_ms { now_ms - mine.pulled_ms } else { 0 }
+                if unread && idle_pull >= STALE_MS { continue }
+                mine.more = true
+                mine.gen += 1
+                let idle_feed = if now_ms > mine.fed_ms { now_ms - mine.fed_ms } else { 0 }
+                if idle_feed >= KEEPALIVE_MS && !unread {
+                    mine.buf.push_str(": keepalive\n\n")
+                    mine.fed_ms = now_ms
+                }
+                s.streams.insert(flight, mine)
+            }
+        })
+    }
+
+    fn stream_count() -> u64 { std.sync.Shared.with_mutex(st, { mut s => s.streams.len() }) }
+
+    fn kick() { engine_bell.store(1, .Release) }
+    fn kicked() -> bool { engine_bell.swap(0, .AcqRel) != 0 }
+    fn ring_feeder() { feeder_bell.store(1, .Release) }
+    fn feeder_rang() -> bool { feeder_bell.swap(0, .AcqRel) != 0 }
+}
+
+/// Sleeps `ms` milliseconds without a task layer.
+pub fn sleep_ms(ms: u64) {
+    if ms == 0 { return }
+    let flag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(std.u64.saturating_mul(ms, 1_000_000))
+}
+
+/// Milliseconds on the system clock.
+pub fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }

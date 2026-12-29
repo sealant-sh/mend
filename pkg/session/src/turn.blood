@@ -22,6 +22,9 @@ pub struct Turn {
     pub phase: Phase = .Queued
     pub epoch: u32 = 0
     pub held: bool = false
+    /// The person asked to stop it. The runner interrupts the agent and settles it once the agent
+    /// says it stopped.
+    pub stop: bool = false
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -45,6 +48,21 @@ pub fn Turn.claim(t: Turn) -> Option<Turn> {
     .Some(next)
 }
 
+/// The person asks to stop the turn. A queued turn settles at once as interrupted, so it is never
+/// sent. A turn the agent may have is marked, and settles when the runner hears back. `None` means
+/// the turn had already settled.
+pub fn Turn.request_stop(t: Turn) -> Option<Turn> {
+    if t.phase is .Settled { .. } { return .None }
+    let next = t
+    if t.phase == Phase.Queued {
+        next.phase = .Settled { outcome: .Interrupted }
+        next.held = false
+    } else {
+        next.stop = true
+    }
+    .Some(next)
+}
+
 /// The holder stopped renewing.
 pub fn Turn.expire(t: Turn) -> Option<Turn> {
     if !t.held { return .None }
@@ -60,7 +78,7 @@ pub fn Turn.apply(t: Turn, epoch: u32, event: Event) -> Option<Turn> {
     let next = t
     match event {
         .Send => {
-            if t.phase != Phase.Queued { return .None }
+            if t.phase != Phase.Queued || t.stop { return .None }
             next.phase = .Sending
         },
         .Acknowledge => {

@@ -1,0 +1,12 @@
+namespace api
+
+/// The largest request body the server reads.
+pub const MAX_BODY_BYTES: u64 = 65_536
+/// The longest prompt.
+pub const MAX_PROMPT_BYTES: u64 = 32_768
+/// The longest project name or session title.
+pub const MAX_NAME_BYTES: u64 = 200
+/// The longest repository URL.
+pub const MAX_URL_BYTES: u64 = 2_048
+/// The most repositories one project may list when it is created.
+pub const MAX_REPOSITORIES: u64 = 16

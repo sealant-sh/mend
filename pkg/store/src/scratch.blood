@@ -1,0 +1,46 @@
+namespace store
+
+/// The variable that names the Postgres server tests may use, such as
+/// `postgres://mend:secret@127.0.0.1:5432/mend`. Tests make their own databases on it and drop them.
+pub const TEST_DATABASE_ENV: str = "MEND_TEST_DATABASE_URL"
+
+/// For tests: the URL in `MEND_TEST_DATABASE_URL`. When it is unset, says on stderr that `test` was
+/// skipped and returns `None`. A skipped test has proved nothing.
+pub fn test_database_url(name: str) -> Option<str> needs { std.sys.Env, std.sys.Stdio } {
+    let url = std.sys.Env.var(TEST_DATABASE_ENV) ?? ""
+    if url.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" needs Postgres; set $TEST_DATABASE_ENV")
+        return .None
+    }
+    .Some(url)
+}
+
+/// Whether `MEND_TEST_DATABASE_URL` is unset or empty: the only reason a database test skips.
+pub fn database_unset() -> bool needs { std.sys.Env } { (std.sys.Env.var(TEST_DATABASE_ENV) ?? "").is_empty() }
+
+/// A fresh database name, `mend_t_` and 16 random hex digits.
+pub fn scratch_name() -> str needs { std.sys.Random } fails { ControlError } {
+    let bytes = std.sys.Random.bytes(8) catch { _ => fail ControlError.Db { why: "no randomness" } }
+    "mend_t_${std.enc.hex_str(bytes.view_of())}"
+}
+
+/// Makes an empty database `name` on the server `base` points at, and returns a config for it.
+pub fn create_scratch(base: pg.Config, name: str) -> pg.Config needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { ControlError } {
+    let ident = pg.quote_ident(name) catch { e => fail ControlError.Db { why: describe(e) } }
+    let c = Control.open(base)?
+    let made = try { let _ = control_first(mut c, "CREATE DATABASE $ident")? }
+    c.close()
+    made?
+    let config = base.clone()
+    config.database = name.clone()
+    config
+}
+
+/// Drops database `name`, ending any connection still open to it.
+pub fn drop_scratch(base: pg.Config, name: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { ControlError } {
+    let ident = pg.quote_ident(name) catch { e => fail ControlError.Db { why: describe(e) } }
+    let c = Control.open(base)?
+    let dropped = try { let _ = control_first(mut c, "DROP DATABASE IF EXISTS $ident WITH (FORCE)")? }
+    c.close()
+    dropped?
+}

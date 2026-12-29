@@ -1,0 +1,97 @@
+namespace store
+
+/// The advisory lock the engine holder keeps for as long as it runs.
+pub const ENGINE_LOCK_KEY: i64 = 7_882_249_713_419_001
+/// The advisory lock a migrator holds while it migrates.
+pub const MIGRATION_LOCK_KEY: i64 = 7_882_249_713_419_002
+
+@derive(Eq, Show)
+pub enum ControlError {
+    /// Another server holds the engine lease.
+    Held
+    /// The URL asks for TLS, which would use Blood's unaudited TLS.
+    NeedsTls
+    Db { why: str }
+}
+
+/// A Postgres connection from `url` that never uses TLS. Reach a remote database through a tunnel
+/// or a local proxy instead: Blood's TLS is unaudited.
+pub fn pg_config(url: str) -> pg.Config fails { ControlError } {
+    let config = pg.Config.from_url(url) catch { e => fail ControlError.Db { why: describe(e) } }
+    if config.sslmode is .Require || config.sslmode is .VerifyFull { fail ControlError.NeedsTls }
+    config.sslmode = .Disable
+    config.application_name = "mend-server"
+    config
+}
+
+/// A short description of a driver error that never includes the connection's password.
+pub fn describe(e: pg.Error) -> str {
+    match e {
+        .Config(why) => "bad database URL: $why",
+        .Io(why) => "cannot reach the database: $why",
+        .Protocol(why) => "database protocol error: $why",
+        .Auth(_) => "the database refused the credentials",
+        .Tls(why) => "database TLS error: $why",
+        .Server(s) => "database error ${s.code}: ${s.message}",
+        .Codec(why) => "database codec error: $why",
+        .Closed => "the database connection closed",
+        .Unsupported(why) => "unsupported by the database driver: $why",
+    }
+}
+
+/// The `application_name` of the connection that holds the lease, so an operator can find it in
+/// `pg_stat_activity`.
+pub const CONTROL_APPLICATION: str = "mend-server lease"
+
+/// A connection of its own, outside the pool, that holds the server's advisory locks. Postgres
+/// releases them the moment it closes, so a killed server frees the lease at once.
+pub linear struct Control { priv conn: pg.Conn }
+
+pub fn Control.open(config: pg.Config) -> Control needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { ControlError } {
+    let mine = config.clone()
+    mine.application_name = CONTROL_APPLICATION
+    let conn = pg.connect(mine) catch { e => fail ControlError.Db { why: describe(e) } }
+    Control { conn: move conn }
+}
+
+pub fn Control.close(move c: Control) needs { std.sys.Net, std.sys.Poll } {
+    let Control { conn } = move c
+    conn.close()
+}
+
+/// The first column of the first row of `text`'s result, as text.
+priv fn control_first(mut c: Control, text: str) -> str needs { std.sys.Net, std.sys.Poll } fails { ControlError } {
+    let results = c.conn.simple_query(text) catch { e => fail ControlError.Db { why: describe(e) } }
+    for r in results {
+        if r.rows.get_view(0) is .Some(row) && row.get_view(0) is .Some(cell) && cell is .Some(bytes) {
+            return std.text.from_utf8_slice(bytes.view_of()) catch { _ => fail ControlError.Db { why: "a reply that is not UTF-8" } }
+        }
+    }
+    ""
+}
+
+/// Waits for any other migrator, then holds the migration lock until `unlock_migrations`.
+pub fn Control.lock_migrations(mut c: Control) needs { std.sys.Net, std.sys.Poll } fails { ControlError } {
+    let _ = control_first(mut c, "SELECT pg_advisory_lock($MIGRATION_LOCK_KEY)")?
+}
+
+pub fn Control.unlock_migrations(mut c: Control) needs { std.sys.Net, std.sys.Poll } fails { ControlError } {
+    let _ = control_first(mut c, "SELECT pg_advisory_unlock($MIGRATION_LOCK_KEY)")?
+}
+
+/// Takes the engine lease for `holder` and returns its new epoch. Fails with `Held` while another
+/// server holds it. Run the migrations first: the lease lives in a table they make.
+pub fn Control.take_engine(mut c: Control, holder: str) -> u64 needs { std.sys.Net, std.sys.Poll } fails { ControlError } {
+    if control_first(mut c, "SELECT pg_try_advisory_lock($ENGINE_LOCK_KEY)")? != "t" { fail ControlError.Held }
+    let who = pg.quote_literal(holder) catch { e => fail ControlError.Db { why: describe(e) } }
+    let epoch = control_first(mut c, 
+        "INSERT INTO engine_lease (id, epoch, holder) VALUES (1, 1, $who) ON CONFLICT (id) DO UPDATE SET epoch = engine_lease.epoch + 1, holder = EXCLUDED.holder, taken_at = now() RETURNING epoch",
+    )?
+    std.num.parse_u64(epoch) catch { _ => fail ControlError.Db { why: "the lease epoch is not a number" } }
+}
+
+/// Checks that the connection holding the lease is still open. A server whose check fails has
+/// lost the lease and must stop.
+pub fn Control.check(mut c: Control) needs { std.sys.Net, std.sys.Poll } fails { ControlError } {
+    if control_first(mut c, "SELECT 1")? != "1" { fail ControlError.Db { why: "the lease check answered wrongly" } }
+}

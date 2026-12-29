@@ -1,0 +1,34 @@
+namespace store
+
+@derive(sql.Row, Eq, Show)
+pub struct EventRow {
+    pub seq: i64
+    pub kind: str
+    /// JSON text on one line.
+    pub data: str
+}
+
+/// Appends one event to the session record and returns its sequence number. `data` is SQL that
+/// builds the event's JSON, such as `jsonb_build_object(..)`. Bumping `last_seq` locks the session
+/// row until `tx` ends, so a later event can only commit after this one: a reader that sees
+/// sequence number `n` has already been able to see everything before it.
+pub fn append_event(tx: sql.Tx, session_id: str, turn_id: str, kind: str, data: sql.Query) -> i64 needs { sql.Db } fails { sql.Error } {
+    tx.scalar<i64>(sql"WITH s AS (UPDATE sessions SET last_seq = last_seq + 1 WHERE id = $session_id::uuid RETURNING id, last_seq) INSERT INTO session_events (session_id, seq, kind, turn_id, data) SELECT s.id, s.last_seq, $kind, nullif($turn_id, '')::uuid, $data FROM s RETURNING seq")?
+}
+
+/// Up to `limit` events of `session_id` after sequence number `after`, in order.
+pub fn events_after(session_id: str, after: i64, limit: i64) -> Vec<EventRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT seq, kind, data::text AS data FROM session_events WHERE session_id = $session_id::uuid AND seq > $after ORDER BY seq LIMIT $limit".query_as<EventRow>()?
+}
+
+/// The newest sequence number of each session in `ids`, for the event feed's change check.
+@derive(sql.Row, Eq, Show)
+pub struct SessionSeq {
+    pub id: str
+    pub last_seq: i64
+}
+
+pub fn last_seqs(ids: Vec<str>) -> Vec<SessionSeq> needs { sql.Db } fails { sql.Error } {
+    if ids.is_empty() { return [] }
+    sql"SELECT id::text AS id, last_seq FROM sessions WHERE id IN ${sql.list(ids)}".query_as<SessionSeq>()?
+}
