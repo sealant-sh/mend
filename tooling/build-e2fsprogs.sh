@@ -18,7 +18,7 @@ curl -fsSL --retry 3 -o "$work/e2fsprogs.tar.xz" \
 echo "$sha256  $work/e2fsprogs.tar.xz" | sha256sum -c -
 tar -xJf "$work/e2fsprogs.tar.xz" -C "$work"
 cd "$work/e2fsprogs-$version"
-# Not --disable-nls: without it mke2fs never takes its locale from the environment, and libarchive
+# NLS stays on: with --disable-nls mke2fs never takes its locale from the environment, and libarchive
 # then refuses `docker export`'s tar at the first name that is not ASCII.
 ./configure --quiet --disable-fuse2fs --disable-elf-shlibs >/dev/null
 make -j"$(nproc)" -s libs >/dev/null
