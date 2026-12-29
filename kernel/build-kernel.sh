@@ -71,7 +71,7 @@ trap 'rm -rf "$work"' EXIT
 # into its own work dir and checks it before an atomic rename, so neither sees the other's
 # half-written file.
 if ! echo "$KERNEL_SHA256  $tarball" | sha256sum -c --status - 2>/dev/null; then
-  curl -fsSL --retry 3 -o "$work/download.tar.xz" \
+  curl -fsSL --retry 5 --retry-all-errors -o "$work/download.tar.xz" \
     "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KERNEL_VERSION.tar.xz"
   echo "$KERNEL_SHA256  $work/download.tar.xz" | sha256sum -c -
   mv -f "$work/download.tar.xz" "$tarball.$arch.$$"
