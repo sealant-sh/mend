@@ -108,6 +108,54 @@ static int write_map(const char *path, unsigned long id) {
     return write_file(path, line, n + 3);
 }
 
+// The caller's own map at `from`, as an identity map for a namespace inside it, written to `to`.
+static int copy_map(const char *from, const char *to) {
+    char in[4096], out[4096];
+    int fd = open(from, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return neg();
+    ssize_t r = read(fd, in, sizeof in - 1);
+    int e = r < 0 ? neg() : 0;
+    close(fd);
+    if (e < 0) return e;
+    in[r] = 0;
+    size_t n = 0;
+    for (char *at = in; *at != 0;) {
+        unsigned long id = strtoul(at, &at, 10);
+        strtoul(at, &at, 10);
+        unsigned long count = strtoul(at, &at, 10);
+        while (*at == '\n' || *at == ' ') at++;
+        if (n + 80 > sizeof out) return -E2BIG;
+        n += put_u(out + n, id);
+        out[n++] = ' ';
+        n += put_u(out + n, id);
+        out[n++] = ' ';
+        n += put_u(out + n, count);
+        out[n++] = '\n';
+    }
+    return write_file(to, out, n);
+}
+
+// Root's helper, forked before M leaves root's user namespace: once M has left, it gives M's new
+// one every id root has. With root's id alone, M could not pass a directory another user keeps
+// private on the way to a file the monitor needs. `go` is the pipe M speaks on.
+static pid_t fork_mapper(int go[2]) {
+    if (pipe2(go, O_CLOEXEC) < 0) return -1;
+    pid_t m = getpid();
+    pid_t h = fork();
+    if (h != 0) return h;
+    close(go[1]);
+    char c;
+    if (read(go[0], &c, 1) != 1) _exit(1);
+    char path[64];
+    memcpy(path, "/proc/", 6);
+    size_t k = 6 + put_u(path + 6, (unsigned long)m);
+    memcpy(path + k, "/uid_map", 9);
+    int e = copy_map("/proc/self/uid_map", path);
+    memcpy(path + k, "/gid_map", 9);
+    if (e == 0) e = copy_map("/proc/self/gid_map", path);
+    _exit(e == 0 ? 0 : -e);
+}
+
 // ---- The guest link. ----
 
 #define HOST_ADDR "10.200.0.1"
@@ -482,11 +530,23 @@ int32_t lx_start_jailed(const uint8_t *argv_blob, size_t argv_len, const uint8_t
         gid_t g = (gid_t)ids[0];
         if (setgroups(ids[0] >= 0 ? 1 : 0, &g) < 0) fail_out(ch, "setgroups", errno);
     }
+    int left[2] = {-1, -1};
+    pid_t mapper = -1;
+    if (ids[2] != 0 && (mapper = fork_mapper(left)) < 0) fail_out(ch, "fork", errno);
     if (unshare(CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS) < 0) fail_out(ch, "unshare a user, network and mount namespace", errno);
     int e = write_file("/proc/self/setgroups", "deny", 4);
     if (e < 0 && e != -ENOENT) fail_out(ch, "/proc/self/setgroups", -e);
-    if ((e = write_map("/proc/self/uid_map", uid)) < 0) fail_out(ch, "uid_map", -e);
-    if ((e = write_map("/proc/self/gid_map", gid)) < 0) fail_out(ch, "gid_map", -e);
+    if (mapper > 0) {
+        put_all(left[1], "g", 1);
+        close(left[0]);
+        close(left[1]);
+        int mst = 0;
+        while (waitpid(mapper, &mst, 0) < 0 && errno == EINTR) {}
+        if (!WIFEXITED(mst) || WEXITSTATUS(mst) != 0) fail_out(ch, "map root's ids", WIFEXITED(mst) ? WEXITSTATUS(mst) : EIO);
+    } else {
+        if ((e = write_map("/proc/self/uid_map", uid)) < 0) fail_out(ch, "uid_map", -e);
+        if ((e = write_map("/proc/self/gid_map", gid)) < 0) fail_out(ch, "gid_map", -e);
+    }
     int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (s < 0) fail_out(ch, "socket", errno);
     if ((e = link_up(s, "lo")) < 0) fail_out(ch, "bring up lo", -e);

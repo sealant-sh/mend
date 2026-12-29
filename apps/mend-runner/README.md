@@ -19,6 +19,8 @@ The runner forks a child, M, that becomes the monitor. In order:
 1. **A user, a network and a mount namespace of its own.** M unshares all three. The user namespace maps one
    id, the node's own, so the node needs no root, and the monitor's files and sockets stay the
    node's. A node run as root keeps one supplementary group first, `/dev/kvm`'s.
+   There every id is mapped, not root's alone, so that the runner can pass a directory another
+   user keeps private on the way to the monitor's files; the monitor still holds no capability.
 2. **`lo` and `tap0`, nothing else.** `tap0` is `IFF_TAP | IFF_NO_PI | IFF_VNET_HDR`,
    10.200.0.1/30, MTU 1500. There is no veth and no route to the host, so a wrong or missing rule
    cuts the guest off; it never lets it out. IPv6 is off in the namespace.
