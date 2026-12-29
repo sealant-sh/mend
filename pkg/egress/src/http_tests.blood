@@ -1,0 +1,243 @@
+namespace egress
+
+priv fn req(text: str) -> Result<Request, Bad> {
+    try parse_request(std.bytes.of_str(text))
+}
+
+priv fn refused(text: str) -> Option<Bad> {
+    match req(text) { .Err(b) => .Some(b), .Ok(_) => .None }
+}
+
+test "a plain request parses and re-encodes as it came" {
+    let text = "GET /v1/x?y=1 HTTP/1.1\r\nHost: api.test\r\nAccept: */*\r\n\r\n"
+    let r = req(text)?
+    assert r.method == "GET"
+    assert r.target == "/v1/x?y=1"
+    assert r.path() == "/v1/x"
+    assert r.host()? == Authority { host: "api.test", port: .None }
+    assert r.framing()? == .Empty
+    assert (r.encode().to_str() ?? "") == text
+}
+
+test "every shape two parsers could read two ways is refused" {
+    let cases: Vec<(str, Bad)> = [
+        ("GET / HTTP/1.1\nHost: a\n\n", .Line),
+        ("GET / HTTP/1.1\r\nHost: a\n\r\n", .Line),
+        ("GET / HTTP/1.1\r\nHost: a\rX: b\r\n\r\n", .Line),
+        ("GET / HTTP/1.1\r\nHost: a\r\n folded\r\n\r\n", .Folded),
+        ("GET / HTTP/1.1\r\nHost : a\r\n\r\n", .HeaderName),
+        ("GET / HTTP/1.1\r\nHo\tst: a\r\n\r\n", .HeaderName),
+        ("GET / HTTP/1.1\r\n: a\r\n\r\n", .HeaderName),
+        ("GET / HTTP/1.1\r\nHost: a\r\nX: \u{1}\r\n\r\n", .HeaderValue),
+        ("GET / HTTP/1.1\r\nHost: \u{e9}\r\n\r\n", .HeaderValue),
+        ("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n", .LengthAndChunked),
+        ("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nContent-Length: 4\r\n\r\n", .BadLength),
+        ("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4, 4\r\n\r\n", .BadLength),
+        ("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: +4\r\n\r\n", .BadLength),
+        ("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 0x4\r\n\r\n", .BadLength),
+        ("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 99999999999999999999\r\n\r\n", .BadLength),
+        ("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n", .BadCoding),
+        ("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked, identity\r\n\r\n", .BadCoding),
+        ("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n", .BadCoding),
+        ("POST / HTTP/1.0\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n", .BadCoding),
+        ("GET  / HTTP/1.1\r\nHost: a\r\n\r\n", .Target),
+        ("GET / HTTP/1.1 \r\nHost: a\r\n\r\n", .Version),
+        ("GET / HTTP/2.0\r\nHost: a\r\n\r\n", .Version),
+        ("GET / http/1.1\r\nHost: a\r\n\r\n", .Version),
+        ("G(T / HTTP/1.1\r\nHost: a\r\n\r\n", .Method),
+        ("GET /\u{7f} HTTP/1.1\r\nHost: a\r\n\r\n", .Target),
+    ]
+    for (text, why) in cases {
+        let got = refused(text)
+        std.test.assert_eq(text, got, .Some(why))
+    }
+}
+
+priv fn host_of(text: str) -> Result<Authority, Bad> {
+    try { parse_request(std.bytes.of_str("GET / HTTP/1.1\r\n${text}\r\n"))?.host()? }
+}
+
+priv fn form(line: str) -> bool {
+    let r = parse_request(std.bytes.of_str("$line HTTP/1.1\r\nHost: a\r\n\r\n")) ?? Request { method: "", target: "", minor: 1, fields: [] }
+    r.origin_form()
+}
+
+test "exactly one plain Host is required" {
+    assert host_of("Host: API.Test:8443\r\n") == .Ok(Authority { host: "api.test", port: .Some(8443) })
+    assert host_of("") == .Err(.NoHost)
+    assert host_of("Host: a.test\r\nHost: b.test\r\n") == .Err(.TwoHosts)
+    assert host_of("Host: a.test\r\nhost: a.test\r\n") == .Err(.TwoHosts)
+    for bad in ["Host: user@a.test\r\n", "Host: a.test/x\r\n", "Host: a.test, b.test\r\n", "Host: a.test:0\r\n",
+                "Host: a.test:99999\r\n", "Host: *.test\r\n", "Host: 127.1\r\n", "Host: a test\r\n", "Host: \r\n"] {
+        assert host_of(bad) == .Err(.BadHost)
+    }
+}
+
+test "only origin-form targets without fragments are origin form" {
+    assert form("GET /v1")
+    assert form("OPTIONS *")
+    assert !form("GET *")
+    assert !form("GET HTTPS://evil.test/steal")
+    assert !form("GET evil.test:443")
+    assert !form("GET /v1/x#/../../admin")
+}
+
+test "absolute http targets split into an authority and an origin-form rest" {
+    assert split_absolute("http://Example.test:8080/a?b") == .Some(Absolute { authority: Authority { host: "example.test", port: .Some(8080) }, rest: "/a?b" })
+    assert split_absolute("http://example.test") == .Some(Absolute { authority: Authority { host: "example.test", port: .None }, rest: "/" })
+    assert split_absolute("http://example.test?x") == .Some(Absolute { authority: Authority { host: "example.test", port: .None }, rest: "/?x" })
+    assert split_absolute("http://user@example.test/") is .None
+    assert split_absolute("https://example.test/") is .None
+    assert split_absolute("http:///x") is .None
+    assert split_absolute("http://a.test/x#y") is .None
+}
+
+test "paths with dot segments, escapes or parameters are not canonical" {
+    assert path_is_canonical("/v1/repos")
+    for bad in ["/v1/../admin", "/v1/./x", "/v1/%2e%2e/admin", "/v1//x", "/v1\\x", "/v1/%2F", "/v1/..;/admin",
+                "/v1;x=1/y", "/v1/%5c", "v1", "", "/v1/%00", "/v1/#x", "/v1/ x"] {
+        std.test.assert_eq(bad, path_is_canonical(bad), false)
+    }
+}
+
+test "websocket upgrades and keep-alive are read from the tokens" {
+    let r = req("GET /ws HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n\r\n")?
+    assert r.is_websocket()
+    let close = req("GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")?
+    assert !close.keep_alive()
+    let old = req("GET / HTTP/1.0\r\nHost: a\r\n\r\n")?
+    assert !old.keep_alive()
+}
+
+test "responses parse, frame and lose an echoed secret" {
+    let head = std.bytes.of_str("HTTP/1.1 200 OK\r\nX-Echo: Bearer real-token\r\nContent-Length: 5\r\n\r\n")
+    let r = parse_response(head)?
+    assert r.status == 200
+    assert r.framing("GET")? == .Length(5)
+    assert r.framing("HEAD")? == .Empty
+    let clean = replace_bytes(head, std.bytes.of_str("real-token"), std.bytes.of_str("mend_sec_PLACEHOLDER"))
+    assert !(clean.to_str() ?? "").contains("real-token")
+    assert (clean.to_str() ?? "").contains("X-Echo: Bearer mend_sec_PLACEHOLDER")
+    let chunked = parse_response(std.bytes.of_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n"))?
+    assert chunked.framing("GET")? == .Chunked
+    let until = parse_response(std.bytes.of_str("HTTP/1.0 200 OK\r\n\r\n"))?
+    assert until.framing("GET")? == .UntilClose
+    assert (try parse_response(std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n"))) == .Err(.LengthAndChunked)
+    assert (try parse_response(std.bytes.of_str("HTTP/1.1 20 OK\r\n\r\n"))) == .Err(.Status)
+    assert (try parse_response(std.bytes.of_str("HTTP/1.1 200 OK\nX: y\r\n\r\n"))) == .Err(.Line)
+    let closing = closing_head(std.bytes.of_str("HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nKeep-Alive: 5\r\nA: b\r\n\r\n").view_of())
+    assert (closing.to_str() ?? "") == "HTTP/1.1 200 OK\r\nA: b\r\nConnection: close\r\n\r\n"
+}
+
+priv fn chunk_all(input: str, drop: bool) -> Result<(str, u64), Bad> {
+    let c = Chunked.new(drop)
+    let out = std.bytes.Bytes.new()
+    let bytes = std.bytes.of_str(input)
+    let used = try c.feed(bytes, mut out)
+    match used {
+        .Err(e) => .Err(e),
+        .Ok(n) => .Ok((out.to_str() ?? "", n)),
+    }
+}
+
+test "chunked bodies relay verbatim and stop at their end" {
+    let body = "4;ext=1\r\nWiki\r\n5\r\npedia\r\n0\r\nTrailer: x\r\n\r\n"
+    assert chunk_all("${body}NEXT", false) == .Ok((body.clone(), body.len()))
+    assert chunk_all("${body}NEXT", true) == .Ok(("4;ext=1\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n", body.len()))
+    for bad in ["4\r\nWikiX\r\n", "z\r\n", "4\nWiki\r\n", "\r\n", "1234567890abcdef0\r\n", "0\r\nX\r\n\r\n", "4\r\nWiki\n"] {
+        std.test.assert_eq(bad, chunk_all(bad, false).is_ok(), false)
+    }
+}
+
+test "a chunked body split at every byte relays the same" {
+    let body = "3\r\nabc\r\n10\r\n0123456789abcdef\r\n0\r\n\r\n"
+    let c = Chunked.new(false)
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(body) {
+        let n = c.feed([b], mut out)?
+        assert n == 1
+    }
+    assert c.done()
+    assert (out.to_str() ?? "") == body
+}
+
+// ---------------------------------------------------------------------------------------------
+// Property and fuzz tests.
+
+priv fn pieces() -> Vec<str> {
+    [
+        "GET", "POST", " ", "/", "/a", "http://x.test/", "*", " HTTP/1.1", " HTTP/1.0", "\r\n", "\n", "\r",
+        "Host: a.test", "Host: b.test", "host:a.test", "Host : a.test", " Host: a.test", "Host:\ta.test ",
+        "Content-Length: 5", "Content-Length: 05", "Content-Length: 5, 5", "Content-Length:  ",
+        "Transfer-Encoding: chunked", "Transfer-Encoding: Chunked", "Transfer-Encoding: xchunked",
+        "Transfer-Encoding: chunked, identity", "Connection: close", "Upgrade: websocket", "X: \u{0}",
+        ":", "X-Y: z", "\t", "\u{e9}", "Expect: 100-continue",
+    ]
+}
+
+priv fn draw_request(mut t: std.Tape) -> str {
+    let parts = pieces()
+    let s = ""
+    let n = t.pick(16)
+    for _ in 0u64..n { s.push(parts[t.pick(parts.len())]) }
+    s.push("\r\n\r\n")
+    s
+}
+
+priv fn same_reading(r: Request) -> bool {
+    let again = try parse_request(r.encode().view_of())
+    let Ok(r2) = again else { return false }
+    if r2 != r { return false }
+    // What the upstream reads as framing and host is what the check read.
+    let f1 = try r.framing()
+    let f2 = try r2.framing()
+    if f1 != f2 { return false }
+    let h1 = try r.host()
+    let h2 = try r2.host()
+    h1 == h2
+}
+
+priv fn one_reading(r: Request) -> bool {
+    // A parsed request never has two Hosts, or a length beside a coding.
+    let hosts = values(r.fields, "host").len()
+    let lengths = values(r.fields, "content-length").len()
+    let codings = values(r.fields, "transfer-encoding").len()
+    hosts <= 1 || (try r.host()).is_err()
+        && lengths <= 1 && codings <= 1 && !(lengths > 0 && codings > 0)
+}
+
+test "a request reads the same to the check and to the upstream" {
+    verify.property(seed: 1792, trials: 4000) { mut t =>
+        let text = draw_request(mut t)
+        match try parse_request(std.bytes.of_str(text)) {
+            .Err(_) => true,
+            .Ok(r) => same_reading(r) && one_reading(r),
+        }
+    }
+}
+
+test "no bytes make the head parsers trap" {
+    verify.property(seed: 7, trials: 4000) { mut t =>
+        let bytes = t.bytes(300)
+        let _ = try parse_request(bytes.view_of())
+        let _ = try parse_response(bytes.view_of())
+        let _ = head_end(bytes.view_of())
+        let c = Chunked.new(true)
+        let out = std.bytes.Bytes.new()
+        let _ = try c.feed(bytes.view_of(), mut out)
+        let _ = split_absolute(std.text.from_utf8_slice(bytes.view_of()) ?? "")
+        true
+    }
+}
+
+test "no bytes after a valid request line make the parser trap" {
+    verify.property(seed: 11, trials: 3000) { mut t =>
+        let head = std.bytes.Bytes.new()
+        head.push_str("GET / HTTP/1.1\r\n")
+        head.push_bytes(t.bytes(200).view_of())
+        head.push_str("\r\n\r\n")
+        let _ = try parse_request(head.view_of())
+        let _ = try parse_response(head.view_of())
+        true
+    }
+}

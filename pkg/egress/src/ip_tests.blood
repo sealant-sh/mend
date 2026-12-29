@@ -1,0 +1,252 @@
+namespace egress
+
+priv fn ip(text: str) -> Ip {
+    parse_ip(text) ?? .V4(0)
+}
+
+priv fn refused_as(text: str) -> Option<Block> {
+    let Some(parsed) = parse_ip(text) else { return .None }
+    let a = Addresses {}
+    match a.verdict(parsed) { .Refuse(why) => .Some(why), .Allow(_) => .None }
+}
+
+test "every refused range is refused, with its reason" {
+    let cases: Vec<(str, Block)> = [
+        ("127.0.0.1", .Loopback), ("127.255.255.254", .Loopback), ("::1", .Loopback),
+        ("0.0.0.0", .Unspecified), ("0.1.2.3", .Unspecified), ("::", .Unspecified),
+        ("169.254.10.1", .LinkLocal), ("fe80::1", .LinkLocal), ("febf::1", .LinkLocal),
+        ("169.254.169.254", .CloudMetadata), ("169.254.170.2", .CloudMetadata),
+        ("169.254.170.23", .CloudMetadata), ("100.100.100.200", .CloudMetadata),
+        ("168.63.129.16", .CloudMetadata), ("fd00:ec2::254", .CloudMetadata),
+        ("fd00:ec2::23", .CloudMetadata), ("fd20:ce::254", .CloudMetadata),
+        ("64:ff9b::a9fe:a9fe", .Nat64), ("64:ff9b::1.1.1.1", .Nat64), ("64:ff9b:1::1", .Nat64),
+        ("100.64.0.1", .CarrierGradeNat), ("100.127.255.254", .CarrierGradeNat),
+        ("224.0.0.251", .Multicast), ("239.255.255.250", .Multicast), ("ff02::1", .Multicast),
+        ("255.255.255.255", .Broadcast), ("240.0.0.1", .Reserved), ("192.0.2.10", .Reserved),
+        ("198.18.0.1", .Reserved), ("198.51.100.7", .Reserved), ("203.0.113.9", .Reserved),
+        ("192.0.0.170", .Reserved), ("2001:db8::1", .Reserved), ("4000::1", .Reserved),
+        ("10.0.0.1", .Private), ("10.255.255.255", .Private), ("172.16.0.1", .Private),
+        ("172.31.255.255", .Private), ("192.168.1.1", .Private), ("fc00::1", .Private),
+        ("fd12:3456::1", .Private), ("fec0::1", .Private),
+        ("2002:a9fe:a9fe::1", .EmbeddedIpv4), ("2001:0:4136:e378::1", .EmbeddedIpv4),
+        ("::1.1.1.1", .EmbeddedIpv4), ("::169.254.169.254", .EmbeddedIpv4),
+        ("::ffff:0:1.1.1.1", .EmbeddedIpv4), ("192.88.99.1", .EmbeddedIpv4),
+    ]
+    for (text, why) in cases {
+        let got = refused_as(text)
+        std.test.assert_eq(text, got, .Some(why))
+    }
+}
+
+test "public addresses beside the refused ranges are allowed" {
+    let a = Addresses {}
+    for text in ["1.1.1.1", "8.8.8.8", "172.32.0.1", "172.15.255.255", "100.128.0.1", "100.63.255.255",
+                 "169.255.0.1", "168.63.129.17", "11.0.0.1", "192.169.0.1", "2606:4700::1111",
+                 "2001:4860:4860::8888", "2a00:1450:4001::200e"] {
+        let v = a.verdict(ip(text))
+        std.test.assert_eq(text, v.allowed(), true)
+    }
+}
+
+test "an IPv4-mapped address is judged as the IPv4 address it carries" {
+    assert refused_as("::ffff:169.254.169.254") == .Some(.CloudMetadata)
+    assert refused_as("::ffff:10.1.2.3") == .Some(.Private)
+    assert refused_as("::ffff:127.0.0.1") == .Some(.Loopback)
+    assert refused_as("::FFFF:7f00:1") == .Some(.Loopback)
+    assert refused_as("0:0:0:0:0:ffff:a9fe:a9fe") == .Some(.CloudMetadata)
+    let a = Addresses {}
+    assert a.verdict(ip("::ffff:1.1.1.1")) == .Allow(.V4(16843009))
+}
+
+test "the host's own addresses and configured ranges are refused, test-open ranges open" {
+    let a = Addresses {
+        host: [Cidr.parse("203.0.114.7") ?? Cidr { ip: .V4(0), prefix: 0 }],
+        refuse: [Cidr.parse("45.0.0.0/24") ?? Cidr { ip: .V4(0), prefix: 0 }],
+        open: [Cidr.parse("127.0.0.0/8") ?? Cidr { ip: .V4(0), prefix: 0 }, Cidr.parse("0.0.0.0/0") ?? Cidr { ip: .V4(0), prefix: 0 }],
+    }
+    assert a.verdict(ip("203.0.114.7")) == .Refuse(.HostAddress)
+    assert a.verdict(ip("::ffff:203.0.114.7")) == .Refuse(.HostAddress)
+    assert a.verdict(ip("203.0.114.8")).allowed()
+    assert a.verdict(ip("45.0.0.1")) == .Refuse(.Configured)
+    assert a.verdict(ip("127.0.0.1")).allowed()
+    // An open range never opens metadata, link-local, NAT64 or the embedded forms.
+    assert a.verdict(ip("169.254.169.254")) == .Refuse(.CloudMetadata)
+    assert a.verdict(ip("169.254.1.1")) == .Refuse(.LinkLocal)
+    assert a.verdict(ip("64:ff9b::7f00:1")) == .Refuse(.Nat64)
+    assert a.verdict(ip("::127.0.0.1")) == .Refuse(.EmbeddedIpv4)
+    assert a.verdict(ip("0.0.0.0")) == .Refuse(.Unspecified)
+}
+
+test "only strict literals are addresses" {
+    for text in ["127.1", "0x7f.0.0.1", "0x7f000001", "2130706433", "017700000001", "0177.0.0.1",
+                 "127.0.0.01", "127.0.0.1.", " 127.0.0.1", "127.0.0.256", "1.2.3", "1.2.3.4.5",
+                 "", ".", "::1%lo", "[::1]", ":::1", "1::2::3", "12345::1", "::ffff:1.2.3", "1:2:3:4:5:6:7:8:9",
+                 "::ffff:127.0.0.1:80", "g::1", "1:2:3:4:5:6:7::8:9"] {
+        std.test.assert_eq(text, parse_ip(text), .None)
+    }
+    assert parse_ip("1:2:3:4:5:6:7:8") == .Some(.V6(281483566841860, 1407400653815816))
+    assert parse_ip("::") == .Some(.V6(0, 0))
+    assert parse_ip("1::") == .Some(.V6(281474976710656, 0))
+}
+
+test "addresses print in their short form and parse back" {
+    for text in ["1.2.3.4", "::1", "::", "2001:db8::1", "fe80::1:2", "1:0:0:2::3", "2606:4700::1111", "1:2:3:4:5:6:7:8"] {
+        assert ip(text).text() == text
+    }
+    assert ip("1:0:0:2:0:0:0:3").text() == "1:0:0:2::3"
+    assert ip("::ffff:1.2.3.4").text() == "::ffff:102:304"
+}
+
+test "cidrs parse, mask and normalize" {
+    let c = Cidr.parse("10.1.2.3/8") ?? Cidr { ip: .V4(0), prefix: 1 }
+    assert c == Cidr { ip: ip("10.0.0.0"), prefix: 8 }
+    assert Cidr.parse("::ffff:10.0.0.0/104") == Cidr.parse("10.0.0.0/8")
+    assert Cidr.parse("10.0.0.0/33") is .None
+    assert Cidr.parse("nope") is .None
+    assert Cidr.parse("10.0.0.0/") is .None
+    let all = Cidr.parse("0.0.0.0/0") ?? c
+    assert all.contains(ip("8.8.8.8"))
+    assert !all.contains(ip("::1"))
+}
+
+// ---------------------------------------------------------------------------------------------
+// No address in a refused range is ever allowed, in any written form.
+
+/// The refused ranges: a network and its prefix, each drawn from at random.
+priv fn refused_ranges() -> Vec<Cidr> {
+    let out: Vec<Cidr> = []
+    for text in ["0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10", "10.0.0.0/8",
+                 "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4", "192.0.0.0/24",
+                 "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15",
+                 "169.254.169.254/32", "100.100.100.200/32", "168.63.129.16/32",
+                 "::1/128", "::/128", "fe80::/10", "fc00::/7", "ff00::/8", "64:ff9b::/96",
+                 "64:ff9b:1::/48", "2002::/16", "2001::/32", "2001:db8::/32", "fec0::/10",
+                 "fd00:ec2::254/128", "4000::/2", "8000::/1", "100::/64"] {
+        if Cidr.parse(text) is .Some(c) { out.push(c) }
+    }
+    out
+}
+
+priv fn hex4(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for k in 0u64..4 {
+        let d = (v >> ((3 - k) * 4)) & 15
+        let one: view str = digits[d..d + 1]
+        out.push(one)
+    }
+    out
+}
+
+priv fn hex(v: u64) -> str {
+    let s = hex4(v)
+    let k: u64 = 0
+    while k < 3 && s.byte(k) == 48 { k += 1 }
+    let rest: view str = s[k..]
+    rest.to_owned()
+}
+
+priv fn dotted(a: u64) -> str {
+    "${(a >> 24) & 255}.${(a >> 16) & 255}.${(a >> 8) & 255}.${a & 255}"
+}
+
+priv fn upper(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 97 && b <= 122 { b - 32 } else { b })
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// The ways one address can be written that a parser might take for it.
+priv fn forms(addr: Ip) -> Vec<str> {
+    match addr {
+        .V4(raw) => {
+            let a = raw.to_u64()
+            let hi = (a >> 16) & 65535
+            let lo = a & 65535
+            [
+                dotted(a),
+                "::ffff:${dotted(a)}",
+                "::FFFF:${dotted(a)}",
+                "0:0:0:0:0:ffff:${dotted(a)}",
+                "::ffff:${hex(hi)}:${hex(lo)}",
+                "0000:0000:0000:0000:0000:ffff:${hex4(hi)}:${hex4(lo)}",
+                upper("::ffff:${hex(hi)}:${hex(lo)}"),
+                "::${dotted(a)}",
+                "::ffff:0:${dotted(a)}",
+                "64:ff9b::${dotted(a)}",
+                "2002:${hex(hi)}:${hex(lo)}::",
+            ]
+        },
+        .V6(_, _) => {
+            let full = ""
+            for k in 0u64..8 {
+                if k > 0 { full.push(":") }
+                full.push(hex4(group(addr, k)))
+            }
+            [addr.text(), full.clone(), upper(full), upper(addr.text())]
+        },
+    }
+}
+
+priv fn draw_in(mut t: std.Tape, c: Cidr) -> Ip {
+    match c.ip {
+        .V4(base) => {
+            let r = t.draw<u64>() & 4294967295
+            let keep = mask32(c.prefix).to_u64()
+            .V4(((base.to_u64() & keep) | (r & (4294967295 - keep))).to_u32())
+        },
+        .V6(hi, lo) => {
+            let rh = t.draw<u64>()
+            let rl = t.draw<u64>()
+            let kh = mask64(c.prefix)
+            let kl = mask64(if c.prefix > 64 { c.prefix - 64 } else { 0 })
+            .V6((hi & kh) | (rh & (std.u64.MAX - kh)), (lo & kl) | (rl & (std.u64.MAX - kl)))
+        },
+    }
+}
+
+priv fn judge_real(ip: Ip) -> Verdict {
+    let a = Addresses {}
+    a.verdict(ip)
+}
+
+/// A planted bug: matching the fixed list without normalizing first, and allowing whatever no
+/// rule names. IPv4-mapped forms of refused addresses get through.
+priv fn judge_unnormalized(ip: Ip) -> Verdict {
+    match listed(ip) { .Some(why) => .Refuse(why), .None => .Allow(ip) }
+}
+
+priv fn never_allows_refused(judge: fn(Ip) -> Verdict, seed: u64) -> verify.Proof<()> {
+    let ranges = refused_ranges()
+    verify.check(seed: seed, trials: 3000) { mut t =>
+        let c = ranges[t.pick(ranges.len())]
+        let addr = draw_in(mut t, c)
+        let all = forms(addr)
+        let form = all[t.pick(all.len())]
+        let held = match parse_ip(form) {
+            .None => true,
+            .Some(parsed) => !judge(parsed).allowed(),
+        }
+        if !held { t.show("form", form) }
+        held
+    }
+}
+
+test "no address in a refused range is allowed in any written form" {
+    never_allows_refused(judge_real, 1792).assert_ok()
+}
+
+test "the property catches a judge that does not normalize first" {
+    verify.breaks("unnormalized", never_allows_refused(judge_unnormalized, 1792), .{}).assert_caught()
+}
+
+test "the written forms of an IPv4 address parse to an address" {
+    // Not vacuous: the mapped and plain forms really are addresses to the parser.
+    let all = forms(ip("127.0.0.1"))
+    for k in 0u64..7 {
+        std.test.assert_eq(all[k], parse_ip(all[k]).is_some(), true)
+    }
+}

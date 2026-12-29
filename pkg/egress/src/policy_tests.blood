@@ -1,0 +1,320 @@
+namespace egress
+
+priv fn policy(json: str) -> Result<Policy, Invalid> {
+    try Policy.from_json(json)
+}
+
+priv fn refusal(json: str) -> str {
+    match policy(json) { .Err(e) => e.message.clone(), .Ok(_) => "" }
+}
+
+priv const CA: str = r#""ca": {"cert": "C", "key": "K"}"#
+
+test "hosts normalize, and numeric and wildcard forms are not hosts" {
+    assert normalize_host("API.Example.test.") == .Some("api.example.test")
+    assert normalize_host("[::1]") == .Some("::1")
+    assert normalize_host("[::ffff:7f00:1]") == .Some("::ffff:7f00:1")
+    assert normalize_host("127.0.0.1") == .Some("127.0.0.1")
+    for bad in ["", "bad host", "a..b", ".a", "..", "127.1", "0x7f.1", "2130706433", "0177.0.0.1.x.1",
+                "a.0x10", "*.example.test", "a@b", "a:b", "[1.2.3.4]", "[::1", "a/b", "a\u{0}b", "é.test"] {
+        std.test.assert_eq(bad, normalize_host(bad), .None)
+    }
+    assert split_authority("Api.Test:8443") == .Some(Authority { host: "api.test", port: .Some(8443) })
+    assert split_authority("[::1]:443") == .Some(Authority { host: "::1", port: .Some(443) })
+    assert split_authority("api.test") == .Some(Authority { host: "api.test", port: .None })
+    for bad in ["api.test:99999", "api.test:0", "api.test:", "api.test:+1", "::1:443", "[::1]x", "a:1:2"] {
+        std.test.assert_eq(bad, split_authority(bad), .None)
+    }
+}
+
+test "restricted rules default to port 443 and name exact hosts" {
+    let p = policy(r#"{"mode": "restricted", "revision": 3, "allow": [{"host": "Registry.NPMjs.org"}]}"#)?
+    assert p.lease_ms == 120_000
+    assert p.restricted_allows("registry.npmjs.org", 443)
+    assert !p.restricted_allows("registry.npmjs.org", 80)
+    assert !p.restricted_allows("example.test", 443)
+    assert p.restricted_name("registry.npmjs.org")
+    assert !p.restricted_name("evil.test")
+    assert refusal(r#"{"mode": "restricted", "revision": 0, "allow": [{"host": "*.example.test"}]}"#).contains("wildcard")
+    assert refusal(r#"{"mode": "restricted", "revision": 0, "allow": [{"host": "a.test", "ports": [0]}]}"#).contains("ports")
+    assert refusal(r#"{"mode": "open", "revision": 0}"#).contains("mode")
+    assert refusal("{").contains("JSON")
+}
+
+test "the lease never runs past 120 seconds" {
+    for ms in ["0", "120001", "3600000"] {
+        assert refusal(std.text.join([r#"{"mode": "standard", "revision": 0, "lease_ms": "#, ms.clone(), "}"], "")).contains("lease_ms")
+    }
+}
+
+priv fn secret_doc(field: str) -> str {
+    std.text.join([r#"{"mode": "standard", "revision": 0, "#, CA, r#", "secrets": [{"id": "s1", "placeholder": "mend_sec_abcdefgh", "value": "real", "headers": ["Authorization"], "hosts": ["api.test"]"#, field.clone(), "}]}"], "")
+}
+
+test "a secret needs the CA, one header line, a header that carries no framing, and named hosts" {
+    assert refusal(r#"{"mode": "standard", "revision": 0, "secrets": [{"id": "s1", "placeholder": "mend_sec_abcdefgh", "value": "real", "headers": ["authorization"], "hosts": ["api.test"]}]}"#).contains("CA")
+    let ok = policy(secret_doc(""))?
+    assert ok.secrets[0].headers == ["authorization"]
+    assert ok.intercepts("api.test", 443)
+    assert !ok.intercepts("api.test", 8443)
+    assert !ok.intercepts("other.test", 443)
+    for header in ["Host", "content-length", "Transfer-Encoding", "Connection", "Upgrade", "TE", "Trailer",
+                   "Proxy-Authorization", "Proxy-Connection", "Keep-Alive", "Expect"] {
+        let doc = secret_doc("").replace(r#""headers": ["Authorization"]"#, std.text.join([r#""headers": [""#, header.clone(), r#""]"#], ""))
+        std.test.assert_eq(header, refusal(doc).contains("cannot carry a secret"), true)
+    }
+    assert refusal(secret_doc("").replace(r#""value": "real""#, r#""value": "a\r\nX-Injected: 1""#)).contains("one header line")
+    assert refusal(secret_doc("").replace(r#""Authorization""#, r#""Authorization: x""#)).contains("not a header name")
+    assert refusal(secret_doc("").replace(r#""api.test""#, r#""10.0.0.1""#)).contains("address")
+    assert refusal(secret_doc("").replace(r#""mend_sec_abcdefgh""#, r#""short""#)).contains("placeholder")
+    assert refusal(secret_doc("").replace(r#""real""#, r#""xmend_sec_abcdefghx""#)).contains("contain each other")
+}
+
+test "refusals never quote a secret's value" {
+    let doc = secret_doc(r#", "paths": ["relative"]"#).replace(r#""real""#, r#""hunter2-real""#)
+    let msg = refusal(doc)
+    assert msg.len() > 0
+    assert !msg.contains("hunter2")
+}
+
+test "a secret is added only on its methods and paths, and only on canonical paths" {
+    let p = policy(secret_doc(r#", "methods": ["get"], "paths": ["/v1/"]"#))?
+    let s = p.secrets[0]
+    assert s.allows("GET", "/v1/x")
+    assert !s.allows("POST", "/v1/x")
+    assert !s.allows("GET", "/v2/x")
+    assert !s.allows("GET", "/v1/../admin")
+    assert !s.allows("GET", "/v1/%2e%2e/admin")
+}
+
+test "tombstones in the document win over its grants" {
+    let p = policy(r#"{"mode": "restricted", "revision": 4, "allow": [{"host": "a.test"}, {"host": "b.test"}], "revoked_hosts": ["A.test"], "revoked_secrets": ["gone"]}"#)?
+    assert !p.restricted_allows("a.test", 443)
+    assert p.denies("a.test")
+    assert p.restricted_allows("b.test", 443)
+}
+
+test "rules with methods or paths are intercepted under Restricted access" {
+    let p = policy(std.text.join([r#"{"mode": "restricted", "revision": 0, "#, CA, r#", "allow": [{"host": "a.test", "methods": ["GET"], "paths": ["/repos/"]}, {"host": "b.test"}]}"#], ""))?
+    assert p.intercepts("a.test", 443)
+    assert !p.intercepts("b.test", 443)
+    assert p.request_allowed("a.test", 443, "GET", "/repos/x")
+    assert !p.request_allowed("a.test", 443, "DELETE", "/repos/x")
+    assert !p.request_allowed("a.test", 443, "GET", "/repos/../user")
+    assert refusal(r#"{"mode": "restricted", "revision": 0, "allow": [{"host": "a.test", "paths": ["/x"]}]}"#).contains("CA")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Control: revisions, tombstones, the lease, and which connections a change closes.
+
+test "a revision never goes back, and a heartbeat must name one the proxy holds" {
+    let c = Control.new()
+    assert (try c.heartbeat(1, 0)) == .Err(.NoPolicy)
+    let p = policy(r#"{"mode": "standard", "revision": 5}"#)?
+    c.load(move p, 0)?
+    let old = policy(r#"{"mode": "standard", "revision": 4}"#)?
+    assert (try c.load(move old, 1)) == .Err(.Behind)
+    assert (try c.heartbeat(4, 1)) == .Err(.Behind)
+    assert c.lease_ok(1)
+    // A revision ahead: revocations the proxy has not seen. Lease-bound traffic shuts.
+    c.heartbeat(6, 2)?
+    assert !c.lease_ok(3)
+    let caught_up = policy(r#"{"mode": "standard", "revision": 6}"#)?
+    c.load(move caught_up, 3)?
+    assert c.lease_ok(4)
+}
+
+test "a policy re-sent at the revocation's revision cannot bring back what it revoked" {
+    let c = Control.new()
+    let p = policy(secret_doc("").replace(r#""revision": 0"#, r#""revision": 1"#))?
+    c.load(move p, 0)?
+    let t = match c.policy { .Some(p) => Tags.admit(p, "api.test", 443, .Some(.V4(16843009)), true), .None => Tags { host: "", port: 0, ip: .None, intercepted: false, secrets: [], class: .Open } }
+    assert t.class == .Brokered
+    c.revoke(RevokeDoc { revision: 2, secrets: ["s1"] }, 1)?
+    let a = Addresses {}
+    let closes = match c.policy { .Some(p) => !still_allowed(p, a, c.gate, 2, t), .None => false }
+    assert closes
+    let retry = policy(secret_doc("").replace(r#""revision": 0"#, r#""revision": 2"#))?
+    c.load(move retry, 2)?
+    let restored = match c.policy { .Some(p) => !p.secret_ids("api.test", 443).is_empty(), .None => true }
+    assert !restored
+    let later = policy(secret_doc("").replace(r#""revision": 0"#, r#""revision": 3"#))?
+    c.load(move later, 3)?
+    let back = match c.policy { .Some(p) => !p.secret_ids("api.test", 443).is_empty(), .None => false }
+    assert back
+}
+
+test "the lease running out closes brokered and restricted connections, not standard ones" {
+    let c = Control.new()
+    let p = policy(secret_doc("").replace(r#""revision": 0"#, r#""revision": 1, "lease_ms": 1000"#))?
+    c.load(move p, 0)?
+    let a = Addresses {}
+    let Some(pol) = c.policy else { std.test.fail_msg("no policy"); return }
+    let secret_conn = Tags.admit(pol, "api.test", 443, .Some(.V4(16843009)), true)
+    let plain_conn = Tags.admit(pol, "other.test", 443, .Some(.V4(16843010)), false)
+    assert still_allowed(pol, a, c.gate, 999, secret_conn)
+    assert !still_allowed(pol, a, c.gate, 1000, secret_conn)
+    assert still_allowed(pol, a, c.gate, 1000, plain_conn)
+    let r = policy(r#"{"mode": "restricted", "revision": 1, "lease_ms": 1000, "allow": [{"host": "ok.test"}]}"#)?
+    let rc = Tags.admit(r, "ok.test", 443, .Some(.V4(16843010)), false)
+    assert rc.class == .Restricted
+    assert still_allowed(r, a, c.gate, 999, rc)
+    assert !still_allowed(r, a, c.gate, 1000, rc)
+}
+
+test "a revoked host closes its connections in every mode" {
+    let p = policy(r#"{"mode": "standard", "revision": 1}"#)?
+    let a = Addresses {}
+    let g = Gate { loaded: true, revision: 1, until: 100, behind: false }
+    let t = Tags.admit(p, "x.test", 443, .Some(.V4(16843009)), false)
+    assert still_allowed(p, a, g, 0, t)
+    p.revoke_host("x.test")
+    assert !still_allowed(p, a, g, 0, t)
+}
+
+// The model: one brokered secret, one connection that may use it, a node that loads, revokes and
+// heartbeats at the current revision or the next, and a clock that runs the lease out. Every
+// change is followed by the sweep the proxy runs, through the same functions.
+
+@derive(Copy, std.Eq, std.Hash, std.Show)
+priv struct World {
+    gate: Gate
+    now: u64
+    /// The loaded policy grants the secret.
+    granted: bool
+    /// The connection that carries it is open.
+    open: bool
+    tomb: bool
+    tomb_revision: u64
+    highest: u64
+    /// Ghost state, kept by the model alone: the revision of the last revocation.
+    revoked: bool
+    revoked_at: u64
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Show)
+priv enum Act { Load { ahead: bool, grant: bool }, Revoke { ahead: bool }, Heartbeat { ahead: bool }, Tick, Connect }
+
+@derive(Copy)
+priv struct ControlModel {
+    /// Planted: the lease timer forgets to sweep.
+    no_sweep_on_tick: bool = false
+    /// Planted: a reload at the revocation's revision drops the tombstones.
+    forget_tombstones: bool = false
+    /// Planted: a revision behind is taken.
+    take_old: bool = false
+}
+
+priv const LEASE: u64 = 2
+priv const MAX_REV: u64 = 3
+priv const MAX_NOW: u64 = 5
+
+priv fn sweep(mut w: World) {
+    if w.open && !lease_and_grant_ok(w.gate, w.now, .Brokered, w.granted) { w.open = false }
+}
+
+impl verify.Named<Act> for ControlModel {
+    fn action_name(_m: ControlModel, a: Act) -> str {
+        match a { .Load { .. } => "load", .Revoke { .. } => "revoke", .Heartbeat { .. } => "heartbeat", .Tick => "tick", .Connect => "connect" }
+    }
+}
+
+impl verify.Model<World, Act> for ControlModel {
+    fn init(_m: ControlModel, mut out: Vec<World>) {
+        out.push(World { gate: Gate {}, now: 0, granted: false, open: false, tomb: false, tomb_revision: 0, highest: 0, revoked: false, revoked_at: 0 })
+    }
+
+    fn actions(_m: ControlModel, _s: World, mut out: Vec<Act>) {
+        for ahead in [false, true] {
+            out.push(.Load { ahead, grant: true })
+            out.push(.Load { ahead, grant: false })
+            out.push(.Revoke { ahead })
+            out.push(.Heartbeat { ahead })
+        }
+        out.push(.Tick)
+        out.push(.Connect)
+    }
+
+    fn step(m: ControlModel, s: World, a: Act) -> Option<World> {
+        let w = s
+        match a {
+            .Load { ahead, grant } => {
+                let rev = if ahead { s.gate.revision + 1 } else { s.gate.revision }
+                let rev_used = if m.take_old && s.gate.revision > 0 && !ahead { s.gate.revision - 1 } else { rev }
+                if rev_used > MAX_REV { return .None }
+                let g = match s.gate.step(.Load { revision: rev_used, lease_ms: LEASE }, s.now) {
+                    .Ok(g) => g,
+                    .Err(_) => if m.take_old { Gate { loaded: true, revision: rev_used, until: s.now + LEASE, behind: false } } else { return .None },
+                }
+                let keep = !m.forget_tombstones && keeps_tombstones(s.tomb_revision, rev_used)
+                w.granted = grant && !(s.tomb && keep)
+                if !keep {
+                    w.tomb = false
+                    w.tomb_revision = rev_used
+                }
+                if rev_used > s.revoked_at { w.revoked = false }
+                w.gate = g
+            },
+            .Revoke { ahead } => {
+                let rev = if ahead { s.gate.revision + 1 } else { s.gate.revision }
+                if rev > MAX_REV { return .None }
+                let Ok(g) = s.gate.step(.Revoke { revision: rev }, s.now) else { return .None }
+                w.gate = g
+                w.granted = false
+                if rev > s.tomb_revision || !s.tomb { w.tomb_revision = rev }
+                w.tomb = true
+                w.revoked = true
+                w.revoked_at = rev
+            },
+            .Heartbeat { ahead } => {
+                let rev = if ahead { s.gate.revision + 1 } else { s.gate.revision }
+                if rev > MAX_REV { return .None }
+                let Ok(g) = s.gate.step(.Heartbeat { revision: rev, lease_ms: LEASE }, s.now) else { return .None }
+                w.gate = g
+            },
+            .Tick => {
+                if s.now >= MAX_NOW { return .None }
+                w.now = s.now + 1
+                if m.no_sweep_on_tick {
+                    if w.gate.revision > w.highest { w.highest = w.gate.revision }
+                    return .Some(w)
+                }
+            },
+            .Connect => {
+                if s.open || !s.granted || !s.gate.lease_ok(s.now) { return .None }
+                w.open = true
+            },
+        }
+        sweep(mut w)
+        if w.gate.revision > w.highest { w.highest = w.gate.revision }
+        .Some(w)
+    }
+
+    fn check(_m: ControlModel, s: World, mut broken: Vec<verify.FailureId>) {
+        if s.open && !s.granted { broken.push(verify.FailureId.invariant("state", .Custom("a revoked secret is still in use"))) }
+        if s.open && !s.gate.lease_ok(s.now) { broken.push(verify.FailureId.invariant("state", .Custom("a secret is in use without a lease"))) }
+        if s.granted && s.revoked && s.gate.revision == s.revoked_at {
+            broken.push(verify.FailureId.invariant("state", .Custom("a revocation was undone at its own revision")))
+        }
+        if s.gate.revision < s.highest { broken.push(verify.FailureId.invariant("state", .Custom("the revision went back"))) }
+    }
+}
+
+test "no load, revocation, heartbeat or lapse leaves a revoked or lease-less secret in use" {
+    let _ = verify.spec<ControlModel, World, Act>(ControlModel {}).explore(.{ name: "control" })
+}
+
+test "the model catches a lease timer that does not close connections" {
+    let bad = verify.spec<ControlModel, World, Act>(ControlModel { no_sweep_on_tick: true })
+    bad.try_explore(.{ name: "control" }).verdict.assert_violated()
+}
+
+test "the model catches a reload that forgets the tombstones" {
+    let bad = verify.spec<ControlModel, World, Act>(ControlModel { forget_tombstones: true })
+    bad.try_explore(.{ name: "control" }).verdict.assert_violated()
+}
+
+test "the model catches a revision that goes back" {
+    let bad = verify.spec<ControlModel, World, Act>(ControlModel { take_old: true })
+    bad.try_explore(.{ name: "control" }).verdict.assert_violated()
+}

@@ -1,0 +1,300 @@
+namespace egress
+
+// ---------------------------------------------------------------------------------------------
+// ClientHello
+
+priv fn push_u24(mut out: std.bytes.Bytes, n: u64) {
+    out.push_byte(((n >> 16) & 255).to_u8())
+    out.push_u16_be((n & 65535).to_u16())
+}
+
+/// A ClientHello naming `names` (none, one, or more to test refusals), with `extra` other
+/// extensions, cut into records of `record` bytes.
+priv fn hello_bytes(names: Vec<str>, extra: Vec<u64>, record: u64) -> std.bytes.Bytes {
+    let exts = std.bytes.Bytes.new()
+    for kind in extra {
+        exts.push_u16_be(kind.to_u16())
+        exts.push_u16_be(2)
+        exts.push_u16_be(0)
+    }
+    if !names.is_empty() {
+        let list = std.bytes.Bytes.new()
+        for n in names {
+            list.push_byte(0)
+            list.push_u16_be(n.len().to_u16())
+            list.push_str(n)
+        }
+        exts.push_u16_be(0)
+        exts.push_u16_be((list.len() + 2).to_u16())
+        exts.push_u16_be(list.len().to_u16())
+        exts.push_bytes(list.view_of())
+    }
+    let body = std.bytes.Bytes.new()
+    body.push_u16_be(771)
+    for k in 0u64..32 { body.push_byte(k.to_u8()) }
+    body.push_byte(0)
+    body.push_u16_be(4)
+    body.push_u16_be(4865)
+    body.push_u16_be(4866)
+    body.push_byte(1)
+    body.push_byte(0)
+    body.push_u16_be(exts.len().to_u16())
+    body.push_bytes(exts.view_of())
+    let msg = std.bytes.Bytes.new()
+    msg.push_byte(1)
+    push_u24(mut msg, body.len())
+    msg.push_bytes(body.view_of())
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < msg.len() {
+        let n = std.num.min(record, msg.len() - at)
+        out.push_byte(22)
+        out.push_u16_be(769)
+        out.push_u16_be(n.to_u16())
+        out.push_bytes(msg.view_of()[at..at + n])
+        at += n
+    }
+    out
+}
+
+test "a ClientHello gives its server name, normalized" {
+    let h = hello_bytes(["API.Example.test"], [10, 43], 16_384)
+    assert read_hello(h.view_of()) == .Tls(.Some("api.example.test"))
+    assert read_hello(hello_bytes([], [10], 16_384).view_of()) == .Tls(.None)
+    assert read_hello(std.bytes.of_str("GET / HTTP/1.1\r\n")) == .NotTls
+    assert read_hello([]) == .More
+}
+
+test "a ClientHello cut into small records reads the same, and every prefix wants more" {
+    let h = hello_bytes(["api.test"], [10, 11, 13], 7)
+    assert read_hello(h.view_of()) == .Tls(.Some("api.test"))
+    for cut in 1u64..h.len() {
+        let got = read_hello(h.view_of()[0..cut])
+        std.test.assert_eq("cut $cut", got, .More)
+    }
+}
+
+test "the bytes a hello still needs are known from its record headers" {
+    let h = hello_bytes(["api.test"], [10], 9)
+    let reads: u64 = 0
+    let at: u64 = 1
+    while at <= h.len() {
+        let need = hello_need(h.view_of()[0..at])
+        if need == 0 {
+            reads += 1
+            if read_hello(h.view_of()[0..at]) != .More { break }
+            at += 1
+        } else {
+            assert need > at
+            at = std.num.min(need, h.len())
+        }
+    }
+    assert read_hello(h.view_of()) == .Tls(.Some("api.test"))
+    // A few reads, not one per byte.
+    assert reads <= 2
+    // Too many records is refused.
+    let tiny = hello_bytes(["api.test"], [10, 11, 13, 43], 1)
+    assert read_hello(tiny.view_of()) == .Bad
+}
+
+test "a head is found by a scan that resumes where it stopped" {
+    let text = std.bytes.of_str("GET / HTTP/1.1\r\nHost: a\r\n\r\nrest")
+    let found: Option<u64> = .None
+    for cut in 1u64..text.len() + 1 {
+        let from = if cut > 1 { cut - 1 } else { 0 }
+        if head_end_from(text.view_of()[0..cut], from) is .Some(e) {
+            found = .Some(e)
+            break
+        }
+    }
+    assert found == .Some(27)
+    assert head_end(text.view_of()) == .Some(27)
+}
+
+test "two names, two name extensions, an address or a bad name is refused" {
+    assert read_hello(hello_bytes(["a.test", "b.test"], [], 16_384).view_of()) == .Bad
+    assert read_hello(hello_bytes(["a.test"], [0], 16_384).view_of()) == .Bad
+    assert read_hello(hello_bytes(["a.test"], [10, 10], 16_384).view_of()) == .Bad
+    assert read_hello(hello_bytes(["127.0.0.1"], [], 16_384).view_of()) == .Bad
+    assert read_hello(hello_bytes(["a test"], [], 16_384).view_of()) == .Bad
+    assert read_hello(hello_bytes(["a.test\u{0}.evil"], [], 16_384).view_of()) == .Bad
+    assert read_hello(hello_bytes(["*.test"], [], 16_384).view_of()) == .Bad
+    // Something other than a handshake in the middle of the hello.
+    let h = hello_bytes(["api.test"], [], 20)
+    let bytes: Vec<u8> = []
+    for b in h.view_of() { bytes.push(b) }
+    let _ = bytes.replace(25, 23u8) ?? 0u8
+    assert read_hello(bytes.view_of()) == .Bad
+}
+
+test "no bytes make the ClientHello reader trap" {
+    verify.property(seed: 3, trials: 4000) { mut t =>
+        let h = hello_bytes(["host.test"], [10, 43], 1 + t.pick(40))
+        let bytes: Vec<u8> = []
+        for b in h.view_of() { bytes.push(b) }
+        let flips = t.pick(4)
+        for _ in 0u64..flips {
+            let at = t.pick(bytes.len())
+            let _ = bytes.replace(at, t.draw<u8>()) ?? 0u8
+        }
+        let cut = t.pick(bytes.len() + 1)
+        let got = read_hello(bytes.view_of()[0..cut])
+        // Whatever the bytes, a name that comes out is a host name.
+        match got {
+            .Tls(.Some(n)) => normalize_host(n) == .Some(n.clone()),
+            _ => true,
+        }
+    }
+    verify.property(seed: 4, trials: 2000) { mut t =>
+        let raw = t.bytes(400)
+        let _ = raw.replace(0, 22u8) ?? 0u8
+        let _ = read_hello(raw.view_of())
+        true
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// DNS
+
+test "a query the resolver builds parses as a client query" {
+    let q = parse_query(build_query(4660, "api.example.test", DNS_AAAA).view_of())?
+    assert q.id == 4660
+    assert q.rd
+    assert q.host == "api.example.test"
+    assert q.qtype == DNS_AAAA
+    assert q.edns == EDNS_SIZE
+}
+
+test "a reply round-trips through the resolver's reader and is truncated when too big" {
+    let q = parse_query(build_query(7, "api.test", DNS_A).view_of())?
+    let ips: Vec<Ip> = [.V4(16843009), .V4(134744072)]
+    let reply = build_reply(q, RCODE_OK, ips, 60, 1232)
+    let a = parse_answer(reply.view_of(), 7, "api.test", DNS_A)?
+    assert a.rcode == RCODE_OK
+    assert a.ips == ips
+    assert a.ttl == 60
+    assert !a.truncated
+    let small = build_reply(q, RCODE_OK, ips, 60, 40)
+    let t = parse_answer(small.view_of(), 7, "api.test", DNS_A)?
+    assert t.truncated
+    assert t.ips.is_empty()
+    // A reply for another ID or name is not taken.
+    assert (try parse_answer(reply.view_of(), 8, "api.test", DNS_A)).is_err()
+    assert (try parse_answer(reply.view_of(), 7, "evil.test", DNS_A)).is_err()
+    assert (try parse_answer(reply.view_of(), 7, "api.test", DNS_AAAA)).is_err()
+}
+
+test "compression pointers go backwards only and a loop is refused" {
+    let head: Vec<u8> = [0, 1, 129, 128, 0, 1, 0, 1, 0, 0, 0, 0]
+    let msg = std.bytes.Bytes.new()
+    msg.push_bytes(head.view_of())
+    for l in host_labels("example.test") {
+        msg.push_byte(l.len().to_u8())
+        msg.push_bytes(l.view_of())
+    }
+    msg.push_byte(0)
+    msg.push_u16_be(1)
+    msg.push_u16_be(1)
+    let ans: Vec<u8> = [192, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 9, 9, 9, 9]
+    msg.push_bytes(ans.view_of())
+    let a = parse_answer(msg.view_of(), 1, "example.test", DNS_A)?
+    assert a.ips == [Ip.V4(151587081)]
+    let looped: Vec<u8> = [0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 192, 12, 0, 1, 0, 1]
+    assert (try parse_query(looped.view_of())).is_err()
+    let forward: Vec<u8> = [0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 192, 14, 0, 1, 0, 1, 0]
+    assert (try parse_query(forward.view_of())).is_err()
+}
+
+test "queries with a dotted label, two questions or a response bit are refused" {
+    let q: Vec<u8> = [0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 97, 46, 98, 0, 0, 1, 0, 1]
+    assert (parse_query(q.view_of())?).host == ""
+    let two: Vec<u8> = [0, 1, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 1, 97, 0, 0, 1, 0, 1, 1, 98, 0, 0, 1, 0, 1]
+    assert (try parse_query(two.view_of())).is_err()
+    let resp: Vec<u8> = [0, 1, 129, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 97, 0, 0, 1, 0, 1]
+    assert (try parse_query(resp.view_of())).is_err()
+}
+
+test "every address in a forwarded reply is found, and address hints refuse it" {
+    let q = parse_query(build_query(9, "x.test", DNS_A).view_of())?
+    let reply = build_reply(q, RCODE_OK, [.V4(2130706433)], 60, 1232)
+    assert all_addresses(reply.view_of())? == [Ip.V4(2130706433)]
+    assert peek_id(reply.view_of()) == .Some(9)
+    assert with_id(reply.view_of(), 77).view_of()[1] == 77
+}
+
+test "no bytes make the DNS readers trap" {
+    verify.property(seed: 5, trials: 4000) { mut t =>
+        let base = build_reply(parse_query(build_query(1, "a.b.test", DNS_A).view_of()) ?? Query {
+            id: 0, rd: false, labels: [], host: "", qtype: 1, qclass: 1, edns: 0,
+        }, RCODE_OK, [.V4(1), .V6(2, 3)], 5, 4096)
+        let bytes: Vec<u8> = []
+        for b in base.view_of() { bytes.push(b) }
+        for _ in 0u64..t.pick(5) {
+            let at = t.pick(bytes.len())
+            let _ = bytes.replace(at, t.draw<u8>()) ?? 0u8
+        }
+        let cut = t.pick(bytes.len() + 1)
+        let view = bytes.view_of()[0..cut]
+        let _ = try parse_query(view)
+        let _ = try parse_answer(view, 1, "a.b.test", DNS_A)
+        let _ = try all_addresses(view)
+        true
+    }
+    verify.property(seed: 6, trials: 3000) { mut t =>
+        let raw = t.bytes(300)
+        let _ = try parse_query(raw.view_of())
+        let _ = try all_addresses(raw.view_of())
+        let _ = try parse_answer(raw.view_of(), 0, "a.test", DNS_AAAA)
+        true
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// PROXY v2
+
+test "a PROXY v2 header round-trips for IPv4 and IPv6 and leaves the rest" {
+    let src = Endpoint { ip: .V4(180879362), port: 40000 }
+    let dst = Endpoint { ip: .V4(1572395042), port: 443 }
+    let h = encode_proxy(src, dst)
+    h.push_str("payload")
+    assert read_proxy(h.view_of()) == .Got(ProxyHeader { source: src, destination: dst, len: 28 })
+    let s6 = Endpoint { ip: .V6(1, 2), port: 1 }
+    let d6 = Endpoint { ip: .V6(3, 4), port: 8443 }
+    assert read_proxy(encode_proxy(s6, d6).view_of()) == .Got(ProxyHeader { source: s6, destination: d6, len: 52 })
+    for cut in 0u64..28 {
+        let got = read_proxy(h.view_of()[0..cut])
+        std.test.assert_eq("cut $cut", got, .More)
+    }
+}
+
+test "a bad signature, version, command or family is refused" {
+    let good = encode_proxy(Endpoint { ip: .V4(1), port: 1 }, Endpoint { ip: .V4(2), port: 443 })
+    for (at, v) in [(0u64, 88u8), (12, 32), (12, 17), (12, 34), (13, 18), (13, 49), (13, 0)] {
+        let b: Vec<u8> = []
+        for x in good.view_of() { b.push(x) }
+        let _ = b.replace(at, v) ?? 0u8
+        std.test.assert_eq("byte $at = $v", read_proxy(b.view_of()), .Bad)
+    }
+    let long: Vec<u8> = []
+    for x in good.view_of()[0..14] { long.push(x) }
+    long.push(255)
+    long.push(255)
+    assert read_proxy(long.view_of()) == .Bad
+}
+
+test "no bytes make the PROXY v2 reader trap" {
+    verify.property(seed: 8, trials: 3000) { mut t =>
+        let good = encode_proxy(Endpoint { ip: .V6(t.draw<u64>(), 9), port: 1 }, Endpoint { ip: .V4(2), port: 443 })
+        let b: Vec<u8> = []
+        for x in good.view_of() { b.push(x) }
+        for _ in 0u64..t.pick(3) {
+            let at = 12 + t.pick(b.len() - 12)
+            let _ = b.replace(at, t.draw<u8>()) ?? 0u8
+        }
+        for _ in 0u64..t.pick(40) { b.push(t.draw<u8>()) }
+        match read_proxy(b.view_of()) {
+            .Got(h) => h.len <= b.len(),
+            _ => true,
+        }
+    }
+}

@@ -1,0 +1,205 @@
+namespace ossl
+
+/// The OpenSSL 3 calls in `ossl.c`. Handles are pointers as `u64`, and 0 is a failure.
+pub extern service Sys {
+    fn ca_load(cert: [u8], key: [u8]) -> u64 = "eo_ca_load"
+    fn ca_free(ca: u64) = "eo_ca_free"
+    fn ca_in_roots(ca: u64, roots: [u8]) -> i32 = "eo_ca_in_roots"
+    fn server_ctx(ca: u64, host: [u8]) -> u64 = "eo_server_ctx"
+    fn server_ctx_pem(cert: [u8], key: [u8]) -> u64 = "eo_server_ctx_pem"
+    fn client_ctx(roots: [u8], mut count: i64) -> u64 = "eo_client_ctx"
+    fn ctx_free(ctx: u64) = "eo_ctx_free"
+    fn conn_new(ctx: u64, server: i32, host: [u8]) -> u64 = "eo_conn_new"
+    fn conn_free(c: u64) = "eo_conn_free"
+    fn conn_feed(c: u64, buf: [u8]) -> i64 = "eo_conn_feed"
+    fn conn_take(c: u64, mut out: [u8]) -> i64 = "eo_conn_take"
+    fn conn_pending(c: u64) -> i64 = "eo_conn_pending"
+    fn conn_handshake(c: u64) -> i32 = "eo_conn_handshake"
+    fn conn_read(c: u64, mut out: [u8]) -> i64 = "eo_conn_read"
+    fn conn_write(c: u64, buf: [u8]) -> i64 = "eo_conn_write"
+    fn conn_close_notify(c: u64) = "eo_conn_close_notify"
+    fn conn_verify(c: u64) -> i64 = "eo_conn_verify"
+    fn conn_sni(c: u64, mut out: [u8]) -> i64 = "eo_conn_sni"
+    fn conn_http1(c: u64) -> i32 = "eo_conn_http1"
+    fn make_ca(cn: [u8], mut out: [u8]) -> i64 = "eo_make_ca"
+    fn issue(ca: u64, host: [u8], days: i32, mut out: [u8]) -> i64 = "eo_issue"
+}
+
+/// Why an OpenSSL call refused.
+@derive(Copy, std.Show, std.Eq)
+pub enum Error { BadCa, BadCert, NoRoots, Failed }
+
+/// A loaded certificate authority: the workspace's own, which signs the leaves the proxy shows.
+@derive(Copy, std.Eq)
+pub struct Ca { priv raw: u64 }
+
+/// A TLS context: a server's certificate, or a client's roots.
+@derive(Copy, std.Eq)
+pub struct Ctx { priv raw: u64 }
+
+/// One TLS connection over memory buffers: the caller moves ciphertext in and out.
+@derive(Copy, std.Eq)
+pub struct Conn { priv raw: u64 }
+
+/// What a handshake step left.
+@derive(Copy, std.Show, std.Eq)
+pub enum Shake { Done, More, Failed }
+
+/// What reading plaintext found.
+@derive(Copy, std.Show, std.Eq)
+pub enum Got { Bytes(u64), More, Closed, Failed }
+
+/// Loads a CA from PEM. Refuses a key that is not the certificate's, a certificate that is not a
+/// CA, an encrypted key and a CA whose own leaf would not verify.
+pub fn Ca.load(cert: [u8], key: [u8]) -> Ca needs { Sys } fails { Error } {
+    let raw = Sys.ca_load(cert, key)
+    if raw == 0 { fail .BadCa }
+    Ca { raw }
+}
+
+pub fn Ca.free(ca: Ca) needs { Sys } {
+    Sys.ca_free(ca.raw)
+}
+
+/// Whether `roots` (PEM) holds a certificate with this CA's public key.
+pub fn Ca.in_roots(ca: Ca, roots: [u8]) -> bool needs { Sys } {
+    Sys.ca_in_roots(ca.raw, roots) != 0
+}
+
+/// A server context that presents a fresh leaf for exactly `host`, signed by `ca`.
+pub fn Ca.server_for(ca: Ca, host: str) -> Ctx needs { Sys } fails { Error } {
+    let raw = Sys.server_ctx(ca.raw, std.bytes.of_str(host))
+    if raw == 0 { fail .BadCert }
+    Ctx { raw }
+}
+
+/// A leaf for `host` with its own key, valid for `days` days (negative: expired), as PEM.
+pub fn Ca.issue(ca: Ca, host: str, days: i32) -> (str, str) needs { Sys } fails { Error } {
+    let out = Vec.filled(16_384, 0u8)
+    let n = Sys.issue(ca.raw, std.bytes.of_str(host), days, mut out)
+    if n <= 0 { fail .BadCert }
+    split_pem(out, n.to_u64())?
+}
+
+/// A new self-signed CA named `cn`, as PEM certificate and key.
+pub fn make_ca(cn: str) -> (str, str) needs { Sys } fails { Error } {
+    let out = Vec.filled(16_384, 0u8)
+    let n = Sys.make_ca(std.bytes.of_str(cn), mut out)
+    if n <= 0 { fail .BadCa }
+    split_pem(out, n.to_u64())?
+}
+
+priv fn split_pem(out: Vec<u8>, n: u64) -> (str, str) fails { Error } {
+    let text = (std.text.from_utf8_slice(out.view_of()[0..n]) catch { _ => fail .Failed })
+    let at = (text.find("-----BEGIN PRIVATE KEY") catch { _ => fail .Failed })
+    let cert: view str = text[0..at]
+    let key: view str = text[at..]
+    (cert.to_owned(), key.to_owned())
+}
+
+/// A server context from a PEM certificate and key: for servers standing in for real hosts.
+pub fn Ctx.server_pem(cert: [u8], key: [u8]) -> Ctx needs { Sys } fails { Error } {
+    let raw = Sys.server_ctx_pem(cert, key)
+    if raw == 0 { fail .BadCert }
+    Ctx { raw }
+}
+
+/// A client context that trusts only the certificates in `roots` (PEM). Returns it and how many
+/// roots it loaded.
+pub fn Ctx.client(roots: [u8]) -> (Ctx, u64) needs { Sys } fails { Error } {
+    let count: i64 = 0
+    let raw = Sys.client_ctx(roots, mut count)
+    if raw == 0 { fail .NoRoots }
+    (Ctx { raw }, count.to_u64())
+}
+
+pub fn Ctx.free(ctx: Ctx) needs { Sys } {
+    Sys.ctx_free(ctx.raw)
+}
+
+/// The server side of a connection on `ctx`.
+pub fn Conn.server(ctx: Ctx) -> Conn needs { Sys } fails { Error } {
+    let raw = Sys.conn_new(ctx.raw, 1, [])
+    if raw == 0 { fail .Failed }
+    Conn { raw }
+}
+
+/// The client side of a connection to `host`, which its certificate must name.
+pub fn Conn.client(ctx: Ctx, host: str) -> Conn needs { Sys } fails { Error } {
+    let raw = Sys.conn_new(ctx.raw, 0, std.bytes.of_str(host))
+    if raw == 0 { fail .Failed }
+    Conn { raw }
+}
+
+pub fn Conn.free(c: Conn) needs { Sys } {
+    Sys.conn_free(c.raw)
+}
+
+/// Hands ciphertext from the peer to OpenSSL.
+pub fn Conn.feed(c: Conn, bytes: [u8]) -> bool needs { Sys } {
+    if bytes.len() == 0 { return true }
+    Sys.conn_feed(c.raw, bytes) == bytes.len().to_i64()
+}
+
+/// Appends the ciphertext waiting for the peer to `out`.
+pub fn Conn.take(c: Conn, mut out: std.bytes.Bytes) needs { Sys } {
+    let chunk = Vec.filled(16_384, 0u8)
+    loop {
+        let n = Sys.conn_take(c.raw, mut chunk)
+        if n <= 0 { break }
+        out.push_bytes(chunk.view_of()[0..n.to_u64()])
+    }
+}
+
+pub fn Conn.handshake(c: Conn) -> Shake needs { Sys } {
+    let r = Sys.conn_handshake(c.raw)
+    if r == 1 { .Done } else if r == 0 { .More } else { .Failed }
+}
+
+/// Appends up to `max` bytes of plaintext to `out`.
+pub fn Conn.read(c: Conn, mut out: std.bytes.Bytes, max: u64) -> Got needs { Sys } {
+    let chunk = Vec.filled(std.num.min(max, 16_384), 0u8)
+    let total: u64 = 0
+    loop {
+        if total >= max { break }
+        let n = Sys.conn_read(c.raw, mut chunk)
+        if n > 0 {
+            out.push_bytes(chunk.view_of()[0..n.to_u64()])
+            total += n.to_u64()
+            continue
+        }
+        if total > 0 { break }
+        if n == -1 { return .More }
+        if n == -2 { return .Closed }
+        return .Failed
+    }
+    .Bytes(total)
+}
+
+/// Seals `plain` for the peer; the ciphertext waits for `take`.
+pub fn Conn.write(c: Conn, plain: [u8]) -> bool needs { Sys } {
+    if plain.len() == 0 { return true }
+    Sys.conn_write(c.raw, plain) == plain.len().to_i64()
+}
+
+pub fn Conn.close_notify(c: Conn) needs { Sys } {
+    Sys.conn_close_notify(c.raw)
+}
+
+/// The X.509 verify result of a client connection: 0 when the server's certificate verified.
+pub fn Conn.verify_result(c: Conn) -> i64 needs { Sys } {
+    Sys.conn_verify(c.raw)
+}
+
+/// The server name OpenSSL read from the client's hello, empty when there was none.
+pub fn Conn.sni(c: Conn) -> str needs { Sys } {
+    let out = Vec.filled(256, 0u8)
+    let n = Sys.conn_sni(c.raw, mut out)
+    if n <= 0 { return "" }
+    std.text.from_utf8_slice(out.view_of()[0..n.to_u64()]) ?? ""
+}
+
+/// Whether the connection speaks HTTP/1.1: ALPN chose it, or chose nothing.
+pub fn Conn.http1(c: Conn) -> bool needs { Sys } {
+    Sys.conn_http1(c.raw) == 1
+}

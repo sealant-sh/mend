@@ -1,0 +1,91 @@
+namespace egress
+
+/// The 12 bytes every PROXY protocol v2 header starts with.
+pub const PROXY_SIGNATURE: [u8; 12] = [13, 10, 13, 10, 0, 13, 10, 81, 85, 73, 84, 10]
+pub const MAX_PROXY_BLOCK: u64 = 512
+
+/// A TCP endpoint.
+@derive(Copy, std.Eq, std.Show)
+pub struct Endpoint { pub ip: Ip, pub port: u16 }
+
+/// What a PROXY v2 header said: where the redirected connection came from and was going.
+@derive(std.Eq, std.Show)
+pub struct ProxyHeader { pub source: Endpoint, pub destination: Endpoint, pub len: u64 }
+
+@derive(std.Eq, std.Show)
+pub enum ProxyRead { More, Bad, Got(ProxyHeader) }
+
+/// Reads one PROXY v2 header from the start of `buf`. Only the PROXY command over TCP on IPv4 or
+/// IPv6 is accepted: the runner sends nothing else, and a LOCAL header carries no destination.
+/// `len` says how many bytes it took; the rest belong to the connection.
+pub fn read_proxy(buf: [u8]) -> ProxyRead {
+    let n = buf.len()
+    for k in 0u64..std.num.min(n, 12) {
+        if buf[k] != PROXY_SIGNATURE[k] { return .Bad }
+    }
+    if n < 16 { return .More }
+    if buf[12] != 33 { return .Bad }
+    let fam = buf[13]
+    let block = (buf[14].to_u64() << 8) | buf[15].to_u64()
+    if block > MAX_PROXY_BLOCK { return .Bad }
+    let need: u64 = if fam == 17 { 12 } else if fam == 33 { 36 } else { return .Bad }
+    if block < need { return .Bad }
+    if n < 16 + block { return .More }
+    let b = buf[16..16 + block]
+    if fam == 17 {
+        let src = be32(b, 0)
+        let dst = be32(b, 4)
+        return .Got(ProxyHeader {
+            source: Endpoint { ip: .V4(src.to_u32()), port: be16(b, 8).to_u16() },
+            destination: Endpoint { ip: .V4(dst.to_u32()), port: be16(b, 10).to_u16() },
+            len: 16 + block,
+        })
+    }
+    .Got(ProxyHeader {
+        source: Endpoint { ip: .V6(be64(b, 0), be64(b, 8)), port: be16(b, 32).to_u16() },
+        destination: Endpoint { ip: .V6(be64(b, 16), be64(b, 24)), port: be16(b, 34).to_u16() },
+        len: 16 + block,
+    })
+}
+
+priv fn be16(b: [u8], at: u64) -> u64 { (b[at].to_u64() << 8) | b[at + 1].to_u64() }
+priv fn be32(b: [u8], at: u64) -> u64 { (be16(b, at) << 16) | be16(b, at + 2) }
+priv fn be64(b: [u8], at: u64) -> u64 { (be32(b, at) << 32) | be32(b, at + 4) }
+
+priv fn push_ip(mut out: std.bytes.Bytes, ip: Ip) {
+    match ip {
+        .V4(a) => out.push_u32_be(a),
+        .V6(hi, lo) => {
+            out.push_u64_be(hi)
+            out.push_u64_be(lo)
+        },
+    }
+}
+
+priv fn as_v6(ip: Ip) -> Ip {
+    match ip { .V4(a) => .V6(0, 281470681743360 | a.to_u64()), _ => ip }
+}
+
+/// The header the runner writes before a redirected connection's bytes.
+pub fn encode_proxy(source: Endpoint, destination: Endpoint) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(PROXY_SIGNATURE)
+    out.push_byte(33)
+    match (source.ip, destination.ip) {
+        (.V4(_), .V4(_)) => {
+            out.push_byte(17)
+            out.push_u16_be(12)
+            push_ip(mut out, source.ip)
+            push_ip(mut out, destination.ip)
+        },
+        _ => {
+            out.push_byte(33)
+            out.push_u16_be(36)
+            push_ip(mut out, as_v6(source.ip))
+            push_ip(mut out, as_v6(destination.ip))
+        },
+    }
+    out.push_u16_be(source.port)
+    out.push_u16_be(destination.port)
+    out
+}

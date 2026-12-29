@@ -1,0 +1,124 @@
+namespace proxy
+
+/// What one non-blocking read or write did.
+@derive(Copy, Eq, Show)
+pub enum Io { Got(u64), Eof, Again, Fail }
+
+/// Reads at most `max` bytes from `raw` onto `into`.
+pub fn net_recv(raw: i32, mut into: std.bytes.Bytes, max: u64) -> Io needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let r = try std.sys.Net.recv_upto(fd, mut into, max)
+    let _ = std.os.into_raw(move fd)
+    match r {
+        .Ok(n) => if n == 0 { .Eof } else { .Got(n) },
+        .Err(e) => match e.kind { .WouldBlock => .Again, _ => .Fail },
+    }
+}
+
+/// Sends what is left of `tx` from `from`.
+pub fn net_send(raw: i32, tx: std.bytes.Bytes, from: u64) -> Io needs { std.sys.Net } {
+    if from >= tx.len() { return .Got(0) }
+    let fd = std.os.from_raw(raw)
+    let r = try std.sys.Net.send_from(fd, tx, from)
+    let _ = std.os.into_raw(move fd)
+    match r {
+        .Ok(n) => .Got(n),
+        .Err(e) => match e.kind { .WouldBlock => .Again, _ => .Fail },
+    }
+}
+
+pub fn net_close(raw: i32) needs { std.sys.Net } {
+    if raw >= 0 { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
+}
+
+pub fn net_shutdown_write(raw: i32) needs { std.sys.Net } {
+    if raw < 0 { return }
+    let fd = std.os.from_raw(raw)
+    let _ = try std.sys.Net.shutdown_write(fd)
+    let _ = std.os.into_raw(move fd)
+}
+
+pub fn net_nonblocking(raw: i32) -> bool needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let ok = (try std.sys.Net.set_nonblocking(fd, true)).is_ok()
+    let _ = std.os.into_raw(move fd)
+    ok
+}
+
+/// Accepts one pending connection, non-blocking, or -1 when none is waiting.
+pub fn net_accept(listener: i32) -> i32 needs { std.sys.Net } {
+    let fd = std.os.from_raw(listener)
+    let r = try std.sys.Net.accept_nonblocking(fd)
+    let _ = std.os.into_raw(move fd)
+    match r {
+        .Ok(c) => std.os.into_raw(move c),
+        .Err(_) => -1,
+    }
+}
+
+pub fn unix_accept(listener: i32) -> i32 needs { std.sys.Unix } {
+    let fd = std.os.from_raw(listener)
+    let r = try std.sys.Unix.accept(fd)
+    let _ = std.os.into_raw(move fd)
+    match r {
+        .Ok(c) => std.os.into_raw(move c),
+        .Err(_) => -1,
+    }
+}
+
+/// The effective uid of the process at the other end of a Unix socket.
+pub fn unix_peer_uid(raw: i32) -> Option<u32> needs { std.sys.Unix } {
+    let fd = std.os.from_raw(raw)
+    let r = try std.sys.Unix.peer(fd)
+    let _ = std.os.into_raw(move fd)
+    match r {
+        .Ok(p) => .Some(p.uid()),
+        .Err(_) => .None,
+    }
+}
+
+/// What starting a connection did.
+@derive(Copy, Eq, Show)
+pub enum Dial { Done(i32), Waiting(i32), Failed }
+
+pub fn net_dial(addr: std.sys.SocketAddr) -> Dial needs { std.sys.Net } {
+    match try std.sys.Net.connect_start(addr) {
+        .Ok(started) => match move started {
+            .Connected { fd } => .Done(std.os.into_raw(move fd)),
+            .InProgress { fd } => .Waiting(std.os.into_raw(move fd)),
+        },
+        .Err(_) => .Failed,
+    }
+}
+
+pub fn net_dial_finish(raw: i32) -> bool needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let ok = (try std.sys.Net.connect_finish(fd)).is_ok()
+    let _ = std.os.into_raw(move fd)
+    ok
+}
+
+pub fn to_sockaddr(ip: egress.Ip, port: u16) -> std.sys.SocketAddr {
+    match ip {
+        .V4(a) => std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: a }, port),
+        .V6(hi, lo) => std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi, lo }, port),
+    }
+}
+
+pub fn from_sockaddr(a: std.sys.SocketAddr) -> egress.Endpoint {
+    match a {
+        .V4 { ip, port } => egress.Endpoint { ip: .V4(ip.addr), port },
+        .V6 { ip, port, .. } => egress.Endpoint { ip: .V6(ip.hi, ip.lo), port },
+    }
+}
+
+/// Monotonic milliseconds.
+pub fn now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1_000_000
+}
+
+/// One line on stderr. Callers pass hosts, ports, addresses, decisions and counts, never a path,
+/// a query, a header or a body.
+pub fn log(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("mend-egress: $line")
+}

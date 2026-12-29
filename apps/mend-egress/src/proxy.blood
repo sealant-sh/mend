@@ -1,0 +1,1245 @@
+namespace proxy
+
+priv const T_EXPLICIT: u64 = 1
+priv const T_THTTP: u64 = 2
+priv const T_THTTPS: u64 = 3
+priv const T_TTCP: u64 = 4
+priv const T_DNS_UDP: u64 = 5
+priv const T_DNS_TCP: u64 = 6
+priv const T_ADMIN: u64 = 7
+priv const T_RESOLVER: u64 = 8
+priv const T_SIGNAL: u64 = 9
+priv const T_CONN: u64 = 100
+priv const TICK_MS: u64 = 100
+priv const ADMIN_BODY_MAX: u64 = 1_048_576
+priv const DNS_WAIT_MAX: u64 = 1024
+priv const RECENT_MAX: u64 = 4096
+/// Connections the admin socket may have beyond `max_connections`, so a workspace that takes
+/// every one cannot keep the node from revoking.
+pub const ADMIN_RESERVE: u64 = 16
+/// How often the host's own addresses are read again.
+priv const HOST_NETWORKS_MS: u64 = 5000
+
+@derive(Copy, Eq, Show)
+pub struct Listener { pub fd: i32, pub token: u64 }
+
+/// A DNS question waiting for the resolver: from a UDP peer, or a TCP connection's slot.
+pub struct DnsWait {
+    pub query: egress.Query
+    pub peer: Option<std.sys.SocketAddr>
+    pub slot: u64
+    pub limit: u64
+    pub since: u64
+}
+
+pub struct Proxy {
+    pub cfg: ConfigDoc
+    pub addresses: egress.Addresses
+    pub configured_host: Vec<egress.Cidr>
+    pub host_read_at: u64 = 0
+    pub control: egress.Control = egress.Control.new()
+    pub ca: Option<ossl.Ca> = .None
+    pub ca_pem: str = ""
+    pub leaves: Map<str, ossl.Ctx> = Map.new()
+    pub client_ctx: ossl.Ctx
+    pub roots_pem: Vec<u8>
+    pub poller: std.sys.Poller
+    pub conns: Vec<Conn> = []
+    pub free: Vec<u64> = []
+    pub live: u64 = 0
+    pub listeners: Vec<Listener> = []
+    pub dns_udp: i32 = -1
+    pub resolver: Resolver
+    pub waits: Vec<DnsWait> = []
+    /// Addresses the resolver gave for names Restricted access allows, by address: the transparent
+    /// TCP listener lets a connection through only to one of these.
+    pub recent: Map<egress.Ip, str> = Map.new()
+    pub lease_was_ok: bool = false
+    pub admin_path: str = ""
+    /// The ports each listener bound, as `"name": port` pairs.
+    pub bound: Vec<str> = []
+    pub stop: bool = false
+}
+
+// ---------------------------------------------------------------------------------------------
+// Slots and the poller.
+
+priv fn alloc(mut p: Proxy, admin: bool) -> Option<u64> {
+    let most = if admin { p.cfg.max_connections + ADMIN_RESERVE } else { p.cfg.max_connections }
+    if p.live >= most { return .None }
+    p.live += 1
+    if (try p.free.pop()) is .Ok(i) { return .Some(i) }
+    p.conns.push(Conn {})
+    .Some(p.conns.len() - 1)
+}
+
+priv fn take(mut p: Proxy, i: u64) -> Conn {
+    std.mem.replace(mut p.conns[i], Conn {})
+}
+
+priv fn interest(bits: u64) -> std.sys.Interest {
+    let i = std.sys.Interest.empty()
+    if (bits & 1) != 0 { i = i.with(.Readable) }
+    if (bits & 2) != 0 { i = i.with(.Writable) }
+    i
+}
+
+/// Registers, changes or drops what the poller watches on one side. A side that waits for
+/// nothing is taken off the poller, which refuses an empty interest.
+priv fn watch_side(mut p: Proxy, mut s: Side, token: u64, want: u64) needs { std.sys.Poll } {
+    if s.watching == want { return }
+    if (want & 3) == 0 {
+        if s.watching != 0 { let _ = try std.sys.Poll.deregister(mut p.poller, s.fd) }
+        s.watching = 0
+        return
+    }
+    let tok = std.sys.Token { raw: token }
+    let r = if s.watching == 0 {
+        try std.sys.Poll.register(mut p.poller, s.fd, tok, interest(want))
+    } else {
+        try std.sys.Poll.modify(mut p.poller, s.fd, tok, interest(want))
+    }
+    if r.is_ok() { s.watching = want } else { s.failed = true }
+}
+
+/// Tells the poller what each side of `c` waits for now.
+priv fn watch(mut p: Proxy, mut c: Conn, i: u64) needs { std.sys.Poll } {
+    let want_c: u64 = 4 | (if wants_read(c.client, c.up) && c.stage != .Drain { 1 } else { 0 }) | (if c.client.pending() > 0 || (c.client.want_shut && !c.client.shut) { 2 } else { 0 })
+    if c.client.fd >= 0 { watch_side(mut p, mut c.client, T_CONN + i * 2, want_c) }
+    if c.client.failed && !c.done { close(mut c, "poller") }
+    if c.up.fd >= 0 {
+        let want_u: u64 = 4 | (if c.up.dialing { 2 } else { 0 })
+            | (if wants_read(c.up, c.client) { 1 } else { 0 })
+            | (if c.up.pending() > 0 || (c.up.want_shut && !c.up.shut) { 2 } else { 0 })
+        watch_side(mut p, mut c.up, T_CONN + i * 2 + 1, want_u)
+        if c.up.failed && !c.done { close(mut c, "poller") }
+    }
+}
+
+priv fn free_side(mut p: Proxy, mut s: Side) needs { std.sys.Poll, std.sys.Net, ossl.Sys } {
+    if s.fd >= 0 {
+        if s.watching != 0 { let _ = try std.sys.Poll.deregister(mut p.poller, s.fd) }
+        net_close(s.fd)
+        s.fd = -1
+    }
+    if s.tls is .Some(t) { t.free() }
+    s.tls = .None
+}
+
+/// Closes both sockets, logs the connection, and frees its slot.
+priv fn finish(mut p: Proxy, mut c: Conn, i: u64, now: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Stdio, ossl.Sys } {
+    free_side(mut p, mut c.client)
+    free_side(mut p, mut c.up)
+    if c.ingress != .Admin {
+        let ip = match c.ip { .Some(a) => a.text(), .None => "-" }
+        let host = if c.host.is_empty() { "-" } else { c.host.clone() }
+        let decision = if c.decision == "pending" { "closed" } else { c.decision.clone() }
+        let why = if c.reason.is_empty() { "done" } else { c.reason.clone() }
+        log("conn ingress=${c.ingress.text()} host=$host port=${c.port} ip=$ip decision=$decision reason=$why up=${c.client.bytes} down=${c.up.bytes} ms=${now - c.opened}")
+    }
+    p.free.push(i)
+    if p.live > 0 { p.live -= 1 }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Decisions. Each looks at the policy only while it decides; a live connection keeps its tags,
+// which every later change judges again.
+
+priv fn policy_view(p: Proxy) -> Option<view egress.Policy> {
+    match p.control.policy { .Some(pol) => .Some(pol), .None => .None }
+}
+
+/// Admits `c` for its host and its first candidate address, or refuses it.
+priv fn admit(mut p: Proxy, mut c: Conn, now: u64) -> bool {
+    let Some(pol) = p.control.policy else {
+        deny(mut c, "not_initialized")
+        return false
+    }
+    let tags = egress.Tags.admit(pol, c.host, c.port, c.ip, c.intercept)
+    if !egress.still_allowed(pol, p.addresses, p.control.gate, now, tags) {
+        let why = if tags.class != .Open && !p.control.lease_ok(now) { "lease_expired" } else { "revoked" }
+        deny(mut c, why)
+        return false
+    }
+    c.tags = .Some(tags)
+    if c.decision == "pending" { c.decision = "allow" }
+    true
+}
+
+/// Turns resolved addresses into candidates, refusing every address in a refused range.
+priv fn choose(mut p: Proxy, mut c: Conn, ips: Vec<egress.Ip>, rcode: u64) -> bool {
+    let first_block = ""
+    c.candidates = []
+    for ip in ips {
+        match p.addresses.verdict(ip) {
+            .Allow(n) => if !c.candidates.contains(n) { c.candidates.push(n) },
+            .Refuse(why) => if first_block.is_empty() { first_block = "blocked:${why.text()}" },
+        }
+    }
+    if c.candidates.is_empty() {
+        let why = if !first_block.is_empty() { first_block } else if rcode == egress.RCODE_NXDOMAIN { "nxdomain" } else if rcode != egress.RCODE_OK { "resolve_failed" } else { "no_address" }
+        deny(mut c, why)
+        return false
+    }
+    true
+}
+
+/// Dials the next candidate. Returns false when none is left.
+priv fn dial_next(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.sys.Net } {
+    loop {
+        if c.candidates.is_empty() { return false }
+        // Few candidates: an address or two of each family.
+        let ip = c.candidates[0]
+        c.candidates = c.candidates.view_of()[1..].to_vec()
+        c.ip = .Some(ip)
+        if !admit(mut p, mut c, now) { return false }
+        match net_dial(to_sockaddr(ip, c.port)) {
+            .Done(fd) => {
+                c.up = Side { fd }
+                c.stage = .Connect
+                c.up.writable = true
+                c.deadline = now + p.cfg.connect_timeout_ms
+                return true
+            },
+            .Waiting(fd) => {
+                c.up = Side { fd, dialing: true }
+                c.stage = .Connect
+                c.deadline = now + p.cfg.connect_timeout_ms
+                return true
+            },
+            .Failed => continue,
+        }
+    }
+}
+
+/// Starts resolving `c.host` with the proxy's own resolver, or dials `addr` when the decision
+/// goes by the address the workspace connected to.
+priv fn route(mut p: Proxy, mut c: Conn, by_address: Option<egress.Ip>, now: u64) needs { std.sys.Net, ossl.Sys } {
+    if by_address is .Some(ip) {
+        if !choose(mut p, mut c, [ip], egress.RCODE_OK) { return fail_route(mut c) }
+        if !dial_next(mut p, mut c, now) { return fail_route(mut c) }
+        return
+    }
+    c.stage = .Resolve
+    c.deadline = now + RESOLVE_MS
+    resolve_step(mut p, mut c, now)
+}
+
+priv fn fail_route(mut c: Conn) needs { ossl.Sys } {
+    let why = if c.reason.is_empty() { "upstream_unavailable" } else { c.reason.clone() }
+    // Only the explicit proxy, before a tunnel opens, can still answer in HTTP.
+    let speaks_http = (c.ingress == .Explicit && (c.next == .ConnectIntercept || c.next == .ConnectPass || c.next == .PlainHttp))
+        || c.ingress == .THttp
+    if speaks_http {
+        let status: u64 = if why.starts_with("blocked") || why == "revoked" || why == "not_allowed" || why == "lease_expired" { 403 } else if why == "not_initialized" { 503 } else { 502 }
+        reply_and_close(mut c, status, why)
+    } else {
+        deny(mut c, why)
+        close(mut c, why)
+    }
+}
+
+priv fn resolve_step(mut p: Proxy, mut c: Conn, now: u64) needs { std.sys.Net, ossl.Sys } {
+    if c.stage != .Resolve { return }
+    match p.resolver.addresses(c.host, now) {
+        .Waiting => {},
+        .Done { rcode, ips, .. } => {
+            if !choose(mut p, mut c, ips, rcode) { return fail_route(mut c) }
+            if !dial_next(mut p, mut c, now) { return fail_route(mut c) }
+        },
+    }
+}
+
+priv fn mode(p: Proxy) -> egress.Mode {
+    match p.control.policy { .Some(pol) => pol.mode, .None => .Restricted }
+}
+
+/// A request head the explicit proxy read: CONNECT, or plain HTTP in absolute form.
+priv fn decide_explicit(mut p: Proxy, mut c: Conn, move req: egress.Request, now: u64) needs { std.sys.Net, ossl.Sys } {
+    let Some(pol) = p.control.policy else { return reply_and_close(mut c, 503, "not_initialized") }
+    if req.method == "CONNECT" {
+        let Some(a) = egress.split_authority(req.target) else { return reply_and_close(mut c, 400, "connect_needs_host_port") }
+        let Some(port) = a.port else { return reply_and_close(mut c, 400, "connect_needs_host_port") }
+        c.host = a.host.clone()
+        c.port = port
+        if pol.denies(a.host) { return reply_and_close(mut c, 403, "revoked") }
+        if pol.mode == .Restricted && !pol.restricted_allows(a.host, port) { return reply_and_close(mut c, 403, "not_allowed") }
+        c.intercept = pol.intercepts(a.host, port)
+        c.next = if c.intercept { .ConnectIntercept } else { .ConnectPass }
+        return route(mut p, mut c, .None, now)
+    }
+    let Some(abs) = egress.split_absolute(req.target) else { return reply_and_close(mut c, 400, "expected_absolute_http_url") }
+    let host = abs.authority.host.clone()
+    let port: u16 = abs.authority.port ?? 80
+    let hosts = egress.values(req.fields, "host")
+    if hosts.len() > 1 { return reply_and_close(mut c, 400, "two_host_headers") }
+    if hosts.len() == 1 {
+        let Ok(h) = try req.host() else { return reply_and_close(mut c, 400, "bad_host") }
+        if h.host != host || (h.port ?? port) != port { return reply_and_close(mut c, 400, "host_mismatch") }
+    }
+    req.target = abs.rest.clone()
+    req.remove("proxy-connection")
+    req.remove("proxy-authorization")
+    if hosts.is_empty() { req.set("Host", if abs.authority.port.is_some() { "$host:$port" } else { host.clone() }) }
+    plain_request(mut p, mut c, move req, host, port, .None, now)
+}
+
+/// A plain HTTP request the proxy relays once and closes after.
+priv fn plain_request(mut p: Proxy, mut c: Conn, move req: egress.Request, host: str, port: u16, by_address: Option<egress.Ip>, now: u64) needs { std.sys.Net, ossl.Sys } {
+    let Some(pol) = p.control.policy else { return reply_and_close(mut c, 503, "not_initialized") }
+    c.host = host.clone()
+    c.port = port
+    if pol.denies(host) { return reply_and_close(mut c, 403, "revoked") }
+    if pol.mode == .Restricted {
+        if !pol.restricted_allows(host, port) { return reply_and_close(mut c, 403, "not_allowed") }
+        if !pol.request_allowed(host, port, req.method, req.path()) { return reply_and_close(mut c, 403, "method_or_path_not_allowed") }
+    }
+    let Ok(framing) = try req.framing() else { return reply_and_close(mut c, 400, "bad_framing") }
+    let upgrade = req.wants_upgrade()
+    if upgrade && !req.is_websocket() { return reply_and_close(mut c, 400, "only_websocket_upgrades") }
+    if !upgrade { req.set("Connection", "close") }
+    c.single = !upgrade
+    c.first = req.encode()
+    c.first_framing = framing
+    c.first_method = req.method.clone()
+    c.first_upgrade = upgrade
+    c.next = .PlainHttp
+    let restricted = pol.mode == .Restricted
+    route(mut p, mut c, if restricted { .None } else { by_address }, now)
+}
+
+/// A transparent HTTP connection's first head.
+priv fn decide_thttp(mut p: Proxy, mut c: Conn, move req: egress.Request, now: u64) needs { std.sys.Net, ossl.Sys } {
+    if !req.origin_form() { return reply_and_close(mut c, 400, "target_not_origin_form") }
+    let Ok(h) = try req.host() else { return reply_and_close(mut c, 400, "bad_host") }
+    let Some(dst) = c.dst else { return close(mut c, "no_destination") }
+    plain_request(mut p, mut c, move req, h.host, dst.port, .Some(dst.ip), now)
+}
+
+/// A transparent TLS connection, once its ClientHello is read.
+priv fn decide_thttps(mut p: Proxy, mut c: Conn, sni: Option<str>, now: u64) needs { std.sys.Net, ossl.Sys } {
+    let Some(dst) = c.dst else { return close(mut c, "no_destination") }
+    let Some(pol) = p.control.policy else {
+        deny(mut c, "not_initialized")
+        return close(mut c, "not_initialized")
+    }
+    c.port = dst.port
+    let name = sni ?? ""
+    c.host = name.clone()
+    if name.len() > 0 && pol.denies(name) {
+        deny(mut c, "revoked")
+        return close(mut c, "revoked")
+    }
+    if pol.mode == .Restricted && (name.is_empty() || !pol.restricted_allows(name, dst.port)) {
+        let why = if name.is_empty() { "no_sni" } else { "not_allowed" }
+        deny(mut c, why)
+        return close(mut c, why)
+    }
+    if name.len() > 0 && pol.intercepts(name, dst.port) {
+        c.intercept = true
+        c.next = .Intercept
+        return route(mut p, mut c, .None, now)
+    }
+    c.next = .Pass
+    // Restricted access connects to the proxy's own answer for the name, never the guest's address.
+    route(mut p, mut c, if pol.mode == .Restricted { .None } else { .Some(dst.ip) }, now)
+}
+
+/// A transparent TCP connection: under Standard access, to its address; under Restricted access,
+/// only to an address the resolver gave for an allowed name on this port.
+priv fn decide_ttcp(mut p: Proxy, mut c: Conn, now: u64) needs { std.sys.Net, ossl.Sys } {
+    let Some(dst) = c.dst else { return close(mut c, "no_destination") }
+    c.port = dst.port
+    c.next = .Pass
+    if mode(p) == .Restricted {
+        let ip = match egress.normalize(dst.ip) { .Ok(n) => n, .Err(_) => dst.ip }
+        let Some(host) = p.recent.lookup(ip) else {
+            deny(mut c, "not_allowed")
+            return close(mut c, "not_allowed")
+        }
+        let ok = match p.control.policy { .Some(pol) => pol.restricted_allows(host, dst.port), .None => false }
+        if !ok {
+            deny(mut c, "not_allowed")
+            return close(mut c, "not_allowed")
+        }
+        c.host = host
+    }
+    route(mut p, mut c, .Some(dst.ip), now)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Intercepted requests: the checks before a secret goes in.
+
+priv fn check_request(p: Proxy, c: Conn, mut req: egress.Request, now: u64) -> Result<Vec<str>, (u64, str)> {
+    if !req.origin_form() { return .Err((400, "target_not_origin_form")) }
+    let Ok(h) = try req.host() else { return .Err((400, "bad_host")) }
+    // SNI, the CONNECT target and Host must name the same host.
+    if h.host != c.host { return .Err((403, "sni_host_mismatch")) }
+    if (h.port ?? c.port) != c.port { return .Err((403, "host_port_mismatch")) }
+    let Some(pol) = p.control.policy else { return .Err((503, "not_initialized")) }
+    let path = req.path()
+    if !pol.request_allowed(c.host, c.port, req.method, path) { return .Err((403, "method_or_path_not_allowed")) }
+    let admitted: Vec<str> = match c.tags { .Some(t) => t.secrets.clone(), .None => [] }
+    if !admitted.is_empty() && !p.control.lease_ok(now) { return .Err((503, "lease_expired")) }
+    req.remove("proxy-connection")
+    req.remove("proxy-authorization")
+    let used: Vec<str> = []
+    for s in pol.secrets {
+        if !admitted.contains(s.id) || !s.hosts.contains(c.host) || !s.ports.contains(c.port) { continue }
+        let carries = false
+        for f in req.fields {
+            if s.headers.contains(egress.ascii_lower(f.name)) && f.value.contains(s.placeholder) { carries = true }
+        }
+        if !carries { continue }
+        if !s.allows(req.method, path) { return .Err((403, "secret_scope")) }
+        for f in mut req.fields {
+            if s.headers.contains(egress.ascii_lower(f.name)) { f.value = f.value.replace(s.placeholder, s.value) }
+        }
+        used.push(s.id.clone())
+    }
+    .Ok(used)
+}
+
+/// One step of an HTTP connection: the next request head, the bodies, the response head.
+priv fn http_step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { ossl.Sys } {
+    let moved = false
+    if c.req == .Done && c.resp == .Done {
+        if c.single || c.close_after {
+            if c.client.pending() == 0 {
+                c.client.want_shut = true
+                c.stage = .Drain
+            }
+            return moved
+        }
+        c.req = .Head
+    }
+    if c.req == .Head && c.resp == .Done {
+        let Some(end) = egress.head_end_from(c.client.plain.view_of(), c.scan) else {
+            if c.client.plain.len() > egress.MAX_HEAD { reply_and_close(mut c, 400, "head_too_large") }
+            else if c.client.eof || c.client.failed { close(mut c, "client_closed") }
+            c.scan = c.client.plain.len()
+            return moved
+        }
+        c.scan = 0
+        let head = std.bytes.Bytes.new()
+        head.push_bytes(c.client.plain.view_of()[0..end])
+        let parsed = try egress.parse_request(head.view_of())
+        let req = match move parsed {
+            .Ok(r) => r,
+            .Err(b) => {
+                reply_and_close(mut c, 400, b.text())
+                return true
+            },
+        }
+        drop_front(mut c.client.plain, end)
+        let checked = check_request(p, c, mut req, now)
+        let used = match checked {
+            .Ok(u) => u,
+            .Err((status, why)) => {
+                reply_and_close(mut c, status, why)
+                return true
+            },
+        }
+        let Ok(framing) = try req.framing() else {
+            reply_and_close(mut c, 400, "bad_framing")
+            return true
+        }
+        let upgrade = req.wants_upgrade()
+        if upgrade && !req.is_websocket() {
+            reply_and_close(mut c, 400, "only_websocket_upgrades")
+            return true
+        }
+        if !used.is_empty() && c.reason.is_empty() { c.decision = "allow_brokered" }
+        write_plain(mut c.up, req.encode().view_of())
+        c.close_after = !req.keep_alive()
+        begin_request(mut c, framing, req.method, upgrade, true)
+        c.served += 1
+        moved = true
+    }
+    let pol = policy_view(p)
+    let steps = try {
+        let a = relay_req_body(mut c)?
+        let b = relay_resp_head(mut c, pol)?
+        let d = relay_resp_body(mut c)?
+        a || b || d
+    }
+    match steps {
+        .Ok(m) => if m { moved = true },
+        .Err(b) => {
+            close(mut c, b.text())
+            return true
+        },
+    }
+    if c.stage == .Http && c.up.eof && c.resp != .Done && c.up.plain.len() == 0 { close(mut c, "upstream_closed") }
+    if c.stage == .Http && (c.client.eof || c.client.failed) && c.req != .Done && c.client.plain.len() == 0 {
+        if c.req == .Head && c.resp == .Done { close(mut c, "done") } else { close(mut c, "client_closed") }
+    }
+    moved
+}
+
+/// Moves bytes both ways and half-closes each side once its peer has finished.
+priv fn relay_step(mut c: Conn) -> bool needs { ossl.Sys } {
+    let a = shift(mut c.client, mut c.up, BUF_MAX)
+    let b = shift(mut c.up, mut c.client, BUF_MAX)
+    let moved = a > 0 || b > 0
+    if c.client.eof && c.client.plain.len() == 0 && !c.up.want_shut { c.up.want_shut = true }
+    if c.up.eof && c.up.plain.len() == 0 && !c.client.want_shut { c.client.want_shut = true }
+    if c.client.failed || c.up.failed { close(mut c, "reset") }
+    if c.client.shut && c.up.shut && c.client.eof && c.up.eof { close(mut c, "done") }
+    moved
+}
+
+/// Whether the leaf for `host` is ready, minting it on first use.
+priv fn leaf_for(mut p: Proxy, host: str) -> Option<ossl.Ctx> needs { ossl.Sys } {
+    if p.leaves.lookup(host) is .Some(ctx) { return .Some(ctx) }
+    let Some(ca) = p.ca else { return .None }
+    let Ok(ctx) = try ca.server_for(host) else { return .None }
+    p.leaves.insert(host.clone(), ctx)
+    .Some(ctx)
+}
+
+/// What happens once the upstream answers the dial.
+priv fn on_connected(mut p: Proxy, mut c: Conn, now: u64) needs { ossl.Sys } {
+    c.deadline = now + p.cfg.idle_timeout_ms
+    match c.next {
+        .ConnectIntercept | .ConnectPass => {
+            write_plain(mut c.client, std.bytes.of_str("HTTP/1.1 200 Connection Established\r\n\r\n"))
+            c.stage = .Hello
+            c.deadline = now + HELLO_MS
+        },
+        .Intercept => start_up_tls(mut p, mut c, now),
+        .Pass => {
+            c.stage = .Relay
+        },
+        .PlainHttp => {
+            let head = std.mem.replace(mut c.first, std.bytes.Bytes.new())
+            write_plain(mut c.up, head.view_of())
+            c.stage = .Http
+            let method = c.first_method.clone()
+            begin_request(mut c, c.first_framing, method, c.first_upgrade, false)
+            c.served = 1
+        },
+        .None => close(mut c, "no_plan"),
+    }
+}
+
+priv fn start_up_tls(mut p: Proxy, mut c: Conn, now: u64) needs { ossl.Sys } {
+    let Ok(t) = try ossl.Conn.client(p.client_ctx, c.host) else { return close(mut c, "upstream_tls") }
+    c.up.tls = .Some(t)
+    c.stage = .UpTls
+    c.deadline = now + HELLO_MS
+    let _ = t.handshake()
+    tls_take(mut c.up)
+}
+
+/// Runs the stage logic until nothing more happens. Returns whether anything did.
+priv fn step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+    match c.stage {
+        .Proxy => {
+            match egress.read_proxy(c.client.plain.view_of()) {
+                .More => {
+                    if c.client.eof || c.client.failed { close(mut c, "no_proxy_header") }
+                    false
+                },
+                .Bad => {
+                    close(mut c, "bad_proxy_header")
+                    true
+                },
+                .Got(h) => {
+                    drop_front(mut c.client.plain, h.len)
+                    c.dst = .Some(h.destination)
+                    c.ip = .Some(h.destination.ip)
+                    c.port = h.destination.port
+                    match c.ingress {
+                        .THttp => c.stage = .Head,
+                        .THttps => c.stage = .Hello,
+                        _ => decide_ttcp(mut p, mut c, now),
+                    }
+                    true
+                },
+            }
+        },
+        .Head => {
+            let Some(end) = egress.head_end_from(c.client.plain.view_of(), c.scan) else {
+                if c.client.plain.len() > egress.MAX_HEAD { reply_and_close(mut c, 400, "head_too_large") }
+                else if c.client.eof || c.client.failed { close(mut c, "client_closed") }
+                c.scan = c.client.plain.len()
+                return false
+            }
+            c.scan = 0
+            let head = std.bytes.Bytes.new()
+            head.push_bytes(c.client.plain.view_of()[0..end])
+            let parsed = try egress.parse_request(head.view_of())
+            drop_front(mut c.client.plain, end)
+            let req = match move parsed {
+                .Ok(r) => r,
+                .Err(b) => {
+                    reply_and_close(mut c, 400, b.text())
+                    return true
+                },
+            }
+            if p.control.policy.is_none() {
+                reply_and_close(mut c, 503, "not_initialized")
+                return true
+            }
+            if c.ingress == .Explicit {
+                decide_explicit(mut p, mut c, move req, now)
+            } else if req.method == "CONNECT" {
+                reply_and_close(mut c, 405, "connect_not_here")
+            } else {
+                decide_thttp(mut p, mut c, move req, now)
+            }
+            true
+        },
+        .Hello => {
+            // Read the hello again only once the bytes its records need are here.
+            let have = c.client.plain.len()
+            let waiting = have < c.hello_at
+            if !waiting {
+                let need = egress.hello_need(c.client.plain.view_of())
+                c.hello_at = need
+            }
+            let hello = if have < c.hello_at { egress.Hello.More } else { egress.read_hello(c.client.plain.view_of()) }
+            match hello {
+                .More => {
+                    // The server spoke before the client did (SMTP, SSH, MySQL): this is not TLS.
+                    if c.next == .ConnectPass && have == 0 && c.up.plain.len() > 0 {
+                        c.stage = .Relay
+                        return true
+                    }
+                    if c.client.plain.len() > egress.MAX_HELLO + 5 { close(mut c, "hello_too_large") }
+                    else if c.client.eof || c.client.failed { close(mut c, "client_closed") }
+                    false
+                },
+                .Bad => {
+                    deny(mut c, "bad_client_hello")
+                    close(mut c, "bad_client_hello")
+                    true
+                },
+                .NotTls => {
+                    if c.next == .ConnectPass {
+                        c.stage = .Relay
+                    } else {
+                        deny(mut c, "not_tls")
+                        close(mut c, "not_tls")
+                    }
+                    true
+                },
+                .Tls(sni) => {
+                    match c.next {
+                        .ConnectPass => {
+                            // A tunnel's TLS names the host it was opened for, or nothing.
+                            if sni is .Some(s) {
+                                if s != c.host {
+                                    deny(mut c, "sni_mismatch")
+                                    close(mut c, "sni_mismatch")
+                                    return true
+                                }
+                            }
+                            c.stage = .Relay
+                        },
+                        .ConnectIntercept => {
+                            if sni != .Some(c.host.clone()) {
+                                deny(mut c, "sni_mismatch")
+                                close(mut c, "sni_mismatch")
+                                return true
+                            }
+                            start_up_tls(mut p, mut c, now)
+                        },
+                        _ => decide_thttps(mut p, mut c, sni, now),
+                    }
+                    true
+                },
+            }
+        },
+        .Resolve => {
+            resolve_step(mut p, mut c, now)
+            c.stage != .Resolve
+        },
+        .Connect => {
+            if !c.up.writable && !c.up.eof && !c.up.failed { return false }
+            c.up.writable = false
+            if c.up.dialing {
+                c.up.dialing = false
+                if !net_dial_finish(c.up.fd) || c.up.failed || c.up.eof {
+                    // Try the next allowed address.
+                    let old = std.mem.replace(mut c.up, Side {})
+                    if old.watching != 0 { let _ = try std.sys.Poll.deregister(mut p.poller, old.fd) }
+                    net_close(old.fd)
+                    if !dial_next(mut p, mut c, now) { fail_route(mut c) }
+                    return true
+                }
+            }
+            on_connected(mut p, mut c, now)
+            true
+        },
+        .UpTls => {
+            let Some(t) = c.up.tls else { return false }
+            match t.handshake() {
+                .Done => {
+                    tls_take(mut c.up)
+                    if !t.http1() {
+                        close(mut c, "upstream_not_http1")
+                        return true
+                    }
+                    let Some(ctx) = leaf_for(mut p, c.host) else {
+                        close(mut c, "no_leaf")
+                        return true
+                    }
+                    let Ok(server) = try ossl.Conn.server(ctx) else {
+                        close(mut c, "no_leaf")
+                        return true
+                    }
+                    // The ClientHello and anything after it go to the proxy's TLS server.
+                    let _ = server.feed(c.client.plain.view_of())
+                    c.client.plain.clear()
+                    c.client.tls = .Some(server)
+                    c.stage = .DownTls
+                    true
+                },
+                .More => {
+                    tls_take(mut c.up)
+                    if c.up.eof || c.up.failed { close(mut c, "upstream_tls") }
+                    false
+                },
+                .Failed => {
+                    deny(mut c, "upstream_certificate")
+                    log("upstream TLS to ${c.host} failed: verify result ${t.verify_result()}")
+                    close(mut c, "upstream_certificate")
+                    true
+                },
+            }
+        },
+        .DownTls => {
+            let Some(t) = c.client.tls else { return false }
+            match t.handshake() {
+                .Done => {
+                    tls_take(mut c.client)
+                    // OpenSSL read the same hello: its server name must be the host too.
+                    if t.sni() != c.host {
+                        deny(mut c, "sni_mismatch")
+                        close(mut c, "sni_mismatch")
+                        return true
+                    }
+                    c.stage = .Http
+                    c.req = .Head
+                    c.resp = .Done
+                    c.deadline = now + p.cfg.idle_timeout_ms
+                    tls_read(mut c.client)
+                    tls_read(mut c.up)
+                    true
+                },
+                .More => {
+                    tls_take(mut c.client)
+                    if c.client.eof || c.client.failed { close(mut c, "client_tls") }
+                    false
+                },
+                .Failed => {
+                    tls_take(mut c.client)
+                    close(mut c, "client_tls")
+                    true
+                },
+            }
+        },
+        .Http => http_step(mut p, mut c, now),
+        .Relay => relay_step(mut c),
+        .Drain => {
+            if c.client.pending() == 0 && (c.client.shut || c.client.failed) { close(mut c, c.reason.clone()) }
+            false
+        },
+        .Admin => admin_step(mut p, mut c, now),
+        .DnsTcp => dns_tcp_step(mut p, mut c, now),
+        .Free => false,
+    }
+}
+
+/// Drives a connection until it stops moving.
+priv fn drive(mut p: Proxy, mut c: Conn, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+    for _ in 0u64..64 {
+        if c.done { break }
+        let moved = false
+        let client_ready = c.stage == .Http || c.stage == .Relay || c.stage == .Drain || c.stage == .Admin || c.stage == .DnsTcp
+        let up_ready = c.stage == .Http || c.stage == .Relay
+        if wants_read(c.client, c.up) && c.stage != .Resolve && c.stage != .Connect && c.stage != .UpTls {
+            if pump_in(mut c.client, client_ready) { moved = true }
+        }
+        if c.up.fd >= 0 && wants_read(c.up, c.client) {
+            if pump_in(mut c.up, up_ready) { moved = true }
+        }
+        if step(mut p, mut c, now) { moved = true }
+        if c.done { break }
+        if flush(mut c.client) { moved = true }
+        if flush(mut c.up) { moved = true }
+        if moved && (c.stage == .Http || c.stage == .Relay) { c.deadline = now + p.cfg.idle_timeout_ms }
+        if !moved { break }
+    }
+    if c.client.failed && !c.done && c.stage != .Relay { close(mut c, "client_reset") }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sweeps: after any change to the policy or the lease, every live connection is judged again,
+// and those no longer allowed are closed before the change is answered.
+
+pub fn sweep(mut p: Proxy, now: u64) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+    let closed: u64 = 0
+    for i in 0u64..p.conns.len() {
+        if p.conns[i].stage == .Free || p.conns[i].stage == .Admin || p.conns[i].stage == .DnsTcp { continue }
+        let keep = match p.control.policy {
+            .None => false,
+            .Some(pol) => match p.conns[i].tags {
+                .Some(t) => egress.still_allowed(pol, p.addresses, p.control.gate, now, t),
+                .None => true,
+            },
+        }
+        if keep { continue }
+        let c = take(mut p, i)
+        let why = if c.tags is .Some(t) {
+            if t.class != .Open && !p.control.lease_ok(now) { "lease_expired" } else { "revoked" }
+        } else { "revoked" }
+        c.decision = "closed"
+        c.reason = why.clone()
+        finish(mut p, mut c, i, now)
+        closed += 1
+    }
+    closed
+}
+
+// ---------------------------------------------------------------------------------------------
+// DNS for the workspace.
+
+priv fn dns_limit(q: egress.Query, udp: bool) -> u64 {
+    if !udp { return egress.MAX_DNS }
+    if q.edns > 0 { std.num.min(q.edns, egress.EDNS_SIZE) } else { 512 }
+}
+
+/// Answers a query now, or returns it to wait for the resolver.
+priv fn answer(mut p: Proxy, q: egress.Query, limit: u64, now: u64) -> Option<std.bytes.Bytes> needs { std.sys.Net } {
+    let refused = egress.build_reply(q, egress.RCODE_REFUSED, [], 0, limit)
+    let Some(pol) = p.control.policy else { return .Some(refused) }
+    if q.qclass != egress.DNS_IN || q.host.is_empty() || pol.denies(q.host) { return .Some(refused) }
+    let address = q.qtype == egress.DNS_A || q.qtype == egress.DNS_AAAA
+    let restricted = pol.mode == .Restricted
+    if restricted {
+        if !p.control.lease_ok(now) || !address || !pol.restricted_name(q.host) { return .Some(refused) }
+    } else if !address {
+        // HTTPS and SVCB records carry address hints that would get past the filter; other types
+        // are not forwarded yet. Clients fall back to A and AAAA.
+        return .Some(egress.build_reply(q, egress.RCODE_OK, [], 0, limit))
+    }
+    match p.resolver.lookup(q.host, q.qtype, now) {
+        .Waiting => .None,
+        .Done { rcode, ips, ttl } => {
+            let allowed: Vec<egress.Ip> = []
+            for ip in ips {
+                if p.addresses.verdict(ip).allowed() {
+                    allowed.push(ip)
+                    if restricted && p.recent.len() < RECENT_MAX {
+                        let n = match egress.normalize(ip) { .Ok(x) => x, .Err(_) => ip }
+                        p.recent.insert(n, q.host.clone())
+                    }
+                }
+            }
+            let code = if rcode == egress.RCODE_OK || rcode == egress.RCODE_NXDOMAIN { rcode } else { egress.RCODE_SERVFAIL }
+            .Some(egress.build_reply(q, code, allowed, ttl, limit))
+        },
+    }
+}
+
+priv fn send_udp(p: Proxy, peer: std.sys.SocketAddr, bytes: [u8]) needs { std.sys.Net } {
+    let fd = std.os.from_raw(p.dns_udp)
+    let _ = try std.sys.Net.send_to(fd, peer, bytes)
+    let _ = std.os.into_raw(move fd)
+}
+
+priv fn dns_udp_readable(mut p: Proxy, now: u64) needs { std.sys.Net } {
+    for _ in 0u64..64 {
+        let buf = std.bytes.Bytes.with_capacity(1500)
+        let fd = std.os.from_raw(p.dns_udp)
+        let got = try std.sys.Net.recv_from(fd, mut buf, 1500)
+        let _ = std.os.into_raw(move fd)
+        let Ok(info) = got else { return }
+        match try egress.parse_query(buf.view_of()) {
+            .Err(_) => if egress.peek_id(buf.view_of()) is .Some(id) { send_udp(p, info.addr, egress.formerr(id).view_of()) },
+            .Ok(q) => {
+                let limit = dns_limit(q, true)
+                match answer(mut p, q, limit, now) {
+                    .Some(r) => send_udp(p, info.addr, r.view_of()),
+                    .None => if p.waits.len() < DNS_WAIT_MAX {
+                        p.waits.push(DnsWait { query: q, peer: .Some(info.addr), slot: 0, limit, since: now })
+                    },
+                }
+            },
+        }
+    }
+}
+
+/// One step of a DNS-over-TCP connection: two-byte lengths, then queries.
+priv fn dns_tcp_step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.sys.Net, ossl.Sys } {
+    if c.req == .Body { return false }
+    let n = c.client.plain.len()
+    if n < 2 {
+        if c.client.eof || c.client.failed { close(mut c, "done") }
+        return false
+    }
+    let len = (c.client.plain.view_of()[0].to_u64() << 8) | c.client.plain.view_of()[1].to_u64()
+    if n < 2 + len {
+        if c.client.eof || c.client.failed { close(mut c, "done") }
+        return false
+    }
+    let msg = std.bytes.Bytes.new()
+    msg.push_bytes(c.client.plain.view_of()[2..2 + len])
+    drop_front(mut c.client.plain, 2 + len)
+    c.deadline = now + 10_000
+    match try egress.parse_query(msg.view_of()) {
+        .Err(_) => {
+            let Some(id) = egress.peek_id(msg.view_of()) else {
+                close(mut c, "bad_query")
+                return true
+            }
+            tcp_reply(mut c, egress.formerr(id).view_of())
+        },
+        .Ok(q) => match answer(mut p, q, egress.MAX_DNS, now) {
+            .Some(r) => tcp_reply(mut c, r.view_of()),
+            .None => {
+                // The slot waits for the resolver; it reads nothing more until then.
+                c.req = .Body
+                c.method = ""
+                c.first.clear()
+                c.first.push_bytes(msg.view_of())
+            },
+        },
+    }
+    true
+}
+
+priv fn tcp_reply(mut c: Conn, reply: [u8]) needs { ossl.Sys } {
+    let framed = std.bytes.Bytes.new()
+    framed.push_u16_be(reply.len().to_u16())
+    framed.push_bytes(reply)
+    write_plain(mut c.client, framed.view_of())
+}
+
+/// Answers the DNS questions that were waiting, now that the resolver has more.
+priv fn wake_dns(mut p: Proxy, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+    let waiting = std.mem.replace(mut p.waits, [])
+    for w in waiting {
+        match answer(mut p, w.query, w.limit, now) {
+            .Some(r) => {
+                if w.peer is .Some(peer) { send_udp(p, peer, r.view_of()) }
+            },
+            .None => {
+                if now < w.since + RESOLVE_MS { p.waits.push(DnsWait { query: w.query.clone(), peer: w.peer, slot: w.slot, limit: w.limit, since: w.since }) }
+            },
+        }
+    }
+    // TCP connections waiting for an answer.
+    for i in 0u64..p.conns.len() {
+        if p.conns[i].stage != .DnsTcp || p.conns[i].req != .Body { continue }
+        let c = take(mut p, i)
+        match try egress.parse_query(c.first.view_of()) {
+            .Ok(q) => match answer(mut p, q, egress.MAX_DNS, now) {
+                .Some(r) => {
+                    tcp_reply(mut c, r.view_of())
+                    c.req = .Head
+                },
+                .None => {},
+            },
+            .Err(_) => close(mut c, "bad_query"),
+        }
+        settle(mut p, move c, i, now)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The admin socket: the node loads and revokes the policy and renews the lease.
+
+priv fn json_reply(mut c: Conn, status: u64, body: str) needs { ossl.Sys } {
+    let phrase = if status == 200 { "OK" } else if status == 400 { "Bad Request" } else if status == 404 { "Not Found" } else if status == 409 { "Conflict" } else if status == 413 { "Payload Too Large" } else { "Error" }
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 $status $phrase\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")
+    write_plain(mut c.client, out.view_of())
+    c.client.want_shut = true
+    c.stage = .Drain
+}
+
+priv fn quote(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str_with(mut out, s, std.json.PutStrOptions {})
+    out.to_str() ?? "\"\""
+}
+
+priv fn error_json(mut c: Conn, status: u64, code: str, message: str) needs { ossl.Sys } {
+    json_reply(mut c, status, "{\"error\":${quote(code)},\"message\":${quote(message)}}")
+}
+
+priv fn load_policy(mut p: Proxy, mut c: Conn, body: str, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+    let parsed = try egress.Policy.from_json(body)
+    let pol = match move parsed {
+        .Ok(x) => x,
+        .Err(e) => return error_json(mut c, 400, "invalid_policy", e.message),
+    }
+    // A new CA replaces the old one and every leaf it signed.
+    let new_ca: Option<ossl.Ca> = .None
+    let pem_key = "${pol.ca_cert}\n${pol.ca_key}"
+    if !pol.ca_cert.is_empty() && pem_key != p.ca_pem {
+        let loaded = try ossl.Ca.load(std.bytes.of_str(pol.ca_cert), std.bytes.of_str(pol.ca_key))
+        let Ok(ca) = loaded else { return error_json(mut c, 400, "invalid_policy", "ca: the certificate and key do not load as a CA") }
+        if ca.in_roots(p.roots_pem.view_of()) {
+            ca.free()
+            return error_json(mut c, 400, "invalid_policy", "ca: the workspace CA is among the upstream roots and must never be trusted upstream")
+        }
+        new_ca = .Some(ca)
+    }
+    let revision = pol.revision
+    let mode_text = match pol.mode { .Standard => "standard", .Restricted => "restricted" }
+    let has_ca = !pol.ca_cert.is_empty()
+    match try p.control.load(move pol, now) {
+        .Err(why) => {
+            if new_ca is .Some(ca) { ca.free() }
+            return error_json(mut c, 409, why.text(), "revision $revision is behind ${p.control.gate.revision}")
+        },
+        .Ok(_) => {},
+    }
+    if new_ca is .Some(ca) {
+        if p.ca is .Some(old) { old.free() }
+        p.leaves.for_each { _h, ctx => ctx.free() }
+        p.leaves = Map.new()
+        p.ca = .Some(ca)
+        p.ca_pem = pem_key
+    } else if !has_ca {
+        if p.ca is .Some(old) { old.free() }
+        p.leaves.for_each { _h, ctx => ctx.free() }
+        p.leaves = Map.new()
+        p.ca = .None
+        p.ca_pem = ""
+    }
+    p.recent = Map.new()
+    let closed = sweep(mut p, now)
+    p.lease_was_ok = p.control.lease_ok(now)
+    log("policy loaded mode=$mode_text revision=$revision closed=$closed")
+    json_reply(mut c, 200, "{\"ok\":true,\"revision\":$revision,\"closed\":$closed}")
+}
+
+priv fn admin_route(mut p: Proxy, mut c: Conn, req: egress.Request, body: str, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+    let path = req.path()
+    if path == "/v1/policy" && req.method == "PUT" { return load_policy(mut p, mut c, body, now) }
+    if path == "/v1/revoke" && req.method == "POST" {
+        let Ok(r) = try std.json.decode<egress.RevokeDoc>(body) else { return error_json(mut c, 400, "invalid_revoke", "the body is not a revocation") }
+        let rev = r.revision
+        p.control.revoke(r, now) catch {
+            egress.Refused.NoPolicy => return error_json(mut c, 409, "no_policy", "no policy is loaded"),
+            egress.Refused.Behind => return error_json(mut c, 409, "revision_behind", "revision $rev is behind ${p.control.gate.revision}"),
+            egress.Invalid { message } => return error_json(mut c, 400, "invalid_revoke", message),
+        }
+        let closed = sweep(mut p, now)
+        log("revoked revision=$rev closed=$closed")
+        return json_reply(mut c, 200, "{\"ok\":true,\"revision\":$rev,\"closed\":$closed}")
+    }
+    if path == "/v1/heartbeat" && req.method == "POST" {
+        let Ok(h) = try std.json.decode<egress.HeartbeatDoc>(body) else { return error_json(mut c, 400, "invalid_heartbeat", "a heartbeat names its revision") }
+        match try p.control.heartbeat(h.revision, now) {
+            .Ok(_) => {},
+            .Err(why) => return error_json(mut c, 409, why.text(), "revision ${h.revision} refused"),
+        }
+        let closed = sweep(mut p, now)
+        let ok = p.control.lease_ok(now)
+        p.lease_was_ok = ok
+        return json_reply(mut c, 200, "{\"ok\":true,\"lease_ok\":$ok,\"revision\":${p.control.gate.revision},\"closed\":$closed}")
+    }
+    if path == "/v1/health" && req.method == "GET" {
+        let loaded = p.control.policy.is_some()
+        let m = match p.control.policy { .Some(pol) => match pol.mode { .Standard => "standard", .Restricted => "restricted" }, .None => "none" }
+        let left = if p.control.lease_ok(now) { p.control.gate.until - now } else { 0 }
+        let conns = if p.live > 0 { p.live - 1 } else { 0 }
+        return json_reply(mut c, 200, "{\"loaded\":$loaded,\"mode\":\"$m\",\"revision\":${p.control.gate.revision},\"lease_ok\":${p.control.lease_ok(now)},\"lease_left_ms\":$left,\"connections\":$conns}")
+    }
+    error_json(mut c, 404, "not_found", "no such route")
+}
+
+priv fn admin_step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+    let Some(end) = egress.head_end_from(c.client.plain.view_of(), c.scan) else {
+        c.scan = c.client.plain.len()
+        if c.client.plain.len() > egress.MAX_HEAD { error_json(mut c, 413, "too_large", "head too large") }
+        else if c.client.eof || c.client.failed { close(mut c, "done") }
+        return false
+    }
+    let head = std.bytes.Bytes.new()
+    head.push_bytes(c.client.plain.view_of()[0..end])
+    let Ok(req) = try egress.parse_request(head.view_of()) else {
+        error_json(mut c, 400, "bad_request", "malformed request")
+        return true
+    }
+    let length = match try req.framing() {
+        .Ok(.Empty) => 0,
+        .Ok(.Length(n)) => n,
+        _ => {
+            error_json(mut c, 400, "bad_request", "send a Content-Length body")
+            return true
+        },
+    }
+    if length > ADMIN_BODY_MAX {
+        error_json(mut c, 413, "too_large", "body too large")
+        return true
+    }
+    if c.client.plain.len() < end + length {
+        if c.client.eof || c.client.failed { close(mut c, "done") }
+        return false
+    }
+    let body = std.text.from_utf8_slice(c.client.plain.view_of()[end..end + length]) ?? ""
+    c.client.plain.clear()
+    admin_route(mut p, mut c, req, body, now)
+    true
+}
+
+// ---------------------------------------------------------------------------------------------
+// The loop.
+
+/// Puts a connection back in its slot, or frees the slot when it is done.
+priv fn settle(mut p: Proxy, move c: Conn, i: u64, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+    if !c.done && c.stage == .Drain && c.client.pending() == 0 && (c.client.shut || c.client.failed || c.client.fd < 0) { c.done = true }
+    if c.done {
+        finish(mut p, mut c, i, now)
+        return
+    }
+    watch(mut p, mut c, i)
+    if c.done {
+        finish(mut p, mut c, i, now)
+        return
+    }
+    p.conns[i] = move c
+}
+
+priv fn accept_on(mut p: Proxy, l: Listener, now: u64) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+    for _ in 0u64..64 {
+        let fd = if l.token == T_ADMIN { unix_accept(l.fd) } else { net_accept(l.fd) }
+        if fd < 0 { return }
+        if l.token == T_ADMIN {
+            // Only this proxy's own user may drive it.
+            let me = std.os.current_euid() ?? 4294967295
+            if unix_peer_uid(fd) != .Some(me) || !net_nonblocking(fd) {
+                net_close(fd)
+                continue
+            }
+        }
+        let Some(i) = alloc(mut p, l.token == T_ADMIN) else {
+            // Full: refuse at once rather than queue.
+            net_close(fd)
+            continue
+        }
+        let c = Conn { client: Side { fd }, opened: now }
+        if l.token == T_EXPLICIT {
+            c.ingress = .Explicit
+            c.stage = .Head
+            c.deadline = now + p.cfg.head_timeout_ms
+        } else if l.token == T_THTTP || l.token == T_THTTPS || l.token == T_TTCP {
+            c.ingress = if l.token == T_THTTP { .THttp } else if l.token == T_THTTPS { .THttps } else { .TTcp }
+            c.stage = .Proxy
+            c.deadline = now + HELLO_MS
+        } else if l.token == T_ADMIN {
+            c.ingress = .Admin
+            c.stage = .Admin
+            c.deadline = now + 30_000
+        } else {
+            c.ingress = .Dns
+            c.stage = .DnsTcp
+            c.req = .Head
+            c.deadline = now + 10_000
+        }
+        drive(mut p, mut c, now)
+        settle(mut p, move c, i, now)
+    }
+}
+
+priv fn on_conn_event(mut p: Proxy, ev: std.sys.PollEvent, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+    let raw = ev.token.raw - T_CONN
+    let i = raw / 2
+    if i >= p.conns.len() || p.conns[i].stage == .Free { return }
+    let c = take(mut p, i)
+    if (raw % 2) == 1 && (ev.writable || ev.error || ev.hangup) { c.up.writable = true }
+    drive(mut p, mut c, now)
+    settle(mut p, move c, i, now)
+}
+
+/// Times out connections past their deadline, and sweeps when the lease runs out.
+/// Reads the host's addresses again: one it got since must be refused, also to a connection that
+/// is already open. What was refused stays so when they cannot be read.
+priv fn refresh_host(mut p: Proxy, now: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+    if now < p.host_read_at + HOST_NETWORKS_MS { return }
+    p.host_read_at = now
+    let Some(own) = host_networks() else { return }
+    let host = with_all(p.configured_host, own)
+    if host == p.addresses.host { return }
+    p.addresses.host = host
+    let closed = sweep(mut p, now)
+    log("the host's addresses changed closed=$closed")
+}
+
+priv fn tick(mut p: Proxy, now: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+    refresh_host(mut p, now)
+    p.resolver.tick(now)
+    for i in 0u64..p.conns.len() {
+        if p.conns[i].stage == .Free { continue }
+        if p.conns[i].deadline > 0 && now >= p.conns[i].deadline {
+            let c = take(mut p, i)
+            if c.decision == "pending" { c.decision = "timeout" }
+            close(mut c, "timeout")
+            settle(mut p, move c, i, now)
+        } else if p.conns[i].stage == .Resolve {
+            let c = take(mut p, i)
+            drive(mut p, mut c, now)
+            settle(mut p, move c, i, now)
+        }
+    }
+    let ok = p.control.lease_ok(now)
+    if p.lease_was_ok && !ok {
+        let closed = sweep(mut p, now)
+        log("lease ran out closed=$closed")
+    }
+    p.lease_was_ok = ok
+}
+
+/// Gives connections waiting on the resolver another look.
+priv fn wake(mut p: Proxy, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+    if !p.resolver.changed { return }
+    p.resolver.changed = false
+    for i in 0u64..p.conns.len() {
+        if p.conns[i].stage != .Resolve { continue }
+        let c = take(mut p, i)
+        drive(mut p, mut c, now)
+        settle(mut p, move c, i, now)
+    }
+    wake_dns(mut p, now)
+}
+
+pub fn run(mut p: Proxy, signals: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, ossl.Sys } {
+    let events: Vec<std.sys.PollEvent> = []
+    let last_tick = now_ms()
+    loop {
+        if p.stop { break }
+        let got = try std.sys.Poll.wait(mut p.poller, mut events, .Some(TICK_MS * 1_000_000))
+        let now = now_ms()
+        if got.is_ok() {
+            for ev in events {
+                let t = ev.token.raw
+                if t == T_SIGNAL {
+                    if (try std.sys.Signals.try_recv(signals)) is .Ok(.Some(_)) { p.stop = true }
+                } else if t == T_RESOLVER {
+                    p.resolver.on_readable(now)
+                } else if t == T_DNS_UDP {
+                    dns_udp_readable(mut p, now)
+                } else if t >= T_CONN {
+                    on_conn_event(mut p, ev, now)
+                } else {
+                    for l in p.listeners.clone() {
+                        if l.token == t { accept_on(mut p, l, now) }
+                    }
+                }
+            }
+        }
+        wake(mut p, now)
+        if now >= last_tick + TICK_MS {
+            tick(mut p, now)
+            last_tick = now
+        }
+    }
+}
