@@ -1,0 +1,43 @@
+namespace linux
+
+priv fn size(path: str) -> u64 needs { std.sys.Fs } {
+    let st = try std.sys.Fs.stat(path)
+    match st { .Ok(s) => s.len, .Err(_) => 0 }
+}
+
+/// Waits up to `ms` for the keeper, a real process, to write the file at `path`.
+priv fn appears_within(path: str, ms: u64) needs { std.sys.Fs, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + ms * 1_000_000
+    while !(std.sys.Fs.exists(path) ?? false) && std.sys.Clock.now() < deadline {
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+@timeout(ms: 60_000)
+test "a program that never stops writing cannot fill the host's disk, and its last words are kept" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.sys.command("mktemp")
+        dir.args = ["-d", "/tmp/mend-linux-test.XXXXXX"]
+        let made = std.sys.Process.run_status(dir)?
+        let d = made.stdout.trim()
+        assert !d.is_empty()
+        let console = "$d/console"
+        let exit_file = "$d/exit"
+        std.sys.write_text(console, "an earlier run\n")?
+        let argv: Vec<str> = ["/bin/sh", "-c", "head -c 5000000 /dev/zero; echo the last line; echo to stderr >&2; exit 7"]
+        let env: Vec<str> = ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"]
+        let pid = Sys.spawn_monitor(blob(argv).view_of(), blob(env).view_of(), cpath(console).view_of(), cpath(exit_file).view_of())
+        assert pid > 0
+        appears_within(exit_file, 20_000)
+        let ended = std.sys.Fs.read_text(exit_file) ?? ""
+        let now = size(console)
+        let before = size("$console.1")
+        let bytes = std.sys.Fs.read(console) ?? []
+        let last = std.text.from_utf8_slice(bytes.view_of()[if now > 24 { now - 24 } else { 0 }..now]) ?? ""
+        std.sys.Fs.remove_tree(d)?
+        assert ended.trim() == "exit 7"
+        assert now <= 1_048_576 && before <= 1_048_576
+        assert now + before >= 1_048_576
+        assert last == "the last line\nto stderr\n"
+    }
+}

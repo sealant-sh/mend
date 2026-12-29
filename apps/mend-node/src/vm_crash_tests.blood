@@ -1,0 +1,118 @@
+namespace node
+
+// The monitor killed in the middle of writes, at random moments, round after round on one
+// workspace. Each round's writer syncs every file it finishes; after the kill the next boot must
+// mount the data disk, replaying its journal, with every synced file of every round whole. The
+// seed is printed, and MEND_VM_CRASH_SEED repeats a run. MEND_VM_CRASH_ROUNDS says how many.
+
+@overflow(wrap)
+priv fn next_random(mut state: u64) -> u64 {
+    let x = state
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    state = x
+    x
+}
+
+priv fn ws_file(state: str, id: str, name: str) -> str {
+    std.path.join(std.path.join(std.path.join(std.path.join(state, "vm"), "workspaces"), id), name)
+}
+
+/// The monitor of workspace `id`, as the node recorded it.
+priv fn monitor_pid(state: str, id: str) -> u64 needs { std.sys.Fs } fails { Broke } {
+    let path = ws_file(state, id, "monitor.json")
+    let text = std.sys.Fs.read_text(path) catch { _ => fail broke("no monitor recorded at $path") }
+    let m = std.json.decode<runtime.vm.Monitor>(text) catch { _ => fail broke("$path is not a monitor record") }
+    m.pid
+}
+
+/// One round: a writer that syncs each file it finishes, its monitor killed `after_ms` after the
+/// first file. Returns the files the writer said were synced, as `name lines`.
+priv fn crash_round(k: Kit, state: str, repo: str, id: str, round: u64, after_ms: u64) -> Vec<str> needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Broke } {
+    // Each file has a length of its own, so a file cut short, or holding another's blocks, shows.
+    // Between them, writes that are never synced keep the journal busy.
+    let script = "i=0; while true; do n=$$((1000 + i * 37)); seq 1 $$n > w$round-$$i; sync w$round-$$i; echo \"synced w$round-$$i $$n\"; head -c 262144 /dev/urandom > junk-$$((i % 4)); i=$$((i+1)); done"
+    let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.clone(), "--name", id.clone(), "--", "sh", "-c", script]
+    let child = std.sys.spawn_io(node_cmd(k, state, k.docker, args), std.sys.SpawnOptions.piped()) catch { e => fail io("start mend-node", e) }
+    child.close_stdin()
+    let out = std.bytes.Bytes.new()
+    let r = try wait_and_kill(mut child, mut out, state, id, after_ms)
+    let _ = try std.sys.Process.kill(child.pid().to_u64(), 9)
+    let rest = try child.close()
+    r?
+    if rest is .Ok(o) { out.push_str(o.stdout) }
+    let synced: Vec<str> = []
+    for line in (out.to_str() ?? "").lines() {
+        let w = line.split(" ")
+        if w.len() == 3 && w[0] == "synced" { synced.push("${w[1]} ${w[2]}") }
+    }
+    synced
+}
+
+priv fn wait_and_kill(mut child: std.sys.IoChild, mut out: std.bytes.Bytes, state: str, id: str, after_ms: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Broke } {
+    // The writer's first line says the machine is up and writing: the clock starts there.
+    while !(out.to_str() ?? "").contains("synced") {
+        let got = child.read_stdout_within(mut out, 120_000_000_000) catch { e => fail io("read mend-node's output", e) }
+        if got == 0 { fail broke("mend-node ended before the writer started: ${out.to_str() ?? ""}") }
+    }
+    let deadline = now_ms() + after_ms
+    while now_ms() < deadline {
+        let left = deadline - now_ms()
+        let _ = try child.read_stdout_within(mut out, std.num.max(left, 1) * 1_000_000)
+    }
+    let pid = monitor_pid(state, id)?
+    std.sys.Process.kill(pid, 9) catch { e => fail broke("kill monitor $pid: errno ${e.code}") }
+}
+
+priv fn crash_rounds(k: Kit, rounds: u64, seed: u64) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+    let state = std.r#test.TempDir.with_prefix("mend-node-state")?
+    defer std.r#test.TempDir.close(move state)?
+    let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
+    defer std.r#test.TempDir.close(move repo)?
+    make_repo(repo.path())?
+    let id = "crash-${random_hex(3)?}"
+    let state_dir = state.path()
+    defer cleanup(k, state_dir, id)
+    let rng = seed
+    let all: Vec<str> = []
+    let replays: u64 = 0
+    for round in 0..rounds {
+        let after_ms = 20 + next_random(mut rng) % 2_500
+        let synced = crash_round(k, state.path(), repo.path(), id, round, after_ms)?
+        std.sys.Stdio.eprintln("round $round: the monitor was killed ${after_ms} ms into the writes, after ${synced.len()} synced files")
+        for s in synced { all.push(s.clone()) }
+        // Every file synced in any round is there, whole. The kernel's log says whether this
+        // boot replayed the data disk's journal.
+        let check = "bad=0; while read f n; do seq 1 $$n | cmp -s - \"$$f\" || { echo \"$$f is not whole\"; bad=1; }; done; dmesg | grep -q 'EXT4-fs (vdc): recovery complete' && echo replayed; exit $$bad"
+        let list = std.text.join(all, "\n")
+        let verify: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "sh", "-c", "printf '%s\\n' '$list' | { $check; }"]
+        let v = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, verify))?
+        if v.status != (std.sys.Exit.Code { code: 0 }) { std.sys.Stdio.eprintln("check: stdout [${v.stdout}] stderr [${v.stderr}] list [$list]") }
+        let said = v.stdout.replace("replayed\n", "")
+        if said != v.stdout { replays += 1 }
+        same("files not whole after round $round (seed $seed)", said, "")?
+        want(v.status == (std.sys.Exit.Code { code: 0 }), "the check after round $round ran (seed $seed): ${std.text.show(v.status)} ${v.stderr}")?
+    }
+    std.sys.Stdio.eprintln("${all.len()} synced files checked; the data disk's journal was replayed at $replays of $rounds boots after a kill")
+    want(replays > 0, "no boot replayed the data disk's journal (seed $seed)")?
+}
+
+@tag("vm")
+@timeout(ms: 1_800_000)
+test "vm: a monitor killed at random moments of writes leaves every synced file whole, and the next boot replays the journal" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit("vm") else {
+            std.test.skip(SKIP_VM)
+            return
+        }
+        let rounds = std.num.parse_u64(std.sys.Env.var("MEND_VM_CRASH_ROUNDS") ?? "6") ?? 6
+        let given = std.sys.Env.var("MEND_VM_CRASH_SEED") ?? ""
+        let seed = if given.is_empty() { std.sys.Clock.now() | 1 } else { std.num.parse_u64(given) ?? 1 }
+        std.sys.Stdio.eprintln("vm crash rounds: $rounds, seed $seed (MEND_VM_CRASH_SEED=$seed repeats them)")
+        crash_rounds(k, rounds, seed) catch { Broke { why } => {
+            std.sys.Stdio.eprintln("FAILED with seed $seed: $why")
+            fail broke(why)
+        }, e => fail e }
+    }
+}

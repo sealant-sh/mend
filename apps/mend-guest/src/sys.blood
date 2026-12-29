@@ -34,7 +34,32 @@ pub extern service Sys {
     fn self_exe(mut buf: [u8]) -> i32 = "mg_self_exe"
     fn write_file(path: [u8], data: [u8], ids: [u32], mode: u32, append: i32) -> i32 = "mg_write_file"
     fn poll2(a: i32, b: i32, ms: i32) -> i32 = "mg_poll2"
+    fn mount(source: [u8], target: [u8], fstype: [u8], flags: u64, data: [u8]) -> i32 = "mg_mount"
+    fn make_dir_mode(path: [u8], mode: u32) -> i32 = "mg_make_dir_mode"
+    fn symlink(target: [u8], link: [u8]) -> i32 = "mg_symlink"
+    fn enter_root(path: [u8]) -> i32 = "mg_enter_root"
+    fn hostname(name: [u8]) -> i32 = "mg_hostname"
+    fn set_clock(ns: i64) -> i32 = "mg_set_clock"
+    fn loopback_up() -> i32 = "mg_loopback_up"
+    fn sync_fs(path: [u8]) -> i32 = "mg_sync_fs"
+    fn kill_all(sig: i32) -> i32 = "mg_kill_all"
+    fn power_off() -> i32 = "mg_power_off"
+    fn vsock_listen(port: u32) -> i32 = "mg_vsock_listen"
+    fn vsock_peer(fd: i32) -> i64 = "mg_vsock_peer"
+    fn vsock_connect(cid: u32, port: u32, ms: i32) -> i32 = "mg_vsock_connect"
+    fn open_input(path: [u8]) -> i32 = "mg_open_input"
 }
+
+pub const EBUSY: i64 = 16
+pub const ENOENT: i64 = 2
+
+/// mount(2)'s flags.
+pub const MS_RDONLY: u64 = 1
+pub const MS_NOSUID: u64 = 2
+pub const MS_NODEV: u64 = 4
+pub const MS_NOEXEC: u64 = 8
+pub const MS_REMOUNT: u64 = 32
+pub const MS_MOVE: u64 = 8192
 
 pub const EAGAIN: i64 = 11
 pub const EIO: i64 = 5

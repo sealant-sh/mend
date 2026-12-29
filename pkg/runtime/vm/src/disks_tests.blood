@@ -1,0 +1,85 @@
+namespace runtime.vm
+
+/// An image with what a conversion must keep: owners, modes, set-user-ID and sticky bits, hard
+/// and symbolic links, a device node, a UTF-8 name and a file capability. Debian's slim image has
+/// no setcap, so Perl sets the capability. `docker export` keeps `security.*` attributes and drops
+/// `user.*` ones, so a capability is the attribute this checks.
+priv const FIDELITY: str = """
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+RUN set -eu; \\
+    mkdir /t; \\
+    echo a > /t/file; \\
+    chown 1234:5678 /t/file; \\
+    chmod 4750 /t/file; \\
+    ln /t/file /t/hard; \\
+    ln -s file /t/sym; \\
+    mknod /t/null c 1 3; \\
+    mkdir /t/sticky; chmod 1777 /t/sticky; \\
+    printf 'x\\n' > "/t/$$(printf 'caf\\303\\251')"; \\
+    perl -e 'my ($$p, $$k) = ("/t/file", "security.capability"); my $$c = pack("V5", 0x02000001, 0x2000, 0, 0, 0); syscall(188, $$p, $$k, $$c, length $$c, 0) == 0 or die "$$k: $$!\\n"'
+"""
+
+priv fn sh(script: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", script.clone()]
+    std.sys.Process.run_status(c)?
+}
+
+priv fn tools_here() -> bool needs { std.sys.Process } {
+    let out = try sh("command -v docker && docker version --format '{{.Server.Version}}' && command -v debugfs && mke2fs -V 2>&1 | grep -q 'mke2fs 1[.]4[7-9][.][1-9]'")
+    out is .Ok(o) && o.status == (std.sys.Exit.Code { code: 0 })
+}
+
+/// Fails the test unless `ok`. Unlike an `assert`, it runs the cleanup, so no image is left.
+priv fn check(ok: bool, what: str) needs { std.sys.Stdio } fails { runtime.Error } {
+    if !ok {
+        std.sys.Stdio.eprintln("FAILED: $what")
+        fail runtime.Error.Failed { why: what.clone() }
+    }
+}
+
+/// What `debugfs` says of `path` in the ext4 image `img`.
+priv fn debugfs(img: str, what: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    sh("debugfs -R '$what' '$img' 2>/dev/null")?.stdout
+}
+
+@tag("vm")
+@timeout(ms: 600_000)
+test "an image keeps owners, modes, set-user-ID bits, links, devices and capabilities, without root" {
+    provide { std.sys.Host } {
+        if !tools_here() {
+            std.test.skip("needs docker, debugfs and mke2fs 1.47.1 or newer")
+            return
+        }
+        let dir = std.r#test.TempDir.with_prefix("vm-image")?
+        defer std.r#test.TempDir.close(move dir)?
+        let tag = "mend-vm-fidelity:${std.text.to_hex(std.sys.Random.bytes(4) ?? [])}"
+        std.sys.Fs.write(std.path.join(dir.path(), "Dockerfile"), std.bytes.of_str(FIDELITY))?
+        let built = sh("docker build -q -t '$tag' '${dir.path()}' 2>&1")?
+        defer { let _ = try sh("docker image rm -f '$tag' >/dev/null 2>&1") }
+        check(built.status == (std.sys.Exit.Code { code: 0 }), "built.status == (std.sys.Exit.Code { code: 0 })")?
+        let id = sh("docker image inspect --format '{{.Id}}' '$tag'")?.stdout.trim()
+        let key = image_key(id) ?? ""
+        let cfg = Config { owner: "n1", root: dir.path(), sockets: dir.path(), kernel: "", guest: "" }
+        let started = std.sys.Clock.now()
+        let img = make_image(cfg, tag, id, key)?
+        std.sys.Stdio.eprintln("made the image in ${(std.sys.Clock.now() - started) / 1_000_000} ms")
+        // Made once: a second prepare finds it.
+        check(make_image(cfg, tag, id, key)? == img, "make_image(cfg, tag, id, key)? == img")?
+        let file = debugfs(img, "stat /t/file")?
+        check(file.contains("Type: regular    Mode:  04750") && file.contains("User:  1234   Group:  5678") && file.contains("Links: 2"), "file.contains('Type: regular    Mode:  04750') && file.contains('User:  1234   Group:  5678') && file.contains('Links: 2')")?
+        let hard = debugfs(img, "stat /t/hard")?
+        // The same inode as the file: a hard link, not a copy.
+        check(hard.split("Inode:")[1].split(" ")[1] == file.split("Inode:")[1].split(" ")[1], "hard.split('Inode:')[1].split(' ')[1] == file.split('Inode:')[1].split(' ')[1]")?
+        check(debugfs(img, "stat /t/sym")?.contains("Type: symlink") && debugfs(img, "cat /t/sym")? == "", "debugfs(img, 'stat /t/sym')?.contains('Type: symlink') && debugfs(img, 'cat /t/sym')? == ''")?
+        check(sh("debugfs -R 'stat /t/sym' '$img' 2>/dev/null | grep -q 'Fast link dest: \"file\"'")?.status == (std.sys.Exit.Code { code: 0 }), "sh('debugfs -R 'stat /t/sym' 'img' 2>/dev/null | grep -q 'Fast link dest: \'file\''')?.status == (std.sys.Exit.Code { code: 0 })")?
+        check(debugfs(img, "stat /t/null")?.contains("Type: character special"), "debugfs(img, 'stat /t/null')?.contains('Type: character special')")?
+        check(debugfs(img, "stat /t/sticky")?.contains("Mode:  01777"), "debugfs(img, 'stat /t/sticky')?.contains('Mode:  01777')")?
+        check(debugfs(img, "ea_list /t/file")?.contains("security.capability (20) = 01 00 00 02 00 20 00 00"), "debugfs(img, 'ea_list /t/file')?.contains('security.capability (20) = 01 00 00 02 00 20 00 00')")?
+        check(debugfs(img, "ls /t")?.contains("caf"), "debugfs(img, 'ls /t')?.contains('caf')")?
+        // Whoever made the image owns it, not root, and it holds no journal: it is only read.
+        let owner = sh("stat -c %u '$img'")?.stdout.trim()
+        check(owner == "${sh("id -u")?.stdout.trim()}", "owner == '{sh('id -u')?.stdout.trim()}'")?
+        check(!sh("dumpe2fs -h '$img' 2>/dev/null")?.stdout.contains("has_journal"), "!sh('dumpe2fs -h 'img' 2>/dev/null')?.stdout.contains('has_journal')")?
+    }
+}

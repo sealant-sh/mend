@@ -1,0 +1,45 @@
+namespace linux
+
+/// The Linux calls the host side of a microVM makes, in `linux.c`: starting a monitor that
+/// outlives its starter, and Unix sockets with deadlines, which `std.sys.Unix` has but cannot
+/// share with parallel workers. Each returns a value or a negative errno.
+pub shareable extern service Sys {
+    fn spawn_monitor(argv: [u8], env: [u8], console: [u8], exit_file: [u8]) -> i64 = "lx_spawn_monitor"
+    fn unix_listen(path: [u8], mode: u32) -> i32 = "lx_unix_listen"
+    fn unix_accept(fd: i32, ms: i32) -> i32 = "lx_unix_accept"
+    fn unix_connect(path: [u8]) -> i32 = "lx_unix_connect"
+    fn recv(fd: i32, mut buf: [u8], ms: i32) -> i64 = "lx_recv"
+    fn send_all(fd: i32, buf: [u8], ms: i32) -> i32 = "lx_send_all"
+    fn close(fd: i32) -> i32 = "lx_close"
+    fn disk_locked(path: [u8]) -> i32 = "lx_disk_locked"
+}
+
+pub const EAGAIN: i64 = 11
+
+/// `s` as the NUL-terminated bytes `linux.c` takes for a path.
+pub fn cpath(s: str) -> Vec<u8> {
+    let v = std.bytes.of_str(s)
+    v.push(0)
+    v
+}
+
+/// NUL-separated strings, as `spawn_monitor` takes its arguments and environment.
+pub fn blob(items: [str]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for s in items {
+        b.push_str(s)
+        b.push_byte(0)
+    }
+    b
+}
+
+/// What arrives on `fd` within `ms`, appended to `into`: the count, 0 when nothing came. The
+/// end of the stream and errors are `None`.
+pub fn recv_some(fd: i32, mut into: std.bytes.Bytes, max: u64, ms: u64) -> Option<u64> needs { Sys } {
+    let buf = std.bytes.Bytes.zeroed(max)
+    let n = Sys.recv(fd, mut buf.slice_mut(0, max), std.num.min(ms, 2_000_000_000).to_i32())
+    if n == -EAGAIN { return .Some(0) }
+    if n <= 0 { return .None }
+    into.push_bytes(buf.view_range(0, n.to_u64()))
+    .Some(n.to_u64())
+}

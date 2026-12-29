@@ -1,0 +1,104 @@
+namespace vmm.ch
+
+test "only Cloud Hypervisor's own version line is read as a version" {
+    assert parse_version("cloud-hypervisor v54.0\n") == .Some((54, 0))
+    assert parse_version("cloud-hypervisor v53.1-dirty") == .Some((53, 1))
+    for bad in ["", "cloud-hypervisor", "firecracker v1.10.0", "cloud-hypervisor 54.0", "cloud-hypervisor vx.y"] {
+        assert parse_version(bad) is .None
+    }
+}
+
+test "a process's start time and state are read past a name that holds spaces and parentheses" {
+    let text = "4242 (evil) S (name) Z 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 10 18446744073709551615\n"
+    assert parse_stat(text) == .Some(ProcStat { started: 987654, zombie: true })
+    assert parse_stat("12 (sh) S 1 12 12 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 55 1 1") == .Some(ProcStat { started: 55, zombie: false })
+    assert parse_stat("12 (sh) S 1") is .None
+    assert parse_stat("") is .None
+}
+
+test "a keeper's status reads as an exit, and nothing else does" {
+    assert parse_exit("exit 0\n") == .Some(vmm.Exit.Clean)
+    assert parse_exit("exit 3") == .Some(vmm.Exit.Failed { code: 3 })
+    assert parse_exit("signal 9\n") == .Some(vmm.Exit.Failed { code: 137 })
+    for bad in ["", "exit", "exit -1", "exit 300", "died 1", "exit 1 2"] { assert parse_exit(bad) is .None }
+}
+
+test "the monitor may read its kernel and base disk, change its data disk and its own sockets, and nothing else" {
+    let m = vmm.Machine {
+        kernel: "/k/vmlinux"
+        cmdline: ""
+        vcpus: 1
+        memory_mib: 256
+        disks: [vmm.Disk { path: "/i/base.img", read_only: true }, vmm.Disk { path: "/w/data.img", read_only: false }]
+        nic: .None
+        guest_cid: 3
+        vsock_socket: "/r/v"
+        api_socket: "/r/api"
+        console: "/w/console.log"
+        exit_file: "/w/exit"
+    }
+    let r = rules_for(m, [])
+    let shown: Vec<str> = []
+    for x in r { shown.push("${x.path}:${if x.access == Access.Read { "r" } else { "rw" }}") }
+    assert shown == ["/k/vmlinux:r", "/i/base.img:r", "/w/data.img:rw", "/r:rw"]
+}
+
+/// Waits up to `ms` for the process of `h` to end.
+priv fn ended_within(h: vmm.Handle, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + ms * 1_000_000
+    while alive(h) {
+        if std.sys.Clock.now() >= deadline { return false }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    true
+}
+
+/// Waits up to `ms` for a keeper's status in `path`.
+priv fn status_within(path: str, ms: u64) -> Option<vmm.Exit> needs { std.sys.Fs, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        let text: Option<str> = try std.sys.Fs.read_text(path)
+        if parse_exit(text ?? "") is .Some(e) { return .Some(e) }
+        if std.sys.Clock.now() >= deadline { return .None }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+@timeout(ms: 60_000)
+test "a monitor outlives its starter's process tree, and its keeper keeps how it ended" {
+    provide { std.sys.Host, linux.Sys } {
+        let dir = std.r#test.TempDir.with_prefix("vmm-ch-spawn")?
+        let console = std.path.join(dir.path(), "console")
+        let exit_file = std.path.join(dir.path(), "exit")
+        {
+            let argv = linux.blob(["/bin/sh", "-c", "echo started; ls /proc/self/fd | wc -l; sleep 1; exit 3"])
+            let pid = linux.Sys.spawn_monitor(argv.view_of(), linux.blob(["PATH=/usr/bin:/bin"]).view_of(), linux.cpath(console).view_of(), linux.cpath(exit_file).view_of())
+            assert pid > 0
+            let st = proc_stat(pid.to_u64())
+            assert st.is_some()
+            let h = vmm.Handle { pid: pid.to_u64(), started: (st ?? ProcStat { started: 0, zombie: false }).started }
+            // Not a child of this process: its parent is the keeper.
+            let stat = std.sys.Fs.read_text("/proc/${h.pid}/stat") ?? ""
+            let after = stat.split(") ")
+            assert after.len() == 2 && after[1].split(" ")[1] != "${std.sys.Process.pid()}"
+            assert ended_within(h, 20_000)
+            assert status_within(exit_file, 20_000) == .Some(vmm.Exit.Failed { code: 3 })
+            let out = std.sys.Fs.read_text(console) ?? ""
+            // stdin, stdout, stderr and the descriptor `ls` reads: nothing of the test's.
+            std.test.assert_eq_str("the monitor's output", out, "started\n4\n")
+        }
+        std.r#test.TempDir.close(move dir)?
+    }
+}
+
+test "an API reply is read whole by its Content-Length, and only HTTP is a reply" {
+    let r = "HTTP/1.1 200 \r\nServer: Cloud Hypervisor API\r\nContent-Length: 12\r\n\r\n{\"pid\":4242}"
+    let b = std.bytes.of_str(r)
+    assert parse_reply(b.view_of())? == .Some(Reply { status: 200, body: "{\"pid\":4242}" })
+    assert parse_reply(b.view_of()[0..b.len() - 1])? is .None
+    assert parse_reply(std.bytes.of_str("HTTP/1.1 204 \r\n\r\n").view_of())? == .Some(Reply { status: 204, body: "" })
+    assert (try parse_reply(std.bytes.of_str("SSH-2.0\r\n\r\n").view_of())).is_err()
+    assert (try parse_reply(std.bytes.of_str("HTTP/1.1 200 \r\nContent-Length: 99999999\r\n\r\n").view_of())).is_err()
+    assert ping_names("{\"build_version\":\"v54.0\",\"pid\":990170}", 990170)
+    assert !ping_names("{\"pid\":9901701}", 990170) && !ping_names("{\"pid\":99017}", 990170) && !ping_names("{}", 1)
+}

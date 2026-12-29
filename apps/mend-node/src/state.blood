@@ -24,12 +24,24 @@ pub fn random_hex(bytes: u64) -> str needs { std.sys.Random } fails { Broke } {
     std.text.to_hex(b)
 }
 
+/// Makes the state directory `root` for this user alone. In it are workspaces' disks, with their
+/// code and agent login, and what people asked and were told. A directory that is there keeps its
+/// mode: whoever made it chose it.
+priv fn make_private(root: str) needs { std.sys.Fs } fails { Broke } {
+    if std.sys.Fs.exists(root) catch { e => fail io("look at", e) } { return }
+    let above = std.path.parent(root) ?? "."
+    std.sys.Fs.make_dir_all(if above.is_empty() { "." } else { above }) catch { e => fail io("make", e) }
+    let made = try std.sys.Fs.create_dir_mode(root, 0o700)
+    // Another mend-node may have made it a moment ago.
+    if made is .Err(e) && e.kind != .Exists { fail io("make", e) }
+}
+
 /// This node's id, made once and kept. It is the owner on every container this node makes.
 pub fn node_id(root: str) -> str needs { std.sys.Fs, std.sys.Random } fails { Broke } {
     let path = std.path.join(root, "node-id")
     let have: Option<str> = try std.sys.Fs.read_text(path)
     if have is .Some(text) && runtime.valid_id(text.trim()) { return text.trim() }
-    std.sys.Fs.make_dir_all(root) catch { e => fail io("make", e) }
+    make_private(root)?
     let id = "n${random_hex(5)?}"
     std.sys.Fs.write_atomic(path, std.bytes.of_str("$id\n").view_of()) catch { e => fail io("write", e) }
     id
@@ -44,7 +56,12 @@ pub struct WorkspaceRecord {
     pub user: str
     /// The commit the code started from, once it is in. Changes are shown against it.
     pub base: str
+    /// `docker` or `vm`. Records from before the choice existed have none, and are Docker's.
+    @std.Json(omit_empty)
+    pub runtime: str = ""
 }
+
+pub fn runtime_of(r: WorkspaceRecord) -> str { if r.runtime.is_empty() { "docker" } else { r.runtime.clone() } }
 
 /// One process this node started in a workspace.
 @derive(std.Json, Eq, Show)
@@ -117,4 +134,19 @@ pub fn lock_workspace(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { Broke 
         fail broke("another mend-node is driving the workspace in $dir")
     }
     fd
+}
+
+test "a new state directory is for its owner alone" {
+    provide { std.sys.Host } {
+        let above = std.r#test.TempDir.with_prefix("mend-node-private")?
+        defer std.r#test.TempDir.close(move above)?
+        let root = std.path.join(above.path(), "a/state")
+        let first = node_id(root)?
+        let again = node_id(root)?
+        let cmd = std.sys.command("stat")
+        cmd.args = ["-c", "%a", root.clone()]
+        let said = std.sys.Process.run_status(cmd)?
+        assert said.stdout.trim() == "700"
+        assert first == again
+    }
 }

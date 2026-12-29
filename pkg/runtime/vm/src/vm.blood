@@ -1,0 +1,602 @@
+namespace runtime.vm
+
+/// How this runtime runs workspaces as microVMs.
+pub struct Config {
+    /// The only owner this runtime acts for: a valid workspace id.
+    pub owner: str
+    /// Where images, boot disks and workspaces are kept.
+    pub root: str
+    /// Where each workspace's sockets go, in a directory of its own. Its vsock socket path must
+    /// fit `vmm.MAX_VSOCK_PATH` for the longest workspace id, so this is at most
+    /// `MAX_SOCKETS_PATH` bytes: a deep `root` keeps its sockets elsewhere, such as
+    /// `$XDG_RUNTIME_DIR`.
+    pub sockets: str
+    /// The guest kernel: an uncompressed `vmlinux` with virtio over PCI, vsock, ext4 and overlayfs.
+    pub kernel: str
+    /// The static mend-guest of this machine. `connect` runs it as the relay to a guest.
+    pub guest: str
+    pub docker: str = "docker"
+    /// `mke2fs` from e2fsprogs 1.47.1 or newer.
+    pub mke2fs: str = "mke2fs"
+    /// For a `Spec` that sets none.
+    pub memory_mib: u64 = 2_048
+    pub cpus: u32 = 2
+    /// The size of a new data disk. It is sparse: it costs what the workspace writes.
+    pub disk_gib: u64 = 20
+    /// How long a guest gets from its monitor's start until it answers.
+    pub boot_ms: u64 = 60_000
+    /// How long a guest's processes get to stop at the power button.
+    pub stop_grace_ms: u32 = 5_000
+    /// The KVM device. Only tests name another.
+    pub kvm: str = "/dev/kvm"
+}
+
+/// What this runtime keeps of a workspace, in `workspace.json`. It is the node's own writing:
+/// nothing in it comes from the guest.
+@derive(std.Json, Eq, Show)
+pub struct Record {
+    pub id: str
+    pub owner: str
+    pub image: str
+    pub image_id: str
+    pub memory_mib: u64
+    pub cpus: u32
+}
+
+/// The monitor that runs a workspace, in `monitor.json`.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Monitor {
+    pub pid: u64
+    pub started: u64
+}
+
+/// How a workspace's guest last stopped, in `last-stop.json`: what it said on the boot channel,
+/// and whether the monitor had to be killed.
+@derive(std.Json, Eq, Show)
+pub struct LastStop {
+    pub reported: bool
+    pub synced: bool
+    pub read_only: bool
+    pub killed: bool
+    pub why: str
+}
+
+/// The guest's console is the only window into a guest that does not answer: its last lines
+/// go into errors, cut short, and never into anything the node acts on.
+pub const CONSOLE_TAIL: u64 = 1_200
+
+pub fn workspace_dir(cfg: Config, id: str) -> str { std.path.join(std.path.join(cfg.root, "workspaces"), id) }
+
+/// The longest `Config.sockets`: `/<id>/v` must still fit `vmm.MAX_VSOCK_PATH`.
+pub const MAX_SOCKETS_PATH: u64 = 96 - 3 - 40
+
+/// The directory of the workspace's sockets: Cloud Hypervisor's API and vsock socket, and the
+/// boot channel beside the latter.
+pub fn socket_dir(cfg: Config, id: str) -> str { std.path.join(cfg.sockets, id) }
+
+pub fn vsock_path(cfg: Config, id: str) -> str { std.path.join(socket_dir(cfg, id), "v") }
+
+pub fn boot_path(cfg: Config, id: str) -> str { "${vsock_path(cfg, id)}_${guestproto.BOOT_PORT}" }
+
+priv fn api_path(cfg: Config, id: str) -> str { std.path.join(socket_dir(cfg, id), "api") }
+
+priv fn vmm_error(e: vmm.Error) -> runtime.Error {
+    match e {
+        .Invalid { why } => .Invalid { why: why.clone() },
+        .Unsupported { what } => .Failed { why: "the monitor cannot $what" },
+        .Host { why } => .Failed { why: why.clone() },
+    }
+}
+
+/// The kernel command line. It holds no secret: the host's settings come over vsock.
+pub const CMDLINE: str = "console=ttyS0 root=/dev/vda ro rootfstype=ext4 init=/init quiet panic=0 -- vm"
+
+/// The machine for workspace `rec`.
+pub fn machine(cfg: Config, rec: Record, boot: str, image: str) -> vmm.Machine {
+    let dir = workspace_dir(cfg, rec.id)
+    vmm.Machine {
+        kernel: cfg.kernel.clone()
+        cmdline: CMDLINE
+        vcpus: rec.cpus
+        memory_mib: rec.memory_mib
+        disks: [
+            vmm.Disk { path: boot.clone(), read_only: true },
+            vmm.Disk { path: image.clone(), read_only: true },
+            vmm.Disk { path: std.path.join(dir, "data.ext4"), read_only: false },
+        ]
+        nic: .None
+        guest_cid: 3
+        vsock_socket: vsock_path(cfg, rec.id)
+        api_socket: api_path(cfg, rec.id)
+        console: std.path.join(dir, "console.log")
+        exit_file: std.path.join(dir, "exit")
+    }
+}
+
+/// The last `CONSOLE_TAIL` bytes of the guest's console, as text, for an error.
+pub fn console_tail(cfg: Config, id: str) -> str needs { std.sys.Fs } {
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(std.path.join(workspace_dir(cfg, id), "console.log"))
+    let b = bytes ?? []
+    let from = if b.len() > CONSOLE_TAIL { b.len() - CONSOLE_TAIL } else { 0 }
+    // Only printable ASCII and newlines: the console is the guest's to write.
+    let out: str = ""
+    for i in from..b.len() {
+        let c = b[i]
+        if c == '\n' || (c >= 0x20 && c < 0x7f) { out.push_byte(c) }
+    }
+    out.trim()
+}
+
+priv fn load<T: std.Json>(path: str) -> Option<T> needs { std.sys.Fs } fails { runtime.Error } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(t) = text else { return .None }
+    let v = std.json.decode<T>(t) catch { _ => fail failed("$path is not one of this runtime's records") }
+    .Some(v)
+}
+
+priv fn save<T: std.Json>(path: str, v: T) needs { std.sys.Fs } fails { runtime.Error } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(v)).view_of()) catch { e => fail io("write", e) }
+}
+
+/// The workspace `id` as it is now, and its monitor: `None` when there is none, `NotOurs` when
+/// another owner's record is there.
+priv fn find(cfg: Config, id: str) -> Option<(Record, Option<Monitor>)> needs { std.sys.Fs } fails { runtime.Error } {
+    if !runtime.valid_id(id) { fail runtime.Error.Invalid { why: "workspace id $id" } }
+    let dir = workspace_dir(cfg, id)
+    let .Some(rec) = load<Record>(std.path.join(dir, "workspace.json"))? else { return .None }
+    if rec.owner != cfg.owner || rec.id != id { fail runtime.Error.NotOurs { id: id.clone() } }
+    let mon = load<Monitor>(std.path.join(dir, "monitor.json"))?
+    .Some((rec, mon))
+}
+
+priv fn handle(m: Monitor) -> vmm.Handle { vmm.Handle { pid: m.pid, started: m.started } }
+
+/// Whether the monitor `mon` of `rec` runs: see `vmm.Presence`.
+priv fn presence(cfg: Config, rec: Record, mon: Option<Monitor>) -> Option<vmm.Presence> needs { vmm.Vmm } {
+    let .Some(m) = mon else { return .None }
+    .Some(vmm.Vmm.presence(handle(m), machine(cfg, rec, "", "")))
+}
+
+priv fn state_of(p: Option<vmm.Presence>) -> runtime.State {
+    match p {
+        .None => .Created,
+        .Some(.Gone) => .Stopped,
+        // A monitor that does not answer still holds the workspace's disks.
+        .Some(.Running) | .Some(.Silent) => .Running,
+    }
+}
+
+priv fn workspace(cfg: Config, rec: Record, mon: Option<Monitor>) -> runtime.Workspace needs { vmm.Vmm } {
+    let h = match mon { .Some(m) => "pid ${m.pid}", .None => "" }
+    runtime.Workspace { id: rec.id.clone(), owner: rec.owner.clone(), image: rec.image.clone(), state: state_of(presence(cfg, rec, mon)), handle: h }
+}
+
+priv fn silent(cfg: Config, id: str, m: Monitor) -> runtime.Error {
+    failed("process ${m.pid} holds workspace $id and does not answer as its monitor on ${api_path(cfg, id)}: it is left alone. If it is stuck, end it by hand")
+}
+
+/// Appends `text` to the file at `path`.
+priv fn append_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+    let r = try std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())
+    std.sys.Fs.close_quiet(move fd)
+    r?
+}
+
+/// Fails, saying what to do, when this machine cannot run a microVM of `memory_mib`.
+pub fn preflight(cfg: Config, memory_mib: u64) needs { std.sys.Fs } fails { runtime.Error } {
+    let kvm = try std.sys.Fs.open(cfg.kvm, std.sys.OpenHow.ReadWrite)
+    match move kvm {
+        .Ok(fd) => std.sys.Fs.close_quiet(move fd),
+        .Err(e) => {
+            let why = match e.kind {
+                .NotFound => "this machine has no ${cfg.kvm}: turn on virtualization in its firmware and load kvm_intel or kvm_amd, or use --runtime docker",
+                .Denied => "${cfg.kvm} is not open to this user: add it to the kvm group (usermod -aG kvm USER) and log in again, or use --runtime docker",
+                _ => "cannot open ${cfg.kvm} (${std.text.show(e.kind)}): use --runtime docker",
+            }
+            fail failed(why)
+        },
+    }
+    if !(std.sys.Fs.exists(cfg.kernel) ?? false) {
+        fail failed("no guest kernel at ${cfg.kernel}: build it with kernel/build-kernel.sh, or set MEND_NODE_KERNEL")
+    }
+    let info = std.sys.Fs.read_text("/proc/meminfo") ?? ""
+    if mem_available(info) is .Some(avail) {
+        let want = (memory_mib + 256) * 1_048_576
+        if avail < want {
+            fail failed("this machine has ${avail / 1_048_576} MiB of memory available and a workspace needs ${memory_mib} MiB and 256 MiB for its monitor: free some, or give workspaces less with MEND_NODE_VM_MEMORY_MIB")
+        }
+    }
+}
+
+/// Whether the guest of `id` takes connections on its control port, through its monitor.
+priv fn answers(cfg: Config, id: str) -> bool needs { linux.Sys, std.sys.Clock } {
+    let got = try hybrid_open(vsock_path(cfg, id), guestproto.CONTROL_PORT, 1_000)
+    match got {
+        .Ok(fd) => {
+            let _ = linux.Sys.close(fd)
+            true
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Waits for the guest of `id` to come up within `ms`: it answers on its control port, or it
+/// asks for its settings on the boot channel `listener` and says it is up. Fails with what the
+/// guest or its console said when it does not.
+priv fn await_guest(cfg: Config, id: str, h: vmm.Handle, m: vmm.Machine, listener: i32, ms: u64) needs { vmm.Vmm, linux.Sys, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
+    let deadline = now_ms() + ms
+    let tried_at: u64 = 0
+    loop {
+        let t = now_ms()
+        if t >= deadline {
+            fail failed("the guest of $id did not come up within $ms ms. Its console ends:\n${console_tail(cfg, id)}")
+        }
+        let exit = vmm.Vmm.poll(h, m) catch { e => fail vmm_error(e) }
+        if exit != vmm.Exit.Running {
+            fail failed("the monitor of $id ended (${std.text.show(exit)}) before its guest came up. Its console ends:\n${console_tail(cfg, id)}")
+        }
+        if t >= tried_at + 500 {
+            tried_at = t
+            if answers(cfg, id) { return }
+        }
+        let c = linux.Sys.unix_accept(listener, 100)
+        if c < 0 { continue }
+        let served = try give_settings(cfg, id, c, deadline)
+        let _ = linux.Sys.close(c)
+        match served? {
+            .Up => return,
+            .Failed { why } => fail failed("the guest of $id cannot boot: ${clean(why)}"),
+            .Down { .. } => fail failed("the guest of $id stopped as it booted. Its console ends:\n${console_tail(cfg, id)}"),
+        }
+    }
+}
+
+priv fn boot_settings(cfg: Config, id: str) -> guestproto.Boot needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall()
+    let ns: u64 = if wall.ns > 0 { wall.ns.to_u64() } else { 0 }
+    guestproto.Boot { hostname: id.clone(), clock_ns: ns, stop_grace_ms: cfg.stop_grace_ms }
+}
+
+/// A guest's words, cut short and kept to printable ASCII, for an error.
+pub fn clean(text: str) -> str {
+    let out: str = ""
+    for i in 0..std.num.min(text.len(), 400) {
+        let c = text.byte(i)
+        if c >= 0x20 && c < 0x7f { out.push_byte(c) }
+    }
+    out
+}
+
+/// Gives the guest its settings on the boot channel `c`, then reads its first report.
+priv fn give_settings(cfg: Config, id: str, c: i32, deadline: u64) -> guestproto.Report needs { linux.Sys, std.sys.Clock } fails { runtime.Error } {
+    let frame = wire.frame(guestproto.encode_boot(boot_settings(cfg, id)).view_of(), guestproto.BOOT_FRAME_MAX) catch { _ => fail failed("the boot settings are too large") }
+    let sent = linux.Sys.send_all(c, frame.view_of(), 5_000)
+    if sent < 0 { fail failed("the boot channel: errno ${-sent}") }
+    read_report(c, deadline)?
+}
+
+/// The next report on the boot channel `c`, before `deadline`. The guest wrote it, so a frame
+/// that is too long or does not decode is refused.
+pub fn read_report(c: i32, deadline: u64) -> guestproto.Report needs { linux.Sys, std.sys.Clock } fails { runtime.Error } {
+    let dec = wire.Decoder.new(guestproto.BOOT_FRAME_MAX)
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let next = try dec.next()
+        match move next {
+            .Ok(.Some(body)) => {
+                let rep = try guestproto.decode_report(body.view_of())
+                return match move rep {
+                    .Ok(r) => r,
+                    .Err(_) => fail failed("the guest's report does not decode"),
+                }
+            },
+            .Ok(.None) => {},
+            .Err(_) => fail failed("the guest's report is over ${guestproto.BOOT_FRAME_MAX} bytes"),
+        }
+        if now_ms() >= deadline { fail failed("no report from the guest in time") }
+        buf.clear()
+        let .Some(_) = linux.recv_some(c, mut buf, 4_096, 100) else { fail failed("the guest closed the boot channel") }
+        dec.push(buf.view_of())
+    }
+}
+
+/// Opens a byte stream to a guest's vsock `port` through the monitor's socket at `path`: Cloud
+/// Hypervisor takes `CONNECT <port>` and answers `OK <host port>` once the guest accepted.
+pub fn hybrid_open(path: str, port: u32, ms: u64) -> i32 needs { linux.Sys, std.sys.Clock } fails { runtime.Error } {
+    let fd = linux.Sys.unix_connect(linux.cpath(path).view_of())
+    if fd < 0 { fail failed("connect $path: errno ${-fd}") }
+    let ok = try hybrid_hello(fd, port, ms)
+    if ok is .Err(e) {
+        let _ = linux.Sys.close(fd)
+        fail e
+    }
+    fd
+}
+
+priv fn hybrid_hello(fd: i32, port: u32, ms: u64) needs { linux.Sys, std.sys.Clock } fails { runtime.Error } {
+    let sent = linux.Sys.send_all(fd, std.bytes.of_str("CONNECT $port\n").view_of(), ms.to_i32())
+    if sent < 0 { fail failed("CONNECT: errno ${-sent}") }
+    let line = std.bytes.Bytes.new()
+    let deadline = now_ms() + ms
+    loop {
+        if now_ms() >= deadline { fail failed("no answer to CONNECT") }
+        // A byte at a time: what follows the line is the guest's.
+        let .Some(n) = linux.recv_some(fd, mut line, 1, 50) else { fail failed("nothing listens on that port in the guest") }
+        if n == 0 { continue }
+        if line.view_of()[line.len() - 1] == '\n' {
+            line.truncate(line.len() - 1)
+            let l = line.to_str() ?? ""
+            if !hybrid_ok(l) { fail failed("CONNECT $port was answered: ${clean(l)}") }
+            return
+        }
+        if line.len() > 64 { fail failed("the answer to CONNECT is too long") }
+    }
+}
+
+/// Whether `line` is Cloud Hypervisor's yes to `CONNECT`: `OK ` and a port.
+pub fn hybrid_ok(line: str) -> bool {
+    if !line.starts_with("OK ") || line.len() <= 3 { return false }
+    for i in 3..line.len() {
+        let c = line.byte(i)
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+/// Binds the boot channel's listener, in place of any socket an earlier run left.
+priv fn listen_boot(cfg: Config, id: str) -> i32 needs { linux.Sys } fails { runtime.Error } {
+    let path = boot_path(cfg, id)
+    let fd = linux.Sys.unix_listen(linux.cpath(path).view_of(), 0o600)
+    if fd < 0 { fail failed("listen on $path: errno ${-fd}") }
+    fd
+}
+
+priv fn unlisten(cfg: Config, id: str, l: i32) needs { linux.Sys, std.sys.Fs } {
+    let _ = linux.Sys.close(l)
+    let _ = try std.sys.Fs.remove(boot_path(cfg, id))
+}
+
+/// Makes the socket directory, private to this user, with nothing of an earlier run in it.
+priv fn fresh_sockets(cfg: Config, id: str) needs { std.sys.Fs } fails { runtime.Error } {
+    let dir = socket_dir(cfg, id)
+    if vsock_path(cfg, id).len() > vmm.MAX_VSOCK_PATH {
+        fail runtime.Error.Invalid { why: "the socket path ${vsock_path(cfg, id)} is over ${vmm.MAX_VSOCK_PATH} bytes: keep the node's state in a shorter path (MEND_NODE_STATE), or set XDG_RUNTIME_DIR" }
+    }
+    let _ = try std.sys.Fs.remove_tree(dir)
+    std.sys.Fs.make_dir_all(dir) catch { e => fail io("make", e) }
+}
+
+/// Waits up to `ms` for no process to hold the disk at `path`: a monitor killed a moment ago
+/// lets go of it a little after it is gone. Fails, leaving the disk alone, when one still does.
+priv fn disk_free(path: str, ms: u64) needs { linux.Sys, std.sys.Clock } fails { runtime.Error } {
+    let deadline = now_ms() + ms
+    loop {
+        let r = linux.Sys.disk_locked(linux.cpath(path).view_of())
+        if r == 0 { return }
+        if r < 0 { fail failed("cannot read the lock on $path: errno ${-r}") }
+        if now_ms() >= deadline { fail failed("another process still holds $path: it is left as it is") }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+/// Starts the monitor of `rec` and waits for its guest.
+priv fn boot(cfg: Config, rec: Record, guest: str) needs { vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
+    let dir = workspace_dir(cfg, rec.id)
+    preflight(cfg, rec.memory_mib)?
+    let key = image_key(rec.image_id) ?? fail runtime.Error.Invalid { why: "image id ${rec.image_id}" }
+    let image = make_image(cfg, rec.image, rec.image_id, key)?
+    let bootd = boot_disk(cfg, guest)?
+    let data = std.path.join(dir, "data.ext4")
+    data_disk(cfg, data)?
+    disk_free(data, 15_000)?
+    fresh_sockets(cfg, rec.id)?
+    let m = machine(cfg, rec, bootd, image)
+    // A mark between runs on the console, so its tail is this run's.
+    let _ = try append_text(m.console, "\n-- mend: starting ${rec.id}\n")
+    let l = listen_boot(cfg, rec.id)?
+    let started = try vmm.Vmm.start(m)
+    let h = match started {
+        .Ok(h) => h,
+        .Err(e) => {
+            unlisten(cfg, rec.id, l)
+            fail vmm_error(e)
+        },
+    }
+    let saved = try save(std.path.join(dir, "monitor.json"), Monitor { pid: h.pid, started: h.started })
+    let waited = try await_guest(cfg, rec.id, h, m, l, cfg.boot_ms)
+    unlisten(cfg, rec.id, l)
+    let fine = try { saved?; waited? }
+    if fine is .Err(e) {
+        let _ = try vmm.Vmm.kill(h, m)
+        fail e
+    }
+}
+
+/// Gets the guest of a running monitor to answer: it may still wait for its settings, when the
+/// node that started it stopped before giving them.
+priv fn reach(cfg: Config, rec: Record, mon: Monitor, guest: str) needs { vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
+    if answers(cfg, rec.id) { return }
+    let key = image_key(rec.image_id) ?? fail runtime.Error.Invalid { why: "image id ${rec.image_id}" }
+    let image = std.path.join(std.path.join(cfg.root, "images"), "$key.ext4")
+    let m = machine(cfg, rec, boot_disk(cfg, guest)?, image)
+    let l = listen_boot(cfg, rec.id)?
+    let waited = try await_guest(cfg, rec.id, handle(mon), m, l, cfg.boot_ms)
+    unlisten(cfg, rec.id, l)
+    if waited is .Err(e) {
+        let _ = try vmm.Vmm.kill(handle(mon), m)
+        fail e
+    }
+}
+
+/// Powers the guest off, waits for its report and its end, and kills the monitor when it does
+/// not end in time. Says how it went in `last-stop.json`.
+priv fn power_down(cfg: Config, rec: Record, mon: Monitor, grace_ms: u64) needs { vmm.Vmm, linux.Sys, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
+    let dir = workspace_dir(cfg, rec.id)
+    let h = handle(mon)
+    let m = machine(cfg, rec, "", "")
+    // The guest reports on a new connection: whoever started it may be gone.
+    let l = listen_boot(cfg, rec.id)?
+    let pressed = try vmm.Vmm.power_off(h, m)
+    let deadline = now_ms() + grace_ms + 15_000
+    let last = LastStop { reported: false, synced: false, read_only: false, killed: false, why: "" }
+    if pressed is .Err(e) { last.why = "the power button: ${std.text.show(e)}" }
+    while running(h, m) && now_ms() < deadline {
+        let c = linux.Sys.unix_accept(l, 100)
+        if c < 0 { continue }
+        let rep = try read_report(c, std.num.min(deadline, now_ms() + 10_000))
+        let _ = linux.Sys.close(c)
+        if rep is .Ok(.Down { synced, read_only, why }) {
+            last.reported = true
+            last.synced = synced
+            last.read_only = read_only
+            last.why = clean(why)
+        }
+    }
+    unlisten(cfg, rec.id, l)
+    if running(h, m) {
+        last.killed = true
+        vmm.Vmm.kill(h, m) catch { e => fail vmm_error(e) }
+    }
+    save(std.path.join(dir, "last-stop.json"), last)?
+}
+
+/// Whether the process of `h` is still there.
+priv fn running(h: vmm.Handle, m: vmm.Machine) -> bool needs { vmm.Vmm } {
+    let e = try vmm.Vmm.poll(h, m)
+    e is .Ok(.Running)
+}
+
+/// Waits up to `ms` for the monitor `h` to be gone.
+priv fn gone_within(h: vmm.Handle, m: vmm.Machine, ms: u64) -> bool needs { vmm.Vmm, std.sys.Clock } {
+    let deadline = now_ms() + ms
+    while running(h, m) {
+        if now_ms() >= deadline { return false }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    true
+}
+
+/// The microVM runtime: each workspace a Cloud Hypervisor (or other `vmm.Vmm`) machine with the
+/// node's guest as PID 1. A monitor outlives the node that started it; a node that starts again
+/// finds it by its record and the pid and start time it keeps.
+pub layer Runtime.Vm(config: Config): runtime.Runtime needs { vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    fn prepare(image: str) -> runtime.Image fails { runtime.Error } {
+        if image.is_empty() || image.starts_with("-") { fail runtime.Error.Invalid { why: "image $image" } }
+        let have = run(config.docker, ["image", "inspect", "--format", "{{.Id}}", image.clone()], 60_000)?
+        let id = if ok(have) {
+            have.stdout.trim()
+        } else {
+            let pulled = run(config.docker, ["pull", "--quiet", image.clone()], 1_800_000)?
+            if !ok(pulled) { fail failed("docker pull $image: ${pulled.stderr.trim()}") }
+            let again = run(config.docker, ["image", "inspect", "--format", "{{.Id}}", image.clone()], 60_000)?
+            if !ok(again) { fail failed("docker image inspect $image: ${again.stderr.trim()}") }
+            again.stdout.trim()
+        }
+        let .Some(key) = image_key(id) else { fail failed("Docker named $image by $id, which is not a sha256 digest") }
+        let _ = make_image(config, image, id, key)?
+        runtime.Image { reference: image.clone(), id }
+    }
+
+    fn launch(spec: runtime.Spec) -> runtime.Workspace fails { runtime.Error } {
+        if !runtime.valid_id(spec.id) { fail runtime.Error.Invalid { why: "workspace id ${spec.id}" } }
+        if spec.image.is_empty() || spec.image.starts_with("-") { fail runtime.Error.Invalid { why: "image ${spec.image}" } }
+        let dir = workspace_dir(config, spec.id)
+        std.sys.Fs.make_dir_all(dir) catch { e => fail io("make", e) }
+        // One launch of a workspace at a time, across processes.
+        let lock = std.sys.Fs.lock_path(std.path.join(dir, "lock")) catch { e => fail io("lock", e) }
+        let r = try launch_locked(config, spec)
+        std.sys.Fs.Lock.release(move lock)
+        r?
+    }
+
+    fn inspect(id: str) -> Option<runtime.Workspace> fails { runtime.Error } {
+        let .Some((rec, mon)) = find(config, id)? else { return .None }
+        .Some(workspace(config, rec, mon))
+    }
+
+    fn stop(id: str, grace_ms: u64) fails { runtime.Error } {
+        let .Some((rec, mon)) = find(config, id)? else { fail runtime.Error.Unknown { id: id.clone() } }
+        let .Some(m) = mon else { return }
+        match presence(config, rec, mon) {
+            .Some(.Running) => power_down(config, rec, m, grace_ms)?,
+            .Some(.Silent) => fail silent(config, id, m),
+            _ => {},
+        }
+    }
+
+    fn list() -> Vec<runtime.Workspace> fails { runtime.Error } {
+        let base = std.path.join(config.root, "workspaces")
+        let found: Vec<runtime.Workspace> = []
+        if !(std.sys.Fs.exists(base) ?? false) { return found }
+        let entries = std.sys.Fs.list(base) catch { e => fail io("list", e) }
+        for e in entries {
+            if !runtime.valid_id(e.name) { continue }
+            let got = try find(config, e.name)
+            if got is .Ok(.Some((rec, mon))) { found.push(workspace(config, rec, mon)) }
+        }
+        found
+    }
+
+    fn remove(id: str) fails { runtime.Error } {
+        let .Some((rec, mon)) = find(config, id)? else { return }
+        if mon is .Some(m) {
+            let mach = machine(config, rec, "", "")
+            match presence(config, rec, mon) {
+                .Some(.Running) => {
+                    vmm.Vmm.kill(handle(m), mach) catch { e => fail vmm_error(e) }
+                    if !gone_within(handle(m), mach, 10_000) { fail failed("monitor ${m.pid} of $id does not end") }
+                },
+                .Some(.Silent) => fail silent(config, id, m),
+                _ => {},
+            }
+        }
+        let _ = try std.sys.Fs.remove_tree(socket_dir(config, id))
+        std.sys.Fs.remove_tree(workspace_dir(config, id)) catch { e => fail io("remove", e) }
+    }
+
+    fn connect(id: str) -> runtime.Channel fails { runtime.Error } {
+        let .Some((rec, mon)) = find(config, id)? else { fail runtime.Error.Unknown { id: id.clone() } }
+        if presence(config, rec, mon) != .Some(vmm.Presence.Running) { fail runtime.Error.NotRunning { id: id.clone() } }
+        // The relay speaks Cloud Hypervisor's CONNECT and then joins its pipes to the guest.
+        let cmd = std.sys.command(config.guest)
+        cmd.args = ["connect", "--vsock", vsock_path(config, id), "--port", "${guestproto.CONTROL_PORT}"]
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { e => fail failed("cannot run ${config.guest}: ${std.text.show(e.kind)}") }
+        runtime.Channel.from_process(child)
+    }
+}
+
+priv fn launch_locked(cfg: Config, spec: runtime.Spec) -> runtime.Workspace needs { vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
+    let dir = workspace_dir(cfg, spec.id)
+    let rec = match find(cfg, spec.id)? {
+        .Some((r, mon)) => {
+            if r.image != spec.image { fail runtime.Error.Invalid { why: "workspace ${spec.id} runs ${r.image}, not ${spec.image}" } }
+            if mon is .Some(m) {
+                match presence(cfg, r, mon) {
+                    .Some(.Running) => {
+                        reach(cfg, r, m, spec.guest)?
+                        return workspace(cfg, r, mon)
+                    },
+                    .Some(.Silent) => fail silent(cfg, spec.id, m),
+                    _ => {},
+                }
+            }
+            r
+        },
+        .None => {
+            let img = run(cfg.docker, ["image", "inspect", "--format", "{{.Id}}", spec.image.clone()], 60_000)?
+            if !ok(img) { fail failed("image ${spec.image} is not prepared: ${img.stderr.trim()}") }
+            let memory = if spec.memory_mib > 0 { spec.memory_mib } else { cfg.memory_mib }
+            let cpus = if spec.cpus > 0 { spec.cpus } else { cfg.cpus }
+            let r = Record { id: spec.id.clone(), owner: cfg.owner.clone(), image: spec.image.clone(), image_id: img.stdout.trim(), memory_mib: memory, cpus }
+            // Written first, so a node that stops during the launch still finds the workspace.
+            save(std.path.join(dir, "workspace.json"), r)?
+            r
+        },
+    }
+    boot(cfg, rec, spec.guest)?
+    let .Some((r, mon)) = find(cfg, spec.id)? else { fail runtime.Error.Unknown { id: spec.id.clone() } }
+    workspace(cfg, r, mon)
+}

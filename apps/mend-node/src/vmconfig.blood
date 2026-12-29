@@ -1,0 +1,72 @@
+namespace node
+
+/// The first `name` on `$PATH`, as an absolute path.
+priv fn on_path(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin"
+    for dir in path.split(":") {
+        if !dir.starts_with("/") { continue }
+        let p = std.path.join(dir, name)
+        if std.sys.Fs.exists(p) ?? false { return .Some(p) }
+    }
+    .None
+}
+
+priv fn number_var(name: str, fallback: u64, max: u64) -> u64 needs { std.sys.Env } fails { Broke } {
+    let .Some(text) = std.sys.Env.var(name) else { return fallback }
+    if text.is_empty() { return fallback }
+    let n: Option<u64> = try std.num.parse_u64(text)
+    let .Some(v) = n else { fail broke("$name takes a number, not $text") }
+    if v == 0 || v > max { fail broke("$name takes a number from 1 to $max") }
+    v
+}
+
+/// Where the workspaces' sockets go: beside the rest of the node's VM state when that path is
+/// short enough for a socket, else in `$XDG_RUNTIME_DIR`, under a name of this state's own.
+pub fn socket_root(vm_root: str, runtime_dir: str) -> Option<str> {
+    let near = std.path.join(vm_root, "run")
+    if near.len() <= runtime.vm.MAX_SOCKETS_PATH { return .Some(near) }
+    if runtime_dir.is_empty() { return .None }
+    let sum = std.crypto.sha256(std.bytes.of_str(vm_root).view_of())
+    let head: Vec<u8> = []
+    for i in 0..6 { head.push(sum[i]) }
+    let far = std.path.join(runtime_dir, "mend-node-${std.text.to_hex(head)}")
+    if far.len() <= runtime.vm.MAX_SOCKETS_PATH { .Some(far) } else { .None }
+}
+
+/// The microVM runtime's settings, from the environment:
+///
+/// | Variable | Default |
+/// | :--- | :--- |
+/// | `MEND_NODE_KERNEL` | `<state>/vm/vmlinux` |
+/// | `MEND_NODE_CLOUD_HYPERVISOR` | `cloud-hypervisor` on `PATH` |
+/// | `MEND_NODE_MKE2FS` | `mke2fs` (e2fsprogs 1.47.1 or newer) |
+/// | `MEND_NODE_VM_MEMORY_MIB`, `MEND_NODE_VM_CPUS`, `MEND_NODE_VM_DISK_GIB` | 2048, 2, 20 |
+pub fn vm_config(root: str, node: str, guest: str) -> (vmm.ch.Config, runtime.vm.Config) needs { std.sys.Env, std.sys.Fs } fails { Broke } {
+    let vm_root = std.path.join(root, "vm")
+    let kernel = std.sys.Env.var("MEND_NODE_KERNEL") ?? ""
+    let ch = std.sys.Env.var("MEND_NODE_CLOUD_HYPERVISOR") ?? ""
+    let program = if !ch.is_empty() {
+        std.sys.Fs.resolve(ch) catch { _ => fail broke("MEND_NODE_CLOUD_HYPERVISOR names $ch, which is not there") }
+    } else {
+        on_path("cloud-hypervisor") ?? fail broke("no cloud-hypervisor on PATH: install Cloud Hypervisor v${vmm.ch.MAJOR}, or set MEND_NODE_CLOUD_HYPERVISOR to it")
+    }
+    let mke2fs = std.sys.Env.var("MEND_NODE_MKE2FS") ?? ""
+    let docker = std.sys.Env.var("MEND_NODE_DOCKER") ?? ""
+    let .Some(sockets) = socket_root(vm_root, std.sys.Env.var("XDG_RUNTIME_DIR") ?? "") else {
+        fail broke("the node's state at $root is too deep for the workspaces' sockets: set MEND_NODE_STATE to a shorter path, or XDG_RUNTIME_DIR")
+    }
+    let cfg = runtime.vm.Config {
+        owner: node.clone()
+        root: vm_root.clone()
+        sockets
+        kernel: if kernel.is_empty() { std.path.join(vm_root, "vmlinux") } else { kernel }
+        guest: guest.clone()
+        docker: if docker.is_empty() { "docker" } else { docker }
+        mke2fs: if mke2fs.is_empty() { "mke2fs" } else { mke2fs }
+        memory_mib: number_var("MEND_NODE_VM_MEMORY_MIB", 2_048, 1_048_576)?
+        cpus: number_var("MEND_NODE_VM_CPUS", 2, 254)?.to_u32()
+        disk_gib: number_var("MEND_NODE_VM_DISK_GIB", 20, 65_536)?
+        kvm: std.sys.Env.var("MEND_NODE_TEST_KVM") ?? "/dev/kvm"
+    }
+    (vmm.ch.Config { program }, cfg)
+}

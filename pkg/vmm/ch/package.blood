@@ -1,6 +1,7 @@
 Package {
     name: "vmm.ch"
     version: "0.1.0"
-    caps: []
-    deps: [Dep { name: "vmm", caps: [] }]
+    caps: [.Process, .Fs, .Clock]
+    test_caps: [.Env, .Stdio, .Random, .Tty, .Scheduler, .Net]
+    deps: [Dep { name: "vmm", caps: [] }, Dep { name: "linux", caps: [], allow_ffi: true }]
 }

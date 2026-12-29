@@ -1,0 +1,207 @@
+namespace runtime.vm
+
+// The three disks of a workspace's microVM, in the order the guest finds them:
+//
+// - /dev/vda, the boot disk: the node's static mend-guest as /init and three empty mount points,
+//   read-only, made once for each guest binary and shared. The image needs nothing from Mend.
+// - /dev/vdb, the image: a read-only ext4 made from a container image's filesystem, cached by the
+//   image's digest and shared by every workspace on it.
+// - /dev/vdc, the data disk: the workspace's own sparse ext4, with the overlay's upper layer. It
+//   is formatted once, when it is made, and never again.
+//
+// None of them needs root on this machine: `mke2fs -d` writes owners, modes, set-user-ID bits,
+// hard and symbolic links and extended attributes from a tar straight into the filesystem.
+
+/// The oldest e2fsprogs whose `mke2fs -d` reads a tar.
+pub const MKE2FS_MIN: (u32, u32, u32) = (1, 47, 1)
+
+/// `mke2fs -V`'s version, from a line such as `mke2fs 1.47.4 (6-Mar-2025)`.
+pub fn parse_mke2fs_version(text: str) -> Option<(u32, u32, u32)> {
+    for line in text.lines() {
+        let w = line.trim().split(" ")
+        if w.len() < 2 || w[0] != "mke2fs" { continue }
+        let p = w[1].split(".")
+        if p.len() < 2 { return .None }
+        let nums: Vec<u32> = []
+        for x in p {
+            let n: Option<u64> = try std.num.parse_u64(x)
+            let .Some(v) = n else { return .None }
+            if v > 10_000 { return .None }
+            nums.push(v.to_u32())
+        }
+        return .Some((nums[0], nums[1], if nums.len() > 2 { nums[2] } else { 0 }))
+    }
+    .None
+}
+
+priv fn at_least(v: (u32, u32, u32), min: (u32, u32, u32)) -> bool {
+    if v.0 != min.0 { return v.0 > min.0 }
+    if v.1 != min.1 { return v.1 > min.1 }
+    v.2 >= min.2
+}
+
+/// The file name an image is kept under: `sha256-<hex>`, from Docker's `sha256:<hex>`. Anything
+/// else is not a digest and is refused, since the name becomes a path.
+pub fn image_key(id: str) -> Option<str> {
+    if !id.starts_with("sha256:") || id.len() != 71 { return .None }
+    for i in 7..71 {
+        let c = id.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return .None }
+    }
+    .Some("sha256-${id[7..71]}")
+}
+
+/// Room for an image's files in KiB: twice the tar and 512 MiB more, as the file is sparse and
+/// costs only what is written.
+pub fn image_kib(tar_bytes: u64) -> u64 { (tar_bytes * 2 + 536_870_912) / 1024 }
+
+/// Bytes of `/proc/meminfo`'s `MemAvailable`, or `None`.
+pub fn mem_available(meminfo: str) -> Option<u64> {
+    for line in meminfo.lines() {
+        if !line.starts_with("MemAvailable:") { continue }
+        let w = line.split(" ").filter { x => !x.is_empty() }
+        if w.len() < 2 { return .None }
+        let kib: Option<u64> = try std.num.parse_u64(w[1])
+        return kib.map { move k => k * 1024 }
+    }
+    .None
+}
+
+priv fn ok(o: std.sys.Output) -> bool { o.status == std.sys.Exit.Code { code: 0 } }
+
+priv fn run(program: str, args: Vec<str>, timeout_ms: u64) -> std.sys.Output needs { std.sys.Process } fails { runtime.Error } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.timeout_ns = timeout_ms * 1_000_000
+    std.sys.Process.run_status(cmd) catch { e => fail runtime.Error.Failed { why: "cannot run $program: ${std.text.show(e.kind)}" } }
+}
+
+priv fn failed(why: str) -> runtime.Error { .Failed { why: why.clone() } }
+
+/// Runs `mke2fs` in a UTF-8 locale: without one, libarchive refuses a tar whose link names are
+/// not ASCII.
+priv fn mke2fs(cfg: Config, args: Vec<str>, timeout_ms: u64) -> std.sys.Output needs { std.sys.Process } fails { runtime.Error } {
+    let all: Vec<str> = ["LC_ALL=C.UTF-8", "LANG=C.UTF-8", cfg.mke2fs.clone()]
+    for a in args { all.push(a.clone()) }
+    run("env", all, timeout_ms)?
+}
+
+/// Fails, saying what to do, unless `mke2fs` can read a tar.
+pub fn check_mke2fs(mke2fs: str) needs { std.sys.Process } fails { runtime.Error } {
+    let out = run(mke2fs, ["-V"], 10_000)?
+    let .Some(v) = parse_mke2fs_version("${out.stdout}\n${out.stderr}") else {
+        fail failed("$mke2fs does not say its version: install e2fsprogs 1.47.1 or newer, or set MEND_NODE_MKE2FS")
+    }
+    if !at_least(v, MKE2FS_MIN) {
+        fail failed("$mke2fs is e2fsprogs ${v.0}.${v.1}.${v.2}, and making an image needs 1.47.1 or newer (built with libarchive): install it, or set MEND_NODE_MKE2FS")
+    }
+}
+
+priv fn io(what: str, e: std.sys.IoError) -> runtime.Error { failed("$what ${e.path}: ${std.text.show(e.kind)}") }
+
+/// What `prepare` keeps beside an image.
+@derive(std.Json, Eq, Show)
+pub struct ImageRecord {
+    pub reference: str
+    pub id: str
+    pub made_ms: u64
+}
+
+/// Makes the image for Docker image `id` under `images`, unless it is there. One maker at a
+/// time, under a lock; a half-made image is never in its final place.
+pub fn make_image(cfg: Config, reference: str, id: str, key: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
+    let dir = std.path.join(cfg.root, "images")
+    let path = std.path.join(dir, "$key.ext4")
+    if std.sys.Fs.exists(path) ?? false { return path }
+    std.sys.Fs.make_dir_all(dir) catch { e => fail io("make", e) }
+    let lock = std.sys.Fs.lock_path(std.path.join(dir, ".lock")) catch { e => fail io("lock", e) }
+    let made = try build_image(cfg, reference, id, key, dir, path)
+    std.sys.Fs.Lock.release(move lock)
+    made?
+}
+
+priv fn build_image(cfg: Config, reference: str, id: str, key: str, dir: str, path: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
+    if std.sys.Fs.exists(path) ?? false { return path.clone() }
+    check_mke2fs(cfg.mke2fs)?
+    let tar = std.path.join(dir, ".$key.tar")
+    let tmp = std.path.join(dir, ".$key.ext4")
+    let _ = try std.sys.Fs.remove(tmp)
+    // The image's filesystem, as Docker gives it: owners, modes and extended attributes in a tar.
+    let created = run(cfg.docker, ["create", "--label", "sh.mend.export=${cfg.owner}", "--entrypoint", "/nonexistent", id.clone()], 120_000)?
+    if !ok(created) { fail failed("docker create $reference: ${created.stderr.trim()}") }
+    let container = created.stdout.trim()
+    let exported = try run(cfg.docker, ["export", "-o", tar.clone(), container.clone()], 1_800_000)
+    let _ = try run(cfg.docker, ["rm", "--force", container.clone()], 60_000)
+    let e = exported?
+    if !ok(e) {
+        let _ = try std.sys.Fs.remove(tar)
+        fail failed("docker export $reference: ${e.stderr.trim()}")
+    }
+    let size = (std.sys.Fs.stat(tar) catch { e => fail io("stat", e) }).len
+    let made = try mke2fs(cfg, ["-q", "-t", "ext4", "-O", "^has_journal", "-m", "0", "-i", "8192", "-E", "root_owner=0:0", "-L", "mend-image", "-d", tar.clone(), tmp.clone(), "${image_kib(size)}k"], 1_800_000)
+    let _ = try std.sys.Fs.remove(tar)
+    let m = made?
+    if !ok(m) {
+        let _ = try std.sys.Fs.remove(tmp)
+        fail failed("mke2fs of $reference: ${m.stderr.trim()}")
+    }
+    std.sys.Fs.rename(tmp, path) catch { e => fail io("rename", e) }
+    let rec = ImageRecord { reference: reference.clone(), id: id.clone(), made_ms: std.sys.Clock.now() / 1_000_000 }
+    let _ = try std.sys.Fs.write_atomic(std.path.join(dir, "$key.json"), std.bytes.of_str(std.json.encode(rec)).view_of())
+    path.clone()
+}
+
+/// The boot disk for the guest binary at `guest`, made once for each binary.
+pub fn boot_disk(cfg: Config, guest: str) -> str needs { std.sys.Process, std.sys.Fs } fails { runtime.Error } {
+    let bytes = std.sys.Fs.read(guest) catch { e => fail io("read the guest binary", e) }
+    if bytes.len() < 4 || bytes[0] != 0x7f || bytes[1] != 'E' { fail failed("$guest is not a program: set MEND_GUEST to the static mend-guest") }
+    let sum = std.crypto.sha256(bytes.view_of())
+    let head: Vec<u8> = []
+    for i in 0..16 { head.push(sum[i]) }
+    let digest = std.text.to_hex(head)
+    let dir = std.path.join(cfg.root, "boot")
+    let path = std.path.join(dir, "guest-$digest.ext4")
+    if std.sys.Fs.exists(path) ?? false { return path }
+    std.sys.Fs.make_dir_all(dir) catch { e => fail io("make", e) }
+    let lock = std.sys.Fs.lock_path(std.path.join(dir, ".lock")) catch { e => fail io("lock", e) }
+    let made = try build_boot(cfg, guest, dir, digest, path)
+    std.sys.Fs.Lock.release(move lock)
+    made?
+}
+
+priv fn build_boot(cfg: Config, guest: str, dir: str, digest: str, path: str) -> str needs { std.sys.Process, std.sys.Fs } fails { runtime.Error } {
+    if std.sys.Fs.exists(path) ?? false { return path.clone() }
+    let tree = std.path.join(dir, ".tree-$digest")
+    let tmp = std.path.join(dir, ".guest-$digest.ext4")
+    let _ = try std.sys.Fs.remove_tree(tree)
+    let _ = try std.sys.Fs.remove(tmp)
+    for d in ["dev", "proc", "sys", "mnt/image", "mnt/data", "mnt/root"] {
+        std.sys.Fs.make_dir_all(std.path.join(tree, d)) catch { e => fail io("make", e) }
+    }
+    let put = run("install", ["-m", "0755", guest.clone(), std.path.join(tree, "init")], 60_000)?
+    if !ok(put) { fail failed("install $guest: ${put.stderr.trim()}") }
+    let made = try mke2fs(cfg, ["-q", "-t", "ext4", "-O", "^has_journal", "-m", "0", "-E", "root_owner=0:0", "-L", "mend-boot", "-d", tree.clone(), tmp.clone(), "16M"], 120_000)
+    let _ = try std.sys.Fs.remove_tree(tree)
+    let m = made?
+    if !ok(m) { fail failed("mke2fs of the boot disk: ${m.stderr.trim()}") }
+    std.sys.Fs.rename(tmp, path) catch { e => fail io("rename", e) }
+    path.clone()
+}
+
+/// The workspace's data disk at `path`: made, sparse and formatted, only when there is none.
+/// A disk that is there is never formatted again, whatever state it is in.
+pub fn data_disk(cfg: Config, path: str) needs { std.sys.Process, std.sys.Fs } fails { runtime.Error } {
+    if std.sys.Fs.exists(path) ?? false { return }
+    // Formatted beside its place and renamed in, so a crash leaves no half-made disk there.
+    let tmp = "$path.new"
+    let fd = std.sys.Fs.open(tmp, std.sys.OpenHow.ReadWriteCreateTrunc) catch { e => fail io("make", e) }
+    let sized = try std.sys.Fs.truncate(fd, cfg.disk_gib * 1_073_741_824)
+    std.sys.Fs.close_quiet(move fd)
+    if sized is .Err(e) { fail io("size", e) }
+    let made = mke2fs(cfg, ["-q", "-F", "-t", "ext4", "-E", "lazy_itable_init=1,lazy_journal_init=1,root_owner=0:0", "-L", "mend-data", tmp.clone()], 300_000)?
+    if !ok(made) {
+        let _ = try std.sys.Fs.remove(tmp)
+        fail failed("mke2fs of the data disk: ${made.stderr.trim()}")
+    }
+    std.sys.Fs.rename(tmp, path) catch { e => fail io("rename", e) }
+}

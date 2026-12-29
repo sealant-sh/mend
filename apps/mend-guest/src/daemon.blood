@@ -27,6 +27,8 @@ pub struct Options {
     pub journal_bytes: u64 = 8_388_608
     /// Records per segment.
     pub journal_records: u64 = 16_384
+    /// Grace for `Stop` when the guest itself is told to stop, by a signal or the power button.
+    pub stop_grace_ms: u64 = SIGNAL_GRACE_MS
 }
 
 const T_LISTEN: u64 = 1
@@ -35,6 +37,7 @@ const T_CLIENT: u64 = 3
 const T_OUT: u64 = 4
 const T_ERR: u64 = 5
 const T_IN: u64 = 6
+const T_POWER: u64 = 7
 
 priv fn token(kind: u64, key: u64) -> u64 { (key << 8) | kind }
 
@@ -88,6 +91,10 @@ priv struct Guest {
     dir: str
     opts: Options
     euid: i64
+    /// The listener is vsock: only the host's CID is taken, whatever the uid.
+    vsock: bool = false
+    /// Input devices watched for the power button.
+    inputs: Vec<i32> = []
     procs: Vec<Proc> = []
     clients: Vec<Client> = []
     next_key: u64 = 1
@@ -606,11 +613,21 @@ priv fn accept(mut g: Guest) needs { Sys, std.sys.Stdio } {
     loop {
         let fd = Sys.accept(g.listen)
         if fd < 0 { break }
-        let uid = Sys.peer_uid(fd)
-        if uid < 0 || (uid != g.euid && uid != 0) {
-            log("refused a connection from uid $uid")
-            let _ = Sys.close(fd)
-            continue
+        if g.vsock {
+            // Only the host. A process in this machine, root or not, is never a client.
+            let cid = Sys.vsock_peer(fd)
+            if cid != guestproto.HOST_CID.to_i64() {
+                log("refused a vsock connection from CID $cid")
+                let _ = Sys.close(fd)
+                continue
+            }
+        } else {
+            let uid = Sys.peer_uid(fd)
+            if uid < 0 || (uid != g.euid && uid != 0) {
+                log("refused a connection from uid $uid")
+                let _ = Sys.close(fd)
+                continue
+            }
         }
         if g.clients.len() >= MAX_CLIENTS {
             log("refused a connection: $MAX_CLIENTS clients already")
@@ -634,7 +651,29 @@ priv fn dispatch(mut g: Guest, tok: u64, flags: u32, now: u64) needs { Sys, std.
         if (bits & 1) != 0 { reap(mut g, now) }
         if (bits & 14) != 0 {
             log("stopping on a signal")
-            begin_shutdown(mut g, now, SIGNAL_GRACE_MS)
+            begin_shutdown(mut g, now, g.opts.stop_grace_ms)
+        }
+        return
+    }
+    if kind == T_POWER {
+        let .Some(i) = g.inputs.find_index { fd => fd.to_u64() == key } else { return }
+        let fd = g.inputs[i]
+        let buf = std.bytes.Bytes.zeroed(INPUT_EVENT * 64)
+        loop {
+            let n = Sys.read(fd, mut buf.slice_mut(0, INPUT_EVENT * 64))
+            if n <= 0 {
+                if n != -EAGAIN {
+                    // A device that went away is no longer watched.
+                    let _ = Sys.watch(g.ep, WATCH_DEL, fd, 0, 0)
+                    let _ = Sys.close(fd)
+                    g.inputs.retain { x => x != fd }
+                }
+                break
+            }
+            if power_pressed(buf.view_range(0, n.to_u64())) {
+                log("stopping on the power button")
+                begin_shutdown(mut g, now, g.opts.stop_grace_ms)
+            }
         }
         return
     }
@@ -696,6 +735,23 @@ priv fn finished(mut g: Guest, now: u64) -> bool {
     quiet || now >= (g.ended_at ?? now) + LINGER_MS
 }
 
+/// Makes `state` and an empty journal directory in it, and returns the directory.
+priv fn prepare_state(state: str) -> Option<str> needs { Sys, std.sys.Fs, std.sys.Stdio } {
+    let dir = std.path.join(state, "journal")
+    if Sys.make_dir(cpath(state).view_of()) < 0 {
+        log("cannot make $state")
+        return .None
+    }
+    // Journals of an earlier run name processes that are gone.
+    let cleared = try { if std.sys.Fs.exists(dir)? { std.sys.Fs.remove_tree(dir)? } }
+    if cleared is .Err(e) { log("cannot clear $dir: ${std.text.show(e.kind)}") }
+    if Sys.make_dir(cpath(dir).view_of()) < 0 {
+        log("cannot make $dir")
+        return .None
+    }
+    .Some(dir)
+}
+
 /// Runs the guest on the Unix socket at `socket` until it is told to stop. Journals go under
 /// `state`. Returns the exit status.
 pub fn serve(socket: str, state: str, opts: Options) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio } {
@@ -704,28 +760,45 @@ pub fn serve(socket: str, state: str, opts: Options) -> u8 needs { Sys, std.sys.
         log("cannot take signals: errno ${-sig}")
         return 1
     }
-    let dir = std.path.join(state, "journal")
-    if Sys.make_dir(cpath(state).view_of()) < 0 {
-        log("cannot make $state")
-        return 1
-    }
-    // Journals of an earlier run name processes that are gone.
-    let cleared = try { if std.sys.Fs.exists(dir)? { std.sys.Fs.remove_tree(dir)? } }
-    if cleared is .Err(e) { log("cannot clear $dir: ${std.text.show(e.kind)}") }
-    if Sys.make_dir(cpath(dir).view_of()) < 0 {
-        log("cannot make $dir")
-        return 1
-    }
-    let ep = Sys.epoll()
+    let .Some(dir) = prepare_state(state) else { return 1 }
     let listen = Sys.listen(cpath(socket).view_of())
-    if ep < 0 || listen < 0 {
+    if listen < 0 {
         log("cannot listen on $socket: errno ${-listen}")
+        return 1
+    }
+    let code = run_loop(sig, listen, dir, opts, false, [], "on $socket")
+    let _ = Sys.unlink(cpath(socket).view_of())
+    code
+}
+
+/// Runs the guest on vsock `port`, taking connections from the host's CID alone, until it is
+/// told to stop: by `Shutdown`, a signal, or the power button on one of `inputs`.
+pub fn serve_vsock(port: u32, state: str, opts: Options, inputs: Vec<i32>) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio } {
+    let sig = Sys.init()
+    if sig < 0 {
+        log("cannot take signals: errno ${-sig}")
+        return 1
+    }
+    let .Some(dir) = prepare_state(state) else { return 1 }
+    let listen = Sys.vsock_listen(port)
+    if listen < 0 {
+        log("cannot listen on vsock port $port: errno ${-listen}")
+        return 1
+    }
+    run_loop(sig, listen, dir, opts, true, inputs, "on vsock port $port")
+}
+
+priv fn run_loop(sig: i32, listen: i32, dir: str, opts: Options, vsock: bool, inputs: Vec<i32>, where_: str) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio } {
+    let ep = Sys.epoll()
+    if ep < 0 {
+        log("cannot make an epoll: errno ${-ep}")
         return 1
     }
     let _ = Sys.watch(ep, WATCH_ADD, listen, EPOLLIN, token(T_LISTEN, 0))
     let _ = Sys.watch(ep, WATCH_ADD, sig, EPOLLIN, token(T_SIGNAL, 0))
-    let g = Guest { ep, sig, listen, dir, opts, euid: Sys.euid().to_i64() }
-    log("serving on $socket as pid ${Sys.getpid()}")
+    for fd in inputs { let _ = Sys.watch(ep, WATCH_ADD, fd, EPOLLIN, token(T_POWER, fd.to_u64())) }
+    let g = Guest { ep, sig, listen, dir: dir.clone(), opts, euid: Sys.euid().to_i64(), vsock, inputs: inputs.clone() }
+    log("serving $where_ as pid ${Sys.getpid()}")
     let events: [u64; 128] = [0; 128]
     loop {
         let n = Sys.wait(ep, mut events, timeout(g, now()))
@@ -742,8 +815,14 @@ pub fn serve(socket: str, state: str, opts: Options) -> u8 needs { Sys, std.sys.
         if finished(mut g, t) { break }
     }
     for c in g.clients { let _ = Sys.close(c.fd) }
+    for fd in g.inputs { let _ = Sys.close(fd) }
+    // Journal files open for writing would keep their disk from going read-only.
+    for p in g.procs {
+        if p.cur_fd >= 0 { let _ = Sys.close(p.cur_fd) }
+        if p.prev_fd >= 0 { let _ = Sys.close(p.prev_fd) }
+    }
     let _ = Sys.close(listen)
-    let _ = Sys.unlink(cpath(socket).view_of())
+    let _ = Sys.close(ep)
     log("stopped")
     0
 }

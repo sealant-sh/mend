@@ -1,0 +1,54 @@
+namespace runtime.vm
+
+priv fn cfg() -> Config {
+    Config { owner: "n1", root: "/s/vm", sockets: "/s/vm/run", kernel: "/k/vmlinux", guest: "/g/mend-guest" }
+}
+
+priv fn rec() -> Record {
+    Record { id: "ws-1", owner: "n1", image: "mend-base:dev", image_id: "sha256:${std.text.repeat("ab", 32)}", memory_mib: 1024, cpus: 2 }
+}
+
+test "a machine boots the node's guest from a read-only boot disk, over a read-only image, with the data disk last and writable" {
+    let m = machine(cfg(), rec(), "/s/vm/boot/guest-1.ext4", "/s/vm/images/sha256-ab.ext4")
+    m.validate()?
+    assert m.disks.len() == 3
+    assert m.disks[0] == vmm.Disk { path: "/s/vm/boot/guest-1.ext4", read_only: true }
+    assert m.disks[1] == vmm.Disk { path: "/s/vm/images/sha256-ab.ext4", read_only: true }
+    assert m.disks[2] == vmm.Disk { path: "/s/vm/workspaces/ws-1/data.ext4", read_only: false }
+    assert m.nic is .None
+    assert m.vsock_socket == "/s/vm/run/ws-1/v" && boot_path(cfg(), "ws-1") == "/s/vm/run/ws-1/v_1026"
+    // The command line says how to boot and nothing more: settings come over vsock.
+    assert m.cmdline == "console=ttyS0 root=/dev/vda ro rootfstype=ext4 init=/init quiet panic=0 -- vm"
+}
+
+test "the longest workspace id still fits a socket under the longest socket directory" {
+    let c = cfg()
+    c.sockets = "/${std.text.repeat("s", MAX_SOCKETS_PATH - 1)}"
+    let id = std.text.repeat("a", runtime.MAX_ID)
+    assert vsock_path(c, id).len() == vmm.MAX_VSOCK_PATH
+    assert boot_path(c, id).len() <= vmm.MAX_SOCKET_PATH
+}
+
+test "only a sha256 digest names an image file" {
+    let hex = std.text.repeat("0f", 32)
+    assert image_key("sha256:$hex") == .Some("sha256-$hex")
+    for bad in ["", "sha256:", "sha256:${std.text.repeat("0F", 32)}", "sha512:$hex", "sha256:$hex/..", "sha256:../${std.text.repeat("a", 61)}"] {
+        assert image_key(bad) is .None
+    }
+}
+
+test "mke2fs's version and the memory available are read from what the tools print" {
+    assert parse_mke2fs_version("mke2fs 1.47.4 (6-Mar-2025)\n\tUsing EXT2FS Library version 1.47.4\n") == .Some((1, 47, 4))
+    assert parse_mke2fs_version("mke2fs 1.47.0 (5-Feb-2023)") == .Some((1, 47, 0))
+    assert parse_mke2fs_version("Using EXT2FS Library version 1.47.4") is .None
+    assert mem_available("MemTotal:       65462272 kB\nMemFree:         1655808 kB\nMemAvailable:   50748416 kB\n") == .Some(51_966_377_984)
+    assert mem_available("MemTotal: 1 kB\n") is .None
+    assert image_kib(0) == 524_288
+}
+
+test "only Cloud Hypervisor's OK opens a stream, and a guest's words reach an error cut and printable" {
+    assert hybrid_ok("OK 1073741824")
+    for bad in ["OK", "OK ", "ok 1", "OK 1x", "ERR", ""] { assert !hybrid_ok(bad) }
+    assert clean("a\u{1b}[31mb\nc") == "a[31mbc"
+    assert clean(std.text.repeat("x", 1_000)).len() == 400
+}
