@@ -2,7 +2,7 @@ namespace guest
 
 pub const VERSION: str = "0.1.0-blood"
 
-const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N]\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH\n       mend-guest connect --socket PATH\n       mend-guest --version\n"
+const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N]\n       mend-guest vm                    # PID 1 of a microVM\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH | --vsock CID:PORT\n       mend-guest connect --socket PATH | --vsock PATH [--port N]\n       mend-guest --version\n"
 
 /// The value after `flag` in `args`.
 priv fn flag(args: Vec<str>, name: str) -> Option<str> {
@@ -10,6 +10,14 @@ priv fn flag(args: Vec<str>, name: str) -> Option<str> {
         if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
     }
     .None
+}
+
+/// `text` as a vsock CID or port.
+priv fn vsock_port(text: str) -> Option<u32> {
+    let n: Option<u64> = try std.num.parse_u64(text)
+    let .Some(v) = n else { return .None }
+    if v > std.u32.MAX.to_u64() { return .None }
+    .Some(v.to_u32())
 }
 
 /// Whether every argument after the command is a known flag with a value.
@@ -49,11 +57,22 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
         if command == "selftest" && flags_known(args, ["--socket"]) {
             return selftest(flag(args, "--socket"))
         }
-        if command == "connect" && flags_known(args, ["--socket"]) {
+        if command == "vm" && args.len() == 1 { return vm(Options {}) }
+        if command == "connect" && flags_known(args, ["--socket", "--vsock", "--port"]) {
             if flag(args, "--socket") is .Some(s) { return relay(s) }
+            if flag(args, "--vsock") is .Some(path) {
+                let port = vsock_port(flag(args, "--port") ?? "${guestproto.CONTROL_PORT}")
+                if port is .Some(p) { return relay_hybrid(path, p) }
+            }
         }
-        if command == "probe" && flags_known(args, ["--socket"]) {
+        if command == "probe" && flags_known(args, ["--socket", "--vsock"]) {
             if flag(args, "--socket") is .Some(s) { return probe(s) }
+            if flag(args, "--vsock") is .Some(addr) {
+                let parts = addr.split(":")
+                if parts.len() == 2 && vsock_port(parts[0]) is .Some(cid) && vsock_port(parts[1]) is .Some(port) {
+                    return probe_vsock(cid, port)
+                }
+            }
         }
         std.sys.Stdio.write_err_bytes(USAGE)?
         2

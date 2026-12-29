@@ -7,6 +7,8 @@ pub struct Ctx {
     pub node: str
     /// The static `mend-guest` copied into each workspace.
     pub guest: str
+    /// `docker` or `vm`: what this command runs workspaces in.
+    pub runtime: str = "docker"
 }
 
 pub struct Want {
@@ -26,9 +28,12 @@ pub fn open_workspace(ctx: Ctx, w: Want) -> (WorkspaceRecord, guesthost.Conn<run
             if r.image != w.image || r.repo != w.repo || r.user != w.user {
                 fail broke("workspace ${w.id} already holds ${r.repo} on ${r.image} as ${r.user}; remove it with `mend-node rm ${w.id}` first")
             }
+            if runtime_of(r) != ctx.runtime {
+                fail broke("workspace ${w.id} runs in ${runtime_of(r)}: use --runtime ${runtime_of(r)}")
+            }
             r
         },
-        .None => WorkspaceRecord { id: w.id.clone(), image: w.image.clone(), repo: w.repo.clone(), user: w.user.clone(), base: "" },
+        .None => WorkspaceRecord { id: w.id.clone(), image: w.image.clone(), repo: w.repo.clone(), user: w.user.clone(), base: "", runtime: ctx.runtime.clone() },
     }
     // Recorded before the launch, so a node that crashes during it still knows the workspace.
     save_workspace(dir, rec)?
@@ -186,13 +191,41 @@ pub fn cmd_ls(ctx: Ctx) -> u8 needs { runtime.Runtime, std.sys.Fs, std.sys.Stdio
         for e in std.sys.Fs.list(base) ?? [] {
             if seen.contains(e.name) || !runtime.valid_id(e.name) { continue }
             let .Some(r) = load_workspace(workspace_dir(ctx.root, e.name)) ?? .None else { continue }
-            lines.push("${r.id}\tgone\t${r.image}\t${r.repo}")
+            let state = if runtime_of(r) == ctx.runtime { "gone" } else { "in ${runtime_of(r)}" }
+            lines.push("${r.id}\t$state\t${r.image}\t${r.repo}")
         }
     }
     lines.sort()
     let out = "WORKSPACE\tSTATE\tIMAGE\tREPO\n"
     for l in lines { out.push("$l\n") }
     let _ = try std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())
+    0
+}
+
+/// `mend-node exec`: a short command in a running workspace, as `user`, from `/`: its output once it
+/// has ended, then its exit status as this program's. Nothing of it is kept.
+pub fn cmd_exec(ctx: Ctx, id: str, user: str, argv: Vec<str>) -> u8 needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    let rec = find_record(ctx, id)?
+    if runtime_of(rec) != ctx.runtime { fail broke("workspace $id runs in ${runtime_of(rec)}: use --runtime ${runtime_of(rec)}") }
+    let c = connect(id, 10_000)?
+    let ran = try exec(mut c, user, argv, "/", [])
+    hang_up(c)
+    let r = ran?
+    let _ = try std.sys.Stdio.write_out(r.out.view_of())
+    let _ = try std.sys.Stdio.write_err_bytes(r.err.view_of())
+    exit_status(r.exit)
+}
+
+/// `mend-node stop`: the workspace's guest stops, and every process in it, within ten seconds.
+/// Its files stay, and the next `run` starts it again.
+pub fn cmd_stop(ctx: Ctx, id: str) -> u8 needs { runtime.Runtime, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    let rec = find_record(ctx, id)?
+    if runtime_of(rec) != ctx.runtime { fail broke("workspace $id runs in ${runtime_of(rec)}: use --runtime ${runtime_of(rec)}") }
+    let dir = workspace_dir(ctx.root, id)
+    let lock = lock_workspace(dir)?
+    defer std.sys.Fs.close_quiet(move lock)
+    runtime.Runtime.stop(id, 10_000) catch { e => fail broke("stop $id: ${show_runtime(e)}") }
+    std.sys.Stdio.eprintln("mend-node: stopped $id")
     0
 }
 

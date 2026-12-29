@@ -574,3 +574,163 @@ int32_t mg_poll2(int32_t a, int32_t b, int32_t ms) {
     if (p[1].revents != 0) bits |= 2;
     return bits;
 }
+
+// ---- A guest in a microVM: mounts, the root, vsock, the clock, power. ----
+
+#include <net/if.h>
+#include <sys/mount.h>
+#include <sys/reboot.h>
+#include <sys/syscall.h>
+
+// vsock, written out here: musl's headers have no <linux/vm_sockets.h>, and the layout is ABI.
+#ifndef AF_VSOCK
+#define AF_VSOCK 40
+#endif
+struct mg_sockaddr_vm {
+    sa_family_t svm_family;
+    unsigned short svm_reserved1;
+    unsigned int svm_port;
+    unsigned int svm_cid;
+    unsigned char svm_flags;
+    unsigned char svm_zero[3];
+};
+#define MG_VMADDR_CID_ANY 0xffffffffU
+#define MG_SO_VM_SOCKETS_CONNECT_TIMEOUT_OLD 6
+
+// mount(2). `data` may be a lone NUL for none. Returns 0 or -errno.
+int32_t mg_mount(const uint8_t *src_b, size_t src_n, const uint8_t *target_b, size_t target_n,
+                 const uint8_t *type_b, size_t type_n, uint64_t flags, const uint8_t *data_b, size_t data_n) {
+    const char *src = cstr(src_b, src_n), *target = cstr(target_b, target_n);
+    const char *type = cstr(type_b, type_n), *data = cstr(data_b, data_n);
+    if (src == NULL || target == NULL || type == NULL || data == NULL) return -EINVAL;
+    int r = mount(src[0] ? src : NULL, target, type[0] ? type : NULL, (unsigned long)flags,
+                  data[0] ? data : NULL);
+    return r < 0 ? neg() : 0;
+}
+
+int32_t mg_make_dir_mode(const uint8_t *path, size_t len, uint32_t mode) {
+    const char *p = cstr(path, len);
+    if (p == NULL) return -EINVAL;
+    if (mkdir(p, mode) < 0 && errno != EEXIST) return neg();
+    struct stat st;
+    if (lstat(p, &st) < 0) return neg();
+    return S_ISDIR(st.st_mode) ? 0 : -ENOTDIR;
+}
+
+int32_t mg_symlink(const uint8_t *target_b, size_t target_n, const uint8_t *link_b, size_t link_n) {
+    const char *target = cstr(target_b, target_n), *link = cstr(link_b, link_n);
+    if (target == NULL || link == NULL) return -EINVAL;
+    if (symlink(target, link) < 0 && errno != EEXIST) return neg();
+    return 0;
+}
+
+// Makes `path` the root: from inside it, pivot_root(".", ".") stacks the old root on top, and a
+// lazy unmount takes it away. Returns 0 or -errno.
+int32_t mg_enter_root(const uint8_t *path, size_t len) {
+    const char *p = cstr(path, len);
+    if (p == NULL) return -EINVAL;
+    if (chdir(p) < 0) return neg();
+    if (syscall(SYS_pivot_root, ".", ".") < 0) return neg();
+    if (umount2(".", MNT_DETACH) < 0) return neg();
+    if (chdir("/") < 0) return neg();
+    return 0;
+}
+
+int32_t mg_hostname(const uint8_t *name, size_t len) {
+    const char *n = cstr(name, len);
+    if (n == NULL) return -EINVAL;
+    return sethostname(n, strlen(n)) < 0 ? neg() : 0;
+}
+
+int32_t mg_set_clock(int64_t ns) {
+    struct timespec ts = {.tv_sec = ns / 1000000000, .tv_nsec = ns % 1000000000};
+    return clock_settime(CLOCK_REALTIME, &ts) < 0 ? neg() : 0;
+}
+
+// Brings `lo` up. Its addresses come with it.
+int32_t mg_loopback_up(void) {
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return neg();
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof ifr);
+    strncpy(ifr.ifr_name, "lo", IFNAMSIZ - 1);
+    int r = ioctl(fd, SIOCGIFFLAGS, &ifr);
+    if (r == 0) {
+        ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
+        r = ioctl(fd, SIOCSIFFLAGS, &ifr);
+    }
+    int e = r < 0 ? neg() : 0;
+    close(fd);
+    return e;
+}
+
+// sync(), then syncfs of the filesystem holding `path`. Returns 0 only when that syncfs did.
+int32_t mg_sync_fs(const uint8_t *path, size_t len) {
+    const char *p = cstr(path, len);
+    if (p == NULL) return -EINVAL;
+    sync();
+    int fd = open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return neg();
+    int r = syncfs(fd);
+    int e = r < 0 ? neg() : 0;
+    close(fd);
+    return e;
+}
+
+// Signals every process but this one, as PID 1 can.
+int32_t mg_kill_all(int32_t sig) {
+    if (kill(-1, sig) < 0 && errno != ESRCH) return neg();
+    return 0;
+}
+
+// Powers the machine off. Returns only when the kernel refused.
+int32_t mg_power_off(void) {
+    sync();
+    reboot(RB_POWER_OFF);
+    return neg();
+}
+
+// A non-blocking vsock listener on `port`, any CID.
+int32_t mg_vsock_listen(uint32_t port) {
+    int fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return neg();
+    struct mg_sockaddr_vm addr = {.svm_family = AF_VSOCK, .svm_port = port, .svm_cid = MG_VMADDR_CID_ANY};
+    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) < 0 || listen(fd, 64) < 0) {
+        int e = neg();
+        close(fd);
+        return e;
+    }
+    return fd;
+}
+
+// The CID of the peer of a vsock connection.
+int64_t mg_vsock_peer(int32_t fd) {
+    struct mg_sockaddr_vm addr;
+    socklen_t n = sizeof addr;
+    if (getpeername(fd, (struct sockaddr *)&addr, &n) < 0) return neg();
+    if (addr.svm_family != AF_VSOCK) return -EAFNOSUPPORT;
+    return (int64_t)addr.svm_cid;
+}
+
+// A blocking connection to vsock `cid:port`, given up after `ms`.
+int32_t mg_vsock_connect(uint32_t cid, uint32_t port, int32_t ms) {
+    int fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return neg();
+    struct timeval tv = {.tv_sec = ms / 1000, .tv_usec = (ms % 1000) * 1000};
+    setsockopt(fd, AF_VSOCK, MG_SO_VM_SOCKETS_CONNECT_TIMEOUT_OLD, &tv, sizeof tv);
+    struct mg_sockaddr_vm addr = {.svm_family = AF_VSOCK, .svm_port = port, .svm_cid = cid};
+    if (connect(fd, (struct sockaddr *)&addr, sizeof addr) < 0) {
+        int e = neg();
+        close(fd);
+        return e;
+    }
+    return fd;
+}
+
+// Opens an input device to watch for the power button.
+int32_t mg_open_input(const uint8_t *path, size_t len) {
+    const char *p = cstr(path, len);
+    if (p == NULL) return -EINVAL;
+    int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    return fd < 0 ? neg() : fd;
+}

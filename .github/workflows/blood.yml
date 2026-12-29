@@ -49,7 +49,7 @@ jobs:
       - run: blood pkg fetch
       - run: blood --frozen check
       - run: blood --frozen lint
-      - run: blood --frozen test --skip-tag db --skip-tag docker
+      - run: blood --frozen test --skip-tag db --skip-tag docker --skip-tag vm
       - name: Build and run the CLI and the server
         run: |
           mkdir -p out
@@ -112,3 +112,100 @@ jobs:
           set -o pipefail
           blood --frozen test --tag docker --show-output 2>&1 | tee out/docker-tests.txt
           grep -q ' skipped=0 refused=0' out/docker-tests.txt || { echo "a Docker test was skipped or refused" >&2; exit 1; }
+
+  # Workspaces as Cloud Hypervisor microVMs: the node's tests on the microVM runtime, the server
+  # and a node with a scripted Codex in microVMs (the crash rounds among them), the monitor
+  # killed in the middle of writes, and an image's fidelity. The kernel is built from kernel/ in a
+  # pinned Debian and cached by its inputs; it and Cloud Hypervisor are checked against
+  # kernel/SHA256SUMS. A skipped test fails the job.
+  vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: mend
+          POSTGRES_PASSWORD: mend-ci
+          POSTGRES_DB: mend
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mend"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      BLOOD_CC: clang-18
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Open /dev/kvm to the runner
+        run: |
+          test -c /dev/kvm || { echo "this runner has no /dev/kvm" >&2; exit 1; }
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Install Blood
+        run: |
+          ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - name: Cache the guest kernel
+        id: kernel
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/vm/kernel
+          key: guest-kernel-${{ hashFiles('kernel/build-kernel.sh', 'kernel/build-in-docker.sh', 'kernel/linux-6.12-microvm.x86_64.config', 'kernel/SHA256SUMS') }}
+      - name: Build the guest kernel
+        if: steps.kernel.outputs.cache-hit != 'true'
+        run: kernel/build-in-docker.sh "$RUNNER_TEMP/vm/kernel"
+      - name: Check the kernel and fetch Cloud Hypervisor v54.0
+        run: |
+          cd "$RUNNER_TEMP/vm"
+          (cd kernel && grep -E " (vmlinux|config)$" "$GITHUB_WORKSPACE/kernel/SHA256SUMS" | sha256sum -c -)
+          curl -fsSL --retry 3 -o cloud-hypervisor \
+            https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v54.0/cloud-hypervisor-static
+          grep " cloud-hypervisor$" "$GITHUB_WORKSPACE/kernel/SHA256SUMS" | sha256sum -c -
+          chmod 755 cloud-hypervisor
+          ./cloud-hypervisor --version
+      # Ubuntu 24.04's e2fsprogs is 1.47.0; making an image needs `mke2fs -d` to read a tar (1.47.1).
+      - name: Build e2fsprogs 1.47.2
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends musl-dev libarchive-dev
+          tooling/build-e2fsprogs.sh "$RUNNER_TEMP/vm/e2fsprogs"
+          echo "$RUNNER_TEMP/vm/e2fsprogs" >> "$GITHUB_PATH"
+      - name: Build mend-node, mend-server, the CLI, the static guest and the base image
+        run: |
+          mkdir -p out
+          blood --frozen build node.main -o out/mend-node
+          blood --frozen build mend.server.main -o out/mend-server
+          blood --frozen build mend.main -o out/mend
+          blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
+          docker build -t mend-base:ci images/base
+      - name: The node and the server on microVMs
+        shell: bash
+        env:
+          MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
+          MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
+          MEND_CLI_BIN: ${{ github.workspace }}/out/mend
+          MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
+          MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
+          MEND_NODE_TEST_IMAGE: mend-base:ci
+          MEND_NODE_TEST_RUNTIME: vm
+          MEND_NODE_KERNEL: ${{ runner.temp }}/vm/kernel/vmlinux
+          MEND_NODE_CLOUD_HYPERVISOR: ${{ runner.temp }}/vm/cloud-hypervisor
+          MEND_NODE_MKE2FS: ${{ runner.temp }}/vm/e2fsprogs/mke2fs
+          MEND_CRASH_ROUNDS: "20"
+          MEND_VM_CRASH_ROUNDS: "12"
+        run: |
+          set -o pipefail
+          blood --frozen test --tag vm --show-output 2>&1 | tee out/vm-tests.txt
+          grep -q ' skipped=0 refused=0' out/vm-tests.txt || { echo "a microVM test was skipped or refused" >&2; exit 1; }
+          blood --frozen test --tag db --show-output apps/mend-server/src/join_tests.blood 2>&1 | tee out/vm-db-tests.txt
+          if grep -q 'SKIPPED' out/vm-db-tests.txt; then
+            echo "a server test on microVMs was skipped, which proves nothing" >&2
+            exit 1
+          fi

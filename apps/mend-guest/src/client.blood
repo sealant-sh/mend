@@ -21,6 +21,67 @@ pub fn Conn.open(path: str) -> Conn needs { Sys } fails { Broke } {
     Conn { fd, dec: wire.Decoder.new(FRAME_MAX), next_id: 1, queue: [] }
 }
 
+/// A connection to vsock `cid:port`, from inside a microVM.
+pub fn Conn.open_vsock(cid: u32, port: u32) -> Conn needs { Sys } fails { Broke } {
+    let fd = Sys.vsock_connect(cid, port, 2_000)
+    if fd < 0 { fail Broke { why: "connect vsock $cid:$port: errno ${-fd}" } }
+    Conn { fd, dec: wire.Decoder.new(FRAME_MAX), next_id: 1, queue: [] }
+}
+
+/// The longest answer Cloud Hypervisor gives to `CONNECT`.
+pub const HYBRID_REPLY_MAX: u64 = 64
+
+/// Whether `line` is Cloud Hypervisor's yes to `CONNECT <port>`: `OK ` and the host's port.
+pub fn hybrid_ok(line: str) -> bool {
+    if !line.starts_with("OK ") || line.len() <= 3 { return false }
+    for i in 3..line.len() {
+        let c = line.byte(i)
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+/// Connects to a guest's vsock `port` through Cloud Hypervisor's socket at `path`: it writes
+/// `CONNECT <port>\n` and reads one line, `OK <host port>`, within `ms`. Past that line the
+/// stream is the guest's, so it is read a byte at a time and nothing of the guest's is taken.
+pub fn hybrid_connect(path: str, port: u32, ms: u64) -> i32 needs { Sys } fails { Broke } {
+    let fd = Sys.connect(cpath(path).view_of())
+    if fd < 0 { fail Broke { why: "connect $path: errno ${-fd}" } }
+    let hello = std.bytes.of_str("CONNECT $port\n")
+    if !write_fully(fd, hello.view_of()) {
+        let _ = Sys.close(fd)
+        fail Broke { why: "the monitor at $path closed before CONNECT" }
+    }
+    let line = std.bytes.Bytes.new()
+    let one = std.bytes.Bytes.zeroed(1)
+    let deadline = now() + ms
+    loop {
+        let t = now()
+        let r = if t < deadline { Sys.readable(fd, (deadline - t).to_i32()) } else { 0 }
+        if r <= 0 {
+            let _ = Sys.close(fd)
+            fail Broke { why: "no answer to CONNECT $port within $ms ms" }
+        }
+        let n = Sys.read(fd, mut one.slice_mut(0, 1))
+        if n <= 0 {
+            let _ = Sys.close(fd)
+            fail Broke { why: "nothing listens on vsock port $port in the guest" }
+        }
+        if one.view_of()[0] == '\n' { break }
+        line.push_byte(one.view_of()[0])
+        if line.len() > HYBRID_REPLY_MAX {
+            let _ = Sys.close(fd)
+            fail Broke { why: "the answer to CONNECT $port is too long" }
+        }
+    }
+    let text = line.to_str() ?? ""
+    if !hybrid_ok(text) {
+        let _ = Sys.close(fd)
+        fail Broke { why: "CONNECT $port was answered: $text" }
+    }
+    fd
+}
+
 /// Closes the connection at once, whatever is in flight.
 pub fn Conn.close(c: Conn) needs { Sys } {
     let _ = Sys.close(c.fd)
@@ -96,8 +157,22 @@ pub fn Conn.call(mut c: Conn, req: guestproto.Request) -> guestproto.Reply needs
 /// Checks the guest at `socket` answers. 0: it did; 3: it closed the connection without an
 /// answer, as it does for a peer it refuses; 1: it could not be reached.
 pub fn probe(socket: str) -> u8 needs { Sys, std.sys.Stdio } {
+    let opened = try Conn.open(socket)
+    probe_with(move opened)
+}
+
+/// `probe` on vsock `cid:port`, from inside a microVM.
+pub fn probe_vsock(cid: u32, port: u32) -> u8 needs { Sys, std.sys.Stdio } {
+    let opened = try Conn.open_vsock(cid, port)
+    probe_with(move opened)
+}
+
+priv fn probe_with(move opened: Result<Conn, Broke>) -> u8 needs { Sys, std.sys.Stdio } {
     let r = try {
-        let c = Conn.open(socket)?
+        let c = match move opened {
+            .Ok(c) => c,
+            .Err(b) => fail b,
+        }
         let reply = c.call(.Health)?
         c.close()
         reply
@@ -136,6 +211,23 @@ pub fn relay(socket: str) -> u8 needs { Sys, std.sys.Stdio } {
         std.sys.Stdio.eprintln("mend-guest connect: cannot reach $socket: errno ${-fd}")
         return 1
     }
+    pipe(fd)
+}
+
+/// `relay` to a microVM's guest on vsock `port`, through Cloud Hypervisor's socket at `path`.
+pub fn relay_hybrid(path: str, port: u32) -> u8 needs { Sys, std.sys.Stdio } {
+    let fd = try hybrid_connect(path, port, 5_000)
+    match fd {
+        .Ok(f) => pipe(f),
+        .Err(b) => {
+            std.sys.Stdio.eprintln("mend-guest connect: ${b.why}")
+            1
+        },
+    }
+}
+
+/// Joins standard input and output to `fd` until either side closes.
+priv fn pipe(fd: i32) -> u8 needs { Sys } {
     let buf = std.bytes.Bytes.zeroed(READ_CHUNK)
     loop {
         let ready = Sys.poll2(0, fd, -1)

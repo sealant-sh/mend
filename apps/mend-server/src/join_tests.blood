@@ -1,14 +1,14 @@
 namespace mend.server
 
-// The server and a node together, with a scripted Codex in Docker workspaces. See rig_tests.blood
+// The server and a node together, with a scripted Codex in Docker workspaces, or microVMs with
+// MEND_NODE_TEST_RUNTIME=vm. See rig_tests.blood
 // for what they need. Checks are collected and asserted only after the server and the node are
 // stopped and their containers removed.
 
 /// Kills every stand-in Codex process in the session's workspace, as a crash of Codex would.
-priv fn kill_codex(r: Rig, sid: str) -> bool needs { std.sys.Process, std.sys.Fs } {
-    let ws = "s-${sid.replace("-", "")}"
+priv fn kill_codex(r: Rig, sid: str) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
     let script = "for p in /proc/[0-9]*; do grep -q fake-codex[.]sh \"$$p/cmdline\" 2>/dev/null && kill -9 \"$${p#/proc/}\"; done; true"
-    let out = try sh_run("'${r.kit.docker}' exec -u 0 mend-${node_owner(r)}-$ws sh -c '$script'")
+    let out = try in_workspace(r, sid, "root", script)
     out is .Ok(o) && o.status == (std.sys.Exit.Code { code: 0 })
 }
 

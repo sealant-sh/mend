@@ -14,6 +14,8 @@ test "the monitor is jailed and the base disk stays read-only" {
         guest_cid: 3
         vsock_socket: "/run/vm/vsock.sock"
         api_socket: "/run/vm/api.sock"
+        console: "/run/vm/console.log"
+        exit_file: "/run/vm/exit"
     }
     let rules: Vec<Rule> = [
         Rule { path: "/images", access: .Read },

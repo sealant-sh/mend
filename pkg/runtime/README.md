@@ -47,3 +47,49 @@ What it costs: one process per operation (tens of milliseconds), and errors as t
 uses a `--format` template we control, and the only error text read is Docker's "No such" and
 "Conflict". `$MEND_NODE_DOCKER` can name another program, which is how the tests stop mend-node
 between `docker create` and its answer.
+
+## runtime.vm
+
+`Runtime.Vm(Config { owner, root, sockets, kernel, guest, ... })` runs each workspace as a
+microVM, through any `vmm.Vmm` (`vmm.ch`'s Cloud Hypervisor today). Three disks, in this order:
+
+| Disk | What | Made |
+| :--- | :--- | :--- |
+| `/dev/vda` | The boot disk: the node's static `mend-guest` as `/init`, and three empty mount points. Read-only. | Once for each guest binary, `boot/guest-<sha256>.ext4`. |
+| `/dev/vdb` | The image: the container image's filesystem as ext4, no journal. Read-only. | Once for each image digest, `images/sha256-<hex>.ext4`, shared. |
+| `/dev/vdc` | The data disk: the overlay's upper layer, the guest's journals. Sparse, 20 GiB by default. | Once for each workspace, and never formatted again. |
+
+- **Images without root.** `docker create` and `docker export` give the image's files as a tar,
+  and `mke2fs -d` (e2fsprogs 1.47.1 or newer, with libarchive) writes them into the filesystem
+  with their owners, modes, set-user-ID bits, hard and symbolic links, devices and the
+  attributes Docker keeps (`security.*`). One maker at a time, under a lock; nothing half-made is
+  ever in its final place. An image whose file names are not UTF-8 is refused by libarchive.
+- **A launch is idempotent** by workspace id. `workspace.json` is written first, then
+  `monitor.json` with the monitor's pid and start time as soon as it runs. A repeated launch,
+  by this node or one that restarted, finds the monitor, and if its guest still waits for its
+  settings (a node that died during the boot), gives them.
+- **A pid is never enough.** A monitor counts as running only when a process has its pid and
+  start time and answers `vmm.ping` on the workspace's API socket with that pid. One that does not
+  answer is `Silent`: it is never killed, replaced or given a second monitor on its disks.
+- **A data disk is left alone when it is in trouble.** The kernel replays its journal at the next
+  mount after an unclean stop. One that cannot be mounted fails the launch with the guest's
+  reason, unchanged; nothing on this machine parses or repairs it. A disk a killed monitor still
+  holds (its io_uring lets go a moment later) is waited for, never shared.
+- **The boot channel.** The guest asks for its settings on vsock port 1026, which Cloud
+  Hypervisor joins to the Unix socket `<sockets>/<id>/v_1026`, and answers `Up` or why it cannot
+  boot. At `stop`, after the power button, it says whether its disks were synced and remounted
+  read-only; that goes in `last-stop.json`. Nothing the guest says names a path or a process
+  here: its words only go into errors, cut short and printable.
+- **`connect`** runs the static guest on this machine as a relay: `mend-guest connect --vsock
+  <sockets>/<id>/v --port 1024` writes `CONNECT 1024`, reads Cloud Hypervisor's `OK <port>` a byte
+  at a time, then joins its pipes to the guest. The guest takes connections from CID 2 only.
+- **Preflight.** No `/dev/kvm`, a `/dev/kvm` this user cannot open, too little memory available,
+  no kernel, an `mke2fs` without tar support or another Cloud Hypervisor than v54 each fail the
+  launch with what to do.
+- **Socket paths.** A vsock socket path is at most 96 bytes (`vmm.MAX_VSOCK_PATH`), so the guest's
+  `_<port>` still fits sun_path. `sockets` is at most `MAX_SOCKETS_PATH` bytes; the node puts it in
+  `$XDG_RUNTIME_DIR` when its state is too deep.
+
+Making the image of `mend-base` (780 MB, 539 MB on disk) takes about 1.4 s here; a stopped
+workspace boots to its guest answering in about 80 ms; an idle 2 GiB workspace's monitor holds
+about 92 MB.

@@ -1,0 +1,14 @@
+Package {
+    name: "runtime.vm"
+    version: "0.1.0"
+    caps: [.Process, .Fs, .Clock]
+    deps: [
+        Dep { name: "runtime", caps: [.Process] }
+        Dep { name: "vmm", caps: [] }
+        Dep { name: "guestproto", caps: [] }
+        Dep { name: "guesthost", caps: [] }
+        Dep { name: "wire", caps: [] }
+        Dep { name: "linux", caps: [], allow_ffi: true }
+    ]
+    test_caps: [.Env, .Stdio, .Random, .Tty, .Scheduler, .Net]
+}

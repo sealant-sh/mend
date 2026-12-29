@@ -1,0 +1,45 @@
+namespace guest
+
+priv fn input_event(kind: u16, code: u16, value: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(16, 0)
+    for v in [kind.to_u32(), code.to_u32()] {
+        out.push((v & 255).to_u8())
+        out.push(((v >> 8) & 255).to_u8())
+    }
+    for shift in [0u32, 8, 16, 24] { out.push(((value >> shift) & 255).to_u8()) }
+    out
+}
+
+test "a power key press is found among other input events, and its release is not one" {
+    let events = std.bytes.Bytes.new()
+    events.push_bytes(input_event(EV_KEY, 30, 1).view_of())
+    events.push_bytes(input_event(0, 0, 0).view_of())
+    events.push_bytes(input_event(EV_KEY, KEY_POWER, 0).view_of())
+    assert !power_pressed(events.view_of())
+    events.push_bytes(input_event(EV_KEY, KEY_POWER, 1).view_of())
+    assert power_pressed(events.view_of())
+    // A short read holds no whole event.
+    assert !power_pressed(input_event(EV_KEY, KEY_POWER, 1).view_of()[0..23])
+}
+
+test "the image stays read-only, the overlay writes to the data disk, and nothing formats a disk" {
+    let steps = layout()
+    let image = steps.find_index { s => s is .Mount { target, .. } && target == IMAGE_MOUNT } ?? 999
+    assert steps[image] is .Mount { source, flags, .. } && source == IMAGE_DEVICE && (flags & MS_RDONLY) != 0
+    let data = steps.find_index { s => s is .Mount { target, .. } && target == DATA_MOUNT } ?? 999
+    assert steps[data] is .Mount { source, fstype, optional, .. } && source == DATA_DEVICE && fstype == "ext4" && !optional
+    let overlay = steps.find_index { s => s is .Mount { fstype, .. } && fstype == "overlay" } ?? 999
+    assert steps[overlay] is .Mount { data, .. } && data.contains("lowerdir=$IMAGE_MOUNT,") && data.contains("upperdir=$DATA_MOUNT/")
+    assert image < data && data < overlay
+    for s in steps {
+        if s is .Mount { fstype, .. } { assert fstype != "mkfs" && !fstype.is_empty() }
+    }
+    // The data disk moves under the new root, then the root changes, last.
+    assert steps[steps.len() - 1] == Layout.EnterRoot { path: NEW_ROOT }
+    assert steps[steps.len() - 2] == Layout.Move { from: DATA_MOUNT, to: "$NEW_ROOT$DATA_AT" }
+}
+
+test "only Cloud Hypervisor's OK and a port opens a hybrid vsock stream" {
+    assert hybrid_ok("OK 1073741824")
+    for bad in ["OK", "OK ", "ok 1", "OK 1x", "ERR 1", "OK -1", ""] { assert !hybrid_ok(bad) }
+}

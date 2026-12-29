@@ -79,6 +79,8 @@ done
 """
 
 /// What a node test needs: the server, the node, the guest, the image and the docker program.
+/// With `MEND_NODE_TEST_RUNTIME=vm` the node runs its workspaces as microVMs, and also needs
+/// /dev/kvm, `MEND_NODE_KERNEL` and `MEND_NODE_CLOUD_HYPERVISOR`.
 priv struct Kit {
     url: str
     server: str
@@ -86,7 +88,12 @@ priv struct Kit {
     guest: str
     image: str
     docker: str
+    /// `docker` or `vm`.
+    runtime: str
 }
+
+/// The variables a node passes on for microVMs.
+priv const VM_VARS: [str; 5] = ["MEND_NODE_KERNEL", "MEND_NODE_CLOUD_HYPERVISOR", "MEND_NODE_MKE2FS", "MEND_NODE_VM_MEMORY_MIB", "XDG_RUNTIME_DIR"]
 
 priv fn sh_run(script: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     let c = std.sys.command("sh")
@@ -109,7 +116,12 @@ priv fn needs_node(name: str) -> Option<Kit> needs { std.sys.Env, std.sys.Stdio,
         std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs a node; set $NODE_BIN_ENV, MEND_GUEST and MEND_NODE_TEST_IMAGE, and run Docker")
         return .None
     }
-    .Some(Kit { url, server, node, guest, image, docker: docker.trim() })
+    let runtime = std.sys.Env.var("MEND_NODE_TEST_RUNTIME") ?? ""
+    if runtime == "vm" && ((std.sys.Env.var("MEND_NODE_KERNEL") ?? "").is_empty() || (std.sys.Env.var("MEND_NODE_CLOUD_HYPERVISOR") ?? "").is_empty()) {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs a node with microVMs; set MEND_NODE_KERNEL and MEND_NODE_CLOUD_HYPERVISOR")
+        return .None
+    }
+    .Some(Kit { url, server, node, guest, image, docker: docker.trim(), runtime: if runtime.is_empty() { "docker" } else { runtime } })
 }
 
 /// Whether a node test skipped because something it needs is not there.
@@ -162,9 +174,17 @@ priv fn node_owner(r: Rig) -> str needs { std.sys.Fs } {
 }
 
 /// Removes the node's containers, the scratch database and the rig's directory.
-priv fn end_rig(r: Rig) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+priv fn end_rig(r: Rig) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let owner = node_owner(r)
-    if !owner.is_empty() {
+    if r.kit.runtime == "vm" {
+        // Each microVM, through the node, which kills its monitor and removes its disks.
+        let base = std.path.join(rig_path(r, "state"), "vm/workspaces")
+        for e in std.sys.Fs.list(base) ?? [] {
+            let rm = node_tool(r, ["rm", e.name.clone()])
+            let gone = try std.sys.Process.run_status(rm)
+            if gone is .Err(err) { std.sys.Stdio.eprintln("could not remove microVM ${e.name}: ${std.text.show(err.kind)}") }
+        }
+    } else if !owner.is_empty() {
         let gone = try sh_run("ids=$$('${r.kit.docker}' ps --all --quiet --filter label=sh.mend.owner=$owner); [ -z \"$$ids\" ] || '${r.kit.docker}' rm --force --volumes $$ids >/dev/null")
         if gone is .Err(e) { std.sys.Stdio.eprintln("could not remove the containers of node $owner: ${std.text.show(e.kind)}") }
     }
@@ -174,15 +194,41 @@ priv fn end_rig(r: Rig) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.
     if base is .Ok(b) { let _ = try store.drop_scratch(b, r.db) }
 }
 
-priv fn node_command(r: Rig, port: u16) -> std.sys.Command needs { std.sys.Env } {
-    let c = std.sys.command(r.kit.node)
-    c.args = ["serve", "--server", "http://127.0.0.1:$port", "--token-file", rig_path(r, "token"), "--codex-login", rig_path(r, "auth.json"), "--image", r.kit.image.clone()]
-    let env: Vec<str> = ["MEND_NODE_STATE=${rig_path(r, "state")}", "MEND_GUEST=${r.kit.guest}", "MEND_NODE_DOCKER=${r.kit.docker}", "MEND_NODE_CODEX=bash /workspace/repo/fake-codex.sh"]
+/// The environment the rig's node runs with: its state, guest, runtime and stand-in Codex.
+priv fn node_env(r: Rig) -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = ["MEND_NODE_STATE=${rig_path(r, "state")}", "MEND_GUEST=${r.kit.guest}", "MEND_NODE_DOCKER=${r.kit.docker}", "MEND_NODE_CODEX=bash /workspace/repo/fake-codex.sh", "MEND_NODE_RUNTIME=${r.kit.runtime}"]
     for name in ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "TMPDIR"] {
         if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
     }
-    c.env = .Some(env)
+    if r.kit.runtime == "vm" {
+        for name in VM_VARS {
+            if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
+        }
+        if std.sys.Env.var("MEND_NODE_VM_MEMORY_MIB") is .None { env.push("MEND_NODE_VM_MEMORY_MIB=1024") }
+    }
+    env
+}
+
+priv fn node_command(r: Rig, port: u16) -> std.sys.Command needs { std.sys.Env } {
+    let c = std.sys.command(r.kit.node)
+    c.args = ["serve", "--server", "http://127.0.0.1:$port", "--token-file", rig_path(r, "token"), "--codex-login", rig_path(r, "auth.json"), "--image", r.kit.image.clone()]
+    c.env = .Some(node_env(r))
     c
+}
+
+/// The rig's mend-node, run once with `args` on the same state.
+priv fn node_tool(r: Rig, args: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
+    let c = std.sys.command(r.kit.node)
+    c.args = args.clone()
+    c.env = .Some(node_env(r))
+    c
+}
+
+/// Runs `script` in session `sid`'s workspace as `user`, through the node, whatever the
+/// workspace runs in.
+pub fn in_workspace(r: Rig, sid: str, user: str, script: str) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let ws = "s-${sid.replace("-", "")}"
+    std.sys.Process.run_status(node_tool(r, ["exec", ws, "--user", user.clone(), "--", "sh", "-c", script.clone()]))?
 }
 
 /// Starts the server on `port`, or a free one for 0. A port a killed server just held may take a
@@ -255,9 +301,8 @@ priv fn read_until_settled(port: u16, key: str, sid: str, turn: str, ms: u64) ->
 }
 
 /// The lines the stand-in Codex of session `sid` was sent.
-priv fn sent_to_codex(r: Rig, sid: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
-    let ws = "s-${sid.replace("-", "")}"
-    let out = try sh_run("'${r.kit.docker}' exec mend-${node_owner(r)}-$ws cat /tmp/fake-codex.in")
+priv fn sent_to_codex(r: Rig, sid: str) -> Vec<str> needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    let out = try in_workspace(r, sid, "agent", "cat /tmp/fake-codex.in")
     match out {
         .Ok(o) => o.stdout.lines(),
         .Err(_) => [],
@@ -273,7 +318,7 @@ priv fn starts_of(lines: Vec<str>, text: str) -> u64 {
 }
 
 /// How many Codex processes the session's workspace started: each one says `initialize` first.
-priv fn codex_starts(r: Rig, sid: str) -> u64 needs { std.sys.Process, std.sys.Fs } {
+priv fn codex_starts(r: Rig, sid: str) -> u64 needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
     let n: u64 = 0
     for l in sent_to_codex(r, sid) { if l.contains("\"method\":\"initialize\"") { n += 1 } }
     n

@@ -2,6 +2,7 @@ Package {
     name: "mend-node"
     version: "0.1.0"
     entry: "node.main"
+    ffi: Ffi {}
     caps: [.Env, .Stdio, .Fs, .Net, .Process, .Clock, .Random, .Scheduler]
     deps: [
         Dep { name: "guestproto", caps: [] }
@@ -9,6 +10,10 @@ Package {
         Dep { name: "nodeproto", caps: [] }
         Dep { name: "runtime", caps: [.Process] }
         Dep { name: "runtime.docker", caps: [.Process] }
+        Dep { name: "runtime.vm", caps: [.Process, .Fs, .Clock], allow_ffi: true }
+        Dep { name: "vmm", caps: [] }
+        Dep { name: "vmm.ch", caps: [.Process, .Fs, .Clock], allow_ffi: true }
+        Dep { name: "linux", caps: [], allow_ffi: true }
         Dep { name: "session", caps: [] }
         Dep { name: "wire", caps: [] }
         Dep { name: "agent", caps: [] }

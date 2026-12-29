@@ -1,0 +1,262 @@
+namespace vmm.ch
+
+/// How this layer runs Cloud Hypervisor.
+pub struct Config {
+    /// The `cloud-hypervisor` program, as an absolute path.
+    pub program: str
+    /// Paths the monitor may reach beyond its own machine's files.
+    pub rules: Vec<Rule> = []
+}
+
+/// The major and minor version in `cloud-hypervisor --version`'s answer, such as
+/// `cloud-hypervisor v54.0`.
+pub fn parse_version(text: str) -> Option<(u32, u32)> {
+    let words = text.trim().split(" ")
+    if words.len() != 2 || words[0] != "cloud-hypervisor" || !words[1].starts_with("v") { return .None }
+    let v: str = words[1][1..words[1].len()].clone()
+    let parts = v.split(".")
+    if parts.len() < 2 { return .None }
+    let major: Option<u64> = try std.num.parse_u64(parts[0])
+    // A build may follow the minor version: `54.0-dirty`.
+    let digits: str = ""
+    for i in 0..parts[1].len() {
+        let c = parts[1].byte(i)
+        if c < '0' || c > '9' { break }
+        digits.push_byte(c)
+    }
+    let minor: Option<u64> = try std.num.parse_u64(digits)
+    let .Some(a) = major else { return .None }
+    let .Some(b) = minor else { return .None }
+    if a > 1000 || b > 1000 { return .None }
+    .Some((a.to_u32(), b.to_u32()))
+}
+
+/// Fails, saying what to do, unless `program` is the Cloud Hypervisor these flags are for.
+pub fn check_version(program: str) needs { std.sys.Process } fails { vmm.Error } {
+    let cmd = std.sys.command(program)
+    cmd.args = ["--version"]
+    cmd.timeout_ns = 10_000_000_000
+    let out = std.sys.Process.run_status(cmd) catch { e => fail vmm.Error.Host { why: "cannot run $program (${std.text.show(e.kind)}): install Cloud Hypervisor v$MAJOR, or set MEND_NODE_CLOUD_HYPERVISOR to it" } }
+    let .Some((major, minor)) = parse_version(out.stdout) else {
+        let said = out.stdout.trim().lines()
+        let first = if said.is_empty() { "nothing" } else { said[0].clone() }
+        fail vmm.Error.Host { why: "$program is not Cloud Hypervisor (its --version says: $first): install Cloud Hypervisor v$MAJOR, or set MEND_NODE_CLOUD_HYPERVISOR to it" }
+    }
+    if major != MAJOR { fail vmm.Error.Host { why: "$program is Cloud Hypervisor v$major.$minor, and Mend needs v$MAJOR: install v$MAJOR, or set MEND_NODE_CLOUD_HYPERVISOR to it" } }
+}
+
+/// A process as `/proc/<pid>/stat` shows it.
+@derive(Copy, Eq, Show)
+pub struct ProcStat {
+    /// When it started, in clock ticks since boot.
+    pub started: u64
+    /// It has ended and waits to be reaped.
+    pub zombie: bool
+}
+
+/// Reads `/proc/<pid>/stat`. The name, in parentheses, may hold anything, so the fields are
+/// counted from the last `)`.
+pub fn parse_stat(text: str) -> Option<ProcStat> {
+    let close = text.len()
+    let i = text.len()
+    while i > 0 {
+        i -= 1
+        if text.byte(i) == ')' {
+            close = i
+            break
+        }
+    }
+    if close >= text.len() || close + 2 > text.len() { return .None }
+    let rest: view str = text[close + 2..text.len()]
+    let f = rest.trim().split(" ")
+    // After the name: state is field 3, starttime field 22.
+    if f.len() < 20 { return .None }
+    let started: Option<u64> = try std.num.parse_u64(f[19])
+    let .Some(s) = started else { return .None }
+    .Some(ProcStat { started: s, zombie: f[0] == "Z" || f[0] == "X" })
+}
+
+pub fn proc_stat(pid: u64) -> Option<ProcStat> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("/proc/$pid/stat")
+    let .Some(t) = text else { return .None }
+    parse_stat(t)
+}
+
+/// How a monitor ended, from what its keeper wrote: `exit N` or `signal N`.
+pub fn parse_exit(text: str) -> Option<vmm.Exit> {
+    let w = text.trim().split(" ")
+    if w.len() != 2 { return .None }
+    let n: Option<u64> = try std.num.parse_u64(w[1])
+    let .Some(v) = n else { return .None }
+    if v > 255 { return .None }
+    match w[0] {
+        "exit" => .Some(if v == 0 { .Clean } else { .Failed { code: v.to_i32() } }),
+        "signal" => .Some(.Failed { code: 128 + v.to_i32() }),
+        _ => .None,
+    }
+}
+
+/// Whether `h` is still that process: the pid exists, was started at the same tick, and has
+/// not ended.
+pub fn alive(h: vmm.Handle) -> bool needs { std.sys.Fs } {
+    let .Some(st) = proc_stat(h.pid) else { return false }
+    st.started == h.started && !st.zombie
+}
+
+/// The Landlock rules for `m`: its kernel and read-only disks to read, its writable disks and the
+/// directories of its sockets to change.
+pub fn rules_for(m: vmm.Machine, extra: [Rule]) -> Vec<Rule> {
+    let out: Vec<Rule> = [Rule { path: m.kernel.clone(), access: .Read }]
+    for d in m.disks { out.push(Rule { path: d.path.clone(), access: if d.read_only { .Read } else { .ReadWrite } }) }
+    for s in [m.vsock_socket.clone(), m.api_socket.clone()] {
+        let dir = std.path.parent(s) ?? "/"
+        if out.find_index({ r => r.path == dir }) is .None { out.push(Rule { path: dir, access: .ReadWrite }) }
+    }
+    for r in extra { out.push(Rule { path: r.path.clone(), access: r.access }) }
+    out
+}
+
+priv fn host(why: str) -> vmm.Error { .Host { why: why.clone() } }
+
+/// A reply from the monitor's API.
+@derive(Eq, Show)
+pub struct Reply {
+    pub status: u64
+    pub body: str
+}
+
+/// The most bytes of a reply this reads.
+pub const REPLY_MAX: u64 = 65_536
+
+/// The reply in `bytes`, once all of it is there: the status line, the headers, and as many
+/// bytes of body as `Content-Length` says. `None` while more is due; a failure for what is not
+/// HTTP.
+pub fn parse_reply(bytes: [u8]) -> Option<Reply> fails { vmm.Error } {
+    let text = std.text.from_utf8_slice(bytes) catch { _ => fail host("the monitor's API answered with bytes that are not text") }
+    let end = text.find("\r\n\r\n") catch { NotFound { .. } => return .None }
+    let head = text[0..end].clone()
+    let lines = head.split("\r\n")
+    let w = lines[0].split(" ")
+    if w.len() < 2 || !w[0].starts_with("HTTP/1.") { fail host("the monitor's API answered: ${lines[0]}") }
+    let code: Option<u64> = try std.num.parse_u64(w[1])
+    let .Some(status) = code else { fail host("the monitor's API answered: ${lines[0]}") }
+    let length: u64 = 0
+    for i in 1..lines.len() {
+        let l = lines[i]
+        let colon = l.find(":") catch { NotFound { .. } => continue }
+        if std.text.eq_ignore_ascii_case(l[0..colon].clone(), "content-length") {
+            let n: Option<u64> = try std.num.parse_u64(l[colon + 1..l.len()].trim())
+            length = n ?? fail host("the monitor's API sent a bad Content-Length")
+        }
+    }
+    if length > REPLY_MAX { fail host("the monitor's API sent $length bytes") }
+    let body_at = end + 4
+    if text.len() < body_at + length { return .None }
+    .Some(Reply { status, body: text[body_at..body_at + length].clone() })
+}
+
+/// One request with no body to Cloud Hypervisor's API socket, and its reply, within `ms`.
+pub fn api_call(socket: str, method: str, endpoint: str, ms: u64) -> Reply needs { linux.Sys } fails { vmm.Error } {
+    let fd = linux.Sys.unix_connect(linux.cpath(socket).view_of())
+    if fd < 0 { fail host("cannot reach the monitor's API at $socket: errno ${-fd}") }
+    let got = try exchange(fd, method, endpoint, ms)
+    let _ = linux.Sys.close(fd)
+    got?
+}
+
+priv fn exchange(fd: i32, method: str, endpoint: str, ms: u64) -> Reply needs { linux.Sys } fails { vmm.Error } {
+    let req = std.bytes.of_str("$method $endpoint HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    let sent = linux.Sys.send_all(fd, req.view_of(), ms.to_i32())
+    if sent < 0 { fail host("the monitor's API: errno ${-sent}") }
+    let buf = std.bytes.Bytes.new()
+    let waited: u64 = 0
+    loop {
+        if parse_reply(buf.view_of())? is .Some(r) { return r }
+        if buf.len() > REPLY_MAX + 4_096 { fail host("the monitor's API sent too much") }
+        if waited >= ms { fail host("no answer from the monitor's API within $ms ms") }
+        let .Some(n) = linux.recv_some(fd, mut buf, 16_384, 50) else { fail host("the monitor's API closed before its whole answer") }
+        if n == 0 { waited += 50 }
+    }
+}
+
+/// Whether `body`, the API's answer to `vmm.ping`, comes from the process `pid`.
+pub fn ping_names(body: str, pid: u64) -> bool {
+    let at = body.find("\"pid\":") catch { NotFound { .. } => return false }
+    let digits: str = ""
+    let i = at + 6
+    while i < body.len() && body.byte(i) == ' ' { i += 1 }
+    while i < body.len() {
+        let c = body.byte(i)
+        if c < '0' || c > '9' { break }
+        digits.push_byte(c)
+        i += 1
+    }
+    digits == "$pid"
+}
+
+/// See `vmm.Presence`.
+pub fn presence_of(h: vmm.Handle, m: vmm.Machine) -> vmm.Presence needs { std.sys.Fs, linux.Sys } {
+    let .Some(st) = proc_stat(h.pid) else { return .Gone }
+    if st.started != h.started || st.zombie { return .Gone }
+    let r = try api_call(m.api_socket, "GET", "/api/v1/vmm.ping", 2_000)
+    match r {
+        .Ok(reply) if reply.status == 200 && ping_names(reply.body, h.pid) => .Running,
+        _ => .Silent,
+    }
+}
+
+/// Cloud Hypervisor, started by `linux.Sys.spawn_monitor` so that it outlives this process, jailed with
+/// seccomp and Landlock. Its serial console goes to the machine's `console` file.
+pub layer Vmm.CloudHypervisor(config: Config): vmm.Vmm needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    fn features() -> vmm.Features { vmm.Features { snapshot: false, balloon: true } }
+
+    fn start(machine: vmm.Machine) -> vmm.Handle fails { vmm.Error } {
+        if !config.program.starts_with("/") { fail vmm.Error.Invalid { why: "the cloud-hypervisor program must be an absolute path, not ${config.program}" } }
+        check_version(config.program)?
+        let argv: Vec<str> = [config.program.clone()]
+        let rules = rules_for(machine, config.rules.view_of())
+        for a in args(machine, rules)? { argv.push(a.clone()) }
+        // The monitor needs nothing of this process's environment.
+        let env: Vec<str> = ["PATH=/usr/bin:/bin"]
+        // A status left by an earlier run of this machine is not this one's.
+        let _ = try std.sys.Fs.remove(machine.exit_file)
+        let pid = linux.Sys.spawn_monitor(linux.blob(argv).view_of(), linux.blob(env).view_of(), linux.cpath(machine.console).view_of(), linux.cpath(machine.exit_file).view_of())
+        if pid <= 0 { fail host("cannot start ${config.program}: errno ${-pid}") }
+        // Its start time, read now that it exists, names it from here on.
+        let .Some(st) = proc_stat(pid.to_u64()) else {
+            fail host("${config.program} ended as soon as it started: see ${machine.console}")
+        }
+        vmm.Handle { pid: pid.to_u64(), started: st.started }
+    }
+
+    fn presence(handle: vmm.Handle, machine: vmm.Machine) -> vmm.Presence { presence_of(handle, machine) }
+
+    fn power_off(handle: vmm.Handle, machine: vmm.Machine) fails { vmm.Error } {
+        if !alive(handle) { return }
+        let r = api_call(machine.api_socket, "PUT", "/api/v1/vm.power-button", 5_000)?
+        if r.status < 200 || r.status > 299 { fail host("the monitor refused the power button: HTTP ${r.status}") }
+    }
+
+    fn kill(handle: vmm.Handle, machine: vmm.Machine) fails { vmm.Error } {
+        match presence_of(handle, machine) {
+            .Gone => {},
+            .Silent => fail host("process ${handle.pid} does not answer as the monitor on ${machine.api_socket}: it is not killed"),
+            .Running => std.sys.Process.kill(handle.pid, 9) catch { e => fail host("cannot kill monitor ${handle.pid}: errno ${e.code}") },
+        }
+    }
+
+    fn poll(handle: vmm.Handle, machine: vmm.Machine) -> vmm.Exit fails { vmm.Error } {
+        if alive(handle) { return .Running }
+        // Its keeper writes the status just after the monitor ends.
+        let tries: u64 = 0
+        loop {
+            let text: Option<str> = try std.sys.Fs.read_text(machine.exit_file)
+            if text is .Some(t) {
+                if parse_exit(t) is .Some(e) { return e }
+            }
+            if tries >= 20 { return .Failed { code: -1 } }
+            tries += 1
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+    }
+}

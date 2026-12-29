@@ -1,0 +1,84 @@
+namespace guestproto
+
+/// The vsock ports of a guest in a microVM. The host reaches the guest on `CONTROL_PORT`; the
+/// guest reaches the host on `BOOT_PORT`, for its settings and to say how it ended.
+pub const CONTROL_PORT: u32 = 1024
+pub const BOOT_PORT: u32 = 1026
+
+/// The vsock address of the host. The guest takes connections from it alone.
+pub const HOST_CID: u32 = 2
+
+/// The largest frame on the boot channel, either way.
+pub const BOOT_FRAME_MAX: u64 = 65_536
+
+/// The longest hostname a guest takes.
+pub const MAX_HOSTNAME: u64 = 63
+
+/// What the host tells a guest in a microVM before it runs anything. It holds no secret: the
+/// guest's console and disks see it. Later parts add the network here.
+@derive(bind.Pack, Eq, Show)
+pub struct Boot {
+    pub hostname: str
+    /// The host's wall clock, in nanoseconds since 1970: the guest has no clock of its own.
+    pub clock_ns: u64
+    /// How long the guest's processes get to stop when the power button is pressed.
+    pub stop_grace_ms: u32
+}
+
+/// What a guest says on the boot channel: once it serves, or why it cannot, and how it ended.
+@derive(bind.Pack, Eq, Show)
+pub enum Report {
+    /// The guest serves on `CONTROL_PORT`.
+    Up
+    /// The guest cannot boot, for the reason given, and powers off. Its disks are left as they are.
+    Failed { why: str }
+    /// The guest stopped every process and is powering off. `synced`: the data disk's own sync
+    /// completed. `read_only`: the root and the data disk were remounted read-only, so their
+    /// journals are clean.
+    Down { synced: bool, read_only: bool, why: str }
+}
+
+/// Whether `name` can be a guest's hostname: 1 to `MAX_HOSTNAME` of `a-z`, `0-9` and `-`.
+pub fn valid_hostname(name: str) -> bool {
+    if name.is_empty() || name.len() > MAX_HOSTNAME { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false }
+    }
+    true
+}
+
+pub fn encode_boot(b: Boot) -> Vec<u8> {
+    let out: buf<u8> = std.buf.new<u8>()
+    header(mut out)
+    bind.Pack.pack(b, mut out)
+    bind.derive.vec_from_buf(move out)
+}
+
+/// The host's settings, refused unless every field is one a guest can use.
+pub fn decode_boot(bytes: [u8]) -> Boot fails { Bad } {
+    let r = open(bytes)?
+    let b = try {
+        let b = bind.Pack.unpack<Boot>(bytes, mut r)?
+        bind.finished(bytes, r)?
+        b
+    } catch { std.Malformed { at } => fail Bad { at, version: .None } }
+    if !valid_hostname(b.hostname) { fail Bad { at: 3, version: .None } }
+    b
+}
+
+pub fn encode_report(r: Report) -> Vec<u8> {
+    let out: buf<u8> = std.buf.new<u8>()
+    header(mut out)
+    bind.Pack.pack(r, mut out)
+    bind.derive.vec_from_buf(move out)
+}
+
+pub fn decode_report(bytes: [u8]) -> Report fails { Bad } {
+    let r = open(bytes)?
+    try {
+        let rep = bind.Pack.unpack<Report>(bytes, mut r)?
+        bind.finished(bytes, r)?
+        rep
+    } catch { std.Malformed { at } => fail Bad { at, version: .None } }
+}

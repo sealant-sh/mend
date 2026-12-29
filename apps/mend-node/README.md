@@ -3,12 +3,21 @@
 Starts workspaces on this machine and runs agents in them for a `mend-server`.
 
 ```sh
+mend-node [--runtime docker|vm] COMMAND ...
 mend-node serve --server http://127.0.0.1:PORT --token-file FILE --codex-login FILE [--image IMAGE] [--user USER] [--max-sessions N]
 mend-node run --image IMAGE --repo URL|PATH [--name NAME] [--user USER] -- COMMAND...
 mend-node diff NAME
+mend-node exec NAME [--user USER] -- COMMAND...
 mend-node ls
+mend-node stop NAME
 mend-node rm NAME
 ```
+
+Workspaces run in Docker, or with `--runtime vm` (or `MEND_NODE_RUNTIME=vm`) as Cloud
+Hypervisor v54 microVMs: see `pkg/runtime`'s README for how. A workspace keeps the runtime it was
+made in, and a command on it with the other one is refused. The microVM runtime needs
+`/dev/kvm` open to this user, the guest kernel (`kernel/`), Cloud Hypervisor v54, Docker to read
+images, and e2fsprogs 1.47.1 or newer. It has no network yet.
 
 `serve` runs the sessions the server gives this node. The node opens the channel, never the
 server: an HTTP upgrade on `/node/channel` carrying `wire` frames of `nodeproto` messages,
@@ -64,11 +73,16 @@ workspace or a Codex that never answers holds up no other session.
 | `MEND_NODE_DOCKER` | `docker` |
 | `MEND_NODE_IMAGE` | `mend-base:dev`, the image sessions run in (build it from `images/base`) |
 | `MEND_NODE_CODEX` | `codex app-server`. Tests set it to a scripted stand-in. |
-| `MEND_NODE_TEST_IDLE_MS`, `MEND_NODE_TEST_HOLD_TURN_WRITE_MS` | For tests only: a shorter idle time, and a pause inside the write of a prompt to Codex. |
+| `MEND_NODE_RUNTIME` | `docker`; `vm` for microVMs |
+| `MEND_NODE_KERNEL` | `$MEND_NODE_STATE/vm/vmlinux` |
+| `MEND_NODE_CLOUD_HYPERVISOR` | `cloud-hypervisor` on `PATH` |
+| `MEND_NODE_MKE2FS` | `mke2fs` |
+| `MEND_NODE_VM_MEMORY_MIB`, `MEND_NODE_VM_CPUS`, `MEND_NODE_VM_DISK_GIB` | 2048, 2, 20: a new microVM workspace's memory, vCPUs and data disk |
+| `MEND_NODE_TEST_IDLE_MS`, `MEND_NODE_TEST_HOLD_TURN_WRITE_MS`, `MEND_NODE_TEST_KVM` | For tests only: a shorter idle time, a pause inside the write of a prompt to Codex, another KVM device. |
 
 ## What holds
 
-- **A crash loses nothing.** The container and its processes keep running. Each run has a
+- **A crash loses nothing.** The container, or the microVM, and its processes keep running. Each run has a
   delivery log in the state directory, appended before output is shown, one record per sequence.
   A new mend-node finds the container by its name and labels and attaches from the log's end.
   The log holds every sequence once. What is shown on the terminal can repeat or miss the one
@@ -84,6 +98,15 @@ workspace or a Codex that never answers holds up no other session.
 - **One mend-node per workspace**, held by a lock in its state directory.
 
 ## Tests
+
+`src/docker_tests.blood` runs each test twice from the same code: tagged `docker` on Docker, and
+tagged `vm` on microVMs, which also need `/dev/kvm`, `MEND_NODE_KERNEL` and
+`MEND_NODE_CLOUD_HYPERVISOR`. `src/vm_crash_tests.blood` kills the monitor at random moments of
+writes (`MEND_VM_CRASH_ROUNDS`, `MEND_VM_CRASH_SEED`), and `src/vm_preflight_tests.blood` covers
+a machine that cannot run a microVM and a data disk that cannot be mounted. With
+`MEND_NODE_TEST_RUNTIME=vm`, the server's node tests run their scripted Codex in microVMs. CI's
+`vm` job runs them all.
+
 
 The server's tests in `apps/mend-server/src/join_tests.blood` run this node against a real
 server and Postgres, with a stand-in Codex; see that file. `src/docker_tests.blood` needs Docker

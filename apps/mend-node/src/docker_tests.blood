@@ -1,18 +1,26 @@
 namespace node
 
-// Tests against a real Docker. They need the `docker` program, a built mend-node in
-// $MEND_NODE_TEST_BIN, a static mend-guest in $MEND_GUEST and an image with an `agent` user and
-// a /workspace it owns in $MEND_NODE_TEST_IMAGE (images/base). Without them each test is
-// reported as skipped, never as passed. CI's `node-docker` job sets them all.
+// Tests against a real Docker, and the same tests against Cloud Hypervisor microVMs. They need
+// the `docker` program, a built mend-node in $MEND_NODE_TEST_BIN, a static mend-guest in
+// $MEND_GUEST and an image with an `agent` user and a /workspace it owns in
+// $MEND_NODE_TEST_IMAGE (images/base). The microVM ones also need /dev/kvm,
+// $MEND_NODE_KERNEL and $MEND_NODE_CLOUD_HYPERVISOR. Without them each test is reported as
+// skipped, never as passed. CI's `checks` job sets them all and fails on a skip.
+//
+// Docker's are tagged `docker` and the microVMs' `vm`, and each pair runs the same body.
 
 priv struct Kit {
     bin: str
     guest: str
     image: str
     docker: str
+    /// `docker` or `vm`.
+    runtime: str
+    /// What the node needs for microVMs, as `NAME=value`.
+    vm_env: Vec<str>
 }
 
-priv fn kit() -> Option<Kit> needs { std.sys.Env, std.sys.Process } {
+priv fn docker_kit() -> Option<Kit> needs { std.sys.Env, std.sys.Process } {
     let bin = std.sys.Env.var("MEND_NODE_TEST_BIN") ?? ""
     let guest = std.sys.Env.var("MEND_GUEST") ?? ""
     let image = std.sys.Env.var("MEND_NODE_TEST_IMAGE") ?? ""
@@ -26,10 +34,24 @@ priv fn kit() -> Option<Kit> needs { std.sys.Env, std.sys.Process } {
     v.args = ["version", "--format", "{{.Server.Version}}"]
     let up = std.sys.Process.run_status(v) catch { std.sys.IoError { .. } => return .None }
     if up.status != (std.sys.Exit.Code { code: 0 }) { return .None }
-    .Some(Kit { bin, guest, image, docker })
+    .Some(Kit { bin, guest, image, docker, runtime: "docker", vm_env: [] })
+}
+
+priv fn kit(runtime: str) -> Option<Kit> needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    let .Some(k) = docker_kit() else { return .None }
+    if runtime == "docker" { return .Some(k) }
+    let kernel = std.sys.Env.var("MEND_NODE_KERNEL") ?? ""
+    let ch = std.sys.Env.var("MEND_NODE_CLOUD_HYPERVISOR") ?? ""
+    if kernel.is_empty() || ch.is_empty() || !(std.sys.Fs.exists("/dev/kvm") ?? false) { return .None }
+    let env: Vec<str> = ["MEND_NODE_KERNEL=$kernel", "MEND_NODE_CLOUD_HYPERVISOR=$ch", "MEND_NODE_VM_MEMORY_MIB=1024"]
+    for name in ["MEND_NODE_MKE2FS", "XDG_RUNTIME_DIR"] {
+        if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
+    }
+    .Some(Kit { bin: k.bin, guest: k.guest, image: k.image, docker: k.docker, runtime: "vm", vm_env: env })
 }
 
 priv const SKIP: str = "needs docker, MEND_NODE_TEST_BIN, MEND_GUEST and MEND_NODE_TEST_IMAGE"
+priv const SKIP_VM: str = "needs docker, /dev/kvm, MEND_NODE_TEST_BIN, MEND_GUEST, MEND_NODE_TEST_IMAGE, MEND_NODE_KERNEL and MEND_NODE_CLOUD_HYPERVISOR"
 
 priv fn sh(script: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     let c = std.sys.command("sh")
@@ -43,11 +65,13 @@ priv fn make_repo(dir: str) needs { std.sys.Process } fails { std.sys.IoError } 
     assert out.status == (std.sys.Exit.Code { code: 0 })
 }
 
-/// mend-node, run as a test drives it: its own state, and the docker program `docker`.
+/// mend-node, run as a test drives it: its own state, the docker program `docker`, and the
+/// kit's runtime.
 priv fn node_cmd(k: Kit, state: str, docker: str, args: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
     let c = std.sys.command(k.bin)
     c.args = args.clone()
-    let env: Vec<str> = ["MEND_NODE_STATE=$state", "MEND_GUEST=${k.guest}", "MEND_NODE_DOCKER=$docker"]
+    let env: Vec<str> = ["MEND_NODE_STATE=$state", "MEND_GUEST=${k.guest}", "MEND_NODE_DOCKER=$docker", "MEND_NODE_RUNTIME=${k.runtime}"]
+    for e in k.vm_env { env.push(e.clone()) }
     for name in ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"] {
         if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
     }
@@ -59,9 +83,17 @@ priv fn node_id_in(state: str) -> str needs { std.sys.Fs } fails { std.sys.IoErr
     std.sys.Fs.read_text(std.path.join(state, "node-id"))?.trim()
 }
 
-/// Containers with this owner's label and this workspace's: their ids.
-priv fn containers(k: Kit, owner: str, id: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError } {
-    let out = sh("'${k.docker}' ps --all --quiet --no-trunc --filter label=sh.mend.owner=$owner --filter label=sh.mend.workspace=$id")?
+/// What runs workspace `id`: the containers with this owner's label and this workspace's, or the
+/// monitor processes started on this state's sockets.
+priv fn instances(k: Kit, state: str, owner: str, id: str) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let sockets = socket_root(std.path.join(state, "vm"), std.sys.Env.var("XDG_RUNTIME_DIR") ?? "") ?? ""
+    let script = if k.runtime == "docker" {
+        "'${k.docker}' ps --all --quiet --no-trunc --filter label=sh.mend.owner=$owner --filter label=sh.mend.workspace=$id"
+    } else {
+        // Only processes whose program is cloud-hypervisor, so this shell's own is not one.
+        "for p in $$(pgrep -f '^[^ ]*cloud-hypervisor '); do grep -qaF 'path=$sockets/$id/api' /proc/$$p/cmdline 2>/dev/null && echo $$p; done; true"
+    }
+    let out = sh(script)?
     let ids: Vec<str> = []
     for l in out.stdout.lines() { if !l.trim().is_empty() { ids.push(l.trim()) } }
     ids
@@ -72,10 +104,30 @@ priv fn remove(k: Kit, state: str, id: str) needs { std.sys.Env, std.sys.Process
     assert out.status == (std.sys.Exit.Code { code: 0 })
 }
 
-/// Removes the workspace however the test ended, so a failing test leaves no container behind.
-priv fn cleanup(k: Kit, state: str, id: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+/// Removes the workspace however the test ended, so a failing test leaves no container or
+/// microVM behind.
+priv fn cleanup(k: Kit, state: str, id: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs } {
     let out = try std.sys.Process.run_status(node_cmd(k, state, k.docker, ["rm", id.clone()]))
     if out is .Err(e) { std.sys.Stdio.eprintln("cannot remove $id: ${std.text.show(e.kind)}") }
+    let sockets = socket_root(std.path.join(state, "vm"), std.sys.Env.var("XDG_RUNTIME_DIR") ?? "") ?? ""
+    if !sockets.is_empty() && !sockets.starts_with(state) { let _ = try std.sys.Fs.remove_tree(sockets) }
+}
+
+/// Fails the test unless `ok`. A failure, unlike an `assert`, runs the cleanup on its way out,
+/// so a failing test leaves no microVM behind.
+priv fn want(ok: bool, what: str) needs { std.sys.Stdio } fails { Broke } {
+    if !ok {
+        std.sys.Stdio.eprintln("FAILED: $what")
+        fail broke(what)
+    }
+}
+
+priv fn same(label: str, got: str, wanted: str) needs { std.sys.Stdio } fails { Broke } {
+    if got != wanted {
+        let why = "$label:\n  got: $got\n want: $wanted"
+        std.sys.Stdio.eprintln("FAILED: $why")
+        fail broke(why)
+    }
 }
 
 /// Reads `child`'s output into `seen` until it holds `n` lines.
@@ -92,106 +144,148 @@ priv fn count_lines(b: std.bytes.Bytes) -> u64 {
     n
 }
 
+// -- A node killed in the middle of a command's output --------------------------------------
+
+priv fn killed_mid_output(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+    let state = std.r#test.TempDir.with_prefix("mend-node-state")?
+    defer std.r#test.TempDir.close(move state)?
+    let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
+    defer std.r#test.TempDir.close(move repo)?
+    make_repo(repo.path())?
+    let id = "kill-mid-${random_hex(3)?}"
+    let state_dir = state.path()
+    defer cleanup(k, state_dir, id)
+    let lines: u64 = 400
+    let script = "i=0; while [ $$i -lt $lines ]; do echo \"line $$i\"; i=$$((i+1)); sleep 0.005; done"
+    let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "sh", "-c", script]
+    let first = std.sys.spawn_io(node_cmd(k, state.path(), k.docker, args), std.sys.SpawnOptions.piped())?
+    first.close_stdin()
+    let seen = std.bytes.Bytes.new()
+    let reading = try read_lines(mut first, mut seen, 60)
+    let running = try instances(k, state.path(), node_id_in(state.path()) ?? "", id)
+    let killed = try std.sys.Process.kill(first.pid().to_u64(), 9)
+    // What the first one wrote before it died is still in the pipe.
+    let rest = first.close()?
+    reading?
+    want(killed.is_ok(), "killed.is_ok()")?
+    want(rest.status == (std.sys.Exit.Signal { number: 9 }), "rest.status == (std.sys.Exit.Signal { number: 9 })")?
+    seen.push_str(rest.stdout)
+    let killed_at = count_lines(seen)
+    want(killed_at < lines, "killed_at < lines")?
+    let before = running?
+    want(before.len() == 1, "before.len() == 1")?
+    let second = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
+    want(second.status == (std.sys.Exit.Code { code: 0 }), "second.status == (std.sys.Exit.Code { code: 0 })")?
+    seen.push_str(second.stdout)
+    let expected = ""
+    for i in 0..lines { expected.push("line $i\n") }
+    let got = seen.to_str()?
+    same("the output of both runs", got, expected)?
+    // The delivery log holds every sequence once, in order.
+    let runs = load_runs(workspace_dir(state.path(), id))?
+    want(runs.len() == 1 && runs[0].done, "runs.len() == 1 && runs[0].done")?
+    let log = Log.open(log_path(workspace_dir(state.path(), id), runs[0].name))?
+    let out = std.bytes.Bytes.new()
+    let next: u64 = 0
+    for r in log.records()? {
+        want(r.seq == next, "r.seq == next")?
+        next = r.seq + 1
+        if r.kind == KIND_STDOUT { out.push_bytes(r.data.view_of()) }
+    }
+    want(out.to_str()? == expected, "the delivery log holds every line once")?
+    want(log.exit == .Some(guestproto.Exit.Code { code: 0 }), "log.exit == .Some(guestproto.Exit.Code { code: 0 })")?
+    std.sys.Stdio.eprintln("${k.runtime}: killed after $killed_at of $lines lines; ${log.next} records")
+    // The same container, or the same monitor process, ran the command to its end.
+    want(instances(k, state.path(), node_id_in(state.path())?, id)? == before, "the same monitor or container runs the workspace")?
+}
+
 @tag("docker")
 @timeout(ms: 300_000)
 test "a node killed mid-output loses and repeats no line" {
     provide { std.sys.Host } {
-        let .Some(k) = kit() else {
+        let .Some(k) = kit("docker") else {
             std.test.skip(SKIP)
             return
         }
-        let state = std.r#test.TempDir.with_prefix("mend-node-state")?
-        defer std.r#test.TempDir.close(move state)?
-        let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
-        defer std.r#test.TempDir.close(move repo)?
-        make_repo(repo.path())?
-        let id = "kill-mid-${random_hex(3)?}"
-        let state_dir = state.path()
-        defer cleanup(k, state_dir, id)
-        let lines: u64 = 400
-        let script = "i=0; while [ $$i -lt $lines ]; do echo \"line $$i\"; i=$$((i+1)); sleep 0.005; done"
-        let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "sh", "-c", script]
-        let first = std.sys.spawn_io(node_cmd(k, state.path(), k.docker, args), std.sys.SpawnOptions.piped())?
-        first.close_stdin()
-        let seen = std.bytes.Bytes.new()
-        let reading = try read_lines(mut first, mut seen, 60)
-        let killed = try std.sys.Process.kill(first.pid().to_u64(), 9)
-        // What the first one wrote before it died is still in the pipe.
-        let rest = first.close()?
-        reading?
-        assert killed.is_ok()
-        assert rest.status == (std.sys.Exit.Signal { number: 9 })
-        seen.push_str(rest.stdout)
-        let killed_at = count_lines(seen)
-        assert killed_at < lines
-        let second = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
-        assert second.status == (std.sys.Exit.Code { code: 0 })
-        seen.push_str(second.stdout)
-        let want = ""
-        for i in 0..lines { want.push("line $i\n") }
-        let got = seen.to_str()?
-        std.test.assert_eq_str("the output of both runs", got, want)
-        // The delivery log holds every sequence once, in order.
-        let runs = load_runs(workspace_dir(state.path(), id))?
-        assert runs.len() == 1 && runs[0].done
-        let log = Log.open(log_path(workspace_dir(state.path(), id), runs[0].name))?
-        let out = std.bytes.Bytes.new()
-        let next: u64 = 0
-        for r in log.records()? {
-            assert r.seq == next
-            next = r.seq + 1
-            if r.kind == KIND_STDOUT { out.push_bytes(r.data.view_of()) }
-        }
-        assert out.to_str()? == want
-        assert log.exit == .Some(guestproto.Exit.Code { code: 0 })
-        std.sys.Stdio.eprintln("killed after $killed_at of $lines lines; ${log.next} records")
-        assert containers(k, node_id_in(state.path())?, id)?.len() == 1
+        killed_mid_output(k)?
     }
+}
+
+@tag("vm")
+@timeout(ms: 300_000)
+test "vm: a node killed mid-output loses and repeats no line, and finds the same microVM" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit("vm") else {
+            std.test.skip(SKIP_VM)
+            return
+        }
+        killed_mid_output(k)?
+    }
+}
+
+// -- The diff, byte for byte ------------------------------------------------------------------
+
+priv fn diff_keeps_bytes(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+    let state = std.r#test.TempDir.with_prefix("mend-node-state")?
+    defer std.r#test.TempDir.close(move state)?
+    let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
+    defer std.r#test.TempDir.close(move repo)?
+    make_repo(repo.path())?
+    let id = "latin1-${random_hex(3)?}"
+    let state_dir = state.path()
+    defer cleanup(k, state_dir, id)
+    let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "sh", "-c", r"printf 'caf\351\n' > old.txt"]
+    let ran = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
+    want(ran.status == (std.sys.Exit.Code { code: 0 }), "ran.status == (std.sys.Exit.Code { code: 0 })")?
+    let shown = std.sys.spawn_io(node_cmd(k, state.path(), k.docker, ["diff", id.clone()]), std.sys.SpawnOptions.piped())?
+    shown.close_stdin()
+    let got = std.bytes.Bytes.new()
+    let reading = try {
+        while shown.read_stdout_within(mut got, 60_000_000_000)? > 0 {}
+    }
+    let ended = shown.close_exit()?
+    reading?
+    want(ended == (std.sys.Exit.Code { code: 0 }), "ended == (std.sys.Exit.Code { code: 0 })")?
+    // "+caf", then 0xe9, which is not UTF-8 on its own.
+    let latin1: Vec<u8> = ['+', 'c', 'a', 'f', 0xe9, '\n']
+    let found = false
+    for i in 0..got.len() {
+        if i + latin1.len() <= got.len() && got.view_range(i, i + latin1.len()) == latin1.view_of() { found = true }
+    }
+    want(found, "the diff holds +caf and the byte 0xe9")?
 }
 
 @tag("docker")
 @timeout(ms: 300_000)
 test "the diff keeps a file that is not UTF-8, byte for byte" {
     provide { std.sys.Host } {
-        let .Some(k) = kit() else {
+        let .Some(k) = kit("docker") else {
             std.test.skip(SKIP)
             return
         }
-        let state = std.r#test.TempDir.with_prefix("mend-node-state")?
-        defer std.r#test.TempDir.close(move state)?
-        let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
-        defer std.r#test.TempDir.close(move repo)?
-        make_repo(repo.path())?
-        let id = "latin1-${random_hex(3)?}"
-        let state_dir = state.path()
-        defer cleanup(k, state_dir, id)
-        let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "sh", "-c", r"printf 'caf\351\n' > old.txt"]
-        let ran = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
-        assert ran.status == (std.sys.Exit.Code { code: 0 })
-        let shown = std.sys.spawn_io(node_cmd(k, state.path(), k.docker, ["diff", id.clone()]), std.sys.SpawnOptions.piped())?
-        shown.close_stdin()
-        let got = std.bytes.Bytes.new()
-        let reading = try {
-            while shown.read_stdout_within(mut got, 60_000_000_000)? > 0 {}
-        }
-        let ended = shown.close_exit()?
-        reading?
-        assert ended == (std.sys.Exit.Code { code: 0 })
-        // "+caf", then 0xe9, which is not UTF-8 on its own.
-        let want: Vec<u8> = ['+', 'c', 'a', 'f', 0xe9, '\n']
-        let found = false
-        for i in 0..got.len() {
-            if i + want.len() <= got.len() && got.view_range(i, i + want.len()) == want.view_of() { found = true }
-        }
-        assert found
+        diff_keeps_bytes(k)?
     }
 }
+
+@tag("vm")
+@timeout(ms: 300_000)
+test "vm: the diff keeps a file that is not UTF-8, byte for byte" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit("vm") else {
+            std.test.skip(SKIP_VM)
+            return
+        }
+        diff_keeps_bytes(k)?
+    }
+}
+
+// -- A launch whose node died before it learnt the result ------------------------------------
 
 @tag("docker")
 @timeout(ms: 300_000)
 test "a node killed before it learns its container exists makes no second one" {
     provide { std.sys.Host } {
-        let .Some(k) = kit() else {
+        let .Some(k) = kit("docker") else {
             std.test.skip(SKIP)
             return
         }
@@ -205,29 +299,79 @@ test "a node killed before it learns its container exists makes no second one" {
         // Runs the real `docker create`, then kills mend-node before it reads the answer.
         let crash = std.path.join(tools.path(), "docker-crash")
         std.sys.Fs.write(crash, std.bytes.of_str("#!/bin/sh\nif [ \"$$1\" = create ]; then '${k.docker}' \"$$@\" >/dev/null 2>&1; kill -9 $$PPID; sleep 5; exit 0; fi\nexec '${k.docker}' \"$$@\"\n"))?
-        assert sh("chmod 755 '$crash'")?.status == (std.sys.Exit.Code { code: 0 })
+        want(sh("chmod 755 '$crash'")?.status == (std.sys.Exit.Code { code: 0 }), "sh('chmod 755 'crash'')?.status == (std.sys.Exit.Code { code: 0 })")?
         let id = "kill-create-${random_hex(3)?}"
         let state_dir = state.path()
         defer cleanup(k, state_dir, id)
         let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "cat", "a.txt"]
         let first = std.sys.Process.run_status(node_cmd(k, state.path(), crash, args))?
-        assert first.status == (std.sys.Exit.Signal { number: 9 })
+        want(first.status == (std.sys.Exit.Signal { number: 9 }), "first.status == (std.sys.Exit.Signal { number: 9 })")?
         let owner = node_id_in(state.path())?
-        let made = containers(k, owner, id)?
-        assert made.len() == 1
+        let made = instances(k, state.path(), owner, id)?
+        want(made.len() == 1, "made.len() == 1")?
         let again = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
-        std.test.assert_eq_str("the retry's output", again.stdout, "hello\n")
-        assert again.status == (std.sys.Exit.Code { code: 0 })
-        let after = containers(k, owner, id)?
-        assert after == made
+        same("the retry's output", again.stdout, "hello\n")?
+        want(again.status == (std.sys.Exit.Code { code: 0 }), "again.status == (std.sys.Exit.Code { code: 0 })")?
+        let after = instances(k, state.path(), owner, id)?
+        want(after == made, "after == made")?
         // And a third try, from scratch knowledge, still finds the same one.
         let third = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
-        assert third.status == (std.sys.Exit.Code { code: 0 })
-        assert containers(k, owner, id)? == made
+        want(third.status == (std.sys.Exit.Code { code: 0 }), "third.status == (std.sys.Exit.Code { code: 0 })")?
+        want(instances(k, state.path(), owner, id)? == made, "instances(k, state.path(), owner, id)? == made")?
         remove(k, state.path(), id)?
-        assert containers(k, owner, id)?.is_empty()
+        want(instances(k, state.path(), owner, id)?.is_empty(), "instances(k, state.path(), owner, id)?.is_empty()")?
     }
 }
+
+/// Waits up to `ms` for `path` to exist.
+priv fn appears(path: str, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let deadline = now_ms() + ms
+    while now_ms() < deadline {
+        if std.sys.Fs.exists(path) ?? false { return true }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    false
+}
+
+@tag("vm")
+@timeout(ms: 300_000)
+test "vm: a node killed while its microVM boots makes no second one, and the next node gives it its settings" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit("vm") else {
+            std.test.skip(SKIP_VM)
+            return
+        }
+        let state = std.r#test.TempDir.with_prefix("mend-node-state")?
+        defer std.r#test.TempDir.close(move state)?
+        let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
+        defer std.r#test.TempDir.close(move repo)?
+        make_repo(repo.path())?
+        let id = "kill-boot-${random_hex(3)?}"
+        let state_dir = state.path()
+        defer cleanup(k, state_dir, id)
+        let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "cat", "a.txt"]
+        // Killed as soon as its monitor is recorded: before the guest has its settings.
+        let first = std.sys.spawn_io(node_cmd(k, state.path(), k.docker, args), std.sys.SpawnOptions.piped())?
+        first.close_stdin()
+        let monitor = std.path.join(std.path.join(std.path.join(std.path.join(state.path(), "vm"), "workspaces"), id), "monitor.json")
+        let seen = appears(monitor, 120_000)
+        let _ = try std.sys.Process.kill(first.pid().to_u64(), 9)
+        let ended = first.close()?
+        want(seen, "seen")?
+        want(ended.status == (std.sys.Exit.Signal { number: 9 }), "ended.status == (std.sys.Exit.Signal { number: 9 })")?
+        let owner = node_id_in(state.path())?
+        let made = instances(k, state.path(), owner, id)?
+        want(made.len() == 1, "made.len() == 1")?
+        let again = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
+        same("the retry's output", again.stdout, "hello\n")?
+        want(again.status == (std.sys.Exit.Code { code: 0 }), "again.status == (std.sys.Exit.Code { code: 0 })")?
+        want(instances(k, state.path(), owner, id)? == made, "instances(k, state.path(), owner, id)? == made")?
+        remove(k, state.path(), id)?
+        want(instances(k, state.path(), owner, id)?.is_empty(), "instances(k, state.path(), owner, id)?.is_empty()")?
+    }
+}
+
+// -- What the agent can reach ----------------------------------------------------------------
 
 priv fn text(r: Ran) -> str { r.out.to_str() ?? "" }
 
@@ -237,26 +381,46 @@ priv fn write_login(mut c: guesthost.Conn<runtime.Channel>, path: str, user: gue
 
 /// From inside the workspace as the agent: its own login is its own, and the guest's socket,
 /// another user's login and Docker are out of reach, with no capability to change that.
-priv fn isolation_checks(mut c: guesthost.Conn<runtime.Channel>) needs { std.sys.Clock, std.sys.Random, std.sys.Stdio, std.test.Asserts } fails { Broke } {
+priv fn isolation_checks(k: Kit, mut c: guesthost.Conn<runtime.Channel>) needs { std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs } fails { Broke } {
     write_login(mut c, "/home/agent/.codex/auth.json", .Name { name: "agent" })?
     write_login(mut c, "/root/.codex/auth.json", .Current)?
     write_login(mut c, "/tmp/other/.codex/auth.json", .Id { uid: 1001, gid: 1001 })?
     let own = as_user(mut c, "agent", "stat -c '%U %a' /home/agent/.codex/auth.json /home/agent/.codex")?
-    std.test.assert_eq_str("the agent's own login", text(own), "agent 600\nagent 700\n")
+    same("the agent's own login", text(own), "agent 600\nagent 700\n")?
+    let probe = if k.runtime == "docker" {
+        "/.mend-guest probe --socket /var/lib/mend-guest/guest.sock 2>/dev/null; echo \"probe $$?\""
+    } else {
+        // The guest takes the host's CID alone, whoever asks from in here, on any address.
+        "for a in 2 1 3; do /tmp/g/mend-guest probe --vsock $$a:1024 2>/dev/null; echo \"probe $$a $$?\"; done"
+    }
+    if k.runtime == "vm" {
+        let g = std.sys.Fs.read(k.guest) catch { e => fail io("read", e) }
+        c.write_file("/tmp/g/mend-guest", g.view_of(), 493, .Name { name: "agent" }) catch { e => fail guest_failed("write the probe", e) }
+    }
     let tries = as_user(mut c, "agent", """
         id -u
         for f in /root/.codex/auth.json /tmp/other/.codex/auth.json; do cat "$$f" >/dev/null 2>&1 && echo "read $$f"; done
-        /.mend-guest probe --socket /var/lib/mend-guest/guest.sock 2>/dev/null; echo "probe $$?"
+        $probe
         ls /var/lib/mend-guest >/dev/null 2>&1 && echo "listed the guest's state"
+        ls /run/mend/data >/dev/null 2>&1 && echo "listed the data disk"
         for s in /var/run/docker.sock /run/docker.sock; do [ -e "$$s" ] && echo "found $$s"; done
         grep -c docker.sock /proc/self/mountinfo
-        grep -E '^(CapPrm|CapEff|NoNewPrivs)' /proc/self/status
+        grep -E '^(CapPrm|CapEff)' /proc/self/status
         """)?
     std.sys.Stdio.eprintln("as the agent:\n${text(tries)}")
-    std.test.assert_eq_str("what the agent reached", text(tries), "1000\nprobe 1\n0\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nNoNewPrivs:\t1\n")
-    // The guest still answers root, through the relay.
+    let expected = if k.runtime == "docker" { "1000\nprobe 1\n0\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n" } else { "1000\nprobe 2 1\nprobe 1 1\nprobe 3 1\n0\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n" }
+    same("what the agent reached", text(tries), expected)?
+    if k.runtime == "docker" {
+        let nnp = as_user(mut c, "agent", "grep NoNewPrivs /proc/self/status")?
+        same("no new privileges", text(nnp), "NoNewPrivs:\t1\n")?
+    } else {
+        // Root in the machine is refused too: the guest's port is the host's alone.
+        let root = as_user(mut c, "root", "for a in 2 1 3; do /tmp/g/mend-guest probe --vsock $$a:1024 2>/dev/null; echo \"root $$a $$?\"; done")?
+        same("what root in the machine reached", text(root), "root 2 1\nroot 1 1\nroot 3 1\n")?
+    }
+    // The guest still answers this host.
     let v = c.health(2_000) catch { e => fail guest_failed("health", e) }
-    assert v == guestproto.VERSION
+    want(v == guestproto.VERSION, "v == guestproto.VERSION")?
 }
 
 /// Runs `script` in the workspace as `user` through the guest and returns what it printed.
@@ -264,30 +428,57 @@ priv fn as_user(mut c: guesthost.Conn<runtime.Channel>, user: str, script: str) 
     exec(mut c, user, ["sh", "-c", script.clone()], "/", [])?
 }
 
+priv fn isolation(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, linux.Sys } fails { std.sys.IoError, std.Malformed, Broke } {
+    let state = std.r#test.TempDir.with_prefix("mend-node-state")?
+    defer std.r#test.TempDir.close(move state)?
+    let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
+    defer std.r#test.TempDir.close(move repo)?
+    make_repo(repo.path())?
+    let id = "isolation-${random_hex(3)?}"
+    let state_dir = state.path()
+    defer cleanup(k, state_dir, id)
+    let made = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "true"]))?
+    want(made.status == (std.sys.Exit.Code { code: 0 }), "made.status == (std.sys.Exit.Code { code: 0 })")?
+    let owner = node_id_in(state.path())?
+    connect_and_check(k, state.path(), owner, id)?
+}
+
 @tag("docker")
 @timeout(ms: 300_000)
 test "the agent cannot reach the guest, another user's login or Docker" {
     provide { std.sys.Host } {
-        let .Some(k) = kit() else {
+        let .Some(k) = kit("docker") else {
             std.test.skip(SKIP)
             return
         }
-        let state = std.r#test.TempDir.with_prefix("mend-node-state")?
-        defer std.r#test.TempDir.close(move state)?
-        let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
-        defer std.r#test.TempDir.close(move repo)?
-        make_repo(repo.path())?
-        let id = "isolation-${random_hex(3)?}"
-        let state_dir = state.path()
-        defer cleanup(k, state_dir, id)
-        let made = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "true"]))?
-        assert made.status == (std.sys.Exit.Code { code: 0 })
-        let owner = node_id_in(state.path())?
-        provide { runtime.docker.Runtime.Docker(runtime.docker.Config { program: k.docker.clone(), owner }) } {
-            let c = connect(id, 20_000)?
-            let checked = try isolation_checks(mut c)
-            hang_up(c)
-            checked?
-        }
+        provide { linux.Sys } { isolation(k)? }
     }
+}
+
+@tag("vm")
+@timeout(ms: 300_000)
+test "vm: the agent, and root in the machine, cannot reach the guest; nor the agent another user's login" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit("vm") else {
+            std.test.skip(SKIP_VM)
+            return
+        }
+        provide { linux.Sys } { isolation(k)? }
+    }
+}
+
+/// Connects to workspace `id` through the kit's own runtime, as a node would, and runs the checks.
+priv fn connect_and_check(k: Kit, state: str, owner: str, id: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, linux.Sys } fails { Broke } {
+    if k.runtime == "docker" {
+        return provide { runtime.docker.Runtime.Docker(runtime.docker.Config { program: k.docker.clone(), owner: owner.clone() }) } { checked(k, id)? }
+    }
+    let (ch, v) = vm_config(state, owner, k.guest)?
+    provide { vmm.ch.Vmm.CloudHypervisor(ch), runtime.vm.Runtime.Vm(v) } { checked(k, id)? }
+}
+
+priv fn checked(k: Kit, id: str) needs { runtime.Runtime, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Broke } {
+    let c = connect(id, 20_000)?
+    let r = try isolation_checks(k, mut c)
+    hang_up(c)
+    r?
 }

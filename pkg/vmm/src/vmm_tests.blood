@@ -11,6 +11,8 @@ priv fn sample() -> Machine {
         guest_cid: 3
         vsock_socket: "/run/vm/vsock.sock"
         api_socket: "/run/vm/api.sock"
+        console: "/run/vm/console.log"
+        exit_file: "/run/vm/exit"
     }
 }
 
@@ -25,4 +27,19 @@ test "a machine without a disk or with a reserved CID is refused" {
     host_cid.guest_cid = 2
     assert (try no_disk.validate()).is_err()
     assert (try host_cid.validate()).is_err()
+}
+
+test "a vsock socket path leaves room for the guest's port; the API socket may use all of sun_path" {
+    let at_limit = sample()
+    at_limit.vsock_socket = "/${std.text.repeat("v", MAX_VSOCK_PATH - 1)}"
+    assert at_limit.vsock_socket.len() == MAX_VSOCK_PATH
+    at_limit.validate()?
+    let over = sample()
+    over.vsock_socket = "/${std.text.repeat("v", MAX_VSOCK_PATH)}"
+    assert (try over.validate()).is_err()
+    let api = sample()
+    api.api_socket = "/${std.text.repeat("a", MAX_SOCKET_PATH - 1)}"
+    api.validate()?
+    api.api_socket.push("a")
+    assert (try api.validate()).is_err()
 }

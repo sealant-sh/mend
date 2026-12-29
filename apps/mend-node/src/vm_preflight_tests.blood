@@ -1,0 +1,79 @@
+namespace node
+
+// What a machine that cannot run a microVM is told: each case is a plain error that says what
+// to do, the command fails, and nothing is left running.
+
+priv fn refused_with(k: Kit, state: str, repo: str, name: str, extra: Vec<str>, said: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Broke } {
+    let c = node_cmd(k, state, k.docker, ["run", "--image", k.image.clone(), "--repo", repo.clone(), "--name", name.clone(), "--", "true"])
+    let env = c.env ?? []
+    // The case's own settings in place of the kit's: getenv takes the first of a name.
+    for e in extra {
+        let var = e.split("=")[0].clone()
+        env.retain { x => !x.starts_with("$var=") }
+        env.push(e.clone())
+    }
+    c.env = .Some(env)
+    let out = std.sys.Process.run_status(c)?
+    want(out.status == (std.sys.Exit.Code { code: 1 }), "the run failed with ${std.text.show(out.status)}: ${out.stderr}")?
+    want(out.stderr.contains(said), "the error says `$said`: ${out.stderr}")?
+    std.sys.Stdio.eprintln(out.stderr.trim())
+}
+
+@tag("vm")
+@timeout(ms: 300_000)
+test "vm: no KVM, too little memory or another Cloud Hypervisor is a plain error that says what to do" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit("vm") else {
+            std.test.skip(SKIP_VM)
+            return
+        }
+        let state = std.r#test.TempDir.with_prefix("mend-node-state")?
+        defer std.r#test.TempDir.close(move state)?
+        let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
+        defer std.r#test.TempDir.close(move repo)?
+        make_repo(repo.path())?
+        let state_dir = state.path()
+        defer cleanup(k, state_dir, "other-ch")
+        refused_with(k, state.path(), repo.path(), "no-kvm", ["MEND_NODE_TEST_KVM=/nonexistent/kvm"], "has no /nonexistent/kvm: turn on virtualization")?
+        refused_with(k, state.path(), repo.path(), "no-memory", ["MEND_NODE_VM_MEMORY_MIB=1048576"], "MiB for its monitor: free some, or give workspaces less with MEND_NODE_VM_MEMORY_MIB")?
+        refused_with(k, state.path(), repo.path(), "other-ch", ["MEND_NODE_CLOUD_HYPERVISOR=/bin/true"], "is not Cloud Hypervisor")?
+        refused_with(k, state.path(), repo.path(), "no-kernel", ["MEND_NODE_KERNEL=/nonexistent/vmlinux"], "no guest kernel at /nonexistent/vmlinux")?
+        let owner = node_id_in(state.path())?
+        for id in ["no-kvm", "no-memory", "other-ch", "no-kernel"] { want(instances(k, state.path(), owner, id)?.is_empty(), "no monitor is left for $id")? }
+    }
+}
+
+@tag("vm")
+@timeout(ms: 300_000)
+test "vm: a data disk that cannot be mounted is reported and left as it is, never formatted again" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit("vm") else {
+            std.test.skip(SKIP_VM)
+            return
+        }
+        let state = std.r#test.TempDir.with_prefix("mend-node-state")?
+        defer std.r#test.TempDir.close(move state)?
+        let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
+        defer std.r#test.TempDir.close(move repo)?
+        make_repo(repo.path())?
+        let id = "broken-${random_hex(3)?}"
+        let state_dir = state.path()
+        defer cleanup(k, state_dir, id)
+        let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "sh", "-c", "echo kept > kept.txt"]
+        let first = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
+        want(first.status == (std.sys.Exit.Code { code: 0 }), "the first run: ${first.stderr}")?
+        let stopped = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, ["stop", id.clone()]))?
+        want(stopped.status == (std.sys.Exit.Code { code: 0 }), "the stop: ${stopped.stderr}")?
+        // The primary superblock, zeroed: the kernel will not mount it, and only a repair could.
+        let disk = std.path.join(std.path.join(std.path.join(std.path.join(state.path(), "vm"), "workspaces"), id), "data.ext4")
+        let broke_it = sh("dd if=/dev/zero of='$disk' bs=1024 seek=1 count=1 conv=notrunc 2>/dev/null && sha256sum '$disk'")?
+        want(broke_it.status == (std.sys.Exit.Code { code: 0 }), "zeroing the superblock")?
+        let again = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
+        std.sys.Stdio.eprintln(again.stderr.trim())
+        want(again.status == (std.sys.Exit.Code { code: 1 }), "the run on a broken disk failed: ${std.text.show(again.status)}")?
+        want(again.stderr.contains("cannot boot: cannot mount the data disk (/dev/vdc on /mnt/data)"), "the error names the data disk: ${again.stderr}")?
+        let after = sh("sha256sum '$disk'")?
+        same("the data disk after the failed boot", after.stdout, broke_it.stdout)?
+        want(instances(k, state.path(), node_id_in(state.path())?, id)?.is_empty(), "the guest powered off")?
+    }
+}

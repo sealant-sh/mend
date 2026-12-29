@@ -11,6 +11,7 @@ pub fn BootMode.name(m: BootMode) -> str {
     }
 }
 
+@derive(Eq, Show)
 pub struct Disk {
     pub path: str
     pub read_only: bool
@@ -34,14 +35,35 @@ pub struct Machine {
     pub guest_cid: u32
     pub vsock_socket: str
     pub api_socket: str
+    /// The file the monitor's standard output, the guest's serial console, is appended to.
+    pub console: str
+    /// Where the monitor's exit status is written once it ends, by whatever outlives it.
+    pub exit_file: str
 }
 
-/// A started monitor process.
+/// A started monitor process: its pid, and when it started (the kernel's start time in clock
+/// ticks), so a pid used again by another process is never taken for it.
 @derive(Copy, Eq, Show)
-pub struct Handle { pub pid: u64 }
+pub struct Handle {
+    pub pid: u64
+    pub started: u64
+}
 
 @derive(Copy, Eq, Show)
 pub enum Exit { Running, Clean, Failed { code: i32 } }
+
+/// Whether a handle still names a running monitor. A pid alone proves nothing, since pids are
+/// used again: the process must have the start time the handle keeps, and answer on the
+/// machine's API socket as that pid.
+@derive(Copy, Eq, Show)
+pub enum Presence {
+    Running
+    /// No such process, or another one under its pid: the monitor has ended.
+    Gone
+    /// A process with that pid and start time exists and does not answer as the monitor. It is
+    /// never killed or replaced on that evidence.
+    Silent
+}
 
 /// What a monitor can do beyond starting and stopping a guest.
 @derive(Copy, Eq, Show)
@@ -58,14 +80,23 @@ pub enum Error {
 }
 
 /// A microVM monitor. Cloud Hypervisor, Virtualization.framework and Marrow each provide a layer.
-pub service Vmm {
+pub shareable service Vmm {
     fn features() -> Features
     fn start(machine: Machine) -> Handle fails { Error }
     /// Asks the guest to power off. The guest may take its time: follow it with `poll`.
     fn power_off(handle: Handle, machine: Machine) fails { Error }
-    fn kill(handle: Handle) fails { Error }
-    fn poll(handle: Handle) -> Exit fails { Error }
+    fn presence(handle: Handle, machine: Machine) -> Presence
+    /// Ends the monitor at once, once it answers as that monitor. One that has ended is left as
+    /// it is; one that does not answer is refused.
+    fn kill(handle: Handle, machine: Machine) fails { Error }
+    /// Whether the monitor runs, and how it ended. The machine says where its exit is kept.
+    fn poll(handle: Handle, machine: Machine) -> Exit fails { Error }
 }
+
+/// The longest path a Unix socket can have.
+pub const MAX_SOCKET_PATH: u64 = 107
+/// The longest vsock socket path: `_` and a port of up to ten digits must still fit after it.
+pub const MAX_VSOCK_PATH: u64 = 96
 
 /// Refuses a machine no monitor could boot.
 pub fn Machine.validate(m: Machine) fails { Error } {
@@ -74,8 +105,13 @@ pub fn Machine.validate(m: Machine) fails { Error } {
     if m.memory_mib < 64 { fail Error.Invalid { why: "less than 64 MiB of memory" } }
     if m.disks.is_empty() { fail Error.Invalid { why: "no root disk" } }
     if m.guest_cid < 3 { fail Error.Invalid { why: "vsock CIDs 0 to 2 are reserved" } }
-    // sun_path holds 108 bytes including its NUL.
-    if m.vsock_socket.len() > 107 || m.api_socket.len() > 107 {
-        fail Error.Invalid { why: "socket path longer than 107 bytes" }
+    // sun_path holds 108 bytes including its NUL. A connection from the guest goes to
+    // `<vsock_socket>_<port>`, so the vsock socket leaves room for that.
+    if m.vsock_socket.len() > MAX_VSOCK_PATH {
+        fail Error.Invalid { why: "the vsock socket path ${m.vsock_socket} is over $MAX_VSOCK_PATH bytes" }
     }
+    if m.api_socket.len() > MAX_SOCKET_PATH {
+        fail Error.Invalid { why: "the API socket path ${m.api_socket} is over $MAX_SOCKET_PATH bytes" }
+    }
+    if m.console.is_empty() || m.exit_file.is_empty() { fail Error.Invalid { why: "no console or exit file" } }
 }

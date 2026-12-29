@@ -3,14 +3,18 @@ namespace node
 pub const VERSION: str = "0.1.0-blood"
 
 const USAGE: str = """
-usage: mend-node run --image IMAGE --repo URL|PATH [--name NAME] [--user USER] -- COMMAND...
+usage: mend-node [--runtime docker|vm] COMMAND ...
+       mend-node run --image IMAGE --repo URL|PATH [--name NAME] [--user USER] -- COMMAND...
        mend-node serve --server http://127.0.0.1:PORT --token-file FILE --codex-login FILE [--image IMAGE] [--user USER] [--max-sessions N]
        mend-node diff NAME
        mend-node ls
+       mend-node exec NAME [--user USER] -- COMMAND...
+       mend-node stop NAME
        mend-node rm NAME
        mend-node --version
 
-Workspaces run in Docker. State is kept in $$MEND_NODE_STATE (default ~/.local/state/mend-node).
+Workspaces run in Docker, or with --runtime vm (or $$MEND_NODE_RUNTIME=vm) in Cloud Hypervisor
+microVMs: see the README for what that needs. State is kept in $$MEND_NODE_STATE (default ~/.local/state/mend-node).
 $$MEND_GUEST names the static mend-guest to copy in (default: mend-guest beside this program),
 $$MEND_NODE_DOCKER the docker program, and $$MEND_NODE_IMAGE the image sessions run in
 (mend-base:dev).
@@ -76,13 +80,54 @@ priv fn usage() -> u8 needs { std.sys.Stdio } {
 /// A name for a workspace the person did not name.
 priv fn new_id() -> str needs { std.sys.Random } fails { Broke } { "ws-${random_hex(4)?}" }
 
-priv fn dispatch(command: str, rest: [str]) -> u8 needs { std.tasks.Tasks, std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+/// `--runtime NAME` taken out of `args` before any `--`, and the name: the flag, else
+/// `$MEND_NODE_RUNTIME`, else `docker`.
+pub fn take_runtime(args: [str], fallback: str) -> (str, Vec<str>, bool) {
+    let rest: Vec<str> = []
+    let name = fallback.clone()
+    let bad = false
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--" {
+            for j in i..args.len() { rest.push(args[j].clone()) }
+            break
+        }
+        if args[i] == "--runtime" {
+            if i + 1 >= args.len() {
+                bad = true
+                break
+            }
+            name = args[i + 1].clone()
+            i += 2
+            continue
+        }
+        rest.push(args[i].clone())
+        i += 1
+    }
+    if name != "docker" && name != "vm" { bad = true }
+    (name, rest, bad)
+}
+
+/// What a command runs on, worked out before any runtime is provided.
+priv struct Setup {
+    ctx: Ctx
+    rest: Vec<str>
+    docker: runtime.docker.Config
+    vm: Option<(vmm.ch.Config, runtime.vm.Config)>
+}
+
+priv fn setup(name: str, rest: Vec<str>) -> Setup needs { std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Fs } fails { Broke } {
     let root = state_root()?
     let node = node_id(root)?
-    let ctx = Ctx { root, node: node.clone(), guest: guest_binary() }
+    let ctx = Ctx { root: root.clone(), node: node.clone(), guest: guest_binary(), runtime: name.clone() }
     let docker = std.sys.Env.var("MEND_NODE_DOCKER") ?? "docker"
-    let cfg = runtime.docker.Config { program: if docker.is_empty() { "docker" } else { docker }, owner: node }
-    provide { runtime.docker.Runtime.Docker(cfg) } {
+    let d = runtime.docker.Config { program: if docker.is_empty() { "docker" } else { docker }, owner: node.clone() }
+    let vm: Option<(vmm.ch.Config, runtime.vm.Config)> = if name == "vm" { .Some(vm_config(root, node, ctx.guest)?) } else { .None }
+    Setup { ctx, rest: rest.clone(), docker: d, vm }
+}
+
+priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { runtime.Runtime, std.tasks.Tasks, std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    {
         match command {
             "run" => {
                 let p = parse(rest, ["--image", "--repo", "--name", "--user"], [])
@@ -106,12 +151,20 @@ priv fn dispatch(command: str, rest: [str]) -> u8 needs { std.tasks.Tasks, std.s
                 if max == 0 || max > MAX_SLOTS { fail broke("--max-sessions takes a number from 1 to $MAX_SLOTS") }
                 let hold = std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_HOLD_TURN_WRITE_MS") ?? "0") ?? 0
                 let idle = std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_IDLE_MS") ?? "") ?? IDLE_MS
-                let cfg = Serve { ctx, image, user: flag(p, "--user", "agent"), login, codex: app_server(), hold_turn_write_ms: hold, idle_ms: idle, max_sessions: max }
+                let cfg = Serve { ctx: ctx.clone(), image, user: flag(p, "--user", "agent"), login, codex: app_server(), hold_turn_write_ms: hold, idle_ms: idle, max_sessions: max }
                 cmd_serve(cfg, server, token)?
             },
             "diff" => if rest.len() == 1 { cmd_diff(ctx, rest[0])? } else { usage() },
             "ls" => if rest.is_empty() { cmd_ls(ctx)? } else { usage() },
             "rm" => if rest.len() == 1 { cmd_rm(ctx, rest[0])? } else { usage() },
+            "stop" => if rest.len() == 1 { cmd_stop(ctx, rest[0])? } else { usage() },
+            "exec" => {
+                let p = parse(rest, ["--user"], [])
+                if p.bad.is_some() || p.words.len() < 2 { return usage() }
+                let argv: Vec<str> = []
+                for i in 1..p.words.len() { argv.push(p.words[i].clone()) }
+                cmd_exec(ctx, p.words[0], flag(p, "--user", "agent"), argv)?
+            },
             _ => usage(),
         }
     }
@@ -123,13 +176,29 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Process, std.sys.C
         let _ = try std.sys.Stdio.write_out(std.bytes.of_str("mend-node $VERSION\n").view_of())
         return 0
     }
-    if args.is_empty() { return usage() }
+    let env_runtime = std.sys.Env.var("MEND_NODE_RUNTIME") ?? ""
+    let (name, all, bad) = take_runtime(args, if env_runtime.is_empty() { "docker" } else { env_runtime })
+    if bad || all.is_empty() { return usage() }
+    let command = all[0].clone()
     let rest: Vec<str> = []
-    for i in 1..args.len() { rest.push(args[i].clone()) }
-    provide { std.tasks.PoolTasks } {
-        dispatch(args[0], rest) catch { b => {
-            std.sys.Stdio.eprintln("mend-node: ${b.why}")
-            1
-        } }
+    for i in 1..all.len() { rest.push(all[i].clone()) }
+    let said = try setup(name, rest)
+    let .Ok(su) = said else {
+        std.sys.Stdio.eprintln("mend-node: ${said.err().map { move b => b.why } ?? ""}")
+        return 1
+    }
+    // A layer that calls C is provided here, in `main`, and nowhere else.
+    provide { std.tasks.PoolTasks, linux.Sys } {
+        let ran = match su.vm {
+            .Some((ch, v)) => provide { vmm.ch.Vmm.CloudHypervisor(ch), runtime.vm.Runtime.Vm(v) } { try on_runtime(su.ctx, command, su.rest) },
+            .None => provide { runtime.docker.Runtime.Docker(su.docker) } { try on_runtime(su.ctx, command, su.rest) },
+        }
+        match ran {
+            .Ok(code) => code,
+            .Err(b) => {
+                std.sys.Stdio.eprintln("mend-node: ${b.why}")
+                1
+            },
+        }
     }
 }

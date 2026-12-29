@@ -1,0 +1,36 @@
+namespace guestproto
+
+test "boot settings and reports come back as they went" {
+    let b = Boot { hostname: "ws-1", clock_ns: 1_798_000_000_000_000_000, stop_grace_ms: 5_000 }
+    assert decode_boot(encode_boot(b).view_of())? == b
+    for r in [Report.Up, Report.Failed { why: "no data disk" }, Report.Down { synced: true, read_only: false, why: "" }] {
+        assert decode_report(encode_report(r).view_of())? == r
+    }
+}
+
+test "a boot with a hostname the guest cannot take is refused" {
+    for name in ["", "a.b", "A", "x/y", "a234567890123456789012345678901234567890123456789012345678901234"] {
+        let b = Boot { hostname: name.clone(), clock_ns: 0, stop_grace_ms: 0 }
+        assert (try decode_boot(encode_boot(b).view_of())).is_err()
+    }
+}
+
+test "every cut and every flipped byte of a boot is refused or read whole" {
+    verify.property(seed: 1026, trials: 300) { mut t =>
+        let bytes = encode_boot(Boot { hostname: "ws-1", clock_ns: 7, stop_grace_ms: 9 })
+        let cut = t.uint_span(0, bytes.len())
+        let flip = t.uint_span(0, bytes.len() - 1)
+        let bad = std.bytes.Bytes.new()
+        bad.push_bytes(bytes.view_of()[0..cut])
+        let mangled = bytes.clone()
+        mangled[flip] = mangled[flip] ^ (t.uint_span(1, 255).to_u8())
+        let short_ok = (try decode_boot(bad.view_of())).is_err() || cut == bytes.len()
+        // A flipped byte either fails or still decodes to a boot with a valid hostname.
+        let flipped = try decode_boot(mangled.view_of())
+        let flip_ok = match flipped {
+            .Ok(b) => valid_hostname(b.hostname),
+            .Err(_) => true,
+        }
+        short_ok && flip_ok
+    }
+}

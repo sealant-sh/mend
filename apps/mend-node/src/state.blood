@@ -44,7 +44,12 @@ pub struct WorkspaceRecord {
     pub user: str
     /// The commit the code started from, once it is in. Changes are shown against it.
     pub base: str
+    /// `docker` or `vm`. Records from before the choice existed have none, and are Docker's.
+    @std.Json(omit_empty)
+    pub runtime: str = ""
 }
+
+pub fn runtime_of(r: WorkspaceRecord) -> str { if r.runtime.is_empty() { "docker" } else { r.runtime.clone() } }
 
 /// One process this node started in a workspace.
 @derive(std.Json, Eq, Show)

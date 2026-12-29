@@ -1,15 +1,17 @@
 # mend-guest
 
 The daemon inside a workspace. It starts processes, keeps their output, and streams it to the
-host over one socket. In Phase 1 it runs in a Docker container on a Unix socket. Later it is PID 1
-in a microVM on vsock. The socket calls are all in `sys.c` (`mg_listen`, `mg_accept`,
-`mg_peer_uid`), so vsock replaces those three and nothing else.
+host over one socket: a Unix socket in a Docker container, or vsock port 1024 as PID 1 of a
+microVM.
 
 ```sh
 mend-guest serve --socket /run/guest.sock --state /var/lib/mend-guest [--journal-bytes N]
+mend-guest vm                         # PID 1 of a microVM: the kernel runs `/init vm`
 mend-guest selftest [--socket PATH]   # drives a guest over its socket, its own or a running one
 mend-guest probe --socket PATH        # 0 answered, 3 refused, 1 unreachable
+mend-guest probe --vsock CID:PORT     # the same from inside a microVM
 mend-guest connect --socket PATH      # joins stdin and stdout to the socket, byte for byte
+mend-guest connect --vsock PATH [--port N]  # the same through Cloud Hypervisor's vsock socket
 ```
 
 `connect` is how a host reaches a guest in a container: `docker exec -i -u 0` runs it beside the
@@ -42,11 +44,35 @@ to the container's other users.
   parts, and modes may not set the set-user-ID, set-group-ID or sticky bits. It is how a login
   goes in without ever being in an argument or the environment.
 
+## As PID 1 of a microVM
+
+The node's boot disk holds this program as `/init` and nothing else. `vm`:
+
+1. **Settings.** Connects to the host (CID 2) on vsock port 1026, the boot channel, for its
+   hostname, the wall clock and the stop grace (`guestproto.Boot`), within 30 s. They hold no
+   secret, and the kernel command line holds none either.
+2. **Layout** (`vm.blood`, `layout()`): the image `/dev/vdb` read-only on `/mnt/image`, the data
+   disk `/dev/vdc` on `/mnt/data`, an overlay with its upper layer on the data disk, `/proc`,
+   `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, `/run`, `/tmp` and cgroup2 in it, the data disk moved
+   to `/run/mend/data` (0700), and `pivot_root` into the overlay. It never formats or repairs a
+   disk: ext4 replays its own journal, and a disk that cannot be mounted stops the boot.
+3. **Serves** on vsock port 1024, taking connections from CID 2 alone: a process in the machine,
+   root included, is refused whatever address it uses. The power button (`KEY_POWER` on any
+   `/dev/input/event*`) stops it as SIGTERM does, with the host's grace. `lo` is up.
+4. **Stops** every process left (TERM, then KILL), syncs the data disk, remounts `/` and the data
+   disk read-only, reports `Down { synced, read_only }` on the boot channel and the console, and
+   powers off.
+
+A guest that cannot boot says why on the console and on the boot channel (`Failed`), and powers
+off. The vsock, mount and power calls are in `sys.c` too: musl has no `<linux/vm_sockets.h>`, so
+the vsock address is written out there.
+
 ## Layout
 
 | File | What |
 | :--- | :--- |
 | `src/daemon.blood` | The event loop: one thread, epoll, every descriptor non-blocking. |
+| `src/vm.blood` | PID 1 of a microVM: the boot channel, the layout, the power-off. |
 | `src/journal.blood` | The journal index and what a reader gets next. Pure. |
 | `src/journal_tests.blood` | Its tests and the `verify` model of readers that disconnect anywhere. |
 | `src/users.blood` | `/etc/passwd` and `/etc/group` lookup. Pure. |
