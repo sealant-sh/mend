@@ -854,7 +854,10 @@ priv fn settled(fd: i32, seen: Map<Vec<u8>, Stat>) -> bool needs { Sys } {
                 ok = false
                 break
             }
-            if !st.same(old) {
+            // A directory by what changes when its names do: an overlay over two disks gives a
+            // directory a new inode number whenever the kernel forgets it, which is no change.
+            let unchanged = if st.is_dir() { st.same_dir(old) } else { st.same(old) }
+            if !unchanged {
                 ok = false
                 break
             }

@@ -37,7 +37,9 @@ directory. The Linux calls are `src/disk.c`, behind `Sys`; nothing else here tou
   `build`, `target`, `.turbo`, `.next`, `.output`, `.cache` or `coverage` outside a git directory);
   `Bulk` is those directories, under skeleton entries for the directories that lead to them; `Home`
   is the agents' sessions of a home without their logins. The tables are today's.
-- **Hard links.** A group is numbered from its first name's path. With `keep_shared` a capture lists
+- **Hard links.** A group keeps the number its last capture gave it while that name is the same
+  inode, a file alone now included (after a restore its other name, in pnpm's store, is gone), and
+  is otherwise numbered from its inode. With `keep_shared` a capture lists
   its files of more than one name (`Snap.shared`); a capture of another chain of the root given them
   as `peers` names, for each of its files that is one of them, that path (`link`).
 - **Memory.** The change index is kept one directory at a time, encoded, and only the directories

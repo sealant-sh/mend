@@ -60,7 +60,10 @@ pub fn layout() -> Vec<Layout> {
         .Dir { path: "$DATA_MOUNT/root", mode: 0o755 },
         .Dir { path: upper.clone(), mode: 0o755 },
         .Dir { path: work.clone(), mode: 0o700 },
-        mnt("overlay", NEW_ROOT, "overlay", 0, "lowerdir=$IMAGE_MOUNT,upperdir=$upper,workdir=$work", "the root overlay"),
+        // xino=on: inode numbers that last, for directories too. Without it an overlay over two
+        // disks numbers a directory afresh whenever the kernel reads it in again, which tar and
+        // anything else that compares inodes takes for a rename.
+        mnt("overlay", NEW_ROOT, "overlay", 0, "lowerdir=$IMAGE_MOUNT,upperdir=$upper,workdir=$work,xino=on", "the root overlay"),
     ]
     for d in ["/proc", "/sys", "/dev", "/run", "/tmp"] { steps.push(.Dir { path: in_root(d), mode: 0o755 }) }
     steps.push(mnt("proc", in_root("/proc"), "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, "", "/proc"))
@@ -299,6 +302,11 @@ pub fn vm(opts: Options) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio, std.sys.E
         let r = Sys.write_existing(cpath(knob).view_of(), std.bytes.of_str("1").view_of())
         if r < 0 { log("cannot set $knob: ${errno_text(r)}") }
     }
+    // A watch on every directory of the workspace: next.js with its node_modules has 54,000. The
+    // kernel's default for a machine of 2 GB is fewer, and a chain without watches is walked
+    // instead. Each watch costs the kernel about 100 bytes once made, nothing before.
+    let w = Sys.write_existing(cpath("/proc/sys/fs/inotify/max_user_watches").view_of(), std.bytes.of_str("1048576").view_of())
+    if w < 0 { log("cannot raise the inotify watches: ${errno_text(w)}") }
     let o = opts
     if !boot.net.address.is_empty() {
         match bring_up(boot.net) {

@@ -89,6 +89,9 @@ pub struct Saver {
 
 priv fn slog(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-guest: $line") }
 
+/// How often a chain that could not watch all of itself tries again.
+pub const RETRY_WATCH_MS: u64 = 600_000
+
 /// Opens the guest's saves under `state`: what it keeps, and a restore cut short, which it goes
 /// on with before anything may run.
 pub fn open_saver(state: str) -> Saver needs { Sys, capture.disk.Sys, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
@@ -227,6 +230,9 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
         return
     }
     for c in mut sv.chains {
+        // A chain whose watches ran out tries again now and then: the limit is the machine's,
+        // and others may have let theirs go.
+        if !c.watch.ok && c.watch.rewatch_at == 0 { c.watch.rewatch_at = now + RETRY_WATCH_MS }
         if c.watch.rewatch_at > 0 && now >= c.watch.rewatch_at {
             c.watch.rewatch_at = 0
             let def = c.def.clone()

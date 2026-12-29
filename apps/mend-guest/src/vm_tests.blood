@@ -29,7 +29,7 @@ test "the image stays read-only, the overlay writes to the data disk, and nothin
     let data = steps.find_index { s => s is .Mount { target, .. } && target == DATA_MOUNT } ?? 999
     assert steps[data] is .Mount { source, fstype, optional, .. } && source == DATA_DEVICE && fstype == "ext4" && !optional
     let overlay = steps.find_index { s => s is .Mount { fstype, .. } && fstype == "overlay" } ?? 999
-    assert steps[overlay] is .Mount { data, .. } && data.contains("lowerdir=$IMAGE_MOUNT,") && data.contains("upperdir=$DATA_MOUNT/")
+    assert steps[overlay] is .Mount { data, .. } && data.contains("lowerdir=$IMAGE_MOUNT,") && data.contains("upperdir=$DATA_MOUNT/") && data.contains(",xino=on")
     assert image < data && data < overlay
     for s in steps {
         if s is .Mount { fstype, .. } { assert fstype != "mkfs" && !fstype.is_empty() }

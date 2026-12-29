@@ -31,8 +31,9 @@ key, a key out of order, and bytes after the value.
   `7` chunk-list key, `8` child directory, `9` link target, `10` hard-link group, `11` flags (1 torn,
   2 unread, 4 absent: unread and never read), `12` the last whole directory of a torn `.git`, `13`
   for a file, the path from the root of a name of the same file in another chain of that root
-  (`link`, names joined by `/`, at most 16,384 bytes). A group's number comes from the path of its
-  first name, so it is the same from one capture to the next while that name is.
+  (`link`, names joined by `/`, at most 16,384 bytes). A group keeps the number the last capture gave
+  it while its name there is the same inode, and is otherwise numbered from its inode, so one capture
+  to the next names the same groups.
   An extent is `[offset, length, key]`; a file with more than 16 goes to a chunk-list object, so a
   directory stays small when one of its files is huge.
 - **Manifest**: a CBOR map: `0` version (1), `1` worktree, `2` chain, `3` n, `4` parent, `5` epoch,

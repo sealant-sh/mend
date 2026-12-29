@@ -88,6 +88,12 @@ pub fn Stat.is_dir(s: Stat) -> bool { s.mode & S_IFMT == S_IFDIR }
 pub fn Stat.is_link(s: Stat) -> bool { s.mode & S_IFMT == S_IFLNK }
 pub fn Stat.perm(s: Stat) -> u32 { s.mode & 0o7777 }
 
+/// Whether two stats of a directory say it is unchanged: its mode, size and times. Not its
+/// inode: overlayfs over two filesystems numbers a directory afresh each time it reads it in.
+pub fn Stat.same_dir(a: Stat, b: Stat) -> bool {
+    a.size == b.size && a.sec == b.sec && a.nsec == b.nsec && a.csec == b.csec && a.cnsec == b.cnsec && a.mode == b.mode
+}
+
 /// Whether two stats are of the same unchanged file: the change key.
 pub fn Stat.same(a: Stat, b: Stat) -> bool {
     a.size == b.size && a.sec == b.sec && a.nsec == b.nsec && a.csec == b.csec && a.cnsec == b.cnsec && a.ino == b.ino && a.dev == b.dev && a.mode == b.mode

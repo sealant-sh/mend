@@ -140,9 +140,10 @@ The edge cases, each a test ported from sealantd before the code:
   save, a person gets every file of it, and the `.git` of the last whole save: commits made in those
   seconds are lost, their files are not.
 - Modes are `st_mode & 07777` exactly, and hard links within and across a root's chains are kept. A
-  hard-link group is numbered from the path of its first name, so a link made elsewhere leaves every
-  other directory object as it was (numbered in the order met, one new link early in a pnpm tree
-  stored every directory after it again). Across chains, the build chain's entry for a file that
+  hard-link group keeps the number it had in the last capture, while its name there is the same
+  inode, and is otherwise numbered from its inode, so a new link leaves every other directory object
+  as it was, also after a restore (numbered in the order met, one new link early in a pnpm
+  `node_modules` stored 31,847 directory objects, 12.5 MB, again; now one, of 6 KB). Across chains, the build chain's entry for a file that
   also has a name in the repository chain names that path (`link`); a restore of the build chain,
   after the repository's, links to it when the file there holds exactly the entry's bytes, and
   writes the bytes itself otherwise.
