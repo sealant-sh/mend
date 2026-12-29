@@ -1,0 +1,741 @@
+namespace guest
+
+/// The most one read takes from a process or a client.
+pub const READ_CHUNK: u64 = 32_768
+/// The largest frame either side sends.
+pub const FRAME_MAX: u64 = wire.DEFAULT_MAX
+/// A client's unsent bytes past which no more output is queued for it. The journal keeps the
+/// rest, and the client catches up from there when it reads again.
+pub const CLIENT_SOFT: u64 = 262_144
+/// A client's unsent bytes past which its requests are no longer read, so a client that sends
+/// without reading cannot grow the guest's memory.
+pub const CLIENT_HARD: u64 = 1_048_576
+/// Input waiting for a process past which `Write` is refused with `InputFull`.
+pub const MAX_INPUT: u64 = 1_048_576
+/// After a process exits, how long its output may take to end. A child it left behind can hold
+/// the pipes open; past this the exit is reported with what was read.
+pub const DRAIN_MS: u64 = 2_000
+/// After every process has ended at shutdown, how long clients get to read the last events.
+pub const LINGER_MS: u64 = 1_000
+/// Grace for `Stop` when the guest itself is told to stop by a signal.
+pub const SIGNAL_GRACE_MS: u64 = 5_000
+pub const MAX_CLIENTS: u64 = 64
+
+@derive(Copy)
+pub struct Options {
+    /// Journal bytes per process, across its two segments.
+    pub journal_bytes: u64 = 8_388_608
+    /// Records per segment.
+    pub journal_records: u64 = 16_384
+}
+
+const T_LISTEN: u64 = 1
+const T_SIGNAL: u64 = 2
+const T_CLIENT: u64 = 3
+const T_OUT: u64 = 4
+const T_ERR: u64 = 5
+const T_IN: u64 = 6
+
+priv fn token(kind: u64, key: u64) -> u64 { (key << 8) | kind }
+
+/// One process and its journal. `in_fd` is the same descriptor as `out_fd` for a terminal.
+priv struct Proc {
+    key: u64
+    name: str
+    pid: i32
+    pty: bool
+    in_fd: i32
+    out_fd: i32
+    err_fd: i32
+    in_watch: u32 = 0
+    out_watch: u32 = 0
+    err_watch: u32 = 0
+    input: std.bytes.Bytes
+    /// How much of `input` has been written.
+    input_at: u64 = 0
+    close_input: bool = false
+    exit: Option<guestproto.Exit> = .None
+    reaped_at: u64 = 0
+    stopping: bool = false
+    kill_at: Option<u64> = .None
+    journal: Journal
+    cur_fd: i32 = -1
+    prev_fd: i32 = -1
+}
+
+@derive(Copy)
+priv struct Att {
+    key: u64
+    cursor: u64
+    done: bool = false
+}
+
+priv struct Client {
+    key: u64
+    fd: i32
+    dec: wire.Decoder
+    out: std.bytes.Bytes
+    sent: u64 = 0
+    watch: u32 = 0
+    atts: Vec<Att> = []
+    dead: bool = false
+}
+
+priv struct Guest {
+    ep: i32
+    sig: i32
+    listen: i32
+    dir: str
+    opts: Options
+    euid: i64
+    procs: Vec<Proc> = []
+    clients: Vec<Client> = []
+    next_key: u64 = 1
+    orphans: u64 = 0
+    shutdown: Option<u64> = .None
+    ended_at: Option<u64> = .None
+}
+
+priv fn log(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("mend-guest: $line")
+}
+
+/// Points epoll at `fd` for `new` events, from `old`. Returns what it watches now.
+priv fn rewatch(ep: i32, fd: i32, old: u32, new: u32, tok: u64) -> u32 needs { Sys } {
+    if fd < 0 || old == new { return old }
+    if old == 0 {
+        let _ = Sys.watch(ep, WATCH_ADD, fd, new, tok)
+    } else if new == 0 {
+        let _ = Sys.watch(ep, WATCH_DEL, fd, 0, tok)
+    } else {
+        let _ = Sys.watch(ep, WATCH_MOD, fd, new, tok)
+    }
+    new
+}
+
+priv fn journal_path(dir: str, name: str, gen: u64) -> str { std.path.join(dir, "$name.$gen") }
+
+priv fn exit_of(out: [i32]) -> guestproto.Exit {
+    if out[0] == 1 { return .Signal { signal: (out[1] & 255).to_u8(), core: out[2] == 1 } }
+    .Code { code: (out[1] & 255).to_u8() }
+}
+
+priv fn stage_of(n: i32) -> guestproto.Stage {
+    match n {
+        0 => .Pipes,
+        1 => .Terminal,
+        2 => .Fork,
+        3 => .Session,
+        4 => .Groups,
+        5 => .Identity,
+        6 => .Directory,
+        _ => .Exec,
+    }
+}
+
+priv fn find_proc(g: Guest, name: str) -> Option<u64> { g.procs.find_index { p => p.name == name } }
+
+priv fn find_key(g: Guest, key: u64) -> Option<u64> { g.procs.find_index { p => p.key == key } }
+
+priv fn failed(e: guestproto.Error) -> guestproto.Reply { .Failed { error: e.clone() } }
+
+priv fn pending(c: Client) -> u64 { c.out.len() - c.sent }
+
+priv fn send(mut c: Client, e: guestproto.Event) {
+    let body = guestproto.encode_event(e)
+    // Every event the guest makes fits a frame, since output is read in `READ_CHUNK` pieces. One
+    // that did not would leave the client missing an event, so it is dropped instead.
+    try { wire.put(mut c.out, body.view_of(), FRAME_MAX)? } catch { wire.TooLarge { .. } => c.dead = true }
+}
+
+priv fn flush(mut c: Client) needs { Sys } {
+    while c.sent < c.out.len() {
+        let n = Sys.write(c.fd, c.out.view_range(c.sent, c.out.len()))
+        if n > 0 {
+            c.sent += n.to_u64()
+        } else {
+            if n != -EAGAIN { c.dead = true }
+            break
+        }
+    }
+    if c.sent == c.out.len() {
+        c.out.clear()
+        c.sent = 0
+    } else if c.sent * 2 > c.out.len() {
+        let rest = c.out.len() - c.sent
+        c.out.copy_within(0, c.sent, rest)
+        c.out.truncate(rest)
+        c.sent = 0
+    }
+}
+
+/// Looks `user` up in the workspace's own account files.
+priv fn identity(user: guestproto.User) -> Option<Vec<u32>> needs { std.sys.Fs } {
+    match user {
+        .Current => .Some([0, 0, 0, 0]),
+        .Id { uid, gid } => .Some([1, uid, gid, 1, gid]),
+        .Name { name } => {
+            let passwd = std.sys.Fs.read_text("/etc/passwd") ?? ""
+            let group = std.sys.Fs.read_text("/etc/group") ?? ""
+            let .Some(a) = lookup(passwd, group, name) else { return .None }
+            let ids: Vec<u32> = [1, a.uid, a.gid, a.groups.len().to_u32()]
+            for gid in a.groups { ids.push(gid) }
+            .Some(ids)
+        },
+    }
+}
+
+priv fn blob(items: Vec<str>) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for s in items {
+        b.push_str(s)
+        b.push_byte(0)
+    }
+    b
+}
+
+priv fn start(mut g: Guest, s: guestproto.Start) -> guestproto.Reply needs { Sys, std.sys.Fs } {
+    if g.shutdown is .Some(_) { return failed(.ShuttingDown) }
+    if s.problem() is .Some(detail) { return failed(.Malformed { detail: detail.clone() }) }
+    if find_proc(g, s.name) is .Some(_) { return failed(.Exists) }
+    if g.procs.len() >= guestproto.MAX_PROCESSES { return failed(.TooMany) }
+    let .Some(ids) = identity(s.user) else { return failed(.UnknownUser) }
+    let tty: [u16; 3] = match s.io {
+        .Pipes => [0, 0, 0],
+        .Pty { size } => [1, size.rows, size.cols],
+    }
+    let argv = blob(s.argv)
+    let env = blob(s.env)
+    let cwd = cpath(s.cwd)
+    let out: [i32; 6] = [0; 6]
+    let r = Sys.spawn(argv.view_of(), env.view_of(), cwd.view_of(), ids.view_of(), tty, mut out)
+    if r < 0 { return failed(.Spawn { stage: stage_of(out[4]), errno: out[5] }) }
+    let key = g.next_key
+    g.next_key += 1
+    let file = Sys.open_file(cpath(journal_path(g.dir, s.name, 0)).view_of())
+    let pty = tty[0] == 1
+    let p = Proc {
+        key
+        name: s.name.clone()
+        pid: out[0]
+        pty
+        in_fd: out[1]
+        out_fd: out[2]
+        err_fd: out[3]
+        input: std.bytes.Bytes.new()
+        journal: Journal.new(std.num.max(g.opts.journal_bytes / 2, 1), g.opts.journal_records)
+        cur_fd: file
+    }
+    p.out_watch = rewatch(g.ep, p.out_fd, 0, EPOLLIN, token(T_OUT, key))
+    p.err_watch = rewatch(g.ep, p.err_fd, 0, EPOLLIN, token(T_ERR, key))
+    g.procs.push(p)
+    .Started { pid: out[0].to_u32() }
+}
+
+/// Writes `data` to the journal, in a new segment file when the journal says so. Output that
+/// cannot be stored is recorded as lost, so readers get a gap instead of silence.
+priv fn append(mut p: Proc, dir: str, kind: Kind, data: [u8]) needs { Sys } {
+    let len = data.len()
+    let at = p.journal.place(len)
+    if at.fresh {
+        if p.prev_fd >= 0 { let _ = Sys.close(p.prev_fd) }
+        if at.retire is .Some(gen) { let _ = Sys.unlink(cpath(journal_path(dir, p.name, gen)).view_of()) }
+        p.prev_fd = p.cur_fd
+        p.cur_fd = Sys.open_file(cpath(journal_path(dir, p.name, at.gen)).view_of())
+    }
+    let put = if p.cur_fd >= 0 { Sys.pwrite(p.cur_fd, data, at.off.to_i64()) } else { -1 }
+    let stored = put >= 0 && put.to_u64() == len
+    p.journal.record(at, len, if stored { kind } else { .Lost })
+}
+
+/// The bytes of `rec`, or `None` when its file cannot give them back.
+priv fn read_rec(p: Proc, gen: u64, rec: Rec) -> Option<Vec<u8>> needs { Sys } {
+    let fd = if gen == p.journal.cur.gen { p.cur_fd } else { p.prev_fd }
+    if fd < 0 { return .None }
+    let buf = std.bytes.Bytes.zeroed(rec.len)
+    let n = Sys.pread(fd, mut buf.slice_mut(0, rec.len), rec.off.to_i64())
+    if n < 0 || n.to_u64() != rec.len { return .None }
+    .Some(buf.into_vec())
+}
+
+priv fn close_fd(ep: i32, fd: i32, watched: u32) needs { Sys } {
+    if fd < 0 { return }
+    if watched != 0 { let _ = Sys.watch(ep, WATCH_DEL, fd, 0, 0) }
+    let _ = Sys.close(fd)
+}
+
+priv fn input_pending(p: Proc) -> u64 { p.input.len() - p.input_at }
+
+priv fn drop_input(mut p: Proc) {
+    p.input.clear()
+    p.input_at = 0
+}
+
+/// Closes the process's input. A terminal's input is its output too, so it stays open.
+priv fn close_input(ep: i32, mut p: Proc) needs { Sys } {
+    drop_input(mut p)
+    p.close_input = false
+    if p.pty || p.in_fd < 0 { return }
+    close_fd(ep, p.in_fd, p.in_watch)
+    p.in_fd = -1
+    p.in_watch = 0
+}
+
+priv fn flush_input(ep: i32, mut p: Proc) needs { Sys } {
+    if p.in_fd < 0 { drop_input(mut p); return }
+    while input_pending(p) > 0 {
+        let n = Sys.write(p.in_fd, p.input.view_range(p.input_at, p.input.len()))
+        if n > 0 {
+            p.input_at += n.to_u64()
+            if p.input_at == p.input.len() {
+                drop_input(mut p)
+            } else if p.input_at * 2 > p.input.len() {
+                let rest = p.input.len() - p.input_at
+                p.input.copy_within(0, p.input_at, rest)
+                p.input.truncate(rest)
+                p.input_at = 0
+            }
+        } else {
+            if n != -EAGAIN {
+                // The process closed its input: what it did not read is dropped.
+                close_input(ep, mut p)
+            }
+            return
+        }
+    }
+    if p.close_input { close_input(ep, mut p) }
+}
+
+/// What the descriptors of `p` should be watched for, given its pending input.
+priv fn rewatch_proc(ep: i32, mut p: Proc) needs { Sys } {
+    let want_in = input_pending(p) > 0
+    if p.pty {
+        let ev = if want_in { EPOLLIN | EPOLLOUT } else { EPOLLIN }
+        p.out_watch = rewatch(ep, p.out_fd, p.out_watch, ev, token(T_OUT, p.key))
+    } else {
+        p.in_watch = rewatch(ep, p.in_fd, p.in_watch, if want_in { EPOLLOUT } else { 0 }, token(T_IN, p.key))
+    }
+}
+
+/// Reads once from a process's output. End of file, or `EIO` from a terminal whose last
+/// writer has gone, closes that stream.
+priv fn on_output(mut g: Guest, pi: u64, err: bool) needs { Sys } {
+    let fd = if err { g.procs[pi].err_fd } else { g.procs[pi].out_fd }
+    if fd < 0 { return }
+    let buf = std.bytes.Bytes.zeroed(READ_CHUNK)
+    let n = Sys.read(fd, mut buf.slice_mut(0, READ_CHUNK))
+    if n > 0 {
+        let kind = if err { Kind.Stderr } else { Kind.Stdout }
+        append(mut g.procs[pi], g.dir, kind, buf.view_range(0, n.to_u64()))
+        return
+    }
+    if n == -EAGAIN { return }
+    let ep = g.ep
+    if err {
+        close_fd(ep, fd, g.procs[pi].err_watch)
+        g.procs[pi].err_fd = -1
+        g.procs[pi].err_watch = 0
+    } else {
+        close_fd(ep, fd, g.procs[pi].out_watch)
+        g.procs[pi].out_fd = -1
+        g.procs[pi].out_watch = 0
+        if g.procs[pi].pty {
+            g.procs[pi].in_fd = -1
+            drop_input(mut g.procs[pi])
+        }
+    }
+}
+
+/// Reaps every child that has exited. A process the guest started gets its status; anything
+/// else is an orphan that was handed to the guest as subreaper or PID 1, and is only counted.
+/// Nothing else in the guest waits for children, so no status is taken from under it.
+priv fn reap(mut g: Guest, now: u64) needs { Sys } {
+    let out: [i32; 3] = [0; 3]
+    loop {
+        let pid = Sys.reap(mut out)
+        if pid <= 0 { break }
+        let found = g.procs.find_index { p => p.pid == pid && p.exit is .None }
+        match found {
+            .Some(i) => {
+                g.procs[i].exit = .Some(exit_of(out))
+                g.procs[i].reaped_at = now
+            },
+            .None => g.orphans += 1,
+        }
+    }
+}
+
+/// Moves processes on in time: `Kill` for a group whose grace has passed, and the exit into the
+/// journal once its output has ended or stopped being waited for.
+priv fn tick(mut g: Guest, now: u64) needs { Sys } {
+    let ep = g.ep
+    for p in mut g.procs {
+        if p.kill_at is .Some(at) && now >= at {
+            let _ = Sys.kill_group(p.pid, SIGKILL)
+            p.kill_at = .None
+        }
+        let .Some(exit) = p.exit else { continue }
+        if p.journal.exit is .Some(_) { continue }
+        let drained = p.out_fd < 0 && p.err_fd < 0
+        if !drained && now < p.reaped_at + DRAIN_MS { continue }
+        close_fd(ep, p.out_fd, p.out_watch)
+        close_fd(ep, p.err_fd, p.err_watch)
+        if !p.pty { close_fd(ep, p.in_fd, p.in_watch) }
+        p.out_fd = -1
+        p.err_fd = -1
+        p.in_fd = -1
+        p.out_watch = 0
+        p.err_watch = 0
+        p.in_watch = 0
+        drop_input(mut p)
+        p.journal.end(exit)
+    }
+}
+
+/// How long the loop may sleep: until the next deadline, and never more than a second.
+priv fn timeout(g: Guest, now: u64) -> i32 {
+    let due: u64 = now + 1_000
+    for p in g.procs {
+        if p.kill_at is .Some(at) { due = std.num.min(due, at) }
+        if p.exit is .Some(_) && p.journal.exit is .None { due = std.num.min(due, p.reaped_at + DRAIN_MS) }
+    }
+    if g.ended_at is .Some(at) { due = std.num.min(due, at + LINGER_MS) }
+    if due <= now { 0 } else { (due - now).to_i32() }
+}
+
+priv fn stop(mut p: Proc, now: u64, grace_ms: u64) needs { Sys } {
+    let _ = Sys.kill_group(p.pid, SIGTERM)
+    p.stopping = true
+    p.kill_at = .Some(now + grace_ms)
+}
+
+priv fn begin_shutdown(mut g: Guest, now: u64, grace_ms: u64) needs { Sys } {
+    if g.shutdown is .Some(_) { return }
+    g.shutdown = .Some(now + grace_ms)
+    for p in mut g.procs {
+        if p.exit is .None { stop(mut p, now, grace_ms) }
+    }
+}
+
+priv fn state_of(p: Proc) -> guestproto.State {
+    if p.journal.exit is .Some(exit) { return .Exited { exit } }
+    if p.stopping { .Stopping } else { .Running }
+}
+
+priv fn info(p: Proc) -> guestproto.Info {
+    guestproto.Info { name: p.name.clone(), pid: p.pid.to_u32(), pty: p.pty, state: state_of(p), first: p.journal.first(), next: p.journal.next() }
+}
+
+priv fn handle(mut g: Guest, ci: u64, req: guestproto.Request, now: u64) -> guestproto.Reply needs { Sys, std.sys.Fs } {
+    match req {
+        .Health => .Health { version: guestproto.VERSION, pid: Sys.getpid().to_u32(), processes: g.procs.len().to_u32(), orphans_reaped: g.orphans },
+        .Start { start: s } => start(mut g, s),
+        .List => {
+            let list: Vec<guestproto.Info> = []
+            for p in g.procs { list.push(info(p)) }
+            .Processes { list }
+        },
+        .Shutdown { grace_ms } => {
+            begin_shutdown(mut g, now, grace_ms.to_u64())
+            .Done
+        },
+        .Write { name, data } => {
+            let .Some(i) = find_proc(g, name) else { return failed(.UnknownProcess) }
+            if g.procs[i].exit is .Some(_) { return failed(.NotRunning) }
+            if g.procs[i].in_fd < 0 || g.procs[i].close_input { return failed(.InputClosed) }
+            if input_pending(g.procs[i]) + data.len() > MAX_INPUT { return failed(.InputFull) }
+            g.procs[i].input.push_bytes(data.view_of())
+            flush_input(g.ep, mut g.procs[i])
+            .Done
+        },
+        .CloseInput { name } => {
+            let .Some(i) = find_proc(g, name) else { return failed(.UnknownProcess) }
+            if g.procs[i].in_fd < 0 || g.procs[i].close_input { return failed(.InputClosed) }
+            if g.procs[i].pty {
+                // A terminal reads end of file from its EOF character, Ctrl-D by default.
+                g.procs[i].input.push_byte(4)
+            } else {
+                g.procs[i].close_input = true
+            }
+            flush_input(g.ep, mut g.procs[i])
+            .Done
+        },
+        .Resize { name, size } => {
+            let .Some(i) = find_proc(g, name) else { return failed(.UnknownProcess) }
+            if !g.procs[i].pty { return failed(.NotTerminal) }
+            if g.procs[i].out_fd < 0 { return failed(.NotRunning) }
+            if size.rows == 0 || size.cols == 0 { return failed(.Malformed { detail: "size" }) }
+            let r = Sys.resize(g.procs[i].out_fd, size.rows, size.cols)
+            if r < 0 { return failed(.System { errno: -r }) }
+            .Done
+        },
+        .Signal { name, signal } => {
+            let .Some(i) = find_proc(g, name) else { return failed(.UnknownProcess) }
+            if g.procs[i].exit is .Some(_) { return failed(.NotRunning) }
+            let r = Sys.kill_group(g.procs[i].pid, signal.number())
+            if r < 0 { return failed(.System { errno: -r }) }
+            .Done
+        },
+        .Stop { name, grace_ms } => {
+            let .Some(i) = find_proc(g, name) else { return failed(.UnknownProcess) }
+            if g.procs[i].exit is .Some(_) { return failed(.NotRunning) }
+            stop(mut g.procs[i], now, grace_ms.to_u64())
+            .Done
+        },
+        .Attach { name, from } => {
+            let .Some(i) = find_proc(g, name) else { return failed(.UnknownProcess) }
+            let key = g.procs[i].key
+            let (cursor, dropped) = g.procs[i].journal.attach(from)
+            let first = g.procs[i].journal.first()
+            let next = g.procs[i].journal.next()
+            g.clients[ci].atts.retain { a => a.key != key }
+            g.clients[ci].atts.push(Att { key, cursor })
+            .Attached { first, next, dropped }
+        },
+        .Detach { name } => {
+            let .Some(i) = find_proc(g, name) else { return failed(.UnknownProcess) }
+            let key = g.procs[i].key
+            g.clients[ci].atts.retain { a => a.key != key }
+            .Done
+        },
+        .Remove { name } => {
+            let .Some(i) = find_proc(g, name) else { return failed(.UnknownProcess) }
+            if g.procs[i].journal.exit is .None { return failed(.Running) }
+            let key = g.procs[i].key
+            for c in mut g.clients { c.atts.retain { a => a.key != key } }
+            let p = g.procs.remove(i) ?? return failed(.UnknownProcess)
+            if p.cur_fd >= 0 { let _ = Sys.close(p.cur_fd) }
+            if p.prev_fd >= 0 { let _ = Sys.close(p.prev_fd) }
+            let _ = Sys.unlink(cpath(journal_path(g.dir, p.name, p.journal.cur.gen)).view_of())
+            if p.journal.prev is .Some(s) { let _ = Sys.unlink(cpath(journal_path(g.dir, p.name, s.gen)).view_of()) }
+            .Done
+        },
+    }
+}
+
+/// Reads what a client sent and answers each whole request. A client with too much unsent is
+/// not read until it catches up.
+priv fn on_client(mut g: Guest, ci: u64, now: u64) needs { Sys, std.sys.Fs } {
+    if g.clients[ci].dead || pending(g.clients[ci]) >= CLIENT_HARD { return }
+    let buf = std.bytes.Bytes.zeroed(READ_CHUNK)
+    let n = Sys.read(g.clients[ci].fd, mut buf.slice_mut(0, READ_CHUNK))
+    if n == -EAGAIN { return }
+    if n <= 0 {
+        g.clients[ci].dead = true
+        return
+    }
+    g.clients[ci].dec.push(buf.view_range(0, n.to_u64()))
+    loop {
+        let next = try g.clients[ci].dec.next()
+        let frame = match move next {
+            .Ok(.Some(f)) => f,
+            .Ok(.None) => break,
+            .Err(_) => {
+                // The stream can no longer be split into frames.
+                g.clients[ci].dead = true
+                break
+            },
+        }
+        let decoded = try guestproto.decode_call(frame.view_of())
+        match move decoded {
+            .Ok(call) => {
+                let reply = handle(mut g, ci, call.request, now)
+                send(mut g.clients[ci], .Reply { id: call.id, reply })
+            },
+            .Err(bad) => {
+                let error: guestproto.Error = match bad.version {
+                    .Some(v) => .Version { version: v },
+                    .None => .Malformed { detail: "message at byte ${bad.at}" },
+                }
+                let id = guestproto.call_id(frame.view_of()) ?? 0
+                send(mut g.clients[ci], .Reply { id, reply: failed(error) })
+            },
+        }
+    }
+}
+
+/// Queues journal records for each of a client's attachments while it has room.
+priv fn pump(mut g: Guest, ci: u64) needs { Sys } {
+    for ai in 0..g.clients[ci].atts.len() {
+        let key = g.clients[ci].atts[ai].key
+        let .Some(pi) = find_key(g, key) else {
+            g.clients[ci].atts[ai].done = true
+            continue
+        }
+        let name = g.procs[pi].name.clone()
+        while !g.clients[ci].atts[ai].done && pending(g.clients[ci]) < CLIENT_SOFT {
+            let cursor = g.clients[ci].atts[ai].cursor
+            match g.procs[pi].journal.step(cursor) {
+                .Wait => break,
+                .Gap { to } => {
+                    send(mut g.clients[ci], .Gap { name: name.clone(), from: cursor, to })
+                    g.clients[ci].atts[ai].cursor = to
+                },
+                .Send { gen, rec } => {
+                    let data = read_rec(g.procs[pi], gen, rec)
+                    match move data {
+                        .Some(bytes) => {
+                            let stream: guestproto.Stream = if rec.kind == Kind.Stderr { .Stderr } else { .Stdout }
+                            send(mut g.clients[ci], .Output { name: name.clone(), seq: cursor, stream, data: bytes })
+                        },
+                        .None => send(mut g.clients[ci], .Gap { name: name.clone(), from: cursor, to: cursor + 1 }),
+                    }
+                    g.clients[ci].atts[ai].cursor = cursor + 1
+                },
+                .Exit { exit } => {
+                    send(mut g.clients[ci], .Exited { name: name.clone(), seq: cursor, exit })
+                    g.clients[ci].atts[ai].cursor = cursor + 1
+                    g.clients[ci].atts[ai].done = true
+                },
+                .Done => g.clients[ci].atts[ai].done = true,
+            }
+        }
+    }
+    g.clients[ci].atts.retain { a => !a.done }
+}
+
+priv fn accept(mut g: Guest) needs { Sys, std.sys.Stdio } {
+    loop {
+        let fd = Sys.accept(g.listen)
+        if fd < 0 { break }
+        let uid = Sys.peer_uid(fd)
+        if uid < 0 || (uid != g.euid && uid != 0) {
+            log("refused a connection from uid $uid")
+            let _ = Sys.close(fd)
+            continue
+        }
+        if g.clients.len() >= MAX_CLIENTS {
+            log("refused a connection: $MAX_CLIENTS clients already")
+            let _ = Sys.close(fd)
+            continue
+        }
+        let key = g.next_key
+        g.next_key += 1
+        g.clients.push(Client { key, fd, dec: wire.Decoder.new(FRAME_MAX), out: std.bytes.Bytes.new() })
+    }
+}
+
+priv fn dispatch(mut g: Guest, tok: u64, flags: u32, now: u64) needs { Sys, std.sys.Fs, std.sys.Stdio } {
+    let kind = tok & 255
+    let key = tok >> 8
+    let readable = (flags & (EPOLLIN | EPOLLHUP | EPOLLERR)) != 0
+    let writable = (flags & EPOLLOUT) != 0
+    if kind == T_LISTEN { accept(mut g); return }
+    if kind == T_SIGNAL {
+        let bits = Sys.signals(g.sig)
+        if (bits & 1) != 0 { reap(mut g, now) }
+        if (bits & 14) != 0 {
+            log("stopping on a signal")
+            begin_shutdown(mut g, now, SIGNAL_GRACE_MS)
+        }
+        return
+    }
+    if kind == T_CLIENT {
+        let .Some(ci) = g.clients.find_index { c => c.key == key } else { return }
+        if (flags & (EPOLLHUP | EPOLLERR)) != 0 && (flags & EPOLLIN) == 0 {
+            g.clients[ci].dead = true
+            return
+        }
+        if readable { on_client(mut g, ci, now) }
+        if writable { flush(mut g.clients[ci]) }
+        return
+    }
+    let .Some(pi) = find_key(g, key) else { return }
+    if kind == T_OUT {
+        if writable && g.procs[pi].pty { flush_input(g.ep, mut g.procs[pi]) }
+        if readable { on_output(mut g, pi, false) }
+    } else if kind == T_ERR {
+        if readable { on_output(mut g, pi, true) }
+    } else if kind == T_IN {
+        flush_input(g.ep, mut g.procs[pi])
+    }
+}
+
+/// After the events: pump and flush every client, drop the dead ones, and watch each
+/// descriptor for what it now needs.
+priv fn settle(mut g: Guest) needs { Sys } {
+    for ci in 0..g.clients.len() {
+        // Until the socket takes no more, or the journal has nothing more for this client: a
+        // client that drained its buffer must not wait for the next event to get the rest.
+        while !g.clients[ci].dead {
+            let before = g.clients[ci].out.len()
+            pump(mut g, ci)
+            let added = g.clients[ci].out.len() > before
+            flush(mut g.clients[ci])
+            if !added || pending(g.clients[ci]) > 0 { break }
+        }
+    }
+    for c in g.clients {
+        if c.dead { let _ = Sys.close(c.fd) }
+    }
+    g.clients.retain { c => !c.dead }
+    let ep = g.ep
+    for c in mut g.clients {
+        let p = pending(c)
+        // Never zero: past the hard limit there is always something to write.
+        let ev = (if p < CLIENT_HARD { EPOLLIN } else { 0 }) | (if p > 0 { EPOLLOUT } else { 0 })
+        c.watch = rewatch(ep, c.fd, c.watch, ev, token(T_CLIENT, c.key))
+    }
+    for p in mut g.procs { rewatch_proc(ep, mut p) }
+}
+
+priv fn finished(mut g: Guest, now: u64) -> bool {
+    let .Some(deadline) = g.shutdown else { return false }
+    let all_ended = g.procs.find_index { p => p.journal.exit is .None } is .None
+    if !all_ended && now < deadline + DRAIN_MS + LINGER_MS { return false }
+    if g.ended_at is .None { g.ended_at = .Some(now) }
+    let quiet = g.clients.find_index { c => pending(c) > 0 || !c.atts.is_empty() } is .None
+    quiet || now >= (g.ended_at ?? now) + LINGER_MS
+}
+
+/// Runs the guest on the Unix socket at `socket` until it is told to stop. Journals go under
+/// `state`. Returns the exit status.
+pub fn serve(socket: str, state: str, opts: Options) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio } {
+    let sig = Sys.init()
+    if sig < 0 {
+        log("cannot take signals: errno ${-sig}")
+        return 1
+    }
+    let dir = std.path.join(state, "journal")
+    if Sys.make_dir(cpath(state).view_of()) < 0 {
+        log("cannot make $state")
+        return 1
+    }
+    // Journals of an earlier run name processes that are gone.
+    let cleared = try { if std.sys.Fs.exists(dir)? { std.sys.Fs.remove_tree(dir)? } }
+    if cleared is .Err(e) { log("cannot clear $dir: ${std.text.show(e.kind)}") }
+    if Sys.make_dir(cpath(dir).view_of()) < 0 {
+        log("cannot make $dir")
+        return 1
+    }
+    let ep = Sys.epoll()
+    let listen = Sys.listen(cpath(socket).view_of())
+    if ep < 0 || listen < 0 {
+        log("cannot listen on $socket: errno ${-listen}")
+        return 1
+    }
+    let _ = Sys.watch(ep, WATCH_ADD, listen, EPOLLIN, token(T_LISTEN, 0))
+    let _ = Sys.watch(ep, WATCH_ADD, sig, EPOLLIN, token(T_SIGNAL, 0))
+    let g = Guest { ep, sig, listen, dir, opts, euid: Sys.euid().to_i64() }
+    log("serving on $socket as pid ${Sys.getpid()}")
+    let events: [u64; 128] = [0; 128]
+    loop {
+        let n = Sys.wait(ep, mut events, timeout(g, now()))
+        if n < 0 {
+            log("epoll failed: errno ${-n}")
+            break
+        }
+        for i in 0..n.to_u64() {
+            dispatch(mut g, events[2 * i], (events[2 * i + 1] & 0xffff_ffff).to_u32(), now())
+        }
+        let t = now()
+        tick(mut g, t)
+        settle(mut g)
+        if finished(mut g, t) { break }
+    }
+    for c in g.clients { let _ = Sys.close(c.fd) }
+    let _ = Sys.close(listen)
+    let _ = Sys.unlink(cpath(socket).view_of())
+    log("stopped")
+    0
+}

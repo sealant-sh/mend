@@ -1,0 +1,493 @@
+// The Linux calls mend-guest makes, behind `guest.Sys`. Each returns a value or -errno, never
+// sets state Blood has to read back, and allocates nothing after fork.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <signal.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <poll.h>
+#include <sys/epoll.h>
+#include <sys/ioctl.h>
+#include <sys/prctl.h>
+#include <sys/signalfd.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef CLOSE_RANGE_CLOEXEC
+#define CLOSE_RANGE_CLOEXEC (1U << 2)
+#endif
+
+// Where a spawn failed: the order of guestproto.Stage.
+enum { STAGE_PIPES, STAGE_TERMINAL, STAGE_FORK, STAGE_SESSION, STAGE_GROUPS, STAGE_IDENTITY,
+       STAGE_DIRECTORY, STAGE_EXEC };
+
+static int neg(void) { return errno > 0 ? -errno : -EIO; }
+
+// A NUL-terminated string Blood passed as bytes: the last byte must be the NUL.
+static const char *cstr(const uint8_t *p, size_t n) {
+    if (p == NULL || n == 0 || p[n - 1] != 0) return NULL;
+    return (const char *)p;
+}
+
+// The strings of a blob of NUL-terminated strings, in a NULL-terminated array.
+static char **split(const uint8_t *blob, size_t len) {
+    size_t count = 0;
+    for (size_t i = 0; i < len; i++) if (blob[i] == 0) count++;
+    char **out = calloc(count + 1, sizeof(char *));
+    if (out == NULL) return NULL;
+    size_t at = 0, k = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (blob[i] == 0) {
+            out[k++] = (char *)blob + at;
+            at = i + 1;
+        }
+    }
+    out[k] = NULL;
+    return out;
+}
+
+// In the child: report the stage and errno, then exit.
+static void die(int fd, int stage) {
+    int32_t report[2] = {stage, errno};
+    ssize_t r;
+    do { r = write(fd, report, sizeof report); } while (r < 0 && errno == EINTR);
+    _exit(127);
+}
+
+// In the child: exec `file`, searching the PATH of `envp`, as execvpe does with its own.
+static void exec_search(const char *file, char **argv, char **envp) {
+    if (strchr(file, '/') != NULL) {
+        execve(file, argv, envp);
+        return;
+    }
+    const char *path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+    for (char **e = envp; *e != NULL; e++) {
+        if (strncmp(*e, "PATH=", 5) == 0) { path = *e + 5; break; }
+    }
+    size_t flen = strlen(file);
+    int seen_eacces = 0;
+    char buf[4096];
+    for (const char *p = path;; ) {
+        const char *end = strchr(p, ':');
+        size_t dlen = end ? (size_t)(end - p) : strlen(p);
+        if (dlen + flen + 2 <= sizeof buf) {
+            size_t n = 0;
+            if (dlen == 0) { buf[n++] = '.'; } else { memcpy(buf, p, dlen); n = dlen; }
+            buf[n++] = '/';
+            memcpy(buf + n, file, flen + 1);
+            execve(buf, argv, envp);
+            if (errno == EACCES) seen_eacces = 1;
+            else if (errno != ENOENT && errno != ENOTDIR) return;
+        }
+        if (end == NULL) break;
+        p = end + 1;
+    }
+    errno = seen_eacces ? EACCES : ENOENT;
+}
+
+// Starts a process in its own session, so it leads its own process group.
+//   argv, env: NUL-terminated strings, one after another. cwd: one, or a lone NUL for none.
+//   ids: [has_user, uid, gid, ngroups, group...]. tty: [use_pty, rows, cols].
+//   out: [pid, stdin, stdout, stderr, stage, errno]: the parent's ends, non-blocking. With a
+//   PTY, stdin and stdout are the same master and stderr is -1.
+// Returns 0, or -1 with the stage and errno in out[4] and out[5].
+int32_t mg_spawn(const uint8_t *argv_blob, size_t argv_len, const uint8_t *env_blob, size_t env_len,
+                 const uint8_t *cwd_blob, size_t cwd_len, const uint32_t *ids, size_t ids_len,
+                 const uint16_t *tty, size_t tty_len, int32_t *out, size_t out_len) {
+    if (out_len < 6 || ids_len < 4 || tty_len < 3 || ids_len < 4 + (size_t)ids[3]) return -EINVAL;
+    out[0] = out[1] = out[2] = out[3] = -1;
+    out[4] = STAGE_PIPES;
+    out[5] = 0;
+    const char *cwd = cstr(cwd_blob, cwd_len);
+    char **argv = split(argv_blob, argv_len);
+    char **envp = split(env_blob, env_len);
+    if (cwd == NULL || argv == NULL || envp == NULL || argv[0] == NULL) {
+        free(argv);
+        free(envp);
+        out[5] = EINVAL;
+        return -1;
+    }
+    int use_pty = tty[0] != 0;
+    int in_p[2] = {-1, -1}, out_p[2] = {-1, -1}, err_p[2] = {-1, -1}, report[2] = {-1, -1};
+    int master = -1, slave = -1;
+    int stage = STAGE_PIPES;
+    if (pipe2(report, O_CLOEXEC) < 0) goto fail;
+    if (use_pty) {
+        stage = STAGE_TERMINAL;
+        master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+        if (master < 0) goto fail;
+        if (grantpt(master) < 0 || unlockpt(master) < 0) goto fail;
+        char name[128];
+        if (ptsname_r(master, name, sizeof name) != 0) goto fail;
+        struct winsize ws = {.ws_row = tty[1], .ws_col = tty[2]};
+        if (ioctl(master, TIOCSWINSZ, &ws) < 0) goto fail;
+        slave = open(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
+        if (slave < 0) goto fail;
+    } else {
+        if (pipe2(in_p, O_CLOEXEC) < 0 || pipe2(out_p, O_CLOEXEC) < 0 || pipe2(err_p, O_CLOEXEC) < 0) goto fail;
+    }
+    stage = STAGE_FORK;
+    pid_t pid = fork();
+    if (pid < 0) goto fail;
+    if (pid == 0) {
+        int w = report[1];
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, NULL);
+        for (int s = 1; s < NSIG; s++) {
+            if (s != SIGKILL && s != SIGSTOP) signal(s, SIG_DFL);
+        }
+        if (setsid() < 0) die(w, STAGE_SESSION);
+        if (use_pty) {
+            if (ioctl(slave, TIOCSCTTY, 0) < 0) die(w, STAGE_TERMINAL);
+            if (dup2(slave, 0) < 0 || dup2(slave, 1) < 0 || dup2(slave, 2) < 0) die(w, STAGE_TERMINAL);
+        } else {
+            if (dup2(in_p[0], 0) < 0 || dup2(out_p[1], 1) < 0 || dup2(err_p[1], 2) < 0) die(w, STAGE_PIPES);
+        }
+        // A guest that is not root can still run a process as itself, with no change to make.
+        int same = ids[1] == geteuid() && ids[2] == getegid() && geteuid() != 0;
+        if (ids[0] != 0 && !same) {
+            gid_t groups[64];
+            size_t n = ids[3] < 64 ? ids[3] : 64;
+            for (size_t i = 0; i < n; i++) groups[i] = ids[4 + i];
+            if (setgroups(n, groups) < 0) die(w, STAGE_GROUPS);
+            if (setgid(ids[2]) < 0) die(w, STAGE_IDENTITY);
+            if (setuid(ids[1]) < 0) die(w, STAGE_IDENTITY);
+        }
+        if (cwd[0] != 0 && chdir(cwd) < 0) die(w, STAGE_DIRECTORY);
+        // Nothing of the daemon's beyond the three streams reaches the program.
+        if (syscall(SYS_close_range, 3U, ~0U, CLOSE_RANGE_CLOEXEC) < 0) {
+            for (int fd = 3; fd < 4096; fd++) if (fd != w) fcntl(fd, F_SETFD, FD_CLOEXEC);
+        }
+        exec_search(argv[0], argv, envp);
+        die(w, STAGE_EXEC);
+    }
+    free(argv);
+    free(envp);
+    argv = envp = NULL;
+    close(report[1]);
+    report[1] = -1;
+    if (use_pty) {
+        close(slave);
+        slave = -1;
+    } else {
+        close(in_p[0]);
+        close(out_p[1]);
+        close(err_p[1]);
+        in_p[0] = out_p[1] = err_p[1] = -1;
+    }
+    int32_t got[2];
+    ssize_t r;
+    do { r = read(report[0], got, sizeof got); } while (r < 0 && errno == EINTR);
+    close(report[0]);
+    if (r == (ssize_t)sizeof got) {
+        int st;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        if (use_pty) close(master);
+        else { close(in_p[1]); close(out_p[0]); close(err_p[0]); }
+        out[4] = got[0];
+        out[5] = got[1];
+        return -1;
+    }
+    out[0] = pid;
+    if (use_pty) {
+        fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK);
+        out[1] = master;
+        out[2] = master;
+        out[3] = -1;
+    } else {
+        int fds[3] = {in_p[1], out_p[0], err_p[0]};
+        for (int i = 0; i < 3; i++) fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK);
+        out[1] = in_p[1];
+        out[2] = out_p[0];
+        out[3] = err_p[0];
+    }
+    return 0;
+fail:
+    out[4] = stage;
+    out[5] = errno;
+    free(argv);
+    free(envp);
+    int fds[] = {in_p[0], in_p[1], out_p[0], out_p[1], err_p[0], err_p[1], report[0], report[1], master, slave};
+    for (size_t i = 0; i < sizeof fds / sizeof fds[0]; i++) if (fds[i] >= 0) close(fds[i]);
+    return -1;
+}
+
+// Once, at start: become the subreaper for everything below, make sure 0 to 2 are open so no
+// pipe lands there, ignore SIGPIPE, and take SIGCHLD, SIGTERM, SIGINT and SIGHUP through a
+// signalfd. Returns the signalfd.
+int32_t mg_init(void) {
+    prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
+    for (int fd = 0; fd < 3; fd++) {
+        if (fcntl(fd, F_GETFD) < 0) {
+            int n = open("/dev/null", O_RDWR);
+            if (n >= 0 && n != fd) { dup2(n, fd); close(n); }
+        }
+    }
+    signal(SIGPIPE, SIG_IGN);
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGCHLD);
+    sigaddset(&set, SIGTERM);
+    sigaddset(&set, SIGINT);
+    sigaddset(&set, SIGHUP);
+    if (sigprocmask(SIG_BLOCK, &set, NULL) < 0) return neg();
+    int fd = signalfd(-1, &set, SFD_NONBLOCK | SFD_CLOEXEC);
+    return fd < 0 ? neg() : fd;
+}
+
+// Drains the signalfd: bit 0 SIGCHLD, 1 SIGTERM, 2 SIGINT, 3 SIGHUP.
+int32_t mg_signals(int32_t fd) {
+    int32_t bits = 0;
+    struct signalfd_siginfo info;
+    while (read(fd, &info, sizeof info) == (ssize_t)sizeof info) {
+        switch (info.ssi_signo) {
+        case SIGCHLD: bits |= 1; break;
+        case SIGTERM: bits |= 2; break;
+        case SIGINT: bits |= 4; break;
+        case SIGHUP: bits |= 8; break;
+        }
+    }
+    return bits;
+}
+
+// Reaps one exited child, whichever it is. out: [signalled, code or signal, core].
+// Returns its pid, 0 when none has exited, -ECHILD when there are no children.
+int32_t mg_reap(int32_t *out, size_t out_len) {
+    if (out_len < 3) return -EINVAL;
+    int st;
+    pid_t pid;
+    do { pid = waitpid(-1, &st, WNOHANG); } while (pid < 0 && errno == EINTR);
+    if (pid <= 0) return pid == 0 ? 0 : neg();
+    if (WIFSIGNALED(st)) {
+        out[0] = 1;
+        out[1] = WTERMSIG(st);
+        out[2] = WCOREDUMP(st) ? 1 : 0;
+    } else {
+        out[0] = 0;
+        out[1] = WEXITSTATUS(st);
+        out[2] = 0;
+    }
+    return pid;
+}
+
+int32_t mg_kill_group(int32_t pgid, int32_t sig) {
+    if (pgid <= 1) return -EINVAL;
+    return kill(-pgid, sig) < 0 ? neg() : 0;
+}
+
+int32_t mg_resize(int32_t fd, uint16_t rows, uint16_t cols) {
+    struct winsize ws = {.ws_row = rows, .ws_col = cols};
+    return ioctl(fd, TIOCSWINSZ, &ws) < 0 ? neg() : 0;
+}
+
+int64_t mg_read(int32_t fd, uint8_t *buf, size_t len) {
+    ssize_t r;
+    do { r = read(fd, buf, len); } while (r < 0 && errno == EINTR);
+    return r < 0 ? neg() : r;
+}
+
+int64_t mg_write(int32_t fd, const uint8_t *buf, size_t len) {
+    if (len == 0) return 0;
+    ssize_t r;
+    do { r = write(fd, buf, len); } while (r < 0 && errno == EINTR);
+    return r < 0 ? neg() : r;
+}
+
+int64_t mg_pread(int32_t fd, uint8_t *buf, size_t len, int64_t off) {
+    size_t got = 0;
+    while (got < len) {
+        ssize_t r = pread(fd, buf + got, len - got, off + (int64_t)got);
+        if (r < 0 && errno == EINTR) continue;
+        if (r < 0) return neg();
+        if (r == 0) break;
+        got += (size_t)r;
+    }
+    return (int64_t)got;
+}
+
+int64_t mg_pwrite(int32_t fd, const uint8_t *buf, size_t len, int64_t off) {
+    size_t put = 0;
+    while (put < len) {
+        ssize_t r = pwrite(fd, buf + put, len - put, off + (int64_t)put);
+        if (r < 0 && errno == EINTR) continue;
+        if (r < 0) return neg();
+        put += (size_t)r;
+    }
+    return (int64_t)put;
+}
+
+int32_t mg_close(int32_t fd) { return close(fd) < 0 ? neg() : 0; }
+
+int32_t mg_open_file(const uint8_t *path, size_t len) {
+    const char *p = cstr(path, len);
+    if (p == NULL) return -EINVAL;
+    int fd = open(p, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    return fd < 0 ? neg() : fd;
+}
+
+int32_t mg_unlink(const uint8_t *path, size_t len) {
+    const char *p = cstr(path, len);
+    if (p == NULL) return -EINVAL;
+    return unlink(p) < 0 ? neg() : 0;
+}
+
+int32_t mg_make_dir(const uint8_t *path, size_t len) {
+    const char *p = cstr(path, len);
+    if (p == NULL) return -EINVAL;
+    if (mkdir(p, 0700) < 0 && errno != EEXIST) return neg();
+    struct stat st;
+    if (stat(p, &st) < 0) return neg();
+    return S_ISDIR(st.st_mode) ? 0 : -ENOTDIR;
+}
+
+// The socket's mode: 0600 from the moment it exists, owned by whoever runs the daemon.
+int32_t mg_listen(const uint8_t *path, size_t len) {
+    const char *p = cstr(path, len);
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    if (p == NULL || len > sizeof addr.sun_path) return -EINVAL;
+    memcpy(addr.sun_path, p, len);
+    struct stat st;
+    if (lstat(p, &st) == 0) {
+        if (!S_ISSOCK(st.st_mode)) return -EEXIST;
+        unlink(p);
+    }
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return neg();
+    mode_t old = umask(0177);
+    int b = bind(fd, (struct sockaddr *)&addr, sizeof addr);
+    umask(old);
+    if (b < 0 || chmod(p, 0600) < 0 || listen(fd, 128) < 0) {
+        int e = neg();
+        close(fd);
+        return e;
+    }
+    return fd;
+}
+
+int32_t mg_accept(int32_t fd) {
+    int c;
+    do { c = accept4(fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC); } while (c < 0 && errno == EINTR);
+    return c < 0 ? neg() : c;
+}
+
+// The uid of the process on the other end of a Unix socket.
+int64_t mg_peer_uid(int32_t fd) {
+    struct ucred cred;
+    socklen_t n = sizeof cred;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &n) < 0) return neg();
+    return (int64_t)cred.uid;
+}
+
+int32_t mg_connect(const uint8_t *path, size_t len) {
+    const char *p = cstr(path, len);
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    if (p == NULL || len > sizeof addr.sun_path) return -EINVAL;
+    memcpy(addr.sun_path, p, len);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return neg();
+    if (connect(fd, (struct sockaddr *)&addr, sizeof addr) < 0) {
+        int e = neg();
+        close(fd);
+        return e;
+    }
+    return fd;
+}
+
+int32_t mg_epoll(void) {
+    int fd = epoll_create1(EPOLL_CLOEXEC);
+    return fd < 0 ? neg() : fd;
+}
+
+// op: 1 add, 2 delete, 3 modify. events: 1 readable, 4 writable (EPOLLIN, EPOLLOUT).
+int32_t mg_watch(int32_t ep, int32_t op, int32_t fd, uint32_t events, uint64_t token) {
+    struct epoll_event ev = {.events = events, .data.u64 = token};
+    return epoll_ctl(ep, op, fd, &ev) < 0 ? neg() : 0;
+}
+
+// Waits up to `ms` (-1: no limit). out gets [token, flags] pairs. Returns how many.
+int32_t mg_wait(int32_t ep, uint64_t *out, size_t out_len, int32_t ms) {
+    struct epoll_event evs[64];
+    int max = (int)(out_len / 2 < 64 ? out_len / 2 : 64);
+    int n = epoll_wait(ep, evs, max, ms);
+    if (n < 0) return errno == EINTR ? 0 : neg();
+    for (int i = 0; i < n; i++) {
+        out[2 * i] = evs[i].data.u64;
+        out[2 * i + 1] = evs[i].events;
+    }
+    return n;
+}
+
+int64_t mg_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+int32_t mg_getpid(void) { return (int32_t)getpid(); }
+int32_t mg_euid(void) { return (int32_t)geteuid(); }
+
+// The resident set of process `pid` in KiB, from /proc, or -errno.
+int64_t mg_rss_kib(int32_t pid) {
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/statm", pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return neg();
+    char buf[128];
+    ssize_t r = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (r <= 0) return -EIO;
+    buf[r] = 0;
+    long size = 0, resident = 0;
+    if (sscanf(buf, "%ld %ld", &size, &resident) != 2) return -EIO;
+    return resident * (sysconf(_SC_PAGESIZE) / 1024);
+}
+
+int32_t mg_sleep_ms(int32_t ms) {
+    struct timespec ts = {.tv_sec = ms / 1000, .tv_nsec = (long)(ms % 1000) * 1000000};
+    while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {}
+    return 0;
+}
+
+int32_t mg_chmod(const uint8_t *path, size_t len, uint32_t mode) {
+    const char *p = cstr(path, len);
+    if (p == NULL) return -EINVAL;
+    return chmod(p, mode) < 0 ? neg() : 0;
+}
+
+// The permission bits of `path`, or -errno.
+int32_t mg_mode(const uint8_t *path, size_t len) {
+    const char *p = cstr(path, len);
+    if (p == NULL) return -EINVAL;
+    struct stat st;
+    return lstat(p, &st) < 0 ? neg() : (int32_t)(st.st_mode & 07777);
+}
+
+// Whether `fd` becomes readable within `ms`: 1 yes, 0 no, or -errno.
+int32_t mg_readable(int32_t fd, int32_t ms) {
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    int r;
+    do { r = poll(&p, 1, ms); } while (r < 0 && errno == EINTR);
+    return r < 0 ? neg() : r;
+}
+
+// The path of this program, NUL-terminated in `buf`. Returns its length or -errno.
+int32_t mg_self_exe(uint8_t *buf, size_t len) {
+    if (len < 2) return -EINVAL;
+    ssize_t n = readlink("/proc/self/exe", (char *)buf, len - 1);
+    if (n < 0) return neg();
+    buf[n] = 0;
+    return (int32_t)n;
+}

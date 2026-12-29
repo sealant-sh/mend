@@ -1,0 +1,127 @@
+namespace guestproto
+
+priv fn sample_start() -> Start {
+    Start {
+        name: "agent-1"
+        argv: ["sh", "-c", "echo hi"]
+        env: ["PATH=/usr/bin:/bin", "TERM=xterm-256color"]
+        cwd: "/workspace"
+        user: .Name { name: "mend" }
+        io: .Pty { size: Size { rows: 24, cols: 80 } }
+    }
+}
+
+priv fn every_request() -> Vec<Request> {
+    [
+        .Health,
+        .Start { start: sample_start() },
+        .Write { name: "a", data: [0, 255, 10] },
+        .CloseInput { name: "a" },
+        .Resize { name: "a", size: Size { rows: 50, cols: 200 } },
+        .Signal { name: "a", signal: .Int },
+        .Stop { name: "a", grace_ms: 2000 },
+        .List,
+        .Attach { name: "a", from: 41 },
+        .Detach { name: "a" },
+        .Remove { name: "a" },
+        .Shutdown { grace_ms: 0 },
+    ]
+}
+
+priv fn every_event() -> Vec<Event> {
+    let info = Info { name: "a", pid: 7, pty: false, state: .Exited { exit: .Signal { signal: 9, core: false } }, first: 3, next: 9 }
+    [
+        .Reply { id: 1, reply: .Health { version: VERSION, pid: 1, processes: 2, orphans_reaped: 3 } },
+        .Reply { id: 2, reply: .Started { pid: 99 } },
+        .Reply { id: 3, reply: .Done },
+        .Reply { id: 4, reply: .Processes { list: [info] } },
+        .Reply { id: 5, reply: .Attached { first: 2, next: 10, dropped: 2 } },
+        .Reply { id: 6, reply: .Failed { error: .Spawn { stage: .Exec, errno: 2 } } },
+        .Reply { id: 7, reply: .Failed { error: .Malformed { detail: "name" } } },
+        .Output { name: "a", seq: 0, stream: .Stderr, data: [27, 91, 109] },
+        .Gap { name: "a", from: 0, to: 2 },
+        .Exited { name: "a", seq: 9, exit: .Code { code: 0 } },
+    ]
+}
+
+test "every request survives encoding" {
+    let id: u64 = 0
+    for r in every_request() {
+        id += 1
+        let c = Call { id, request: r.clone() }
+        let back = decode_call(encode_call(c).view_of())?
+        assert back == c
+        assert call_id(encode_call(c).view_of()) == .Some(id)
+    }
+}
+
+test "every event survives encoding" {
+    for e in every_event() {
+        assert decode_event(encode_event(e).view_of())? == e
+    }
+}
+
+// The layout is bind.Pack's, which Blood does not promise to keep between releases. This pins it,
+// so a toolchain upgrade that changes it fails here instead of between a new host and an old guest.
+test "the encoding of a call is pinned" {
+    let got = encode_call(Call { id: 300, request: .Attach { name: "ab", from: 5 } })
+    let want: Vec<u8> = [0x4d, 0x47, 1, 0xac, 0x02, 8, 2, 0x61, 0x62, 5]
+    assert got == want
+}
+
+test "another version is named, not misread" {
+    let bytes = encode_call(Call { id: 1, request: .Health })
+    let _ = bytes.replace(2, 2) ?? 0
+    let got = try decode_call(bytes.view_of())
+    assert got is .Err(Bad { version: .Some(2), .. })
+}
+
+test "truncated and padded messages are refused" {
+    let bytes = encode_event(every_event()[7].clone())
+    for n in 0..bytes.len() {
+        let cut = bytes.slice(0, n)
+        assert (try decode_event(cut.view_of())) is .Err(_)
+    }
+    let padded = bytes.clone()
+    padded.push(0)
+    assert (try decode_event(padded.view_of())) is .Err(_)
+}
+
+test "random bytes never trap the decoder" {
+    verify.property(seed: 7, trials: 300) { mut t =>
+        let n = t.uint_span(0, 48)
+        let bytes: Vec<u8> = [0x4d, 0x47, VERSION]
+        for _ in 0..n { bytes.push(t.draw<u8>()) }
+        let _ = try decode_call(bytes.view_of())
+        let _ = try decode_event(bytes.view_of())
+        let _ = call_id(bytes.view_of())
+        true
+    }
+}
+
+test "names are short and safe as file names" {
+    assert valid_name("agent-1.log_2")
+    assert !valid_name("")
+    assert !valid_name(".hidden")
+    assert !valid_name("a/b")
+    assert !valid_name("a b")
+    let long = ""
+    for _ in 0..MAX_NAME + 1 { long.push("x") }
+    assert !valid_name(long)
+}
+
+test "a start is checked before anything runs" {
+    assert sample_start().problem() is .None
+    let s = sample_start()
+    s.argv = []
+    assert s.problem() == .Some("argv")
+    let e = sample_start()
+    e.env = ["NOEQUALS"]
+    assert e.problem() == .Some("env")
+    let z = sample_start()
+    z.io = .Pty { size: Size { rows: 0, cols: 80 } }
+    assert z.problem() == .Some("size")
+    let n = sample_start()
+    n.argv = ["a\u{0}b"]
+    assert n.problem() == .Some("argv")
+}

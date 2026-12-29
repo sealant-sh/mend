@@ -1,0 +1,48 @@
+namespace guest
+
+/// The most groups a process gets.
+pub const MAX_GROUPS: u64 = 64
+
+/// Who a process runs as: its uid, primary gid, and every group it belongs to.
+@derive(Eq, Show)
+pub struct Account {
+    pub uid: u32
+    pub gid: u32
+    pub groups: Vec<u32>
+}
+
+priv fn number(s: str) -> Option<u32> {
+    let n: Option<u64> = try std.num.parse_u64(s)
+    let .Some(v) = n else { return .None }
+    if v > std.u32.MAX.to_u64() { return .None }
+    .Some(v.to_u32())
+}
+
+/// `name` in the text of `/etc/passwd` and `/etc/group`: its uid and gid from the first, and its
+/// groups from the second, the primary group first.
+pub fn lookup(passwd: str, group: str, name: str) -> Option<Account> {
+    let found: Option<Account> = .None
+    for line in passwd.lines() {
+        let f = line.split(":")
+        if f.len() >= 4 && f[0] == name {
+            if number(f[2]) is .Some(uid) && number(f[3]) is .Some(gid) {
+                found = .Some(Account { uid, gid, groups: [gid] })
+            }
+            break
+        }
+    }
+    let .Some(account) = found else { return .None }
+    for line in group.lines() {
+        let f = line.split(":")
+        if f.len() < 4 { continue }
+        let .Some(gid) = number(f[2]) else { continue }
+        if account.groups.contains(gid) || account.groups.len() >= MAX_GROUPS { continue }
+        for member in f[3].split(",") {
+            if member.trim() == name {
+                account.groups.push(gid)
+                break
+            }
+        }
+    }
+    .Some(account)
+}

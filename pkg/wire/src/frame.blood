@@ -1,0 +1,85 @@
+namespace wire
+
+/// Bytes of the length prefix in front of every body.
+pub const HEADER: u64 = 4
+
+/// The largest body a channel accepts unless it says otherwise: 1 MiB.
+pub const DEFAULT_MAX: u64 = 1_048_576
+
+/// A body longer than the channel allows. The connection that sent its header cannot be trusted
+/// to say where the next frame starts, so it should be closed.
+@derive(Copy, Eq, Show)
+pub struct TooLarge {
+    pub len: u64
+    pub max: u64
+}
+
+/// Appends `body` to `out` as one frame: its length as a big-endian u32, then the body.
+pub fn put(mut out: std.bytes.Bytes, body: [u8], max: u64) fails { TooLarge } {
+    if body.len() > max || body.len() > std.u32.MAX.to_u64() { fail TooLarge { len: body.len(), max } }
+    out.push_u32_be(body.len().to_u32())
+    out.push_bytes(body)
+}
+
+/// `body` as one frame on its own.
+pub fn frame(body: [u8], max: u64) -> Vec<u8> fails { TooLarge } {
+    let out = std.bytes.Bytes.with_capacity(body.len() + HEADER)
+    put(mut out, body, max)?
+    out.into_vec()
+}
+
+/// Splits a byte stream into bodies. Bytes may arrive in any pieces, down to one at a time.
+/// It holds at most one frame plus what the last `push` added, and refuses a header that names a
+/// body over `max` as soon as it has the four header bytes, before the body arrives.
+pub struct Decoder {
+    priv buf: std.bytes.Bytes
+    priv at: u64
+    priv max: u64
+    priv broken: bool
+}
+
+pub fn Decoder.new(max: u64) -> Decoder {
+    Decoder { buf: std.bytes.Bytes.new(), at: 0, max, broken: false }
+}
+
+/// Adds bytes read from the stream.
+pub fn Decoder.push(mut d: Decoder, bytes: [u8]) {
+    if d.broken { return }
+    // Drop what earlier bodies used once it is most of the buffer, so it never grows without end.
+    if d.at > 0 && d.at * 2 >= d.buf.len() {
+        let rest = d.buf.len() - d.at
+        d.buf.copy_within(0, d.at, rest)
+        d.buf.truncate(rest)
+        d.at = 0
+    }
+    d.buf.push_bytes(bytes)
+}
+
+/// Bytes held that no returned body has used.
+pub fn Decoder.buffered(d: Decoder) -> u64 { d.buf.len() - d.at }
+
+/// The next whole body, or `None` until more bytes arrive. After `TooLarge` the decoder returns
+/// `TooLarge` again and ignores further input.
+pub fn Decoder.next(mut d: Decoder) -> Option<Vec<u8>> fails { TooLarge } {
+    let have = d.buf.len() - d.at
+    if have < HEADER {
+        if d.broken { fail TooLarge { len: 0, max: d.max } }
+        return .None
+    }
+    let b = d.buf.view_of()
+    let len = (b[d.at].to_u64() << 24) | (b[d.at + 1].to_u64() << 16) | (b[d.at + 2].to_u64() << 8) | b[d.at + 3].to_u64()
+    if len > d.max || d.broken {
+        d.broken = true
+        fail TooLarge { len, max: d.max }
+    }
+    if have - HEADER < len { return .None }
+    let from = d.at + HEADER
+    let body = std.bytes.Bytes.with_capacity(len)
+    body.push_bytes(d.buf.view_range(from, from + len))
+    d.at = from + len
+    if d.at == d.buf.len() {
+        d.buf.clear()
+        d.at = 0
+    }
+    .Some(body.into_vec())
+}

@@ -41,3 +41,14 @@ jobs:
           blood --frozen build marrow.main -o out/marrow
           ./out/mend --version
           test "$(./out/marrow)" = marrow
+      # The guest daemon on its socket: pipes, a terminal, reconnects, orphans, group stops.
+      - name: Run the guest daemon end to end
+        run: |
+          blood --frozen build guest.main -o out/mend-guest
+          ./out/mend-guest selftest
+      - name: Run the static guest daemon in Alpine and Debian
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends musl-dev
+          blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
+          apps/mend-guest/check-containers.sh out/mend-guest-static
