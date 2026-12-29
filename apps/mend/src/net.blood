@@ -1,0 +1,401 @@
+namespace mend
+
+// A small HTTP/1.1 client over plain sockets, for one server on this machine. Every wait goes
+// through one poll that also watches Ctrl-C, and has a deadline. It never follows a redirect, so
+// the key goes only to the server it was saved for.
+
+/// The longest a request waits for its whole answer.
+pub const REQUEST_MS: u64 = 60_000
+/// How long connecting may take.
+pub const CONNECT_MS: u64 = 10_000
+/// The largest JSON answer read.
+pub const MAX_BODY: u64 = 16_777_216
+/// An event stream that sends nothing for this long is taken as dead. The server sends a
+/// keepalive every 15 seconds.
+pub const STREAM_IDLE_MS: u64 = 45_000
+
+priv const TOKEN_SIGNAL: u64 = 1
+priv const TOKEN_SOCKET: u64 = 2
+
+/// Why a request did not get an answer `mend` can use.
+@derive(Eq, Show)
+pub enum Trouble {
+    /// The server could not be reached, or the connection broke. `why` is plain words.
+    Unreachable { why: str }
+    /// The server refused the access key.
+    Refused
+    /// The server answered with a redirect, which `mend` does not follow.
+    Redirect { status: u16 }
+    /// The server answered something that is not HTTP or not the expected JSON.
+    Garbled
+    /// An error answer: its status, and the code and message of its body.
+    Status { status: u16, code: str, message: str }
+    /// Ctrl-C.
+    Interrupted
+}
+
+/// The server a request goes to, with the key saved for it. It has no `Show`, so the key cannot
+/// end up in a message by way of a debug print.
+pub struct Endpoint {
+    pub server: Server
+    pub key: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum Verb { Get, Post }
+
+/// The poller and the Ctrl-C watcher every wait uses.
+pub linear struct Io {
+    poller: std.sys.Poller
+    signals: std.sys.SignalWatcher
+    /// How many times Ctrl-C was pressed.
+    pub ctrl_c: u64
+    /// While set, a first Ctrl-C lets the request in flight finish, so the person learns what
+    /// it did. A second one stops it.
+    pub hold: bool
+}
+
+pub fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Starts watching Ctrl-C. From here on SIGINT no longer ends the process: the waits below see it.
+pub fn Io.open() -> Io needs { std.sys.Signals, std.sys.Poll } fails { std.sys.IoError } {
+    let signals = std.sys.Signals.open([.Int])?
+    let opened = try std.sys.Poll.open()
+    let poller = match move opened {
+        .Ok(p) => p,
+        .Err(e) => {
+            signals.close() ?? ()
+            fail e
+        },
+    }
+    let io = Io { poller, signals, ctrl_c: 0, hold: false }
+    let registered = try {
+        let fd = std.sys.Signals.poll_fd(io.signals) ?? fail std.sys.IoError { kind: .Invalid, path: "signals" }
+        std.sys.Poll.register_fd(mut io.poller, fd, std.sys.Token { raw: TOKEN_SIGNAL }, std.sys.Interest.of(.Readable))?
+    }
+    if registered is .Err(e) {
+        io.close()
+        fail e
+    }
+    io
+}
+
+pub fn Io.close(move io: Io) needs { std.sys.Signals, std.sys.Poll } {
+    let Io { poller, signals, .. } = move io
+    let p = poller
+    std.sys.Poll.close(mut p) ?? ()
+    signals.close() ?? ()
+}
+
+/// Counts the Ctrl-C presses waiting. Fails `Interrupted` when one should stop the wait.
+priv fn take_signals(mut io: Io) needs { std.sys.Signals, std.sys.Stdio } fails { Trouble } {
+    let any = false
+    loop {
+        let got = std.sys.Signals.try_recv(io.signals) ?? .None
+        if got is .None { break }
+        io.ctrl_c += 1
+        any = true
+    }
+    if !any { return }
+    if io.hold && io.ctrl_c == 1 {
+        say("waiting for the server's answer, so you know what was done. Press Ctrl-C again to exit now.")
+        return
+    }
+    fail Trouble.Interrupted
+}
+
+/// Waits until `fd` is ready or `deadline_ms` passes. Returns whether it is ready.
+priv fn wait_fd(mut io: Io, fd: std.os.Fd, writable: bool, deadline_ms: u64) -> bool needs { std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let interest = std.sys.Interest.of(if writable { .Writable } else { .Readable })
+    let token = std.sys.Token { raw: TOKEN_SOCKET }
+    std.sys.Poll.register_fd(mut io.poller, fd.borrow(), token, interest) catch { _ => fail Trouble.Unreachable { why: "mend could not watch the connection" } }
+    let result = try wait_registered(mut io, deadline_ms)
+    std.sys.Poll.deregister_fd(mut io.poller, fd.borrow()) ?? ()
+    result?
+}
+
+priv fn wait_registered(mut io: Io, deadline_ms: u64) -> bool needs { std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        let now = now_ms()
+        if now >= deadline_ms { return false }
+        events.clear()
+        let n = std.sys.Poll.wait(mut io.poller, mut events, .Some((deadline_ms - now) * 1_000_000)) catch {
+            e => if e.is_interrupted() { 0u64 } else { fail Trouble.Unreachable { why: "mend could not wait for the connection" } }
+        }
+        let ready = false
+        for i in 0u64..n {
+            let .Some(ev) = events.get_view(i) else { continue }
+            if ev.token.raw == TOKEN_SIGNAL {
+                take_signals(mut io)?
+            } else if ev.token.raw == TOKEN_SOCKET {
+                ready = true
+            }
+        }
+        if ready { return true }
+    }
+}
+
+/// Sleeps `ms`, still answering Ctrl-C.
+pub fn Io.sleep(mut io: Io, ms: u64) needs { std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let _ = wait_registered(mut io, now_ms() + ms)?
+}
+
+/// Plain words for a failed connection.
+priv fn why_of(e: std.sys.IoError) -> str {
+    match e.kind {
+        .TimedOut => "it did not answer in time",
+        .Other { code } => if code == 111 || code == 61 { "nothing is listening there" } else if code == 104 || code == 54 { "the connection was reset" } else { "the connection failed" },
+        .BrokenPipe => "the connection was closed",
+        .NotPermitted | .Denied => "this machine does not allow the connection",
+        _ => "the connection failed",
+    }
+}
+
+priv fn addr_of(s: Server) -> std.sys.SocketAddr fails { Trouble } {
+    if s.ip == "::1" { return std.sys.SocketAddr.localhost_v6(s.port) }
+    std.sys.SocketAddr.parse_ip(s.ip, s.port) catch { _ => fail Trouble.Unreachable { why: "its address is not valid" } }
+}
+
+/// Opens a connection to `s`.
+priv fn dial(mut io: Io, s: Server) -> std.os.Fd needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let addr = addr_of(s)?
+    let started = std.sys.Net.connect_start(addr) catch { e => fail Trouble.Unreachable { why: why_of(e) } }
+    match move started {
+        .Connected { fd } => {
+            std.sys.Net.set_nonblocking(fd, true) ?? ()
+            fd
+        },
+        .InProgress { fd } => {
+            let waited = try wait_fd(mut io, fd, true, now_ms() + CONNECT_MS)
+            let finished: Result<(), Trouble> = match move waited {
+                .Ok(true) => match try std.sys.Net.connect_finish(fd) {
+                    .Ok(()) => .Ok(()),
+                    .Err(e) => .Err(Trouble.Unreachable { why: why_of(e) }),
+                },
+                .Ok(false) => .Err(Trouble.Unreachable { why: "it did not answer in time" }),
+                .Err(t) => .Err(t.clone()),
+            }
+            match finished {
+                .Ok(()) => fd,
+                .Err(t) => {
+                    std.sys.Net.close_quiet(move fd)
+                    fail t
+                },
+            }
+        },
+    }
+}
+
+priv fn send_all(mut io: Io, fd: std.os.Fd, bytes: std.bytes.Bytes, deadline_ms: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let from: u64 = 0
+    while from < bytes.len() {
+        let sent = try std.sys.Net.send_from(fd, bytes, from)
+        match sent {
+            .Ok(n) => from += n,
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail Trouble.Unreachable { why: why_of(e) } }
+                if !wait_fd(mut io, fd, true, deadline_ms)? { fail Trouble.Unreachable { why: "it did not take the request in time" } }
+            },
+        }
+    }
+}
+
+/// Reads what has arrived into `into`, waiting until `deadline_ms` for at least one byte.
+/// Returns 0 when the server closed the connection, and `None` when the deadline passed.
+priv fn recv_some(mut io: Io, fd: std.os.Fd, mut into: std.bytes.Bytes, deadline_ms: u64) -> Option<u64> needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    loop {
+        let got = try std.sys.Net.recv_upto(fd, mut into, 65_536)
+        match got {
+            .Ok(n) => return .Some(n),
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail Trouble.Unreachable { why: why_of(e) } }
+                if !wait_fd(mut io, fd, false, deadline_ms)? { return .None }
+            },
+        }
+    }
+}
+
+/// The request's bytes. The key goes in a header and nowhere else.
+priv fn request_bytes(at: Endpoint, verb: Verb, path: str, body: str, last_event_id: u64) -> std.bytes.Bytes {
+    let key = at.key
+    let method = if verb == .Post { "POST" } else { "GET" }
+    let out = std.bytes.Bytes.new()
+    out.push_str("$method $path HTTP/1.1\r\nHost: ${at.server.host}\r\nUser-Agent: mend/$VERSION\r\nConnection: close\r\n")
+    if !key.is_empty() {
+        out.push_str("Authorization: Bearer ")
+        out.push_str(key)
+        out.push_str("\r\n")
+    }
+    if last_event_id > 0 { out.push_str("Last-Event-ID: $last_event_id\r\n") }
+    if verb == .Get && path.ends_with("/events") {
+        out.push_str("Accept: text/event-stream\r\n")
+    } else {
+        out.push_str("Accept: application/json\r\n")
+    }
+    if verb == .Post {
+        out.push_str("Content-Type: application/json\r\nContent-Length: ${body.len()}\r\n")
+    }
+    out.push_str("\r\n")
+    out.push_str(body)
+    out
+}
+
+/// A status and body.
+@derive(Eq, Show)
+pub struct Reply {
+    pub status: u16
+    pub body: str
+}
+
+/// Reads until the head is whole. Returns it with every byte read so far.
+priv fn read_head(mut io: Io, fd: std.os.Fd, deadline_ms: u64) -> (Head, std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let raw = std.bytes.Bytes.new()
+    loop {
+        if head_end(raw.view_of()) is .Some(end) {
+            let head = parse_head(raw.view_of(), end) catch { _ => fail Trouble.Garbled }
+            return (head, raw)
+        }
+        if raw.len() > MAX_HEAD { fail Trouble.Garbled }
+        match recv_some(mut io, fd, mut raw, deadline_ms)? {
+            .None => fail Trouble.Unreachable { why: "it did not answer in time" },
+            .Some(0) => fail Trouble.Unreachable { why: "it closed the connection before answering" },
+            .Some(_) => (),
+        }
+    }
+}
+
+/// Reads the rest of a body after `head`.
+priv fn read_body(mut io: Io, fd: std.os.Fd, head: Head, raw: std.bytes.Bytes, deadline_ms: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let body = std.bytes.Bytes.new()
+    let chunks = Chunked {}
+    let fresh = std.bytes.Bytes.new()
+    fresh.push_bytes(raw.view_of()[head.body_start..])
+    loop {
+        if head.chunked {
+            chunks.feed(fresh.view_of(), mut body)
+            if chunks.is_broken() { fail Trouble.Garbled }
+            if chunks.is_done() { break }
+        } else {
+            body.push_bytes(fresh.view_of())
+            if head.length is .Some(n) && body.len() >= n {
+                body.truncate(n)
+                break
+            }
+        }
+        if body.len() > MAX_BODY { fail Trouble.Garbled }
+        fresh.clear()
+        match recv_some(mut io, fd, mut fresh, deadline_ms)? {
+            .None => fail Trouble.Unreachable { why: "it did not finish answering in time" },
+            .Some(0) => {
+                // Without a length or chunks, the body ends when the connection does.
+                if !head.chunked && head.length is .None { break }
+                fail Trouble.Unreachable { why: "it closed the connection in the middle of an answer" }
+            },
+            .Some(_) => (),
+        }
+    }
+    body.to_str() catch { _ => fail Trouble.Garbled }
+}
+
+/// The trouble an error answer means.
+pub fn trouble_of(r: Reply) -> Trouble {
+    if r.status == 401 { return .Refused }
+    if r.status >= 300 && r.status < 400 { return .Redirect { status: r.status } }
+    let body = std.json.decode<api.ErrorBody>(r.body) ?? api.ErrorBody { error: "", message: "" }
+    .Status { status: r.status, code: body.error, message: body.message }
+}
+
+/// Sends one request on its own connection and reads the whole answer. A redirect or a
+/// refused key is a failure; any other status is returned for the caller to judge.
+pub fn call(mut io: Io, at: Endpoint, verb: Verb, path: str, body: str) -> Reply needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let deadline = now_ms() + REQUEST_MS
+    let fd = dial(mut io, at.server)?
+    let got = try {
+        send_all(mut io, fd, request_bytes(at, verb, path, body, 0), deadline)?
+        let (head, raw) = read_head(mut io, fd, deadline)?
+        let text = read_body(mut io, fd, head, raw, deadline)?
+        Reply { status: head.status, body: text }
+    }
+    std.sys.Net.close_quiet(move fd)
+    let reply = got?
+    if reply.status == 401 || (reply.status >= 300 && reply.status < 400) { fail trouble_of(reply) }
+    reply
+}
+
+/// `call`, then the body as `T` when the status is `want`; any other status is a failure.
+pub fn call_json<T: std.Json>(mut io: Io, at: Endpoint, verb: Verb, path: str, body: str, want: u16) -> T needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let r = call(mut io, at, verb, path, body)?
+    if r.status != want { fail trouble_of(r) }
+    std.json.decode<T>(r.body) catch { _ => fail Trouble.Garbled }
+}
+
+/// An open event stream.
+pub linear struct Events {
+    fd: std.os.Fd
+    chunks: Chunked
+    sse: Sse
+    /// Bytes of the body that arrived with the head.
+    first: std.bytes.Bytes
+}
+
+/// Opens session `id`'s events after sequence number `after`.
+pub fn open_events(mut io: Io, at: Endpoint, id: str, after: u64) -> Events needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let deadline = now_ms() + REQUEST_MS
+    let fd = dial(mut io, at.server)?
+    let path = api.Route.Events.path_for(id)
+    let opened = try {
+        send_all(mut io, fd, request_bytes(at, .Get, path, "", after), deadline)?
+        let (head, raw) = read_head(mut io, fd, deadline)?
+        if head.status != 200 {
+            let text = read_body(mut io, fd, head, raw, deadline) ?? ""
+            fail trouble_of(Reply { status: head.status, body: text })
+        }
+        if !head.chunked { fail Trouble.Garbled }
+        let first = std.bytes.Bytes.new()
+        first.push_bytes(raw.view_of()[head.body_start..])
+        first
+    }
+    match move opened {
+        .Ok(first) => Events { fd, chunks: Chunked {}, sse: Sse {}, first },
+        .Err(t) => {
+            std.sys.Net.close_quiet(move fd)
+            fail t
+        },
+    }
+}
+
+pub fn Events.close(move e: Events) needs { std.sys.Net } {
+    let Events { fd, .. } = move e
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// What reading a stream gave.
+@derive(Eq, Show)
+pub enum Got {
+    /// Some bytes came, and with them `0` or more whole events in the `Vec` passed.
+    Some
+    /// The stream ended, broke, or was silent for too long. `why` says which.
+    Ended { why: str }
+}
+
+/// Reads more of the stream into `out`, waiting at most `STREAM_IDLE_MS` for a byte.
+pub fn Events.read(mut e: Events, mut io: Io, mut out: Vec<SseEvent>) -> Got needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let raw = std.mem.take(mut e.first)
+    if raw.is_empty() {
+        let got = try recv_some(mut io, e.fd, mut raw, now_ms() + STREAM_IDLE_MS)
+        match got {
+            .Ok(.None) => return .Ended { why: "the server went quiet" },
+            .Ok(.Some(0)) => return .Ended { why: "the server closed the connection" },
+            .Ok(.Some(_)) => (),
+            .Err(.Unreachable { why }) => return .Ended { why },
+            .Err(t) => fail t,
+        }
+    }
+    let body = std.bytes.Bytes.new()
+    e.chunks.feed(raw.view_of(), mut body)
+    e.sse.feed(body.view_of(), mut out)
+    if e.chunks.is_broken() || e.sse.broken { return .Ended { why: "the server sent a stream mend could not read" } }
+    if e.chunks.is_done() { return .Ended { why: "the server ended the stream" } }
+    .Some
+}

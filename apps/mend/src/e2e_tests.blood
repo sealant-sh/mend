@@ -1,0 +1,602 @@
+namespace mend
+
+// End-to-end tests: the built `mend` (MEND_CLI_BIN) against the built `mend-server`
+// (MEND_SERVER_BIN) on a scratch database of the Postgres in MEND_TEST_DATABASE_URL. Each CLI
+// run gets its own config directory and an environment that holds nothing else, so the tests
+// never touch a real login. Checks are collected and asserted after the server stops and the
+// database is dropped, so a failure never leaves a server running. Every wait has a deadline
+// that is generous for a slow machine, and ends as soon as its condition holds.
+
+pub const CLI_BIN_ENV: str = "MEND_CLI_BIN"
+pub const SERVER_BIN_ENV: str = "MEND_SERVER_BIN"
+
+priv fn check(mut failures: Vec<str>, ok: bool, what: str) { if !ok { failures.push(what.clone()) } }
+
+priv fn check_all(failures: Vec<str>) -> bool needs { std.sys.Stdio } {
+    for f in failures { std.sys.Stdio.eprintln("check failed: $f") }
+    failures.is_empty()
+}
+
+/// The database URL and both binaries, or `None` after saying on stderr that `name` was skipped.
+priv fn needs_binaries(name: str) -> Option<(str, str, str)> needs { std.sys.Env, std.sys.Stdio } {
+    let .Some(url) = store.test_database_url(name) else { return .None }
+    let server = std.sys.Env.var(SERVER_BIN_ENV) ?? ""
+    let cli = std.sys.Env.var(CLI_BIN_ENV) ?? ""
+    if server.is_empty() || cli.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the real programs; set $SERVER_BIN_ENV and $CLI_BIN_ENV to built binaries")
+        return .None
+    }
+    .Some((url, server, cli))
+}
+
+/// Whether a skip came from a variable that is not set, the only reason one may skip.
+priv fn binaries_unset() -> bool needs { std.sys.Env } {
+    store.database_unset() || (std.sys.Env.var(SERVER_BIN_ENV) ?? "").is_empty() || (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+}
+
+priv fn url_with_database(url: str, name: str) -> str {
+    let scheme_end = (url.find("://") ?? 0) + 3
+    let slash = url.find_from("/", scheme_end) ?? url.len()
+    let query = url.find_from("?", slash) ?? url.len()
+    let head: str = url[0..slash].clone()
+    let tail: str = url[query..].clone()
+    "$head/$name$tail"
+}
+
+priv fn now_ns() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+priv fn pause_ms(ms: u64) {
+    let flag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(ms * 1_000_000)
+}
+
+/// One running mend-server.
+priv struct Srv {
+    child: std.sys.IoChild
+    port: u16
+    log: std.bytes.Bytes
+}
+
+/// Starts the server on `port`, or a free one when it is 0, and waits until it listens. A port
+/// a killed server just held can take a moment to free, so a bind failure is tried again.
+priv fn start_server(bin: str, url: str, port: u16, extra: Vec<str>) -> Srv needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let deadline = now_ns() + 60_000_000_000
+    loop {
+        let cmd = std.sys.command(bin)
+        let args: Vec<str> = ["--listen", "127.0.0.1:$port", "--database-url", url.clone()]
+        for a in extra { args.push(a.clone()) }
+        cmd.args = args
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true })?
+        let log = std.bytes.Bytes.new()
+        let marker = "listening on http://127.0.0.1:"
+        let found: u64 = 0
+        let ended = false
+        let waited = try { loop {
+            let text = std.bytes.to_str(log.view_of()) ?? ""
+            if (try text.find(marker)) is .Ok(at) {
+                let i = at + marker.len()
+                let p: u64 = 0
+                while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' && p <= 65_535 {
+                    p = p * 10 + (text.byte(i) - '0').to_u64()
+                    i += 1
+                }
+                if i < text.len() && p > 0 && p <= 65_535 {
+                    found = p
+                    break
+                }
+            }
+            if child.try_wait()? is .Some(_) {
+                ended = true
+                break
+            }
+            if now_ns() > deadline { break }
+            let _ = child.read_stderr_within(mut log, 100_000_000) catch {
+                std.sys.IoError { kind, path } => if kind is .TimedOut { 0u64 } else { fail std.sys.IoError { kind, path } }
+            }
+        } }
+        if waited.is_ok() && found > 0 { return Srv { child, port: found.to_u16(), log } }
+        let out = child.close()?
+        let text = std.bytes.to_str(log.view_of()) ?? ""
+        let bind_failed = "$text${out.stderr}".contains("cannot listen")
+        if !(ended && bind_failed && now_ns() < deadline) {
+            std.sys.Stdio.eprintln("mend-server did not start: $text${out.stderr}")
+            fail std.sys.IoError { kind: .TimedOut, path: "mend-server start" }
+        }
+        pause_ms(200)
+    }
+}
+
+/// Sends `signal` to the server, waits for it to end, and returns its log.
+priv fn end_server(move s: Srv, signal: i32) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let Srv { child, port: _, log } = move s
+    let _ = try std.sys.Process.kill(child.pid().to_u64(), signal)
+    let out = child.close()?
+    let text = std.bytes.to_str(log.view_of()) ?? ""
+    "$text${out.stderr}"
+}
+
+priv fn create_person_key(bin: str, url: str, name: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(bin)
+    cmd.args = ["create-person", "--name", name.clone(), "--database-url", url.clone()]
+    let out = std.sys.Process.run(cmd)?
+    out.stdout.trim()
+}
+
+/// The CLI as a child process, with what it has written so far.
+priv struct Cli {
+    child: std.sys.IoChild
+    out: std.bytes.Bytes
+    err: std.bytes.Bytes
+}
+
+/// What a finished CLI run gave.
+@derive(Eq, Show)
+priv struct Ran {
+    code: u8
+    out: str
+    err: str
+}
+
+/// An environment with nothing in it but the CLI's own settings.
+priv fn cli_env(config: str, reconnect_s: u64) -> Vec<str> {
+    ["MEND_CONFIG_DIR=$config", "HOME=$config", "$RECONNECT_ENV=$reconnect_s"]
+}
+
+priv fn spawn_cli(bin: str, env: Vec<str>, args: Vec<str>, stdin: str) -> Cli needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(bin)
+    cmd.args = args.clone()
+    cmd.env = .Some(env.clone())
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true })?
+    if !stdin.is_empty() {
+        let wrote = try child.write_all(std.bytes.of_str(stdin).view_of())
+        // A CLI that refuses its arguments can exit before it reads stdin. That is not a failure.
+        if wrote is .Err(e) && !(e.kind is .BrokenPipe) {
+            child.abort()
+            fail e
+        }
+    }
+    child.close_stdin()
+    Cli { child, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
+}
+
+/// Reads whatever the CLI wrote in the next ~50 ms.
+priv fn pump(mut c: Cli) fails { std.sys.IoError } {
+    let _ = c.child.read_stdout_within(mut c.out, 25_000_000) catch {
+        std.sys.IoError { kind, path } => if kind is .TimedOut || kind is .UnexpectedEof { 0u64 } else { fail std.sys.IoError { kind, path } }
+    }
+    let _ = c.child.read_stderr_within(mut c.err, 25_000_000) catch {
+        std.sys.IoError { kind, path } => if kind is .TimedOut || kind is .UnexpectedEof { 0u64 } else { fail std.sys.IoError { kind, path } }
+    }
+}
+
+priv fn out_of(c: Cli) -> str { std.bytes.to_str(c.out.view_of()) ?? "" }
+priv fn err_of(c: Cli) -> str { std.bytes.to_str(c.err.view_of()) ?? "" }
+
+/// Reads the CLI until `done` holds for its stdout and stderr, or `ms` pass. Returns whether it held.
+priv fn pump_until(mut c: Cli, ms: u64, done: (str, str) -> bool) -> bool needs { std.sys.Clock } fails { std.sys.IoError } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if done(out_of(c), err_of(c)) { return true }
+        if now_ns() > deadline { return false }
+        pump(mut c)?
+    }
+}
+
+/// Waits up to `ms` for the CLI to exit, killing it after that, and returns what it did. A
+/// killed run answers code 255.
+priv fn finish_cli(move c: Cli, ms: u64) -> Ran needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let mine = c
+    let deadline = now_ns() + ms * 1_000_000
+    let status: Option<std.sys.Exit> = .None
+    let polled = try {
+        while status is .None && now_ns() < deadline {
+            pump(mut mine)?
+            status = mine.child.try_wait()?
+        }
+    }
+    let _ = polled
+    let Cli { child, out, err } = move mine
+    if status is .None { let _ = try std.sys.Process.kill(child.pid().to_u64(), 9) }
+    let rest = child.close()?
+    let code: u8 = match status {
+        .Some(.Code { code }) => code,
+        _ => 255,
+    }
+    let o = std.bytes.to_str(out.view_of()) ?? ""
+    let e = std.bytes.to_str(err.view_of()) ?? ""
+    Ran { code, out: "$o${rest.stdout}", err: "$e${rest.stderr}" }
+}
+
+/// Runs the CLI to its end.
+priv fn run_cli(bin: str, env: Vec<str>, args: Vec<str>, stdin: str) -> Ran needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    finish_cli(spawn_cli(bin, env, args, stdin)?, 60_000)?
+}
+
+priv fn signal_cli(c: Cli, sig: i32) needs { std.sys.Process } { let _ = try std.sys.Process.kill(c.child.pid().to_u64(), sig) }
+
+/// The text of every `turn.text` line of `mend attach --json`, in order, and whether their
+/// sequence numbers only ever rose.
+priv fn texts_of(json_lines: str) -> (str, bool) {
+    let text: str = ""
+    let last: u64 = 0
+    let rising = true
+    for line in json_lines.lines() {
+        if line.trim().is_empty() { continue }
+        let .Ok(v) = try std.json.decode<JsonLine>(line) else {
+            rising = false
+            continue
+        }
+        if v.seq <= last { rising = false }
+        last = v.seq
+        if v.event == "turn.text" { text.push(v.text ?? "") }
+    }
+    (text, rising)
+}
+
+@derive(std.Json)
+priv struct JsonLine {
+    seq: u64
+    event: str
+    text: Option<str>
+    outcome: Option<str>
+}
+
+/// How many times `needle` occurs in `hay`.
+priv fn count_of(hay: str, needle: str) -> u64 {
+    let n: u64 = 0
+    let from: u64 = 0
+    loop {
+        let .Ok(at) = try hay.find_from(needle, from) else { return n }
+        n += 1
+        from = at + needle.len()
+    }
+}
+
+/// The short id in `mend attach <id>` in `err`.
+priv fn attach_id(err: str) -> str {
+    let marker = "mend attach "
+    let .Ok(at) = try err.find(marker) else { return "" }
+    let from = at + marker.len()
+    let end = from
+    while end < err.len() && err.byte(end) != ' ' && err.byte(end) != '\n' { end += 1 }
+    err[from..end].clone()
+}
+
+/// The short id in `started session <id>` in `err`.
+priv fn started_id(err: str) -> str {
+    let marker = "started session "
+    let .Ok(at) = try err.find(marker) else { return "" }
+    let from = at + marker.len()
+    let end = from
+    while end < err.len() && err.byte(end) != ' ' && err.byte(end) != '\n' { end += 1 }
+    err[from..end].clone()
+}
+
+/// A scratch database, a person's key, a login and a project. Returns the database name and URL,
+/// the key and the CLI's environment.
+priv struct World {
+    db: str
+    db_url: str
+    key: str
+    /// The CLI's config directory, removed at the end.
+    config: str
+}
+
+priv fn new_world(url: str, server_bin: str) -> World needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs } fails { store.ControlError, std.sys.IoError, std.sys.Nonzero } {
+    let base = store.pg_config(url)?
+    let db = store.scratch_name()?
+    let _ = store.create_scratch(base, db)?
+    let db_url = url_with_database(url, db)
+    let key = create_person_key(server_bin, db_url, "Ada")?
+    let tmp = std.sys.Env.var("TMPDIR") ?? ""
+    let root = std.path.join(if tmp.is_empty() { "/tmp" } else { tmp }, "mend-cli-$db")
+    std.sys.Fs.make_dir_all(root)?
+    // The CLI makes its own directory, so the test sees the mode it chose.
+    World { db, db_url, key, config: std.path.join(root, "config") }
+}
+
+priv fn end_world(w: World, url: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } fails { store.ControlError } {
+    std.sys.Fs.remove_tree(std.path.parent(w.config) ?? w.config) ?? ()
+    store.drop_scratch(store.pg_config(url)?, w.db)?
+}
+
+/// Logs in and adds a project, checking both.
+priv fn log_in(cli: str, env: Vec<str>, port: u16, key: str, mut failures: Vec<str>) needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let login = run_cli(cli, env, ["login", "http://127.0.0.1:$port"], "$key\n")?
+    check(mut failures, login.code == 0, "login worked: $login")
+    let added = run_cli(cli, env, ["project", "add", "https://github.com/acme/web.git"], "")?
+    check(mut failures, added.code == 0 && added.err.contains("added project web"), "project add worked: $added")
+}
+
+priv fn kill_quiet(move s: Srv) needs { std.sys.Process } { let _ = try end_server(move s, 9) }
+
+priv fn abort_cli(move c: Cli) needs { std.sys.Process } {
+    let Cli { child, .. } = move c
+    child.abort()
+}
+
+@tag("db")
+test "a person logs in, adds a project, sends prompts and lists sessions, and errors say what to do" {
+    provide { std.sys.Host } {
+        let name = "a person logs in, adds a project, sends prompts and lists sessions, and errors say what to do"
+        let .Some((url, server_bin, cli)) = needs_binaries(name) else {
+            assert binaries_unset()
+            return
+        }
+        let w = new_world(url, server_bin)?
+        let failures: Vec<str> = []
+        let config = w.config.clone()
+        let env = cli_env(config, 60)
+        let srv = start_server(server_bin, w.db_url, 0, ["--echo-piece-ms", "20"])?
+        let port = srv.port
+        let all_output: str = ""
+        let ran = try {
+            // Nothing works before login, and says so.
+            let early = run_cli(cli, env, ["sessions"], "")?
+            check(mut failures, early.code == 3 && early.err.contains("not logged in"), "sessions before login: $early")
+            // A key the server does not know is refused and not saved.
+            let wrong = run_cli(cli, env, ["login", "http://127.0.0.1:$port"], "mend_0000000000000000000000000000000000000000000000000000000000000000\n")?
+            check(mut failures, wrong.code == 3 && wrong.err.contains("refused your access key"), "a wrong key: $wrong")
+            check(mut failures, !(std.sys.Fs.exists(std.path.join(config, LOGIN_FILE)) ?? true), "a refused key is not saved")
+            log_in(cli, env, port, w.key, mut failures)?
+            // The key is private: a 0700 directory and a 0600 file.
+            let dir_mode = std.sys.Fs.stat(config)?.mode & 0o777
+            let file_mode = std.sys.Fs.stat(std.path.join(config, LOGIN_FILE))?.mode & 0o777
+            check(mut failures, dir_mode == 0o700 && file_mode == 0o600, "modes are 0700 and 0600: $dir_mode $file_mode")
+            let projects = run_cli(cli, env, ["project", "ls", "--json"], "")?
+            check(mut failures, projects.code == 0 && projects.out.lines().len() == 1 && projects.out.contains("\"name\":\"web\""), "project ls --json: $projects")
+            // One project, so codex needs no flag. The reply goes to stdout, the rest to stderr.
+            let first = run_cli(cli, env, ["codex", "hello there"], "")?
+            check(mut failures, first.code == 0, "codex completed: $first")
+            check(mut failures, !first.out.is_empty() && !first.out.contains("mend:"), "the reply is on stdout and nothing else: $first")
+            let short = started_id(first.err)
+            check(mut failures, !short.is_empty(), "the session is named on stderr: $first")
+            // The prompt can come from stdin.
+            let piped = run_cli(cli, env, ["send", short.clone(), "--json"], "from stdin\n")?
+            let (piped_text, rising) = texts_of(piped.out)
+            check(mut failures, piped.code == 0 && !piped_text.is_empty() && rising, "send with the prompt on stdin, as JSON: $piped")
+            check(mut failures, piped.out.contains("\"event\":\"turn.settled\"") && piped.out.contains("\"outcome\":\"completed\""), "the JSON ends with the settlement: $piped")
+            let replay = run_cli(cli, env, ["attach", short.clone()], "")?
+            check(mut failures, replay.code == 0 && replay.out == piped_text, "attach replays the latest turn: $replay")
+            let listed = run_cli(cli, env, ["sessions"], "")?
+            check(mut failures, listed.code == 0 && listed.out.contains(short) && listed.out.contains("hello there"), "sessions lists it: $listed")
+            let listed_json = run_cli(cli, env, ["sessions", "--json"], "")?
+            check(mut failures, listed_json.out.lines().len() == 1 && listed_json.out.starts_with("{\"id\":"), "sessions --json: $listed_json")
+            let stopped = run_cli(cli, env, ["stop", short.clone()], "")?
+            check(mut failures, stopped.code == 0 && stopped.err.contains("nothing to stop"), "stop with nothing running: $stopped")
+            // Errors: wrong usage, an unknown session, a server elsewhere, https.
+            let bad_flag = run_cli(cli, env, ["codex", "--bogus", "x"], "")?
+            check(mut failures, bad_flag.code == 2 && bad_flag.err.contains("--help"), "a bad flag: $bad_flag")
+            let unknown = run_cli(cli, env, ["attach", "zzzz"], "")?
+            check(mut failures, unknown.code == 2 && unknown.err.contains("mend sessions lists them"), "an unknown session: $unknown")
+            let remote = run_cli(cli, env, ["login", "http://192.0.2.1:8470"], "${w.key}\n")?
+            check(mut failures, remote.code == 2 && remote.err.contains("ssh -N -L"), "plain http elsewhere is refused: $remote")
+            let tls = run_cli(cli, env, ["login", "https://127.0.0.1:8470"], "${w.key}\n")?
+            check(mut failures, tls.code == 2 && tls.err.contains("https is not supported"), "https is refused: $tls")
+            let help = run_cli(cli, env, ["--help"], "")?
+            check(mut failures, help.code == 0 && help.out.contains("Exit status"), "help documents the exit codes")
+            for r in [early, wrong, projects, first, piped, replay, listed, listed_json, stopped, bad_flag, unknown, remote, tls] {
+                all_output.push(r.out)
+                all_output.push(r.err)
+            }
+        }
+        let log = end_server(move srv, 15)?
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        check(mut failures, !log.contains(w.key), "the key never reached the server's log")
+        check(mut failures, !all_output.contains(w.key), "the key was never printed")
+        // With the server gone, the CLI says it cannot reach it.
+        let gone = run_cli(cli, env, ["sessions"], "")?
+        check(mut failures, gone.code == 3 && gone.err.contains("could not reach the server"), "a stopped server: $gone")
+        end_world(w, url)?
+        assert check_all(failures)
+    }
+}
+
+@tag("db")
+test "a server killed in the middle of a reply and restarted: the CLI resumes, prints each piece once, and exits 1" {
+    provide { std.sys.Host } {
+        let name = "a server killed in the middle of a reply and restarted: the CLI resumes, prints each piece once, and exits 1"
+        let .Some((url, server_bin, cli)) = needs_binaries(name) else {
+            assert binaries_unset()
+            return
+        }
+        let w = new_world(url, server_bin)?
+        let failures: Vec<str> = []
+        let env = cli_env(w.config, 120)
+        let pace: Vec<str> = ["--echo-piece-ms", "200"]
+        let first = start_server(server_bin, w.db_url, 0, pace)?
+        let port = first.port
+        let setup = try log_in(cli, env, port, w.key, mut failures)
+        check(mut failures, setup.is_ok(), "logged in")
+        let spawned = try spawn_cli(cli, env, ["codex", "one two three four five six seven eight nine ten eleven twelve thirteen fourteen"], "")
+        let c = match move spawned {
+            .Ok(c) => c,
+            .Err(e) => {
+                kill_quiet(move first)
+                fail e
+            },
+        }
+        // Wait for part of the reply, then kill the server where it stands.
+        let some = try pump_until(mut c, 30_000, { out, _ => out.len() >= 20 })
+        check(mut failures, some is .Ok(true), "part of the reply arrived: ${out_of(c)}")
+        let before = out_of(c)
+        kill_quiet(move first)
+        // The CLI notices and says that it is reconnecting.
+        let noticed = try pump_until(mut c, 60_000, { _, err => err.contains("reconnecting") })
+        check(mut failures, noticed is .Ok(true), "the CLI said it was reconnecting: ${err_of(c)}")
+        let restarted = try start_server(server_bin, w.db_url, port, pace)
+        let second = match move restarted {
+            .Ok(s) => s,
+            .Err(e) => {
+                abort_cli(move c)
+                fail e
+            },
+        }
+        let finished = try finish_cli(move c, 120_000)
+        let after = try {
+            let ran = finished?
+            check(mut failures, ran.code == 1, "the CLI exited 1 for the interrupted turn: $ran")
+            check(mut failures, ran.out.starts_with(before), "the output kept what came before the kill")
+            check(mut failures, count_of(ran.err, "reconnecting") == 1, "it said once that it was reconnecting: ${ran.err}")
+            check(mut failures, ran.err.contains("reconnected") && ran.err.contains("interrupted"), "it reconnected and said how the turn ended: ${ran.err}")
+            // The record from the start, in one connection: the live output has every piece once.
+            let short = started_id(ran.err)
+            let replay = run_cli(cli, env, ["attach", short.clone(), "--json"], "")?
+            let (recorded, rising) = texts_of(replay.out)
+            check(mut failures, replay.code == 1 && rising, "the replay ran in order and ended interrupted: $replay")
+            check(mut failures, !recorded.is_empty() && ran.out == recorded, "the live output is the record's text, each piece once:\n live: ${ran.out}\n kept: $recorded")
+            // The restarted server runs the next prompt to the end.
+            let next = run_cli(cli, env, ["send", short, "after the restart"], "")?
+            check(mut failures, next.code == 0 && !next.out.is_empty(), "a prompt after the restart completes: $next")
+        }
+        let log = end_server(move second, 15)?
+        check(mut failures, after.is_ok(), "ran without I/O errors: ${std.text.show(after)}")
+        check(mut failures, log.contains("recovered 1 open turns"), "the restarted server recovered the turn: $log")
+        end_world(w, url)?
+        assert check_all(failures)
+    }
+}
+
+@tag("db")
+test "a server that stays away: the CLI gives up after its deadline with a clear message and exits 3" {
+    provide { std.sys.Host } {
+        let name = "a server that stays away: the CLI gives up after its deadline with a clear message and exits 3"
+        let .Some((url, server_bin, cli)) = needs_binaries(name) else {
+            assert binaries_unset()
+            return
+        }
+        let w = new_world(url, server_bin)?
+        let failures: Vec<str> = []
+        let env = cli_env(w.config, 3)
+        let srv = start_server(server_bin, w.db_url, 0, ["--echo-piece-ms", "500"])?
+        let setup = try log_in(cli, env, srv.port, w.key, mut failures)
+        check(mut failures, setup.is_ok(), "logged in")
+        let spawned = try spawn_cli(cli, env, ["codex", "one two three four five six seven eight"], "")
+        let c = match move spawned {
+            .Ok(c) => c,
+            .Err(e) => {
+                kill_quiet(move srv)
+                fail e
+            },
+        }
+        let some = try pump_until(mut c, 30_000, { out, _ => !out.is_empty() })
+        check(mut failures, some is .Ok(true), "the reply began")
+        kill_quiet(move srv)
+        let t0 = now_ns()
+        let ran = finish_cli(move c, 60_000)?
+        let took_s = (now_ns() - t0) / 1_000_000_000
+        check(mut failures, ran.code == 3, "it exited 3: $ran")
+        check(mut failures, ran.err.contains("for 3 seconds") && ran.err.contains("mend attach"), "it said why and how to come back: ${ran.err}")
+        check(mut failures, took_s >= 2 && took_s < 30, "it gave up after about 3 seconds: $took_s")
+        end_world(w, url)?
+        assert check_all(failures)
+    }
+}
+
+/// Holds every write to `turns`, so a prompt the CLI sends waits until the lock goes.
+priv fn lock_turns(config: pg.Config) -> pg.Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {
+    let c = pg.connect(config)?
+    let locked = try c.simple_query("BEGIN; LOCK TABLE turns IN ACCESS EXCLUSIVE MODE")
+    if locked is .Err(e) {
+        c.close()
+        fail e
+    }
+    c
+}
+
+/// Whether a prompt the CLI sent is waiting on the lock: `queue_prompt` reads the next ordinal.
+priv fn prompt_waiting(config: pg.Config) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let opened = try pg.connect(config)
+    let .Ok(c) = opened else { return false }
+    let res = try c.simple_query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%max(ordinal)%'")
+    c.close()
+    let n: u64 = 0
+    if res is .Ok(results) {
+        for r in results { n += r.rows.len() }
+    }
+    n > 0
+}
+
+/// Pumps the CLI until its prompt waits on the lock, or `ms` pass.
+priv fn until_prompt_waits(mut c: Cli, config: pg.Config, ms: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { std.sys.IoError } {
+    let deadline = now_ns() + ms * 1_000_000
+    while now_ns() < deadline {
+        if prompt_waiting(config) { return true }
+        pump(mut c)?
+    }
+    false
+}
+
+priv fn unlock(move c: pg.Conn) needs { std.sys.Net, std.sys.Poll } {
+    let _ = try c.simple_query("ROLLBACK")
+    c.close()
+}
+
+/// Sends a prompt to `short` while `turns` is locked, presses Ctrl-C once or twice, and returns
+/// what the CLI did and how long it took after the last Ctrl-C, in milliseconds.
+priv fn ctrl_c_while_sending(cli: str, env: Vec<str>, config: pg.Config, short: str, presses: u64, mut failures: Vec<str>) -> (Ran, u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } fails { std.sys.IoError, pg.Error } {
+    let held = lock_turns(config)?
+    let spawned = try spawn_cli(cli, env, ["send", short.clone(), "held"], "")
+    let c = match move spawned {
+        .Ok(c) => c,
+        .Err(e) => {
+            unlock(move held)
+            fail e
+        },
+    }
+    let waiting = try until_prompt_waits(mut c, config, 30_000)
+    check(mut failures, waiting is .Ok(true), "the prompt reached the server and waits on the lock")
+    signal_cli(c, 2)
+    let told = try pump_until(mut c, 30_000, { _, err => err.contains("Press Ctrl-C again") })
+    check(mut failures, told is .Ok(true), "the first Ctrl-C said it waits for the answer: ${err_of(c)}")
+    if presses > 1 { signal_cli(c, 2) } else { unlock_now(mut held) }
+    let t0 = now_ns()
+    let finished = try finish_cli(move c, 30_000)
+    let took = (now_ns() - t0) / 1_000_000
+    unlock(move held)
+    (finished?, took)
+}
+
+/// Ends the lock's transaction but keeps the connection.
+priv fn unlock_now(mut c: pg.Conn) needs { std.sys.Net, std.sys.Poll } { let _ = try c.simple_query("ROLLBACK") }
+
+@tag("db")
+test "Ctrl-C detaches and leaves the agent working; while a prompt is being sent it waits, and a second Ctrl-C exits at once" {
+    provide { std.sys.Host } {
+        let name = "Ctrl-C detaches and leaves the agent working; while a prompt is being sent it waits, and a second Ctrl-C exits at once"
+        let .Some((url, server_bin, cli)) = needs_binaries(name) else {
+            assert binaries_unset()
+            return
+        }
+        let w = new_world(url, server_bin)?
+        let failures: Vec<str> = []
+        let env = cli_env(w.config, 60)
+        let config = store.pg_config(w.db_url)?
+        let srv = start_server(server_bin, w.db_url, 0, ["--echo-piece-ms", "150"])?
+        let ran: Option<()> = try {
+            log_in(cli, env, srv.port, w.key, mut failures)?
+            // Ctrl-C in the middle of a reply.
+            let c = spawn_cli(cli, env, ["codex", "one two three four five six seven eight nine ten"], "")?
+            let some = try pump_until(mut c, 30_000, { out, _ => !out.is_empty() })
+            check(mut failures, some is .Ok(true), "the reply began")
+            signal_cli(c, 2)
+            let detached = finish_cli(move c, 30_000)?
+            let short = attach_id(detached.err)
+            check(mut failures, detached.code == 1 && detached.err.contains("keeps working") && !short.is_empty() && detached.err.contains("mend stop $short"), "Ctrl-C detached and said how to come back: $detached")
+            // The agent kept working: attaching again shows the whole turn, completed.
+            let again = run_cli(cli, env, ["attach", short.clone()], "")?
+            check(mut failures, again.code == 0 && again.out.starts_with(detached.out) && again.out.len() > detached.out.len(), "the turn went on to complete: $again")
+            // While a prompt is being sent, one Ctrl-C waits for the answer, then detaches.
+            let (one, _) = ctrl_c_while_sending(cli, env, config, short, 1, mut failures)?
+            check(mut failures, one.code == 1 && one.err.contains("keeps working"), "once the server answered it detached: $one")
+            // A second Ctrl-C does not wait.
+            let (two, took_ms) = ctrl_c_while_sending(cli, env, config, short, 2, mut failures)?
+            check(mut failures, two.code == 1 && two.err.contains("may or may not have reached"), "the second Ctrl-C exited and said what is unknown: $two")
+            check(mut failures, took_ms < 10_000, "it exited without waiting for the server: $took_ms ms")
+        }
+        let _ = end_server(move srv, 15)?
+        check(mut failures, ran.is_some(), "ran without I/O or database errors")
+        end_world(w, url)?
+        assert check_all(failures)
+    }
+}

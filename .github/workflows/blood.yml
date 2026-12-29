@@ -59,11 +59,25 @@ jobs:
         env:
           MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
           MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
+          MEND_CLI_BIN: ${{ github.workspace }}/out/mend
         run: |
           set -o pipefail
           blood --frozen test --tag db --show-output 2>&1 | tee db-tests.log
           if grep -q 'SKIPPED' db-tests.log; then
             echo "a database test was skipped, which proves nothing" >&2
+            exit 1
+          fi
+      # The CLI against stand-in servers: a redirect after the key was sent, and control
+      # sequences that must reach a pipe untouched. A skip fails the job here too.
+      - name: CLI against stand-in servers
+        shell: bash
+        env:
+          MEND_CLI_BIN: ${{ github.workspace }}/out/mend
+        run: |
+          set -o pipefail
+          blood --frozen test --tag bin --show-output 2>&1 | tee cli-tests.log
+          if grep -q 'SKIPPED' cli-tests.log; then
+            echo "a CLI test was skipped, which proves nothing" >&2
             exit 1
           fi
       # The guest daemon on its socket: pipes, a terminal, reconnects, orphans, group stops.

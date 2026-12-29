@@ -2,15 +2,665 @@ namespace mend
 
 pub const VERSION: str = "0.1.0-blood"
 
-/// The text for one command line, and whether it was understood.
-priv fn answer(args: [str]) -> (str, bool) {
-    if args.len() == 1 && args[0] == "--version" { return ("mend $VERSION\n", true) }
-    ("usage: mend --version\n", args.len() == 0)
+/// How long a lost stream keeps trying to reach the server, in seconds, when not set.
+pub const RECONNECT_ENV: str = "MEND_RECONNECT_SECONDS"
+pub const RECONNECT_DEFAULT_S: u64 = 60
+
+/// The command has said why it stopped; exit with `code`.
+@derive(Copy, Eq, Show)
+pub struct Done { pub code: u8 }
+
+pub fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend: $line") }
+
+priv fn out_text(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str(s).view_of()) ?? () }
+
+priv fn done(code: u8) -> Done { Done { code } }
+
+/// Says what went wrong in plain words and returns the exit status.
+priv fn report(t: Trouble, s: Server) -> u8 needs { std.sys.Stdio } {
+    match t {
+        .Unreachable { why } => {
+            say("could not reach the server at ${s.url}: $why. Check that mend-server is running there, or log in to another server with mend login.")
+            3
+        },
+        .Refused => {
+            say("the server at ${s.url} refused your access key. Run mend login ${s.url} again with a valid key.")
+            3
+        },
+        .Redirect { status } => {
+            say("the server at ${s.url} answered with a redirect (status $status). mend does not follow redirects, so your key goes only to the server you logged in to. Check the URL and run mend login again.")
+            3
+        },
+        .Garbled => {
+            say("the server at ${s.url} sent an answer mend could not read. Check that it is a Mend server.")
+            3
+        },
+        .Status { status, code: _, message } => {
+            let m = clean_text(message)
+            if status == 503 {
+                say("the server is busy or starting: $m Try again in a moment.")
+            } else if status == 404 {
+                say("the server has no such thing: it may have been removed. Check the name with mend sessions or mend project ls.")
+            } else if m.is_empty() {
+                say("the server refused the request (status $status).")
+            } else {
+                say("the server refused the request: $m (status $status)")
+            }
+            1
+        },
+        .Interrupted => {
+            say("stopped.")
+            1
+        },
+    }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
-    let args = std.os.args()
-    let (text, ok) = answer(args)
-    std.sys.Stdio.write_out(text)?
-    if ok { 0 } else { 2 }
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let cmd = parse_args(args) catch {
+            u => {
+                say(u.message)
+                let more = if u.topic.is_empty() { "mend --help" } else { "mend ${u.topic} --help" }
+                std.sys.Stdio.eprintln("Run $more to see how it is used.")
+                return 2
+            },
+        }
+        run(cmd)
+    }
+}
+
+priv fn run(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Tty } {
+    match cmd {
+        .Help { topic } => {
+            out_text(help_for(topic) ?? MAIN_HELP)
+            0
+        },
+        .Version => {
+            out_text("mend $VERSION\n")
+            0
+        },
+        .Login { server } => login(server),
+        _ => with_login(cmd),
+    }
+}
+
+/// Runs a command that needs the saved login.
+priv fn with_login(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } {
+    let saved = try {
+        let dir = config_dir()?
+        load_login(dir)?
+    }
+    let login = match move saved {
+        .Ok(l) => l,
+        .Err(p) => {
+            say(p.message)
+            return if p.missing { 3 } else { 1 }
+        },
+    }
+    let s = parse_server(login.server) catch { p => {
+        say("the saved server is no longer allowed: ${p.message(login.server)}")
+        return 1
+    } }
+    // Read the prompt before Ctrl-C is watched, so Ctrl-C still ends a prompt being typed.
+    let prompt = match cmd {
+        .Codex { prompt, .. } | .Send { prompt, .. } => {
+            let p = match prompt {
+                .Some(text) => text,
+                .None => read_prompt() catch { Done { code } => return code },
+            }
+            let problem = api.PromptDraft { text: p.clone() }.problem()
+            if !problem.is_empty() {
+                say("the prompt is not usable: $problem.")
+                return 2
+            }
+            p
+        },
+        _ => "",
+    }
+    let opened = try Io.open()
+    let .Ok(io) = opened else {
+        say("could not watch for Ctrl-C on this system.")
+        return 1
+    }
+    let at = Endpoint { server: s.clone(), key: login.key }
+    let code = try {
+        match cmd {
+            .ProjectAdd { name, repositories, json } => project_add(mut io, at, name, repositories, json)?,
+            .ProjectList { json } => project_list(mut io, at, json)?,
+            .Codex { project, json, .. } => codex(mut io, at, project, prompt, json)?,
+            .Send { session, json, .. } => send(mut io, at, session, prompt, json)?,
+            .Attach { session, json } => attach(mut io, at, session, json)?,
+            .Stop { session, json } => stop(mut io, at, session, json)?,
+            .Sessions { json } => sessions(mut io, at, json)?,
+            _ => 2u8,
+        }
+    } catch {
+        Done { code } => code,
+        t => report(t, at.server),
+    }
+    io.close()
+    code
+}
+
+/// Reads a prompt from standard input.
+priv fn read_prompt() -> str needs { std.sys.Stdio } fails { Done } {
+    if std.sys.Stdio.is_tty(0) { std.sys.Stdio.eprintln("Type the prompt, then press Ctrl-D on a line of its own.") }
+    let bytes = std.sys.Stdio.read_all_bytes(api.MAX_PROMPT_BYTES + 1) catch { _ => {
+        say("could not read the prompt from standard input.")
+        fail done(2)
+    } }
+    if bytes.len() > api.MAX_PROMPT_BYTES {
+        say("the prompt is longer than ${api.MAX_PROMPT_BYTES} bytes.")
+        fail done(2)
+    }
+    let text = bytes.to_str() catch { _ => {
+        say("the prompt is not UTF-8 text.")
+        fail done(2)
+    } }
+    text.trim()
+}
+
+/// `mend login`.
+priv fn login(raw: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Tty } {
+    let s = parse_server(raw) catch { p => {
+        say(p.message(raw))
+        return 2
+    } }
+    let dir = config_dir() catch { p => {
+        say(p.message)
+        return 1
+    } }
+    let entered = if std.sys.Stdio.is_tty(0) {
+        let typed = try std.sys.Tty.prompt_no_echo("Access key for ${s.url}: ", 256)
+        match move typed {
+            .Ok(b) => b.to_str() ?? "",
+            .Err(e) => {
+                if e.kind is .UnexpectedEof { say("no key was given, so nothing was saved.") } else { say("stopped; nothing was saved.") }
+                return 1
+            },
+        }
+    } else {
+        let read = try std.sys.Stdio.read_all_bytes(4_096)
+        match move read {
+            .Ok(b) => b.to_str() ?? "",
+            .Err(_) => {
+                say("could not read the key from standard input, so nothing was saved.")
+                return 1
+            },
+        }
+    }
+    let key = entered.trim()
+    if key.is_empty() {
+        say("no key was given, so nothing was saved.")
+        return 2
+    }
+    if !api.is_access_key(key) {
+        say("that is not an access key: a key is mend_ and 64 hexadecimal digits, as mend-server create-person prints it. Nothing was saved.")
+        return 2
+    }
+    let opened = try Io.open()
+    let .Ok(io) = opened else {
+        say("could not watch for Ctrl-C on this system.")
+        return 1
+    }
+    let checked = try {
+        let health = call_json<api.Health>(mut io, Endpoint { server: s.clone(), key: "" }, .Get, api.Route.Health.pattern(), "", 200)?
+        if !health.ok { fail Trouble.Garbled }
+        let _ = call_json<api.ProjectList>(mut io, Endpoint { server: s.clone(), key: key.clone() }, .Get, api.Route.ListProjects.pattern(), "", 200)?
+    }
+    io.close()
+    if checked is .Err(t) { return report(t, s) }
+    save_login(dir, Saved { server: s.url.clone(), key: key.clone() }) catch { p => {
+        say(p.message)
+        return 1
+    } }
+    say("logged in to ${s.url}. The key is in ${std.path.join(dir, LOGIN_FILE)}, which only you can read.")
+    0
+}
+
+/// Pads `s` with spaces to `width` characters.
+priv fn pad(s: str, width: u64) -> str {
+    let out = s.clone()
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    while n < width {
+        out.push(" ")
+        n += 1
+    }
+    out
+}
+
+/// Prints rows as columns, cleaning each cell when standard output is a terminal.
+priv fn print_table(rows: Vec<Vec<str>>) needs { std.sys.Stdio } {
+    let tty = std.sys.Stdio.is_tty(1)
+    let shown: Vec<Vec<str>> = []
+    let widths: Vec<u64> = []
+    for row in rows {
+        let cells: Vec<str> = []
+        for i in 0u64..row.len() {
+            let raw = row.get_cloned(i) ?? ""
+            // A cell is one line, whatever the server sent.
+            let one = raw.replace("\n", " ").replace("\t", " ")
+            let cell = if tty { clean_text(one) } else { one }
+            let n: u64 = 0
+            for _ in cell.chars() { n += 1 }
+            if widths.len() <= i { widths.push(0) }
+            if n > (widths.get_cloned(i) ?? 0) { let _ = std.Vec.replace(mut widths, i, n) ?? 0u64 }
+            cells.push(cell)
+        }
+        shown.push(cells)
+    }
+    for cells in shown {
+        let line: str = ""
+        for i in 0u64..cells.len() {
+            let cell = cells.get_cloned(i) ?? ""
+            if i + 1 == cells.len() { line.push(cell) } else { line.push(pad(cell, (widths.get_cloned(i) ?? 0) + 2)) }
+        }
+        out_text("${line.trim()}\n")
+    }
+}
+
+/// `2026-12-29T10:00:00.123Z` as `2026-12-29 10:00`.
+priv fn when(iso: str) -> str {
+    if iso.len() < 16 || !iso.is_char_boundary(16) { return iso.clone() }
+    iso[0..16].clone().replace("T", " ")
+}
+
+/// `mend project add`.
+priv fn project_add(mut io: Io, at: Endpoint, name: str, repositories: Vec<str>, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let n = if name.is_empty() { name_from_url(repositories.get_cloned(0) ?? "") } else { name.clone() }
+    if n.trim().is_empty() {
+        say("cannot make a project name from ${clean_text(repositories.get_cloned(0) ?? "")}. Give one with --name.")
+        fail done(2)
+    }
+    let draft = api.ProjectDraft { name: n.trim(), repositories: repositories.clone() }
+    let problem = draft.problem()
+    if !problem.is_empty() {
+        say("the project is not usable: $problem.")
+        fail done(2)
+    }
+    io.hold = true
+    let made = call_json<api.Project>(mut io, at, .Post, api.Route.CreateProject.pattern(), std.json.encode(draft), 201)?
+    io.hold = false
+    if json {
+        out_text("${std.json.encode(made)}\n")
+    } else {
+        let count = made.repositories.len()
+        let repos = if count == 1 { "1 repository" } else { "$count repositories" }
+        say("added project ${clean_text(made.name)} (${short_ids([made.id.clone()]).get_cloned(0) ?? ""}) with $repos.")
+    }
+    0
+}
+
+priv fn list_projects(mut io: Io, at: Endpoint) -> Vec<api.Project> needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    call_json<api.ProjectList>(mut io, at, .Get, api.Route.ListProjects.pattern(), "", 200)?.projects
+}
+
+priv fn list_sessions(mut io: Io, at: Endpoint) -> Vec<api.Session> needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    call_json<api.SessionList>(mut io, at, .Get, api.Route.ListSessions.pattern(), "", 200)?.sessions
+}
+
+/// `mend project ls`.
+priv fn project_list(mut io: Io, at: Endpoint, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    let projects = list_projects(mut io, at)?
+    if json {
+        for p in projects { out_text("${std.json.encode(p)}\n") }
+        return 0
+    }
+    if projects.is_empty() {
+        say("you have no projects yet. Add one with mend project add <repository url>.")
+        return 0
+    }
+    let ids: Vec<str> = []
+    for p in projects { ids.push(p.id.clone()) }
+    let shorts = short_ids(ids)
+    let rows: Vec<Vec<str>> = [["NAME", "ID", "REPOSITORIES"]]
+    for i in 0u64..projects.len() {
+        let .Some(p) = projects.get_view(i) else { continue }
+        rows.push([p.name.clone(), shorts.get_cloned(i) ?? "", std.text.join(p.repositories, " ")])
+    }
+    print_table(rows)
+    0
+}
+
+/// The session `wanted` names, with its short id. Says why and fails when it names none or several.
+priv fn find_session(mut io: Io, at: Endpoint, wanted: str) -> (api.Session, str) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let list = list_sessions(mut io, at)?
+    let ids: Vec<str> = []
+    for x in list { ids.push(x.id.clone()) }
+    let shorts = short_ids(ids)
+    match pick_id(ids, wanted) {
+        .One { index } => {
+            let .Some(found) = list.get_cloned(index) else { fail done(1) }
+            (found, shorts.get_cloned(index) ?? "")
+        },
+        .Nothing => {
+            say("no session has an id starting with ${clean_text(wanted)}. mend sessions lists them.")
+            fail done(2)
+        },
+        .Several { indexes } => {
+            say("${clean_text(wanted)} is the start of ${indexes.len()} session ids. Give more of the one you mean:")
+            for i in indexes {
+                let t = match list.get_view(i) {
+                    .Some(x) => clean_text(x.title),
+                    .None => "",
+                }
+                std.sys.Stdio.eprintln("  ${shorts.get_cloned(i) ?? ""}  $t")
+            }
+            fail done(2)
+        },
+    }
+}
+
+/// `mend codex`.
+priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let projects = list_projects(mut io, at)?
+    let project = match pick_project(projects, wanted) {
+        .One { index } => projects.get_cloned(index) ?? fail done(1),
+        .Nothing => {
+            if wanted.is_empty() {
+                say("you have no projects yet. Add one with mend project add <repository url>, then try again.")
+                fail done(1)
+            }
+            say("no project is called ${clean_text(wanted)} or has an id starting with it. mend project ls lists them.")
+            fail done(2)
+        },
+        .Several { indexes } => {
+            if wanted.is_empty() {
+                say("you have ${projects.len()} projects, so say which one with --project:")
+            } else {
+                say("${clean_text(wanted)} names ${indexes.len()} projects. Give its id with --project:")
+            }
+            let ids: Vec<str> = []
+            for p in projects { ids.push(p.id.clone()) }
+            let shorts = short_ids(ids)
+            for i in indexes {
+                let name = match projects.get_view(i) {
+                    .Some(p) => clean_text(p.name),
+                    .None => "",
+                }
+                std.sys.Stdio.eprintln("  ${shorts.get_cloned(i) ?? ""}  $name")
+            }
+            fail done(2)
+        },
+    }
+    // From here the server changes things, so a first Ctrl-C waits to hear what it did.
+    io.hold = true
+    let draft = api.SessionDraft { project_id: project.id.clone(), title: title_from_prompt(prompt, api.MAX_NAME_BYTES) }
+    let session = call_json<api.Session>(mut io, at, .Post, api.Route.CreateSession.pattern(), std.json.encode(draft), 201)?
+    let short = short_ids([session.id.clone()]).get_cloned(0) ?? ""
+    say("started session $short in project ${clean_text(project.name)}.")
+    send_and_follow(mut io, at, session, short, prompt, json)?
+}
+
+/// `mend send`.
+priv fn send(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    io.hold = true
+    send_and_follow(mut io, at, session, short, prompt, json)?
+}
+
+/// Sends `prompt` to `session`, then follows the turn it made. `session.last_seq` was read
+/// before the prompt went, so every event of the new turn comes after it.
+priv fn send_and_follow(mut io: Io, at: Endpoint, session: api.Session, short: str, prompt: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let path = api.Route.SendPrompt.path_for(session.id)
+    let body = std.json.encode(api.PromptDraft { text: prompt.clone() })
+    let sent = try call_json<api.Turn>(mut io, at, .Post, path, body, 202)
+    let turn = match move sent {
+        .Ok(t) => t,
+        .Err(.Interrupted) => {
+            say("exited before the server answered, so the prompt may or may not have reached session $short. Run mend attach $short to see.")
+            fail done(1)
+        },
+        .Err(t) => fail t,
+    }
+    io.hold = false
+    let f = Follow { session_id: session.id.clone(), turn_id: turn.id.clone(), last_seq: session.last_seq }
+    if io.ctrl_c > 0 { return detached(short) }
+    follow(mut io, at, mut f, short, json)?
+}
+
+/// `mend attach`.
+priv fn attach(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    let detail = call_json<api.SessionDetail>(mut io, at, .Get, api.Route.GetSession.path_for(session.id), "", 200)?
+    let latest: Option<api.Turn> = .None
+    for t in detail.turns {
+        let newer = match latest {
+            .Some(l) => t.ordinal > l.ordinal,
+            .None => true,
+        }
+        if newer { latest = .Some(t.clone()) }
+    }
+    let .Some(turn) = latest else {
+        say("session $short has no turns yet. Send one with mend send $short \"<prompt>\".")
+        return 1
+    }
+    let f = Follow { session_id: session.id.clone(), turn_id: turn.id.clone(), last_seq: 0 }
+    follow(mut io, at, mut f, short, json)?
+}
+
+/// `mend stop`.
+priv fn stop(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    io.hold = true
+    let r = call_json<api.InterruptResult>(mut io, at, .Post, api.Route.Interrupt.path_for(session.id), "", 200)?
+    io.hold = false
+    if json {
+        out_text("${std.json.encode(StopLine { session_id: session.id.clone(), result: r.result.clone(), turn_id: r.turn_id.clone() })}\n")
+        return 0
+    }
+    if r.result == "stopping" {
+        say("asked the agent to stop. mend attach $short shows when it has.")
+    } else if r.result == "settled" {
+        say("dropped the turn of session $short that was waiting to be sent.")
+    } else {
+        say("session $short has no turn running, so there was nothing to stop.")
+    }
+    0
+}
+
+@derive(std.Json)
+priv struct StopLine {
+    session_id: str
+    result: str
+    @std.Json(omit_empty: true) turn_id: Option<str> = .None
+}
+
+/// `mend sessions`.
+priv fn sessions(mut io: Io, at: Endpoint, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    let list = list_sessions(mut io, at)?
+    if json {
+        for x in list { out_text("${std.json.encode(x)}\n") }
+        return 0
+    }
+    if list.is_empty() {
+        say("you have no sessions yet. Start one with mend codex \"<prompt>\".")
+        return 0
+    }
+    let projects = list_projects(mut io, at)?
+    let names: Map<str, str> = Map.new()
+    for p in projects { names.insert(p.id.clone(), p.name.clone()) }
+    let ids: Vec<str> = []
+    for x in list { ids.push(x.id.clone()) }
+    let shorts = short_ids(ids)
+    let rows: Vec<Vec<str>> = [["ID", "PROJECT", "STARTED (UTC)", "TITLE"]]
+    for i in 0u64..list.len() {
+        let .Some(x) = list.get_view(i) else { continue }
+        let project = names.get_cloned(x.project_id) ?? ""
+        rows.push([shorts.get_cloned(i) ?? "", project, when(x.created_at), x.title.clone()])
+    }
+    print_table(rows)
+    0
+}
+
+/// One event of a followed turn, for `--json`.
+@derive(std.Json)
+priv struct EventLine {
+    session_id: str
+    seq: u64
+    event: str
+    turn_id: str
+    @std.Json(omit_empty: true) text: Option<str> = .None
+    @std.Json(omit_empty: true) outcome: Option<str> = .None
+    @std.Json(omit_empty: true) reason: Option<str> = .None
+}
+
+/// The reply on standard output: cleaned of control sequences when it is a terminal, as it
+/// came otherwise.
+@derive(Copy)
+priv struct Printer {
+    tty: bool
+    clean: Clean
+    any: bool
+    last: u8
+}
+
+priv fn Printer.put(mut r: Printer, text: str) needs { std.sys.Stdio } {
+    if text.is_empty() { return }
+    let bytes = std.bytes.Bytes.new()
+    if r.tty {
+        r.clean.feed(std.bytes.of_str(text).view_of(), mut bytes)
+    } else {
+        bytes.push_str(text)
+    }
+    if bytes.is_empty() { return }
+    r.any = true
+    r.last = bytes.view_of()[bytes.len() - 1]
+    std.sys.Stdio.write_out(bytes.view_of()) ?? ()
+}
+
+/// On a terminal, ends a reply that stopped mid-line, so what follows starts on its own line.
+/// Piped output is left exactly as the agent wrote it.
+priv fn Printer.end_line(mut r: Printer) needs { std.sys.Stdio } {
+    if r.tty && r.any && r.last != '\n' {
+        out_text("\n")
+        r.last = '\n'
+    }
+}
+
+priv fn reconnect_ms() -> u64 needs { std.sys.Env } {
+    let raw = std.sys.Env.var(RECONNECT_ENV) ?? ""
+    let s = std.num.parse_u64(raw.trim()) ?? RECONNECT_DEFAULT_S
+    std.num.min(s, 86_400) * 1_000
+}
+
+/// Says how to come back after Ctrl-C, and returns the exit status.
+priv fn detached(short: str) -> u8 needs { std.sys.Stdio } {
+    say("detached. The agent keeps working on session $short.")
+    std.sys.Stdio.eprintln("  mend attach $short   follows it again")
+    std.sys.Stdio.eprintln("  mend stop $short     stops it")
+    1
+}
+
+/// How one connection of a follow ended.
+priv enum Leg {
+    Settled { outcome: str, reason: str }
+    Lost { why: str }
+}
+
+/// Follows turn `f.turn_id` to its end, reconnecting after the last event seen whenever the
+/// connection drops, until `MEND_RECONNECT_SECONDS` pass without the server.
+priv fn follow(mut io: Io, at: Endpoint, mut f: Follow, short: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let out = Printer { tty: std.sys.Stdio.is_tty(1) && !json, clean: Clean {}, any: false, last: 0 }
+    let retry = Retry { give_up_ms: reconnect_ms() }
+    loop {
+        let opened = try open_events(mut io, at, f.session_id, f.last_seq)
+        let leg = match move opened {
+            .Ok(events) => {
+                let read = try read_leg(mut io, mut events, mut f, mut out, mut retry, json)
+                events.close()
+                match move read {
+                    .Ok(l) => l,
+                    .Err(t) => {
+                        if t == Trouble.Interrupted {
+                            out.end_line()
+                            return detached(short)
+                        }
+                        fail t
+                    },
+                }
+            },
+            .Err(t) => {
+                if t == Trouble.Interrupted {
+                    out.end_line()
+                    return detached(short)
+                }
+                let lost: Option<str> = match t {
+                    .Unreachable { why } => .Some(why.clone()),
+                    .Status { status, .. } => if status == 502 || status == 503 || status == 504 { .Some("it answered status $status") } else { .None },
+                    _ => .None,
+                }
+                match lost {
+                    .Some(why) => Leg.Lost { why },
+                    .None => fail t,
+                }
+            },
+        }
+        match leg {
+            .Settled { outcome, reason } => {
+                out.clean.finish(mut std.bytes.Bytes.new())
+                out.end_line()
+                if outcome == "completed" { return 0 }
+                let why = if reason.is_empty() { "" } else { ": ${clean_text(reason)}" }
+                if outcome == "interrupted" { say("the turn was interrupted$why.") } else { say("the turn failed$why.") }
+                return 1
+            },
+            .Lost { why } => {
+                match retry.lost(now_ms()) {
+                    .Wait { ms, first } => {
+                        if first {
+                            out.end_line()
+                            say("lost the connection to ${at.server.url} ($why); reconnecting.")
+                        }
+                        let slept = try io.sleep(ms)
+                        if slept is .Err(_) {
+                            out.end_line()
+                            return detached(short)
+                        }
+                    },
+                    .GiveUp => {
+                        out.end_line()
+                        say("could not reach ${at.server.url} for ${retry.give_up_ms / 1_000} seconds, so mend stopped following. The agent may still be working: run mend attach $short to follow it again.")
+                        fail done(3)
+                    },
+                }
+            },
+        }
+    }
+}
+
+/// Reads one connection's events until the turn settles or the connection is lost.
+priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer, mut retry: Retry, json: bool) -> Leg needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    let batch: Vec<SseEvent> = []
+    loop {
+        batch.clear()
+        let got = events.read(mut io, mut batch)?
+        if got is .Some && retry.back() { say("reconnected; nothing was missed.") }
+        for e in batch {
+            let kind = e.kind.clone()
+            let seen = f.take(e)
+            if seen is .Old || seen is .Other { continue }
+            if json {
+                let (text, outcome, reason): (Option<str>, Option<str>, Option<str>) = match seen {
+                    .Text { text } => (.Some(text.clone()), .None, .None),
+                    .Settled { outcome, reason } => (.None, .Some(outcome.clone()), if reason.is_empty() { .None } else { .Some(reason.clone()) }),
+                    _ => (.None, .None, .None),
+                }
+                let line = EventLine { session_id: f.session_id.clone(), seq: f.last_seq, event: kind, turn_id: f.turn_id.clone(), text, outcome, reason }
+                out_text("${std.json.encode(line)}\n")
+            }
+            match seen {
+                .Text { text } => if !json { out.put(text) },
+                .Stopping => if !json {
+                    out.end_line()
+                    say("stopping the turn.")
+                },
+                .Settled { outcome, reason } => return .Settled { outcome: outcome.clone(), reason: reason.clone() },
+                _ => (),
+            }
+        }
+        if got is .Ended { why } { return .Lost { why: why.clone() } }
+    }
 }

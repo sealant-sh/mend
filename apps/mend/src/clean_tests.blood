@@ -1,0 +1,182 @@
+namespace mend
+
+test "plain text, newlines, tabs and Unicode pass through" {
+    assert clean_text("hello\n\tworld") == "hello\n\tworld"
+    assert clean_text("καλημέρα, 世界 🙂") == "καλημέρα, 世界 🙂"
+    assert clean_text("") == ""
+}
+
+test "escape sequences, controls and carriage returns are removed" {
+    // Colour, cursor movement, screen clearing.
+    assert clean_text("\u{1b}[31mred\u{1b}[0m") == "red"
+    assert clean_text("a\u{1b}[2J\u{1b}[Hb") == "ab"
+    assert clean_text("x\u{1b}[?1049hy") == "xy"
+    // A window title and the clipboard, ended by BEL or by ST.
+    assert clean_text("\u{1b}]0;owned\u{7}after") == "after"
+    assert clean_text("\u{1b}]52;c;ZXZpbA==\u{1b}\\after") == "after"
+    // A hyperlink keeps its visible text only.
+    assert clean_text("\u{1b}]8;;https://x.example\u{1b}\\link\u{1b}]8;;\u{1b}\\") == "link"
+    // Device control strings and two-byte escapes.
+    assert clean_text("\u{1b}P1$$qm\u{1b}\\ok") == "ok"
+    assert clean_text("\u{1b}(0q\u{1b}c") == "q"
+    // C1 controls as UTF-8.
+    assert clean_text("\u{9b}31mx\u{9d}0;t\u{7}y\u{85}z") == "xyz"
+    // A carriage return could draw a fake prompt over the line.
+    assert clean_text("ok\r$ sudo rm -rf /\r\n") == "ok$ sudo rm -rf /\n"
+    assert clean_text("bell\u{7} back\u{8}space del\u{7f}") == "bell backspace del"
+}
+
+test "bytes that are not UTF-8 become one replacement character each" {
+    let c = Clean {}
+    let out = std.bytes.Bytes.new()
+    c.feed([0x61u8, 0xFF, 0x62, 0xC3, 0x63, 0xE2, 0x82], mut out)
+    c.finish(mut out)
+    assert out.to_str()? == "a\u{FFFD}b\u{FFFD}c\u{FFFD}"
+    // Overlong forms and surrogates are not characters.
+    let o2 = std.bytes.Bytes.new()
+    let c2 = Clean {}
+    c2.feed([0xC0u8, 0xAF, 0xED, 0xA0, 0x80], mut o2)
+    c2.finish(mut o2)
+    assert !(o2.to_str()?.contains("/"))
+}
+
+test "a sequence split between two pieces is still removed" {
+    let c = Clean {}
+    let out = std.bytes.Bytes.new()
+    c.feed(std.bytes.of_str("one \u{1b}").view_of(), mut out)
+    c.feed(std.bytes.of_str("[3").view_of(), mut out)
+    c.feed(std.bytes.of_str("1mtwo \u{1b}]0;ti").view_of(), mut out)
+    c.feed(std.bytes.of_str("tle\u{1b}").view_of(), mut out)
+    c.feed(std.bytes.of_str("\\three").view_of(), mut out)
+    assert out.to_str()? == "one two three"
+    // A character split between pieces is kept whole.
+    let d = Clean {}
+    let o2 = std.bytes.Bytes.new()
+    d.feed([0xE4u8, 0xB8], mut o2)
+    d.feed([0x96u8], mut o2)
+    assert o2.to_str()? == "世"
+}
+
+test "an unended sequence gives up after MAX_SEQUENCE characters and drops what it held" {
+    let long: str = "\u{1b}]0;"
+    for _ in 0u64..MAX_SEQUENCE { long.push("x") }
+    long.push("visible")
+    let out = clean_text(long)
+    assert out.ends_with("visible") && !out.contains("\u{1b}") && out.len() < 20
+}
+
+// The property below runs over random bytes drawn mostly from the ones that start, continue and
+// end sequences, cut into random pieces.
+
+priv fn draw_byte(mut t: std.Tape) -> u8 {
+    let alphabet: Vec<u8> = [0x1B, '[', ']', 'P', '_', '\\', 0x07, ';', '0', '9', '?', 'm', 'H', 'a', ' ', '\n', '\t', '\r', 0x18, 0xC2, 0x9B, 0x9D, 0x9C, 0xE2, 0x82, 0xAC, 0xFF]
+    let i = t.pick(alphabet.len() + 4)
+    if i < alphabet.len() { alphabet[i] } else { t.draw<u8>() }
+}
+
+/// Cuts `bytes` at random places.
+priv fn draw_pieces(mut t: std.Tape, bytes: Vec<u8>) -> Vec<Vec<u8>> {
+    let pieces: Vec<Vec<u8>> = []
+    let piece: Vec<u8> = []
+    for b in bytes {
+        piece.push(b)
+        if t.pick(4) == 0 {
+            pieces.push(std.mem.take(mut piece))
+        }
+    }
+    pieces.push(piece)
+    pieces
+}
+
+/// The correct way to filter a stream: one `Clean` for all of it.
+priv fn filter_stream(pieces: Vec<Vec<u8>>) -> Vec<u8> {
+    let c = Clean {}
+    let out = std.bytes.Bytes.new()
+    for p in pieces { c.feed(p.view_of(), mut out) }
+    c.finish(mut out)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The planted bug: a fresh filter for each event, so it forgets a sequence begun in the last one.
+priv fn filter_each_piece(pieces: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for p in pieces {
+        let c = Clean {}
+        c.feed(p.view_of(), mut out)
+        c.finish(mut out)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Whether `out` is safe for a terminal: UTF-8 with no control character but newline and tab.
+priv fn terminal_safe(out: Vec<u8>) -> bool {
+    let .Ok(s) = try std.text.from_utf8_slice(out.view_of()) else { return false }
+    for ch in s.chars() {
+        if ch == '\n' || ch == '\t' { continue }
+        if ch < 0x20 || (ch >= 0x7F && ch <= 0x9F) { return false }
+    }
+    true
+}
+
+/// Draws a stream of random bytes, cuts it, and checks `filter` against the whole.
+priv fn split_property(mut t: std.Tape, filter: fn(Vec<Vec<u8>>) -> Vec<u8>) -> bool {
+    let n = t.uint_span(0, 48)
+    let bytes: Vec<u8> = []
+    for _ in 0u64..n { bytes.push(draw_byte(mut t)) }
+    let whole = filter_stream([bytes.clone()])
+    let pieces = draw_pieces(mut t, bytes)
+    let split = filter(pieces)
+    terminal_safe(split.clone()) && split == whole
+}
+
+test "random bytes in random pieces come out safe and the same as in one piece" {
+    verify.property(.{ seed: 1792, trials: 2_000 }) { mut t => split_property(mut t, filter_stream) }
+}
+
+test "the property catches a filter that starts afresh at each event" {
+    let proof = verify.check(.{ seed: 1792, trials: 2_000 }) { mut t => split_property(mut t, filter_each_piece) }
+    proof.assert_violated()
+}
+
+/// Text that holds no control character, and the same text with sequences mixed in.
+priv fn draw_text_and_noise(mut t: std.Tape) -> (str, str) {
+    let plain: str = ""
+    let noisy: str = ""
+    let parts = t.uint_span(0, 12)
+    for _ in 0u64..parts {
+        match t.pick(8) {
+            0 => {
+                let n = t.uint_span(0, 4)
+                let s: str = "\u{1b}["
+                for _ in 0u64..n { s.push(if t.bool() { "1" } else { ";" }) }
+                s.push(if t.bool() { "m" } else { "H" })
+                noisy.push(s)
+            },
+            1 => noisy.push(if t.bool() { "\u{1b}]0;title\u{7}" } else { "\u{1b}]52;c;aGk=\u{1b}\\" }),
+            2 => noisy.push(if t.bool() { "\u{9b}2J" } else { "\u{1b}(B" }),
+            3 => noisy.push(if t.bool() { "\r" } else { "\u{7}" }),
+            _ => {
+                let words: Vec<str> = ["hello", " ", "\n", "\t", "é", "世界", "🙂", "[0m", "]", "\\", "x;y"]
+                let w = words[t.pick(words.len())].clone()
+                plain.push(w)
+                noisy.push(w)
+            },
+        }
+    }
+    (plain, noisy)
+}
+
+priv fn preserve_property(mut t: std.Tape, filter: fn(Vec<Vec<u8>>) -> Vec<u8>) -> bool {
+    let (plain, noisy) = draw_text_and_noise(mut t)
+    let pieces = draw_pieces(mut t, std.bytes.of_str(noisy))
+    filter(pieces) == std.bytes.of_str(plain)
+}
+
+test "text keeps every character while the sequences around it go, however it is cut" {
+    verify.property(.{ seed: 29, trials: 2_000 }) { mut t => preserve_property(mut t, filter_stream) }
+}
+
+test "the text property also catches a filter that starts afresh at each event" {
+    let proof = verify.check(.{ seed: 29, trials: 2_000 }) { mut t => preserve_property(mut t, filter_each_piece) }
+    proof.assert_violated()
+}
