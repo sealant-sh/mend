@@ -96,7 +96,8 @@ test "another person's key gets 404 on every session route, the same as a missin
             check(mut failures, call_with(port, "GET", "/sessions/$sid/events", ada, "", "Last-Event-ID: 99999999999999999999999\r\n")?.status == 400, "a huge Last-Event-ID: 400")
             check(mut failures, call_with(port, "GET", "/sessions/$sid/events", ada, "", "Last-Event-ID: 999\r\n")?.status == 400, "a Last-Event-ID ahead of the session: 400")
             check(mut failures, call(port, "GET", "/nothing", ada, "")?.status == 404, "an unknown path: 404")
-            check(mut failures, call(port, "GET", "/health", "", "")?.body == r#"{"ok":true}"#, "health needs no key")
+            let health = call(port, "GET", "/health", "", "")?
+            check(mut failures, health.status == 200 && health.body == "{\"ok\":true,\"version\":\"$VERSION\"}", "health needs no key, and says the version and that no node is connected: ${health.body}")
         }
         let _ = stop_server(move srv)?
         check(mut failures, ran.is_ok(), "ran without I/O errors")

@@ -35,6 +35,8 @@ priv struct HubState {
     tokens: Vec<Vec<u8>>
     /// Node channels the reactor upgraded and the engine has not taken yet, as raw descriptors.
     nodes: Vec<i32>
+    /// The id of the node whose channel the engine holds and that said hello, or "".
+    node: str
 }
 
 /// The most upgraded node channels waiting for the engine. More are refused and closed.
@@ -92,10 +94,14 @@ pub shareable service Hub {
     fn offer_node(fd: i32) -> bool
     /// The oldest node channel waiting for the engine.
     fn take_node() -> Option<i32>
+    /// The engine says which node is connected, "" for none.
+    fn set_node(id: str)
+    /// The node that is connected, or "".
+    fn node() -> str
 }
 
 pub layer mend.server.Hub.Memory: Hub {
-    let st: std.sync.Shared<std.sync.Mutex<HubState>> = std.sync.Shared.new_mutex<HubState>(HubState { streams: Map.new(), next_flight: 1, tokens: [], nodes: [] })
+    let st: std.sync.Shared<std.sync.Mutex<HubState>> = std.sync.Shared.new_mutex<HubState>(HubState { streams: Map.new(), next_flight: 1, tokens: [], nodes: [], node: "" })
     let engine_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     let feeder_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 
@@ -225,6 +231,12 @@ pub layer mend.server.Hub.Memory: Hub {
     fn set_node_tokens(hashes: Vec<Vec<u8>>) {
         std.sync.Shared.with_mutex(st, { mut s => s.tokens = hashes.clone() })
     }
+
+    fn set_node(id: str) {
+        std.sync.Shared.with_mutex(st, { mut s => s.node = id.clone() })
+    }
+
+    fn node() -> str { std.sync.Shared.with_mutex(st, { mut s => s.node.clone() }) }
 
     fn node_token_ok(hash: Vec<u8>) -> bool {
         std.sync.Shared.with_mutex(st, { mut s =>

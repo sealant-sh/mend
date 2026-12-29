@@ -17,7 +17,8 @@ jobs:
   # Everything, in one job: the checks and plain tests, the CLI against stand-in servers, the
   # guest daemon, then what needs Postgres or Docker: the server on its database, the server with
   # a real node running a scripted Codex in Docker workspaces (a prompt end to end, two sessions at
-  # once, the crash rounds), the CLI against both, and mend-node alone. A skipped test fails it.
+  # once, the crash rounds), the CLI against both, mend-node alone, and `mend server` bringing all
+  # of it up on its own Postgres container. A skipped test fails it.
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -102,16 +103,25 @@ jobs:
             echo "a database or node test was skipped, which proves nothing" >&2
             exit 1
           fi
-      - name: Docker tests of mend-node alone
+      # mend-node alone, and `mend server` starting Postgres, the server and a node itself, killed
+      # at random moments of a start among other things.
+      - name: Docker tests of mend-node and mend server
         shell: bash
         env:
           MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
           MEND_NODE_TEST_IMAGE: mend-base:ci
+          MEND_CLI_BIN: ${{ github.workspace }}/out/mend
+          MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
+          MEND_START_KILL_ROUNDS: "12"
         run: |
           set -o pipefail
           blood --frozen test --tag docker --show-output 2>&1 | tee out/docker-tests.txt
           grep -q ' skipped=0 refused=0' out/docker-tests.txt || { echo "a Docker test was skipped or refused" >&2; exit 1; }
+          if grep -q 'SKIPPED' out/docker-tests.txt; then
+            echo "a Docker test was skipped, which proves nothing" >&2
+            exit 1
+          fi
 
   # mend-egress: its OpenSSL binding, the pure policy core, and the built proxy end to end
   # against the stand-in internet in apps/mend-egress/testdata. A skipped test fails it.

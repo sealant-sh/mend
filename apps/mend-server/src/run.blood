@@ -24,10 +24,15 @@ priv fn open_and_migrate(config: pg.Config, mut control: store.Control) -> sql.p
     let pool = sql.pg.Pool.open(pc) catch { e => fail store.ControlError.Db { why: "cannot open the database pool: ${std.text.show(e)}" } }
     let migrated = try {
         control.lock_migrations()?
-        let ran = provide { sql.pg.Pooled(pool) } { try store.migrate() }
+        let ran = provide { sql.pg.Pooled(pool) } { try store.migrate_unless_newer() }
         let applied = match ran {
             .Ok(n) => n,
-            .Err(e) => fail store.ControlError.Db { why: "migration failed: ${std.text.show(e)}" },
+            .Err(store.Migrating.Newer { have, know }) => {
+                // The lock goes with the connection anyway, which the caller closes.
+                control.unlock_migrations() ?? ()
+                fail store.ControlError.Db { why: "the database was made by a newer mend-server: it has migration $have and this one ($VERSION) knows up to $know. Run that version of Mend or a newer one; this one will not use it" }
+            },
+            .Err(store.Migrating.Failed { why }) => fail store.ControlError.Db { why: "migration failed: $why" },
         }
         control.unlock_migrations()?
         applied
@@ -44,23 +49,52 @@ priv fn open_and_migrate(config: pg.Config, mut control: store.Control) -> sql.p
     }
 }
 
+/// Opens the pool on `url` and migrates the database, for a command that runs once.
+priv fn open_once(url: str) -> sql.pg.Pool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { store.ControlError } {
+    let config = store.pg_config(url)?
+    let control = store.Control.open(config)?
+    let opened = try open_and_migrate(config, mut control)
+    control.close()
+    opened?
+}
+
+/// The key or token in `path`, when it has the shape `ok` checks.
+priv fn read_secret(path: str, ok: str -> bool) -> Option<str> needs { std.sys.Fs } {
+    let .Some(s) = read_first_line(path) else { return .None }
+    if ok(s) { .Some(s) } else { .None }
+}
+
 /// `create-person`: makes a person and prints their first access key, the only time it is shown.
-pub fn create_person_command(url: str, name: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+/// With `key_file`, the key is that file's and nothing is printed; a key already recorded is
+/// left as it is, so the command can be run again after it was stopped at any point.
+pub fn create_person_command(url: str, name: str, key_file: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs } {
     if url.is_empty() {
         say("no database URL: pass --database-url or set $DATABASE_ENV")
         return 2
     }
+    let given: Option<str> = if key_file.is_empty() { .None } else {
+        let .Some(k) = read_secret(key_file, { k => api.is_access_key(k) }) else {
+            say("$key_file holds no access key: a key is ${api.KEY_PREFIX} and 64 hexadecimal digits")
+            return 2
+        }
+        .Some(k)
+    }
     let made = try {
-        let config = store.pg_config(url)?
-        let control = store.Control.open(config)?
-        let opened = try open_and_migrate(config, mut control)
-        control.close()
-        let pool = opened?
-        let key = new_access_key() catch { _ => {
-            pool.close()
-            fail store.ControlError.Db { why: "no randomness for the key" }
-        } }
-        let person = provide { sql.pg.Pooled(pool) } { try store.create_person(name.trim(), key_hash(key), "first key") }
+        let pool = open_once(url)?
+        let key = match given {
+            .Some(k) => k.clone(),
+            .None => new_access_key() catch { _ => {
+                pool.close()
+                fail store.ControlError.Db { why: "no randomness for the key" }
+            } },
+        }
+        let person = provide { sql.pg.Pooled(pool) } {
+            try {
+                let have: Option<str> = if given is .Some(_) { store.person_for_key(key_hash(key))? } else { .None }
+                let row: Option<store.PersonRow> = if have is .Some(_) { .None } else { .Some(store.create_person(name.trim(), key_hash(key), "first key")?) }
+                row
+            }
+        }
         pool.close()
         match move person {
             .Ok(p) => (p, key),
@@ -68,9 +102,17 @@ pub fn create_person_command(url: str, name: str) -> u8 needs { std.sys.Net, std
         }
     }
     match made {
-        .Ok((person, key)) => {
-            say("made ${person.name} (${person.id}); their access key follows and is not shown again")
-            std.sys.Stdio.write_out("$key\n") ?? ()
+        .Ok((.None, _)) => {
+            say("the key in $key_file is already recorded")
+            0
+        },
+        .Ok((.Some(person), key)) => {
+            if given is .Some(_) {
+                say("made ${person.name} (${person.id}) with the key in $key_file")
+            } else {
+                say("made ${person.name} (${person.id}); their access key follows and is not shown again")
+                std.sys.Stdio.write_out("$key\n") ?? ()
+            }
             0
         },
         .Err(e) => {
@@ -81,23 +123,40 @@ pub fn create_person_command(url: str, name: str) -> u8 needs { std.sys.Net, std
 }
 
 /// `create-node`: records a node and prints its token, the only time it is shown. The node reads
-/// it from a file with `mend-node serve --token-file`.
-pub fn create_node_command(url: str, name: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+/// it from a file with `mend-node serve --token-file`. With `token_file`, the token is that
+/// file's and nothing is printed; a token already recorded is left as it is.
+pub fn create_node_command(url: str, name: str, token_file: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs } {
     if url.is_empty() {
         say("no database URL: pass --database-url or set $DATABASE_ENV")
         return 2
     }
+    let given: Option<str> = if token_file.is_empty() { .None } else {
+        let .Some(t) = read_secret(token_file, { t => nodeproto.is_token(t) }) else {
+            say("$token_file holds no node token: a token is ${nodeproto.TOKEN_PREFIX} and 64 hexadecimal digits")
+            return 2
+        }
+        .Some(t)
+    }
     let made = try {
-        let config = store.pg_config(url)?
-        let control = store.Control.open(config)?
-        let opened = try open_and_migrate(config, mut control)
-        control.close()
-        let pool = opened?
-        let token = new_node_token() catch { _ => {
-            pool.close()
-            fail store.ControlError.Db { why: "no randomness for the token" }
-        } }
-        let node = provide { sql.pg.Pooled(pool) } { try store.create_node(name.trim(), key_hash(token)) }
+        let pool = open_once(url)?
+        let token = match given {
+            .Some(t) => t.clone(),
+            .None => new_node_token() catch { _ => {
+                pool.close()
+                fail store.ControlError.Db { why: "no randomness for the token" }
+            } },
+        }
+        let node = provide { sql.pg.Pooled(pool) } {
+            try {
+                let have = false
+                if given is .Some(_) {
+                    let hash = key_hash(token)
+                    for h in store.node_token_hashes()? { if std.crypto.ct_eq(h.view_of(), hash.view_of()) { have = true } }
+                }
+                let row: Option<store.NodeRow> = if have { .None } else { .Some(store.create_node(name.trim(), key_hash(token))?) }
+                row
+            }
+        }
         pool.close()
         match move node {
             .Ok(n) => (n, token),
@@ -105,9 +164,17 @@ pub fn create_node_command(url: str, name: str) -> u8 needs { std.sys.Net, std.s
         }
     }
     match made {
-        .Ok((node, token)) => {
-            say("made node ${node.name} (${node.id}); its token follows and is not shown again")
-            std.sys.Stdio.write_out("$token\n") ?? ()
+        .Ok((.None, _)) => {
+            say("the token in $token_file is already recorded")
+            0
+        },
+        .Ok((.Some(node), token)) => {
+            if given is .Some(_) {
+                say("made node ${node.name} (${node.id}) with the token in $token_file")
+            } else {
+                say("made node ${node.name} (${node.id}); its token follows and is not shown again")
+                std.sys.Stdio.write_out("$token\n") ?? ()
+            }
             0
         },
         .Err(e) => {

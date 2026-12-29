@@ -1,0 +1,152 @@
+namespace mend
+
+// Docker for `mend server`: Postgres in a container of the install's own, with its data in a
+// named volume. Both carry the label `sh.mend.install=<id>`, and nothing without that label is
+// ever started, stopped or removed.
+
+/// The docker program: `MEND_DOCKER`, else `docker` on PATH.
+pub fn docker_program() -> str needs { std.sys.Env } {
+    let own = std.sys.Env.var("MEND_DOCKER") ?? ""
+    if own.is_empty() { "docker" } else { own }
+}
+
+/// Runs docker with `args`. Fails only when docker cannot be run at all.
+pub fn docker(args: Vec<str>) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { Stuck } {
+    let c = std.sys.command(docker_program())
+    c.args = args.clone()
+    std.sys.Process.run_status(c) catch { _ => fail stuck("cannot run docker. Install Docker, or put it on PATH, then run mend server start again.") }
+}
+
+pub fn succeeded(o: std.sys.Output) -> bool { o.status == (std.sys.Exit.Code { code: 0 }) }
+
+/// The first line docker said on stderr, for a message.
+pub fn first_words(o: std.sys.Output) -> str {
+    for l in o.stderr.lines() {
+        let t = l.trim()
+        if !t.is_empty() { return clean_text(t) }
+    }
+    for l in o.stdout.lines() {
+        let t = l.trim()
+        if !t.is_empty() { return clean_text(t) }
+    }
+    "it said nothing"
+}
+
+/// The Docker daemon's version, once it answers.
+pub fn docker_version() -> str needs { std.sys.Env, std.sys.Process } fails { Stuck } {
+    let o = docker(["version", "--format", "{{.Server.Version}}"])?
+    if !succeeded(o) || o.stdout.trim().is_empty() {
+        fail stuck("Docker does not answer: ${first_words(o)}. Start Docker, or make sure you may use it (the docker group), then run mend server start again.")
+    }
+    o.stdout.trim()
+}
+
+pub fn image_present(image: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let o = try docker(["image", "inspect", "--format", "{{.Id}}", image.clone()])
+    o is .Ok(out) && succeeded(out)
+}
+
+/// What docker knows of a container or volume by its exact name.
+@derive(Eq, Show)
+pub struct Found {
+    pub exists: bool
+    /// The value of `sh.mend.install`, "" when it has none.
+    pub install: str = ""
+    /// For a container: `running`, `exited`, `created` and so on.
+    pub status: str = ""
+    /// For a container: the host port Postgres is published on, 0 when none.
+    pub port: u64 = 0
+}
+
+priv fn label_of(text: str) -> str { if text.trim() == "<no value>" { "" } else { text.trim() } }
+
+pub fn find_container(name: str) -> Found needs { std.sys.Env, std.sys.Process } fails { Stuck } {
+    let format = "{{index .Config.Labels \"$INSTALL_LABEL\"}}|{{.State.Status}}|{{range $$p, $$b := .HostConfig.PortBindings}}{{range $$b}}{{.HostPort}}{{end}}{{end}}"
+    let o = docker(["container", "inspect", "--format", format, name.clone()])?
+    if !succeeded(o) { return Found { exists: false } }
+    let parts = o.stdout.trim().split("|")
+    Found {
+        exists: true,
+        install: label_of(parts.get_cloned(0) ?? ""),
+        status: (parts.get_cloned(1) ?? "").trim(),
+        port: std.num.parse_u64((parts.get_cloned(2) ?? "").trim()) ?? 0,
+    }
+}
+
+pub fn find_volume(name: str) -> Found needs { std.sys.Env, std.sys.Process } fails { Stuck } {
+    let o = docker(["volume", "inspect", "--format", "{{index .Labels \"$INSTALL_LABEL\"}}", name.clone()])?
+    if !succeeded(o) { return Found { exists: false } }
+    Found { exists: true, install: label_of(o.stdout) }
+}
+
+/// Refuses a container or volume of that name that this install did not make.
+pub fn check_ours(f: Found, what: str, name: str, id: str) fails { Stuck } {
+    if f.exists && f.install != id {
+        let whose = if f.install.is_empty() { "that Mend did not make" } else { "of another Mend install (${f.install})" }
+        fail stuck("there is already a Docker $what called $name $whose, and Mend will not touch it. Rename or remove it, or set $STATE_DIR_ENV to use another install.")
+    }
+}
+
+/// Whether docker's words say a port was taken.
+pub fn port_taken(o: std.sys.Output) -> bool {
+    let s = "${o.stderr}${o.stdout}"
+    s.contains("port is already allocated") || s.contains("address already in use") || s.contains("Address already in use")
+}
+
+/// Creates the install's Postgres container, publishing it on `port` on loopback only. The
+/// password reaches Postgres as a mounted file, so it is in no argument, variable or label.
+/// Postgres runs as this user, so it can read that file of mode 0600. Its log is kept by
+/// Docker under 20 MiB.
+pub fn run_postgres(root: str, id: str, port: u64) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { Stuck } {
+    let who = docker_user()?
+    docker([
+        "run", "--detach", "--name", container_name(id),
+        "--label", "$INSTALL_LABEL=$id", "--label", "sh.mend.part=postgres",
+        "--user", who,
+        "--log-driver", "local", "--log-opt", "max-size=10m", "--log-opt", "max-file=2",
+        "--stop-timeout", "30",
+        "--volume", "${volume_name(id)}:/var/lib/postgresql",
+        "--volume", "${secret_path(root, "postgres-password")}:/run/mend/postgres-password:ro",
+        "--env", "POSTGRES_PASSWORD_FILE=/run/mend/postgres-password",
+        "--env", "POSTGRES_USER=mend",
+        "--env", "POSTGRES_DB=mend",
+        "--publish", "127.0.0.1:$port:5432",
+        POSTGRES_IMAGE,
+    ])?
+}
+
+/// This user's uid and gid, as `docker run --user` takes them.
+pub fn docker_user() -> str needs { std.sys.Process } fails { Stuck } {
+    let c = std.sys.command("id")
+    c.args = ["-u"]
+    let u = std.sys.Process.run_status(c) catch { _ => fail stuck("cannot run id to learn your user id.") }
+    let g = std.sys.command("id")
+    g.args = ["-g"]
+    let gid = std.sys.Process.run_status(g) catch { _ => fail stuck("cannot run id to learn your group id.") }
+    "${u.stdout.trim()}:${gid.stdout.trim()}"
+}
+
+/// Whether Postgres in `container` answers over TCP. The image's first start runs a server
+/// that listens on its socket only, so this answers only once the real one runs.
+pub fn postgres_ready(container: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let o = try docker(["exec", container.clone(), "pg_isready", "--quiet", "--host", "127.0.0.1", "--port", "5432", "--username", "mend", "--dbname", "mend"])
+    o is .Ok(out) && succeeded(out)
+}
+
+/// Postgres's version, as it reports it.
+pub fn postgres_version(container: str) -> str needs { std.sys.Env, std.sys.Process } {
+    let o = try docker(["exec", container.clone(), "psql", "--no-psqlrc", "--tuples-only", "--no-align", "--username", "mend", "--dbname", "mend", "--command", "SHOW server_version"])
+    match o {
+        .Ok(out) => if succeeded(out) { out.stdout.trim() } else { "" },
+        .Err(_) => "",
+    }
+}
+
+/// The last `n` lines Postgres logged, for a message.
+pub fn postgres_tail(container: str, n: u64) -> str needs { std.sys.Env, std.sys.Process } {
+    let o = try docker(["logs", "--tail", "$n", container.clone()])
+    match o {
+        .Ok(out) => clean_text("${out.stdout}${out.stderr}").trim(),
+        .Err(_) => "",
+    }
+}

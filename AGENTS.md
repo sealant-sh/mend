@@ -14,7 +14,8 @@ rules describe `main` and do not apply here.
 
 ## Layout
 
-- `apps/mend`: the CLI. It uses the public API only.
+- `apps/mend`: the CLI. Its commands use the public API only, except `mend server`, which runs
+  Postgres, the server and a node on this machine.
 - `apps/mend-server`: the API, the engine and the event streams, on Postgres.
 - `apps/mend-node`: runs sessions on a machine and keeps their durable logs.
 - `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output.

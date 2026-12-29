@@ -7,15 +7,17 @@ pub const DATABASE_ENV: str = "MEND_DATABASE_URL"
 
 pub const USAGE: str = """
     usage:
-      mend-server [--listen ADDR:PORT] [--database-url URL]
-      mend-server create-person --name NAME [--database-url URL]
-      mend-server create-node --name NAME [--database-url URL]
+      mend-server [--listen ADDR:PORT] [--database-url URL | --database-url-file FILE]
+      mend-server create-person --name NAME [--key-file FILE] [--database-url URL | --database-url-file FILE]
+      mend-server create-node --name NAME [--token-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server --version
 
-    The database URL comes from --database-url or MEND_DATABASE_URL. The server listens on
-    127.0.0.1:8470 unless told otherwise; put TLS in front of it with a reverse proxy.
-    create-person prints the person's first access key, and create-node the token a node opens
-    its channel with: each is shown once.
+    The database URL comes from --database-url, the first line of --database-url-file, or
+    MEND_DATABASE_URL. The server listens on 127.0.0.1:8470 unless told otherwise; put TLS in
+    front of it with a reverse proxy. create-person prints the person's first access key, and
+    create-node the token a node opens its channel with: each is shown once. With --key-file or
+    --token-file they take the key or token from that file instead, print nothing, and do nothing
+    when it is already recorded.
 
     """
 
@@ -37,6 +39,9 @@ pub struct Options {
     pub listen_addr: u32 = http.LOOPBACK
     pub listen_port: u16 = 8470
     pub database_url: str = ""
+    pub database_url_file: str = ""
+    /// For `create-person` and `create-node`: the file the key or token is read from.
+    pub secret_file: str = ""
 }
 
 /// `a.b.c.d:port` as an IPv4 address in host byte order and a port. Only an IPv4 literal is
@@ -105,8 +110,14 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             let (addr, port) = parse_listen(value)?
             o.listen_addr = addr
             o.listen_port = port
-        } else if flag == "--database-url" {
+        } else if flag == "--database-url" && o.database_url_file.is_empty() {
             o.database_url = value.to_owned()
+        } else if flag == "--database-url-file" && o.database_url.is_empty() {
+            o.database_url_file = value.to_owned()
+        } else if flag == "--key-file" && o.command is .CreatePerson { .. } {
+            o.secret_file = value.to_owned()
+        } else if flag == "--token-file" && o.command is .CreateNode { .. } {
+            o.secret_file = value.to_owned()
         } else if flag == "--name" && o.command is .CreatePerson { .. } {
             o.command = .CreatePerson { name: value.to_owned() }
         } else if flag == "--name" && o.command is .CreateNode { .. } {
@@ -124,6 +135,14 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
     o
 }
 
+/// The first line of the file at `path`, trimmed, or `None` when it cannot be read or is empty.
+pub fn read_first_line(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(t) = text else { return .None }
+    let line = (t.lines().get_cloned(0) ?? "").trim()
+    if line.is_empty() { .None } else { .Some(line) }
+}
+
 pub fn addr_text(addr: u32) -> str {
     "${(addr >> 24) & 255}.${(addr >> 16) & 255}.${(addr >> 8) & 255}.${addr & 255}"
 }
@@ -137,14 +156,21 @@ pub fn main() -> u8 {
                 return 2
             },
         }
+        if !o.database_url_file.is_empty() {
+            let .Some(url) = read_first_line(o.database_url_file) else {
+                std.sys.Stdio.eprintln("mend-server: cannot read the database URL from ${o.database_url_file}")
+                return 1
+            }
+            o.database_url = url
+        }
         if o.database_url.is_empty() { o.database_url = std.sys.Env.var(DATABASE_ENV) ?? "" }
         match o.command {
             .Version => {
                 std.sys.Stdio.write_out("mend-server $VERSION\n") ?? ()
                 0
             },
-            .CreatePerson { name } => create_person_command(o.database_url, name),
-            .CreateNode { name } => create_node_command(o.database_url, name),
+            .CreatePerson { name } => create_person_command(o.database_url, name, o.secret_file),
+            .CreateNode { name } => create_node_command(o.database_url, name, o.secret_file),
             .Serve => serve(o),
         }
     }

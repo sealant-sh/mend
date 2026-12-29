@@ -23,7 +23,8 @@ images, and e2fsprogs 1.47.1 or newer. It has no network yet.
 server: an HTTP upgrade on `/node/channel` carrying `wire` frames of `nodeproto` messages,
 reconnected with backoff. It speaks plain HTTP to this machine only, because Blood's TLS is
 unaudited; reach a remote server through a tunnel. `--token-file` holds the token
-`mend-server create-node` printed once. `run` streams a command's output and exits with its
+`mend-server create-node` printed once. `mend server start` runs a node like this for the
+server on its own machine. `run` streams a command's output and exits with its
 status, and is how the Docker tests drive a workspace by hand.
 
 ## Sessions

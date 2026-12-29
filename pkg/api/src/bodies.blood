@@ -1,7 +1,13 @@
 namespace api
 
-@derive(std.Json, Copy, Eq, Show)
-pub struct Health { pub ok: bool }
+/// `GET /health`, which needs no key. `version` is the server's, and `node` the id of the node
+/// whose channel is open, or empty when none is.
+@derive(std.Json, Eq, Show)
+pub struct Health {
+    pub ok: bool
+    @std.Json(omit_empty) pub version: str = ""
+    @std.Json(omit_empty) pub node: str = ""
+}
 
 /// Every failure answers with this body.
 @derive(std.Json, Eq, Show)

@@ -23,6 +23,43 @@ test "the command line is read strictly" {
     assert (try parse_args(["create-node"])).is_err()
     assert (try parse_args(["--echo-piece-ms", "5"])).is_err()
     assert parse_args([])?.listen_addr == http.LOOPBACK
+    // Secrets come from files, so they are in no argument.
+    let f = parse_args(["--database-url-file", "/s/url"])?
+    assert f.database_url_file == "/s/url" && f.database_url.is_empty()
+    assert (try parse_args(["--database-url", "postgres://x", "--database-url-file", "/s/url"])).is_err()
+    let p = parse_args(["create-person", "--name", "Ada", "--key-file", "/s/key", "--database-url-file", "/s/url"])?
+    assert p.command == Command.CreatePerson { name: "Ada" } && p.secret_file == "/s/key"
+    assert parse_args(["create-node", "--name", "laptop", "--token-file", "/s/token"])?.secret_file == "/s/token"
+    assert (try parse_args(["create-person", "--name", "Ada", "--token-file", "/s/t"])).is_err()
+    assert (try parse_args(["create-node", "--name", "laptop", "--key-file", "/s/k"])).is_err()
+    assert (try parse_args(["--key-file", "/s/k"])).is_err()
+}
+
+test "the first line of a file, trimmed, is what a file flag gives" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mend-server-file")?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = std.path.join(dir.path(), "url")
+        std.sys.Fs.write(path, std.bytes.of_str("  postgres://a@127.0.0.1/b \nsecond\n"))?
+        assert read_first_line(path) == .Some("postgres://a@127.0.0.1/b")
+        std.sys.Fs.write(path, std.bytes.of_str("\n"))?
+        assert read_first_line(path) is .None
+        assert read_first_line(std.path.join(dir.path(), "missing")) is .None
+    }
+}
+
+test "health says the server's version and the node that is connected" {
+    let h = std.json.decode<api.Health>(r#"{"ok":true}"#)?
+    assert h.ok && h.version.is_empty() && h.node.is_empty()
+    let full = std.json.encode(api.Health { ok: true, version: VERSION, node: "n1" })
+    assert full.contains("\"version\":\"$VERSION\"") && full.contains("\"node\":\"n1\"")
+    provide { Hub.Memory } {
+        assert Hub.node() == ""
+        Hub.set_node("n1")
+        assert Hub.node() == "n1"
+        Hub.set_node("")
+        assert Hub.node() == ""
+    }
 }
 
 test "an access key is 32 random bytes in hex and only its SHA-256 is kept" {

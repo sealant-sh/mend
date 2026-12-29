@@ -94,6 +94,8 @@ new code.
 - `mend-guest` runs processes and terminals, captures work, and holds the journal of everything it
   streams. It keeps the agent alive while the server restarts.
 - `mend` is the CLI. It talks to the public API only, which keeps that API good enough for Panto.
+  `mend server` is the exception: it runs Postgres, the server and a node on the person's own
+  machine, through a keeper process that outlives the terminal.
 
 ## Packages
 
@@ -226,7 +228,8 @@ change comes out as a diff. What it does not do yet:
   that.
 - Workspaces are never removed, and a diff is all that comes back. Phase 3 does both.
 - One node, one repository per project, Codex only. Phase 4.
-- The server, the node and Postgres are started by hand. `mend server` comes with Phase 2.
+- The server, the node and Postgres were started by hand. `mend server start` now starts them,
+  with Postgres in Docker, but they do not come back on their own after a reboot.
 
 **Phase 2. The same session in a microVM.** In three parts that can be built side by side:
 

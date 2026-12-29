@@ -1,0 +1,132 @@
+namespace mend
+
+// The pure parts of `mend server`, and its files, without Docker.
+
+test "mend server's commands read their flags" {
+    assert parse_args(["server", "start"])? == Cmd.ServerStart { runtime: "", image: "", codex_login: "", port: 0 }
+    assert parse_args(["server", "start", "--runtime", "vm", "--image=x:1", "--codex-login", "/a/auth.json", "--port", "9000"])?
+        == Cmd.ServerStart { runtime: "vm", image: "x:1", codex_login: "/a/auth.json", port: 9000 }
+    assert parse_args(["server", "stop"])? == Cmd.ServerStop
+    assert parse_args(["server", "status"])? == Cmd.ServerStatus
+    assert parse_args(["server", "logs"])? == Cmd.ServerLogs { part: "server", follow: false }
+    assert parse_args(["server", "logs", "node", "-f"])? == Cmd.ServerLogs { part: "node", follow: true }
+    assert parse_args(["server", "logs", "--follow", "postgres"])? == Cmd.ServerLogs { part: "postgres", follow: true }
+    assert parse_args(["server", "keep", "/s"])? == Cmd.ServerKeep { state: "/s" }
+    assert parse_args(["server"])? == Cmd.Help { topic: "server" }
+    assert parse_args(["server", "start", "--help"])? == Cmd.Help { topic: "server start" }
+    assert parse_args(["diff", "1a2b"])? == Cmd.Diff { session: "1a2b" }
+    let text = help_for("server") ?? ""
+    assert text.contains("mend server start") && text.contains("Exit status")
+    assert help_for("server logs") == help_for("server")
+}
+
+test "mend server refuses what it cannot use, saying why" {
+    assert refused(["server", "start", "--runtime", "kvm"]) == "--runtime is docker or vm, not kvm."
+    assert refused(["server", "start", "--port", "0"]) == "--port is a port number from 1 to 65535, not 0."
+    assert refused(["server", "start", "--port", "70000"]) == "--port is a port number from 1 to 65535, not 70000."
+    assert refused(["server", "start", "extra"]) == "server start takes no arguments, but got extra."
+    assert refused(["server", "start", "--name", "x"]) == "server start does not take --name."
+    assert refused(["server", "logs", "web"]) == "server logs shows server, node or postgres, not web."
+    assert refused(["server", "logs", "server", "node"]) == "server logs takes one part, not 2."
+    assert refused(["server", "restart"]) == "server has no command called restart."
+    assert refused(["server", "stop", "-f"]) == "server stop does not take -f."
+    assert refused(["diff"]) == "diff needs a session."
+}
+
+test "a process is known by its start time, read from after its name" {
+    // The name may hold parentheses and spaces.
+    let line = "4242 (mend (x) y) S 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 3 0 987654 12345 67 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 3 0 0 0 0 0"
+    assert parse_stat(line) == .Some((987_654, false))
+    assert parse_stat("4242 (zombie) Z 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 3 0 55 0 0") == .Some((55, true))
+    assert parse_stat("4242 (short) S 1 2") is .None
+    assert parse_stat("no parenthesis") is .None
+    assert parse_stat("") is .None
+    provide { std.sys.Host } {
+        let me = self_proc()
+        assert me.started > 0 && alive(me)
+        // The same pid with another start time is another process.
+        assert !alive(Proc { pid: me.pid, started: me.started + 1 })
+        assert !alive(Proc { pid: 0, started: 0 })
+        assert cmdline(me.pid).len() > 0
+    }
+}
+
+test "a part is recognised only by this install's own secret files" {
+    let root = "/home/a/.local/state/mend-blood"
+    let url = secret_path(root, "database-url")
+    let token = secret_path(root, "node-token")
+    assert part_of(["/usr/bin/mend-server", "--listen", "127.0.0.1:8470", "--database-url-file", url.clone()], root) == "server"
+    assert part_of(["/x/mend-node", "serve", "--server", "http://127.0.0.1:8470", "--token-file", token.clone()], root) == "node"
+    // Another install, another program, or the path in another place is not this install's.
+    assert part_of(["/usr/bin/mend-server", "--database-url-file", secret_path("/other", "database-url")], root) == ""
+    assert part_of(["/usr/bin/sleep", "--database-url-file", url.clone()], root) == ""
+    assert part_of(["/usr/bin/mend-server", url.clone()], root) == ""
+    assert part_of(["/x/mend-node", "--token-file", url.clone()], root) == ""
+    assert part_of([], root) == ""
+}
+
+test "a part that keeps ending waits longer each time, up to half a minute" {
+    assert restart_delay_ms(1) == 1_000
+    assert restart_delay_ms(2) == 2_000
+    assert restart_delay_ms(3) == 4_000
+    assert restart_delay_ms(5) == 16_000
+    assert restart_delay_ms(6) == RESTART_MAX_MS
+    assert restart_delay_ms(100) == RESTART_MAX_MS
+    assert exit_text(std.sys.Exit.Code { code: 101 }) == "exit 101"
+    assert exit_text(std.sys.Exit.Signal { number: 9 }) == "signal 9"
+}
+
+test "a log stays under twice its limit, keeps everything written last, and is for its owner alone" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mend-log")?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = std.path.join(dir.path(), "server.log")
+        let log = LogFile.open(path, 4_096)?
+        let line = "mend-server: a line of the kind a server writes, of about eighty bytes or so..\n"
+        for i in 0u64..2_000 { log.put(std.bytes.of_str("$i $line").view_of()) }
+        log.note("the last line")
+        log.close()
+        let now = std.sys.Fs.stat(path)?
+        let older = std.sys.Fs.stat("$path.1")?
+        assert now.len <= 4_096 && older.len <= 4_096
+        assert (now.mode & 0o777) == 0o600 && (older.mode & 0o777) == 0o600
+        let text = std.sys.Fs.read_text(path)?
+        assert text.ends_with("mend server: the last line\n")
+        // Nothing between the older file and this one was dropped.
+        let both = "${std.sys.Fs.read_text("$path.1")?}$text"
+        assert both.contains("1999 $line")
+        let first_kept = std.num.parse_u64(both.split(" ").get_cloned(0) ?? "") ?? 0
+        assert first_kept > 1_900 && both.contains("$first_kept $line${first_kept + 1} $line")
+        // A write larger than the limit goes whole into a file of its own.
+        let big = LogFile.open(path, 1_024)?
+        let chunk: str = ""
+        for _ in 0u64..3_000 { chunk.push("x") }
+        big.put(std.bytes.of_str(chunk).view_of())
+        big.close()
+        assert std.sys.Fs.read_text(path)? == chunk
+    }
+}
+
+test "private files are written whole with mode 0600, and a secret once made is kept" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mend-private")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = std.path.join(dir.path(), "state")
+        private_dirs(root)?
+        let st = std.sys.Fs.stat(root)?
+        assert (st.mode & 0o777) == 0o700
+        let p = secret_path(root, "postgres-password")
+        // A half-written file left by a killed command is never taken as the secret.
+        std.sys.Fs.write("$p.new", std.bytes.of_str("half"))?
+        let made = ensure_secret(p, "first")?
+        let again = ensure_secret(p, "second")?
+        assert made == "first" && again == "first"
+        assert !(std.sys.Fs.exists("$p.new") ?? true)
+        assert (std.sys.Fs.stat(p)?.mode & 0o777) == 0o600
+        // A secret others can read is refused, as is a directory others can open.
+        let _ = sh_out("chmod 644 ${quote_sh(p)}")?
+        assert (try read_private(p)).is_err()
+        let _ = sh_out("chmod 755 ${quote_sh(root)}")?
+        assert (try private_dir(root)).is_err()
+    }
+}

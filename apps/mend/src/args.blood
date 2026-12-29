@@ -15,6 +15,15 @@ pub enum Cmd {
     Attach { session: str, json: bool }
     Stop { session: str, json: bool }
     Sessions { json: bool }
+    Diff { session: str }
+    /// `mend server start`. Empty fields were not given, so what the install remembers is used.
+    ServerStart { runtime: str, image: str, codex_login: str, port: u16 }
+    ServerStop
+    ServerStatus
+    /// `part` is `server`, `node` or `postgres`.
+    ServerLogs { part: str, follow: bool }
+    /// The keeper of the install in `state`, which `mend server start` runs in the background.
+    ServerKeep { state: str }
 }
 
 /// A command line `mend` does not understand: what is wrong, and the help topic that explains it.
@@ -33,6 +42,10 @@ priv struct Words {
     /// `--name` and `--project`, when given.
     name: Option<str>
     project: Option<str>
+    /// `-f` or `--follow`.
+    follow: bool = false
+    /// Every other flag with a value.
+    values: Map<str, str> = Map.new()
 }
 
 priv fn usage(message: str, topic: str) -> Usage { Usage { message: message.clone(), topic: topic.clone() } }
@@ -75,6 +88,11 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
             w.json = true
             continue
         }
+        if flag == "-f" || flag == "--follow" {
+            if inline is .Some(_) { fail usage("$flag takes no value.", topic) }
+            w.follow = true
+            continue
+        }
         let value = match inline {
             .Some(v) => v,
             .None => {
@@ -90,9 +108,59 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
         } else if flag == "--project" {
             if w.project is .Some(_) { fail usage("--project is given twice.", topic) }
             w.project = .Some(value)
+        } else {
+            if w.values.contains(flag) { fail usage("$flag is given twice.", topic) }
+            w.values.insert(flag, value)
         }
     }
     w
+}
+
+/// `mend server ...`, from `args[1]` on.
+priv fn parse_server_cmd(args: Vec<str>) -> Cmd fails { Usage } {
+    let sub = args.get_cloned(1) ?? ""
+    if sub == "" || sub == "--help" || sub == "-h" { return .Help { topic: "server" } }
+    let topic = "server $sub"
+    match sub {
+        "start" => {
+            let w = words(args, 2, topic, ["--runtime", "--image", "--codex-login", "--port"])?
+            if w.help { return .Help { topic } }
+            none(w, topic)?
+            let runtime = w.values.lookup("--runtime") ?? ""
+            if !runtime.is_empty() && runtime != "docker" && runtime != "vm" {
+                fail usage("--runtime is docker or vm, not $runtime.", topic)
+            }
+            let port_text = w.values.lookup("--port") ?? ""
+            let port: u64 = if port_text.is_empty() { 0 } else { std.num.parse_u64(port_text) ?? 0 }
+            if !port_text.is_empty() && (port == 0 || port > 65_535) {
+                fail usage("--port is a port number from 1 to 65535, not $port_text.", topic)
+            }
+            .ServerStart { runtime, image: w.values.lookup("--image") ?? "", codex_login: w.values.lookup("--codex-login") ?? "", port: port.to_u16() }
+        },
+        "stop" | "status" => {
+            let w = words(args, 2, topic, [])?
+            if w.help { return .Help { topic } }
+            none(w, topic)?
+            if sub == "stop" { .ServerStop } else { .ServerStatus }
+        },
+        "logs" => {
+            let w = words(args, 2, topic, ["--follow", "-f"])?
+            if w.help { return .Help { topic } }
+            if w.operands.len() > 1 { fail usage("server logs takes one part, not ${w.operands.len()}.", topic) }
+            let part = w.operands.get_cloned(0) ?? "server"
+            if part != "server" && part != "node" && part != "postgres" {
+                fail usage("server logs shows server, node or postgres, not $part.", topic)
+            }
+            .ServerLogs { part, follow: w.follow }
+        },
+        // Not in the help: `mend server start` runs it.
+        "keep" => {
+            let .Some(state) = args.get_cloned(2) else { fail usage("server keep needs a state directory.", "server") }
+            if args.len() > 3 { fail usage("server keep takes one state directory.", "server") }
+            .ServerKeep { state }
+        },
+        _ => fail usage("server has no command called $sub.", "server"),
+    }
 }
 
 /// The operands joined with spaces, or `None` when there are none.
@@ -149,6 +217,7 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
         }
         fail usage("project has no command called $sub.", "project")
     }
+    if first == "server" { return parse_server_cmd(args)? }
     if first.starts_with("-") { fail usage("$first is not a command.", "") }
     let topic = first
     match topic {
@@ -184,6 +253,11 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             none(w, topic)?
             .Sessions { json: w.json }
         },
+        "diff" => {
+            let w = words(args, 1, topic, [])?
+            if w.help { return .Help { topic } }
+            .Diff { session: one(w, topic, "a session")? }
+        },
         _ => fail usage("there is no command called $topic.", ""),
     }
 }
@@ -210,14 +284,19 @@ pub const MAIN_HELP: str = """
       mend attach <session> [--json]
       mend stop <session> [--json]
       mend sessions [--json]
+      mend diff <session>
+      mend server start | stop | status | logs
       mend --help, mend <command> --help, mend --version
 
     A session is named by its id, or by the start of it when no other session starts the same
     way. The agent's reply goes to standard output and everything else to standard error.
     Ctrl-C stops following a session but leaves the agent working: mend attach follows it again.
 
+    To run Mend on this machine, start it with mend server start.
+
     Environment:
       MEND_CONFIG_DIR         where the login is kept, by default ~/.config/mend-blood
+      MEND_STATE_DIR          where mend server keeps its data, by default ~/.local/state/mend-blood
       MEND_RECONNECT_SECONDS  how long to keep trying a server that went away, by default 60
 
     """
@@ -299,7 +378,49 @@ pub fn help_for(topic: str) -> Option<str> {
             Lists your sessions, oldest first. With --json, prints one JSON object per line.
 
             """,
+        "diff" => """
+            Usage: mend diff <session>
+
+            Prints the change the agent made in the session, as git diff shows it, against the
+            commit it started from. It is the change as of the session's latest turn.
+
+            """,
+        "server" | "server start" | "server stop" | "server status" | "server logs" => return .Some(SERVER_HELP),
         _ => return .None,
     }
     .Some("$body$EXIT_TEXT")
 }
+
+pub const SERVER_HELP: str = """
+    Usage:
+      mend server start [--runtime docker|vm] [--image <image>] [--codex-login <file>] [--port <port>]
+      mend server status
+      mend server stop
+      mend server logs [server|node|postgres] [-f]
+
+    mend server runs Mend on this machine: Postgres in a Docker container, mend-server, and a
+    node that runs workspaces for it. They keep running after the terminal closes.
+
+    start   checks that Docker, the workspace image and a Codex login are here, starts what is
+            not running, logs this machine's mend in, and waits until a session could run.
+            Running it again when all is up changes nothing. The options are remembered:
+              --runtime     docker (the default) or vm, where workspaces run
+              --image       the image workspaces start from, by default mend-base:dev
+              --codex-login the Codex login the node gives workspaces a copy of, by default
+                            ~/.codex/auth.json; it is only read, never changed
+              --port        the server's port on 127.0.0.1, by default 8470 or the next free one
+    status  shows each part, whether it answers, its version, and where logs and data are.
+    stop    stops the node, the server and Postgres. Workspaces and data stay, and agents that
+            are working keep working: the next start picks them up.
+    logs    prints a part's log, the server's when none is named; -f follows it.
+
+    Everything is kept in $$MEND_STATE_DIR, by default ~/.local/state/mend-blood: secrets in
+    files only you can read, logs (each kept under 16 MiB), and the node's workspaces. The
+    database is in the Docker volume mend-postgres-<install id>.
+
+    Exit status:
+      0  it worked; for status, everything runs and answers
+      1  something failed or is not running; the message says what to do
+      2  wrong usage
+
+    """
