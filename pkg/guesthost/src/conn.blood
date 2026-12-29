@@ -1,0 +1,225 @@
+namespace guesthost
+
+/// The byte stream to a guest ended or broke.
+@derive(Eq, Show)
+pub struct Closed {
+    pub why: str
+}
+
+/// A byte stream to a guest: a relay's pipes, a Unix socket, or a vsock connection. Bytes arrive
+/// in whatever pieces the transport gives.
+pub trait Stream {
+    /// Sends all of `bytes`.
+    fn send(mut s: Self, bytes: [u8]) fails { Closed };
+    /// Appends to `into` what arrives within `ms` and returns how many bytes that was. 0 means
+    /// nothing arrived in time; the end of the stream fails `Closed`.
+    fn recv(mut s: Self, mut into: std.bytes.Bytes, ms: u64) -> u64 fails { Closed };
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    /// The stream ended or broke. Connect again and resume.
+    Closed { why: str }
+    /// No reply within the time given.
+    Timeout { what: str }
+    /// The guest sent bytes that are not frames of events this host reads.
+    Garbled { why: str }
+    /// The guest refused the request.
+    Refused { error: guestproto.Error }
+    /// A reply of another kind than the request has.
+    Unexpected { reply: str }
+}
+
+/// The largest frame either side sends.
+pub const FRAME_MAX: u64 = wire.DEFAULT_MAX
+/// How long a call waits for its reply unless told otherwise.
+pub const CALL_MS: u64 = 10_000
+
+/// One connection to a guest. Events that arrive while a call waits for its reply are kept, in
+/// order, for `next`.
+pub struct Conn<S> {
+    priv s: S
+    priv dec: wire.Decoder
+    priv next_id: u64
+    priv queue: Vec<guestproto.Event>
+}
+
+pub fn Conn.open<S: ?Discard + Stream>(move s: S) -> Conn<S> {
+    Conn { s, dec: wire.Decoder.new(FRAME_MAX), next_id: 1, queue: [] }
+}
+
+/// Gives the stream back, to be closed by whoever made it.
+pub fn Conn.into_stream<S: ?Discard + Stream>(move c: Conn<S>) -> S {
+    let Conn { s, .. } = c
+    s
+}
+
+priv fn closed(c: Closed) -> Error { .Closed { why: c.why.clone() } }
+
+priv fn ms_now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Sends `req` without waiting and returns its id.
+pub fn Conn.send<S: ?Discard + Stream>(mut c: Conn<S>, req: guestproto.Request) -> u64 fails { Error } {
+    let id = c.next_id
+    c.next_id += 1
+    let body = guestproto.encode_call(guestproto.Call { id, request: req.clone() })
+    let framed = try { wire.frame(body.view_of(), FRAME_MAX)? } catch { wire.TooLarge { len, .. } => fail Error.Garbled { why: "a request of $len bytes is over the frame limit" } }
+    c.s.send(framed.view_of()) catch { e => fail closed(e) }
+    id
+}
+
+/// The next decoded event within `ms`, or `None`.
+priv fn read_event<S: ?Discard + Stream>(mut c: Conn<S>, ms: u64) -> Option<guestproto.Event> needs { std.sys.Clock } fails { Error } {
+    let deadline = ms_now() + ms
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let next = try c.dec.next()
+        match move next {
+            .Ok(.Some(body)) => {
+                let e = try guestproto.decode_event(body.view_of())
+                match move e {
+                    .Ok(event) => return .Some(event),
+                    .Err(bad) => fail Error.Garbled { why: "undecodable event at byte ${bad.at}" },
+                }
+            },
+            .Ok(.None) => {},
+            .Err(_) => fail Error.Garbled { why: "a frame over the limit" },
+        }
+        let t = ms_now()
+        if t >= deadline && ms > 0 { return .None }
+        buf.clear()
+        let n = c.s.recv(mut buf, if deadline > t { deadline - t } else { 0 }) catch { e => fail closed(e) }
+        if n == 0 {
+            if ms_now() >= deadline { return .None }
+            continue
+        }
+        c.dec.push(buf.view_of())
+    }
+}
+
+/// The next event that is not a reply, within `ms`, or `None`.
+pub fn Conn.next<S: ?Discard + Stream>(mut c: Conn<S>, ms: u64) -> Option<guestproto.Event> needs { std.sys.Clock } fails { Error } {
+    if !c.queue.is_empty() {
+        let e = c.queue.remove(0) catch { std.NotFound { .. } => return .None }
+        return .Some(e)
+    }
+    loop {
+        let .Some(e) = read_event(mut c, ms)? else { return .None }
+        // A reply to a call nobody waits for any more is dropped.
+        if e is .Reply { .. } { continue }
+        return .Some(e)
+    }
+}
+
+/// Sends `req` and waits up to `ms` for its reply.
+pub fn Conn.call_within<S: ?Discard + Stream>(mut c: Conn<S>, req: guestproto.Request, ms: u64) -> guestproto.Reply needs { std.sys.Clock } fails { Error } {
+    let id = c.send(req)?
+    let deadline = ms_now() + ms
+    loop {
+        let t = ms_now()
+        if t >= deadline { fail Error.Timeout { what: "the reply to call $id" } }
+        let .Some(e) = read_event(mut c, deadline - t)? else { continue }
+        match move e {
+            .Reply { id: got, reply } if got == id => return reply,
+            .Reply { .. } => {},
+            other => c.queue.push(other),
+        }
+    }
+}
+
+pub fn Conn.call<S: ?Discard + Stream>(mut c: Conn<S>, req: guestproto.Request) -> guestproto.Reply needs { std.sys.Clock } fails { Error } {
+    c.call_within(req, CALL_MS)?
+}
+
+/// Calls `req` and fails `Refused` on a `Failed` reply, `Unexpected` unless the reply is `Done`.
+pub fn Conn.done<S: ?Discard + Stream>(mut c: Conn<S>, req: guestproto.Request) needs { std.sys.Clock } fails { Error } {
+    match c.call(req)? {
+        .Done => {},
+        .Failed { error } => fail Error.Refused { error },
+        other => fail Error.Unexpected { reply: std.text.show(other) },
+    }
+}
+
+/// Whether the guest answers, and with which protocol version.
+pub fn Conn.health<S: ?Discard + Stream>(mut c: Conn<S>, ms: u64) -> u8 needs { std.sys.Clock } fails { Error } {
+    match c.call_within(.Health, ms)? {
+        .Health { version, .. } => version,
+        .Failed { error } => fail Error.Refused { error },
+        other => fail Error.Unexpected { reply: std.text.show(other) },
+    }
+}
+
+/// How a `start` went: started now, or already there under that name from an earlier try.
+@derive(Copy, Eq, Show)
+pub enum Started { Now { pid: u32 }, Already }
+
+/// Starts `s`. A process that already has the name is reported as `Already`, so a caller that
+/// lost the reply to an earlier try can call again.
+pub fn Conn.start<S: ?Discard + Stream>(mut c: Conn<S>, s: guestproto.Start) -> Started needs { std.sys.Clock } fails { Error } {
+    match c.call(.Start { start: s.clone() })? {
+        .Started { pid } => .Now { pid },
+        .Failed { error: .Exists } => .Already,
+        .Failed { error } => fail Error.Refused { error },
+        other => fail Error.Unexpected { reply: std.text.show(other) },
+    }
+}
+
+/// What the journal held when an attach was answered.
+@derive(Copy, Eq, Show)
+pub struct Attached {
+    pub first: u64
+    pub next: u64
+    pub dropped: u64
+}
+
+/// Streams `name`'s output from sequence `from`. Its events then come from `next`.
+pub fn Conn.attach<S: ?Discard + Stream>(mut c: Conn<S>, name: str, from: u64) -> Attached needs { std.sys.Clock } fails { Error } {
+    match c.call(.Attach { name: name.clone(), from })? {
+        .Attached { first, next, dropped } => Attached { first, next, dropped },
+        .Failed { error } => fail Error.Refused { error },
+        other => fail Error.Unexpected { reply: std.text.show(other) },
+    }
+}
+
+/// Writes a file of any size as `user`: the first piece replaces the file, the rest append.
+pub fn Conn.write_file<S: ?Discard + Stream>(mut c: Conn<S>, path: str, data: [u8], mode: u32, user: guestproto.User) needs { std.sys.Clock } fails { Error } {
+    let at: u64 = 0
+    loop {
+        let end = std.num.min(at + guestproto.MAX_FILE, data.len())
+        let piece = std.bytes.Bytes.with_capacity(end - at)
+        piece.push_bytes(data[at..end])
+        c.done(.WriteFile { path: path.clone(), data: piece.into_vec(), mode, user: user.clone(), append: at > 0 })?
+        at = end
+        if at >= data.len() { break }
+    }
+}
+
+/// Input for a running process, waiting while earlier input is still unwritten.
+pub fn Conn.write_input<S: ?Discard + Stream>(mut c: Conn<S>, name: str, data: [u8]) needs { std.sys.Clock } fails { Error } {
+    let at: u64 = 0
+    let full_since: Option<u64> = .None
+    while at < data.len() {
+        let end = std.num.min(at + guestproto.MAX_FILE, data.len())
+        let piece = std.bytes.Bytes.with_capacity(end - at)
+        piece.push_bytes(data[at..end])
+        match c.call(.Write { name: name.clone(), data: piece.into_vec() })? {
+            .Done => {
+                at = end
+                full_since = .None
+            },
+            .Failed { error: .InputFull } => {
+                let since = full_since ?? ms_now()
+                full_since = .Some(since)
+                if ms_now() > since + CALL_MS { fail Error.Timeout { what: "room in $name's input" } }
+                // Read what came meanwhile, so the guest is never held up by this host.
+                let got = read_event(mut c, 10)?
+                match move got {
+                    .Some(.Reply { .. }) | .None => {},
+                    .Some(other) => c.queue.push(other),
+                }
+            },
+            .Failed { error } => fail Error.Refused { error },
+            other => fail Error.Unexpected { reply: std.text.show(other) },
+        }
+    }
+}

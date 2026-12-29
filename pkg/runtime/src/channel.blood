@@ -1,0 +1,40 @@
+namespace runtime
+
+/// A byte stream to a guest through a relay process on this machine, such as `docker exec`
+/// running `mend-guest connect`. It is closed with `close`, which ends the relay.
+pub struct Channel {
+    priv child: std.sys.IoChild
+}
+
+/// A channel over `child`'s standard input and output.
+pub fn Channel.from_process(move child: std.sys.IoChild) -> Channel { Channel { child } }
+
+/// Ends the relay: its input closes, and it is killed if it has not gone within a second.
+pub fn Channel.close(move c: Channel) needs { std.sys.Process } {
+    let Channel { child } = c
+    child.close_stdin()
+    let _ = try child.wait_within(1_000_000_000)
+    child.abort()
+}
+
+/// What the relay wrote on its standard error so far, to explain why it ended.
+pub fn Channel.errors(mut c: Channel) -> str {
+    let err = std.bytes.Bytes.new()
+    let _ = try c.child.read_stderr_within(mut err, 0)
+    err.to_str() ?? ""
+}
+
+impl guesthost.Stream for Channel {
+    fn send(mut c: Channel, bytes: [u8]) fails { guesthost.Closed } {
+        c.child.write_all(bytes) catch { e => fail guesthost.Closed { why: "relay input: ${std.text.show(e.kind)}" } }
+    }
+    fn recv(mut c: Channel, mut into: std.bytes.Bytes, ms: u64) -> u64 fails { guesthost.Closed } {
+        let got = try c.child.read_stdout_within(mut into, ms * 1_000_000)
+        match got {
+            .Ok(0) => fail guesthost.Closed { why: "the relay ended" },
+            .Ok(n) => n,
+            .Err(std.sys.IoError { kind: .TimedOut, .. }) => 0,
+            .Err(e) => fail guesthost.Closed { why: "relay output: ${std.text.show(e.kind)}" },
+        }
+    }
+}

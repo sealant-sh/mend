@@ -32,6 +32,8 @@ pub extern service Sys {
     fn mode(path: [u8]) -> i32 = "mg_mode"
     fn readable(fd: i32, ms: i32) -> i32 = "mg_readable"
     fn self_exe(mut buf: [u8]) -> i32 = "mg_self_exe"
+    fn write_file(path: [u8], data: [u8], ids: [u32], mode: u32, append: i32) -> i32 = "mg_write_file"
+    fn poll2(a: i32, b: i32, ms: i32) -> i32 = "mg_poll2"
 }
 
 pub const EAGAIN: i64 = 11

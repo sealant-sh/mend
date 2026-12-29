@@ -1,0 +1,192 @@
+namespace node
+
+// `mend-node codex`: one Codex turn in a workspace, through `codex app-server` and
+// `agent.codex`, with the reply shown as it streams and the change shown at the end.
+//
+// A node that crashes mid-turn and starts again rebuilds the adapter by feeding it the Codex
+// output already in its delivery log, in order. The adapter then asks for the same writes as
+// before; those the record counts as taken are not sent again. A write that was in flight at the
+// crash may or may not have reached Codex, so it is never sent again: the turn is reported as
+// unknown instead.
+
+/// Codex's own settings in the workspace. The workspace is the sandbox, so Codex adds none of its
+/// own and asks for no approvals.
+const CONFIG: str = """
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+"""
+
+priv struct Driver {
+    adapter: agent.codex.State
+    name: str
+    prompt: str
+    /// Writes asked for so far by this run of the driver, replayed or live.
+    asked: u64
+    turn_sent: bool
+    /// Agent messages, whose text is shown, and those whose text was shown as it streamed.
+    messages: Vec<str>
+    streamed: Vec<str>
+    outcome: Option<agent.Outcome>
+    showing: bool
+    verbose: bool
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-node: $line") }
+
+priv fn show(text: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())
+}
+
+/// Sends one write the adapter asked for, unless an earlier run of this node already did.
+priv fn write(mut d: Driver, mut c: guesthost.Conn<runtime.Channel>, dir: str, mut rec: RunRecord, bytes: [u8]) needs { std.sys.Clock, std.sys.Fs } fails { Broke } {
+    if bytes.is_empty() { return }
+    let k = d.asked
+    d.asked += 1
+    if k < rec.writes { return }
+    if rec.writing {
+        fail broke("a write to Codex was in flight when mend-node last stopped, so whether Codex has it is unknown; it is not sent again. Remove the workspace to start over")
+    }
+    rec.writing = true
+    save_run(dir, rec)?
+    c.write_input(d.name, bytes) catch { e => fail guest_failed("write to Codex", e) }
+    rec.writes = k + 1
+    rec.writing = false
+    save_run(dir, rec)?
+}
+
+priv fn kind_name(k: agent.ItemKind) -> str {
+    match k {
+        .Prompt => "prompt",
+        .Message => "message",
+        .Reasoning => "reasoning",
+        .Command => "command",
+        .FileChange => "file change",
+        .ToolCall => "tool call",
+    }
+}
+
+/// Feeds Codex's standard output to the adapter and acts on what it says.
+priv fn on_stdout(mut d: Driver, mut c: guesthost.Conn<runtime.Channel>, dir: str, mut rec: RunRecord, data: [u8]) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    let out = d.adapter.feed(data)
+    write(mut d, mut c, dir, mut rec, out.bytes.view_of())?
+    for e in out.events {
+        match e {
+            .SessionReady { thread_id } => {
+                if d.verbose && d.showing { say("Codex thread $thread_id") }
+                if !d.turn_sent {
+                    let req = d.adapter.start_turn(d.prompt) catch { _ => fail broke("the adapter refused the turn") }
+                    d.turn_sent = true
+                    write(mut d, mut c, dir, mut rec, req.bytes.view_of())?
+                }
+            },
+            .TurnStarted { turn_id, .. } => if d.verbose && d.showing { say("turn $turn_id started") },
+            .ItemStarted { item, .. } => {
+                if item.kind == agent.ItemKind.Message { d.messages.push(item.id.clone()) }
+            },
+            .ItemTextDelta { item_id, text, .. } => {
+                if d.messages.contains(item_id) {
+                    if !d.streamed.contains(item_id) { d.streamed.push(item_id.clone()) }
+                    if d.showing { show(text) }
+                }
+            },
+            .ItemFinished { item, .. } => {
+                if !d.showing { continue }
+                match item.kind {
+                    .Message => if d.streamed.contains(item.id) { show("\n") } else { show("${item.text}\n") },
+                    .Prompt => {},
+                    other => say("Codex: ${kind_name(other)} done"),
+                }
+            },
+            .ApprovalRequested { id, kind, .. } => {
+                if d.showing { say("Codex asked to approve a ${kind_name(kind)}; declined") }
+                let answer = d.adapter.answer_approval(id, .Decline) catch { _ => fail broke("the adapter refused the answer") }
+                write(mut d, mut c, dir, mut rec, answer.view_of())?
+            },
+            .TurnEnded { outcome, .. } => d.outcome = .Some(outcome.clone()),
+            .ProtocolError { request_id, reason } => {
+                if request_id.is_some() { fail broke("Codex: $reason") }
+                if d.verbose && d.showing { say("Codex sent something unexpected: $reason") }
+            },
+        }
+    }
+}
+
+pub fn cmd_codex(ctx: Ctx, w: Want, login: str, prompt: str, verbose: bool) -> u8 needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    // The login is read here and goes only to the guest, as a file. It is never shown.
+    let secret = std.sys.Fs.read(login) catch { _ => fail broke("cannot read the login file $login") }
+    let dir = workspace_dir(ctx.root, w.id)
+    let lock = lock_workspace(dir)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let (rec, c) = open_workspace(ctx, w)?
+    let r = try drive_codex(mut c, dir, w, rec.base, secret, prompt, verbose)
+    hang_up(c)
+    r?
+}
+
+priv fn drive_codex(mut c: guesthost.Conn<runtime.Channel>, dir: str, w: Want, base: str, secret: Vec<u8>, prompt: str, verbose: bool) -> u8 needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    let argv: Vec<str> = ["codex", "app-server"]
+    let rec = pick_run(dir, "codex", argv, prompt)?
+    let log = Log.open(log_path(dir, rec.name)) catch { e => fail io("open", e) }
+    if log.exit is .Some(exit) {
+        rec.done = true
+        save_run(dir, rec)?
+        fail broke("Codex ended (${std.text.show(exit)}) in an earlier run before its turn did")
+    }
+    let user: guestproto.User = .Name { name: w.user.clone() }
+    if !rec.started {
+        let home = if w.user == "root" { "/root" } else { "/home/${w.user}" }
+        c.write_file("$home/.codex/config.toml", std.bytes.of_str(CONFIG).view_of(), 384, user) catch { e => fail guest_failed("write Codex's settings", e) }
+        c.write_file("$home/.codex/auth.json", secret.view_of(), 384, user) catch { e => fail guest_failed("write the Codex login", e) }
+    }
+    let s = guestproto.Start { name: rec.name.clone(), argv, env: agent_env(w.user, []), cwd: REPO, user, io: .Pipes }
+    start_or_attach(mut c, dir, mut rec, s, log)?
+    let key = std.crypto.SipKey.random() catch { _ => fail broke("no randomness") }
+    let d = Driver { adapter: agent.codex.State.new(key), name: rec.name.clone(), prompt: prompt.clone(), asked: 0, turn_sent: false, messages: [], streamed: [], outcome: .None, showing: false, verbose }
+    let open = d.adapter.start_thread(REPO) catch { _ => fail broke("the adapter refused to open a thread") }
+    write(mut d, mut c, dir, mut rec, open.bytes.view_of())?
+    // What an earlier run of this node already took and showed: fed again, shown not again.
+    let earlier = log.records() catch { e => fail io("read", e) }
+    for r in earlier {
+        if r.kind == KIND_GAP { fail broke("the conversation with Codex is broken: some of its output was lost") }
+        if r.kind == KIND_STDOUT { on_stdout(mut d, mut c, dir, mut rec, r.data.view_of())? }
+    }
+    if rec.writes > 0 && d.asked > 0 && log.next > 0 { say("resuming the turn from sequence ${log.next}") }
+    d.showing = true
+    let f = guesthost.Follow.new(rec.name, log.next)
+    while d.outcome.is_none() {
+        match pump(mut c, mut f, mut log, 1_000)? {
+            .Idle => {},
+            .Lost { why } => {
+                say("$why; connecting again")
+                let _ = reattach(w.id, mut c, f)?
+            },
+            .Step { step } => match step {
+                .Output { stream, data, .. } => {
+                    if stream == guestproto.Stream.Stdout {
+                        on_stdout(mut d, mut c, dir, mut rec, data.view_of())?
+                    } else if verbose {
+                        let _ = try std.sys.Stdio.write_err_bytes(data.view_of())
+                    }
+                },
+                .Gap { .. } => fail broke("the conversation with Codex is broken: some of its output was lost"),
+                .Exited { exit } => fail broke("Codex ended (${std.text.show(exit)}) before its turn did"),
+                .Broken { why } => fail broke(why),
+                .Repeat | .Other => {},
+            },
+        }
+    }
+    let _ = try c.done(.CloseInput { name: rec.name.clone() })
+    let _ = try c.done(.Stop { name: rec.name.clone(), grace_ms: 3_000 })
+    rec.done = true
+    save_run(dir, rec)?
+    let ok = match d.outcome ?? .Completed {
+        .Completed => true,
+        .Interrupted => { say("the turn was interrupted"); false },
+        .Failed { reason } => { say("the turn failed: $reason"); false },
+    }
+    let change = diff(mut c, w.user, base)?
+    show("\n--- the change in ${w.id} ---\n")
+    show(if change.is_empty() { "(no change)\n" } else { change })
+    if ok { 0 } else { 1 }
+}

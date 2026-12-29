@@ -316,6 +316,42 @@ priv fn check_as_root(socket: str, mut c: Conn) needs { Sys } fails { Broke } {
 }
 
 /// Reports one check, with the time since `mark`, and moves `mark` on.
+priv fn write_file(mut c: Conn, path: str, data: str, mode: u32, append: bool) -> guestproto.Reply needs { Sys } fails { Broke } {
+    c.call(.WriteFile { path: path.clone(), data: std.bytes.of_str(data), mode, user: .Current, append })?
+}
+
+priv fn read_back(path: str) -> str needs { std.sys.Fs } fails { Broke } {
+    std.sys.Fs.read_text(path) catch { _ => fail broke("cannot read $path") }
+}
+
+/// Files: new parents, the mode, a replace, an append, and a planted link that is replaced, never
+/// followed, and refused for an append.
+priv fn check_files(mut c: Conn) needs { Sys, std.sys.Fs } fails { Broke } {
+    let dir = "/tmp/mend-guest-files-${Sys.getpid()}-${now()}"
+    let path = "$dir/a/b/login.json"
+    expect_done(write_file(mut c, path, "one", 384, false)?, "write")?
+    if read_back(path)? != "one" { fail broke("the file does not hold what was written") }
+    if Sys.mode(cpath(path).view_of()) != 384 { fail broke("mode ${Sys.mode(cpath(path).view_of())}, not 0600") }
+    if Sys.mode(cpath("$dir/a").view_of()) != 448 { fail broke("a parent is not 0700") }
+    expect_done(write_file(mut c, path, "two", 420, false)?, "replace")?
+    expect_done(write_file(mut c, path, "+three", 420, true)?, "append")?
+    if read_back(path)? != "two+three" { fail broke("replace and append gave ${read_back(path)?}") }
+    let target = "$dir/target"
+    let link = "$dir/link"
+    expect_done(write_file(mut c, target, "kept", 384, false)?, "target")?
+    std.sys.Fs.symlink(target, link) catch { _ => fail broke("cannot make a link") }
+    let appended = write_file(mut c, link, "x", 384, true)?
+    if !(appended is .Failed { error: .System { .. } }) { fail broke("an append through a link: ${std.text.show(appended)}") }
+    expect_done(write_file(mut c, link, "new", 384, false)?, "replace a link")?
+    if read_back(target)? != "kept" { fail broke("a write followed a link") }
+    if read_back(link)? != "new" { fail broke("the link was not replaced") }
+    let bad = write_file(mut c, "$dir/../x", "x", 384, false)?
+    if bad != (guestproto.Reply.Failed { error: .Malformed { detail: "path" } }) { fail broke("a .. path: ${std.text.show(bad)}") }
+    let setuid = write_file(mut c, "$dir/s", "x", 2541, false)?
+    if setuid != (guestproto.Reply.Failed { error: .Malformed { detail: "mode" } }) { fail broke("a set-user-ID mode: ${std.text.show(setuid)}") }
+    std.sys.Fs.remove_tree(dir) catch { _ => fail broke("cannot remove $dir") }
+}
+
 priv fn check(mut mark: u64, name: str, ok: Result<(), Broke>) -> bool needs { Sys, std.sys.Stdio } {
     let t = now()
     let took = t - mark
@@ -326,7 +362,7 @@ priv fn check(mut mark: u64, name: str, ok: Result<(), Broke>) -> bool needs { S
     }
 }
 
-priv fn scenarios(socket: str) -> bool needs { Sys, std.sys.Stdio } {
+priv fn scenarios(socket: str) -> bool needs { Sys, std.sys.Stdio, std.sys.Fs } {
     let opened = try Conn.open(socket)
     let c = match move opened {
         .Ok(c) => c,
@@ -348,6 +384,7 @@ priv fn scenarios(socket: str) -> bool needs { Sys, std.sys.Stdio } {
     ok = check(mut mark, "group stop", try check_stop(mut c)) && ok
     ok = check(mut mark, "stalled reader", try check_slow(socket, mut c, guest_pid)) && ok
     ok = check(mut mark, "errors", try check_errors(mut c)) && ok
+    ok = check(mut mark, "files", try check_files(mut c)) && ok
     if Sys.euid() == 0 {
         ok = check(mut mark, "as root: peer check, other user", try check_as_root(socket, mut c)) && ok
     } else {

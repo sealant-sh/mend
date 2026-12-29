@@ -1,0 +1,91 @@
+namespace node
+
+/// Where the code goes in every workspace.
+pub const REPO: str = "/workspace/repo"
+
+/// Whether `repo` names a remote repository rather than a path on this machine.
+pub fn is_url(repo: str) -> bool {
+    repo.contains("://") || repo.starts_with("git@")
+}
+
+priv fn need(r: Ran, what: str) fails { Broke } {
+    if !r.ok() { fail broke("$what: ${r.why()}") }
+}
+
+/// Writes `piece` to `to`, replacing the file when `first`, appending otherwise.
+priv fn put_piece(mut c: guesthost.Conn<runtime.Channel>, user: str, to: str, piece: [u8], first: bool) -> Option<str> needs { std.sys.Clock } {
+    let data = std.bytes.Bytes.with_capacity(piece.len())
+    data.push_bytes(piece)
+    let wrote = try c.done(.WriteFile { path: to.clone(), data: data.into_vec(), mode: 384, user: .Name { name: user.clone() }, append: !first })
+    match wrote {
+        .Ok(_) => .None,
+        .Err(e) => .Some("writing the bundle: ${show_error(e)}"),
+    }
+}
+
+/// Streams a bundle of every branch of the repository at `path` into the workspace at `to`,
+/// as `user`, a piece at a time.
+priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, to: str) needs { std.sys.Process, std.sys.Clock } fails { Broke } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["-C", path.clone(), "bundle", "create", "--quiet", "-", "--all"]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { e => fail broke("cannot run git: ${std.text.show(e.kind)}") }
+    child.close_stdin()
+    let piece = std.bytes.Bytes.new()
+    let first = true
+    let failure: Option<str> = .None
+    let eof = false
+    while !eof && failure.is_none() {
+        let n = try child.read_stdout_some(mut piece)
+        match n {
+            .Ok(0) => eof = true,
+            .Ok(_) => {},
+            .Err(e) => failure = .Some("reading the bundle: ${std.text.show(e.kind)}"),
+        }
+        let max = guestproto.MAX_FILE
+        while failure.is_none() && (piece.len() >= max || (eof && (piece.len() > 0 || first))) {
+            let take = std.num.min(max, piece.len())
+            failure = put_piece(mut c, user, to, piece.view_range(0, take), first)
+            first = false
+            let rest = piece.len() - take
+            piece.copy_within(0, take, rest)
+            piece.truncate(rest)
+        }
+    }
+    let out = child.close() catch { e => fail broke("git bundle: ${std.text.show(e.kind)}") }
+    if failure is .Some(why) { fail broke(why) }
+    if out.status != (std.sys.Exit.Code { code: 0 }) { fail broke("git bundle create in $path: ${out.stderr.trim()}") }
+}
+
+/// Puts the code from `repo` at `REPO` in the workspace, cloned there by `git` as `user`, and
+/// returns the commit it starts from. A path on this machine goes in as a bundle of its branches.
+/// Run again after a crash, it starts over.
+pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke } {
+    need(exec(mut c, user, ["rm", "-rf", REPO], "/", [])?, "clear $REPO")?
+    if is_url(repo) {
+        need(exec(mut c, user, ["git", "clone", "--quiet", "--", repo.clone(), REPO], "/", [])?, "git clone $repo")?
+    } else {
+        let path = std.sys.Fs.resolve(repo) catch { _ => fail broke("no repository at $repo") }
+        let bundle = "/tmp/mend-code-${random_hex(6)?}.bundle"
+        send_bundle(mut c, user, path, bundle)?
+        let cloned = exec(mut c, user, ["git", "clone", "--quiet", bundle.clone(), REPO], "/", [])?
+        let _ = exec(mut c, user, ["rm", "-f", bundle], "/", [])?
+        need(cloned, "git clone of the bundle of $path")?
+    }
+    let head = exec(mut c, user, ["git", "-C", REPO, "rev-parse", "HEAD"], "/", [])?
+    need(head, "git rev-parse HEAD")?
+    let base = (head.out.to_str() ?? "").trim()
+    if base.len() < 40 { fail broke("git rev-parse HEAD said '$base'") }
+    base
+}
+
+/// The change in the workspace since `base`, new files included, as `git diff` shows it. The
+/// workspace's own index is left alone: a separate one collects every file.
+pub fn diff(mut c: guesthost.Conn<runtime.Channel>, user: str, base: str) -> str needs { std.sys.Clock, std.sys.Random } fails { Broke } {
+    let index = "/tmp/mend-diff-${random_hex(6)?}.index"
+    let env: Vec<str> = ["GIT_INDEX_FILE=$index"]
+    need(exec(mut c, user, ["git", "-C", REPO, "add", "--all"], "/", env)?, "git add")?
+    let d = exec(mut c, user, ["git", "-C", REPO, "diff", "--cached", "--binary", "--no-color", "--no-ext-diff", base.clone()], "/", env)?
+    let _ = exec(mut c, user, ["rm", "-f", index], "/", [])?
+    need(d, "git diff")?
+    d.out.to_str() ?? ""
+}

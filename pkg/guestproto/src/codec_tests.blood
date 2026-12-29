@@ -25,6 +25,7 @@ priv fn every_request() -> Vec<Request> {
         .Detach { name: "a" },
         .Remove { name: "a" },
         .Shutdown { grace_ms: 0 },
+        .WriteFile { path: "/home/agent/.codex/auth.json", data: [123, 125], mode: 384, user: .Name { name: "agent" }, append: false },
     ]
 }
 
@@ -124,4 +125,19 @@ test "a start is checked before anything runs" {
     let n = sample_start()
     n.argv = ["a\u{0}b"]
     assert n.problem() == .Some("argv")
+}
+
+test "a file write names what is wrong with it" {
+    let user: User = .Name { name: "agent" }
+    assert write_file_problem("/home/agent/a", [1], 384, user) is .None
+    assert write_file_problem("relative", [1], 384, user) == .Some("path")
+    assert write_file_problem("/a/../etc/shadow", [1], 384, user) == .Some("path")
+    assert write_file_problem("/a/./b", [1], 384, user) == .Some("path")
+    assert write_file_problem("/a/", [1], 384, user) == .Some("path")
+    assert write_file_problem("/", [1], 384, user) == .Some("path")
+    // Set-user-ID, set-group-ID and sticky bits are refused.
+    assert write_file_problem("/a", [1], 2541, user) == .Some("mode")
+    let big: Vec<u8> = Vec.filled(MAX_FILE + 1, 0)
+    assert write_file_problem("/a", big, 384, user) == .Some("data")
+    assert write_file_problem("/a", [1], 384, .Name { name: "a:b" }) == .Some("user")
 }

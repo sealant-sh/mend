@@ -1,0 +1,7 @@
+Package {
+    name: "guesthost"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "wire", caps: [] }, Dep { name: "guestproto", caps: [] }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

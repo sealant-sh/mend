@@ -2,7 +2,7 @@ namespace guest
 
 pub const VERSION: str = "0.1.0-blood"
 
-const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N]\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH\n       mend-guest --version\n"
+const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N]\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH\n       mend-guest connect --socket PATH\n       mend-guest --version\n"
 
 /// The value after `flag` in `args`.
 priv fn flag(args: Vec<str>, name: str) -> Option<str> {
@@ -48,6 +48,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
         }
         if command == "selftest" && flags_known(args, ["--socket"]) {
             return selftest(flag(args, "--socket"))
+        }
+        if command == "connect" && flags_known(args, ["--socket"]) {
+            if flag(args, "--socket") is .Some(s) { return relay(s) }
         }
         if command == "probe" && flags_known(args, ["--socket"]) {
             if flag(args, "--socket") is .Some(s) { return probe(s) }

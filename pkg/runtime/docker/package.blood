@@ -1,0 +1,6 @@
+Package {
+    name: "runtime.docker"
+    version: "0.1.0"
+    caps: [.Process]
+    deps: [Dep { name: "runtime", caps: [.Process] }, Dep { name: "guesthost", caps: [] }]
+}
