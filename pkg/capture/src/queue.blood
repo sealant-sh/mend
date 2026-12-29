@@ -1,0 +1,185 @@
+namespace capture
+
+// The capture queue on a workspace's disk, and the server's chain it feeds. Every decision the
+// guest and the server make about them is a function here; the caller does the disk and the
+// network. docs/blood-capture.md says what each step stands for, and queue_tests.blood explores
+// them with every crash, and with registers and answers that arrive late, twice or never.
+
+/// A capture on a chain: its id and its place. Id 0 is the chain's start, before any capture.
+@derive(Copy, Eq, Hash, Show)
+pub struct Pos {
+    pub id: u64 = 0
+    pub n: u64 = 0
+}
+
+/// One capture waiting in the queue: a manifest the engine wrote, at `n` on `parent`.
+@derive(Copy, Eq, Hash, Show, Ord)
+pub struct Entry {
+    pub id: u64
+    pub n: u64
+    pub parent: u64
+    /// Kept as itself: a checkpoint or a final save. Nothing is folded into it, and it is folded
+    /// into nothing but a repair.
+    pub mark: bool = false
+}
+
+/// The queue file. It is written whole, to a new file renamed over the old one, so a crash
+/// leaves the old queue or the new one and never part of either.
+///
+/// Only the oldest entry is ever sent to the server, and nothing is folded into it, so a register
+/// of it that is still on its way, from before a crash or a lost answer, can only ever land as
+/// what it is. A restart needs nothing from the server: it ships the oldest entry again and
+/// snaps after the newest.
+@derive(Eq, Hash, Show)
+pub struct Queue {
+    /// Oldest first. Each entry's `n` is one more than the one before it.
+    pub entries: Vec<Entry> = []
+    /// The capture the server refused for missing objects, to be rebuilt from disk. 0: none.
+    pub repair: u64 = 0
+    /// The last capture this workspace knows the server holds: the one it restored, or the last
+    /// it acked. The next snap continues it when nothing is queued.
+    pub last: Pos = Pos {}
+}
+
+/// Where a snap went.
+@derive(Eq, Hash, Show)
+pub struct Snapped {
+    pub queue: Queue
+    pub entry: Entry
+    /// The entry the snap took the place of, its work now in `entry`.
+    pub replaced: Option<Entry>
+}
+
+/// What the next appended capture continues: the newest queued, or else the last acked.
+pub fn Queue.tip(q: Queue) -> Pos {
+    let .Some(newest) = q.entries.get_cloned(q.entries.len().saturating_sub(1)) else { return q.last }
+    Pos { id: newest.id, n: newest.n }
+}
+
+/// The engine saves what changed as capture `id`. It folds into the newest queued capture when
+/// that is not the oldest (which may be on its way to the server) and not a mark, taking its place
+/// and parent, so a slow upload keeps the queue at two entries. `None`: a repair is pending, and the
+/// snap waits for it, so nothing is staged on a capture about to be rebuilt.
+pub fn Queue.snap(q: Queue, id: u64, mark: bool) -> Option<Snapped> {
+    if q.repair != 0 { return .None }
+    let entries = q.entries.clone()
+    let count = entries.len()
+    if !mark && count >= 2 {
+        let old = entries.get_cloned(count - 1) ?? Entry { id: 0, n: 0, parent: 0 }
+        if !old.mark {
+            let entry = Entry { id, n: old.n, parent: old.parent }
+            let _ = entries.pop() catch { NotFound { .. } => old }
+            entries.push(entry)
+            return .Some(Snapped { queue: Queue { entries, repair: 0, last: q.last }, entry, replaced: .Some(old) })
+        }
+    }
+    let tip = q.tip()
+    let entry = Entry { id, n: tip.n + 1, parent: tip.id, mark }
+    entries.push(entry)
+    .Some(Snapped { queue: Queue { entries, repair: 0, last: q.last }, entry, replaced: .None })
+}
+
+/// What the shipper sends next: the oldest entry, unless it waits for its repair.
+pub fn Queue.claim(q: Queue) -> Option<Entry> {
+    let .Some(first) = q.entries.get_cloned(0) else { return .None }
+    if first.id == q.repair { return .None }
+    .Some(first)
+}
+
+/// Removes the entry the server answered for, by its id, never its `n`, and remembers it as the
+/// last the server holds. An answer for an entry no longer queued changes nothing.
+pub fn Queue.ack(q: Queue, e: Entry) -> Queue {
+    let entries: Vec<Entry> = []
+    let found = false
+    for x in q.entries {
+        if x.id == e.id { found = true } else { entries.push(x) }
+    }
+    let last = if found { Pos { id: e.id, n: e.n } } else { q.last }
+    Queue { entries, repair: q.repair, last }
+}
+
+/// The server refused `id` for missing objects: it is rebuilt before anything else ships.
+pub fn Queue.refuse(q: Queue, id: u64) -> Queue {
+    Queue { entries: q.entries.clone(), repair: id, last: q.last }
+}
+
+/// A rebuild of the refused capture from disk.
+@derive(Eq, Hash, Show)
+pub struct Repaired {
+    pub queue: Queue
+    pub entry: Entry
+    /// The entries it replaces, the refused one first: their work is in `entry`, read again from
+    /// disk.
+    pub folded: Vec<Entry>
+}
+
+/// Rebuilds the refused capture as `id`, at its place and on its parent, folding in every capture
+/// staged after it: the disk now holds all of their work. One write of the queue file, so the
+/// queue never holds the rebuilt capture beside the ones it replaces. `None`: no repair is
+/// pending. The refused capture stays queued until then: the shipper sends nothing while the
+/// oldest entry waits for its repair, and nothing else removes it.
+pub fn Queue.rebuild(q: Queue, id: u64) -> Option<Repaired> {
+    if q.repair == 0 { return .None }
+    let kept: Vec<Entry> = []
+    let folded: Vec<Entry> = []
+    let mark = false
+    for e in q.entries {
+        if folded.is_empty() && e.id != q.repair {
+            kept.push(e)
+        } else {
+            folded.push(e)
+            mark = mark || e.mark
+        }
+    }
+    let .Some(first) = folded.get_cloned(0) else { return .None }
+    let entry = Entry { id, n: first.n, parent: first.parent, mark }
+    kept.push(entry)
+    .Some(Repaired { queue: Queue { entries: kept, repair: 0, last: q.last }, entry, folded })
+}
+
+/// The server's chain for one worktree: its head and the lease that may write it.
+@derive(Copy, Eq, Hash, Show)
+pub struct Chain {
+    pub head: Pos = Pos {}
+    /// Rises each time a workspace takes the worktree. Only a register under it is taken.
+    pub epoch: u32 = 1
+}
+
+/// The server's answer to a register.
+@derive(Copy, Eq, Hash, Show, Ord)
+pub enum Answer {
+    /// Appended: the new head.
+    Taken
+    /// Already the head: an ack that was lost. Success.
+    Held
+    /// Not the next capture on the head. A register sent twice gets this once the chain has moved
+    /// on, and its answer is for an entry no longer queued. The workspace's oldest entry never does.
+    WrongParent
+    /// Registered under an epoch the worktree has moved past. The workspace keeps its queue and
+    /// stops shipping: its work is not on the chain, and is kept for the owner.
+    LeaseLost
+    /// The server lacks an object the capture names, or refused this capture before. A refusal is
+    /// final: a register of it that arrives later is refused again, so it never lands beside the
+    /// capture rebuilt in its place.
+    Missing
+}
+
+/// `capture.register`, one transaction: the next capture on the head, under the live epoch.
+/// `refused`: the caller found an object missing, or holds this capture id as refused before.
+pub fn Chain.register(c: Chain, epoch: u32, e: Entry, refused: bool) -> Answer {
+    if epoch != c.epoch { return .LeaseLost }
+    if c.head.id != 0 && e.id == c.head.id && e.n == c.head.n { return .Held }
+    if refused { return .Missing }
+    if e.n == c.head.n + 1 && e.parent == c.head.id { return .Taken }
+    .WrongParent
+}
+
+pub fn Chain.append(c: Chain, e: Entry) -> Chain {
+    Chain { head: Pos { id: e.id, n: e.n }, epoch: c.epoch }
+}
+
+/// A workspace takes the worktree: the epoch rises and the head it must restore is returned in
+/// the same transaction, so no register under the old epoch lands between the two.
+pub fn Chain.take(c: Chain) -> Chain {
+    Chain { head: c.head, epoch: c.epoch + 1 }
+}

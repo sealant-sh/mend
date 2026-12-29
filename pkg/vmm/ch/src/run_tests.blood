@@ -72,7 +72,7 @@ test "a monitor outlives its starter's process tree, and its keeper keeps how it
         let exit_file = std.path.join(dir.path(), "exit")
         {
             let argv = linux.blob(["/bin/sh", "-c", "echo started; ls /proc/self/fd | wc -l; sleep 1; exit 3"])
-            let pid = linux.Sys.spawn_monitor(argv.view_of(), linux.blob(["PATH=/usr/bin:/bin"]).view_of(), linux.cpath(console).view_of(), linux.cpath(exit_file).view_of())
+            let pid = linux.Sys.spawn_monitor(argv.view_of(), linux.blob(["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"]).view_of(), linux.cpath(console).view_of(), linux.cpath(exit_file).view_of())
             assert pid > 0
             let st = proc_stat(pid.to_u64())
             assert st.is_some()

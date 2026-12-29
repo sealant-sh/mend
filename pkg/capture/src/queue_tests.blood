@@ -1,0 +1,716 @@
+namespace capture
+
+// The capture queue explored with every writer it has: the person's edits, the engine's snaps
+// and repairs, the shipper, a crash of the guest at any step followed by a restart on the same
+// disk, a final save, and a second workspace taking the worktree at any step while the first may
+// still be running. A register is a message: once sent, the server may take it at any later step,
+// after its sender crashed, restarted or lost the worktree, and its answer comes back late or not
+// at all. A shipper that hears nothing sends it again. The server's chain is shared by both
+// workspaces. README.md beside this package says what each check stands for in
+// CaptureQueue.tla, and why its bounds are enough.
+//
+// A snap is a token: the bit `1 << k` for the snap after k others. A capture carries the tokens
+// of every snap folded into it. Capture ids are small numbers, so sets of them are bits too.
+
+priv const MAX_IDS: u64 = 32
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Ship {
+    Idle
+    /// Claimed, and every object it lists put. Puts are by content key and write-once, so a
+    /// late or repeated one changes nothing, and claiming and uploading are one step.
+    Uploaded { e: Entry }
+    /// The register is sent; no answer yet.
+    Waiting { e: Entry }
+}
+
+priv fn Ship.on(s: Ship) -> u64 {
+    match s {
+        .Idle => 0,
+        .Uploaded { e } | .Waiting { e } => e.id,
+    }
+}
+
+@derive(Eq, Hash, Show)
+priv struct Writer {
+    // On disk: a crash keeps these.
+    queue: Queue = Queue {}
+    /// Files changed since the last snap.
+    dirty: bool = false
+    /// The lease epoch this workspace was given. 0: it never had the worktree.
+    epoch: u32 = 0
+    /// The agent is stopped for the final save: nothing edits.
+    frozen: bool = false
+    // In memory: a crash loses these.
+    up: bool = true
+    ship: Ship = .Idle
+    /// The server said the lease is lost: nothing more ships from here.
+    fenced: bool = false
+    /// Between the two writes of a repair, the rebuilt capture's `n` (`repair_in_two_writes`).
+    half_repair: u64 = 0
+}
+
+/// A register on its way to the server, or its answer on its way back.
+@derive(Copy, Eq, Hash, Show, Ord)
+priv struct Slot {
+    w: u8
+    epoch: u32
+    e: Entry
+    reply: Option<Answer>
+}
+
+@derive(Eq, Hash, Show)
+priv struct World {
+    a: Writer = Writer { epoch: 1 }
+    /// The workspace that may take the worktree over. Idle (epoch 0) until it does.
+    b: Writer = Writer { up: false }
+    chain: Chain = Chain {}
+    /// Registers and answers in flight, in no order (kept sorted so equal sets are one state).
+    wire: Vec<Slot> = []
+    /// Capture ids the server refused: refused for good.
+    refused: u32 = 0
+    /// Tokens of every capture id the engine wrote.
+    content: [u8; 32]
+    next_id: u64 = 1
+    snaps: u8 = 0
+    crashes: u8 = 0
+    refusals: u8 = 0
+    taken: bool = false
+    /// The head the second workspace read before it took the lease (`restore_before_take` only).
+    early_head: Option<Pos> = .None
+    // Ghosts: what the checks read. Nothing in the code reads them.
+    /// Tokens of every snap staged, and by which workspace.
+    staged: [u8; 2] = [0, 0]
+    /// Ids on the chain, and the tokens they carry.
+    registered: u32 = 0
+    on_chain: u8 = 0
+    twice: bool = false
+    acked_unregistered: bool = false
+    conflicted: bool = false
+    stale_register: bool = false
+    /// The final save was reported: by whom, and whether it held everything then and since.
+    sealed: bool = false
+    sealed_by: u8 = 0
+    sealed_short: bool = false
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Act {
+    Edit { w: u8 }
+    Snap { w: u8, mark: bool }
+    Rebuild { w: u8 }
+    FinishRebuild { w: u8 }
+    Claim { w: u8 }
+    Send { w: u8 }
+    /// The shipper stops waiting for an answer and will send again.
+    Retry { w: u8 }
+    /// The server takes the register in slot `i`. `missing`: an object it names is not there.
+    Serve { i: u8, missing: bool }
+    /// The answer in slot `i` reaches its sender, which acks a taken capture at once. Or the
+    /// register or answer in it is lost.
+    Answer { i: u8, lost: bool }
+    Freeze { w: u8 }
+    Seal { w: u8 }
+    Crash { w: u8 }
+    Restart { w: u8 }
+    ReadHead
+    Take
+}
+
+priv struct QueueModel {
+    max_snaps: u8
+    /// `NO_LIMIT`: any number, uncounted.
+    max_crashes: u8
+    max_refusals: u8
+    /// Registers and answers in flight at once.
+    max_wire: u64
+    /// A second workspace may take the worktree.
+    takeover: bool
+    /// Only the check with this name, as a TLA+ row names its invariants. Empty: every check.
+    only: str = ""
+    // Planted bugs. Each breaks one mechanism.
+    /// A snap folds into the oldest entry too, even with its register on the way.
+    fold_in_flight: bool = false
+    /// A snap folds into the oldest entry unless this process is shipping it: a restart forgets
+    /// what an earlier one sent (the rule before SLNT-1009, in this queue's terms).
+    fold_oldest_after_restart: bool = false
+    /// A repair writes the rebuilt capture, then removes the ones it replaced, in two writes.
+    repair_in_two_writes: bool = false
+    /// The server appends whatever it is sent.
+    no_cas: bool = false
+    /// The shipper acks once the register is sent, before any answer.
+    ack_before_register: bool = false
+    /// The server forgets a refusal, so a late copy of a refused register can land.
+    forget_refusal: bool = false
+    /// The server takes a register from an epoch the worktree moved past.
+    register_ignores_epoch: bool = false
+    /// The new workspace reads the head before it takes the lease, in two steps.
+    restore_before_take: bool = false
+    /// A workspace told its lease is lost drops its queue.
+    drop_on_lease_lost: bool = false
+    /// The final save is reported without a last snap of what changed.
+    seal_without_snap: bool = false
+    /// The final save is reported without stopping the agent.
+    seal_without_freeze: bool = false
+    /// An appended snap continues the oldest queued capture, not the newest.
+    next_from_oldest: bool = false
+}
+
+impl verify.Named<Act> for QueueModel {
+    fn action_name(_m: QueueModel, a: Act) -> str {
+        match a {
+            .Edit { .. } => "edit",
+            .Snap { .. } => "snap",
+            .Rebuild { .. } => "rebuild",
+            .FinishRebuild { .. } => "finish rebuild",
+            .Claim { .. } => "claim",
+            .Send { .. } => "send",
+            .Retry { .. } => "retry",
+            .Serve { .. } => "serve",
+            .Answer { .. } => "answer",
+            .Freeze { .. } => "freeze",
+            .Seal { .. } => "seal",
+            .Crash { .. } => "crash",
+            .Restart { .. } => "restart",
+            .ReadHead => "read head",
+            .Take => "take",
+        }
+    }
+}
+
+priv const NO_LIMIT: u8 = 255
+
+priv fn bit(id: u64) -> u32 {
+    if id == 0 || id >= MAX_IDS { return 0 }
+    1u32 << id.to_u32()
+}
+
+priv fn tokens_of(s: World, id: u64) -> u8 {
+    if id >= MAX_IDS { return 0 }
+    s.content[id]
+}
+
+priv fn queued(q: Queue, id: u64) -> bool {
+    for e in q.entries {
+        if e.id == id { return true }
+    }
+    false
+}
+
+priv fn writer(s: World, w: u8) -> Writer {
+    if w == 0 { s.a.clone() } else { s.b.clone() }
+}
+
+priv fn put(mut n: World, w: u8, move next: Writer) {
+    if w == 0 { n.a = next } else { n.b = next }
+}
+
+/// The writer holds the lease now.
+priv fn holds(s: World, me: Writer) -> bool { me.epoch != 0 && me.epoch == s.chain.epoch }
+
+priv fn mint(mut n: World, tokens: u8) {
+    if n.next_id < MAX_IDS { n.content[n.next_id] = tokens }
+    n.next_id += 1
+}
+
+priv fn slot(s: World, i: u8) -> Option<Slot> { s.wire.get_cloned(i.to_u64()) }
+
+priv fn take_slot(mut n: World, i: u8) {
+    let rest: Vec<Slot> = []
+    for k in 0..n.wire.len() {
+        if k != i.to_u64() { rest.push(n.wire.get_cloned(k) ?? Slot { w: 0, epoch: 0, e: Entry { id: 0, n: 0, parent: 0 }, reply: .None }) }
+    }
+    n.wire = rest
+}
+
+priv fn add_slot(mut n: World, x: Slot) {
+    n.wire.push(x)
+    n.wire.sort()
+}
+
+/// An answer reaches only a process waiting for that entry, and a process waits only for its
+/// queue's oldest entry. An answer for an entry its workspace no longer queues can never be read:
+/// dropping it from the state hides nothing.
+priv fn prune(mut n: World) {
+    let kept: Vec<Slot> = []
+    for x in n.wire {
+        let live = if x.w == 0 { queued(n.a.queue, x.e.id) } else { queued(n.b.queue, x.e.id) }
+        if x.reply is .None || live { kept.push(x) }
+    }
+    n.wire = kept
+}
+
+/// The engine's snap, or a planted bug's.
+priv fn snap_of(m: QueueModel, me: Writer, id: u64, mark: bool) -> Option<Snapped> {
+    let q = me.queue
+    let count = q.entries.len()
+    let oldest = q.entries.get_cloned(0)
+    if q.repair == 0 && !mark && count == 1 && oldest is .Some(old) && !old.mark {
+        let fold = m.fold_in_flight || (m.fold_oldest_after_restart && me.ship.on() != old.id)
+        if fold {
+            let entry = Entry { id, n: old.n, parent: old.parent }
+            return .Some(Snapped { queue: Queue { entries: [entry], repair: 0, last: q.last }, entry, replaced: .Some(old) })
+        }
+    }
+    let .Some(snapped) = q.snap(id, mark) else { return .None }
+    if m.next_from_oldest && snapped.replaced is .None && oldest is .Some(old) {
+        let entry = Entry { id, n: old.n + 1, parent: old.id, mark }
+        let entries = q.entries.clone()
+        entries.push(entry)
+        return .Some(Snapped { queue: Queue { entries, repair: 0, last: q.last }, entry, replaced: .None })
+    }
+    .Some(snapped)
+}
+
+priv fn flag(m: QueueModel, mut broken: Vec<verify.FailureId>, what: str) {
+    if !m.only.is_empty() && m.only != what { return }
+    broken.push(verify.FailureId.invariant("state", .Custom(what.clone())))
+}
+
+impl verify.Model<World, Act> for QueueModel {
+    fn init(_m: QueueModel, mut out: Vec<World>) {
+        out.push(World { content: [0; 32] })
+    }
+
+    fn actions(m: QueueModel, s: World, mut out: Vec<Act>) {
+        let writers: u8 = if m.takeover { 2 } else { 1 }
+        for w in 0u8..writers {
+            out.push(.Edit { w })
+            out.push(.Snap { w, mark: false })
+            out.push(.Snap { w, mark: true })
+            out.push(.Rebuild { w })
+            out.push(.FinishRebuild { w })
+            out.push(.Claim { w })
+            out.push(.Send { w })
+            out.push(.Retry { w })
+            out.push(.Freeze { w })
+            out.push(.Seal { w })
+            out.push(.Crash { w })
+            out.push(.Restart { w })
+        }
+        for i in 0..s.wire.len() {
+            out.push(.Serve { i: i.to_u8(), missing: false })
+            out.push(.Serve { i: i.to_u8(), missing: true })
+            out.push(.Answer { i: i.to_u8(), lost: false })
+            out.push(.Answer { i: i.to_u8(), lost: true })
+        }
+        if m.takeover {
+            out.push(.ReadHead)
+            out.push(.Take)
+        }
+    }
+
+    fn step(m: QueueModel, s: World, a: Act) -> Option<World> {
+        let n = s.clone()
+        match a {
+            .Edit { w } => {
+                // The agent changes a file. It never edits once stopped for the final save.
+                let next = writer(s, w)
+                if next.epoch == 0 || !next.up || next.frozen || next.dirty { return .None }
+                next.dirty = true
+                if s.sealed && s.sealed_by == w { n.sealed_short = true }
+                put(mut n, w, next)
+            },
+            .Snap { w, mark } => {
+                let next = writer(s, w)
+                if !next.up || !next.dirty || next.half_repair != 0 || s.snaps >= m.max_snaps { return .None }
+                let .Some(snapped) = snap_of(m, next, s.next_id, mark) else { return .None }
+                let token: u8 = 1u8 << s.snaps
+                let carried: u8 = if snapped.replaced is .Some(old) { tokens_of(s, old.id) } else { 0 }
+                mint(mut n, carried | token)
+                next.queue = snapped.queue
+                next.dirty = false
+                put(mut n, w, next)
+                n.snaps += 1
+                n.staged[w.to_u64()] = n.staged[w.to_u64()] | token
+            },
+            .Rebuild { w } => {
+                let next = writer(s, w)
+                if !next.up || next.half_repair != 0 || next.ship != Ship.Idle { return .None }
+                let .Some(r) = next.queue.rebuild(s.next_id) else { return .None }
+                let all: u8 = 0
+                for e in r.folded { all = all | tokens_of(s, e.id) }
+                mint(mut n, all)
+                if m.repair_in_two_writes {
+                    // The rebuilt capture is written over the refused one's place; the ones after
+                    // it go in a second write, and a crash may come between.
+                    let entries: Vec<Entry> = []
+                    for e in next.queue.entries {
+                        if e.n == r.entry.n { entries.push(r.entry) } else { entries.push(e) }
+                    }
+                    next.queue = Queue { entries, repair: 0, last: next.queue.last }
+                    next.half_repair = r.entry.n
+                } else {
+                    next.queue = r.queue
+                }
+                put(mut n, w, next)
+            },
+            .FinishRebuild { w } => {
+                let next = writer(s, w)
+                if !next.up || next.half_repair == 0 { return .None }
+                let entries: Vec<Entry> = []
+                for e in next.queue.entries {
+                    if e.n <= next.half_repair { entries.push(e) }
+                }
+                next.queue = Queue { entries, repair: 0, last: next.queue.last }
+                next.half_repair = 0
+                put(mut n, w, next)
+            },
+            .Claim { w } => {
+                let next = writer(s, w)
+                if !next.up || next.fenced || next.half_repair != 0 || next.ship != Ship.Idle { return .None }
+                let .Some(e) = next.queue.claim() else { return .None }
+                next.ship = .Uploaded { e }
+                put(mut n, w, next)
+            },
+            .Send { w } => {
+                let next = writer(s, w)
+                let .Uploaded { e } = next.ship else { return .None }
+                if !next.up || s.wire.len() >= m.max_wire { return .None }
+                add_slot(mut n, Slot { w, epoch: next.epoch, e, reply: .None })
+                if m.ack_before_register {
+                    if (s.registered & bit(e.id)) == 0 { n.acked_unregistered = true }
+                    next.queue = next.queue.ack(e)
+                    next.ship = .Idle
+                } else {
+                    next.ship = .Waiting { e }
+                }
+                put(mut n, w, next)
+            },
+            .Retry { w } => {
+                let next = writer(s, w)
+                let .Waiting { e } = next.ship else { return .None }
+                if !next.up { return .None }
+                next.ship = .Uploaded { e }
+                put(mut n, w, next)
+            },
+            .Serve { i, missing } => {
+                let .Some(x) = slot(s, i) else { return .None }
+                if x.reply is .Some(_) { return .None }
+                let epoch = if m.register_ignores_epoch { s.chain.epoch } else { x.epoch }
+                let refused_before = !m.forget_refusal && (s.refused & bit(x.e.id)) != 0
+                if missing && s.refusals >= m.max_refusals { return .None }
+                let answer = if m.no_cas { Answer.Taken } else { s.chain.register(epoch, x.e, missing || refused_before) }
+                if missing && answer != Answer.Missing { return .None }
+                if answer == Answer.Taken {
+                    let t = tokens_of(s, x.e.id)
+                    if (s.registered & bit(x.e.id)) != 0 || (s.on_chain & t) != 0 { n.twice = true }
+                    if x.epoch != s.chain.epoch { n.stale_register = true }
+                    n.registered = s.registered | bit(x.e.id)
+                    n.on_chain = s.on_chain | t
+                    n.chain = s.chain.append(x.e)
+                }
+                if missing {
+                    n.refusals += 1
+                    n.refused = s.refused | bit(x.e.id)
+                }
+                take_slot(mut n, i)
+                add_slot(mut n, Slot { w: x.w, epoch: x.epoch, e: x.e, reply: .Some(answer) })
+            },
+            .Answer { i, lost } => {
+                let .Some(x) = slot(s, i) else { return .None }
+                if lost {
+                    take_slot(mut n, i)
+                    return .Some(n)
+                }
+                let .Some(answer) = x.reply else { return .None }
+                take_slot(mut n, i)
+                let next = writer(s, x.w)
+                // An answer reaches only the process that is waiting for it. Any other is dropped.
+                let .Waiting { e } = next.ship else { return .Some(n) }
+                if !next.up || e.id != x.e.id { return .Some(n) }
+                match answer {
+                    .Taken | .Held => {
+                        if (s.registered & bit(e.id)) == 0 { n.acked_unregistered = true }
+                        next.queue = next.queue.ack(e)
+                        next.ship = .Idle
+                    },
+                    .WrongParent => {
+                        // Sent again on the next pass, forever.
+                        if queued(next.queue, e.id) { n.conflicted = true }
+                        next.ship = .Idle
+                    },
+                    .LeaseLost => {
+                        // The workspace keeps its queue for the owner, and ships nothing more.
+                        next.fenced = true
+                        next.ship = .Idle
+                        if m.drop_on_lease_lost { next.queue = Queue {} }
+                    },
+                    .Missing => {
+                        // Rebuilt from disk before anything ships.
+                        next.queue = next.queue.refuse(e.id)
+                        next.ship = .Idle
+                    },
+                }
+                put(mut n, x.w, next)
+            },
+            .Freeze { w } => {
+                // The final save begins: the agent and every process are stopped.
+                let next = writer(s, w)
+                if !next.up || next.frozen || next.epoch == 0 || m.seal_without_freeze { return .None }
+                next.frozen = true
+                put(mut n, w, next)
+            },
+            .Seal { w } => {
+                // The final save is reported: the agent stopped, its last change snapped, the
+                // queue empty and the shipper idle. Once, by the lease's holder.
+                let me = writer(s, w)
+                if s.sealed || !me.up || me.fenced || !holds(s, me) { return .None }
+                if !m.seal_without_freeze && !me.frozen { return .None }
+                if !m.seal_without_snap && me.dirty { return .None }
+                if !me.queue.entries.is_empty() || me.queue.repair != 0 || me.ship != Ship.Idle { return .None }
+                let mine = s.staged[w.to_u64()]
+                n.sealed = true
+                n.sealed_by = w
+                n.sealed_short = me.dirty || (mine & s.on_chain) != mine
+            },
+            .Crash { w } => {
+                // Memory is lost. What it sent stays on the wire.
+                let next = writer(s, w)
+                if !next.up || next.epoch == 0 { return .None }
+                if m.max_crashes != NO_LIMIT {
+                    if s.crashes >= m.max_crashes { return .None }
+                    n.crashes += 1
+                }
+                next.up = false
+                next.ship = .Idle
+                next.half_repair = 0
+                next.fenced = false
+                put(mut n, w, next)
+            },
+            .Restart { w } => {
+                // Nothing from the server: the queue file says what to ship and where to snap.
+                let next = writer(s, w)
+                if next.up || next.epoch == 0 { return .None }
+                next.up = true
+                put(mut n, w, next)
+            },
+            .ReadHead => {
+                if !m.restore_before_take || s.taken || s.early_head is .Some(_) { return .None }
+                n.early_head = .Some(s.chain.head)
+            },
+            .Take => {
+                // A second workspace takes the worktree, restores the head it was given, and the
+                // session goes on there. The first may still be running.
+                if s.taken { return .None }
+                let base = if m.restore_before_take {
+                    let .Some(h) = s.early_head else { return .None }
+                    h
+                } else {
+                    s.chain.head
+                }
+                n.chain = s.chain.take()
+                n.taken = true
+                n.b = Writer { epoch: n.chain.epoch, queue: Queue { last: base } }
+            },
+        }
+        prune(mut n)
+        .Some(n)
+    }
+
+    fn check(m: QueueModel, s: World, mut broken: Vec<verify.FailureId>) {
+        if s.acked_unregistered { flag(m, mut broken, "acked before registered") }
+        if s.twice { flag(m, mut broken, "shipped twice") }
+        if s.stale_register { flag(m, mut broken, "stale epoch registered") }
+        if s.conflicted { flag(m, mut broken, "wrong parent") }
+        if s.sealed && s.sealed_short { flag(m, mut broken, "sealed with work unsaved") }
+        let held = s.on_chain
+        for e in s.a.queue.entries { held = held | tokens_of(s, e.id) }
+        for e in s.b.queue.entries { held = held | tokens_of(s, e.id) }
+        let staged = s.staged[0] | s.staged[1]
+        if (staged & held) != staged { flag(m, mut broken, "work lost") }
+        for w in 0u8..2 {
+            let me = writer(s, w)
+            let on = me.ship.on()
+            if on != 0 && !queued(me.queue, on) && (s.registered & bit(on)) == 0 {
+                flag(m, mut broken, "claimed capture superseded")
+            }
+            if !holds(s, me) || me.half_repair != 0 { continue }
+            let head = s.chain.head
+            let below = Pos {}
+            for e in me.queue.entries {
+                let ok = (e.n == head.n && e.id == head.id)
+                    || (e.n == head.n + 1 && e.parent == head.id)
+                    || (e.n > head.n + 1 && below.n + 1 == e.n && below.id == e.parent)
+                if !ok { flag(m, mut broken, "queue leaves the chain") }
+                below = Pos { id: e.id, n: e.n }
+            }
+        }
+    }
+}
+
+/// One workspace: five snaps, any number of crashes, two refusals, two registers or answers in
+/// flight.
+priv fn alone() -> QueueModel {
+    QueueModel { max_snaps: 5, max_crashes: NO_LIMIT, max_refusals: 2, max_wire: 2, takeover: false }
+}
+
+/// A second workspace takes the worktree at any step: three snaps between them, any number of
+/// crashes of either, two registers or answers in flight. No refusal: a repair is local to one
+/// queue, and the row above has two (README.md says what this leaves out).
+priv fn taken() -> QueueModel {
+    QueueModel { max_snaps: 3, max_crashes: NO_LIMIT, max_refusals: 0, max_wire: 2, takeover: true }
+}
+
+priv fn explored(m: QueueModel) -> verify.Explored<World, Act, verify.Exact<QueueModel, World>> {
+    verify.spec<QueueModel, World, Act>(m.clone()).try_explore(.{ name: "queue" })
+}
+
+/// The planted bug is found by the check named `what` alone, as a TLA+ row names the invariant
+/// it must break.
+priv fn caught(m: QueueModel, what: str) needs { std.test.Asserts } {
+    let one = m.clone()
+    one.only = what.clone()
+    let p = explored(one).verdict
+    if p is .Violated { id, .. } {
+        assert id.text().contains(what)
+    } else {
+        p.assert_violated()
+    }
+}
+
+@timeout(ms: 300_000)
+test "one workspace: no crash, repair or late register loses a snap, ships one twice or breaks the chain" {
+    let r = explored(alone())
+    dbg(r.space.states_len())
+    r.verdict.assert_proved()
+}
+
+@timeout(ms: 300_000)
+test "two workspaces: a takeover at any step loses nothing and the old one never registers" {
+    let r = explored(taken())
+    dbg(r.space.states_len())
+    r.verdict.assert_proved()
+}
+
+test "the model catches a snap folded into the oldest after a restart (before SLNT-1009)" {
+    let m = alone()
+    m.fold_oldest_after_restart = true
+    caught(m, "wrong parent")
+}
+
+test "the model catches a repair in two writes" {
+    let m = alone()
+    m.repair_in_two_writes = true
+    caught(m, "queue leaves the chain")
+}
+
+test "the model catches a server with no compare-and-set" {
+    let m = alone()
+    m.no_cas = true
+    caught(m, "shipped twice")
+}
+
+test "the model catches an ack before the answer" {
+    let m = alone()
+    m.ack_before_register = true
+    caught(m, "acked before registered")
+}
+
+test "the model catches a snap folded into the capture in flight" {
+    let m = alone()
+    m.fold_in_flight = true
+    caught(m, "claimed capture superseded")
+}
+
+test "the model catches a server that forgets a refusal, which needs two registers in flight" {
+    let m = alone()
+    m.forget_refusal = true
+    caught(m, "wrong parent")
+    let one = alone()
+    one.forget_refusal = true
+    one.max_wire = 1
+    explored(one).verdict.assert_proved()
+}
+
+test "the model catches a server that takes a stale epoch" {
+    let m = taken()
+    m.register_ignores_epoch = true
+    caught(m, "stale epoch registered")
+}
+
+test "the model catches a restore that reads the head before taking the lease" {
+    let m = taken()
+    m.restore_before_take = true
+    caught(m, "queue leaves the chain")
+}
+
+test "the model catches a workspace that drops its queue when its lease is lost" {
+    let m = taken()
+    m.drop_on_lease_lost = true
+    caught(m, "work lost")
+}
+
+test "the model catches a final save with no last snap" {
+    let m = alone()
+    m.seal_without_snap = true
+    caught(m, "sealed with work unsaved")
+}
+
+test "the model catches a final save that leaves the agent running" {
+    let m = alone()
+    m.seal_without_freeze = true
+    caught(m, "sealed with work unsaved")
+}
+
+test "the model catches a snap that continues the oldest capture, which needs three snaps" {
+    let m = alone()
+    m.next_from_oldest = true
+    caught(m, "queue leaves the chain")
+    let shallow = alone()
+    shallow.next_from_oldest = true
+    shallow.max_snaps = 2
+    explored(shallow).verdict.assert_proved()
+}
+
+test "a snap folds into the newest capture unless it is the oldest or a mark, and waits for a repair" {
+    let none = Snapped { queue: Queue {}, entry: Entry { id: 0, n: 0, parent: 0 }, replaced: .None }
+    let one = Queue { last: Pos { id: 7, n: 3 } }.snap(1, false) ?? none
+    assert one.entry == Entry { id: 1, n: 4, parent: 7 } && one.replaced is .None
+    let two = one.queue.snap(2, false) ?? one
+    assert two.entry == Entry { id: 2, n: 5, parent: 1 } && two.queue.entries.len() == 2
+    let folded = two.queue.snap(3, false) ?? two
+    assert folded.entry == Entry { id: 3, n: 5, parent: 1 } && folded.replaced == .Some(Entry { id: 2, n: 5, parent: 1 })
+    let marked = two.queue.snap(3, true) ?? two
+    assert marked.entry == Entry { id: 3, n: 6, parent: 2, mark: true }
+    let after_mark = marked.queue.snap(4, false) ?? marked
+    assert after_mark.entry == Entry { id: 4, n: 7, parent: 3 }
+    assert one.queue.refuse(1).snap(2, false) is .None
+}
+
+test "a rebuild takes the refused capture's place and folds in the ones after it" {
+    let q = Queue {
+        entries: [Entry { id: 4, n: 2, parent: 3 }, Entry { id: 5, n: 3, parent: 4, mark: true }, Entry { id: 6, n: 4, parent: 5 }]
+        repair: 4
+    }
+    assert q.claim() is .None
+    let .Some(r) = q.rebuild(7) else {
+        assert false
+        return
+    }
+    assert r.entry == Entry { id: 7, n: 2, parent: 3, mark: true }
+    assert r.queue.entries == [r.entry] && r.queue.repair == 0 && r.folded.len() == 3
+    assert Queue {}.rebuild(1) is .None
+}
+
+test "an ack removes its entry by id and remembers it; an answer for another changes nothing" {
+    let q = Queue { entries: [Entry { id: 1, n: 1, parent: 0 }, Entry { id: 2, n: 2, parent: 1 }] }
+    let acked = q.ack(Entry { id: 1, n: 1, parent: 0 })
+    assert acked.entries == [Entry { id: 2, n: 2, parent: 1 }] && acked.last == Pos { id: 1, n: 1 }
+    assert q.ack(Entry { id: 9, n: 1, parent: 0 }) == q
+    assert Queue {}.ack(Entry { id: 1, n: 1, parent: 0 }).tip() == Pos {}
+    assert acked.tip() == Pos { id: 2, n: 2 }
+}
+
+test "the server takes the next capture under the live epoch, and a refusal is final" {
+    let c = Chain { head: Pos { id: 1, n: 1 }, epoch: 2 }
+    assert c.register(2, Entry { id: 2, n: 2, parent: 1 }, false) == Answer.Taken
+    assert c.register(2, Entry { id: 1, n: 1, parent: 0 }, false) == Answer.Held
+    assert c.register(2, Entry { id: 3, n: 2, parent: 0 }, false) == Answer.WrongParent
+    assert c.register(2, Entry { id: 2, n: 2, parent: 1 }, true) == Answer.Missing
+    assert c.register(1, Entry { id: 2, n: 2, parent: 1 }, false) == Answer.LeaseLost
+    let next = c.take()
+    assert next.epoch == 3 && next.head == c.head
+    assert next.register(2, Entry { id: 2, n: 2, parent: 1 }, false) == Answer.LeaseLost
+    assert c.append(Entry { id: 2, n: 2, parent: 1 }).head == Pos { id: 2, n: 2 }
+}
