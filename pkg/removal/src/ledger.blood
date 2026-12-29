@@ -1,0 +1,286 @@
+namespace removal
+
+// When a workspace may be removed. One row per workspace holds the evidence about its work and
+// the removal under way; every change to it is one of these functions, run in one transaction
+// under the row's lock. The node is the only program that removes a workspace, and it answers
+// for every removal request it was sent. docs/blood-capture.md says how they fit, and
+// ledger_tests.blood explores them.
+
+/// Why a workspace was removed.
+@derive(Copy, Eq, Hash, Show)
+pub enum Basis {
+    /// Its final save was confirmed, with nothing asked of it since.
+    Saved
+    /// Its owner discarded what was not saved.
+    Discarded
+    /// The node had nothing of it: it was gone before anyone removed it.
+    Missing
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Removal {
+    None
+    /// A remover decided on the evidence at `version`, and holds the removal.
+    Authorized { token: u32, version: u32 }
+    /// The request is being sent, or was sent, to the node. Nothing is asked of the workspace
+    /// until the node says what it did, whatever happens to the remover.
+    Issued { token: u32 }
+    /// Final.
+    Removed { basis: Basis }
+}
+
+/// The ledger's row for one workspace.
+@derive(Copy, Eq, Hash, Show)
+pub struct Row {
+    /// Rises with every change to the evidence. A removal goes out only on the version it was
+    /// decided on.
+    pub version: u32 = 0
+    /// The latest evidence says the final save is confirmed.
+    pub saved: bool = false
+    /// The owner chose to discard what is not saved. Final, and nothing is asked of it after.
+    pub discarded: bool = false
+    /// Asks open: one bit each. An ask is anything that may change the workspace's work (a
+    /// resume, a recovery boot, a flush). It is open from before it is sent until a status that
+    /// covers it is recorded, or the node says it never delivered it and never will.
+    pub asks: u32 = 0
+    pub removal: Removal = .None
+    /// The remover holding the removal still renews it.
+    pub hold: bool = false
+    pub next_token: u32 = 1
+}
+
+/// A status of the workspace's work: from its guest over the node, or from the store.
+@derive(Copy, Eq, Hash, Show)
+pub struct Status {
+    /// Frozen, every change captured and registered, and the final save recorded on the chain.
+    pub saved: bool
+    /// The asks the guest had taken when it wrote this status. A status covers no ask it came
+    /// before: one that came before an ask says nothing of what the ask changed.
+    pub covers: u32 = 0
+}
+
+priv fn Row.bump(r: Row) -> Row {
+    let next = r
+    next.version += 1
+    // A removal not yet sent is void once the evidence moves.
+    if r.removal is .Authorized { .. } {
+        next.removal = .None
+        next.hold = false
+    }
+    next
+}
+
+/// Opens an ask before it is sent. `None` refuses it: the workspace is removed, discarded, or a
+/// removal is issued (whatever its hold: a request already sent cannot be called back) or held.
+pub fn Row.open(r: Row, ask: u32) -> Option<Row> {
+    if r.discarded || ask >= 32 { return .None }
+    match r.removal {
+        .Removed { .. } | .Issued { .. } => return .None,
+        .Authorized { .. } => if r.hold { return .None },
+        .None => {},
+    }
+    let next = r.bump()
+    next.asks = r.asks | (1u32 << ask)
+    .Some(next)
+}
+
+/// Records a status. It closes the asks it covers and no others.
+pub fn Row.record(r: Row, st: Status) -> Row {
+    let next = r.bump()
+    next.saved = st.saved
+    next.asks = r.asks & (r.asks ^ st.covers)
+    next
+}
+
+/// The node says it never delivered `ask` and will refuse it if it comes: it changed nothing.
+pub fn Row.abandon(r: Row, ask: u32) -> Row {
+    if ask >= 32 { return r }
+    let next = r.bump()
+    next.asks = r.asks & (r.asks ^ (1u32 << ask))
+    next
+}
+
+/// The owner discards what is not saved.
+pub fn Row.discard(r: Row) -> Row {
+    if r.discarded || r.removal is .Removed { .. } { return r }
+    let next = r.bump()
+    next.discarded = true
+    next
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Decision {
+    Remove { basis: Basis }
+    Keep
+}
+
+/// The one rule for every path that removes a workspace. `gone`: the node says it has nothing of
+/// it.
+pub fn decide(r: Row, gone: bool) -> Decision {
+    if gone { return .Remove { basis: .Missing } }
+    if r.discarded { return .Remove { basis: .Discarded } }
+    if r.saved && r.asks == 0 { return .Remove { basis: .Saved } }
+    .Keep
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Grant {
+    Granted { row: Row, token: u32 }
+    /// Already removed: the node's removal may be asked again, holding nothing.
+    Removed
+    /// Another remover holds it.
+    Held
+    /// Issued by a remover that stopped renewing: settle it with the node first.
+    Unsettled
+    /// An ask is open: wait for its answer.
+    Asked
+    /// The evidence moved since `read`: decide again.
+    Changed
+}
+
+/// Authorizes a removal decided on the row as it was at version `read`.
+pub fn Row.authorize(r: Row, read: u32) -> Grant {
+    match r.removal {
+        .Removed { .. } => return .Removed,
+        .Issued { .. } => return if r.hold { .Held } else { .Unsettled },
+        .Authorized { .. } => if r.hold { return .Held },
+        .None => {},
+    }
+    if r.asks != 0 { return .Asked }
+    if r.version != read { return .Changed }
+    let next = r
+    next.removal = .Authorized { token: r.next_token, version: r.version }
+    next.hold = true
+    next.next_token = r.next_token + 1
+    .Granted { row: next, token: r.next_token }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Issue {
+    /// Send it now.
+    Send { row: Row }
+    /// The evidence moved: void. Decide again.
+    Moved { row: Row }
+    /// No longer this remover's.
+    Lost
+}
+
+/// Right before the request goes to the node: the evidence it was decided on is still current
+/// and nothing is asked.
+pub fn Row.issue(r: Row, token: u32) -> Issue {
+    let .Authorized { token: held, version } = r.removal else { return .Lost }
+    if held != token { return .Lost }
+    if r.version != version || r.asks != 0 {
+        let next = r
+        next.removal = .None
+        next.hold = false
+        return .Moved { row: next }
+    }
+    let next = r
+    next.removal = .Issued { token }
+    next.hold = true
+    .Send { row: next }
+}
+
+/// The node removed the workspace on `token`.
+pub fn Row.complete(r: Row, token: u32) -> Row {
+    let .Issued { token: sent } = r.removal else { return r }
+    if sent != token { return r }
+    let basis = if r.discarded { Basis.Discarded } else { Basis.Saved }
+    let next = r
+    next.version += 1
+    next.removal = .Removed { basis }
+    next.hold = false
+    next
+}
+
+/// The node refused `token`, or said it never had it and never will act on it. Nothing of it
+/// can act now: the removal is given up.
+pub fn Row.release(r: Row, token: u32) -> Row {
+    let .Issued { token: sent } = r.removal else { return r }
+    if sent != token { return r }
+    let next = r
+    next.removal = .None
+    next.hold = false
+    next
+}
+
+/// The remover stopped renewing its hold.
+pub fn Row.lapse(r: Row) -> Row {
+    let next = r
+    next.hold = false
+    next
+}
+
+/// The node has nothing of the workspace. A row already removed keeps why it was.
+pub fn Row.gone(r: Row) -> Row {
+    if r.removal is .Removed { .. } { return r }
+    let next = r
+    next.version += 1
+    next.removal = .Removed { basis: .Missing }
+    next.hold = false
+    next
+}
+
+/// What a person reads about a workspace's work, from the row alone: no writer stores it, so no
+/// late writer can weaken it.
+@derive(Copy, Eq, Hash, Show)
+pub enum Label {
+    /// Not confirmed saved: the workspace is kept.
+    Kept
+    /// An ask is open: saving, or running again.
+    Saving
+    /// The final save is confirmed; the workspace is not removed yet.
+    Saved
+    Removing
+    /// Removed on its own, with changes after its last save lost.
+    Gone
+    /// Removed after its final save.
+    Stopped
+    /// Removed on the owner's discard.
+    Discarded
+}
+
+pub fn label(r: Row) -> Label {
+    match r.removal {
+        .Removed { basis } => match basis {
+            .Missing => .Gone,
+            .Saved => .Stopped,
+            .Discarded => .Discarded,
+        },
+        .Issued { .. } | .Authorized { .. } => .Removing,
+        .None => {
+            if r.asks != 0 { .Saving } else if r.saved { .Saved } else { .Kept }
+        },
+    }
+}
+
+/// Removed labels outrank each other in this order; every other label is 0.
+pub fn Label.rank(l: Label) -> u8 {
+    match l {
+        .Gone => 1,
+        .Stopped => 2,
+        .Discarded => 3,
+        _ => 0,
+    }
+}
+
+/// What the node knows of one removal request. It keeps this on disk.
+@derive(Copy, Eq, Hash, Show)
+pub enum NodeRemoval {
+    /// Never seen.
+    Unknown
+    /// It removed the workspace on it.
+    Acted
+    /// It will never act on it: refused, or asked about before it came.
+    Refused
+}
+
+/// The server asks what became of a request. One the node never had is refused from now on, so
+/// the answer is final either way, and the server needs no clock to give a removal up.
+pub fn NodeRemoval.settle(n: NodeRemoval) -> NodeRemoval {
+    match n {
+        .Unknown => .Refused,
+        _ => n,
+    }
+}

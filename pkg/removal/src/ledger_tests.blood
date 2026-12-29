@@ -1,0 +1,828 @@
+namespace removal
+
+// The removal ledger explored with every writer of its row: two removers racing (two job runners
+// on the same workspace; either may die after authorizing, after issuing, or with its request
+// out, and its hold may lapse at any moment), two asks (a resume, a recovery boot, a flush) whose
+// askers may die before sending, the guest that works when asked and reports its saves, the
+// owner's discard, the store's own word on the last save, a workspace that vanishes by itself, and
+// the node, which removes, refuses, delivers asks and answers for each request. README.md beside this package maps each check to
+// CaptureRemovalLedger.tla.
+
+priv const TOKENS: u64 = 4
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Pc {
+    Look
+    Read
+    Auth
+    Gone
+    Issue
+    Send
+    Await
+    Settle
+    Done
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum AskPc {
+    Idle
+    Opened
+    Sent
+    Delivered
+    Over
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv struct Remover {
+    pc: Pc = .Look
+    gone: bool = false
+    read: u32 = 0
+    token: u32 = 0
+}
+
+@derive(Eq, Hash, Show)
+priv struct World {
+    row: Row = Row {}
+    rs: [Remover; 2]
+    asks: [AskPc; 2] = [.Idle, .Idle]
+    /// The workspace, as it is.
+    present: bool = true
+    /// It holds work no save has confirmed.
+    dirty: bool = true
+    /// Its agent runs, because an ask reached it.
+    running: bool = false
+    /// The asks its guest took.
+    took: u32 = 0
+    /// Statuses on their way to the server, oldest first.
+    inbox: [Status; 2]
+    inbox_len: u8 = 0
+    statuses: u8 = 0
+    discards: u8 = 0
+    attests: u8 = 0
+    vanished: bool = false
+    /// The node's record of each removal request, and whether one is on its way to it.
+    node: [NodeRemoval; 4] = [.Unknown, .Unknown, .Unknown, .Unknown]
+    pending: [bool; 4] = [false, false, false, false]
+    /// Asks the node said it will refuse.
+    refused_asks: u32 = 0
+    /// A label a writer stored (the planted bugs that store one).
+    stored: Option<Label> = .None
+    /// The last status said the work is not saved (`label_prefers_status` only).
+    last_unsaved: bool = false
+    // Ghosts.
+    /// The version each token's decision was read at.
+    basis: [u32; 4] = [0, 0, 0, 0]
+    issued: [bool; 4] = [false, false, false, false]
+    /// An ask was opened since the token was issued.
+    asked_since: [bool; 4] = [false, false, false, false]
+    stale_send: bool = false
+    stale_act: bool = false
+    untracked_act: bool = false
+    asked_removed: bool = false
+    authorized_asked: bool = false
+    ever_removed: bool = false
+    lost_work: bool = false
+    /// Asks opened after the owner discarded, and whether one of them led to work. The owner's
+    /// discard covers the work there was, and what an ask already under way did; not this.
+    late_asks: u32 = 0
+    late_work: bool = false
+    top_rank: u8 = 0
+    weakened: bool = false
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Act {
+    Look { r: u8 }
+    Read { r: u8 }
+    Auth { r: u8 }
+    Gone { r: u8 }
+    Issue { r: u8 }
+    Send { r: u8 }
+    NotSent { r: u8 }
+    Await { r: u8 }
+    Settle { r: u8 }
+    Crash { r: u8 }
+    Lapse
+    Open { o: u8 }
+    SendAsk { o: u8 }
+    Deliver { o: u8 }
+    Abandon { o: u8 }
+    Work
+    Save
+    Report
+    Record
+    Discard
+    Attest
+    Vanish
+    NodeAct { t: u8 }
+    NodeRefuse { t: u8 }
+}
+
+priv struct LedgerModel {
+    max_tokens: u32
+    max_statuses: u8
+    /// Only the check with this name. Empty: every check.
+    only: str = ""
+    // Planted bugs, each named for the TLA+ case it stands for (README.md).
+    issue_skips_evidence: bool = false
+    authorize_on_stale_read: bool = false
+    ask_while_issued: bool = false
+    reissue_over_unknown: bool = false
+    release_without_node: bool = false
+    complete_on_unknown: bool = false
+    authorize_over_removed: bool = false
+    ask_removed: bool = false
+    authorize_over_ask: bool = false
+    gone_overwrites: bool = false
+    label_prefers_status: bool = false
+    gone_without_node_word: bool = false
+    keep_writes_label: bool = false
+    node_acts_after_refusing: bool = false
+    remove_unsaved: bool = false
+    record_closes_uncovered: bool = false
+    ask_after_discard: bool = false
+}
+
+impl verify.Named<Act> for LedgerModel {
+    fn action_name(_m: LedgerModel, a: Act) -> str {
+        match a {
+            .Look { .. } => "look",
+            .Read { .. } => "read",
+            .Auth { .. } => "authorize",
+            .Gone { .. } => "gone",
+            .Issue { .. } => "issue",
+            .Send { .. } => "send",
+            .NotSent { .. } => "not sent",
+            .Await { .. } => "await",
+            .Settle { .. } => "settle",
+            .Crash { .. } => "crash",
+            .Lapse => "lapse",
+            .Open { .. } => "open",
+            .SendAsk { .. } => "send ask",
+            .Deliver { .. } => "deliver",
+            .Abandon { .. } => "abandon",
+            .Work => "work",
+            .Save => "save",
+            .Report => "report",
+            .Record => "record",
+            .Discard => "discard",
+            .Attest => "attest",
+            .Vanish => "vanish",
+            .NodeAct { .. } => "node acts",
+            .NodeRefuse { .. } => "node refuses",
+        }
+    }
+}
+
+priv fn bit(i: u8) -> u32 { 1u32 << i.to_u32() }
+
+/// What a person reads: the row's label, unless a planted bug stored or chose another.
+priv fn shown(m: LedgerModel, s: World) -> Label {
+    if s.stored is .Some(l) { return l }
+    if m.label_prefers_status && s.last_unsaved { return .Kept }
+    label(s.row)
+}
+
+priv fn issued_token(r: Row) -> u32 {
+    if r.removal is .Issued { token } { token } else { 0 }
+}
+
+priv fn push(mut n: World, st: Status) -> bool {
+    if n.inbox_len >= 2 { return false }
+    n.inbox[n.inbox_len.to_u64()] = st
+    n.inbox_len += 1
+    true
+}
+
+priv fn rank_in(order: Vec<u32>, v: u32) -> u32 {
+    let k: u32 = 0
+    for o in order {
+        if o < v { k += 1 }
+    }
+    k
+}
+
+/// Versions are compared only for equality, and every new one is above all before it, so states
+/// that differ only in which numbers they use behave the same. Each is renumbered by its order
+/// among the versions the state still holds, the row's own the highest. A field nothing will
+/// read again is cleared: a remover's look once it has decided, its read outside authorizing,
+/// its token outside sending; a token that can no longer act or be answered for. This is a
+/// quotient by a bisimulation, so it hides no behaviour.
+priv fn canonical(m: LedgerModel, mut n: World) {
+    for i in 0u64..2 {
+        let pc = n.rs[i].pc
+        if pc != Pc.Read { n.rs[i].gone = false }
+        if pc != Pc.Auth { n.rs[i].read = 0 }
+        if pc != Pc.Issue && pc != Pc.Send && pc != Pc.Await { n.rs[i].token = 0 }
+    }
+    let authorized: u32 = if n.row.removal is .Authorized { token, .. } { token } else { 0 }
+    for t in 1u64..TOKENS {
+        let live = n.pending[t] || issued_token(n.row).to_u64() == t
+            || n.rs[0].token.to_u64() == t || n.rs[1].token.to_u64() == t
+        if !live {
+            n.node[t] = .Unknown
+            n.issued[t] = false
+            n.asked_since[t] = false
+        }
+        if authorized.to_u64() != t { n.basis[t] = 0 }
+    }
+    if !m.label_prefers_status { n.last_unsaved = false }
+    let held: Vec<u32> = [n.row.version]
+    if n.row.removal is .Authorized { version, .. } { held.push(version) }
+    for i in 0u64..2 {
+        if n.rs[i].pc == Pc.Auth { held.push(n.rs[i].read) }
+    }
+    if authorized != 0 { held.push(n.basis[authorized.to_u64()]) }
+    held.sort()
+    let order: Vec<u32> = []
+    for v in held {
+        if !order.contains(v) { order.push(v) }
+    }
+    n.row.version = rank_in(order, n.row.version)
+    if n.row.removal is .Authorized { token, version } {
+        n.row.removal = .Authorized { token, version: rank_in(order, version) }
+    }
+    for i in 0u64..2 {
+        if n.rs[i].pc == Pc.Auth { n.rs[i].read = rank_in(order, n.rs[i].read) }
+    }
+    if authorized != 0 { n.basis[authorized.to_u64()] = rank_in(order, n.basis[authorized.to_u64()]) }
+}
+
+priv fn flag(m: LedgerModel, mut broken: Vec<verify.FailureId>, what: str) {
+    if !m.only.is_empty() && m.only != what { return }
+    broken.push(verify.FailureId.invariant("state", .Custom(what.clone())))
+}
+
+impl verify.Model<World, Act> for LedgerModel {
+    fn init(_m: LedgerModel, mut out: Vec<World>) {
+        let none = Status { saved: false }
+        out.push(World { rs: [Remover {}, Remover {}], inbox: [none, none] })
+    }
+
+    fn actions(_m: LedgerModel, _s: World, mut out: Vec<Act>) {
+        for r in 0u8..2 {
+            out.push(.Look { r })
+            out.push(.Read { r })
+            out.push(.Auth { r })
+            out.push(.Gone { r })
+            out.push(.Issue { r })
+            out.push(.Send { r })
+            out.push(.NotSent { r })
+            out.push(.Await { r })
+            out.push(.Settle { r })
+            out.push(.Crash { r })
+        }
+        for o in 0u8..2 {
+            out.push(.Open { o })
+            out.push(.SendAsk { o })
+            out.push(.Deliver { o })
+            out.push(.Abandon { o })
+        }
+        for t in 1u8..4 {
+            out.push(.NodeAct { t })
+            out.push(.NodeRefuse { t })
+        }
+        out.push(.Lapse)
+        out.push(.Work)
+        out.push(.Save)
+        out.push(.Report)
+        out.push(.Record)
+        out.push(.Discard)
+        out.push(.Attest)
+        out.push(.Vanish)
+    }
+
+    fn step(m: LedgerModel, s: World, a: Act) -> Option<World> {
+        let n = s.clone()
+        match a {
+            .Look { r } => {
+                // The remover asks the node whether the workspace is still there.
+                let me = s.rs[r.to_u64()]
+                if me.pc != Pc.Look { return .None }
+                n.rs[r.to_u64()].gone = !s.present
+                n.rs[r.to_u64()].pc = .Read
+            },
+            .Read { r } => {
+                let me = s.rs[r.to_u64()]
+                if me.pc != Pc.Read { return .None }
+                n.rs[r.to_u64()].read = s.row.version
+                if s.row.removal is .Issued { .. } && !s.row.hold {
+                    n.rs[r.to_u64()].pc = .Settle
+                    return .Some(n)
+                }
+                let seen_gone = me.gone || m.gone_without_node_word
+                let d = if m.remove_unsaved && s.present {
+                    Decision.Remove { basis: .Saved }
+                } else {
+                    decide(s.row, seen_gone)
+                }
+                n.rs[r.to_u64()].pc = match d {
+                    .Remove { basis } => if basis == Basis.Missing { Pc.Gone } else { Pc.Auth },
+                    .Keep => {
+                        if m.keep_writes_label { n.stored = .Some(.Kept) }
+                        Pc.Done
+                    },
+                }
+            },
+            .Gone { r } => {
+                if s.rs[r.to_u64()].pc != Pc.Gone { return .None }
+                if m.gone_overwrites {
+                    n.row.removal = .Removed { basis: .Missing }
+                    n.row.hold = false
+                } else {
+                    n.row = s.row.gone()
+                }
+                n.stored = .None
+                n.rs[r.to_u64()].pc = .Done
+            },
+            .Auth { r } => {
+                let me = s.rs[r.to_u64()]
+                if me.pc != Pc.Auth { return .None }
+                let row = s.row
+                if m.authorize_over_removed && row.removal is .Removed { .. } { row.removal = .None }
+                if m.authorize_over_ask { row.asks = 0 }
+                let read = if m.authorize_on_stale_read { s.row.version } else { me.read }
+                match row.authorize(read) {
+                    .Granted { row: granted, token } => {
+                        if token.to_u64() >= TOKENS || token > m.max_tokens {
+                            n.rs[r.to_u64()].pc = .Done
+                            return .Some(n)
+                        }
+                        if s.row.asks != 0 { n.authorized_asked = true }
+                        let next = granted
+                        if m.authorize_over_ask { next.asks = s.row.asks }
+                        n.row = next
+                        n.rs[r.to_u64()].token = token
+                        n.basis[token.to_u64()] = me.read
+                        n.rs[r.to_u64()].pc = .Issue
+                    },
+                    .Removed | .Held => n.rs[r.to_u64()].pc = .Done,
+                    .Unsettled => n.rs[r.to_u64()].pc = .Settle,
+                    .Asked | .Changed => n.rs[r.to_u64()].pc = .Read,
+                }
+            },
+            .Issue { r } => {
+                let me = s.rs[r.to_u64()]
+                if me.pc != Pc.Issue { return .None }
+                let t = me.token
+                let skip = m.issue_skips_evidence && s.row.removal is .Authorized { token, .. } && token == t
+                let answer = if skip {
+                    let sent = s.row
+                    sent.removal = .Issued { token: t }
+                    sent.hold = true
+                    Issue.Send { row: sent }
+                } else {
+                    s.row.issue(t)
+                }
+                match answer {
+                    .Send { row } => {
+                        if s.row.version != s.basis[t.to_u64()] || s.row.asks != 0 { n.stale_send = true }
+                        n.row = row
+                        n.issued[t.to_u64()] = true
+                        n.rs[r.to_u64()].pc = .Send
+                    },
+                    .Moved { row } => {
+                        n.row = row
+                        n.rs[r.to_u64()].pc = .Read
+                    },
+                    .Lost => n.rs[r.to_u64()].pc = .Read,
+                }
+            },
+            .Send { r } => {
+                let me = s.rs[r.to_u64()]
+                if me.pc != Pc.Send { return .None }
+                n.pending[me.token.to_u64()] = true
+                n.rs[r.to_u64()].pc = .Await
+            },
+            .NotSent { r } => {
+                // The request failed before it left: nothing was sent.
+                let me = s.rs[r.to_u64()]
+                if me.pc != Pc.Send { return .None }
+                n.row = s.row.release(me.token)
+                n.node[me.token.to_u64()] = .Refused
+                n.rs[r.to_u64()].pc = .Done
+            },
+            .Await { r } => {
+                // The node's answer, or none (the remover gives up waiting).
+                let me = s.rs[r.to_u64()]
+                if me.pc != Pc.Await { return .None }
+                let t = me.token
+                match s.node[t.to_u64()] {
+                    .Acted => n.row = s.row.complete(t),
+                    .Refused => n.row = s.row.release(t),
+                    .Unknown => {
+                        if m.complete_on_unknown {
+                            n.row = s.row.complete(t)
+                        } else if s.row.removal == (Removal.Issued { token: t }) {
+                            n.row = s.row.lapse()
+                        }
+                    },
+                }
+                n.rs[r.to_u64()].pc = .Done
+            },
+            .Settle { r } => {
+                // An issued removal whose remover stopped: ask the node what became of it. The
+                // question queues behind the request, so the node has taken it by then.
+                let me = s.rs[r.to_u64()]
+                if me.pc != Pc.Settle { return .None }
+                let t = issued_token(s.row)
+                if t == 0 {
+                    n.rs[r.to_u64()].pc = .Read
+                    return .Some(n)
+                }
+                if s.row.hold {
+                    n.rs[r.to_u64()].pc = .Done
+                    return .Some(n)
+                }
+                if m.reissue_over_unknown {
+                    // Taken over with a new request, the old one's outcome unknown.
+                    let next_t = s.row.next_token
+                    if next_t.to_u64() >= TOKENS || next_t > m.max_tokens { return .None }
+                    n.row.removal = .Issued { token: next_t }
+                    n.row.hold = true
+                    n.row.next_token = next_t + 1
+                    n.issued[next_t.to_u64()] = true
+                    n.basis[next_t.to_u64()] = s.basis[t.to_u64()]
+                    n.rs[r.to_u64()].token = next_t
+                    n.rs[r.to_u64()].pc = .Send
+                    return .Some(n)
+                }
+                if m.release_without_node {
+                    n.row = s.row.release(t)
+                    n.rs[r.to_u64()].pc = .Read
+                    return .Some(n)
+                }
+                if s.pending[t.to_u64()] { return .None }
+                let answer = s.node[t.to_u64()].settle()
+                n.node[t.to_u64()] = answer
+                n.row = if answer == NodeRemoval.Acted { s.row.complete(t) } else { s.row.release(t) }
+                n.rs[r.to_u64()].pc = .Read
+            },
+            .Crash { r } => {
+                let me = s.rs[r.to_u64()]
+                if me.pc != Pc.Issue && me.pc != Pc.Send && me.pc != Pc.Await { return .None }
+                n.rs[r.to_u64()].pc = .Done
+            },
+            .Lapse => {
+                if !s.row.hold { return .None }
+                n.row = s.row.lapse()
+            },
+            .Open { o } => {
+                if s.asks[o.to_u64()] != AskPc.Idle { return .None }
+                let row = s.row
+                let issued_lapsed = row.removal is .Issued { .. } && !row.hold
+                if m.ask_while_issued && issued_lapsed { row.removal = .None }
+                if m.ask_removed && row.removal is .Removed { .. } { row.removal = .None }
+                if m.ask_after_discard { row.discarded = false }
+                match row.open(o.to_u32()) {
+                    .Some(opened) => {
+                        let next = opened
+                        next.removal = s.row.removal
+                        next.discarded = s.row.discarded
+                        if (m.ask_while_issued && issued_lapsed) || (m.ask_removed && s.row.removal is .Removed { .. }) {
+                            next.hold = s.row.hold
+                        }
+                        n.row = next
+                        if s.row.removal is .Removed { .. } { n.asked_removed = true }
+                        if s.row.discarded { n.late_asks = s.late_asks | bit(o) }
+                        for t in 1u64..TOKENS { if s.issued[t] { n.asked_since[t] = true } }
+                        n.asks[o.to_u64()] = .Opened
+                    },
+                    .None => n.asks[o.to_u64()] = .Over,
+                }
+            },
+            .SendAsk { o } => {
+                if s.asks[o.to_u64()] != AskPc.Opened { return .None }
+                n.asks[o.to_u64()] = .Sent
+            },
+            .Deliver { o } => {
+                // The node gives the ask to the guest, unless it said it would refuse it.
+                if s.asks[o.to_u64()] != AskPc.Sent { return .None }
+                if (s.refused_asks & bit(o)) != 0 || !s.present {
+                    n.asks[o.to_u64()] = .Over
+                    return .Some(n)
+                }
+                n.took = s.took | bit(o)
+                n.running = true
+                n.asks[o.to_u64()] = .Delivered
+            },
+            .Abandon { o } => {
+                // An ask its asker never saw through: the node says it never delivered it, and
+                // refuses it from now on.
+                let st = s.asks[o.to_u64()]
+                if (st != AskPc.Opened && st != AskPc.Sent) || (s.row.asks & bit(o)) == 0 { return .None }
+                n.refused_asks = s.refused_asks | bit(o)
+                n.row = s.row.abandon(o.to_u32())
+                n.asks[o.to_u64()] = .Over
+            },
+            .Work => {
+                if !s.running || !s.present { return .None }
+                n.dirty = true
+                if (s.took & s.late_asks) != 0 { n.late_work = true }
+            },
+            .Save => {
+                // The final save: the agent stopped, everything registered, and a status saying so.
+                if !s.present || s.statuses >= m.max_statuses { return .None }
+                if !push(mut n, Status { saved: true, covers: s.took }) { return .None }
+                n.running = false
+                n.dirty = false
+                n.statuses += 1
+            },
+            .Report => {
+                if !s.present || !s.dirty || s.statuses >= m.max_statuses { return .None }
+                if !push(mut n, Status { saved: false, covers: s.took }) { return .None }
+                n.statuses += 1
+            },
+            .Record => {
+                if s.inbox_len == 0 { return .None }
+                let st = s.inbox[0]
+                n.inbox[0] = s.inbox[1]
+                n.inbox_len -= 1
+                if m.record_closes_uncovered { st.covers = s.row.asks }
+                n.row = s.row.record(st)
+                n.last_unsaved = !st.saved
+            },
+            .Discard => {
+                if s.discards >= 1 { return .None }
+                n.discards += 1
+                n.row = s.row.discard()
+            },
+            .Attest => {
+                // The store's own word: the last capture on the chain is a final save of the work
+                // as it is. It covers no ask.
+                if s.attests >= 1 || s.running { return .None }
+                n.attests += 1
+                n.row = s.row.record(Status { saved: !s.dirty })
+                n.last_unsaved = s.dirty
+            },
+            .Vanish => {
+                // The workspace is lost on its own: its machine died, or its disk went. Its
+                // work after the last save is lost with it, by no one's removal.
+                if !s.present || s.vanished { return .None }
+                n.vanished = true
+                n.present = false
+                n.running = false
+            },
+            .NodeAct { t } => {
+                let i = t.to_u64()
+                if !s.pending[i] { return .None }
+                if s.node[i] == NodeRemoval.Refused && !m.node_acts_after_refusing { return .None }
+                n.pending[i] = false
+                n.node[i] = .Acted
+                if s.present {
+                    if s.asked_since[i] { n.stale_act = true }
+                    if !(s.row.removal is .Issued { .. }) { n.untracked_act = true }
+                    if (s.dirty || s.running) && (!s.row.discarded || s.late_work) { n.lost_work = true }
+                    n.present = false
+                    n.running = false
+                }
+            },
+            .NodeRefuse { t } => {
+                let i = t.to_u64()
+                if !s.pending[i] || s.node[i] != NodeRemoval.Unknown { return .None }
+                n.pending[i] = false
+                n.node[i] = .Refused
+            },
+        }
+        if n.row.removal is .Removed { .. } { n.ever_removed = true }
+        canonical(m, mut n)
+        let shown_rank = shown(m, n).rank()
+        if s.top_rank > 0 && shown_rank < s.top_rank { n.weakened = true }
+        if shown_rank > n.top_rank { n.top_rank = shown_rank }
+        .Some(n)
+    }
+
+    fn check(m: LedgerModel, s: World, mut broken: Vec<verify.FailureId>) {
+        if s.stale_send { flag(m, mut broken, "sent on stale evidence") }
+        if s.stale_act { flag(m, mut broken, "asked before removal") }
+        if s.untracked_act { flag(m, mut broken, "removed while not issued") }
+        if s.row.removal is .Removed { .. } && s.present { flag(m, mut broken, "removed but present") }
+        if s.ever_removed && !(s.row.removal is .Removed { .. }) { flag(m, mut broken, "removal undone") }
+        if s.asked_removed { flag(m, mut broken, "asked of a removed workspace") }
+        if s.authorized_asked { flag(m, mut broken, "authorized while asked") }
+        if s.weakened { flag(m, mut broken, "label weakened") }
+        if shown(m, s).rank() > 0 && s.present { flag(m, mut broken, "removed label on a present workspace") }
+        if s.lost_work { flag(m, mut broken, "unsaved work removed") }
+    }
+}
+
+priv fn code() -> LedgerModel { LedgerModel { max_tokens: 3, max_statuses: 3 } }
+
+priv fn explored(m: LedgerModel) -> verify.Explored<World, Act, verify.Exact<LedgerModel, World>> {
+    verify.spec<LedgerModel, World, Act>(m.clone()).try_explore(.{ name: "removal" })
+}
+
+/// The planted bug is found by the check named `what` alone.
+priv fn caught(m: LedgerModel, what: str) needs { std.test.Asserts } {
+    let one = m.clone()
+    one.only = what.clone()
+    let p = explored(one).verdict
+    if p is .Violated { id, .. } {
+        assert id.text().contains(what)
+    } else {
+        p.assert_violated()
+    }
+}
+
+// 45 s on a desktop; the deadline is generous.
+@timeout(ms: 300_000)
+test "no remover, ask, crash or lapse removes unsaved work or a workspace the ledger does not hold" {
+    let r = explored(code())
+    dbg(r.space.states_len())
+    r.verdict.assert_proved()
+}
+
+test "the model catches an issue that skips the evidence check (broken-issue-skips-evidence)" {
+    let m = code()
+    m.issue_skips_evidence = true
+    caught(m, "sent on stale evidence")
+}
+
+test "the model catches an authorization on a read the evidence moved past (broken-reissue-on-stale-decision)" {
+    let m = code()
+    m.authorize_on_stale_read = true
+    caught(m, "sent on stale evidence")
+}
+
+test "the model catches an ask opened while a removal is issued with its hold lapsed (broken-observe-while-issued)" {
+    let m = code()
+    m.ask_while_issued = true
+    caught(m, "asked before removal")
+}
+
+test "the model catches a takeover that sends a second request while the first is unknown (broken-release-over-unknown)" {
+    let m = code()
+    m.reissue_over_unknown = true
+    caught(m, "removed while not issued")
+}
+
+test "the model catches a release without the node's answer (broken-release-before-bound)" {
+    let m = code()
+    m.release_without_node = true
+    caught(m, "removed while not issued")
+}
+
+test "the model catches a node that acts on a request it said it refused (assumption-send-outlives-bound)" {
+    let m = code()
+    m.node_acts_after_refusing = true
+    caught(m, "removed while not issued")
+}
+
+test "the model catches a removal recorded on an unknown outcome (broken-complete-on-unknown)" {
+    let m = code()
+    m.complete_on_unknown = true
+    caught(m, "removed but present")
+}
+
+test "the model catches an authorization over a removed workspace (broken-authorize-over-deleted)" {
+    let m = code()
+    m.authorize_over_removed = true
+    caught(m, "removal undone")
+}
+
+test "the model catches an ask of a removed workspace (broken-observe-deleted)" {
+    let m = code()
+    m.ask_removed = true
+    caught(m, "asked of a removed workspace")
+}
+
+test "the model catches an authorization while an ask is open (broken-authorize-over-recovery)" {
+    let m = code()
+    m.authorize_over_ask = true
+    caught(m, "authorized while asked")
+}
+
+test "the model catches a missing workspace relabelling a stopped one (broken-label-unranked)" {
+    let m = code()
+    m.gone_overwrites = true
+    caught(m, "label weakened")
+}
+
+test "the model catches a label read from the last status over a removal (broken-save-unranked)" {
+    let m = code()
+    m.label_prefers_status = true
+    caught(m, "label weakened")
+}
+
+test "the model catches a removal as missing without the node's word (broken-missing-without-gone-runtime)" {
+    let m = code()
+    m.gone_without_node_word = true
+    caught(m, "removed label on a present workspace")
+}
+
+test "the model catches a keep decision that writes its label (finding-label-weakened)" {
+    let m = code()
+    m.keep_writes_label = true
+    caught(m, "label weakened")
+}
+
+test "the model catches a decision to remove unsaved work" {
+    let m = code()
+    m.remove_unsaved = true
+    caught(m, "unsaved work removed")
+}
+
+test "the model catches a status that closes asks it does not cover" {
+    let m = code()
+    m.record_closes_uncovered = true
+    caught(m, "unsaved work removed")
+}
+
+test "the model catches an ask taken after the owner discarded" {
+    let m = code()
+    m.ask_after_discard = true
+    caught(m, "unsaved work removed")
+}
+
+// 45 s on a desktop; the deadline is generous.
+@timeout(ms: 300_000)
+test "the bounds reach past the deepest planted bugs: a second token, and a status" {
+    // Each is missed one below the depth it needs, so the bounds (three tokens, three statuses)
+    // are above what any planted bug needs.
+    let tokens = code()
+    tokens.reissue_over_unknown = true
+    tokens.only = "removed while not issued"
+    tokens.max_tokens = 1
+    explored(tokens).verdict.assert_proved()
+    tokens.max_tokens = 2
+    explored(tokens).verdict.assert_violated()
+    let statuses = code()
+    statuses.record_closes_uncovered = true
+    statuses.only = "unsaved work removed"
+    statuses.max_statuses = 0
+    explored(statuses).verdict.assert_proved()
+    statuses.max_statuses = 1
+    explored(statuses).verdict.assert_violated()
+}
+
+priv fn granted(g: Grant) -> Row {
+    if g is .Granted { row, .. } { row } else { Row {} }
+}
+
+test "an ask is refused once a removal is issued, whatever its hold, and voids one not sent" {
+    let saved = Row {}.record(Status { saved: true })
+    let held = granted(saved.authorize(saved.version))
+    assert held.open(0) is .None
+    let lapsed = held.lapse()
+    let .Some(asked) = lapsed.open(0) else {
+        assert false
+        return
+    }
+    assert asked.removal == Removal.None && asked.asks == 1
+    let .Send { row: sent } = held.issue(1) else {
+        assert false
+        return
+    }
+    assert sent.open(0) is .None && sent.lapse().open(0) is .None
+    assert sent.complete(1).open(0) is .None
+    assert Row {}.discard().open(0) is .None
+}
+
+test "a status closes the asks it covers and no others" {
+    let two = (Row {}.open(0) ?? Row {}).open(1) ?? Row {}
+    let r = two.record(Status { saved: true, covers: 1 })
+    assert r.asks == 2 && decide(r, false) == Decision.Keep
+    let all = r.record(Status { saved: true, covers: 3 })
+    assert all.asks == 0 && decide(all, false) == Decision.Remove { basis: .Saved }
+    assert r.abandon(1).asks == 0
+}
+
+test "a removal goes out only on the evidence it was decided on" {
+    let saved = Row {}.record(Status { saved: true })
+    assert saved.authorize(saved.version - 1) == Grant.Changed
+    assert (saved.open(0) ?? saved).authorize(saved.version + 1) == Grant.Asked
+    let held = granted(saved.authorize(saved.version))
+    assert held.authorize(held.version) == Grant.Held
+    let moved = held.record(Status { saved: true })
+    assert moved.removal == Removal.None
+    let attested = held
+    attested.version += 1
+    assert attested.issue(1) is .Moved { .. } && held.issue(2) == Issue.Lost
+    let .Send { row: sent } = held.issue(1) else {
+        assert false
+        return
+    }
+    assert sent.authorize(sent.version) == Grant.Held
+    assert sent.lapse().authorize(sent.version) == Grant.Unsettled
+    assert sent.release(1).removal == Removal.None
+    assert sent.complete(1).authorize(0) == Grant.Removed
+}
+
+test "a label comes from the row, and a removed one never weakens" {
+    let saved = Row {}.record(Status { saved: true })
+    assert label(Row {}) == Label.Kept && label(saved) == Label.Saved
+    let .Send { row: sent } = granted(saved.authorize(saved.version)).issue(1) else {
+        assert false
+        return
+    }
+    assert label(sent) == Label.Removing
+    let stopped = sent.complete(1)
+    assert label(stopped) == Label.Stopped
+    assert label(stopped.gone()) == Label.Stopped
+    assert label(stopped.record(Status { saved: false })) == Label.Stopped
+    assert label(stopped.discard()) == Label.Stopped
+    assert label(Row {}.gone()) == Label.Gone
+    assert Label.Gone.rank() < Label.Stopped.rank() && Label.Stopped.rank() < Label.Discarded.rank()
+    assert NodeRemoval.Unknown.settle() == NodeRemoval.Refused
+    assert NodeRemoval.Acted.settle() == NodeRemoval.Acted
+}

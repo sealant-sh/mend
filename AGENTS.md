@@ -20,6 +20,8 @@ rules describe `main` and do not apply here.
 - `apps/mend-node`: runs sessions on a machine and keeps their durable logs.
 - `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output.
 - `pkg/session`: the turn rules on both sides, with their models. `pkg/store`: SQL and migrations.
+- `pkg/capture`: the capture queue and the server's chain, pure, with their model. `pkg/removal`:
+  when a workspace may be removed, the same way. `docs/blood-capture.md` is Phase 3's design.
 - `pkg/api`, `pkg/nodeproto`, `pkg/guestproto`, `pkg/wire`: what is said between them.
 - `pkg/runtime`, `pkg/runtime/docker` and `pkg/runtime/vm`: starting workspaces. `pkg/guesthost`:
   talking to a guest.

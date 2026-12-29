@@ -189,8 +189,9 @@ Postgres through `sql.pg`, in one schema with plain SQL migrations. The areas:
 - jobs
 
 Jobs are one table claimed with `FOR UPDATE SKIP LOCKED` and a lease, not a queue library. `NOTIFY`
-wakes workers, and a poll covers a lost notification. Immutable objects go to disk or S3, and
-workspaces upload with presigned URLs, so they never hold bucket credentials.
+wakes workers, and a poll covers a lost notification. Immutable objects go to disk or S3. A
+workspace's captures go over its guest channel to the node, which uploads them with presigned URLs,
+so neither holds bucket credentials (`docs/blood-capture.md`).
 
 ## API
 
@@ -261,7 +262,9 @@ reaches the workspace. What part 3 leaves:
 
 **Phase 3. Work survives the machine.** Capture, restore, seals, the removal ledger, resume on a new
 workspace, checkpoints and landing. This is the riskiest phase. It ports the models first and is
-tested by killing processes at every step.
+tested by killing processes at every step. `docs/blood-capture.md` is its design: what is
+kept, the path of a change, the one format, leases, removal, landing, the rules carried over and the
+order to build it. Its two state machines are `pkg/capture` and `pkg/removal`.
 
 **Phase 4. A cloud for more than one person.** Web console, organizations and access, paired nodes,
 Claude Code, login refresh, hot standbys, macOS, SSH.

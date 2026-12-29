@@ -1,0 +1,203 @@
+namespace capture
+
+// The capture queue on a workspace's disk, and the server's chain it feeds. Every decision the
+// guest and the server make about them is a function here; the caller does the disk and the
+// network. docs/blood-capture.md says what each step stands for, and queue_tests.blood explores
+// them with every crash.
+
+/// A capture on a chain: its id and its place. Id 0 is the chain's start, before any capture.
+@derive(Copy, Eq, Hash, Show)
+pub struct Pos {
+    pub id: u64 = 0
+    pub n: u64 = 0
+}
+
+/// One capture waiting in the queue: a manifest the engine wrote, at `n` on `parent`.
+@derive(Copy, Eq, Hash, Show)
+pub struct Entry {
+    pub id: u64
+    pub n: u64
+    pub parent: u64
+    /// Kept as itself: a checkpoint or a final save. Nothing is folded into it, and it is folded
+    /// into nothing but a repair.
+    pub mark: bool = false
+}
+
+/// The queue file. It is written whole, to a new file renamed over the old one, so a crash
+/// leaves the old queue or the new one and never part of either.
+@derive(Eq, Hash, Show)
+pub struct Queue {
+    /// Oldest first. Each entry's `n` is one more than the one before it.
+    pub entries: Vec<Entry> = []
+    /// The capture the server refused for missing objects, to be rebuilt from disk. 0: none.
+    pub repair: u64 = 0
+}
+
+/// Where a snap went.
+@derive(Eq, Hash, Show)
+pub struct Snapped {
+    pub queue: Queue
+    pub entry: Entry
+    /// The entry the snap took the place of, its work now in `entry`.
+    pub replaced: Option<Entry>
+}
+
+/// The newest entry, if the snap may fold into it: not a mark, and not the one the shipper is on.
+priv fn Queue.foldable(q: Queue, shipping: u64) -> Option<Entry> {
+    let .Some(last) = q.entries.get_cloned(q.entries.len().saturating_sub(1)) else { return .None }
+    if last.mark || last.id == shipping { return .None }
+    .Some(last)
+}
+
+/// The engine saves what changed since `prev` as capture `id`. It folds into the newest queued
+/// capture when it can, taking that one's place and parent, so a slow upload keeps the queue
+/// short. `shipping` is the id the shipper is on, or 0. `None`: a repair is pending, and the snap
+/// waits for it, so nothing is staged on a capture about to be rebuilt.
+pub fn Queue.snap(q: Queue, prev: Pos, shipping: u64, id: u64, mark: bool) -> Option<Snapped> {
+    if q.repair != 0 { return .None }
+    let entries = q.entries.clone()
+    if !mark && q.foldable(shipping) is .Some(old) {
+        let entry = Entry { id, n: old.n, parent: old.parent }
+        let _ = entries.pop() catch { NotFound { .. } => old }
+        entries.push(entry)
+        return .Some(Snapped { queue: Queue { entries, repair: 0 }, entry, replaced: .Some(old) })
+    }
+    let entry = Entry { id, n: prev.n + 1, parent: prev.id, mark }
+    entries.push(entry)
+    .Some(Snapped { queue: Queue { entries, repair: 0 }, entry, replaced: .None })
+}
+
+/// What the shipper takes next: the oldest entry, unless it waits for its repair.
+pub fn Queue.claim(q: Queue) -> Option<Entry> {
+    let .Some(first) = q.entries.get_cloned(0) else { return .None }
+    if first.id == q.repair { return .None }
+    .Some(first)
+}
+
+/// Removes the entry the shipper registered. By its id, never its `n`: another capture may have
+/// taken that `n` since.
+pub fn Queue.ack(q: Queue, id: u64) -> Queue {
+    let entries: Vec<Entry> = []
+    for e in q.entries {
+        if e.id != id { entries.push(e) }
+    }
+    Queue { entries, repair: q.repair }
+}
+
+/// The server refused `id` for missing objects: it is rebuilt before anything else ships.
+pub fn Queue.refuse(q: Queue, id: u64) -> Queue {
+    Queue { entries: q.entries.clone(), repair: id }
+}
+
+/// A rebuild of the refused capture from disk.
+@derive(Eq, Hash, Show)
+pub struct Repaired {
+    pub queue: Queue
+    pub entry: Entry
+    /// The entries it replaces, the refused one first: their work is in `entry`, read again from
+    /// disk.
+    pub folded: Vec<Entry>
+}
+
+/// Rebuilds the refused capture as `id`, at its place and on its parent, folding in every capture
+/// staged after it: the disk now holds all of their work. One write of the queue file, so the
+/// queue never holds the rebuilt capture beside the ones it replaces. `None`: no repair is
+/// pending. The refused capture stays queued until then: the shipper claims nothing while the
+/// oldest entry waits for its repair, and nothing else removes it.
+pub fn Queue.rebuild(q: Queue, id: u64) -> Option<Repaired> {
+    if q.repair == 0 { return .None }
+    let kept: Vec<Entry> = []
+    let folded: Vec<Entry> = []
+    let mark = false
+    for e in q.entries {
+        if folded.is_empty() && e.id != q.repair {
+            kept.push(e)
+        } else {
+            folded.push(e)
+            mark = mark || e.mark
+        }
+    }
+    let .Some(first) = folded.get_cloned(0) else { return .None }
+    let entry = Entry { id, n: first.n, parent: first.parent, mark }
+    kept.push(entry)
+    .Some(Repaired { queue: Queue { entries: kept, repair: 0 }, entry, folded })
+}
+
+/// After a restart.
+@derive(Eq, Hash, Show)
+pub struct Resumed {
+    pub queue: Queue
+    /// What the next snap continues.
+    pub prev: Pos
+    /// The queued capture the server already holds as its head: its ack was lost.
+    pub acked: Option<Entry>
+}
+
+/// The guest starts again on the same disk, with the server's head. A queued capture the server
+/// already holds as its head is acked before anything snaps (SLNT-1009): kept, the next snap
+/// would fold into it and take a place the server has already given. Then the next snap continues
+/// the newest queued capture, when the queue continues the head, or else the head.
+pub fn Queue.resume(q: Queue, head: Pos) -> Resumed {
+    let entries: Vec<Entry> = []
+    let acked: Option<Entry> = .None
+    for e in q.entries {
+        if head.id != 0 && e.id == head.id && e.n == head.n {
+            acked = .Some(e)
+        } else {
+            entries.push(e)
+        }
+    }
+    let continues = false
+    for e in entries {
+        if e.parent == head.id { continues = true }
+    }
+    let prev = if continues {
+        let last = entries.get_cloned(entries.len() - 1) ?? Entry { id: head.id, n: head.n, parent: 0 }
+        Pos { id: last.id, n: last.n }
+    } else {
+        head
+    }
+    Resumed { queue: Queue { entries, repair: q.repair }, prev, acked }
+}
+
+/// The server's chain for one worktree: its head and the lease that may write it.
+@derive(Copy, Eq, Hash, Show)
+pub struct Chain {
+    pub head: Pos = Pos {}
+    /// Rises each time a workspace takes the worktree. Only a register under it is taken.
+    pub epoch: u32 = 1
+}
+
+/// The server's answer to a register.
+@derive(Copy, Eq, Hash, Show)
+pub enum Answer {
+    /// Appended: the new head.
+    Taken
+    /// Already the head: an ack that was lost. Success.
+    Held
+    /// Not the next capture on the head. The only writer of a chain is never told this; a
+    /// workspace that is would send it again forever.
+    WrongParent
+    /// Registered under an epoch the worktree has moved past. The workspace keeps its queue and
+    /// stops shipping: its work is not on the chain, and is kept for the owner.
+    LeaseLost
+}
+
+/// `capture.register`, one transaction: the next capture on the head, under the live epoch.
+/// Missing objects are the caller's to check first, and are answered as a refusal there.
+pub fn Chain.register(c: Chain, epoch: u32, e: Entry) -> Answer {
+    if epoch != c.epoch { return .LeaseLost }
+    if c.head.id != 0 && e.id == c.head.id && e.n == c.head.n { return .Held }
+    if e.n == c.head.n + 1 && e.parent == c.head.id { return .Taken }
+    .WrongParent
+}
+
+pub fn Chain.append(c: Chain, e: Entry) -> Chain {
+    Chain { head: Pos { id: e.id, n: e.n }, epoch: c.epoch }
+}
+
+/// A workspace takes the worktree: the epoch rises and the head it must restore is returned in
+/// the same transaction, so no register under the old epoch lands between the two.
+pub fn Chain.take(c: Chain) -> Chain {
+    Chain { head: c.head, epoch: c.epoch + 1 }
+}
