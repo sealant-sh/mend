@@ -1,0 +1,122 @@
+namespace mend
+
+priv fn dechunk_pieces(pieces: Vec<str>) -> (str, Chunked) {
+    let d = Chunked {}
+    let out = std.bytes.Bytes.new()
+    for p in pieces { d.feed(std.bytes.of_str(p).view_of(), mut out) }
+    (out.to_str() ?? "", d)
+}
+
+test "a chunked body is decoded however its bytes arrive" {
+    let whole = "5\r\nhello\r\n7;ext=1\r\n, world\r\n0\r\n\r\n"
+    let (text, d) = dechunk_pieces([whole.clone()])
+    assert text == "hello, world" && d.is_done()
+    // One byte at a time.
+    let bytes: Vec<str> = []
+    for i in 0u64..whole.len() {
+        let one: str = whole[i..i + 1]
+        bytes.push(one.clone())
+    }
+    let (t2, d2) = dechunk_pieces(bytes)
+    assert t2 == "hello, world" && d2.is_done()
+    // Trailers are skipped.
+    let (t3, d3) = dechunk_pieces(["1\r\nx\r\n0\r\nX-T: 1\r\n\r\n"])
+    assert t3 == "x" && d3.is_done()
+    // A cut-off body is neither done nor broken.
+    let (t4, d4) = dechunk_pieces(["a\r\nhel"])
+    assert t4 == "hel" && !d4.is_done() && !d4.is_broken()
+}
+
+test "a body that is not chunked encoding is refused" {
+    for bad in ["zz\r\n", "\r\n", "5\nhello", "2\r\nhiX\r\n", "ffffffffffffffff\r\n", "1\r\nx\r\n0\r\nX\rY"] {
+        let (_, d) = dechunk_pieces([bad.clone()])
+        assert d.is_broken()
+    }
+}
+
+priv fn sse_of(pieces: Vec<str>) -> Vec<SseEvent> {
+    let p = Sse {}
+    let out: Vec<SseEvent> = []
+    for piece in pieces { p.feed(std.bytes.of_str(piece).view_of(), mut out) }
+    out
+}
+
+test "SSE frames are read across pieces, with comments and line endings of every kind" {
+    let frames = "event: turn.text\nid: 9\ndata: {\"a\":1}\n\n: keepalive\n\nevent: x\r\nid: 10\r\ndata: one\r\ndata: two\r\n\r\nid: 11\rdata:raw\r\r"
+    let want: Vec<SseEvent> = [
+        SseEvent { id: .Some(9), kind: "turn.text", data: "{\"a\":1}" },
+        SseEvent { id: .Some(10), kind: "x", data: "one\ntwo" },
+        SseEvent { id: .Some(11), kind: "", data: "raw" },
+    ]
+    assert sse_of([frames]) == want
+    // Split inside a field name, between `\r` and `\n`, and inside the data.
+    assert sse_of(["event: turn.te", "xt\nid: 9\nda", "ta: {\"a\"", ":1}\n", "\n: keep", "alive\n\nevent: x\r", "\nid: 10\r\ndata: one\r\ndata: two\r\n\r", "\nid: 11\rdata:raw\r\r"]) == want
+    // An id that is not a sequence number is dropped.
+    assert sse_of(["id: -4\ndata: d\n\n"]) == [SseEvent { id: .None, kind: "", data: "d" }]
+    // An event cut off at the end is not reported yet.
+    assert sse_of(["id: 1\ndata: d\n"]).is_empty()
+}
+
+priv fn ev(seq: u64, kind: str, data: str) -> SseEvent { SseEvent { id: .Some(seq), kind: kind.clone(), data: data.clone() } }
+
+test "following a turn shows each event once, and only that turn's" {
+    let f = Follow { session_id: "s", turn_id: "t1", last_seq: 2 }
+    assert f.take(ev(2, "turn.text", r#"{"turn_id":"t1","text":"old"}"#)) == Seen.Old
+    assert f.take(ev(3, "turn.queued", r#"{"turn_id":"t1","ordinal":1,"prompt":"p"}"#)) == Seen.Other
+    assert f.take(ev(4, "turn.running", r#"{"turn_id":"t1"}"#)) == Seen.Running
+    assert f.take(ev(5, "turn.text", r#"{"turn_id":"t0","text":"other turn"}"#)) == Seen.Other
+    assert f.take(ev(6, "turn.text", r#"{"turn_id":"t1","text":"You said:"}"#)) == Seen.Text { text: "You said:" }
+    // A reconnect that sends events again: none counts twice.
+    assert f.take(ev(4, "turn.running", r#"{"turn_id":"t1"}"#)) == Seen.Old
+    assert f.take(ev(6, "turn.text", r#"{"turn_id":"t1","text":"You said:"}"#)) == Seen.Old
+    assert f.take(SseEvent { id: .None, kind: "turn.text", data: r#"{"turn_id":"t1","text":"no id"}"# }) == Seen.Other
+    assert f.take(ev(7, "turn.text", "not json")) == Seen.Other
+    assert f.take(ev(8, "turn.stopping", r#"{"turn_id":"t1"}"#)) == Seen.Stopping
+    assert f.take(ev(9, "turn.settled", r#"{"turn_id":"t1","outcome":"interrupted","reason":"the agent no longer has it"}"#))
+        == Seen.Settled { outcome: "interrupted", reason: "the agent no longer has it" }
+    assert f.last_seq == 9 && f.outcome == .Some("interrupted")
+}
+
+test "a dropped stream resumes after the last event seen, and prints nothing twice" {
+    // The record as the server holds it.
+    let record: Vec<SseEvent> = []
+    record.push(ev(1, "turn.queued", r#"{"turn_id":"t","ordinal":1,"prompt":"a b c"}"#))
+    record.push(ev(2, "turn.running", r#"{"turn_id":"t"}"#))
+    for (i, word) in [(3u64, "You said:"), (4, " a"), (5, " b"), (6, " c")] {
+        record.push(ev(i, "turn.text", "{\"turn_id\":\"t\",\"text\":\"$word\"}"))
+    }
+    record.push(ev(7, "turn.settled", r#"{"turn_id":"t","outcome":"completed"}"#))
+    // Each connection is cut after a different number of events, and the server, as a slow one
+    // might, starts one event before the `Last-Event-ID` it was sent.
+    let f = Follow { session_id: "s", turn_id: "t", last_seq: 0 }
+    let printed: str = ""
+    for cut in [2u64, 3, 1, 4] {
+        let from = if f.last_seq == 0 { 0 } else { f.last_seq - 1 }
+        let n: u64 = 0
+        for e in record {
+            if (e.id ?? 0) <= from { continue }
+            if n == cut { break }
+            n += 1
+            if f.take(e) is .Text { text } { printed.push(text) }
+        }
+    }
+    assert printed == "You said: a b c"
+    assert f.outcome == .Some("completed")
+}
+
+test "reconnecting waits longer each time and gives up after the deadline" {
+    let r = Retry { give_up_ms: 1_000 }
+    assert r.lost(10_000) == RetryStep.Wait { ms: 100, first: true }
+    assert r.lost(10_100) == RetryStep.Wait { ms: 200, first: false }
+    assert r.lost(10_300) == RetryStep.Wait { ms: 400, first: false }
+    // The last wait stops at the deadline.
+    assert r.lost(10_700) == RetryStep.Wait { ms: 300, first: false }
+    assert r.lost(11_000) == RetryStep.GiveUp
+    assert r.back()
+    assert !r.back()
+    // A new outage starts its own clock and is announced again.
+    assert r.lost(50_000) == RetryStep.Wait { ms: 100, first: true }
+    let long = Retry { give_up_ms: 600_000 }
+    for _ in 0u64..20 { let _ = long.lost(0) }
+    assert long.lost(0) == RetryStep.Wait { ms: RETRY_MAX_MS, first: false }
+}

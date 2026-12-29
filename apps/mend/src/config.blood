@@ -1,0 +1,95 @@
+namespace mend
+
+/// Names the directory that holds the login. Tests always set it.
+pub const CONFIG_DIR_ENV: str = "MEND_CONFIG_DIR"
+/// Under `$XDG_CONFIG_HOME` or `~/.config`, apart from the TypeScript `mend` until cut-over.
+pub const CONFIG_DIR_NAME: str = "mend-blood"
+pub const LOGIN_FILE: str = "login.json"
+
+/// What `mend login` saves.
+@derive(Eq, std.Json)
+pub struct Saved {
+    pub server: str
+    pub key: str
+}
+
+/// A login that could not be read or written: what happened and what to do.
+@derive(Eq, Show)
+pub struct ConfigProblem {
+    pub message: str
+    /// No login was saved yet.
+    pub missing: bool = false
+}
+
+priv fn problem(message: str) -> ConfigProblem { ConfigProblem { message: message.clone() } }
+
+/// The directory for the login.
+pub fn config_dir() -> str needs { std.sys.Env } fails { ConfigProblem } {
+    let own = std.sys.Env.var(CONFIG_DIR_ENV) ?? ""
+    if !own.is_empty() { return own }
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if !xdg.is_empty() { return std.path.join(xdg, CONFIG_DIR_NAME) }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { fail problem("cannot tell where to keep its login: set $CONFIG_DIR_ENV to a directory.") }
+    std.path.join(std.path.join(home, ".config"), CONFIG_DIR_NAME)
+}
+
+/// Whether `mode` lets anyone but the owner in.
+priv fn shared_mode(mode: u16) -> bool { (mode & 0o077) != 0 }
+
+/// Checks that `dir` is a directory only its owner can open.
+priv fn check_dir(dir: str) needs { std.sys.Fs } fails { ConfigProblem } {
+    let st = std.sys.Fs.stat(dir) catch { _ => fail problem("cannot read its directory $dir. Check that it exists and is yours.") }
+    if !(st.kind is .Dir) { fail problem("$dir should be a directory, but it is not. Move it away and run mend login again.") }
+    if shared_mode(st.mode) { fail problem("$dir can be opened by other users, so mend will not keep a key there. Run chmod 700 $dir and try again.") }
+}
+
+/// Saves `s`. The directory is made with mode 0700 and the file with 0600, written whole under
+/// another name first and then renamed, so a reader never sees half of it.
+pub fn save_login(dir: str, s: Saved) needs { std.sys.Fs } fails { ConfigProblem } {
+    let exists = std.sys.Fs.exists(dir) ?? false
+    if !exists {
+        let parent = std.path.parent(dir) ?? ""
+        if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent) catch { _ => fail problem("cannot make the directory $parent. Check that you may write there, or set $CONFIG_DIR_ENV.") }
+        }
+        std.sys.Fs.create_dir_mode(dir, 0o700) catch { _ => fail problem("cannot make the directory $dir. Check that you may write there, or set $CONFIG_DIR_ENV.") }
+    }
+    check_dir(dir)?
+    let path = std.path.join(dir, LOGIN_FILE)
+    let fresh = std.path.join(dir, "$LOGIN_FILE.new")
+    // Left over from a login that stopped halfway.
+    if std.sys.Fs.exists(fresh) ?? false { std.sys.Fs.remove(fresh) ?? () }
+    let body = std.json.encode(s)
+    let opened = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(fresh), .CreateNew, 0o600)
+    let .Ok(fd) = opened else { fail problem("cannot write $fresh. Check that you may write to $dir.") }
+    let wrote = try {
+        std.sys.Fs.write_all(fd, std.bytes.of_str(body).view_of())?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    let closed = try std.sys.Fs.close(fd)
+    if wrote.is_err() || closed.is_err() {
+        std.sys.Fs.remove(fresh) ?? ()
+        fail problem("cannot write $fresh. Check that the disk has room.")
+    }
+    std.sys.Fs.rename(fresh, path) catch { _ => {
+        std.sys.Fs.remove(fresh) ?? ()
+        fail problem("cannot replace $path. Check that you may write to $dir.")
+    } }
+}
+
+/// Reads the saved login, refusing a file or directory that others could read.
+pub fn load_login(dir: str) -> Saved needs { std.sys.Fs } fails { ConfigProblem } {
+    let path = std.path.join(dir, LOGIN_FILE)
+    if !(std.sys.Fs.exists(path) ?? false) {
+        fail ConfigProblem { message: "you are not logged in. Run mend login <server url> first.", missing: true }
+    }
+    check_dir(dir)?
+    let st = std.sys.Fs.stat(path) catch { _ => fail problem("cannot read $path. Run mend login again.") }
+    if !(st.kind is .File) { fail problem("$path should be a file, but it is not. Remove it and run mend login again.") }
+    if shared_mode(st.mode) { fail problem("$path can be read by other users. Run chmod 600 $path, or run mend login again for a new file.") }
+    let text = std.sys.Fs.read_text(path) catch { _ => fail problem("cannot read $path. Run mend login again.") }
+    let saved = std.json.decode<Saved>(text) catch { _ => fail problem("$path is damaged. Run mend login again.") }
+    if !api.is_access_key(saved.key) { fail problem("$path holds no valid access key. Run mend login again.") }
+    saved
+}

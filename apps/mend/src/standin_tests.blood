@@ -1,0 +1,219 @@
+namespace mend
+
+// The built CLI against a stand-in server in this test, for answers a real mend-server never
+// gives: a redirect after the key was sent, and text full of terminal control sequences.
+
+/// A listening socket on 127.0.0.1 and its port.
+priv fn listen_local() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    let port = try std.sys.Net.local_port(fd)
+    let nb = try std.sys.Net.set_nonblocking(fd, true)
+    match port {
+        .Ok(p) => {
+            if nb is .Err(e) {
+                std.sys.Net.close_quiet(move fd)
+                fail e
+            }
+            (fd, p)
+        },
+        .Err(e) => {
+            std.sys.Net.close_quiet(move fd)
+            fail e
+        },
+    }
+}
+
+/// Reads one request head from a new connection, answers it with what `answer` gives for the
+/// head, and closes the connection.
+priv fn serve_one(conn: std.os.Fd, answer: str -> str) needs { std.sys.Net, std.sys.Clock } {
+    let raw = std.bytes.Bytes.new()
+    let deadline = now_ns() + 10_000_000_000
+    while head_end(raw.view_of()) is .None && now_ns() < deadline {
+        let got = try std.sys.Net.recv_upto(conn, mut raw, 65_536)
+        match got {
+            .Ok(0) => break,
+            .Ok(_) => (),
+            .Err(_) => pause_ms(2),
+        }
+    }
+    let head = std.bytes.to_str(raw.view_of()) ?? ""
+    let reply = std.bytes.Bytes.from_vec(std.bytes.of_str(answer(head)))
+    let from: u64 = 0
+    while from < reply.len() && now_ns() < deadline {
+        let sent = try std.sys.Net.send_from(conn, reply, from)
+        match sent {
+            .Ok(n) => from += n,
+            .Err(_) => pause_ms(2),
+        }
+    }
+}
+
+/// Answers requests on `fd` while the CLI runs, until it exits. Returns how it ended and every
+/// request head received.
+priv fn serve_while(fd: std.os.Fd, move c: Cli, answer: str -> str, mut heads: Vec<str>) -> Ran needs { std.sys.Net, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let mine = c
+    let deadline = now_ns() + 60_000_000_000
+    let polled = try {
+        while now_ns() < deadline {
+            let accepted = try std.sys.Net.accept_nonblocking(fd)
+            match move accepted {
+                .Ok(conn) => {
+                    serve_one(conn, { h =>
+                        heads.push(h.clone())
+                        answer(h)
+                    })
+                    std.sys.Net.close_quiet(move conn)
+                },
+                .Err(_) => {
+                    pump(mut mine)?
+                    if mine.child.try_wait()? is .Some(_) { break }
+                },
+            }
+        }
+    }
+    let _ = polled
+    finish_cli(move mine, 10_000)?
+}
+
+priv fn http_reply(status: str, headers: str, body: str) -> str {
+    "HTTP/1.1 $status\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n$headers\r\n$body"
+}
+
+priv fn needs_cli(name: str) -> Option<str> needs { std.sys.Env, std.sys.Stdio } {
+    let cli = std.sys.Env.var(CLI_BIN_ENV) ?? ""
+    if cli.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the built CLI; set $CLI_BIN_ENV to it")
+        return .None
+    }
+    .Some(cli)
+}
+
+priv const TEST_KEY: str = "mend_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+@tag("bin")
+test "the key is never sent on to where a redirect points" {
+    provide { std.sys.Host } {
+        let .Some(cli) = needs_cli("the key is never sent on to where a redirect points") else {
+            assert (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let failures: Vec<str> = []
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-redirect-${std.sys.Process.pid()}")
+        let env = cli_env(std.path.join(root, "config"), 5)
+        let (server, port) = listen_local()?
+        let opened = try listen_local()
+        let (elsewhere, other_port) = match move opened {
+            .Ok((fd, p)) => (fd, p),
+            .Err(e) => {
+                std.sys.Net.close_quiet(move server)
+                fail e
+            },
+        }
+        let heads: Vec<str> = []
+        let ran = try {
+            let c = spawn_cli(cli, env, ["login", "http://127.0.0.1:$port"], "$TEST_KEY\n")?
+            serve_while(server, move c, { head =>
+                if head.starts_with("GET /health ") {
+                    http_reply("200 OK", "Content-Type: application/json\r\n", r#"{"ok":true}"#)
+                } else {
+                    http_reply("302 Found", "Location: http://127.0.0.1:$other_port/projects\r\n", "")
+                }
+            }, mut heads)?
+        }
+        let stray = try std.sys.Net.accept_nonblocking(elsewhere)
+        let followed = match move stray {
+            .Ok(conn) => {
+                std.sys.Net.close_quiet(move conn)
+                true
+            },
+            .Err(_) => false,
+        }
+        std.sys.Net.close_quiet(move server)
+        std.sys.Net.close_quiet(move elsewhere)
+        std.sys.Fs.remove_tree(root) ?? ()
+        match ran {
+            .Ok(r) => {
+                check(mut failures, r.code == 3 && r.err.contains("does not follow redirects"), "a redirect is refused: $r")
+                check(mut failures, !r.err.contains(TEST_KEY) && !r.out.contains(TEST_KEY), "the key was not printed")
+            },
+            .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
+        }
+        check(mut failures, heads.len() == 2, "the stand-in got health and one request: ${heads.len()}")
+        check(mut failures, !followed, "nothing connected to where the redirect pointed")
+        check(mut failures, !(std.sys.Fs.exists(std.path.join(root, "config/login.json")) ?? false), "nothing was saved")
+        assert check_all(failures)
+    }
+}
+
+@tag("bin")
+test "a reply full of control sequences reaches a pipe as it was sent" {
+    provide { std.sys.Host } {
+        let .Some(cli) = needs_cli("a reply full of control sequences reaches a pipe as it was sent") else {
+            assert (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let failures: Vec<str> = []
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-raw-${std.sys.Process.pid()}")
+        let config = std.path.join(root, "config")
+        let env = cli_env(config, 5)
+        let (server, port) = listen_local()?
+        let saved = try save_login(config, Saved { server: "http://127.0.0.1:$port", key: TEST_KEY })
+        check(mut failures, saved.is_ok(), "a login was saved for the stand-in")
+        let sid = "0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
+        // The text of each event, as JSON escapes it. Its sequences are split between events.
+        let pieces: Vec<str> = ["plain \\u001b[3", "1mred\\u001b[0m \\u001b]52;c;aGk=", "\\u0007 done\\r\\n"]
+        let events: str = ""
+        events.push(sse_frame(1, "turn.running", "{\"turn_id\":\"t\"}"))
+        for i in 0u64..pieces.len() {
+            events.push(sse_frame(i + 2, "turn.text", "{\"turn_id\":\"t\",\"text\":\"${pieces[i]}\"}"))
+        }
+        events.push(sse_frame(5, "turn.settled", "{\"turn_id\":\"t\",\"outcome\":\"completed\"}"))
+        let heads: Vec<str> = []
+        let ran = try {
+            let c = spawn_cli(cli, env, ["attach", "0b9f"], "")?
+            serve_while(server, move c, { head =>
+                if head.starts_with("GET /sessions/$sid/events ") {
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n${hex(events.len())}\r\n$events\r\n0\r\n\r\n"
+                } else if head.starts_with("GET /sessions/$sid ") {
+                    http_reply("200 OK", "", "{\"session\":{\"id\":\"$sid\",\"project_id\":\"p\",\"title\":\"\",\"last_seq\":5,\"created_at\":\"\"},\"turns\":[{\"id\":\"t\",\"ordinal\":1,\"prompt\":\"x\",\"phase\":\"settled\",\"outcome\":\"completed\",\"stopping\":false,\"created_at\":\"\"}]}")
+                } else {
+                    http_reply("200 OK", "", "{\"sessions\":[{\"id\":\"$sid\",\"project_id\":\"p\",\"title\":\"\",\"last_seq\":5,\"created_at\":\"\"}]}")
+                }
+            }, mut heads)?
+        }
+        std.sys.Net.close_quiet(move server)
+        std.sys.Fs.remove_tree(root) ?? ()
+        match ran {
+            .Ok(r) => {
+                check(mut failures, r.code == 0, "attach completed: $r")
+                check(mut failures, r.out == "plain \u{1b}[31mred\u{1b}[0m \u{1b}]52;c;aGk=\u{7} done\r\n", "a pipe gets the bytes as they are: ${std.text.show(r.out)}")
+            },
+            .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
+        }
+        check(mut failures, heads.len() == 3, "three requests reached the stand-in: ${heads.len()}")
+        for h in heads { check(mut failures, h.contains("Authorization: Bearer $TEST_KEY\r\n"), "each request carried the key") }
+        assert check_all(failures)
+    }
+}
+
+priv fn sse_frame(seq: u64, kind: str, data: str) -> str { "event: $kind\nid: $seq\ndata: $data\n\n" }
+
+priv fn hex(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    if n == 0 { return "0" }
+    let out: str = ""
+    let v = n
+    let rev: Vec<u8> = []
+    while v > 0 {
+        rev.push(digits.byte(v % 16))
+        v = v / 16
+    }
+    let i = rev.len()
+    while i > 0 {
+        i -= 1
+        let one = std.bytes.Bytes.new()
+        one.push_byte(rev[i])
+        out.push(one.to_str() ?? "")
+    }
+    out
+}

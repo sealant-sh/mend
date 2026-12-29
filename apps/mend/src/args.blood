@@ -1,0 +1,305 @@
+namespace mend
+
+/// What the command line asks for.
+@derive(Eq, Show)
+pub enum Cmd {
+    /// `topic` is a command's name, or empty for the whole program.
+    Help { topic: str }
+    Version
+    Login { server: str }
+    ProjectAdd { name: str, repositories: Vec<str>, json: bool }
+    ProjectList { json: bool }
+    /// `prompt` is `None` when it comes from standard input.
+    Codex { project: str, prompt: Option<str>, json: bool }
+    Send { session: str, prompt: Option<str>, json: bool }
+    Attach { session: str, json: bool }
+    Stop { session: str, json: bool }
+    Sessions { json: bool }
+}
+
+/// A command line `mend` does not understand: what is wrong, and the help topic that explains it.
+@derive(Eq, Show)
+pub struct Usage {
+    pub message: str
+    pub topic: str
+}
+
+/// The flags and operands after a command's name.
+@derive(Eq, Show)
+priv struct Words {
+    operands: Vec<str>
+    json: bool
+    help: bool
+    /// `--name` and `--project`, when given.
+    name: Option<str>
+    project: Option<str>
+}
+
+priv fn usage(message: str, topic: str) -> Usage { Usage { message: message.clone(), topic: topic.clone() } }
+
+/// Splits `args` from `from` on into flags and operands. Only the flags in `allowed` are taken,
+/// and everything after `--` is an operand.
+priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words fails { Usage } {
+    let w = Words { operands: [], json: false, help: false, name: .None, project: .None }
+    let i = from
+    let flags_done = false
+    while i < args.len() {
+        let a = args.get_cloned(i) ?? ""
+        i += 1
+        if flags_done || !a.starts_with("-") || a == "-" {
+            w.operands.push(a)
+            continue
+        }
+        if a == "--" {
+            flags_done = true
+            continue
+        }
+        if a == "-h" || a == "--help" {
+            w.help = true
+            continue
+        }
+        // `--flag=value` or `--flag value`.
+        let (flag, inline): (str, Option<str>) = match try a.find("=") {
+            .Ok(at) => {
+                let f: str = a[0..at].clone()
+                let v: str = a[at + 1..].clone()
+                (f, .Some(v))
+            },
+            .Err(_) => (a.clone(), .None),
+        }
+        if !allowed.contains(flag) {
+            fail usage("$topic does not take $flag.", topic)
+        }
+        if flag == "--json" {
+            if inline is .Some(_) { fail usage("--json takes no value.", topic) }
+            w.json = true
+            continue
+        }
+        let value = match inline {
+            .Some(v) => v,
+            .None => {
+                let .Some(v) = args.get_cloned(i) else { fail usage("$flag needs a value.", topic) }
+                i += 1
+                v
+            },
+        }
+        if value.trim().is_empty() { fail usage("$flag needs a value.", topic) }
+        if flag == "--name" {
+            if w.name is .Some(_) { fail usage("--name is given twice.", topic) }
+            w.name = .Some(value)
+        } else if flag == "--project" {
+            if w.project is .Some(_) { fail usage("--project is given twice.", topic) }
+            w.project = .Some(value)
+        }
+    }
+    w
+}
+
+/// The operands joined with spaces, or `None` when there are none.
+priv fn prompt_of(operands: Vec<str>, from: u64) -> Option<str> {
+    if operands.len() <= from { return .None }
+    let parts: Vec<str> = []
+    for i in from..operands.len() { parts.push(operands.get_cloned(i) ?? "") }
+    .Some(std.text.join(parts, " "))
+}
+
+/// The one operand a command takes, named `what` in the message when it is missing.
+priv fn one(w: Words, topic: str, what: str) -> str fails { Usage } {
+    if w.operands.is_empty() { fail usage("$topic needs $what.", topic) }
+    if w.operands.len() > 1 { fail usage("$topic takes one $what, not ${w.operands.len()}.", topic) }
+    w.operands.get_cloned(0) ?? ""
+}
+
+priv fn none(w: Words, topic: str) fails { Usage } {
+    if w.operands.get_view(0) is .Some(extra) { fail usage("$topic takes no arguments, but got $extra.", topic) }
+}
+
+/// Reads the command line, without the program's name.
+pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
+    let .Some(first) = args.get_cloned(0) else { return .Help { topic: "" } }
+    if first == "--help" || first == "-h" || first == "help" {
+        let topic = args.get_cloned(1) ?? ""
+        let known = topic.is_empty() || help_for(topic) is .Some(_)
+        if !known { fail usage("there is no command called $topic.", "") }
+        return .Help { topic }
+    }
+    if first == "--version" || first == "-V" {
+        if args.len() > 1 { fail usage("--version takes no arguments.", "") }
+        return .Version
+    }
+    if first == "project" {
+        let sub = args.get_cloned(1) ?? ""
+        if sub == "" || sub == "--help" || sub == "-h" { return .Help { topic: "project" } }
+        if sub == "add" {
+            let topic = "project add"
+            let w = words(args, 2, topic, ["--name", "--json"])?
+            if w.help { return .Help { topic } }
+            let name = w.name ?? ""
+            if w.operands.is_empty() && name.is_empty() {
+                fail usage("project add needs a repository URL, or a name with --name.", topic)
+            }
+            return .ProjectAdd { name, repositories: w.operands, json: w.json }
+        }
+        if sub == "ls" || sub == "list" {
+            let topic = "project ls"
+            let w = words(args, 2, topic, ["--json"])?
+            if w.help { return .Help { topic } }
+            none(w, topic)?
+            return .ProjectList { json: w.json }
+        }
+        fail usage("project has no command called $sub.", "project")
+    }
+    if first.starts_with("-") { fail usage("$first is not a command.", "") }
+    let topic = first
+    match topic {
+        "login" => {
+            let w = words(args, 1, topic, [])?
+            if w.help { return .Help { topic } }
+            .Login { server: one(w, topic, "the server's URL")? }
+        },
+        "codex" => {
+            let w = words(args, 1, topic, ["--project", "--json"])?
+            if w.help { return .Help { topic } }
+            .Codex { project: w.project ?? "", prompt: prompt_of(w.operands, 0), json: w.json }
+        },
+        "send" => {
+            let w = words(args, 1, topic, ["--json"])?
+            if w.help { return .Help { topic } }
+            let .Some(session) = w.operands.get_cloned(0) else { fail usage("send needs a session.", topic) }
+            .Send { session, prompt: prompt_of(w.operands, 1), json: w.json }
+        },
+        "attach" => {
+            let w = words(args, 1, topic, ["--json"])?
+            if w.help { return .Help { topic } }
+            .Attach { session: one(w, topic, "a session")?, json: w.json }
+        },
+        "stop" => {
+            let w = words(args, 1, topic, ["--json"])?
+            if w.help { return .Help { topic } }
+            .Stop { session: one(w, topic, "a session")?, json: w.json }
+        },
+        "sessions" => {
+            let w = words(args, 1, topic, ["--json"])?
+            if w.help { return .Help { topic } }
+            none(w, topic)?
+            .Sessions { json: w.json }
+        },
+        _ => fail usage("there is no command called $topic.", ""),
+    }
+}
+
+pub const EXIT_TEXT: str = """
+    Exit status:
+      0  it worked, and the turn completed
+      1  the turn failed or was interrupted, you detached with Ctrl-C, or the server
+         refused the request
+      2  wrong usage, such as an unknown flag or a session id that matches no session
+      3  the server could not be reached or refused the access key, or you are not
+         logged in
+    """
+
+pub const MAIN_HELP: str = """
+    mend: start coding agents on your Mend server and follow them from the terminal.
+
+    Usage:
+      mend login <server url>
+      mend project add [--name <name>] <repository url>...
+      mend project ls [--json]
+      mend codex [--project <name or id>] [--json] [<prompt>]
+      mend send <session> [--json] [<prompt>]
+      mend attach <session> [--json]
+      mend stop <session> [--json]
+      mend sessions [--json]
+      mend --help, mend <command> --help, mend --version
+
+    A session is named by its id, or by the start of it when no other session starts the same
+    way. The agent's reply goes to standard output and everything else to standard error.
+    Ctrl-C stops following a session but leaves the agent working: mend attach follows it again.
+
+    Environment:
+      MEND_CONFIG_DIR         where the login is kept, by default ~/.config/mend-blood
+      MEND_RECONNECT_SECONDS  how long to keep trying a server that went away, by default 60
+
+    """
+
+/// The help for `topic`, or `None` when there is no such command.
+pub fn help_for(topic: str) -> Option<str> {
+    let body = match topic {
+        "" => MAIN_HELP,
+        "login" => """
+            Usage: mend login <server url>
+
+            Saves the server and your access key, after checking the key with the server.
+            mend asks for the key without showing it, or reads it from standard input when
+            that is not a terminal:
+
+              mend-server create-person --name Ada | mend login http://127.0.0.1:8470
+
+            The key is kept in a file only you can read, and goes only to this server.
+            The server must be on this machine (127.0.0.1, ::1 or localhost): mend does not
+            speak https yet. To reach another machine, forward its port over SSH first:
+
+              ssh -N -L 8470:127.0.0.1:8470 you@server
+
+            """,
+        "project" => """
+            Usage:
+              mend project add [--name <name>] [--json] <repository url>...
+              mend project ls [--json]
+
+            """,
+        "project add" => """
+            Usage: mend project add [--name <name>] [--json] <repository url>...
+
+            Adds a project with the given repositories. Without --name, the project is named
+            after the first repository.
+
+            """,
+        "project ls" => """
+            Usage: mend project ls [--json]
+
+            Lists your projects. With --json, prints one JSON object per line.
+
+            """,
+        "codex" => """
+            Usage: mend codex [--project <name or id>] [--json] [<prompt>]
+
+            Starts a session with Codex, sends the prompt and prints the reply as it comes.
+            With no prompt argument, the prompt is read from standard input. --project is
+            needed only when you have more than one project. With --json, every event is
+            printed as one JSON object per line.
+
+            If the connection drops, mend reconnects and carries on where it stopped.
+            Ctrl-C stops following but leaves the agent working; Ctrl-C twice exits at once.
+
+            """,
+        "send" => """
+            Usage: mend send <session> [--json] [<prompt>]
+
+            Sends another prompt to a session and prints the reply as it comes. With no prompt
+            argument, the prompt is read from standard input.
+
+            """,
+        "attach" => """
+            Usage: mend attach <session> [--json]
+
+            Prints the session's latest turn from its start, and follows it until it ends.
+
+            """,
+        "stop" => """
+            Usage: mend stop <session> [--json]
+
+            Asks the agent to stop the turn it is working on. A turn still waiting to be sent
+            is dropped.
+
+            """,
+        "sessions" => """
+            Usage: mend sessions [--json]
+
+            Lists your sessions, oldest first. With --json, prints one JSON object per line.
+
+            """,
+        _ => return .None,
+    }
+    .Some("$body$EXIT_TEXT")
+}

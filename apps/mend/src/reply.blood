@@ -1,0 +1,68 @@
+namespace mend
+
+/// The largest response head taken.
+pub const MAX_HEAD: u64 = 65_536
+
+/// The head of an HTTP/1.1 response.
+@derive(Copy, Eq, Show)
+pub struct Head {
+    pub status: u16
+    /// `Content-Length`, when given.
+    pub length: Option<u64>
+    pub chunked: bool
+    /// Where the body starts in the bytes read.
+    pub body_start: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct BadHead {}
+
+/// The end of the head in `raw`, just after its empty line, or `None` while it is incomplete.
+pub fn head_end(raw: [u8]) -> Option<u64> {
+    if raw.len() < 4 { return .None }
+    for i in 0u64..raw.len() - 3 {
+        if raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n' { return .Some(i + 4) }
+    }
+    .None
+}
+
+/// Reads a whole response head from `raw`, which holds at least up to `end`.
+pub fn parse_head(raw: [u8], end: u64) -> Head fails { BadHead } {
+    let text = std.text.from_utf8_slice(raw[0..end]) catch { _ => fail BadHead {} }
+    let lines = text.split("\r\n")
+    let first = lines.get_cloned(0) ?? ""
+    if first.len() < 12 || !(first.starts_with("HTTP/1.1 ") || first.starts_with("HTTP/1.0 ")) { fail BadHead {} }
+    let status: u64 = 0
+    for i in 9u64..12 {
+        let b = first.byte(i)
+        if b < '0' || b > '9' { fail BadHead {} }
+        status = status * 10 + (b - '0').to_u64()
+    }
+    if status < 100 { fail BadHead {} }
+    let head = Head { status: status.to_u16(), length: .None, chunked: false, body_start: end }
+    for i in 1u64..lines.len() {
+        let line = lines.get_cloned(i) ?? ""
+        if line.is_empty() { continue }
+        let colon = line.find(":") ?? fail BadHead {}
+        let name = std.text.ascii_lower_str(line[0..colon].clone())
+        let value: str = line[colon + 1..].trim()
+        if name == "content-length" {
+            if value.is_empty() || value.len() > 15 { fail BadHead {} }
+            for j in 0u64..value.len() {
+                let b = value.byte(j)
+                if b < '0' || b > '9' { fail BadHead {} }
+            }
+            let n = std.num.parse_u64(value) ?? fail BadHead {}
+            if head.length is .Some(old) && old != n { fail BadHead {} }
+            head.length = .Some(n)
+        } else if name == "transfer-encoding" {
+            let te = std.text.ascii_lower_str(value)
+            if te == "chunked" {
+                head.chunked = true
+            } else if te != "identity" {
+                fail BadHead {}
+            }
+        }
+    }
+    head
+}
