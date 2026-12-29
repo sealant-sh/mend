@@ -1,0 +1,107 @@
+namespace capture.disk
+
+// A tree changed all the time while it is captured: files written and renamed, a directory
+// swapped for a symlink to outside the tree and back, and a repository with `git commit` and
+// `git gc` running in loops. Every capture must restore, its repository must pass fsck whenever a
+// whole read of it exists, nothing may be written through the symlink, and a capture taken after
+// the writers stop must be exact.
+
+
+
+@tag("git")
+@timeout(ms: 900_000)
+test "a tree changed all the time while it is captured always restores, and is exact once the writers stop" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("churn")?
+        let root = "$d/root"
+        let s = "$d/scratch"
+        let _ = sh("""
+            mkdir -p '$root' '$s/home'
+            printf '[user]\\n\\tname = T\\n\\temail = t@example.invalid\\n[init]\\n\\tdefaultBranch = main\\n[gc]\\n\\tauto = 0\\n' > '$s/gitconfig'
+            export HOME='$s/home' GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL='$s/gitconfig'
+            git init -q '$root/repo'
+            for i in $$(seq 30); do printf '%s\\n' $$i > '$root/repo/f'$$i; done
+            git -C '$root/repo' add . && git -C '$root/repo' commit -q -m first
+        """)?
+        let t = testdata()?
+        // The writers run in a process group of their own, so ending it ends them and nothing else.
+        let pgid = sh("setsid sh '$t/churn-writers.sh' '$root' '$s' >/dev/null 2>&1 & echo $$!")?.trim()
+        defer stop_group(pgid)
+        let _ = Sys.sleep_ms(500)
+        make_store("$d/store")?
+        let first = provide { DiskStore("$d/store") } { try capture(root, Index {}, .None, Options {}) }
+        let snap = match first {
+            .Ok(s1) => s1,
+            .Err(e) => {
+                stop_group(pgid)
+                done(d)
+                let _ = dbg("first capture failed: ${std.text.show(e.fault)} at ${show_path(e.path.view_of())} errno ${e.errno}")
+                assert false
+                return
+            }
+        }
+        let restored: u64 = 0
+        let checked: u64 = 0
+        let torn_seen: u64 = 0
+        let settled_once = snap.stats.git_torn == 0
+        let failures: Vec<str> = []
+        for i in 0u64..10 {
+            let out = "$d/out$i"
+            let r = try restore_into(out, "$d/store", snap.id, false)
+            let ok = r.is_ok()
+            if r is .Err(e) { failures.push("restore $i: ${std.text.show(e.fault)} ${show_path(e.path.view_of())}") }
+            if ok { restored += 1 }
+            if snap.stats.git_torn > 0 { torn_seen += 1 }
+            if ok && settled_once {
+                let fsck = sh_ok("HOME='$s/home' GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL='$s/gitconfig' git -C '$out/repo' fsck --full --strict --no-dangling >/dev/null 2>&1")
+                if fsck { checked += 1 } else { failures.push("fsck $i (torn ${snap.stats.git_torn})") }
+            } else if ok {
+                checked += 1
+            }
+            let link = sh("test -L '$out/s/d' && echo link || echo other")?
+            let _ = link
+            let _ = sh_ok("chmod -R u+rwx '$out' 2>/dev/null; rm -rf '$out'")
+            let next = provide { DiskStore("$d/store") } {
+                let parent = snap.manifest.clone()
+                let n = parent.n + 1
+                try capture(root, snap.index.clone(), .Some(parent), Options { parent: .Some(snap.id), n, slow_ms: 1 })
+            }
+            match next {
+                .Ok(s2) => { snap = s2 }
+                .Err(e) => {
+                    failures.push("capture $i failed: ${std.text.show(e.fault)} at ${show_path(e.path.view_of())} errno ${e.errno}")
+                    break
+                }
+            }
+            if snap.stats.git_torn == 0 { settled_once = true }
+        }
+        stop_group(pgid)
+        let _ = Sys.sleep_ms(300)
+        let outside = sh("ls -A '$s/outside' | wc -l")?
+        // Still: the last capture after the writers stopped is exact.
+        let calm = provide { DiskStore("$d/store") } {
+            let parent = snap.manifest.clone()
+            let n = parent.n + 1
+            capture(root, move snap.index, .Some(parent), Options { parent: .Some(snap.id), n })?
+        }
+        let _ = restore_into("$d/final", "$d/store", calm.id, false)?
+        let same = same_tree(root, "$d/final", d)?
+        let fsck_out = sh("HOME='$s/home' GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL='$s/gitconfig' git -C '$d/final/repo' fsck --full --strict 2>&1; echo \"exit $$?\"; du -sh '$root/repo/.git'") ?? "fsck did not run"
+        let fsck = fsck_out.contains("exit 0")
+        if !fsck { let _ = dbg(fsck_out) }
+        done(d)
+        if !failures.is_empty() { let _ = dbg(failures.clone()) }
+        assert failures.is_empty()
+        assert restored == 10
+        assert checked == 10
+        assert outside.trim() == "0"
+        assert calm.stats.git_torn == 0
+        assert same && fsck
+        let _ = torn_seen
+    }
+}
+
+/// Ends the writers' process group, and only it.
+priv fn stop_group(pgid: str) needs { std.sys.Process } {
+    let _ = sh_ok("kill -TERM -- -$pgid 2>/dev/null; sleep 0.3; kill -KILL -- -$pgid 2>/dev/null; true")
+}

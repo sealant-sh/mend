@@ -1,0 +1,82 @@
+namespace capture.disk
+
+// Helpers the disk tests share. Trees are made and compared by programs that are not this code:
+// sh, GNU tar, diff, rsync and git, found on PATH.
+
+/// Runs a bash script; its stdout. One that fails has the reason in the test's output. Not `sh`,
+/// which is dash on Ubuntu and cannot `cd` past PATH_MAX.
+priv fn sh(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("bash")
+    c.args = ["-c", "set -eu\ntrap 'echo \"failed ($$?): $$BASH_COMMAND\" >&2' ERR\n$script"]
+    let out = std.sys.Process.run(c) catch {
+        std.sys.Nonzero { output } => {
+            let _ = dbg(output.stderr.clone())
+            fail std.sys.Nonzero { output }
+        }
+        e => fail e
+    }
+    out.stdout
+}
+
+/// Whether a script exits 0.
+priv fn sh_ok(script: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("bash")
+    c.args = ["-c", script.clone()]
+    let st = try std.sys.Process.run_status(c)
+    match st { .Ok(o) => o.status == .Code { code: 0 }, .Err(_) => false }
+}
+
+/// A tar of `dir` that holds everything a restore must keep and nothing else: names as bytes,
+/// kinds, modes, nanosecond mtimes, link targets, hard links (by name, in sorted order), bytes,
+/// and holes. Owners are numeric and the same for both trees; atimes and ctimes are left out.
+priv fn tar_of(dir: str, out: str, holes: bool) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let sparse = if holes { "--sparse --sparse-version=0.0" } else { "" }
+    let _ = sh("LC_ALL=C tar --sort=name --format=posix $sparse --numeric-owner --pax-option='exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime' -C '$dir' -cf '$out' .")?
+}
+
+/// Whether two trees are the same to GNU tar, byte for byte. A restore writes runs of zeros as
+/// holes, so this reads holes as zeros; `same_holes` compares where the holes are too.
+priv fn same_tree(a: str, b: str, scratch: str) -> bool needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    compare_trees(a, b, scratch, false)?
+}
+
+priv fn same_holes(a: str, b: str, scratch: str) -> bool needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    compare_trees(a, b, scratch, true)?
+}
+
+priv fn compare_trees(a: str, b: str, scratch: str, holes: bool) -> bool needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    tar_of(a, "$scratch/a.tar", holes)?
+    tar_of(b, "$scratch/b.tar", holes)?
+    let same = sh_ok("cmp -s '$scratch/a.tar' '$scratch/b.tar'")
+    if !same {
+        // Say what differs, for the test's output.
+        let shown = sh("cd '$scratch' && mkdir -p ta tb && tar -tvf a.tar --full-time > ta/list && tar -tvf b.tar --full-time > tb/list && { diff ta/list tb/list | head -20; cmp a.tar b.tar || true; }") ?? "cannot list"
+        std.sys.Stdio.eprintln("trees differ:\n$shown")
+    }
+    let _ = sh_ok("rm -rf '$scratch/a.tar' '$scratch/b.tar' '$scratch/ta' '$scratch/tb'")
+    same
+}
+
+/// A fresh directory for one test, under the system's temporary directory, removed by `done`.
+priv fn scratch(name: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    sh("mktemp -d \"$${TMPDIR:-/tmp}/mend-capture-$name.XXXXXX\"")?.trim()
+}
+
+/// Removes a scratch directory, making every directory in it writable first.
+priv fn done(dir: str) needs { std.sys.Process } {
+    let _ = sh_ok("chmod -R u+rwx '$dir' 2>/dev/null; rm -rf '$dir'")
+}
+
+/// One capture of `root` into the store at `store`, with no index or parent.
+priv fn snap_once(root: str, store: str) -> Snap needs { Sys, czstd.Sys, std.tasks.Tasks } fails { CaptureError, Errno } {
+    make_store(store)?
+    provide { DiskStore(store) } {
+        capture(root, Index {}, .None, Options {})?
+    }
+}
+
+priv fn restore_into(out: str, store: str, id: capture.format.Key, resume: bool) -> Restored needs { Sys, czstd.Sys } fails { RestoreError } {
+    provide { DiskStore(store) } {
+        restore(out, id, RestoreOptions { resume })?
+    }
+}

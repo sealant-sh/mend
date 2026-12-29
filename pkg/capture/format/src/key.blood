@@ -1,0 +1,60 @@
+namespace capture.format
+
+/// A content key: of an object (`Key.of_object`), or the SHA-256 of a whole pack or manifest.
+@derive(Copy, Eq, Hash, Ord, Show)
+pub struct Key { pub b: [u8; 32] }
+
+/// The key of a pack or a manifest: the SHA-256 of `bytes`.
+pub fn Key.of(bytes: [u8]) -> Key {
+    Key { b: std.crypto.sha256(bytes) }
+}
+
+/// The key of an object in a pack: the SHA-256 of its kind as one byte, then its uncompressed
+/// bytes. The kind is in it so that a file holding the bytes of a directory object (an empty one
+/// is the one byte 0x80) is another object, not the same key under two kinds.
+pub fn Key.of_object(kind: ObjectKind, bytes: [u8]) -> Key {
+    let h = std.crypto.Sha256.new()
+    let k: [u8; 1] = [kind_val(kind).to_u8()]
+    h.update(k[0..1])
+    h.update(bytes)
+    Key { b: h.finish() }
+}
+
+/// A key from exactly 32 bytes.
+pub fn Key.from_bytes(bytes: [u8]) -> Option<Key> {
+    if bytes.len() != 32 { return .None }
+    let b: [u8; 32] = [0; 32]
+    for i in 0..32 { b[i] = bytes[i] }
+    .Some(Key { b })
+}
+
+priv const HEX: str = "0123456789abcdef"
+
+/// Lowercase hex, 64 characters.
+pub fn Key.hex(k: Key) -> str {
+    let out = std.bytes.Bytes.with_capacity(64)
+    for i in 0..32 {
+        let v = k.b[i]
+        out.push_byte(HEX.byte((v >> 4).to_u64()))
+        out.push_byte(HEX.byte((v & 15).to_u64()))
+    }
+    out.to_str() ?? ""
+}
+
+/// A key from 64 lowercase hex characters, and nothing else.
+pub fn Key.parse(s: str) -> Option<Key> {
+    if s.len() != 64 { return .None }
+    let b: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        let .Some(hi) = nibble(s.byte(2 * i)) else { return .None }
+        let .Some(lo) = nibble(s.byte(2 * i + 1)) else { return .None }
+        b[i] = (hi << 4) | lo
+    }
+    .Some(Key { b })
+}
+
+priv fn nibble(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    .None
+}

@@ -1,0 +1,155 @@
+namespace capture.disk
+
+priv fn restore_with(out: str, store: str, id: capture.format.Key, opts: RestoreOptions) -> Restored needs { Sys, czstd.Sys } fails { RestoreError } {
+    provide { DiskStore(store) } {
+        restore(out, id, opts.clone())?
+    }
+}
+
+/// A tree with something of every kind in it.
+priv fn varied_tree(root: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = sh("""
+        mkdir -p '$root/a/b/c' '$root/e' '$root/ro'
+        printf one > '$root/a/one'
+        head -c 600000 /dev/urandom > '$root/a/b/big'
+        ln '$root/a/one' '$root/a/b/c/one-again'
+        ln -s ../one '$root/a/b/up'
+        ln -s /nowhere '$root/dangling'
+        printf r > '$root/ro/f'
+        chmod 0444 '$root/ro/f'
+        chmod 0555 '$root/ro'
+        chmod 0700 '$root/a/b'
+        touch -d '1999-09-09 09:09:09.090909090' '$root/a/one'
+        touch -h -d '1988-08-08 08:08:08.8' '$root/a/b/up'
+    """)?
+}
+
+@timeout(ms: 120_000)
+test "a restore over a finished one writes nothing" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("again")?
+        varied_tree("$d/src")?
+        let snap = snap_once("$d/src", "$d/store")?
+        let first = restore_into("$d/out", "$d/store", snap.id, false)?
+        let second = restore_into("$d/out", "$d/store", snap.id, true)?
+        let same = same_tree("$d/src", "$d/out", d)?
+        done(d)
+        // Three files and a hard link to one of them.
+        assert first.stats.files_written == 3
+        assert second.stats.files_written == 0
+        assert second.stats.files_kept == 3
+        assert second.stats.removed == 0
+        assert same
+    }
+}
+
+@timeout(ms: 120_000)
+test "a restore into a directory that is not empty is refused unless it resumes" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("not-empty")?
+        varied_tree("$d/src")?
+        let snap = snap_once("$d/src", "$d/store")?
+        let _ = sh("mkdir -p '$d/out' && printf mine > '$d/out/mine'")?
+        let got = try restore_into("$d/out", "$d/store", snap.id, false)
+        let kept = sh("cat '$d/out/mine'")?
+        done(d)
+        let .Err(e) = got else { assert false; return }
+        assert e.fault == .NotEmpty
+        assert kept == "mine"
+    }
+}
+
+@timeout(ms: 120_000)
+test "a restore over a tree that drifted leaves exactly the capture, and never writes through a link" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("drift")?
+        varied_tree("$d/src")?
+        let snap = snap_once("$d/src", "$d/store")?
+        let _ = restore_into("$d/out", "$d/store", snap.id, false)?
+        let _ = sh("""
+            mkdir -p '$d/outside'
+            printf safe > '$d/outside/keep'
+            cd '$d/out'
+            chmod u+w ro
+            printf extra > extra
+            mkdir -p extra-dir/deeper && printf x > extra-dir/deeper/x && chmod 000 extra-dir/deeper
+            rm -rf e && ln -s '$d/outside' e
+            chmod 0644 a/one && touch -d 2000-01-01 a/one
+            rm a/b/c/one-again && cp a/one a/b/c/one-again
+            rm a/b/up && mkdir a/b/up && printf in > a/b/up/inside
+            rm a/b/big && ln -s '$d/outside/keep' a/b/big
+            chmod u+w ro/f && printf R > ro/f && chmod 0444 ro/f && touch -r '$d/src/ro/f' ro/f
+            chmod 000 a
+        """)?
+        let r = restore_into("$d/out", "$d/store", snap.id, true)?
+        let same = same_tree("$d/src", "$d/out", d)?
+        let outside = sh("ls '$d/outside' && cat '$d/outside/keep'")?
+        let links = sh("stat -c %h '$d/out/a/one'")?
+        done(d)
+        assert same
+        assert outside == "keep\nsafe"
+        assert links.trim() == "2"
+        assert r.stats.removed >= 2
+    }
+}
+
+@timeout(ms: 120_000)
+test "the capture's own files named like the restore's temporary names come back, and none is left" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("temp-names")?
+        let pid = Sys.getpid()
+        let _ = sh("mkdir -p '$d/src' && cd '$d/src' && for i in 1 2 3 4 5 6; do printf user$$i > .mend-restore-$pid-$$i; done && printf f > f")?
+        let snap = snap_once("$d/src", "$d/store")?
+        let _ = restore_into("$d/out", "$d/store", snap.id, false)?
+        // A resume that must write `f` again while the look-alike names are all there.
+        let _ = sh("printf changed > '$d/out/f'")?
+        let _ = restore_into("$d/out", "$d/store", snap.id, true)?
+        let same = same_tree("$d/src", "$d/out", d)?
+        let count = sh("ls -A '$d/out' | wc -l")?
+        done(d)
+        assert same
+        assert count.trim() == "7"
+    }
+}
+
+@timeout(ms: 600_000)
+test "a restore cut short after any step, then run again, ends with the capture" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("cut")?
+        varied_tree("$d/src")?
+        let snap = snap_once("$d/src", "$d/store")?
+        let full = restore_into("$d/full", "$d/store", snap.id, false)?
+        let steps = full.stats.steps
+        let wrong: u64 = 0
+        let stopped: u64 = 0
+        for k in 1..steps + 1 {
+            let _ = sh("chmod -R u+rwx '$d/out' 2>/dev/null || true; rm -rf '$d/out'")?
+            let cut = try restore_with("$d/out", "$d/store", snap.id, RestoreOptions { stop_after: k })
+            if cut is .Err(e) { if e.fault == .Stopped { stopped += 1 } }
+            // Cut again on the way, then finish.
+            let again = try restore_with("$d/out", "$d/store", snap.id, RestoreOptions { resume: true, stop_after: k / 2 + 1 })
+            let _ = again
+            let _ = restore_into("$d/out", "$d/store", snap.id, true)?
+            if !same_tree("$d/src", "$d/out", d)? { wrong += 1 }
+        }
+        done(d)
+        assert steps > 15
+        assert stopped == steps
+        assert wrong == 0
+    }
+}
+
+@timeout(ms: 120_000)
+test "a restore that cannot write names the path it failed on" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("errors")?
+        varied_tree("$d/src")?
+        let snap = snap_once("$d/src", "$d/store")?
+        let _ = sh("mkdir -p '$d/locked' && chmod 0555 '$d/locked'")?
+        let got = try restore_into("$d/locked/out", "$d/store", snap.id, false)
+        done(d)
+        let .Err(e) = got else { assert false; return }
+        assert e.fault == .Io
+        assert e.errno == EACCES
+    }
+}

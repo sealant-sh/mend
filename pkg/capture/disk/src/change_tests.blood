@@ -1,0 +1,352 @@
+namespace capture.disk
+
+/// The next capture of `root`: with the last one's index and manifest.
+priv fn snap_after(root: str, store: str, move prev: Snap, kind: capture.format.CaptureKind) -> Snap needs { Sys, czstd.Sys, std.tasks.Tasks } fails { CaptureError } {
+    provide { DiskStore(store) } {
+        let parent = prev.manifest.clone()
+        let n = parent.n + 1
+        capture(root, move prev.index, .Some(parent), Options { kind, parent: .Some(prev.id), n })?
+    }
+}
+
+/// Waits out the racy window, so what was just written is trusted by its stat next time.
+priv fn past_racy() needs { Sys } {
+    let _ = Sys.sleep_ms(2_100)
+}
+
+@timeout(ms: 120_000)
+test "an unchanged tree captures to the same root, reads nothing and stores nothing" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("same")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root/a/b' && for i in $$(seq 50); do printf \"file $$i\" > '$root/a/'$$i; done && head -c 3000000 /dev/urandom > '$root/a/b/big' && ln -s x '$root/l'")?
+        past_racy()
+        let first = snap_once(root, "$d/store")?
+        let root_key = first.manifest.root
+        let second = snap_after(root, "$d/store", move first, .Auto)?
+        done(d)
+        assert second.manifest.root == root_key
+        assert second.stats.files_read == 0
+        assert second.stats.objects_new == 0
+        assert second.stats.packs_written == 0
+    }
+}
+
+@timeout(ms: 120_000)
+test "a change of only a mode, an mtime or an empty directory changes the root" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("meta-change")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root/a' && printf x > '$root/a/f' && touch -d 2020-01-01 '$root/a/f' '$root/a' '$root'")?
+        let changes: Vec<str> = ["chmod 0600 '$root/a/f'", "touch -d 2020-01-02 '$root/a/f'", "mkdir '$root/a/e'", "rmdir '$root/a/e'", "touch -d 2020-01-03 '$root/a'"]
+        let snap = snap_once(root, "$d/store")?
+        let changed: u64 = 0
+        for c in changes {
+            let before = snap.manifest.root
+            let _ = sh(c)?
+            snap = snap_after(root, "$d/store", move snap, .Auto)?
+            if snap.manifest.root != before { changed += 1 }
+        }
+        done(d)
+        assert changed == changes.len()
+    }
+}
+
+@timeout(ms: 300_000)
+test "an edit of one line in a large tree reads one file and stores little more than its chunk" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("one-line")?
+        let root = "$d/src"
+        let _ = sh("""
+            mkdir -p '$root'
+            cd '$root'
+            for p in $$(seq 40); do mkdir -p "pkg$$p/lib/util"; for f in $$(seq 50); do printf 'module %s\nline two\nline three\n' "$$p-$$f" > "pkg$$p/lib/util/m$$f.js"; done; done
+            head -c 9500000 /dev/urandom | base64 > transcript.jsonl
+            yes 'export const x = 1' | head -n 200000 > big.js
+        """)?
+        past_racy()
+        let first = snap_once(root, "$d/store")?
+        let files = first.stats.files_read
+        let _ = sh("cd '$root' && sed -i 's/^line two$$/line 2/' pkg17/lib/util/m9.js")?
+        let second = snap_after(root, "$d/store", move first, .Auto)?
+        let s2 = second.stats
+        let _ = sh("cd '$root' && head -c 6000 /dev/urandom | base64 >> transcript.jsonl")?
+        let third = snap_after(root, "$d/store", move second, .Auto)?
+        let _ = restore_into("$d/out", "$d/store", third.id, false)?
+        let same = same_tree(root, "$d/out", d)?
+        done(d)
+        assert files > 2_000
+        // The edited file; and its chunk, the four directories on its way to the root, one pack.
+        assert s2.files_read == 1
+        assert s2.chunks_new == 1
+        assert s2.objects_new == 5
+        assert s2.packs_written == 2
+        assert s2.pack_bytes < 8_000
+        // An append to a 12.8 MB file adds a chunk or two. The line edited just before the second
+        // capture was racy there, so it is read once more.
+        assert third.stats.files_read == 2
+        assert third.stats.chunks_new <= 2
+        assert third.stats.bytes_new <= 4 * capture.format.MIB + 10_000
+        assert same
+    }
+}
+
+@timeout(ms: 120_000)
+test "a file rewritten in place with its mtime put back is seen to change, by its ctime" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("ctime")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root' && printf AAAA > '$root/f' && touch -d '2020-01-01 00:00:00' '$root/f'")?
+        past_racy()
+        let first = snap_once(root, "$d/store")?
+        let _ = sh("printf BBBB > '$root/f' && touch -d '2020-01-01 00:00:00' '$root/f'")?
+        let second = snap_after(root, "$d/store", move first, .Auto)?
+        let _ = restore_into("$d/out", "$d/store", second.id, false)?
+        let got = sh("cat '$d/out/f'")?
+        done(d)
+        assert second.stats.files_read == 1
+        assert got == "BBBB"
+    }
+}
+
+@timeout(ms: 120_000)
+test "a file written within the racy window is read again next time, and trusted once it is past" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("racy")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root' && for i in 1 2 3; do printf $$i > '$root/'$$i; done")?
+        let first = snap_once(root, "$d/store")?
+        let second = snap_after(root, "$d/store", move first, .Auto)?
+        let reread = second.stats.files_read
+        past_racy()
+        let third = snap_after(root, "$d/store", move second, .Auto)?
+        let fourth = snap_after(root, "$d/store", move third, .Auto)?
+        done(d)
+        assert reread == 3
+        assert fourth.stats.files_read == 0
+    }
+}
+
+@timeout(ms: 120_000)
+test "unreadable is never a deletion: an automatic capture carries the last content, a final one fails naming each path" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("unreadable")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root/sec' && printf KEEP > '$root/f' && printf log > '$root/sec/a.log' && printf ok > '$root/fine'")?
+        let first = snap_once(root, "$d/store")?
+        let _ = sh("printf GONE > '$root/f' && chmod 000 '$root/f' '$root/sec' && printf new > '$root/never' && chmod 000 '$root/never'")?
+        let final_try = try snap_after(root, "$d/store", first.clone(), .Final)
+        let auto = snap_after(root, "$d/store", move first, .Auto)?
+        let _ = restore_into("$d/out", "$d/store", auto.id, false)?
+        let modes = sh("cd '$d/out' && stat -c '%a %n' f sec")?
+        let _ = sh("chmod 700 '$d/out/sec' && chmod 600 '$d/out/f'")?
+        let kept = sh("cat '$d/out/f' '$d/out/sec/a.log'")?
+        let never_restored = sh_ok("test -e '$d/out/never'")
+        // Once it can be read, it is captured.
+        let _ = sh("chmod 644 '$root/f' '$root/never' && chmod 755 '$root/sec'")?
+        let later = snap_after(root, "$d/store", move auto, .Auto)?
+        done(d)
+        let .Err(e) = final_try else { assert false; return }
+        assert e.fault == .Unreadable
+        assert e.paths.len() == 3
+        assert e.paths.contains(std.bytes.of_str("f")) && e.paths.contains(std.bytes.of_str("sec")) && e.paths.contains(std.bytes.of_str("never"))
+        assert modes == "0 f\n0 sec\n"
+        assert kept == "KEEPlog"
+        assert !never_restored
+        assert later.unreadable.is_empty()
+    }
+}
+
+@timeout(ms: 120_000)
+test "a file written all the time it is read is shipped torn, read again next time, and restores" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("torn")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root' && head -c 2000000 /dev/urandom > '$root/busy' && printf calm > '$root/calm'")?
+        // A writer that never stops, started in its own process group so it is the only one ended.
+        let pid = sh("(setsid sh -c 'while :; do head -c 4096 /dev/urandom >> \"$root/busy\"; done' >/dev/null 2>&1 & echo $$!)")?.trim()
+        let _ = Sys.sleep_ms(200)
+        let first = snap_once(root, "$d/store")?
+        let torn = first.stats.torn
+        let second = snap_after(root, "$d/store", move first, .Auto)?
+        let read2 = second.stats.files_read
+        let _ = sh("kill -- -$pid 2>/dev/null || kill $pid")?
+        let _ = Sys.sleep_ms(100)
+        let restored = try restore_into("$d/out", "$d/store", second.id, false)
+        let calm = sh("cat '$d/out/calm'") ?? ""
+        let third = snap_after(root, "$d/store", move second, .Auto)?
+        let _ = sh("rm -rf '$d/out2'")?
+        let _ = restore_into("$d/out2", "$d/store", third.id, false)?
+        let same = same_tree(root, "$d/out2", d)?
+        done(d)
+        assert torn == 1
+        assert read2 >= 1
+        assert restored.is_ok()
+        assert calm == "calm"
+        assert third.stats.torn == 0
+        assert same
+    }
+}
+
+@timeout(ms: 120_000)
+test "after a restore, the next capture reads nothing and stores nothing" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("after-restore")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root/a' && for i in $$(seq 30); do head -c 3000 /dev/urandom > '$root/a/'$$i; done && ln '$root/a/1' '$root/one'")?
+        let first = snap_once(root, "$d/store")?
+        let restored = restore_into("$d/out", "$d/store", first.id, false)?
+        let parent = first.manifest.clone()
+        let next = provide { DiskStore("$d/store") } {
+            capture("$d/out", move restored.index, .Some(parent), Options { parent: .Some(first.id), n: 2 })?
+        }
+        let _ = sh("printf new > '$d/out/a/new'")?
+        let after = provide { DiskStore("$d/store") } {
+            let p = next.manifest.clone()
+            capture("$d/out", move next.index, .Some(p), Options { parent: .Some(next.id), n: 3 })?
+        }
+        done(d)
+        assert next.stats.files_read == 0
+        assert next.stats.objects_new == 0
+        assert next.manifest.root == first.manifest.root
+        assert after.stats.files_read == 1
+        assert after.stats.pack_bytes < 100_000
+    }
+}
+
+@timeout(ms: 120_000)
+test "a device number that changed makes every file read again, and keeps every hard link" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("device")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root/a' '$root/b' && printf x > '$root/a/f' && ln '$root/a/f' '$root/b/f' && printf y > '$root/g'")?
+        past_racy()
+        let first = snap_once(root, "$d/store")?
+        // A new mount: the same inodes under another device.
+        let paths: Vec<Vec<u8>> = []
+        for p in first.index.recs.keys_view() { paths.push(p.clone()) }
+        for p in paths {
+            let .Some(r) = first.index.recs.get_cloned(p) else { continue }
+            r.stat.dev += 1
+            first.index.recs.insert(p.clone(), r.clone())
+        }
+        let second = snap_after(root, "$d/store", move first, .Auto)?
+        let _ = restore_into("$d/out", "$d/store", second.id, false)?
+        let links = sh("stat -c %h '$d/out/a/f'")?
+        let same = same_tree(root, "$d/out", d)?
+        done(d)
+        // Two inodes, three names: each inode read once.
+        assert second.stats.files_read == 2
+        assert links.trim() == "2"
+        assert same
+    }
+}
+
+@timeout(ms: 120_000)
+test "the change index a capture keeps decodes to itself, so the next capture can use it" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("index")?
+        let _ = sh("mkdir -p '$d/src/a' && printf x > '$d/src/a/f' && head -c 30000000 /dev/urandom > '$d/src/big' && ln '$d/src/a/f' '$d/src/h' && ln -s a '$d/src/l' && mkdir '$d/src/locked' && chmod 000 '$d/src/locked'")?
+        let snap = snap_once("$d/src", "$d/store")?
+        let bytes = encode_index(snap.index)
+        let back = decode_index(bytes.view_of())?
+        done(d)
+        assert back.recs.len() == snap.index.recs.len()
+        assert back.recs.len() == 6
+        assert encode_index(back) == bytes
+    }
+}
+
+@timeout(ms: 120_000)
+test "a file that stays unreadable is carried by every save after, and each of them restores" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("still-unreadable")?
+        let root = "$d/src"
+        // One small file, and one of more than 16 chunks, which keeps them in a chunk list.
+        let _ = sh("mkdir -p '$root' && printf KEEP > '$root/f' && head -c 90000000 /dev/urandom > '$root/big' && printf 0 > '$root/other'")?
+        let was = sh("cat '$root/f' '$root/big' | sha256sum")?
+        let snap = snap_once(root, "$d/store")?
+        let _ = sh("chmod 000 '$root/f' '$root/big'")?
+        let whole: u64 = 0
+        for i in 1u64..4 {
+            let _ = sh("printf $i > '$root/other'")?
+            snap = snap_after(root, "$d/store", move snap, .Auto)?
+            let r = try restore_into("$d/out$i", "$d/store", snap.id, false)
+            if r.is_ok() && sh("chmod 600 '$d/out$i/f' '$d/out$i/big' && cat '$d/out$i/f' '$d/out$i/big' | sha256sum")? == was { whole += 1 }
+        }
+        done(d)
+        assert whole == 3
+    }
+}
+
+@timeout(ms: 120_000)
+test "hard links in a directory carried from an earlier save do not mix with those of this one" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("carried-links")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root/z' && printf old > '$root/z/x' && ln '$root/z/x' '$root/z/y'")?
+        let first = snap_once(root, "$d/store")?
+        // The same content and metadata as z/x in one group, and other content in another.
+        let _ = sh("mkdir '$root/a' && cp -p '$root/z/x' '$root/a/p' && ln '$root/a/p' '$root/a/q' && printf new > '$root/a/r' && ln '$root/a/r' '$root/a/s' && chmod 000 '$root/z'")?
+        let second = snap_after(root, "$d/store", move first, .Auto)?
+        // And again from a capture that already carried it.
+        let _ = sh("printf more > '$root/more'")?
+        let third = snap_after(root, "$d/store", move second, .Auto)?
+        let r = try restore_into("$d/out", "$d/store", third.id, false)
+        let again = try restore_into("$d/out", "$d/store", third.id, true)
+        let _ = sh("chmod 755 '$root/z' && { test ! -d '$d/out/z' || chmod 755 '$d/out/z'; }")?
+        let links = sh("cd '$d/out' && stat -c %h a/p a/r z/x | tr '\\n' ' '; test a/p -ef a/q; test a/r -ef a/s; test z/x -ef z/y; if test a/p -ef z/x; then echo mixed; fi") ?? "not restored"
+        let same = same_tree(root, "$d/out", d) ?? false
+        done(d)
+        assert r.is_ok() && again.is_ok()
+        assert links.trim() == "2 2 2"
+        assert same
+    }
+}
+
+@timeout(ms: 120_000)
+test "a file whose bytes are a directory object's or a chunk list's is kept apart from it" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("same-bytes")?
+        let root = "$d/src"
+        // An empty directory's object is the one byte 0x80.
+        let _ = sh("mkdir -p '$root/empty' && printf '\\200' > '$root/byte'")?
+        let snap = snap_once(root, "$d/store")?
+        let r = try restore_into("$d/out", "$d/store", snap.id, false)
+        let same = same_tree(root, "$d/out", d) ?? false
+        done(d)
+        assert r.is_ok()
+        assert same
+    }
+}
+
+@timeout(ms: 120_000)
+test "a final save is refused while a .git does not settle, and an automatic one carries it torn" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("final-torn")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root/repo/.git/objects' && printf 'ref: refs/heads/main\\n' > '$root/repo/.git/HEAD' && printf x > '$root/repo/f' && printf o > '$root/repo/.git/objects/o' && ln '$root/repo/.git/objects/o' '$root/repo/.git/objects/twin'")?
+        let calm = snap_once(root, "$d/store")?
+        // Hard links of this save, numbered as those inside the whole .git it carries were.
+        let _ = sh("mkdir '$root/a' && printf new > '$root/a/p' && ln '$root/a/p' '$root/a/q'")?
+        let pid = sh("(setsid bash -c 'while :; do echo $$RANDOM > \"$root/repo/.git/MERGE_MSG\"; done' >/dev/null 2>&1 & echo $$!)")?.trim()
+        let _ = Sys.sleep_ms(200)
+        let parent = calm.manifest.clone()
+        let final_try = provide { DiskStore("$d/store") } { try capture(root, calm.index.clone(), .Some(parent.clone()), Options { kind: .Final, n: 2, slow_ms: 5 }) }
+        let auto = provide { DiskStore("$d/store") } { try capture(root, calm.index.clone(), .Some(parent.clone()), Options { kind: .Auto, n: 2, slow_ms: 5 }) }
+        let _ = sh("kill -- -$pid 2>/dev/null || kill $pid")?
+        let _ = Sys.sleep_ms(100)
+        let after = provide { DiskStore("$d/store") } { try capture(root, calm.index.clone(), .Some(parent.clone()), Options { kind: .Final, n: 2, slow_ms: 5 }) }
+        let auto_id = if auto is .Ok(a0) { a0.id } else { calm.id }
+        let restored = try restore_into("$d/out", "$d/store", auto_id, false)
+        let linked = sh_ok("cd '$d/out' && test a/p -ef a/q && test repo/.git/objects/o -ef repo/.git/objects/twin && test ! -e repo/.git/MERGE_MSG")
+        done(d)
+        assert restored.is_ok() && linked
+        let .Err(e) = final_try else { assert false; return }
+        assert e.fault == .Unsettled
+        assert e.paths == [std.bytes.of_str("repo/.git")]
+        let .Ok(a) = auto else { assert false; return }
+        assert a.stats.git_torn == 1
+        assert after.is_ok()
+    }
+}

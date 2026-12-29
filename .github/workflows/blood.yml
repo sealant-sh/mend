@@ -51,7 +51,7 @@ jobs:
       - run: blood pkg fetch
       - run: blood --frozen check
       - run: blood --frozen lint
-      - run: blood --frozen test --skip-tag db --skip-tag docker --skip-tag vm
+      - run: blood --frozen test --skip-tag db --skip-tag docker --skip-tag vm --skip-tag git --skip-tag capture-bin
       - name: Build and run the CLI and the server
         run: |
           mkdir -p out
@@ -213,6 +213,56 @@ jobs:
   # runner, the proxy and the node killed in every combination, and a node run as root. The kernel is built from kernel/ in a
   # pinned Debian and cached by its inputs; it and Cloud Hypervisor are checked against
   # kernel/SHA256SUMS. A skipped test fails the job.
+
+  # The capture format against real repositories in every state, and a tree changed all the
+  # time while it is captured: these need git 2.45 or newer (reftable) and git-lfs, which Ubuntu
+  # 24.04 does not have, so git comes from the git-core PPA. Then the built mend-capture killed
+  # in the middle of restores, its memory, the decoders fuzzed for a while, and the static guest
+  # build of the format. A skipped test fails it.
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BLOOD_CC: clang-18
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Blood, a recent git, git-lfs and musl
+        run: |
+          sudo add-apt-repository -y ppa:git-core/ppa
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends git git-lfs rsync musl-dev
+          git --version
+          git lfs version
+          ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - name: Repositories in every state, and a tree that never stops changing
+        shell: bash
+        run: |
+          set -o pipefail
+          blood --frozen test --tag git --show-output 2>&1 | tee capture-git.log
+          grep -q ' skipped=0 refused=0' capture-git.log || { echo "a git capture test was skipped or refused" >&2; exit 1; }
+      - name: mend-capture killed in the middle of restores, and its memory
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p out
+          blood --frozen build mendcap.main -o out/mend-capture
+          MEND_CAPTURE_BIN="$PWD/out/mend-capture" blood --frozen test --tag capture-bin --show-output 2>&1 | tee capture-bin.log
+          if grep -q 'SKIPPED' capture-bin.log; then echo "a mend-capture test was skipped, which proves nothing" >&2; exit 1; fi
+          grep -q ' skipped=0 refused=0' capture-bin.log || { echo "a mend-capture test was skipped or refused" >&2; exit 1; }
+      - name: Fuzz the format's decoders
+        run: blood --frozen test pkg/capture/format -k fuzz --fuzz 60s
+      - name: The static build captures and restores
+        run: |
+          blood --frozen build mendcap.main --target x86_64-linux-musl -o out/mend-capture-static
+          if readelf -d out/mend-capture-static | grep -q NEEDED; then echo "the static build needs a shared library" >&2; exit 1; fi
+          d=$(mktemp -d)
+          id=$(out/mend-capture-static snap pkg "$d/store" | cut -d' ' -f1 | cut -d= -f2)
+          out/mend-capture-static restore "$d/store" "$id" "$d/out"
+          diff -r pkg "$d/out"
+
   vm:
     runs-on: ubuntu-24.04
     timeout-minutes: 60

@@ -1,0 +1,15 @@
+Package {
+    name: "capture.disk"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "capture.format", caps: [] }
+        Dep { name: "czstd", caps: [], allow_ffi: true }
+    ]
+    test_caps: [.Fs, .Process, .Env, .Clock, .Stdio, .Scheduler]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["cd_*"]
+        linux: Link { c_sources: ["src/disk.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"] }
+    }
+}

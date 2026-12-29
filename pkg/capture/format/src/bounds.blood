@@ -1,0 +1,28 @@
+namespace capture.format
+
+// What a capture may be. Everything that crosses from a workspace is checked against these before
+// memory is taken for it. docs/blood-capture.md, "What crosses from the guest is hostile".
+
+pub const MIB: u64 = 1_048_576
+
+pub const MANIFEST_MAX: u64 = 16 * MIB
+pub const PACKS_MAX: u64 = 100_000
+pub const PACK_MAX: u64 = 64 * MIB
+pub const PACK_OBJECTS_MAX: u64 = 1_048_576
+pub const CHUNK_MAX: u64 = 4 * MIB
+/// A directory object or a chunk list, decompressed.
+pub const TREE_OBJECT_MAX: u64 = 64 * MIB
+pub const ENTRIES_MAX: u64 = 1_048_576
+pub const NAME_MAX: u64 = 255
+pub const TARGET_MAX: u64 = 4_095
+pub const DEPTH_MAX: u64 = 4_096
+/// Objects named by all of a capture's packs together.
+pub const CAPTURE_OBJECTS_MAX: u64 = 8_388_608
+/// Entries in a capture's whole tree, counting a directory each time it is named.
+pub const CAPTURE_ENTRIES_MAX: u64 = 8_388_608
+/// Extents written inline in an entry; more go to a chunk list.
+pub const INLINE_EXTENTS_MAX: u64 = 16
+/// The worktree and chain names of a manifest.
+pub const LABEL_MAX: u64 = 255
+/// Heads a final save may name.
+pub const SEALED_MAX: u64 = 64

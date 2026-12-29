@@ -1,0 +1,49 @@
+namespace capture.disk
+
+// Real repositories, read as files. testdata/git-states.sh makes them in every state the design
+// names; testdata/git-says.sh prints what git says about each. A restore into the same path must
+// be byte for byte the same to tar, and the same to git. Needs git 2.45 or newer and git-lfs.
+
+/// The directory of this package's test data, from the test's working directory.
+priv fn testdata() -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    sh("for d in pkg/capture/disk/testdata testdata ../testdata; do if [ -f \"$$d/git-states.sh\" ]; then cd \"$$d\" && pwd && exit 0; fi; done; echo 'no testdata' >&2; exit 1")?.trim()
+}
+
+@tag("git")
+@timeout(ms: 600_000)
+test "repositories in a merge, a rebase, a cherry-pick and a bisect, with stashes, submodules, worktrees, LFS, reftable, SHA-256, shallow and grafted, come back the same to git" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("git")?
+        let t = testdata()?
+        let root = "$d/root"
+        let s = "$d/scratch"
+        let _ = sh("sh '$t/git-states.sh' '$root' '$s' >/dev/null 2>&1")?
+        let before = sh("sh '$t/git-says.sh' '$root' '$s'")?
+        let _ = sh("rm -f '$s/filter-ran' '$s/hook-ran'")?
+        let snap = snap_once(root, "$d/store")?
+        let _ = sh("mv '$root' '$d/orig'")?
+        let _ = restore_into(root, "$d/store", snap.id, false)?
+        // Nothing of git ran: not its filters, not its hooks.
+        let ran = sh("ls '$s'")?
+        let same = same_tree("$d/orig", root, d)?
+        let after = sh("sh '$t/git-says.sh' '$root' '$s'")?
+        // Every one of the 18 repositories passes a full, strict fsck.
+        let clean: u64 = 0
+        for l in after.lines() { if l == "fsck exit 0" { clean += 1 } }
+        let fsck_ok = clean == 18
+        done(d)
+        assert !ran.contains("filter-ran") && !ran.contains("hook-ran")
+        assert same
+        assert before.contains("MERGING") || before.contains("merging") || before.contains("Unmerged")
+        assert before.contains("rebase")
+        assert before.contains("bisect")
+        assert before.contains("sha256")
+        assert before.contains("reftable")
+        assert fsck_ok
+        if before != after {
+            provide { std.sys.Host } { std.sys.Stdio.eprintln("git says something else after the restore:\n--- before\n$before\n--- after\n$after") }
+        }
+        assert before == after
+        assert snap.stats.git_torn == 0
+    }
+}

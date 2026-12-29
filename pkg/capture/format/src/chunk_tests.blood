@@ -1,0 +1,91 @@
+namespace capture.format
+
+/// Every third byte xorshift noise, the others 'a' to 'p' in turn: the bytes the reference
+/// program in the comment below chunks.
+priv fn reference_bytes(n: u64) -> Vec<u8> {
+    let v = Vec.filled(n, 0u8)
+    let x: u64 = 88172645463325252
+    for i in 0..n {
+        x = x ^ (x << 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x << 17)
+        v[i] = if i % 3 == 0 { (x & 0xff).to_u8() } else { 'a' + (i % 16).to_u8() }
+    }
+    v
+}
+
+priv fn cuts(data: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let pos: u64 = 0
+    while pos < data.len() {
+        let n = cut(data[pos..data.len()])
+        out.push(n)
+        pos += n
+    }
+    out
+}
+
+// The lengths come from fastcdc 5.0.0 itself (`v2020::FastCDC::new(&v, 262144, 1048576,
+// 4194304)`, built from the crate's source with rustc 1.99 and run over the same bytes), not from
+// this code.
+test "cuts are those of the fastcdc crate sealantd used" {
+    let data = reference_bytes(24 * 1_048_576 + 12_345)
+    let want: Vec<u64> = [838110, 1167345, 873101, 1386834, 1685418, 1839812, 2365334, 1927573, 1517558, 811299, 1450660, 486254, 1269073, 1112729, 1306879, 1132456, 1499114, 1812592, 696028]
+    assert cuts(data.view_of()) == want
+    let zeros = Vec.filled(9 * 1_048_576 + 13, 0u8)
+    let want_zeros: Vec<u64> = [4_194_304, 4_194_304, 1_048_589]
+    assert cuts(zeros.view_of()) == want_zeros
+}
+
+test "a file of the minimum or less is one chunk, and no chunk is under the minimum but the last" {
+    let data = reference_bytes(9 * 1_048_576 + 13)
+    let sizes: Vec<u64> = [0, 1, CHUNK_MIN - 1, CHUNK_MIN, CHUNK_MIN + 1, 2 * CHUNK_MIN, CHUNK_MAX - 1, CHUNK_MAX, CHUNK_MAX + 1, data.len()]
+    for n in sizes {
+        let c = cuts(data.view_of()[0..n])
+        let total: u64 = 0
+        for i in 0..c.len() {
+            let len = c[i]
+            total += len
+            assert len <= CHUNK_MAX
+            if i + 1 < c.len() { assert len >= CHUNK_MIN }
+        }
+        assert total == n
+        if n <= CHUNK_MIN { assert c.len() <= 1 }
+    }
+}
+
+test "an edit near the start leaves the chunks after it as they were" {
+    let data = reference_bytes(16 * 1_048_576)
+    let before = cuts(data.view_of())
+    let edited: Vec<u8> = [1, 2, 3]
+    for b in data { edited.push(b) }
+    let after = cuts(edited.view_of())
+    // The cut points, as offsets from the end, are the same past the first two chunks.
+    let ends_before: Vec<u64> = []
+    let pos: u64 = 0
+    for n in before {
+        pos += n
+        ends_before.push(data.len() - pos)
+    }
+    let ends_after: Vec<u64> = []
+    let pos2: u64 = 0
+    for n in after {
+        pos2 += n
+        ends_after.push(edited.len() - pos2)
+    }
+    let shared: u64 = 0
+    for e in ends_before { if ends_after.contains(e) { shared += 1 } }
+    assert before.len() > 8
+    assert shared >= before.len() - 2
+}
+
+@tag("bench")
+test "the chunker's speed" {
+    let data = reference_bytes(64 * 1_048_576)
+    let t0 = std.perf.now_ns()
+    let c = cuts(data.view_of())
+    let t1 = std.perf.now_ns()
+    // 64 MiB at an average of 1 MiB.
+    assert c.len() > 32 && c.len() < 128
+    provide { std.sys.Host } { std.sys.Stdio.eprintln("chunker: ${data.len() * 1000 / (t1 - t0)} MB/s over ${c.len()} chunks") }
+}
