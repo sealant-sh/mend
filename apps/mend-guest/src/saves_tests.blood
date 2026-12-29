@@ -44,7 +44,7 @@ priv fn guest_bin() -> Option<str> needs { std.sys.Env } {
     if b.is_empty() { .None } else { .Some(b) }
 }
 
-priv const SKIP_BIN: str = "SKIPPED: needs MEND_GUEST_BIN, a built mend-guest"
+priv const SKIP_BIN: str = "needs MEND_GUEST_BIN, a built mend-guest"
 
 priv fn rig(bin: str, name: str) -> Rig needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let dir = bash("mktemp -d \"$${TMPDIR:-/tmp}/mend-guest-$name.XXXXXX\"")?.trim()
@@ -270,7 +270,7 @@ priv fn same_workspace(a: Rig, b: Rig) -> bool needs { std.sys.Process } {
 test "files, a commit, a stash and a session come back in a new workspace, with and without a final save" {
     provide { std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
-            std.sys.Stdio.eprintln(SKIP_BIN)
+            std.test.skip(SKIP_BIN)
             return
         }
         for final_save in [false, true] {
@@ -310,6 +310,9 @@ test "files, a commit, a stash and a session come back in a new workspace, with 
             if !read.contains("\"files_read\":$git_files,") { let _ = dbg("$read, $git_files files in .git") }
             assert read.contains("\"files_read\":$git_files,")
             assert read.contains("\"bytes_new\":0,")
+            // From an automatic save it is the very capture restored; after a final one, the next
+            // capture names the same tree in a manifest of its own.
+            if !final_save { assert read.contains("\"unchanged\":true") }
         }
     }
 }
@@ -345,7 +348,7 @@ priv fn restores_to(from: Rig, heads: Vec<guestproto.Head>, name: str) -> bool n
 test "the guest killed at every moment of a save loses nothing saved, and its next save is right" {
     provide { std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
-            std.sys.Stdio.eprintln(SKIP_BIN)
+            std.test.skip(SKIP_BIN)
             return
         }
         let a = rig(bin, "kill")?
@@ -410,7 +413,7 @@ priv fn saves_unhex(s: str) -> Vec<u8> { unhex(s) }
 test "a restore killed at every moment goes on when the guest starts again, and nothing runs before it ends" {
     provide { std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
-            std.sys.Stdio.eprintln(SKIP_BIN)
+            std.test.skip(SKIP_BIN)
             return
         }
         let a = rig(bin, "src")?
@@ -460,7 +463,7 @@ test "a restore killed at every moment goes on when the guest starts again, and 
 test "writers that never stop are saved within the cadence, each save restores, and the final one is exact" {
     provide { std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
-            std.sys.Stdio.eprintln(SKIP_BIN)
+            std.test.skip(SKIP_BIN)
             return
         }
         let a = rig(bin, "writers")?
@@ -517,7 +520,7 @@ test "writers that never stop are saved within the cadence, each save restores, 
 test "a full disk and a read-only one are said, and the saves before stay whole" {
     provide { std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
-            std.sys.Stdio.eprintln(SKIP_BIN)
+            std.test.skip(SKIP_BIN)
             return
         }
         let a = rig(bin, "disk")?
@@ -576,7 +579,7 @@ priv fn drop_unreadable(dir: str) needs { std.sys.Process } {
 test "a directory the guest cannot read is carried by an automatic save and named by a final one" {
     provide { std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
-            std.sys.Stdio.eprintln(SKIP_BIN)
+            std.test.skip(SKIP_BIN)
             return
         }
         let a = rig(bin, "unread")?
@@ -587,8 +590,8 @@ test "a directory the guest cannot read is carried by an automatic save and name
         assert settled(a, 1, 60_000)?
         let _ = bash("rm -rf '${a.repo}/locked'")?
         if !unreadable_dir("${a.repo}/locked") {
-            std.sys.Stdio.eprintln("SKIPPED: no id this test can give a directory that its namespace does not map (subuid or sudo)")
             a.done()
+            std.test.skip("needs an id this test can give a directory that its namespace does not map: a subuid range, or sudo")
             return
         }
         let auto = save(a, false)?
@@ -619,7 +622,7 @@ test "a directory the guest cannot read is carried by an automatic save and name
 test "directories swapped for links while a save reads as root bring nothing from outside into it, and a restore writes nothing outside" {
     provide { std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
-            std.sys.Stdio.eprintln(SKIP_BIN)
+            std.test.skip(SKIP_BIN)
             return
         }
         let a = rig(bin, "swap")?
@@ -688,7 +691,7 @@ priv fn restores_to_tree(from: Rig, heads: Vec<guestproto.Head>, name: str) -> b
 test "a tree deeper than a save may hold is said, earlier saves stay whole, and saving goes on once it is gone" {
     provide { std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
-            std.sys.Stdio.eprintln(SKIP_BIN)
+            std.test.skip(SKIP_BIN)
             return
         }
         let a = rig(bin, "deep")?
@@ -723,7 +726,7 @@ test "a tree deeper than a save may hold is said, earlier saves stay whole, and 
 test "a million small files are saved and come back" {
     provide { std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
-            std.sys.Stdio.eprintln(SKIP_BIN)
+            std.test.skip(SKIP_BIN)
             return
         }
         let a = rig(bin, "million")?
@@ -769,7 +772,7 @@ priv fn chain_n(r: Rig, chain: str) -> u64 needs { Sys } fails { Broke } {
 test "a chain whose watches run out is walked, and its changes are saved within its longest wait" {
     provide { std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
-            std.sys.Stdio.eprintln(SKIP_BIN)
+            std.test.skip(SKIP_BIN)
             return
         }
         let a = rig(bin, "unwatched")?
@@ -800,7 +803,7 @@ test "a chain whose watches run out is walked, and its changes are saved within 
 test "a write through a name outside the chain, which no watch sees, is saved by the walk" {
     provide { std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
-            std.sys.Stdio.eprintln(SKIP_BIN)
+            std.test.skip(SKIP_BIN)
             return
         }
         let a = rig(bin, "alias")?
@@ -834,7 +837,7 @@ test "a write through a name outside the chain, which no watch sees, is saved by
 test "a repository moved away and made again is watched again" {
     provide { std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
-            std.sys.Stdio.eprintln(SKIP_BIN)
+            std.test.skip(SKIP_BIN)
             return
         }
         let a = rig(bin, "remade")?
@@ -867,7 +870,7 @@ test "a repository moved away and made again is watched again" {
 test "a directory of thousands of directories is watched with few descriptors, made before the guest or after" {
     provide { std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
-            std.sys.Stdio.eprintln(SKIP_BIN)
+            std.test.skip(SKIP_BIN)
             return
         }
         let a = rig(bin, "many-dirs")?
@@ -887,3 +890,4 @@ test "a directory of thousands of directories is watched with few descriptors, m
         assert after.find { c => !c.watched } is .None
     }
 }
+

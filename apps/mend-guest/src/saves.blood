@@ -89,10 +89,10 @@ pub struct ChainDef {
 
 pub const SMALL_QUIET_MS: u64 = 2_000
 pub const SMALL_MAX_MS: u64 = 10_000
-pub const SMALL_RECONCILE_MS: u64 = 60_000
+pub const SMALL_RECONCILE_MS: u64 = 300_000
 pub const BULK_QUIET_MS: u64 = 30_000
 pub const BULK_MAX_MS: u64 = 120_000
-pub const BULK_RECONCILE_MS: u64 = 600_000
+pub const BULK_RECONCILE_MS: u64 = 1_800_000
 
 /// The chains of a workspace, in the order a restore writes them: the repository first, so its
 /// build chain can link to its files, and the home last.

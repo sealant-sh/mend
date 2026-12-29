@@ -8,7 +8,7 @@ namespace guest
 //
 // What a watch does not see is caught by a walk: a write through mmap, or through a name of a
 // file outside the chain (pnpm's store links), is found by the reconcile walk each chain makes
-// when nothing was seen to change (every 60 s, or 600 s for build directories). A chain whose
+// when nothing was seen to change (every 5 min, or 30 min for build directories). A chain whose
 // watches run out (the kernel's max_user_watches, or `WATCH_MAX` here), or a directory that
 // cannot be watched, is walked at its longest interval instead. A lost event (the queue
 // overflowed) makes the chain due and its watches be added again. So a missed event delays a

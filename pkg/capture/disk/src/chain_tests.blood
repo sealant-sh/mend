@@ -309,3 +309,61 @@ test "an automatic save of an unchanged tree writes no manifest" {
         assert !third.unchanged
     }
 }
+
+/// The entries of every directory of a capture, by path, as text: to say where two differ.
+priv fn tree_text(store: str, id: capture.format.Key) -> Map<str, str> needs { Sys, czstd.Sys } fails { capture.format.Damaged, capture.format.Malformed } {
+    provide { DiskStore(store) } {
+        let m = capture.format.load_manifest(id)?
+        let c = capture.format.Catalog {}
+        for p in m.packs { c.add_pack(p)? }
+        let out: Map<str, str> = Map.new()
+        let todo: Vec<(capture.format.Key, Vec<u8>)> = [(m.root, [])]
+        while todo.len() > 0 {
+            let (k, path) = todo.pop() ?? (m.root, [])
+            let entries = capture.format.decode_dir(c.fetch(k, .Dir)?.view_of())?
+            out.insert(show_path(path.view_of()), std.text.show(entries))
+            for e in entries {
+                if e.tree() is .Some(t) { todo.push((t, join(path.view_of(), e.name.view_of()))) }
+            }
+        }
+        out
+    }
+}
+
+@timeout(ms: 180_000)
+test "after both chains are restored, the repository's next capture is the one restored" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("chains-again")?
+        let root = "$d/src"
+        make_repo_with_builds(root)?
+        past_racy()
+        let src = snap_sel(root, "$d/store", .Source, [], true)?
+        let bulk = snap_sel(root, "$d/store", .Bulk, src.shared.clone(), false)?
+        let rs = restore_sel("$d/out", "$d/store", src.id, .Source)?
+        let rb = restore_sel("$d/out", "$d/store", bulk.id, .Bulk)?
+        // As the guest does: the files the build chain linked to have new change keys.
+        let ix = rs.index
+        for p in rb.linked {
+            let full = std.bytes.of_str("$d/out/")
+            for b in p { full.push(b) }
+            let s = stat_bytes(full.view_of())?
+            if ix.get(p.view_of()) is .Some(rec) {
+                rec.stat = s
+                ix.set(p.view_of(), rec)
+            }
+        }
+        past_racy()
+        let again = provide { DiskStore("$d/store") } {
+            let pm = src.manifest.clone()
+            capture("$d/out", move ix, .Some(pm), Options { select: .Source, parent: .Some(src.id), n: 2, keep_shared: true })?
+        }
+        if again.manifest.root != src.manifest.root {
+            let a = tree_text("$d/store", src.id)?
+            let b = tree_text("$d/store", again.id)?
+            a.for_each { p, t => if b.get_cloned(p) != .Some(t.clone()) { let _ = dbg("$p:\n  was $t\n  now ${b.get_cloned(p) ?? "none"}") } }
+        }
+        done(d)
+        assert again.stats.objects_new == 0
+        assert again.manifest.root == src.manifest.root
+    }
+}

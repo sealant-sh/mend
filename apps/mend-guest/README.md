@@ -67,7 +67,7 @@ disk, and a new workspace comes back from a save. Shipping saves off the machine
   one file: the build chain's entry names the repository's path (`link`), and a restore links to
   it when it holds those bytes.
 - **When** (`saver.blood`): 2 s after the last change seen and at most 10 s after the first; 30 s
-  and 120 s for build directories. With nothing seen, a walk every 60 s (600 s). A failed save is
+  and 120 s for build directories. With nothing seen, a walk every 5 min (30 min for build directories): it is for what inotify cannot see, and costs a stat of every file, so an idle workspace costs a few CPU-seconds an hour. A failed save is
   tried again after 2 s, doubling to a minute. One worker at a time for the repository and the
   home and one for build directories, so a long first save of `node_modules` never holds up an
   edit. A save whose tree is the last one's writes nothing.

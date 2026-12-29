@@ -5,7 +5,7 @@ namespace guest
 // blocks on a save, which runs in a worker process of its own.
 //
 // When a chain is due (`due`): 2 s after the last change seen and at most 10 s after the first
-// (30 s and 120 s for build directories); with nothing seen, a walk every 60 s (600 s), or every
+// (30 s and 120 s for build directories); with nothing seen, a walk every 5 min (30 min), or every
 // 10 s (120 s) when the chain cannot be watched. A failed save is tried again after 2 s, then
 // twice as long each time up to a minute. At most one worker for the repository and the home,
 // and one for build directories, so a long first save of node_modules never holds up an edit.
@@ -253,7 +253,7 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
                 .Err(why) => {
                     slog("a final save cannot stop every process: $why")
                     let r: guestproto.Reply = .Failed { error: .NotSaved { why: .ProcessesRemain, detail: why.clone(), paths: [], count: 0 } }
-                    for w in a.waiters { reply_to(mut clients, w, r.clone()) }
+                    for w in a.waiters { reply_to(mut clients, w, r) }
                     return
                 }
             }
@@ -264,7 +264,7 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
         let pid = spawn_worker(sv, args, run)
         if pid <= 0 {
             let r: guestproto.Reply = .Failed { error: .NotSaved { why: .Failed, detail: "cannot start a save: errno ${-pid}", paths: [], count: 0 } }
-            for w in a.waiters { reply_to(mut clients, w, r.clone()) }
+            for w in a.waiters { reply_to(mut clients, w, r) }
             return
         }
         for c in mut sv.chains {
@@ -385,7 +385,7 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
             .Failed { error: .NotRestored { detail: why } }
         }
         let ws = std.mem.replace(mut sv.restore_waiters, [])
-        for w in ws { reply_to(mut clients, w, reply.clone()) }
+        for w in ws { reply_to(mut clients, w, reply) }
         // Asked again, it goes on; until then nothing runs.
         if !ok { sv.restore_pid = -1 }
         return true
@@ -443,7 +443,7 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
         .None => .Saved { heads },
     }
     if job.final_save { sv.final_reply = .Some(reply.clone()) }
-    for w in job.waiters { reply_to(mut clients, w, reply.clone()) }
+    for w in job.waiters { reply_to(mut clients, w, reply) }
     true
 }
 
