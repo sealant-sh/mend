@@ -21,6 +21,7 @@
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <sys/utsname.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <sys/wait.h>
@@ -897,4 +898,60 @@ int32_t mg_spawn_helper(const uint8_t *argv_blob, size_t argv_len, const uint8_t
     free(argv);
     free(envp);
     return (int32_t)pid;
+}
+
+// The pid of the process on the other end of a Unix socket, in this namespace.
+int64_t mg_peer_pid(int32_t fd) {
+    struct ucred cred;
+    socklen_t n = sizeof cred;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &n) < 0) return neg();
+    return (int64_t)cred.pid;
+}
+
+// One process, not its group.
+int32_t mg_kill(int32_t pid, int32_t sig) {
+    if (pid <= 0) return -EINVAL;
+    return kill(pid, sig) < 0 ? neg() : 0;
+}
+
+// A non-blocking inotify instance.
+int32_t mg_inotify(void) {
+    int fd = syscall(SYS_inotify_init1, 04000 | 02000000);  // IN_NONBLOCK | IN_CLOEXEC
+    return fd < 0 ? neg() : fd;
+}
+
+// Watches the directory open as `dirfd`, through /proc/self/fd, so no path is ever too long and
+// what is watched is the directory that was opened, not whatever a path names by now.
+int32_t mg_inotify_add(int32_t ino, int32_t dirfd, uint32_t mask) {
+    char p[64];
+    snprintf(p, sizeof p, "/proc/self/fd/%d", dirfd);
+    long wd = syscall(SYS_inotify_add_watch, ino, p, mask);
+    return wd < 0 ? neg() : (int32_t)wd;
+}
+
+// Makes this process the one to give way: the lowest CPU priority, idle I/O, and the first the
+// kernel ends when memory runs out, so neither the guest nor the agent is.
+int32_t mg_give_way(int32_t oom_adj) {
+    int e = 0;
+    if (setpriority(PRIO_PROCESS, 0, 19) < 0) e = neg();
+    // ioprio_set(IOPRIO_WHO_PROCESS, 0, IOPRIO_PRIO_VALUE(IOPRIO_CLASS_IDLE, 0))
+    if (syscall(SYS_ioprio_set, 1, 0, (3 << 13)) < 0 && e == 0) e = neg();
+    char text[16];
+    int n = snprintf(text, sizeof text, "%d", oom_adj);
+    int fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        if (write(fd, text, (size_t)n) != n && e == 0) e = neg();
+        close(fd);
+    }
+    return e;
+}
+
+// The machine's architecture, as uname says it.
+int32_t mg_machine(uint8_t *buf, size_t len) {
+    struct utsname u;
+    if (uname(&u) < 0) return neg();
+    size_t n = strlen(u.machine);
+    if (n > len) n = len;
+    memcpy(buf, u.machine, n);
+    return (int32_t)n;
 }

@@ -232,3 +232,41 @@ pub fn decode_index(data: [u8]) -> Index fails { capture.format.Malformed } {
     r.done(body)?
     ix
 }
+
+/// The files of a chain with more than one name (`Snap.shared`) as bytes, for the other chains
+/// of its root: a CBOR array of [path, stat], then a SHA-256 of it.
+pub fn encode_peers(peers: [Peer]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    capture.format.put_array(mut out, peers.len())
+    for p in peers {
+        capture.format.put_array(mut out, 2)
+        capture.format.put_bytes(mut out, p.path.view_of())
+        put_stat(mut out, p.stat)
+    }
+    let sum = std.crypto.sha256(out.view_of())
+    for b in sum { out.push_byte(b) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_peers(data: [u8]) -> Vec<Peer> fails { capture.format.Malformed } {
+    if data.len() < 32 { fail capture.format.Malformed { why: .Truncated, at: 0 } }
+    let body = data[0..data.len() - 32]
+    let sum = std.crypto.sha256(body)
+    for i in 0..32 { if sum[i] != data[data.len() - 32 + i] { fail capture.format.Malformed { why: .Invalid, at: data.len() - 32 } } }
+    let r = capture.format.Reader {}
+    let n = r.array(body, capture.format.CAPTURE_ENTRIES_MAX, 3)?
+    let out: Vec<Peer> = []
+    for _ in 0..n {
+        let at = r.pos
+        if r.array(body, 2, 1)? != 2 { fail capture.format.Malformed { why: .Shape, at } }
+        let path = r.bytes(body, capture.format.LINK_MAX)?
+        if r.array(body, 10, 1)? != 10 { fail capture.format.Malformed { why: .Shape, at } }
+        let s = Stat {
+            mode: r.uint(body)?.to_u32(), size: r.uint(body)?, sec: r.int(body)?, nsec: r.uint(body)?.to_u32(),
+            csec: r.int(body)?, cnsec: r.uint(body)?.to_u32(), ino: r.uint(body)?, dev: r.uint(body)?, nlink: r.uint(body)?, blocks: r.uint(body)?,
+        }
+        out.push(Peer { path, stat: s })
+    }
+    r.done(body)?
+    out
+}

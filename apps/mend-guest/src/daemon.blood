@@ -44,6 +44,7 @@ const T_OUT: u64 = 4
 const T_ERR: u64 = 5
 const T_IN: u64 = 6
 const T_POWER: u64 = 7
+const T_WATCH: u64 = 8
 
 priv fn token(kind: u64, key: u64) -> u64 { (key << 8) | kind }
 
@@ -88,6 +89,8 @@ priv struct Client {
     watch: u32 = 0
     atts: Vec<Att> = []
     dead: bool = false
+    /// The process at the other end, in this namespace: a relay a final save must not stop.
+    peer: i32 = 0
 }
 
 priv struct Guest {
@@ -110,6 +113,9 @@ priv struct Guest {
     /// The forwarder's pid, 0 when none runs, and when the next may start.
     fwd_pid: i32 = 0
     fwd_at: u64 = 0
+    sv: Saver = Saver {}
+    /// The watch descriptors epoll has, by chain.
+    watched: Vec<(u64, i32)> = []
 }
 
 priv fn log(line: str) needs { std.sys.Stdio } {
@@ -157,7 +163,7 @@ priv fn failed(e: guestproto.Error) -> guestproto.Reply { .Failed { error: e.clo
 
 priv fn pending(c: Client) -> u64 { c.out.len() - c.sent }
 
-priv fn send(mut c: Client, e: guestproto.Event) {
+pub fn send(mut c: Client, e: guestproto.Event) {
     let body = guestproto.encode_event(e)
     // Every event the guest makes fits a frame, since output is read in `READ_CHUNK` pieces. One
     // that did not would leave the client missing an event, so it is dropped instead.
@@ -212,6 +218,8 @@ priv fn blob(items: Vec<str>) -> std.bytes.Bytes {
 
 priv fn start(mut g: Guest, s: guestproto.Start) -> guestproto.Reply needs { Sys, std.sys.Fs } {
     if g.shutdown is .Some(_) { return failed(.ShuttingDown) }
+    // Nothing runs before a restore ends.
+    if g.sv.restoring() { return failed(.Restoring) }
     if s.problem() is .Some(detail) { return failed(.Malformed { detail: detail.clone() }) }
     if find_proc(g, s.name) is .Some(_) { return failed(.Exists) }
     if g.procs.len() >= guestproto.MAX_PROCESSES { return failed(.TooMany) }
@@ -245,6 +253,7 @@ priv fn start(mut g: Guest, s: guestproto.Start) -> guestproto.Reply needs { Sys
     p.out_watch = rewatch(g.ep, p.out_fd, 0, EPOLLIN, token(T_OUT, key))
     p.err_watch = rewatch(g.ep, p.err_fd, 0, EPOLLIN, token(T_ERR, key))
     g.procs.push(p)
+    g.sv.note_started()
     .Started { pid: out[0].to_u32() }
 }
 
@@ -365,11 +374,12 @@ priv fn on_output(mut g: Guest, pi: u64, err: bool) needs { Sys } {
 /// Reaps every child that has exited. A process the guest started gets its status; anything
 /// else is an orphan that was handed to the guest as subreaper or PID 1, and is only counted.
 /// Nothing else in the guest waits for children, so no status is taken from under it.
-priv fn reap(mut g: Guest, now: u64) needs { Sys } {
+priv fn reap(mut g: Guest, now: u64) needs { Sys, capture.disk.Sys, std.sys.Stdio } {
     let out: [i32; 3] = [0; 3]
     loop {
         let pid = Sys.reap(mut out)
         if pid <= 0 { break }
+        if g.sv.reaped(mut g.clients, pid, out, now) { continue }
         if pid == g.fwd_pid {
             // Started again shortly: until then no program here reaches the network.
             g.fwd_pid = 0
@@ -424,6 +434,7 @@ priv fn timeout(g: Guest, now: u64) -> i32 {
     }
     if g.ended_at is .Some(at) { due = std.num.min(due, at + LINGER_MS) }
     if !g.opts.forward_to.is_empty() && g.fwd_pid == 0 && g.shutdown is .None { due = std.num.min(due, g.fwd_at) }
+    if g.shutdown is .None { due = std.num.min(due, g.sv.next_due(now)) }
     if due <= now { 0 } else { (due - now).to_i32() }
 }
 
@@ -455,6 +466,9 @@ priv fn begin_shutdown(mut g: Guest, now: u64, grace_ms: u64) needs { Sys } {
     for p in mut g.procs {
         if p.exit is .None { stop(mut p, now, grace_ms) }
     }
+    // Stopped by a final save: they act on the TERM only once they go on.
+    g.sv.signal_frozen(SIGTERM)
+    for pid in g.sv.worker_pids() { let _ = Sys.kill(pid, SIGTERM) }
 }
 
 priv fn state_of(p: Proc) -> guestproto.State {
@@ -466,7 +480,27 @@ priv fn info(p: Proc) -> guestproto.Info {
     guestproto.Info { name: p.name.clone(), pid: p.pid.to_u32(), pty: p.pty, state: state_of(p), first: p.journal.first(), next: p.journal.next() }
 }
 
-priv fn handle(mut g: Guest, ci: u64, req: guestproto.Request, now: u64) -> guestproto.Reply needs { Sys, std.sys.Fs } {
+priv fn handle(mut g: Guest, ci: u64, id: u64, req: guestproto.Request, now: u64) -> Option<guestproto.Reply> needs { Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio, capture.disk.Sys, czstd.Sys } {
+    match req {
+        .Keep { .. } => return g.sv.handle(g.clients[ci].key, id, req, now, running(g)),
+        .Save { .. } => return g.sv.handle(g.clients[ci].key, id, req, now, running(g)),
+        .Thaw => return g.sv.handle(g.clients[ci].key, id, req, now, running(g)),
+        .Saves => return g.sv.handle(g.clients[ci].key, id, req, now, running(g)),
+        .Restore { .. } => return g.sv.handle(g.clients[ci].key, id, req, now, running(g)),
+        .ReadObject { .. } => return g.sv.handle(g.clients[ci].key, id, req, now, running(g)),
+        .PutObject { .. } => return g.sv.handle(g.clients[ci].key, id, req, now, running(g)),
+        _ => {},
+    }
+    .Some(handle_process(mut g, ci, req, now))
+}
+
+priv fn running(g: Guest) -> u64 {
+    let n: u64 = 0
+    for p in g.procs { if p.journal.exit is .None { n += 1 } }
+    n
+}
+
+priv fn handle_process(mut g: Guest, ci: u64, req: guestproto.Request, now: u64) -> guestproto.Reply needs { Sys, std.sys.Fs } {
     match req {
         .Health => .Health { version: guestproto.VERSION, pid: Sys.getpid().to_u32(), processes: g.procs.len().to_u32(), orphans_reaped: g.orphans },
         .Start { start: s } => start(mut g, s),
@@ -552,18 +586,20 @@ priv fn handle(mut g: Guest, ci: u64, req: guestproto.Request, now: u64) -> gues
         },
         .WriteFile { path, data, mode, user, append } => {
             if g.shutdown is .Some(_) { return failed(.ShuttingDown) }
+            if g.sv.restoring() { return failed(.Restoring) }
             if guestproto.write_file_problem(path, data, mode, user) is .Some(detail) { return failed(.Malformed { detail: detail.clone() }) }
             let .Some(ids) = identity(user) else { return failed(.UnknownUser) }
             let r = Sys.write_file(cpath(path).view_of(), data.view_of(), ids.view_of(), mode, if append { 1 } else { 0 })
             if r < 0 { return failed(.System { errno: -r }) }
             .Done
         },
+        _ => failed(.Malformed { detail: "request" }),
     }
 }
 
 /// Reads what a client sent and answers each whole request. A client with too much unsent is
 /// not read until it catches up.
-priv fn on_client(mut g: Guest, ci: u64, now: u64) needs { Sys, std.sys.Fs } {
+priv fn on_client(mut g: Guest, ci: u64, now: u64) needs { Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio, capture.disk.Sys, czstd.Sys } {
     if g.clients[ci].dead || pending(g.clients[ci]) >= CLIENT_HARD { return }
     let buf = std.bytes.Bytes.zeroed(READ_CHUNK)
     let n = Sys.read(g.clients[ci].fd, mut buf.slice_mut(0, READ_CHUNK))
@@ -587,8 +623,8 @@ priv fn on_client(mut g: Guest, ci: u64, now: u64) needs { Sys, std.sys.Fs } {
         let decoded = try guestproto.decode_call(frame.view_of())
         match move decoded {
             .Ok(call) => {
-                let reply = handle(mut g, ci, call.request, now)
-                send(mut g.clients[ci], .Reply { id: call.id, reply })
+                // A save's answer may come later, when its worker ends.
+                if handle(mut g, ci, call.id, call.request, now) is .Some(reply) { send(mut g.clients[ci], .Reply { id: call.id, reply }) }
             },
             .Err(bad) => {
                 let error: guestproto.Error = match bad.version {
@@ -669,16 +705,21 @@ priv fn accept(mut g: Guest) needs { Sys, std.sys.Stdio } {
         }
         let key = g.next_key
         g.next_key += 1
-        g.clients.push(Client { key, fd, dec: wire.Decoder.new(FRAME_MAX), out: std.bytes.Bytes.new() })
+        let peer = if g.vsock { 0 } else { Sys.peer_pid(fd).to_i32() }
+        g.clients.push(Client { key, fd, dec: wire.Decoder.new(FRAME_MAX), out: std.bytes.Bytes.new(), peer })
     }
 }
 
-priv fn dispatch(mut g: Guest, tok: u64, flags: u32, now: u64) needs { Sys, std.sys.Fs, std.sys.Stdio } {
+priv fn dispatch(mut g: Guest, tok: u64, flags: u32, now: u64) needs { Sys, std.sys.Fs, std.sys.Stdio, std.sys.Env, capture.disk.Sys, czstd.Sys } {
     let kind = tok & 255
     let key = tok >> 8
     let readable = (flags & (EPOLLIN | EPOLLHUP | EPOLLERR)) != 0
     let writable = (flags & EPOLLOUT) != 0
     if kind == T_LISTEN { accept(mut g); return }
+    if kind == T_WATCH {
+        g.sv.on_watch(key, now)
+        return
+    }
     if kind == T_SIGNAL {
         let bits = Sys.signals(g.sig)
         if (bits & 1) != 0 { reap(mut g, now) }
@@ -757,6 +798,32 @@ priv fn settle(mut g: Guest) needs { Sys } {
         c.watch = rewatch(ep, c.fd, c.watch, ev, token(T_CLIENT, c.key))
     }
     for p in mut g.procs { rewatch_proc(ep, mut p) }
+    sync_watches(mut g)
+}
+
+/// Gives epoll the saver's watch descriptors as they are now: a chain's watches can start again
+/// on a new descriptor.
+priv fn sync_watches(mut g: Guest) needs { Sys } {
+    let now_fds = g.sv.watch_fds()
+    if now_fds == g.watched { return }
+    for (_, fd) in g.watched {
+        if !now_fds.contains((0, fd)) { let _ = Sys.watch(g.ep, WATCH_DEL, fd, 0, 0) }
+    }
+    for (i, fd) in now_fds {
+        let _ = Sys.watch(g.ep, WATCH_DEL, fd, 0, 0)
+        let _ = Sys.watch(g.ep, WATCH_ADD, fd, EPOLLIN, token(T_WATCH, i))
+    }
+    g.watched = now_fds
+}
+
+/// What a final save must not stop: the guest's own helpers and the relays its clients come
+/// through.
+priv fn spare(g: Guest) -> Vec<i32> {
+    let out: Vec<i32> = []
+    if g.fwd_pid > 0 { out.push(g.fwd_pid) }
+    for c in g.clients { if c.peer > 0 { out.push(c.peer) } }
+    for pid in g.sv.worker_pids() { out.push(pid) }
+    out
 }
 
 priv fn finished(mut g: Guest, now: u64) -> bool {
@@ -787,7 +854,7 @@ priv fn prepare_state(state: str) -> Option<str> needs { Sys, std.sys.Fs, std.sy
 
 /// Runs the guest on the Unix socket at `socket` until it is told to stop. Journals go under
 /// `state`. Returns the exit status.
-pub fn serve(socket: str, state: str, opts: Options) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio } {
+pub fn serve(socket: str, state: str, opts: Options) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio, std.sys.Env, capture.disk.Sys, czstd.Sys } {
     let sig = Sys.init()
     if sig < 0 {
         log("cannot take signals: errno ${-sig}")
@@ -799,14 +866,14 @@ pub fn serve(socket: str, state: str, opts: Options) -> u8 needs { Sys, std.sys.
         log("cannot listen on $socket: errno ${-listen}")
         return 1
     }
-    let code = run_loop(sig, listen, dir, opts, false, [], "on $socket")
+    let code = run_loop(sig, listen, state, dir, opts, false, [], "on $socket")
     let _ = Sys.unlink(cpath(socket).view_of())
     code
 }
 
 /// Runs the guest on vsock `port`, taking connections from the host's CID alone, until it is
 /// told to stop: by `Shutdown`, a signal, or the power button on one of `inputs`.
-pub fn serve_vsock(port: u32, state: str, opts: Options, inputs: Vec<i32>) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio } {
+pub fn serve_vsock(port: u32, state: str, opts: Options, inputs: Vec<i32>) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio, std.sys.Env, capture.disk.Sys, czstd.Sys } {
     let sig = Sys.init()
     if sig < 0 {
         log("cannot take signals: errno ${-sig}")
@@ -818,10 +885,10 @@ pub fn serve_vsock(port: u32, state: str, opts: Options, inputs: Vec<i32>) -> u8
         log("cannot listen on vsock port $port: errno ${-listen}")
         return 1
     }
-    run_loop(sig, listen, dir, opts, true, inputs, "on vsock port $port")
+    run_loop(sig, listen, state, dir, opts, true, inputs, "on vsock port $port")
 }
 
-priv fn run_loop(sig: i32, listen: i32, dir: str, opts: Options, vsock: bool, inputs: Vec<i32>, where_: str) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio } {
+priv fn run_loop(sig: i32, listen: i32, state: str, dir: str, opts: Options, vsock: bool, inputs: Vec<i32>, where_: str) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio, std.sys.Env, capture.disk.Sys, czstd.Sys } {
     let ep = Sys.epoll()
     if ep < 0 {
         log("cannot make an epoll: errno ${-ep}")
@@ -830,8 +897,10 @@ priv fn run_loop(sig: i32, listen: i32, dir: str, opts: Options, vsock: bool, in
     let _ = Sys.watch(ep, WATCH_ADD, listen, EPOLLIN, token(T_LISTEN, 0))
     let _ = Sys.watch(ep, WATCH_ADD, sig, EPOLLIN, token(T_SIGNAL, 0))
     for fd in inputs { let _ = Sys.watch(ep, WATCH_ADD, fd, EPOLLIN, token(T_POWER, fd.to_u64())) }
-    let g = Guest { ep, sig, listen, dir: dir.clone(), opts: opts.clone(), euid: Sys.euid().to_i64(), vsock, inputs: inputs.clone() }
+    let g = Guest { ep, sig, listen, dir: dir.clone(), opts: opts.clone(), euid: Sys.euid().to_i64(), vsock, inputs: inputs.clone(), sv: open_saver(state) }
     keep_forwarder(mut g, now())
+    g.sv.begin(now())
+    sync_watches(mut g)
     log("serving $where_ as pid ${Sys.getpid()}")
     let events: [u64; 128] = [0; 128]
     loop {
@@ -845,6 +914,10 @@ priv fn run_loop(sig: i32, listen: i32, dir: str, opts: Options, vsock: bool, in
         }
         let t = now()
         tick(mut g, t)
+        if g.shutdown is .None {
+            let sp = spare(g)
+            g.sv.tick(mut g.clients, t, sp)
+        }
         settle(mut g)
         if finished(mut g, t) { break }
     }

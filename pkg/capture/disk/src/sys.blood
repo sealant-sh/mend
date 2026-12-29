@@ -37,6 +37,7 @@ pub shareable extern service Sys {
     fn sleep_ms(ms: i32) -> i32 = "cd_sleep_ms"
     fn open_path(path: [u8], create: i32) -> i32 = "cd_open_path"
     fn mkdir_path(path: [u8]) -> i32 = "cd_mkdir_path"
+    fn open_path_write(path: [u8]) -> i32 = "cd_open_path_write"
     fn rename_path(a: [u8], b: [u8]) -> i32 = "cd_rename_path"
     fn unlink_path(path: [u8]) -> i32 = "cd_unlink_path"
     fn stat_path(path: [u8], mut st: [i64]) -> i32 = "cd_stat_path"
@@ -113,6 +114,14 @@ pub fn lstat_at(dir: i32, name: [u8]) -> Stat needs { Sys } fails { Errno } {
 pub fn fstat(fd: i32) -> Stat needs { Sys } fails { Errno } {
     let st: Vec<i64> = Vec.filled(13, 0i64)
     let r = Sys.fstat(fd, mut st.items.slice_mut(0, 13))
+    if r < 0 { fail Errno { code: -r.to_i64() } }
+    stat_of(st.view_of())
+}
+
+/// `lstat` of a path given as bytes, which may be any.
+pub fn stat_bytes(path: [u8]) -> Stat needs { Sys } fails { Errno } {
+    let st: Vec<i64> = Vec.filled(13, 0i64)
+    let r = Sys.stat_path(path, mut st.items.slice_mut(0, 13))
     if r < 0 { fail Errno { code: -r.to_i64() } }
     stat_of(st.view_of())
 }

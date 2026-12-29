@@ -1,7 +1,7 @@
 namespace guestproto
 
 /// The message version. Host and guest refuse each other's messages when it differs.
-pub const VERSION: u8 = 1
+pub const VERSION: u8 = 2
 
 /// The most processes one guest runs or remembers at once.
 pub const MAX_PROCESSES: u64 = 256
@@ -101,6 +101,88 @@ pub enum Request {
     /// With `append`, `data` goes on the end of a regular file that exists. Missing parent
     /// directories are made with mode 0700. `data` is at most `MAX_FILE` bytes.
     WriteFile { path: str, data: Vec<u8>, mode: u32, user: User, append: bool }
+    /// From now on the guest saves the workspace (see `Keep`): its own disk keeps it, kept across
+    /// a restart of the guest.
+    Keep { keep: Keep }
+    /// Saves every chain now. A final save first stops every process of the workspace (they
+    /// stay stopped until `Thaw` or `Shutdown`), then reads a disk nothing writes to; it answers
+    /// `Saved`, or fails with `NotSaved` and why.
+    Save { final_save: bool }
+    /// Lets the processes a final save stopped go on.
+    Thaw
+    /// What each chain has saved, and what is waiting.
+    Saves
+    /// Restores `heads` from the guest's own store, before any process runs: `Start` and
+    /// `WriteFile` are refused until it is done. Over a restore cut short it goes on, also after
+    /// a restart of the guest. Then the guest keeps `keep`.
+    Restore { heads: Vec<Head>, keep: Keep }
+    /// `len` bytes of an object of the guest's store from `at`, at most `MAX_FILE`.
+    ReadObject { space: Space, key: Vec<u8>, at: u64, len: u64 }
+    /// Part of an object for the guest's store, from `at`, which is where the last part ended.
+    /// With `last`, the object is checked against its key and kept; one that is not its key's is
+    /// refused and dropped.
+    PutObject { space: Space, key: Vec<u8>, at: u64, data: Vec<u8>, last: bool }
+}
+
+/// What a workspace saves: the repository at `repo` (its build directories on a chain of their
+/// own), and the agent's sessions in `home`. What is restored is given to `user`.
+@derive(bind.Pack, Eq, Show)
+pub struct Keep {
+    pub repo: str
+    pub home: str
+    pub user: str
+}
+
+/// The newest capture of a chain: its name and its manifest's id, 32 bytes.
+@derive(bind.Pack, Eq, Show)
+pub struct Head {
+    pub chain: str
+    pub id: Vec<u8>
+    pub n: u64
+}
+
+@derive(bind.Pack, Copy, Eq, Hash, Show)
+pub enum Space { Packs, Manifests }
+
+/// Why a save is not saved.
+@derive(bind.Pack, Copy, Eq, Hash, Show)
+pub enum SaveFault {
+    /// Something of the workspace could not be read: `paths` names it.
+    Unreadable
+    /// A `.git` kept changing.
+    Unsettled
+    /// Files changed each time they were read, after every process was stopped.
+    Changing
+    /// Some process could not be stopped.
+    ProcessesRemain
+    /// The guest's own disk: full, read-only, or failing.
+    Disk
+    /// Something else, said in `detail`.
+    Failed
+}
+
+/// The most paths a `NotSaved` names; `count` says how many there were.
+pub const MAX_PATHS: u64 = 20
+
+/// One chain, as `Saves` shows it.
+@derive(bind.Pack, Eq, Show)
+pub struct Chain {
+    pub chain: str
+    /// Empty when nothing is saved yet.
+    pub id: Vec<u8>
+    pub n: u64
+    /// Milliseconds since the guest started, of the last save.
+    pub saved_at: u64
+    /// Changes not saved yet.
+    pub pending: bool
+    /// False when the guest could not watch it and walks it instead.
+    pub watched: bool
+    /// Why the last save of it failed, empty when it did not.
+    pub error: str
+    /// Paths it could not read at its last save.
+    pub unreadable: u64
+    /// Saves of it that ended well since the guest started, one with nothing changed among them.
+    pub saves: u64
 }
 
 /// A request from the host. The reply carries the same `id`.
@@ -163,6 +245,21 @@ pub enum Error {
     ShuttingDown
     /// A system call failed in the guest.
     System { errno: i32 }
+    /// A save is not saved, for `why`; `paths` names at most `MAX_PATHS` of the `count` paths.
+    NotSaved { why: SaveFault, detail: str, paths: Vec<Vec<u8>>, count: u64 }
+    /// A restore is under way or was cut short, and nothing may run before it ends.
+    Restoring
+    /// A restore failed; it is tried again with the same `Restore`.
+    NotRestored { detail: str }
+    /// A process was started already: a restore comes before anything runs.
+    TooLate
+    /// The guest has not been told what to keep.
+    NoKeep
+    /// The store has no such object, or the object sent is not its key's.
+    NoObject
+    BadObject
+    /// A save of the same kind is under way: ask again.
+    Busy
 }
 
 @derive(bind.Pack, Eq, Show)
@@ -175,6 +272,11 @@ pub enum Reply {
     /// already gone, and a `Gap` event comes before the first output.
     Attached { first: u64, next: u64, dropped: u64 }
     Failed { error: Error }
+    Saved { heads: Vec<Head> }
+    Saves { chains: Vec<Chain>, frozen: bool, restoring: bool, keep: Option<Keep> }
+    /// Bytes of an object, and its whole size.
+    Object { data: Vec<u8>, size: u64 }
+    Restored { heads: Vec<Head> }
 }
 
 /// A message from the guest.

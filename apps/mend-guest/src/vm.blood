@@ -268,7 +268,7 @@ priv fn power_off() -> u8 needs { Sys, std.sys.Stdio } {
 }
 
 /// `mend-guest vm`: the guest as PID 1 of a microVM. It ends by powering the machine off.
-pub fn vm(opts: Options) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio } {
+pub fn vm(opts: Options) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio, std.sys.Env, capture.disk.Sys, czstd.Sys } {
     if Sys.getpid() != 1 {
         log("`vm` runs only as PID 1 of a microVM")
         return 2
@@ -292,6 +292,13 @@ pub fn vm(opts: Options) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio } {
     }
     let l = Sys.loopback_up()
     if l < 0 { log("cannot bring up lo: ${errno_text(l)}") }
+    // As a distribution's init sets them: no hard link to a file its user cannot write, and no
+    // following another user's link in a sticky directory. A save reads every file as root, so
+    // a link the agent made to /etc/shadow must never be possible.
+    for knob in ["/proc/sys/fs/protected_hardlinks", "/proc/sys/fs/protected_symlinks"] {
+        let r = Sys.write_existing(cpath(knob).view_of(), std.bytes.of_str("1").view_of())
+        if r < 0 { log("cannot set $knob: ${errno_text(r)}") }
+    }
     let o = opts
     if !boot.net.address.is_empty() {
         match bring_up(boot.net) {

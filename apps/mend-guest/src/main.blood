@@ -2,7 +2,7 @@ namespace guest
 
 pub const VERSION: str = "0.1.0-blood"
 
-const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N] [--proxy-socket PATH [--ca FILE]]\n       mend-guest forward --listen 127.0.0.1:3128 --to PATH\n       mend-guest vm                    # PID 1 of a microVM\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH | --vsock CID:PORT\n       mend-guest connect --socket PATH | --vsock PATH [--port N]\n       mend-guest --version\n"
+const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N] [--proxy-socket PATH [--ca FILE]]\n       mend-guest forward --listen 127.0.0.1:3128 --to PATH\n       mend-guest vm                    # PID 1 of a microVM\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH | --vsock CID:PORT\n       mend-guest connect --socket PATH | --vsock PATH [--port N]\n       mend-guest save --state DIR --chain NAME|all [--final]   # run by serve\n       mend-guest restore --state DIR                           # run by serve\n       mend-guest --version\n"
 
 /// The value after `flag` in `args`.
 priv fn flag(args: Vec<str>, name: str) -> Option<str> {
@@ -33,7 +33,18 @@ priv fn flags_known(args: Vec<str>, known: Vec<str>) -> bool {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let args = std.os.args()
     let command = if args.is_empty() { "" } else { args[0].clone() }
-    provide { Sys } {
+    provide { Sys, capture.disk.Sys, czstd.Sys, std.tasks.PoolTasks } {
+        if command == "save" && flags_known(args, ["--state", "--chain"]) || command == "save" && args.len() >= 5 && args[args.len() - 1] == "--final" {
+            let rest: Vec<str> = []
+            for a in args { if a != "--final" { rest.push(a.clone()) } }
+            let final_save = args.contains("--final")
+            if flags_known(rest, ["--state", "--chain"]) {
+                if flag(rest, "--state") is .Some(st) && flag(rest, "--chain") is .Some(ch) { return run_save(st, ch, final_save) }
+            }
+        }
+        if command == "restore" && flags_known(args, ["--state"]) {
+            if flag(args, "--state") is .Some(st) { return run_restore(st) }
+        }
         if command == "--version" && args.len() == 1 {
             std.sys.Stdio.write_out("mend-guest $VERSION\n")?
             return 0

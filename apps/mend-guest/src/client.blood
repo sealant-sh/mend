@@ -141,8 +141,13 @@ pub fn Conn.next(mut c: Conn, ms: u64) -> Option<guestproto.Event> needs { Sys }
 
 /// Sends `req` and waits for its reply.
 pub fn Conn.call(mut c: Conn, req: guestproto.Request) -> guestproto.Reply needs { Sys } fails { Broke } {
+    c.call_within(req, 10_000)?
+}
+
+/// Sends `req` and waits up to `ms` for its reply.
+pub fn Conn.call_within(mut c: Conn, req: guestproto.Request, ms: u64) -> guestproto.Reply needs { Sys } fails { Broke } {
     let id = c.send(req)?
-    let deadline = now() + 10_000
+    let deadline = now() + ms
     loop {
         let t = now()
         if t >= deadline { fail Broke { why: "no reply to call $id" } }

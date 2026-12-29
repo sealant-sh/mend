@@ -58,7 +58,8 @@ pub fn egress_place(cfg: Config, id: str) -> egress.node.Place {
 pub fn container_name(owner: str, id: str) -> str { "mend-$owner-$id" }
 
 /// `docker create`'s arguments for `spec`. The guest is the main process and runs as root with
-/// only the capabilities it needs to run processes as another user and signal them. No new
+/// only the capabilities it needs to run processes as another user and signal them, and to save
+/// and restore the workspace's files. No new
 /// privileges can be gained inside, and nothing from this machine is mounted.
 pub fn create_args(owner: str, spec: runtime.Spec, net: str) -> Vec<str> {
     let a: Vec<str> = ["create", "--name", container_name(owner, spec.id)]
@@ -77,7 +78,10 @@ pub fn create_args(owner: str, spec: runtime.Spec, net: str) -> Vec<str> {
     a.push("0:0")
     a.push("--cap-drop")
     a.push("ALL")
-    for cap in ["SETUID", "SETGID", "KILL"] {
+    // DAC_READ_SEARCH: a save reads every file of the workspace whatever its mode, as root.
+    // CHOWN, FOWNER and DAC_OVERRIDE: a restore writes them and gives them to the workspace's
+    // user. A process the guest starts as another user has none of them.
+    for cap in ["SETUID", "SETGID", "KILL", "DAC_READ_SEARCH", "DAC_OVERRIDE", "CHOWN", "FOWNER"] {
         a.push("--cap-add")
         a.push(cap.clone())
     }

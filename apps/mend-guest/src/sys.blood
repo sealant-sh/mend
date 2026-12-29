@@ -57,6 +57,12 @@ pub extern service Sys {
     fn nofile() -> i64 = "mg_nofile"
     fn raise_nofile(want: i64) -> i32 = "mg_raise_nofile"
     fn spawn_helper(argv: [u8], env: [u8]) -> i32 = "mg_spawn_helper"
+    fn peer_pid(fd: i32) -> i64 = "mg_peer_pid"
+    fn kill(pid: i32, sig: i32) -> i32 = "mg_kill"
+    fn inotify() -> i32 = "mg_inotify"
+    fn inotify_add(ino: i32, dirfd: i32, mask: u32) -> i32 = "mg_inotify_add"
+    fn give_way(oom_adj: i32) -> i32 = "mg_give_way"
+    fn machine(mut buf: [u8]) -> i32 = "mg_machine"
 }
 
 pub const EBUSY: i64 = 16
@@ -77,6 +83,8 @@ pub const ESRCH: i64 = 3
 pub const EINVAL: i64 = 22
 
 pub const SIGKILL: i32 = 9
+pub const SIGCONT: i32 = 18
+pub const SIGSTOP: i32 = 19
 pub const SIGTERM: i32 = 15
 
 pub const EPOLLIN: u32 = 1

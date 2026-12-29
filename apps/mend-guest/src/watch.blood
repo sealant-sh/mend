@@ -1,0 +1,220 @@
+namespace guest
+
+// Noticing changes: one inotify instance for each chain, a watch on every directory of the chain.
+// Measured on a tree of 258,000 entries in 54,000 directories (next.js with its pnpm
+// node_modules): adding every watch takes 0.32 s of CPU and about 5 MB of the kernel's memory,
+// and then nothing until something changes. A stat walk of the same tree takes 0.28 s, every
+// time, so watching costs less than one walk and an idle workspace costs nothing.
+//
+// What a watch does not see is caught by a walk: a write through mmap, or through a name of a
+// file outside the chain (pnpm's store links), is found by the reconcile walk each chain makes
+// when nothing was seen to change (every 60 s, or 600 s for build directories). A chain whose
+// watches run out (the kernel's max_user_watches, or `WATCH_MAX` here), or a directory that
+// cannot be watched, is walked at its longest interval instead. A lost event (the queue
+// overflowed) makes the chain due and its watches be added again. So a missed event delays a
+// save, never loses a change: every save reads the whole chain against its index.
+
+pub const IN_MODIFY: u32 = 0x2
+pub const IN_ATTRIB: u32 = 0x4
+pub const IN_CLOSE_WRITE: u32 = 0x8
+pub const IN_MOVED_FROM: u32 = 0x40
+pub const IN_MOVED_TO: u32 = 0x80
+pub const IN_CREATE: u32 = 0x100
+pub const IN_DELETE: u32 = 0x200
+pub const IN_DELETE_SELF: u32 = 0x400
+pub const IN_MOVE_SELF: u32 = 0x800
+pub const IN_Q_OVERFLOW: u32 = 0x4000
+pub const IN_IGNORED: u32 = 0x8000
+pub const IN_ONLYDIR: u32 = 0x01000000
+pub const IN_EXCL_UNLINK: u32 = 0x04000000
+pub const IN_ISDIR: u32 = 0x40000000
+
+/// What every watch asks for: changes, never reads, so a save's own reads raise nothing.
+pub const WATCH_MASK: u32 = IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR | IN_EXCL_UNLINK
+
+/// The most directories one chain watches; past it the chain is walked instead.
+pub const WATCH_MAX: u64 = 262_144
+
+/// Lost events start the watches again at most this often.
+pub const REWATCH_MS: u64 = 10_000
+
+priv struct WDir {
+    path: Vec<u8>
+    part: capture.disk.Part
+    plain: bool
+}
+
+pub struct Watch {
+    pub fd: i32 = -1
+    priv dirs: Map<i32, WDir> = Map.new()
+    /// Every directory of the chain is watched.
+    pub ok: bool = false
+    /// Events were lost: the watches are added again once `rewatch_at` comes.
+    pub lost: bool = false
+    pub rewatch_at: u64 = 0
+}
+
+pub fn Watch.count(w: Watch) -> u64 { w.dirs.len() }
+
+pub fn Watch.close(mut w: Watch) needs { Sys } {
+    if w.fd >= 0 { let _ = Sys.close(w.fd) }
+    w.fd = -1
+    w.dirs = Map.new()
+    w.ok = false
+}
+
+priv fn is_git_name(name: [u8]) -> bool { name == std.bytes.of_str(".git") }
+
+/// Opens the directory at `path` under `root`, one name at a time and never through a link.
+priv fn open_under(root: str, path: [u8]) -> i32 needs { capture.disk.Sys } {
+    let fd = capture.disk.Sys.open_root(std.bytes.of_str(root).view_of())
+    if fd < 0 { return fd }
+    let name: Vec<u8> = []
+    for i in 0..path.len() + 1 {
+        if i == path.len() || path[i] == '/' {
+            if !name.is_empty() {
+                let next = capture.disk.Sys.open_dir_at(fd, name.view_of())
+                let _ = capture.disk.Sys.close(fd)
+                if next < 0 { return next }
+                fd = next
+                name = []
+            }
+        } else {
+            name.push(path[i])
+        }
+    }
+    fd
+}
+
+/// Watches the directory at `path` (from the root) and everything of the chain below it.
+/// False when the watches ran out or a directory could not be watched: the chain is then walked.
+pub fn Watch.add_tree(mut w: Watch, def: ChainDef, path: [u8], part: capture.disk.Part, plain: bool) -> bool needs { Sys, capture.disk.Sys } {
+    if w.fd < 0 { return false }
+    let top = open_under(def.root, path)
+    if top < 0 { return top.to_i64() == -capture.disk.ENOENT }
+    let todo: Vec<(i32, Vec<u8>, capture.disk.Part, bool)> = [(top, path.to_vec(), part, plain)]
+    let fine = true
+    while todo.len() > 0 {
+        let (fd, p, pt, pl) = todo.pop() ?? (top, [], part, plain)
+        if !fine {
+            let _ = capture.disk.Sys.close(fd)
+            continue
+        }
+        if w.dirs.len() >= WATCH_MAX {
+            fine = false
+            let _ = capture.disk.Sys.close(fd)
+            continue
+        }
+        let wd = Sys.inotify_add(w.fd, fd, WATCH_MASK)
+        if wd < 0 {
+            fine = false
+            let _ = capture.disk.Sys.close(fd)
+            continue
+        }
+        w.dirs.insert(wd, WDir { path: p.clone(), part: pt, plain: pl })
+        let names = try capture.disk.list(fd)
+        if names is .Ok(list) {
+            // A git directory: the names in it are a branch's, not a build's.
+            let head = false
+            let objects = false
+            for l in list {
+                if l.name == std.bytes.of_str("HEAD") { head = true }
+                if l.name == std.bytes.of_str("objects") { objects = true }
+            }
+            let inner_plain = pl && !(head && objects)
+            for l in list {
+                if l.dtype != capture.disk.DT_DIR && l.dtype != 0 { continue }
+                let st = try capture.disk.lstat_at(fd, l.name.view_of())
+                let .Ok(s) = st else { continue }
+                if !s.is_dir() { continue }
+                let here = capture.disk.join(p.view_of(), l.name.view_of())
+                let child_plain = inner_plain && !is_git_name(l.name.view_of())
+                let cp = capture.disk.part_of(def.select, pt, here.view_of(), l.name.view_of(), true, inner_plain)
+                if cp == .Skip { continue }
+                let cfd = capture.disk.Sys.open_dir_at(fd, l.name.view_of())
+                if cfd < 0 {
+                    // Gone since it was listed: its parent's watch says so.
+                    if cfd.to_i64() != -capture.disk.ENOENT { fine = false }
+                    continue
+                }
+                todo.push((cfd, here, cp, child_plain))
+            }
+        } else {
+            fine = false
+        }
+        let _ = capture.disk.Sys.close(fd)
+    }
+    fine
+}
+
+/// Starts watching a chain from its root. Returns whether all of it is watched.
+pub fn Watch.start(mut w: Watch, def: ChainDef) -> bool needs { Sys, capture.disk.Sys } {
+    w.close()
+    w.fd = Sys.inotify()
+    if w.fd < 0 { return false }
+    w.ok = w.add_tree(def, [], capture.disk.root_part(def.select), true)
+    w.lost = false
+    w.ok
+}
+
+/// What reading a chain's events found.
+pub struct Seen {
+    pub changed: bool = false
+    pub lost: bool = false
+}
+
+/// Reads every event waiting. A change to a name of the chain makes it changed; a directory made
+/// in it is watched, with what is below it.
+pub fn Watch.read(mut w: Watch, def: ChainDef) -> Seen needs { Sys, capture.disk.Sys } {
+    let seen = Seen {}
+    if w.fd < 0 { return seen }
+    let buf = std.bytes.Bytes.zeroed(65_536)
+    loop {
+        let n = Sys.read(w.fd, mut buf.slice_mut(0, 65_536))
+        if n <= 0 { break }
+        let data = buf.view_range(0, n.to_u64())
+        let at: u64 = 0
+        while at + 16 <= data.len() {
+            let wd = le32(data, at).to_i32()
+            let mask = le32(data, at + 4)
+            let len = le32(data, at + 12).to_u64()
+            let name_end = std.num.min(at + 16 + len, data.len())
+            let name: Vec<u8> = []
+            for i in at + 16..name_end {
+                if data[i] == 0 { break }
+                name.push(data[i])
+            }
+            at = at + 16 + len
+            if mask & IN_Q_OVERFLOW != 0 {
+                seen.lost = true
+                seen.changed = true
+                continue
+            }
+            if mask & IN_IGNORED != 0 {
+                let _ = w.dirs.remove(wd)
+                continue
+            }
+            let .Some(d) = w.dirs.get_cloned(wd) else { continue }
+            if name.is_empty() {
+                // The directory itself: its mode or times, or it went.
+                seen.changed = true
+                continue
+            }
+            let here = capture.disk.join(d.path.view_of(), name.view_of())
+            let dir = mask & IN_ISDIR != 0
+            let p = capture.disk.part_of(def.select, d.part, here.view_of(), name.view_of(), dir, d.plain)
+            if p == .Skip { continue }
+            if p == .Here || dir { seen.changed = true }
+            if dir && mask & (IN_CREATE | IN_MOVED_TO) != 0 {
+                let child_plain = d.plain && !is_git_name(name.view_of())
+                if !w.add_tree(def, here.view_of(), p, child_plain) { w.ok = false }
+            }
+        }
+    }
+    if seen.lost { w.lost = true }
+    seen
+}
+
+priv fn le32(d: [u8], at: u64) -> u32 {
+    d[at].to_u32() | (d[at + 1].to_u32() << 8) | (d[at + 2].to_u32() << 16) | (d[at + 3].to_u32() << 24)
+}

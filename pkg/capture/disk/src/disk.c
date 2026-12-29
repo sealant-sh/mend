@@ -428,6 +428,15 @@ int cd_open_path(const uint8_t *p, size_t n, int32_t create) {
     return fd < 0 ? -errno : fd;
 }
 
+/* Opens a file of the store by path to write into it, never through a symlink. */
+int cd_open_path_write(const uint8_t *p, size_t n) {
+    char path[4096];
+    int r = path_copy(p, n, path);
+    if (r < 0) return r;
+    int fd = open(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    return fd < 0 ? -errno : fd;
+}
+
 int cd_mkdir_path(const uint8_t *p, size_t n) {
     char path[4096];
     int r = path_copy(p, n, path);

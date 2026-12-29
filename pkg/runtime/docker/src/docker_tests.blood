@@ -23,7 +23,7 @@ test "a container has no network, one directory of this machine read-only, and g
     for i in 0..a.len() {
         if a[i] == "--cap-add" { added.push(a[i + 1].clone()) }
     }
-    assert added == ["SETUID", "SETGID", "KILL"]
+    assert added == ["SETUID", "SETGID", "KILL", "DAC_READ_SEARCH", "DAC_OVERRIDE", "CHOWN", "FOWNER"]
     assert a.contains("sh.mend.workspace=ws-1") && a.contains("sh.mend.owner=n1")
     assert a.contains("mend-n1-ws-1")
     // The guest is the main process: the image's own entrypoint and user are replaced.
