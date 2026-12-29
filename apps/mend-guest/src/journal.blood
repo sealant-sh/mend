@@ -1,0 +1,145 @@
+namespace guest
+
+/// What a journal record holds. `Lost` is output the guest read but could not store: readers get
+/// a `Gap` for it, never silence.
+@derive(Copy, Eq, Hash, Show)
+pub enum Kind { Stdout, Stderr, Lost }
+
+/// One record: `len` bytes at `off` in its segment's file.
+@derive(Copy, Eq, Hash, Show)
+pub struct Rec {
+    pub off: u64
+    pub len: u64
+    pub kind: Kind
+}
+
+/// The records of one segment file, `first` being the sequence of the first.
+@derive(Eq, Hash, Show)
+pub struct Segment {
+    pub gen: u64
+    pub first: u64
+    pub recs: Vec<Rec>
+    pub bytes: u64
+}
+
+/// A process's output, in order, written before anyone is sent it. It lives in at most two
+/// segment files: when the current one is full it becomes the previous one and the oldest is
+/// deleted, so a process keeps a bounded tail on disk and an index of at most `2 * max_recs`
+/// records in memory. The exit takes the sequence after the last output, and nothing follows it.
+@derive(Eq, Hash, Show)
+pub struct Journal {
+    pub max_bytes: u64
+    pub max_recs: u64
+    pub prev: Option<Segment>
+    pub cur: Segment
+    pub exit: Option<guestproto.Exit>
+}
+
+pub fn Journal.new(max_bytes: u64, max_recs: u64) -> Journal {
+    Journal { max_bytes, max_recs: std.num.max(max_recs, 1), prev: .None, cur: Segment { gen: 0, first: 0, recs: [], bytes: 0 }, exit: .None }
+}
+
+/// The oldest sequence still held.
+pub fn Journal.first(j: Journal) -> u64 {
+    if j.prev is .Some(p) { return p.first }
+    j.cur.first
+}
+
+/// The sequence the next record would take.
+pub fn Journal.next(j: Journal) -> u64 {
+    let n = j.cur.first + j.cur.recs.len()
+    if j.exit is .Some(_) { n + 1 } else { n }
+}
+
+/// Where a record goes. `retire` names the segment to delete when this one starts a new file.
+@derive(Copy, Eq, Show)
+pub struct Place {
+    pub seq: u64
+    pub gen: u64
+    pub off: u64
+    pub fresh: bool
+    pub retire: Option<u64>
+}
+
+/// Where a record of `len` bytes goes: the end of the current segment, or a new one when it
+/// would be over either limit.
+pub fn Journal.place(j: Journal, len: u64) -> Place {
+    let seq = j.cur.first + j.cur.recs.len()
+    let used = !j.cur.recs.is_empty()
+    let full = j.cur.bytes + len > j.max_bytes || j.cur.recs.len() >= j.max_recs
+    if used && full {
+        let retire: Option<u64> = if j.prev is .Some(p) { .Some(p.gen) } else { .None }
+        return Place { seq, gen: j.cur.gen + 1, off: 0, fresh: true, retire }
+    }
+    Place { seq, gen: j.cur.gen, off: j.cur.bytes, fresh: false, retire: .None }
+}
+
+/// Records what was written at `p`. A write that failed is recorded as `Lost` with no bytes.
+pub fn Journal.record(mut j: Journal, p: Place, len: u64, kind: Kind) {
+    if j.exit is .Some(_) { return }
+    if p.gen != j.cur.gen {
+        let next = Segment { gen: p.gen, first: p.seq, recs: [], bytes: 0 }
+        let old = std.mem.replace(mut j.cur, move next)
+        j.prev = .Some(old)
+    }
+    let stored = if kind == Kind.Lost { 0 } else { len }
+    j.cur.recs.push(Rec { off: p.off, len: stored, kind })
+    j.cur.bytes += stored
+}
+
+/// Records the exit. A second exit is ignored.
+pub fn Journal.end(mut j: Journal, exit: guestproto.Exit) {
+    if j.exit is .None { j.exit = .Some(exit) }
+}
+
+/// What a reader whose next sequence is `cursor` is sent next.
+@derive(Copy, Eq, Show)
+pub enum Step {
+    /// Nothing yet.
+    Wait
+    /// `cursor` to `to - 1` are gone.
+    Gap { to: u64 }
+    /// Output: `rec` in segment `gen`.
+    Send { gen: u64, rec: Rec }
+    /// The exit, at `cursor`.
+    Exit { exit: guestproto.Exit }
+    /// Past the exit: the reader is finished.
+    Done
+}
+
+priv fn Segment.holds(s: Segment, seq: u64) -> bool { seq >= s.first && seq < s.first + s.recs.len() }
+
+priv fn rec_at(j: Journal, seq: u64) -> Option<(u64, Rec)> {
+    if j.prev is .Some(p) && p.holds(seq) { return .Some((p.gen, p.recs[seq - p.first])) }
+    if j.cur.holds(seq) { return .Some((j.cur.gen, j.cur.recs[seq - j.cur.first])) }
+    .None
+}
+
+pub fn Journal.step(j: Journal, cursor: u64) -> Step {
+    let first = j.first()
+    if cursor < first { return .Gap { to: first } }
+    let end = j.cur.first + j.cur.recs.len()
+    if cursor < end {
+        let .Some((gen, rec)) = rec_at(j, cursor) else { return .Gap { to: cursor + 1 } }
+        if rec.kind != Kind.Lost { return .Send { gen, rec } }
+        let to = loop (at: u64 = cursor + 1) {
+            if at >= end { break at }
+            let .Some((_, r)) = rec_at(j, at) else { break at }
+            if r.kind != Kind.Lost { break at }
+            continue(at + 1)
+        }
+        return .Gap { to }
+    }
+    match j.exit {
+        .Some(exit) => if cursor == end { .Exit { exit } } else { .Done },
+        .None => .Wait,
+    }
+}
+
+/// Where a reader that asked for `from` starts, and how many of the sequences it asked for are
+/// already gone. Asking past the end starts at the end.
+pub fn Journal.attach(j: Journal, from: u64) -> (u64, u64) {
+    let first = j.first()
+    let dropped = if from < first { first - from } else { 0 }
+    (std.num.min(from, j.next()), dropped)
+}

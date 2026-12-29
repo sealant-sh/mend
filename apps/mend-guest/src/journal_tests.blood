@@ -1,0 +1,280 @@
+namespace guest
+
+priv fn put(mut j: Journal, len: u64) -> Place {
+    let p = j.place(len)
+    j.record(p, len, .Stdout)
+    p
+}
+
+test "records are numbered from zero and read back in order" {
+    let j = Journal.new(100, 100)
+    for i in 0u64..5 { assert put(mut j, 10).seq == i }
+    assert j.first() == 0
+    assert j.next() == 5
+    assert j.step(0) == Step.Send { gen: 0, rec: Rec { off: 0, len: 10, kind: .Stdout } }
+    assert j.step(4) == Step.Send { gen: 0, rec: Rec { off: 40, len: 10, kind: .Stdout } }
+    assert j.step(5) == Step.Wait
+}
+
+test "a full segment rotates and the one before it is retired" {
+    let j = Journal.new(25, 100)
+    assert !put(mut j, 10).fresh
+    assert !put(mut j, 10).fresh
+    let third = put(mut j, 10)
+    assert third.fresh && third.gen == 1 && third.retire is .None
+    put(mut j, 10)
+    let fifth = put(mut j, 10)
+    assert fifth.fresh && fifth.gen == 2 && fifth.retire == .Some(0)
+    assert j.first() == 2
+    assert j.step(0) == Step.Gap { to: 2 }
+    assert j.step(2) is .Send { gen: 1, .. }
+    assert j.attach(0) == (0, 2)
+    assert j.attach(3) == (3, 0)
+    assert j.attach(99) == (5, 0)
+}
+
+test "a segment also rotates on its record count" {
+    let j = Journal.new(1_000_000, 2)
+    put(mut j, 1)
+    put(mut j, 1)
+    assert put(mut j, 1).fresh
+}
+
+test "one record larger than a segment still fits on its own" {
+    let j = Journal.new(10, 10)
+    put(mut j, 50)
+    let next = put(mut j, 1)
+    assert next.fresh
+    assert j.step(0) is .Send { rec: Rec { len: 50, .. }, .. }
+}
+
+test "lost output reads as one gap, and the exit comes last" {
+    let j = Journal.new(100, 100)
+    put(mut j, 3)
+    let a = j.place(4)
+    j.record(a, 4, .Lost)
+    let b = j.place(4)
+    j.record(b, 4, .Lost)
+    put(mut j, 2)
+    j.end(.Code { code: 3 })
+    assert j.step(1) == Step.Gap { to: 3 }
+    assert j.step(3) == Step.Send { gen: 0, rec: Rec { off: 3, len: 2, kind: .Stdout } }
+    assert j.step(4) == Step.Exit { exit: .Code { code: 3 } }
+    assert j.step(5) == Step.Done
+    assert j.next() == 5
+    // Nothing is recorded after the exit.
+    put(mut j, 1)
+    assert j.next() == 5
+}
+
+test "the retained tail is always contiguous and ends at next" {
+    verify.property(seed: 29, trials: 200) { mut t =>
+        let j = Journal.new(t.uint_span(1, 40), t.uint_span(1, 6))
+        let n = t.uint_span(0, 60)
+        for _ in 0..n { put(mut j, t.uint_span(0, 30)) }
+        let ok = j.next() == n && j.step(n) == Step.Wait
+        let seq = j.first()
+        while seq < n {
+            ok = ok && j.step(seq) is .Send { .. }
+            seq += 1
+        }
+        ok && (j.first() == 0 || j.step(0) == Step.Gap { to: j.first() })
+    }
+}
+
+// The journal and a reader that disconnects and reconnects at any point. The reader keeps the
+// next sequence it wants across connections, as the host does; the connection holds up to two
+// sent events that a disconnect throws away. Every sequence must reach the reader exactly once,
+// as output or inside a gap; a gap may only cover what the journal no longer holds; the exit
+// comes after everything else and nothing comes after it.
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Sent {
+    Out { seq: u64 }
+    Gap { from: u64, to: u64 }
+    Exit { seq: u64 }
+}
+
+@derive(Eq, Hash, Show)
+priv struct Link {
+    cursor: u64
+    done: bool
+    queue: Vec<Sent>
+}
+
+@derive(Eq, Hash, Show)
+priv struct World {
+    j: Journal
+    written: u64
+    lost: u64
+    conn: Option<Link>
+    want: u64
+    ended: bool
+    disconnects: u64
+    broken: Option<str>
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Act { Write, Lose, Exit, Pump, Deliver, Disconnect, Connect }
+
+@derive(Copy, Eq)
+priv enum Bug {
+    None
+    /// The host reconnects from the last sequence it saw instead of the one after it.
+    ResumeAtLastSeen
+    /// A slow reader behind a rotation skips ahead without a gap.
+    SilentSkip
+}
+
+@derive(Copy)
+priv struct AttachModel { bug: Bug = .None, max_writes: u64 = 4 }
+
+impl verify.Named<Act> for AttachModel {
+    fn action_name(_m: AttachModel, a: Act) -> str {
+        match a {
+            .Write => "write",
+            .Lose => "lose",
+            .Exit => "exit",
+            .Pump => "pump",
+            .Deliver => "deliver",
+            .Disconnect => "disconnect",
+            .Connect => "connect",
+        }
+    }
+}
+
+priv fn take(mut w: World, s: Sent) {
+    if w.ended { w.broken = .Some("event after the exit"); return }
+    match s {
+        .Out { seq } => {
+            if seq != w.want { w.broken = .Some("output out of order or repeated") }
+            w.want = seq + 1
+        },
+        .Gap { from, to } => {
+            if from != w.want { w.broken = .Some("gap out of order") }
+            w.want = to
+        },
+        .Exit { seq } => {
+            if seq != w.want { w.broken = .Some("exit before all output") }
+            w.ended = true
+        },
+    }
+}
+
+impl verify.Model<World, Act> for AttachModel {
+    fn init(_m: AttachModel, mut out: Vec<World>) {
+        out.push(World { j: Journal.new(2, 2), written: 0, lost: 0, conn: .None, want: 0, ended: false, disconnects: 0, broken: .None })
+    }
+
+    fn actions(_m: AttachModel, _s: World, mut out: Vec<Act>) {
+        out.push(.Write)
+        out.push(.Lose)
+        out.push(.Exit)
+        out.push(.Pump)
+        out.push(.Deliver)
+        out.push(.Disconnect)
+        out.push(.Connect)
+    }
+
+    fn step(m: AttachModel, s: World, a: Act) -> Option<World> {
+        if s.broken is .Some(_) { return .None }
+        let n = s.clone()
+        match a {
+            .Write => {
+                if s.written + s.lost >= m.max_writes || s.j.exit is .Some(_) { return .None }
+                let p = n.j.place(1)
+                n.j.record(p, 1, .Stdout)
+                n.written += 1
+            },
+            .Lose => {
+                if s.lost >= 1 || s.written + s.lost >= m.max_writes || s.j.exit is .Some(_) { return .None }
+                let p = n.j.place(1)
+                n.j.record(p, 1, .Lost)
+                n.lost += 1
+            },
+            .Exit => {
+                if s.j.exit is .Some(_) { return .None }
+                n.j.end(.Code { code: 0 })
+            },
+            .Connect => {
+                if s.conn is .Some(_) || s.disconnects > 2 || s.ended { return .None }
+                let from = if m.bug == Bug.ResumeAtLastSeen && s.want > 0 { s.want - 1 } else { s.want }
+                let (cursor, _) = s.j.attach(from)
+                n.conn = .Some(Link { cursor, done: false, queue: [] })
+            },
+            .Disconnect => {
+                if s.conn is .None { return .None }
+                n.conn = .None
+                n.disconnects += 1
+            },
+            .Pump => {
+                let .Some(c) = s.conn else { return .None }
+                if c.done || c.queue.len() >= 2 { return .None }
+                let next = c.clone()
+                match s.j.step(c.cursor) {
+                    .Wait => {
+                        if c.cursor < s.j.next() { n.broken = .Some("reader stuck with output to send") }
+                        return if n.broken is .Some(_) { .Some(n) } else { .None }
+                    },
+                    .Gap { to } => {
+                        if m.bug == Bug.SilentSkip {
+                            next.cursor = to
+                        } else {
+                            // A gap may cover only what was dropped or lost.
+                            for q in c.cursor..to {
+                                if q >= s.j.first() && !(rec_at(s.j, q) is .Some((_, Rec { kind: .Lost, .. }))) {
+                                    n.broken = .Some("gap over output the journal still holds")
+                                }
+                            }
+                            next.queue.push(.Gap { from: c.cursor, to })
+                            next.cursor = to
+                        }
+                    },
+                    .Send { .. } => {
+                        next.queue.push(.Out { seq: c.cursor })
+                        next.cursor = c.cursor + 1
+                    },
+                    .Exit { .. } => {
+                        next.queue.push(.Exit { seq: c.cursor })
+                        next.cursor = c.cursor + 1
+                        next.done = true
+                    },
+                    .Done => { next.done = true },
+                }
+                n.conn = .Some(next)
+            },
+            .Deliver => {
+                let .Some(c) = s.conn else { return .None }
+                if c.queue.is_empty() { return .None }
+                let rest = c.clone()
+                let head = rest.queue[0]
+                let _ = rest.queue.remove(0) ?? head
+                take(mut n, head)
+                n.conn = .Some(rest)
+            },
+        }
+        .Some(n)
+    }
+
+    fn check(_m: AttachModel, s: World, mut broken: Vec<verify.FailureId>) {
+        if s.broken is .Some(why) { broken.push(verify.FailureId.invariant("attach", .Custom(why.clone()))) }
+        // Once everything was delivered, the reader has accounted for every sequence.
+        if s.ended && s.want != s.j.next() - 1 {
+            broken.push(verify.FailureId.invariant("attach", .Custom("exit seen with sequences unaccounted for")))
+        }
+    }
+}
+
+test "a reader that disconnects anywhere misses nothing and sees nothing twice" {
+    let _ = verify.spec<AttachModel, World, Act>(AttachModel {}).explore(.{ name: "attach" })
+}
+
+test "the model catches a host that resumes at the last sequence it saw" {
+    let bad = verify.spec<AttachModel, World, Act>(AttachModel { bug: .ResumeAtLastSeen })
+    bad.try_explore(.{ name: "attach" }).verdict.assert_violated()
+}
+
+test "the model catches a reader that skips dropped output without a gap" {
+    let bad = verify.spec<AttachModel, World, Act>(AttachModel { bug: .SilentSkip })
+    bad.try_explore(.{ name: "attach" }).verdict.assert_violated()
+}

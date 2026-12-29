@@ -1,0 +1,66 @@
+namespace guest
+
+/// The Linux calls the guest makes, in `sys.c`. Each returns a value or a negative errno.
+pub extern service Sys {
+    fn spawn(argv: [u8], env: [u8], cwd: [u8], ids: [u32], tty: [u16], mut out: [i32]) -> i32 = "mg_spawn"
+    fn init() -> i32 = "mg_init"
+    fn signals(fd: i32) -> i32 = "mg_signals"
+    fn reap(mut out: [i32]) -> i32 = "mg_reap"
+    fn kill_group(pgid: i32, sig: i32) -> i32 = "mg_kill_group"
+    fn resize(fd: i32, rows: u16, cols: u16) -> i32 = "mg_resize"
+    fn read(fd: i32, mut buf: [u8]) -> i64 = "mg_read"
+    fn write(fd: i32, buf: [u8]) -> i64 = "mg_write"
+    fn pread(fd: i32, mut buf: [u8], off: i64) -> i64 = "mg_pread"
+    fn pwrite(fd: i32, buf: [u8], off: i64) -> i64 = "mg_pwrite"
+    fn close(fd: i32) -> i32 = "mg_close"
+    fn open_file(path: [u8]) -> i32 = "mg_open_file"
+    fn unlink(path: [u8]) -> i32 = "mg_unlink"
+    fn make_dir(path: [u8]) -> i32 = "mg_make_dir"
+    fn listen(path: [u8]) -> i32 = "mg_listen"
+    fn accept(fd: i32) -> i32 = "mg_accept"
+    fn peer_uid(fd: i32) -> i64 = "mg_peer_uid"
+    fn connect(path: [u8]) -> i32 = "mg_connect"
+    fn epoll() -> i32 = "mg_epoll"
+    fn watch(ep: i32, op: i32, fd: i32, events: u32, token: u64) -> i32 = "mg_watch"
+    fn wait(ep: i32, mut out: [u64], ms: i32) -> i32 = "mg_wait"
+    fn now_ms() -> i64 = "mg_now_ms"
+    fn getpid() -> i32 = "mg_getpid"
+    fn euid() -> i32 = "mg_euid"
+    fn rss_kib(pid: i32) -> i64 = "mg_rss_kib"
+    fn sleep_ms(ms: i32) -> i32 = "mg_sleep_ms"
+    fn chmod(path: [u8], mode: u32) -> i32 = "mg_chmod"
+    fn mode(path: [u8]) -> i32 = "mg_mode"
+    fn readable(fd: i32, ms: i32) -> i32 = "mg_readable"
+    fn self_exe(mut buf: [u8]) -> i32 = "mg_self_exe"
+}
+
+pub const EAGAIN: i64 = 11
+pub const EIO: i64 = 5
+pub const EPIPE: i64 = 32
+pub const ESRCH: i64 = 3
+pub const EINVAL: i64 = 22
+
+pub const SIGKILL: i32 = 9
+pub const SIGTERM: i32 = 15
+
+pub const EPOLLIN: u32 = 1
+pub const EPOLLOUT: u32 = 4
+pub const EPOLLERR: u32 = 8
+pub const EPOLLHUP: u32 = 16
+
+pub const WATCH_ADD: i32 = 1
+pub const WATCH_DEL: i32 = 2
+pub const WATCH_MOD: i32 = 3
+
+/// `s` as the NUL-terminated bytes `sys.c` takes for a path.
+pub fn cpath(s: str) -> Vec<u8> {
+    let v = std.bytes.of_str(s)
+    v.push(0)
+    v
+}
+
+/// Milliseconds on the monotonic clock.
+pub fn now() -> u64 needs { Sys } {
+    let t = Sys.now_ms()
+    if t < 0 { 0 } else { t.to_u64() }
+}

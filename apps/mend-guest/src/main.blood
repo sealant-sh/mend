@@ -1,0 +1,58 @@
+namespace guest
+
+pub const VERSION: str = "0.1.0-blood"
+
+const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N]\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH\n       mend-guest --version\n"
+
+/// The value after `flag` in `args`.
+priv fn flag(args: Vec<str>, name: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+/// Whether every argument after the command is a known flag with a value.
+priv fn flags_known(args: Vec<str>, known: Vec<str>) -> bool {
+    let i: u64 = 1
+    while i < args.len() {
+        if !known.contains(args[i]) || i + 1 >= args.len() { return false }
+        i += 2
+    }
+    true
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let command = if args.is_empty() { "" } else { args[0].clone() }
+    provide { Sys } {
+        if command == "--version" && args.len() == 1 {
+            std.sys.Stdio.write_out("mend-guest $VERSION\n")?
+            return 0
+        }
+        if command == "serve" && flags_known(args, ["--socket", "--state", "--journal-bytes"]) {
+            let socket = flag(args, "--socket")
+            let state = flag(args, "--state")
+            if socket is .Some(s) && state is .Some(d) {
+                let opts = Options {}
+                if flag(args, "--journal-bytes") is .Some(n) {
+                    let parsed: Option<u64> = try std.num.parse_u64(n)
+                    let .Some(bytes) = parsed else {
+                        std.sys.Stdio.write_err_bytes(USAGE)?
+                        return 2
+                    }
+                    opts.journal_bytes = std.num.max(bytes, 2)
+                }
+                return serve(s, d, opts)
+            }
+        }
+        if command == "selftest" && flags_known(args, ["--socket"]) {
+            return selftest(flag(args, "--socket"))
+        }
+        if command == "probe" && flags_known(args, ["--socket"]) {
+            if flag(args, "--socket") is .Some(s) { return probe(s) }
+        }
+        std.sys.Stdio.write_err_bytes(USAGE)?
+        2
+    }
+}

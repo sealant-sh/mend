@@ -1,0 +1,89 @@
+namespace wire
+
+priv fn body(n: u64, seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..n { out.push(((i + seed) % 251).to_u8()) }
+    out
+}
+
+test "a frame is a big-endian length then the body" {
+    let got = frame([1, 2, 3], DEFAULT_MAX)?
+    let want: Vec<u8> = [0, 0, 0, 3, 1, 2, 3]
+    assert got == want
+}
+
+test "an empty body is a frame of its own" {
+    let d = Decoder.new(16)
+    d.push(frame([], 16)?.view_of())
+    let first = d.next()?
+    assert first is .Some(_)
+    assert (first ?? [9]).len() == 0
+    assert d.next()? is .None
+}
+
+test "a body over the limit is refused when written" {
+    let got = try frame(body(17, 0), 16)
+    assert got is .Err(_)
+}
+
+test "a header naming a body over the limit is refused before the body arrives" {
+    let d = Decoder.new(16)
+    d.push([0, 0, 0, 17])
+    let got = try d.next()
+    assert got is .Err(_)
+    // It stays refused, whatever comes next.
+    d.push(frame([1], 16)?.view_of())
+    assert (try d.next()) is .Err(_)
+}
+
+test "frames split at every byte come out whole and in order" {
+    let stream = std.bytes.Bytes.new()
+    put(mut stream, body(5, 1), 64)?
+    put(mut stream, body(0, 0), 64)?
+    put(mut stream, body(64, 7), 64)?
+    let d = Decoder.new(64)
+    let got: Vec<Vec<u8>> = []
+    for b in stream.view_of() {
+        d.push([b])
+        loop {
+            let .Some(one) = d.next()? else { break }
+            got.push(one)
+        }
+    }
+    assert got.len() == 3
+    assert got[0] == body(5, 1)
+    assert got[1].len() == 0
+    assert got[2] == body(64, 7)
+    assert d.buffered() == 0
+}
+
+test "any split of any frames decodes to the same bodies" {
+    verify.property(seed: 1792, trials: 200) { mut t =>
+        let count = t.uint_span(0, 6)
+        let bodies: Vec<Vec<u8>> = []
+        let stream = std.bytes.Bytes.new()
+        for i in 0..count {
+            let one = body(t.uint_span(0, 40), i)
+            put(mut stream, one.view_of(), 40) ?? ()
+            bodies.push(one)
+        }
+        let d = Decoder.new(40)
+        let got: Vec<Vec<u8>> = []
+        let at: u64 = 0
+        let ok = true
+        while at < stream.len() {
+            let step = std.num.min(t.uint_span(1, 9), stream.len() - at)
+            d.push(stream.view_range(at, at + step))
+            at += step
+            loop {
+                let next = try d.next()
+                match move next {
+                    .Ok(.Some(one)) => got.push(one),
+                    .Ok(.None) => break,
+                    .Err(_) => { ok = false; break },
+                }
+            }
+        }
+        ok && got == bodies && d.buffered() <= 40 + wire.HEADER
+    }
+}

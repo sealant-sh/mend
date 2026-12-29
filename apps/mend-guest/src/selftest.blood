@@ -1,0 +1,421 @@
+namespace guest
+
+// `mend-guest selftest` drives a real guest over its socket, as the host will: pipes, a
+// terminal, a reconnect in the middle of output, several readers, a child that leaves an orphan,
+// a group stop, a reader that stops reading, typed errors and, run as root, the peer check and
+// a change of user. With `--socket` it drives a guest that is already running, such as one that
+// is PID 1 in a container. Without, it starts one from its own binary and stops it at the end.
+
+const ENV: [str; 3] = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/", "TERM=xterm"]
+
+priv fn broke(why: str) -> Broke { Broke { why: why.clone() } }
+
+priv fn env() -> Vec<str> {
+    let v: Vec<str> = []
+    for e in ENV { v.push(e.clone()) }
+    v
+}
+
+priv fn spec(name: str, argv: Vec<str>, io: guestproto.Io, user: guestproto.User) -> guestproto.Start {
+    guestproto.Start { name: name.clone(), argv: argv.clone(), env: env(), cwd: "/", user: user.clone(), io }
+}
+
+priv fn sh(script: str) -> Vec<str> { ["sh", "-c", script.clone()] }
+
+priv fn expect_done(r: guestproto.Reply, what: str) fails { Broke } {
+    if r != guestproto.Reply.Done { fail broke("$what: ${std.text.show(r)}") }
+}
+
+priv fn begin(mut c: Conn, s: guestproto.Start) -> u32 needs { Sys } fails { Broke } {
+    let name = s.name.clone()
+    match c.call(.Start { start: s.clone() })? {
+        .Started { pid } => pid,
+        other => fail broke("start $name: ${std.text.show(other)}"),
+    }
+}
+
+/// What one reader got from one process.
+priv struct Got {
+    out: std.bytes.Bytes
+    err: std.bytes.Bytes
+    exit: Option<guestproto.Exit>
+    /// The next sequence the reader wants.
+    want: u64
+    gaps: u64
+    outputs: u64
+}
+
+priv fn Got.new(from: u64) -> Got {
+    Got { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), exit: .None, want: from, gaps: 0, outputs: 0 }
+}
+
+/// Takes one event for `name`, checking it continues exactly where the last one ended.
+priv fn Got.take(mut g: Got, name: str, e: guestproto.Event) fails { Broke } {
+    match e {
+        .Output { name: n, seq, stream, data } if n == name => {
+            if g.exit is .Some(_) { fail broke("$name: output after the exit") }
+            if seq != g.want { fail broke("$name: output $seq where ${g.want} was due") }
+            g.want = seq + 1
+            g.outputs += 1
+            if stream == guestproto.Stream.Stderr { g.err.push_bytes(data.view_of()) } else { g.out.push_bytes(data.view_of()) }
+        },
+        .Gap { name: n, from, to } if n == name => {
+            if from != g.want { fail broke("$name: gap from $from where ${g.want} was due") }
+            g.want = to
+            g.gaps += 1
+        },
+        .Exited { name: n, seq, exit } if n == name => {
+            if seq != g.want { fail broke("$name: exit at $seq where ${g.want} was due") }
+            g.want = seq + 1
+            g.exit = .Some(exit)
+        },
+        _ => {},
+    }
+}
+
+/// Reads `name`'s events until its exit, or until `until` is in its output.
+priv fn read_until(mut c: Conn, mut g: Got, name: str, until: Option<str>, ms: u64) needs { Sys } fails { Broke } {
+    let deadline = now() + ms
+    loop {
+        if g.exit is .Some(_) { return }
+        if until is .Some(text) && (g.out.to_str() ?? "").contains(text) { return }
+        let t = now()
+        if t >= deadline { fail broke("$name: nothing more after $ms ms (have ${g.out.len()} bytes)") }
+        let .Some(e) = c.next(deadline - t)? else { continue }
+        g.take(name, e)?
+    }
+}
+
+priv fn attach(mut c: Conn, name: str, from: u64) -> Got needs { Sys } fails { Broke } {
+    match c.call(.Attach { name: name.clone(), from })? {
+        .Attached { .. } => Got.new(from),
+        other => fail broke("attach $name: ${std.text.show(other)}"),
+    }
+}
+
+/// Starts `s`, reads it to its exit, and returns what it wrote.
+priv fn run(mut c: Conn, s: guestproto.Start, ms: u64) -> Got needs { Sys } fails { Broke } {
+    let name = s.name.clone()
+    let _ = begin(mut c, s)?
+    let g = attach(mut c, name, 0)?
+    read_until(mut c, mut g, name, .None, ms)?
+    g
+}
+
+priv fn text(b: std.bytes.Bytes) -> str { b.to_str() ?? "<not utf-8>" }
+
+priv fn expect_exit(g: Got, name: str, want: guestproto.Exit) fails { Broke } {
+    if g.exit != .Some(want) { fail broke("$name: exit ${std.text.show(g.exit)}, want ${std.text.show(want)}") }
+}
+
+priv fn check_pipes(mut c: Conn) needs { Sys } fails { Broke } {
+    let g = run(mut c, spec("pipes", sh("echo out; echo err >&2; exit 3"), .Pipes, .Current), 5_000)?
+    if text(g.out) != "out\n" || text(g.err) != "err\n" { fail broke("pipes: out ${text(g.out)} err ${text(g.err)}") }
+    expect_exit(g, "pipes", .Code { code: 3 })?
+}
+
+priv fn check_input(mut c: Conn) needs { Sys } fails { Broke } {
+    let _ = begin(mut c, spec("input", ["cat"], .Pipes, .Current))?
+    let g = attach(mut c, "input", 0)?
+    expect_done(c.call(.Write { name: "input", data: std.bytes.of_str("hello\n") })?, "write")?
+    read_until(mut c, mut g, "input", .Some("hello\n"), 5_000)?
+    expect_done(c.call(.CloseInput { name: "input" })?, "close input")?
+    read_until(mut c, mut g, "input", .None, 5_000)?
+    if text(g.out) != "hello\n" { fail broke("input: got ${text(g.out)}") }
+    expect_exit(g, "input", .Code { code: 0 })?
+    let late = c.call(.Write { name: "input", data: [1] })?
+    if late != (guestproto.Reply.Failed { error: .NotRunning }) { fail broke("input: write after exit: ${std.text.show(late)}") }
+}
+
+priv fn check_pty(mut c: Conn) needs { Sys } fails { Broke } {
+    let io: guestproto.Io = .Pty { size: guestproto.Size { rows: 24, cols: 80 } }
+    let _ = begin(mut c, spec("pty", sh(r"stty size; [ -t 0 ] && echo tty; read line; stty size; echo got:$line"), io, .Current))?
+    let g = attach(mut c, "pty", 0)?
+    read_until(mut c, mut g, "pty", .Some("tty"), 5_000)?
+    expect_done(c.call(.Resize { name: "pty", size: guestproto.Size { rows: 40, cols: 120 } })?, "resize")?
+    expect_done(c.call(.Write { name: "pty", data: std.bytes.of_str("abc\n") })?, "write")?
+    read_until(mut c, mut g, "pty", .None, 5_000)?
+    let out = text(g.out)
+    if !out.contains("24 80") || !out.contains("40 120") || !out.contains("got:abc") {
+        fail broke("pty: got ${std.text.show(out)}")
+    }
+    expect_exit(g, "pty", .Code { code: 0 })?
+    let r = c.call(.Resize { name: "pipes", size: guestproto.Size { rows: 1, cols: 1 } })?
+    if r != (guestproto.Reply.Failed { error: .NotTerminal }) { fail broke("resize of pipes: ${std.text.show(r)}") }
+}
+
+priv fn lines(from: u64, to: u64) -> str {
+    let s = ""
+    for i in from..to { s.push("line$i\n") }
+    s
+}
+
+/// A reader drops its connection in the middle of the output and a new connection resumes from
+/// the sequence after the last one it saw: together they get every line once. A second reader
+/// attached all along gets the same.
+priv fn check_reconnect(socket: str, mut c: Conn) needs { Sys } fails { Broke } {
+    let script = r"i=0; while [ $i -lt 400 ]; do echo line$i; i=$((i+1)); done; sleep 0.5; while [ $i -lt 800 ]; do echo line$i; i=$((i+1)); done"
+    let _ = begin(mut c, spec("stream", sh(script), .Pipes, .Current))?
+    let other = Conn.open(socket)?
+    let all = attach(mut other, "stream", 0)?
+    let first = Conn.open(socket)?
+    let part = attach(mut first, "stream", 0)?
+    read_until(mut first, mut part, "stream", .Some("line399\n"), 5_000)?
+    if part.exit is .Some(_) { fail broke("stream: ended before the reconnect") }
+    first.close()
+    let second = Conn.open(socket)?
+    let rest = attach(mut second, "stream", part.want)?
+    read_until(mut second, mut rest, "stream", .None, 10_000)?
+    second.close()
+    read_until(mut other, mut all, "stream", .None, 10_000)?
+    other.close()
+    let joined = text(part.out)
+    joined.push(text(rest.out))
+    if joined != lines(0, 800) { fail broke("stream: the two connections got ${joined.len()} bytes, not every line once") }
+    if part.gaps + rest.gaps + all.gaps > 0 { fail broke("stream: a gap with nothing dropped") }
+    if text(all.out) != lines(0, 800) { fail broke("stream: the reader attached all along got ${all.out.len()} bytes") }
+    expect_exit(rest, "stream", .Code { code: 0 })?
+}
+
+priv fn orphans(mut c: Conn) -> u64 needs { Sys } fails { Broke } {
+    match c.call(.Health)? {
+        .Health { orphans_reaped, .. } => orphans_reaped,
+        other => fail broke("health: ${std.text.show(other)}"),
+    }
+}
+
+/// A child that leaves a grandchild behind: the exit waits for the grandchild's output on the
+/// same pipe, keeps the child's own status, and the grandchild is reaped as an orphan.
+priv fn check_orphan(mut c: Conn) needs { Sys } fails { Broke } {
+    let before = orphans(mut c)?
+    let g = run(mut c, spec("orphan", sh("(sleep 0.3; echo late) & echo early; exit 5"), .Pipes, .Current), 5_000)?
+    if text(g.out) != "early\nlate\n" { fail broke("orphan: got ${std.text.show(text(g.out))}") }
+    expect_exit(g, "orphan", .Code { code: 5 })?
+    let deadline = now() + 3_000
+    while orphans(mut c)? <= before {
+        if now() >= deadline { fail broke("orphan: never reaped") }
+        let _ = Sys.sleep_ms(50)
+    }
+}
+
+priv fn group_gone(pgid: u32, ms: u64) -> bool needs { Sys } {
+    let deadline = now() + ms
+    loop {
+        if Sys.kill_group(pgid.to_i32(), 0).to_i64() == -ESRCH { return true }
+        if now() >= deadline { return false }
+        let _ = Sys.sleep_ms(20)
+    }
+}
+
+/// `Stop` ends the whole group: politely when it listens to TERM, by KILL after the grace when
+/// it does not.
+priv fn check_stop(mut c: Conn) needs { Sys } fails { Broke } {
+    let pid = begin(mut c, spec("group", sh("sleep 100 & sleep 100 & wait"), .Pipes, .Current))?
+    let g = attach(mut c, "group", 0)?
+    let _ = Sys.sleep_ms(100)
+    expect_done(c.call(.Stop { name: "group", grace_ms: 3_000 })?, "stop")?
+    read_until(mut c, mut g, "group", .None, 5_000)?
+    expect_exit(g, "group", .Signal { signal: 15, core: false })?
+    if !group_gone(pid, 2_000) { fail broke("group: its sleeps outlived the stop") }
+
+    let stubborn = begin(mut c, spec("stubborn", sh("trap '' TERM; sleep 100 & wait"), .Pipes, .Current))?
+    let s = attach(mut c, "stubborn", 0)?
+    let _ = Sys.sleep_ms(100)
+    let asked = now()
+    expect_done(c.call(.Stop { name: "stubborn", grace_ms: 400 })?, "stop")?
+    read_until(mut c, mut s, "stubborn", .None, 5_000)?
+    let took = now() - asked
+    expect_exit(s, "stubborn", .Signal { signal: 9, core: false })?
+    if took < 400 { fail broke("stubborn: killed after $took ms, before its grace") }
+    if !group_gone(stubborn, 2_000) { fail broke("stubborn: its sleep outlived the kill") }
+}
+
+/// One reader stops reading while a process writes far more than the journal holds. Another
+/// reader still gets everything up to the exit, the guest's memory stays small, and the stalled
+/// reader, when it reads again, is told what it missed and then gets the rest.
+priv fn check_slow(socket: str, mut c: Conn, guest_pid: u32) needs { Sys, std.sys.Stdio } fails { Broke } {
+    let total: u64 = 48_000_000
+    let _ = begin(mut c, spec("flood", sh("head -c $total /dev/zero"), .Pipes, .Current))?
+    let stalled = Conn.open(socket)?
+    let _ = attach(mut stalled, "flood", 0)?
+    let fast_conn = Conn.open(socket)?
+    let fast = attach(mut fast_conn, "flood", 0)?
+    read_until(mut fast_conn, mut fast, "flood", .None, 20_000)?
+    expect_exit(fast, "flood", .Code { code: 0 })?
+    let rss = Sys.rss_kib(guest_pid.to_i32())
+    if rss > 65_536 { fail broke("flood: the guest holds $rss KiB with a stalled reader") }
+    fast_conn.close()
+    let late = Got.new(0)
+    read_until(mut stalled, mut late, "flood", .None, 20_000)?
+    stalled.close()
+    if late.gaps == 0 { fail broke("flood: the stalled reader was not told what it missed") }
+    expect_exit(late, "flood", .Code { code: 0 })?
+    std.sys.Stdio.eprintln("  flood: fast reader ${fast.out.len()} bytes in ${fast.outputs} records, ${fast.gaps} gaps; stalled reader ${late.out.len()} bytes, ${late.gaps} gaps; guest rss $rss KiB")
+}
+
+priv fn check_errors(mut c: Conn) needs { Sys } fails { Broke } {
+    let again = c.call(.Start { start: spec("pipes", ["true"], .Pipes, .Current) })?
+    if again != (guestproto.Reply.Failed { error: .Exists }) { fail broke("start twice: ${std.text.show(again)}") }
+    let missing = c.call(.Start { start: spec("missing", ["/no/such/program"], .Pipes, .Current) })?
+    if missing != (guestproto.Reply.Failed { error: .Spawn { stage: .Exec, errno: 2 } }) { fail broke("start missing: ${std.text.show(missing)}") }
+    let nowhere = c.call(.Start { start: guestproto.Start { name: "nowhere", argv: ["true"], env: env(), cwd: "/no/such/dir", user: .Current, io: .Pipes } })?
+    if nowhere != (guestproto.Reply.Failed { error: .Spawn { stage: .Directory, errno: 2 } }) { fail broke("start in a missing directory: ${std.text.show(nowhere)}") }
+    let bad = c.call(.Start { start: spec("../x", ["true"], .Pipes, .Current) })?
+    if bad != (guestproto.Reply.Failed { error: .Malformed { detail: "name" } }) { fail broke("bad name: ${std.text.show(bad)}") }
+    let unknown = c.call(.Attach { name: "nobody-here", from: 0 })?
+    if unknown != (guestproto.Reply.Failed { error: .UnknownProcess }) { fail broke("attach unknown: ${std.text.show(unknown)}") }
+    let who = c.call(.Start { start: spec("who", ["true"], .Pipes, .Name { name: "no-such-user" }) })?
+    if who != (guestproto.Reply.Failed { error: .UnknownUser }) { fail broke("unknown user: ${std.text.show(who)}") }
+    // A frame that is not a message gets a typed answer, and the connection stays usable.
+    let id = c.send(.Health)?
+    let _ = id
+    c.send_raw([0x4d, 0x47, guestproto.VERSION, 0x63, 0xff])?
+    let deadline = now() + 5_000
+    let seen_health = false
+    let seen_malformed = false
+    while !(seen_health && seen_malformed) {
+        if now() >= deadline { fail broke("no answer to a malformed frame") }
+        let .Some(e) = c.next(1_000)? else { continue }
+        match e {
+            .Reply { reply: .Health { .. }, .. } => seen_health = true,
+            .Reply { id: 99, reply: .Failed { error: .Malformed { .. } } } => seen_malformed = true,
+            _ => {},
+        }
+    }
+    let old = c.call(.Remove { name: "pipes" })?
+    expect_done(old, "remove")?
+    match c.call(.List)? {
+        .Processes { list } => {
+            if (list.find_index { p => p.name == "pipes" }) is .Some(_) { fail broke("remove: still listed") }
+            if (list.find_index { p => p.name == "stream" }) is .None { fail broke("list: stream missing") }
+        },
+        other => fail broke("list: ${std.text.show(other)}"),
+    }
+}
+
+/// As root: the socket refuses a peer with another uid even when its mode would let it in, and
+/// a process can run as another user.
+priv fn check_as_root(socket: str, mut c: Conn) needs { Sys } fails { Broke } {
+    let g = run(mut c, spec("whoami", ["id", "-u"], .Pipes, .Name { name: "nobody" }), 5_000)?
+    if text(g.out) != "65534\n" { fail broke("whoami: ran as ${text(g.out)}") }
+    let exe = std.bytes.Bytes.zeroed(4096)
+    let n = Sys.self_exe(mut exe.slice_mut(0, 4096))
+    if n <= 0 { fail broke("cannot find this program") }
+    let path = exe.to_str_range(0, n.to_u64()) ?? ""
+    // Open the socket and its directory to everyone, so only the peer check stands in the way.
+    let parent = std.path.parent(socket) ?? "/"
+    let parent_mode = Sys.mode(cpath(parent).view_of())
+    if parent_mode < 0 || Sys.chmod(cpath(parent).view_of(), (parent_mode | 73).to_u32()) < 0 || Sys.chmod(cpath(socket).view_of(), 438) < 0 {
+        fail broke("cannot open the socket's mode")
+    }
+    let probe = try run(mut c, spec("probe", [path, "probe", "--socket", socket.clone()], .Pipes, .Id { uid: 65534, gid: 65534 }), 5_000)
+    let _ = Sys.chmod(cpath(socket).view_of(), 384)
+    let _ = Sys.chmod(cpath(parent).view_of(), parent_mode.to_u32())
+    let p = probe?
+    if p.exit != .Some(.Code { code: 3 }) { fail broke("probe as uid 65534: ${std.text.show(p.exit)}: ${text(p.err)}") }
+}
+
+/// Reports one check, with the time since `mark`, and moves `mark` on.
+priv fn check(mut mark: u64, name: str, ok: Result<(), Broke>) -> bool needs { Sys, std.sys.Stdio } {
+    let t = now()
+    let took = t - mark
+    mark = t
+    match ok {
+        .Ok(()) => { std.sys.Stdio.eprintln("ok   $name ($took ms)"); true },
+        .Err(b) => { std.sys.Stdio.eprintln("FAIL $name: ${b.why}"); false },
+    }
+}
+
+priv fn scenarios(socket: str) -> bool needs { Sys, std.sys.Stdio } {
+    let opened = try Conn.open(socket)
+    let c = match move opened {
+        .Ok(c) => c,
+        .Err(b) => { std.sys.Stdio.eprintln("FAIL connect: ${b.why}"); return false },
+    }
+    let health = try c.call(.Health)
+    let guest_pid: u32 = match health {
+        .Ok(.Health { version, pid, .. }) if version == guestproto.VERSION => pid,
+        other => { std.sys.Stdio.eprintln("FAIL health: ${std.text.show(other)}"); return false },
+    }
+    let mode = Sys.mode(cpath(socket).view_of())
+    let mark = now()
+    let ok = check(mut mark, "socket mode 0600", if mode == 384 { .Ok(()) } else { .Err(broke("mode ${mode}")) })
+    ok = check(mut mark, "pipes", try check_pipes(mut c)) && ok
+    ok = check(mut mark, "input", try check_input(mut c)) && ok
+    ok = check(mut mark, "pty", try check_pty(mut c)) && ok
+    ok = check(mut mark, "reconnect mid-output", try check_reconnect(socket, mut c)) && ok
+    ok = check(mut mark, "orphan", try check_orphan(mut c)) && ok
+    ok = check(mut mark, "group stop", try check_stop(mut c)) && ok
+    ok = check(mut mark, "stalled reader", try check_slow(socket, mut c, guest_pid)) && ok
+    ok = check(mut mark, "errors", try check_errors(mut c)) && ok
+    if Sys.euid() == 0 {
+        ok = check(mut mark, "as root: peer check, other user", try check_as_root(socket, mut c)) && ok
+    } else {
+        std.sys.Stdio.eprintln("skip as root: peer check, other user (not root)")
+    }
+    c.close()
+    ok
+}
+
+/// Starts a guest from this binary, runs the scenarios, then stops it with `Shutdown` and
+/// checks it went: its processes, its socket and itself.
+priv fn with_own_guest() -> bool needs { Sys, std.sys.Stdio, std.sys.Fs } {
+    let exe = std.bytes.Bytes.zeroed(4096)
+    let n = Sys.self_exe(mut exe.slice_mut(0, 4096))
+    let path = if n > 0 { exe.to_str_range(0, n.to_u64()) ?? "" } else { "" }
+    let dir = "/tmp/mend-guest-selftest-${Sys.getpid()}"
+    let socket = std.path.join(dir, "guest.sock")
+    if Sys.make_dir(cpath(dir).view_of()) < 0 { std.sys.Stdio.eprintln("FAIL cannot make $dir"); return false }
+    let argv = blob([path, "serve", "--socket", socket.clone(), "--state", std.path.join(dir, "state"), "--journal-bytes", "1048576"])
+    let envb = blob(env())
+    let out: [i32; 6] = [0; 6]
+    let ids: [u32; 4] = [0; 4]
+    let tty: [u16; 3] = [0; 3]
+    if Sys.spawn(argv.view_of(), envb.view_of(), cpath("").view_of(), ids, tty, mut out) < 0 {
+        std.sys.Stdio.eprintln("FAIL cannot start the guest: errno ${out[5]}")
+        return false
+    }
+    let guest = out[0]
+    let _ = Sys.close(out[1])
+    let deadline = now() + 5_000
+    while Sys.mode(cpath(socket).view_of()) < 0 && now() < deadline { let _ = Sys.sleep_ms(10) }
+    let ok = scenarios(socket)
+    let mark = now()
+    let stopped = try {
+        let c = Conn.open(socket)?
+        let sleeper = begin(mut c, spec("sleeper", ["sleep", "100"], .Pipes, .Current))?
+        expect_done(c.call(.Shutdown { grace_ms: 500 })?, "shutdown")?
+        let refused = c.call(.Start { start: spec("late", ["true"], .Pipes, .Current) })?
+        if refused != (guestproto.Reply.Failed { error: .ShuttingDown }) { fail broke("start while stopping: ${std.text.show(refused)}") }
+        let r = [0i32, 0, 0]
+        let until = now() + 10_000
+        let status: Option<i32> = .None
+        while status is .None && now() < until {
+            let pid = Sys.reap(mut r)
+            if pid == guest { status = .Some(r[1]) } else { let _ = Sys.sleep_ms(20) }
+        }
+        if status != .Some(0) { fail broke("the guest did not exit 0 after shutdown: ${std.text.show(status)}") }
+        if Sys.mode(cpath(socket).view_of()) >= 0 { fail broke("the socket outlived the guest") }
+        if !group_gone(sleeper, 1_000) { fail broke("a process outlived the guest") }
+    }
+    ok = check(mut mark, "shutdown", stopped) && ok
+    if !ok {
+        let logs = std.bytes.Bytes.zeroed(65_536)
+        let got = Sys.read(out[3], mut logs.slice_mut(0, 65_536))
+        if got > 0 { std.sys.Stdio.eprintln("guest log:\n${logs.to_str_range(0, got.to_u64()) ?? ""}") }
+    }
+    let _ = Sys.close(out[2])
+    let _ = Sys.close(out[3])
+    try { std.sys.Fs.remove_tree(dir)? } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("cannot remove $dir: ${std.text.show(kind)}") }
+    ok
+}
+
+pub fn selftest(socket: Option<str>) -> u8 needs { Sys, std.sys.Stdio, std.sys.Fs } {
+    let started = now()
+    let ok = match socket {
+        .Some(s) => scenarios(s),
+        .None => with_own_guest(),
+    }
+    std.sys.Stdio.eprintln("${if ok { "passed" } else { "FAILED" }} in ${now() - started} ms")
+    if ok { 0 } else { 1 }
+}

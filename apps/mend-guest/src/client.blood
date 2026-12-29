@@ -1,0 +1,116 @@
+namespace guest
+
+/// Why a check or a connection failed.
+@derive(Show)
+pub struct Broke {
+    pub why: str
+}
+
+/// A blocking connection to a guest, as the host holds one. Events that arrive while it waits
+/// for a reply are kept for `next`.
+pub struct Conn {
+    priv fd: i32
+    priv dec: wire.Decoder
+    priv next_id: u64
+    priv queue: Vec<guestproto.Event>
+}
+
+pub fn Conn.open(path: str) -> Conn needs { Sys } fails { Broke } {
+    let fd = Sys.connect(cpath(path).view_of())
+    if fd < 0 { fail Broke { why: "connect $path: errno ${-fd}" } }
+    Conn { fd, dec: wire.Decoder.new(FRAME_MAX), next_id: 1, queue: [] }
+}
+
+/// Closes the connection at once, whatever is in flight.
+pub fn Conn.close(c: Conn) needs { Sys } {
+    let _ = Sys.close(c.fd)
+}
+
+pub fn Conn.send_raw(c: Conn, body: [u8]) needs { Sys } fails { Broke } {
+    let framed = wire.frame(body, FRAME_MAX) ?? []
+    let at: u64 = 0
+    while at < framed.len() {
+        let n = Sys.write(c.fd, framed.view_of()[at..framed.len()])
+        if n <= 0 { fail Broke { why: "write: errno ${-n}" } }
+        at += n.to_u64()
+    }
+}
+
+/// Sends `req` and returns its id.
+pub fn Conn.send(mut c: Conn, req: guestproto.Request) -> u64 needs { Sys } fails { Broke } {
+    let id = c.next_id
+    c.next_id += 1
+    c.send_raw(guestproto.encode_call(guestproto.Call { id, request: req.clone() }).view_of())?
+    id
+}
+
+/// The next event from the socket within `ms`, or `None`.
+priv fn read_event(mut c: Conn, ms: u64) -> Option<guestproto.Event> needs { Sys } fails { Broke } {
+    let deadline = now() + ms
+    let buf = std.bytes.Bytes.zeroed(READ_CHUNK)
+    loop {
+        let next = try c.dec.next()
+        match move next {
+            .Ok(.Some(body)) => {
+                let e = try guestproto.decode_event(body.view_of())
+                match move e {
+                    .Ok(event) => return .Some(event),
+                    .Err(bad) => fail Broke { why: "undecodable event at byte ${bad.at}" },
+                }
+            },
+            .Ok(.None) => {},
+            .Err(_) => fail Broke { why: "frame over the limit" },
+        }
+        let t = now()
+        if t >= deadline { return .None }
+        let r = Sys.readable(c.fd, (deadline - t).to_i32())
+        if r < 0 { fail Broke { why: "poll: errno ${-r}" } }
+        if r == 0 { return .None }
+        let n = Sys.read(c.fd, mut buf.slice_mut(0, READ_CHUNK))
+        if n <= 0 { fail Broke { why: "the guest closed the connection" } }
+        c.dec.push(buf.view_range(0, n.to_u64()))
+    }
+}
+
+/// The next event other than a reply, within `ms`.
+pub fn Conn.next(mut c: Conn, ms: u64) -> Option<guestproto.Event> needs { Sys } fails { Broke } {
+    if !c.queue.is_empty() { return .Some(c.queue.remove(0) ?? return .None) }
+    read_event(mut c, ms)?
+}
+
+/// Sends `req` and waits for its reply.
+pub fn Conn.call(mut c: Conn, req: guestproto.Request) -> guestproto.Reply needs { Sys } fails { Broke } {
+    let id = c.send(req)?
+    let deadline = now() + 10_000
+    loop {
+        let t = now()
+        if t >= deadline { fail Broke { why: "no reply to call $id" } }
+        let .Some(e) = read_event(mut c, deadline - t)? else { continue }
+        match move e {
+            .Reply { id: got, reply } if got == id => return reply,
+            other => c.queue.push(other),
+        }
+    }
+}
+
+/// Checks the guest at `socket` answers. 0: it did; 3: it closed the connection without an
+/// answer, as it does for a peer it refuses; 1: it could not be reached.
+pub fn probe(socket: str) -> u8 needs { Sys, std.sys.Stdio } {
+    let r = try {
+        let c = Conn.open(socket)?
+        let reply = c.call(.Health)?
+        c.close()
+        reply
+    }
+    match r {
+        .Ok(.Health { version, .. }) => {
+            std.sys.Stdio.eprintln("probe: answered, version $version")
+            0
+        },
+        .Ok(_) => 1,
+        .Err(b) => {
+            std.sys.Stdio.eprintln("probe: ${b.why}")
+            if b.why.starts_with("connect") { 1 } else { 3 }
+        },
+    }
+}

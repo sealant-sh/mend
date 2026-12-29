@@ -1,0 +1,176 @@
+namespace guestproto
+
+/// The message version. Host and guest refuse each other's messages when it differs.
+pub const VERSION: u8 = 1
+
+/// The most processes one guest runs or remembers at once.
+pub const MAX_PROCESSES: u64 = 256
+
+/// The longest process name.
+pub const MAX_NAME: u64 = 64
+
+/// A terminal's size in character cells.
+@derive(bind.Pack, Copy, Eq, Hash, Show)
+pub struct Size {
+    pub rows: u16
+    pub cols: u16
+}
+
+/// How a process's standard streams are connected: three pipes, or one terminal.
+@derive(bind.Pack, Copy, Eq, Hash, Show)
+pub enum Io {
+    Pipes
+    Pty { size: Size }
+}
+
+/// Who a process runs as. `Name` is looked up in the workspace's own `/etc/passwd`, and the
+/// process gets that user's groups from `/etc/group`.
+@derive(bind.Pack, Eq, Show)
+pub enum User {
+    Current
+    Id { uid: u32, gid: u32 }
+    Name { name: str }
+}
+
+/// What to run. `name` is chosen by the caller and names the process in every later message, so
+/// a caller that lost the reply can start again and be told it exists. `env` is the whole
+/// environment, each entry `KEY=value`. An empty `cwd` keeps the guest's own.
+@derive(bind.Pack, Eq, Show)
+pub struct Start {
+    pub name: str
+    pub argv: Vec<str>
+    pub env: Vec<str>
+    pub cwd: str
+    pub user: User
+    pub io: Io
+}
+
+/// The signals a caller may send. They go to the process's whole group.
+@derive(bind.Pack, Copy, Eq, Hash, Show)
+pub enum Signal { Hup, Int, Quit, Kill, Usr1, Usr2, Term, Cont, Stop, Tstp, Winch }
+
+/// Linux's number for `s`.
+pub fn Signal.number(s: Signal) -> i32 {
+    match s {
+        .Hup => 1,
+        .Int => 2,
+        .Quit => 3,
+        .Kill => 9,
+        .Usr1 => 10,
+        .Usr2 => 12,
+        .Term => 15,
+        .Cont => 18,
+        .Stop => 19,
+        .Tstp => 20,
+        .Winch => 28,
+    }
+}
+
+@derive(bind.Pack, Eq, Show)
+pub enum Request {
+    /// Whether the guest answers, and what it is.
+    Health
+    Start { start: Start }
+    /// Bytes for the process's input. Refused with `InputFull` while earlier input is unwritten.
+    Write { name: str, data: Vec<u8> }
+    /// End of input: the process reads end-of-file, or the terminal's end-of-file character.
+    CloseInput { name: str }
+    Resize { name: str, size: Size }
+    Signal { name: str, signal: Signal }
+    /// `Term` to the group, then `Kill` after `grace_ms` if anything in it is left.
+    Stop { name: str, grace_ms: u32 }
+    List
+    /// Streams the process's output from sequence `from`, then its exit. A caller that saw
+    /// sequence `n` attaches from `n + 1` and gets the rest with nothing missed or repeated.
+    Attach { name: str, from: u64 }
+    Detach { name: str }
+    /// Forgets a process that has exited, and its journal.
+    Remove { name: str }
+    /// Stops every process, as `Stop` does, then the guest exits.
+    Shutdown { grace_ms: u32 }
+}
+
+/// A request from the host. The reply carries the same `id`.
+@derive(bind.Pack, Eq, Show)
+pub struct Call {
+    pub id: u64
+    pub request: Request
+}
+
+@derive(bind.Pack, Copy, Eq, Hash, Show)
+pub enum Stream { Stdout, Stderr }
+
+/// How a process ended.
+@derive(bind.Pack, Copy, Eq, Hash, Show)
+pub enum Exit {
+    Code { code: u8 }
+    Signal { signal: u8, core: bool }
+}
+
+@derive(bind.Pack, Copy, Eq, Hash, Show)
+pub enum State {
+    Running
+    /// `Stop` was asked for and the process has not exited yet.
+    Stopping
+    Exited { exit: Exit }
+}
+
+/// One process, as `List` shows it. Its journal holds sequences `first` to `next - 1`.
+@derive(bind.Pack, Eq, Show)
+pub struct Info {
+    pub name: str
+    pub pid: u32
+    pub pty: bool
+    pub state: State
+    pub first: u64
+    pub next: u64
+}
+
+/// Where starting a process failed.
+@derive(bind.Pack, Copy, Eq, Hash, Show)
+pub enum Stage { Pipes, Terminal, Fork, Session, Groups, Identity, Directory, Exec }
+
+@derive(bind.Pack, Eq, Show)
+pub enum Error {
+    /// The frame could not be read, or a field is out of range. The detail says which.
+    Malformed { detail: str }
+    /// The other side speaks message version `version`.
+    Version { version: u8 }
+    UnknownProcess
+    Exists
+    TooMany
+    UnknownUser
+    Spawn { stage: Stage, errno: i32 }
+    NotRunning
+    InputClosed
+    InputFull
+    NotTerminal
+    /// The process has not exited, so it cannot be removed.
+    Running
+    ShuttingDown
+    /// A system call failed in the guest.
+    System { errno: i32 }
+}
+
+@derive(bind.Pack, Eq, Show)
+pub enum Reply {
+    Health { version: u8, pid: u32, processes: u32, orphans_reaped: u64 }
+    Started { pid: u32 }
+    Done
+    Processes { list: Vec<Info> }
+    /// The journal holds `first` to `next - 1`. `dropped` sequences the caller asked for were
+    /// already gone, and a `Gap` event comes before the first output.
+    Attached { first: u64, next: u64, dropped: u64 }
+    Failed { error: Error }
+}
+
+/// A message from the guest.
+@derive(bind.Pack, Eq, Show)
+pub enum Event {
+    Reply { id: u64, reply: Reply }
+    Output { name: str, seq: u64, stream: Stream, data: Vec<u8> }
+    /// Sequences `from` to `to - 1` were dropped from the journal before this caller read them.
+    Gap { name: str, from: u64, to: u64 }
+    /// The process ended. Every output sequence before `seq` came first, and nothing follows.
+    Exited { name: str, seq: u64, exit: Exit }
+}

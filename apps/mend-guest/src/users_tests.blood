@@ -1,0 +1,19 @@
+namespace guest
+
+const PASSWD: str = "root:x:0:0:root:/root:/bin/sh\nmend:x:1000:1000::/home/mend:/bin/sh\nbad:x:nope:1::/:/bin/sh\n"
+const GROUP: str = "root:x:0:\nmend:x:1000:\ndocker:x:998:alice,mend\nwheel:x:10: mend \nother:x:20:alice\n"
+
+test "a user gets its ids and every group it is a member of" {
+    let a = lookup(PASSWD, GROUP, "mend")
+    assert a == .Some(Account { uid: 1000, gid: 1000, groups: [1000, 998, 10] })
+}
+
+test "an unknown or malformed user is not found" {
+    assert lookup(PASSWD, GROUP, "nobody") is .None
+    assert lookup(PASSWD, GROUP, "bad") is .None
+    assert lookup("", "", "root") is .None
+}
+
+test "root has its primary group" {
+    assert lookup(PASSWD, GROUP, "root") == .Some(Account { uid: 0, gid: 0, groups: [0] })
+}
