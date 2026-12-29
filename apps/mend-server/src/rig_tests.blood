@@ -30,11 +30,19 @@ stream() {
   local t=$$1 u=$$2 x=$$3
   echo '{"method":"turn/started","params":{"threadId":"'"$$t"'","turn":{"id":"'"$$u"'"}}}'
   echo '{"method":"item/started","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","item":{"type":"agentMessage","id":"m'"$$u"'","text":""}}}'
-  echo '{"method":"item/agentMessage/delta","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","itemId":"m'"$$u"'","delta":"reply to '"$$x"':"}}'
+  local d='{"method":"item/agentMessage/delta","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","itemId":"m'"$$u"'","delta":'
   local i=0
+  # Some pieces come several to one write, as Codex's do, so one output record holds them all.
+  printf '%s\\n%s\\n%s\\n' "$$d\\"reply to $$x:\\"}}" "$$d\\" w0\\"}}" "$$d\\" w1\\"}}"
+  i=2
   while [ $$i -lt "$$words" ]; do
-    echo '{"method":"item/agentMessage/delta","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","itemId":"m'"$$u"'","delta":" w'$$i'"}}'
-    i=$$((i+1))
+    if [ $$((i % 7)) -eq 0 ] && [ $$((i + 1)) -lt "$$words" ]; then
+      printf '%s\\n%s\\n' "$$d\\" w$$i\\"}}" "$$d\\" w$$((i+1))\\"}}"
+      i=$$((i+2))
+    else
+      echo "$$d\\" w$$i\\"}}"
+      i=$$((i+1))
+    fi
     sleep "$$delay"
   done
   echo "$$x" >> /workspace/repo/changes.txt

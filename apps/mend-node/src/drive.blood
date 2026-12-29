@@ -37,6 +37,8 @@ priv struct Run {
     stopped: Vec<str>
     messages: Vec<str>
     streamed: Vec<str>
+    /// Turns that have had some of their reply, so the next message is set apart from it.
+    spoke: Vec<str>
 }
 
 /// Our turn that Codex's turn `theirs` belongs to. Codex may report items before the reply to
@@ -97,14 +99,18 @@ priv fn write(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, b
 
 /// Logs a piece of the reply to turn `turn`, unless an earlier run of this node logged it.
 priv fn emit_text(mut s: Slot, up: std.sync.Channel<Up>, turn: str, text: str, src: Src) needs { std.sys.Fs } fails { Broke } {
-    if !src.after(s.log.last_src) || text.is_empty() { return }
+    if text.is_empty() { return }
     // A piece is split only if it is too long for one entry, and then at character boundaries.
+    // Each part has a source of its own, after the piece's and before the next piece's.
     let at: u64 = 0
     let sub: u32 = 0
     while at < text.len() {
         let end = if text.len() - at <= nodeproto.MAX_TEXT { text.len() } else { text.floor_char_boundary(at + nodeproto.MAX_TEXT) }
-        let piece: str = text[at..end].clone()
-        log_entry(mut s, up, turn, .Text { text: piece }, Src { run: src.run, seq: src.seq, idx: src.idx * 1024 + sub })?
+        let part = Src { run: src.run, seq: src.seq, idx: src.idx * 1024 + sub }
+        if part.after(s.log.last_src) {
+            let piece: str = text[at..end].clone()
+            log_entry(mut s, up, turn, .Text { text: piece }, part)?
+        }
         sub += 1
         at = end
     }
@@ -166,17 +172,32 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
                     }
                 }
             },
-            .ItemStarted { item, .. } => if item.kind == agent.ItemKind.Message { r.messages.push(item.id.clone()) },
+            .ItemStarted { turn_id, item } => {
+                if item.kind == agent.ItemKind.Message {
+                    r.messages.push(item.id.clone())
+                    // A turn can have several messages: a blank line goes between them.
+                    if turn_for(r, turn_id) is .Some(ours) && r.spoke.contains(ours) {
+                        emit_text(mut s, up, ours, "\n\n", Src { run: s.st.run_no, seq, idx })?
+                    }
+                    idx += 1
+                }
+            },
             .ItemTextDelta { turn_id, item_id, text } => {
                 if r.messages.contains(item_id) {
                     if !r.streamed.contains(item_id) { r.streamed.push(item_id.clone()) }
-                    if turn_for(r, turn_id) is .Some(ours) { emit_text(mut s, up, ours, text, Src { run: s.st.run_no, seq, idx })? }
+                    if turn_for(r, turn_id) is .Some(ours) {
+                        emit_text(mut s, up, ours, text, Src { run: s.st.run_no, seq, idx })?
+                        if !r.spoke.contains(ours) { r.spoke.push(ours.clone()) }
+                    }
                     idx += 1
                 }
             },
             .ItemFinished { turn_id, item } => {
                 if item.kind == agent.ItemKind.Message && !r.streamed.contains(item.id) {
-                    if turn_for(r, turn_id) is .Some(ours) { emit_text(mut s, up, ours, item.text, Src { run: s.st.run_no, seq, idx })? }
+                    if turn_for(r, turn_id) is .Some(ours) {
+                        emit_text(mut s, up, ours, item.text, Src { run: s.st.run_no, seq, idx })?
+                        if !r.spoke.contains(ours) { r.spoke.push(ours.clone()) }
+                    }
                     idx += 1
                 }
             },
@@ -267,7 +288,7 @@ priv fn resume(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync
     let key = std.crypto.SipKey.random() catch { _ => fail broke("no randomness") }
     let r = Run {
         adapter: agent.codex.State.new(key), follow: guesthost.Follow.new(s.st.run, out.next), out, asked: 0, ready: false,
-        live: false, starting: .None, active: .None, stopped: [], messages: [], streamed: [],
+        live: false, starting: .None, active: .None, stopped: [], messages: [], streamed: [], spoke: [],
     }
     let attached = try c.attach(s.st.run, r.out.next)
     match attached {

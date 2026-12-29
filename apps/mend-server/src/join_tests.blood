@@ -50,7 +50,7 @@ test "a prompt waits for a machine, runs on the node, and the next one reaches t
             let s1 = read_until_settled(port, r.key, sid, t1, 300_000)?
             let (text1, outcome1) = turn_text(s1.view_of(), t1)
             check(mut failures, outcome1 == "completed", "the first turn completed: $outcome1")
-            std.test.assert_eq_str("the first reply", text1, reply_to("first", 40))
+            check(mut failures, text1 == reply_to("first", 40), "the first reply: $text1")
             check(mut failures, runs_from_one(s1.view_of()), "the record runs from 1 with no gap or repeat")
             let d = call(port, "GET", "/sessions/$sid/diff", r.key, "")?
             check(mut failures, d.status == 200 && d.body.contains("+first"), "the change after the first turn: ${d.status} ${d.body}")
@@ -61,7 +61,7 @@ test "a prompt waits for a machine, runs on the node, and the next one reaches t
             let s2 = read_until_settled(port, r.key, sid, t2, 120_000)?
             let (text2, outcome2) = turn_text(s2.view_of(), t2)
             check(mut failures, outcome2 == "completed", "the second turn completed: $outcome2")
-            std.test.assert_eq_str("the second reply", text2, reply_to("second", 40))
+            check(mut failures, text2 == reply_to("second", 40), "the second reply: $text2")
             let d2 = call(port, "GET", "/sessions/$sid/diff", r.key, "")?
             check(mut failures, d2.body.contains("+first") && d2.body.contains("+second"), "the change after both turns: ${d2.body}")
             let lines = sent_to_codex(r, sid)
@@ -74,6 +74,18 @@ test "a prompt waits for a machine, runs on the node, and the next one reaches t
             }
             check(mut failures, threads.len() == 2 && threads[0] == threads[1] && !threads[0].is_empty(), "both turns went to one thread: $threads")
             check(mut failures, resumed, "the new process resumed the thread by id: $lines")
+            // A prompt at the 1 MiB limit goes through every limit on the way: the request body,
+            // the node's frame, the guest's input, and a piece of reply longer than one entry.
+            let chunk: str = ""
+            for _ in 0u64..1_024 { chunk.push("x") }
+            let big: str = ""
+            for _ in 0u64..1_024 { big.push(chunk) }
+            let t3 = prompt(port, r.key, sid, big, mut failures)?
+            let s3 = read_until_settled(port, r.key, sid, t3, 300_000)?
+            let (text3, outcome3) = turn_text(s3.view_of(), t3)
+            check(mut failures, outcome3 == "completed", "the 1 MiB prompt's turn completed: $outcome3")
+            check(mut failures, text3 == reply_to(big, 40), "the reply to the 1 MiB prompt came whole: ${text3.len()} bytes")
+            check(mut failures, starts_of(sent_to_codex(r, sid), big) == 1, "the 1 MiB prompt reached Codex once")
             let third = call(port, "GET", "/sessions", r.key, "")?
             check(mut failures, third.body.contains("\"state\":\"idle\""), "the session is idle after: ${third.body}")
         }
@@ -124,7 +136,7 @@ test "two sessions at once: one whose agent never answers does not hold up the o
             let sb = read_until_settled(port, r.key, b, tb, 300_000)?
             let (text, outcome) = turn_text(sb.view_of(), tb)
             check(mut failures, outcome == "completed", "the other session's turn completed: $outcome")
-            std.test.assert_eq_str("the other reply", text, reply_to("go", 20))
+            check(mut failures, text == reply_to("go", 20), "the other reply: $text")
             let detail = call(port, "GET", "/sessions/$a", r.key, "")?
             check(mut failures, detail.body.contains("\"phase\":\"running\""), "the silent session is still running: ${detail.body}")
             // Stopping a turn the agent never began ends it, and the session can go on.
@@ -355,7 +367,7 @@ test "a reply survives the database refusing the first write of each kind" {
             let seen = read_until_settled(port, r.key, sid, t, 300_000)?
             let (text, outcome) = turn_text(seen.view_of(), t)
             check(mut failures, outcome == "completed", "the turn completed: $outcome")
-            std.test.assert_eq_str("the reply", text, reply_to("survive", 30))
+            check(mut failures, text == reply_to("survive", 30), "the reply: $text")
             check(mut failures, runs_from_one(seen.view_of()), "each event once, in order")
             check(mut failures, count_kind(seen.view_of(), "turn.running") == 1, "acknowledged once")
         }
