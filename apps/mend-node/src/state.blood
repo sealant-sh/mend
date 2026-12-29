@@ -42,9 +42,20 @@ pub fn node_id(root: str) -> str needs { std.sys.Fs, std.sys.Random } fails { Br
     let have: Option<str> = try std.sys.Fs.read_text(path)
     if have is .Some(text) && runtime.valid_id(text.trim()) { return text.trim() }
     make_private(root)?
-    let id = "n${random_hex(5)?}"
-    std.sys.Fs.write_atomic(path, std.bytes.of_str("$id\n").view_of()) catch { e => fail io("write", e) }
-    id
+    // Nodes that start at once on a new state agree on one id: the first to hold the lock
+    // makes it, and the rest read it.
+    let lock = std.sys.Fs.lock_path(std.path.join(root, "node-id.lock")) catch { e => fail io("lock", e) }
+    let again: Option<str> = try std.sys.Fs.read_text(path)
+    let made: Result<str, Broke> = match again {
+        .Some(text) if runtime.valid_id(text.trim()) => .Ok(text.trim()),
+        _ => try {
+            let id = "n${random_hex(5)?}"
+            std.sys.Fs.write_atomic(path, std.bytes.of_str("$id\n").view_of()) catch { e => fail io("write", e) }
+            id
+        },
+    }
+    std.sys.Fs.Lock.release(move lock)
+    made?
 }
 
 /// A workspace as this node remembers it.

@@ -1,0 +1,310 @@
+namespace egress.node
+
+// The node's side of a workspace's proxy: one `mend-egress` for each workspace, started so that
+// it outlives the node, found again by the lock it holds and the pid its admin socket reports,
+// given its policy and the workspace's CA, kept alive by heartbeats, and ended. Nothing here
+// knows what a workspace runs in: the listeners come from whatever holds them, over a socket.
+
+/// How this node runs proxies.
+pub struct Config {
+    /// `mend-egress`, as an absolute path.
+    pub program: str
+    /// The resolver the proxies ask, `address:port`.
+    pub upstream_dns: str
+    /// The roots upstream certificates must chain to.
+    pub roots: str = "/etc/ssl/certs/ca-certificates.crt"
+    /// Addresses of this machine its interfaces do not show, such as one behind NAT.
+    pub host_addresses: Vec<str> = []
+    /// For tests only: ranges opened for servers that stand in for the internet.
+    pub open_for_tests: Vec<str> = []
+}
+
+/// Where one workspace's proxy keeps its files.
+pub struct Place {
+    /// A directory only this user can enter: the config, the CA, the log, the lock.
+    pub dir: str
+    /// The admin socket. It must fit a socket path.
+    pub admin: str
+    /// The socket that hands over the listeners.
+    pub listeners: str
+}
+
+/// What a workspace may reach. Standard lets any public destination through; Restricted only
+/// the listed hosts, on ports 80 and 443. A host may name a path, `host/path`: only requests
+/// under it pass, so the proxy ends HTTPS to that host with the workspace CA to see them.
+@derive(std.Json, Eq, Show)
+pub struct Access {
+    pub restricted: bool = false
+    pub hosts: Vec<str> = []
+}
+
+@derive(Eq, Show)
+pub struct Error { pub why: str }
+
+priv fn err(why: str) -> Error { Error { why: why.clone() } }
+
+/// What a proxy's admin socket says about it.
+@derive(std.Json, Eq, Show)
+pub struct Health {
+    pub pid: u64
+    pub loaded: bool
+    pub mode: str
+    pub revision: u64
+    pub lease_ok: bool = false
+    pub connections: u64 = 0
+}
+
+/// The policy's revision. One proxy has one policy for now; a later one comes from the server.
+pub const REVISION: u64 = 1
+
+priv fn file(p: Place, name: str) -> str { std.path.join(p.dir, name) }
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// The workspace's CA certificate, made the first time. Its key never leaves `dir` but for the
+/// proxy's policy.
+pub fn ca_cert(cfg: Config, p: Place) -> str needs { std.sys.Fs, std.sys.Process, linux.Sys } fails { Error } {
+    let made = linux.Sys.private_dir(linux.cpath(p.dir).view_of())
+    if made < 0 { fail err("cannot make ${p.dir}: errno ${-made}") }
+    let cert = file(p, "ca.pem")
+    let key = file(p, "ca.key")
+    if !(std.sys.Fs.exists(cert) ?? false) || !(std.sys.Fs.exists(key) ?? false) {
+        // A pair half made by a node that stopped is made again.
+        let _ = try std.sys.Fs.remove(cert)
+        let _ = try std.sys.Fs.remove(key)
+        let c = std.sys.command(cfg.program)
+        c.args = ["ca", "--cert", cert.clone(), "--key", key.clone()]
+        c.timeout_ns = 30_000_000_000
+        let out = std.sys.Process.run_status(c) catch { e => fail err("cannot run ${cfg.program}: ${std.text.show(e.kind)}") }
+        if out.status != .Code(0) { fail err("${cfg.program} ca: ${out.stderr.trim()}") }
+    }
+    std.sys.Fs.read_text(cert) catch { _ => fail err("cannot read $cert") }
+}
+
+/// Writes `text` to a new file at `path`, mode 0600 from the moment it exists.
+pub fn write_private(path: str, text: str) needs { std.sys.Fs } fails { Error } {
+    let _ = try std.sys.Fs.remove(path)
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, 0o600) catch { _ => fail err("cannot create $path") }
+    let w = try std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())
+    std.sys.Fs.close_quiet(move fd)
+    if w.is_err() { fail err("cannot write $path") }
+}
+
+/// The policy for `access`, with the workspace's CA.
+pub fn policy(access: Access, cert: str, key: str) -> str {
+    let allow: Vec<egress.RuleDoc> = []
+    for h in access.hosts {
+        let slash: Option<u64> = try h.find("/")
+        match slash {
+            .Some(i) => allow.push(egress.RuleDoc { host: h[0..i].clone(), ports: [80, 443], paths: [h[i..h.len()].clone()] }),
+            .None => allow.push(egress.RuleDoc { host: h.clone(), ports: [80, 443] }),
+        }
+    }
+    let doc = egress.PolicyDoc {
+        mode: if access.restricted { "restricted" } else { "standard" }
+        revision: REVISION
+        allow
+        ca: egress.CaDoc { cert: cert.clone(), key: key.clone() }
+    }
+    std.json.encode(doc)
+}
+
+priv fn quoted(xs: [str]) -> str {
+    let out: Vec<str> = []
+    for x in xs { out.push(std.json.encode(x)) }
+    "[${std.text.join(out, ", ")}]"
+}
+
+priv fn config_doc(cfg: Config, p: Place) -> str {
+    std.text.join([
+        "{\"listeners_from\": ${std.json.encode(p.listeners)}",
+        "\"upstream_dns\": ${std.json.encode(cfg.upstream_dns)}",
+        "\"roots\": ${std.json.encode(cfg.roots)}",
+        "\"host_addresses\": ${quoted(cfg.host_addresses.view_of())}",
+        "\"open_for_tests\": ${quoted(cfg.open_for_tests.view_of())}}",
+    ], ", ")
+}
+
+/// A reply from the admin socket.
+@derive(Eq, Show)
+pub struct Reply {
+    pub status: u64
+    pub body: str
+}
+
+/// The reply in `bytes` once all of it came, by its Content-Length.
+pub fn parse_reply(bytes: [u8]) -> Option<Reply> fails { Error } {
+    let text = std.text.from_utf8_slice(bytes) catch { _ => fail err("the admin socket answered with bytes that are not text") }
+    let end = text.find("\r\n\r\n") catch { NotFound { .. } => return .None }
+    let head: str = text[0..end].clone()
+    let lines = head.split("\r\n")
+    let w = lines[0].split(" ")
+    if w.len() < 2 || !w[0].starts_with("HTTP/1.") { fail err("the admin socket answered: ${lines[0]}") }
+    let code: Option<u64> = try std.num.parse_u64(w[1])
+    let .Some(status) = code else { fail err("the admin socket answered: ${lines[0]}") }
+    let length: u64 = 0
+    for i in 1..lines.len() {
+        let l = lines[i]
+        let colon = l.find(":") catch { NotFound { .. } => continue }
+        if std.text.eq_ignore_ascii_case(l[0..colon].clone(), "content-length") {
+            let n: Option<u64> = try std.num.parse_u64(l[colon + 1..l.len()].trim())
+            length = n ?? fail err("the admin socket sent a bad Content-Length")
+        }
+    }
+    if length > 65_536 { fail err("the admin socket sent $length bytes") }
+    if text.len() < end + 4 + length { return .None }
+    .Some(Reply { status, body: text[end + 4..end + 4 + length].clone() })
+}
+
+/// One request on the admin socket at `path`, and its reply, within `ms`.
+pub fn call(path: str, method: str, route: str, body: str, ms: u64) -> Reply needs { linux.Sys, std.sys.Clock } fails { Error } {
+    let fd = linux.Sys.unix_connect(linux.cpath(path).view_of())
+    if fd < 0 { fail err("cannot reach the proxy at $path: errno ${-fd}") }
+    let r = try exchange(fd, method, route, body, ms)
+    let _ = linux.Sys.close(fd)
+    r?
+}
+
+priv fn exchange(fd: i32, method: str, route: str, body: str, ms: u64) -> Reply needs { linux.Sys, std.sys.Clock } fails { Error } {
+    let req = std.bytes.of_str("$method $route HTTP/1.1\r\nHost: proxy\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")
+    let sent = linux.Sys.send_all(fd, req.view_of(), ms.to_i32())
+    if sent < 0 { fail err("the admin socket: errno ${-sent}") }
+    let buf = std.bytes.Bytes.new()
+    let deadline = now_ms() + ms
+    loop {
+        if parse_reply(buf.view_of())? is .Some(r) { return r }
+        if buf.len() > 70_000 { fail err("the admin socket sent too much") }
+        if now_ms() >= deadline { fail err("no answer from the proxy within $ms ms") }
+        let .Some(_) = linux.recv_some(fd, mut buf, 16_384, 100) else { fail err("the proxy closed before its whole answer") }
+    }
+}
+
+/// The proxy's health, when one answers.
+pub fn health(p: Place) -> Option<Health> needs { linux.Sys, std.sys.Clock } {
+    let r = try call(p.admin, "GET", "/v1/health", "", 2_000)
+    let .Ok(reply) = r else { return .None }
+    if reply.status != 200 { return .None }
+    (try std.json.decode<Health>(reply.body)).ok()
+}
+
+/// Whether a proxy holds the workspace's lock: one runs, or is starting.
+pub fn holds(p: Place) -> bool needs { std.sys.Fs } {
+    // No directory, no proxy: a proxy's lock is in it.
+    if !(std.sys.Fs.exists(p.dir) ?? false) { return false }
+    let got = try std.sys.Fs.try_lock_path(file(p, "egress.lock"))
+    match move got {
+        .Ok(.Some(l)) => {
+            std.sys.Fs.Lock.release(move l)
+            false
+        },
+        .Ok(.None) => true,
+        // A lock that cannot be opened is no evidence that none runs.
+        .Err(_) => true,
+    }
+}
+
+priv fn log_tail(p: Place) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(file(p, "egress.log")) ?? ""
+    let lines = text.trim().lines()
+    let from = if lines.len() > 5 { lines.len() - 5 } else { 0 }
+    let out: str = ""
+    for i in from..lines.len() {
+        let l = lines[i]
+        for k in 0..std.num.min(l.len(), 300) {
+            let c = l.byte(k)
+            if c >= 0x20 && c < 0x7f { out.push_byte(c) }
+        }
+        out.push("\n")
+    }
+    out.trim()
+}
+
+/// Waits up to `ms` for a proxy to answer. `pid`: only that one counts.
+priv fn answered_within(p: Place, pid: u64, ms: u64) -> Option<Health> needs { linux.Sys, std.sys.Fs, std.sys.Clock } {
+    let deadline = now_ms() + ms
+    loop {
+        if health(p) is .Some(h) {
+            if pid == 0 || h.pid == pid { return .Some(h) }
+        }
+        if pid != 0 && (std.sys.Fs.exists(file(p, "egress.exit")) ?? false) { return .None }
+        if now_ms() >= deadline { return .None }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+/// Loads the policy into the proxy that answers on `p.admin`.
+priv fn load(p: Place, access: Access) needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Error } {
+    let cert = std.sys.Fs.read_text(file(p, "ca.pem")) catch { _ => fail err("no CA in ${p.dir}") }
+    let key = std.sys.Fs.read_text(file(p, "ca.key")) catch { _ => fail err("no CA key in ${p.dir}") }
+    let r = call(p.admin, "PUT", "/v1/policy", policy(access, cert, key), 10_000)?
+    if r.status != 200 { fail err("the proxy refused its policy: HTTP ${r.status} ${r.body}") }
+}
+
+/// The workspace's proxy runs with its policy: the one there, or a new one. A proxy that is
+/// gone is started again with the same listeners, so the workspace's network comes back; until
+/// then it has none.
+pub fn ensure(cfg: Config, p: Place, access: Access) -> Health needs { linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    let _ = ca_cert(cfg, p)?
+    if holds(p) {
+        // It runs, or a node that stopped a moment ago was starting it.
+        let .Some(h) = answered_within(p, 0, 10_000) else {
+            fail err("a proxy holds ${file(p, "egress.lock")} and does not answer on ${p.admin}")
+        }
+        if !h.loaded || h.revision < REVISION { load(p, access)? }
+        return health(p) ?? h
+    }
+    write_private(file(p, "egress.json"), config_doc(cfg, p))?
+    let _ = try std.sys.Fs.remove(file(p, "egress.exit"))
+    let argv: Vec<str> = [cfg.program.clone(), "serve", "--config", file(p, "egress.json"), "--admin", p.admin.clone(), "--lock", file(p, "egress.lock")]
+    let env: Vec<str> = ["PATH=/usr/bin:/bin"]
+    // Its keeper keeps its log to 1 MiB and one older file: it logs a line for every
+    // connection the workspace makes.
+    let pid = linux.Sys.spawn_monitor(linux.blob(argv.view_of()).view_of(), linux.blob(env.view_of()).view_of(), linux.cpath(file(p, "egress.log")).view_of(), linux.cpath(file(p, "egress.exit")).view_of())
+    if pid <= 0 { fail err("cannot start ${cfg.program}: errno ${-pid}") }
+    let .Some(_) = answered_within(p, pid.to_u64(), 15_000) else {
+        let _ = linux.Sys.kill(pid, 9)
+        fail err("the proxy did not start. Its log ends:\n${log_tail(p)}")
+    }
+    load(p, access)?
+    health(p) ?? fail err("the proxy stopped answering")
+}
+
+/// Renews the lease of the proxy's policy: without one for two minutes, Restricted access and
+/// brokered secrets stop. Standard access goes on.
+pub fn heartbeat(p: Place) needs { linux.Sys, std.sys.Clock } fails { Error } {
+    let r = call(p.admin, "POST", "/v1/heartbeat", "{\"revision\": $REVISION}", 5_000)?
+    if r.status != 200 { fail err("the proxy refused the heartbeat: HTTP ${r.status}") }
+}
+
+/// Ends the workspace's proxy, and waits until it has let go of its lock.
+pub fn stop(p: Place) needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Error } {
+    if !holds(p) { return }
+    let .Some(h) = answered_within(p, 0, 5_000) else { fail err("a proxy holds ${file(p, "egress.lock")} and does not answer, so it is left alone") }
+    // Never by a bare pid: a pidfd pins the process, and the admin socket, asked again once it
+    // is pinned, says it is this workspace's proxy.
+    let pidfd = linux.Sys.pidfd_open(h.pid.to_i64())
+    if pidfd < 0 {
+        if holds(p) { fail err("proxy ${h.pid} cannot be reached: errno ${-pidfd}") }
+        return
+    }
+    let again = health(p)
+    if !(again is .Some(a) && a.pid == h.pid) {
+        let _ = linux.Sys.close(pidfd)
+        if holds(p) { fail err("the proxy of ${p.dir} changed while it was being stopped") }
+        return
+    }
+    let _ = linux.Sys.pidfd_kill(pidfd, 15)
+    let deadline = now_ms() + 5_000
+    let ended = true
+    while holds(p) {
+        if now_ms() >= deadline {
+            let _ = linux.Sys.pidfd_kill(pidfd, 9)
+            std.sys.Clock.sleep(std.time.millis(200))
+            ended = !holds(p)
+            break
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    let _ = linux.Sys.close(pidfd)
+    if !ended { fail err("proxy ${h.pid} does not end") }
+}

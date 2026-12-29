@@ -77,6 +77,25 @@ priv fn usage() -> u8 needs { std.sys.Stdio } {
     2
 }
 
+/// `--access standard|restricted` and `--allow HOST,HOST`: what a new workspace may reach.
+priv fn access_flags(p: Parsed) -> runtime.Access fails { Broke } {
+    let mode = flag(p, "--access", "standard")
+    let allow = flag(p, "--allow", "")
+    let hosts: Vec<str> = []
+    for h in allow.split(",") {
+        let t = h.trim()
+        if !t.is_empty() { hosts.push(t) }
+    }
+    match mode {
+        "standard" => {
+            if !hosts.is_empty() { fail broke("--allow goes with --access restricted") }
+            runtime.Access {}
+        },
+        "restricted" => runtime.Access { restricted: true, hosts },
+        _ => fail broke("--access takes standard or restricted, not $mode"),
+    }
+}
+
 /// A name for a workspace the person did not name.
 priv fn new_id() -> str needs { std.sys.Random } fails { Broke } { "ws-${random_hex(4)?}" }
 
@@ -116,10 +135,10 @@ priv struct Setup {
     vm: Option<(vmm.ch.Config, runtime.vm.Config)>
 }
 
-priv fn setup(name: str, rest: Vec<str>) -> Setup needs { std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Fs } fails { Broke } {
+priv fn setup(name: str, rest: Vec<str>) -> Setup needs { std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Fs, linux.Sys } fails { Broke } {
     let root = state_root()?
     let node = node_id(root)?
-    let ctx = Ctx { root: root.clone(), node: node.clone(), guest: guest_binary(), runtime: name.clone() }
+    let ctx = Ctx { root: root.clone(), node: node.clone(), guest: guest_binary(), runtime: name.clone(), tend_ms: tend_ms() }
     let docker = std.sys.Env.var("MEND_NODE_DOCKER") ?? "docker"
     let d = runtime.docker.Config { program: if docker.is_empty() { "docker" } else { docker }, owner: node.clone() }
     let vm: Option<(vmm.ch.Config, runtime.vm.Config)> = if name == "vm" { .Some(vm_config(root, node, ctx.guest)?) } else { .None }
@@ -130,18 +149,18 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { runtime.Ru
     {
         match command {
             "run" => {
-                let p = parse(rest, ["--image", "--repo", "--name", "--user"], [])
+                let p = parse(rest, ["--image", "--repo", "--name", "--user", "--access", "--allow"], [])
                 let image = flag(p, "--image", "")
                 let repo = flag(p, "--repo", "")
                 if p.bad.is_some() || image.is_empty() || repo.is_empty() || p.words.is_empty() { return usage() }
                 let id = flag(p, "--name", "")
-                let w = Want { id: if id.is_empty() { new_id()? } else { id }, image, repo, user: flag(p, "--user", "agent") }
+                let w = Want { id: if id.is_empty() { new_id()? } else { id }, image, repo, user: flag(p, "--user", "agent"), access: access_flags(p)? }
                 if !runtime.valid_id(w.id) { fail broke("${w.id} is not a workspace name: use a-z, 0-9 and -") }
                 std.sys.Stdio.eprintln("mend-node: workspace ${w.id}")
                 cmd_run(ctx, w, p.words)?
             },
             "serve" => {
-                let p = parse(rest, ["--server", "--token-file", "--codex-login", "--image", "--user", "--max-sessions"], [])
+                let p = parse(rest, ["--server", "--token-file", "--codex-login", "--image", "--user", "--max-sessions", "--access", "--allow"], [])
                 let server = flag(p, "--server", "")
                 let token = flag(p, "--token-file", "")
                 let login = flag(p, "--codex-login", "")
@@ -151,7 +170,7 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { runtime.Ru
                 if max == 0 || max > MAX_SLOTS { fail broke("--max-sessions takes a number from 1 to $MAX_SLOTS") }
                 let hold = std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_HOLD_TURN_WRITE_MS") ?? "0") ?? 0
                 let idle = std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_IDLE_MS") ?? "") ?? IDLE_MS
-                let cfg = Serve { ctx: ctx.clone(), image, user: flag(p, "--user", "agent"), login, codex: app_server(), hold_turn_write_ms: hold, idle_ms: idle, max_sessions: max }
+                let cfg = Serve { ctx: ctx.clone(), image, user: flag(p, "--user", "agent"), login, codex: app_server(), hold_turn_write_ms: hold, idle_ms: idle, max_sessions: max, access: access_flags(p)? }
                 cmd_serve(cfg, server, token)?
             },
             "diff" => if rest.len() == 1 { cmd_diff(ctx, rest[0])? } else { usage() },
@@ -182,13 +201,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Process, std.sys.C
     let command = all[0].clone()
     let rest: Vec<str> = []
     for i in 1..all.len() { rest.push(all[i].clone()) }
-    let said = try setup(name, rest)
-    let .Ok(su) = said else {
-        std.sys.Stdio.eprintln("mend-node: ${said.err().map { move b => b.why } ?? ""}")
-        return 1
-    }
     // A layer that calls C is provided here, in `main`, and nowhere else.
     provide { std.tasks.PoolTasks, linux.Sys } {
+        let said = try setup(name, rest)
+        let .Ok(su) = said else {
+            std.sys.Stdio.eprintln("mend-node: ${said.err().map { move b => b.why } ?? ""}")
+            return 1
+        }
         let ran = match su.vm {
             .Some((ch, v)) => provide { vmm.ch.Vmm.CloudHypervisor(ch), runtime.vm.Runtime.Vm(v) } { try on_runtime(su.ctx, command, su.rest) },
             .None => provide { runtime.docker.Runtime.Docker(su.docker) } { try on_runtime(su.ctx, command, su.rest) },

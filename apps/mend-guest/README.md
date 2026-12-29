@@ -56,10 +56,19 @@ The node's boot disk holds this program as `/init` and nothing else. `vm`:
    `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, `/run`, `/tmp` and cgroup2 in it, the data disk moved
    to `/run/mend/data` (0700), and `pivot_root` into the overlay. It never formats or repairs a
    disk: ext4 replays its own journal, and a disk that cannot be mounted stops the boot.
-3. **Serves** on vsock port 1024, taking connections from CID 2 alone: a process in the machine,
+3. **Network.** When the host gives one (`guestproto.Net`), `eth0` gets its address and a default
+   route through the host end, `/etc/resolv.conf` names the host end, and IPv6 is off. The
+   workspace CA is added once to each roots bundle the image has (Debian's, RHEL's, Alpine's),
+   kept as `/etc/mend/ca.pem` and in `/usr/local/share/ca-certificates` (so a rebuild of the
+   roots keeps it), and every process gets `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
+   `REQUESTS_CA_BUNDLE` and `PIP_CERT` unless it sets them (also in `/etc/profile.d`). The image's
+   own roots stay. The guest never gets the CA's key or a secret. A network that cannot be
+   brought up stops the boot. The guest sets no proxy variable: every connection goes to the
+   workspace's proxy because the host's rules send it there.
+4. **Serves** on vsock port 1024, taking connections from CID 2 alone: a process in the machine,
    root included, is refused whatever address it uses. The power button (`KEY_POWER` on any
    `/dev/input/event*`) stops it as SIGTERM does, with the host's grace. `lo` is up.
-4. **Stops** every process left (TERM, then KILL), syncs the data disk, remounts `/` and the data
+5. **Stops** every process left (TERM, then KILL), syncs the data disk, remounts `/` and the data
    disk read-only, reports `Down { synced, read_only }` on the boot channel and the console, and
    powers off.
 
@@ -76,6 +85,7 @@ the vsock address is written out there.
 | `src/journal.blood` | The journal index and what a reader gets next. Pure. |
 | `src/journal_tests.blood` | Its tests and the `verify` model of readers that disconnect anywhere. |
 | `src/users.blood` | `/etc/passwd` and `/etc/group` lookup. Pure. |
+| `src/net.blood` | The network of a guest in a microVM, and the trust of the workspace CA. |
 | `src/sys.c`, `src/sys.blood` | The Linux calls: fork and exec, PTYs, signals, epoll, sockets. |
 | `src/client.blood`, `src/selftest.blood` | A blocking client and the end-to-end check. |
 | `check-containers.sh` | The static build's selftest in Alpine and Debian, as a child and as PID 1. |

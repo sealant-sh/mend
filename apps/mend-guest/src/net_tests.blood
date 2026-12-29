@@ -1,0 +1,30 @@
+namespace guest
+
+priv const CA: str = "-----BEGIN CERTIFICATE-----\nMIIBworkspace\n-----END CERTIFICATE-----\n"
+
+test "an address is written as struct in_addr holds it" {
+    assert ip_be("10.200.0.2") == 10 | (200 << 8) | (2 << 24)
+    assert ip_be("255.255.255.252") == 0xfcffffff
+}
+
+test "the CA is added to the image's roots once, and they stay as they were" {
+    let roots = "-----BEGIN CERTIFICATE-----\nROOT\n-----END CERTIFICATE-----"
+    let w = trust_writes(CA, [Write { path: "/etc/ssl/certs/ca-certificates.crt", text: roots.clone() }])
+    assert w.len() == 3
+    assert w[2].path == "/etc/ssl/certs/ca-certificates.crt"
+    assert w[2].text == "$roots\n$CA"
+    // A second boot finds it there and adds nothing to the bundle.
+    let again = trust_writes(CA, [Write { path: "/etc/ssl/certs/ca-certificates.crt", text: w[2].text.clone() }])
+    assert again.len() == 2
+}
+
+test "an image with no roots gets a bundle that holds the CA" {
+    let w = trust_writes(CA, [])
+    assert w.len() == 3 && w[2].path == BUNDLES[0] && w[2].text == CA
+}
+
+test "a variable the process sets is kept, and the defaults fill in the rest" {
+    let env = with_defaults(["PATH=/bin", "SSL_CERT_FILE=/mine"], trust_env("/b").view_of())
+    assert env.contains("SSL_CERT_FILE=/mine") && !env.contains("SSL_CERT_FILE=/b")
+    assert env.contains("NODE_EXTRA_CA_CERTS=/etc/mend/ca.pem") && env.contains("REQUESTS_CA_BUNDLE=/b")
+}

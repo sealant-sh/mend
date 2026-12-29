@@ -9,6 +9,8 @@ Package {
         Dep { name: "guesthost", caps: [] }
         Dep { name: "wire", caps: [] }
         Dep { name: "linux", caps: [], allow_ffi: true }
+        Dep { name: "runnerproto", caps: [] }
+        Dep { name: "egress.node", caps: [.Fs, .Process, .Clock], allow_ffi: true }
     ]
     test_caps: [.Env, .Stdio, .Random, .Tty, .Scheduler, .Net]
 }

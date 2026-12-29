@@ -11,6 +11,10 @@ pub struct ConfigDoc {
     pub transparent_tcp: str = ""
     /// The workspace's resolver, UDP and TCP on the same address.
     pub dns: str = ""
+    /// A Unix socket that hands over listeners made in the workspace's own network namespace,
+    /// by descriptor: DNS over UDP and TCP, and the transparent HTTP, HTTPS and TCP listeners.
+    /// Their connections were redirected there by the kernel, which keeps where each was going.
+    pub listeners_from: str = ""
     /// The resolver the proxy itself asks, `address:port`.
     pub upstream_dns: str
     /// A PEM bundle of the roots upstream certificates must chain to. Never the workspace CA.

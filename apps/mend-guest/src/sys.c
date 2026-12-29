@@ -664,6 +664,73 @@ int32_t mg_loopback_up(void) {
     return e;
 }
 
+#include <arpa/inet.h>
+#include <net/route.h>
+#include <netinet/in.h>
+
+static int if_addr(int s, const char *name, unsigned long req, uint32_t addr_be) {
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof ifr);
+    strncpy(ifr.ifr_name, name, IFNAMSIZ - 1);
+    struct sockaddr_in *sin = (struct sockaddr_in *)&ifr.ifr_addr;
+    sin->sin_family = AF_INET;
+    sin->sin_addr.s_addr = addr_be;
+    return ioctl(s, req, &ifr) < 0 ? neg() : 0;
+}
+
+// Brings up the interface `name` with `addr`/`prefix` and `mtu`, and a default route through
+// `gateway`. Addresses are in network order. A route that is there already is not an error.
+int32_t mg_net_up(const uint8_t *name_b, size_t name_n, uint32_t addr, uint32_t prefix, uint32_t gateway, uint32_t mtu) {
+    const char *name = cstr(name_b, name_n);
+    if (name == NULL || prefix > 32) return -EINVAL;
+    int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return neg();
+    uint32_t mask = prefix == 0 ? 0 : htonl(~((1U << (32 - prefix)) - 1));
+    if (prefix == 32) mask = 0xffffffffU;
+    int e = if_addr(s, name, SIOCSIFADDR, addr);
+    if (e == 0) e = if_addr(s, name, SIOCSIFNETMASK, mask);
+    struct ifreq ifr;
+    if (e == 0) {
+        memset(&ifr, 0, sizeof ifr);
+        strncpy(ifr.ifr_name, name, IFNAMSIZ - 1);
+        ifr.ifr_mtu = (int)mtu;
+        if (ioctl(s, SIOCSIFMTU, &ifr) < 0) e = neg();
+    }
+    if (e == 0) {
+        memset(&ifr, 0, sizeof ifr);
+        strncpy(ifr.ifr_name, name, IFNAMSIZ - 1);
+        if (ioctl(s, SIOCGIFFLAGS, &ifr) < 0) e = neg();
+        ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
+        if (e == 0 && ioctl(s, SIOCSIFFLAGS, &ifr) < 0) e = neg();
+    }
+    if (e == 0) {
+        struct rtentry rt;
+        memset(&rt, 0, sizeof rt);
+        struct sockaddr_in *dst = (struct sockaddr_in *)&rt.rt_dst;
+        struct sockaddr_in *gw = (struct sockaddr_in *)&rt.rt_gateway;
+        struct sockaddr_in *mk = (struct sockaddr_in *)&rt.rt_genmask;
+        dst->sin_family = gw->sin_family = mk->sin_family = AF_INET;
+        gw->sin_addr.s_addr = gateway;
+        rt.rt_flags = RTF_UP | RTF_GATEWAY;
+        rt.rt_dev = (char *)name;
+        if (ioctl(s, SIOCADDRT, &rt) < 0 && errno != EEXIST) e = neg();
+    }
+    close(s);
+    return e;
+}
+
+// Writes `text` to an existing file such as one under /proc/sys.
+int32_t mg_write_existing(const uint8_t *path, size_t len, const uint8_t *text, size_t text_n) {
+    const char *p = cstr(path, len);
+    if (p == NULL) return -EINVAL;
+    int fd = open(p, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return neg();
+    ssize_t r = write(fd, text, text_n);
+    int e = r == (ssize_t)text_n ? 0 : (r < 0 ? neg() : -EIO);
+    close(fd);
+    return e;
+}
+
 // sync(), then syncfs of the filesystem holding `path`. Returns 0 only when that syncfs did.
 int32_t mg_sync_fs(const uint8_t *path, size_t len) {
     const char *p = cstr(path, len);

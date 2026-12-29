@@ -20,6 +20,44 @@ priv fn number_var(name: str, fallback: u64, max: u64) -> u64 needs { std.sys.En
     v
 }
 
+/// A program beside this one, unless `var` names another.
+priv fn beside(var: str, name: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Broke } {
+    let set = std.sys.Env.var(var) ?? ""
+    let p = if !set.is_empty() { set } else { std.path.join(std.path.parent(std.sys.Process.self_path() ?? "") ?? ".", name) }
+    std.sys.Fs.resolve(p) catch { _ => fail broke("no $name at $p: build it beside mend-node, or set $var") }
+}
+
+/// The resolver this machine uses, as `address:port`: the first nameserver of
+/// /etc/resolv.conf.
+pub fn first_nameserver(text: str) -> Option<str> {
+    for line in text.lines() {
+        let w = line.trim().split(" ")
+        if w.len() >= 2 && w[0] == "nameserver" {
+            let a = w[w.len() - 1].trim()
+            if a.contains(":") { return .Some("[$a]:53") }
+            return .Some("$a:53")
+        }
+    }
+    .None
+}
+
+priv fn list_var(name: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for x in (std.sys.Env.var(name) ?? "").split(",") {
+        let t = x.trim()
+        if !t.is_empty() { out.push(t) }
+    }
+    out
+}
+
+/// `/dev/kvm`'s group, kept by a node that runs as root; -1 otherwise.
+priv fn kvm_gid(kvm: str) -> i64 needs { linux.Sys } {
+    if (std.os.current_euid() ?? 1) != 0 { return -1 }
+    let g = linux.Sys.file_gid(linux.cpath(kvm).view_of())
+    // Root's own group is not a jail's: such a /dev/kvm keeps no group.
+    if g <= 0 { -1 } else { g }
+}
+
 /// Where the workspaces' sockets go: beside the rest of the node's VM state when that path is
 /// short enough for a socket, else in `$XDG_RUNTIME_DIR`, under a name of this state's own.
 pub fn socket_root(vm_root: str, runtime_dir: str) -> Option<str> {
@@ -41,7 +79,7 @@ pub fn socket_root(vm_root: str, runtime_dir: str) -> Option<str> {
 /// | `MEND_NODE_CLOUD_HYPERVISOR` | `cloud-hypervisor` on `PATH` |
 /// | `MEND_NODE_MKE2FS` | `mke2fs` (e2fsprogs 1.47.1 or newer) |
 /// | `MEND_NODE_VM_MEMORY_MIB`, `MEND_NODE_VM_CPUS`, `MEND_NODE_VM_DISK_GIB` | 2048, 2, 20 |
-pub fn vm_config(root: str, node: str, guest: str) -> (vmm.ch.Config, runtime.vm.Config) needs { std.sys.Env, std.sys.Fs } fails { Broke } {
+pub fn vm_config(root: str, node: str, guest: str) -> (vmm.ch.Config, runtime.vm.Config) needs { std.sys.Env, std.sys.Fs, std.sys.Process, linux.Sys } fails { Broke } {
     let vm_root = std.path.join(root, "vm")
     let kernel = std.sys.Env.var("MEND_NODE_KERNEL") ?? ""
     let ch = std.sys.Env.var("MEND_NODE_CLOUD_HYPERVISOR") ?? ""
@@ -67,6 +105,32 @@ pub fn vm_config(root: str, node: str, guest: str) -> (vmm.ch.Config, runtime.vm
         cpus: number_var("MEND_NODE_VM_CPUS", 2, 254)?.to_u32()
         disk_gib: number_var("MEND_NODE_VM_DISK_GIB", 20, 65_536)?
         kvm: std.sys.Env.var("MEND_NODE_TEST_KVM") ?? "/dev/kvm"
+        runner: beside("MEND_NODE_RUNNER", "mend-runner")?
+        egress: egress.node.Config {
+            program: beside("MEND_NODE_EGRESS", "mend-egress")?
+            upstream_dns: match std.sys.Env.var("MEND_NODE_EGRESS_DNS") {
+                .Some(d) if !d.is_empty() => d,
+                _ => first_nameserver(std.sys.Fs.read_text("/etc/resolv.conf") ?? "") ?? fail broke("no nameserver in /etc/resolv.conf: set MEND_NODE_EGRESS_DNS to address:port"),
+            }
+            roots: match std.sys.Env.var("MEND_NODE_EGRESS_ROOTS") { .Some(r) if !r.is_empty() => r, _ => "/etc/ssl/certs/ca-certificates.crt" }
+            host_addresses: list_var("MEND_NODE_HOST_ADDRESSES")
+            open_for_tests: list_var("MEND_NODE_TEST_EGRESS_OPEN")
+        }
+        no_ufo: (std.sys.Env.var("MEND_NODE_VM_NO_UFO") ?? "") == "1"
     }
-    (vmm.ch.Config { program }, cfg)
+    let nft_set = std.sys.Env.var("MEND_NODE_NFT") ?? ""
+    let nft = if !nft_set.is_empty() {
+        if !(std.sys.Fs.exists(nft_set) ?? false) { fail broke("MEND_NODE_NFT names $nft_set, which is not there") }
+        std.sys.Fs.resolve(nft_set) catch { _ => fail broke("MEND_NODE_NFT names $nft_set, which is not there") }
+    } else {
+        on_path("nft") ?? fail broke("no nft on PATH: install nftables, or set MEND_NODE_NFT to it. A microVM's network is shut by its rules, so it does not start without them")
+    }
+    let ch_cfg = vmm.ch.Config {
+        program
+        runner: cfg.runner.clone()
+        nft
+        kvm_gid: kvm_gid(cfg.kvm)
+        plant: (std.sys.Env.var("MEND_NODE_TEST_PLANT_JAIL") ?? "") == "1"
+    }
+    (ch_cfg, cfg)
 }

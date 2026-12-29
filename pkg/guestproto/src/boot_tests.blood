@@ -34,3 +34,20 @@ test "every cut and every flipped byte of a boot is refused or read whole" {
         short_ok && flip_ok
     }
 }
+
+test "the network a guest is given comes back as it went, and one it cannot use is refused" {
+    let ca = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+    let n = Net { address: "10.200.0.2", prefix: 30, gateway: "10.200.0.1", dns: "10.200.0.1", mtu: 1500, ca }
+    let b = Boot { hostname: "ws-1", clock_ns: 1, stop_grace_ms: 2, net: n }
+    assert decode_boot(encode_boot(b).view_of())? == b
+    for bad in [
+        Net { address: "10.200.0.2", prefix: 30, gateway: "", dns: "10.200.0.1" },
+        Net { address: "10.200.0.256", prefix: 30, gateway: "10.200.0.1", dns: "10.200.0.1" },
+        Net { address: "10.200.0.2", prefix: 31, gateway: "10.200.0.1", dns: "10.200.0.1" },
+        Net { address: "10.200.0.2", prefix: 30, gateway: "10.200.0.1", dns: "10.200.0.1", ca: "-----BEGIN CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----" },
+        Net { address: "", dns: "10.200.0.1" },
+    ] {
+        let x = Boot { hostname: "ws-1", clock_ns: 1, stop_grace_ms: 2, net: bad.clone() }
+        assert (try decode_boot(encode_boot(x).view_of())).is_err()
+    }
+}

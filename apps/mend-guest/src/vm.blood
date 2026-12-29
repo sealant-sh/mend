@@ -293,6 +293,17 @@ pub fn vm(opts: Options) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio } {
     let l = Sys.loopback_up()
     if l < 0 { log("cannot bring up lo: ${errno_text(l)}") }
     let o = opts
+    if !boot.net.address.is_empty() {
+        match bring_up(boot.net) {
+            .Ok(env) => o.extra_env = env,
+            .Err(why) => {
+                log("cannot boot: $why")
+                report(mut fd, .Failed { why: why.clone() })
+                return power_off()
+            },
+        }
+        log("eth0 is ${boot.net.address}/${boot.net.prefix} through ${boot.net.gateway}")
+    }
     o.stop_grace_ms = std.num.max(boot.stop_grace_ms.to_u64(), 100)
     report(mut fd, .Up)
     let code = serve_vsock(guestproto.CONTROL_PORT, VM_STATE, o, open_inputs())

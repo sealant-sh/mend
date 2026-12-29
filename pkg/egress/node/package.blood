@@ -1,0 +1,10 @@
+Package {
+    name: "egress.node"
+    version: "0.1.0"
+    caps: [.Fs, .Process, .Clock]
+    deps: [
+        Dep { name: "egress", caps: [] }
+        Dep { name: "linux", caps: [], allow_ffi: true }
+    ]
+    test_caps: [.Env, .Stdio, .Random, .Net]
+}

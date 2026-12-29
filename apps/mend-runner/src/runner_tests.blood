@@ -1,0 +1,182 @@
+namespace runner
+
+// mend-runner on its own, with a shell in place of the monitor: what it refuses, and the window
+// between a monitor's start and its record. They run the built runner in $MEND_RUNNER_TEST_BIN
+// with `nft` ($MEND_NODE_NFT, or on PATH) and need user namespaces; they are tagged `vm`, so CI's
+// microVM job runs them, and are reported as skipped without them.
+
+priv const SKIP: str = "needs MEND_RUNNER_TEST_BIN, nft and unprivileged user namespaces"
+
+priv fn sh(script: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", script.clone()]
+    c.timeout_ns = 120_000_000_000
+    std.sys.Process.run_status(c)?
+}
+
+priv fn tools() -> Option<(str, str)> needs { std.sys.Env, std.sys.Process } {
+    let bin = std.sys.Env.var("MEND_RUNNER_TEST_BIN") ?? ""
+    if bin.is_empty() { return .None }
+    let set = std.sys.Env.var("MEND_NODE_NFT") ?? ""
+    let nft = if !set.is_empty() { set } else {
+        let found = try sh("command -v nft")
+        match found { .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) => o.stdout.trim(), _ => return .None }
+    }
+    .Some((bin, nft))
+}
+
+priv fn plan_in(dir: str, nft: str, argv: Vec<str>) -> runnerproto.Plan {
+    runnerproto.Plan {
+        argv: argv.clone(), env: ["PATH=/usr/bin:/bin:/run/current-system/sw/bin"], console: "$dir/console", exit_file: "$dir/exit",
+        handle_file: "$dir/monitor.json", control: "$dir/r", lock: "$dir/runner.lock", nft: nft.clone(),
+        mac: runnerproto.mac_for("t"),
+    }
+}
+
+priv fn keep_plan(bin: str, dir: str, p: runnerproto.Plan) -> std.sys.Output needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$dir/plan.json", std.json.encode(p))?
+    let c = std.sys.command(bin)
+    c.args = ["keep", "--plan", "$dir/plan.json"]
+    c.timeout_ns = 120_000_000_000
+    std.sys.Process.run_status(c)?
+}
+
+/// The processes whose command line holds `marker`, but for this search itself.
+priv fn running(marker: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    sh("pgrep -af -- '$marker' | grep -v pgrep || true")?.stdout.trim()
+}
+
+priv fn shell() -> str needs { std.sys.Process } fails { std.sys.IoError } { sh("readlink -f /bin/sh")?.stdout.trim() }
+
+@tag("vm")
+@timeout(ms: 120_000)
+test "the runner reads the monitor's status back and refuses one whose bounding set is left" {
+    provide { std.sys.Host, linux.Sys } {
+        let .Some((bin, nft)) = tools() else {
+            std.test.skip(SKIP)
+            return
+        }
+        let d = std.r#test.TempDir.with_prefix("mend-runner")?
+        defer std.r#test.TempDir.close(move d)?
+        let marker = "planted-${std.sys.Process.pid()}"
+        let p = plan_in(d.path(), nft, [shell()?, "-c", "sleep 30; :", marker.clone()])
+        p.plant = true
+        let out = keep_plan(bin, d.path(), p)?
+        let said = std.sys.Fs.read_text("${d.path()}/exit") ?? ""
+        let left = running(marker)?
+        assert out.status == (std.sys.Exit.Code { code: 1 })
+        assert said.starts_with("refused the monitor's jail does not hold") && said.contains("CapBnd")
+        assert left.is_empty()
+        // The same plan, not planted, holds.
+        let q = plan_in(d.path(), nft, [shell()?, "-c", "grep -E '^(Cap|NoNewPrivs)' /proc/self/status; ls /proc/self/fd"])
+        let ran = keep_plan(bin, d.path(), q)?
+        let console = std.sys.Fs.read_text("${d.path()}/console") ?? ""
+        assert ran.status == (std.sys.Exit.Code { code: 0 })
+        for line in ["CapInh:\t0000000000000000", "CapPrm:\t0000000000000000", "CapEff:\t0000000000000000", "CapBnd:\t0000000000000000", "CapAmb:\t0000000000000000", "NoNewPrivs:\t1"] { assert console.contains(line) }
+        // Its descriptors: the three streams, the TAP at 3, and the one `ls` reads its directory with.
+        let fds: Vec<str> = []
+        for l in console.lines() { if l.len() > 0 && l.byte(0) >= '0' && l.byte(0) <= '9' { fds.push(l.trim()) } }
+        assert std.text.join(fds, " ") == "0 1 2 3 4"
+    }
+}
+
+@tag("vm")
+@timeout(ms: 120_000)
+test "an nft that refuses the rules keeps the monitor from starting, with nft's own words" {
+    provide { std.sys.Host, linux.Sys } {
+        let .Some((bin, _)) = tools() else {
+            std.test.skip(SKIP)
+            return
+        }
+        let d = std.r#test.TempDir.with_prefix("mend-runner")?
+        defer std.r#test.TempDir.close(move d)?
+        let fake = "${d.path()}/nft"
+        std.sys.write_text(fake, "#!/bin/sh\necho 'Error: Operation not permitted' >&2\nexit 1\n")?
+        let _ = sh("chmod 755 '$fake'")?
+        let marker = "nonft-${std.sys.Process.pid()}"
+        let out = keep_plan(bin, d.path(), plan_in(d.path(), fake, [shell()?, "-c", "sleep 30; :", marker.clone()]))?
+        let said = std.sys.Fs.read_text("${d.path()}/exit") ?? ""
+        assert out.status == (std.sys.Exit.Code { code: 1 })
+        assert said.contains("nft refused the rules") && said.contains("Operation not permitted")
+        assert !(std.sys.Fs.exists("${d.path()}/monitor.json") ?? true)
+        assert running(marker)?.is_empty()
+    }
+}
+
+@tag("vm")
+@timeout(ms: 120_000)
+test "a runner killed after the monitor's starter is ready and before its record leaves no monitor" {
+    provide { std.sys.Host, linux.Sys } {
+        let .Some((bin, nft)) = tools() else {
+            std.test.skip(SKIP)
+            return
+        }
+        let d = std.r#test.TempDir.with_prefix("mend-runner")?
+        defer std.r#test.TempDir.close(move d)?
+        let marker = "unrecorded-${std.sys.Process.pid()}"
+        let p = plan_in(d.path(), nft, [shell()?, "-c", "sleep 30; :", marker.clone()])
+        p.test_hold_ms = 3_000
+        std.sys.write_text("${d.path()}/plan.json", std.json.encode(p))?
+        let c = std.sys.command(bin)
+        c.args = ["keep", "--plan", "${d.path()}/plan.json"]
+        let child = std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?
+        // The starter is ready once its last listener, 10.200.0.1:15444, is in its namespace's
+        // table; the runner then holds off its record for 3 s. Waited for, within 30 s.
+        let ready = try sh("for i in $$(seq 1 600); do for c in $$(pgrep -P ${child.pid()}); do grep -q ':3C54 00000000:0000 0A' /proc/$$c/net/tcp 2>/dev/null && exit 0; done; sleep 0.05; done; exit 1")
+        let unrecorded = !(std.sys.Fs.exists("${d.path()}/monitor.json") ?? true)
+        let _ = try std.sys.Process.kill(child.pid().to_u64(), 9)
+        let _ = try child.close()
+        // Whatever the runner started ends within 10 s, or is left.
+        let _ = try sh("for i in $$(seq 1 200); do pgrep -f -- '$marker' | grep -qvx $$$$ || exit 0; sleep 0.05; done; exit 1")
+        let left = running(marker)?
+        assert ready is .Ok(o) && o.status == (std.sys.Exit.Code { code: 0 })
+        assert unrecorded
+        assert !(std.sys.Fs.exists("${d.path()}/monitor.json") ?? true)
+        assert left.is_empty()
+    }
+}
+
+/// What the runner's control socket says to `what`, or "" when nothing comes within 5 s.
+priv fn ask(control: str, what: str) -> str needs { linux.Sys } {
+    let fd = linux.Sys.unix_connect(linux.cpath(control).view_of())
+    if fd < 0 { return "" }
+    let _ = linux.Sys.send_all(fd, std.bytes.of_str(what).view_of(), 2_000)
+    let got = std.bytes.Bytes.new()
+    let _ = linux.recv_some(fd, mut got, 4_096, 5_000)
+    let _ = linux.Sys.close(fd)
+    got.to_str() ?? ""
+}
+
+@tag("vm")
+@timeout(ms: 300_000)
+test "a monitor that floods its console keeps neither the control socket from answering nor the console from its bound" {
+    provide { std.sys.Host, linux.Sys } {
+        let .Some((bin, nft)) = tools() else {
+            std.test.skip(SKIP)
+            return
+        }
+        let d = std.r#test.TempDir.with_prefix("mend-runner")?
+        defer std.r#test.TempDir.close(move d)?
+        // Four writers keep the pipe full, as a guest that floods its serial console does.
+        let p = plan_in(d.path(), nft, [shell()?, "-c", "for i in 1 2 3 4; do yes 'the guest writes without end' & done; wait"])
+        std.sys.write_text("${d.path()}/plan.json", std.json.encode(p))?
+        let c = std.sys.command(bin)
+        c.args = ["keep", "--plan", "${d.path()}/plan.json"]
+        let child = std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?
+        // Running and jailed, then flooding until the console has turned over.
+        let up = try sh("for i in $$(seq 1 600); do grep -q '\"jailed\":true' '${d.path()}/monitor.json' 2>/dev/null && exit 0; sleep 0.05; done; exit 1")
+        let _ = try sh("for i in $$(seq 1 600); do [ -s '${d.path()}/console.1' ] && exit 0; sleep 0.05; done; exit 1")
+        let answers: u64 = 0
+        for _ in 0..5 {
+            if ask("${d.path()}/r", "status\n").contains("\"pid\":") { answers += 1 }
+        }
+        let sizes = try sh("stat -c %s '${d.path()}/console' '${d.path()}/console.1'")
+        let mon = try sh("python3 -c \"import json;print(json.load(open('${d.path()}/monitor.json'))['pid'])\"")
+        if mon is .Ok(m) { let _ = try sh("kill -9 ${m.stdout.trim()}") }
+        let _ = try child.close()
+        assert up is .Ok(u) && u.status == (std.sys.Exit.Code { code: 0 })
+        assert answers == 5
+        let .Ok(s) = sizes else { fail std.Malformed { at: 0 } }
+        for line in s.stdout.lines() { assert (std.num.parse_u64(line.trim()) ?? 0) <= 1_048_576 }
+    }
+}

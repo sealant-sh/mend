@@ -41,6 +41,8 @@ pub extern service Sys {
     fn hostname(name: [u8]) -> i32 = "mg_hostname"
     fn set_clock(ns: i64) -> i32 = "mg_set_clock"
     fn loopback_up() -> i32 = "mg_loopback_up"
+    fn net_up(name: [u8], addr: u32, prefix: u32, gateway: u32, mtu: u32) -> i32 = "mg_net_up"
+    fn write_existing(path: [u8], text: [u8]) -> i32 = "mg_write_existing"
     fn sync_fs(path: [u8]) -> i32 = "mg_sync_fs"
     fn kill_all(sig: i32) -> i32 = "mg_kill_all"
     fn power_off() -> i32 = "mg_power_off"

@@ -1,8 +1,9 @@
 namespace linux
 
-/// The Linux calls the host side of a microVM makes, in `linux.c`: starting a monitor that
-/// outlives its starter, and Unix sockets with deadlines, which `std.sys.Unix` has but cannot
-/// share with parallel workers. Each returns a value or a negative errno.
+/// The Linux calls the host side of a workspace makes, in `linux.c` and `netns.c`: starting a
+/// process that outlives its starter, Unix sockets with deadlines (which `std.sys.Unix` has but
+/// cannot share with parallel workers), descriptors passed between processes, and a microVM's
+/// own network namespace and jail. Each returns a value or a negative errno.
 pub shareable extern service Sys {
     fn spawn_monitor(argv: [u8], env: [u8], console: [u8], exit_file: [u8]) -> i64 = "lx_spawn_monitor"
     fn unix_listen(path: [u8], mode: u32) -> i32 = "lx_unix_listen"
@@ -12,7 +13,56 @@ pub shareable extern service Sys {
     fn send_all(fd: i32, buf: [u8], ms: i32) -> i32 = "lx_send_all"
     fn close(fd: i32) -> i32 = "lx_close"
     fn disk_locked(path: [u8]) -> i32 = "lx_disk_locked"
+    fn start_jailed(argv: [u8], env: [u8], nft: [u8], rules: [u8], ports: [u16], ids: [i32], mut out: [i32]) -> i32 = "lx_start_jailed"
+    fn listen_in(pidfd: i32, ports: [u16], mut out: [i32]) -> i32 = "lx_listen_in"
+    fn send_fds(sock: i32, fds: [i32], text: [u8]) -> i32 = "lx_send_fds"
+    fn recv_fds(sock: i32, mut buf: [u8], mut fds: [i32], mut got: [i32], ms: i32) -> i32 = "lx_recv_fds"
+    fn original_dst(fd: i32, mut out: [u8]) -> i32 = "lx_original_dst"
+    fn peer_uid(fd: i32) -> i64 = "lx_peer_uid"
+    fn peer_same_userns(fd: i32) -> i32 = "lx_peer_same_userns"
+    fn file_gid(path: [u8]) -> i64 = "lx_file_gid"
+    fn private_dir(path: [u8]) -> i32 = "lx_private_dir"
+    fn want_marks(fd: i32) -> i32 = "lx_want_marks"
+    fn recv_marked(fd: i32, mut buf: [u8], mut meta: [i64]) -> i64 = "lx_recv_marked"
+    fn pidfd_open(pid: i64) -> i32 = "lx_pidfd_open"
+    fn pidfd_kill(pidfd: i32, sig: i32) -> i32 = "lx_pidfd_kill"
+    fn poll(fds: [i32], mut ready: [i32], ms: i32) -> i32 = "lx_poll"
+    fn reap(pid: i64, mut out: [i32]) -> i32 = "lx_reap"
+    fn console_copy(fd: i32, path: [u8]) -> i64 = "lx_console_copy"
+    fn set_nonblocking(fd: i32) -> i32 = "lx_set_nonblocking"
+    fn kill(pid: i64, sig: i32) -> i32 = "lx_kill"
+    fn spawn_detached(argv: [u8], env: [u8], log: [u8]) -> i64 = "lx_spawn_detached"
 }
+
+/// One message and the descriptors that came with it.
+pub struct Message {
+    pub text: str
+    pub fds: Vec<i32>
+}
+
+/// The next message on `sock` within `ms`: `None` when none came. Its descriptors are the
+/// caller's to close. Text that is not UTF-8 is refused, and its descriptors closed.
+pub fn recv_message(sock: i32, ms: u64) -> Option<Message> needs { Sys } fails { Errno } {
+    let buf = std.bytes.Bytes.zeroed(4_096)
+    let fds: Vec<i32> = Vec.filled(16, -1)
+    let got: Vec<i32> = [0, 0]
+    let r = Sys.recv_fds(sock, mut buf.slice_mut(0, 4_096), mut fds.items.slice_mut(0, 16), mut got.items.slice_mut(0, 2), std.num.min(ms, 2_000_000_000).to_i32())
+    if r == -EAGAIN.to_i32() { return .None }
+    if r < 0 { fail Errno { code: -r } }
+    let kept: Vec<i32> = []
+    for i in 0..got[1].to_u64() { kept.push(fds[i]) }
+    let text = std.text.from_utf8_slice(buf.view_range(0, got[0].to_u64())) catch {
+        _ => {
+            for fd in kept { let _ = Sys.close(fd) }
+            fail Errno { code: 84 }
+        }
+    }
+    .Some(Message { text, fds: kept })
+}
+
+/// A call that failed, with its errno.
+@derive(Copy, Eq, Show)
+pub struct Errno { pub code: i32 }
 
 pub const EAGAIN: i64 = 11
 

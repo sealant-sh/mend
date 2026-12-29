@@ -26,6 +26,16 @@ pub struct Spec {
     /// 0 for no limit.
     pub memory_mib: u64 = 0
     pub cpus: u32 = 0
+    /// What the workspace may reach. A workspace keeps what it was launched with.
+    pub access: Access = Access {}
+}
+
+/// What a workspace may reach through its proxy. Standard lets any public destination through;
+/// Restricted only `hosts`. A runtime without a proxy yet (Docker) keeps its own network.
+@derive(std.Json, Eq, Show)
+pub struct Access {
+    pub restricted: bool = false
+    pub hosts: Vec<str> = []
 }
 
 @derive(Copy, Eq, Show)
@@ -88,4 +98,7 @@ pub shareable service Runtime {
     fn remove(id: str) fails { Error }
     /// A byte stream to the workspace's guest, for `guesthost.Conn`.
     fn connect(id: str) -> Channel fails { Error }
+    /// Keeps a running workspace's network: renews its proxy's lease, and starts again a proxy
+    /// that is gone. Called every half minute or so while the node runs it.
+    fn tend(id: str) fails { Error }
 }

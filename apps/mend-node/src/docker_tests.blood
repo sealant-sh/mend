@@ -44,7 +44,7 @@ priv fn kit(runtime: str) -> Option<Kit> needs { std.sys.Env, std.sys.Process, s
     let ch = std.sys.Env.var("MEND_NODE_CLOUD_HYPERVISOR") ?? ""
     if kernel.is_empty() || ch.is_empty() || !(std.sys.Fs.exists("/dev/kvm") ?? false) { return .None }
     let env: Vec<str> = ["MEND_NODE_KERNEL=$kernel", "MEND_NODE_CLOUD_HYPERVISOR=$ch", "MEND_NODE_VM_MEMORY_MIB=1024"]
-    for name in ["MEND_NODE_MKE2FS", "XDG_RUNTIME_DIR"] {
+    for name in ["MEND_NODE_MKE2FS", "XDG_RUNTIME_DIR", "MEND_NODE_NFT", "MEND_NODE_RUNNER", "MEND_NODE_EGRESS", "MEND_NODE_EGRESS_DNS"] {
         if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
     }
     .Some(Kit { bin: k.bin, guest: k.guest, image: k.image, docker: k.docker, runtime: "vm", vm_env: env })
