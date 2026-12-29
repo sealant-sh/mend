@@ -56,7 +56,7 @@ the exit file.
 
 ## The control socket
 
-`<sockets>/<id>/r`, mode 0600. A peer must have this runner's uid and be in its user namespace:
+`<sockets>/<name>/r`, mode 0600. A peer must have this runner's uid and be in its user namespace:
 the monitor has the same uid, in a namespace of its own, and is refused.
 
 | Ask | Answer |

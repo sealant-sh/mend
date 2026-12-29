@@ -179,7 +179,7 @@ priv fn counted_drop(table: str) -> u64 {
 /// Every process of workspace `id` that is still there: its runner, its proxy, its monitor.
 /// Empty `id`: of any workspace of the rig.
 priv fn left_running(r: Net, id: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
-    let pattern = if id.is_empty() { "${r.state}/" } else { "${r.state}/vm/(workspaces|run)/$id/" }
+    let pattern = if id.is_empty() { "${r.state}/" } else { "${r.state}/vm/(workspaces/$id|run/${runtime.socket_name(id)})/" }
     sh("pgrep -af -- '$pattern' | grep -v pgrep || true")?.stdout.trim()
 }
 
@@ -200,7 +200,7 @@ priv fn removed_clean(r: Net, id: str, ns: str) needs { std.sys.Env, std.sys.Pro
     want(left_running(r, id)?.is_empty(), "nothing of $id runs after rm: ${left_running(r, id)?}")?
     want(in_namespace(ns)?.is_empty(), "no process is in $id's namespace $ns")?
     want(!(std.sys.Fs.exists("${r.state}/vm/workspaces/$id") ?? true), "no file of $id is left")?
-    want(!(std.sys.Fs.exists("${r.state}/vm/run/$id") ?? true), "no socket of $id is left")?
+    want(!(std.sys.Fs.exists("${r.state}/vm/run/${runtime.socket_name(id)}") ?? true), "no socket of $id is left")?
 }
 
 // -- What a guest reaches, and what it does not ------------------------------------------------

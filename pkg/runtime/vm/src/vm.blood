@@ -78,12 +78,13 @@ pub const CONSOLE_TAIL: u64 = 1_200
 
 pub fn workspace_dir(cfg: Config, id: str) -> str { std.path.join(std.path.join(cfg.root, "workspaces"), id) }
 
-/// The longest `Config.sockets`: `/<id>/v` must still fit `vmm.MAX_VSOCK_PATH`.
-pub const MAX_SOCKETS_PATH: u64 = 96 - 3 - 40
+/// The longest `Config.sockets`: `/<socket name>/v` must still fit `vmm.MAX_VSOCK_PATH`.
+/// The proxy's admin socket is made in `/<socket name>`, which asks for one byte more than that.
+pub const MAX_SOCKETS_PATH: u64 = runtime.SOCKET_PATH - 1 - runtime.SOCKET_NAME - runtime.SOCKET_MAKING
 
 /// The directory of the workspace's sockets: Cloud Hypervisor's API and vsock socket, and the
 /// boot channel beside the latter.
-pub fn socket_dir(cfg: Config, id: str) -> str { std.path.join(cfg.sockets, id) }
+pub fn socket_dir(cfg: Config, id: str) -> str { std.path.join(cfg.sockets, runtime.socket_name(id)) }
 
 pub fn vsock_path(cfg: Config, id: str) -> str { std.path.join(socket_dir(cfg, id), "v") }
 

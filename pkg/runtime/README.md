@@ -43,7 +43,7 @@ container:
 
 - **None of its own.** `--network none`: the container has `lo` and nothing else, so no rule
   can be missing in the open direction, and the node needs no root and no firewall.
-- **One way out.** `<sockets>/<id>/out` is mounted read-only at `/run/mend/net`. It holds one
+- **One way out.** `<sockets>/<name>/out` is mounted read-only at `/run/mend/net`. It holds one
   thing, `proxy.sock`, mode 0666: the explicit proxy of the workspace's own `mend-egress`, run
   through `egress.node` as for a microVM, outside the container. The admin socket is beside the
   mounted directory, and the proxy's config, CA key and log are under `<root>/<id>`, all in
@@ -119,12 +119,12 @@ microVM, through any `vmm.Vmm` (`vmm.ch`'s Cloud Hypervisor today). Three disks,
   reason, unchanged; nothing on this machine parses or repairs it. A disk a killed monitor still
   holds (its io_uring lets go a moment later) is waited for, never shared.
 - **The boot channel.** The guest asks for its settings on vsock port 1026, which Cloud
-  Hypervisor joins to the Unix socket `<sockets>/<id>/v_1026`, and answers `Up` or why it cannot
+  Hypervisor joins to the Unix socket `<sockets>/<name>/v_1026`, and answers `Up` or why it cannot
   boot. At `stop`, after the power button, it says whether its disks were synced and remounted
   read-only; that goes in `last-stop.json`. Nothing the guest says names a path or a process
   here: its words only go into errors, cut short and printable.
 - **`connect`** runs the static guest on this machine as a relay: `mend-guest connect --vsock
-  <sockets>/<id>/v --port 1024` writes `CONNECT 1024`, reads Cloud Hypervisor's `OK <port>` a byte
+  <sockets>/<name>/v --port 1024` writes `CONNECT 1024`, reads Cloud Hypervisor's `OK <port>` a byte
   at a time, then joins its pipes to the guest. The guest takes connections from CID 2 only.
 - **Preflight.** No `/dev/kvm`, a `/dev/kvm` this user cannot open, too little memory available,
   no kernel, an `mke2fs` without tar support, another Cloud Hypervisor than v54, no
@@ -132,7 +132,10 @@ microVM, through any `vmm.Vmm` (`vmm.ch`'s Cloud Hypervisor today). Three disks,
   24.04's `kernel.apparmor_restrict_unprivileged_userns=1`) each fail the launch with what to do.
 - **Socket paths.** A vsock socket path is at most 96 bytes (`vmm.MAX_VSOCK_PATH`), so the guest's
   `_<port>` still fits sun_path. `sockets` is at most `MAX_SOCKETS_PATH` bytes; the node puts it in
-  `$XDG_RUNTIME_DIR` when its state is too deep.
+  `$XDG_RUNTIME_DIR` when its state is too deep. `<name>` is `runtime.socket_name(id)`, 12
+  digits, so that an install in its usual place never needs that: `$XDG_RUNTIME_DIR` is removed
+  when its user logs out of a machine without lingering, and running workspaces would lose their
+  sockets, and so their network, with it. A node with a deeper `MEND_NODE_STATE` still would.
 
 Making the image of `mend-base` (780 MB, 539 MB on disk) takes about 1.4 s here; a stopped
 workspace boots to its guest answering in about 80 ms; an idle 2 GiB workspace's monitor holds

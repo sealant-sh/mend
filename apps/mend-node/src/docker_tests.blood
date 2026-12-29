@@ -91,7 +91,7 @@ priv fn instances(k: Kit, state: str, owner: str, id: str) -> Vec<str> needs { s
         "'${k.docker}' ps --all --quiet --no-trunc --filter label=sh.mend.owner=$owner --filter label=sh.mend.workspace=$id"
     } else {
         // Only processes whose program is cloud-hypervisor, so this shell's own is not one.
-        "for p in $$(pgrep -f '^[^ ]*cloud-hypervisor '); do grep -qaF 'path=$sockets/$id/api' /proc/$$p/cmdline 2>/dev/null && echo $$p; done; true"
+        "for p in $$(pgrep -f '^[^ ]*cloud-hypervisor '); do grep -qaF 'path=$sockets/${runtime.socket_name(id)}/api' /proc/$$p/cmdline 2>/dev/null && echo $$p; done; true"
     }
     let out = sh(script)?
     let ids: Vec<str> = []

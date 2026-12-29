@@ -30,17 +30,17 @@ pub struct Config {
     pub owner: str
     /// Where each workspace's proxy keeps its config, its CA and its log: `<root>/<id>`.
     pub root: str = ""
-    /// Where each workspace's sockets go, `<sockets>/<id>`: the proxy's admin socket, and the
+    /// Where each workspace's sockets go, `<sockets>/<runtime.socket_name(id)>`: the proxy's admin socket, and the
     /// directory the container gets. At most `MAX_SOCKETS_PATH` bytes.
     pub sockets: str = ""
     /// How the workspaces' proxies run.
     pub egress: egress.node.Config = egress.node.Config { program: "", upstream_dns: "" }
 }
 
-/// The longest `Config.sockets`: `/<id>/out/proxy.sock` must still fit a socket path.
-pub const MAX_SOCKETS_PATH: u64 = 107 - 1 - runtime.MAX_ID - 15
+/// The longest `Config.sockets`: the proxy's socket is made in `/<socket name>/out`.
+pub const MAX_SOCKETS_PATH: u64 = runtime.SOCKET_PATH - 1 - runtime.SOCKET_NAME - 4 - runtime.SOCKET_MAKING
 
-pub fn socket_dir(cfg: Config, id: str) -> str { std.path.join(cfg.sockets, id) }
+pub fn socket_dir(cfg: Config, id: str) -> str { std.path.join(cfg.sockets, runtime.socket_name(id)) }
 
 /// The directory a container gets as `NET_DIR`.
 pub fn net_dir(cfg: Config, id: str) -> str { std.path.join(socket_dir(cfg, id), "out") }

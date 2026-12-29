@@ -72,3 +72,17 @@ test "a file goes into a container as root's, with its mode, in a tar any tar re
     assert got == sum
     assert text_at(t, 512, 516) == "PEM\n"
 }
+
+test "the sockets of an install in its usual place are beside it, whatever its user is called" {
+    // Else they go in $XDG_RUNTIME_DIR, which is removed when the user logs out of a server, and
+    // every running workspace loses its network with it.
+    let state = "/home/${std.text.repeat("u", 30)}/.local/state/mend-blood/node"
+    assert "$state/docker/run".len() <= MAX_SOCKETS_PATH
+    let c = Config { owner: "n1", root: "$state/docker/workspaces", sockets: "$state/docker/run" }
+    let place = egress_place(c, std.text.repeat("a", runtime.MAX_ID))
+    assert place.explicit_unix.len() <= runtime.SOCKET_PATH && place.admin.len() <= runtime.SOCKET_PATH
+    // The longest it takes, as the proxy makes its socket there.
+    c.sockets = "/${std.text.repeat("s", MAX_SOCKETS_PATH - 1)}"
+    assert net_dir(c, "ws-1").len() + runtime.SOCKET_MAKING == runtime.SOCKET_PATH
+    assert egress_place(c, "ws-1").admin != egress_place(c, "ws-2").admin
+}
