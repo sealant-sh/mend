@@ -46,7 +46,7 @@ static int path_copy(const uint8_t *p, size_t n, char out[4096]) {
     return 0;
 }
 
-#define ST_LEN 12
+#define ST_LEN 13
 /* st: mode, size, mtime s, mtime ns, ctime s, ctime ns, ino, dev, nlink, blocks, uid, rdev */
 static void st_out(const struct stat *s, int64_t *st) {
     st[0] = (int64_t)s->st_mode;
@@ -61,6 +61,7 @@ static void st_out(const struct stat *s, int64_t *st) {
     st[9] = (int64_t)s->st_blocks;
     st[10] = (int64_t)s->st_uid;
     st[11] = (int64_t)s->st_rdev;
+    st[12] = (int64_t)s->st_gid;
 }
 
 /* Raises the soft limit on open descriptors to the hard one, so a deep tree keeps one open for
@@ -371,6 +372,19 @@ int cd_unlink_at(int dirfd, const uint8_t *p, size_t n, int32_t dir) {
     int r = name_copy(p, n, name);
     if (r < 0) return r;
     return unlinkat(dirfd, name, dir ? AT_REMOVEDIR : 0) == 0 ? 0 : -errno;
+}
+
+/* Gives an open file or directory its owner. */
+int cd_fchown(int fd, int64_t uid, int64_t gid) {
+    return fchown(fd, (uid_t)uid, (gid_t)gid) == 0 ? 0 : -errno;
+}
+
+/* The same for a name, never following it: for symlinks. */
+int cd_lchown_at(int dirfd, const uint8_t *p, size_t n, int64_t uid, int64_t gid) {
+    char name[256];
+    int r = name_copy(p, n, name);
+    if (r < 0) return r;
+    return fchownat(dirfd, name, (uid_t)uid, (gid_t)gid, AT_SYMLINK_NOFOLLOW) == 0 ? 0 : -errno;
 }
 
 int cd_fsync(int fd) {

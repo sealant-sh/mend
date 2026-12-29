@@ -101,7 +101,7 @@ priv fn snap(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Env, capture.disk
         complain("cannot make the store $store: errno ${e.code}")
         return 1
     } }
-    let prev = capture.disk.Index {}
+    let prev = capture.disk.Index.empty()
     let parent: Option<capture.format.Manifest> = .None
     let parent_id: Option<capture.format.Key> = .None
     let n: u64 = 1

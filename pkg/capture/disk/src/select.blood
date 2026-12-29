@@ -1,0 +1,176 @@
+namespace capture.disk
+
+// Which names of a root belong to a chain. A workspace saves three chains: the repository without
+// its build directories, the build directories on a chain of their own (keyed by platform), and
+// the agent's session files from its home. Each is a capture of its own root that leaves out what
+// is not its own, and a restore of it neither writes nor removes what is not its own, so the
+// chains of one root can be restored one after another into it.
+//
+// The tables are today's (sealantd `index.rs` `DEFAULT_BULK_DIRS`, `HARNESS_CREDENTIALS` and
+// `HARNESS_MACHINE_STATE`), with each harness path taken from the agent's home.
+
+/// What a name is to a chain.
+@derive(Copy, Eq, Show)
+pub enum Part {
+    /// The chain's own: read, written and removed by it.
+    Here
+    /// A directory on the way to the chain's own names, which belongs to another: its own
+    /// metadata and its other names are left alone.
+    Skeleton
+    /// Not the chain's: never read, written or removed.
+    Skip
+}
+
+@derive(Copy, Eq, Show)
+pub enum Select {
+    /// Everything under the root.
+    All
+    /// A repository: everything but its build directories.
+    Source
+    /// A repository's build directories, under the directories that lead to them.
+    Bulk
+    /// The agent's session files in its home, without its logins and its machine's own state.
+    Home
+}
+
+/// Build and dependency directories: a directory of one of these names outside a git directory,
+/// anywhere in a repository, and everything in it, is on the build chain.
+pub const BULK_NAMES: [str; 9] = ["node_modules", "dist", "build", "target", ".turbo", ".next", ".output", ".cache", "coverage"]
+
+/// The parts of a home that are the agents' sessions.
+pub const HOME_SAVED: [str; 6] = [".codex", ".claude", ".pi/agent", ".local/share/opencode", ".gemini/antigravity-cli", ".gemini/antigravity-acp"]
+
+/// What a home never saves: logins (each workspace gets fresh ones) and the machine's own state.
+/// `F` names a file and every `<name>.<anything>` beside it, `D` a directory and all in it, `P` a
+/// pattern with one `*` in its last part, in that one directory.
+@derive(Copy, Eq, Show)
+pub enum Rule { F, D, P }
+
+pub const HOME_NEVER: [(Rule, str); 41] = [
+    // Claude Code.
+    (.F, ".claude/.credentials.json"), (.F, ".claude/.device-keys.json"), (.D, ".claude/backups"),
+    (.D, ".claude/shell-snapshots"), (.D, ".claude/session-env"), (.D, ".claude/ide"),
+    (.D, ".claude/sessions"), (.D, ".claude/file-history"), (.F, ".claude/remote-settings.json"),
+    // Codex.
+    (.F, ".codex/auth.json"), (.F, ".codex/.credentials.json"), (.D, ".codex/secrets"),
+    (.D, ".codex/shell_snapshots"), (.D, ".codex/packages"), (.D, ".codex/app-server-daemon"),
+    (.D, ".codex/app-server-control"), (.P, ".codex/logs_*"), (.P, ".codex/*-shm"),
+    // OpenCode.
+    (.F, ".local/share/opencode/auth.json"), (.F, ".local/share/opencode/mcp-auth.json"),
+    (.D, ".local/share/opencode/repos"), (.D, ".local/share/opencode/log"),
+    // Pi.
+    (.F, ".pi/agent/auth.json"), (.F, ".pi/agent/mcp-auth.json"), (.F, ".pi/agent/oauth.json"),
+    (.D, ".pi/agent/mcp-oauth"), (.D, ".pi/agent/mcp-oauth-encrypted"), (.F, ".pi/agent/mcp.json"),
+    (.D, ".pi/agent/tmp"), (.F, ".pi/agent/crashes.json"), (.F, ".pi/agent/mend/profile/root/mcp.json"),
+    // Antigravity.
+    (.F, ".gemini/antigravity-cli/antigravity-oauth-token"), (.F, ".gemini/antigravity-acp/antigravity-oauth-token"),
+    (.D, ".gemini/antigravity-cli/log"), (.D, ".gemini/antigravity-cli/crashes"), (.D, ".gemini/antigravity-acp/log"),
+    (.D, ".gemini/antigravity-acp/crashes"), (.D, ".gemini/antigravity-cli/builtin"), (.D, ".gemini/antigravity-cli/updater"),
+    (.D, ".gemini/antigravity-cli/presence"), (.F, ".gemini/antigravity-cli/installation_id"),
+]
+
+/// The rest of Antigravity's machine state, kept apart only so each table stays readable.
+pub const HOME_NEVER_MORE: [(Rule, str); 4] = [
+    (.F, ".gemini/antigravity-cli/last_check.timestamp"), (.F, ".gemini/antigravity-cli/cli.log"),
+    (.P, ".gemini/antigravity-cli/*-shm"), (.P, ".gemini/antigravity-cli/conversations/*-shm"),
+]
+
+priv fn eq_str(b: [u8], s: str) -> bool {
+    if b.len() != s.len() { return false }
+    for i in 0..b.len() { if b[i] != s.byte(i) { return false } }
+    true
+}
+
+priv fn starts(b: [u8], s: str) -> bool {
+    if b.len() < s.len() { return false }
+    for i in 0..s.len() { if b[i] != s.byte(i) { return false } }
+    true
+}
+
+/// Whether `path` is `s`, or under it.
+priv fn at_or_under(path: [u8], s: str) -> bool {
+    if !starts(path, s) { return false }
+    path.len() == s.len() || path[s.len()] == '/'
+}
+
+/// Whether directory `path` is on the way to `s`: `s` is under it.
+priv fn leads_to(path: [u8], s: str) -> bool {
+    if path.is_empty() { return true }
+    path.len() < s.len() && prefix_of(path, s) && s.byte(path.len()) == '/'
+}
+
+priv fn prefix_of(path: [u8], s: str) -> bool {
+    if path.len() > s.len() { return false }
+    for i in 0..path.len() { if path[i] != s.byte(i) { return false } }
+    true
+}
+
+/// Whether `path` matches one rule of the tables.
+pub fn rule_matches(rule: Rule, pattern: str, path: [u8]) -> bool {
+    match rule {
+        .F => {
+            if !starts(path, pattern) { return false }
+            path.len() == pattern.len() || path[pattern.len()] == '.'
+        }
+        .D => at_or_under(path, pattern),
+        .P => {
+            let star = pattern.find("*") ?? pattern.len()
+            let head = pattern[0..star].clone()
+            let tail = if star < pattern.len() { pattern[star + 1..pattern.len()].clone() } else { "" }
+            if !starts(path, head) || path.len() < head.len() + tail.len() { return false }
+            // In that one directory: no `/` in what the star stands for.
+            for i in head.len()..path.len() - tail.len() { if path[i] == '/' { return false } }
+            for i in 0..tail.len() { if path[path.len() - tail.len() + i] != tail.byte(i) { return false } }
+            true
+        }
+    }
+}
+
+/// Whether a home's `path` is one it never saves.
+pub fn home_never(path: [u8]) -> bool {
+    for (r, p) in HOME_NEVER { if rule_matches(r, p, path) { return true } }
+    for (r, p) in HOME_NEVER_MORE { if rule_matches(r, p, path) { return true } }
+    false
+}
+
+/// Whether `name` is a build directory's.
+pub fn is_bulk_name(name: [u8]) -> bool {
+    for n in BULK_NAMES { if eq_str(name, n) { return true } }
+    false
+}
+
+/// What the root itself is to a chain.
+pub fn root_part(sel: Select) -> Part {
+    match sel {
+        .All => .Here,
+        .Source => .Here,
+        .Bulk => .Skeleton,
+        .Home => .Skeleton,
+    }
+}
+
+/// What the name `name` at `path` (from the root, `name` its last part) is to a chain, when the
+/// directory it is in is `parent` to it. `dir`: it is a directory. `plain`: the directory it is in
+/// is not a git directory or inside one, where a name like `build` is a branch's, not a build's.
+pub fn part_of(sel: Select, parent: Part, path: [u8], name: [u8], dir: bool, plain: bool) -> Part {
+    if parent == .Skip { return .Skip }
+    match sel {
+        .All => .Here,
+        .Source => if dir && plain && is_bulk_name(name) { .Skip } else { .Here },
+        .Bulk => {
+            if parent == .Here { return .Here }
+            if dir && plain && is_bulk_name(name) { return .Here }
+            if dir && !eq_str(name, ".git") { return .Skeleton }
+            .Skip
+        }
+        .Home => {
+            for s in HOME_SAVED {
+                if at_or_under(path, s) { return if home_never(path) { .Skip } else { .Here } }
+            }
+            if dir {
+                for s in HOME_SAVED { if leads_to(path, s) { return .Skeleton } }
+            }
+            .Skip
+        }
+    }
+}

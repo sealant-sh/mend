@@ -22,6 +22,25 @@ pub struct Options {
     pub attempts: u64 = 3
     /// Sleeps this long after each file and directory: the tests slow every step down with it.
     pub slow_ms: u64 = 0
+    /// Which names of the root are this chain's.
+    pub select: Select = .All
+    /// Files of another chain of this root that have more than one name: a file here that is
+    /// one of them names it as its `link`.
+    pub peers: Vec<Peer> = []
+    /// Keep, in `Snap.shared`, every file of this capture with more than one name, for the
+    /// other chains of this root to name.
+    pub keep_shared: bool = false
+    /// An automatic capture whose tree is the parent's writes no manifest (`Snap.unchanged`).
+    pub skip_unchanged: bool = false
+    /// How many objects are compressed at once; 0 for half the cores, at most 4.
+    pub workers: u64 = 0
+}
+
+/// A file with more than one name, where one of them is, and what it was then.
+@derive(Eq, Show)
+pub struct Peer {
+    pub path: Vec<u8>
+    pub stat: Stat
 }
 
 @derive(Copy, Eq, Show)
@@ -40,6 +59,10 @@ pub struct Stats {
     pub unread: u64 = 0
     pub git_rounds: u64 = 0
     pub git_torn: u64 = 0
+    /// Names left out because they are another chain's.
+    pub skipped: u64 = 0
+    /// Files linked to a name in another chain.
+    pub peer_links: u64 = 0
 }
 
 pub struct Snap {
@@ -49,6 +72,13 @@ pub struct Snap {
     pub stats: Stats
     /// Paths that could not be read.
     pub unreadable: Vec<Vec<u8>>
+    /// Paths read three times and changing each time: shipped torn.
+    pub torn: Vec<Vec<u8>> = []
+    /// With `keep_shared`: every file with more than one name, once.
+    pub shared: Vec<Peer> = []
+    /// With `skip_unchanged`: the tree is the parent's, and no manifest was written; `id` is the
+    /// parent's.
+    pub unchanged: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -63,6 +93,9 @@ pub enum Fault {
     Unreadable
     /// A final capture found a `.git` that kept changing.
     Unsettled
+    /// A final capture found files that changed each time they were read: something is still
+    /// writing.
+    Changing
     /// More packs than a capture may name.
     TooManyPacks
     /// A directory object, a file's chunk list or the whole tree past the bound a restore holds it
@@ -79,7 +112,7 @@ pub struct CaptureError {
     pub fault: Fault
     pub path: Vec<u8> = []
     pub errno: i64 = 0
-    /// For `Unreadable` and `Unsettled`: every path.
+    /// For `Unreadable`, `Unsettled` and `Changing`: every path.
     pub paths: Vec<Vec<u8>> = []
 }
 
@@ -89,11 +122,12 @@ priv struct Inode {
     ino: u64
 }
 
+/// A file of more than one name: its group and its first name's record, encoded to keep it
+/// small, since a pnpm tree gives almost every file a second name in its store.
 priv struct Group {
     id: u64
     stat: Stat
-    entry: capture.format.Entry
-    extents: Vec<capture.format.Extent>
+    rec: Vec<u8>
 }
 
 @derive(Copy, Eq, Show)
@@ -129,19 +163,34 @@ priv struct Frame {
     unsettled: bool
     seen: Map<Vec<u8>, Stat>
     relists: u64
+    part: Part
+    /// The records of the directory below while this one waits for it (see `Run.here_prev`).
+    stash_prev: Map<Vec<u8>, Rec>
+    stash_next: Map<Vec<u8>, Rec>
+    stash_earlier: Map<Vec<u8>, Rec>
 }
 
 priv struct Run {
     opts: Options
     prev: Index
     next: Index
+    /// The records of the directory being read: from the last capture, from this one, and from
+    /// this one earlier (a git directory read again). Only the directories on the stack are ever
+    /// decoded.
+    here_prev: Map<Vec<u8>, Rec>
+    here_next: Map<Vec<u8>, Rec>
+    here_earlier: Map<Vec<u8>, Rec>
+    peers: Map<Inode, Peer>
+    shared: Vec<Peer>
+    torn: Vec<Vec<u8>>
+    used_groups: Set<u64>
+    workers: u64
     catalog: capture.format.Catalog
     data: capture.format.PackBuilder
     tree: capture.format.PackBuilder
     referenced: Set<capture.format.Key>
     extra_packs: Set<capture.format.Key>
     groups: Map<Inode, Group>
-    next_group: u64
     buf: Vec<u8>
     stats: Stats
     unreadable: Vec<Vec<u8>>
@@ -160,8 +209,34 @@ priv struct Waiting {
 }
 
 /// A batch is compressed once it holds this many bytes or objects.
-priv const BATCH_BYTES: u64 = 33_554_432
+priv const BATCH_BYTES: u64 = 16_777_216
 priv const BATCH_OBJECTS: u64 = 512
+/// Packs are written once they hold this much: each builder is held in memory until then.
+priv const PACK_TARGET: u64 = 16_777_216
+
+/// A hard-link group's number: from the path of its first name, so a link made somewhere else in
+/// the tree leaves every other group's number, and the directories that name it, as they were.
+priv fn Run.group_for(mut r: Run, path: [u8]) -> u64 {
+    let salt: u64 = 0
+    loop {
+        let h = std.crypto.Sha256.new()
+        h.update(path)
+        if salt > 0 {
+            let b = std.bytes.Bytes.new()
+            b.push_u64_be(salt)
+            h.update(b.view_of())
+        }
+        let d = h.finish()
+        let id: u64 = 0
+        for i in 0..8 { id = (id << 8) | d[i].to_u64() }
+        id = id >> 11
+        if id != 0 && !r.used_groups.contains(id) {
+            let _ = r.used_groups.insert(id)
+            return id
+        }
+        salt += 1
+    }
+}
 
 priv fn fault(f: Fault, path: [u8], errno: i64) -> CaptureError {
     let p: Vec<u8> = []
@@ -181,7 +256,8 @@ priv fn Run.drain(mut r: Run) needs { capture.format.Store, czstd.Sys, std.tasks
     let waiting = std.mem.replace(mut r.batch, [])
     r.batch_bytes = 0
     r.batched = Set.new()
-    let frames = std.tasks.par_map(waiting.view_of()) { w => try czstd.compress(w.bytes.view_of()) }
+    // At most `workers` at once: each holds a zstd context and a frame the size of its chunk.
+    let frames = std.tasks.for_n_bounded(waiting.len(), r.workers) { i => try czstd.compress(waiting[i].bytes.view_of()) }
     for i in 0..waiting.len() {
         let w = waiting[i]
         let got = std.mem.replace(mut frames[i], .Ok([]))
@@ -202,7 +278,7 @@ priv fn Run.flush(mut r: Run, tree: bool) needs { capture.format.Store, czstd.Sy
 }
 
 priv fn Run.flush_builder(mut r: Run, tree: bool) needs { capture.format.Store } fails { CaptureError } {
-    let b = if tree { std.mem.replace(mut r.tree, capture.format.PackBuilder.new()) } else { std.mem.replace(mut r.data, capture.format.PackBuilder.new()) }
+    let b = if tree { std.mem.replace(mut r.tree, capture.format.PackBuilder.with_target(PACK_TARGET)) } else { std.mem.replace(mut r.data, capture.format.PackBuilder.with_target(PACK_TARGET)) }
     if b.count() == 0 { return }
     let (bytes, key, slots) = capture.format.PackBuilder.finish(move b)
     capture.format.Store.put(.Packs, key, bytes.view_of()) catch { e => fail fault(.Store(e), [], 0) }
@@ -363,33 +439,64 @@ priv fn Run.mark_used(mut r: Run, rec: Rec) {
     if rec.entry.list is .Some(k) { let _ = r.referenced.insert(k) }
 }
 
+/// The entry for a name of an inode this capture met before, under another name.
+priv fn Run.again(mut r: Run, g: Group, name: [u8], first: Stat) -> Option<capture.format.Entry> {
+    let decoded = try decode_rec(g.rec.view_of())
+    let .Ok(rec) = decoded else { return .None }
+    let e = rec.entry.clone()
+    e.name = name.to_vec()
+    for x in rec.extents { let _ = r.referenced.insert(x.key) }
+    if e.list is .Some(k) { let _ = r.referenced.insert(k) }
+    r.here_next.insert(name.to_vec(), Rec { stat: first, entry: e.clone(), extents: rec.extents.clone(), racy: true })
+    .Some(e)
+}
+
+/// Gives a file of more than one name its group, the first time this capture meets it, and its
+/// link to a name of it in another chain.
+priv fn Run.join_group(mut r: Run, mut e: capture.format.Entry, path: [u8], s: Stat, xs: [capture.format.Extent]) {
+    e.group = 0
+    e.link = []
+    if s.nlink <= 1 { return }
+    let inode = Inode { dev: s.dev, ino: s.ino }
+    if r.peers.get_view(inode) is .Some(p) {
+        if p.stat.same(s) {
+            e.link = p.path.clone()
+            r.stats.peer_links += 1
+        }
+    }
+    if r.groups.contains(inode) { return }
+    e.group = r.group_for(path)
+    let g = e.clone()
+    g.name = std.bytes.of_str("x")
+    r.groups.insert(inode, Group { id: e.group, stat: s, rec: encode_rec(Rec { stat: s, entry: g, extents: xs.to_vec() }) })
+    if r.opts.keep_shared { r.shared.push(Peer { path: path.to_vec(), stat: s }) }
+}
+
 priv fn Run.read_file(mut r: Run, dir: i32, path: [u8], name: [u8], first: Stat, fresh: bool) -> Got needs { Sys, capture.format.Store, czstd.Sys, std.tasks.Tasks } fails { CaptureError } {
     let key_path = join(path, name)
     // A name of an inode already read in this capture: the same content, the same group.
     let inode = Inode { dev: first.dev, ino: first.ino }
     let grouped = first.nlink > 1
     if grouped {
-        if r.groups.get_view(inode) is .Some(g) {
+        if r.groups.get_cloned(inode) is .Some(g) {
             if g.stat.same(first) {
-                let e = g.entry.clone()
-                e.name = []
-                for b in name { e.name.push(b) }
-                let xs = g.extents.clone()
-                for x in xs { let _ = r.referenced.insert(x.key) }
-                if e.list is .Some(k) { let _ = r.referenced.insert(k) }
-                r.next.recs.insert(key_path.clone(), Rec { stat: first, entry: e.clone(), extents: xs, racy: true })
-                return .Entry(e)
+                if r.again(g, name, first) is .Some(e) { return .Entry(e) }
             }
         }
     }
     // Unchanged since the last capture, or earlier in this one.
     if !fresh {
         let reused: Option<Rec> = .None
-        if r.next.recs.get_view(key_path) is .Some(rec) {
+        if r.here_next.get_view(name.to_vec()) is .Some(rec) {
             if rec.entry.kind == .File && rec.stat.same(first) && rec.entry.flags == 0 { reused = .Some(rec.to_owned()) }
         }
         if reused.is_none() {
-            if r.prev.recs.get_view(key_path) is .Some(rec) {
+            if r.here_earlier.get_view(name.to_vec()) is .Some(rec) {
+                if rec.entry.kind == .File && rec.stat.same(first) && rec.entry.flags == 0 { reused = .Some(rec.to_owned()) }
+            }
+        }
+        if reused.is_none() {
+            if r.here_prev.get_view(name.to_vec()) is .Some(rec) {
                 if rec.entry.kind == .File && rec.stat.same(first) && !rec.racy && rec.entry.flags == 0 && r.can_reuse(rec) {
                     r.stats.files_reused += 1
                     reused = .Some(rec.to_owned())
@@ -399,13 +506,8 @@ priv fn Run.read_file(mut r: Run, dir: i32, path: [u8], name: [u8], first: Stat,
         if reused is .Some(rec) {
             r.mark_used(rec)
             let e = rec.entry.clone()
-            e.group = 0
-            if grouped && !r.groups.contains(inode) {
-                r.next_group += 1
-                e.group = r.next_group
-                r.groups.insert(inode, Group { id: r.next_group, stat: first, entry: e.clone(), extents: rec.extents.clone() })
-            }
-            r.next.recs.insert(key_path.clone(), Rec { stat: rec.stat, entry: e.clone(), extents: rec.extents.clone(), racy: false })
+            r.join_group(mut e, key_path.view_of(), first, rec.extents.view_of())
+            r.here_next.insert(name.to_vec(), Rec { stat: rec.stat, entry: e.clone(), extents: rec.extents.clone(), racy: false })
             return .Entry(e)
         }
     }
@@ -488,16 +590,11 @@ priv fn Run.read_file(mut r: Run, dir: i32, path: [u8], name: [u8], first: Stat,
     if !settled {
         e.flags = capture.format.TORN
         r.stats.torn += 1
+        r.torn.push(key_path.clone())
     }
     let racy = !settled || r.racy(last_stat, started)
-    if grouped && settled {
-        if !r.groups.contains(inode) {
-            r.next_group += 1
-            e.group = r.next_group
-            r.groups.insert(inode, Group { id: r.next_group, stat: last_stat, entry: e.clone(), extents: last_xs.clone() })
-        }
-    }
-    r.next.recs.insert(key_path, Rec { stat: last_stat, entry: e.clone(), extents: last_xs, racy })
+    if settled { r.join_group(mut e, key_path.view_of(), last_stat, last_xs.view_of()) }
+    r.here_next.insert(name.to_vec(), Rec { stat: last_stat, entry: e.clone(), extents: last_xs, racy })
     .Entry(e)
 }
 
@@ -528,30 +625,38 @@ priv fn Run.read_link(mut r: Run, dir: i32, path: [u8], name: [u8], first: Stat)
     if s.nlink > 1 {
         let inode = Inode { dev: s.dev, ino: s.ino }
         if r.groups.get_view(inode) is .Some(g) {
-            if g.stat.same(s) && g.entry.kind == .Symlink && g.entry.target == e.target {
-                e.group = g.id
+            let was = try decode_rec(g.rec.view_of())
+            if was is .Ok(w) {
+                if g.stat.same(s) && w.entry.kind == .Symlink && w.entry.target == e.target { e.group = g.id }
             }
         } else {
-            r.next_group += 1
-            e.group = r.next_group
-            r.groups.insert(inode, Group { id: r.next_group, stat: s, entry: e.clone(), extents: [] })
+            e.group = r.group_for(join(path, name).view_of())
+            r.groups.insert(inode, Group { id: e.group, stat: s, rec: encode_rec(Rec { stat: s, entry: e.clone() }) })
         }
     }
-    r.next.recs.insert(join(path, name), Rec { stat: s, entry: e.clone() })
+    r.here_next.insert(name.to_vec(), Rec { stat: s, entry: e.clone() })
     .Entry(e)
 }
 
 /// An entry for something that could not be read: what was last read of it, marked unread, or
-/// absent when it never was.
-priv fn Run.unread(mut r: Run, path: [u8], name: [u8], s: Stat, kind: capture.format.Kind) -> capture.format.Entry needs { capture.format.Store, czstd.Sys } {
+/// absent when it never was. `known`: `s` is its stat now; when it is not (a name in a
+/// directory that can be listed and not entered), its mode and mtime are the last ones read.
+priv fn Run.unread(mut r: Run, path: [u8], name: [u8], s: Stat, kind: capture.format.Kind, known: bool) -> capture.format.Entry needs { capture.format.Store, czstd.Sys } {
     let key_path = join(path, name)
     r.unreadable.push(key_path.clone())
     r.stats.unread += 1
     let e = base_entry(name, s, kind)
     let carried = false
-    // All of them, also those of a chunk list: the next capture may carry this one again.
+    let stat = s
+    // All of them, also those of a chain list: the next capture may carry this one again.
     let xs: Vec<capture.format.Extent> = []
-    if r.prev.recs.get_view(key_path) is .Some(rec) {
+    if r.here_prev.get_cloned(name.to_vec()) is .Some(rec) {
+        if !known {
+            e.mode = rec.entry.mode
+            e.sec = rec.entry.sec
+            e.nsec = rec.entry.nsec
+            stat = rec.stat
+        }
         if rec.entry.kind == kind && rec.entry.flags & capture.format.ABSENT == 0 && r.can_reuse(rec) {
             if kind == .File {
                 e.size = rec.entry.size
@@ -566,12 +671,20 @@ priv fn Run.unread(mut r: Run, path: [u8], name: [u8], s: Stat, kind: capture.fo
                     e.child = .Some(child)
                     carried = true
                 }
+            } else if kind == .Symlink && !rec.entry.target.is_empty() {
+                e.target = rec.entry.target.clone()
+                r.here_next.insert(name.to_vec(), Rec { stat, entry: e.clone(), racy: true })
+                return e
             }
         }
     }
+    if kind == .Symlink {
+        // A link that cannot be read and never was: left out, as nothing can be said of it.
+        e.kind = .File
+    }
     e.flags = capture.format.UNREAD
     if !carried { e.flags = capture.format.UNREAD | capture.format.ABSENT }
-    r.next.recs.insert(key_path, Rec { stat: s, entry: e.clone(), extents: xs, racy: true })
+    r.here_next.insert(name.to_vec(), Rec { stat, entry: e.clone(), extents: xs, racy: true })
     e
 }
 
@@ -731,7 +844,7 @@ priv fn settled(fd: i32, seen: Map<Vec<u8>, Stat>) -> bool needs { Sys } {
 }
 
 /// A frame for a directory just opened; `None` when it was removed since.
-priv fn Run.open_frame(mut r: Run, fd: i32, move path: Vec<u8>, move name: Vec<u8>, area: Area, git: Option<u64>) -> Option<Frame> needs { Sys } fails { CaptureError } {
+priv fn Run.open_frame(mut r: Run, fd: i32, move path: Vec<u8>, move name: Vec<u8>, area: Area, git: Option<u64>, part: Part) -> Option<Frame> needs { Sys } fails { CaptureError } {
     let st = fstat(fd) catch { e => fail fault(.Io, path.view_of(), e.code) }
     let listed = try list(fd)
     let names = match listed {
@@ -746,7 +859,8 @@ priv fn Run.open_frame(mut r: Run, fd: i32, move path: Vec<u8>, move name: Vec<u
     let order = ordered(move names, path.view_of(), a)?
     let f = Frame {
         fd, path, name, stat: st, order, next: 0, entries: [], area: a, git, flags: 0,
-        round: 1, unsettled: false, seen: Map.new(), relists: 0,
+        round: 1, unsettled: false, seen: Map.new(), relists: 0, part,
+        stash_prev: Map.new(), stash_next: Map.new(), stash_earlier: Map.new(),
     }
     if a == .Git { f.seen.insert([], st) }
     r.stats.dirs += 1
@@ -780,10 +894,15 @@ pub fn capture(root: str, move prev: Index, parent: Option<capture.format.Manife
         if code == ENOTDIR || code == ELOOP { fail fault(.RootNotDir, [], code) }
         fail fault(.Io, [], code)
     }
+    let peers: Map<Inode, Peer> = Map.new()
+    for p in options.peers { peers.insert(Inode { dev: p.stat.dev, ino: p.stat.ino }, p.clone()) }
+    let here = prev.dir([])
+    let workers = if options.workers > 0 { options.workers } else { std.num.clamp(std.tasks.Tasks.width() / 2, 1, 4) }
     let r = Run {
-        opts: options, prev, next: Index {}, catalog: capture.format.Catalog {}, data: capture.format.PackBuilder.new(),
-        tree: capture.format.PackBuilder.new(), referenced: Set.new(), extra_packs: Set.new(), groups: Map.new(),
-        next_group: 0, buf: Vec.filled(2 * capture.format.CHUNK_MAX, 0u8), stats: Stats {}, unreadable: [], unsettled: [], batch: [], batch_bytes: 0, batched: Set.new(),
+        workers, opts: options, prev, next: Index {}, here_prev: here, here_next: Map.new(), here_earlier: Map.new(), peers, shared: [], torn: [],
+        used_groups: Set.new(), catalog: capture.format.Catalog {}, data: capture.format.PackBuilder.with_target(PACK_TARGET),
+        tree: capture.format.PackBuilder.with_target(PACK_TARGET), referenced: Set.new(), extra_packs: Set.new(), groups: Map.new(),
+        buf: Vec.filled(2 * capture.format.CHUNK_MAX, 0u8), stats: Stats {}, unreadable: [], unsettled: [], batch: [], batch_bytes: 0, batched: Set.new(),
     }
     if parent is .Some(p) {
         for pk in p.packs {
@@ -801,6 +920,9 @@ pub fn capture(root: str, move prev: Index, parent: Option<capture.format.Manife
     }
     if r.opts.kind == .Final && !r.unsettled.is_empty() {
         fail CaptureError { fault: .Unsettled, paths: r.unsettled.clone() }
+    }
+    if r.opts.kind == .Final && !r.torn.is_empty() {
+        fail CaptureError { fault: .Changing, paths: r.torn.clone() }
     }
     if r.stats.entries > capture.format.CAPTURE_ENTRIES_MAX { fail fault(.TooLarge, [], 0) }
     r.flush(false)?
@@ -822,17 +944,40 @@ pub fn capture(root: str, move prev: Index, parent: Option<capture.format.Manife
         epoch: r.opts.epoch, kind: r.opts.kind, root: root_key, root_mode: root_stat.perm(), root_sec: root_stat.sec,
         root_nsec: root_stat.nsec, packs: list,
     }
+    let index = std.mem.replace(mut r.next, Index {})
+    let shared = std.mem.replace(mut r.shared, [])
+    if r.opts.skip_unchanged && r.opts.kind == .Auto {
+        if parent is .Some(p) {
+            if r.opts.parent is .Some(pid) {
+                if p.root == m.root && p.root_mode == m.root_mode && p.root_sec == m.root_sec && p.root_nsec == m.root_nsec && p.packs == m.packs && p.kind == .Auto {
+                    return Snap { id: pid, manifest: p.clone(), index, stats: r.stats, unreadable: r.unreadable.clone(), torn: r.torn.clone(), shared, unchanged: true }
+                }
+            }
+        }
+    }
     let bytes = capture.format.encode_manifest(m)
     let id = capture.format.Key.of(bytes.view_of())
     capture.format.Store.put(.Manifests, id, bytes.view_of()) catch { e => fail fault(.Store(e), [], 0) }
-    Snap { id, manifest: m, index: std.mem.replace(mut r.next, Index {}), stats: r.stats, unreadable: r.unreadable.clone() }
+    Snap { id, manifest: m, index, stats: r.stats, unreadable: r.unreadable.clone(), torn: r.torn.clone(), shared }
+}
+
+/// Makes the directory at the top of the stack the one being read: its records are taken out of
+/// the indexes, and the one below keeps its own until it is back on top.
+priv fn Run.enter(mut r: Run, mut stack: Vec<Frame>, move child: Frame) {
+    let fi = stack.len() - 1
+    stack[fi].stash_prev = std.mem.replace(mut r.here_prev, Map.new())
+    stack[fi].stash_next = std.mem.replace(mut r.here_next, Map.new())
+    stack[fi].stash_earlier = std.mem.replace(mut r.here_earlier, Map.new())
+    r.here_prev = r.prev.dir(child.path.view_of())
+    r.here_earlier = r.next.dir(child.path.view_of())
+    stack.push(child)
 }
 
 /// The walk, with an explicit stack: a deep tree must not take the thread's stack. Returns the
 /// root directory's key and its stat.
 priv fn Run.walk(mut r: Run, rfd: i32) -> (capture.format.Key, Stat) needs { Sys, capture.format.Store, czstd.Sys, std.tasks.Tasks } fails { CaptureError } {
     let stack: Vec<Frame> = []
-    let .Some(top) = r.open_frame(rfd, [], [], .Plain, .None)? else { fail fault(.RootNotDir, [], ENOENT) }
+    let .Some(top) = r.open_frame(rfd, [], [], .Plain, .None, root_part(r.opts.select))? else { fail fault(.RootNotDir, [], ENOENT) }
     if top.area == .Git { top.git = .Some(0) }
     stack.push(top)
     loop {
@@ -843,22 +988,34 @@ priv fn Run.walk(mut r: Run, rfd: i32) -> (capture.format.Key, Stat) needs { Sys
             let dfd = stack[fi].fd
             let path = stack[fi].path.clone()
             let area = stack[fi].area
+            let part = stack[fi].part
             let fresh = area == .Git || area == .Refs
+            let here = join(path.view_of(), l.name.view_of())
             let s = lstat_at(dfd, l.name.view_of()) catch { e => {
                 if is_gone(e.code) {
                     if fresh { mark_unsettled(mut stack, fi) }
                     if area == .Pack && stack[fi].relists < 3 { relist(mut stack, fi)? }
                     continue
                 }
-                let x = lstat_or(e)
-                stack[fi].entries.push(r.unread(path.view_of(), l.name.view_of(), x, .File))
+                // Listed and not stat'able: a directory that can be read and not entered. Its
+                // kind is the listing's, its mode and mtime the last ones read.
+                let kind = if l.dtype == DT_DIR { capture.format.Kind.Dir } else if l.dtype == DT_LNK { capture.format.Kind.Symlink } else { capture.format.Kind.File }
+                if part_of(r.opts.select, part, here.view_of(), l.name.view_of(), kind == .Dir, area == .Plain) != .Here {
+                    r.stats.skipped += 1
+                    continue
+                }
+                stack[fi].entries.push(r.unread(path.view_of(), l.name.view_of(), lstat_or(e), kind, false))
                 continue
             } }
-            let here = join(path.view_of(), l.name.view_of())
             let looked = s
             let tries: u64 = 0
             loop {
                 tries += 1
+                let p = part_of(r.opts.select, part, here.view_of(), l.name.view_of(), looked.is_dir(), area == .Plain)
+                if p == .Skip {
+                    r.stats.skipped += 1
+                    break
+                }
                 if looked.is_dir() {
                     if stack.len() >= capture.format.DEPTH_MAX { fail fault(.TooDeep, here.view_of(), 0) }
                     let cfd = Sys.open_dir_at(dfd, l.name.view_of())
@@ -875,24 +1032,33 @@ priv fn Run.walk(mut r: Run, rfd: i32) -> (capture.format.Key, Stat) needs { Sys
                             if fresh { mark_unsettled(mut stack, fi) }
                             break
                         }
-                        let e = r.unread(path.view_of(), l.name.view_of(), looked, .Dir)
-                        stack[fi].entries.push(e)
+                        if p == .Here {
+                            let e = r.unread(path.view_of(), l.name.view_of(), looked, .Dir, true)
+                            stack[fi].entries.push(e)
+                        }
                         break
                     }
                     let sub_area = area_below(area, l.name.view_of(), false)
                     let git = stack[fi].git
-                    let opened = r.open_frame(cfd, here.clone(), l.name.clone(), sub_area, git)?
+                    let opened = r.open_frame(cfd, here.clone(), l.name.clone(), sub_area, git, p)?
                     let .Some(child) = opened else {
                         // Removed after it was opened: git drops an empty loose-object directory.
                         let _ = Sys.close(cfd)
                         if fresh { mark_unsettled(mut stack, fi) }
                         break
                     }
+                    if child.part == .Skeleton && child.area == .Git {
+                        // A git directory holds no build directory and nothing else of a
+                        // chain that only passes through.
+                        let _ = Sys.close(cfd)
+                        r.stats.skipped += 1
+                        break
+                    }
                     if child.area == .Git { child.git = .Some(stack.len()) }
                     // A git directory's objects, and a git directory of its own inside it, are
                     // not part of the first part the round checks again.
                     if fresh && child.area == .Refs { note_seen(mut stack, fi, here.view_of(), child.stat) }
-                    stack.push(child)
+                    r.enter(mut stack, move child)
                     break
                 }
                 let got = if looked.is_file() {
@@ -925,7 +1091,7 @@ priv fn Run.walk(mut r: Run, rfd: i32) -> (capture.format.Key, Stat) needs { Sys
                     }
                     .Unreadable(_) => {
                         let kind = if looked.is_link() { capture.format.Kind.Symlink } else { capture.format.Kind.File }
-                        let e = r.unread(path.view_of(), l.name.view_of(), looked, kind)
+                        let e = r.unread(path.view_of(), l.name.view_of(), looked, kind, true)
                         stack[fi].entries.push(e)
                     }
                 }
@@ -948,8 +1114,26 @@ priv fn Run.walk(mut r: Run, rfd: i32) -> (capture.format.Key, Stat) needs { Sys
             }
         }
         let .Some(done) = try_pop(mut stack) else { fail fault(.Io, [], 0) }
+        // This directory's records go in the index, and the one above is read again.
+        let recs = std.mem.replace(mut r.here_next, Map.new())
+        let keep: Set<Vec<u8>> = Set.new()
+        for e in done.entries { let _ = keep.insert(e.name.clone()) }
+        let kept: Map<Vec<u8>, Rec> = Map.new()
+        recs.for_each { n, rec => if keep.contains(n) { kept.insert(n.clone(), rec.clone()) } }
+        r.next.put_dir(done.path.view_of(), kept)
+        if !stack.is_empty() {
+            let up = stack.len() - 1
+            r.here_prev = std.mem.replace(mut stack[up].stash_prev, Map.new())
+            r.here_next = std.mem.replace(mut stack[up].stash_next, Map.new())
+            r.here_earlier = std.mem.replace(mut stack[up].stash_earlier, Map.new())
+        }
+        let is_root = stack.is_empty()
+        let skeleton = done.part == .Skeleton
+        let empty = done.entries.is_empty()
         let (key, st, e) = r.close_frame(move done)?
-        if stack.is_empty() { return (key, st) }
+        if is_root { return (key, st) }
+        // A directory a chain only passes through, with nothing of the chain in it, is left out.
+        if skeleton && empty { continue }
         let parent = stack.len() - 1
         stack[parent].entries.push(e)
     }
@@ -1020,7 +1204,7 @@ priv fn Run.close_frame(mut r: Run, move f: Frame) -> (capture.format.Key, Stat,
     e.flags = flags
     if flags & capture.format.TORN != 0 && f.area == .Git {
         // The last whole read of this git directory, which a restore takes instead.
-        if r.prev.recs.get_view(f.path) is .Some(rec) {
+        if r.here_prev.get_view(f.name) is .Some(rec) {
             let whole = if rec.entry.flags & capture.format.TORN == 0 { rec.entry.child } else { rec.entry.whole }
             if whole is .Some(w) {
                 if r.carry_tree(w) { e.whole = .Some(w) }
@@ -1029,7 +1213,7 @@ priv fn Run.close_frame(mut r: Run, move f: Frame) -> (capture.format.Key, Stat,
     }
     if flags & capture.format.TORN != 0 { r.stats.torn += 1 }
     // The root has no name and no record: the manifest holds what it is.
-    if !f.path.is_empty() { r.next.recs.insert(f.path.clone(), Rec { stat: after, entry: e.clone(), racy: true }) }
+    if !f.path.is_empty() && !(f.part == .Skeleton && unique.is_empty()) { r.here_next.insert(f.name.clone(), Rec { stat: after, entry: e.clone(), racy: true }) }
     r.slow()
     (key, after, e)
 }

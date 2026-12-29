@@ -5,6 +5,11 @@ namespace capture.disk
 // queue, never in the store. A file read within RACY of its last change is marked racy and read
 // again whatever its stat says, since a write in the same clock tick would leave the key as it
 // was.
+//
+// It is kept one directory at a time, each directory's records encoded together, and a capture
+// decodes only the directories it is in: a tree of 200,000 files would otherwise hold two copies
+// of every record at once, which is most of a capture's memory. The file is the directories'
+// records and a SHA-256 of all of it, so a file that was cut short or damaged is refused whole.
 
 /// What one path was, last time.
 @derive(Eq, Show)
@@ -18,8 +23,14 @@ pub struct Rec {
 }
 
 pub struct Index {
-    pub recs: Map<Vec<u8>, Rec> = Map.new()
+    /// Each directory's records, encoded, by the directory's path ([] for the root).
+    priv dirs: Map<Vec<u8>, Vec<u8>> = Map.new()
 }
+
+priv const MAGIC: str = "MENDIX02"
+
+/// An index with nothing in it: the next capture reads everything.
+pub fn Index.empty() -> Index { Index {} }
 
 priv fn put_stat(mut out: std.bytes.Bytes, s: Stat) {
     capture.format.put_array(mut out, 10)
@@ -35,68 +46,189 @@ priv fn put_stat(mut out: std.bytes.Bytes, s: Stat) {
     capture.format.put_uint(mut out, s.blocks)
 }
 
-/// The index as bytes: a CBOR array of [path, stat, racy, entry as a one-entry directory,
-/// extents as a list or empty].
-pub fn encode_index(ix: Index) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
-    capture.format.put_array(mut out, ix.recs.len())
-    let paths: Vec<Vec<u8>> = []
-    for p in ix.recs.keys_view() { paths.push(p.clone()) }
-    paths.sort_by { a, b => compare_names(a.view_of(), b.view_of()) }
-    for p in paths {
-        let .Some(r) = ix.recs.get_view(p) else { continue }
-        capture.format.put_array(mut out, 5)
-        capture.format.put_bytes(mut out, p.view_of())
-        put_stat(mut out, r.stat)
-        capture.format.put_uint(mut out, if r.racy { 1 } else { 0 })
-        let one: Vec<capture.format.Entry> = [r.entry.clone()]
-        capture.format.put_bytes(mut out, capture.format.encode_dir(one.view_of()).view_of())
+/// One record: [stat, racy, the entry as a one-entry directory, extents when they are in a
+/// chunk list, else empty].
+priv fn put_rec(mut out: std.bytes.Bytes, r: Rec) {
+    capture.format.put_array(mut out, 4)
+    put_stat(mut out, r.stat)
+    capture.format.put_uint(mut out, if r.racy { 1 } else { 0 })
+    let one: Vec<capture.format.Entry> = [r.entry.clone()]
+    capture.format.put_bytes(mut out, capture.format.encode_dir(one.view_of()).view_of())
+    if r.entry.list.is_some() {
         capture.format.put_bytes(mut out, capture.format.encode_list(r.extents.view_of()).view_of())
+    } else {
+        capture.format.put_bytes(mut out, [])
+    }
+}
+
+priv fn read_rec(mut r: capture.format.Reader, data: [u8]) -> Rec fails { capture.format.Malformed } {
+    let at = r.pos
+    if r.array(data, 4, 1)? != 4 { fail capture.format.Malformed { why: .Shape, at } }
+    if r.array(data, 10, 1)? != 10 { fail capture.format.Malformed { why: .Shape, at } }
+    let s = Stat {
+        mode: r.uint(data)?.to_u32(), size: r.uint(data)?, sec: r.int(data)?, nsec: r.uint(data)?.to_u32(),
+        csec: r.int(data)?, cnsec: r.uint(data)?.to_u32(), ino: r.uint(data)?, dev: r.uint(data)?, nlink: r.uint(data)?, blocks: r.uint(data)?,
+    }
+    let racy = r.uint(data)? == 1
+    let (o, e) = r.span(data, capture.format.TREE_OBJECT_MAX)?
+    let entries = capture.format.decode_dir(data[o..e])?
+    let .Some(entry) = entries.get_cloned(0) else { fail capture.format.Malformed { why: .Shape, at } }
+    if entries.len() != 1 { fail capture.format.Malformed { why: .Shape, at } }
+    let (xo, xe) = r.span(data, capture.format.TREE_OBJECT_MAX)?
+    let extents = if xe == xo { entry.extents.clone() } else { capture.format.decode_list(data[xo..xe])? }
+    Rec { stat: s, entry, extents, racy }
+}
+
+/// One record as bytes, to keep it small while it waits.
+pub fn encode_rec(r: Rec) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_rec(mut out, r)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_rec(data: [u8]) -> Rec fails { capture.format.Malformed } {
+    let r = capture.format.Reader {}
+    let rec = read_rec(mut r, data)?
+    r.done(data)?
+    rec
+}
+
+/// The records of a directory as bytes, sorted by name.
+pub fn encode_recs(recs: Map<Vec<u8>, Rec>) -> Vec<u8> {
+    let names: Vec<Vec<u8>> = []
+    for n in recs.keys_view() { names.push(n.clone()) }
+    names.sort_by { a, b => compare_names(a.view_of(), b.view_of()) }
+    let out = std.bytes.Bytes.new()
+    for n in names {
+        if recs.get_view(n) is .Some(r) { put_rec(mut out, r) }
     }
     std.bytes.Bytes.into_vec(move out)
 }
 
-/// An index from bytes. It is this workspace's own file, but a bad one is refused, never taken
-/// as empty: the caller decides to start over.
-pub fn decode_index(data: [u8]) -> Index fails { capture.format.Malformed } {
+/// Records from bytes, a later one of a name taking the place of an earlier.
+pub fn decode_recs(data: [u8]) -> Map<Vec<u8>, Rec> fails { capture.format.Malformed } {
     let r = capture.format.Reader {}
-    let n = r.array(data, capture.format.CAPTURE_ENTRIES_MAX, 8)?
+    let out: Map<Vec<u8>, Rec> = Map.new()
+    while r.pos < data.len() {
+        let rec = read_rec(mut r, data)?
+        out.insert(rec.entry.name.clone(), rec)
+    }
+    out
+}
+
+/// The records of directory `path`: none when it has none, or when they cannot be read, so its
+/// names are read again. The file they came from was checked whole when it was loaded.
+pub fn Index.dir(ix: Index, path: [u8]) -> Map<Vec<u8>, Rec> {
+    let .Some(bytes) = ix.dirs.get_view(path.to_vec()) else { return Map.new() }
+    let r = try decode_recs(bytes.view_of())
+    r.ok() ?? Map.new()
+}
+
+/// Sets the records of directory `path`, dropping any it had.
+pub fn Index.put_dir(mut ix: Index, path: [u8], recs: Map<Vec<u8>, Rec>) {
+    if recs.len() == 0 {
+        let _ = ix.dirs.remove(path.to_vec())
+        return
+    }
+    ix.dirs.insert(path.to_vec(), encode_recs(recs))
+}
+
+/// Adds one record to directory `path`, in the place of any it had for that name.
+pub fn Index.add(mut ix: Index, path: [u8], r: Rec) {
+    let one = std.bytes.Bytes.new()
+    put_rec(mut one, r)
+    if ix.dirs.get_view(path.to_vec()) is .Some(_) {
+        let old = ix.dirs.get_cloned(path.to_vec()) ?? []
+        for b in one.view_of() { old.push(b) }
+        ix.dirs.insert(path.to_vec(), old)
+    } else {
+        ix.dirs.insert(path.to_vec(), std.bytes.Bytes.into_vec(move one))
+    }
+}
+
+priv fn split(path: [u8]) -> (Vec<u8>, Vec<u8>) {
+    let cut: Option<u64> = .None
+    for i in 0..path.len() { if path[i] == '/' { cut = .Some(i) } }
+    match cut {
+        .Some(i) => (path[0..i].to_vec(), path[i + 1..path.len()].to_vec()),
+        .None => ([], path.to_vec()),
+    }
+}
+
+/// The record of the path `path`, if there is one.
+pub fn Index.get(ix: Index, path: [u8]) -> Option<Rec> {
+    let (dir, name) = split(path)
+    let recs = ix.dir(dir.view_of())
+    recs.get_cloned(name)
+}
+
+/// Sets the record of the path `path`.
+pub fn Index.set(mut ix: Index, path: [u8], r: Rec) {
+    let (dir, _) = split(path)
+    ix.add(dir.view_of(), r)
+}
+
+/// Every directory that has records.
+pub fn Index.dirs_held(ix: Index) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for p in ix.dirs.keys_view() { out.push(p.clone()) }
+    out
+}
+
+/// How many records it holds, over every directory. Decodes all of them: for tests and logs.
+pub fn Index.len(ix: Index) -> u64 {
+    let n: u64 = 0
+    for p in ix.dirs.keys_view() { n += ix.dir(p.view_of()).len() }
+    n
+}
+
+/// Every path it holds a record for, with the record. Decodes all of them: for tests.
+pub fn Index.all(ix: Index) -> Vec<(Vec<u8>, Rec)> {
+    let out: Vec<(Vec<u8>, Rec)> = []
+    for p in ix.dirs_held() {
+        let recs = ix.dir(p.view_of())
+        recs.for_each { name, r => out.push((join(p.view_of(), name.view_of()), r.clone())) }
+    }
+    out
+}
+
+/// The index as bytes: `MENDIX02`, a CBOR array of [directory path, its records], directories
+/// sorted by their bytes, then the SHA-256 of all of that.
+pub fn encode_index(ix: Index) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str(MAGIC)
+    let paths = ix.dirs_held()
+    paths.sort_by { a, b => compare_names(a.view_of(), b.view_of()) }
+    capture.format.put_array(mut out, paths.len())
+    for p in paths {
+        capture.format.put_array(mut out, 2)
+        capture.format.put_bytes(mut out, p.view_of())
+        if ix.dirs.get_view(p) is .Some(body) { capture.format.put_bytes(mut out, body.view_of()) } else { capture.format.put_bytes(mut out, []) }
+    }
+    let sum = std.crypto.sha256(out.view_of())
+    for b in sum { out.push_byte(b) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// An index from bytes. It is this workspace's own file, but one cut short, damaged or of
+/// another version is refused, never taken as empty: the caller decides to start over.
+pub fn decode_index(data: [u8]) -> Index fails { capture.format.Malformed } {
+    let m = MAGIC.len()
+    if data.len() < m + 32 { fail capture.format.Malformed { why: .Truncated, at: 0 } }
+    for i in 0..m { if data[i] != MAGIC.byte(i) { fail capture.format.Malformed { why: .Invalid, at: i } } }
+    let body = data[0..data.len() - 32]
+    let sum = std.crypto.sha256(body)
+    for i in 0..32 { if sum[i] != data[data.len() - 32 + i] { fail capture.format.Malformed { why: .Invalid, at: data.len() - 32 } } }
+    let r = capture.format.Reader { pos: m }
+    let n = r.array(body, capture.format.CAPTURE_ENTRIES_MAX, 3)?
     let ix = Index {}
     for _ in 0..n {
         let at = r.pos
-        if r.array(data, 5, 1)? != 5 { fail capture.format.Malformed { why: .Shape, at } }
-        let path = r.bytes(data, 1_048_576)?
-        if r.array(data, 10, 1)? != 10 { fail capture.format.Malformed { why: .Shape, at } }
-        let s = Stat {
-            mode: r.uint(data)?.to_u32(), size: r.uint(data)?, sec: r.int(data)?, nsec: r.uint(data)?.to_u32(),
-            csec: r.int(data)?, cnsec: r.uint(data)?.to_u32(), ino: r.uint(data)?, dev: r.uint(data)?, nlink: r.uint(data)?, blocks: r.uint(data)?,
-        }
-        let racy = r.uint(data)? == 1
-        let one = r.bytes(data, capture.format.TREE_OBJECT_MAX)?
-        let entries = capture.format.decode_dir(one.view_of())?
-        let .Some(entry) = entries.get_cloned(0) else { fail capture.format.Malformed { why: .Shape, at } }
-        let xs_bytes = r.bytes(data, capture.format.TREE_OBJECT_MAX)?
-        let extents = list_or_empty(xs_bytes.view_of())?
-        ix.recs.insert(path, Rec { stat: s, entry, extents, racy })
+        if r.array(body, 2, 1)? != 2 { fail capture.format.Malformed { why: .Shape, at } }
+        let path = r.bytes(body, 1_048_576)?
+        let recs = r.bytes(body, body.len())?
+        ix.dirs.insert(path, recs)
     }
-    r.done(data)?
+    r.done(body)?
     ix
-}
-
-priv fn list_or_empty(data: [u8]) -> Vec<capture.format.Extent> fails { capture.format.Malformed } {
-    // An encoded list of 16 or fewer is refused by decode_list, which takes only chunk lists.
-    let r = capture.format.Reader {}
-    let n = r.array(data, capture.format.TREE_OBJECT_MAX / 36, 36)?
-    if n > capture.format.INLINE_EXTENTS_MAX { return capture.format.decode_list(data)? }
-    let out: Vec<capture.format.Extent> = []
-    for _ in 0..n {
-        let at = r.pos
-        if r.array(data, 3, 1)? != 3 { fail capture.format.Malformed { why: .Shape, at } }
-        let offset = r.uint(data)?
-        let len = r.uint(data)?
-        let key = r.key(data)?
-        out.push(capture.format.Extent { offset, len, key })
-    }
-    r.done(data)?
-    out
 }

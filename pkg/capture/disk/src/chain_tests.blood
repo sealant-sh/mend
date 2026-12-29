@@ -1,0 +1,303 @@
+namespace capture.disk
+
+// The chains of a workspace: a repository without its build directories, its build directories,
+// and the agent's sessions in its home. Each is captured and restored on its own, and together
+// they come back as the tree they were read from.
+
+priv fn snap_sel(root: str, store: str, sel: Select, move peers: Vec<Peer>, keep: bool) -> Snap needs { Sys, czstd.Sys, std.tasks.Tasks } fails { CaptureError, Errno } {
+    make_store(store)?
+    provide { DiskStore(store) } {
+        capture(root, Index.empty(), .None, Options { select: sel, peers, keep_shared: keep })?
+    }
+}
+
+priv fn restore_sel(out: str, store: str, id: capture.format.Key, sel: Select) -> Restored needs { Sys, czstd.Sys } fails { RestoreError } {
+    provide { DiskStore(store) } {
+        restore(out, id, RestoreOptions { resume: true, select: sel })?
+    }
+}
+
+/// A repository with build directories at the top and further down, a branch named like one,
+/// and a tracked file with a second name in node_modules.
+priv fn make_repo_with_builds(root: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = sh("""
+        mkdir -p '$root' && cd '$root'
+        git init -q -b main --ref-format=files . && git config user.email t@example.com && git config user.name t
+        mkdir -p src packages/x/src
+        printf 'one\n' > src/a.txt && printf 'two\n' > packages/x/src/b.txt
+        git add -A && git commit -qm one && git branch build/nested
+        mkdir -p node_modules/pkg/dist packages/x/node_modules/dep target/debug
+        printf 'mod\n' > node_modules/pkg/index.js && printf 'built\n' > node_modules/pkg/dist/out.js
+        printf 'dep\n' > packages/x/node_modules/dep/i.js && printf 'bin' > target/debug/app
+        ln src/a.txt node_modules/pkg/a.txt
+        ln -s ../src node_modules/pkg/src-link
+        mkdir -p empty-dir && chmod 0750 packages/x && touch -d 2021-03-04 packages/x src
+        """)?
+}
+
+@timeout(ms: 180_000)
+test "a repository's two chains come back as the repository, its cross-chain hard link kept" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("chains")?
+        let root = "$d/src"
+        make_repo_with_builds(root)?
+        let src = snap_sel(root, "$d/store", .Source, [], true)?
+        let bulk = snap_sel(root, "$d/store", .Bulk, src.shared.clone(), false)?
+        // Each alone holds only its own.
+        let _ = restore_sel("$d/only-src", "$d/store", src.id, .Source)?
+        let src_has_builds = sh_ok("test -e '$d/only-src/node_modules' || test -e '$d/only-src/target' || test -e '$d/only-src/packages/x/node_modules'")
+        let src_has_branch = sh_ok("test -f '$d/only-src/.git/refs/heads/build/nested'")
+        let _ = restore_sel("$d/only-bulk", "$d/store", bulk.id, .Bulk)?
+        let bulk_files = sh("cd '$d/only-bulk' && find . -type f | LC_ALL=C sort | tr '\\n' ' '")?
+        // Together, the source first.
+        let _ = restore_sel("$d/out", "$d/store", src.id, .Source)?
+        let back = restore_sel("$d/out", "$d/store", bulk.id, .Bulk)?
+        let same = same_tree(root, "$d/out", d)?
+        let linked = sh("stat -c %i '$d/out/src/a.txt' '$d/out/node_modules/pkg/a.txt' | uniq | wc -l")?
+        let git_a = sh("git -C '$root' status --porcelain=v2 --branch; git -C '$root' for-each-ref")?
+        let git_b = sh("git -C '$d/out' status --porcelain=v2 --branch; git -C '$d/out' for-each-ref")?
+        let git_same = git_a == git_b
+        done(d)
+        assert !src_has_builds
+        assert src_has_branch
+        assert bulk_files.trim() == "./node_modules/pkg/a.txt ./node_modules/pkg/dist/out.js ./node_modules/pkg/index.js ./packages/x/node_modules/dep/i.js ./target/debug/app"
+        assert bulk.stats.peer_links == 1
+        assert back.stats.peer_links == 1
+        assert back.linked.len() == 1
+        assert linked.trim() == "1"
+        assert same
+        assert git_same
+    }
+}
+
+@timeout(ms: 180_000)
+test "a restore of one chain neither writes nor removes the other's names" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("chains-apart")?
+        let root = "$d/src"
+        make_repo_with_builds(root)?
+        let src = snap_sel(root, "$d/store", .Source, [], true)?
+        let bulk = snap_sel(root, "$d/store", .Bulk, src.shared.clone(), false)?
+        let _ = restore_sel("$d/out", "$d/store", src.id, .Source)?
+        let _ = restore_sel("$d/out", "$d/store", bulk.id, .Bulk)?
+        // The other chain changed meanwhile: the source restored again leaves the builds as
+        // they are, and the builds restored again leave the source.
+        let _ = sh("printf later > '$d/out/node_modules/pkg/later.js' && printf mine > '$d/out/src/new.txt'")?
+        let _ = restore_sel("$d/out", "$d/store", src.id, .Source)?
+        let kept_build = sh_ok("test \"$$(cat '$d/out/node_modules/pkg/later.js')\" = later")
+        let source_swept = !sh_ok("test -e '$d/out/src/new.txt'")
+        let _ = sh("printf mine > '$d/out/src/new.txt'")?
+        let _ = restore_sel("$d/out", "$d/store", bulk.id, .Bulk)?
+        let kept_source = sh_ok("test \"$$(cat '$d/out/src/new.txt')\" = mine")
+        let build_swept = !sh_ok("test -e '$d/out/node_modules/pkg/later.js'")
+        // A directory the build chain passes through keeps the source's mode and mtime.
+        let meta = sh("stat -c '%a %Y' '$root/packages/x' '$d/out/packages/x' | uniq | wc -l")?
+        done(d)
+        assert kept_build
+        assert source_swept
+        assert kept_source
+        assert build_swept
+        assert meta.trim() == "1"
+    }
+}
+
+priv fn make_home(home: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = sh("""
+        mkdir -p '$home' && cd '$home'
+        mkdir -p .codex/sessions/2026/12/29 .codex/secrets .codex/shell_snapshots .codex/packages
+        printf '{"made-up":"codex-login"}' > .codex/auth.json && printf x > .codex/auth.json.lock
+        printf 'rollout\n' > .codex/sessions/2026/12/29/rollout-1.jsonl && printf 'model = "x"\n' > .codex/config.toml
+        printf s > .codex/secrets/k && printf s > .codex/shell_snapshots/s && printf p > .codex/packages/p
+        printf db > .codex/state_5.sqlite && printf wal > .codex/state_5.sqlite-wal && printf shm > .codex/state_5.sqlite-shm
+        printf log > .codex/logs_1.sqlite
+        mkdir -p .claude/projects/-workspace-repo .claude/file-history/x .claude/todos
+        printf '{"made-up":"claude-login"}' > .claude/.credentials.json
+        printf 'line\n' > .claude/projects/-workspace-repo/s1.jsonl && printf '[]' > .claude/todos/t.json
+        printf h > .claude/file-history/x/1
+        mkdir -p .local/share/opencode .local/share/other .pi/agent/sessions .pi/other .gemini/antigravity-cli/conversations .gemini/config
+        printf '{"made-up":"oc"}' > .local/share/opencode/auth.json && printf db > .local/share/opencode/opencode.db
+        printf o > .local/share/other/x
+        printf '{"made-up":"pi"}' > .pi/agent/auth.json && printf s > .pi/agent/sessions/s.jsonl && printf o > .pi/other/x
+        printf t > .gemini/antigravity-cli/antigravity-oauth-token && printf c > .gemini/antigravity-cli/conversations/s1.db
+        printf m > .gemini/antigravity-cli/conversations/s1.db-shm && printf m > .gemini/config/mcp_config.json
+        printf 'alias x=y\n' > .bashrc && mkdir -p .cache/pip && printf c > .cache/pip/x && printf '{}' > .claude.json
+        """)?
+}
+
+priv const HOME_SAVED_FILES: str = "./.claude/projects/-workspace-repo/s1.jsonl ./.claude/todos/t.json ./.codex/config.toml ./.codex/sessions/2026/12/29/rollout-1.jsonl ./.codex/state_5.sqlite ./.codex/state_5.sqlite-wal ./.gemini/antigravity-cli/conversations/s1.db ./.local/share/opencode/opencode.db ./.pi/agent/sessions/s.jsonl"
+
+@timeout(ms: 180_000)
+test "a home's chain keeps the agents' sessions and never a login or the machine's own state" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("home")?
+        let home = "$d/home"
+        make_home(home)?
+        let snap = snap_sel(home, "$d/store", .Home, [], false)?
+        let _ = restore_sel("$d/fresh", "$d/store", snap.id, .Home)?
+        let files = sh("cd '$d/fresh' && find . -type f | LC_ALL=C sort | tr '\\n' ' '")?
+        // Into a new workspace's home, which has its own logins and dotfiles: they stay, and the
+        // sessions come back beside them.
+        let _ = sh("mkdir -p '$d/new/.codex' '$d/new/.claude' && printf fresh > '$d/new/.codex/auth.json' && printf fresh > '$d/new/.claude/.credentials.json' && printf mine > '$d/new/.bashrc'")?
+        let _ = restore_sel("$d/new", "$d/store", snap.id, .Home)?
+        let logins = sh("cat '$d/new/.codex/auth.json' '$d/new/.claude/.credentials.json' '$d/new/.bashrc'")?
+        let session = sh("cat '$d/new/.codex/sessions/2026/12/29/rollout-1.jsonl'")?
+        // Nothing the capture read holds a login's bytes.
+        let leaked = sh_ok("grep -rq made-up '$d/store'")
+        done(d)
+        assert files.trim() == HOME_SAVED_FILES
+        assert logins == "freshfreshmine"
+        assert session == "rollout\n"
+        assert !leaked
+    }
+}
+
+test "each login and machine-state path of today's tables is left out, and its neighbours kept" {
+    let never: Vec<str> = [
+        ".codex/auth.json", ".codex/auth.json.lock", ".codex/auth.json.tmp-1", ".codex/.credentials.json", ".codex/secrets/a/b",
+        ".codex/shell_snapshots/x", ".codex/packages/p", ".codex/logs_2.sqlite", ".codex/state_5.sqlite-shm",
+        ".claude/.credentials.json", ".claude/.device-keys.json", ".claude/backups/x", ".claude/shell-snapshots/x",
+        ".claude/session-env/x", ".claude/ide/1.lock", ".claude/sessions/x", ".claude/file-history/a/b", ".claude/remote-settings.json",
+        ".local/share/opencode/auth.json", ".local/share/opencode/mcp-auth.json", ".local/share/opencode/repos/x", ".local/share/opencode/log/x",
+        ".pi/agent/auth.json", ".pi/agent/mcp-auth.json", ".pi/agent/oauth.json", ".pi/agent/mcp-oauth/x", ".pi/agent/mcp-oauth-encrypted/x",
+        ".pi/agent/mcp.json", ".pi/agent/tmp/x", ".pi/agent/crashes.json", ".pi/agent/mend/profile/root/mcp.json",
+        ".gemini/antigravity-cli/antigravity-oauth-token", ".gemini/antigravity-acp/antigravity-oauth-token", ".gemini/antigravity-cli/log/x",
+        ".gemini/antigravity-cli/crashes/x", ".gemini/antigravity-acp/log/x", ".gemini/antigravity-acp/crashes/x", ".gemini/antigravity-cli/builtin/x",
+        ".gemini/antigravity-cli/updater/x", ".gemini/antigravity-cli/presence/x", ".gemini/antigravity-cli/installation_id",
+        ".gemini/antigravity-cli/last_check.timestamp", ".gemini/antigravity-cli/cli.log", ".gemini/antigravity-cli/a-shm",
+        ".gemini/antigravity-cli/conversations/s-shm",
+    ]
+    let kept: Vec<str> = [
+        ".codex/sessions/r.jsonl", ".codex/config.toml", ".codex/state_5.sqlite", ".codex/state_5.sqlite-wal", ".codex/authx.json",
+        ".codex/sub/logs_1.sqlite", ".claude/projects/p/s.jsonl", ".claude/sessionsx", ".pi/agent/sessions/s.jsonl",
+        ".local/share/opencode/opencode.db", ".gemini/antigravity-cli/conversations/s.db", ".gemini/antigravity-cli/conversations/s.db-wal",
+        ".gemini/antigravity-cli/brain/s/notes.md",
+    ]
+    let wrong: Vec<str> = []
+    for p in never {
+        if !home_never(std.bytes.of_str(p).view_of()) { wrong.push("kept $p") }
+    }
+    for p in kept {
+        if home_never(std.bytes.of_str(p).view_of()) { wrong.push("left out $p") }
+    }
+    assert wrong.is_empty()
+}
+
+@timeout(ms: 300_000)
+test "one new hard link early in a tree of linked files stores only the directories on its path" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("link-numbers")?
+        let root = "$d/src"
+        // As pnpm leaves it: every file a second name in a store outside the tree.
+        let _ = sh("""
+            mkdir -p '$d/store-outside' '$root'
+            for i in $$(seq -w 1 60); do
+              mkdir -p '$root'/p$$i
+              for j in 1 2 3 4 5; do printf "$$i-$$j" > '$d/store-outside'/f$$i$$j; ln '$d/store-outside'/f$$i$$j '$root'/p$$i/f$$j; done
+            done
+            """)?
+        past_racy()
+        let first = snap_once(root, "$d/store")?
+        let _ = sh("mkdir '$root/a00' && ln '$d/store-outside/f605' '$root/a00/early'")?
+        past_racy()
+        let second = snap_after(root, "$d/store", move first, .Auto)?
+        let _ = restore_into("$d/out", "$d/store", second.id, false)?
+        let same = same_tree(root, "$d/out", d)?
+        done(d)
+        // The root, the new directory and the one that held the group's first name: no other.
+        assert second.stats.objects_new <= 3
+        assert second.stats.pack_bytes < 4_096
+        assert same
+    }
+}
+
+@timeout(ms: 120_000)
+test "a directory that can be listed and not entered keeps its content in the next automatic save" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("listed")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root/d/sub' && printf one > '$root/d/f' && printf two > '$root/d/sub/g' && ln -s f '$root/d/l' && printf top > '$root/t'")?
+        past_racy()
+        let first = snap_once(root, "$d/store")?
+        let _ = sh("chmod 0444 '$root/d'")?
+        if sh_ok("test -x '$root/d'") {
+            // Run as root: the directory can be entered whatever its mode, and there is nothing
+            // to carry.
+            done(d)
+            return
+        }
+        let second = snap_after(root, "$d/store", move first, .Auto)?
+        let third = snap_after(root, "$d/store", move second, .Auto)?
+        let _ = restore_into("$d/out", "$d/store", third.id, false)?
+        let _ = sh("chmod 0755 '$root/d' '$d/out/d'")?
+        let same = same_tree(root, "$d/out", d)?
+        let _ = sh("chmod 0444 '$root/d'")?
+        let finals = provide { DiskStore("$d/store") } {
+            try capture(root, move third.index, .Some(third.manifest.clone()), Options { kind: .Final, parent: .Some(third.id), n: 4 })
+        }
+        done(d)
+        assert third.unreadable.len() == 3
+        assert same
+        let .Err(e) = finals else {
+            assert false
+            return
+        }
+        assert e.fault == .Unreadable
+        assert e.paths.len() == 3
+    }
+}
+
+@timeout(ms: 120_000)
+test "a final save refuses a file that changes each time it is read, and names it" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("changing")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root' && head -c 100000000 /dev/zero > '$root/grows' && printf x > '$root/still'")?
+        let pid = sh("(while :; do printf x >> '$root/grows'; done) >/dev/null 2>&1 & echo $$!")?.trim()
+        let _ = Sys.sleep_ms(200)
+        let auto = provide { DiskStore("$d/store") } {
+            let _ = try make_store("$d/store")
+            try capture(root, Index.empty(), .None, Options { attempts: 3 })
+        }
+        let fin = provide { DiskStore("$d/store") } { try capture(root, Index.empty(), .None, Options { kind: .Final, attempts: 3 }) }
+        let _ = sh_ok("kill $pid")
+        done(d)
+        let .Ok(a) = auto else {
+            assert false
+            return
+        }
+        assert a.torn.len() == 1
+        let .Err(e) = fin else {
+            assert false
+            return
+        }
+        assert e.fault == .Changing
+        assert e.paths == [std.bytes.of_str("grows")]
+    }
+}
+
+@timeout(ms: 120_000)
+test "an automatic save of an unchanged tree writes no manifest" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("unchanged")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root/a' && printf x > '$root/a/f'")?
+        past_racy()
+        let first = snap_once(root, "$d/store")?
+        let fid = first.id
+        let second = provide { DiskStore("$d/store") } {
+            let p = first.manifest.clone()
+            capture(root, move first.index, .Some(p), Options { parent: .Some(fid), n: 2, skip_unchanged: true })?
+        }
+        let manifests = sh("ls '$d/store/manifests' | wc -l")?
+        let _ = sh("printf y > '$root/a/g'")?
+        let third = provide { DiskStore("$d/store") } {
+            let p = second.manifest.clone()
+            capture(root, move second.index, .Some(p), Options { parent: .Some(fid), n: 2, skip_unchanged: true })?
+        }
+        done(d)
+        assert second.unchanged
+        assert second.id == fid
+        assert manifests.trim() == "1"
+        assert !third.unchanged
+    }
+}

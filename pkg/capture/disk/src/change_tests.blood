@@ -223,12 +223,10 @@ test "a device number that changed makes every file read again, and keeps every 
         past_racy()
         let first = snap_once(root, "$d/store")?
         // A new mount: the same inodes under another device.
-        let paths: Vec<Vec<u8>> = []
-        for p in first.index.recs.keys_view() { paths.push(p.clone()) }
-        for p in paths {
-            let .Some(r) = first.index.recs.get_cloned(p) else { continue }
-            r.stat.dev += 1
-            first.index.recs.insert(p.clone(), r.clone())
+        for (p, r) in first.index.all() {
+            let moved = r.clone()
+            moved.stat.dev += 1
+            first.index.set(p.view_of(), moved)
         }
         let second = snap_after(root, "$d/store", move first, .Auto)?
         let _ = restore_into("$d/out", "$d/store", second.id, false)?
@@ -251,8 +249,8 @@ test "the change index a capture keeps decodes to itself, so the next capture ca
         let bytes = encode_index(snap.index)
         let back = decode_index(bytes.view_of())?
         done(d)
-        assert back.recs.len() == snap.index.recs.len()
-        assert back.recs.len() == 6
+        assert back.len() == snap.index.len()
+        assert back.len() == 6
         assert encode_index(back) == bytes
     }
 }

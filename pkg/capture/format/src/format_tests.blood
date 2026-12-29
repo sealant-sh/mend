@@ -237,7 +237,7 @@ test "second encodings of a directory are refused, each for its reason" {
     // The same key twice.
     assert refused_dir([0x81, 0xa2, 0x00, 0x41, 'a', 0x00, 0x41, 'b'], .OutOfOrder)
     // A field this format does not have.
-    assert refused_dir([0x81, 0xa2, 0x00, 0x41, 'a', 0x0d, 0x01], .UnknownField)
+    assert refused_dir([0x81, 0xa2, 0x00, 0x41, 'a', 0x0e, 0x01], .UnknownField)
     // An indefinite array.
     assert refused_dir([0x9f, 0xa1, 0x00, 0x41, 'a', 0xff], .Indefinite)
     // A tag.
