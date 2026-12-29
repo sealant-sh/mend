@@ -69,7 +69,10 @@ priv fn wait_for_port(mut child: std.sys.IoChild, mut log: std.bytes.Bytes) -> u
             std.sys.Stdio.eprintln("mend-server did not start: $text")
             fail std.sys.IoError { kind: .TimedOut, path: "mend-server start" }
         }
-        let _ = child.read_stderr_within(mut log, 100_000_000)?
+        // A quiet 100 ms fails with TimedOut. Only the deadline above ends the wait.
+        let _ = child.read_stderr_within(mut log, 100_000_000) catch {
+            std.sys.IoError { kind, path } => if kind is .TimedOut { 0u64 } else { fail std.sys.IoError { kind, path } }
+        }
     }
 }
 
