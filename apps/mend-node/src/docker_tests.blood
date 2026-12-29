@@ -491,3 +491,131 @@ priv fn checked(k: Kit, id: str) needs { runtime.Runtime, std.sys.Process, std.s
     hang_up(c)
     r?
 }
+
+// -- Saves: a workspace comes back in a new one ---------------------------------------------
+
+// A workspace saves itself and a new one comes back from its saves, in Docker and in a microVM:
+// files, a commit, a stash and an agent's session written in one workspace are in the new one,
+// with the same owners, and git says the same; a made-up login is not. With and without a final
+// save. The kit and the helpers are `docker_tests.blood`'s.
+
+/// What a workspace's work looks like from inside, by programs that are not this code: git, and a
+/// listing of every file of the repository and the sessions with its owner, mode, size and sum.
+priv const VIEW: str = """
+set -e
+cd /workspace/repo
+export GIT_OPTIONAL_LOCKS=0
+git status --porcelain=v2 --branch --untracked-files=all --ignored
+git stash list
+git for-each-ref
+git log --all --format='%H %s'
+git fsck --no-progress 2>&1
+find . ~/.codex/sessions ~/.claude/projects \\( -path ./.git/index -o -path ./.git \\) -prune -o -print0 | LC_ALL=C sort -z | xargs -0 stat -c '%n %U %G %a %s %Y %h %F'
+find . ~/.codex/sessions ~/.claude/projects -type f -not -path './.git/index' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+"""
+
+/// The work an agent leaves: a commit on a branch, a stash, staged, unstaged, untracked and
+/// ignored files, a build directory with a file of the repository's second name in it, a session
+/// of each agent, and a made-up login.
+priv const WORK: str = """
+set -e
+cd /workspace/repo
+git config user.email t@example.com && git config user.name t
+printf 'node_modules/\n.env\n' > .gitignore && mkdir -p src && printf 'x\n' > src/m.js
+git add -A && git commit -qm work && git checkout -qb topic && printf 'two\n' >> a.txt && git commit -qam two && git checkout -q main
+printf 'stashed\n' >> src/m.js && git stash -q
+printf 'staged\n' > staged.txt && git add staged.txt && printf 'unstaged\n' >> a.txt && printf 'new\n' > untracked.txt
+printf 'SECRET=made-up\n' > .env && mkdir -p node_modules/pkg && printf 'mod\n' > node_modules/pkg/i.js && ln src/m.js node_modules/pkg/m.js
+chmod 0750 src && printf 'exec\n' > run.sh && chmod 0755 run.sh
+mkdir -p ~/.codex/sessions/2026/12/29 ~/.claude/projects/-workspace-repo
+printf '{"made-up":"login"}' > ~/.codex/auth.json && printf 'rollout\n' > ~/.codex/sessions/2026/12/29/rollout-1.jsonl
+printf 'session\n' > ~/.claude/projects/-workspace-repo/s1.jsonl
+"""
+
+priv fn node_out(k: Kit, state: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Process.run_status(node_cmd(k, state, k.docker, args))?
+}
+
+/// Waits until every chain of workspace `id` has a capture and nothing waiting.
+priv fn wait_saved(k: Kit, state: str, id: str) needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Broke } {
+    let deadline = std.sys.Clock.now() / 1_000_000 + 120_000
+    let last = ""
+    while std.sys.Clock.now() / 1_000_000 < deadline {
+        let out = node_out(k, state, ["saves", id.clone()])?
+        last = out.stdout.clone()
+        let lines = out.stdout.lines()
+        let ready = lines.len() == 4
+        for l in lines {
+            if l.starts_with("frozen=") { continue }
+            if l.contains(" n=0 ") || l.contains("pending=true") || !l.ends_with("error=") { ready = false }
+        }
+        if ready { return }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    std.sys.Stdio.eprintln("FAILED: the saves of $id did not settle: $last")
+    fail broke("the saves of $id did not settle: $last")
+}
+
+priv fn saved_across(k: Kit, final_save: bool) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+    let state = std.r#test.TempDir.with_prefix("mend-node-state")?
+    defer std.r#test.TempDir.close(move state)?
+    let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
+    defer std.r#test.TempDir.close(move repo)?
+    make_repo(repo.path())?
+    let tag = random_hex(3)?
+    let a = "save-a-$tag"
+    let b = "save-b-$tag"
+    let state_dir = state.path()
+    defer cleanup(k, state_dir, a)
+    defer cleanup(k, state_dir, b)
+    let ran = node_out(k, state.path(), ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", a.clone(), "--", "bash", "-c", WORK])?
+    want(ran.status == (std.sys.Exit.Code { code: 0 }), "the work is done in $a: ${ran.stderr}")?
+    wait_saved(k, state.path(), a)?
+    let seen = node_out(k, state.path(), ["exec", a.clone(), "--", "bash", "-c", VIEW])?
+    want(seen.status == (std.sys.Exit.Code { code: 0 }), "the view of $a: ${seen.stderr}")?
+    if final_save {
+        let saved = node_out(k, state.path(), ["save", a.clone(), "--final"])?
+        want(saved.status == (std.sys.Exit.Code { code: 0 }), "the final save of $a: ${saved.stderr}")?
+        want(saved.stdout.lines().len() == 3, "the final save names three chains: ${saved.stdout}")?
+        let st = node_out(k, state.path(), ["saves", a.clone()])?
+        want(st.stdout.starts_with("frozen=true"), "every process of $a is stopped: ${st.stdout}")?
+    }
+    let back = node_out(k, state.path(), ["run", "--image", k.image.clone(), "--from", a.clone(), "--name", b.clone(), "--", "bash", "-c", VIEW])?
+    want(back.status == (std.sys.Exit.Code { code: 0 }), "$b comes back from the saves of $a: ${back.stderr}")?
+    same("$b, from the saves of $a", back.stdout, seen.stdout)?
+    // The login stayed behind: each workspace gets its own.
+    let login_a = node_out(k, state.path(), ["exec", a.clone(), "--", "test", "-e", "/home/agent/.codex/auth.json"])?
+    let login_b = node_out(k, state.path(), ["exec", b.clone(), "--", "test", "-e", "/home/agent/.codex/auth.json"])?
+    want(login_a.status == (std.sys.Exit.Code { code: 0 }) && login_b.status != (std.sys.Exit.Code { code: 0 }), "the made-up login is in $a and not in $b")?
+    if final_save {
+        let thawed = node_out(k, state.path(), ["thaw", a.clone()])?
+        want(thawed.status == (std.sys.Exit.Code { code: 0 }), "the processes of $a go on: ${thawed.stderr}")?
+    }
+    std.sys.Stdio.eprintln("${k.runtime}: $b came back from the saves of $a (final: $final_save)")
+}
+
+@tag("docker")
+@timeout(ms: 600_000)
+test "a workspace's files, commit, stash and session come back in a new one, with and without a final save" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit("docker") else {
+            std.test.skip(SKIP)
+            return
+        }
+        saved_across(k, false)?
+        saved_across(k, true)?
+    }
+}
+
+@tag("vm")
+@timeout(ms: 600_000)
+test "vm: a workspace's files, commit, stash and session come back in a new microVM, with and without a final save" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit("vm") else {
+            std.test.skip(SKIP_VM)
+            return
+        }
+        saved_across(k, false)?
+        saved_across(k, true)?
+    }
+}
