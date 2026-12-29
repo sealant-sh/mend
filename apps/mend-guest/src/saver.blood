@@ -361,7 +361,9 @@ priv fn stat_state(path: str) -> Option<(str, u64)> needs { std.sys.Fs } {
 
 /// Whether every thread of `pid` is stopped or gone.
 priv fn threads_stopped(pid: i32) -> bool needs { std.sys.Fs } {
-    let tasks = std.sys.Fs.list("/proc/$pid/task") catch { _ => return true }
+    // A process whose threads cannot be listed is gone, or going: it runs nothing more.
+    let listed = try std.sys.Fs.list("/proc/$pid/task")
+    let .Ok(tasks) = listed else { return true }
     for t in tasks {
         let .Some((st, _)) = stat_state("/proc/$pid/task/${t.name}/stat") else { continue }
         if st != "T" && st != "t" && st != "Z" && st != "X" { return false }
