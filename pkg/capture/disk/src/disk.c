@@ -9,7 +9,6 @@
  * Every function returns a count, a descriptor or 0, or a negative errno.
  */
 #define _GNU_SOURCE
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>
@@ -194,6 +193,15 @@ int cd_fstat(int fd, int64_t *st, size_t len) {
     return 0;
 }
 
+/* What getdents64 writes: the kernel's layout, which musl's headers do not name. */
+struct kernel_dirent {
+    uint64_t ino;
+    int64_t off;
+    uint16_t reclen;
+    uint8_t type;
+    char name[];
+};
+
 /* Lists a directory from its start into `buf` as records: a type byte (DT_*), the name's length
  * as 2 bytes big endian, the name. Leaves out "." and "..". Returns the bytes written, or -E2BIG
  * when they do not fit: the caller asks again with more room. */
@@ -207,14 +215,14 @@ int64_t cd_list(int dirfd, uint8_t *buf, size_t cap) {
         if (got == 0) break;
         long at = 0;
         while (at < got) {
-            struct dirent64 *d = (struct dirent64 *)(raw + at);
-            at += d->d_reclen;
-            const char *nm = d->d_name;
+            struct kernel_dirent *d = (struct kernel_dirent *)(raw + at);
+            at += d->reclen;
+            const char *nm = d->name;
             size_t len = strlen(nm);
             if ((len == 1 && nm[0] == '.') || (len == 2 && nm[0] == '.' && nm[1] == '.')) continue;
             if (len > 255) return -ENAMETOOLONG;
             if (used + 3 + len > cap) return -E2BIG;
-            buf[used] = d->d_type;
+            buf[used] = d->type;
             buf[used + 1] = (uint8_t)(len >> 8);
             buf[used + 2] = (uint8_t)(len & 0xff);
             memcpy(buf + used + 3, nm, len);
