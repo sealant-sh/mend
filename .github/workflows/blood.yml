@@ -161,7 +161,9 @@ jobs:
 
   # Workspaces as Cloud Hypervisor microVMs: the node's tests on the microVM runtime, the server
   # and a node with a scripted Codex in microVMs (the crash rounds among them), the monitor
-  # killed in the middle of writes, and an image's fidelity. The kernel is built from kernel/ in a
+  # killed in the middle of writes, an image's fidelity, and each microVM's network: its only way
+  # out is its proxy, against a stand-in internet in namespaces of the test's own, with the
+  # runner, the proxy and the node killed in every combination, and a node run as root. The kernel is built from kernel/ in a
   # pinned Debian and cached by its inputs; it and Cloud Hypervisor are checked against
   # kernel/SHA256SUMS. A skipped test fails the job.
   vm:
@@ -193,6 +195,10 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
+      # Ubuntu 24.04's AppArmor keeps unprivileged users from user namespaces, which each
+      # microVM's network namespace is made in.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Install Blood
         run: |
           ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
@@ -227,7 +233,7 @@ jobs:
       - name: Build e2fsprogs 1.47.2
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends musl-dev libarchive-dev
+          sudo apt-get install -y -qq --no-install-recommends musl-dev libarchive-dev libssl-dev nftables
           tooling/build-e2fsprogs.sh "$RUNNER_TEMP/vm/e2fsprogs"
           echo "$RUNNER_TEMP/vm/e2fsprogs" >> "$GITHUB_PATH"
       - name: Build mend-node, mend-server, the CLI, the static guest and the base image
@@ -237,7 +243,10 @@ jobs:
           blood --frozen build mend.server.main -o out/mend-server
           blood --frozen build mend.main -o out/mend
           blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
+          blood --frozen build runner.main -o out/mend-runner
+          blood --frozen build proxy.main -o out/mend-egress
           docker build -t mend-base:ci images/base
+          docker build --build-arg BASE=mend-base:ci -t mend-nettest:ci apps/mend-runner/testdata
       - name: The node and the server on microVMs
         shell: bash
         env:
@@ -251,6 +260,8 @@ jobs:
           MEND_NODE_KERNEL: ${{ runner.temp }}/vm/kernel/vmlinux
           MEND_NODE_CLOUD_HYPERVISOR: ${{ runner.temp }}/vm/cloud-hypervisor
           MEND_NODE_MKE2FS: ${{ runner.temp }}/vm/e2fsprogs/mke2fs
+          MEND_NODE_NET_TEST_IMAGE: mend-nettest:ci
+          MEND_RUNNER_TEST_BIN: ${{ github.workspace }}/out/mend-runner
           MEND_CRASH_ROUNDS: "20"
           MEND_VM_CRASH_ROUNDS: "12"
         run: |
@@ -262,3 +273,33 @@ jobs:
             echo "a server test on microVMs was skipped, which proves nothing" >&2
             exit 1
           fi
+      # The same network from a node run as root: the monitor is root without a capability, with
+      # kvm's group alone, and nothing is left after rm.
+      - name: A node run as root
+        shell: bash
+        env:
+          MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
+          MEND_NODE_KERNEL: ${{ runner.temp }}/vm/kernel/vmlinux
+          MEND_NODE_CLOUD_HYPERVISOR: ${{ runner.temp }}/vm/cloud-hypervisor
+          MEND_NODE_MKE2FS: ${{ runner.temp }}/vm/e2fsprogs/mke2fs
+          MEND_NODE_VM_MEMORY_MIB: "1024"
+        run: |
+          set -euo pipefail
+          state=$(mktemp -d /tmp/mend-root.XXXXXX)
+          repo=$(mktemp -d /tmp/mend-root-repo.XXXXXX)
+          git -C "$repo" init -q -b main
+          git -C "$repo" -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m init
+          node() { sudo -E env "PATH=$PATH" MEND_NODE_STATE="$state" out/mend-node --runtime vm "$@"; }
+          got=$(node run --image mend-nettest:ci --repo "$repo" --name root-net -- \
+            bash -c 'curl -sS -o /dev/null -w "%{http_code}" https://github.com/; echo; curl -sS -m 5 -o /dev/null -w "%{http_code}" http://169.254.169.254/')
+          echo "$got"
+          [ "$(echo "$got" | head -1)" = 200 ] || { echo "the guest did not reach github.com through its proxy" >&2; exit 1; }
+          [ "$(echo "$got" | tail -1)" = 403 ] || { echo "the guest reached a metadata address" >&2; exit 1; }
+          pid=$(sudo python3 -c "import json;print(json.load(open('$state/vm/workspaces/root-net/monitor.json'))['pid'])")
+          sudo grep -E '^(Uid|Groups|Cap|NoNewPrivs)' "/proc/$pid/status"
+          sudo grep -q $'^CapBnd:\t0000000000000000' "/proc/$pid/status"
+          sudo grep -q $'^NoNewPrivs:\t1' "/proc/$pid/status"
+          [ "$(sudo awk '/^Groups:/ {print $2}' "/proc/$pid/status")" = "$(stat -c %g /dev/kvm)" ]
+          node rm root-net
+          if pgrep -af "$state/" | grep -v pgrep; then echo "something of root-net is left" >&2; exit 1; fi
+          sudo rm -rf "$state" "$repo"

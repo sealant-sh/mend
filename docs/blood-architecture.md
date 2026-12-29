@@ -146,8 +146,8 @@ the vsock socket and writing `CONNECT <port>`, and the guest reaches the host on
 Virtualization.framework gets the same behaviour from the runner's bridge. The four ports stay: 1024
 control, 1025 capture, 1026 boot and exit, 1027 session.
 
-Cloud Hypervisor runs with seccomp and Landlock on, inside a runner that has dropped every
-capability. Marrow must match that before it runs anyone's work.
+Cloud Hypervisor runs with seccomp and Landlock on, with no capability, and with a file tree that
+holds only its own files: no socket or home directory of the host. Marrow must match that before it runs anyone's work.
 
 ## State machines
 
@@ -238,6 +238,26 @@ change comes out as a diff. What it does not do yet:
 2. The network: `mend-egress` with standard and restricted policies, DNS, and secrets it adds outside
    the workspace. Docker workspaces use it too.
 3. The runner: `mend-runner` joins them, with the TAP device, the nftables rules and the jail.
+
+Part 3 is built. Each microVM has a user, a network and a mount namespace of its own, made by
+`mend-runner` without root: `lo` and `tap0`, nothing else. The proxy runs on the host's side,
+one for each workspace, and accepts on listeners the runner bound inside the namespace and
+handed over by descriptor; nft redirects the guest's DNS and TCP to them, and the proxy reads
+each connection's destination from the kernel. A missing rule cuts the guest off; it never lets
+it out. The monitor inherits the TAP and runs with no capability and no_new_privs, which the
+runner reads back before it lets the node use it, and it is recorded before it runs. The guest
+gets its address, its resolver and the workspace CA at boot. A proxy or runner that dies is
+started again on the same listeners, or new ones in the same namespace, by the next node that
+reaches the workspace. What part 3 leaves:
+
+- Docker workspaces keep Docker's network; `egress.node` is ready for them.
+- Policy is Standard or a Restricted host list, set by node flags. The server's policy model,
+  brokered secrets from the server, and a Git login through the proxy come later.
+- A node not run as root keeps its own supplementary groups in the monitor (docker's, for
+  instance): the kernel lets an unprivileged user namespace drop none. The monitor's file tree has
+  nothing they open. A node run as root keeps kvm's alone.
+- The monitor shares the host's process ids, and the proxy, which reads what a workspace sends and
+  holds its secrets, has no jail of its own.
 
 **Phase 3. Work survives the machine.** Capture, restore, seals, the removal ledger, resume on a new
 workspace, checkpoints and landing. This is the riskiest phase. It ports the models first and is

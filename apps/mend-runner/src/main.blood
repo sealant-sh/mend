@@ -1,0 +1,322 @@
+namespace runner
+
+// mend-runner: one for each microVM, started by the node and outliving it. It gives the monitor
+// a network namespace whose only way out is the workspace's proxy, jails it, records it before
+// it runs, keeps its console and its exit, and holds the proxy's listeners for a proxy that
+// starts again.
+
+const USAGE: str = """
+usage: mend-runner keep --plan FILE
+       mend-runner adopt --plan FILE
+
+keep   starts the monitor of a plan (runnerproto.Plan, JSON) in a new user and network
+       namespace with lo and tap0 alone, behind nft rules that send the guest's DNS and TCP to
+       the proxy's listeners, and jailed: no capability in any set, no_new_privs. Its pid and
+       start time are in the plan's handle file before it runs.
+adopt  takes over a running monitor whose runner is gone: binds the proxy's listeners again in
+       its namespaces, and serves them.
+
+"""
+
+priv fn log(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-runner: $line") }
+
+@derive(Eq, Show)
+pub struct Refused { pub why: str }
+
+priv fn refused(why: str) -> Refused { Refused { why: why.clone() } }
+
+priv fn load_plan(path: str) -> runnerproto.Plan needs { std.sys.Fs } fails { Refused } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail refused("cannot read the plan $path") }
+    let p = std.json.decode<runnerproto.Plan>(text) catch { _ => fail refused("$path is not a runner plan") }
+    if p.argv.is_empty() || !p.argv[0].starts_with("/") { fail refused("the plan's monitor must be an absolute path") }
+    if p.paths.is_empty() { fail refused("the plan gives the monitor no file tree") }
+    for r in p.paths { if !r.path.starts_with("/") || r.path == "/" { fail refused("the plan's path ${r.path} is not one a monitor can have") } }
+    if !p.nft.starts_with("/") { fail refused("the plan's nft must be an absolute path, not ${p.nft}") }
+    if !runnerproto.valid_mac(p.mac) { fail refused("the plan's MAC ${p.mac} is not a unicast MAC") }
+    p
+}
+
+/// The ports of the proxy's listeners, in the order `linux.Sys.start_jailed` binds them.
+priv fn ports() -> Vec<u16> { [runnerproto.DNS_PORT, runnerproto.HTTP_PORT, runnerproto.HTTPS_PORT, runnerproto.TCP_PORT] }
+
+/// Says how the monitor ended, or why it never ran, where the node reads it.
+priv fn write_exit(p: runnerproto.Plan, line: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.write_atomic(p.exit_file, std.bytes.of_str("$line\n").view_of())
+}
+
+priv fn write_handle(p: runnerproto.Plan, h: runnerproto.Handle, jailed: bool) needs { std.sys.Fs } fails { Refused } {
+    let text = std.json.encode(runnerproto.Handle { pid: h.pid, started: h.started, jailed })
+    std.sys.Fs.write_atomic(p.handle_file, std.bytes.of_str(text).view_of()) catch { _ => fail refused("cannot write ${p.handle_file}") }
+}
+
+/// The jail the monitor must hold: this runner's uid and gid, and its own groups, or only
+/// kvm's when it runs as root.
+priv fn check_jail(p: runnerproto.Plan, pid: u64) -> Vec<str> needs { std.sys.Fs } {
+    let me = runnerproto.parse_status(std.sys.Fs.read_text("/proc/self/status") ?? "") ?? return ["cannot read this runner's own status"]
+    let text = std.sys.Fs.read_text("/proc/$pid/status") ?? ""
+    let .Some(s) = runnerproto.parse_status(text) else { return ["cannot read /proc/$pid/status"] }
+    let root = me.uid[1] == 0
+    let groups: Vec<u64> = if root { if p.kvm_gid >= 0 { [p.kvm_gid.to_u64()] } else { [] } } else { me.groups.clone() }
+    let out = runnerproto.violations(s, me.uid[1], me.gid[1], groups.view_of())
+    for v in runnerproto.tree_violations(std.sys.Fs.read_text("/proc/$pid/mountinfo") ?? "", p.paths.view_of()) { out.push(v.clone()) }
+    out
+}
+
+/// What a runner keeps while its monitor runs.
+priv struct Kept {
+    plan: runnerproto.Plan
+    pid: u64
+    started: u64
+    pidfd: i32
+    /// The monitor's output, or -1 once it closed or when adopted.
+    console: i32
+    control: i32
+    listeners: Vec<i32>
+    adopted: bool
+    /// The monitor is this process's child, so its status can be read.
+    child: bool
+}
+
+priv fn close_all(fds: [i32]) needs { linux.Sys } {
+    for fd in fds { if fd >= 0 { let _ = linux.Sys.close(fd) } }
+}
+
+/// Answers one connection to the control socket: only this runner's own user may ask.
+priv fn answer(mut k: Kept, c: i32) needs { linux.Sys, std.sys.Stdio, std.sys.Process } {
+    let me = (std.os.current_euid() ?? 4294967295).to_i64()
+    // A monitor has this runner's uid, in a user namespace of its own: it is refused.
+    if linux.Sys.peer_uid(c) != me || linux.Sys.peer_same_userns(c) != 1 { return }
+    let req = std.bytes.Bytes.new()
+    let .Some(_) = linux.recv_some(c, mut req, 64, 2_000) else { return }
+    let text = req.to_str() ?? ""
+    if text == runnerproto.ASK_LISTENERS {
+        if k.listeners.is_empty() {
+            // An adopting runner binds them only when a proxy asks: until the proxy that held
+            // the last ones is gone, their ports are taken, and the guest still has its network.
+            let fds: Vec<i32> = [-1, -1, -1, -1, -1]
+            let b = linux.Sys.listen_in(k.pidfd, ports().view_of(), mut fds.items.slice_mut(0, 5))
+            if b < 0 {
+                log("cannot bind the proxy's listeners in the namespaces of monitor ${k.pid}: errno ${-b}")
+                return
+            }
+            k.listeners = fds
+            log("bound the proxy's listeners again in the namespaces of monitor ${k.pid}")
+        }
+        let r = linux.Sys.send_fds(c, k.listeners.view_of(), std.bytes.of_str(runnerproto.LISTENERS).view_of())
+        if r < 0 { log("cannot send the listeners: errno ${-r}") }
+    } else if text == runnerproto.ASK_STATUS {
+        let s = runnerproto.Status { runner: std.sys.Process.pid().to_u64(), pid: k.pid, started: k.started, adopted: k.adopted }
+        let _ = linux.Sys.send_all(c, std.bytes.of_str(std.json.encode(s)).view_of(), 2_000)
+    }
+}
+
+/// Serves until the monitor ends: its console, the control socket, its end.
+priv fn serve(mut k: Kept) needs { linux.Sys, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let console_path = linux.cpath(k.plan.console)
+    loop {
+        let fds: Vec<i32> = [k.pidfd, k.control, k.console]
+        let n: u64 = if k.console >= 0 { 3 } else { 2 }
+        let ready: Vec<i32> = [0, 0, 0]
+        let r = linux.Sys.poll(fds.view_of()[0..n], mut ready.items.slice_mut(0, 3), 1_000)
+        if r < 0 { continue }
+        if n == 3 && ready[2] != 0 {
+            // At most 1 MiB a turn: a guest that writes without end never keeps the control
+            // socket or the monitor's end from being seen.
+            for _ in 0..16 {
+                let got = linux.Sys.console_copy(k.console, console_path.view_of())
+                if got > 0 { continue }
+                if got == 0 || got != -linux.EAGAIN {
+                    let _ = linux.Sys.close(k.console)
+                    k.console = -1
+                }
+                break
+            }
+        }
+        if ready[1] != 0 {
+            let c = linux.Sys.unix_accept(k.control, 0)
+            if c >= 0 {
+                answer(mut k, c)
+                let _ = linux.Sys.close(c)
+            }
+        }
+        if ready[0] != 0 { break }
+    }
+    if k.console >= 0 {
+        while linux.Sys.console_copy(k.console, console_path.view_of()) > 0 {}
+        let _ = linux.Sys.close(k.console)
+    }
+    if k.child {
+        let st: Vec<i32> = [0, 0, 0]
+        let _ = linux.Sys.reap(k.pid.to_i64(), mut st.items.slice_mut(0, 3))
+        if st[0] == 1 {
+            let line = if st[1] == 1 { "signal ${st[2]}" } else { "exit ${st[2]}" }
+            write_exit(k.plan, line)
+            log("the monitor ${k.pid} ended: $line")
+        }
+    } else {
+        log("the monitor ${k.pid} ended")
+    }
+}
+
+priv fn shut(k: Kept) needs { linux.Sys, std.sys.Fs } {
+    close_all(k.listeners.view_of())
+    let _ = linux.Sys.close(k.control)
+    let _ = linux.Sys.close(k.pidfd)
+    let _ = try std.sys.Fs.remove(k.plan.control)
+}
+
+priv fn listen_control(p: runnerproto.Plan) -> i32 needs { linux.Sys } fails { Refused } {
+    let fd = linux.Sys.unix_listen(linux.cpath(p.control).view_of(), 0o600)
+    if fd < 0 { fail refused("cannot listen on ${p.control}: errno ${-fd}") }
+    fd
+}
+
+/// Starts the monitor of `p`, jailed, and serves until it ends.
+priv fn keep(p: runnerproto.Plan) needs { linux.Sys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Refused } {
+    let lock = std.sys.Fs.try_lock_path(p.lock) catch { _ => fail refused("cannot open ${p.lock}") }
+    let .Some(held) = lock else { fail refused("another runner keeps this workspace") }
+    let r = try keep_locked(p)
+    std.sys.Fs.Lock.release(move held)
+    r?
+}
+
+priv fn keep_locked(p: runnerproto.Plan) needs { linux.Sys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Refused } {
+    let _ = try std.sys.Fs.remove(p.exit_file)
+    let control = listen_control(p)?
+    let root = (std.os.current_euid() ?? 1) == 0
+    let ids: Vec<i32> = [p.kvm_gid.to_i32(), if p.plant { 1 } else { 0 }, if root { 1 } else { 0 }]
+    let nft: Vec<str> = [p.nft.clone(), "-f", "-"]
+    let out: Vec<i32> = [0, 0, 0]
+    let rules = std.bytes.of_str(runnerproto.ruleset(p.mac))
+    let started = linux.Sys.start_jailed(linux.blob(p.argv.view_of()).view_of(), linux.blob(p.env.view_of()).view_of(), linux.blob(nft.view_of()).view_of(), rules.view_of(), ports().view_of(), ids.view_of(), linux.blob(runnerproto.path_args(p.paths.view_of()).view_of()).view_of(), mut out.items.slice_mut(0, 3))
+    if started < 0 {
+        let _ = linux.Sys.close(control)
+        fail refused("cannot start the monitor: errno ${-started}")
+    }
+    let pid = out[0].to_u64()
+    let ch = out[1]
+    let console = out[2]
+    let r = try bring_up(p, pid, ch, console, control)
+    let _ = linux.Sys.close(ch)
+    match move r {
+        .Ok(k) => {
+            serve(mut k)
+            shut(k)
+        },
+        .Err(e) => {
+            // M dies with this runner until it execs, and is killed here when it did.
+            let _ = linux.Sys.kill(pid.to_i64(), 9)
+            let st: Vec<i32> = [0, 0, 0]
+            let _ = linux.Sys.reap(pid.to_i64(), mut st.items.slice_mut(0, 3))
+            while console >= 0 && linux.Sys.console_copy(console, linux.cpath(p.console).view_of()) > 0 {}
+            let _ = linux.Sys.close(console)
+            let _ = linux.Sys.close(control)
+            let _ = try std.sys.Fs.remove(p.control)
+            fail e
+        },
+    }
+}
+
+/// From M's "ready" to a jailed monitor that runs: its record, the word to go, its exec, and
+/// the check of its status.
+priv fn bring_up(p: runnerproto.Plan, pid: u64, ch: i32, console: i32, control: i32) -> Kept needs { linux.Sys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Refused } {
+    let msg = linux.recv_message(ch, 60_000) catch { e => fail refused("the monitor's starter: errno ${e.code}") }
+    let .Some(m) = msg else { fail refused("the monitor's starter said nothing within 60 s") }
+    if m.text != "ready" || m.fds.len() != 5 {
+        close_all(m.fds.view_of())
+        fail refused(if m.text.starts_with("fail ") { m.text[5..m.text.len()].clone() } else { "the monitor's starter ended before it was ready" })
+    }
+    let listeners = m.fds
+    if p.test_hold_ms > 0 { std.sys.Clock.sleep(std.time.millis(p.test_hold_ms.to_i64())) }
+    let ok = try {
+        let .Some(st) = vmm.ch.proc_stat(pid) else { fail refused("the monitor's starter ended") }
+        let h = runnerproto.Handle { pid, started: st.started }
+        // Recorded before it may run: no monitor runs that a node cannot find.
+        write_handle(p, h, false)?
+        let sent = linux.Sys.send_all(ch, std.bytes.of_str("g").view_of(), 5_000)
+        if sent < 0 { fail refused("cannot tell the monitor to go: errno ${-sent}") }
+        // Its exec closes the channel; a failure before it says why.
+        let after = linux.recv_message(ch, 30_000) catch { e => fail refused("the monitor's starter: errno ${e.code}") }
+        match move after {
+            .None => fail refused("the monitor did not start within 30 s"),
+            .Some(a) => {
+                close_all(a.fds.view_of())
+                if a.text.starts_with("fail ") { fail refused(a.text[5..a.text.len()].clone()) }
+            },
+        }
+        let broken = check_jail(p, pid)
+        if !broken.is_empty() { fail refused("the monitor's jail does not hold, so it was killed: ${std.text.join(broken, "; ")}") }
+        write_handle(p, h, true)?
+        let pidfd = linux.Sys.pidfd_open(pid.to_i64())
+        if pidfd < 0 { fail refused("pidfd_open: errno ${-pidfd}") }
+        let _ = linux.Sys.set_nonblocking(console)
+        Kept { plan: p.clone(), pid, started: st.started, pidfd, console, control, listeners: listeners.clone(), adopted: false, child: true }
+    }
+    if ok is .Err(_) { close_all(listeners.view_of()) }
+    ok?
+}
+
+/// Takes over the running monitor of `p` whose runner is gone.
+priv fn adopt(p: runnerproto.Plan) needs { linux.Sys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Refused } {
+    let lock = std.sys.Fs.try_lock_path(p.lock) catch { _ => fail refused("cannot open ${p.lock}") }
+    let .Some(held) = lock else { fail refused("another runner keeps this workspace") }
+    let r = try adopt_locked(p)
+    std.sys.Fs.Lock.release(move held)
+    r?
+}
+
+priv fn adopt_locked(p: runnerproto.Plan) needs { linux.Sys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Refused } {
+    let text = std.sys.Fs.read_text(p.handle_file) catch { _ => fail refused("no monitor is recorded at ${p.handle_file}") }
+    let h = std.json.decode<runnerproto.Handle>(text) catch { _ => fail refused("${p.handle_file} is not a monitor's record") }
+    let pidfd = linux.Sys.pidfd_open(h.pid.to_i64())
+    if pidfd < 0 { fail refused("monitor ${h.pid} is gone") }
+    // The pidfd names one process from here; its start time says it is the recorded one.
+    let same = match vmm.ch.proc_stat(h.pid) { .Some(st) => st.started == h.started && !st.zombie, .None => false }
+    let not_it: Vec<str> = ["process ${h.pid} is not the recorded monitor"]
+    let checked = if same { check_jail(p, h.pid) } else { not_it }
+    if !checked.is_empty() {
+        let _ = linux.Sys.close(pidfd)
+        fail refused(std.text.join(checked, "; "))
+    }
+    let control = try listen_control(p)
+    let control_fd = match control {
+        .Ok(c) => c,
+        .Err(e) => {
+            let _ = linux.Sys.close(pidfd)
+            fail e
+        },
+    }
+    log("adopted monitor ${h.pid}")
+    let k = Kept { plan: p.clone(), pid: h.pid, started: h.started, pidfd, console: -1, control: control_fd, listeners: [], adopted: true, child: false }
+    serve(mut k)
+    shut(k)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, linux.Sys } {
+        let args = std.os.args()
+        if args.len() != 3 || args[1] != "--plan" || (args[0] != "keep" && args[0] != "adopt") {
+            let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(USAGE).view_of())
+            return 2
+        }
+        let done = try {
+            let p = load_plan(args[2])?
+            if args[0] == "keep" {
+                let r = try keep(p)
+                if r is .Err(e) {
+                    write_exit(p, "refused ${e.why}")
+                    fail e
+                }
+            } else {
+                adopt(p)?
+            }
+        }
+        match done {
+            .Ok(_) => 0,
+            .Err(e) => {
+                log(e.why)
+                1
+            },
+        }
+    }
+}

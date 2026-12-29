@@ -1,0 +1,19 @@
+namespace egress.node
+
+test "Restricted access lists its hosts, a path makes the proxy see requests, and Standard lists none" {
+    let p = policy(Access { restricted: true, hosts: ["api.test", "web.test/hello"] }, "CERT", "KEY")
+    let doc = std.json.decode<egress.PolicyDoc>(p)?
+    assert doc.mode == "restricted" && doc.allow.len() == 2
+    assert doc.allow[0].host == "api.test" && doc.allow[0].paths.is_empty() && doc.allow[0].ports == [80, 443]
+    assert doc.allow[1].host == "web.test" && doc.allow[1].paths == ["/hello"]
+    assert doc.ca.cert == "CERT" && doc.ca.key == "KEY" && doc.lease_ms == 120_000
+    let s = std.json.decode<egress.PolicyDoc>(policy(Access {}, "C", "K"))?
+    assert s.mode == "standard" && s.allow.is_empty()
+}
+
+test "a reply from the admin socket is read whole by its Content-Length" {
+    let r = std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"pid\":42}\n")
+    assert parse_reply(r.view_of())? == .Some(Reply { status: 200, body: "{\"pid\":42}\n" })
+    assert parse_reply(r.view_of()[0..r.len() - 1])? is .None
+    assert (try parse_reply(std.bytes.of_str("SSH-2.0\r\n\r\n").view_of())).is_err()
+}

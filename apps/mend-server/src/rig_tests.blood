@@ -93,7 +93,7 @@ priv struct Kit {
 }
 
 /// The variables a node passes on for microVMs.
-priv const VM_VARS: [str; 5] = ["MEND_NODE_KERNEL", "MEND_NODE_CLOUD_HYPERVISOR", "MEND_NODE_MKE2FS", "MEND_NODE_VM_MEMORY_MIB", "XDG_RUNTIME_DIR"]
+priv const VM_VARS: [str; 9] = ["MEND_NODE_KERNEL", "MEND_NODE_CLOUD_HYPERVISOR", "MEND_NODE_MKE2FS", "MEND_NODE_VM_MEMORY_MIB", "XDG_RUNTIME_DIR", "MEND_NODE_NFT", "MEND_NODE_RUNNER", "MEND_NODE_EGRESS", "MEND_NODE_EGRESS_DNS"]
 
 priv fn sh_run(script: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     let c = std.sys.command("sh")

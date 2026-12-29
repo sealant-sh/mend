@@ -13,6 +13,7 @@ so the microVM runtime can provide the same service.
 | `list()` | Every workspace this owner has here: what a restarted node finds. |
 | `remove(id)` | The workspace and its files are gone. Removing one that is gone succeeds. |
 | `connect(id)` | A byte stream to the guest, a `Channel`, for `guesthost.Conn`. |
+| `tend(id)` | The workspace's network goes on: its proxy's lease is renewed, and a proxy or runner that is gone is started again. |
 
 A runtime acts only for its owner. Something under a workspace's name that is not the owner's is
 reported as `NotOurs` and left alone.
@@ -64,10 +65,21 @@ microVM, through any `vmm.Vmm` (`vmm.ch`'s Cloud Hypervisor today). Three disks,
   with their owners, modes, set-user-ID bits, hard and symbolic links, devices and the
   attributes Docker keeps (`security.*`). One maker at a time, under a lock; nothing half-made is
   ever in its final place. An image whose file names are not UTF-8 is refused by libarchive.
-- **A launch is idempotent** by workspace id. `workspace.json` is written first, then
-  `monitor.json` with the monitor's pid and start time as soon as it runs. A repeated launch,
-  by this node or one that restarted, finds the monitor, and if its guest still waits for its
-  settings (a node that died during the boot), gives them.
+- **A launch is idempotent** by workspace id. `workspace.json` is written first. `mend-runner`
+  writes `monitor.json`, the monitor's pid and start time, before the monitor runs, so no monitor
+  runs that a node cannot find. A repeated launch, by this node or one that restarted, finds the
+  monitor, and if its guest still waits for its settings (a node that died during the boot),
+  gives them.
+- **The network.** Each workspace has a network namespace of its own, made by `mend-runner` in
+  a user namespace of its own, so the node needs no root: `lo` and `tap0`, nft rules that send
+  the guest's DNS and TCP to the proxy's listeners, and no other way out. The monitor runs in it,
+  jailed (see `apps/mend-runner`). One `mend-egress` for each workspace runs on this machine's
+  side, through `egress.node`, with the listeners the runner hands over; it starts closed and
+  gets the workspace's policy and CA. The guest gets 10.200.0.2/30, the gateway and resolver
+  10.200.0.1, and the CA's certificate in `guestproto.Boot`; the CA's key stays in
+  `workspaces/<id>/egress`, mode 0600, for the proxy alone. A launch, a `connect` and `tend` each
+  bring back a runner or a proxy that is gone; until then the guest has no network, never
+  another one. `stop` and `remove` end the proxy, and the runner ends with its monitor.
 - **A pid is never enough.** A monitor counts as running only when a process has its pid and
   start time and answers `vmm.ping` on the workspace's API socket with that pid. One that does not
   answer is `Silent`: it is never killed, replaced or given a second monitor on its disks.
@@ -84,12 +96,13 @@ microVM, through any `vmm.Vmm` (`vmm.ch`'s Cloud Hypervisor today). Three disks,
   <sockets>/<id>/v --port 1024` writes `CONNECT 1024`, reads Cloud Hypervisor's `OK <port>` a byte
   at a time, then joins its pipes to the guest. The guest takes connections from CID 2 only.
 - **Preflight.** No `/dev/kvm`, a `/dev/kvm` this user cannot open, too little memory available,
-  no kernel, an `mke2fs` without tar support or another Cloud Hypervisor than v54 each fail the
-  launch with what to do.
+  no kernel, an `mke2fs` without tar support, another Cloud Hypervisor than v54, no
+  `/dev/net/tun`, or a machine that keeps unprivileged users from user namespaces (Ubuntu
+  24.04's `kernel.apparmor_restrict_unprivileged_userns=1`) each fail the launch with what to do.
 - **Socket paths.** A vsock socket path is at most 96 bytes (`vmm.MAX_VSOCK_PATH`), so the guest's
   `_<port>` still fits sun_path. `sockets` is at most `MAX_SOCKETS_PATH` bytes; the node puts it in
   `$XDG_RUNTIME_DIR` when its state is too deep.
 
 Making the image of `mend-base` (780 MB, 539 MB on disk) takes about 1.4 s here; a stopped
 workspace boots to its guest answering in about 80 ms; an idle 2 GiB workspace's monitor holds
-about 92 MB.
+about 92 MB. See the PR of `mend-runner` for the numbers with the network.

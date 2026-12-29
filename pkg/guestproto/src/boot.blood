@@ -14,8 +14,25 @@ pub const BOOT_FRAME_MAX: u64 = 65_536
 /// The longest hostname a guest takes.
 pub const MAX_HOSTNAME: u64 = 63
 
+/// The guest's network: `eth0`'s address, its gateway and resolver, and the workspace CA the
+/// proxy shows for hosts it ends TLS for. An empty `address` is no network. It holds no secret:
+/// the CA's key stays with the proxy.
+@derive(bind.Pack, Eq, Show)
+pub struct Net {
+    pub address: str = ""
+    pub prefix: u32 = 0
+    pub gateway: str = ""
+    pub dns: str = ""
+    pub mtu: u32 = 1500
+    /// PEM.
+    pub ca: str = ""
+}
+
+/// The longest CA certificate a guest takes.
+pub const MAX_CA: u64 = 16_384
+
 /// What the host tells a guest in a microVM before it runs anything. It holds no secret: the
-/// guest's console and disks see it. Later parts add the network here.
+/// guest's console and disks see it.
 @derive(bind.Pack, Eq, Show)
 pub struct Boot {
     pub hostname: str
@@ -23,6 +40,33 @@ pub struct Boot {
     pub clock_ns: u64
     /// How long the guest's processes get to stop when the power button is pressed.
     pub stop_grace_ms: u32
+    pub net: Net = Net {}
+}
+
+/// Whether `a` is a dotted IPv4 address.
+pub fn valid_ipv4(a: str) -> bool {
+    let parts = a.split(".")
+    if parts.len() != 4 { return false }
+    for p in parts {
+        if p.is_empty() || p.len() > 3 { return false }
+        for i in 0..p.len() {
+            let c = p.byte(i)
+            if c < '0' || c > '9' { return false }
+        }
+        let n: Option<u64> = try std.num.parse_u64(p)
+        if (n ?? 256) > 255 { return false }
+    }
+    true
+}
+
+/// Whether a guest can bring up `n`: no network, or addresses, a prefix, an MTU and a PEM it
+/// can use.
+pub fn Net.valid(n: Net) -> bool {
+    if n.address.is_empty() { return n.gateway.is_empty() && n.dns.is_empty() && n.ca.is_empty() }
+    if !valid_ipv4(n.address) || !valid_ipv4(n.gateway) || !valid_ipv4(n.dns) { return false }
+    if n.prefix < 8 || n.prefix > 30 || n.mtu < 576 || n.mtu > 9000 { return false }
+    if n.ca.len() > MAX_CA { return false }
+    n.ca.is_empty() || (n.ca.starts_with("-----BEGIN CERTIFICATE-----") && !n.ca.contains("PRIVATE KEY"))
 }
 
 /// What a guest says on the boot channel: once it serves, or why it cannot, and how it ended.
@@ -64,6 +108,7 @@ pub fn decode_boot(bytes: [u8]) -> Boot fails { Bad } {
         b
     } catch { std.Malformed { at } => fail Bad { at, version: .None } }
     if !valid_hostname(b.hostname) { fail Bad { at: 3, version: .None } }
+    if !b.net.valid() { fail Bad { at: 3, version: .None } }
     b
 }
 

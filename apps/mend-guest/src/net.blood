@@ -1,0 +1,116 @@
+namespace guest
+
+// The network of a guest in a microVM: eth0 with the address the host gave, a default route
+// through the host end, the host end as the resolver, IPv6 off, and the workspace CA trusted
+// beside the image's own roots. Every connection out goes to the workspace's proxy, so the CA is
+// what lets a program trust a host the proxy ends TLS for.
+
+/// The bundles images keep their roots in: Debian and Ubuntu, Fedora and RHEL, Alpine.
+pub const BUNDLES: [str; 3] = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"]
+/// Where the CA is kept on its own.
+pub const CA_FILE: str = "/etc/mend/ca.pem"
+/// Where Debian's `update-ca-certificates` finds it again, should the image's roots be rebuilt.
+pub const CA_LOCAL: str = "/usr/local/share/ca-certificates/mend-workspace.crt"
+
+/// `a`, a dotted IPv4 address, as `struct in_addr` holds it in memory.
+pub fn ip_be(a: str) -> u32 {
+    let parts = a.split(".")
+    let v: u32 = 0
+    for i in 0..std.num.min(parts.len(), 4) {
+        let n: Option<u64> = try std.num.parse_u64(parts[i])
+        v = v | (((n ?? 0) & 255).to_u32() << (8 * i.to_u32()))
+    }
+    v
+}
+
+/// One file the trust of the CA writes.
+@derive(Eq, Show)
+pub struct Write {
+    pub path: str
+    pub text: str
+}
+
+/// What to write so that `ca` is trusted: each bundle there gets it appended once (`have` holds
+/// each bundle path that exists and its text, with links already followed so that a bundle is
+/// listed once), the CA goes in its own files, and an image with no bundle gets one.
+pub fn trust_writes(ca: str, have: Vec<Write>) -> Vec<Write> {
+    let pem = if ca.ends_with("\n") { ca.clone() } else { "$ca\n" }
+    let out: Vec<Write> = [Write { path: CA_FILE, text: pem.clone() }, Write { path: CA_LOCAL, text: pem.clone() }]
+    if have.is_empty() {
+        out.push(Write { path: BUNDLES[0], text: pem.clone() })
+        return out
+    }
+    for b in have {
+        if b.text.contains(pem.trim()) { continue }
+        let sep = if b.text.is_empty() || b.text.ends_with("\n") { "" } else { "\n" }
+        out.push(Write { path: b.path.clone(), text: "${b.text}$sep$pem" })
+    }
+    out
+}
+
+/// The variables every process in the workspace gets unless it sets them: Node reads its extra
+/// roots from a file of its own, Python's requests from a bundle.
+pub fn trust_env(bundle: str) -> Vec<str> {
+    ["NODE_EXTRA_CA_CERTS=$CA_FILE", "SSL_CERT_FILE=$bundle", "REQUESTS_CA_BUNDLE=$bundle", "PIP_CERT=$bundle"]
+}
+
+/// Writes `text` at `path` for every user of the workspace to read: mode 0644, in directories
+/// made 0755.
+priv fn put_text(path: str, text: str) needs { Sys, std.sys.Fs } fails { std.sys.IoError } {
+    let parent = std.path.parent(path) ?? "/"
+    if !(std.sys.Fs.exists(parent) ?? false) {
+        std.sys.Fs.make_dir_all(parent)?
+        let _ = Sys.chmod(cpath(parent).view_of(), 0o755)
+    }
+    // A link at the path is replaced, never followed: the image owns where it points.
+    if (try std.sys.Fs.read_link(path)).is_ok() { std.sys.Fs.remove(path)? }
+    std.sys.write_text(path, text)?
+    let _ = Sys.chmod(cpath(path).view_of(), 0o644)
+}
+
+/// Brings up `n` in a guest that has pivoted into its root. Returns the variables for its
+/// processes, or why it could not.
+pub fn bring_up(n: guestproto.Net) -> Result<Vec<str>, str> needs { Sys, std.sys.Fs } {
+    let r = Sys.net_up(cpath("eth0").view_of(), ip_be(n.address), n.prefix, ip_be(n.gateway), n.mtu)
+    if r < 0 { return .Err("cannot bring up eth0 at ${n.address}/${n.prefix}: errno ${-r}") }
+    for p in ["/proc/sys/net/ipv6/conf/all/disable_ipv6", "/proc/sys/net/ipv6/conf/default/disable_ipv6", "/proc/sys/net/ipv6/conf/eth0/disable_ipv6"] {
+        if std.sys.Fs.exists(p) ?? false { let _ = Sys.write_existing(cpath(p).view_of(), std.bytes.of_str("1").view_of()) }
+    }
+    let resolv = try put_text("/etc/resolv.conf", "nameserver ${n.dns}\noptions timeout:2 attempts:3\n")
+    if resolv.is_err() { return .Err("cannot write /etc/resolv.conf") }
+    if n.ca.is_empty() { return .Ok([]) }
+    let have: Vec<Write> = []
+    let seen: Vec<str> = []
+    for b in BUNDLES {
+        let real = std.sys.Fs.resolve(b) ?? ""
+        if real.is_empty() || seen.contains(real) { continue }
+        seen.push(real.clone())
+        let text: Option<str> = try std.sys.Fs.read_text(real)
+        // A bundle that is not text is the image's business: left alone.
+        if text is .Some(t) { have.push(Write { path: real.clone(), text: t }) }
+    }
+    let bundle = if have.is_empty() { BUNDLES[0].clone() } else { have[0].path.clone() }
+    for w in trust_writes(n.ca, have) {
+        let done = try put_text(w.path, w.text)
+        if done.is_err() { return .Err("cannot write ${w.path}") }
+    }
+    let env = trust_env(bundle)
+    let profile: str = ""
+    for e in env { profile.push("export $e\n") }
+    let _ = try put_text("/etc/profile.d/mend-ca.sh", profile)
+    .Ok(env)
+}
+
+/// `env` with each of `defaults` added whose name it does not set.
+pub fn with_defaults(env: Vec<str>, defaults: [str]) -> Vec<str> {
+    let out = env.clone()
+    for d in defaults {
+        let at: Option<u64> = try d.find("=")
+        let .Some(i) = at else { continue }
+        let name: str = d[0..i + 1].clone()
+        let set = false
+        for e in env { if e.starts_with(name) { set = true } }
+        if !set { out.push(d.clone()) }
+    }
+    out
+}

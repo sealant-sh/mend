@@ -1,6 +1,9 @@
 """A stand-in internet for mend-egress's end-to-end tests. Nothing here reaches a real service.
 
-  python3 internet.py DIR
+  python3 internet.py DIR [ADDRESS [DNS HTTP HTTPS]]
+
+ADDRESS is where every server listens, 127.0.0.2 unless given, and DNS, HTTP and HTTPS fix their
+ports (53, 80 and 443 in a network namespace of the test's own); otherwise the system picks them.
 
 DIR holds names.json ({"name": ["address", ...]}), read again for every DNS question so a test
 can change an answer; tls/<name>.pem and tls/<name>.key, one certificate per server name; and
@@ -12,6 +15,8 @@ Routes on both the HTTP and the HTTPS port:
   /hello            200 "hello"
   /echo             200, with an X-Echo header carrying the request's Authorization
   /slow?n=N         N chunks of 1 KiB, one every 50 ms
+  /bytes?mb=N       N MiB as fast as the client takes them
+A UDP echo listens too, on the port ports.json calls "udp".
   /ws               a WebSocket that echoes text frames
   /git/...          files under DIR/git
 """
@@ -27,6 +32,8 @@ import struct
 import sys
 
 DIR = sys.argv[1]
+ADDRESS = sys.argv[2] if len(sys.argv) > 2 else "127.0.0.2"
+FIXED = [int(p) for p in sys.argv[3:6]] if len(sys.argv) > 5 else [0, 0, 0]
 
 
 def log_seen(line):
@@ -122,6 +129,14 @@ async def serve_http(reader, writer, scheme):
                     await writer.drain()
                     await asyncio.sleep(0.05)
                 continue
+            if path == "/bytes":
+                mb = int(target.split("mb=")[1]) if "mb=" in target else 1
+                writer.write(f"HTTP/1.1 200 OK\r\nContent-Length: {mb * 1048576}\r\n\r\n".encode())
+                chunk = b"x" * 65536
+                for _ in range(mb * 16):
+                    writer.write(chunk)
+                    await writer.drain()
+                continue
             if path.startswith("/git/"):
                 fp = os.path.normpath(os.path.join(DIR, "git", path[5:]))
                 if not fp.startswith(os.path.join(DIR, "git")) or not os.path.isfile(fp):
@@ -201,17 +216,28 @@ async def greet(reader, writer):
     writer.close()
 
 
+class Echo(asyncio.DatagramProtocol):
+    def connection_made(self, transport):
+        self.t = transport
+
+    def datagram_received(self, data, addr):
+        log_seen(f"udp {addr[0]} {len(data)}")
+        self.t.sendto(data, addr)
+
+
 async def main():
     loop = asyncio.get_running_loop()
-    dns_t, _ = await loop.create_datagram_endpoint(Dns, local_addr=("127.0.0.2", 0))
-    http = await asyncio.start_server(lambda r, w: serve_http(r, w, "http"), "127.0.0.2", 0)
-    https = await asyncio.start_server(lambda r, w: serve_http(r, w, "https"), "127.0.0.2", 0, ssl=tls_context())
-    greeter = await asyncio.start_server(greet, "127.0.0.2", 0)
+    dns_t, _ = await loop.create_datagram_endpoint(Dns, local_addr=(ADDRESS, FIXED[0]))
+    http = await asyncio.start_server(lambda r, w: serve_http(r, w, "http"), ADDRESS, FIXED[1])
+    https = await asyncio.start_server(lambda r, w: serve_http(r, w, "https"), ADDRESS, FIXED[2], ssl=tls_context())
+    greeter = await asyncio.start_server(greet, ADDRESS, 0)
+    udp_t, _ = await loop.create_datagram_endpoint(Echo, local_addr=(ADDRESS, 0))
     ports = {
         "dns": dns_t.get_extra_info("sockname")[1],
         "http": http.sockets[0].getsockname()[1],
         "https": https.sockets[0].getsockname()[1],
         "greeter": greeter.sockets[0].getsockname()[1],
+        "udp": udp_t.get_extra_info("sockname")[1],
     }
     with open(os.path.join(DIR, "ports.json.tmp"), "w") as f:
         json.dump(ports, f)

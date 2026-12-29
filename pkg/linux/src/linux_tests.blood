@@ -41,3 +41,34 @@ test "a program that never stops writing cannot fill the host's disk, and its la
         assert last == "the last line\nto stderr\n"
     }
 }
+
+@timeout(ms: 60_000)
+test "a keeper is gone only once it has written how its program ended" {
+    provide { std.sys.Host, Sys } {
+        let d = std.r#test.TempDir.with_prefix("mend-linux-keeper")?
+        defer std.r#test.TempDir.close(move d)?
+        let exit_file = std.path.join(d.path(), "exit")
+        let none = Sys.keeper_gone(cpath(exit_file).view_of())
+        let argv: Vec<str> = ["/bin/sh", "-c", "sleep 0.02; exit 3"]
+        let env: Vec<str> = ["PATH=/usr/bin:/bin"]
+        let missed: u64 = 0
+        let early: u64 = 0
+        for _ in 0..40 {
+            let pid = Sys.spawn_monitor(blob(argv).view_of(), blob(env).view_of(), cpath(std.path.join(d.path(), "console")).view_of(), cpath(exit_file).view_of())
+            assert pid > 0
+            if Sys.keeper_gone(cpath(exit_file).view_of()) != 0 { early += 1 }
+            ended_keeper(exit_file, 20_000)
+            // Read at once: a keeper that let go first would not have written it yet.
+            if (std.sys.Fs.read_text(exit_file) ?? "").trim() != "exit 3" { missed += 1 }
+            std.sys.Fs.remove(exit_file) ?? ()
+        }
+        assert none == 1
+        assert early == 0
+        assert missed == 0
+    }
+}
+
+priv fn ended_keeper(exit_file: str, ms: u64) needs { Sys, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + ms * 1_000_000
+    while Sys.keeper_gone(cpath(exit_file).view_of()) == 0 && std.sys.Clock.now() < deadline { std.sys.Clock.sleep(std.time.millis(1)) }
+}

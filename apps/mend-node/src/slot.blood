@@ -69,6 +69,8 @@ pub struct Serve {
     pub idle_ms: u64 = IDLE_MS
     /// How many sessions run at once: the number of slots.
     pub max_sessions: u64 = 32
+    /// What a new session's workspace may reach.
+    pub access: runtime.Access = runtime.Access {}
 }
 
 priv struct Slot {
@@ -282,7 +284,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
             fail_waiting(mut s, up, "the node was not told which repository the session holds")?
             continue
         }
-        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone() }
+        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: s.cfg.access.clone() }
         let opened = try open_workspace(s.cfg.ctx, w)
         match move opened {
             .Err(b) => {

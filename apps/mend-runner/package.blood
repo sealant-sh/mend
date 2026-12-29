@@ -1,0 +1,14 @@
+Package {
+    name: "mend-runner"
+    version: "0.1.0"
+    entry: "runner.main"
+    ffi: Ffi {}
+    caps: [.Env, .Stdio, .Fs, .Process, .Clock]
+    test_caps: [.Random, .Net, .Tty, .Scheduler]
+    deps: [
+        Dep { name: "runnerproto", caps: [] }
+        Dep { name: "vmm", caps: [] }
+        Dep { name: "vmm.ch", caps: [.Process, .Fs, .Clock], allow_ffi: true }
+        Dep { name: "linux", caps: [], allow_ffi: true }
+    ]
+}

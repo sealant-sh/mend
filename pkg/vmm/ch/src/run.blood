@@ -6,6 +6,15 @@ pub struct Config {
     pub program: str
     /// Paths the monitor may reach beyond its own machine's files.
     pub rules: Vec<Rule> = []
+    /// `mend-runner`, as an absolute path: it starts the monitor in its own network namespace,
+    /// jailed, and keeps it.
+    pub runner: str = ""
+    /// `nft`, as an absolute path, for the rules of that namespace.
+    pub nft: str = ""
+    /// `/dev/kvm`'s group, the one a runner started by root keeps.
+    pub kvm_gid: i64 = -1
+    /// For a test only: the runner leaves the bounding set, which it must then catch.
+    pub plant: bool = false
 }
 
 /// The major and minor version in `cloud-hypervisor --version`'s answer, such as
@@ -116,6 +125,19 @@ pub fn rules_for(m: vmm.Machine, extra: [Rule]) -> Vec<Rule> {
     out
 }
 
+/// The monitor's whole file tree: its program, the devices it opens, and what Landlock lets it
+/// reach. Nothing else of the host is there.
+pub fn tree_for(program: str, rules: [Rule]) -> Vec<runnerproto.PathRule> {
+    let out: Vec<runnerproto.PathRule> = [
+        runnerproto.PathRule { path: program.clone() },
+        runnerproto.PathRule { path: "/dev/kvm", write: true },
+        runnerproto.PathRule { path: "/dev/urandom" },
+        runnerproto.PathRule { path: "/dev/null", write: true },
+    ]
+    for r in rules { out.push(runnerproto.PathRule { path: r.path.clone(), write: r.access == Access.ReadWrite }) }
+    out
+}
+
 priv fn host(why: str) -> vmm.Error { .Host { why: why.clone() } }
 
 /// A reply from the monitor's API.
@@ -194,8 +216,21 @@ pub fn ping_names(body: str, pid: u64) -> bool {
     digits == "$pid"
 }
 
-/// See `vmm.Presence`.
-pub fn presence_of(h: vmm.Handle, m: vmm.Machine) -> vmm.Presence needs { std.sys.Fs, linux.Sys } {
+/// How long a monitor that does not answer is looked at again before it counts as silent.
+pub const DYING_MS: u64 = 5_000
+
+/// See `vmm.Presence`. A killed monitor still shows as a process while the kernel takes its
+/// threads and memory apart, and answers nothing: it is given `DYING_MS` to be gone.
+pub fn presence_of(h: vmm.Handle, m: vmm.Machine) -> vmm.Presence needs { std.sys.Fs, linux.Sys, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + DYING_MS * 1_000_000
+    loop {
+        let p = presence_now(h, m)
+        if p != vmm.Presence.Silent || std.sys.Clock.now() >= deadline { return p }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+priv fn presence_now(h: vmm.Handle, m: vmm.Machine) -> vmm.Presence needs { std.sys.Fs, linux.Sys } {
     let .Some(st) = proc_stat(h.pid) else { return .Gone }
     if st.started != h.started || st.zombie { return .Gone }
     let r = try api_call(m.api_socket, "GET", "/api/v1/vmm.ping", 2_000)
@@ -212,21 +247,39 @@ pub layer Vmm.CloudHypervisor(config: Config): vmm.Vmm needs { linux.Sys, std.sy
 
     fn start(machine: vmm.Machine) -> vmm.Handle fails { vmm.Error } {
         if !config.program.starts_with("/") { fail vmm.Error.Invalid { why: "the cloud-hypervisor program must be an absolute path, not ${config.program}" } }
+        if !config.runner.starts_with("/") || !config.nft.starts_with("/") { fail vmm.Error.Invalid { why: "mend-runner and nft must be absolute paths" } }
+        let .Some(nic) = machine.nic else { fail vmm.Error.Invalid { why: "a machine runs with its network" } }
+        if machine.handle_file.is_empty() || machine.runner_socket.is_empty() { fail vmm.Error.Invalid { why: "no handle file or runner socket" } }
         check_version(config.program)?
         let argv: Vec<str> = [config.program.clone()]
         let rules = rules_for(machine, config.rules.view_of())
         for a in args(machine, rules)? { argv.push(a.clone()) }
-        // The monitor needs nothing of this process's environment.
-        let env: Vec<str> = ["PATH=/usr/bin:/bin"]
-        // A status left by an earlier run of this machine is not this one's.
-        let _ = try std.sys.Fs.remove(machine.exit_file)
-        let pid = linux.Sys.spawn_monitor(linux.blob(argv).view_of(), linux.blob(env).view_of(), linux.cpath(machine.console).view_of(), linux.cpath(machine.exit_file).view_of())
-        if pid <= 0 { fail host("cannot start ${config.program}: errno ${-pid}") }
-        // Its start time, read now that it exists, names it from here on.
-        let .Some(st) = proc_stat(pid.to_u64()) else {
-            fail host("${config.program} ended as soon as it started: see ${machine.console}")
+        let dir = std.path.parent(machine.handle_file) ?? "/"
+        let plan = runnerproto.Plan {
+            argv
+            // The monitor needs nothing of this process's environment.
+            env: ["PATH=/usr/bin:/bin"]
+            paths: tree_for(config.program, rules.view_of())
+            console: machine.console.clone()
+            exit_file: machine.exit_file.clone()
+            handle_file: machine.handle_file.clone()
+            control: machine.runner_socket.clone()
+            lock: std.path.join(dir, "runner.lock")
+            nft: config.nft.clone()
+            mac: nic.mac.clone()
+            kvm_gid: config.kvm_gid
+            plant: config.plant
         }
-        vmm.Handle { pid: pid.to_u64(), started: st.started }
+        // A record or a status left by an earlier run of this machine is not this one's.
+        let _ = try std.sys.Fs.remove(machine.exit_file)
+        let _ = try std.sys.Fs.remove(machine.handle_file)
+        let plan_path = std.path.join(dir, "runner.json")
+        write_private(plan_path, std.json.encode(plan))?
+        let run: Vec<str> = [config.runner.clone(), "keep", "--plan", plan_path.clone()]
+        let log = std.path.join(dir, "runner.log")
+        let pid = linux.Sys.spawn_detached(linux.blob(run).view_of(), linux.blob(["PATH=/usr/bin:/bin"]).view_of(), linux.cpath(log).view_of())
+        if pid <= 0 { fail host("cannot start ${config.runner}: errno ${-pid}") }
+        await_jailed(machine, pid.to_u64(), log)?
     }
 
     fn presence(handle: vmm.Handle, machine: vmm.Machine) -> vmm.Presence { presence_of(handle, machine) }
@@ -258,5 +311,55 @@ pub layer Vmm.CloudHypervisor(config: Config): vmm.Vmm needs { linux.Sys, std.sy
             tries += 1
             std.sys.Clock.sleep(std.time.millis(50))
         }
+    }
+}
+
+/// Writes `text` to a new file at `path`, mode 0600 from the moment it exists.
+pub fn write_private(path: str, text: str) needs { std.sys.Fs } fails { vmm.Error } {
+    let _ = try std.sys.Fs.remove(path)
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, 0o600) catch { _ => fail host("cannot create $path") }
+    let w = try std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())
+    std.sys.Fs.close_quiet(move fd)
+    if w.is_err() { fail host("cannot write $path") }
+}
+
+/// The last lines of the runner's log, for an error.
+priv fn log_tail(path: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let lines = text.trim().lines()
+    let from = if lines.len() > 4 { lines.len() - 4 } else { 0 }
+    let out: Vec<str> = []
+    for i in from..lines.len() { out.push(lines[i].clone()) }
+    std.text.join(out, "; ")
+}
+
+/// Waits for the runner `runner` to say the monitor of `m` runs, jailed: its handle file says
+/// so once the runner read the monitor's status back. Fails with what the runner said when it
+/// refused, or when it ended.
+pub fn await_jailed(m: vmm.Machine, runner: u64, log: str) -> vmm.Handle needs { std.sys.Fs, std.sys.Clock } fails { vmm.Error } {
+    let deadline = std.sys.Clock.now() + 60_000_000_000
+    loop {
+        let text: Option<str> = try std.sys.Fs.read_text(m.handle_file)
+        if text is .Some(t) {
+            let h: Option<runnerproto.Handle> = (try std.json.decode<runnerproto.Handle>(t)).ok()
+            if h is .Some(hd) {
+                if hd.jailed { return vmm.Handle { pid: hd.pid, started: hd.started } }
+            }
+        }
+        let ended: Option<str> = try std.sys.Fs.read_text(m.exit_file)
+        if ended is .Some(e) {
+            if e.starts_with("refused ") { fail host("the runner refused to start the monitor: ${e[8..e.len()].trim()}") }
+        }
+        if proc_stat(runner) is .None || (proc_stat(runner) ?? ProcStat { started: 0, zombie: true }).zombie {
+            // It may have written its last word just before it ended.
+            let again: Option<str> = try std.sys.Fs.read_text(m.exit_file)
+            if again is .Some(e) {
+                if e.starts_with("refused ") { fail host("the runner refused to start the monitor: ${e[8..e.len()].trim()}") }
+            }
+            let h2: Option<str> = try std.sys.Fs.read_text(m.handle_file)
+            if !(h2 ?? "").contains("\"jailed\":true") { fail host("the runner ended before the monitor ran: ${log_tail(log)}") }
+        }
+        if std.sys.Clock.now() >= deadline { fail host("the runner did not start the monitor within 60 s: ${log_tail(log)}") }
+        std.sys.Clock.sleep(std.time.millis(10))
     }
 }

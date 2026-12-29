@@ -3,7 +3,8 @@ namespace proxy
 pub const VERSION: str = "0.1.0-blood"
 
 const USAGE: str = """
-usage: mend-egress serve --config FILE --admin SOCKET
+usage: mend-egress serve --config FILE --admin SOCKET [--lock FILE]
+       mend-egress ca --cert FILE --key FILE
        mend-egress --version
 
 The only way a workspace reaches the network. It starts closed: nothing passes until the node
@@ -74,10 +75,65 @@ priv fn listen_dns(mut p: Proxy, addr: str) needs { std.sys.Net, std.sys.Poll, s
     fail Trouble { message: "dns: cannot listen on UDP and TCP at $addr" }
 }
 
+/// Takes the listeners the runner made in the workspace's namespace, from its socket at `path`.
+priv fn take_listeners(mut p: Proxy, path: str) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, linux.Sys } fails { Trouble } {
+    let fd = linux.Sys.unix_connect(linux.cpath(path).view_of())
+    if fd < 0 { fail Trouble { message: "listeners_from: cannot reach $path (errno ${-fd})" } }
+    let sent = linux.Sys.send_all(fd, std.bytes.of_str("listeners\n").view_of(), 5_000)
+    let got: Option<linux.Message> = if sent < 0 { .None } else { (try linux.recv_message(fd, 10_000)).ok() ?? .None }
+    let _ = linux.Sys.close(fd)
+    let .Some(m) = got else { fail Trouble { message: "listeners_from: $path gave no listeners" } }
+    let names = m.text.split(" ")
+    let tokens: Map<str, u64> = Map.new()
+    for (name, token) in [("dns_udp", T_DNS_UDP_PUB), ("dns_tcp", T_DNS_TCP_PUB), ("http", 2u64), ("https", 3u64), ("tcp", 4u64)] { tokens.insert(name.clone(), token) }
+    if names.len() != m.fds.len() || names.len() != 5 {
+        for f in m.fds { let _ = linux.Sys.close(f) }
+        fail Trouble { message: "listeners_from: $path sent ${m.fds.len()} descriptors for '${m.text}'" }
+    }
+    for k in 0..names.len() {
+        let raw = m.fds[k]
+        let Some(token) = tokens.lookup(names[k]) else { fail Trouble { message: "listeners_from: an unknown listener '${names[k]}'" } }
+        if !net_nonblocking(raw) { fail Trouble { message: "listeners_from: non-blocking" } }
+        std.sys.Poll.register(mut p.poller, raw, std.sys.Token { raw: token }, std.sys.Interest.of(.Readable)) catch { _ => fail Trouble { message: "listeners_from: poller" } }
+        if token == T_DNS_UDP_PUB {
+            let m = linux.Sys.want_marks(raw)
+            if m < 0 { fail Trouble { message: "listeners_from: this kernel cannot say a datagram's mark (SO_RCVMARK, Linux 5.19 and later): errno ${-m}" } }
+            p.dns_udp = raw
+            p.dns_marked = true
+        } else {
+            // Every connection, DNS over TCP too, must have been redirected by the namespace's rules.
+            p.listeners.push(Listener { fd: raw, token, redirected: true })
+        }
+    }
+    log("took the listeners ${m.text} from $path")
+}
+
 pub const T_DNS_UDP_PUB: u64 = 5
 pub const T_DNS_TCP_PUB: u64 = 6
 
-priv fn serve(config_path: str, admin_path: str) -> u8 needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Signals, ossl.Sys } {
+/// Serves while it holds `lock`, when one is named: a second proxy for the same workspace
+/// refuses to start.
+priv fn serve_locked(config_path: str, admin_path: str, lock: str) -> u8 needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Signals, std.sys.Process, ossl.Sys, linux.Sys } {
+    if lock.is_empty() { return serve(config_path, admin_path) }
+    let got = try std.sys.Fs.try_lock_path(lock)
+    match move got {
+        .Ok(.Some(held)) => {
+            let code = serve(config_path, admin_path)
+            std.sys.Fs.Lock.release(move held)
+            code
+        },
+        .Ok(.None) => {
+            log("another proxy holds $lock")
+            1
+        },
+        .Err(_) => {
+            log("cannot open $lock")
+            1
+        },
+    }
+}
+
+priv fn serve(config_path: str, admin_path: str) -> u8 needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Signals, std.sys.Process, ossl.Sys, linux.Sys } {
     let set_up = try {
         let cfg = load_config(config_path)?
         let (client_ctx, roots) = ossl.Ctx.client(cfg.roots_pem.view_of()) catch {
@@ -97,6 +153,8 @@ priv fn serve(config_path: str, admin_path: str) -> u8 needs { std.sys.Net, std.
         listen_tcp(mut p, p.cfg.transparent_https.clone(), 3, "transparent_https")?
         listen_tcp(mut p, p.cfg.transparent_tcp.clone(), 4, "transparent_tcp")?
         listen_dns(mut p, p.cfg.dns.clone())?
+        if !p.cfg.listeners_from.is_empty() { take_listeners(mut p, p.cfg.listeners_from.clone())? }
+        p.pid = std.sys.Process.pid()
         // A socket left by a proxy that died goes; the admin socket is this user's alone.
         if std.sys.Fs.exists(admin_path) ?? false { let _ = try std.sys.Fs.remove(admin_path) }
         let admin = std.sys.Unix.listen_with_mode(admin_path, 64, 384) catch { _ => fail Trouble { message: "cannot listen on $admin_path" } }
@@ -137,23 +195,50 @@ priv fn serve(config_path: str, admin_path: str) -> u8 needs { std.sys.Net, std.
     0
 }
 
+/// Makes a workspace's CA: its certificate at `cert`, its key at `key`, both mode 0600, never
+/// over a file that is there.
+priv fn make_ca(cert: str, key: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let made = try ossl.make_ca("mend-workspace-ca")
+    let .Ok((c, k)) = made else {
+        log("cannot make a CA")
+        return 1
+    }
+    for (path, text) in [(key.clone(), k), (cert.clone(), c)] {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, 0o600) catch {
+            _ => {
+                log("cannot create $path")
+                return 1
+            }
+        }
+        let w = try std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())
+        std.sys.Fs.close_quiet(move fd)
+        if w.is_err() {
+            log("cannot write $path")
+            return 1
+        }
+    }
+    0
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { std.sys.Host, ossl.Sys, linux.Sys } {
         let args = std.os.args()
         if args.len() == 1 && (args[0] == "--version" || args[0] == "version") {
             std.sys.Stdio.write_out(std.bytes.of_str("mend-egress $VERSION\n").view_of()) ?? ()
             return 0
         }
+        if args.len() == 5 && args[0] == "ca" && args[1] == "--cert" && args[3] == "--key" { return make_ca(args[2], args[4]) }
         if args.len() == 0 || args[0] != "serve" { return usage() }
         let config = ""
         let admin = ""
+        let lock = ""
         let i: u64 = 1
         while i < args.len() {
             if i + 1 >= args.len() { return usage() }
-            if args[i] == "--config" { config = args[i + 1].clone() } else if args[i] == "--admin" { admin = args[i + 1].clone() } else { return usage() }
+            if args[i] == "--config" { config = args[i + 1].clone() } else if args[i] == "--admin" { admin = args[i + 1].clone() } else if args[i] == "--lock" { lock = args[i + 1].clone() } else { return usage() }
             i += 2
         }
         if config.is_empty() || admin.is_empty() { return usage() }
-        serve(config, admin)
+        serve_locked(config, admin, lock)
     }
 }

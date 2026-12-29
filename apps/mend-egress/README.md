@@ -4,8 +4,12 @@ The only way a workspace reaches the network. One runs for each workspace, on th
 starts closed and lets nothing through until the node loads a policy.
 
 ```sh
-mend-egress serve --config /run/mend/ws-1/egress.json --admin /run/mend/ws-1/egress.sock
+mend-egress serve --config /run/mend/ws-1/egress.json --admin /run/mend/ws-1/egress.sock [--lock FILE]
+mend-egress ca --cert FILE --key FILE     # a new workspace CA, both files mode 0600
 ```
+
+`--lock` is held for the proxy's life: a second proxy for the same workspace refuses to start.
+`egress.node` (`pkg/egress/node`) is how a node runs one for each workspace.
 
 One event loop owns every socket, and each connection is a state machine with bounded buffers
 (256 KiB per direction) and deadlines: 30 s for a first request head, 10 s for a ClientHello or a
@@ -37,6 +41,20 @@ of its own, so a workspace that takes every connection cannot stop a revocation.
 - `explicit` is `HTTP_PROXY` and `HTTPS_PROXY`: plain HTTP in absolute form, and `CONNECT`.
 - The transparent listeners take connections the runner redirects, each behind a PROXY protocol
   v2 header that names the original destination.
+- `listeners_from` names a Unix socket that hands over listeners made in the workspace's own
+  network namespace, by `SCM_RIGHTS`: it is asked `listeners\n` and answers
+  `dns_udp dns_tcp http https tcp` with five descriptors. The proxy accepts on them from this
+  machine's namespace and dials out from it. Their connections were redirected by the
+  namespace's nft rules, and the proxy reads where each was going from the kernel
+  (`SO_ORIGINAL_DST`, on the connection's own namespace); one the kernel did not redirect is
+  refused (`no_original_destination`). DNS datagrams count only with the mark the rules put on
+  them (`egress.REDIRECT_MARK`, read with `SO_RCVMARK`, Linux 5.19 and later); others are
+  dropped (`not_redirected`). So a namespace whose rules are gone reaches nothing, not even DNS.
+
+  Why the kernel's record and not a forwarder that writes the PROXY header: a forwarder is a
+  second process in the trust boundary that copies every byte of every connection, with its own
+  buffers and deadlines, and has to read the same `SO_ORIGINAL_DST` anyway. Here it is one
+  `getsockopt` in the proxy, and conntrack, which did the redirect, is what answers.
 - `dns` answers the workspace over UDP and TCP on the same port.
 - `roots` is what upstream certificates of brokered hosts must chain to. A policy whose CA is
   among them is refused.
@@ -51,7 +69,8 @@ of its own, so a workspace that takes every connection cannot stop a revocation.
 
 ## Admin socket
 
-Mode 0600. A peer whose uid is not the proxy's own is closed at once. Each change sweeps every
+Mode 0600. A peer whose uid is not the proxy's own, or that is in another user namespace (a
+workspace's monitor runs as the same user, in one of its own), is closed at once. Each change sweeps every
 live connection and closes the ones it no longer allows before it answers.
 
 | Route | Body | Effect |
@@ -59,7 +78,7 @@ live connection and closes the ones it no longer allows before it answers.
 | `PUT /v1/policy` | a policy | load or replace it; `409` for an older revision |
 | `POST /v1/revoke` | `{"revision", "hosts", "secrets", "all"}` | revoke; a policy re-sent at that revision keeps them revoked |
 | `POST /v1/heartbeat` | `{"revision"}` | renew the lease; a revision ahead shuts lease-bound traffic until a policy at it |
-| `GET /v1/health` | | loaded, mode, revision, lease, connections |
+| `GET /v1/health` | | pid, loaded, mode, revision, lease, connections |
 
 ## Policy
 

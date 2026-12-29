@@ -1,5 +1,10 @@
 namespace egress
 
+/// The mark a workspace's own rules put on every DNS datagram they redirect to the proxy. A
+/// datagram on a listener from that namespace without it reached the listener some other way, and
+/// is dropped: a namespace whose rules are gone gets no answer.
+pub const REDIRECT_MARK: u32 = 0x6d656e64
+
 /// The 12 bytes every PROXY protocol v2 header starts with.
 pub const PROXY_SIGNATURE: [u8; 12] = [13, 10, 13, 10, 0, 13, 10, 81, 85, 73, 84, 10]
 pub const MAX_PROXY_BLOCK: u64 = 512

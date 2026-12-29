@@ -4,8 +4,8 @@ Starts workspaces on this machine and runs agents in them for a `mend-server`.
 
 ```sh
 mend-node [--runtime docker|vm] COMMAND ...
-mend-node serve --server http://127.0.0.1:PORT --token-file FILE --codex-login FILE [--image IMAGE] [--user USER] [--max-sessions N]
-mend-node run --image IMAGE --repo URL|PATH [--name NAME] [--user USER] -- COMMAND...
+mend-node serve --server http://127.0.0.1:PORT --token-file FILE --codex-login FILE [--image IMAGE] [--user USER] [--max-sessions N] [--access ... --allow ...]
+mend-node run --image IMAGE --repo URL|PATH [--name NAME] [--user USER] [--access standard|restricted --allow HOST[/PATH],...] -- COMMAND...
 mend-node diff NAME
 mend-node exec NAME [--user USER] -- COMMAND...
 mend-node ls
@@ -17,7 +17,17 @@ Workspaces run in Docker, or with `--runtime vm` (or `MEND_NODE_RUNTIME=vm`) as 
 Hypervisor v54 microVMs: see `pkg/runtime`'s README for how. A workspace keeps the runtime it was
 made in, and a command on it with the other one is refused. The microVM runtime needs
 `/dev/kvm` open to this user, the guest kernel (`kernel/`), Cloud Hypervisor v54, Docker to read
-images, and e2fsprogs 1.47.1 or newer. It has no network yet.
+images, e2fsprogs 1.47.1 or newer, `nft`, `/dev/net/tun`, unprivileged user namespaces (or root),
+and `mend-runner` and `mend-egress` beside this program.
+
+A microVM's only way out is its own proxy: see `apps/mend-runner` and `pkg/runtime`. `--access`
+sets what a new workspace may reach: `standard` (the default) lets any public destination
+through; `restricted` only the hosts `--allow` lists, on ports 80 and 443, and a host with a path
+(`github.com/sealant-sh/`) only under it, which makes the proxy end that host's HTTPS with the
+workspace CA. A workspace keeps the access it was made with. While it runs a command or serves,
+the node tends each running workspace's network every 30 s: it renews its proxy's lease (without
+it, Restricted access stops after two minutes) and starts again a runner or a proxy that is gone.
+Docker workspaces keep Docker's network for now.
 
 `serve` runs the sessions the server gives this node. The node opens the channel, never the
 server: an HTTP upgrade on `/node/channel` carrying `wire` frames of `nodeproto` messages,
@@ -79,6 +89,13 @@ workspace or a Codex that never answers holds up no other session.
 | `MEND_NODE_CLOUD_HYPERVISOR` | `cloud-hypervisor` on `PATH` |
 | `MEND_NODE_MKE2FS` | `mke2fs` |
 | `MEND_NODE_VM_MEMORY_MIB`, `MEND_NODE_VM_CPUS`, `MEND_NODE_VM_DISK_GIB` | 2048, 2, 20: a new microVM workspace's memory, vCPUs and data disk |
+| `MEND_NODE_RUNNER`, `MEND_NODE_EGRESS` | `mend-runner` and `mend-egress` beside this program |
+| `MEND_NODE_NFT` | `nft` on `PATH` |
+| `MEND_NODE_EGRESS_DNS` | the first nameserver of `/etc/resolv.conf`, port 53: what the proxies ask |
+| `MEND_NODE_EGRESS_ROOTS` | `/etc/ssl/certs/ca-certificates.crt`: what upstream certificates must chain to |
+| `MEND_NODE_HOST_ADDRESSES` | addresses of this machine its interfaces do not show, comma-separated, refused like its own |
+| `MEND_NODE_VM_NO_UFO` | `1` turns UDP fragmentation offload off on the guest's NIC |
+| `MEND_NODE_TEST_EGRESS_OPEN`, `MEND_NODE_TEST_TEND_MS`, `MEND_NODE_TEST_PLANT_JAIL` | For tests only: ranges a proxy opens for a stand-in internet, a shorter tending time, a jail the runner must refuse. |
 | `MEND_NODE_TEST_IDLE_MS`, `MEND_NODE_TEST_HOLD_TURN_WRITE_MS`, `MEND_NODE_TEST_KVM` | For tests only: a shorter idle time, a pause inside the write of a prompt to Codex, another KVM device. |
 
 ## What holds
@@ -104,7 +121,9 @@ workspace or a Codex that never answers holds up no other session.
 
 `src/docker_tests.blood` runs each test twice from the same code: tagged `docker` on Docker, and
 tagged `vm` on microVMs, which also need `/dev/kvm`, `MEND_NODE_KERNEL` and
-`MEND_NODE_CLOUD_HYPERVISOR`. `src/vm_crash_tests.blood` kills the monitor at random moments of
+`MEND_NODE_CLOUD_HYPERVISOR`. `src/vm_net_tests.blood` drives the network against a stand-in
+internet in namespaces of the test's own (it needs `MEND_NODE_NET_TEST_IMAGE`, built from
+`apps/mend-runner/testdata`). `src/vm_crash_tests.blood` kills the monitor at random moments of
 writes (`MEND_VM_CRASH_ROUNDS`, `MEND_VM_CRASH_SEED`), and `src/vm_preflight_tests.blood` covers
 a machine that cannot run a microVM and a data disk that cannot be mounted. With
 `MEND_NODE_TEST_RUNTIME=vm`, the server's node tests run their scripted Codex in microVMs. CI's

@@ -64,6 +64,8 @@ pub struct Conn {
     pub port: u16 = 0
     pub ip: Option<egress.Ip> = .None
     pub dst: Option<egress.Endpoint> = .None
+    /// It came through a listener in the workspace's namespace, with `dst` from the kernel.
+    pub redirected: bool = false
     pub intercept: bool = false
     pub next: Next = .None
     /// Addresses left to try, each already allowed.

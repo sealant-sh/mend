@@ -37,7 +37,7 @@ pub fn args(machine: vmm.Machine, rules: [Rule]) -> Vec<str> fails { vmm.Error }
     }
     if machine.nic is .Some(nic) {
         out.push("--net")
-        out.push("fd=${nic.tap_fd},mac=${nic.mac}")
+        out.push("fd=${nic.tap_fd},mac=${nic.mac}${if nic.no_ufo { ",offload_ufo=off" } else { "" }}")
     }
     out.push("--vsock")
     out.push("cid=${machine.guest_cid},socket=${machine.vsock_socket}")

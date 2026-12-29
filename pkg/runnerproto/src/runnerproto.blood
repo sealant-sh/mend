@@ -1,0 +1,285 @@
+namespace runnerproto
+
+// What the node and mend-runner agree on: the plan a runner starts a monitor from, the guest
+// link's addresses, the rules of the workspace's network namespace, and the jail's check.
+
+/// The host end of the guest link, inside the workspace's network namespace, and the guest.
+pub const HOST_IP: str = "10.200.0.1"
+pub const GUEST_IP: str = "10.200.0.2"
+pub const PREFIX: u32 = 30
+pub const MTU: u32 = 1500
+pub const TAP: str = "tap0"
+/// The descriptor the monitor finds its TAP at.
+pub const TAP_FD: i32 = 3
+
+/// The proxy's listeners in the namespace, on `HOST_IP`. Unprivileged ports, so nothing binds
+/// below 1024.
+pub const DNS_PORT: u16 = 15053
+pub const HTTP_PORT: u16 = 15080
+pub const HTTPS_PORT: u16 = 15443
+pub const TCP_PORT: u16 = 15444
+
+/// The mark on every DNS datagram the rules redirect, as `egress.REDIRECT_MARK`: the proxy drops
+/// one without it.
+pub const DNS_MARK: u32 = 0x6d656e64
+
+/// The listeners in the order the runner sends them, as their names say on the wire.
+pub const LISTENERS: str = "dns_udp dns_tcp http https tcp"
+
+/// What the runner is asked on its control socket.
+pub const ASK_LISTENERS: str = "listeners\n"
+pub const ASK_STATUS: str = "status\n"
+
+/// One path of the host in the monitor's file tree.
+@derive(std.Json, Eq, Show)
+pub struct PathRule {
+    pub path: str
+    pub write: bool = false
+}
+
+/// `paths` as `linux.Sys.start_jailed` takes them: `r` or `w`, then the path.
+pub fn path_args(paths: [PathRule]) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in paths { out.push("${if p.write { "w" } else { "r" }}${p.path}") }
+    out
+}
+
+/// Every way the mounts of `mountinfo` (`/proc/<pid>/mountinfo`) differ from the monitor's file
+/// tree: its root must be the jail's own tmpfs, read-only, and every other mount one of `paths`
+/// or below it.
+pub fn tree_violations(mountinfo: str, paths: [PathRule]) -> Vec<str> {
+    let out: Vec<str> = []
+    let rooted = false
+    for line in mountinfo.lines() {
+        let f = line.split(" ")
+        if f.len() < 10 { continue }
+        let at = f[4].clone()
+        if at == "/" {
+            let tail = line.split(" - ")
+            if tail.len() == 2 && tail[1].starts_with("tmpfs mend-jail ") && (f[5] == "ro" || f[5].starts_with("ro,")) { rooted = true }
+            else { out.push("its root is not the jail's") }
+            continue
+        }
+        let known = false
+        for p in paths { if at == p.path || at.starts_with("${p.path}/") { known = true } }
+        if !known { out.push("$at is in its file tree") }
+    }
+    if !rooted && out.is_empty() { out.push("its file tree cannot be read") }
+    out
+}
+
+/// How a runner starts one monitor, written by the node (mode 0600) and read by `mend-runner`.
+@derive(std.Json, Eq, Show)
+pub struct Plan {
+    /// The monitor's program and arguments. It finds its TAP at `TAP_FD`.
+    pub argv: Vec<str>
+    pub env: Vec<str> = []
+    /// The monitor's whole file tree: these paths and nothing else of the host. Landlock does not
+    /// keep it from Unix sockets such as Docker's; not having them does.
+    pub paths: Vec<PathRule>
+    /// The monitor's output, kept to 1 MiB and one older file as large.
+    pub console: str
+    /// How the monitor ended, once it has.
+    pub exit_file: str
+    /// The monitor's pid and start time, written before it runs.
+    pub handle_file: str
+    /// The runner's control socket: the proxy's listeners, and its status.
+    pub control: str
+    /// Held by the runner while it lives: one runner for a workspace at a time.
+    pub lock: str
+    /// `nft`, as an absolute path.
+    pub nft: str
+    /// The guest's MAC: the only one its link accepts.
+    pub mac: str
+    /// `/dev/kvm`'s group, the one supplementary group a runner started by root keeps.
+    pub kvm_gid: i64 = -1
+    /// For a test only: leave the bounding set as it was, which the runner must catch.
+    pub plant: bool = false
+    /// For a test only: how long to wait between the monitor's starter being ready and its record,
+    /// so a test can kill the runner there.
+    pub test_hold_ms: u64 = 0
+}
+
+/// The monitor's handle, as `handle_file` holds it.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Handle {
+    pub pid: u64
+    pub started: u64
+    /// The runner read the monitor's status back after its exec, and the jail held.
+    pub jailed: bool = false
+}
+
+/// What the runner says to `ASK_STATUS`.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Status {
+    pub runner: u64
+    pub pid: u64
+    pub started: u64
+    /// It entered the namespaces of a monitor another runner started.
+    pub adopted: bool
+}
+
+/// A locally administered, unicast MAC for the workspace `id`, the same every time.
+pub fn mac_for(id: str) -> str {
+    let sum = std.crypto.sha256(std.bytes.of_str(id).view_of())
+    let parts: Vec<str> = []
+    for i in 0..6 {
+        let b = if i == 0 { (sum[0] | 0x02) & 0xfe } else { sum[i] }
+        parts.push(std.text.to_hex([b]))
+    }
+    std.text.join(parts, ":")
+}
+
+/// Whether `mac` is six pairs of lower-case hex digits naming a unicast address.
+pub fn valid_mac(mac: str) -> bool {
+    let parts = mac.split(":")
+    if parts.len() != 6 { return false }
+    for p in parts {
+        if p.len() != 2 { return false }
+        for i in 0..2 {
+            let c = p.byte(i)
+            if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+        }
+    }
+    let first = parts[0]
+    let low = first.byte(1)
+    let v: u8 = if low <= '9' { low - '0' } else { low - 'a' + 10 }
+    (v & 1) == 0
+}
+
+/// The rules of a workspace's network namespace, as one `nft -f -` batch.
+///
+/// - At the device, before anything else: only frames from the guest's own MAC, and of those
+///   only ARP that claims `GUEST_IP` and IPv4 from `GUEST_IP`. IPv6, other addresses, VLAN tags
+///   and every other kind of frame are dropped.
+/// - Nothing is forwarded, and the host end takes nothing addressed to it but DNS.
+/// - DNS (UDP and TCP 53), HTTP (80), HTTPS (443) and every other TCP port go to the proxy's
+///   listeners. Input from `tap0` is accepted only when it was redirected there.
+/// - Nothing leaves on `tap0` but replies on those connections.
+///
+/// So a missing or wrong rule cuts the guest off: the namespace has no other way out.
+pub fn ruleset(mac: str) -> str {
+    let g = GUEST_IP
+    let h = HOST_IP
+    let ports = "{ $DNS_PORT, $HTTP_PORT, $HTTPS_PORT, $TCP_PORT }"
+    let lines: Vec<str> = [
+        "table netdev mend_guard {",
+        "  chain ingress {",
+        "    type filter hook ingress device \"$TAP\" priority -500; policy drop;",
+        "    ether saddr != $mac counter drop",
+        "    ether type arp arp htype 1 arp ptype ip arp saddr ether $mac arp saddr ip $g accept",
+        "    ether type ip ip saddr $g counter accept",
+        "    counter drop",
+        "  }",
+        "}",
+        "table inet mend {",
+        "  chain guard {",
+        "    type filter hook prerouting priority -150; policy accept;",
+        "    iifname \"$TAP\" meta nfproto != ipv4 counter drop",
+        "    iifname \"$TAP\" ip daddr $h udp dport != 53 counter drop",
+        "    iifname \"$TAP\" ip daddr $h tcp dport != 53 counter drop",
+        "    iifname \"$TAP\" ip daddr $h meta l4proto != { tcp, udp } counter drop",
+        "    iifname \"$TAP\" udp dport 53 meta mark set $DNS_MARK",
+        "  }",
+        "  chain prerouting {",
+        "    type nat hook prerouting priority dstnat; policy accept;",
+        "    iifname \"$TAP\" udp dport 53 redirect to :$DNS_PORT",
+        "    iifname \"$TAP\" tcp dport 53 redirect to :$DNS_PORT",
+        "    iifname \"$TAP\" tcp dport 80 redirect to :$HTTP_PORT",
+        "    iifname \"$TAP\" tcp dport 443 redirect to :$HTTPS_PORT",
+        "    iifname \"$TAP\" meta l4proto tcp redirect to :$TCP_PORT",
+        "  }",
+        "  chain input {",
+        "    type filter hook input priority filter; policy drop;",
+        "    iif lo accept",
+        "    iifname \"$TAP\" ip saddr $g ip daddr $h ct status dnat udp dport $DNS_PORT counter accept",
+        "    iifname \"$TAP\" ip saddr $g ip daddr $h ct status dnat tcp dport $ports counter accept",
+        "    counter drop",
+        "  }",
+        "  chain forward {",
+        "    type filter hook forward priority filter; policy drop;",
+        "  }",
+        "  chain output {",
+        "    type filter hook output priority filter; policy drop;",
+        "    oif lo accept",
+        "    oifname \"$TAP\" ip daddr $g ct status dnat accept",
+        "  }",
+        "}",
+    ]
+    "${std.text.join(lines, "\n")}\n"
+}
+
+/// The lines of `/proc/<pid>/status` a jail is judged by.
+@derive(Eq, Show)
+pub struct ProcStatus {
+    /// Real, effective, saved and filesystem.
+    pub uid: Vec<u64>
+    pub gid: Vec<u64>
+    pub groups: Vec<u64>
+    pub no_new_privs: u64
+    pub cap_inh: str
+    pub cap_prm: str
+    pub cap_eff: str
+    pub cap_bnd: str
+    pub cap_amb: str
+}
+
+priv fn field(text: str, name: str) -> Option<str> {
+    for line in text.lines() {
+        if line.starts_with("$name:") { return .Some(line[name.len() + 1..line.len()].trim()) }
+    }
+    .None
+}
+
+priv fn numbers(text: str) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    for w in text.replace("\t", " ").split(" ") {
+        if w.is_empty() { continue }
+        let n: Option<u64> = try std.num.parse_u64(w)
+        out.push(n ?? return .None)
+    }
+    .Some(out)
+}
+
+/// Reads a status file. Every line the jail is judged by must be there.
+pub fn parse_status(text: str) -> Option<ProcStatus> {
+    let uid = numbers(field(text, "Uid") ?? return .None) ?? return .None
+    let gid = numbers(field(text, "Gid") ?? return .None) ?? return .None
+    let groups = numbers(field(text, "Groups") ?? return .None) ?? return .None
+    let nnp = numbers(field(text, "NoNewPrivs") ?? return .None) ?? return .None
+    if uid.len() != 4 || gid.len() != 4 || nnp.len() != 1 { return .None }
+    .Some(ProcStatus {
+        uid, gid, groups, no_new_privs: nnp[0],
+        cap_inh: field(text, "CapInh") ?? return .None,
+        cap_prm: field(text, "CapPrm") ?? return .None,
+        cap_eff: field(text, "CapEff") ?? return .None,
+        cap_bnd: field(text, "CapBnd") ?? return .None,
+        cap_amb: field(text, "CapAmb") ?? return .None,
+    })
+}
+
+priv fn zero_mask(m: str) -> bool {
+    if m.is_empty() { return false }
+    for i in 0..m.len() {
+        if m.byte(i) != '0' { return false }
+    }
+    true
+}
+
+/// Every way `s` differs from the jail: the uid and gid in all four places, exactly `groups`,
+/// no_new_privs, and every capability set empty.
+pub fn violations(s: ProcStatus, uid: u64, gid: u64, groups: [u64]) -> Vec<str> {
+    let out: Vec<str> = []
+    for u in s.uid { if u != uid { out.push("Uid is ${std.text.show(s.uid)}, not $uid in all four") ; break } }
+    for g in s.gid { if g != gid { out.push("Gid is ${std.text.show(s.gid)}, not $gid in all four") ; break } }
+    let want: Vec<u64> = groups.to_vec()
+    let have = s.groups.clone()
+    want.sort()
+    have.sort()
+    if want != have { out.push("Groups is ${std.text.show(s.groups)}, not ${std.text.show(want)}") }
+    if s.no_new_privs != 1 { out.push("NoNewPrivs is ${s.no_new_privs}, not 1") }
+    for (name, mask) in [("CapInh", s.cap_inh.clone()), ("CapPrm", s.cap_prm.clone()), ("CapEff", s.cap_eff.clone()), ("CapBnd", s.cap_bnd.clone()), ("CapAmb", s.cap_amb.clone())] {
+        if !zero_mask(mask) { out.push("$name is $mask, not 0") }
+    }
+    out
+}

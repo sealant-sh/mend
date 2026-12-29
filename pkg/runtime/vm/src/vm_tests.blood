@@ -15,7 +15,11 @@ test "a machine boots the node's guest from a read-only boot disk, over a read-o
     assert m.disks[0] == vmm.Disk { path: "/s/vm/boot/guest-1.ext4", read_only: true }
     assert m.disks[1] == vmm.Disk { path: "/s/vm/images/sha256-ab.ext4", read_only: true }
     assert m.disks[2] == vmm.Disk { path: "/s/vm/workspaces/ws-1/data.ext4", read_only: false }
-    assert m.nic is .None
+    // The guest's link is the TAP the runner hands over at descriptor 3, with a MAC of its own.
+    let .Some(nic) = m.nic else { fail std.Malformed { at: 0 } }
+    assert nic.tap_fd == 3 && nic.mac == runnerproto.mac_for("ws-1")
+    assert m.handle_file == "/s/vm/workspaces/ws-1/monitor.json" && m.runner_socket == "/s/vm/run/ws-1/r"
+    assert egress_place(cfg(), "ws-1").admin == "/s/vm/run/ws-1/e"
     assert m.vsock_socket == "/s/vm/run/ws-1/v" && boot_path(cfg(), "ws-1") == "/s/vm/run/ws-1/v_1026"
     // The command line says how to boot and nothing more: settings come over vsock.
     assert m.cmdline == "console=ttyS0 root=/dev/vda ro rootfstype=ext4 init=/init quiet panic=0 -- vm"
@@ -51,4 +55,15 @@ test "only Cloud Hypervisor's OK opens a stream, and a guest's words reach an er
     for bad in ["OK", "OK ", "ok 1", "OK 1x", "ERR", ""] { assert !hybrid_ok(bad) }
     assert clean("a\u{1b}[31mb\nc") == "a[31mbc"
     assert clean(std.text.repeat("x", 1_000)).len() == 400
+}
+
+test "a machine that keeps the node from user namespaces is refused with what to do" {
+    assert userns_refusal("", "", "65536", false) is .None
+    assert userns_refusal("0\n", "1\n", "65536\n", false) is .None
+    let ubuntu = userns_refusal("1\n", "", "65536", false) ?? ""
+    assert ubuntu.contains("apparmor_restrict_unprivileged_userns") && ubuntu.contains("sysctl")
+    // Root makes user namespaces whatever AppArmor says of unprivileged users.
+    assert userns_refusal("1\n", "0\n", "65536", true) is .None
+    assert userns_refusal("", "0", "65536", false) is .Some(_)
+    assert userns_refusal("", "", "0", true) is .Some(_)
 }

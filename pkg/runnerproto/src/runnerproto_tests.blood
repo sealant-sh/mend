@@ -1,0 +1,87 @@
+namespace runnerproto
+
+/// A status file as the kernel writes it for a monitor that holds the jail.
+priv const JAILED: str = "Name:\tcloud-hyperviso\nUmask:\t0022\nState:\tS (sleeping)\nUid:\t1000\t1000\t1000\t1000\nGid:\t100\t100\t100\t100\nFDSize:\t64\nGroups:\t100 65534 \nCapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\nNoNewPrivs:\t1\nSeccomp:\t2\n"
+
+priv fn with(line: str, replacement: str) -> str {
+    let out: Vec<str> = []
+    for l in JAILED.lines() { out.push(if l.starts_with(line) { replacement.clone() } else { l.clone() }) }
+    std.text.join(out, "\n")
+}
+
+priv fn check(text: str) -> Vec<str> {
+    let .Some(s) = parse_status(text) else { return ["unparsed"] }
+    violations(s, 1000, 100, [65534, 100])
+}
+
+test "a jailed monitor's status passes, in whatever order its groups come" {
+    assert check(JAILED).is_empty()
+}
+
+test "a capability left in any set, no_new_privs off, another id or another group each fail" {
+    for (line, bad) in [
+        ("CapBnd:", "CapBnd:\t000001ffffffffff"), ("CapEff:", "CapEff:\t0000000000001000"),
+        ("CapPrm:", "CapPrm:\t0000000000001000"), ("CapInh:", "CapInh:\t0000000000001000"),
+        ("CapAmb:", "CapAmb:\t0000000000001000"), ("NoNewPrivs:", "NoNewPrivs:\t0"),
+        ("Uid:", "Uid:\t1000\t1000\t0\t1000"), ("Gid:", "Gid:\t0\t0\t0\t0"),
+        ("Groups:", "Groups:\t100 65534 27"), ("Groups:", "Groups:\t100"),
+    ] {
+        let found = check(with(line, bad))
+        assert found.len() == 1
+    }
+}
+
+test "a status that lacks a line the jail is judged by is not read" {
+    assert parse_status(with("NoNewPrivs:", "")) is .None
+    assert parse_status(with("CapBnd:", "")) is .None
+    assert parse_status("") is .None
+}
+
+test "a workspace's MAC is its own, unicast, locally administered and the same each time" {
+    let a = mac_for("ws-1")
+    assert a == mac_for("ws-1") && a != mac_for("ws-2")
+    assert valid_mac(a)
+    let first = a[0..2].clone()
+    assert first.byte(1) == '2' || first.byte(1) == '6' || first.byte(1) == 'a' || first.byte(1) == 'e'
+    for bad in ["", "01:00:5e:00:00:01", "02:00:00:00:00", "02:00:00:00:00:zz", "02:AA:00:00:00:01"] { assert !valid_mac(bad) }
+}
+
+test "the rules let the guest out only through the proxy's listeners, from its own MAC and address" {
+    let r = ruleset("02:11:22:33:44:55")
+    for want in [
+        "type filter hook ingress device \"tap0\" priority -500; policy drop;",
+        "ether saddr != 02:11:22:33:44:55 counter drop",
+        "arp saddr ether 02:11:22:33:44:55 arp saddr ip 10.200.0.2 accept",
+        "ether type ip ip saddr 10.200.0.2 counter accept",
+        "meta nfproto != ipv4 counter drop",
+        "udp dport 53 redirect to :15053",
+        "udp dport 53 meta mark set 1835363940",
+        "meta l4proto tcp redirect to :15444",
+        "type filter hook input priority filter; policy drop;",
+        "ct status dnat tcp dport { 15053, 15080, 15443, 15444 } counter accept",
+        "type filter hook forward priority filter; policy drop;",
+        "type filter hook output priority filter; policy drop;",
+    ] { assert r.contains(want) }
+    // No rule accepts UDP but DNS, and nothing is accepted from tap0 that was not redirected.
+    for l in r.lines() {
+        if l.contains("accept") && l.contains("iifname") { assert l.contains("ct status dnat") }
+    }
+}
+
+test "a plan goes through JSON unchanged" {
+    let p = Plan { argv: ["/ch", "--net", "fd=3"], paths: [PathRule { path: "/ch" }], console: "/w/c", exit_file: "/w/e", handle_file: "/w/m", control: "/r/r", lock: "/w/l", nft: "/n", mac: mac_for("x") }
+    assert std.json.decode<Plan>(std.json.encode(p))? == p
+}
+
+test "a file tree with anything of the host beyond its paths is a violation" {
+    let paths: Vec<PathRule> = [PathRule { path: "/w/data.ext4", write: true }, PathRule { path: "/w/run", write: true }]
+    let root = "90 80 0:55 /new / ro,nosuid,nodev,relatime - tmpfs mend-jail rw,size=1024k,mode=755"
+    let own = "91 90 8:1 /w/data.ext4 /w/data.ext4 rw,relatime - ext4 /dev/sda1 rw\n92 90 8:1 /w/run /w/run rw - ext4 /dev/sda1 rw\n93 92 0:9 / /w/run/below rw - tmpfs t rw"
+    assert tree_violations("$root\n$own", paths.view_of()).is_empty()
+    assert tree_violations("$root\n$own\n94 90 0:20 / /run rw - tmpfs tmpfs rw", paths.view_of()) == ["/run is in its file tree"]
+    assert tree_violations("$root\n94 90 0:20 / /w/run-other rw - tmpfs tmpfs rw", paths.view_of()).len() == 1
+    // The host's own root, a root that can be written, and nothing to read.
+    assert tree_violations("22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw", paths.view_of()) == ["its root is not the jail's"]
+    assert tree_violations("90 80 0:55 /new / rw,nosuid - tmpfs mend-jail rw", paths.view_of()) == ["its root is not the jail's"]
+    assert tree_violations("", paths.view_of()).len() == 1
+}

@@ -180,6 +180,9 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.sys.Proces
         if !ok(out) && !out.stderr.contains("No such") { fail failed("rm", out) }
     }
 
+    /// A container keeps Docker's own network for now: nothing to tend.
+    fn tend(id: str) fails { runtime.Error } {}
+
     fn connect(id: str) -> runtime.Channel fails { runtime.Error } {
         let w = ours(config, id)?
         if w.state != runtime.State.Running { fail runtime.Error.NotRunning { id: id.clone() } }

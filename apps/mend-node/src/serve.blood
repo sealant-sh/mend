@@ -564,6 +564,33 @@ priv fn run_link(cfg: Serve, srv: Server, token: str, inboxes: Vec<std.sync.Chan
     }
 }
 
+/// How often a running workspace's network is tended: its proxy's lease is two minutes.
+pub const TEND_MS: u64 = 30_000
+
+/// `TEND_MS`, or a shorter time a test sets in `MEND_NODE_TEST_TEND_MS`.
+pub fn tend_ms() -> u64 needs { std.sys.Env } {
+    let n: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_TEND_MS") ?? "")
+    match n { .Some(v) if v >= 100 => v, _ => TEND_MS }
+}
+
+/// Tends every running workspace's network until `stop` closes: see `runtime.Runtime.tend`.
+priv fn tend_loop(stop: std.sync.Channel<u8>, every: u64) needs { runtime.Runtime, std.sys.Clock, std.sys.Stdio } {
+    loop {
+        let got = stop.recv_timeout(every * 1_000_000)
+        match move got {
+            .Err(.Timeout) => {},
+            _ => return,
+        }
+        let all = try runtime.Runtime.list()
+        let .Ok(ws) = all else { continue }
+        for w in ws {
+            if w.state != .Running { continue }
+            let r = try runtime.Runtime.tend(w.id)
+            if r is .Err(e) { say("workspace ${w.id}'s network: ${show_runtime(e)}") }
+        }
+    }
+}
+
 /// `mend-node serve`: runs this node's sessions for the server until the process is stopped.
 pub fn cmd_serve(cfg: Serve, server: str, token_file: str) -> u8 needs { runtime.Runtime, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Broke } {
     let srv = parse_server(server)?
@@ -583,16 +610,22 @@ pub fn cmd_serve(cfg: Serve, server: str, token_file: str) -> u8 needs { runtime
     let inboxes: Vec<std.sync.Channel<SlotMsg>> = Vec.new_linear<std.sync.Channel<SlotMsg>>()
     let slots = std.num.clamp(cfg.max_sessions, 1, MAX_SLOTS)
     for _ in 0..slots { inboxes.push_linear(std.sync.Channel.new(0)) }
+    let stop: std.sync.Channel<u8> = std.sync.Channel.new(0)
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..slots {
             let t = fork { run_slot(cfg, i, inboxes[i], up) }
             tasks.push_linear(move t)
         }
+        let every = cfg.ctx.tend_ms
+        let tender = fork { tend_loop(stop, every) }
         run_link(cfg, srv, token, inboxes, up)
         for i in 0..slots { std.sync.Channel.close(inboxes[i]) }
+        std.sync.Channel.close(stop)
         tasks.drain_with { move t => std.tasks.Task.join_ok(move t) }
+        std.tasks.Task.join_ok(move tender)
     }
+    std.sync.Channel.release(move stop)
     std.sync.Channel.release(move up)
     inboxes.drain_with { move c => std.sync.Channel.release(move c) }
     std.sys.Fs.close_quiet(move lock_fd)

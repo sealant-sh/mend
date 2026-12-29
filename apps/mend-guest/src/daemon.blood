@@ -21,7 +21,6 @@ pub const LINGER_MS: u64 = 1_000
 pub const SIGNAL_GRACE_MS: u64 = 5_000
 pub const MAX_CLIENTS: u64 = 64
 
-@derive(Copy)
 pub struct Options {
     /// Journal bytes per process, across its two segments.
     pub journal_bytes: u64 = 8_388_608
@@ -29,6 +28,8 @@ pub struct Options {
     pub journal_records: u64 = 16_384
     /// Grace for `Stop` when the guest itself is told to stop, by a signal or the power button.
     pub stop_grace_ms: u64 = SIGNAL_GRACE_MS
+    /// Variables every process gets unless its start sets them, such as where the workspace CA is.
+    pub extra_env: Vec<str> = []
 }
 
 const T_LISTEN: u64 = 1
@@ -212,7 +213,7 @@ priv fn start(mut g: Guest, s: guestproto.Start) -> guestproto.Reply needs { Sys
         .Pty { size } => [1, size.rows, size.cols],
     }
     let argv = blob(s.argv)
-    let env = blob(s.env)
+    let env = blob(with_defaults(s.env, g.opts.extra_env.view_of()))
     let cwd = cpath(s.cwd)
     let out: [i32; 6] = [0; 6]
     let r = Sys.spawn(argv.view_of(), env.view_of(), cwd.view_of(), ids.view_of(), tty, mut out)
@@ -797,7 +798,7 @@ priv fn run_loop(sig: i32, listen: i32, dir: str, opts: Options, vsock: bool, in
     let _ = Sys.watch(ep, WATCH_ADD, listen, EPOLLIN, token(T_LISTEN, 0))
     let _ = Sys.watch(ep, WATCH_ADD, sig, EPOLLIN, token(T_SIGNAL, 0))
     for fd in inputs { let _ = Sys.watch(ep, WATCH_ADD, fd, EPOLLIN, token(T_POWER, fd.to_u64())) }
-    let g = Guest { ep, sig, listen, dir: dir.clone(), opts, euid: Sys.euid().to_i64(), vsock, inputs: inputs.clone() }
+    let g = Guest { ep, sig, listen, dir: dir.clone(), opts: opts.clone(), euid: Sys.euid().to_i64(), vsock, inputs: inputs.clone() }
     log("serving $where_ as pid ${Sys.getpid()}")
     let events: [u64; 128] = [0; 128]
     loop {

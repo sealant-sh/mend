@@ -21,12 +21,17 @@ rules describe `main` and do not apply here.
 - `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output.
 - `pkg/session`: the turn rules on both sides, with their models. `pkg/store`: SQL and migrations.
 - `pkg/api`, `pkg/nodeproto`, `pkg/guestproto`, `pkg/wire`: what is said between them.
-- `pkg/runtime` and `pkg/runtime/docker`: starting workspaces. `pkg/guesthost`: talking to a guest.
+- `pkg/runtime`, `pkg/runtime/docker` and `pkg/runtime/vm`: starting workspaces. `pkg/guesthost`:
+  talking to a guest.
+- `apps/mend-runner`: one for each microVM. It gives the monitor a network namespace whose only
+  way out is the workspace's proxy, jails it, and keeps it. `pkg/runnerproto`: its plan, rules
+  and jail check, pure. `pkg/linux`: the host's Linux calls, the only C on the host side.
 - `pkg/agent/codex`: Codex's app-server protocol.
 - `pkg/vmm`: the `Vmm` service, and `pkg/vmm/ch` for Cloud Hypervisor v54.
 - `apps/mend-egress` and `pkg/egress`: a workspace's only way to the network, and its pure rules.
   `pkg/ossl` is the small OpenSSL 3 binding it does TLS and certificates through. On NixOS, source
-  `tooling/env-openssl.sh` before building anything that links it.
+  `tooling/env-openssl.sh` before building anything that links it. `pkg/egress/node`: how a node
+  runs one proxy for each workspace.
 
 Marrow, our own microVM monitor, is a separate repo, `../marrow` (`sealant-sh/marrow`). Mend will start
 its program through a `Vmm` layer, as it does with Cloud Hypervisor.

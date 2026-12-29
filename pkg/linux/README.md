@@ -1,6 +1,6 @@
 # linux
 
-The Linux calls of the host side of a microVM, behind one `shareable extern service Sys`:
+The Linux calls of the host side of a workspace, behind one `shareable extern service Sys`:
 
 - `spawn_monitor`: starts a monitor that belongs to no process of the caller's. A double fork
   puts a keeper under init; the keeper closes every descriptor of the caller's (pipes, locks),
@@ -13,6 +13,15 @@ The Linux calls of the host side of a microVM, behind one `shareable extern serv
   `Runtime` service is.
 - `disk_locked`: whether a process holds the open-file-description lock Cloud Hypervisor takes on
   a disk it runs.
+- `start_jailed` (`netns.c`): the child that becomes a monitor in a user and network namespace of
+  its own, with `tap0`, the proxy's listeners and nft's rules, a file tree of its own, and then the jail. See
+  `apps/mend-runner`. It allocates nothing after fork.
+- `listen_in`: the proxy's listeners bound again in the namespaces of a running monitor, through
+  a pidfd, for a runner that adopts it.
+- Descriptors between processes (`send_fds`, `recv_fds`, `recv_message`), the original destination
+  of a redirected connection (`original_dst`), marked datagrams (`want_marks`, `recv_marked`),
+  peers in another user namespace (`peer_same_userns`), pidfds, `poll`, and `spawn_detached`, a
+  process under init with its output appended to a file.
 
 Only `main` and tests provide it. The guest's own calls (mounts, vsock, power) are in
 `apps/mend-guest/src/sys.c`, since they run in the guest.

@@ -38,8 +38,17 @@ test "vm: no KVM, too little memory or another Cloud Hypervisor is a plain error
         refused_with(k, state.path(), repo.path(), "no-memory", ["MEND_NODE_VM_MEMORY_MIB=1048576"], "MiB for its monitor: free some, or give workspaces less with MEND_NODE_VM_MEMORY_MIB")?
         refused_with(k, state.path(), repo.path(), "other-ch", ["MEND_NODE_CLOUD_HYPERVISOR=/bin/true"], "is not Cloud Hypervisor")?
         refused_with(k, state.path(), repo.path(), "no-kernel", ["MEND_NODE_KERNEL=/nonexistent/vmlinux"], "no guest kernel at /nonexistent/vmlinux")?
+        // Its network: no nft, an nft that refuses the rules, and a monitor whose jail does not
+        // hold each keep the microVM from starting.
+        refused_with(k, state.path(), repo.path(), "no-nft", ["MEND_NODE_NFT=/nonexistent/nft"], "MEND_NODE_NFT names /nonexistent/nft, which is not there")?
+        refused_with(k, state.path(), repo.path(), "bad-nft", ["MEND_NODE_NFT=/bin/false"], "nft refused the rules")?
+        refused_with(k, state.path(), repo.path(), "planted", ["MEND_NODE_TEST_PLANT_JAIL=1"], "the monitor's jail does not hold, so it was killed: CapBnd is")?
         let owner = node_id_in(state.path())?
-        for id in ["no-kvm", "no-memory", "other-ch", "no-kernel"] { want(instances(k, state.path(), owner, id)?.is_empty(), "no monitor is left for $id")? }
+        for id in ["no-kvm", "no-memory", "other-ch", "no-kernel", "no-nft", "bad-nft", "planted"] {
+            want(instances(k, state.path(), owner, id)?.is_empty(), "no monitor is left for $id")?
+            let runner = sh("pgrep -af -- '${state.path()}/vm/workspaces/$id/' | grep -v pgrep || true")?.stdout.trim()
+            want(runner.is_empty(), "no runner or proxy is left for $id: $runner")?
+        }
     }
 }
 

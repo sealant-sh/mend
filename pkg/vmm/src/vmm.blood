@@ -17,11 +17,15 @@ pub struct Disk {
     pub read_only: bool
 }
 
-/// An already-open TAP queue. The runner opens it before it drops its capabilities, so a monitor
-/// inherits the descriptor and never creates network devices itself.
+/// An already-open TAP queue (`IFF_TAP | IFF_NO_PI | IFF_VNET_HDR`). The runner opens it in the
+/// workspace's network namespace before it drops every capability, so a monitor inherits the
+/// descriptor, at `tap_fd`, and never creates network devices itself.
 pub struct Nic {
     pub tap_fd: i32
+    /// The guest's MAC: the only one its link accepts.
     pub mac: str
+    /// Turn UDP fragmentation offload off on the virtio-net device.
+    pub no_ufo: bool = false
 }
 
 /// One microVM, in terms every monitor can honour. Disks attach in order: the first is `/dev/vda`.
@@ -39,6 +43,11 @@ pub struct Machine {
     pub console: str
     /// Where the monitor's exit status is written once it ends, by whatever outlives it.
     pub exit_file: str
+    /// Where the monitor's pid and start time are written before it runs, so a monitor nobody
+    /// knows of never runs.
+    pub handle_file: str = ""
+    /// The socket of the runner that keeps the monitor, its namespace and the proxy's listeners.
+    pub runner_socket: str = ""
 }
 
 /// A started monitor process: its pid, and when it started (the kernel's start time in clock

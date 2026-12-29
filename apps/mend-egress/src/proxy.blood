@@ -21,7 +21,13 @@ pub const ADMIN_RESERVE: u64 = 16
 priv const HOST_NETWORKS_MS: u64 = 5000
 
 @derive(Copy, Eq, Show)
-pub struct Listener { pub fd: i32, pub token: u64 }
+pub struct Listener {
+    pub fd: i32
+    pub token: u64
+    /// Made in the workspace's namespace: a connection's destination is the one the kernel kept
+    /// when it redirected it, and one it did not redirect is refused.
+    pub redirected: bool = false
+}
 
 /// A DNS question waiting for the resolver: from a UDP peer, or a TCP connection's slot.
 pub struct DnsWait {
@@ -49,6 +55,9 @@ pub struct Proxy {
     pub live: u64 = 0
     pub listeners: Vec<Listener> = []
     pub dns_udp: i32 = -1
+    /// The DNS datagrams come from a workspace's namespace, and count only with its rules' mark.
+    pub dns_marked: bool = false
+    pub unmarked: u64 = 0
     pub resolver: Resolver
     pub waits: Vec<DnsWait> = []
     /// Addresses the resolver gave for names Restricted access allows, by address: the transparent
@@ -59,6 +68,8 @@ pub struct Proxy {
     /// The ports each listener bound, as `"name": port` pairs.
     pub bound: Vec<str> = []
     pub stop: bool = false
+    /// This process, as the admin socket reports it so the node knows which proxy answers.
+    pub pid: u32 = 0
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -536,6 +547,14 @@ priv fn start_up_tls(mut p: Proxy, mut c: Conn, now: u64) needs { ossl.Sys } {
 priv fn step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
     match c.stage {
         .Proxy => {
+            if c.redirected {
+                match c.ingress {
+                    .THttp => c.stage = .Head,
+                    .THttps => c.stage = .Hello,
+                    _ => decide_ttcp(mut p, mut c, now),
+                }
+                return true
+            }
             match egress.read_proxy(c.client.plain.view_of()) {
                 .More => {
                     if c.client.eof || c.client.failed { close(mut c, "no_proxy_header") }
@@ -851,25 +870,44 @@ priv fn send_udp(p: Proxy, peer: std.sys.SocketAddr, bytes: [u8]) needs { std.sy
     let _ = std.os.into_raw(move fd)
 }
 
-priv fn dns_udp_readable(mut p: Proxy, now: u64) needs { std.sys.Net } {
+priv fn dns_udp_readable(mut p: Proxy, now: u64) needs { std.sys.Net, std.sys.Stdio, linux.Sys } {
     for _ in 0u64..64 {
+        if p.dns_marked {
+            // From a workspace's namespace: only what its rules redirected, which they marked.
+            let buf = std.bytes.Bytes.zeroed(1500)
+            let meta: Vec<i64> = [0, 0, 0, 0]
+            let n = linux.Sys.recv_marked(p.dns_udp, mut buf.slice_mut(0, 1500), mut meta.items.slice_mut(0, 4))
+            if n < 0 { return }
+            if meta[3].to_u64() != egress.REDIRECT_MARK.to_u64() {
+                p.unmarked += 1
+                if p.unmarked == 1 || p.unmarked % 1000 == 0 { log("dns ingress=dns_udp decision=deny reason=not_redirected count=${p.unmarked}") }
+                continue
+            }
+            let peer = std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: meta[1].to_u32() }, meta[2].to_u16())
+            on_datagram(mut p, buf.view_range(0, n.to_u64()), peer, now)
+            continue
+        }
         let buf = std.bytes.Bytes.with_capacity(1500)
         let fd = std.os.from_raw(p.dns_udp)
         let got = try std.sys.Net.recv_from(fd, mut buf, 1500)
         let _ = std.os.into_raw(move fd)
         let Ok(info) = got else { return }
-        match try egress.parse_query(buf.view_of()) {
-            .Err(_) => if egress.peek_id(buf.view_of()) is .Some(id) { send_udp(p, info.addr, egress.formerr(id).view_of()) },
-            .Ok(q) => {
-                let limit = dns_limit(q, true)
-                match answer(mut p, q, limit, now) {
-                    .Some(r) => send_udp(p, info.addr, r.view_of()),
-                    .None => if p.waits.len() < DNS_WAIT_MAX {
-                        p.waits.push(DnsWait { query: q, peer: .Some(info.addr), slot: 0, limit, since: now })
-                    },
-                }
-            },
-        }
+        on_datagram(mut p, buf.view_of(), info.addr, now)
+    }
+}
+
+priv fn on_datagram(mut p: Proxy, bytes: [u8], peer: std.sys.SocketAddr, now: u64) needs { std.sys.Net } {
+    match try egress.parse_query(bytes) {
+        .Err(_) => if egress.peek_id(bytes) is .Some(id) { send_udp(p, peer, egress.formerr(id).view_of()) },
+        .Ok(q) => {
+            let limit = dns_limit(q, true)
+            match answer(mut p, q, limit, now) {
+                .Some(r) => send_udp(p, peer, r.view_of()),
+                .None => if p.waits.len() < DNS_WAIT_MAX {
+                    p.waits.push(DnsWait { query: q, peer: .Some(peer), slot: 0, limit, since: now })
+                },
+            }
+        },
     }
 }
 
@@ -1051,7 +1089,7 @@ priv fn admin_route(mut p: Proxy, mut c: Conn, req: egress.Request, body: str, n
         let m = match p.control.policy { .Some(pol) => match pol.mode { .Standard => "standard", .Restricted => "restricted" }, .None => "none" }
         let left = if p.control.lease_ok(now) { p.control.gate.until - now } else { 0 }
         let conns = if p.live > 0 { p.live - 1 } else { 0 }
-        return json_reply(mut c, 200, "{\"loaded\":$loaded,\"mode\":\"$m\",\"revision\":${p.control.gate.revision},\"lease_ok\":${p.control.lease_ok(now)},\"lease_left_ms\":$left,\"connections\":$conns}")
+        return json_reply(mut c, 200, "{\"pid\":${p.pid},\"loaded\":$loaded,\"mode\":\"$m\",\"revision\":${p.control.gate.revision},\"lease_ok\":${p.control.lease_ok(now)},\"lease_left_ms\":$left,\"connections\":$conns}")
     }
     error_json(mut c, 404, "not_found", "no such route")
 }
@@ -1109,14 +1147,15 @@ priv fn settle(mut p: Proxy, move c: Conn, i: u64, now: u64) needs { std.sys.Net
     p.conns[i] = move c
 }
 
-priv fn accept_on(mut p: Proxy, l: Listener, now: u64) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+priv fn accept_on(mut p: Proxy, l: Listener, now: u64) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Stdio, ossl.Sys, linux.Sys } {
     for _ in 0u64..64 {
         let fd = if l.token == T_ADMIN { unix_accept(l.fd) } else { net_accept(l.fd) }
         if fd < 0 { return }
         if l.token == T_ADMIN {
             // Only this proxy's own user may drive it.
             let me = std.os.current_euid() ?? 4294967295
-            if unix_peer_uid(fd) != .Some(me) || !net_nonblocking(fd) {
+            // A workspace's monitor runs as this user too, in a user namespace of its own.
+            if unix_peer_uid(fd) != .Some(me) || linux.Sys.peer_same_userns(fd) != 1 || !net_nonblocking(fd) {
                 net_close(fd)
                 continue
             }
@@ -1127,6 +1166,20 @@ priv fn accept_on(mut p: Proxy, l: Listener, now: u64) needs { std.sys.Net, std.
             continue
         }
         let c = Conn { client: Side { fd }, opened: now }
+        if l.redirected {
+            let Some(dst) = original_destination(fd) else {
+                // Not redirected by the kernel: a dial that reached the listener some other way.
+                log("conn ingress=${if l.token == T_THTTP { "transparent_http" } else if l.token == T_THTTPS { "transparent_https" } else if l.token == T_DNS_TCP { "dns_tcp" } else { "transparent_tcp" }} host=- port=0 ip=- decision=deny reason=no_original_destination up=0 down=0 ms=0")
+                net_close(fd)
+                p.free.push(i)
+                if p.live > 0 { p.live -= 1 }
+                continue
+            }
+            c.redirected = true
+            c.dst = .Some(dst)
+            c.ip = .Some(dst.ip)
+            c.port = dst.port
+        }
         if l.token == T_EXPLICIT {
             c.ingress = .Explicit
             c.stage = .Head
@@ -1211,7 +1264,7 @@ priv fn wake(mut p: Proxy, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.
     wake_dns(mut p, now)
 }
 
-pub fn run(mut p: Proxy, signals: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, ossl.Sys } {
+pub fn run(mut p: Proxy, signals: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, ossl.Sys, linux.Sys } {
     let events: Vec<std.sys.PollEvent> = []
     let last_tick = now_ms()
     loop {
@@ -1242,4 +1295,14 @@ pub fn run(mut p: Proxy, signals: std.sys.SignalWatcher) needs { std.sys.Fs, std
             last_tick = now
         }
     }
+}
+
+/// Where the kernel says a redirected connection was going, from the connection's own network
+/// namespace. `None` when it was not redirected.
+pub fn original_destination(fd: i32) -> Option<egress.Endpoint> needs { linux.Sys } {
+    let b: Vec<u8> = [0, 0, 0, 0, 0, 0]
+    if linux.Sys.original_dst(fd, mut b.items.slice_mut(0, 6)) < 0 { return .None }
+    let ip = (b[0].to_u32() << 24) | (b[1].to_u32() << 16) | (b[2].to_u32() << 8) | b[3].to_u32()
+    let port = (b[4].to_u16() << 8) | b[5].to_u16()
+    .Some(egress.Endpoint { ip: .V4(ip), port })
 }

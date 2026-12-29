@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
@@ -160,6 +161,23 @@ int64_t lx_spawn_monitor(const uint8_t *argv_blob, size_t argv_len, const uint8_
         if (closed != 0) {
             for (int fd = 3; fd < 65536; fd++) if (fd != w) close(fd);
         }
+        // Held until the keeper has written how the monitor ended and is gone. The monitor's copy
+        // closes at its exec, so the lock is the keeper's alone.
+        char lock[4096];
+        memcpy(lock, exit_path, exit_n - 1);
+        memcpy(lock + exit_n - 1, ".keep", 6);
+        int lock_fd = open(lock, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        // Someone may be looking at it this moment, or the last keeper be writing its last word.
+        int held = lock_fd < 0 ? -1 : flock(lock_fd, LOCK_EX | LOCK_NB);
+        for (int i = 0; lock_fd >= 0 && held < 0 && errno == EWOULDBLOCK && i < 500; i++) {
+            usleep(10000);
+            held = flock(lock_fd, LOCK_EX | LOCK_NB);
+        }
+        if (held < 0) {
+            int32_t err = -errno;
+            put_all(w, (const char *)&err, sizeof err);
+            _exit(1);
+        }
         int out_pipe[2];
         if (pipe2(out_pipe, O_CLOEXEC) < 0) {
             int32_t err = -errno;
@@ -217,6 +235,22 @@ int64_t lx_spawn_monitor(const uint8_t *argv_blob, size_t argv_len, const uint8_
     close(report[0]);
     if (r != (ssize_t)sizeof got) return -ECHILD;
     return got;
+}
+
+// Whether the keeper that writes `exit_path` is gone, its last word written: 1 when it is or
+// never was, 0 while it lives, or -errno. A monitor that ended has a keeper for a moment more.
+int32_t lx_keeper_gone(const uint8_t *exit_b, size_t exit_n) {
+    const char *exit_path = cstr(exit_b, exit_n);
+    char lock[4096];
+    if (exit_path == NULL || exit_n + 8 > sizeof lock) return -EINVAL;
+    memcpy(lock, exit_path, exit_n - 1);
+    memcpy(lock + exit_n - 1, ".keep", 6);
+    int fd = open(lock, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 1 : neg();
+    int r = flock(fd, LOCK_SH | LOCK_NB);
+    int e = r == 0 ? 1 : (errno == EWOULDBLOCK ? 0 : neg());
+    close(fd);
+    return e;
 }
 
 // ---- Unix sockets with deadlines, on plain descriptors. ----

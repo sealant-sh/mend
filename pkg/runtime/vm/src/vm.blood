@@ -29,6 +29,12 @@ pub struct Config {
     pub stop_grace_ms: u32 = 5_000
     /// The KVM device. Only tests name another.
     pub kvm: str = "/dev/kvm"
+    /// How the workspaces' proxies run.
+    pub egress: egress.node.Config = egress.node.Config { program: "", upstream_dns: "" }
+    /// `mend-runner`, which keeps each monitor; `adopt` takes over one whose runner is gone.
+    pub runner: str = ""
+    /// Turn UDP fragmentation offload off on the guest's virtio-net device.
+    pub no_ufo: bool = false
 }
 
 /// What this runtime keeps of a workspace, in `workspace.json`. It is the node's own writing:
@@ -41,13 +47,18 @@ pub struct Record {
     pub image_id: str
     pub memory_mib: u64
     pub cpus: u32
+    /// What it may reach through its proxy.
+    pub access: runtime.Access = runtime.Access {}
 }
 
-/// The monitor that runs a workspace, in `monitor.json`.
+/// The monitor that runs a workspace, in `monitor.json`, which its runner writes before the
+/// monitor runs.
 @derive(std.Json, Copy, Eq, Show)
 pub struct Monitor {
     pub pid: u64
     pub started: u64
+    /// The runner read the monitor's status back after its exec, and the jail held.
+    pub jailed: bool = false
 }
 
 /// How a workspace's guest last stopped, in `last-stop.json`: what it said on the boot channel,
@@ -80,6 +91,14 @@ pub fn boot_path(cfg: Config, id: str) -> str { "${vsock_path(cfg, id)}_${guestp
 
 priv fn api_path(cfg: Config, id: str) -> str { std.path.join(socket_dir(cfg, id), "api") }
 
+/// The runner's control socket, which also hands the proxy its listeners.
+pub fn runner_path(cfg: Config, id: str) -> str { std.path.join(socket_dir(cfg, id), "r") }
+
+/// Where the workspace's proxy keeps its files and sockets.
+pub fn egress_place(cfg: Config, id: str) -> egress.node.Place {
+    egress.node.Place { dir: std.path.join(workspace_dir(cfg, id), "egress"), admin: std.path.join(socket_dir(cfg, id), "e"), listeners: runner_path(cfg, id) }
+}
+
 priv fn vmm_error(e: vmm.Error) -> runtime.Error {
     match e {
         .Invalid { why } => .Invalid { why: why.clone() },
@@ -104,12 +123,14 @@ pub fn machine(cfg: Config, rec: Record, boot: str, image: str) -> vmm.Machine {
             vmm.Disk { path: image.clone(), read_only: true },
             vmm.Disk { path: std.path.join(dir, "data.ext4"), read_only: false },
         ]
-        nic: .None
+        nic: .Some(vmm.Nic { tap_fd: runnerproto.TAP_FD, mac: runnerproto.mac_for(rec.id), no_ufo: cfg.no_ufo })
         guest_cid: 3
         vsock_socket: vsock_path(cfg, rec.id)
         api_socket: api_path(cfg, rec.id)
         console: std.path.join(dir, "console.log")
         exit_file: std.path.join(dir, "exit")
+        handle_file: std.path.join(dir, "monitor.json")
+        runner_socket: runner_path(cfg, rec.id)
     }
 }
 
@@ -177,10 +198,23 @@ priv fn silent(cfg: Config, id: str, m: Monitor) -> runtime.Error {
 
 /// Appends `text` to the file at `path`.
 priv fn append_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+    // The console is the guest's to write: it is this user's alone to read.
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Append, 0o600)?
     let r = try std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())
     std.sys.Fs.close_quiet(move fd)
     r?
+}
+
+/// Why this machine will not give the node a user namespace of its own, from its sysctls: each
+/// workspace's network namespace is made in one, so that the node needs no root.
+pub fn userns_refusal(apparmor: str, clone: str, max: str, root: bool) -> Option<str> {
+    if max.trim() == "0" { return .Some("this machine allows no user namespaces (user.max_user_namespaces is 0): raise it, for example `sudo sysctl -w user.max_user_namespaces=65536`, or use --runtime docker") }
+    if root { return .None }
+    if apparmor.trim() == "1" {
+        return .Some("this machine's AppArmor keeps unprivileged users from user namespaces (kernel.apparmor_restrict_unprivileged_userns is 1, as on Ubuntu 24.04), and each microVM's network is made in one: run `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` and keep it in /etc/sysctl.d, run the node as root, or use --runtime docker")
+    }
+    if clone.trim() == "0" { return .Some("this machine keeps unprivileged users from user namespaces (kernel.unprivileged_userns_clone is 0): run `sudo sysctl -w kernel.unprivileged_userns_clone=1`, run the node as root, or use --runtime docker") }
+    .None
 }
 
 /// Fails, saying what to do, when this machine cannot run a microVM of `memory_mib`.
@@ -196,6 +230,12 @@ pub fn preflight(cfg: Config, memory_mib: u64) needs { std.sys.Fs } fails { runt
             }
             fail failed(why)
         },
+    }
+    if userns_refusal(std.sys.Fs.read_text("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") ?? "", std.sys.Fs.read_text("/proc/sys/kernel/unprivileged_userns_clone") ?? "", std.sys.Fs.read_text("/proc/sys/user/max_user_namespaces") ?? "", (std.os.current_euid() ?? 1) == 0) is .Some(why) {
+        fail failed(why)
+    }
+    if !(std.sys.Fs.exists("/dev/net/tun") ?? false) {
+        fail failed("this machine has no /dev/net/tun, which a microVM's network needs: load the tun module (modprobe tun), or use --runtime docker")
     }
     if !(std.sys.Fs.exists(cfg.kernel) ?? false) {
         fail failed("no guest kernel at ${cfg.kernel}: build it with kernel/build-kernel.sh, or set MEND_NODE_KERNEL")
@@ -254,10 +294,12 @@ priv fn await_guest(cfg: Config, id: str, h: vmm.Handle, m: vmm.Machine, listene
     }
 }
 
-priv fn boot_settings(cfg: Config, id: str) -> guestproto.Boot needs { std.sys.Clock } {
+priv fn boot_settings(cfg: Config, id: str) -> guestproto.Boot needs { std.sys.Clock, std.sys.Fs } {
     let wall = std.sys.Clock.wall()
     let ns: u64 = if wall.ns > 0 { wall.ns.to_u64() } else { 0 }
-    guestproto.Boot { hostname: id.clone(), clock_ns: ns, stop_grace_ms: cfg.stop_grace_ms }
+    let ca = std.sys.Fs.read_text(std.path.join(egress_place(cfg, id).dir, "ca.pem")) ?? ""
+    let net = guestproto.Net { address: runnerproto.GUEST_IP, prefix: runnerproto.PREFIX, gateway: runnerproto.HOST_IP, dns: runnerproto.HOST_IP, mtu: runnerproto.MTU, ca }
+    guestproto.Boot { hostname: id.clone(), clock_ns: ns, stop_grace_ms: cfg.stop_grace_ms, net }
 }
 
 /// A guest's words, cut short and kept to printable ASCII, for an error.
@@ -271,7 +313,7 @@ pub fn clean(text: str) -> str {
 }
 
 /// Gives the guest its settings on the boot channel `c`, then reads its first report.
-priv fn give_settings(cfg: Config, id: str, c: i32, deadline: u64) -> guestproto.Report needs { linux.Sys, std.sys.Clock } fails { runtime.Error } {
+priv fn give_settings(cfg: Config, id: str, c: i32, deadline: u64) -> guestproto.Report needs { linux.Sys, std.sys.Clock, std.sys.Fs } fails { runtime.Error } {
     let frame = wire.frame(guestproto.encode_boot(boot_settings(cfg, id)).view_of(), guestproto.BOOT_FRAME_MAX) catch { _ => fail failed("the boot settings are too large") }
     let sent = linux.Sys.send_all(c, frame.view_of(), 5_000)
     if sent < 0 { fail failed("the boot channel: errno ${-sent}") }
@@ -382,6 +424,25 @@ priv fn disk_free(path: str, ms: u64) needs { linux.Sys, std.sys.Clock } fails {
     }
 }
 
+/// Waits up to `ms` for the runner of `id` to end: its lock says when it has. The runner ends
+/// a moment after its monitor, once it has written how the monitor ended.
+priv fn runner_gone(cfg: Config, id: str, ms: u64) needs { std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
+    let lock = std.path.join(workspace_dir(cfg, id), "runner.lock")
+    let deadline = now_ms() + ms
+    loop {
+        let got = try std.sys.Fs.try_lock_path(lock)
+        match move got {
+            .Ok(.Some(l)) => {
+                std.sys.Fs.Lock.release(move l)
+                return
+            },
+            .Ok(.None) => if now_ms() >= deadline { fail failed("the runner of $id does not end") },
+            .Err(_) => return,
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
 /// Starts the monitor of `rec` and waits for its guest.
 priv fn boot(cfg: Config, rec: Record, guest: str) needs { vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
     let dir = workspace_dir(cfg, rec.id)
@@ -392,11 +453,18 @@ priv fn boot(cfg: Config, rec: Record, guest: str) needs { vmm.Vmm, linux.Sys, s
     let data = std.path.join(dir, "data.ext4")
     data_disk(cfg, data)?
     disk_free(data, 15_000)?
+    // The runner of a monitor that just ended is still writing how it ended.
+    runner_gone(cfg, rec.id, 15_000)?
+    // A proxy left from the last run goes before its sockets do; the new one gets new listeners.
+    let place = egress_place(cfg, rec.id)
+    egress.node.stop(place) catch { e => fail failed(e.why) }
+    let _ = egress.node.ca_cert(cfg.egress, place) catch { e => fail failed(e.why) }
     fresh_sockets(cfg, rec.id)?
     let m = machine(cfg, rec, bootd, image)
     // A mark between runs on the console, so its tail is this run's.
     let _ = try append_text(m.console, "\n-- mend: starting ${rec.id}\n")
     let l = listen_boot(cfg, rec.id)?
+    // The runner records the monitor in monitor.json before the monitor runs.
     let started = try vmm.Vmm.start(m)
     let h = match started {
         .Ok(h) => h,
@@ -405,19 +473,62 @@ priv fn boot(cfg: Config, rec: Record, guest: str) needs { vmm.Vmm, linux.Sys, s
             fail vmm_error(e)
         },
     }
-    let saved = try save(std.path.join(dir, "monitor.json"), Monitor { pid: h.pid, started: h.started })
-    let waited = try await_guest(cfg, rec.id, h, m, l, cfg.boot_ms)
+    let fine = try {
+        egress.node.ensure(cfg.egress, place, access_of(rec)) catch { e => fail failed("the workspace's proxy: ${e.why}") }
+        await_guest(cfg, rec.id, h, m, l, cfg.boot_ms)?
+    }
     unlisten(cfg, rec.id, l)
-    let fine = try { saved?; waited? }
     if fine is .Err(e) {
         let _ = try vmm.Vmm.kill(h, m)
+        let _ = try egress.node.stop(place)
         fail e
     }
+}
+
+priv fn access_of(rec: Record) -> egress.node.Access { egress.node.Access { restricted: rec.access.restricted, hosts: rec.access.hosts.clone() } }
+
+/// Whether the runner of `id` answers on its control socket.
+priv fn runner_answers(cfg: Config, id: str) -> bool needs { linux.Sys } {
+    let fd = linux.Sys.unix_connect(linux.cpath(runner_path(cfg, id)).view_of())
+    if fd < 0 { return false }
+    let sent = linux.Sys.send_all(fd, std.bytes.of_str(runnerproto.ASK_STATUS).view_of(), 2_000)
+    let buf = std.bytes.Bytes.new()
+    let got: Option<u64> = if sent < 0 { .None } else { linux.recv_some(fd, mut buf, 4_096, 2_000) }
+    let _ = linux.Sys.close(fd)
+    if got is .None { return false }
+    (buf.to_str() ?? "").contains("\"pid\":")
+}
+
+/// Whether the runner of `id` and its proxy both answer, with the proxy's policy loaded.
+priv fn network_up(cfg: Config, id: str) -> bool needs { linux.Sys, std.sys.Clock } {
+    if !runner_answers(cfg, id) { return false }
+    match egress.node.health(egress_place(cfg, id)) { .Some(h) => h.loaded, .None => false }
+}
+
+/// The network of a running monitor: its runner, which holds the proxy's listeners, and its
+/// proxy. A runner that is gone is replaced by one that adopts the monitor and binds the
+/// listeners again in its namespace; a proxy that is gone is started again on them. Until then
+/// the guest has no network, never another one.
+priv fn keep_network(cfg: Config, rec: Record) needs { vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
+    let dir = workspace_dir(cfg, rec.id)
+    if !runner_answers(cfg, rec.id) {
+        let plan = std.path.join(dir, "runner.json")
+        let argv: Vec<str> = [cfg.runner.clone(), "adopt", "--plan", plan]
+        let pid = linux.Sys.spawn_detached(linux.blob(argv).view_of(), linux.blob(["PATH=/usr/bin:/bin"]).view_of(), linux.cpath(std.path.join(dir, "runner.log")).view_of())
+        if pid <= 0 { fail failed("cannot start ${cfg.runner}: errno ${-pid}") }
+        let deadline = now_ms() + 15_000
+        while !runner_answers(cfg, rec.id) {
+            if now_ms() >= deadline { fail failed("the runner that adopts the monitor of ${rec.id} did not answer: see ${std.path.join(dir, "runner.log")}") }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+    }
+    let _ = egress.node.ensure(cfg.egress, egress_place(cfg, rec.id), access_of(rec)) catch { e => fail failed("the workspace's proxy: ${e.why}") }
 }
 
 /// Gets the guest of a running monitor to answer: it may still wait for its settings, when the
 /// node that started it stopped before giving them.
 priv fn reach(cfg: Config, rec: Record, mon: Monitor, guest: str) needs { vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
+    keep_network(cfg, rec)?
     if answers(cfg, rec.id) { return }
     let key = image_key(rec.image_id) ?? fail runtime.Error.Invalid { why: "image id ${rec.image_id}" }
     let image = std.path.join(std.path.join(cfg.root, "images"), "$key.ext4")
@@ -525,6 +636,7 @@ pub layer Runtime.Vm(config: Config): runtime.Runtime needs { vmm.Vmm, linux.Sys
             .Some(.Silent) => fail silent(config, id, m),
             _ => {},
         }
+        egress.node.stop(egress_place(config, id)) catch { e => fail failed(e.why) }
     }
 
     fn list() -> Vec<runtime.Workspace> fails { runtime.Error } {
@@ -553,13 +665,26 @@ pub layer Runtime.Vm(config: Config): runtime.Runtime needs { vmm.Vmm, linux.Sys
                 _ => {},
             }
         }
+        egress.node.stop(egress_place(config, id)) catch { e => fail failed(e.why) }
+        runner_gone(config, id, 10_000)?
         let _ = try std.sys.Fs.remove_tree(socket_dir(config, id))
         std.sys.Fs.remove_tree(workspace_dir(config, id)) catch { e => fail io("remove", e) }
+    }
+
+    fn tend(id: str) fails { runtime.Error } {
+        let .Some((rec, mon)) = find(config, id)? else { fail runtime.Error.Unknown { id: id.clone() } }
+        if presence(config, rec, mon) != .Some(vmm.Presence.Running) { return }
+        let beat = try egress.node.heartbeat(egress_place(config, id))
+        if beat.is_ok() && runner_answers(config, id) { return }
+        keep_network(config, rec)?
     }
 
     fn connect(id: str) -> runtime.Channel fails { runtime.Error } {
         let .Some((rec, mon)) = find(config, id)? else { fail runtime.Error.Unknown { id: id.clone() } }
         if presence(config, rec, mon) != .Some(vmm.Presence.Running) { fail runtime.Error.NotRunning { id: id.clone() } }
+        // Each reach of the guest also brings back a network whose runner or proxy is gone. One
+        // that cannot come back keeps the guest without a network; the guest is still reached.
+        if !network_up(config, id) { let _ = try keep_network(config, rec) }
         // The relay speaks Cloud Hypervisor's CONNECT and then joins its pipes to the guest.
         let cmd = std.sys.command(config.guest)
         cmd.args = ["connect", "--vsock", vsock_path(config, id), "--port", "${guestproto.CONTROL_PORT}"]
@@ -590,7 +715,7 @@ priv fn launch_locked(cfg: Config, spec: runtime.Spec) -> runtime.Workspace need
             if !ok(img) { fail failed("image ${spec.image} is not prepared: ${img.stderr.trim()}") }
             let memory = if spec.memory_mib > 0 { spec.memory_mib } else { cfg.memory_mib }
             let cpus = if spec.cpus > 0 { spec.cpus } else { cfg.cpus }
-            let r = Record { id: spec.id.clone(), owner: cfg.owner.clone(), image: spec.image.clone(), image_id: img.stdout.trim(), memory_mib: memory, cpus }
+            let r = Record { id: spec.id.clone(), owner: cfg.owner.clone(), image: spec.image.clone(), image_id: img.stdout.trim(), memory_mib: memory, cpus, access: spec.access.clone() }
             // Written first, so a node that stops during the launch still finds the workspace.
             save(std.path.join(dir, "workspace.json"), r)?
             r
