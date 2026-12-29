@@ -642,6 +642,11 @@ test "Ctrl-C detaches and leaves the agent working; while a prompt is being sent
             // While a prompt is being sent, one Ctrl-C waits for the answer, then detaches.
             let (one, _) = ctrl_c_while_sending(cli, env, config, short, 1, mut failures)?
             check(mut failures, one.code == 1 && one.err.contains("keeps working"), "once the server answered it detached: $one")
+            // The first prompt's turn ends before the lock is taken again: a turn still running would
+            // block the engine with the session's row held, and the next prompt would wait for the
+            // row and never reach its insert.
+            let settled = run_cli(cli, env, ["attach", short.clone()], "")?
+            check(mut failures, settled.code == 0, "the prompt it detached from completed: $settled")
             // A second Ctrl-C does not wait.
             let (two, took_ms) = ctrl_c_while_sending(cli, env, config, short, 2, mut failures)?
             check(mut failures, two.code == 1 && two.err.contains("may or may not have reached"), "the second Ctrl-C exited and said what is unknown: $two")
