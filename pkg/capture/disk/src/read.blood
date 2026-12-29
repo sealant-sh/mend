@@ -519,6 +519,7 @@ priv fn Run.read_file(mut r: Run, dir: i32, path: [u8], name: [u8], first: Stat,
     let attempt: u64 = 0
     while attempt < r.opts.attempts {
         attempt += 1
+        if attempt == 1 { r.slow() }
         let fd = Sys.open_file_at(dir, name)
         if fd < 0 {
             let code = -fd.to_i64()
@@ -1018,6 +1019,9 @@ priv fn Run.walk(mut r: Run, rfd: i32) -> (capture.format.Key, Stat) needs { Sys
                 }
                 if looked.is_dir() {
                     if stack.len() >= capture.format.DEPTH_MAX { fail fault(.TooDeep, here.view_of(), 0) }
+                    // The tests widen the moment between the look and the open, where a
+                    // directory swapped for a link would be followed if anything could be.
+                    r.slow()
                     let cfd = Sys.open_dir_at(dfd, l.name.view_of())
                     if cfd < 0 {
                         let code = -cfd.to_i64()

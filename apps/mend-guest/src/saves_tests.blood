@@ -605,3 +605,140 @@ test "a directory the guest cannot read is carried by an automatic save and name
         assert named
     }
 }
+
+
+// The workspace's user trying to break its saves: directories swapped for links while the guest
+// reads as root, a restore over planted links, a tree deeper than a save may hold, and a million
+// small files. The rig is `saves_tests.blood`'s. A full disk is there too: the user filling the
+// disk the guest keeps its saves on is that test.
+
+@tag("guest-bin")
+@timeout(ms: 600_000)
+test "directories swapped for links while a save reads as root bring nothing from outside into it, and a restore writes nothing outside" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.sys.Stdio.eprintln(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "swap")?
+        make_workspace(a)?
+        let outside = "${a.dir}/outside"
+        let _ = bash("mkdir -p '$outside/deep' && printf OUTSIDE-MARKER > '$outside/secret' && printf OUTSIDE-MARKER > '$outside/deep/secret' && cd '${a.repo}' && for i in $$(seq 20); do mkdir -p d$$i && printf inside > d$$i/f; done")?
+        a.up(5)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        // The workspace's own process swaps each directory for a link out and back, all the time.
+        let swap = "while :; do for i in $$(seq 20); do mv d$$i d$$i.x; ln -s '$outside' d$$i; sleep 0.001; mv -T d$$i l$$i; mv -T d$$i.x d$$i; unlink l$$i; done; done"
+        let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+        let started = call(a, .Start { start: guestproto.Start { name: "swap", argv: ["bash", "-c", swap], env: ["PATH=$path"], cwd: a.repo.clone(), user: .Current, io: .Pipes } }, 10_000)?
+        assert started is .Started { .. }
+        let all: Vec<Vec<guestproto.Head>> = []
+        for _ in 0..6 {
+            let rep = save(a, false)?
+            if rep is .Saved { heads } { all.push(heads.clone()) }
+        }
+        let _ = call(a, .Stop { name: "swap", grace_ms: 100 }, 10_000)?
+        let leaked = false
+        for hs in all {
+            let b = rig(bin, "swap-b")?
+            b.up(0)?
+            copy(a, b, hs.view_of())?
+            let _ = call(b, .Restore { heads: hs.clone(), keep: b.keep() }, 120_000)?
+            if bash_ok("grep -rq OUTSIDE-MARKER '${b.repo}' '${b.home}'") { leaked = true }
+            b.done()
+        }
+        // A restore over a tree with links where its directories and files go writes through
+        // none of them.
+        let _ = bash_ok("cd '${a.repo}' && for i in $$(seq 20); do test -d d$$i || mv -T d$$i.x d$$i 2>/dev/null; unlink l$$i 2>/dev/null; true; done")
+        let fin = save(a, true)?
+        let heads = saved_heads(fin)
+        let b = rig(bin, "swap-planted")?
+        let target = "${b.dir}/target"
+        let _ = bash("mkdir -p '$target' '${b.repo}' && ln -s '$target' '${b.repo}/src' && ln -s '$target' '${b.repo}/.git' && ln -s '$target/x' '${b.repo}/a.txt'")?
+        b.up(0)?
+        copy(a, b, heads.view_of())?
+        let restored = call(b, .Restore { heads: heads.clone(), keep: b.keep() }, 120_000)?
+        let untouched = bash("ls -A '$target' | wc -l")?.trim() == "0"
+        let real = bash_ok("test -d '${b.repo}/src' && ! test -L '${b.repo}/src' && test -d '${b.repo}/.git' && ! test -L '${b.repo}/.git' && test -f '${b.repo}/a.txt'")
+        b.done()
+        a.done()
+        assert all.len() >= 3
+        assert !leaked
+        assert restored == guestproto.Reply.Restored { heads: heads.clone() }
+        assert untouched
+        assert real
+    }
+}
+
+/// Whether `heads` restore whole into a new rig, whatever tree they are of.
+priv fn restores_to_tree(from: Rig, heads: Vec<guestproto.Head>, name: str) -> bool needs { std.sys.Process, Sys } fails { std.sys.IoError, std.sys.Nonzero, Broke } {
+    let b = rig(from.bin, name)?
+    b.up(0)?
+    copy(from, b, heads.view_of())?
+    let got = call(b, .Restore { heads: heads.clone(), keep: b.keep() }, 120_000)?
+    let fsck = bash_ok("cd '${b.repo}' && git fsck --no-progress >/dev/null 2>&1")
+    b.done()
+    got == (guestproto.Reply.Restored { heads: heads.clone() }) && fsck
+}
+
+@tag("guest-bin")
+@timeout(ms: 300_000)
+test "a tree deeper than a save may hold is said, earlier saves stay whole, and saving goes on once it is gone" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.sys.Stdio.eprintln(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "deep")?
+        make_workspace(a)?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        let good = heads_of(saves(a)?.0.view_of())
+        // 4,100 levels: past the format's 4,096.
+        let _ = bash("cd '${a.repo}' && for i in $$(seq 4100); do mkdir d && cd d; done && printf bottom > f")?
+        let deep = save(a, false)?
+        let named = match deep {
+            .Failed { error: .NotSaved { detail, .. } } => detail.contains("TooDeep"),
+            _ => false,
+        }
+        let still = restores_to_tree(a, good, "deep-old")?
+        let _ = bash("mv '${a.repo}/d' '${a.dir}/gone-deep'")?
+        let back = save(a, false)?
+        let now_ok = restores_to(a, saved_heads(back), "deep-new")?
+        a.done()
+        assert outcome(deep) == "Failed"
+        assert named
+        assert still
+        assert outcome(back) == "saved"
+        assert now_ok
+    }
+}
+
+@tag("guest-bin")
+@timeout(ms: 1_200_000)
+test "a million small files are saved and come back" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.sys.Stdio.eprintln(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "million")?
+        make_workspace(a)?
+        let _ = bash("cd '${a.repo}' && for d in $$(seq 1000); do mkdir m$$d; (cd m$$d && seq 1000 | xargs touch && for f in 1 2 3 4 5; do printf $$d-$$f > $$f; done); done")?
+        a.up(0)?
+        let t0 = now()
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 900_000)?
+        let first = now() - t0
+        let repo = bash("cat '${a.state}/capture/chains/repo/result'")?
+        let fin = save(a, true)?
+        let t1 = now()
+        let same = restores_to(a, saved_heads(fin), "million-b")?
+        let back = now() - t1
+        std.sys.Stdio.eprintln("a million files: first save ${first} ms, restore and compare ${back} ms; $repo")
+        a.done()
+        assert outcome(fin) == "saved"
+        assert same
+    }
+}
