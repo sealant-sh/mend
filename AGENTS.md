@@ -14,10 +14,15 @@ rules describe `main` and do not apply here.
 
 ## Layout
 
-- `apps/mend`: the `mend` CLI.
-- `pkg/vmm`: the `Vmm` service, which every microVM monitor implements. `pkg/vmm/ch` is Cloud
-  Hypervisor v54.
-- `pkg/session`: the turn state machine, with its lease.
+- `apps/mend`: the CLI. It uses the public API only.
+- `apps/mend-server`: the API, the engine and the event streams, on Postgres.
+- `apps/mend-node`: runs sessions on a machine and keeps their durable logs.
+- `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output.
+- `pkg/session`: the turn rules on both sides, with their models. `pkg/store`: SQL and migrations.
+- `pkg/api`, `pkg/nodeproto`, `pkg/guestproto`, `pkg/wire`: what is said between them.
+- `pkg/runtime` and `pkg/runtime/docker`: starting workspaces. `pkg/guesthost`: talking to a guest.
+- `pkg/agent/codex`: Codex's app-server protocol.
+- `pkg/vmm`: the `Vmm` service, and `pkg/vmm/ch` for Cloud Hypervisor v54.
 
 Marrow, our own microVM monitor, is a separate repo, `../marrow` (`sealant-sh/marrow`). Mend will start
 its program through a `Vmm` layer, as it does with Cloud Hypervisor.
@@ -40,6 +45,11 @@ blood test
 
 - Give every package a `caps` list. A pure package has `caps: []`, and only an app provides
   `std.sys.Host`.
+- A test that needs Postgres is tagged `db`, and one that needs Docker `docker`. A skipped test has
+  proved nothing: say so, and make CI fail on it.
+- Tests wait for a condition with a generous deadline, never for a fixed short time.
+- Output from an agent, a repository or a diff may be any bytes. Never turn a decoding failure into
+  an empty result.
 - C and raw pointers stay inside the package that needs them. Everything else calls a `service`.
 - A state machine with more than one writer is one pure transition function plus a `verify` model of
   it. The model also has a planted bug that it must catch.
