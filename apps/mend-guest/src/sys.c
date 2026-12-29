@@ -491,3 +491,86 @@ int32_t mg_self_exe(uint8_t *buf, size_t len) {
     buf[n] = 0;
     return (int32_t)n;
 }
+
+// In a child that has become the user in `ids` (as mg_spawn does), makes the missing parents of
+// `path` with mode 0700 and writes `data` there. Without `append` it writes a new file beside
+// `path` and renames it over, so a link at `path` is replaced, never followed. With `append` the
+// file must already be a regular file, and a link there is refused. Returns 0 or -errno.
+static int write_as_user(const char *path, const uint8_t *data, size_t len, uint32_t mode, int append) {
+    char dir[4096];
+    size_t plen = strlen(path);
+    if (plen >= sizeof dir) return ENAMETOOLONG;
+    memcpy(dir, path, plen + 1);
+    for (size_t i = 1; i < plen; i++) {
+        if (dir[i] != '/') continue;
+        dir[i] = 0;
+        if (mkdir(dir, 0700) < 0 && errno != EEXIST) return errno;
+        dir[i] = '/';
+    }
+    int fd;
+    char tmp[4096 + 32];
+    if (append) {
+        // Non-blocking, so a pipe planted here fails at once instead of waiting for a reader.
+        fd = open(path, O_WRONLY | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) return errno;
+        struct stat st;
+        if (fstat(fd, &st) < 0) return errno;
+        if (!S_ISREG(st.st_mode)) return EINVAL;
+    } else {
+        snprintf(tmp, sizeof tmp, "%s.mend-%d", path, (int)getpid());
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+        if (fd < 0) return errno;
+        if (fchmod(fd, mode) < 0) { int e = errno; unlink(tmp); return e; }
+    }
+    size_t put = 0;
+    while (put < len) {
+        ssize_t r = write(fd, data + put, len - put);
+        if (r < 0 && errno == EINTR) continue;
+        if (r < 0) { int e = errno; if (!append) unlink(tmp); return e; }
+        put += (size_t)r;
+    }
+    if (fsync(fd) < 0 || close(fd) < 0) { int e = errno; if (!append) unlink(tmp); return e; }
+    if (!append && rename(tmp, path) < 0) { int e = errno; unlink(tmp); return e; }
+    return 0;
+}
+
+// Writes a file as another user: path NUL-terminated, ids as in mg_spawn. The child's exit
+// status carries the errno. Returns 0 or -errno.
+int32_t mg_write_file(const uint8_t *path_blob, size_t path_len, const uint8_t *data, size_t data_len,
+                      const uint32_t *ids, size_t ids_len, uint32_t mode, int32_t append) {
+    const char *path = cstr(path_blob, path_len);
+    if (path == NULL || path[0] != '/' || ids_len < 4 || ids_len < 4 + (size_t)ids[3]) return -EINVAL;
+    pid_t pid = fork();
+    if (pid < 0) return neg();
+    if (pid == 0) {
+        umask(077);
+        int same = ids[1] == geteuid() && ids[2] == getegid();
+        if (ids[0] != 0 && !same) {
+            gid_t groups[64];
+            size_t n = ids[3] < 64 ? ids[3] : 64;
+            for (size_t i = 0; i < n; i++) groups[i] = ids[4 + i];
+            if (setgroups(n, groups) < 0 || setgid(ids[2]) < 0 || setuid(ids[1]) < 0) _exit(EPERM);
+        }
+        int e = write_as_user(path, data, data_len, mode & 0777, append != 0);
+        _exit(e > 0 && e < 256 ? e : (e == 0 ? 0 : EIO));
+    }
+    int st;
+    pid_t w;
+    do { w = waitpid(pid, &st, 0); } while (w < 0 && errno == EINTR);
+    if (w < 0) return neg();
+    if (!WIFEXITED(st)) return -EIO;
+    return -WEXITSTATUS(st);
+}
+
+// Waits up to `ms` for either descriptor to be readable or closed. Returns bit 0 for `a`, bit 1
+// for `b`, 0 on timeout, or -errno.
+int32_t mg_poll2(int32_t a, int32_t b, int32_t ms) {
+    struct pollfd p[2] = {{.fd = a, .events = POLLIN}, {.fd = b, .events = POLLIN}};
+    int r;
+    do { r = poll(p, 2, ms); } while (r < 0 && errno == EINTR);
+    if (r < 0) return neg();
+    int bits = 0;
+    if (p[0].revents != 0) bits |= 1;
+    if (p[1].revents != 0) bits |= 2;
+    return bits;
+}

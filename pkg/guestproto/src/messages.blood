@@ -9,6 +9,13 @@ pub const MAX_PROCESSES: u64 = 256
 /// The longest process name.
 pub const MAX_NAME: u64 = 64
 
+/// The most bytes one `WriteFile` carries. A larger file goes in as several, the first replacing
+/// and the rest appending.
+pub const MAX_FILE: u64 = 524_288
+
+/// The longest path `WriteFile` takes.
+pub const MAX_PATH: u64 = 4096
+
 /// A terminal's size in character cells.
 @derive(bind.Pack, Copy, Eq, Hash, Show)
 pub struct Size {
@@ -88,6 +95,12 @@ pub enum Request {
     Remove { name: str }
     /// Stops every process, as `Stop` does, then the guest exits.
     Shutdown { grace_ms: u32 }
+    /// Writes `data` to the absolute `path` as `user`, so that user's own permissions decide what
+    /// it reaches and a link it planted is never followed as root. Without `append` the file is
+    /// replaced whole, through a new file beside it and a rename, with permission bits `mode`.
+    /// With `append`, `data` goes on the end of a regular file that exists. Missing parent
+    /// directories are made with mode 0700. `data` is at most `MAX_FILE` bytes.
+    WriteFile { path: str, data: Vec<u8>, mode: u32, user: User, append: bool }
 }
 
 /// A request from the host. The reply carries the same `id`.

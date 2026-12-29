@@ -1,0 +1,125 @@
+namespace node
+
+pub const VERSION: str = "0.1.0-blood"
+
+const USAGE: str = """
+usage: mend-node run --image IMAGE --repo URL|PATH [--name NAME] [--user USER] -- COMMAND...
+       mend-node codex --repo URL|PATH --login FILE [--name NAME] [--image IMAGE] [--user USER] [--verbose] PROMPT
+       mend-node diff NAME
+       mend-node ls
+       mend-node rm NAME
+       mend-node --version
+
+Workspaces run in Docker. State is kept in $$MEND_NODE_STATE (default ~/.local/state/mend-node).
+$$MEND_GUEST names the static mend-guest to copy in (default: mend-guest beside this program),
+$$MEND_NODE_DOCKER the docker program, and $$MEND_NODE_IMAGE the image for codex (mend-base:dev).
+
+"""
+
+/// Flags with a value, the flags without one that were set, and the words left over. Everything
+/// after `--` is a word.
+pub struct Parsed {
+    pub flags: Map<str, str>
+    pub switches: Vec<str>
+    pub words: Vec<str>
+    pub bad: Option<str>
+}
+
+pub fn parse(args: [str], valued: Vec<str>, bare: Vec<str>) -> Parsed {
+    let p = Parsed { flags: Map.new(), switches: [], words: [], bad: .None }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--" {
+            for j in i + 1..args.len() { p.words.push(args[j].clone()) }
+            break
+        }
+        if a.starts_with("--") {
+            let name = a.clone()
+            if bare.contains(name) {
+                p.switches.push(name)
+            } else if valued.contains(name) && i + 1 < args.len() && !p.flags.contains(name) {
+                p.flags.insert(name, args[i + 1].clone())
+                i += 1
+            } else {
+                p.bad = .Some(a)
+                break
+            }
+        } else {
+            p.words.push(a)
+        }
+        i += 1
+    }
+    p
+}
+
+priv fn flag(p: Parsed, name: str, fallback: str) -> str { p.flags.lookup(name) ?? fallback.clone() }
+
+priv fn guest_binary() -> str needs { std.sys.Env, std.sys.Process } {
+    if std.sys.Env.var("MEND_GUEST") is .Some(g) && !g.is_empty() { return g }
+    let me = std.sys.Process.self_path() ?? ""
+    let dir = std.path.parent(me) ?? "."
+    std.path.join(dir, "mend-guest")
+}
+
+priv fn usage() -> u8 needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(USAGE).view_of())
+    2
+}
+
+/// A name for a workspace the person did not name.
+priv fn new_id() -> str needs { std.sys.Random } fails { Broke } { "ws-${random_hex(4)?}" }
+
+priv fn dispatch(command: str, rest: [str]) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    let root = state_root()?
+    let node = node_id(root)?
+    let ctx = Ctx { root, node: node.clone(), guest: guest_binary() }
+    let docker = std.sys.Env.var("MEND_NODE_DOCKER") ?? "docker"
+    let cfg = runtime.docker.Config { program: if docker.is_empty() { "docker" } else { docker }, owner: node }
+    provide { runtime.docker.Runtime.Docker(cfg) } {
+        match command {
+            "run" => {
+                let p = parse(rest, ["--image", "--repo", "--name", "--user"], [])
+                let image = flag(p, "--image", "")
+                let repo = flag(p, "--repo", "")
+                if p.bad.is_some() || image.is_empty() || repo.is_empty() || p.words.is_empty() { return usage() }
+                let id = flag(p, "--name", "")
+                let w = Want { id: if id.is_empty() { new_id()? } else { id }, image, repo, user: flag(p, "--user", "agent") }
+                if !runtime.valid_id(w.id) { fail broke("${w.id} is not a workspace name: use a-z, 0-9 and -") }
+                std.sys.Stdio.eprintln("mend-node: workspace ${w.id}")
+                cmd_run(ctx, w, p.words)?
+            },
+            "codex" => {
+                let p = parse(rest, ["--image", "--repo", "--name", "--user", "--login"], ["--verbose"])
+                let repo = flag(p, "--repo", "")
+                let login = flag(p, "--login", "")
+                if p.bad.is_some() || repo.is_empty() || login.is_empty() || p.words.len() != 1 { return usage() }
+                let image = flag(p, "--image", std.sys.Env.var("MEND_NODE_IMAGE") ?? "mend-base:dev")
+                let id = flag(p, "--name", "")
+                let w = Want { id: if id.is_empty() { new_id()? } else { id }, image, repo, user: flag(p, "--user", "agent") }
+                if !runtime.valid_id(w.id) { fail broke("${w.id} is not a workspace name: use a-z, 0-9 and -") }
+                std.sys.Stdio.eprintln("mend-node: workspace ${w.id}")
+                cmd_codex(ctx, w, login, p.words[0], p.switches.contains("--verbose"))?
+            },
+            "diff" => if rest.len() == 1 { cmd_diff(ctx, rest[0])? } else { usage() },
+            "ls" => if rest.is_empty() { cmd_ls(ctx)? } else { usage() },
+            "rm" => if rest.len() == 1 { cmd_rm(ctx, rest[0])? } else { usage() },
+            _ => usage(),
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "--version" {
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str("mend-node $VERSION\n").view_of())
+        return 0
+    }
+    if args.is_empty() { return usage() }
+    let rest: Vec<str> = []
+    for i in 1..args.len() { rest.push(args[i].clone()) }
+    dispatch(args[0], rest) catch { b => {
+        std.sys.Stdio.eprintln("mend-node: ${b.why}")
+        1
+    } }
+}

@@ -114,3 +114,41 @@ pub fn probe(socket: str) -> u8 needs { Sys, std.sys.Stdio } {
         },
     }
 }
+
+/// Writes all of `bytes` to the blocking descriptor `fd`.
+priv fn write_fully(fd: i32, bytes: [u8]) -> bool needs { Sys } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = Sys.write(fd, bytes[at..bytes.len()])
+        if n <= 0 { return false }
+        at += n.to_u64()
+    }
+    true
+}
+
+/// Joins standard input and output to the guest's socket, byte for byte, until either side
+/// closes. The host runs it as root beside the guest (with `docker exec`), so it reaches the guest
+/// while the socket stays closed to every other user. Returns 0 once either side closes, or 1 when
+/// the guest cannot be reached.
+pub fn relay(socket: str) -> u8 needs { Sys, std.sys.Stdio } {
+    let fd = Sys.connect(cpath(socket).view_of())
+    if fd < 0 {
+        std.sys.Stdio.eprintln("mend-guest connect: cannot reach $socket: errno ${-fd}")
+        return 1
+    }
+    let buf = std.bytes.Bytes.zeroed(READ_CHUNK)
+    loop {
+        let ready = Sys.poll2(0, fd, -1)
+        if ready < 0 { break }
+        if (ready & 1) != 0 {
+            let n = Sys.read(0, mut buf.slice_mut(0, READ_CHUNK))
+            if n <= 0 || !write_fully(fd, buf.view_range(0, n.to_u64())) { break }
+        }
+        if (ready & 2) != 0 {
+            let n = Sys.read(fd, mut buf.slice_mut(0, READ_CHUNK))
+            if n <= 0 || !write_fully(1, buf.view_range(0, n.to_u64())) { break }
+        }
+    }
+    let _ = Sys.close(fd)
+    0
+}

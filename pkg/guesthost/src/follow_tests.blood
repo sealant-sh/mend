@@ -1,0 +1,55 @@
+namespace guesthost
+
+priv fn journal(n: u64) -> Vec<guestproto.Event> {
+    let out: Vec<guestproto.Event> = []
+    for i in 0..n {
+        out.push(.Output { name: "p", seq: i, stream: .Stdout, data: std.bytes.of_str("line $i\n") })
+    }
+    out.push(.Exited { name: "p", seq: n, exit: .Code { code: 0 } })
+    out
+}
+
+// A reader that is cut off anywhere, and resumes from anywhere at or before where it got to, as
+// one does when it keeps its cursor a little behind what it delivered, still delivers every line
+// once and in order.
+test "resuming from anywhere delivers each line once" {
+    verify.property(seed: 1792, trials: 300) { mut t =>
+        let n = t.uint_span(0, 40)
+        let events = journal(n)
+        let f = Follow.new("p", 0)
+        let delivered: Vec<u64> = []
+        let rounds: u64 = 0
+        while !f.done() && rounds < 200 {
+            rounds += 1
+            // Resume a little early, then read a random number of events.
+            let back = std.num.min(t.uint_span(0, 3), f.next)
+            let from = f.next - back
+            let take = t.uint_span(0, 8)
+            let i = from
+            while i < events.len() && i < from + take {
+                match f.take(events[i]) {
+                    .Output { seq, .. } => delivered.push(seq),
+                    .Repeat | .Exited { .. } => {},
+                    _ => return false,
+                }
+                i += 1
+            }
+        }
+        let want: Vec<u64> = []
+        for i in 0..n { want.push(i) }
+        f.done() && delivered == want
+    }
+}
+
+test "a gap is counted once, and an event past it with no gap is broken" {
+    let f = Follow.new("p", 2)
+    assert f.take(.Gap { name: "p", from: 0, to: 5 }) == Step.Gap { from: 2, to: 5 }
+    assert f.lost == 3
+    assert f.take(.Gap { name: "p", from: 0, to: 5 }) == Step.Repeat
+    assert f.take(.Output { name: "q", seq: 5, stream: .Stdout, data: [] }) == Step.Other
+    assert f.take(.Output { name: "p", seq: 7, stream: .Stdout, data: [] }) is .Broken { .. }
+    assert f.take(.Output { name: "p", seq: 5, stream: .Stderr, data: [9] }) == Step.Output { seq: 5, stream: .Stderr, data: [9] }
+    assert f.take(.Exited { name: "p", seq: 6, exit: .Code { code: 3 } }) == Step.Exited { exit: .Code { code: 3 } }
+    assert f.take(.Output { name: "p", seq: 7, stream: .Stdout, data: [] }) is .Broken { .. }
+    assert f.attach() == guestproto.Request.Attach { name: "p", from: 7 }
+}

@@ -99,3 +99,17 @@ pub fn Start.problem(s: Start) -> Option<str> {
     if s.io is .Pty { size } && (size.rows == 0 || size.cols == 0) { return .Some("size") }
     .None
 }
+
+/// What is wrong with a `WriteFile`, if anything: a path that is not absolute, too long, has a NUL
+/// or a `.` or `..` part, bits outside 0777 in `mode`, too much data, or a bad user name.
+pub fn write_file_problem(path: str, data: [u8], mode: u32, user: User) -> Option<str> {
+    if path.len() < 2 || path.len() > MAX_PATH || path.byte(0) != '/' || has_nul(path) { return .Some("path") }
+    for part in path.split("/") {
+        if part == "." || part == ".." { return .Some("path") }
+    }
+    if path.ends_with("/") { return .Some("path") }
+    if (mode & 0xfffffe00) != 0 { return .Some("mode") }
+    if data.len() > MAX_FILE { return .Some("data") }
+    if user is .Name { name } && (name.is_empty() || has_nul(name) || name.contains(":")) { return .Some("user") }
+    .None
+}

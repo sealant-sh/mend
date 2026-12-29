@@ -510,6 +510,14 @@ priv fn handle(mut g: Guest, ci: u64, req: guestproto.Request, now: u64) -> gues
             if p.journal.prev is .Some(s) { let _ = Sys.unlink(cpath(journal_path(g.dir, p.name, s.gen)).view_of()) }
             .Done
         },
+        .WriteFile { path, data, mode, user, append } => {
+            if g.shutdown is .Some(_) { return failed(.ShuttingDown) }
+            if guestproto.write_file_problem(path, data, mode, user) is .Some(detail) { return failed(.Malformed { detail: detail.clone() }) }
+            let .Some(ids) = identity(user) else { return failed(.UnknownUser) }
+            let r = Sys.write_file(cpath(path).view_of(), data.view_of(), ids.view_of(), mode, if append { 1 } else { 0 })
+            if r < 0 { return failed(.System { errno: -r }) }
+            .Done
+        },
     }
 }
 

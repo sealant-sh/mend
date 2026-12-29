@@ -1,0 +1,22 @@
+namespace node
+
+test "records survive encoding, and a torn last record is left out" {
+    let rs = [
+        Record { kind: KIND_STDOUT, seq: 0, data: std.bytes.of_str("a\n") },
+        Record { kind: KIND_STDERR, seq: 1, data: [] },
+        Record { kind: KIND_GAP, seq: 2, data: [0, 0, 0, 0, 0, 0, 0, 9] },
+        Record { kind: KIND_EXIT, seq: 9, data: [0, 3] },
+    ]
+    let b = std.bytes.Bytes.new()
+    for r in rs { b.push_bytes(r.encode().view_of()) }
+    let whole = b.len()
+    let (back, used) = decode_records(b.view_of())
+    assert back == rs && used == whole
+    assert after(rs[2]) == 9 && after(rs[3]) == 10
+    for cut in 1..14 {
+        let (some, at) = decode_records(b.view_range(0, whole - cut))
+        assert some.len() == 3 && at == whole - 15
+    }
+    assert exit_of(exit_data(.Code { code: 3 }).view_of()) == guestproto.Exit.Code { code: 3 }
+    assert exit_of(exit_data(.Signal { signal: 9, core: true }).view_of()) == guestproto.Exit.Signal { signal: 9, core: false }
+}

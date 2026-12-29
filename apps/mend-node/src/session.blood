@@ -1,0 +1,136 @@
+namespace node
+
+pub fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+pub fn show_error(e: guesthost.Error) -> str {
+    match e {
+        .Closed { why } => "the connection closed: $why",
+        .Timeout { what } => "no answer in time: $what",
+        .Garbled { why } => "unreadable bytes from the guest: $why",
+        .Refused { error } => "the guest refused: ${std.text.show(error)}",
+        .Unexpected { reply } => "an unexpected reply: $reply",
+    }
+}
+
+pub fn show_runtime(e: runtime.Error) -> str {
+    match e {
+        .Invalid { why } => "invalid: $why",
+        .Unknown { id } => "no workspace $id here",
+        .NotOurs { id } => "a container named for $id exists and is not this node's; it is left alone",
+        .NotRunning { id } => "workspace $id is not running",
+        .Failed { why } => why.clone(),
+    }
+}
+
+pub fn guest_failed(what: str, e: guesthost.Error) -> Broke { broke("$what: ${show_error(e)}") }
+
+/// Ends the connection and its relay.
+pub fn hang_up(move c: guesthost.Conn<runtime.Channel>) needs { std.sys.Process } {
+    c.into_stream().close()
+}
+
+/// Connects to workspace `id`'s guest, waiting up to `ms` for it to answer: just after a launch
+/// it may not be listening yet.
+pub fn connect(id: str, ms: u64) -> guesthost.Conn<runtime.Channel> needs { runtime.Runtime, std.sys.Process, std.sys.Clock } fails { Broke } {
+    let deadline = now_ms() + ms
+    loop {
+        let ch = runtime.Runtime.connect(id) catch { e => fail broke("connect to $id: ${show_runtime(e)}") }
+        let c = guesthost.Conn.open(ch)
+        let h = try c.health(2_000)
+        let why = match h {
+            .Ok(v) if v == guestproto.VERSION => return c,
+            .Ok(v) => {
+                hang_up(c)
+                fail broke("the guest in $id speaks version $v, not ${guestproto.VERSION}")
+            },
+            .Err(e) => show_error(e),
+        }
+        let ch = c.into_stream()
+        let relay = ch.errors().trim()
+        ch.close()
+        if now_ms() >= deadline { fail broke("the guest in $id does not answer: $why ${relay}") }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+/// The environment a process gets in the workspace.
+pub fn agent_env(user: str, extra: Vec<str>) -> Vec<str> {
+    let home = if user == "root" { "/root" } else { "/home/$user" }
+    let env: Vec<str> = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=$home", "USER=$user", "LOGNAME=$user", "LANG=C.UTF-8", "TERM=dumb"]
+    for e in extra { env.push(e.clone()) }
+    env
+}
+
+/// What a short process left behind.
+pub struct Ran {
+    pub exit: guestproto.Exit
+    pub out: std.bytes.Bytes
+    pub err: std.bytes.Bytes
+}
+
+pub fn Ran.ok(r: Ran) -> bool { r.exit == guestproto.Exit.Code { code: 0 } }
+
+pub fn Ran.why(r: Ran) -> str {
+    let text = r.err.to_str() ?? ""
+    "${std.text.show(r.exit)}: ${text.trim()}"
+}
+
+/// Runs `argv` in the workspace as `user` and waits for it to end, under a name of its own.
+pub fn exec(mut c: guesthost.Conn<runtime.Channel>, user: str, argv: Vec<str>, cwd: str, extra_env: Vec<str>) -> Ran needs { std.sys.Clock, std.sys.Random } fails { Broke } {
+    let name = "x-${random_hex(6)?}"
+    let what = argv[0].clone()
+    let s = guestproto.Start { name: name.clone(), argv: argv.clone(), env: agent_env(user, extra_env), cwd: cwd.clone(), user: .Name { name: user.clone() }, io: .Pipes }
+    c.start(s) catch { e => fail guest_failed("start $what", e) }
+    c.attach(name, 0) catch { e => fail guest_failed("attach to $what", e) }
+    let f = guesthost.Follow.new(name, 0)
+    let ran = Ran { exit: .Code { code: 255 }, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
+    while !f.done() {
+        let got = c.next(1_000) catch { e => fail guest_failed(what, e) }
+        let .Some(e) = got else { continue }
+        match f.take(e) {
+            .Output { stream, data, .. } => if stream == guestproto.Stream.Stderr { ran.err.push_bytes(data.view_of()) } else { ran.out.push_bytes(data.view_of()) },
+            .Gap { .. } => fail broke("$what: some of its output was lost"),
+            .Exited { exit } => ran.exit = exit,
+            .Broken { why } => fail broke(why),
+            .Repeat | .Other => {},
+        }
+    }
+    let _ = try c.done(.Remove { name })
+    ran
+}
+
+/// What `pump` got.
+pub enum Pumped {
+    /// A step the log did not have; it is in the log now.
+    Step { step: guesthost.Step }
+    /// Nothing within the time given.
+    Idle
+    /// The connection ended. Connect again and attach from the log's `next`.
+    Lost { why: str }
+}
+
+/// The next step for `f` that is new to `log`, appended to the log before it is returned, so a
+/// crash after this never shows it twice and one before it shows it on the next attach.
+pub fn pump(mut c: guesthost.Conn<runtime.Channel>, mut f: guesthost.Follow, mut log: Log, ms: u64) -> Pumped needs { std.sys.Clock, std.sys.Fs } fails { Broke } {
+    let got = try c.next(ms)
+    let e = match move got {
+        .Ok(.Some(e)) => e,
+        .Ok(.None) => return .Idle,
+        .Err(e) => return .Lost { why: show_error(e) },
+    }
+    let step = f.take(e)
+    match step {
+        .Repeat | .Other => return .Idle,
+        .Exited { exit } => log.append(Record { kind: KIND_EXIT, seq: f.next - 1, data: exit_data(exit) }) catch { e => fail io("append", e) },
+        _ => if record_of(step) is .Some(r) { log.append(r) catch { e => fail io("append", e) } },
+    }
+    .Step { step }
+}
+
+/// Replaces `c` with a new connection and attaches `f` again from where it got to.
+pub fn reattach(id: str, mut c: guesthost.Conn<runtime.Channel>, f: guesthost.Follow) -> guesthost.Attached needs { runtime.Runtime, std.sys.Process, std.sys.Clock } fails { Broke } {
+    let fresh = connect(id, 30_000)?
+    let old = std.mem.replace(mut c, fresh)
+    hang_up(old)
+    c.attach(f.name, f.next) catch { e => fail guest_failed("attach to ${f.name}", e) }
+}

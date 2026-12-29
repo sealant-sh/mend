@@ -1,0 +1,120 @@
+namespace node
+
+/// Why a command failed, said to the person running it.
+@derive(Eq, Show)
+pub struct Broke {
+    pub why: str
+}
+
+pub fn broke(why: str) -> Broke { Broke { why: why.clone() } }
+
+/// Where this node keeps what must outlive it: `$MEND_NODE_STATE`, else
+/// `$XDG_STATE_HOME/mend-node`, else `~/.local/state/mend-node`.
+pub fn state_root() -> str needs { std.sys.Env } fails { Broke } {
+    if std.sys.Env.var("MEND_NODE_STATE") is .Some(d) && !d.is_empty() { return d }
+    if std.sys.Env.var("XDG_STATE_HOME") is .Some(d) && !d.is_empty() { return std.path.join(d, "mend-node") }
+    let .Some(home) = std.sys.Env.var("HOME") else { fail broke("set HOME or MEND_NODE_STATE") }
+    std.path.join(home, ".local/state/mend-node")
+}
+
+pub fn io(what: str, e: std.sys.IoError) -> Broke { broke("$what ${e.path}: ${std.text.show(e.kind)}") }
+
+pub fn random_hex(bytes: u64) -> str needs { std.sys.Random } fails { Broke } {
+    let b = std.sys.Random.bytes(bytes) catch { _ => fail broke("no randomness") }
+    std.text.to_hex(b)
+}
+
+/// This node's id, made once and kept. It is the owner on every container this node makes.
+pub fn node_id(root: str) -> str needs { std.sys.Fs, std.sys.Random } fails { Broke } {
+    let path = std.path.join(root, "node-id")
+    let have: Option<str> = try std.sys.Fs.read_text(path)
+    if have is .Some(text) && runtime.valid_id(text.trim()) { return text.trim() }
+    std.sys.Fs.make_dir_all(root) catch { e => fail io("make", e) }
+    let id = "n${random_hex(5)?}"
+    std.sys.Fs.write_atomic(path, std.bytes.of_str("$id\n").view_of()) catch { e => fail io("write", e) }
+    id
+}
+
+/// A workspace as this node remembers it.
+@derive(std.Json, Eq, Show)
+pub struct WorkspaceRecord {
+    pub id: str
+    pub image: str
+    pub repo: str
+    pub user: str
+    /// The commit the code started from, once it is in. Changes are shown against it.
+    pub base: str
+}
+
+/// One process this node started in a workspace.
+@derive(std.Json, Eq, Show)
+pub struct RunRecord {
+    /// Its name in the guest: new for every run, since a reused name starts again at 0.
+    pub name: str
+    /// `run` or `codex`.
+    pub kind: str
+    pub argv: Vec<str>
+    pub prompt: str
+    /// The guest said it started.
+    pub started: bool
+    /// Its exit is in the delivery log.
+    pub done: bool
+    /// For `codex`: writes to its input known to be taken, and whether one more was in flight
+    /// when this node last stopped.
+    pub writes: u64
+    pub writing: bool
+}
+
+pub fn workspace_dir(root: str, id: str) -> str { std.path.join(std.path.join(root, "workspaces"), id) }
+
+priv fn record_path(dir: str) -> str { std.path.join(dir, "workspace.json") }
+
+pub fn run_path(dir: str, name: str) -> str { std.path.join(std.path.join(dir, "runs"), "$name.json") }
+
+pub fn log_path(dir: str, name: str) -> str { std.path.join(std.path.join(dir, "runs"), "$name.out") }
+
+pub fn load_workspace(dir: str) -> Option<WorkspaceRecord> needs { std.sys.Fs } fails { Broke } {
+    let path = record_path(dir)
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(t) = text else { return .None }
+    let rec = std.json.decode<WorkspaceRecord>(t) catch { _ => fail broke("$path is not a workspace record") }
+    .Some(rec)
+}
+
+pub fn save_workspace(dir: str, rec: WorkspaceRecord) needs { std.sys.Fs } fails { Broke } {
+    std.sys.Fs.make_dir_all(std.path.join(dir, "runs")) catch { e => fail io("make", e) }
+    std.sys.Fs.write_atomic(record_path(dir), std.bytes.of_str(std.json.encode(rec)).view_of()) catch { e => fail io("write", e) }
+}
+
+pub fn save_run(dir: str, rec: RunRecord) needs { std.sys.Fs } fails { Broke } {
+    std.sys.Fs.write_atomic(run_path(dir, rec.name), std.bytes.of_str(std.json.encode(rec)).view_of()) catch { e => fail io("write", e) }
+}
+
+/// Every run in the workspace, oldest name first.
+pub fn load_runs(dir: str) -> Vec<RunRecord> needs { std.sys.Fs } fails { Broke } {
+    let runs = std.path.join(dir, "runs")
+    let out: Vec<RunRecord> = []
+    if !(std.sys.Fs.exists(runs) ?? false) { return out }
+    let entries = std.sys.Fs.list(runs) catch { e => fail io("list", e) }
+    for e in entries {
+        if !e.name.ends_with(".json") { continue }
+        let text = std.sys.Fs.read_text(std.path.join(runs, e.name)) catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
+        let rec = std.json.decode<RunRecord>(text) catch { std.json.Bad { .. } => continue }
+        out.push(rec)
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+/// Holds the workspace's lock for as long as this node drives it. A second mend-node on the same
+/// workspace is refused. The kernel lets go of it when this process ends, however it ends.
+pub fn lock_workspace(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { Broke } {
+    std.sys.Fs.make_dir_all(std.path.join(dir, "runs")) catch { e => fail io("make", e) }
+    let fd = std.sys.Fs.open(std.path.join(dir, "lock"), std.sys.OpenHow.ReadWriteCreate) catch { e => fail io("open", e) }
+    let locked = try std.sys.Fs.lock(fd, std.os.FlockMode.ExclusiveNonBlocking)
+    if locked is .Err(_) {
+        let _ = try std.sys.Fs.close(fd)
+        fail broke("another mend-node is driving the workspace in $dir")
+    }
+    fd
+}

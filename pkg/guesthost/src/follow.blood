@@ -1,0 +1,75 @@
+namespace guesthost
+
+/// What one reader has taken from one process: the next sequence it wants and, once seen, how the
+/// process ended. A reader that keeps `next` where it keeps what it delivered resumes after a
+/// reconnect, or a restart of its own program, with nothing missed or repeated.
+@derive(Eq, Show)
+pub struct Follow {
+    pub name: str
+    pub next: u64
+    pub exit: Option<guestproto.Exit>
+    /// Sequences the journal dropped before this reader read them.
+    pub lost: u64
+}
+
+/// What to do with one event.
+@derive(Eq, Show)
+pub enum Step {
+    /// Output this reader has not had: deliver it, then keep `next`.
+    Output { seq: u64, stream: guestproto.Stream, data: Vec<u8> }
+    /// Output or an exit this reader already had, from a resume that started early: drop it.
+    Repeat
+    /// Sequences `from` to `to - 1` are gone. A process whose output is a conversation, such as
+    /// JSON lines, cannot be read on past this.
+    Gap { from: u64, to: u64 }
+    /// The process ended, after all of its output.
+    Exited { exit: guestproto.Exit }
+    /// An event for another process.
+    Other
+    /// An event past `next` with no gap before it: the stream cannot be trusted.
+    Broken { why: str }
+}
+
+pub fn Follow.new(name: str, from: u64) -> Follow {
+    Follow { name: name.clone(), next: from, exit: .None, lost: 0 }
+}
+
+/// The request that resumes this reader.
+pub fn Follow.attach(f: Follow) -> guestproto.Request {
+    .Attach { name: f.name.clone(), from: f.next }
+}
+
+pub fn Follow.done(f: Follow) -> bool { f.exit.is_some() }
+
+priv fn ahead(f: Follow, seq: u64) -> Step {
+    .Broken { why: "${f.name}: sequence $seq arrived where ${f.next} was due" }
+}
+
+/// Moves `f` past `e` and says what to do with it.
+pub fn Follow.take(mut f: Follow, e: guestproto.Event) -> Step {
+    match e {
+        .Output { name, seq, stream, data } if name == f.name => {
+            if seq < f.next { return .Repeat }
+            if seq > f.next { return ahead(f, seq) }
+            if f.exit.is_some() { return .Broken { why: "${f.name}: output after its exit" } }
+            f.next = seq + 1
+            .Output { seq, stream, data: data.clone() }
+        },
+        .Gap { name, from, to } if name == f.name => {
+            if to <= f.next { return .Repeat }
+            if from > f.next || to <= from { return ahead(f, from) }
+            let start = std.num.max(from, f.next)
+            f.lost += to - start
+            f.next = to
+            .Gap { from: start, to }
+        },
+        .Exited { name, seq, exit } if name == f.name => {
+            if seq < f.next { return .Repeat }
+            if seq > f.next { return ahead(f, seq) }
+            f.next = seq + 1
+            f.exit = .Some(exit)
+            .Exited { exit }
+        },
+        _ => .Other,
+    }
+}

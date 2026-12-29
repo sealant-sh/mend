@@ -1,0 +1,130 @@
+namespace node
+
+// The delivery log: what this node has taken from one process, in sequence order, one record per
+// event. It is appended before the output is shown, and its last record is where a restarted
+// mend-node attaches from, so each sequence is recorded once whatever the moment of a crash.
+//
+// A record is its kind, its sequence as a big-endian u64, the length of its data as a
+// big-endian u32, then the data. A crash in the middle of an append leaves a torn record at the
+// end, which `Log.open` cuts off.
+
+pub const KIND_STDOUT: u8 = 0
+pub const KIND_STDERR: u8 = 1
+/// Sequences `seq` to the u64 in the data, less one, were lost before this node read them.
+pub const KIND_GAP: u8 = 2
+/// The process exited: data is `[0, code]` or `[1, signal]`.
+pub const KIND_EXIT: u8 = 3
+
+priv const HEAD: u64 = 13
+
+@derive(Eq, Show)
+pub struct Record {
+    pub kind: u8
+    pub seq: u64
+    pub data: Vec<u8>
+}
+
+pub fn Record.encode(r: Record) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(HEAD + r.data.len())
+    b.push_byte(r.kind)
+    b.push_u64_be(r.seq)
+    b.push_u32_be(r.data.len().to_u32())
+    b.push_bytes(r.data.view_of())
+    b.into_vec()
+}
+
+priv fn be(bytes: [u8], at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v = (v << 8) | bytes[at + i].to_u64() }
+    v
+}
+
+/// The whole records at the start of `bytes`, and how many bytes they take.
+pub fn decode_records(bytes: [u8]) -> (Vec<Record>, u64) {
+    let out: Vec<Record> = []
+    let at: u64 = 0
+    while bytes.len() - at >= HEAD {
+        let kind = bytes[at]
+        let len = be(bytes, at + 9, 4)
+        if kind > KIND_EXIT || bytes.len() - at - HEAD < len { break }
+        let data = std.bytes.Bytes.with_capacity(len)
+        data.push_bytes(bytes[at + HEAD..at + HEAD + len])
+        out.push(Record { kind, seq: be(bytes, at + 1, 8), data: data.into_vec() })
+        at += HEAD + len
+    }
+    (out, at)
+}
+
+pub fn exit_data(e: guestproto.Exit) -> Vec<u8> {
+    match e {
+        .Code { code } => [0, code],
+        .Signal { signal, .. } => [1, signal],
+    }
+}
+
+pub fn exit_of(data: [u8]) -> guestproto.Exit {
+    if data.len() >= 2 && data[0] == 1 { return .Signal { signal: data[1], core: false } }
+    .Code { code: if data.len() >= 2 { data[1] } else { 255 } }
+}
+
+/// The record for one step a `guesthost.Follow` took, if it is one to keep.
+pub fn record_of(step: guesthost.Step) -> Option<Record> {
+    match step {
+        .Output { seq, stream, data } => .Some(Record { kind: if stream == guestproto.Stream.Stderr { KIND_STDERR } else { KIND_STDOUT }, seq, data: data.clone() }),
+        .Gap { from, to } => {
+            let b = std.bytes.Bytes.new()
+            b.push_u64_be(to)
+            .Some(Record { kind: KIND_GAP, seq: from, data: b.into_vec() })
+        },
+        _ => .None,
+    }
+}
+
+/// The sequence after `r`.
+pub fn after(r: Record) -> u64 {
+    if r.kind == KIND_GAP && r.data.len() == 8 { return be(r.data.view_of(), 0, 8) }
+    r.seq + 1
+}
+
+pub struct Log {
+    pub path: str
+    /// The next sequence this node wants.
+    pub next: u64
+    pub exit: Option<guestproto.Exit>
+}
+
+/// Reads the log at `path`, cutting off a torn record at its end.
+pub fn Log.open(path: str) -> Log needs { std.sys.Fs } fails { std.sys.IoError } {
+    let log = Log { path: path.clone(), next: 0, exit: .None }
+    if !std.sys.Fs.exists(path)? { return log }
+    let bytes = std.sys.Fs.read(path)?
+    let (records, used) = decode_records(bytes.view_of())
+    if used < bytes.len() {
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)?
+        let cut = try std.sys.Fs.truncate(fd, used)
+        std.sys.Fs.close(fd)?
+        cut?
+    }
+    for r in records {
+        log.next = after(r)
+        if r.kind == KIND_EXIT { log.exit = .Some(exit_of(r.data.view_of())) }
+    }
+    log
+}
+
+pub fn Log.records(l: Log) -> Vec<Record> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(l.path)? { return [] }
+    let bytes = std.sys.Fs.read(l.path)?
+    let (records, _) = decode_records(bytes.view_of())
+    records
+}
+
+/// Appends `r` in one write.
+pub fn Log.append(mut l: Log, r: Record) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(l.path, std.sys.OpenHow.Append)?
+    let put = try std.sys.Fs.write_all(fd, r.encode().view_of())
+    std.sys.Fs.close(fd)?
+    put?
+    l.next = after(r)
+    if r.kind == KIND_EXIT { l.exit = .Some(exit_of(r.data.view_of())) }
+}

@@ -1,0 +1,191 @@
+namespace runtime.docker
+
+/// Labels on every container this runtime makes. A container without `OWNER` set to this
+/// runtime's owner is never stopped, removed or reached.
+pub const WORKSPACE: str = "sh.mend.workspace"
+pub const OWNER: str = "sh.mend.owner"
+pub const IMAGE: str = "sh.mend.image"
+
+/// Where the guest lives in a container: copied in at launch, run as root, its socket inside a
+/// directory only root can enter.
+pub const GUEST_PATH: str = "/.mend-guest"
+pub const GUEST_STATE: str = "/var/lib/mend-guest"
+pub const GUEST_SOCKET: str = "/var/lib/mend-guest/guest.sock"
+
+/// How this runtime reaches Docker: the `docker` program, and who it launches for.
+pub struct Config {
+    /// The `docker` program, found on `PATH` when it is a bare name.
+    pub program: str = "docker"
+    /// The owner every container gets as its `OWNER` label, and the only one this runtime acts
+    /// for. It must be a valid workspace id too, since it is part of container names.
+    pub owner: str
+}
+
+/// The container name for workspace `id`. Docker refuses a second container with a name, so a
+/// launch that is retried finds the first one instead of making another.
+pub fn container_name(owner: str, id: str) -> str { "mend-$owner-$id" }
+
+/// `docker create`'s arguments for `spec`. The guest is the main process and runs as root with
+/// only the capabilities it needs to run processes as another user and signal them. No new
+/// privileges can be gained inside, and nothing from this machine is mounted.
+pub fn create_args(owner: str, spec: runtime.Spec) -> Vec<str> {
+    let a: Vec<str> = ["create", "--name", container_name(owner, spec.id)]
+    for l in ["$WORKSPACE=${spec.id}", "$OWNER=$owner", "$IMAGE=${spec.image}"] {
+        a.push("--label")
+        a.push(l.clone())
+    }
+    a.push("--hostname")
+    a.push(spec.id.clone())
+    a.push("--user")
+    a.push("0:0")
+    a.push("--cap-drop")
+    a.push("ALL")
+    for cap in ["SETUID", "SETGID", "KILL"] {
+        a.push("--cap-add")
+        a.push(cap.clone())
+    }
+    a.push("--security-opt")
+    a.push("no-new-privileges")
+    a.push("--pids-limit")
+    a.push("4096")
+    if spec.memory_mib > 0 {
+        a.push("--memory")
+        a.push("${spec.memory_mib}m")
+    }
+    if spec.cpus > 0 {
+        a.push("--cpus")
+        a.push("${spec.cpus}")
+    }
+    a.push("--entrypoint")
+    a.push(GUEST_PATH.clone())
+    a.push(spec.image.clone())
+    for x in ["serve", "--socket", GUEST_SOCKET, "--state", GUEST_STATE] { a.push(x.clone()) }
+    a
+}
+
+/// `docker inspect`'s format: one line of tab-separated fields.
+pub const INSPECT_FORMAT: str = "{{.Id}}\t{{.State.Status}}\t{{index .Config.Labels \"sh.mend.owner\"}}\t{{index .Config.Labels \"sh.mend.workspace\"}}\t{{index .Config.Labels \"sh.mend.image\"}}"
+
+/// `docker ps`'s format, the same fields.
+pub const PS_FORMAT: str = "{{.ID}}\t{{.State}}\t{{.Label \"sh.mend.owner\"}}\t{{.Label \"sh.mend.workspace\"}}\t{{.Label \"sh.mend.image\"}}"
+
+priv fn state_of(status: str) -> runtime.State {
+    match status {
+        "created" => .Created,
+        "running" | "restarting" | "paused" => .Running,
+        _ => .Stopped,
+    }
+}
+
+/// A workspace from one line in `INSPECT_FORMAT` or `PS_FORMAT`, or `None` when the line is not
+/// a container this owner made.
+pub fn parse_line(line: str, owner: str) -> Option<runtime.Workspace> {
+    let f = line.trim().split("\t")
+    if f.len() != 5 || f[0].is_empty() { return .None }
+    if f[2] != owner || !runtime.valid_id(f[3]) { return .None }
+    .Some(runtime.Workspace { id: f[3].clone(), owner: f[2].clone(), image: f[4].clone(), state: state_of(f[1]), handle: f[0].clone() })
+}
+
+priv fn failed(what: str, out: std.sys.Output) -> runtime.Error {
+    .Failed { why: "docker $what: ${out.stderr.trim()}" }
+}
+
+priv fn docker(cfg: Config, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { runtime.Error } {
+    let cmd = std.sys.command(cfg.program)
+    cmd.args = args.clone()
+    std.sys.Process.run_status(cmd) catch { e => fail runtime.Error.Failed { why: "cannot run ${cfg.program}: ${std.text.show(e.kind)}" } }
+}
+
+priv fn ok(o: std.sys.Output) -> bool { o.status == std.sys.Exit.Code { code: 0 } }
+
+/// The container named for `id`, whoever made it: `None` when there is none, `NotOurs` when it
+/// is someone else's.
+priv fn find(cfg: Config, id: str) -> Option<runtime.Workspace> needs { std.sys.Process } fails { runtime.Error } {
+    if !runtime.valid_id(id) { fail runtime.Error.Invalid { why: "workspace id $id" } }
+    let out = docker(cfg, ["inspect", "--type", "container", "--format", INSPECT_FORMAT, container_name(cfg.owner, id)])?
+    if !ok(out) {
+        if out.stderr.contains("No such") { return .None }
+        fail failed("inspect", out)
+    }
+    let .Some(w) = parse_line(out.stdout, cfg.owner) else { fail runtime.Error.NotOurs { id: id.clone() } }
+    if w.id != id { fail runtime.Error.NotOurs { id: id.clone() } }
+    .Some(w)
+}
+
+priv fn ours(cfg: Config, id: str) -> runtime.Workspace needs { std.sys.Process } fails { runtime.Error } {
+    let .Some(w) = find(cfg, id)? else { fail runtime.Error.Unknown { id: id.clone() } }
+    w
+}
+
+/// Docker's runtime, through the `docker` program. See the package README for why the program
+/// and not the Engine API.
+pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.sys.Process } {
+    fn prepare(image: str) -> runtime.Image fails { runtime.Error } {
+        if image.is_empty() || image.starts_with("-") { fail runtime.Error.Invalid { why: "image $image" } }
+        let have = docker(config, ["image", "inspect", "--format", "{{.Id}}", image.clone()])?
+        if ok(have) { return runtime.Image { reference: image.clone(), id: have.stdout.trim() } }
+        let pulled = docker(config, ["pull", "--quiet", image.clone()])?
+        if !ok(pulled) { fail failed("pull $image", pulled) }
+        let again = docker(config, ["image", "inspect", "--format", "{{.Id}}", image.clone()])?
+        if !ok(again) { fail failed("image inspect $image", again) }
+        runtime.Image { reference: image.clone(), id: again.stdout.trim() }
+    }
+
+    fn launch(spec: runtime.Spec) -> runtime.Workspace fails { runtime.Error } {
+        if !runtime.valid_id(spec.id) { fail runtime.Error.Invalid { why: "workspace id ${spec.id}" } }
+        if spec.image.is_empty() || spec.image.starts_with("-") { fail runtime.Error.Invalid { why: "image ${spec.image}" } }
+        let w = match find(config, spec.id)? {
+            .Some(w) => w,
+            .None => {
+                let made = docker(config, create_args(config.owner, spec))?
+                // Another try, or a crashed one, may have made it in the meantime: Docker keeps
+                // names unique, so whatever holds the name now is the one.
+                if !ok(made) && !made.stderr.contains("Conflict") { fail failed("create", made) }
+                ours(config, spec.id)?
+            },
+        }
+        if w.state == runtime.State.Created {
+            let copied = docker(config, ["cp", spec.guest.clone(), "${w.handle}:$GUEST_PATH"])?
+            if !ok(copied) { fail failed("cp", copied) }
+        }
+        if w.state != runtime.State.Running {
+            let started = docker(config, ["start", w.handle.clone()])?
+            if !ok(started) { fail failed("start", started) }
+        }
+        ours(config, spec.id)?
+    }
+
+    fn inspect(id: str) -> Option<runtime.Workspace> fails { runtime.Error } { find(config, id)? }
+
+    fn stop(id: str, grace_ms: u64) fails { runtime.Error } {
+        let w = ours(config, id)?
+        if w.state != runtime.State.Running { return }
+        let out = docker(config, ["stop", "--time", "${(grace_ms + 999) / 1000}", w.handle.clone()])?
+        if !ok(out) { fail failed("stop", out) }
+    }
+
+    fn list() -> Vec<runtime.Workspace> fails { runtime.Error } {
+        let out = docker(config, ["ps", "--all", "--no-trunc", "--filter", "label=$OWNER=${config.owner}", "--format", PS_FORMAT])?
+        if !ok(out) { fail failed("ps", out) }
+        let found: Vec<runtime.Workspace> = []
+        for line in out.stdout.lines() {
+            if parse_line(line, config.owner) is .Some(w) { found.push(w) }
+        }
+        found
+    }
+
+    fn remove(id: str) fails { runtime.Error } {
+        let .Some(w) = find(config, id)? else { return }
+        let out = docker(config, ["rm", "--force", "--volumes", w.handle.clone()])?
+        if !ok(out) && !out.stderr.contains("No such") { fail failed("rm", out) }
+    }
+
+    fn connect(id: str) -> runtime.Channel fails { runtime.Error } {
+        let w = ours(config, id)?
+        if w.state != runtime.State.Running { fail runtime.Error.NotRunning { id: id.clone() } }
+        let cmd = std.sys.command(config.program)
+        cmd.args = ["exec", "--interactive", "--user", "0:0", w.handle.clone(), GUEST_PATH, "connect", "--socket", GUEST_SOCKET]
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { e => fail runtime.Error.Failed { why: "cannot run ${config.program}: ${std.text.show(e.kind)}" } }
+        runtime.Channel.from_process(child)
+    }
+}

@@ -1,0 +1,91 @@
+namespace runtime
+
+/// The longest workspace id.
+pub const MAX_ID: u64 = 40
+
+/// Whether `id` can name a workspace: 1 to `MAX_ID` of `a-z`, `0-9` and `-`, starting with a
+/// letter or digit. Ids become container names and labels, so nothing else is allowed.
+pub fn valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > MAX_ID || id.byte(0) == '-' { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false }
+    }
+    true
+}
+
+/// What to launch. `id` is chosen by the caller and stays the same across retries, so a launch
+/// whose result was lost can be made again and finds the first workspace.
+pub struct Spec {
+    pub id: str
+    /// The image, as `prepare` was given it.
+    pub image: str
+    /// A static `mend-guest` on this machine. It is copied in at launch and runs as the
+    /// workspace's first process, so an image needs nothing from Mend.
+    pub guest: str
+    /// 0 for no limit.
+    pub memory_mib: u64 = 0
+    pub cpus: u32 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum State {
+    /// Made, and its guest not started yet.
+    Created
+    Running
+    /// Its guest has stopped. Its files are kept until `remove`.
+    Stopped
+}
+
+/// A workspace this runtime made, as it is now.
+@derive(Eq, Show)
+pub struct Workspace {
+    pub id: str
+    /// Who launched it: the runtime touches only workspaces it owns.
+    pub owner: str
+    pub image: str
+    pub state: State
+    /// The runtime's own name for it, such as a container id.
+    pub handle: str
+}
+
+/// A prepared image.
+@derive(Eq, Show)
+pub struct Image {
+    pub reference: str
+    /// The runtime's id for exactly that content, such as a digest.
+    pub id: str
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    /// The request can never succeed as written.
+    Invalid { why: str }
+    /// No workspace with that id belongs to this owner.
+    Unknown { id: str }
+    /// Something with this workspace's name exists and does not belong to this owner. It is left
+    /// as it is.
+    NotOurs { id: str }
+    /// The workspace exists but is not running.
+    NotRunning { id: str }
+    /// The runtime itself failed or could not be reached.
+    Failed { why: str }
+}
+
+/// What a node uses to run workspaces. Docker and microVMs each provide a layer. Every operation
+/// is safe to repeat: a caller that crashed, or lost a reply, calls again.
+pub service Runtime {
+    /// Makes `image` available here and says which content it is.
+    fn prepare(image: str) -> Image fails { Error }
+    /// The workspace `spec.id`, made and started if it is not there yet. Never makes a second.
+    fn launch(spec: Spec) -> Workspace fails { Error }
+    fn inspect(id: str) -> Option<Workspace> fails { Error }
+    /// Stops the guest, which stops every process in it. The workspace's files stay.
+    fn stop(id: str, grace_ms: u64) fails { Error }
+    /// Every workspace this owner has here, running or not: what a node that restarted finds.
+    fn list() -> Vec<Workspace> fails { Error }
+    /// Removes the workspace and its files. Removing one that is gone succeeds.
+    fn remove(id: str) fails { Error }
+    /// A byte stream to the workspace's guest, for `guesthost.Conn`.
+    fn connect(id: str) -> Channel fails { Error }
+}

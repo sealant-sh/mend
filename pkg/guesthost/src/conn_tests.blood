@@ -1,0 +1,140 @@
+namespace guesthost
+
+/// A guest in memory: it answers calls the way `mend-guest` does, as far as these tests need,
+/// and hands its bytes back in pieces of at most `piece` bytes.
+priv struct Fake {
+    inbox: wire.Decoder
+    out: std.bytes.Bytes
+    piece: u64
+    calls: Vec<guestproto.Request>
+    /// How many `Write`s to refuse with `InputFull` before taking one.
+    full: u64
+    /// Events sent before each reply, as a guest streaming output does.
+    noise: u64
+    closed: bool
+}
+
+priv fn Fake.new(piece: u64) -> Fake {
+    Fake { inbox: wire.Decoder.new(FRAME_MAX), out: std.bytes.Bytes.new(), piece, calls: [], full: 0, noise: 0, closed: false }
+}
+
+priv fn put(mut f: Fake, e: guestproto.Event) {
+    let _ = try wire.put(mut f.out, guestproto.encode_event(e).view_of(), FRAME_MAX)
+}
+
+impl Stream for Fake {
+    fn send(mut f: Fake, bytes: [u8]) fails { Closed } {
+        if f.closed { fail Closed { why: "closed" } }
+        f.inbox.push(bytes)
+        while (try f.inbox.next()).ok() is .Some(.Some(body)) {
+            let .Ok(call) = try guestproto.decode_call(body.view_of()) else { fail Closed { why: "bad call" } }
+            for i in 0..f.noise {
+                put(mut f, .Output { name: "noise", seq: f.calls.len() * 100 + i, stream: .Stdout, data: [1] })
+            }
+            let started = f.calls.find_index({ r => r is .Start { .. } }).is_some()
+            let reply: guestproto.Reply = match call.request {
+                .Write { .. } if f.full > 0 => {
+                    f.full -= 1
+                    .Failed { error: .InputFull }
+                },
+                .Start { .. } if started => .Failed { error: .Exists },
+                .Start { .. } => .Started { pid: 7 },
+                .Attach { from, .. } => .Attached { first: 0, next: from, dropped: 0 },
+                .Health => .Health { version: guestproto.VERSION, pid: 1, processes: 0, orphans_reaped: 0 },
+                _ => .Done,
+            }
+            f.calls.push(call.request.clone())
+            // An answer to a call nobody made must not be taken for this one.
+            put(mut f, .Reply { id: call.id + 1000, reply: .Done })
+            put(mut f, .Reply { id: call.id, reply })
+        }
+    }
+    fn recv(mut f: Fake, mut into: std.bytes.Bytes, ms: u64) -> u64 fails { Closed } {
+        if f.out.is_empty() {
+            if f.closed { fail Closed { why: "closed" } }
+            return 0
+        }
+        let n = std.num.min(f.piece, f.out.len())
+        into.push_bytes(f.out.view_range(0, n))
+        let rest = f.out.len() - n
+        f.out.copy_within(0, n, rest)
+        f.out.truncate(rest)
+        n
+    }
+}
+
+test "a call gets its own reply and keeps the events that came first" (seed: u64) {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.set_step(std.time.millis(1))
+        let f = Fake.new(seed + 1)
+        f.noise = 3
+        let c = Conn.open(f)
+        assert c.health(1_000)? == guestproto.VERSION
+        assert c.start(guestproto.Start { name: "p", argv: ["true"], env: [], cwd: "", user: .Current, io: .Pipes })? == Started.Now { pid: 7 }
+        // A second try under the same name finds the first.
+        assert c.start(guestproto.Start { name: "p", argv: ["true"], env: [], cwd: "", user: .Current, io: .Pipes })? == Started.Already
+        let seen: Vec<u64> = []
+        while c.next(0)? is .Some(.Output { seq, .. }) { seen.push(seq) }
+        assert seen == [0, 1, 2, 100, 101, 102, 200, 201, 202]
+        let _ = c.into_stream()
+    }
+}
+
+test "a large file goes in pieces, the first replacing and the rest appending" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.set_step(std.time.millis(1))
+        let c = Conn.open(Fake.new(4096))
+        let data: Vec<u8> = Vec.filled(guestproto.MAX_FILE * 2 + 5, 7)
+        c.write_file("/tmp/bundle", data, 384, .Name { name: "agent" })?
+        let f = c.into_stream()
+        assert f.calls.len() == 3
+        let total: u64 = 0
+        for i in 0..f.calls.len() {
+            match f.calls[i] {
+                .WriteFile { data, append, mode, .. } => {
+                    assert append == (i > 0)
+                    assert mode == 384
+                    total += data.len()
+                },
+                _ => assert false,
+            }
+        }
+        assert total == guestproto.MAX_FILE * 2 + 5
+    }
+}
+
+test "input waits while the process's input is full" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.set_step(std.time.millis(1))
+        let f = Fake.new(64)
+        f.full = 2
+        let c = Conn.open(f)
+        c.write_input("p", [1, 2, 3])?
+        let back = c.into_stream()
+        assert back.calls.len() == 3
+    }
+}
+
+test "a refused request says why" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.set_step(std.time.millis(1))
+        let f = Fake.new(64)
+        f.full = 1
+        let c = Conn.open(f)
+        let got = try c.done(.Write { name: "p", data: [1] })
+        assert got == .Err(Error.Refused { error: .InputFull })
+        let _ = c.into_stream()
+    }
+}
+
+test "the end of the stream is reported as closed" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.set_step(std.time.millis(1))
+        let f = Fake.new(64)
+        f.closed = true
+        let c = Conn.open(f)
+        let got = try c.next(100)
+        assert got == .Err(Error.Closed { why: "closed" })
+        let _ = c.into_stream()
+    }
+}
