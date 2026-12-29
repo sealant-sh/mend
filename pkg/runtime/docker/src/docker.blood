@@ -5,12 +5,21 @@ namespace runtime.docker
 pub const WORKSPACE: str = "sh.mend.workspace"
 pub const OWNER: str = "sh.mend.owner"
 pub const IMAGE: str = "sh.mend.image"
+/// `proxy` on a container whose one way out is its workspace's proxy. One made before that has
+/// none, and keeps Docker's own network until it is made again.
+pub const NET: str = "sh.mend.net"
 
 /// Where the guest lives in a container: copied in at launch, run as root, its socket inside a
 /// directory only root can enter.
 pub const GUEST_PATH: str = "/.mend-guest"
 pub const GUEST_STATE: str = "/var/lib/mend-guest"
 pub const GUEST_SOCKET: str = "/var/lib/mend-guest/guest.sock"
+/// Where a container finds its way out: a directory of the workspace's own on this machine,
+/// mounted read-only, that holds the proxy's socket and nothing else.
+pub const NET_DIR: str = "/run/mend/net"
+pub const PROXY_SOCKET: str = "/run/mend/net/proxy.sock"
+/// The workspace CA's certificate, copied in at launch. Its key never leaves this machine.
+pub const CA_PATH: str = "/.mend-ca.pem"
 
 /// How this runtime reaches Docker: the `docker` program, and who it launches for.
 pub struct Config {
@@ -19,6 +28,29 @@ pub struct Config {
     /// The owner every container gets as its `OWNER` label, and the only one this runtime acts
     /// for. It must be a valid workspace id too, since it is part of container names.
     pub owner: str
+    /// Where each workspace's proxy keeps its config, its CA and its log: `<root>/<id>`.
+    pub root: str = ""
+    /// Where each workspace's sockets go, `<sockets>/<runtime.socket_name(id)>`: the proxy's admin socket, and the
+    /// directory the container gets. At most `MAX_SOCKETS_PATH` bytes.
+    pub sockets: str = ""
+    /// How the workspaces' proxies run.
+    pub egress: egress.node.Config = egress.node.Config { program: "", upstream_dns: "" }
+}
+
+/// The longest `Config.sockets`: the proxy's socket is made in `/<socket name>/out`.
+pub const MAX_SOCKETS_PATH: u64 = runtime.SOCKET_PATH - 1 - runtime.SOCKET_NAME - 4 - runtime.SOCKET_MAKING
+
+pub fn socket_dir(cfg: Config, id: str) -> str { std.path.join(cfg.sockets, runtime.socket_name(id)) }
+
+/// The directory a container gets as `NET_DIR`.
+pub fn net_dir(cfg: Config, id: str) -> str { std.path.join(socket_dir(cfg, id), "out") }
+
+pub fn workspace_dir(cfg: Config, id: str) -> str { std.path.join(cfg.root, id) }
+
+/// Where the workspace's proxy keeps its files and sockets. Nothing of it is in `net_dir` but
+/// the one socket.
+pub fn egress_place(cfg: Config, id: str) -> egress.node.Place {
+    egress.node.Place { dir: std.path.join(workspace_dir(cfg, id), "egress"), admin: std.path.join(socket_dir(cfg, id), "e"), explicit_unix: std.path.join(net_dir(cfg, id), "proxy.sock") }
 }
 
 /// The container name for workspace `id`. Docker refuses a second container with a name, so a
@@ -28,14 +60,19 @@ pub fn container_name(owner: str, id: str) -> str { "mend-$owner-$id" }
 /// `docker create`'s arguments for `spec`. The guest is the main process and runs as root with
 /// only the capabilities it needs to run processes as another user and signal them. No new
 /// privileges can be gained inside, and nothing from this machine is mounted.
-pub fn create_args(owner: str, spec: runtime.Spec) -> Vec<str> {
+pub fn create_args(owner: str, spec: runtime.Spec, net: str) -> Vec<str> {
     let a: Vec<str> = ["create", "--name", container_name(owner, spec.id)]
-    for l in ["$WORKSPACE=${spec.id}", "$OWNER=$owner", "$IMAGE=${spec.image}"] {
+    for l in ["$WORKSPACE=${spec.id}", "$OWNER=$owner", "$IMAGE=${spec.image}", "$NET=proxy"] {
         a.push("--label")
         a.push(l.clone())
     }
     a.push("--hostname")
     a.push(spec.id.clone())
+    // No network of its own: `lo`, and the proxy's socket in `net`, mounted read-only.
+    a.push("--network")
+    a.push("none")
+    a.push("--mount")
+    a.push("type=bind,source=$net,target=$NET_DIR,readonly")
     a.push("--user")
     a.push("0:0")
     a.push("--cap-drop")
@@ -59,15 +96,15 @@ pub fn create_args(owner: str, spec: runtime.Spec) -> Vec<str> {
     a.push("--entrypoint")
     a.push(GUEST_PATH.clone())
     a.push(spec.image.clone())
-    for x in ["serve", "--socket", GUEST_SOCKET, "--state", GUEST_STATE] { a.push(x.clone()) }
+    for x in ["serve", "--socket", GUEST_SOCKET, "--state", GUEST_STATE, "--proxy-socket", PROXY_SOCKET, "--ca", CA_PATH] { a.push(x.clone()) }
     a
 }
 
 /// `docker inspect`'s format: one line of tab-separated fields.
-pub const INSPECT_FORMAT: str = "{{.Id}}\t{{.State.Status}}\t{{index .Config.Labels \"sh.mend.owner\"}}\t{{index .Config.Labels \"sh.mend.workspace\"}}\t{{index .Config.Labels \"sh.mend.image\"}}"
+pub const INSPECT_FORMAT: str = "{{.Id}}\t{{.State.Status}}\t{{index .Config.Labels \"sh.mend.owner\"}}\t{{index .Config.Labels \"sh.mend.workspace\"}}\t{{index .Config.Labels \"sh.mend.net\"}}\t{{index .Config.Labels \"sh.mend.image\"}}"
 
 /// `docker ps`'s format, the same fields.
-pub const PS_FORMAT: str = "{{.ID}}\t{{.State}}\t{{.Label \"sh.mend.owner\"}}\t{{.Label \"sh.mend.workspace\"}}\t{{.Label \"sh.mend.image\"}}"
+pub const PS_FORMAT: str = "{{.ID}}\t{{.State}}\t{{.Label \"sh.mend.owner\"}}\t{{.Label \"sh.mend.workspace\"}}\t{{.Label \"sh.mend.net\"}}\t{{.Label \"sh.mend.image\"}}"
 
 priv fn state_of(status: str) -> runtime.State {
     match status {
@@ -81,9 +118,10 @@ priv fn state_of(status: str) -> runtime.State {
 /// a container this owner made.
 pub fn parse_line(line: str, owner: str) -> Option<runtime.Workspace> {
     let f = line.trim().split("\t")
-    if f.len() != 5 || f[0].is_empty() { return .None }
+    if f.len() != 6 || f[0].is_empty() { return .None }
     if f[2] != owner || !runtime.valid_id(f[3]) { return .None }
-    .Some(runtime.Workspace { id: f[3].clone(), owner: f[2].clone(), image: f[4].clone(), state: state_of(f[1]), handle: f[0].clone() })
+    // Docker writes `<no value>` for a label a container does not have.
+    .Some(runtime.Workspace { id: f[3].clone(), owner: f[2].clone(), image: f[5].clone(), state: state_of(f[1]), handle: f[0].clone(), open_network: f[4] != "proxy" })
 }
 
 priv fn failed(what: str, out: std.sys.Output) -> runtime.Error {
@@ -117,9 +155,125 @@ priv fn ours(cfg: Config, id: str) -> runtime.Workspace needs { std.sys.Process 
     w
 }
 
+/// `n` in octal, `width - 1` digits and a NUL: a tar header's number field.
+priv fn octal(mut h: std.bytes.Bytes, n: u64, width: u64) {
+    let digits: Vec<u8> = []
+    let v = n
+    for _ in 0..width - 1 {
+        digits.push('0' + (v % 8).to_u8())
+        v = v / 8
+    }
+    for i in 0..digits.len() { h.push_byte(digits[digits.len() - 1 - i]) }
+    h.push_byte(0)
+}
+
+priv fn field(mut h: std.bytes.Bytes, text: str, width: u64) {
+    h.push_str(text)
+    for _ in text.len()..width { h.push_byte(0) }
+}
+
+/// A tar of one file, `name` at the top, owned by root with `mode`: what `docker cp -` writes
+/// into a container. A file copied by path keeps this machine's owner, which in a container can
+/// be the agent's own uid.
+pub fn tar_one(name: str, mode: u64, data: [u8]) -> std.bytes.Bytes {
+    let h = std.bytes.Bytes.new()
+    field(mut h, name, 100)
+    octal(mut h, mode, 8)
+    octal(mut h, 0, 8)
+    octal(mut h, 0, 8)
+    octal(mut h, data.len(), 12)
+    octal(mut h, 0, 12)
+    // The checksum is counted with its own field as spaces.
+    field(mut h, "        ", 8)
+    h.push_byte('0')
+    field(mut h, "", 100)
+    field(mut h, "ustar", 6)
+    h.push_str("00")
+    field(mut h, "root", 32)
+    field(mut h, "root", 32)
+    octal(mut h, 0, 8)
+    octal(mut h, 0, 8)
+    field(mut h, "", 167)
+    let sum: u64 = 0
+    for b in h.view_of() { sum += b.to_u64() }
+    let c = std.bytes.Bytes.new()
+    octal(mut c, sum, 7)
+    c.push_byte(' ')
+    let out = std.bytes.Bytes.with_capacity(512 + data.len() + 1536)
+    out.push_bytes(h.view_range(0, 148))
+    out.push_bytes(c.view_of())
+    out.push_bytes(h.view_range(156, 512))
+    out.push_bytes(data)
+    let pad = (512 - data.len() % 512) % 512
+    for _ in 0..pad + 1024 { out.push_byte(0) }
+    out
+}
+
+/// Puts the file at `from` into the container `handle` as `/<name>`, root's, with `mode`.
+priv fn put_file(cfg: Config, handle: str, from: str, name: str, mode: u64) needs { std.sys.Process, std.sys.Fs } fails { runtime.Error } {
+    let data = std.sys.Fs.read(from) catch { _ => fail runtime.Error.Failed { why: "cannot read $from" } }
+    let cmd = std.sys.command(cfg.program)
+    cmd.args = ["cp", "-", "$handle:/"]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { e => fail runtime.Error.Failed { why: "cannot run ${cfg.program}: ${std.text.show(e.kind)}" } }
+    let wrote = try child.write_all(tar_one(name, mode, data.view_of()).view_of())
+    child.close_stdin()
+    let out = child.close() catch { e => fail runtime.Error.Failed { why: "docker cp: ${std.text.show(e.kind)}" } }
+    if wrote.is_err() || !ok(out) { fail failed("cp", out) }
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// What a workspace may reach, as it was launched with: `<root>/<id>/access.json`, written
+/// before its container is made, so that a node that restarts gives its proxy the same policy.
+priv fn access_path(cfg: Config, id: str) -> str { std.path.join(workspace_dir(cfg, id), "access.json") }
+
+priv fn egress_failed(e: egress.node.Error) -> runtime.Error { .Failed { why: "the workspace's proxy: ${e.why}" } }
+
+/// The access recorded for `id`. A container whose record is gone gets no proxy, so no network:
+/// never a wider one.
+priv fn recorded_access(cfg: Config, id: str) -> egress.node.Access needs { std.sys.Fs } fails { runtime.Error } {
+    let text = std.sys.Fs.read_text(access_path(cfg, id)) catch { _ => fail runtime.Error.Failed { why: "no record of what workspace $id may reach at ${access_path(cfg, id)}: remove it and make it again" } }
+    let a = std.json.decode<runtime.Access>(text) catch { _ => fail runtime.Error.Failed { why: "${access_path(cfg, id)} is not a record of access" } }
+    egress.node.Access { restricted: a.restricted, hosts: a.hosts.clone() }
+}
+
+/// The directories of workspace `id`: its proxy's files, private to this user, and its sockets,
+/// in a directory private to this user too. Only `net_dir` is open, and it holds only the
+/// proxy's socket: it is what the container gets, and anyone in it may connect there.
+priv fn make_dirs(cfg: Config, id: str) needs { std.sys.Fs, linux.Sys } fails { runtime.Error } {
+    if cfg.root.is_empty() || cfg.sockets.is_empty() || cfg.egress.program.is_empty() {
+        fail runtime.Error.Invalid { why: "Docker workspaces need a state directory, a socket directory and mend-egress" }
+    }
+    if cfg.sockets.len() > MAX_SOCKETS_PATH { fail runtime.Error.Invalid { why: "the socket directory ${cfg.sockets} is over $MAX_SOCKETS_PATH bytes" } }
+    for parent in [cfg.root.clone(), cfg.sockets.clone()] {
+        std.sys.Fs.make_dir_all(parent) catch { _ => fail runtime.Error.Failed { why: "cannot make $parent" } }
+    }
+    for (dir, mode) in [(cfg.root.clone(), 0o700u32), (cfg.sockets.clone(), 0o700), (workspace_dir(cfg, id), 0o700), (socket_dir(cfg, id), 0o700), (net_dir(cfg, id), 0o755)] {
+        let r = linux.Sys.dir_mode(linux.cpath(dir).view_of(), mode)
+        if r < 0 { fail runtime.Error.Failed { why: "cannot make $dir: errno ${-r}" } }
+    }
+}
+
+/// The proxy of a container that has one runs with its policy: the one there, or a new one.
+priv fn keep_proxy(cfg: Config, id: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, linux.Sys } fails { runtime.Error } {
+    make_dirs(cfg, id)?
+    let access = recorded_access(cfg, id)?
+    let _ = egress.node.ensure(cfg.egress, egress_place(cfg, id), access) catch { e => fail egress_failed(e) }
+}
+
+/// Ends the proxy of `id` and removes its files and sockets.
+priv fn remove_network(cfg: Config, id: str) needs { std.sys.Fs, std.sys.Clock, linux.Sys } fails { runtime.Error } {
+    if cfg.root.is_empty() || cfg.sockets.is_empty() { return }
+    egress.node.stop(egress_place(cfg, id)) catch { e => fail egress_failed(e) }
+    let _ = try std.sys.Fs.remove_tree(socket_dir(cfg, id))
+    if std.sys.Fs.exists(workspace_dir(cfg, id)) ?? false {
+        std.sys.Fs.remove_tree(workspace_dir(cfg, id)) catch { _ => fail runtime.Error.Failed { why: "cannot remove ${workspace_dir(cfg, id)}" } }
+    }
+}
+
 /// Docker's runtime, through the `docker` program. See the package README for why the program
 /// and not the Engine API.
-pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.sys.Process } {
+pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.sys.Process, std.sys.Fs, std.sys.Clock, linux.Sys } {
     fn prepare(image: str) -> runtime.Image fails { runtime.Error } {
         if image.is_empty() || image.starts_with("-") { fail runtime.Error.Invalid { why: "image $image" } }
         let have = docker(config, ["image", "inspect", "--format", "{{.Id}}", image.clone()])?
@@ -137,16 +291,27 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.sys.Proces
         let w = match find(config, spec.id)? {
             .Some(w) => w,
             .None => {
-                let made = docker(config, create_args(config.owner, spec))?
+                make_dirs(config, spec.id)?
+                // Written first: a node that stops after the create still knows what it may reach.
+                // A record left by a launch that never made its container is this launch's.
+                std.sys.Fs.write_atomic(access_path(config, spec.id), std.bytes.of_str(std.json.encode(spec.access)).view_of()) catch { _ => fail runtime.Error.Failed { why: "cannot write ${access_path(config, spec.id)}" } }
+                let made = docker(config, create_args(config.owner, spec, net_dir(config, spec.id)))?
                 // Another try, or a crashed one, may have made it in the meantime: Docker keeps
                 // names unique, so whatever holds the name now is the one.
                 if !ok(made) && !made.stderr.contains("Conflict") { fail failed("create", made) }
                 ours(config, spec.id)?
             },
         }
+        if !w.open_network {
+            // Ready before the guest starts: its first program has the network it will keep.
+            keep_proxy(config, spec.id)?
+        }
         if w.state == runtime.State.Created {
-            let copied = docker(config, ["cp", spec.guest.clone(), "${w.handle}:$GUEST_PATH"])?
-            if !ok(copied) { fail failed("cp", copied) }
+            // Root's, so that no user in the container can change what root runs or trusts.
+            put_file(config, w.handle, spec.guest, GUEST_PATH[1..GUEST_PATH.len()].clone(), 0o755)?
+            if !w.open_network {
+                put_file(config, w.handle, std.path.join(egress_place(config, spec.id).dir, "ca.pem"), CA_PATH[1..CA_PATH.len()].clone(), 0o644)?
+            }
         }
         if w.state != runtime.State.Running {
             let started = docker(config, ["start", w.handle.clone()])?
@@ -159,9 +324,11 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.sys.Proces
 
     fn stop(id: str, grace_ms: u64) fails { runtime.Error } {
         let w = ours(config, id)?
-        if w.state != runtime.State.Running { return }
-        let out = docker(config, ["stop", "--time", "${(grace_ms + 999) / 1000}", w.handle.clone()])?
-        if !ok(out) { fail failed("stop", out) }
+        if w.state == runtime.State.Running {
+            let out = docker(config, ["stop", "--time", "${(grace_ms + 999) / 1000}", w.handle.clone()])?
+            if !ok(out) { fail failed("stop", out) }
+        }
+        if !w.open_network && !config.root.is_empty() { egress.node.stop(egress_place(config, id)) catch { e => fail egress_failed(e) } }
     }
 
     fn list() -> Vec<runtime.Workspace> fails { runtime.Error } {
@@ -175,17 +342,32 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.sys.Proces
     }
 
     fn remove(id: str) fails { runtime.Error } {
-        let .Some(w) = find(config, id)? else { return }
-        let out = docker(config, ["rm", "--force", "--volumes", w.handle.clone()])?
-        if !ok(out) && !out.stderr.contains("No such") { fail failed("rm", out) }
+        // Also when the container is gone: a remove that stopped half way left its proxy.
+        if find(config, id)? is .Some(w) {
+            let out = docker(config, ["rm", "--force", "--volumes", w.handle.clone()])?
+            if !ok(out) && !out.stderr.contains("No such") { fail failed("rm", out) }
+        }
+        remove_network(config, id)?
     }
 
-    /// A container keeps Docker's own network for now: nothing to tend.
-    fn tend(id: str) fails { runtime.Error } {}
+    /// Renews the proxy's lease, and starts again a proxy that is gone.
+    fn tend(id: str) fails { runtime.Error } {
+        let w = ours(config, id)?
+        if w.open_network || w.state != runtime.State.Running { return }
+        let beat = try egress.node.heartbeat(egress_place(config, id))
+        if beat.is_ok() { return }
+        keep_proxy(config, id)?
+    }
 
     fn connect(id: str) -> runtime.Channel fails { runtime.Error } {
         let w = ours(config, id)?
         if w.state != runtime.State.Running { fail runtime.Error.NotRunning { id: id.clone() } }
+        // Each reach of the guest also brings back a proxy that is gone. One that cannot come
+        // back leaves the container without a network; the guest is still reached.
+        if !w.open_network {
+            let up = match egress.node.health(egress_place(config, id)) { .Some(h) => h.loaded, .None => false }
+            if !up { let _ = try keep_proxy(config, id) }
+        }
         let cmd = std.sys.command(config.program)
         cmd.args = ["exec", "--interactive", "--user", "0:0", w.handle.clone(), GUEST_PATH, "connect", "--socket", GUEST_SOCKET]
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { e => fail runtime.Error.Failed { why: "cannot run ${config.program}: ${std.text.show(e.kind)}" } }

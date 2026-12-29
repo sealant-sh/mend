@@ -60,15 +60,46 @@ priv fn kvm_gid(kvm: str) -> i64 needs { linux.Sys } {
 
 /// Where the workspaces' sockets go: beside the rest of the node's VM state when that path is
 /// short enough for a socket, else in `$XDG_RUNTIME_DIR`, under a name of this state's own.
-pub fn socket_root(vm_root: str, runtime_dir: str) -> Option<str> {
+pub fn socket_root(vm_root: str, runtime_dir: str, max: u64 = runtime.vm.MAX_SOCKETS_PATH) -> Option<str> {
     let near = std.path.join(vm_root, "run")
-    if near.len() <= runtime.vm.MAX_SOCKETS_PATH { return .Some(near) }
+    if near.len() <= max { return .Some(near) }
     if runtime_dir.is_empty() { return .None }
     let sum = std.crypto.sha256(std.bytes.of_str(vm_root).view_of())
     let head: Vec<u8> = []
     for i in 0..6 { head.push(sum[i]) }
     let far = std.path.join(runtime_dir, "mend-node-${std.text.to_hex(head)}")
-    if far.len() <= runtime.vm.MAX_SOCKETS_PATH { .Some(far) } else { .None }
+    if far.len() <= max { .Some(far) } else { .None }
+}
+
+/// How this node runs the workspaces' proxies, for either runtime.
+pub fn egress_config() -> egress.node.Config needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Broke } {
+    egress.node.Config {
+        program: beside("MEND_NODE_EGRESS", "mend-egress")?
+        upstream_dns: match std.sys.Env.var("MEND_NODE_EGRESS_DNS") {
+            .Some(d) if !d.is_empty() => d,
+            _ => first_nameserver(std.sys.Fs.read_text("/etc/resolv.conf") ?? "") ?? fail broke("no nameserver in /etc/resolv.conf: set MEND_NODE_EGRESS_DNS to address:port"),
+        }
+        roots: match std.sys.Env.var("MEND_NODE_EGRESS_ROOTS") { .Some(r) if !r.is_empty() => r, _ => "/etc/ssl/certs/ca-certificates.crt" }
+        host_addresses: list_var("MEND_NODE_HOST_ADDRESSES")
+        open_for_tests: list_var("MEND_NODE_TEST_EGRESS_OPEN")
+    }
+}
+
+/// The Docker runtime's settings: its proxies' files under `<state>/docker`, its sockets beside
+/// them when that path is short enough, else in `$XDG_RUNTIME_DIR`.
+pub fn docker_config(root: str, node: str) -> runtime.docker.Config needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Broke } {
+    let base = std.path.join(root, "docker")
+    let .Some(sockets) = socket_root(base, std.sys.Env.var("XDG_RUNTIME_DIR") ?? "", runtime.docker.MAX_SOCKETS_PATH) else {
+        fail broke("the node's state at $root is too deep for the workspaces' sockets: set MEND_NODE_STATE to a shorter path, or XDG_RUNTIME_DIR")
+    }
+    let docker = std.sys.Env.var("MEND_NODE_DOCKER") ?? ""
+    runtime.docker.Config {
+        program: if docker.is_empty() { "docker" } else { docker }
+        owner: node.clone()
+        root: std.path.join(base, "workspaces")
+        sockets
+        egress: egress_config()?
+    }
 }
 
 /// The microVM runtime's settings, from the environment:
@@ -106,16 +137,7 @@ pub fn vm_config(root: str, node: str, guest: str) -> (vmm.ch.Config, runtime.vm
         disk_gib: number_var("MEND_NODE_VM_DISK_GIB", 20, 65_536)?
         kvm: std.sys.Env.var("MEND_NODE_TEST_KVM") ?? "/dev/kvm"
         runner: beside("MEND_NODE_RUNNER", "mend-runner")?
-        egress: egress.node.Config {
-            program: beside("MEND_NODE_EGRESS", "mend-egress")?
-            upstream_dns: match std.sys.Env.var("MEND_NODE_EGRESS_DNS") {
-                .Some(d) if !d.is_empty() => d,
-                _ => first_nameserver(std.sys.Fs.read_text("/etc/resolv.conf") ?? "") ?? fail broke("no nameserver in /etc/resolv.conf: set MEND_NODE_EGRESS_DNS to address:port"),
-            }
-            roots: match std.sys.Env.var("MEND_NODE_EGRESS_ROOTS") { .Some(r) if !r.is_empty() => r, _ => "/etc/ssl/certs/ca-certificates.crt" }
-            host_addresses: list_var("MEND_NODE_HOST_ADDRESSES")
-            open_for_tests: list_var("MEND_NODE_TEST_EGRESS_OPEN")
-        }
+        egress: egress_config()?
         no_ufo: (std.sys.Env.var("MEND_NODE_VM_NO_UFO") ?? "") == "1"
     }
     let nft_set = std.sys.Env.var("MEND_NODE_NFT") ?? ""

@@ -159,13 +159,37 @@ test "two sessions at once: one whose agent never answers does not hold up the o
     }
 }
 
-/// Where a crash round kills: the server, the node, or both.
+/// Where a crash round kills: the server, the node, both, the workspace's proxy, its keeper,
+/// or the node with the proxy and its keeper.
 priv fn victim_name(v: u64) -> str {
     match v {
         0 => "server",
         1 => "node",
-        _ => "both",
+        2 => "both",
+        3 => "proxy",
+        4 => "keeper",
+        _ => "node, proxy and keeper",
     }
+}
+
+/// Kills, with SIGKILL, the proxy of the rig's one workspace and, with `keeper`, the keeper that
+/// started it, its parent. Says whether there was a proxy.
+///
+/// A proxy whose keeper is gone belongs to init or a subreaper, such as the user's own
+/// `systemd --user`, whose death ends their whole session: a parent is killed only when it is
+/// this rig's node program, run with this rig's token.
+priv fn kill_proxy(r: Rig, proxy: bool, keeper: bool) -> bool needs { std.sys.Process } {
+    let pids = try sh_run("p=$$(pgrep -f -- 'mend-egress serve --config ${rig_path(r, "state")}/' | grep -vx $$$$ | head -1); [ -n \"$$p\" ] || exit 0; k=$$(awk '{print $$4}' /proc/$$p/stat); echo \"$$p $$k\"")
+    let got = (pids.ok() ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" }).stdout.trim().split(" ")
+    if got.len() != 2 { return false }
+    let victims: Vec<str> = []
+    if proxy { victims.push(got[0].clone()) }
+    if keeper {
+        let cmd = (try sh_run("tr '\\0' ' ' < /proc/${got[1]}/cmdline 2>/dev/null")).ok() ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" }
+        if got[1] != "1" && cmd.stdout.starts_with("${r.kit.node} ") && cmd.stdout.contains(rig_path(r, "token")) { victims.push(got[1].clone()) }
+    }
+    if !victims.is_empty() { let _ = try sh_run("kill -9 ${std.text.join(victims, " ")}") }
+    true
 }
 
 /// A small generator for the crash rounds, seeded so a failure can be run again.
@@ -297,21 +321,27 @@ test "the server, the node or both killed at random moments of a turn: every rep
             let (_, o) = turn_text(s0.view_of(), t0)
             check(mut failures, o == "completed", "the warm-up turn completed: $o")
             for round in 0..rounds {
-                let victim = next_rand(mut rng) % 3
+                let victim = next_rand(mut rng) % 6
                 // A turn here takes about a second and a half: kill anywhere in its first 2.5 s.
                 let delay_ms = next_rand(mut rng) % 2_500
                 let node_first = next_rand(mut rng) % 2 == 0
                 let text = "p$round"
                 let turn = prompt(port, r.key, sid, text, mut failures)?
                 sleep_ms(delay_ms)
-                if victim != 1 { kill_bg(srv) }
-                if victim != 0 { kill_bg(node) }
-                if victim != 0 && node_first { node = bg_node(r, port, node_log)? }
-                if victim != 1 {
+                let kills_server = victim == 0 || victim == 2
+                let kills_node = victim == 1 || victim == 2 || victim == 5
+                if victim >= 3 {
+                    let had = kill_proxy(r, victim != 4, victim != 3)
+                    check(mut failures, had, "round $round: the workspace has a proxy to kill")
+                }
+                if kills_server { kill_bg(srv) }
+                if kills_node { kill_bg(node) }
+                if kills_node && node_first { node = bg_node(r, port, node_log)? }
+                if kills_server {
                     srv = bg_server(r, port, server_log, server_starts)?
                     server_starts += 1
                 }
-                if victim != 0 && !node_first { node = bg_node(r, port, node_log)? }
+                if kills_node && !node_first { node = bg_node(r, port, node_log)? }
                 let seen = read_until_settled(port, r.key, sid, turn, 180_000)?
                 let (got, outcome) = turn_text(seen.view_of(), turn)
                 let starts = starts_of(sent_to_codex(r, sid), text)

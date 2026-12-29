@@ -1,0 +1,196 @@
+namespace guest
+
+// The forwarder of a container's network. A container has no network of its own, only `lo`;
+// its one way out is the workspace's proxy, on a Unix socket the node mounts into it. Programs
+// are told to use `127.0.0.1:3128` as their proxy, and this joins each connection there to a
+// new one on the socket, byte for byte, in both directions. It never reads what passes: the
+// proxy decides what a request may reach, the same for a program that dials the socket itself.
+//
+// It is a process of its own, started by `serve` and started again when it ends, so a flood of
+// connections here shares nothing with the guest's control channel but the machine.
+
+/// Where programs in a container find their proxy.
+pub const PROXY_HOST: str = "127.0.0.1"
+pub const PROXY_PORT: u32 = 3128
+/// Bytes waiting in one direction of a connection past which its sender is not read.
+pub const FORWARD_BUFFER: u64 = 65_536
+/// Connections at once. More are closed as they come. The proxy has as many.
+pub const FORWARD_MAX: u64 = 1_024
+
+const F_LISTEN: u64 = 0
+
+/// One side of a connection: the program's (`a`) or the proxy's (`b`).
+priv struct Leg {
+    fd: i32
+    watch: u32 = 0
+    /// It sent its last byte.
+    eof: bool = false
+    /// We sent it our last byte.
+    shut: bool = false
+}
+
+priv struct Pair {
+    a: Leg
+    b: Leg
+    /// From `a`, waiting for `b`, from `ab_at` on.
+    ab: std.bytes.Bytes
+    ab_at: u64 = 0
+    ba: std.bytes.Bytes
+    ba_at: u64 = 0
+    live: bool = true
+}
+
+priv fn free_pair() -> Pair { Pair { a: Leg { fd: -1 }, b: Leg { fd: -1 }, ab: std.bytes.Bytes.new(), ba: std.bytes.Bytes.new(), live: false } }
+
+priv struct Forwarder {
+    ep: i32
+    listen: i32
+    to: Vec<u8>
+    most: u64
+    pairs: Vec<Pair> = []
+    free: Vec<u64> = []
+    live: u64 = 0
+    scratch: std.bytes.Bytes
+}
+
+/// What waits in `b` from `at`.
+priv fn waiting(b: std.bytes.Bytes, at: u64) -> u64 { b.len() - at }
+
+/// Reads what `from` has, up to the room left in `into`. Returns false when the connection broke.
+priv fn take_in(mut leg: Leg, mut into: std.bytes.Bytes, mut at: u64, mut scratch: std.bytes.Bytes) -> bool needs { Sys } {
+    if leg.eof || waiting(into, at) >= FORWARD_BUFFER { return true }
+    // What was sent already goes, so a buffer never holds more than its room.
+    if at > 0 {
+        let rest = std.bytes.Bytes.with_capacity(FORWARD_BUFFER)
+        rest.push_bytes(into.view_range(at, into.len()))
+        into = rest
+        at = 0
+    }
+    let room = FORWARD_BUFFER - into.len()
+    let n = Sys.read(leg.fd, mut scratch.slice_mut(0, room))
+    if n == 0 {
+        leg.eof = true
+        return true
+    }
+    if n < 0 { return n == -EAGAIN }
+    into.push_bytes(scratch.view_range(0, n.to_u64()))
+    true
+}
+
+/// Writes what waits in `from` to `leg`. Returns false when the connection broke.
+priv fn give_out(leg: Leg, mut from: std.bytes.Bytes, mut at: u64) -> bool needs { Sys } {
+    if waiting(from, at) == 0 { return true }
+    let n = Sys.write(leg.fd, from.view_range(at, from.len()))
+    if n < 0 { return n == -EAGAIN }
+    at += n.to_u64()
+    if at == from.len() {
+        from.clear()
+        at = 0
+    }
+    true
+}
+
+/// Moves what it can both ways, half-closes a side once its peer has finished, and watches each
+/// side for what it needs next.
+priv fn pump_pair(mut f: Forwarder, i: u64) needs { Sys } {
+    let p = std.mem.replace(mut f.pairs[i], free_pair())
+    let ok = take_in(mut p.a, mut p.ab, mut p.ab_at, mut f.scratch)
+        && take_in(mut p.b, mut p.ba, mut p.ba_at, mut f.scratch)
+        && give_out(p.b, mut p.ab, mut p.ab_at)
+        && give_out(p.a, mut p.ba, mut p.ba_at)
+    if ok && p.a.eof && waiting(p.ab, p.ab_at) == 0 && !p.b.shut {
+        let _ = Sys.shutdown_write(p.b.fd)
+        p.b.shut = true
+    }
+    if ok && p.b.eof && waiting(p.ba, p.ba_at) == 0 && !p.a.shut {
+        let _ = Sys.shutdown_write(p.a.fd)
+        p.a.shut = true
+    }
+    if !ok || (p.a.shut && p.b.shut) {
+        f.pairs[i] = move p
+        return close_pair(mut f, i)
+    }
+    let a_wants = (if !p.a.eof && waiting(p.ab, p.ab_at) < FORWARD_BUFFER { EPOLLIN } else { 0 }) | (if waiting(p.ba, p.ba_at) > 0 { EPOLLOUT } else { 0 })
+    let b_wants = (if !p.b.eof && waiting(p.ba, p.ba_at) < FORWARD_BUFFER { EPOLLIN } else { 0 }) | (if waiting(p.ab, p.ab_at) > 0 { EPOLLOUT } else { 0 })
+    p.a.watch = rewatch(f.ep, p.a.fd, p.a.watch, a_wants, (i << 2) | 1)
+    p.b.watch = rewatch(f.ep, p.b.fd, p.b.watch, b_wants, (i << 2) | 2)
+    f.pairs[i] = move p
+}
+
+priv fn close_pair(mut f: Forwarder, i: u64) needs { Sys } {
+    if !f.pairs[i].live { return }
+    for fd in [f.pairs[i].a.fd, f.pairs[i].b.fd] { let _ = Sys.close(fd) }
+    f.pairs[i] = free_pair()
+    f.free.push(i)
+    f.live -= 1
+}
+
+priv fn accept_all(mut f: Forwarder) needs { Sys } {
+    for _ in 0u64..64 {
+        let c = Sys.accept(f.listen)
+        if c < 0 { return }
+        if f.live >= f.most {
+            let _ = Sys.close(c)
+            continue
+        }
+        let up = Sys.connect_nb(f.to.view_of())
+        if up < 0 {
+            // No proxy answers: the program's connection ends, and nothing else is tried.
+            let _ = Sys.close(c)
+            continue
+        }
+        let p = Pair { a: Leg { fd: c }, b: Leg { fd: up }, ab: std.bytes.Bytes.new(), ba: std.bytes.Bytes.new() }
+        let i = match try f.free.pop() {
+            .Ok(i) => {
+                f.pairs[i] = move p
+                i
+            },
+            .Err(_) => {
+                f.pairs.push(move p)
+                f.pairs.len() - 1
+            },
+        }
+        f.live += 1
+        pump_pair(mut f, i)
+    }
+}
+
+/// Runs the forwarder from `host:port` to the Unix socket at `to` until it is killed.
+pub fn forward(host: str, port: u32, to: str) -> u8 needs { Sys, std.sys.Stdio } {
+    let _ = Sys.ignore_pipe()
+    let listen = Sys.tcp_listen(ip_be(host), port)
+    if listen < 0 {
+        log("forward: cannot listen on $host:$port: errno ${-listen}")
+        return 1
+    }
+    let ep = Sys.epoll()
+    if ep < 0 {
+        log("forward: cannot make an epoll: errno ${-ep}")
+        return 1
+    }
+    let _ = Sys.watch(ep, WATCH_ADD, listen, EPOLLIN, F_LISTEN)
+    // Room for every connection the proxy takes, when the container allows it.
+    let _ = Sys.raise_nofile((2 * FORWARD_MAX + 64).to_i64())
+    let nofile = Sys.nofile()
+    // Two descriptors a connection, and a few of its own.
+    let room = if nofile > 32 { (nofile.to_u64() - 16) / 2 } else { 8 }
+    let f = Forwarder { ep, listen, to: cpath(to), most: std.num.min(FORWARD_MAX, room), scratch: std.bytes.Bytes.zeroed(FORWARD_BUFFER) }
+    log("forward: $host:$port to $to, at most ${f.most} connections")
+    let events: [u64; 128] = [0; 128]
+    loop {
+        let n = Sys.wait(ep, mut events, -1)
+        if n < 0 {
+            log("forward: epoll failed: errno ${-n}")
+            return 1
+        }
+        for k in 0..n.to_u64() {
+            let tok = events[2 * k]
+            if tok == F_LISTEN {
+                accept_all(mut f)
+                continue
+            }
+            let i = tok >> 2
+            if i < f.pairs.len() && f.pairs[i].live { pump_pair(mut f, i) }
+        }
+    }
+}

@@ -191,6 +191,13 @@ priv fn node_owner(r: Rig) -> str needs { std.sys.Fs } {
     (std.sys.Fs.read_text(std.path.join(rig_path(r, "state"), "node-id")) ?? "").trim()
 }
 
+/// A shell line that ends the proxies of the node whose state is at `state`, which outlive it,
+/// found by that path alone, and removes the socket directories it kept in `$XDG_RUNTIME_DIR`
+/// when its state was too deep for them (named as `node.socket_root` names them).
+pub fn end_proxies(state: str) -> str {
+    "p=$$(pgrep -f -- 'mend-egress serve --config $state/' | grep -vx $$$$); [ -z \"$$p\" ] || { kill $$p; sleep 0.5; kill -9 $$p 2>/dev/null; }; for b in '$state/docker' '$state/vm'; do h=$$(printf %s \"$$b\" | sha256sum | cut -c1-12); [ -n \"$$XDG_RUNTIME_DIR\" ] && rm -rf \"$$XDG_RUNTIME_DIR/mend-node-$$h\"; done; true"
+}
+
 /// Removes the node's containers, the scratch database and the rig's directory.
 priv fn end_rig(r: Rig) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let owner = node_owner(r)
@@ -206,6 +213,8 @@ priv fn end_rig(r: Rig) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.
         let gone = try sh_run("ids=$$('${r.kit.docker}' ps --all --quiet --filter label=sh.mend.owner=$owner); [ -z \"$$ids\" ] || '${r.kit.docker}' rm --force --volumes $$ids >/dev/null")
         if gone is .Err(e) { std.sys.Stdio.eprintln("could not remove the containers of node $owner: ${std.text.show(e.kind)}") }
     }
+    // The workspaces' proxies outlive the node, as they should: this rig's own, by its own path.
+    let _ = try sh_run(end_proxies(rig_path(r, "state")))
     // The node's state holds files the workspace's user made, so it goes with sh.
     let _ = try sh_run("rm -rf '${r.dir}'")
     let base = try store.pg_config(r.kit.url)
@@ -215,7 +224,7 @@ priv fn end_rig(r: Rig) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.
 /// The environment the rig's node runs with: its state, guest, runtime and stand-in Codex.
 priv fn node_env(r: Rig) -> Vec<str> needs { std.sys.Env } {
     let env: Vec<str> = ["MEND_NODE_STATE=${rig_path(r, "state")}", "MEND_GUEST=${r.kit.guest}", "MEND_NODE_DOCKER=${r.kit.docker}", "MEND_NODE_CODEX=bash /workspace/repo/fake-codex.sh", "MEND_NODE_RUNTIME=${r.kit.runtime}"]
-    for name in ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "TMPDIR"] {
+    for name in ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "TMPDIR", "XDG_RUNTIME_DIR", "MEND_NODE_EGRESS"] {
         if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
     }
     if r.kit.runtime == "vm" {

@@ -5,7 +5,9 @@ host over one socket: a Unix socket in a Docker container, or vsock port 1024 as
 microVM.
 
 ```sh
-mend-guest serve --socket /run/guest.sock --state /var/lib/mend-guest [--journal-bytes N]
+mend-guest serve --socket /run/guest.sock --state /var/lib/mend-guest [--journal-bytes N] \
+    [--proxy-socket /run/mend/net/proxy.sock [--ca /.mend-ca.pem]]
+mend-guest forward --listen 127.0.0.1:3128 --to /run/mend/net/proxy.sock
 mend-guest vm                         # PID 1 of a microVM: the kernel runs `/init vm`
 mend-guest selftest [--socket PATH]   # drives a guest over its socket, its own or a running one
 mend-guest probe --socket PATH        # 0 answered, 3 refused, 1 unreachable
@@ -43,6 +45,28 @@ to the container's other users.
   refuses a link. Missing parents are made 0700. Paths must be absolute with no `.` or `..`
   parts, and modes may not set the set-user-ID, set-group-ID or sticky bits. It is how a login
   goes in without ever being in an argument or the environment.
+
+## In a container: the way out
+
+A container has no network of its own. With `--proxy-socket`, `serve`:
+
+- **Starts the forwarder**, `mend-guest forward`, a process of its own, and starts it again a
+  quarter of a second after it ends. It listens on `127.0.0.1:3128` and joins each connection
+  to a new one on the workspace proxy's socket, byte for byte, both ways, with a half-close
+  passed on. It never reads what passes, so a program that dials the socket itself gets the
+  same policy. Each direction holds at most 64 KiB; a side whose buffer is full is not read.
+  It takes at most 1024 connections, as the proxy does (it raises its own open-file limit for
+  that when the container allows), and closes more at once. A flood of connections here
+  shares nothing with the control channel but the machine.
+- **Points every process at it**, unless the process sets its own: `http_proxy`,
+  `https_proxy`, `all_proxy` and their capitals to `http://127.0.0.1:3128`, `no_proxy` and
+  `NO_PROXY` to `localhost,127.0.0.1,::1`, and `NODE_USE_ENV_PROXY=1` for Node's `fetch` and
+  `https` (Node 22.21 and 24 or later). Also in `/etc/profile.d/mend-proxy.sh` for login
+  shells. curl, git, pip and Python's `urllib`, npm, apt, cargo, Go programs and Codex read
+  them. **A program that ignores them reaches nothing**: SSH, ping, plain UDP, or a tool told
+  to use no proxy. In a microVM the host's rules send such a program to the proxy instead.
+- **Trusts the workspace CA** in `--ca`, as in a microVM (below). A CA it cannot read or write
+  stops the guest: the container ends and its launch fails.
 
 ## As PID 1 of a microVM
 
@@ -85,7 +109,8 @@ the vsock address is written out there.
 | `src/journal.blood` | The journal index and what a reader gets next. Pure. |
 | `src/journal_tests.blood` | Its tests and the `verify` model of readers that disconnect anywhere. |
 | `src/users.blood` | `/etc/passwd` and `/etc/group` lookup. Pure. |
-| `src/net.blood` | The network of a guest in a microVM, and the trust of the workspace CA. |
+| `src/net.blood` | The network of a guest in a microVM, the trust of the workspace CA, and a container's proxy variables. |
+| `src/forward.blood` | The forwarder of a container: `127.0.0.1:3128` to the proxy's socket. |
 | `src/sys.c`, `src/sys.blood` | The Linux calls: fork and exec, PTYs, signals, epoll, sockets. |
 | `src/client.blood`, `src/selftest.blood` | A blocking client and the end-to-end check. |
 | `check-containers.sh` | The static build's selftest in Alpine and Debian, as a child and as PID 1. |

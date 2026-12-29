@@ -18,7 +18,8 @@ jobs:
   # guest daemon, then what needs Postgres or Docker: the server on its database, the server with
   # a real node running a scripted Codex in Docker workspaces (a prompt end to end, two sessions at
   # once, the crash rounds), the CLI against both, mend-node alone, and `mend server` bringing all
-  # of it up on its own Postgres container. A skipped test fails it.
+  # of it up on its own Postgres container. A skipped test fails it. A container's network is the
+  # `docker-net` job's.
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -79,12 +80,14 @@ jobs:
       - name: Run the static guest daemon in Alpine and Debian
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends musl-dev
+          sudo apt-get install -y -qq --no-install-recommends musl-dev libssl-dev
           blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
           apps/mend-guest/check-containers.sh out/mend-guest-static
-      - name: Build mend-node and the base image
+      # Every workspace's only way out is its own mend-egress, beside mend-node.
+      - name: Build mend-node, mend-egress and the base image
         run: |
           blood --frozen build node.main -o out/mend-node
+          blood --frozen build proxy.main -o out/mend-egress
           docker build -t mend-base:ci images/base
       - name: Database and node tests on Postgres 18 and Docker
         shell: bash
@@ -116,12 +119,56 @@ jobs:
           MEND_START_KILL_ROUNDS: "12"
         run: |
           set -o pipefail
-          blood --frozen test --tag docker --show-output 2>&1 | tee out/docker-tests.txt
+          blood --frozen test --tag docker --skip-tag net --show-output 2>&1 | tee out/docker-tests.txt
           grep -q ' skipped=0 refused=0' out/docker-tests.txt || { echo "a Docker test was skipped or refused" >&2; exit 1; }
           if grep -q 'SKIPPED' out/docker-tests.txt; then
             echo "a Docker test was skipped, which proves nothing" >&2
             exit 1
           fi
+
+  # A Docker workspace's network: the container's only way out is its proxy, against the stand-in
+  # internet in a rig of namespaces of the test's own (as the microVM's), with the node, the
+  # proxy, its keeper and the forwarder killed in every combination, a workspace that takes
+  # every connection, and one made before the proxy. A skipped test fails it.
+  docker-net:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_CC: clang-18
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Ubuntu 24.04's AppArmor keeps unprivileged users from user namespaces, which the rig's
+      # stand-in host is made in.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Install Blood, musl and OpenSSL 3 headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends musl-dev libssl-dev
+          ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - name: Build mend-node, mend-egress, the static guest and the images
+        run: |
+          mkdir -p out
+          blood --frozen build node.main -o out/mend-node
+          blood --frozen build proxy.main -o out/mend-egress
+          blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
+          docker build -t mend-base:ci images/base
+          docker build --build-arg BASE=mend-base:ci -t mend-nettest:ci apps/mend-runner/testdata
+      - name: A container's network
+        shell: bash
+        env:
+          MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
+          MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
+          MEND_NODE_TEST_IMAGE: mend-base:ci
+          MEND_NODE_NET_TEST_IMAGE: mend-nettest:ci
+        run: |
+          set -o pipefail
+          blood --frozen test --tag docker --tag net --show-output 2>&1 | tee out/docker-net-tests.txt
+          grep -q ' skipped=0 refused=0' out/docker-net-tests.txt || { echo "a Docker network test was skipped or refused" >&2; exit 1; }
+          grep -q 'executed=5 ' out/docker-net-tests.txt || { echo "not every Docker network test ran" >&2; exit 1; }
 
   # mend-egress: its OpenSSL binding, the pure policy core, and the built proxy end to end
   # against the stand-in internet in apps/mend-egress/testdata. A skipped test fails it.

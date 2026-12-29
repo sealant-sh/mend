@@ -22,6 +22,15 @@ pub struct Want {
     pub access: runtime.Access = runtime.Access {}
 }
 
+/// Says once, for a workspace made before Docker workspaces had a proxy, that it still has
+/// Docker's own network.
+pub fn say_open_network(dir: str, id: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let said = std.path.join(dir, "open-network-said")
+    if std.sys.Fs.exists(said) ?? false { return }
+    std.sys.Stdio.eprintln("mend-node: workspace $id was made before Docker workspaces went through a proxy, and still has Docker's own network: it can reach this machine and its local network, and --access does not hold for it. Remove it (mend-node rm $id) and make it again to close that.")
+    let _ = try std.sys.write_text(said, "")
+}
+
 /// The workspace `w.id`, launched if it is not running, with its code in. Safe to repeat after a
 /// crash at any point: the container is found by its name and labels, and code that did not
 /// finish going in is brought in again.
@@ -42,7 +51,8 @@ pub fn open_workspace(ctx: Ctx, w: Want) -> (WorkspaceRecord, guesthost.Conn<run
     // Recorded before the launch, so a node that crashes during it still knows the workspace.
     save_workspace(dir, rec)?
     runtime.Runtime.prepare(w.image) catch { e => fail broke("image ${w.image}: ${show_runtime(e)}") }
-    runtime.Runtime.launch(runtime.Spec { id: w.id.clone(), image: w.image.clone(), guest: ctx.guest.clone(), access: w.access.clone() }) catch { e => fail broke("launch ${w.id}: ${show_runtime(e)}") }
+    let ws = runtime.Runtime.launch(runtime.Spec { id: w.id.clone(), image: w.image.clone(), guest: ctx.guest.clone(), access: w.access.clone() }) catch { e => fail broke("launch ${w.id}: ${show_runtime(e)}") }
+    if ws.open_network { say_open_network(dir, w.id) }
     let c = connect(w.id, 20_000)?
     if rec.base.is_empty() {
         std.sys.Stdio.eprintln("mend-node: bringing ${w.repo} into ${w.id}")

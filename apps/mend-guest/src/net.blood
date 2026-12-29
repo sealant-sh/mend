@@ -79,6 +79,12 @@ pub fn bring_up(n: guestproto.Net) -> Result<Vec<str>, str> needs { Sys, std.sys
     let resolv = try put_text("/etc/resolv.conf", "nameserver ${n.dns}\noptions timeout:2 attempts:3\n")
     if resolv.is_err() { return .Err("cannot write /etc/resolv.conf") }
     if n.ca.is_empty() { return .Ok([]) }
+    trust_ca(n.ca)
+}
+
+/// Trusts the workspace CA `ca` beside the image's own roots. Returns the variables for the
+/// workspace's processes, or why it could not.
+pub fn trust_ca(ca: str) -> Result<Vec<str>, str> needs { Sys, std.sys.Fs } {
     let have: Vec<Write> = []
     let seen: Vec<str> = []
     for b in BUNDLES {
@@ -90,7 +96,7 @@ pub fn bring_up(n: guestproto.Net) -> Result<Vec<str>, str> needs { Sys, std.sys
         if text is .Some(t) { have.push(Write { path: real.clone(), text: t }) }
     }
     let bundle = if have.is_empty() { BUNDLES[0].clone() } else { have[0].path.clone() }
-    for w in trust_writes(n.ca, have) {
+    for w in trust_writes(ca, have) {
         let done = try put_text(w.path, w.text)
         if done.is_err() { return .Err("cannot write ${w.path}") }
     }
@@ -113,4 +119,35 @@ pub fn with_defaults(env: Vec<str>, defaults: [str]) -> Vec<str> {
         if !set { out.push(d.clone()) }
     }
     out
+}
+
+/// The variables that send a container's programs to the forwarder, which is their only way
+/// out: curl, git, pip and Python, npm, apt, cargo, Go and Codex read the first six, Node's
+/// `fetch` and `https` the last. Local addresses go straight to `lo`. A program that reads none
+/// of these reaches nothing.
+pub fn proxy_env() -> Vec<str> {
+    let url = "http://$PROXY_HOST:$PROXY_PORT"
+    let out: Vec<str> = []
+    for name in ["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] { out.push("$name=$url") }
+    for name in ["no_proxy", "NO_PROXY"] { out.push("$name=localhost,127.0.0.1,::1") }
+    out.push("NODE_USE_ENV_PROXY=1")
+    out
+}
+
+/// Sets up a container's way out: the proxy variables, also for login shells, and the
+/// workspace CA at `ca_file` when there is one. Returns the variables for its processes.
+pub fn container_net(ca_file: str) -> Result<Vec<str>, str> needs { Sys, std.sys.Fs } {
+    let env = proxy_env()
+    if !ca_file.is_empty() {
+        let ca: Option<str> = try std.sys.Fs.read_text(ca_file)
+        let .Some(pem) = ca else { return .Err("cannot read the workspace CA at $ca_file") }
+        let trusted = trust_ca(pem)
+        let .Ok(more) = trusted else { return trusted }
+        for e in more { env.push(e.clone()) }
+    }
+    let profile: str = ""
+    for e in proxy_env() { profile.push("export $e\n") }
+    let wrote = try put_text("/etc/profile.d/mend-proxy.sh", profile)
+    if wrote.is_err() { return .Err("cannot write /etc/profile.d/mend-proxy.sh") }
+    .Ok(env)
 }

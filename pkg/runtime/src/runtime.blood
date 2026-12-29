@@ -14,6 +14,25 @@ pub fn valid_id(id: str) -> bool {
     true
 }
 
+/// The length of `socket_name`.
+pub const SOCKET_NAME: u64 = 12
+
+/// What a socket's path may hold.
+pub const SOCKET_PATH: u64 = 107
+/// What a listener needs after the directory it is in, however short its own name is: Blood makes
+/// the socket as `/.bs<8 digits>/s` there, gives it its mode, and moves it into place.
+pub const SOCKET_MAKING: u64 = 14
+
+/// The name of the directory a workspace's sockets are in: a short one, since a socket's path
+/// holds 107 bytes and a node's state is often deep in a home directory already. Named by the id,
+/// they would not fit there, and `$XDG_RUNTIME_DIR` goes when its user logs out.
+pub fn socket_name(id: str) -> str {
+    let sum = std.crypto.sha256(std.bytes.of_str(id).view_of())
+    let head: Vec<u8> = []
+    for i in 0..SOCKET_NAME / 2 { head.push(sum[i]) }
+    std.text.to_hex(head)
+}
+
 /// What to launch. `id` is chosen by the caller and stays the same across retries, so a launch
 /// whose result was lost can be made again and finds the first workspace.
 pub struct Spec {
@@ -31,7 +50,7 @@ pub struct Spec {
 }
 
 /// What a workspace may reach through its proxy. Standard lets any public destination through;
-/// Restricted only `hosts`. A runtime without a proxy yet (Docker) keeps its own network.
+/// Restricted only `hosts`.
 @derive(std.Json, Eq, Show)
 pub struct Access {
     pub restricted: bool = false
@@ -57,6 +76,9 @@ pub struct Workspace {
     pub state: State
     /// The runtime's own name for it, such as a container id.
     pub handle: str
+    /// It has a network that is not its proxy: a Docker container made before Docker
+    /// workspaces had one keeps Docker's own until it is made again.
+    pub open_network: bool = false
 }
 
 /// A prepared image.

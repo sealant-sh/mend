@@ -30,7 +30,12 @@ pub struct Options {
     pub stop_grace_ms: u64 = SIGNAL_GRACE_MS
     /// Variables every process gets unless its start sets them, such as where the workspace CA is.
     pub extra_env: Vec<str> = []
+    /// The workspace's proxy socket, in a container: the forwarder joins `PROXY_PORT` to it.
+    pub forward_to: str = ""
 }
+
+/// How long the guest waits before it starts a forwarder that ended again.
+pub const FORWARD_RESTART_MS: u64 = 250
 
 const T_LISTEN: u64 = 1
 const T_SIGNAL: u64 = 2
@@ -102,6 +107,9 @@ priv struct Guest {
     orphans: u64 = 0
     shutdown: Option<u64> = .None
     ended_at: Option<u64> = .None
+    /// The forwarder's pid, 0 when none runs, and when the next may start.
+    fwd_pid: i32 = 0
+    fwd_at: u64 = 0
 }
 
 priv fn log(line: str) needs { std.sys.Stdio } {
@@ -362,6 +370,12 @@ priv fn reap(mut g: Guest, now: u64) needs { Sys } {
     loop {
         let pid = Sys.reap(mut out)
         if pid <= 0 { break }
+        if pid == g.fwd_pid {
+            // Started again shortly: until then no program here reaches the network.
+            g.fwd_pid = 0
+            g.fwd_at = now + FORWARD_RESTART_MS
+            continue
+        }
         let found = g.procs.find_index { p => p.pid == pid && p.exit is .None }
         match found {
             .Some(i) => {
@@ -376,6 +390,7 @@ priv fn reap(mut g: Guest, now: u64) needs { Sys } {
 /// Moves processes on in time: `Kill` for a group whose grace has passed, and the exit into the
 /// journal once its output has ended or stopped being waited for.
 priv fn tick(mut g: Guest, now: u64) needs { Sys } {
+    keep_forwarder(mut g, now)
     let ep = g.ep
     for p in mut g.procs {
         if p.kill_at is .Some(at) && now >= at {
@@ -408,6 +423,7 @@ priv fn timeout(g: Guest, now: u64) -> i32 {
         if p.exit is .Some(_) && p.journal.exit is .None { due = std.num.min(due, p.reaped_at + DRAIN_MS) }
     }
     if g.ended_at is .Some(at) { due = std.num.min(due, at + LINGER_MS) }
+    if !g.opts.forward_to.is_empty() && g.fwd_pid == 0 && g.shutdown is .None { due = std.num.min(due, g.fwd_at) }
     if due <= now { 0 } else { (due - now).to_i32() }
 }
 
@@ -417,9 +433,25 @@ priv fn stop(mut p: Proc, now: u64, grace_ms: u64) needs { Sys } {
     p.kill_at = .Some(now + grace_ms)
 }
 
+/// Starts the forwarder when there should be one and none runs.
+priv fn keep_forwarder(mut g: Guest, now: u64) needs { Sys } {
+    if g.opts.forward_to.is_empty() || g.fwd_pid != 0 || g.shutdown is .Some(_) || now < g.fwd_at { return }
+    let me = std.bytes.Bytes.zeroed(4096)
+    let n = Sys.self_exe(mut me.slice_mut(0, 4096))
+    if n <= 0 {
+        g.fwd_at = now + 1_000
+        return
+    }
+    let exe = me.view_range(0, n.to_u64()).to_str() ?? ""
+    let argv = blob([exe, "forward", "--listen", "$PROXY_HOST:$PROXY_PORT", "--to", g.opts.forward_to.clone()])
+    let pid = Sys.spawn_helper(argv.view_of(), blob(["PATH=/usr/bin:/bin"]).view_of())
+    if pid > 0 { g.fwd_pid = pid } else { g.fwd_at = now + 1_000 }
+}
+
 priv fn begin_shutdown(mut g: Guest, now: u64, grace_ms: u64) needs { Sys } {
     if g.shutdown is .Some(_) { return }
     g.shutdown = .Some(now + grace_ms)
+    if g.fwd_pid > 0 { let _ = Sys.kill_group(g.fwd_pid, SIGTERM) }
     for p in mut g.procs {
         if p.exit is .None { stop(mut p, now, grace_ms) }
     }
@@ -799,6 +831,7 @@ priv fn run_loop(sig: i32, listen: i32, dir: str, opts: Options, vsock: bool, in
     let _ = Sys.watch(ep, WATCH_ADD, sig, EPOLLIN, token(T_SIGNAL, 0))
     for fd in inputs { let _ = Sys.watch(ep, WATCH_ADD, fd, EPOLLIN, token(T_POWER, fd.to_u64())) }
     let g = Guest { ep, sig, listen, dir: dir.clone(), opts: opts.clone(), euid: Sys.euid().to_i64(), vsock, inputs: inputs.clone() }
+    keep_forwarder(mut g, now())
     log("serving $where_ as pid ${Sys.getpid()}")
     let events: [u64; 128] = [0; 128]
     loop {

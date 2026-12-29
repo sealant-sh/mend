@@ -28,3 +28,15 @@ test "a variable the process sets is kept, and the defaults fill in the rest" {
     assert env.contains("SSL_CERT_FILE=/mine") && !env.contains("SSL_CERT_FILE=/b")
     assert env.contains("NODE_EXTRA_CA_CERTS=/etc/mend/ca.pem") && env.contains("REQUESTS_CA_BUNDLE=/b")
 }
+
+test "a container's programs are sent to the forwarder in both spellings, and one may choose another proxy" {
+    let p = proxy_env()
+    for name in ["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+        assert p.contains("$name=http://127.0.0.1:3128")
+    }
+    assert p.contains("no_proxy=localhost,127.0.0.1,::1") && p.contains("NO_PROXY=localhost,127.0.0.1,::1")
+    assert p.contains("NODE_USE_ENV_PROXY=1")
+    let env = with_defaults(["https_proxy=http://127.0.0.1:9"], p.view_of())
+    assert env.contains("https_proxy=http://127.0.0.1:9") && !env.contains("https_proxy=http://127.0.0.1:3128")
+    assert env.contains("HTTPS_PROXY=http://127.0.0.1:3128")
+}

@@ -108,6 +108,22 @@ priv fn take_listeners(mut p: Proxy, path: str) needs { std.sys.Net, std.sys.Pol
     log("took the listeners ${m.text} from $path")
 }
 
+/// The explicit proxy on a Unix socket, in place of the one a proxy that died left.
+priv fn listen_unix(mut p: Proxy, path: str) needs { std.sys.Unix, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Net } fails { Trouble } {
+    // Only a socket is ever replaced: anything else at the path is someone else's.
+    let st = try std.sys.Fs.lstat(path)
+    if st is .Ok(m) {
+        if (m.mode.to_u32() & 0o170000) != 0o140000 { fail Trouble { message: "explicit_unix: $path is there and is not a socket" } }
+        std.sys.Fs.remove(path) catch { _ => fail Trouble { message: "explicit_unix: cannot remove the old socket at $path" } }
+    }
+    let l = std.sys.Unix.listen_with_mode(path, 1024, 0o666) catch { _ => fail Trouble { message: "explicit_unix: cannot listen on $path" } }
+    let raw = std.os.into_raw(move l)
+    if !net_nonblocking(raw) { fail Trouble { message: "explicit_unix: non-blocking" } }
+    std.sys.Poll.register(mut p.poller, raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch { _ => fail Trouble { message: "explicit_unix: poller" } }
+    p.listeners.push(Listener { fd: raw, token: 1, unix: true })
+    log("listening explicit_unix $path")
+}
+
 pub const T_DNS_UDP_PUB: u64 = 5
 pub const T_DNS_TCP_PUB: u64 = 6
 
@@ -154,6 +170,7 @@ priv fn serve(config_path: str, admin_path: str) -> u8 needs { std.sys.Net, std.
         listen_tcp(mut p, p.cfg.transparent_tcp.clone(), 4, "transparent_tcp")?
         listen_dns(mut p, p.cfg.dns.clone())?
         if !p.cfg.listeners_from.is_empty() { take_listeners(mut p, p.cfg.listeners_from.clone())? }
+        if !p.cfg.explicit_unix.is_empty() { listen_unix(mut p, p.cfg.explicit_unix.clone())? }
         p.pid = std.sys.Process.pid()
         // A socket left by a proxy that died goes; the admin socket is this user's alone.
         if std.sys.Fs.exists(admin_path) ?? false { let _ = try std.sys.Fs.remove(admin_path) }

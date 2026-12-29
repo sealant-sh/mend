@@ -39,6 +39,11 @@ of its own, so a workspace that takes every connection cannot stop a revocation.
 ```
 
 - `explicit` is `HTTP_PROXY` and `HTTPS_PROXY`: plain HTTP in absolute form, and `CONNECT`.
+  `CONNECT` to port 53 is refused (`dns_port`): DNS is the proxy's to answer, never a tunnel to
+  another resolver.
+- `explicit_unix` is the same on a Unix socket, mode 0666. It is a container's only way out:
+  the node mounts the socket's directory into it, and the directory decides who reaches it. A
+  socket a dead proxy left at the path is replaced; anything else there is refused.
 - The transparent listeners take connections the runner redirects, each behind a PROXY protocol
   v2 header that names the original destination.
 - `listeners_from` names a Unix socket that hands over listeners made in the workspace's own

@@ -17,3 +17,48 @@ test "a reply from the admin socket is read whole by its Content-Length" {
     assert parse_reply(r.view_of()[0..r.len() - 1])? is .None
     assert (try parse_reply(std.bytes.of_str("SSH-2.0\r\n\r\n").view_of())).is_err()
 }
+
+/// `ensure`, as text: "" when it held, else why not.
+priv fn ensured(cfg: Config, p: Place) -> str needs { linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let r = try ensure(cfg, p, Access {})
+    match r {
+        .Ok(_) => "",
+        .Err(e) => e.why.clone(),
+    }
+}
+
+@tag("egress")
+@timeout(ms: 180_000)
+test "four at once on one workspace start one proxy, and none takes the one still starting for one that is ending" {
+    provide { std.sys.Host, linux.Sys, std.tasks.PoolTasks } {
+        let bin = std.sys.Env.var("MEND_EGRESS_BIN") ?? ""
+        if bin.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): four ensures at once run the built mend-egress; set MEND_EGRESS_BIN to it")
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("mend-ensure")?
+        let base = tmp.path()
+        let cfg = Config { program: bin.clone(), upstream_dns: "127.0.0.1:53" }
+        let failures: Vec<str> = []
+        for round in 0u64..5 {
+            let p = Place { dir: std.path.join(base, "egress"), admin: std.path.join(base, "e"), explicit_unix: std.path.join(base, "p.sock") }
+            let got: Vec<str> = []
+            scope {
+                let tasks: Vec<std.tasks.Task<str, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<str, std.tasks.NoError>>()
+                for _ in 0u64..4 {
+                    let t = fork { ensured(cfg, p) }
+                    tasks.push_linear(move t)
+                }
+                tasks.drain_with { move t => got.push(std.tasks.Task.join_ok(move t)) }
+            }
+            for g in got { if !g.is_empty() { failures.push("round $round: $g") } }
+            let h = health(p)
+            if !(h is .Some(x) && x.loaded) { failures.push("round $round: a proxy answers, its policy loaded") }
+            let stopped = try stop(p)
+            if stopped is .Err(e) { failures.push("round $round: stop: ${e.why}") }
+            if holds(p) { failures.push("round $round: the proxy let go of its lock") }
+        }
+        std.r#test.TempDir.close(move tmp)?
+        assert std.text.join(failures, "\n") == ""
+    }
+}
