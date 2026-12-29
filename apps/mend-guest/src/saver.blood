@@ -82,14 +82,21 @@ pub struct Saver {
     priv started: bool = false
     priv incoming: Vec<Incoming> = []
     priv exe: str = ""
+    /// For the tests: fewer watches, and a shorter walk when nothing was seen.
+    priv watch_max: u64 = WATCH_MAX
+    priv reconcile_ms: u64 = 0
 }
 
 priv fn slog(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-guest: $line") }
 
 /// Opens the guest's saves under `state`: what it keeps, and a restore cut short, which it goes
 /// on with before anything may run.
-pub fn open_saver(state: str) -> Saver needs { Sys, capture.disk.Sys, std.sys.Fs, std.sys.Stdio } {
+pub fn open_saver(state: str) -> Saver needs { Sys, capture.disk.Sys, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let sv = Saver { state: state.clone() }
+    let wm: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_GUEST_WATCH_MAX") ?? "")
+    if wm is .Some(n) { sv.watch_max = n }
+    let rm: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_GUEST_RECONCILE_MS") ?? "")
+    if rm is .Some(n) { sv.reconcile_ms = n }
     let dir = capture_dir(state)
     if !make_private(dir) {
         slog("cannot make $dir: saving is off")
@@ -139,8 +146,10 @@ pub fn Saver.begin(mut sv: Saver, now: u64) needs { Sys, capture.disk.Sys, std.s
     let .Some(k) = sv.keep.clone() else { return }
     for c in mut sv.chains { c.watch.close() }
     sv.chains = []
-    for def in chain_defs(k) {
-        let c = ChainRun { def: def.clone(), watch: Watch {}, pending: true, first: now, last: now, head: read_head(sv.state, def.name) }
+    for d in chain_defs(k) {
+        let def = d.clone()
+        if sv.reconcile_ms > 0 { def.reconcile_ms = sv.reconcile_ms }
+        let c = ChainRun { def: def.clone(), watch: Watch { max: sv.watch_max }, pending: true, first: now, last: now, head: read_head(sv.state, def.name) }
         let ok = c.watch.start(def)
         if !ok { slog("cannot watch all of ${def.name} (${c.watch.count()} directories): it is walked every ${def.max_ms / 1000} s instead") }
         sv.chains.push(c)

@@ -15,6 +15,8 @@ priv struct Rig {
     home: str
     /// The `unshare` process; the guest is its child.
     pid: str = ""
+    /// Variables the guest gets, as `NAME=value ...`.
+    env: str = ""
 }
 
 priv fn bash(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
@@ -62,7 +64,7 @@ priv fn Rig.up_with(mut r: Rig, slow_ms: u64, setup: str) needs { std.sys.Proces
     let _ = bash("rm -f '${r.socket}'")?
     let inner = "$setup\nexec '${r.bin}' serve --socket '${r.socket}' --state '${r.state}'"
     let _ = bash("cat > '${r.dir}/up.sh' <<'EOF'\n$inner\nEOF")?
-    r.pid = bash("MEND_GUEST_SLOW_MS=$slow_ms setsid unshare --user --map-root-user --mount --pid --fork --mount-proc bash '${r.dir}/up.sh' >>'${r.dir}/guest.log' 2>&1 </dev/null & echo $$!")?.trim()
+    r.pid = bash("${r.env} MEND_GUEST_SLOW_MS=$slow_ms setsid unshare --user --map-root-user --mount --pid --fork --mount-proc bash '${r.dir}/up.sh' >>'${r.dir}/guest.log' 2>&1 </dev/null & echo $$!")?.trim()
     for _ in 0..500 {
         if bash_ok("test -S '${r.socket}'") { return }
         let _ = Sys.sleep_ms(10)
@@ -740,5 +742,88 @@ test "a million small files are saved and come back" {
         a.done()
         assert outcome(fin) == "saved"
         assert same
+    }
+}
+
+/// Waits until chain `chain` has saved past `n`, within `ms`.
+priv fn saved_past(r: Rig, chain: str, n: u64, ms: u64) -> bool needs { Sys } fails { Broke } {
+    let deadline = now() + ms
+    while now() < deadline {
+        let (chains, _, _) = saves(r)?
+        let hit = chains.find { c => c.chain == chain && c.n > n && !c.pending }
+        if hit.is_some() { return true }
+        let _ = Sys.sleep_ms(100)
+    }
+    false
+}
+
+priv fn chain_n(r: Rig, chain: str) -> u64 needs { Sys } fails { Broke } {
+    let (chains, _, _) = saves(r)?
+    let .Some(i) = chains.find_index { c => c.chain == chain } else { return 0 }
+    chains[i].n
+}
+
+@tag("guest-bin")
+@timeout(ms: 300_000)
+test "a chain whose watches run out is walked, and its changes are saved within its longest wait" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.sys.Stdio.eprintln(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "unwatched")?
+        a.env = "MEND_GUEST_WATCH_MAX=2"
+        make_workspace(a)?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        let (chains, _, _) = saves(a)?
+        let walked = chains.find { c => c.chain == "repo" && !c.watched } is .Some(_)
+        let n = chain_n(a, "repo")?
+        let _ = bash("printf 'walked\\n' >> '${a.repo}/a.txt'")?
+        let t0 = now()
+        let saved = saved_past(a, "repo", n, 30_000)?
+        let took = now() - t0
+        let fin = save(a, true)?
+        let exact = restores_to(a, saved_heads(fin), "unwatched-b")?
+        a.done()
+        assert walked
+        assert saved
+        assert took <= 14_000
+        assert exact
+    }
+}
+
+@tag("guest-bin")
+@timeout(ms: 300_000)
+test "a write through a name outside the chain, which no watch sees, is saved by the walk" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.sys.Stdio.eprintln(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "alias")?
+        a.env = "MEND_GUEST_RECONCILE_MS=4000"
+        make_workspace(a)?
+        // As pnpm's store: a second name of a repository's file, outside every chain.
+        let _ = bash("mkdir -p '${a.dir}/store' && printf 'v1\\n' > '${a.repo}/linked.txt' && ln '${a.repo}/linked.txt' '${a.dir}/store/linked.txt'")?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        let n = chain_n(a, "repo")?
+        let _ = Sys.sleep_ms(2_100)
+        let _ = bash("printf 'v2\\n' >> '${a.dir}/store/linked.txt'")?
+        let saved = saved_past(a, "repo", n, 20_000)?
+        let fin = save(a, true)?
+        let heads = saved_heads(fin)
+        let b = rig(bin, "alias-b")?
+        b.up(0)?
+        copy(a, b, heads.view_of())?
+        let _ = call(b, .Restore { heads: heads.clone(), keep: b.keep() }, 120_000)?
+        let got = bash("cat '${b.repo}/linked.txt'")?
+        b.done()
+        a.done()
+        assert saved
+        assert got == "v1\nv2\n"
     }
 }

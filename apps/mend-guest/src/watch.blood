@@ -46,6 +46,8 @@ priv struct WDir {
 
 pub struct Watch {
     pub fd: i32 = -1
+    /// The most directories it watches.
+    pub max: u64 = WATCH_MAX
     priv dirs: Map<i32, WDir> = Map.new()
     /// Every directory of the chain is watched.
     pub ok: bool = false
@@ -100,7 +102,7 @@ pub fn Watch.add_tree(mut w: Watch, def: ChainDef, path: [u8], part: capture.dis
             let _ = capture.disk.Sys.close(fd)
             continue
         }
-        if w.dirs.len() >= WATCH_MAX {
+        if w.dirs.len() >= w.max {
             fine = false
             let _ = capture.disk.Sys.close(fd)
             continue
