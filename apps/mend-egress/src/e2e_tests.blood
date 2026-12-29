@@ -428,3 +428,57 @@ test "transparent TLS: a brokered name is ended and rewritten, another passes th
         assert out == ""
     }
 }
+
+@tag("egress")
+test "a workspace that takes every connection cannot keep the node from revoking" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("a full proxy") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        let _ = load(r, r#"{"mode": "standard", "revision": 1}"#)
+        // The rig's cap is 512, or less under a low open-file limit.
+        let held: Vec<i32> = []
+        for _ in 0u64..540 {
+            let fd = dial_local(r.ports.explicit)
+            if fd >= 0 { held.push(fd) }
+        }
+        let more = curl(r, "http://web.test:${r.inet.http}/hello")
+        check(mut f, more.code == "000", "the proxy is full: $more")
+        let (hc, health) = admin(r, "GET", "/v1/health", "")
+        check(mut f, hc == "200", "health while full: $hc $health")
+        let (rc, body) = admin(r, "POST", "/v1/revoke", r#"{"revision": 2, "hosts": ["web.test"]}"#)
+        check(mut f, rc == "200", "a revocation while full: $rc $body")
+        for fd in held { net_close(fd) }
+        pause_ms(300)
+        let after = curl(r, "http://web.test:${r.inet.http}/hello")
+        check(mut f, after.code == "403" && after.body.contains("revoked"), "and it holds: $after")
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}
+
+@tag("egress")
+test "a server that speaks first is heard through a CONNECT tunnel" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("server speaks first") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        let _ = load(r, r#"{"mode": "standard", "revision": 1}"#)
+        let fd = dial_local(r.ports.explicit)
+        let _ = send_all(fd, std.bytes.of_str("CONNECT web.test:${r.inet.greeter} HTTP/1.1\r\nHost: web.test\r\n\r\n"))
+        let banner = read_for(fd, "220 ready", 3000)
+        check(mut f, banner.contains("200 Connection Established") && banner.contains("220 ready"), "the banner: $banner")
+        let _ = send_all(fd, std.bytes.of_str("EHLO me\r\n"))
+        let reply = read_for(fd, "250 EHLO me", 3000)
+        check(mut f, reply.contains("250 EHLO me"), "the conversation goes on: $reply")
+        net_close(fd)
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}

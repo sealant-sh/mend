@@ -59,6 +59,29 @@ test "a minted leaf verifies, names its host, and carries bytes both ways" {
     }
 }
 
+test "a host name too long for a common name still gets a leaf" {
+    provide { Sys } {
+        let host = "a-preview-deployment-with-a-long-branch-name-0123456789.team.apps.example.com"
+        assert host.len() > 64
+        let (cert, key) = make_ca("workspace-ca")?
+        let ca = Ca.load(std.bytes.of_str(cert), std.bytes.of_str(key))?
+        let leaf = ca.server_for(host)?
+        let trusting = ctx_for(cert)?
+        let client = Conn.client(trusting, host)?
+        let server = Conn.server(leaf)?
+        let (c, s) = shake(client, server)
+        assert c == .Done
+        assert s == .Done
+        let wrong = Conn.client(trusting, "example.com")?
+        let server2 = Conn.server(leaf)?
+        let (c2, _) = shake(wrong, server2)
+        assert c2 == .Failed
+        for x in [client, server, wrong, server2] { x.free() }
+        for x in [leaf, trusting] { x.free() }
+        ca.free()
+    }
+}
+
 test "a client refuses a wrong host, an unknown CA and an expired leaf" {
     provide { Sys } {
         let (cert, key) = make_ca("workspace-ca")?

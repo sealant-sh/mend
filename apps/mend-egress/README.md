@@ -9,9 +9,13 @@ mend-egress serve --config /run/mend/ws-1/egress.json --admin /run/mend/ws-1/egr
 
 One event loop owns every socket, and each connection is a state machine with bounded buffers
 (256 KiB per direction) and deadlines: 30 s for a first request head, 10 s for a ClientHello or a
-PROXY header, 10 s to connect, 300 s idle. It caps connections at `max_connections` and refuses
-the rest at once, so one slow or silent connection never holds up another. OpenSSL 3 does every
-TLS handshake and certificate through `pkg/ossl`, over memory buffers: it never touches a socket.
+PROXY header, 10 s to connect, 300 s idle. One slow or silent
+connection never holds up another. OpenSSL 3 does every TLS handshake and certificate through
+`pkg/ossl`, over memory buffers: it never touches a socket.
+
+It caps connections at `max_connections`, or at what its open-file limit has room for (two each;
+raise `LimitNOFILE` to have the full 1024), and refuses the rest at once. The admin socket has 16
+of its own, so a workspace that takes every connection cannot stop a revocation.
 
 ## Config
 
@@ -36,7 +40,11 @@ TLS handshake and certificate through `pkg/ossl`, over memory buffers: it never 
 - `dns` answers the workspace over UDP and TCP on the same port.
 - `roots` is what upstream certificates of brokered hosts must chain to. A policy whose CA is
   among them is refused.
-- The host's public IPv4 addresses are added to `host_addresses` at start.
+- The host's public addresses are added to `host_addresses`, and so is every IPv6 network it is on:
+  machines beside it are often behind the same firewall. They are read again every 5 seconds, and
+  a change closes the connections it no longer allows. When the system does not list its IPv6
+  addresses, all IPv6 is refused. An address the host is only reachable at through NAT is not
+  known here: put it in `host_addresses`.
 - `open_for_tests` opens ranges for servers standing in for the internet. Only tests set it, and
   it never opens metadata, link-local, NAT64 or the IPv4-embedding IPv6 forms.
 - `ports_file`, when set, gets the bound ports as JSON, for listeners on port 0.
@@ -84,6 +92,8 @@ live connection and closes the ones it no longer allows before it answers.
   value in place of the placeholder in the named headers only, and opens a verified TLS
   connection upstream (HTTP/1.1 only). Response heads that echo the value get the placeholder
   back. Response trailers are dropped on those connections.
+- The placeholder is found only as it is written. `Authorization: Basic`, which Git uses over HTTPS,
+  hides it in base64, so a brokered Git login does not work yet.
 - Without a heartbeat for `lease_ms` (at most 120 s), brokered secrets and Restricted access stop
   and their connections close. Standard access goes on.
 

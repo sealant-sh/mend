@@ -85,10 +85,11 @@ priv fn serve(config_path: str, admin_path: str) -> u8 needs { std.sys.Net, std.
         }
         log("trusting $roots roots from ${cfg.doc.roots} for upstream TLS")
         if !cfg.addresses.open.is_empty() { log("warning: open_for_tests is set; ranges a workspace must never reach are open") }
+        log("at most ${cfg.doc.max_connections} connections")
         let poller = std.sys.Poll.open() catch { _ => fail Trouble { message: "cannot open a poller" } }
         let resolver = Resolver.open(cfg.upstream_dns)?
         let p = Proxy {
-            cfg: cfg.doc.clone(), addresses: cfg.addresses, client_ctx, roots_pem: cfg.roots_pem.clone(), poller, resolver,
+            cfg: cfg.doc.clone(), addresses: cfg.addresses, configured_host: cfg.configured_host, client_ctx, roots_pem: cfg.roots_pem.clone(), poller, resolver,
         }
         std.sys.Poll.register(mut p.poller, p.resolver.fd, std.sys.Token { raw: 8 }, std.sys.Interest.of(.Readable)) catch { _ => fail Trouble { message: "poller" } }
         listen_tcp(mut p, p.cfg.explicit.clone(), 1, "explicit")?

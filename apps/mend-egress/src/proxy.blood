@@ -14,6 +14,11 @@ priv const TICK_MS: u64 = 100
 priv const ADMIN_BODY_MAX: u64 = 1_048_576
 priv const DNS_WAIT_MAX: u64 = 1024
 priv const RECENT_MAX: u64 = 4096
+/// Connections the admin socket may have beyond `max_connections`, so a workspace that takes
+/// every one cannot keep the node from revoking.
+pub const ADMIN_RESERVE: u64 = 16
+/// How often the host's own addresses are read again.
+priv const HOST_NETWORKS_MS: u64 = 5000
 
 @derive(Copy, Eq, Show)
 pub struct Listener { pub fd: i32, pub token: u64 }
@@ -30,6 +35,8 @@ pub struct DnsWait {
 pub struct Proxy {
     pub cfg: ConfigDoc
     pub addresses: egress.Addresses
+    pub configured_host: Vec<egress.Cidr>
+    pub host_read_at: u64 = 0
     pub control: egress.Control = egress.Control.new()
     pub ca: Option<ossl.Ca> = .None
     pub ca_pem: str = ""
@@ -57,8 +64,9 @@ pub struct Proxy {
 // ---------------------------------------------------------------------------------------------
 // Slots and the poller.
 
-priv fn alloc(mut p: Proxy) -> Option<u64> {
-    if p.live >= p.cfg.max_connections { return .None }
+priv fn alloc(mut p: Proxy, admin: bool) -> Option<u64> {
+    let most = if admin { p.cfg.max_connections + ADMIN_RESERVE } else { p.cfg.max_connections }
+    if p.live >= most { return .None }
     p.live += 1
     if (try p.free.pop()) is .Ok(i) { return .Some(i) }
     p.conns.push(Conn {})
@@ -82,7 +90,7 @@ priv fn watch_side(mut p: Proxy, mut s: Side, token: u64, want: u64) needs { std
     if s.watching == want { return }
     if (want & 3) == 0 {
         if s.watching != 0 { let _ = try std.sys.Poll.deregister(mut p.poller, s.fd) }
-        s.watching = want & 0
+        s.watching = 0
         return
     }
     let tok = std.sys.Token { raw: token }
@@ -594,6 +602,11 @@ priv fn step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.sys.Net, s
             let hello = if have < c.hello_at { egress.Hello.More } else { egress.read_hello(c.client.plain.view_of()) }
             match hello {
                 .More => {
+                    // The server spoke before the client did (SMTP, SSH, MySQL): this is not TLS.
+                    if c.next == .ConnectPass && have == 0 && c.up.plain.len() > 0 {
+                        c.stage = .Relay
+                        return true
+                    }
                     if c.client.plain.len() > egress.MAX_HELLO + 5 { close(mut c, "hello_too_large") }
                     else if c.client.eof || c.client.failed { close(mut c, "client_closed") }
                     false
@@ -1108,7 +1121,7 @@ priv fn accept_on(mut p: Proxy, l: Listener, now: u64) needs { std.sys.Net, std.
                 continue
             }
         }
-        let Some(i) = alloc(mut p) else {
+        let Some(i) = alloc(mut p, l.token == T_ADMIN) else {
             // Full: refuse at once rather than queue.
             net_close(fd)
             continue
@@ -1148,7 +1161,21 @@ priv fn on_conn_event(mut p: Proxy, ev: std.sys.PollEvent, now: u64) needs { std
 }
 
 /// Times out connections past their deadline, and sweeps when the lease runs out.
-priv fn tick(mut p: Proxy, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+/// Reads the host's addresses again: one it got since must be refused, also to a connection that
+/// is already open. What was refused stays so when they cannot be read.
+priv fn refresh_host(mut p: Proxy, now: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+    if now < p.host_read_at + HOST_NETWORKS_MS { return }
+    p.host_read_at = now
+    let Some(own) = host_networks() else { return }
+    let host = with_all(p.configured_host, own)
+    if host == p.addresses.host { return }
+    p.addresses.host = host
+    let closed = sweep(mut p, now)
+    log("the host's addresses changed closed=$closed")
+}
+
+priv fn tick(mut p: Proxy, now: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+    refresh_host(mut p, now)
     p.resolver.tick(now)
     for i in 0u64..p.conns.len() {
         if p.conns[i].stage == .Free { continue }
@@ -1184,7 +1211,7 @@ priv fn wake(mut p: Proxy, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.
     wake_dns(mut p, now)
 }
 
-pub fn run(mut p: Proxy, signals: std.sys.SignalWatcher) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, ossl.Sys } {
+pub fn run(mut p: Proxy, signals: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, ossl.Sys } {
     let events: Vec<std.sys.PollEvent> = []
     let last_tick = now_ms()
     loop {

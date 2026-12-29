@@ -130,7 +130,7 @@ static int add_ext(X509 *x, X509 *issuer, int nid, const char *value) {
 }
 
 /* The subjectAltName for one host, built as a GENERAL_NAME so nothing in the name is parsed. */
-static int add_san(X509 *x, const char *host) {
+static int add_san(X509 *x, const char *host, int critical) {
     GENERAL_NAMES *names = sk_GENERAL_NAME_new_null();
     GENERAL_NAME *gn = GENERAL_NAME_new();
     if (names == NULL || gn == NULL) goto fail;
@@ -153,7 +153,7 @@ static int add_san(X509 *x, const char *host) {
     }
     if (!sk_GENERAL_NAME_push(names, gn)) goto fail;
     gn = NULL;
-    int ok = X509_add1_ext_i2d(x, NID_subject_alt_name, names, 0, 0);
+    int ok = X509_add1_ext_i2d(x, NID_subject_alt_name, names, critical, 0);
     GENERAL_NAMES_free(names);
     return ok == 1;
 fail:
@@ -184,8 +184,11 @@ static X509 *mint(X509 *issuer, EVP_PKEY *issuer_key, EVP_PKEY *leaf_key, const 
         from = (long)days * 86400L * 2;
     }
     X509_NAME *name = X509_NAME_new();
+    /* A common name holds 64 characters. A longer host is named by its subjectAltName alone, which
+     * is then critical (RFC 5280 section 4.2.1.6). */
+    int named = strlen(host) <= 64;
     if (!X509_set_version(x, 2) || !set_serial(x) || name == NULL ||
-        !X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char *)host, -1, -1, 0) ||
+        (named && !X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char *)host, -1, -1, 0)) ||
         !X509_set_subject_name(x, name) || !X509_set_issuer_name(x, X509_get_subject_name(issuer)) ||
         X509_gmtime_adj(X509_getm_notBefore(x), from) == NULL ||
         X509_gmtime_adj(X509_getm_notAfter(x), to) == NULL || !X509_set_pubkey(x, leaf_key) ||
@@ -193,7 +196,7 @@ static X509 *mint(X509 *issuer, EVP_PKEY *issuer_key, EVP_PKEY *leaf_key, const 
         !add_ext(x, issuer, NID_key_usage, "critical,digitalSignature,keyEncipherment") ||
         !add_ext(x, issuer, NID_ext_key_usage, "serverAuth") ||
         !add_ext(x, issuer, NID_subject_key_identifier, "hash") ||
-        !add_ext(x, issuer, NID_authority_key_identifier, "keyid") || !add_san(x, host) ||
+        !add_ext(x, issuer, NID_authority_key_identifier, "keyid") || !add_san(x, host, !named) ||
         X509_sign(x, issuer_key, md_for(issuer_key)) <= 0) {
         X509_NAME_free(name);
         X509_free(x);

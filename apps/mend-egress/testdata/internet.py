@@ -191,20 +191,32 @@ def tls_context():
     return default
 
 
+async def greet(reader, writer):
+    """A server that speaks first, as SMTP, SSH and MySQL servers do."""
+    writer.write(b"220 ready\r\n")
+    await writer.drain()
+    line = await reader.readline()
+    writer.write(b"250 " + line)
+    await writer.drain()
+    writer.close()
+
+
 async def main():
     loop = asyncio.get_running_loop()
     dns_t, _ = await loop.create_datagram_endpoint(Dns, local_addr=("127.0.0.2", 0))
     http = await asyncio.start_server(lambda r, w: serve_http(r, w, "http"), "127.0.0.2", 0)
     https = await asyncio.start_server(lambda r, w: serve_http(r, w, "https"), "127.0.0.2", 0, ssl=tls_context())
+    greeter = await asyncio.start_server(greet, "127.0.0.2", 0)
     ports = {
         "dns": dns_t.get_extra_info("sockname")[1],
         "http": http.sockets[0].getsockname()[1],
         "https": https.sockets[0].getsockname()[1],
+        "greeter": greeter.sockets[0].getsockname()[1],
     }
     with open(os.path.join(DIR, "ports.json.tmp"), "w") as f:
         json.dump(ports, f)
     os.rename(os.path.join(DIR, "ports.json.tmp"), os.path.join(DIR, "ports.json"))
-    await asyncio.gather(http.serve_forever(), https.serve_forever())
+    await asyncio.gather(http.serve_forever(), https.serve_forever(), greeter.serve_forever())
 
 
 asyncio.run(main())

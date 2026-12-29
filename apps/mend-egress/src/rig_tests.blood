@@ -25,7 +25,7 @@ priv fn sh(script: str) -> std.sys.Output needs { std.sys.Process } {
 priv fn quote_sh(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
 
 @derive(std.Json, Copy)
-priv struct InetPorts { dns: u64, http: u64, https: u64 }
+priv struct InetPorts { dns: u64, http: u64, https: u64, greeter: u64 }
 
 @derive(std.Json, Copy)
 priv struct ProxyPorts { explicit: u64, transparent_http: u64, transparent_https: u64, transparent_tcp: u64, dns: u64, dns_tcp: u64 }
