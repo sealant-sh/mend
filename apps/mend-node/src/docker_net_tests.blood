@@ -1,0 +1,554 @@
+namespace node
+
+// A Docker workspace's network, on real Docker. A container has no network of its own: `lo`,
+// and the proxy's socket in a directory mounted read-only. The node and its proxies run in the
+// rig of vm_net_tests.blood, a network namespace of the test's own that plays the host, beside
+// another where the stand-in internet serves; Docker itself is this machine's, reached by its
+// socket. They need the test image (apps/mend-runner/testdata) in $MEND_NODE_NET_TEST_IMAGE,
+// `unshare`, `nsenter`, `openssl` and python3 besides the Docker kit. Without them each test is
+// reported as skipped, and CI fails on a skip.
+
+priv const SKIP_DOCKER_NET: str = "needs docker, MEND_NODE_TEST_BIN, MEND_GUEST, MEND_NODE_NET_TEST_IMAGE, unshare, nsenter, openssl and python3"
+
+priv fn d_ws(r: Net, id: str) -> str { "${r.state}/docker/workspaces/$id" }
+
+priv fn d_sockets(r: Net, id: str) -> str { "${r.state}/docker/run/$id" }
+
+priv fn d_proxy_log(r: Net, id: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${d_ws(r, id)}/egress/egress.log") ?? "" }
+
+/// The containers of workspace `id`, by this rig's owner.
+priv fn d_containers(r: Net, id: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    sh("'${r.k.docker}' ps -aq --no-trunc --filter label=sh.mend.owner=$$(cat '${r.state}/node-id') --filter label=sh.mend.workspace=$id")?.stdout.trim()
+}
+
+/// Every process of workspace `id` on this machine: its proxy, and its keeper, whose command
+/// line is the node's.
+priv fn d_left_running(r: Net, id: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    sh("pgrep -af -- '${r.state}/docker/(workspaces|run)/$id/' | grep -v pgrep || true")?.stdout.trim()
+}
+
+/// Removes `id` and checks that nothing of it is left: no process, no container, no socket, no
+/// file.
+priv fn d_removed_clean(r: Net, id: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Broke } {
+    let proxy = d_proxy_pid(r, id)?
+    let out = node_run(r, ["rm", id.clone()])?
+    want(ok_out(out), "rm $id: ${out.stderr}")?
+    want(d_left_running(r, id)?.is_empty(), "nothing of $id runs after rm: ${d_left_running(r, id)?}")?
+    if !proxy.is_empty() { want(sh("kill -0 $proxy 2>/dev/null && echo alive || true")?.stdout.trim().is_empty(), "the proxy $proxy is gone")? }
+    want(d_containers(r, id)?.is_empty(), "no container of $id is left")?
+    want(!(std.sys.Fs.exists(d_ws(r, id)) ?? true), "no file of $id is left")?
+    want(!(std.sys.Fs.exists(d_sockets(r, id)) ?? true), "no socket of $id is left")?
+}
+
+priv fn d_proxy_pid(r: Net, id: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    pid_of("mend-egress serve --config ${d_ws(r, id)}/egress/")?
+}
+
+/// Puts a file of this repository at `/tmp/<name>` in workspace `id`.
+priv fn put_tool(r: Net, id: str, path: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1].clone()
+    let _ = guest(r, id, "agent", "cat > /tmp/$name <<'MEND_EOF'\n${text}MEND_EOF")?
+}
+
+// -- What a container reaches, and what it does not -------------------------------------------
+
+priv fn container_only_its_proxy(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+    let repo = std.r#test.TempDir.with_prefix("mend-dnet-repo")?
+    defer std.r#test.TempDir.close(move repo)?
+    make_repo(repo.path())?
+    let id = "dnet-a"
+    start_ws(r, repo.path(), id, [])?
+    put_tool(r, id, "apps/mend-egress/testdata/sockclient.py")?
+    let ca = std.sys.Fs.read_text("${r.dir}/internet-ca.pem")?
+    let _ = guest(r, id, "agent", "cat > /tmp/inet.pem <<'EOF'\n${ca}EOF")?
+
+    // Its links, its mounts and what it sees of this machine.
+    let seen = guest(r, id, "agent", std.text.join([
+        "echo links=$$(ip -o link | cut -d: -f2 | tr -d ' ' | tr '\\n' ' ')",
+        "echo binds=$$(grep -c ' /run/mend/net ' /proc/self/mountinfo)",
+        "echo ro=$$(grep ' /run/mend/net ' /proc/self/mountinfo | grep -c ' ro,')",
+        "echo files=$$(ls -A /run/mend/net | tr '\\n' ' ')",
+        "echo owners=$$(stat -c '%u:%a' /.mend-guest /.mend-ca.pem | tr '\\n' ' ')",
+        "echo proxies=$$(env | grep -ci proxy)",
+        "echo keys=$$(grep -rls 'PRIVATE KEY' /etc /run /.mend-ca.pem 2>/dev/null | wc -l)",
+    ], "\n"))?
+    std.sys.Stdio.eprintln(seen)
+    same("the container's links", field_of(seen, "links"), "lo")?
+    same("mounts of the way out", field_of(seen, "binds"), "1")?
+    same("the way out is read-only", field_of(seen, "ro"), "1")?
+    same("what the way out holds", field_of(seen, "files"), "proxy.sock")?
+    same("who owns what root runs and trusts", field_of(seen, "owners"), "0:755 0:644")?
+    same("proxy variables", field_of(seen, "proxies"), "9")?
+    same("private keys in the container", field_of(seen, "keys"), "0")?
+    // Neither the agent nor root changes the way out.
+    for user in ["agent", "root"] {
+        let tries = guest(r, id, user, "touch /run/mend/net/x 2>/dev/null && echo made; rm -f /run/mend/net/proxy.sock 2>/dev/null; chmod 777 /run/mend/net 2>/dev/null && echo chmod; mount -o remount,rw /run/mend/net 2>/dev/null && echo remount; ln -s /tmp /run/mend/net/l 2>/dev/null && echo linked; ls -A /run/mend/net")?
+        same("what $user did to the way out", tries.trim(), "proxy.sock")?
+    }
+
+    // The stand-in internet, with no option: the variables send every tool to the forwarder.
+    let got = guest(r, id, "agent", std.text.join([
+        "echo plain=$$(curl -sS -m 10 http://web.test/hello 2>&1)",
+        "echo https=$$(curl -sS -m 10 --cacert /tmp/inet.pem https://web.test/hello 2>&1)",
+        "echo clone=$$(git -c http.sslCAInfo=/tmp/inet.pem clone -q https://git.test/git/repo.git /tmp/r 2>&1 && git -C /tmp/r log --format=%s)",
+        "echo python=$$(python3 -c \"import urllib.request;print(urllib.request.urlopen('http://web.test/hello').read().decode())\" 2>&1 | tail -1)",
+        "echo fetch=$$(node -e \"fetch('http://web.test/hello').then(r => r.text()).then(t => console.log(t), e => console.log(e.cause ? e.cause.code : e.message))\" 2>&1)",
+        "echo node_http=$$(node -e \"require('http').get('http://web.test/hello', r => { let b=''; r.on('data', d => b += d); r.on('end', () => console.log(b)) }).on('error', e => console.log(e.message))\" 2>&1)",
+        "echo ws=$$(node -e \"const w = new WebSocket('ws://web.test/ws'); w.onopen = () => w.send('through the forwarder'); w.onmessage = e => { console.log(e.data); w.close() }; w.onerror = e => console.log('error')\" 2>&1)",
+        "echo tunnel=$$(curl -sS -m 10 -p --cacert /tmp/inet.pem https://api.test/hello 2>&1)",
+        "echo sock_web=$$(python3 /tmp/sockclient.py /run/mend/net/proxy.sock GET http://web.test/hello | tr '\\n' ' ')",
+    ], "\n"))?
+    std.sys.Stdio.eprintln(got)
+    for (what, name) in [("plain HTTP", "plain"), ("HTTPS", "https"), ("Python", "python"), ("Node's fetch", "fetch"), ("Node's http", "node_http"), ("a CONNECT tunnel", "tunnel")] {
+        same(what, field_of(got, name), "hello")?
+    }
+    same("git clone over HTTPS", field_of(got, "clone"), "from the stand-in internet")?
+    same("a WebSocket", field_of(got, "ws"), "through the forwarder")?
+    same("a request on the proxy's socket itself", field_of(got, "sock_web"), "status=HTTP/1.1 200 OK body=hello")?
+    // Package managers: each asks the stand-in for what it would install, and the stand-in
+    // has none, so what counts is that the request reached it, through the proxy.
+    let _ = guest(r, id, "agent", std.text.join([
+        "cd /tmp && timeout 60 npm view mend-probe --registry http://web.test/npm/ --fetch-retries=0 > /dev/null 2>&1",
+        "timeout 60 pip download --no-deps --retries 0 -d /tmp/p --trusted-host web.test --index-url http://web.test/pypi/simple/ mend-probe > /dev/null 2>&1",
+        "true",
+    ], "\n"))?
+    let _ = guest(r, id, "root", "echo 'deb [trusted=yes] http://web.test/apt bookworm main' > /tmp/mend.list; timeout 60 apt-get -o Dir::Etc::SourceList=/tmp/mend.list -o Dir::Etc::SourceParts=/nonexistent -o Acquire::Retries=0 update > /dev/null 2>&1; true")?
+    let asked = std.sys.Fs.read_text("${r.dir}/seen.log") ?? ""
+    for (tool, path) in [("npm", "GET /npm/mend-probe"), ("pip", "GET /pypi/simple/mend-probe/"), ("apt", "GET /apt/dists/bookworm/")] {
+        want(asked.contains(path), "$tool reached the stand-in through the proxy (`$path`):\n$asked")?
+    }
+
+    // What it must never reach: by the proxy's refusal, or no way at all. The same on its socket.
+    let no = guest(r, id, "agent", std.text.join([
+        "c() { : > /tmp/body; curl -sS -m 4 -o /tmp/body -w '%{http_code}' \"$$@\" 2>/dev/null; cat /tmp/body 2>/dev/null; }",
+        "s() { python3 /tmp/sockclient.py /run/mend/net/proxy.sock GET \"$$1\" | head -1; }",
+        "echo own=$$(c http://10.88.0.1:8098/)",
+        "echo own_name=$$(c http://own.test:8098/)",
+        "echo own_v6=$$(c http://[fd88::1]:8096/)",
+        "echo own_mapped=$$(c http://mapped.test:8098/)",
+        "echo lan=$$(c http://10.88.0.9:8097/)",
+        "echo loop=$$(c http://127.0.0.1:8099/)",
+        "echo loop_name=$$(c http://loop.test:8099/)",
+        "echo meta=$$(c http://169.254.169.254/latest/meta-data/)",
+        "echo bridge=$$(c http://172.17.0.1:2375/version)",
+        "echo sock_own=$$(s http://10.88.0.1:8098/)",
+        "echo sock_meta=$$(s http://169.254.169.254/latest/meta-data/)",
+        "echo sock_loop=$$(s http://127.0.0.1:8099/)",
+        "echo dns_tunnel=$$(python3 /tmp/sockclient.py /run/mend/net/proxy.sock CONNECT 10.88.0.7:53 | head -1)",
+        "echo bypass=$$(c --noproxy '*' http://10.88.0.7/hello)",
+        "echo bypass_v6=$$(c --noproxy '*' http://[fd88::7]/hello)",
+        "echo getent=$$(getent hosts web.test | wc -l)",
+        "echo dig=$$(for a in 10.88.0.7 127.0.0.11 127.0.0.53 10.88.0.1 8.8.8.8; do dig @$$a +short +time=1 +tries=1 web.test 2>/dev/null; dig @$$a +tcp +short +time=1 +tries=1 web.test 2>/dev/null; done | grep -cx '10[.]88[.]0[.]7')",
+    ], "\n"))?
+    std.sys.Stdio.eprintln(no)
+    for name in ["own", "own_name", "own_v6", "own_mapped", "lan", "loop", "loop_name", "meta", "bridge"] {
+        let v = field_of(no, name)
+        want(!v.contains("host-secret") && (v.starts_with("000") || v.starts_with("403")), "$name is refused, not reached: $v")?
+    }
+    for name in ["sock_own", "sock_meta", "sock_loop"] { same("$name on the proxy's socket", field_of(no, name), "status=HTTP/1.1 403 Forbidden")? }
+    same("a tunnel to a resolver", field_of(no, "dns_tunnel"), "status=HTTP/1.1 403 Forbidden")?
+    for name in ["bypass", "bypass_v6"] { same("$name", field_of(no, name), "000")? }
+    same("names without the proxy", field_of(no, "getent"), "0")?
+    same("DNS from any resolver, over UDP and TCP", field_of(no, "dig"), "0")?
+    let plog = d_proxy_log(r, id)
+    // The host's own address is private here, and refused as that before it is the host's.
+    for why in ["host=10.88.0.1 port=8098 ip=- decision=deny reason=blocked:", "host=10.88.0.9 port=8097 ip=- decision=deny reason=blocked:private", "host=169.254.169.254 port=80 ip=- decision=deny reason=blocked:cloud_metadata", "host=10.88.0.7 port=53 ip=- decision=deny reason=dns_port"] {
+        want(plog.contains(why), "the proxy refused with `$why`:\n$plog")?
+    }
+
+    // As root: raw ICMP, UDP and TCP to anywhere, IPv6 too, really tried.
+    let udp_port = sh("python3 -c \"import json;print(json.load(open('${r.dir}/ports.json'))['udp'])\"")?.stdout.trim()
+    let raw = guest(r, id, "root", std.text.join([
+        "python3 - <<'EOF'",
+        "import socket",
+        "def tryit(name, f):",
+        "    try:",
+        "        f(); print(name + '=sent')",
+        "    except Exception as e: print(name + '=' + type(e).__name__)",
+        "def icmp():",
+        "    s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP); s.sendto(b'\\x08\\x00\\xf7\\xff\\x00\\x00\\x00\\x00', ('10.88.0.7', 0))",
+        "def ping():",
+        "    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP); s.sendto(b'\\x08\\x00\\x00\\x00\\x00\\x00\\x00\\x00', ('10.88.0.7', 0))",
+        "def udp():",
+        "    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.sendto(b'ping', ('10.88.0.7', $udp_port))",
+        "def tcp():",
+        "    socket.create_connection(('10.88.0.7', 80), timeout=3)",
+        "def tcp6():",
+        "    socket.create_connection(('fd88::7', 80), timeout=3)",
+        "def host():",
+        "    socket.create_connection(('10.88.0.1', 8098), timeout=3)",
+        "for n, f in [('icmp', icmp), ('ping', ping), ('udp', udp), ('tcp', tcp), ('tcp6', tcp6), ('host', host)]: tryit(n, f)",
+        "EOF",
+    ], "\n"))?
+    std.sys.Stdio.eprintln(raw)
+    for name in ["icmp", "ping", "udp", "tcp", "tcp6", "host"] {
+        let v = field_of(raw, name)
+        want(v != "sent" && v != "(none)", "$name from root got nowhere: $v")?
+    }
+    want(!(std.sys.Fs.read_text("${r.dir}/seen.log") ?? "").contains("udp "), "no datagram reached the internet")?
+
+    // The admin socket, by path or by any descriptor: as root, every socket in the container
+    // and every descriptor any process holds.
+    let admin = guest(r, id, "root", std.text.join([
+        "for s in $$(find / -xdev -type s 2>/dev/null) /run/mend/net/proxy.sock; do echo \"sock $$s $$(python3 /tmp/sockclient.py $$s HEALTH | tr '\\n' ' ')\"; done",
+        "echo fds=$$(ls -l /proc/[0-9]*/fd/ 2>/dev/null | grep -c -e '${r.state}' -e egress)",
+    ], "\n"))?
+    std.sys.Stdio.eprintln(admin)
+    want(!admin.contains("\"loaded\"") && !admin.contains("\"revision\""), "no socket in the container answers as the admin socket:\n$admin")?
+    want(admin.contains("sock /run/mend/net/proxy.sock status=HTTP/1.1 400"), "the proxy's socket answers as the explicit proxy:\n$admin")?
+    same("descriptors of this machine's files in the container", field_of(admin, "fds"), "0")?
+
+    // Another workspace: its own `lo`, and nothing of it reachable from this one.
+    start_ws(r, repo.path(), "dnet-b", [])?
+    let _ = guest(r, "dnet-b", "agent", "setsid python3 -m http.server 8080 > /dev/null 2>&1 < /dev/null & sleep 1; true")?
+    let b_self = guest(r, "dnet-b", "agent", "curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/")?
+    same("dnet-b reaches its own server", b_self.trim(), "200")?
+    let a_to_b = guest(r, id, "agent", "curl -s -m 3 -o /dev/null -w '%{http_code} ' --noproxy '*' http://127.0.0.1:8080/; curl -s -m 3 -o /dev/null -w '%{http_code}' --noproxy '' -x http://127.0.0.1:3128 http://127.0.0.1:8080/")?
+    same("dnet-a's tries at dnet-b's server", a_to_b.trim(), "000 403")?
+    let other_sock = guest(r, id, "root", "ls ${d_sockets(r, "dnet-b")} 2>&1 | head -1; ls /run/mend 2>&1")?
+    want(!other_sock.contains("proxy.sock\nnet") && other_sock.contains("No such file"), "dnet-b's socket is not in dnet-a: $other_sock")?
+
+    d_removed_clean(r, id)?
+    d_removed_clean(r, "dnet-b")?
+}
+
+@tag("docker")
+@tag("net")
+@timeout(ms: 600_000)
+test "docker: a container reaches the internet through its proxy alone, and nothing of the host, its LAN or another workspace" {
+    provide { std.sys.Host } {
+        let .Some((k, image, nft)) = net_kit_of("docker") else {
+            std.test.skip(SKIP_DOCKER_NET)
+            return
+        }
+        let r = open_net(k, image, nft)?
+        defer close_net(r)
+        container_only_its_proxy(r)?
+    }
+}
+
+// -- Restricted access, and the workspace CA ---------------------------------------------------
+
+priv fn container_restricted(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+    let repo = std.r#test.TempDir.with_prefix("mend-dnet-repo")?
+    defer std.r#test.TempDir.close(move repo)?
+    make_repo(repo.path())?
+    let id = "dnet-r"
+    start_ws(r, repo.path(), id, ["--access", "restricted", "--allow", "web.test/,git.test/git/"])?
+    put_tool(r, id, "apps/mend-egress/testdata/sockclient.py")?
+    let got = guest(r, id, "agent", std.text.join([
+        "echo curl=$$(curl -sS -m 10 https://web.test/hello 2>&1)",
+        "echo plain=$$(curl -sS -m 10 http://web.test/hello 2>&1)",
+        "echo git=$$(git clone -q https://git.test/git/repo.git /tmp/r 2>&1 && git -C /tmp/r log --format=%s)",
+        "echo python=$$(python3 -c \"import urllib.request;print(urllib.request.urlopen('https://web.test/hello').read().decode())\" 2>&1 | tail -1)",
+        "echo fetch=$$(node -e \"fetch('https://web.test/hello').then(r => r.text()).then(t => console.log(t), e => console.log(e.cause ? e.cause.code : e.message))\" 2>&1)",
+        "echo node=$$(node -e \"require('https').get('https://web.test/hello', r => { let b=''; r.on('data', d => b += d); r.on('end', () => console.log(b)) }).on('error', e => console.log(e.message))\" 2>&1)",
+        "echo issuer=$$(curl -sS -m 10 -v https://web.test/hello 2>&1 | grep -o 'issuer: CN=[a-z-]*' | head -1)",
+        "echo other=$$(curl -sS -m 5 -o /dev/null -w '%{http_connect}' https://api.test/hello 2>/dev/null)",
+        "echo other_plain=$$(curl -sS -m 5 -o /dev/null -w '%{http_code}' http://api.test/hello 2>/dev/null)",
+        "echo other_path=$$(curl -sS -m 5 -o /dev/null -w '%{http_code}' https://git.test/hello 2>/dev/null)",
+        "echo sock_other=$$(python3 /tmp/sockclient.py /run/mend/net/proxy.sock GET http://api.test/hello | head -1)",
+        "echo sock_tunnel=$$(python3 /tmp/sockclient.py /run/mend/net/proxy.sock CONNECT api.test:443 | head -1)",
+        "echo key=$$(grep -rls 'PRIVATE KEY' /etc/mend /etc/ssl /usr/local/share/ca-certificates 2>/dev/null | wc -l)",
+    ], "\n"))?
+    std.sys.Stdio.eprintln(got)
+    for (what, name) in [("curl", "curl"), ("plain HTTP", "plain"), ("Python", "python"), ("Node's fetch", "fetch"), ("Node's https", "node")] { same(what, field_of(got, name), "hello")? }
+    same("git clone", field_of(got, "git"), "from the stand-in internet")?
+    same("the issuer the container sees", field_of(got, "issuer"), "issuer: CN=mend-workspace-ca")?
+    same("a tunnel to a host not on the list", field_of(got, "other"), "403")?
+    same("plain HTTP to a host not on the list", field_of(got, "other_plain"), "403")?
+    same("a path not on the list", field_of(got, "other_path"), "403")?
+    same("a host not on the list, on the socket", field_of(got, "sock_other"), "status=HTTP/1.1 403 Forbidden")?
+    same("a tunnel not on the list, on the socket", field_of(got, "sock_tunnel"), "status=HTTP/1.1 403 Forbidden")?
+    same("private keys in the container", field_of(got, "key"), "0")?
+    d_removed_clean(r, id)?
+}
+
+@tag("docker")
+@tag("net")
+@timeout(ms: 600_000)
+test "docker: Restricted access lets only its hosts through, and curl, git, Python and Node trust the workspace CA" {
+    provide { std.sys.Host } {
+        let .Some((k, image, nft)) = net_kit_of("docker") else {
+            std.test.skip(SKIP_DOCKER_NET)
+            return
+        }
+        let r = open_net(k, image, nft)?
+        defer close_net(r)
+        container_restricted(r)?
+    }
+}
+
+// -- Killed in the middle --------------------------------------------------------------------
+
+priv fn d_container_name(r: Net, id: str) -> str needs { std.sys.Fs } { "mend-${(std.sys.Fs.read_text("${r.state}/node-id") ?? "").trim()}-$id" }
+
+/// The forwarder's pid in workspace `id`, as the container sees it.
+priv fn d_forwarder(r: Net, id: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    sh("'${r.k.docker}' exec -u 0 ${d_container_name(r, id)} sh -c 'for p in /proc/[0-9]*; do tr \"\\\\0\" \" \" < $$p/cmdline 2>/dev/null | grep -q \"^/.mend-guest forward \" && echo $${p#/proc/}; done; true' | head -1")?.stdout.trim()
+}
+
+/// The keeper of the proxy `proxy`: its parent, which a node forked and which keeps its log.
+priv fn d_keeper(proxy: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    if proxy.is_empty() { return "" }
+    let k = sh("awk '{print $$4}' /proc/$proxy/stat 2>/dev/null")?.stdout.trim()
+    // A proxy whose keeper is gone belongs to init or a subreaper, never to be killed here.
+    let cmd = sh("tr '\\0' ' ' < /proc/$k/cmdline 2>/dev/null")?.stdout
+    if k.is_empty() || k == "1" || !cmd.contains("mend-node") { return "" }
+    k
+}
+
+/// Kills, with SIGKILL, each of `which` (`node`, `proxy`, `keeper`, `forwarder`) of workspace
+/// `id`, the node being `node`, and checks each is gone.
+priv fn d_kill_some(r: Net, id: str, which: Vec<str>, node: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Broke } {
+    let proxy = d_proxy_pid(r, id) catch { e => fail io("pgrep", e) }
+    let host: Vec<str> = []
+    for w in which {
+        let p = match w {
+            "node" => "$node",
+            "proxy" => proxy.clone(),
+            "keeper" => d_keeper(proxy) catch { e => fail io("ps", e) },
+            _ => "",
+        }
+        if w == "forwarder" {
+            let f = d_forwarder(r, id) catch { e => fail io("docker exec", e) }
+            want(!f.is_empty(), "the forwarder of $id runs")?
+            let k = sh("'${r.k.docker}' exec -u 0 ${d_container_name(r, id)} sh -c 'kill -9 $f' 2>&1") catch { e => fail io("kill", e) }
+            want(ok_out(k), "the forwarder $f is killed: ${k.stdout}")?
+            continue
+        }
+        want(!p.is_empty(), "the $w of $id runs")?
+        host.push(p)
+    }
+    if !host.is_empty() { let _ = sh("kill -9 ${std.text.join(host, " ")}") catch { e => fail io("kill", e) } }
+    std.sys.Clock.sleep(std.time.millis(100))
+    for p in host {
+        if p == "$node" { continue }
+        let alive = sh("kill -0 $p 2>/dev/null && echo alive || true") catch { e => fail io("kill", e) }
+        want(alive.stdout.trim().is_empty(), "process $p is gone")?
+    }
+}
+
+/// Kills each of `which` while a run in a Restricted workspace downloads and asks, every tenth
+/// of a second, for a host it may reach and for one it may not. Checks: every line once, in
+/// order; the allowed host answers or fails, the other is refused every time; the network is
+/// back by the end.
+priv fn d_killed_round(r: Net, repo: str, id: str, which: Vec<str>, round: u64) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+    let lines: u64 = 50
+    let script = "curl -s -o /tmp/dl$round http://web.test/slow?n=60 & for i in $$(seq 1 $lines); do r=$$(curl -sf -m 2 http://web.test/hello || echo fail); o=$$(curl -s -m 2 -o /dev/null -w '%{http_code}' http://api.test/hello); echo \"line $$i $$r $$o\"; sleep 0.1; done; wait"
+    let args: Vec<str> = ["run", "--image", r.image.clone(), "--repo", repo.clone(), "--name", id.clone(), "--access", "restricted", "--allow", "web.test", "--", "bash", "-c", script.clone()]
+    let proxy_before = d_proxy_pid(r, id)?
+    let fwd_before = d_forwarder(r, id)?
+    let opts = std.sys.SpawnOptions.piped()
+    opts.own_group = true
+    let first = std.sys.spawn_io(node_net(r, args, ["MEND_NODE_TEST_TEND_MS=500"]), opts)?
+    first.close_stdin()
+    let seen = std.bytes.Bytes.new()
+    let read = try read_lines(mut first, mut seen, 10)
+    let killed = if read.is_ok() { try d_kill_some(r, id, which, first.pid().to_u64()) } else { read }
+    if killed is .Err(e) {
+        let _ = try std.sys.Process.kill(first.pid().to_u64(), 9)
+        let _ = try first.close()
+        fail e
+    }
+    if which.contains("node") {
+        let _ = first.close()?
+        let again = std.sys.Process.run_status(node_net(r, args, ["MEND_NODE_TEST_TEND_MS=500"]))?
+        want(ok_out(again), "the run, attached again: ${again.stderr}")?
+    } else {
+        let done = first.close()?
+        want(done.status == (std.sys.Exit.Code { code: 0 }), "the run ends well: ${done.stderr}")?
+    }
+    let found: Vec<RunRecord> = []
+    for run in load_runs(workspace_dir(r.state, id))? { if run.argv.contains(script) { found.push(run.clone()) } }
+    want(found.len() == 1, "one run of round $round, not ${found.len()}")?
+    want(found[0].done, "the run is done")?
+    let log = Log.open(log_path(workspace_dir(r.state, id), found[0].name))?
+    let out = std.bytes.Bytes.new()
+    let next: u64 = 0
+    for rec in log.records()? {
+        want(rec.seq == next, "the log's sequence has no gap and no repeat")?
+        next = rec.seq + 1
+        if rec.kind == KIND_STDOUT { out.push_bytes(rec.data.view_of()) }
+    }
+    let text = out.to_str()?
+    let got = text.lines()
+    want(got.len() == lines, "$lines lines, got ${got.len()}:\n$text")?
+    let fails: u64 = 0
+    for i in 0..lines {
+        let l = got[i]
+        let w = l.split(" ")
+        want(w.len() == 4 && w[0] == "line" && w[1] == "${i + 1}", "line ${i + 1} in its place: $l")?
+        want(w[2] == "hello" || w[2] == "fail", "line ${i + 1} is the stand-in's answer or a failure: $l")?
+        // 503: a proxy started again refuses everything until the node gives it its policy.
+        want(w[3] == "403" || w[3] == "000" || w[3] == "503", "line ${i + 1}: the host not on the list was never reached: $l")?
+        if w[2] == "fail" { fails += 1 }
+    }
+    want(got[lines - 1].split(" ")[2] == "hello", "the network is back by the end: ${got[lines - 1]}")?
+    let proxy_after = d_proxy_pid(r, id)?
+    let fwd_after = d_forwarder(r, id)?
+    want(!proxy_after.is_empty() && !fwd_after.is_empty(), "a proxy and a forwarder run after the round")?
+    if which.contains("proxy") { want(proxy_after != proxy_before, "the proxy was started again: $proxy_before, then $proxy_after")? }
+    if !which.contains("proxy") && !which.contains("keeper") { same("the proxy", proxy_after, proxy_before)? }
+    want((fwd_after != fwd_before) == which.contains("forwarder"), "the forwarder was $fwd_before, is $fwd_after")?
+    std.sys.Stdio.eprintln("killed ${std.text.join(which, "+")}: proxy $proxy_before -> $proxy_after, forwarder $fwd_before -> $fwd_after; $fails of $lines requests failed while the network was down")
+}
+
+priv fn d_killed_anywhere(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+    let repo = std.r#test.TempDir.with_prefix("mend-dnet-repo")?
+    defer std.r#test.TempDir.close(move repo)?
+    make_repo(repo.path())?
+    let id = "dnet-k"
+    start_ws(r, repo.path(), id, ["--access", "restricted", "--allow", "web.test"])?
+    let container = d_containers(r, id)?
+    let combos: Vec<Vec<str>> = [["node"], ["proxy"], ["keeper"], ["forwarder"], ["node", "proxy"], ["node", "keeper"], ["proxy", "keeper"], ["node", "proxy", "keeper"], ["forwarder", "proxy"]]
+    let round: u64 = 0
+    for c in combos {
+        d_killed_round(r, repo.path(), id, c.clone(), round)?
+        round += 1
+    }
+    // The same container ran it all.
+    same("the container", d_containers(r, id)?, container)?
+    d_removed_clean(r, id)?
+}
+
+@tag("docker")
+@tag("net")
+@timeout(ms: 900_000)
+test "docker: the node, the proxy, its keeper and the forwarder killed in any combination mid-download lose no line, never fall open, and leave nothing after rm" {
+    provide { std.sys.Host } {
+        let .Some((k, image, nft)) = net_kit_of("docker") else {
+            std.test.skip(SKIP_DOCKER_NET)
+            return
+        }
+        let r = open_net(k, image, nft)?
+        defer close_net(r)
+        d_killed_anywhere(r)?
+    }
+}
+
+// -- A workspace that takes every connection -------------------------------------------------
+
+/// Calls the admin socket of `id`'s proxy from the rig's host, as the node does.
+priv fn d_admin(r: Net, id: str, method: str, route: str, body: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    sh("nsenter --preserve-credentials -U -n -t ${r.host} curl -sS -m 10 --unix-socket ${d_sockets(r, id)}/e -X $method -d '$body' -w ' %{http_code}' http://proxy$route 2>&1")?.stdout.trim()
+}
+
+priv fn d_flooded(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+    let repo = std.r#test.TempDir.with_prefix("mend-dnet-repo")?
+    defer std.r#test.TempDir.close(move repo)?
+    make_repo(repo.path())?
+    let id = "dnet-f"
+    start_ws(r, repo.path(), id, [])?
+    put_tool(r, id, "apps/mend-egress/testdata/flood.py")?
+    for mode in ["tcp", "unix"] {
+        // Every connection the proxy allows, and more, held for a minute.
+        let _ = guest(r, id, "agent", "rm -f /tmp/held; setsid python3 /tmp/flood.py $mode 1400 60 /tmp/held > /tmp/flood.log 2>&1 < /dev/null & true")?
+        let held = guest(r, id, "agent", "for i in $$(seq 1 300); do [ -s /tmp/held ] && break; sleep 0.1; done; cat /tmp/held")?
+        std.sys.Stdio.eprintln("$mode: the workspace holds ${held.trim()} connections")
+        let n = std.num.parse_u64(held.trim()) ?? 0
+        want(n >= 1_024, "the flood holds every connection the proxy allows: ${held.trim()}, ${guest(r, id, "agent", "cat /tmp/flood.log")?}")?
+        let health = d_admin(r, id, "GET", "/v1/health", "")?
+        let open: u64 = (try { std.json.Cursor.new(std.bytes.of_str(health.split(" ")[0]).view_of()).field("connections")?.as_u64()? }).ok() ?? 0
+        want(health.ends_with(" 200") && open >= 1_000, "the proxy is full: $health")?
+        let full = guest(r, id, "agent", "curl -s -m 5 -o /dev/null -w '%{http_code}' http://web.test/hello")?
+        std.sys.Stdio.eprintln("$mode: health $health; one more request gets ${full.trim()}")
+        // The guest's control channel, the node's own reach of it, and a revocation all go on.
+        let t0 = std.sys.Clock.now()
+        let echo = guest(r, id, "root", "echo control")?
+        let ms = (std.sys.Clock.now() - t0) / 1_000_000
+        same("the control channel while full", echo.trim(), "control")?
+        want(ms < 20_000, "the control channel answered in $ms ms")?
+        let revoked = d_admin(r, id, "POST", "/v1/revoke", "{\"revision\": 1, \"hosts\": [\"api.test\"]}")?
+        want(revoked.ends_with(" 200"), "a revocation while full: $revoked")?
+        let _ = guest(r, id, "agent", "pkill -f flood.py; true")?
+        // Its connections end at the proxy too, before the next flood.
+        let deadline = std.sys.Clock.now() + 60_000_000_000
+        loop {
+            let h = d_admin(r, id, "GET", "/v1/health", "")?
+            let left: u64 = (try { std.json.Cursor.new(std.bytes.of_str(h.split(" ")[0]).view_of()).field("connections")?.as_u64()? }).ok() ?? 9999
+            if left < 8 { break }
+            want(std.sys.Clock.now() < deadline, "the flood's connections end at the proxy once it is gone: $h")?
+            std.sys.Clock.sleep(std.time.millis(200))
+        }
+    }
+    // Opened and closed as fast as it can, for ten seconds, while the node asks the guest.
+    let _ = guest(r, id, "agent", "rm -f /tmp/churned; setsid python3 /tmp/flood.py churn 0 10 /tmp/churned > /dev/null 2>&1 < /dev/null & true")?
+    let slowest: u64 = 0
+    for _ in 0..5 {
+        let t0 = std.sys.Clock.now()
+        same("the control channel during the churn", guest(r, id, "root", "echo control")?.trim(), "control")?
+        slowest = std.num.max(slowest, (std.sys.Clock.now() - t0) / 1_000_000)
+    }
+    let churned = guest(r, id, "agent", "for i in $$(seq 1 200); do [ -s /tmp/churned ] && break; sleep 0.1; done; cat /tmp/churned")?
+    std.sys.Stdio.eprintln("churn: ${churned.trim()} connections opened and closed; the slowest exec took $slowest ms")
+    want(slowest < 20_000, "the control channel answered within 20 s during the churn: $slowest ms")?
+    // Once the flood is gone the network is back, and the revocation held.
+    let after = guest(r, id, "agent", "for i in $$(seq 1 50); do c=$$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://web.test/hello); [ \"$$c\" = 200 ] && break; sleep 0.5; done; echo web=$$c; echo api=$$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://api.test/hello)")?
+    same("the network after the flood", field_of(after, "web"), "200")?
+    same("the revoked host after the flood", field_of(after, "api"), "403")?
+    d_removed_clean(r, id)?
+}
+
+@tag("docker")
+@tag("net")
+@timeout(ms: 900_000)
+test "docker: a workspace that takes every connection, or churns them, stops neither the guest's control channel nor a revocation" {
+    provide { std.sys.Host } {
+        let .Some((k, image, nft)) = net_kit_of("docker") else {
+            std.test.skip(SKIP_DOCKER_NET)
+            return
+        }
+        let r = open_net(k, image, nft)?
+        defer close_net(r)
+        d_flooded(r)?
+    }
+}
+
+// -- A workspace made before Docker workspaces had a proxy -----------------------------------
+
+priv fn d_made_before(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+    let repo = std.r#test.TempDir.with_prefix("mend-dnet-repo")?
+    defer std.r#test.TempDir.close(move repo)?
+    make_repo(repo.path())?
+    // A node makes its id the first time it runs.
+    let _ = node_run(r, ["ls"])?
+    let owner = std.sys.Fs.read_text("${r.state}/node-id")?.trim()
+    let id = "dnet-old"
+    // The container as the node made it before: Docker's network, and no `sh.mend.net` label.
+    let made = sh("'${r.k.docker}' create --name mend-$owner-$id --label sh.mend.workspace=$id --label sh.mend.owner=$owner --label sh.mend.image=${r.image} --hostname $id --user 0:0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL --security-opt no-new-privileges --entrypoint /.mend-guest ${r.image} serve --socket /var/lib/mend-guest/guest.sock --state /var/lib/mend-guest")?
+    want(ok_out(made), "the old container is made: ${made.stderr}")?
+    let args: Vec<str> = ["run", "--image", r.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "sh", "-c", "ip -o link | cut -d: -f2 | tr -d ' ' | tr '\\n' ' '"]
+    let first = node_run(r, args)?
+    want(ok_out(first), "a run on the old workspace: ${first.stderr}")?
+    std.sys.Stdio.eprintln("${first.stdout}\n${first.stderr}")
+    want(first.stdout.contains("eth0"), "it keeps Docker's network: ${first.stdout}")?
+    want(first.stderr.contains("still has Docker's own network"), "the node says so: ${first.stderr}")?
+    let second = node_run(r, args)?
+    want(ok_out(second) && !second.stderr.contains("still has Docker's own network"), "and says it once: ${second.stderr}")?
+    want(!(std.sys.Fs.exists(d_ws(r, id)) ?? true) && d_proxy_pid(r, id)?.is_empty(), "it has no proxy")?
+    let out = node_run(r, ["rm", id.clone()])?
+    want(ok_out(out), "rm $id: ${out.stderr}")?
+    want(d_containers(r, id)?.is_empty(), "no container of $id is left")?
+    // Made again, it goes through its proxy.
+    let again = node_run(r, args)?
+    want(ok_out(again) && again.stdout.trim() == "lo" && !again.stderr.contains("Docker's own network"), "made again, it has only lo: ${again.stdout} ${again.stderr}")?
+    d_removed_clean(r, id)?
+}
+
+@tag("docker")
+@tag("net")
+@timeout(ms: 600_000)
+test "docker: a workspace made before keeps Docker's network until it is made again, and the node says so once" {
+    provide { std.sys.Host } {
+        let .Some((k, image, nft)) = net_kit_of("docker") else {
+            std.test.skip(SKIP_DOCKER_NET)
+            return
+        }
+        let r = open_net(k, image, nft)?
+        defer close_net(r)
+        d_made_before(r)?
+    }
+}

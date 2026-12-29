@@ -20,14 +20,19 @@ made in, and a command on it with the other one is refused. The microVM runtime 
 images, e2fsprogs 1.47.1 or newer, `nft`, `/dev/net/tun`, unprivileged user namespaces (or root),
 and `mend-runner` and `mend-egress` beside this program.
 
-A microVM's only way out is its own proxy: see `apps/mend-runner` and `pkg/runtime`. `--access`
-sets what a new workspace may reach: `standard` (the default) lets any public destination
+A workspace's only way out is its own proxy, `mend-egress`, which must be beside this program
+for either runtime. A microVM's network sends everything there (see `apps/mend-runner`); a
+container has no network of its own, only the proxy's socket and the forwarder `mend-guest`
+runs on `127.0.0.1:3128`, which every process is pointed at through `HTTP_PROXY` and the rest
+(see `pkg/runtime`). A program in a container that ignores those variables reaches nothing.
+`--access` sets what a new workspace may reach, the same in both runtimes: `standard` (the default) lets any public destination
 through; `restricted` only the hosts `--allow` lists, on ports 80 and 443, and a host with a path
 (`github.com/sealant-sh/`) only under it, which makes the proxy end that host's HTTPS with the
 workspace CA. A workspace keeps the access it was made with. While it runs a command or serves,
 the node tends each running workspace's network every 30 s: it renews its proxy's lease (without
 it, Restricted access stops after two minutes) and starts again a runner or a proxy that is gone.
-Docker workspaces keep Docker's network for now.
+A Docker workspace made before Docker workspaces had a proxy keeps Docker's own network until it
+is removed and made again; the node says so the first time it reaches one.
 
 `serve` runs the sessions the server gives this node. The node opens the channel, never the
 server: an HTTP upgrade on `/node/channel` carrying `wire` frames of `nodeproto` messages,
@@ -89,7 +94,7 @@ workspace or a Codex that never answers holds up no other session.
 | `MEND_NODE_CLOUD_HYPERVISOR` | `cloud-hypervisor` on `PATH` |
 | `MEND_NODE_MKE2FS` | `mke2fs` |
 | `MEND_NODE_VM_MEMORY_MIB`, `MEND_NODE_VM_CPUS`, `MEND_NODE_VM_DISK_GIB` | 2048, 2, 20: a new microVM workspace's memory, vCPUs and data disk |
-| `MEND_NODE_RUNNER`, `MEND_NODE_EGRESS` | `mend-runner` and `mend-egress` beside this program |
+| `MEND_NODE_RUNNER`, `MEND_NODE_EGRESS` | `mend-runner` and `mend-egress` beside this program. `mend-egress` is needed for both runtimes. |
 | `MEND_NODE_NFT` | `nft` on `PATH` |
 | `MEND_NODE_EGRESS_DNS` | the first nameserver of `/etc/resolv.conf`, port 53: what the proxies ask |
 | `MEND_NODE_EGRESS_ROOTS` | `/etc/ssl/certs/ca-certificates.crt`: what upstream certificates must chain to |
@@ -119,6 +124,13 @@ workspace or a Codex that never answers holds up no other session.
 
 ## Tests
 
+`src/docker_net_tests.blood` drives a container's network on real Docker against the same
+stand-in internet, in the same rig as the microVM's (tagged `docker` and `net`; it needs
+`MEND_NODE_NET_TEST_IMAGE` too): what a container reaches and what it does not, Restricted
+access, the node, the proxy, its keeper and the forwarder killed in every combination, a
+workspace that takes every connection, and one made before the proxy. CI's `docker-net` job
+runs them.
+
 `src/docker_tests.blood` runs each test twice from the same code: tagged `docker` on Docker, and
 tagged `vm` on microVMs, which also need `/dev/kvm`, `MEND_NODE_KERNEL` and
 `MEND_NODE_CLOUD_HYPERVISOR`. `src/vm_net_tests.blood` drives the network against a stand-in
@@ -131,15 +143,22 @@ a machine that cannot run a microVM and a data disk that cannot be mounted. With
 
 
 The server's tests in `apps/mend-server/src/join_tests.blood` run this node against a real
-server and Postgres, with a stand-in Codex; see that file. `src/docker_tests.blood` needs Docker
-and is tagged `docker`. Without `MEND_NODE_TEST_BIN`,
-`MEND_GUEST` and `MEND_NODE_TEST_IMAGE` its tests are reported as skipped. CI's `node-docker` job
-builds what they need, runs them, and fails if any was skipped:
+server and Postgres, with a stand-in Codex; see that file. Its crash rounds kill the server,
+the node, the workspace's proxy and its keeper at random moments of a turn.
+`src/docker_tests.blood` needs Docker and is tagged `docker`. Without `MEND_NODE_TEST_BIN`,
+`MEND_GUEST` and `MEND_NODE_TEST_IMAGE` its tests are reported as skipped. CI's `checks` and
+`docker-net` jobs build what they need, run them, and fail if any was skipped:
 
 ```sh
+. tooling/env-openssl.sh                       # NixOS only
 blood build node.main -o out/mend-node
+blood build proxy.main -o out/mend-egress
 blood build guest.main --target x86_64-linux-musl -o out/mend-guest-static
 docker build -t mend-base:dev images/base
+docker build --build-arg BASE=mend-base:dev -t mend-nettest:dev apps/mend-runner/testdata
 MEND_NODE_TEST_BIN=$PWD/out/mend-node MEND_GUEST=$PWD/out/mend-guest-static \
-  MEND_NODE_TEST_IMAGE=mend-base:dev blood test --tag docker
+  MEND_NODE_TEST_IMAGE=mend-base:dev MEND_NODE_NET_TEST_IMAGE=mend-nettest:dev blood test --tag docker
 ```
+
+The network tests need unprivileged user namespaces, which Ubuntu 24.04 keeps from users
+(`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`).

@@ -482,3 +482,82 @@ test "a server that speaks first is heard through a CONNECT tunnel" {
         assert out == ""
     }
 }
+
+/// A raw connection to the explicit proxy's Unix socket, non-blocking, or -1.
+priv fn dial_unix(r: Rig) -> i32 needs { std.sys.Unix, std.sys.Net } {
+    let Ok(fd) = try std.sys.Unix.connect("${r.dir}/out/proxy.sock") else { return -1 }
+    let raw = std.os.into_raw(move fd)
+    if !net_nonblocking(raw) {
+        net_close(raw)
+        return -1
+    }
+    raw
+}
+
+/// The status line the proxy answers `head` with on its Unix socket, and what followed it.
+priv fn ask_unix(r: Rig, head: str, want: str) -> str needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let fd = dial_unix(r)
+    if fd < 0 { return "unreachable" }
+    let _ = send_all(fd, std.bytes.of_str(head))
+    let got = read_for(fd, want, 5000)
+    net_close(fd)
+    got
+}
+
+priv fn get_unix(r: Rig, host: str, port: u64) -> str needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    ask_unix(r, "GET http://$host:$port/hello HTTP/1.1\r\nHost: $host:$port\r\nConnection: close\r\n\r\n", "\r\n\r\nhello")
+}
+
+priv fn connect_unix(r: Rig, target: str) -> str needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    ask_unix(r, "CONNECT $target HTTP/1.1\r\nHost: $target\r\n\r\n", "\r\n\r\n")
+}
+
+@tag("egress")
+test "the explicit proxy on a Unix socket gets the same policy, and a socket left by a dead proxy is replaced" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("explicit on a Unix socket") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        let mode = sh("stat -c %a ${r.dir}/out/proxy.sock").stdout.trim()
+        check(mut f, mode == "666", "the socket is for every user of the workspace: $mode")
+        let web = r.inet.http
+        let before = get_unix(r, "web.test", web)
+        check(mut f, before.starts_with("HTTP/1.1 503"), "closed before a policy: $before")
+        let _ = load(r, r#"{"mode": "standard", "revision": 1}"#)
+        let hello = get_unix(r, "web.test", web)
+        check(mut f, hello.starts_with("HTTP/1.1 200") && hello.ends_with("hello"), "plain HTTP: $hello")
+        let tunnel = connect_unix(r, "api.test:${r.inet.https}")
+        check(mut f, tunnel.starts_with("HTTP/1.1 200"), "a CONNECT tunnel: $tunnel")
+        for (host, port) in [("meta.test", 80u64), ("private.test", 80), ("127.0.0.1", web), ("[::1]", 80)] {
+            let g = get_unix(r, host, port)
+            check(mut f, g.starts_with("HTTP/1.1 403"), "$host refused: $g")
+        }
+        // DNS is the proxy's own, never a tunnel to a resolver.
+        let dns = connect_unix(r, "8.8.8.8:53")
+        check(mut f, dns.starts_with("HTTP/1.1 403") && dns.contains("dns_port"), "CONNECT to port 53 refused: $dns")
+        // Killed outright, the proxy leaves its socket; the next one takes the path again.
+        let _ = sh("kill -9 ${r.proxy_pid}")
+        pause_ms(200)
+        let dead = get_unix(r, "web.test", web)
+        check(mut f, dead == "unreachable", "nothing answers on a dead proxy's socket: $dead")
+        let _ = sh("rm -f ${r.dir}/proxy-ports.json")
+        let p = sh("(${quote_sh(r.bin)} serve --config ${r.dir}/config.json --admin ${r.admin} 2>> ${r.dir}/proxy.log & echo $$!)")
+        let pid = p.stdout.trim()
+        check(mut f, !wait_file("${r.dir}/proxy-ports.json", 20_000).is_empty(), "a second proxy starts on the same path")
+        let closed = get_unix(r, "web.test", web)
+        check(mut f, closed.starts_with("HTTP/1.1 503"), "the new proxy starts closed: $closed")
+        let _ = load(r, r#"{"mode": "restricted", "revision": 1, "allow": [{"host": "api.test", "ports": [443]}]}"#)
+        let refused = get_unix(r, "web.test", web)
+        check(mut f, refused.starts_with("HTTP/1.1 403"), "restricted refuses a host not listed: $refused")
+        // Something that is not a socket at the path is never removed.
+        let _ = sh("kill -9 $pid; sleep 0.2; rm -f ${r.dir}/out/proxy.sock; echo keep > ${r.dir}/out/proxy.sock")
+        let third = sh("${quote_sh(r.bin)} serve --config ${r.dir}/config.json --admin ${r.admin}.2 2>&1; echo \"exit $$?\"").stdout
+        check(mut f, third.contains("is not a socket") && third.contains("exit 1"), "a file at the path is refused: $third")
+        check(mut f, (std.sys.Fs.read_text("${r.dir}/out/proxy.sock") ?? "") == "keep\n", "and left as it was")
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}

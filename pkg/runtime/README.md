@@ -22,19 +22,50 @@ reported as `NotOurs` and left alone.
 
 ## runtime.docker
 
-`Runtime.Docker(Config { program, owner })` runs each workspace as one container:
+`Runtime.Docker(Config { program, owner, root, sockets, egress })` runs each workspace as one
+container:
 
 - named `mend-<owner>-<id>`, so Docker's unique names make a retried launch find the first
-  container, and labelled `sh.mend.workspace`, `sh.mend.owner` and `sh.mend.image`. Every
-  operation reads the labels first and touches nothing whose owner label is not its own.
-- whose main process is a static `mend-guest serve`, copied in with `docker cp` between
-  `create` and `start`. The image needs nothing from Mend.
+  container, and labelled `sh.mend.workspace`, `sh.mend.owner`, `sh.mend.image` and
+  `sh.mend.net=proxy`. Every operation reads the labels first and touches nothing whose owner
+  label is not its own.
+- whose main process is a static `mend-guest serve`, put in between `create` and `start`. The
+  image needs nothing from Mend. It goes in as a tar on `docker cp -` that makes it root's,
+  mode 0755: `docker cp` of a path keeps this machine's owner, which in a container is often
+  the agent's own uid, and the agent could then replace what root runs.
 - running as root with every capability dropped except `SETUID`, `SETGID` and `KILL`, which the
   guest needs to run processes as another user and signal them, and with `no-new-privileges`.
-  Nothing from the host is mounted.
 - reached by `docker exec -i -u 0 <container> /.mend-guest connect`, a relay that joins its
   standard streams to the guest's socket. The socket stays `0600` root in a `0700` directory,
   and the guest refuses any other uid, so the agent's user cannot reach it.
+
+### The network
+
+- **None of its own.** `--network none`: the container has `lo` and nothing else, so no rule
+  can be missing in the open direction, and the node needs no root and no firewall.
+- **One way out.** `<sockets>/<id>/out` is mounted read-only at `/run/mend/net`. It holds one
+  thing, `proxy.sock`, mode 0666: the explicit proxy of the workspace's own `mend-egress`, run
+  through `egress.node` as for a microVM, outside the container. The admin socket is beside the
+  mounted directory, and the proxy's config, CA key and log are under `<root>/<id>`, all in
+  directories only this user enters. Nothing else of this machine is mounted.
+- **The forwarder.** `mend-guest` listens on `127.0.0.1:3128` in the container and joins each
+  connection to the socket, byte for byte (see `apps/mend-guest`). Every process gets
+  `HTTP_PROXY` and the rest pointing there, unless it sets its own. **A program that ignores
+  proxy variables reaches nothing in a container**, where in a microVM the rules send it to the
+  proxy anyway. SSH, raw UDP and ping are among those.
+- **The CA** goes in as `/.mend-ca.pem`, root's, mode 0644, and the guest trusts it as in a
+  microVM. Its key never leaves this machine.
+- **Access** is written to `<root>/<id>/access.json` before the container is made, so a node
+  that restarts gives the proxy the same policy. A container whose record is gone gets no proxy,
+  and so no network.
+- `launch` starts the proxy before the guest; `connect` and `tend` bring back a proxy that is
+  gone, and `tend` renews its lease; `stop` ends the proxy, and `remove` ends it and removes its
+  files, also when the container went first.
+- **Made before.** A container without `sh.mend.net=proxy` was made before this, and keeps
+  Docker's own network until it is removed and made again. `Workspace.open_network` says so,
+  and the node tells the person once.
+- The bind mount is a path on the Docker daemon's machine: a node and a remote `DOCKER_HOST`
+  cannot run workspaces together.
 
 ### Why the `docker` program and not the Engine API
 

@@ -4,12 +4,18 @@ priv fn spec() -> runtime.Spec {
     runtime.Spec { id: "ws-1", image: "mend-base:dev", guest: "/opt/mend-guest" }
 }
 
-test "a container keeps no host directory and gains no privilege" {
-    let a = create_args("n1", spec())
-    for x in a {
-        assert !x.starts_with("--volume") && x != "-v" && !x.starts_with("--mount") && !x.contains("docker.sock")
-        assert x != "--privileged" && !x.starts_with("--device")
+test "a container has no network, one directory of this machine read-only, and gains no privilege" {
+    let a = create_args("n1", spec(), "/run/user/1000/mend/ws-1/out")
+    let mounts: Vec<str> = []
+    for i in 0..a.len() {
+        let x = a[i]
+        assert !x.starts_with("--volume") && x != "-v" && !x.contains("docker.sock") && !x.starts_with("--network=")
+        assert x != "--privileged" && !x.starts_with("--device") && x != "--publish" && x != "-p"
+        if x == "--mount" { mounts.push(a[i + 1].clone()) }
     }
+    assert mounts == ["type=bind,source=/run/user/1000/mend/ws-1/out,target=$NET_DIR,readonly"]
+    let net = a.find_index { x => x == "--network" } ?? 0
+    assert a[net + 1] == "none" && a.filter { x => x == "--network" }.len() == 1
     assert a.contains("no-new-privileges")
     let drop = a.find_index { x => x == "--cap-drop" } ?? 0
     assert a[drop + 1] == "ALL"
@@ -24,15 +30,20 @@ test "a container keeps no host directory and gains no privilege" {
     let image = a.find_index { x => x == "mend-base:dev" } ?? 0
     assert a[image - 1] == GUEST_PATH && a[image - 2] == "--entrypoint"
     assert a[image + 1] == "serve"
+    assert a.contains("--proxy-socket") && a.contains(PROXY_SOCKET) && a.contains("sh.mend.net=proxy")
 }
 
 test "only this owner's containers are read as workspaces" {
-    let line = "abc123\trunning\tn1\tws-1\tmend-base:dev\n"
+    let line = "abc123\trunning\tn1\tws-1\tproxy\tmend-base:dev\n"
     assert parse_line(line, "n1") == .Some(runtime.Workspace { id: "ws-1", owner: "n1", image: "mend-base:dev", state: .Running, handle: "abc123" })
     assert parse_line(line, "n2") is .None
-    assert parse_line("abc\texited\tn1\t<no value>\tx", "n1") is .None
-    assert parse_line("abc\tcreated\tn1\tws-2\tx", "n1") is .Some(runtime.Workspace { state: .Created, .. })
-    assert parse_line("abc\texited\tn1\tws-2\tx", "n1") is .Some(runtime.Workspace { state: .Stopped, .. })
+    assert parse_line("abc\texited\tn1\t<no value>\tproxy\tx", "n1") is .None
+    assert parse_line("abc\tcreated\tn1\tws-2\tproxy\tx", "n1") is .Some(runtime.Workspace { state: .Created, open_network: false, .. })
+    assert parse_line("abc\texited\tn1\tws-2\tproxy\tx", "n1") is .Some(runtime.Workspace { state: .Stopped, .. })
+    // One made before workspaces had a proxy keeps Docker's network, and says so.
+    assert parse_line("abc\trunning\tn1\tws-3\t<no value>\tx", "n1") is .Some(runtime.Workspace { open_network: true, .. })
+    assert parse_line("abc\trunning\tn1\tws-3\t\tx", "n1") is .Some(runtime.Workspace { open_network: true, .. })
+    assert parse_line("abc\trunning\tn1\tws-3\tx", "n1") is .None
     assert parse_line("", "n1") is .None
 }
 
@@ -40,4 +51,24 @@ test "workspace ids are only what a container name and label can hold" {
     assert runtime.valid_id("ws-1") && runtime.valid_id("a")
     assert !runtime.valid_id("") && !runtime.valid_id("-a") && !runtime.valid_id("A") && !runtime.valid_id("a_b") && !runtime.valid_id("a b")
     assert !runtime.valid_id("a234567890123456789012345678901234567890x")
+}
+
+priv fn text_at(b: std.bytes.Bytes, from: u64, to: u64) -> str { b.view_range(from, to).to_str() ?? "" }
+
+test "a file goes into a container as root's, with its mode, in a tar any tar reads" {
+    let t = tar_one(".mend-ca.pem", 0o644, std.bytes.of_str("PEM\n").view_of())
+    assert t.len() == 512 + 512 + 1024
+    assert text_at(t, 0, 12) == ".mend-ca.pem" && t.view_of()[12] == 0
+    assert text_at(t, 100, 107) == "0000644"
+    assert text_at(t, 108, 115) == "0000000" && text_at(t, 116, 123) == "0000000"
+    assert text_at(t, 124, 135) == "00000000004"
+    assert t.view_of()[156] == '0' && text_at(t, 257, 262) == "ustar"
+    // The checksum: every byte of the header, with its own field counted as spaces.
+    let sum: u64 = 0
+    for i in 0u64..512 { sum += if i >= 148 && i < 156 { 32 } else { t.view_of()[i].to_u64() } }
+    let text = text_at(t, 148, 154)
+    let got: u64 = 0
+    for i in 0..text.len() { got = got * 8 + (text.byte(i) - '0').to_u64() }
+    assert got == sum
+    assert text_at(t, 512, 516) == "PEM\n"
 }

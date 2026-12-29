@@ -195,6 +195,10 @@ priv fn end_site(s: Site) -> Vec<str> needs { std.sys.Process, std.sys.Clock, st
         let ws = try sh_out("docker ps --all --quiet --filter label=sh.mend.owner=$owner")
         if ws is .Ok(o) && !o.stdout.trim().is_empty() { left.push("workspaces ${o.stdout.trim()}") }
     }
+    // The workspaces' proxies outlive the node, as they should.
+    let _ = try sh_out(end_proxies(node_state(s.state)))
+    let proxies = try sh_out("pgrep -f -- 'mend-egress serve --config ${s.state}/' | grep -vx $$$$ || true")
+    if proxies is .Ok(o) && !o.stdout.trim().is_empty() { left.push("a proxy") }
     // The node's state holds files the workspace's user made, so it goes with sh.
     let _ = try sh_out("rm -rf ${quote_sh(s.dir)}")
     if std.sys.Fs.exists(s.dir) ?? false { left.push("the directory ${s.dir}") }
@@ -478,6 +482,9 @@ test "each missing requirement is said in one plain message, and nothing is left
             let no_guest = new_site(kit, ["MEND_GUEST=${std.path.join(s.dir, "no-guest")}"])?
             refused_start(no_guest, start_args(no_guest), "cannot find mend-guest", mut failures)?
             let _ = end_site(no_guest)
+            let no_egress = new_site(kit, ["MEND_NODE_EGRESS=${std.path.join(s.dir, "no-egress")}"])?
+            refused_start(no_egress, start_args(no_egress), "cannot find mend-egress", mut failures)?
+            let _ = end_site(no_egress)
             // A node that cannot run: the start says what it said, and stops what it started.
             let bad_runtime = new_site(kit, ["MEND_NODE_KERNEL=${std.path.join(s.dir, "no-kernel")}"])?
             let vm_args: Vec<str> = ["server", "start", "--runtime", "vm", "--codex-login", std.path.join(s.dir, "auth.json"), "--image", kit.image.clone()]

@@ -920,6 +920,18 @@ int32_t lx_private_dir(const uint8_t *path_b, size_t path_n) {
     return chmod(p, 0700) < 0 ? neg() : 0;
 }
 
+// Makes the directory `path` if it is not there and gives it `mode`; a link or a file there is
+// refused. Its parent must exist.
+int32_t lx_dir_mode(const uint8_t *path_b, size_t path_n, uint32_t mode) {
+    const char *p = cstr(path_b, path_n);
+    if (p == NULL || (mode & ~0777U) != 0) return -EINVAL;
+    if (mkdir(p, 0700) < 0 && errno != EEXIST) return neg();
+    struct stat st;
+    if (lstat(p, &st) < 0) return neg();
+    if (!S_ISDIR(st.st_mode)) return -ENOTDIR;
+    return chmod(p, mode) < 0 ? neg() : 0;
+}
+
 #ifndef SO_RCVMARK
 #define SO_RCVMARK 75
 #endif

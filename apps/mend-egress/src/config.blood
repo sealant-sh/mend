@@ -5,6 +5,9 @@ namespace proxy
 pub struct ConfigDoc {
     /// The explicit HTTP proxy (`HTTP_PROXY`, `HTTPS_PROXY`): plain HTTP and CONNECT.
     pub explicit: str = ""
+    /// The explicit proxy on a Unix socket at this path, mode 0666: the only way out of a
+    /// container with no network of its own. Its directory is what decides who reaches it.
+    pub explicit_unix: str = ""
     /// Transparent listeners the runner redirects to, each connection behind a PROXY v2 header.
     pub transparent_http: str = ""
     pub transparent_https: str = ""

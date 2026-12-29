@@ -80,7 +80,7 @@ priv fn open_rig(bin: str) -> Option<Rig> needs { std.sys.Process, std.sys.Fs, s
     let made = sh("mktemp -d /tmp/mend-egress-e2e.XXXXXX")
     let dir = made.stdout.trim()
     if dir.is_empty() { return .None }
-    let _ = sh("mkdir -p $dir/tls $dir/git")
+    let _ = sh("mkdir -p $dir/tls $dir/git $dir/out")
     // The internet's own CA, the roots the proxy trusts upstream.
     let Ok((icert, ikey)) = try ossl.make_ca("internet-ca") else { return .None }
     write("$dir/internet-ca.pem", icert)
@@ -109,6 +109,7 @@ priv fn open_rig(bin: str) -> Option<Rig> needs { std.sys.Process, std.sys.Fs, s
         "{\"explicit\": \"127.0.0.1:0\", \"transparent_http\": \"127.0.0.1:0\", \"transparent_https\": \"127.0.0.1:0\",",
         " \"transparent_tcp\": \"127.0.0.1:0\", \"dns\": \"127.0.0.1:0\", \"upstream_dns\": \"127.0.0.2:${inet.dns}\",",
         " \"roots\": \"$dir/internet-ca.pem\", \"open_for_tests\": [\"127.0.0.2/32\"], \"ports_file\": \"$dir/proxy-ports.json\",",
+        " \"explicit_unix\": \"$dir/out/proxy.sock\",",
         " \"max_connections\": 512, \"connect_timeout_ms\": 5000, \"head_timeout_ms\": 20000, \"idle_timeout_ms\": 60000}",
     ], "")
     write("$dir/config.json", config)

@@ -50,6 +50,13 @@ pub extern service Sys {
     fn vsock_peer(fd: i32) -> i64 = "mg_vsock_peer"
     fn vsock_connect(cid: u32, port: u32, ms: i32) -> i32 = "mg_vsock_connect"
     fn open_input(path: [u8]) -> i32 = "mg_open_input"
+    fn tcp_listen(addr: u32, port: u32) -> i32 = "mg_tcp_listen"
+    fn connect_nb(path: [u8]) -> i32 = "mg_connect_nb"
+    fn shutdown_write(fd: i32) -> i32 = "mg_shutdown_write"
+    fn ignore_pipe() -> i32 = "mg_ignore_pipe"
+    fn nofile() -> i64 = "mg_nofile"
+    fn raise_nofile(want: i64) -> i32 = "mg_raise_nofile"
+    fn spawn_helper(argv: [u8], env: [u8]) -> i32 = "mg_spawn_helper"
 }
 
 pub const EBUSY: i64 = 16

@@ -2,7 +2,7 @@ namespace guest
 
 pub const VERSION: str = "0.1.0-blood"
 
-const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N]\n       mend-guest vm                    # PID 1 of a microVM\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH | --vsock CID:PORT\n       mend-guest connect --socket PATH | --vsock PATH [--port N]\n       mend-guest --version\n"
+const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N] [--proxy-socket PATH [--ca FILE]]\n       mend-guest forward --listen 127.0.0.1:3128 --to PATH\n       mend-guest vm                    # PID 1 of a microVM\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH | --vsock CID:PORT\n       mend-guest connect --socket PATH | --vsock PATH [--port N]\n       mend-guest --version\n"
 
 /// The value after `flag` in `args`.
 priv fn flag(args: Vec<str>, name: str) -> Option<str> {
@@ -38,7 +38,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
             std.sys.Stdio.write_out("mend-guest $VERSION\n")?
             return 0
         }
-        if command == "serve" && flags_known(args, ["--socket", "--state", "--journal-bytes"]) {
+        if command == "forward" && flags_known(args, ["--listen", "--to"]) {
+            let listen = (flag(args, "--listen") ?? "").split(":")
+            let port: Option<u32> = if listen.len() == 2 { vsock_port(listen[1]) } else { .None }
+            if flag(args, "--to") is .Some(to) && port is .Some(p) { return forward(listen[0], p, to) }
+        }
+        if command == "serve" && flags_known(args, ["--socket", "--state", "--journal-bytes", "--proxy-socket", "--ca"]) {
             let socket = flag(args, "--socket")
             let state = flag(args, "--state")
             if socket is .Some(s) && state is .Some(d) {
@@ -50,6 +55,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
                         return 2
                     }
                     opts.journal_bytes = std.num.max(bytes, 2)
+                }
+                if flag(args, "--proxy-socket") is .Some(to) {
+                    match container_net(flag(args, "--ca") ?? "") {
+                        .Ok(env) => opts.extra_env = env,
+                        .Err(why) => {
+                            std.sys.Stdio.eprintln("mend-guest: $why")
+                            return 1
+                        },
+                    }
+                    opts.forward_to = to
                 }
                 return serve(s, d, opts)
             }

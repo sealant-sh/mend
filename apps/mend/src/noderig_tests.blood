@@ -137,7 +137,7 @@ priv fn quote_sh(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
 priv fn start_node_bg(k: NodeKit, root: str, port: u16) -> u64 needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let line = "exec env -i"
     let env: Vec<str> = ["MEND_NODE_STATE=${std.path.join(root, "state")}", "MEND_GUEST=${k.guest}", "MEND_NODE_DOCKER=${k.docker}", "MEND_NODE_CODEX=bash /workspace/repo/fake-codex.sh"]
-    for name in ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "TMPDIR"] {
+    for name in ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "TMPDIR", "XDG_RUNTIME_DIR", "MEND_NODE_EGRESS"] {
         if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
     }
     for e in env { line.push(" ${quote_sh(e)}") }
@@ -156,10 +156,19 @@ priv fn kill_pid(pid: u64) needs { std.sys.Process } {
     let _ = try sh_out("while kill -0 $pid 2>/dev/null; do sleep 0.05; done")
 }
 
-/// Kills the node and removes every container it made.
+/// Kills the node and removes every container it made, and the proxies, which outlive it.
 priv fn end_node(k: NodeKit, root: str, pid: u64) needs { std.sys.Process, std.sys.Fs } {
     kill_pid(pid)
     let owner = (std.sys.Fs.read_text(std.path.join(std.path.join(root, "state"), "node-id")) ?? "").trim()
-    if owner.is_empty() { return }
-    let _ = try sh_out("ids=$$('${k.docker}' ps --all --quiet --filter label=sh.mend.owner=$owner); [ -z \"$$ids\" ] || '${k.docker}' rm --force --volumes $$ids >/dev/null")
+    if !owner.is_empty() {
+        let _ = try sh_out("ids=$$('${k.docker}' ps --all --quiet --filter label=sh.mend.owner=$owner); [ -z \"$$ids\" ] || '${k.docker}' rm --force --volumes $$ids >/dev/null")
+    }
+    let _ = try sh_out(end_proxies(std.path.join(root, "state")))
+}
+
+/// A shell line that ends the proxies of the node whose state is at `state`, which outlive it,
+/// found by that path alone, and removes the socket directories it kept in `$XDG_RUNTIME_DIR`
+/// when its state was too deep for them (named as `node.socket_root` names them).
+pub fn end_proxies(state: str) -> str {
+    "p=$$(pgrep -f -- 'mend-egress serve --config $state/' | grep -vx $$$$); [ -z \"$$p\" ] || { kill $$p; sleep 0.5; kill -9 $$p 2>/dev/null; }; for b in '$state/docker' '$state/vm'; do h=$$(printf %s \"$$b\" | sha256sum | cut -c1-12); [ -n \"$$XDG_RUNTIME_DIR\" ] && rm -rf \"$$XDG_RUNTIME_DIR/mend-node-$$h\"; done; true"
 }

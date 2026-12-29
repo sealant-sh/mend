@@ -139,8 +139,7 @@ priv fn setup(name: str, rest: Vec<str>) -> Setup needs { std.sys.Env, std.sys.P
     let root = state_root()?
     let node = node_id(root)?
     let ctx = Ctx { root: root.clone(), node: node.clone(), guest: guest_binary(), runtime: name.clone(), tend_ms: tend_ms() }
-    let docker = std.sys.Env.var("MEND_NODE_DOCKER") ?? "docker"
-    let d = runtime.docker.Config { program: if docker.is_empty() { "docker" } else { docker }, owner: node.clone() }
+    let d = docker_config(root, node)?
     let vm: Option<(vmm.ch.Config, runtime.vm.Config)> = if name == "vm" { .Some(vm_config(root, node, ctx.guest)?) } else { .None }
     Setup { ctx, rest: rest.clone(), docker: d, vm }
 }

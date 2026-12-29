@@ -31,7 +31,7 @@ pub struct Spec {
 }
 
 /// What a workspace may reach through its proxy. Standard lets any public destination through;
-/// Restricted only `hosts`. A runtime without a proxy yet (Docker) keeps its own network.
+/// Restricted only `hosts`.
 @derive(std.Json, Eq, Show)
 pub struct Access {
     pub restricted: bool = false
@@ -57,6 +57,9 @@ pub struct Workspace {
     pub state: State
     /// The runtime's own name for it, such as a container id.
     pub handle: str
+    /// It has a network that is not its proxy: a Docker container made before Docker
+    /// workspaces had one keeps Docker's own until it is made again.
+    pub open_network: bool = false
 }
 
 /// A prepared image.

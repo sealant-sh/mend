@@ -72,7 +72,7 @@ priv fn node_cmd(k: Kit, state: str, docker: str, args: Vec<str>) -> std.sys.Com
     c.args = args.clone()
     let env: Vec<str> = ["MEND_NODE_STATE=$state", "MEND_GUEST=${k.guest}", "MEND_NODE_DOCKER=$docker", "MEND_NODE_RUNTIME=${k.runtime}"]
     for e in k.vm_env { env.push(e.clone()) }
-    for name in ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"] {
+    for name in ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR", "MEND_NODE_EGRESS"] {
         if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
     }
     c.env = .Some(env)
@@ -109,8 +109,10 @@ priv fn remove(k: Kit, state: str, id: str) needs { std.sys.Env, std.sys.Process
 priv fn cleanup(k: Kit, state: str, id: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs } {
     let out = try std.sys.Process.run_status(node_cmd(k, state, k.docker, ["rm", id.clone()]))
     if out is .Err(e) { std.sys.Stdio.eprintln("cannot remove $id: ${std.text.show(e.kind)}") }
-    let sockets = socket_root(std.path.join(state, "vm"), std.sys.Env.var("XDG_RUNTIME_DIR") ?? "") ?? ""
-    if !sockets.is_empty() && !sockets.starts_with(state) { let _ = try std.sys.Fs.remove_tree(sockets) }
+    let xdg = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    for sockets in [socket_root(std.path.join(state, "vm"), xdg) ?? "", socket_root(std.path.join(state, "docker"), xdg, runtime.docker.MAX_SOCKETS_PATH) ?? ""] {
+        if !sockets.is_empty() && !sockets.starts_with(state) { let _ = try std.sys.Fs.remove_tree(sockets) }
+    }
 }
 
 /// Fails the test unless `ok`. A failure, unlike an `assert`, runs the cleanup on its way out,
@@ -236,7 +238,7 @@ priv fn diff_keeps_bytes(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.F
     defer cleanup(k, state_dir, id)
     let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "sh", "-c", r"printf 'caf\351\n' > old.txt"]
     let ran = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
-    want(ran.status == (std.sys.Exit.Code { code: 0 }), "ran.status == (std.sys.Exit.Code { code: 0 })")?
+    want(ran.status == (std.sys.Exit.Code { code: 0 }), "the run ends well: ${ran.stderr}")?
     let shown = std.sys.spawn_io(node_cmd(k, state.path(), k.docker, ["diff", id.clone()]), std.sys.SpawnOptions.piped())?
     shown.close_stdin()
     let got = std.bytes.Bytes.new()
@@ -305,7 +307,7 @@ test "a node killed before it learns its container exists makes no second one" {
         defer cleanup(k, state_dir, id)
         let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "cat", "a.txt"]
         let first = std.sys.Process.run_status(node_cmd(k, state.path(), crash, args))?
-        want(first.status == (std.sys.Exit.Signal { number: 9 }), "first.status == (std.sys.Exit.Signal { number: 9 })")?
+        want(first.status == (std.sys.Exit.Signal { number: 9 }), "the node was killed at its create: ${std.text.show(first.status)} ${first.stderr}")?
         let owner = node_id_in(state.path())?
         let made = instances(k, state.path(), owner, id)?
         want(made.len() == 1, "made.len() == 1")?
@@ -438,7 +440,7 @@ priv fn isolation(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.
     let state_dir = state.path()
     defer cleanup(k, state_dir, id)
     let made = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "true"]))?
-    want(made.status == (std.sys.Exit.Code { code: 0 }), "made.status == (std.sys.Exit.Code { code: 0 })")?
+    want(made.status == (std.sys.Exit.Code { code: 0 }), "the workspace is made: ${made.stderr}")?
     let owner = node_id_in(state.path())?
     connect_and_check(k, state.path(), owner, id)?
 }

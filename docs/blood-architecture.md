@@ -1,6 +1,6 @@
 # Mend in Blood: architecture and migration plan
 
-Status: proposed, with Phase 1 done and Phase 2 under way. Ticket: SLNT-1792. Written 29 December 2026 from an
+Status: proposed, with Phases 1 and 2 done. Ticket: SLNT-1792. Written 29 December 2026 from an
 inventory of sealantd `259578ed`, sealant `22222060` and Mend `bb38dddb`.
 
 ## What we are building
@@ -224,14 +224,14 @@ runs in a container on a node, its reply streams to the CLI, and killing the ser
 in the middle of a reply loses nothing and sends no prompt twice. Code goes in by `git clone`, and the
 change comes out as a diff. What it does not do yet:
 
-- A workspace has Docker's ordinary network, so an agent can reach the local network. Phase 2 closes
-  that.
+- A workspace had Docker's ordinary network, so an agent could reach the local network. Phase 2
+  closed that.
 - Workspaces are never removed, and a diff is all that comes back. Phase 3 does both.
 - One node, one repository per project, Codex only. Phase 4.
 - The server, the node and Postgres were started by hand. `mend server start` now starts them,
   with Postgres in Docker, but they do not come back on their own after a reboot.
 
-**Phase 2. The same session in a microVM.** In three parts that can be built side by side:
+**Phase 2. The same session in a microVM. Done.** In three parts that can be built side by side:
 
 1. The guest in a VM: `mend-guest` as PID 1, `vmm.ch` starting Cloud Hypervisor, a disk image made
    from a container image, a data disk for each workspace, and the guest channel over vsock.
@@ -250,7 +250,6 @@ gets its address, its resolver and the workspace CA at boot. A proxy or runner t
 started again on the same listeners, or new ones in the same namespace, by the next node that
 reaches the workspace. What part 3 leaves:
 
-- Docker workspaces keep Docker's network; `egress.node` is ready for them.
 - Policy is Standard or a Restricted host list, set by node flags. The server's policy model,
   brokered secrets from the server, and a Git login through the proxy come later.
 - A node not run as root keeps its own supplementary groups in the monitor (docker's, for
@@ -258,6 +257,23 @@ reaches the workspace. What part 3 leaves:
   nothing they open. A node run as root keeps kvm's alone.
 - The monitor shares the host's process ids, and the proxy, which reads what a workspace sends and
   holds its secrets, has no jail of its own.
+
+Docker workspaces now go through the same proxy. A container has no network of its own
+(`--network none`): `lo`, and one directory of this machine mounted read-only that holds the
+proxy's socket and nothing else. `mend-guest` forwards `127.0.0.1:3128` in the container to it,
+byte for byte, and every process gets the proxy variables. The proxy is run by `egress.node`
+as for a microVM, with the same `--access`. What that leaves:
+
+- A program in a container that ignores proxy variables reaches nothing, where in a microVM
+  the rules send it to the proxy: SSH, ping, plain UDP. Git over SSH needs the brokered Git
+  login that comes later.
+- A container made before this keeps Docker's own network until it is removed and made again.
+  The node says so once.
+- The node and the Docker daemon must share a filesystem: a remote `DOCKER_HOST` cannot mount
+  the proxy's socket.
+
+What Phase 2 leaves for later: the server's policy model and the secrets it brokers, a Git login
+through the proxy, and a jail for the proxy itself.
 
 **Phase 3. Work survives the machine.** Capture, restore, seals, the removal ledger, resume on a new
 workspace, checkpoints and landing. This is the riskiest phase. It ports the models first and is

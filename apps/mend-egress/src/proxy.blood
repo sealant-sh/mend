@@ -27,6 +27,8 @@ pub struct Listener {
     /// Made in the workspace's namespace: a connection's destination is the one the kernel kept
     /// when it redirected it, and one it did not redirect is refused.
     pub redirected: bool = false
+    /// A Unix socket, not TCP.
+    pub unix: bool = false
 }
 
 /// A DNS question waiting for the resolver: from a UDP peer, or a TCP connection's slot.
@@ -274,6 +276,8 @@ priv fn decide_explicit(mut p: Proxy, mut c: Conn, move req: egress.Request, now
         c.host = a.host.clone()
         c.port = port
         if pol.denies(a.host) { return reply_and_close(mut c, 403, "revoked") }
+        // DNS is the proxy's to answer, as a microVM's is: never a tunnel to another resolver.
+        if port == 53 { return reply_and_close(mut c, 403, "dns_port") }
         if pol.mode == .Restricted && !pol.restricted_allows(a.host, port) { return reply_and_close(mut c, 403, "not_allowed") }
         c.intercept = pol.intercepts(a.host, port)
         c.next = if c.intercept { .ConnectIntercept } else { .ConnectPass }
@@ -1149,8 +1153,12 @@ priv fn settle(mut p: Proxy, move c: Conn, i: u64, now: u64) needs { std.sys.Net
 
 priv fn accept_on(mut p: Proxy, l: Listener, now: u64) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Stdio, ossl.Sys, linux.Sys } {
     for _ in 0u64..64 {
-        let fd = if l.token == T_ADMIN { unix_accept(l.fd) } else { net_accept(l.fd) }
+        let fd = if l.token == T_ADMIN || l.unix { unix_accept(l.fd) } else { net_accept(l.fd) }
         if fd < 0 { return }
+        if l.unix && !net_nonblocking(fd) {
+            net_close(fd)
+            continue
+        }
         if l.token == T_ADMIN {
             // Only this proxy's own user may drive it.
             let me = std.os.current_euid() ?? 4294967295

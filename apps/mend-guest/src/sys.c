@@ -14,12 +14,15 @@
 #include <sys/epoll.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -800,4 +803,98 @@ int32_t mg_open_input(const uint8_t *path, size_t len) {
     if (p == NULL) return -EINVAL;
     int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     return fd < 0 ? neg() : fd;
+}
+
+// -- The forwarder: 127.0.0.1:3128 in a container, to the workspace's proxy on a Unix socket --
+
+// A TCP listener on `addr` (in network order, as in_addr holds it) and `port`, non-blocking.
+int32_t mg_tcp_listen(uint32_t addr, uint32_t port) {
+    struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = addr};
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return neg();
+    int one = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) < 0 ||
+        bind(fd, (struct sockaddr *)&sa, sizeof sa) < 0 || listen(fd, 1024) < 0) {
+        int e = neg();
+        close(fd);
+        return e;
+    }
+    return fd;
+}
+
+// A non-blocking connection to the Unix socket at `path`. -EAGAIN when its backlog is full.
+int32_t mg_connect_nb(const uint8_t *path, size_t len) {
+    const char *p = cstr(path, len);
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    if (p == NULL || len > sizeof addr.sun_path) return -EINVAL;
+    memcpy(addr.sun_path, p, len);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return neg();
+    if (connect(fd, (struct sockaddr *)&addr, sizeof addr) < 0) {
+        int e = neg();
+        close(fd);
+        return e;
+    }
+    return fd;
+}
+
+int32_t mg_shutdown_write(int32_t fd) { return shutdown(fd, SHUT_WR) < 0 ? neg() : 0; }
+
+// A write to a socket whose reader is gone fails with EPIPE instead of ending the program.
+int32_t mg_ignore_pipe(void) { return signal(SIGPIPE, SIG_IGN) == SIG_ERR ? neg() : 0; }
+
+// Raises the soft limit on open files to `want`, or to the hard limit when that is lower.
+int32_t mg_raise_nofile(int64_t want) {
+    struct rlimit r;
+    if (getrlimit(RLIMIT_NOFILE, &r) < 0) return neg();
+    rlim_t to = (rlim_t)want;
+    if (r.rlim_max != RLIM_INFINITY && to > r.rlim_max) to = r.rlim_max;
+    if (r.rlim_cur != RLIM_INFINITY && r.rlim_cur >= to) return 0;
+    r.rlim_cur = to;
+    return setrlimit(RLIMIT_NOFILE, &r) < 0 ? neg() : 0;
+}
+
+// The soft limit on open files.
+int64_t mg_nofile(void) {
+    struct rlimit r;
+    if (getrlimit(RLIMIT_NOFILE, &r) < 0) return neg();
+    return r.rlim_cur == RLIM_INFINITY ? (int64_t)1 << 20 : (int64_t)r.rlim_cur;
+}
+
+// Starts a helper of the guest's own: in a session of its own, /dev/null as its input, the
+// guest's own output and error, nothing else of the guest's open. Returns its pid or -errno.
+int32_t mg_spawn_helper(const uint8_t *argv_blob, size_t argv_len, const uint8_t *env_blob, size_t env_len) {
+    char **argv = split(argv_blob, argv_len);
+    char **envp = split(env_blob, env_len);
+    if (argv == NULL || envp == NULL || argv[0] == NULL) {
+        free(argv);
+        free(envp);
+        return -EINVAL;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        int e = neg();
+        free(argv);
+        free(envp);
+        return e;
+    }
+    if (pid == 0) {
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, NULL);
+        for (int s = 1; s < NSIG; s++) {
+            if (s != SIGKILL && s != SIGSTOP) signal(s, SIG_DFL);
+        }
+        setsid();
+        int n = open("/dev/null", O_RDONLY);
+        if (n >= 0 && n != 0) { dup2(n, 0); close(n); }
+        if (syscall(SYS_close_range, 3U, ~0U, CLOSE_RANGE_CLOEXEC) < 0) {
+            for (int fd = 3; fd < 4096; fd++) fcntl(fd, F_SETFD, FD_CLOEXEC);
+        }
+        execve(argv[0], argv, envp);
+        _exit(127);
+    }
+    free(argv);
+    free(envp);
+    return (int32_t)pid;
 }

@@ -25,8 +25,10 @@ pub struct Place {
     pub dir: str
     /// The admin socket. It must fit a socket path.
     pub admin: str
-    /// The socket that hands over the listeners.
-    pub listeners: str
+    /// The socket that hands over the listeners, for a microVM.
+    pub listeners: str = ""
+    /// The explicit proxy's own Unix socket, for a container: the one way out it has.
+    pub explicit_unix: str = ""
 }
 
 /// What a workspace may reach. Standard lets any public destination through; Restricted only
@@ -118,6 +120,7 @@ priv fn quoted(xs: [str]) -> str {
 priv fn config_doc(cfg: Config, p: Place) -> str {
     std.text.join([
         "{\"listeners_from\": ${std.json.encode(p.listeners)}",
+        "\"explicit_unix\": ${std.json.encode(p.explicit_unix)}",
         "\"upstream_dns\": ${std.json.encode(cfg.upstream_dns)}",
         "\"roots\": ${std.json.encode(cfg.roots)}",
         "\"host_addresses\": ${quoted(cfg.host_addresses.view_of())}",
@@ -255,10 +258,27 @@ priv fn load(p: Place, access: Access) needs { linux.Sys, std.sys.Fs, std.sys.Cl
     if r.status != 200 { fail err("the proxy refused its policy: HTTP ${r.status} ${r.body}") }
 }
 
+/// The workspace's own lock on its proxy: one `ensure` or `stop` at a time, across threads and
+/// processes. Without it, one that comes while another's proxy is still starting finds no proxy
+/// holding the lock and its keeper still there, and takes it for one that is ending; or two
+/// make the CA, the config or a proxy at once.
+priv fn one_at_a_time(p: Place) -> std.sys.Fs.Lock needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Error } {
+    let made = linux.Sys.private_dir(linux.cpath(p.dir).view_of())
+    if made < 0 { fail err("cannot make ${p.dir}: errno ${-made}") }
+    std.sys.Fs.lock_path_within(file(p, "ensure.lock"), std.time.seconds(60)) catch { _ => fail err("another node has been starting or stopping the proxy of ${p.dir} for a minute") }
+}
+
 /// The workspace's proxy runs with its policy: the one there, or a new one. A proxy that is
 /// gone is started again with the same listeners, so the workspace's network comes back; until
 /// then it has none.
 pub fn ensure(cfg: Config, p: Place, access: Access) -> Health needs { linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    let lock = one_at_a_time(p)?
+    let r = try ensure_locked(cfg, p, access)
+    std.sys.Fs.Lock.release(move lock)
+    r?
+}
+
+priv fn ensure_locked(cfg: Config, p: Place, access: Access) -> Health needs { linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
     let _ = ca_cert(cfg, p)?
     if holds(p) {
         // It runs, or a node that stopped a moment ago was starting it.
@@ -294,6 +314,15 @@ pub fn heartbeat(p: Place) needs { linux.Sys, std.sys.Clock } fails { Error } {
 
 /// Ends the workspace's proxy, and waits until it has let go of its lock.
 pub fn stop(p: Place) needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Error } {
+    // No directory, no proxy, and nothing to make.
+    if !(std.sys.Fs.exists(p.dir) ?? false) { return }
+    let lock = one_at_a_time(p)?
+    let r = try stop_locked(p)
+    std.sys.Fs.Lock.release(move lock)
+    r?
+}
+
+priv fn stop_locked(p: Place) needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Error } {
     if !holds(p) { return keeper_gone(p)? }
     let .Some(h) = answered_within(p, 0, 5_000) else { fail err("a proxy holds ${file(p, "egress.lock")} and does not answer, so it is left alone") }
     // Never by a bare pid: a pidfd pins the process, and the admin socket, asked again once it

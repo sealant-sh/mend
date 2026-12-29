@@ -9,7 +9,7 @@ Package {
         Dep { name: "guesthost", caps: [] }
         Dep { name: "nodeproto", caps: [] }
         Dep { name: "runtime", caps: [.Process] }
-        Dep { name: "runtime.docker", caps: [.Process] }
+        Dep { name: "runtime.docker", caps: [.Process, .Fs, .Clock], allow_ffi: true }
         Dep { name: "runtime.vm", caps: [.Process, .Fs, .Clock], allow_ffi: true }
         Dep { name: "vmm", caps: [] }
         Dep { name: "vmm.ch", caps: [.Process, .Fs, .Clock], allow_ffi: true }
