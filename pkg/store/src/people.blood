@@ -1,0 +1,25 @@
+namespace store
+
+@derive(sql.Row, Eq, Show)
+pub struct PersonRow {
+    pub id: str
+    pub name: str
+}
+
+@derive(sql.Row)
+priv struct IdRow { id: str }
+
+/// Makes a person with one access key, stored as `key_sha256`, and returns the person.
+pub fn create_person(name: str, key_sha256: Vec<u8>, label: str) -> PersonRow needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let person = tx.returning_one<PersonRow>(sql"INSERT INTO people (name) VALUES ($name) RETURNING id::text AS id, name")?
+        let _ = tx.exec(sql"INSERT INTO access_keys (person_id, key_sha256, label) VALUES (${person.id}::uuid, $key_sha256, $label)")?
+        person
+    })?
+}
+
+/// The person whose live key hashes to `key_sha256`.
+pub fn person_for_key(key_sha256: Vec<u8>) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT person_id::text AS id FROM access_keys WHERE key_sha256 = $key_sha256 AND revoked_at IS NULL".query_opt<IdRow>()?
+    row.map({ move r => r.id })
+}

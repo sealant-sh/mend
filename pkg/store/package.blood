@@ -1,0 +1,13 @@
+Package {
+    name: "store"
+    version: "0.1.0"
+    caps: [.Clock, .Fs, .Net, .Random]
+    // The database tests read MEND_TEST_DATABASE_URL and run tasks.
+    test_caps: [.Env, .Stdio, .Scheduler, .Process, .Db]
+    deps: [
+        Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "session", caps: [] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+    test_deps: [Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }]
+}

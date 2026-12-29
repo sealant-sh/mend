@@ -1,0 +1,99 @@
+namespace api
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Health { pub ok: bool }
+
+/// Every failure answers with this body.
+@derive(std.Json, Eq, Show)
+pub struct ErrorBody {
+    /// A short code such as `not_found` or `invalid`.
+    pub error: str
+    pub message: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProjectDraft {
+    pub name: str
+    /// Git URLs. Phase 1 records them and clones nothing.
+    pub repositories: Vec<str> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Project {
+    pub id: str
+    pub name: str
+    pub repositories: Vec<str>
+    pub created_at: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProjectList { pub projects: Vec<Project> }
+
+@derive(std.Json, Eq, Show)
+pub struct SessionDraft {
+    pub project_id: str
+    pub title: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Session {
+    pub id: str
+    pub project_id: str
+    pub title: str
+    /// The sequence number of the session's latest event. A client that has seen it is up to date.
+    pub last_seq: u64
+    pub created_at: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SessionList { pub sessions: Vec<Session> }
+
+/// `queued`, `sending`, `running` or `settled`. A settled turn has an `outcome`: `completed`,
+/// `failed` or `interrupted`.
+@derive(std.Json, Eq, Show)
+pub struct Turn {
+    pub id: str
+    pub ordinal: u64
+    pub prompt: str
+    pub phase: str
+    pub outcome: Option<str>
+    /// The person asked to stop it and it has not settled yet.
+    pub stopping: bool
+    pub created_at: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SessionDetail {
+    pub session: Session
+    pub turns: Vec<Turn>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PromptDraft { pub text: str }
+
+/// The data of one event on `GET /sessions/{id}/events`. The SSE `id` is the event's sequence
+/// number and the SSE `event` its kind:
+///
+/// - `turn.queued`: `turn_id`, `ordinal`, `prompt`
+/// - `turn.running`: `turn_id`
+/// - `turn.text`: `turn_id`, `text`, a piece of the agent's reply
+/// - `turn.stopping`: `turn_id`
+/// - `turn.settled`: `turn_id`, `outcome`, and `reason` when the server settled it itself
+@derive(std.Json, Eq, Show)
+pub struct EventData {
+    pub turn_id: str
+    pub ordinal: Option<u64>
+    pub prompt: Option<str>
+    pub text: Option<str>
+    pub outcome: Option<str>
+    pub reason: Option<str>
+}
+
+/// What `POST /sessions/{id}/interrupt` did. `result` is `idle` when no turn was open,
+/// `settled` when a queued turn settled without being sent, and `stopping` when the agent is
+/// being asked to stop. `turn_id` names the turn.
+@derive(std.Json, Eq, Show)
+pub struct InterruptResult {
+    pub result: str
+    pub turn_id: Option<str>
+}

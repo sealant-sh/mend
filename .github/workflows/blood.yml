@@ -16,7 +16,22 @@ concurrency:
 jobs:
   checks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    # A throwaway Postgres for the tests tagged `db`. Each test makes its own database on it.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: mend
+          POSTGRES_PASSWORD: mend-ci
+          POSTGRES_DB: mend
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mend"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     env:
       BLOOD_CC: clang-18
       BLOOD_TOOLCHAIN: local
@@ -30,12 +45,27 @@ jobs:
       - run: blood pkg fetch
       - run: blood --frozen check
       - run: blood --frozen lint
-      - run: blood --frozen test
-      - name: Build and run the CLI
+      - run: blood --frozen test --skip-tag db
+      - name: Build and run the CLI and the server
         run: |
           mkdir -p out
           blood --frozen build mend.main -o out/mend
+          blood --frozen build mend.server.main -o out/mend-server
           ./out/mend --version
+          ./out/mend-server --version
+      # Without these variables the database tests skip and say so. Here a skip fails the job.
+      - name: Database tests on Postgres 18
+        shell: bash
+        env:
+          MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
+          MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
+        run: |
+          set -o pipefail
+          blood --frozen test --tag db --show-output 2>&1 | tee db-tests.log
+          if grep -q 'SKIPPED' db-tests.log; then
+            echo "a database test was skipped, which proves nothing" >&2
+            exit 1
+          fi
       # The guest daemon on its socket: pipes, a terminal, reconnects, orphans, group stops.
       - name: Run the guest daemon end to end
         run: |

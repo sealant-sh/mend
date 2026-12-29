@@ -1,0 +1,62 @@
+namespace mend.server
+
+/// How often the feeder looks for streams to fill when nothing rings it.
+pub const FEEDER_TICK_MS: u64 = 20
+/// How often every stream is checked against the record, in case a change was missed.
+pub const SWEEP_MS: u64 = 1_000
+/// The most events read for one stream at a time.
+pub const FEED_BATCH: i64 = 256
+
+/// One SSE frame per event: its sequence number as the id, its kind as the event, its JSON as the
+/// data. A client that reconnects sends the last id it saw as `Last-Event-ID`.
+pub fn render_event(r: store.EventRow, mut out: std.bytes.Bytes) { http.sse_event(mut out, r.kind, "${r.seq}", r.data) }
+
+/// Fills every stream that may be behind from the session record. Streams are filled from the
+/// record alone, after their cursor and in order, so a client sees every event once: a replay and
+/// the live feed are the same read.
+priv fn feed_once() -> bool needs { sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
+    let fed = false
+    for w in Hub.wants() {
+        let rows = store.events_after(w.session_id, w.after, FEED_BATCH)?
+        let complete = rows.len().to_i64() < FEED_BATCH
+        let last: i64 = w.after
+        let frames = std.bytes.Bytes.new()
+        // Stop at the stream's cap: the rest waits until its client has read what is queued.
+        let cut = for r in rows {
+            if frames.len() >= STREAM_HIGH_WATER { break true }
+            if r.seq <= last { continue }
+            render_event(r, mut frames)
+            last = r.seq
+        } else {
+            false
+        }
+        let text = frames.to_str() ?? ""
+        Hub.fill(w.flight, w.gen, text, last, complete && !cut, now_ms())
+        if last > w.after { fed = true }
+    }
+    fed
+}
+
+/// Runs the feeder until the server stops, waking the reactor whenever a stream got frames.
+pub fn run_feeder(pool: sql.pg.Pool, handle: http.ServerHandle) needs { Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let next_sweep = now_ms() + SWEEP_MS
+    loop {
+        if handle.is_done() { return }
+        let now = now_ms()
+        if now >= next_sweep {
+            Hub.sweep(now)
+            next_sweep = now + SWEEP_MS
+            handle.wake()
+        }
+        let fed = provide { sql.pg.Pooled(pool) } { try feed_once() }
+        match fed {
+            .Ok(true) => handle.wake(),
+            .Ok(false) => (),
+            .Err(err) => {
+                std.sys.Stdio.eprintln("mend-server: event feed failed: database error ${std.text.show(err)}")
+                sleep_ms(500)
+            },
+        }
+        if !Hub.feeder_rang() { sleep_ms(FEEDER_TICK_MS) }
+    }
+}

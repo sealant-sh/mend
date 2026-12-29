@@ -1,0 +1,37 @@
+namespace store
+
+@derive(sql.Row, Eq, Show)
+pub struct ProjectRow {
+    pub id: str
+    pub name: str
+    /// The repository URLs as a JSON array, in the order they were given.
+    pub repositories: str
+    pub created_at: str
+}
+
+/// An instant as UTC RFC 3339 text with microseconds.
+pub fn iso(column: str) -> str { "to_char($column AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')" }
+
+priv fn project_select() -> str {
+    let created = iso("p.created_at")
+    "SELECT p.id::text AS id, p.name, (SELECT coalesce(json_agg(r.url ORDER BY r.position), '[]')::text FROM repositories r WHERE r.project_id = p.id) AS repositories, $created AS created_at FROM projects p"
+}
+
+pub fn create_project(owner: str, name: str, repositories: Vec<str>) -> ProjectRow needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let id = tx.scalar<str>(sql"INSERT INTO projects (owner_id, name) VALUES ($owner::uuid, $name) RETURNING id::text")?
+        let position: i64 = 0
+        for url in repositories {
+            position += 1
+            let _ = tx.exec(sql"INSERT INTO repositories (project_id, url, position) VALUES ($id::uuid, $url, $position)")?
+        }
+        let select = project_select()
+        tx.query_one<ProjectRow>(sql"${sql.frag(select)} WHERE p.id = $id::uuid")?
+    })?
+}
+
+/// The projects `owner` made, oldest first.
+pub fn list_projects(owner: str) -> Vec<ProjectRow> needs { sql.Db } fails { sql.Error } {
+    let select = project_select()
+    sql"${sql.frag(select)} WHERE p.owner_id = $owner::uuid ORDER BY p.created_at, p.id".query_as<ProjectRow>()?
+}

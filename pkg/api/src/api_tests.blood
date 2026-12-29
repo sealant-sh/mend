@@ -1,0 +1,64 @@
+namespace api
+
+test "every route has its own id and comes back from it" {
+    let seen: Set<u32> = Set.new()
+    for r in Route.all() {
+        assert seen.insert(r.id())
+        assert Route.from_id(r.id()) == .Some(r)
+    }
+    assert Route.from_id(0) is .None
+    assert !Route.Health.needs_key() && Route.Events.needs_key()
+    assert Route.Events.path_for("abc") == "/sessions/abc/events"
+}
+
+test "a uuid is checked by shape" {
+    assert is_uuid("0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b")
+    assert !is_uuid("0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2")
+    assert !is_uuid("0b9f2d6e+3c4a-4f1e-9a2b-7c8d9e0f1a2b")
+    assert !is_uuid("zb9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b")
+    assert !is_uuid("")
+    assert !is_uuid("../../../../../../../../../../../../x")
+}
+
+test "a bearer key is taken only in its exact shape" {
+    let key = "mend_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert bearer_key("Bearer $key") == .Some(key.clone())
+    assert bearer_key("bearer  $key ") == .Some(key.clone())
+    assert bearer_key("Basic $key") is .None
+    assert bearer_key("Bearer") is .None
+    assert bearer_key("Bearer mend_ABC") is .None
+    assert bearer_key("Bearer ${key}0") is .None
+    assert bearer_key("") is .None
+    assert bearer_key("Bearer é") is .None
+    assert bearer_key("Beareré$key") is .None
+    assert bearer_key("ééééé") is .None
+}
+
+test "a Last-Event-ID is a plain decimal that fits in a bigint" {
+    assert parse_event_id("0")? == 0
+    assert parse_event_id(" 42 ")? == 42
+    assert parse_event_id("9223372036854775807")? == 9223372036854775807
+    assert (try parse_event_id("9223372036854775808")) is .Err(_)
+    assert (try parse_event_id("99999999999999999999")) is .Err(_)
+    assert (try parse_event_id("-1")) is .Err(_)
+    assert (try parse_event_id("1e3")) is .Err(_)
+    assert (try parse_event_id("")) is .Err(_)
+}
+
+test "drafts are refused with a reason" {
+    assert ProjectDraft { name: "web" }.problem() == ""
+    assert ProjectDraft { name: "  " }.problem() == "name is empty"
+    let long: str = ""
+    for _ in 0u64..201 { long.push("x") }
+    assert ProjectDraft { name: long }.problem() != ""
+    assert ProjectDraft { name: "web", repositories: [""] }.problem() != ""
+    assert PromptDraft { text: "" }.problem() == "text is empty"
+    assert PromptDraft { text: "hi" }.problem() == ""
+    assert SessionDraft { project_id: "p" }.problem() == ""
+}
+
+test "a project draft reads from JSON with its repositories optional" {
+    let d = std.json.decode<ProjectDraft>(r#"{"name":"web"}"#)?
+    assert d.name == "web" && d.repositories.is_empty()
+    assert (try std.json.decode<ProjectDraft>(r#"{"name":1}"#)) is .Err(_)
+}

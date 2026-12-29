@@ -1,0 +1,37 @@
+namespace store
+
+@derive(sql.Row, Eq, Show)
+pub struct SessionRow {
+    pub id: str
+    pub project_id: str
+    pub title: str
+    pub last_seq: i64
+    pub created_at: str
+}
+
+priv fn session_select() -> str {
+    let created = iso("s.created_at")
+    "SELECT s.id::text AS id, s.project_id::text AS project_id, s.title, s.last_seq, $created AS created_at FROM sessions s"
+}
+
+/// Starts a session in `project_id`. `None` when `owner` has no such project.
+pub fn create_session(owner: str, project_id: str, title: str) -> Option<SessionRow> needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let made = tx.scalar_opt<str>(sql"INSERT INTO sessions (project_id, owner_id, title) SELECT p.id, p.owner_id, $title FROM projects p WHERE p.id = $project_id::uuid AND p.owner_id = $owner::uuid RETURNING id::text")?
+        let .Some(id) = made else { return .None }
+        let select = session_select()
+        .Some(tx.query_one<SessionRow>(sql"${sql.frag(select)} WHERE s.id = $id::uuid")?)
+    })?
+}
+
+/// The sessions of `owner`, oldest first.
+pub fn list_sessions(owner: str) -> Vec<SessionRow> needs { sql.Db } fails { sql.Error } {
+    let select = session_select()
+    sql"${sql.frag(select)} WHERE s.owner_id = $owner::uuid ORDER BY s.created_at, s.id".query_as<SessionRow>()?
+}
+
+/// Session `id` if `owner` has it. Someone else's session reads as missing.
+pub fn get_session(owner: str, id: str) -> Option<SessionRow> needs { sql.Db } fails { sql.Error } {
+    let select = session_select()
+    sql"${sql.frag(select)} WHERE s.id = $id::uuid AND s.owner_id = $owner::uuid".query_opt<SessionRow>()?
+}

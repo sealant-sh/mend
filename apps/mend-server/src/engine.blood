@@ -1,0 +1,191 @@
+namespace mend.server
+
+/// How often the engine polls the agent when nothing rings its doorbell.
+pub const ENGINE_TICK_MS: u64 = 20
+/// How often the engine checks that it still holds its lease.
+pub const LEASE_CHECK_MS: u64 = 2_000
+
+/// A turn this engine holds and the agent has.
+priv struct Active {
+    session_id: str
+    epoch: u32
+    /// The agent acknowledged it, and the database says so.
+    acked: bool
+    /// The agent was asked to stop it.
+    interrupted: bool
+    /// What the agent reported and the database does not have yet. It stays here until it is
+    /// written, so a failed write loses nothing.
+    pieces: Vec<str> = []
+    done: Option<Ending> = .None
+}
+
+priv struct Ending { outcome: session.Outcome, reason: str }
+
+/// The engine's view of the turns it runs. Only the engine thread touches it.
+priv struct Engine { active: Map<str, Active> }
+
+priv fn log(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-server: $line") }
+
+/// Settles every turn a dead server left behind. A queued turn goes back to the queue; one whose
+/// delivery is unknown settles as interrupted and is never sent again; one the agent acknowledged
+/// is claimed, and the agent is asked about it like any other. Turns this engine is running are left
+/// alone, so it also picks up a turn that a failed write made it lose track of.
+priv fn recover(mut e: Engine) -> u64 needs { sql.Db, Hub } fails { sql.Error } {
+    let n: u64 = 0
+    for row in move store.open_turns()? {
+        if e.active.contains(row.id) { continue }
+        let .Some(t) = store.step_turn(row.id, 0, .Recover)? else { continue }
+        n += 1
+        Hub.changed(row.session_id)
+        if t.phase == session.Phase.Running {
+            e.active.insert(row.id, Active { session_id: row.session_id, epoch: t.epoch, acked: true, interrupted: false })
+        }
+    }
+    n
+}
+
+/// Sends one claimed turn and records what the agent said.
+priv fn send(mut e: Engine, row: store.TurnRow, epoch: u32) needs { sql.Db, Hub, session.Agent, std.sys.Stdio } fails { sql.Error } {
+    let .Some(_) = store.step_turn(row.id, epoch, .Send)? else { return }
+    // From here until the acknowledgement is written, a crash leaves delivery unknown.
+    let delivered = try session.Agent.deliver(row.id, row.prompt)
+    match delivered {
+        .Ok(()) => {
+            e.active.insert(row.id.clone(), Active { session_id: row.session_id.clone(), epoch, acked: false, interrupted: false })
+            if store.step_turn(row.id, epoch, .Acknowledge)? is .Some(_) {
+                if e.active.remove(row.id) is .Some(a) {
+                    let mine = a
+                    mine.acked = true
+                    e.active.insert(row.id.clone(), mine)
+                }
+            }
+        },
+        .Err(.Refused) => {
+            let _ = store.step_turn(row.id, epoch, .Settle { outcome: .Failed, reason: "the agent refused it" })?
+        },
+        .Err(.Unavailable) => {
+            log("the agent was unavailable for turn ${row.id}; settling it as interrupted")
+            let _ = store.step_turn(row.id, epoch, .Settle { outcome: .Interrupted, reason: "the agent could not be reached" })?
+        },
+    }
+    Hub.changed(row.session_id)
+}
+
+/// Claims and sends the turns that are ready.
+priv fn dispatch(mut e: Engine) needs { sql.Db, Hub, session.Agent, std.sys.Stdio } fails { sql.Error } {
+    for row in move store.ready_turns(16)? {
+        let .Some(t) = store.step_turn(row.id, 0, .Claim)? else { continue }
+        send(mut e, row, t.epoch)?
+    }
+}
+
+/// Moves one turn on: retries an acknowledgement the database missed, then writes what the agent
+/// reported. Returns whether the engine still runs the turn. When a write fails, `a` still holds
+/// everything unwritten and the next tick tries again.
+priv fn pump_one(id: str, mut a: Active) -> bool needs { sql.Db, Hub, session.Agent } fails { sql.Error } {
+    if !a.acked {
+        let acked = store.step_turn(id, a.epoch, .Acknowledge)?
+        Hub.changed(a.session_id)
+        // Refused: someone else changed the turn, so it is no longer ours to run.
+        if acked is .None { return false }
+        a.acked = true
+    }
+    if a.done is .None {
+        let report = session.Agent.poll(id)
+        for ev in move report.events {
+            match move ev {
+                .Text { text } => a.pieces.push(text),
+                .Done { outcome } => a.done = .Some(Ending { outcome, reason: "" }),
+            }
+        }
+        if !report.known { a.done = .Some(Ending { outcome: .Interrupted, reason: "the agent no longer has it" }) }
+    }
+    if !a.pieces.is_empty() {
+        let written = store.step_turn(id, a.epoch, .Text { pieces: a.pieces.clone() })?
+        a.pieces.clear()
+        Hub.changed(a.session_id)
+        if written is .None { return false }
+    }
+    let .Some(end) = a.done else { return true }
+    let _ = store.step_turn(id, a.epoch, .Settle { outcome: end.outcome, reason: end.reason.clone() })?
+    Hub.changed(a.session_id)
+    false
+}
+
+/// Passes on stop requests and moves every running turn on. One turn's failed write does not hold
+/// up the others.
+priv fn pump(mut e: Engine) needs { sql.Db, Hub, session.Agent } fails { sql.Error } {
+    if e.active.is_empty() { return }
+    let ids: Vec<str> = []
+    for id in e.active.keys_view() { ids.push(id.clone()) }
+    for id in move store.stopping(ids)? {
+        if e.active.remove(id) is .Some(a) {
+            let mine = a
+            if !mine.interrupted {
+                session.Agent.interrupt(id)
+                mine.interrupted = true
+            }
+            e.active.insert(id.clone(), mine)
+        }
+    }
+    let failed: Option<sql.Error> = .None
+    for id in ids {
+        let .Some(a) = e.active.remove(id) else { continue }
+        let mine = a
+        match try pump_one(id, mut mine) {
+            .Ok(true) => e.active.insert(id.clone(), mine),
+            .Ok(false) => (),
+            .Err(err) => {
+                failed = .Some(err)
+                e.active.insert(id.clone(), mine)
+            },
+        }
+    }
+    if failed is .Some(err) { fail err }
+}
+
+/// Runs the engine until the server stops. Between ticks it checks the lease; a server that has
+/// lost it stops at once, so two engines never run.
+pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.ServerHandle) -> u8 needs { Hub, session.Agent, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let e = Engine { active: Map.new() }
+    let recovered = provide { sql.pg.Pooled(pool) } { try recover(mut e) }
+    match recovered {
+        .Ok(n) => if n > 0 { log("recovered $n open turns") },
+        .Err(err) => {
+            log("could not recover open turns: database error ${std.text.show(err)}")
+            return 1
+        },
+    }
+    let next_check = now_ms() + LEASE_CHECK_MS
+    // Set by a failed tick: a turn may be held in the database and unknown here.
+    let lost_track = false
+    loop {
+        if handle.is_stopping() || handle.is_done() { return 0 }
+        let now = now_ms()
+        if now >= next_check {
+            let checked = try control.check()
+            if checked is .Err(why) {
+                log("lost the engine lease (${std.text.show(why)}); stopping")
+                handle.shutdown()
+                return 1
+            }
+            next_check = now + LEASE_CHECK_MS
+        }
+        let ran = provide { sql.pg.Pooled(pool) } {
+            try {
+                if lost_track {
+                    let _ = recover(mut e)?
+                    lost_track = false
+                }
+                dispatch(mut e)?
+                pump(mut e)?
+            }
+        }
+        if ran is .Err(err) {
+            log("engine tick failed: database error ${std.text.show(err)}")
+            lost_track = true
+            sleep_ms(500)
+        }
+        if !Hub.kicked() { sleep_ms(ENGINE_TICK_MS) }
+    }
+}

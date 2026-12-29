@@ -1,0 +1,256 @@
+namespace store
+
+// Tests tagged `db` need a Postgres server in MEND_TEST_DATABASE_URL. Each makes its own database
+// and drops it. Without the variable they print SKIPPED on stderr and prove nothing.
+
+@derive(sql.Row, Copy)
+priv struct SeqRow { seq: i64 }
+
+priv fn key_of(b: u8) -> Vec<u8> { Vec.filled<u8>(32, b) }
+
+priv fn assert_seqs_run(session_id: str, want: i64) needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT seq FROM session_events WHERE session_id = $session_id::uuid ORDER BY seq".query_as<SeqRow>()?
+    assert rows.len() == want.to_u64()
+    let expect: i64 = 1
+    for r in rows {
+        assert r.seq == expect
+        expect += 1
+    }
+    let last = sql"SELECT last_seq FROM sessions WHERE id = $session_id::uuid".scalar<i64>()?
+    assert last == want
+}
+
+priv fn append_ticks(pool: sql.pg.Pool, sid: str, n: i64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    provide { sql.pg.Pooled(pool) } {
+        for i in 0i64..n {
+            let appended = try {
+                sql.tx({ mut tx =>
+                    append_event(tx, sid, "", "test.tick", sql"jsonb_build_object('i', $i::bigint)")?
+                })?
+            }
+            assert appended.is_ok()
+        }
+    }
+}
+
+@tag("db")
+test "the migrations make every table, apply once and stay recorded" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("the migrations make every table, apply once and stay recorded") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                assert migrate()? == 1
+                assert migrate()? == 0
+                let tables = sql"SELECT count(*)::bigint FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('people', 'access_keys', 'projects', 'repositories', 'sessions', 'turns', 'session_events', 'engine_lease')".scalar<i64>()?
+                assert tables == 8
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "events appended at once from many tasks get every sequence number once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("events appended at once from many tasks get every sequence number once") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pc = sql.pg.PoolConfig.from_pg(config)
+        pc.max_size = 8
+        let pool = sql.pg.Pool.open(pc)?
+        let checked = try {
+            let sid = provide { sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let ada = create_person("Ada", key_of(1), "")?
+                let project = create_project(ada.id, "web", [])?
+                let s = create_session(ada.id, project.id, "")? ?? fail sql.Error.NotFound
+                s.id
+            }
+            // sql.Db is not shareable: each task provides its own over the shared pool.
+            let writers: Vec<u64> = [0, 1, 2, 3, 4, 5]
+            std.tasks.par_for(writers) { _w => append_ticks(pool, sid, 40) }
+            provide { sql.pg.Pooled(pool) } {
+                assert_seqs_run(sid, 240)?
+                let tail = events_after(sid, 238, 10)?
+                assert tail.len() == 2
+                assert tail.get_view(0) is .Some(first) && first.seq == 239
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "someone else's project, session and turns read as missing" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("someone else's project, session and turns read as missing") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let ada = create_person("Ada", key_of(1), "")?
+                let bob = create_person("Bob", key_of(2), "")?
+                assert person_for_key(key_of(1))? == .Some(ada.id.clone())
+                assert person_for_key(key_of(3))? is .None
+                let project = create_project(ada.id, "web", ["https://example.com/web.git", "https://example.com/api.git"])?
+                assert project.repositories == r#"["https://example.com/web.git", "https://example.com/api.git"]"#
+                assert list_projects(bob.id)?.is_empty()
+                assert create_session(bob.id, project.id, "")? is .None
+                let s = create_session(ada.id, project.id, "first")? ?? fail sql.Error.NotFound
+                assert get_session(bob.id, s.id)? is .None
+                assert get_session(ada.id, s.id)? is .Some(_)
+                assert list_sessions(bob.id)?.is_empty()
+                assert list_sessions(ada.id)?.len() == 1
+                assert queue_prompt(bob.id, s.id, "hi")? is .None
+                assert request_stop(bob.id, s.id)? is .None
+                assert get_session(ada.id, s.id)?.map({ move r => r.last_seq }) == .Some(0)
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a turn steps through its lease and a restart settles an unknown delivery as interrupted" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("a turn steps through its lease and a restart settles an unknown delivery as interrupted") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let ada = create_person("Ada", key_of(1), "")?
+                let project = create_project(ada.id, "web", [])?
+                let s = create_session(ada.id, project.id, "")? ?? fail sql.Error.NotFound
+                let first = queue_prompt(ada.id, s.id, "one")? ?? fail sql.Error.NotFound
+                let second = queue_prompt(ada.id, s.id, "two")? ?? fail sql.Error.NotFound
+                assert first.ordinal == 1 && second.ordinal == 2
+                // Only the oldest queued turn of a session is ready.
+                let ready = ready_turns(10)?
+                assert ready.len() == 1 && ready.get_view(0) is .Some(r) && r.id == first.id
+
+                let claimed = step_turn(first.id, 0, .Claim)? ?? fail sql.Error.NotFound
+                assert claimed.held && claimed.epoch == 1
+                assert step_turn(first.id, 0, .Claim)? is .None
+                let sending = step_turn(first.id, claimed.epoch, .Send)? ?? fail sql.Error.NotFound
+                assert sending.phase == session.Phase.Sending
+                // While it sends, the session has nothing ready.
+                assert ready_turns(10)?.is_empty()
+
+                // The server dies here. The next one recovers the turn without sending it again.
+                let recovered = step_turn(first.id, 0, .Recover)? ?? fail sql.Error.NotFound
+                assert recovered.phase == session.Phase.Settled { outcome: .Interrupted }
+                assert !recovered.held
+                // The old runner's acknowledgement is refused.
+                assert step_turn(first.id, claimed.epoch, .Acknowledge)? is .None
+
+                // The second turn runs, takes text and completes.
+                let c2 = step_turn(second.id, 0, .Claim)? ?? fail sql.Error.NotFound
+                let _ = step_turn(second.id, c2.epoch, .Send)? ?? fail sql.Error.NotFound
+                assert step_turn(second.id, c2.epoch, .Text { pieces: ["early"] })? is .None
+                let _ = step_turn(second.id, c2.epoch, .Acknowledge)? ?? fail sql.Error.NotFound
+                assert step_turn(second.id, c2.epoch + 1, .Text { pieces: ["stale"] })? is .None
+                let _ = step_turn(second.id, c2.epoch, .Text { pieces: ["a", "b"] })? ?? fail sql.Error.NotFound
+                // A stop while it runs marks it; the agent's answer settles it.
+                assert request_stop(ada.id, s.id)? == .Some(StopResult.Stopping { turn_id: second.id.clone() })
+                assert stopping([second.id.clone()])? == [second.id.clone()]
+                let done = step_turn(second.id, c2.epoch, .Settle { outcome: .Interrupted, reason: "" })? ?? fail sql.Error.NotFound
+                assert done.phase == session.Phase.Settled { outcome: .Interrupted }
+                assert request_stop(ada.id, s.id)? == .Some(StopResult.Idle)
+
+                let events = events_after(s.id, 0, 100)?
+                let kinds: Vec<str> = []
+                for e in events { kinds.push(e.kind.clone()) }
+                assert kinds == ["turn.queued", "turn.queued", "turn.settled", "turn.running", "turn.text", "turn.text", "turn.stopping", "turn.settled"]
+                assert open_turns()?.is_empty()
+                assert_seqs_run(s.id, 8)?
+
+                // A queued turn stopped by its person settles without being sent.
+                let third = queue_prompt(ada.id, s.id, "three")? ?? fail sql.Error.NotFound
+                assert request_stop(ada.id, s.id)? == .Some(StopResult.Settled { turn_id: third.id.clone() })
+                assert step_turn(third.id, 0, .Claim)? is .None
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "one server holds the engine lease and a closed connection frees it" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("one server holds the engine lease and a closed connection frees it") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let migrated = try { provide { sql.pg.Pooled(pool) } { let _ = migrate()? } }
+        pool.close()
+        let checked = try {
+            if migrated.is_err() { fail ControlError.Db { why: "the migrations failed" } }
+            let first = Control.open(config)?
+            let opened = try Control.open(config)
+            let .Ok(second) = opened else {
+                first.close()
+                fail ControlError.Db { why: "cannot open a second connection" }
+            }
+            let results = try {
+                let e1 = first.take_engine("one")?
+                let refused = try second.take_engine("two")
+                first.check()?
+                (e1, refused)
+            }
+            first.close()
+            let .Ok((e1, refused)) = results else {
+                second.close()
+                fail ControlError.Db { why: "the first lease failed" }
+            }
+            assert refused.err() == .Some(ControlError.Held)
+            let e2 = second.wait_engine("two", 5_000) ?? 0
+            second.close()
+            assert e1 == 1 && e2 == 2
+        }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+test "a database URL that asks for TLS is refused and others never use it" {
+    let refused = try pg_config("postgres://a:b@127.0.0.1:5432/db?sslmode=require")
+    assert refused.err() == .Some(ControlError.NeedsTls)
+    let c = pg_config("postgres://a:b@127.0.0.1:5432/db")?
+    assert c.sslmode is .Disable
+    assert c.database == "db"
+}

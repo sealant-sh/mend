@@ -1,0 +1,453 @@
+namespace mend.server
+
+// These run the real mend-server binary (MEND_SERVER_BIN) against a scratch database on the
+// Postgres in MEND_TEST_DATABASE_URL. Checks are collected and asserted only after the server is
+// stopped and the database dropped, so a failure never leaves a server running.
+
+priv fn check(mut failures: Vec<str>, ok: bool, what: str) { if !ok { failures.push(what.clone()) } }
+
+/// Prints every failed check and says whether there were none.
+priv fn report(failures: Vec<str>) -> bool needs { std.sys.Stdio } {
+    for f in failures { std.sys.Stdio.eprintln("check failed: $f") }
+    failures.is_empty()
+}
+
+priv fn kill_quiet(move s: Server) needs { std.sys.Process } { kill_server(move s) ?? () }
+
+/// A project and a session for `key`. Returns the session id.
+priv fn new_session(port: u16, key: str, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let p = call(port, "POST", "/projects", key, r#"{"name":"web"}"#)?
+    check(mut failures, p.status == 201, "project created: ${p.status} ${p.body}")
+    let pid = json_field(p.body, "id")
+    let s = call(port, "POST", "/sessions", key, "{\"project_id\":\"$pid\"}")?
+    check(mut failures, s.status == 201, "session created: ${s.status} ${s.body}")
+    json_field(s.body, "id")
+}
+
+@tag("db")
+test "a server killed in the middle of a reply loses no event and never sends the prompt again" {
+    provide { std.sys.Host } {
+        let name_of_test = "a server killed in the middle of a reply loses no event and never sends the prompt again"
+        let .Some((url, bin)) = needs_server(name_of_test) else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let _ = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let failures: Vec<str> = []
+        let key = create_person_key(bin, db_url, "Ada")?
+        check(mut failures, api.is_access_key(key), "create-person printed a key")
+        let pace: Vec<str> = ["--echo-piece-ms", "150"]
+        let first = start_server(bin, db_url, ["--echo-piece-ms", "150"])?
+        let ran = try {
+            let sid = new_session(first.port, key, mut failures)?
+            let prompt = "one two three four five six seven eight nine ten eleven twelve"
+            let sent = call(first.port, "POST", "/sessions/$sid/prompts", key, "{\"text\":\"$prompt\"}")?
+            check(mut failures, sent.status == 202, "prompt accepted: ${sent.status}")
+            let seen: Vec<Seen> = []
+            let got = read_stream(first.port, key, sid, .None, mut seen, 10_000, { s => count_kind(s, "turn.text") >= 4 })?
+            check(mut failures, got, "four pieces arrived before the kill")
+            (sid, seen)
+        }
+        kill_quiet(move first)
+        let second = start_server(bin, db_url, pace)?
+        let resumed = try {
+            let (sid, seen) = ran?
+            let last = last_seq(seen.view_of())
+            // Resume after the last event seen: the rest of the record, including what committed
+            // between that read and the kill, and the settlement the new server wrote.
+            let more: Vec<Seen> = []
+            let got = read_stream(second.port, key, sid, .Some(last), mut more, 10_000, { s => count_kind(s, "turn.settled") >= 1 })?
+            check(mut failures, got, "the resumed stream reached the settlement")
+            let all: Vec<Seen> = seen
+            for e in move more { all.push(e) }
+            check(mut failures, runs_from_one(all.view_of()), "sequence numbers run from 1 with no gap and no repeat")
+            check(mut failures, count_kind(all.view_of(), "turn.running") == 1, "the prompt was acknowledged once")
+            let firsts: u64 = 0
+            for e in all { if e.kind == "turn.text" && e.data.contains("You said:") { firsts += 1 } }
+            check(mut failures, firsts == 1, "the agent began its reply once: the prompt was not sent again")
+            check(mut failures, last_is(all.view_of(), "turn.settled", "\"interrupted\""), "the turn settled as interrupted")
+            // A full replay gives the same events.
+            let again: Vec<Seen> = []
+            let n = all.len()
+            let _ = read_stream(second.port, key, sid, .None, mut again, 5_000, { s => s.len() >= n })?
+            check(mut failures, again == all, "a replay from the start gives the same events")
+            let detail = call(second.port, "GET", "/sessions/$sid", key, "")?
+            check(mut failures, detail.body.contains("\"phase\":\"settled\"") && detail.body.contains("\"outcome\":\"interrupted\""), "the turn reads as settled and interrupted: ${detail.body}")
+            // The restarted engine runs the next prompt to the end.
+            let next = call(second.port, "POST", "/sessions/$sid/prompts", key, r#"{"text":"after"}"#)?
+            check(mut failures, next.status == 202, "a prompt after the restart is accepted")
+            let tail: Vec<Seen> = []
+            let _ = read_stream(second.port, key, sid, .Some(n), mut tail, 10_000, { s => count_kind(s, "turn.settled") >= 1 })?
+            check(mut failures, last_is(tail.view_of(), "turn.settled", "\"completed\""), "the next turn completed")
+        }
+        let (status, log) = stop_server(move second)?
+        check(mut failures, resumed.is_ok(), "the resumed half ran without I/O errors")
+        check(mut failures, status == std.sys.Exit.Code { code: 0 }, "the second server stopped cleanly on SIGTERM: $log")
+        check(mut failures, log.contains("recovered 1 open turns"), "the second server recovered the turn: $log")
+        check(mut failures, !log.contains(key), "the key never reached the log")
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}
+
+@tag("db")
+test "a server killed while delivering a prompt settles it as interrupted and never sends it" {
+    provide { std.sys.Host } {
+        let .Some((url, bin)) = needs_server("a server killed while delivering a prompt settles it as interrupted and never sends it") else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let _ = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let failures: Vec<str> = []
+        let key = create_person_key(bin, db_url, "Ada")?
+        // The agent takes three seconds to acknowledge, so the kill lands between sending and the
+        // acknowledgement, where delivery is unknown.
+        let first = start_server(bin, db_url, ["--echo-ack-ms", "3000"])?
+        let ran = try {
+            let sid = new_session(first.port, key, mut failures)?
+            let sent = call(first.port, "POST", "/sessions/$sid/prompts", key, r#"{"text":"maybe"}"#)?
+            check(mut failures, sent.status == 202, "prompt accepted")
+            let deadline = now_ns() + 5_000_000_000
+            let phase = ""
+            while now_ns() < deadline && !phase.contains("\"phase\":\"sending\"") {
+                phase = call(first.port, "GET", "/sessions/$sid", key, "")?.body
+                sleep_ms(20)
+            }
+            check(mut failures, phase.contains("\"phase\":\"sending\""), "the turn was being sent: $phase")
+            sid
+        }
+        kill_quiet(move first)
+        let second = start_server(bin, db_url, [])?
+        let after = try {
+            let sid = ran?
+            let seen: Vec<Seen> = []
+            let _ = read_stream(second.port, key, sid, .None, mut seen, 5_000, { s => count_kind(s, "turn.settled") >= 1 })?
+            check(mut failures, count_kind(seen.view_of(), "turn.running") == 0 && count_kind(seen.view_of(), "turn.text") == 0, "nothing ran after the restart")
+            check(mut failures, last_is(seen.view_of(), "turn.settled", "being sent"), "it settled because the server stopped while sending it")
+            sleep_ms(500)
+            let detail = call(second.port, "GET", "/sessions/$sid", key, "")?
+            check(mut failures, detail.body.contains("\"outcome\":\"interrupted\""), "the turn is interrupted: ${detail.body}")
+        }
+        let _ = stop_server(move second)?
+        check(mut failures, after.is_ok(), "the second half ran without I/O errors")
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}
+
+@tag("db")
+test "another person's key gets 404 on every session route, the same as a missing session" {
+    provide { std.sys.Host } {
+        let .Some((url, bin)) = needs_server("another person's key gets 404 on every session route, the same as a missing session") else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let _ = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let failures: Vec<str> = []
+        let ada = create_person_key(bin, db_url, "Ada")?
+        let bob = create_person_key(bin, db_url, "Bob")?
+        let srv = start_server(bin, db_url, [])?
+        let ran = try {
+            let port = srv.port
+            let p = call(port, "POST", "/projects", ada, r#"{"name":"web"}"#)?
+            let pid = json_field(p.body, "id")
+            let s = call(port, "POST", "/sessions", ada, "{\"project_id\":\"$pid\"}")?
+            let sid = json_field(s.body, "id")
+            let missing = "00000000-0000-4000-8000-000000000000"
+            for target in [sid.clone(), missing, "not-a-uuid"] {
+                let routes: Vec<(str, str, str)> = [
+                    ("GET", "/sessions/$target", ""),
+                    ("POST", "/sessions/$target/prompts", r#"{"text":"hi"}"#),
+                    ("POST", "/sessions/$target/interrupt", ""),
+                    ("GET", "/sessions/$target/events", ""),
+                ]
+                for (method, path, body) in routes {
+                    let r = call(port, method, path, bob, body)?
+                    check(mut failures, r.status == 404, "$method $path as Bob: ${r.status}")
+                    check(mut failures, r.body == r#"{"error":"not_found","message":"no such resource"}"#, "$method $path as Bob says only not found: ${r.body}")
+                }
+            }
+            let other = call(port, "POST", "/sessions", bob, "{\"project_id\":\"$pid\"}")?
+            check(mut failures, other.status == 404, "Bob cannot start a session in Ada's project: ${other.status}")
+            let lists = call(port, "GET", "/sessions", bob, "")?
+            check(mut failures, lists.body == r#"{"sessions":[]}"#, "Bob lists no sessions: ${lists.body}")
+            let projects = call(port, "GET", "/projects", bob, "")?
+            check(mut failures, projects.body == r#"{"projects":[]}"#, "Bob lists no projects: ${projects.body}")
+            // Ada still sees her own.
+            check(mut failures, call(port, "GET", "/sessions/$sid", ada, "")?.status == 200, "Ada reads her session")
+            // No key, a bad key, and a revoked shape are refused before anything is read.
+            check(mut failures, call(port, "GET", "/sessions/$sid", "", "")?.status == 401, "no key: 401")
+            check(mut failures, call(port, "GET", "/sessions/$sid", "mend_0000000000000000000000000000000000000000000000000000000000000000", "")?.status == 401, "unknown key: 401")
+            // Bodies and headers from the request are checked, never trusted.
+            let big: str = "{\"text\":\""
+            for _ in 0u64..70_000 { big.push("x") }
+            big.push("\"}")
+            check(mut failures, call(port, "POST", "/sessions/$sid/prompts", ada, big)?.status == 413, "a body over 64 KiB: 413")
+            check(mut failures, call(port, "POST", "/sessions/$sid/prompts", ada, "{\"text\":")?.status == 400, "broken JSON: 400")
+            check(mut failures, call(port, "POST", "/sessions/$sid/prompts", ada, r#"{"text":"   "}"#)?.status == 400, "an empty prompt: 400")
+            check(mut failures, call_with(port, "GET", "/sessions/$sid/events", ada, "", "Last-Event-ID: -1\r\n")?.status == 400, "a bad Last-Event-ID: 400")
+            check(mut failures, call_with(port, "GET", "/sessions/$sid/events", ada, "", "Last-Event-ID: 99999999999999999999999\r\n")?.status == 400, "a huge Last-Event-ID: 400")
+            check(mut failures, call_with(port, "GET", "/sessions/$sid/events", ada, "", "Last-Event-ID: 999\r\n")?.status == 400, "a Last-Event-ID ahead of the session: 400")
+            check(mut failures, call(port, "GET", "/nothing", ada, "")?.status == 404, "an unknown path: 404")
+            check(mut failures, call(port, "GET", "/health", "", "")?.body == r#"{"ok":true}"#, "health needs no key")
+        }
+        let _ = stop_server(move srv)?
+        check(mut failures, ran.is_ok(), "ran without I/O errors")
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}
+
+@tag("db")
+test "health answers at once while API requests wait on a locked table" {
+    provide { std.sys.Host } {
+        let .Some((url, bin)) = needs_server("health answers at once while API requests wait on a locked table") else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let failures: Vec<str> = []
+        let ada = create_person_key(bin, db_url, "Ada")?
+        let srv = start_server(bin, db_url, [])?
+        let port = srv.port
+        // Every authenticated request reads access_keys first, so this lock holds them all.
+        let connected = try pg.connect(config)
+        let blocker = match move connected {
+            .Ok(c) => c,
+            .Err(_) => {
+                kill_quiet(move srv)
+                fail std.sys.IoError { kind: .Other { code: 0 }, path: "connect" }
+            },
+        }
+        let locked = try { let _ = blocker.simple_query("BEGIN; LOCK TABLE access_keys IN ACCESS EXCLUSIVE MODE")? }
+        check(mut failures, locked.is_ok(), "the test locked access_keys")
+        let waiting: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+        check(mut failures, open_waiting(port, ada, 12, mut waiting), "twelve requests sent")
+        sleep_ms(300)
+        let slowest = slowest_health(port, 5)
+        check(mut failures, slowest is .Some(ms) && ms < 250, "health answered fast while queries waited: ${std.text.show(slowest)} ms")
+        check(mut failures, !any_answered(waiting, 50), "the locked requests had not answered yet")
+        let rolled = try { let _ = blocker.simple_query("ROLLBACK")? }
+        check(mut failures, rolled.is_ok(), "the test released the lock")
+        blocker.close()
+        let answered = drain_replies(move waiting, 10_000)
+        check(mut failures, answered == 12, "every waiting request answered once the lock went: $answered")
+        let _ = stop_server(move srv)?
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}
+
+priv fn append_ticks(pool: sql.pg.Pool, sid: str, n: i64) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let failed: u64 = 0
+    provide { sql.pg.Pooled(pool) } {
+        for i in 0i64..n {
+            let r = try {
+                sql.tx({ mut tx => store.append_event(tx, sid, "", "test.tick", sql"jsonb_build_object('i', $i::bigint)")? })?
+            }
+            if r.is_err() { failed += 1 }
+            if i % 7 == 0 { sleep_ms(1) }
+        }
+    }
+    failed
+}
+
+@tag("db")
+test "a stream that reconnects while events commit gets each one once, in order" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some((url, bin)) = needs_server("a stream that reconnects while events commit gets each one once, in order") else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let failures: Vec<str> = []
+        let ada = create_person_key(bin, db_url, "Ada")?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let started = try start_server(bin, db_url, [])
+        let srv = match move started {
+            .Ok(s) => s,
+            .Err(e) => {
+                pool.close()
+                fail e
+            },
+        }
+        let ran = try {
+            let port = srv.port
+            let sid = new_session(port, ada, mut failures)?
+            let total: u64 = 400
+            let (failed, all) = scope {
+                let writer = fork { append_ticks(pool, sid, total.to_i64()) }
+                // Read some, drop the connection, resume from the last id, twice, while the
+                // writer keeps committing.
+                let all: Vec<Seen> = []
+                let ok = try {
+                    for round in 0u64..3 {
+                        let last: Option<u64> = if round == 0 { .None } else { .Some(last_seq(all.view_of())) }
+                        let want = if round == 2 { total } else { (round + 1) * 90 }
+                        let _ = read_stream(port, ada, sid, last, mut all, 20_000, { seen => seen.len() >= want })?
+                    }
+                }
+                let failed = std.tasks.Task.join_ok(move writer)
+                check(mut failures, ok.is_ok(), "the reads ran without I/O errors")
+                (failed, all)
+            }
+            check(mut failures, failed == 0, "the writer committed every event")
+            check(mut failures, all.len() == total, "saw ${all.len()} of $total events")
+            check(mut failures, runs_from_one(all.view_of()), "each event once, in order, across two reconnects")
+        }
+        pool.close()
+        let _ = stop_server(move srv)?
+        check(mut failures, ran.is_ok(), "ran without I/O errors")
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}
+
+/// Makes the first write of each engine event kind fail, as a full disk or a lost transaction would.
+priv const FAIL_FIRST_WRITES: str = r#"
+CREATE SEQUENCE test_hits_running;
+CREATE SEQUENCE test_hits_text;
+CREATE SEQUENCE test_hits_settled;
+CREATE FUNCTION test_fail_first() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    -- A sequence keeps its count when the transaction rolls back.
+    IF nextval('test_hits_' || substr(NEW.kind, 6)) = 1 THEN
+        RAISE EXCEPTION 'planted failure' USING ERRCODE = '53100';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER test_fail_first BEFORE INSERT ON session_events FOR EACH ROW
+    WHEN (NEW.kind IN ('turn.running', 'turn.text', 'turn.settled')) EXECUTE FUNCTION test_fail_first();
+"#
+
+@tag("db")
+test "a reply survives the database refusing the first write of each kind" {
+    provide { std.sys.Host } {
+        let .Some((url, bin)) = needs_server("a reply survives the database refusing the first write of each kind") else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let failures: Vec<str> = []
+        let key = create_person_key(bin, db_url, "Ada")?
+        let admin = pg.connect(config)?
+        let planted = try admin.simple_query(FAIL_FIRST_WRITES)
+        admin.close()
+        check(mut failures, planted.is_ok(), "the failures were planted")
+        let srv = start_server(bin, db_url, ["--echo-piece-ms", "50"])?
+        let ran = try {
+            let sid = new_session(srv.port, key, mut failures)?
+            let _ = call(srv.port, "POST", "/sessions/$sid/prompts", key, r#"{"text":"one two three four"}"#)?
+            let seen: Vec<Seen> = []
+            let got = read_stream(srv.port, key, sid, .None, mut seen, 15_000, { s => count_kind(s, "turn.settled") >= 1 })?
+            check(mut failures, got, "the turn settled")
+            check(mut failures, runs_from_one(seen.view_of()), "each event once, in order")
+            check(mut failures, count_kind(seen.view_of(), "turn.running") == 1, "acknowledged once")
+            check(mut failures, count_kind(seen.view_of(), "turn.text") == 5, "every piece of the reply was kept: ${count_kind(seen.view_of(), "turn.text")}")
+            check(mut failures, last_is(seen.view_of(), "turn.settled", "\"completed\""), "the turn completed")
+        }
+        let (_, log) = stop_server(move srv)?
+        check(mut failures, ran.is_ok(), "ran without I/O errors")
+        check(mut failures, log.contains("engine tick failed"), "the planted failures reached the engine: $log")
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}
+
+@tag("db")
+test "a second server on the same database refuses to start while the first holds the lease" {
+    provide { std.sys.Host } {
+        let .Some((url, bin)) = needs_server("a second server on the same database refuses to start while the first holds the lease") else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let _ = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let failures: Vec<str> = []
+        let first = start_server(bin, db_url, [])?
+        let ran = try std.sys.Process.run_status(server_command(bin, db_url, []))
+        let _ = stop_server(move first)?
+        let out = ran?
+        check(mut failures, out.status == std.sys.Exit.Code { code: 1 }, "the second server exited 1")
+        check(mut failures, out.stderr.contains("another mend-server holds the engine lease"), "it said why: ${out.stderr}")
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}
+
+@tag("db")
+test "a server started while a dead one's lease is still being freed waits for it" {
+    provide { std.sys.Host } {
+        let .Some((url, bin)) = needs_server("a server started while a dead one's lease is still being freed waits for it") else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        // Postgres ends this session after a second and only then frees its lock, as it does with
+        // the connection of a server that was just killed.
+        let dead = pg.connect(config)?
+        let held = try dead.simple_query("SET idle_session_timeout = '1s'; SELECT pg_advisory_lock(${store.ENGINE_LOCK_KEY})")
+        let started = try start_server(bin, url_with_database(url, db), [])
+        dead.close()
+        let failures: Vec<str> = []
+        check(mut failures, held.is_ok(), "the lease was held")
+        match move started {
+            .Ok(srv) => {
+                let (_, log) = stop_server(move srv)?
+                check(mut failures, log.contains("waiting for the engine lease"), "it said it was waiting: $log")
+            },
+            .Err(_) => check(mut failures, false, "the server started once the lease was free"),
+        }
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}
+
+@tag("db")
+test "a server whose lease connection dies stops at once" {
+    provide { std.sys.Host } {
+        let .Some((url, bin)) = needs_server("a server whose lease connection dies stops at once") else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let _ = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let failures: Vec<str> = []
+        let srv = start_server(bin, db_url, [])?
+        // Someone ends the connection that holds the advisory lock, so another server could now
+        // take the lease. This one must stop rather than run on as a second engine.
+        let ended = end_lease_connection(base, db)
+        check(mut failures, ended == 1, "the test ended one lease connection: $ended")
+        let t0 = now_ns()
+        let (status, log) = wait_server(move srv, 10_000)?
+        check(mut failures, status == std.sys.Exit.Code { code: 1 }, "it exited 1: ${std.text.show(status)}")
+        check(mut failures, log.contains("lost the engine lease"), "it said why: $log")
+        check(mut failures, (now_ns() - t0) < 8_000_000_000, "it stopped within the lease check interval")
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}

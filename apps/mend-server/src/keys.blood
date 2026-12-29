@@ -1,0 +1,15 @@
+namespace mend.server
+
+/// A new access key: `mend_` and the hex of 32 random bytes. Show it once and keep only its hash.
+pub fn new_access_key() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes = std.sys.Random.bytes(32)?
+    "${api.KEY_PREFIX}${std.enc.hex_str(bytes.view_of())}"
+}
+
+/// The SHA-256 of `key`, which is all the database keeps of it.
+pub fn key_hash(key: str) -> Vec<u8> {
+    let digest = std.crypto.sha256(std.bytes.of_str(key).view_of())
+    let out: Vec<u8> = Vec.with_capacity(32)
+    for b in digest { out.push(b) }
+    out
+}

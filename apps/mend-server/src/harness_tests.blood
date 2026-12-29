@@ -1,0 +1,433 @@
+namespace mend.server
+
+// Test helpers: a scratch database, the real mend-server binary as a child process, and a small
+// HTTP client over plain sockets that never waits without a deadline.
+
+/// The variable naming a built mend-server binary, for the tests that run the real program.
+pub const SERVER_BIN_ENV: str = "MEND_SERVER_BIN"
+
+/// The Postgres URL and the server binary, or `None` after saying on stderr that `name` was skipped.
+priv fn needs_server(name: str) -> Option<(str, str)> needs { std.sys.Env, std.sys.Stdio } {
+    let .Some(url) = store.test_database_url(name) else { return .None }
+    let bin = std.sys.Env.var(SERVER_BIN_ENV) ?? ""
+    if bin.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the real server; set $SERVER_BIN_ENV to a built mend-server")
+        return .None
+    }
+    .Some((url, bin))
+}
+
+/// Whether a test that runs the real server skipped because a variable it needs is unset.
+priv fn server_unset() -> bool needs { std.sys.Env } {
+    store.database_unset() || (std.sys.Env.var(SERVER_BIN_ENV) ?? "").is_empty()
+}
+
+/// `url` with its database name replaced by `name`.
+priv fn url_with_database(url: str, name: str) -> str {
+    let scheme_end = (url.find("://") ?? 0) + 3
+    let slash = url.find_from("/", scheme_end) ?? url.len()
+    let query = url.find_from("?", slash) ?? url.len()
+    let head: str = url[0..slash]
+    let tail: str = url[query..]
+    "$head/$name$tail"
+}
+
+priv fn now_ns() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+/// One running mend-server.
+priv struct Server {
+    child: std.sys.IoChild
+    port: u16
+    /// What it wrote to stderr so far.
+    log: std.bytes.Bytes
+}
+
+priv fn server_command(bin: str, url: str, extra: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(bin)
+    let args: Vec<str> = ["--listen", "127.0.0.1:0", "--database-url", url.clone()]
+    for a in extra { args.push(a.clone()) }
+    cmd.args = args
+    cmd
+}
+
+/// Reads the child's stderr until it says where it listens, and returns the port.
+priv fn wait_for_port(mut child: std.sys.IoChild, mut log: std.bytes.Bytes) -> u16 needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let deadline = now_ns() + 30_000_000_000
+    let marker = "listening on http://127.0.0.1:"
+    loop {
+        let text = std.bytes.to_str(log.view_of()) ?? ""
+        if (try text.find(marker)) is .Ok(at) {
+            let i = at + marker.len()
+            let port: u64 = 0
+            while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' && port <= 65_535 {
+                port = port * 10 + (text.byte(i) - '0').to_u64()
+                i += 1
+            }
+            if i < text.len() && port > 0 && port <= 65_535 { return port.to_u16() }
+        }
+        if now_ns() > deadline || (child.try_wait()? is .Some(_)) {
+            std.sys.Stdio.eprintln("mend-server did not start: $text")
+            fail std.sys.IoError { kind: .TimedOut, path: "mend-server start" }
+        }
+        // A quiet 100 ms fails with TimedOut. Only the deadline above ends the wait.
+        let _ = child.read_stderr_within(mut log, 100_000_000) catch {
+            std.sys.IoError { kind, path } => if kind is .TimedOut { 0u64 } else { fail std.sys.IoError { kind, path } }
+        }
+    }
+}
+
+/// Starts the server and waits for it to say where it listens.
+priv fn start_server(bin: str, url: str, extra: Vec<str>) -> Server needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(server_command(bin, url, extra), std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true,
+    })?
+    let log = std.bytes.Bytes.new()
+    let waited = try wait_for_port(mut child, mut log)
+    match waited {
+        .Ok(port) => Server { child: move child, port, log: move log },
+        .Err(e) => {
+            child.abort()
+            fail e
+        },
+    }
+}
+
+/// Sends `signal` and waits for the server to end. Returns what it wrote to stderr.
+priv fn end_server(move s: Server, signal: i32) -> (std.sys.Exit, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let Server { child, port: _, log } = move s
+    // It may have exited already, which is fine: close() reaps it either way.
+    let _ = try std.sys.Process.kill(child.pid().to_u64(), signal)
+    let out = child.close()?
+    let text = std.bytes.to_str(log.view_of()) ?? ""
+    (out.status, "$text${out.stderr}")
+}
+
+/// Waits up to `ms` for the server to exit by itself, killing it after that. Returns how it ended
+/// and its stderr.
+priv fn wait_server(move s: Server, ms: u64) -> (std.sys.Exit, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let Server { child, port: _, log } = move s
+    let waited = try child.wait_within(ms * 1_000_000)
+    let ended = waited is .Ok(.Some(_))
+    if !ended { let _ = try std.sys.Process.kill(child.pid().to_u64(), 9) }
+    let out = child.close()?
+    let text = std.bytes.to_str(log.view_of()) ?? ""
+    let status = match waited {
+        .Ok(.Some(exit)) => exit,
+        _ => out.status,
+    }
+    (status, "$text${out.stderr}")
+}
+
+/// Ends every connection to database `db` that holds a server's lease, as an operator or a
+/// network fault might. Returns how many it ended.
+priv fn end_lease_connection(base: pg.Config, db: str) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let connected = try pg.connect(base)
+    let .Ok(c) = connected else { return 0 }
+    let name = pg.quote_literal(db) ?? "''"
+    let app = pg.quote_literal(store.CONTROL_APPLICATION) ?? "''"
+    let res = try c.simple_query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $name AND application_name = $app")
+    c.close()
+    let n: u64 = 0
+    if res is .Ok(results) {
+        for r in results { n += r.rows.len() }
+    }
+    n
+}
+
+priv fn kill_server(move s: Server) needs { std.sys.Process } fails { std.sys.IoError } {
+    let _ = end_server(move s, 9)?
+}
+
+priv fn stop_server(move s: Server) -> (std.sys.Exit, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    end_server(move s, 15)?
+}
+
+/// Runs `create-person` and returns the key it prints.
+priv fn create_person_key(bin: str, url: str, name: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(bin)
+    cmd.args = ["create-person", "--name", name.clone(), "--database-url", url.clone()]
+    let out = std.sys.Process.run(cmd)?
+    out.stdout.trim()
+}
+
+priv fn connect(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port), .None)?
+    let nb = try std.sys.Net.set_nonblocking(fd, true)
+    if nb is .Err(e) {
+        std.sys.Net.close_quiet(move fd)
+        fail e
+    }
+    fd
+}
+
+/// Reads what is there, waiting until `deadline` for at least one byte. 0 means the peer closed.
+priv fn recv_some(fd: std.os.Fd, mut into: std.bytes.Bytes, deadline: u64) -> u64 needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    loop {
+        let got = try std.sys.Net.recv_upto(fd, mut into, 65_536)
+        match got {
+            .Ok(n) => return n,
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail e }
+                if now_ns() > deadline { fail std.sys.IoError { kind: .TimedOut, path: "recv" } }
+                sleep_ms(2)
+            },
+        }
+    }
+}
+
+priv fn request_text(method: str, path: str, key: str, body: str, extra: str) -> str {
+    let auth = if key.is_empty() { "" } else { "Authorization: Bearer $key\r\n" }
+    "$method $path HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n${auth}${extra}Content-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+}
+
+priv struct Reply {
+    status: u64
+    body: str
+}
+
+/// The status and body of a whole HTTP/1.1 response with a Content-Length.
+priv fn parse_reply(raw: str) -> Reply {
+    if raw.len() < 12 || !raw.starts_with("HTTP/1.1 ") { return Reply { status: 0, body: raw.clone() } }
+    let status: u64 = 0
+    for i in 9u64..12 {
+        let b = raw.byte(i)
+        if b < '0' || b > '9' { return Reply { status: 0, body: raw.clone() } }
+        status = status * 10 + (b - '0').to_u64()
+    }
+    let split = raw.find("\r\n\r\n") ?? raw.len()
+    let body: str = if split + 4 <= raw.len() { raw[split + 4..] } else { "" }
+    Reply { status, body: body.clone() }
+}
+
+/// Sends one request on its own connection and reads the whole reply.
+priv fn call(port: u16, method: str, path: str, key: str, body: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    call_with(port, method, path, key, body, "")?
+}
+
+priv fn call_with(port: u16, method: str, path: str, key: str, body: str, extra: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = connect(port)?
+    let raw = std.bytes.Bytes.new()
+    let done = try {
+        std.sys.Net.send(fd, std.bytes.of_str(request_text(method, path, key, body, extra)).view_of())?
+        let deadline = now_ns() + 15_000_000_000
+        while recv_some(fd, mut raw, deadline)? > 0 {}
+    }
+    std.sys.Net.close_quiet(move fd)
+    done?
+    parse_reply(std.bytes.to_str(raw.view_of()) ?? "")
+}
+
+/// The value of `"field":"..."` in a flat JSON reply.
+priv fn json_field(body: str, field: str) -> str {
+    let marker = "\"$field\":\""
+    let at = body.find(marker) ?? return ""
+    let from = at + marker.len()
+    let end = body.find_from("\"", from) ?? return ""
+    let v: str = body[from..end]
+    v.clone()
+}
+
+/// One event read from a stream.
+@derive(Eq, Show)
+priv struct Seen {
+    seq: u64
+    kind: str
+    data: str
+}
+
+/// An open event stream and the bytes it has received.
+priv struct EventStream {
+    fd: std.os.Fd
+    raw: std.bytes.Bytes
+    /// Bytes of `raw` already de-chunked into `text`.
+    used: u64
+    text: str
+    /// Bytes of `text` already parsed into events.
+    parsed: u64
+    status: u64
+}
+
+priv fn open_stream(port: u16, key: str, session_id: str, last_event_id: Option<u64>) -> EventStream needs { std.sys.Net } fails { std.sys.IoError } {
+    let extra = match last_event_id {
+        .Some(n) => "Last-Event-ID: $n\r\n",
+        .None => "",
+    }
+    let fd = connect(port)?
+    let sent = try std.sys.Net.send(fd, std.bytes.of_str(request_text("GET", "/sessions/$session_id/events", key, "", extra)).view_of())
+    if sent is .Err(e) {
+        std.sys.Net.close_quiet(move fd)
+        fail e
+    }
+    EventStream { fd: move fd, raw: std.bytes.Bytes.new(), used: 0, text: "", parsed: 0, status: 0 }
+}
+
+priv fn close_stream(move s: EventStream) needs { std.sys.Net } {
+    let EventStream { fd, .. } = move s
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Moves complete chunks of the chunked body in `s.raw` into `s.text`. Returns false at the last chunk.
+priv fn dechunk(mut s: EventStream) -> bool {
+    let raw: str = std.bytes.to_str(s.raw.view_of()) ?? return true
+    if s.used == 0 {
+        let head_end = raw.find("\r\n\r\n") ?? return true
+        s.status = parse_reply(raw).status
+        s.used = head_end + 4
+    }
+    loop {
+        let line_end = raw.find_from("\r\n", s.used) ?? return true
+        let size: u64 = 0
+        for i in s.used..line_end {
+            let b = raw.byte(i)
+            let d: u64 = if b >= '0' && b <= '9' { (b - '0').to_u64() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u64() + 10 } else if b >= 'A' && b <= 'F' { (b - 'A').to_u64() + 10 } else { return false }
+            size = size * 16 + d
+        }
+        if size == 0 { return false }
+        let start = line_end + 2
+        if start + size + 2 > raw.len() { return true }
+        let piece: str = raw[start..start + size]
+        s.text.push(piece)
+        s.used = start + size + 2
+    }
+}
+
+/// Parses whole frames of `s.text` into `out`.
+priv fn parse_frames(mut s: EventStream, mut out: Vec<Seen>) {
+    loop {
+        let end = s.text.find_from("\n\n", s.parsed) ?? return
+        let frame: str = s.text[s.parsed..end].clone()
+        s.parsed = end + 2
+        let seq: u64 = 0
+        let kind = ""
+        let data = ""
+        let has_id = false
+        for line in frame.split("\n") {
+            if line.starts_with("id: ") {
+                let digits: str = line[4..].clone()
+                seq = std.num.parse_u64(digits) ?? 0
+                has_id = true
+            } else if line.starts_with("event: ") {
+                kind = line[7..].clone()
+            } else if line.starts_with("data: ") {
+                data = line[6..].clone()
+            }
+        }
+        if has_id { out.push(Seen { seq, kind, data }) }
+    }
+}
+
+/// Reads `s` until `done` holds for what has been seen, the stream ends, or `ms` pass.
+priv fn read_until(mut s: EventStream, mut seen: Vec<Seen>, ms: u64, done: [Seen] -> bool) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if done(seen.view_of()) { return true }
+        let got = try recv_some(s.fd, mut s.raw, deadline)
+        match move got {
+            .Ok(0) => {
+                let _ = dechunk(mut s)
+                parse_frames(mut s, mut seen)
+                return done(seen.view_of())
+            },
+            .Ok(_) => {
+                let _ = dechunk(mut s)
+                parse_frames(mut s, mut seen)
+            },
+            .Err(e) => {
+                if e.kind is .TimedOut { return done(seen.view_of()) }
+                fail std.sys.IoError { kind: e.kind, path: e.path.clone() }
+            },
+        }
+    }
+}
+
+/// Opens a stream, reads it into `seen` until `done` holds or `ms` pass, and closes it.
+priv fn read_stream(port: u16, key: str, session_id: str, last_event_id: Option<u64>, mut seen: Vec<Seen>, ms: u64, done: [Seen] -> bool) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let s = open_stream(port, key, session_id, last_event_id)?
+    let got = try read_until(mut s, mut seen, ms, done)
+    close_stream(move s)
+    got?
+}
+
+/// Opens `n` connections that each send `GET /projects` and leave the reply unread.
+priv fn open_waiting(port: u16, key: str, n: u64, mut out: Vec<std.os.Fd>) -> bool needs { std.sys.Net } {
+    let req = std.bytes.of_str(request_text("GET", "/projects", key, "", ""))
+    for _ in 0u64..n {
+        let opened = try connect(port)
+        let .Ok(fd) = opened else { return false }
+        let sent = try std.sys.Net.send(fd, req.view_of())
+        out.push_linear(move fd)
+        if sent.is_err() { return false }
+    }
+    true
+}
+
+/// Reads every reply on `fds` and closes them. Returns how many answered 200.
+priv fn drain_replies(move fds: Vec<std.os.Fd>, ms: u64) -> u64 needs { std.sys.Net, std.sys.Clock } {
+    let answered: u64 = 0
+    let deadline = now_ns() + ms * 1_000_000
+    let rest = fds
+    loop {
+        let next = try rest.pop_linear()
+        let .Ok(fd) = next else { break }
+        let raw = std.bytes.Bytes.new()
+        let read = try { while recv_some(fd, mut raw, deadline)? > 0 {} }
+        std.sys.Net.close_quiet(move fd)
+        if read.is_ok() && parse_reply(std.bytes.to_str(raw.view_of()) ?? "").status == 200 { answered += 1 }
+    }
+    rest.drain_with { move fd => std.sys.Net.close_quiet(move fd) }
+    answered
+}
+
+/// Whether any of `fds` has an answer to read within `ms`.
+priv fn any_answered(fds: Vec<std.os.Fd>, ms: u64) -> bool needs { std.sys.Net } {
+    sleep_ms(ms)
+    for fd in fds {
+        let n = std.sys.Net.readable(fd) ?? 0
+        if n > 0 { return true }
+    }
+    false
+}
+
+/// The slowest of `n` health checks, in milliseconds, or `None` if one failed.
+priv fn slowest_health(port: u16, n: u64) -> Option<u64> needs { std.sys.Net, std.sys.Clock } {
+    let slowest: u64 = 0
+    for _ in 0u64..n {
+        let t0 = now_ns()
+        let r = try call(port, "GET", "/health", "", "")
+        let .Ok(h) = r else { return .None }
+        if h.status != 200 { return .None }
+        let took = (now_ns() - t0) / 1_000_000
+        if took > slowest { slowest = took }
+    }
+    .Some(slowest)
+}
+
+priv fn count_kind(seen: [Seen], kind: str) -> u64 {
+    let n: u64 = 0
+    for e in seen { if e.kind == kind { n += 1 } }
+    n
+}
+
+/// The sequence number of the last event seen, or 0.
+priv fn last_seq(seen: [Seen]) -> u64 {
+    let n: u64 = 0
+    for e in seen { n = e.seq }
+    n
+}
+
+/// Whether the last event seen is a `kind` whose data contains `text`.
+priv fn last_is(seen: [Seen], kind: str, text: str) -> bool {
+    let ok = false
+    for e in seen { ok = e.kind == kind && e.data.contains(text) }
+    ok
+}
+
+/// Whether the sequence numbers run 1, 2, 3 ... with no gap and no repeat.
+priv fn runs_from_one(seen: [Seen]) -> bool {
+    let want: u64 = 1
+    for e in seen {
+        if e.seq != want { return false }
+        want += 1
+    }
+    true
+}

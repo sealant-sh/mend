@@ -1,0 +1,89 @@
+namespace store
+
+/// People, their access keys, projects, sessions, turns, the session record and the engine lease.
+pub const M0001_INITIAL: str = r#"
+CREATE TABLE people (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    name text NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Only the SHA-256 of a key is kept. The key itself is shown once, when it is made.
+CREATE TABLE access_keys (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    person_id uuid NOT NULL REFERENCES people (id) ON DELETE CASCADE,
+    key_sha256 bytea NOT NULL UNIQUE CHECK (length(key_sha256) = 32),
+    label text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    revoked_at timestamptz
+);
+CREATE INDEX access_keys_person ON access_keys (person_id);
+
+CREATE TABLE projects (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    owner_id uuid NOT NULL REFERENCES people (id),
+    name text NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX projects_owner ON projects (owner_id, created_at);
+
+CREATE TABLE repositories (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id uuid NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+    url text NOT NULL CHECK (length(url) BETWEEN 1 AND 2048),
+    position integer NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (project_id, position)
+);
+
+CREATE TABLE sessions (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id uuid NOT NULL REFERENCES projects (id),
+    owner_id uuid NOT NULL REFERENCES people (id),
+    title text NOT NULL DEFAULT '' CHECK (length(title) <= 200),
+    -- The sequence number of the latest event. Appending takes this row's lock, so sequence numbers
+    -- commit in order and without gaps.
+    last_seq bigint NOT NULL DEFAULT 0 CHECK (last_seq >= 0),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX sessions_owner ON sessions (owner_id, created_at);
+
+-- One prompt and where it has got to. Every change goes through session.Turn's transition
+-- functions, with this row locked.
+CREATE TABLE turns (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id uuid NOT NULL REFERENCES sessions (id),
+    ordinal integer NOT NULL CHECK (ordinal > 0),
+    prompt text NOT NULL,
+    phase text NOT NULL CHECK (phase IN ('queued', 'sending', 'running', 'settled')),
+    outcome text CHECK (outcome IN ('completed', 'failed', 'interrupted')),
+    epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0 AND epoch <= 4294967295),
+    held boolean NOT NULL DEFAULT false,
+    stop boolean NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    settled_at timestamptz,
+    UNIQUE (session_id, ordinal),
+    CHECK ((phase = 'settled') = (outcome IS NOT NULL))
+);
+CREATE INDEX turns_open ON turns (session_id, ordinal) WHERE phase <> 'settled';
+
+-- The session record: everything a client sees on the event stream, in order.
+CREATE TABLE session_events (
+    session_id uuid NOT NULL REFERENCES sessions (id),
+    seq bigint NOT NULL CHECK (seq > 0),
+    kind text NOT NULL,
+    turn_id uuid REFERENCES turns (id),
+    data jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (session_id, seq)
+);
+
+-- Who runs the engine. The holder also keeps a Postgres advisory lock for as long as it lives, so
+-- a second server cannot take over while the first one runs. `epoch` rises with every takeover.
+CREATE TABLE engine_lease (
+    id smallint PRIMARY KEY CHECK (id = 1),
+    epoch bigint NOT NULL,
+    holder text NOT NULL,
+    taken_at timestamptz NOT NULL DEFAULT now()
+);
+"#

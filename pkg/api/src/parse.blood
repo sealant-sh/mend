@@ -1,0 +1,86 @@
+namespace api
+
+@derive(Copy, Eq, Show)
+pub struct Invalid {}
+
+priv fn is_hex(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') }
+
+/// Whether `s` is a UUID in its usual 8-4-4-4-12 form. Ids from a path are checked with this before
+/// they reach the database, so a malformed one answers 404 like any other unknown id.
+pub fn is_uuid(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0u64..36 {
+        let b = s.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != '-' { return false }
+        } else if !is_hex(b) {
+            return false
+        }
+    }
+    true
+}
+
+/// The prefix of every access key.
+pub const KEY_PREFIX: str = "mend_"
+
+/// Whether `s` has the shape of an access key: `mend_` and 64 lowercase hex digits.
+pub fn is_access_key(s: str) -> bool {
+    if s.len() != 69 || !s.starts_with(KEY_PREFIX) { return false }
+    for i in 5u64..69 {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+/// The key in an `Authorization: Bearer <key>` header value, or `None` when it is not one.
+pub fn bearer_key(header: str) -> Option<str> {
+    let h = header.trim()
+    // A header is untrusted: slicing inside a UTF-8 character would trap and end the process.
+    if h.len() < 7 || !h.is_char_boundary(7) { return .None }
+    let scheme: view str = h[0..7]
+    if !scheme.eq_ignore_ascii_case("Bearer ") { return .None }
+    let rest: view str = h[7..]
+    let key = rest.trim()
+    if is_access_key(key) { .Some(key) } else { .None }
+}
+
+/// A `Last-Event-ID` value: the sequence number of the last event the client saw.
+pub fn parse_event_id(s: str) -> u64 fails { Invalid } {
+    let t = s.trim()
+    if t.is_empty() || t.len() > 19 { fail Invalid {} }
+    for i in 0u64..t.len() {
+        let b = t.byte(i)
+        if b < '0' || b > '9' { fail Invalid {} }
+    }
+    let n = std.num.parse_u64(t) ?? fail Invalid {}
+    if n > std.i64.MAX.to_u64() { fail Invalid {} }
+    n
+}
+
+/// Why a body was refused, for its error message.
+priv fn check_name(field: str, s: str, allow_empty: bool) -> str {
+    if s.len() > MAX_NAME_BYTES { return "$field is longer than $MAX_NAME_BYTES bytes" }
+    if !allow_empty && s.trim().is_empty() { return "$field is empty" }
+    ""
+}
+
+/// Checks a project draft. Returns why it is refused, or an empty string.
+pub fn ProjectDraft.problem(d: ProjectDraft) -> str {
+    let n = check_name("name", d.name, false)
+    if !n.is_empty() { return n }
+    if d.repositories.len() > MAX_REPOSITORIES { return "more than $MAX_REPOSITORIES repositories" }
+    for url in d.repositories {
+        if url.trim().is_empty() { return "a repository URL is empty" }
+        if url.len() > MAX_URL_BYTES { return "a repository URL is longer than $MAX_URL_BYTES bytes" }
+    }
+    ""
+}
+
+pub fn SessionDraft.problem(d: SessionDraft) -> str { check_name("title", d.title, true) }
+
+pub fn PromptDraft.problem(d: PromptDraft) -> str {
+    if d.text.trim().is_empty() { return "text is empty" }
+    if d.text.len() > MAX_PROMPT_BYTES { return "text is longer than $MAX_PROMPT_BYTES bytes" }
+    ""
+}

@@ -1,0 +1,196 @@
+namespace mend.server
+
+priv fn method_of(r: api.Route) -> http.Method { if r.method() == "POST" { .Post } else { .Get } }
+
+priv fn error_reply(status: u16, code: str, message: str) -> http.Outcome {
+    .Reply(http.Response.json(status, api.ErrorBody { error: code.clone(), message: message.clone() }))
+}
+
+priv fn json_reply<T: std.Json>(status: u16, value: T) -> http.Outcome { .Reply(http.Response.json(status, value)) }
+
+priv fn not_found() -> http.Outcome { error_reply(404, "not_found", "no such resource") }
+
+/// The reactor's side of the API. Health answers here, on the reactor, and touches nothing else.
+/// Every other route runs on a worker, so a slow query never holds up the reactor. Event streams
+/// are pulled from `Hub`, which the feeder fills from the session record.
+pub layer mend.server.Front: http.Exchange needs { Hub, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for r in api.Route.all() {
+            let plan: http.BodyPlan = if r == api.Route.Health {
+                .Discard
+            } else {
+                .Worker { max_bytes: .Some(api.MAX_BODY_BYTES) }
+            }
+            b.add_with_plan(method_of(r), r.pattern(), r.id(), plan)?
+        }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
+        if meta.route_id == api.Route.Health.id() { return json_reply(200, api.Health { ok: true }) }
+        // Worker routes only land here when no worker lane is wired.
+        error_reply(503, "unavailable", "the server is starting or stopping")
+    }
+
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        match Hub.take(flight.raw(), mut out, PULL_CHUNK, now_ms()) {
+            .Wrote { more } => if more { .More } else { .Wait },
+            .Empty => .Wait,
+            .Gone => .Done,
+        }
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        Hub.close(meta.conn_id.raw(), meta.request_id)
+    }
+}
+
+/// The API routes that need the database, run on the worker pool. Each request provides its own
+/// `sql.Db` over the shared pool, because `sql.Db` itself cannot cross threads.
+pub layer mend.server.Api(pool: sql.pg.Pool): http.WorkerHandler needs { Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        provide { sql.pg.Pooled(pool) } {
+            answer(meta, req) catch {
+                e => {
+                    std.sys.Stdio.eprintln("mend-server: request failed: database error ${std.text.show(e)}")
+                    if e is .Busy || e is .Timeout || e is .Connection {
+                        error_reply(503, "unavailable", "the database is busy; try again")
+                    } else {
+                        error_reply(500, "internal", "the server could not answer")
+                    }
+                },
+            }
+        }
+    }
+}
+
+/// The person whose key the request carries, or `None`.
+priv fn caller(req: http.Request) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let header = req.header("Authorization") ?? return .None
+    let key = api.bearer_key(header) ?? return .None
+    store.person_for_key(key_hash(key))?
+}
+
+/// The body as `T`, or the reply that refuses it.
+priv fn read_body<T: std.Json>(req: http.Request) -> Result<T, http.Outcome> {
+    let bytes = req.body_bytes()
+    if bytes.len() > api.MAX_BODY_BYTES { return .Err(error_reply(413, "too_large", "the body is larger than ${api.MAX_BODY_BYTES} bytes")) }
+    let text = std.text.from_utf8_slice(bytes) catch { _ => return .Err(error_reply(400, "invalid", "the body is not UTF-8")) }
+    let value = std.json.decode<T>(text) catch { _ => return .Err(error_reply(400, "invalid", "the body is not the expected JSON")) }
+    .Ok(value)
+}
+
+priv fn stream_head() -> http.ResponseHead fails { http.InvalidHeader } {
+    let h = http.ResponseHead.new(200).with_header("Content-Type", "text/event-stream")?
+    let h2 = h.with_header("Cache-Control", "no-store")?
+    h2.with_header("X-Accel-Buffering", "no")?
+}
+
+priv fn seq_of(n: i64) -> u64 { if n < 0 { 0 } else { n.to_u64() } }
+
+pub fn project_of(move r: store.ProjectRow) -> api.Project {
+    let repositories = std.json.decode<Vec<str>>(r.repositories) ?? []
+    api.Project { id: r.id, name: r.name, repositories, created_at: r.created_at }
+}
+
+pub fn session_of(move r: store.SessionRow) -> api.Session {
+    api.Session { id: r.id, project_id: r.project_id, title: r.title, last_seq: seq_of(r.last_seq), created_at: r.created_at }
+}
+
+pub fn turn_of(move r: store.TurnRow) -> api.Turn {
+    let stopping = r.stop && r.phase != "settled"
+    api.Turn { id: r.id, ordinal: seq_of(r.ordinal), prompt: r.prompt, phase: r.phase, outcome: r.outcome, stopping, created_at: r.created_at }
+}
+
+/// Answers one authenticated API request. Someone else's session answers exactly like a missing
+/// one, and nothing from the request is indexed or added without a check.
+priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
+    let .Some(route) = api.Route.from_id(meta.route_id) else { return not_found() }
+    let .Some(person) = caller(req)? else {
+        return error_reply(401, "unauthorized", "send Authorization: Bearer <access key>")
+    }
+    // A session route's id: anything that is not a UUID cannot name a session.
+    let id = req.param(0) ?? ""
+    let needs_id = route == api.Route.GetSession || route == api.Route.SendPrompt || route == api.Route.Interrupt || route == api.Route.Events
+    if needs_id && !api.is_uuid(id) { return not_found() }
+    match route {
+        .Health => json_reply(200, api.Health { ok: true }),
+        .ListProjects => {
+            let out: Vec<api.Project> = []
+            for p in move store.list_projects(person)? { out.push(project_of(move p)) }
+            json_reply(200, api.ProjectList { projects: out })
+        },
+        .CreateProject => {
+            let draft = match move read_body<api.ProjectDraft>(req) {
+                .Ok(d) => d,
+                .Err(refusal) => return refusal,
+            }
+            let problem = draft.problem()
+            if !problem.is_empty() { return error_reply(400, "invalid", problem) }
+            let made = store.create_project(person, draft.name.trim(), draft.repositories)?
+            json_reply(201, project_of(move made))
+        },
+        .ListSessions => {
+            let out: Vec<api.Session> = []
+            for s in move store.list_sessions(person)? { out.push(session_of(move s)) }
+            json_reply(200, api.SessionList { sessions: out })
+        },
+        .CreateSession => {
+            let draft = match move read_body<api.SessionDraft>(req) {
+                .Ok(d) => d,
+                .Err(refusal) => return refusal,
+            }
+            let problem = draft.problem()
+            if !problem.is_empty() { return error_reply(400, "invalid", problem) }
+            if !api.is_uuid(draft.project_id) { return not_found() }
+            let .Some(made) = store.create_session(person, draft.project_id, draft.title)? else { return not_found() }
+            json_reply(201, session_of(move made))
+        },
+        .GetSession => {
+            let .Some(s) = store.get_session(person, id)? else { return not_found() }
+            let turns: Vec<api.Turn> = []
+            for t in move store.session_turns(id)? { turns.push(turn_of(move t)) }
+            json_reply(200, api.SessionDetail { session: session_of(move s), turns })
+        },
+        .SendPrompt => {
+            let draft = match move read_body<api.PromptDraft>(req) {
+                .Ok(d) => d,
+                .Err(refusal) => return refusal,
+            }
+            let problem = draft.problem()
+            if !problem.is_empty() { return error_reply(400, "invalid", problem) }
+            let .Some(turn) = store.queue_prompt(person, id, draft.text)? else { return not_found() }
+            Hub.changed(id)
+            Hub.kick()
+            json_reply(202, turn_of(move turn))
+        },
+        .Interrupt => {
+            let .Some(result) = store.request_stop(person, id)? else { return not_found() }
+            Hub.changed(id)
+            Hub.kick()
+            let body = match move result {
+                .Idle => api.InterruptResult { result: "idle", turn_id: .None },
+                .Settled { turn_id } => api.InterruptResult { result: "settled", turn_id: .Some(turn_id) },
+                .Stopping { turn_id } => api.InterruptResult { result: "stopping", turn_id: .Some(turn_id) },
+            }
+            json_reply(200, body)
+        },
+        .Events => {
+            let after: i64 = match req.header("Last-Event-ID") {
+                .None => 0,
+                .Some(v) => {
+                    let n = api.parse_event_id(v) catch { api.Invalid { .. } => return error_reply(400, "invalid", "Last-Event-ID must be a sequence number") }
+                    n.to_i64()
+                },
+            }
+            let .Some(s) = store.get_session(person, id)? else { return not_found() }
+            // An id ahead of the record is from another database or a broken client: waiting for
+            // it would hide every event until then.
+            if after > s.last_seq { return error_reply(400, "invalid", "Last-Event-ID is ahead of the session's latest event") }
+            let .Some(flight) = Hub.open(meta.conn_id.raw(), meta.request_id, id, after, now_ms()) else {
+                return error_reply(503, "unavailable", "too many event streams are open")
+            }
+            .Pull { head: stream_head() ?? http.ResponseHead.new(200), flight: http.FlightId.new(flight) }
+        },
+    }
+}
