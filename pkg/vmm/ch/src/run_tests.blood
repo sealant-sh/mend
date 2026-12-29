@@ -102,3 +102,30 @@ test "an API reply is read whole by its Content-Length, and only HTTP is a reply
     assert ping_names("{\"build_version\":\"v54.0\",\"pid\":990170}", 990170)
     assert !ping_names("{\"pid\":9901701}", 990170) && !ping_names("{\"pid\":99017}", 990170) && !ping_names("{}", 1)
 }
+
+@timeout(ms: 60_000)
+test "a monitor that is dying is waited for, and one that lives and does not answer is silent" {
+    provide { std.sys.Host, linux.Sys } {
+        let dir = std.r#test.TempDir.with_prefix("vmm-ch-dying")?
+        defer std.r#test.TempDir.close(move dir)?
+        let m = vmm.Machine {
+            kernel: "", cmdline: "", vcpus: 1, memory_mib: 256, disks: [], nic: .None, guest_cid: 3
+            vsock_socket: std.path.join(dir.path(), "v")
+            api_socket: std.path.join(dir.path(), "api")
+            console: std.path.join(dir.path(), "console")
+            exit_file: std.path.join(dir.path(), "exit")
+        }
+        let seen: Vec<vmm.Presence> = []
+        for secs in ["0.5", "30"] {
+            let argv = linux.blob(["/bin/sh", "-c", "exec sleep $secs"])
+            let pid = linux.Sys.spawn_monitor(argv.view_of(), linux.blob(["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"]).view_of(), linux.cpath(m.console).view_of(), linux.cpath(m.exit_file).view_of())
+            assert pid > 0
+            let h = vmm.Handle { pid: pid.to_u64(), started: (proc_stat(pid.to_u64()) ?? ProcStat { started: 0, zombie: false }).started }
+            seen.push(presence_of(h, m))
+            if alive(h) { std.sys.Process.kill(h.pid, 9) ?? () }
+            let _ = status_within(m.exit_file, 20_000)
+            std.sys.Fs.remove(m.exit_file) ?? ()
+        }
+        assert seen == [vmm.Presence.Gone, vmm.Presence.Silent]
+    }
+}

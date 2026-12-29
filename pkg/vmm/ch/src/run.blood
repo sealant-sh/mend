@@ -216,8 +216,21 @@ pub fn ping_names(body: str, pid: u64) -> bool {
     digits == "$pid"
 }
 
-/// See `vmm.Presence`.
-pub fn presence_of(h: vmm.Handle, m: vmm.Machine) -> vmm.Presence needs { std.sys.Fs, linux.Sys } {
+/// How long a monitor that does not answer is looked at again before it counts as silent.
+pub const DYING_MS: u64 = 5_000
+
+/// See `vmm.Presence`. A killed monitor still shows as a process while the kernel takes its
+/// threads and memory apart, and answers nothing: it is given `DYING_MS` to be gone.
+pub fn presence_of(h: vmm.Handle, m: vmm.Machine) -> vmm.Presence needs { std.sys.Fs, linux.Sys, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + DYING_MS * 1_000_000
+    loop {
+        let p = presence_now(h, m)
+        if p != vmm.Presence.Silent || std.sys.Clock.now() >= deadline { return p }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+priv fn presence_now(h: vmm.Handle, m: vmm.Machine) -> vmm.Presence needs { std.sys.Fs, linux.Sys } {
     let .Some(st) = proc_stat(h.pid) else { return .Gone }
     if st.started != h.started || st.zombie { return .Gone }
     let r = try api_call(m.api_socket, "GET", "/api/v1/vmm.ping", 2_000)

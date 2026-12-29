@@ -6,6 +6,7 @@ namespace linux
 /// own network namespace and jail. Each returns a value or a negative errno.
 pub shareable extern service Sys {
     fn spawn_monitor(argv: [u8], env: [u8], console: [u8], exit_file: [u8]) -> i64 = "lx_spawn_monitor"
+    fn keeper_gone(exit_file: [u8]) -> i32 = "lx_keeper_gone"
     fn unix_listen(path: [u8], mode: u32) -> i32 = "lx_unix_listen"
     fn unix_accept(fd: i32, ms: i32) -> i32 = "lx_unix_accept"
     fn unix_connect(path: [u8]) -> i32 = "lx_unix_connect"

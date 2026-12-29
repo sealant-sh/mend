@@ -142,9 +142,9 @@ priv fn net_monitor(r: Net, id: str) -> str needs { std.sys.Process } fails { st
 
 /// Runs `cmd` in the network namespace of workspace `id`, with the capabilities its owner has
 /// there: what the node's own user could do to it.
-priv fn in_ws(r: Net, id: str, cmd: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn in_ws(r: Net, id: str, cmd: str) -> std.sys.Output needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let pid = net_monitor(r, id)?
-    sh("nsenter --preserve-credentials --keep-caps -U -n -t $pid $cmd 2>&1")?
+    sh("python3 '${absolute("apps/mend-runner/testdata")?}/enter.py' $pid $cmd 2>&1")?
 }
 
 /// The packets a counter of the guard counted, on the first line of `table` holding `marker`.
