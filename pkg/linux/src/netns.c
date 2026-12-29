@@ -20,12 +20,16 @@
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/un.h>
@@ -327,7 +331,96 @@ static int drop_all(int plant) {
     return 0;
 }
 
-// The order of `ids`: [kvm_gid or -1, plant, root].
+// ---- The monitor's file tree. ----
+//
+// Landlock keeps a monitor from opening files, not from connecting to Unix sockets, and it runs
+// as the node's user: with the host's tree it could reach Docker's socket, which is root on the
+// host, or the user's session bus. So its root is a tmpfs holding only the paths it needs.
+
+#define BASE "/tmp"
+
+// Makes every directory above `path`, which starts with '/', and `path` itself when `dir`.
+static int make_above(const char *path, int dir) {
+    char p[PATH_MAX];
+    size_t n = strlen(path);
+    if (n == 0 || n >= sizeof p || path[0] != '/') return -EINVAL;
+    memcpy(p, path, n + 1);
+    for (size_t i = 1; i <= n; i++) {
+        if (p[i] != '/' && p[i] != 0) continue;
+        if (p[i] == 0 && !dir) break;
+        char was = p[i];
+        p[i] = 0;
+        if (mkdir(p, 0755) < 0 && errno != EEXIST) return neg();
+        p[i] = was;
+    }
+    return 0;
+}
+
+// The flags a user namespace may not clear on a mount it inherited, as mount(2) takes them.
+static unsigned long kept_flags(const char *path) {
+    struct statvfs v;
+    unsigned long f = 0;
+    if (statvfs(path, &v) < 0) return MS_NOSUID | MS_NODEV | MS_NOEXEC;
+    if (v.f_flag & ST_RDONLY) f |= MS_RDONLY;
+    if (v.f_flag & ST_NOSUID) f |= MS_NOSUID;
+    if (v.f_flag & ST_NODEV) f |= MS_NODEV;
+    if (v.f_flag & ST_NOEXEC) f |= MS_NOEXEC;
+    if (v.f_flag & ST_NOATIME) f |= MS_NOATIME;
+    if (v.f_flag & ST_NODIRATIME) f |= MS_NODIRATIME;
+    if (v.f_flag & ST_RELATIME) f |= MS_RELATIME;
+    return f;
+}
+
+// Makes a root of `paths` alone, each "r<path>" or "w<path>", and enters it. `what` says which
+// step or path failed.
+static int enter_tree(char **paths, int n, const char **what) {
+    static char real[64][PATH_MAX];
+    int e;
+    *what = "too many paths";
+    if (n < 1 || n > 64) return -EINVAL;
+    // Resolved while the host's tree is the root: a link in it would mean something else later.
+    for (int i = 0; i < n; i++) {
+        *what = paths[i] + 1;
+        if (paths[i][1] != '/' || realpath(paths[i] + 1, real[i]) == NULL) return errno > 0 ? neg() : -EINVAL;
+    }
+    *what = "a private mount namespace";
+    if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) < 0) return neg();
+    *what = "a tmpfs on " BASE;
+    if (mount("mend-jail", BASE, "tmpfs", MS_NOSUID | MS_NODEV, "size=1m,mode=0755") < 0) return neg();
+    *what = "the new root";
+    if (mkdir(BASE "/old", 0700) < 0 || mkdir(BASE "/new", 0755) < 0) return neg();
+    if (chdir(BASE) < 0 || syscall(SYS_pivot_root, ".", "old") < 0 || chdir("/") < 0) return neg();
+    if (mount("/new", "/new", NULL, MS_BIND, NULL) < 0) return neg();
+    for (int i = 0; i < n; i++) {
+        *what = paths[i] + 1;
+        char from[PATH_MAX + 8], to[PATH_MAX + 8];
+        if (strlen(real[i]) + 5 > sizeof from || strlen(paths[i]) + 5 > sizeof to) return -ENAMETOOLONG;
+        memcpy(from, "/old", 4);
+        strcpy(from + 4, real[i]);
+        memcpy(to, "/new", 4);
+        strcpy(to + 4, paths[i] + 1);
+        struct stat st;
+        if (stat(from, &st) < 0) return neg();
+        int dir = S_ISDIR(st.st_mode);
+        if ((e = make_above(to, dir)) < 0) return e;
+        if (!dir) {
+            int fd = open(to, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+            if (fd < 0) return neg();
+            close(fd);
+        }
+        if (mount(from, to, NULL, MS_BIND | (dir ? MS_REC : 0), NULL) < 0) return neg();
+        if (paths[i][0] != 'w' && mount(NULL, to, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | kept_flags(to), NULL) < 0) return neg();
+    }
+    *what = "leaving the host's tree";
+    if (umount2("/old", MNT_DETACH) < 0) return neg();
+    if (mount(NULL, "/new", NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL) < 0) return neg();
+    if (chdir("/new") < 0 || syscall(SYS_pivot_root, ".", ".") < 0) return neg();
+    if (umount2(".", MNT_DETACH) < 0 || chdir("/") < 0) return neg();
+    return 0;
+}
+
+// The order of `ids`: [kvm_gid or -1, plant, root]. `paths` is the monitor's whole file tree: see
+// `enter_tree`.
 //
 // Starts M (see the top of this file). `out` gets [pid, the keeper's end of the channel to M,
 // the read end of M's output]. On the channel M sends "ready" with the five listeners, or
@@ -336,9 +429,11 @@ static int drop_all(int plant) {
 int32_t lx_start_jailed(const uint8_t *argv_blob, size_t argv_len, const uint8_t *env_blob, size_t env_len,
                         const uint8_t *nft_blob, size_t nft_len, const uint8_t *rules, size_t rules_n,
                         const uint16_t *ports, size_t ports_n, const int32_t *ids, size_t ids_n,
-                        int32_t *out, size_t out_n) {
+                        const uint8_t *paths_blob, size_t paths_len, int32_t *out, size_t out_n) {
     if (ports_n < 4 || ids_n < 3 || out_n < 3) return -EINVAL;
-    char *argv[256], *envp[256], *nft_argv[16];
+    char *argv[256], *envp[256], *nft_argv[16], *paths[65];
+    int paths_n = split_into(paths_blob, paths_len, paths, 65);
+    if (paths_n < 1) return -EINVAL;
     if (split_into(argv_blob, argv_len, argv, 256) < 1) return -EINVAL;
     if (split_into(env_blob, env_len, envp, 256) < 0) return -EINVAL;
     if (split_into(nft_blob, nft_len, nft_argv, 16) < 1) return -EINVAL;
@@ -387,7 +482,7 @@ int32_t lx_start_jailed(const uint8_t *argv_blob, size_t argv_len, const uint8_t
         gid_t g = (gid_t)ids[0];
         if (setgroups(ids[0] >= 0 ? 1 : 0, &g) < 0) fail_out(ch, "setgroups", errno);
     }
-    if (unshare(CLONE_NEWUSER | CLONE_NEWNET) < 0) fail_out(ch, "unshare a user and network namespace", errno);
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS) < 0) fail_out(ch, "unshare a user, network and mount namespace", errno);
     int e = write_file("/proc/self/setgroups", "deny", 4);
     if (e < 0 && e != -ENOENT) fail_out(ch, "/proc/self/setgroups", -e);
     if ((e = write_map("/proc/self/uid_map", uid)) < 0) fail_out(ch, "uid_map", -e);
@@ -422,6 +517,18 @@ int32_t lx_start_jailed(const uint8_t *argv_blob, size_t argv_len, const uint8_t
         size_t w = strlen(e == -ENOENT ? nft_argv[0] : why);
         if (w > 190) w = 190;
         memcpy(what + n, e == -ENOENT ? nft_argv[0] : why, w);
+        what[n + w] = 0;
+        fail_out(ch, what, -e);
+    }
+    // After nft, which needs the host's tree to run.
+    const char *step = "";
+    if ((e = enter_tree(paths, paths_n, &step)) < 0) {
+        char what[260];
+        const char *head = "make the monitor's file tree: ";
+        size_t n = strlen(head), w = strlen(step);
+        if (w > 200) w = 200;
+        memcpy(what, head, n);
+        memcpy(what + n, step, w);
         what[n + w] = 0;
         fail_out(ch, what, -e);
     }
@@ -651,7 +758,11 @@ int32_t lx_set_nonblocking(int32_t fd) {
     return fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0 ? neg() : 0;
 }
 
-int32_t lx_kill(int64_t pid, int32_t sig) { return kill((pid_t)pid, sig) < 0 ? neg() : 0; }
+// One process, never a group: 0 and negative pids name groups, and 1 is init.
+int32_t lx_kill(int64_t pid, int32_t sig) {
+    if (pid <= 1) return -EINVAL;
+    return kill((pid_t)pid, sig) < 0 ? neg() : 0;
+}
 
 int32_t lx_pidfd_kill(int32_t pidfd, int32_t sig) {
     return syscall(SYS_pidfd_send_signal, pidfd, sig, NULL, 0) < 0 ? neg() : 0;

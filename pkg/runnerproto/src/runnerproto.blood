@@ -30,12 +30,53 @@ pub const LISTENERS: str = "dns_udp dns_tcp http https tcp"
 pub const ASK_LISTENERS: str = "listeners\n"
 pub const ASK_STATUS: str = "status\n"
 
+/// One path of the host in the monitor's file tree.
+@derive(std.Json, Eq, Show)
+pub struct PathRule {
+    pub path: str
+    pub write: bool = false
+}
+
+/// `paths` as `linux.Sys.start_jailed` takes them: `r` or `w`, then the path.
+pub fn path_args(paths: [PathRule]) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in paths { out.push("${if p.write { "w" } else { "r" }}${p.path}") }
+    out
+}
+
+/// Every way the mounts of `mountinfo` (`/proc/<pid>/mountinfo`) differ from the monitor's file
+/// tree: its root must be the jail's own tmpfs, read-only, and every other mount one of `paths`
+/// or below it.
+pub fn tree_violations(mountinfo: str, paths: [PathRule]) -> Vec<str> {
+    let out: Vec<str> = []
+    let rooted = false
+    for line in mountinfo.lines() {
+        let f = line.split(" ")
+        if f.len() < 10 { continue }
+        let at = f[4].clone()
+        if at == "/" {
+            let tail = line.split(" - ")
+            if tail.len() == 2 && tail[1].starts_with("tmpfs mend-jail ") && (f[5] == "ro" || f[5].starts_with("ro,")) { rooted = true }
+            else { out.push("its root is not the jail's") }
+            continue
+        }
+        let known = false
+        for p in paths { if at == p.path || at.starts_with("${p.path}/") { known = true } }
+        if !known { out.push("$at is in its file tree") }
+    }
+    if !rooted && out.is_empty() { out.push("its file tree cannot be read") }
+    out
+}
+
 /// How a runner starts one monitor, written by the node (mode 0600) and read by `mend-runner`.
 @derive(std.Json, Eq, Show)
 pub struct Plan {
     /// The monitor's program and arguments. It finds its TAP at `TAP_FD`.
     pub argv: Vec<str>
     pub env: Vec<str> = []
+    /// The monitor's whole file tree: these paths and nothing else of the host. Landlock does not
+    /// keep it from Unix sockets such as Docker's; not having them does.
+    pub paths: Vec<PathRule>
     /// The monitor's output, kept to 1 MiB and one older file as large.
     pub console: str
     /// How the monitor ended, once it has.

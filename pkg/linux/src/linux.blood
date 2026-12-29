@@ -13,7 +13,7 @@ pub shareable extern service Sys {
     fn send_all(fd: i32, buf: [u8], ms: i32) -> i32 = "lx_send_all"
     fn close(fd: i32) -> i32 = "lx_close"
     fn disk_locked(path: [u8]) -> i32 = "lx_disk_locked"
-    fn start_jailed(argv: [u8], env: [u8], nft: [u8], rules: [u8], ports: [u16], ids: [i32], mut out: [i32]) -> i32 = "lx_start_jailed"
+    fn start_jailed(argv: [u8], env: [u8], nft: [u8], rules: [u8], ports: [u16], ids: [i32], paths: [u8], mut out: [i32]) -> i32 = "lx_start_jailed"
     fn listen_in(pidfd: i32, ports: [u16], mut out: [i32]) -> i32 = "lx_listen_in"
     fn send_fds(sock: i32, fds: [i32], text: [u8]) -> i32 = "lx_send_fds"
     fn recv_fds(sock: i32, mut buf: [u8], mut fds: [i32], mut got: [i32], ms: i32) -> i32 = "lx_recv_fds"

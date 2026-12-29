@@ -25,11 +25,20 @@ priv fn tools() -> Option<(str, str)> needs { std.sys.Env, std.sys.Process } {
     .Some((bin, nft))
 }
 
-priv fn plan_in(dir: str, nft: str, argv: Vec<str>) -> runnerproto.Plan {
+/// What a shell needs to run, on NixOS and elsewhere, `/proc`, and the test's own directory.
+priv fn shell_tree(dir: str) -> Vec<runnerproto.PathRule> needs { std.sys.Fs } {
+    let out: Vec<runnerproto.PathRule> = [runnerproto.PathRule { path: dir.clone(), write: true }, runnerproto.PathRule { path: "/dev/null", write: true }]
+    for p in ["/nix/store", "/run/current-system/sw", "/usr", "/bin", "/lib", "/lib64", "/proc"] {
+        if std.sys.Fs.exists(p) ?? false { out.push(runnerproto.PathRule { path: p.clone() }) }
+    }
+    out
+}
+
+priv fn plan_in(dir: str, nft: str, argv: Vec<str>) -> runnerproto.Plan needs { std.sys.Fs } {
     runnerproto.Plan {
         argv: argv.clone(), env: ["PATH=/usr/bin:/bin:/run/current-system/sw/bin"], console: "$dir/console", exit_file: "$dir/exit",
         handle_file: "$dir/monitor.json", control: "$dir/r", lock: "$dir/runner.lock", nft: nft.clone(),
-        mac: runnerproto.mac_for("t"),
+        mac: runnerproto.mac_for("t"), paths: shell_tree(dir),
     }
 }
 
@@ -178,5 +187,33 @@ test "a monitor that floods its console keeps neither the control socket from an
         assert answers == 5
         let .Ok(s) = sizes else { fail std.Malformed { at: 0 } }
         for line in s.stdout.lines() { assert (std.num.parse_u64(line.trim()) ?? 0) <= 1_048_576 }
+    }
+}
+
+@tag("vm")
+@timeout(ms: 120_000)
+test "the monitor's file tree is its own paths: no socket, home or system file of the host is in it" {
+    provide { std.sys.Host, linux.Sys } {
+        let .Some((bin, nft)) = tools() else {
+            std.test.skip(SKIP)
+            return
+        }
+        let d = std.r#test.TempDir.with_prefix("mend-runner")?
+        defer std.r#test.TempDir.close(move d)?
+        // A directory beside it, as Docker's socket is beside everything a monitor needs.
+        let other = std.r#test.TempDir.with_prefix("mend-outside")?
+        defer std.r#test.TempDir.close(move other)?
+        std.sys.write_text("${other.path()}/secret", "of the host\n")?
+        let script = "for p in ${other.path()}/secret /etc/passwd /run/docker.sock /var/run/docker.sock /run/user /root /home /sys /dev/net; do [ -e $$p ] && echo there $$p; done; (echo x > /new-file) 2>/dev/null && echo wrote-root; echo mine > ${d.path()}/mine && echo wrote-own; echo done"
+        let ran = keep_plan(bin, d.path(), plan_in(d.path(), nft, [shell()?, "-c", script]))?
+        let console = std.sys.Fs.read_text("${d.path()}/console") ?? ""
+        assert ran.status == (std.sys.Exit.Code { code: 0 })
+        std.test.assert_eq_str("what the monitor finds", console, "wrote-own\ndone\n")
+        // A path that is not there, or the whole tree, is refused before anything runs.
+        for bad in ["/nonexistent/disk", "/"] {
+            let p = plan_in(d.path(), nft, [shell()?, "-c", "echo ran"])
+            p.paths.push(runnerproto.PathRule { path: bad.clone() })
+            assert keep_plan(bin, d.path(), p)?.status == (std.sys.Exit.Code { code: 1 })
+        }
     }
 }

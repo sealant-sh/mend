@@ -125,6 +125,19 @@ pub fn rules_for(m: vmm.Machine, extra: [Rule]) -> Vec<Rule> {
     out
 }
 
+/// The monitor's whole file tree: its program, the devices it opens, and what Landlock lets it
+/// reach. Nothing else of the host is there.
+pub fn tree_for(program: str, rules: [Rule]) -> Vec<runnerproto.PathRule> {
+    let out: Vec<runnerproto.PathRule> = [
+        runnerproto.PathRule { path: program.clone() },
+        runnerproto.PathRule { path: "/dev/kvm", write: true },
+        runnerproto.PathRule { path: "/dev/urandom" },
+        runnerproto.PathRule { path: "/dev/null", write: true },
+    ]
+    for r in rules { out.push(runnerproto.PathRule { path: r.path.clone(), write: r.access == Access.ReadWrite }) }
+    out
+}
+
 priv fn host(why: str) -> vmm.Error { .Host { why: why.clone() } }
 
 /// A reply from the monitor's API.
@@ -233,6 +246,7 @@ pub layer Vmm.CloudHypervisor(config: Config): vmm.Vmm needs { linux.Sys, std.sy
             argv
             // The monitor needs nothing of this process's environment.
             env: ["PATH=/usr/bin:/bin"]
+            paths: tree_for(config.program, rules.view_of())
             console: machine.console.clone()
             exit_file: machine.exit_file.clone()
             handle_file: machine.handle_file.clone()

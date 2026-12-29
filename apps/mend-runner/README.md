@@ -16,7 +16,7 @@ console, exit and handle files, the control socket, the lock, `nft` and the gues
 
 The runner forks a child, M, that becomes the monitor. In order:
 
-1. **A user and a network namespace of its own.** M unshares both. The user namespace maps one
+1. **A user, a network and a mount namespace of its own.** M unshares all three. The user namespace maps one
    id, the node's own, so the node needs no root, and the monitor's files and sockets stay the
    node's. A node run as root keeps one supplementary group first, `/dev/kvm`'s.
 2. **`lo` and `tap0`, nothing else.** `tap0` is `IFF_TAP | IFF_NO_PI | IFF_VNET_HDR`,
@@ -31,16 +31,21 @@ The runner forks a child, M, that becomes the monitor. In order:
    listeners, and DNS datagrams are marked on the way. Input from `tap0` is accepted only when it
    was redirected; nothing is forwarded; the host end takes nothing addressed to it but DNS. If
    `nft` is missing or refuses, the monitor never starts, and nft's words are in the error.
-5. **The record, then the word to go.** M says it is ready. The runner writes the monitor's pid
+5. **A file tree of its own.** M's root becomes a read-only tmpfs that holds only the plan's
+   `paths`: the monitor's program, `/dev/kvm`, `/dev/urandom`, `/dev/null`, its kernel, its disks
+   and its socket directory. Landlock keeps a monitor from opening files but not from connecting
+   to Unix sockets, and it runs as the node's user. With the host's tree, one that a guest broke
+   out of could reach Docker's socket, which is root on the host, or the user's session bus.
+6. **The record, then the word to go.** M says it is ready. The runner writes the monitor's pid
    and start time to the handle file (`monitor.json`), and only then tells M to go. A runner
    that dies before that takes M with it: no monitor ever runs that a node cannot find.
-6. **The jail.** M keeps descriptors 0 to 2, the TAP at 3, and nothing else. It locks the
+7. **The jail.** M keeps descriptors 0 to 2, the TAP at 3, and nothing else. It locks the
    securebits so that root gains nothing at exec, drops every capability from the bounding set,
    clears the ambient and inheritable sets, empties the rest, sets no_new_privs, checks all of
    that, and execs the monitor. Cloud Hypervisor's own seccomp and Landlock stay on.
-7. **The check.** The runner reads `/proc/<pid>/status` back after the exec: the node's uid and
-   gid in all four places, its groups (only kvm's for root), no_new_privs, and all five capability
-   sets empty. On any difference it kills the monitor and says why. Only then does the handle
+8. **The check.** The runner reads `/proc/<pid>/status` and `mountinfo` back after the exec: the node's uid and
+   gid in all four places, its groups (only kvm's for root), no_new_privs, all five capability
+   sets empty, and no mount but its own paths. On any difference it kills the monitor and says why. Only then does the handle
    file say `jailed`, which is what the node waits for.
 
 Then it serves until the monitor ends: the monitor's output goes to the console file, kept to

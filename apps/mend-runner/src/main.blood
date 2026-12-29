@@ -29,6 +29,8 @@ priv fn load_plan(path: str) -> runnerproto.Plan needs { std.sys.Fs } fails { Re
     let text = std.sys.Fs.read_text(path) catch { _ => fail refused("cannot read the plan $path") }
     let p = std.json.decode<runnerproto.Plan>(text) catch { _ => fail refused("$path is not a runner plan") }
     if p.argv.is_empty() || !p.argv[0].starts_with("/") { fail refused("the plan's monitor must be an absolute path") }
+    if p.paths.is_empty() { fail refused("the plan gives the monitor no file tree") }
+    for r in p.paths { if !r.path.starts_with("/") || r.path == "/" { fail refused("the plan's path ${r.path} is not one a monitor can have") } }
     if !p.nft.starts_with("/") { fail refused("the plan's nft must be an absolute path, not ${p.nft}") }
     if !runnerproto.valid_mac(p.mac) { fail refused("the plan's MAC ${p.mac} is not a unicast MAC") }
     p
@@ -55,7 +57,9 @@ priv fn check_jail(p: runnerproto.Plan, pid: u64) -> Vec<str> needs { std.sys.Fs
     let .Some(s) = runnerproto.parse_status(text) else { return ["cannot read /proc/$pid/status"] }
     let root = me.uid[1] == 0
     let groups: Vec<u64> = if root { if p.kvm_gid >= 0 { [p.kvm_gid.to_u64()] } else { [] } } else { me.groups.clone() }
-    runnerproto.violations(s, me.uid[1], me.gid[1], groups.view_of())
+    let out = runnerproto.violations(s, me.uid[1], me.gid[1], groups.view_of())
+    for v in runnerproto.tree_violations(std.sys.Fs.read_text("/proc/$pid/mountinfo") ?? "", p.paths.view_of()) { out.push(v.clone()) }
+    out
 }
 
 /// What a runner keeps while its monitor runs.
@@ -184,7 +188,7 @@ priv fn keep_locked(p: runnerproto.Plan) needs { linux.Sys, std.sys.Fs, std.sys.
     let nft: Vec<str> = [p.nft.clone(), "-f", "-"]
     let out: Vec<i32> = [0, 0, 0]
     let rules = std.bytes.of_str(runnerproto.ruleset(p.mac))
-    let started = linux.Sys.start_jailed(linux.blob(p.argv.view_of()).view_of(), linux.blob(p.env.view_of()).view_of(), linux.blob(nft.view_of()).view_of(), rules.view_of(), ports().view_of(), ids.view_of(), mut out.items.slice_mut(0, 3))
+    let started = linux.Sys.start_jailed(linux.blob(p.argv.view_of()).view_of(), linux.blob(p.env.view_of()).view_of(), linux.blob(nft.view_of()).view_of(), rules.view_of(), ports().view_of(), ids.view_of(), linux.blob(runnerproto.path_args(p.paths.view_of()).view_of()).view_of(), mut out.items.slice_mut(0, 3))
     if started < 0 {
         let _ = linux.Sys.close(control)
         fail refused("cannot start the monitor: errno ${-started}")

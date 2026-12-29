@@ -14,7 +14,7 @@ The Linux calls of the host side of a workspace, behind one `shareable extern se
 - `disk_locked`: whether a process holds the open-file-description lock Cloud Hypervisor takes on
   a disk it runs.
 - `start_jailed` (`netns.c`): the child that becomes a monitor in a user and network namespace of
-  its own, with `tap0`, the proxy's listeners and nft's rules, and then the jail. See
+  its own, with `tap0`, the proxy's listeners and nft's rules, a file tree of its own, and then the jail. See
   `apps/mend-runner`. It allocates nothing after fork.
 - `listen_in`: the proxy's listeners bound again in the namespaces of a running monitor, through
   a pidfd, for a runner that adopts it.

@@ -69,6 +69,19 @@ test "the rules let the guest out only through the proxy's listeners, from its o
 }
 
 test "a plan goes through JSON unchanged" {
-    let p = Plan { argv: ["/ch", "--net", "fd=3"], console: "/w/c", exit_file: "/w/e", handle_file: "/w/m", control: "/r/r", lock: "/w/l", nft: "/n", mac: mac_for("x") }
+    let p = Plan { argv: ["/ch", "--net", "fd=3"], paths: [PathRule { path: "/ch" }], console: "/w/c", exit_file: "/w/e", handle_file: "/w/m", control: "/r/r", lock: "/w/l", nft: "/n", mac: mac_for("x") }
     assert std.json.decode<Plan>(std.json.encode(p))? == p
+}
+
+test "a file tree with anything of the host beyond its paths is a violation" {
+    let paths: Vec<PathRule> = [PathRule { path: "/w/data.ext4", write: true }, PathRule { path: "/w/run", write: true }]
+    let root = "90 80 0:55 /new / ro,nosuid,nodev,relatime - tmpfs mend-jail rw,size=1024k,mode=755"
+    let own = "91 90 8:1 /w/data.ext4 /w/data.ext4 rw,relatime - ext4 /dev/sda1 rw\n92 90 8:1 /w/run /w/run rw - ext4 /dev/sda1 rw\n93 92 0:9 / /w/run/below rw - tmpfs t rw"
+    assert tree_violations("$root\n$own", paths.view_of()).is_empty()
+    assert tree_violations("$root\n$own\n94 90 0:20 / /run rw - tmpfs tmpfs rw", paths.view_of()) == ["/run is in its file tree"]
+    assert tree_violations("$root\n94 90 0:20 / /w/run-other rw - tmpfs tmpfs rw", paths.view_of()).len() == 1
+    // The host's own root, a root that can be written, and nothing to read.
+    assert tree_violations("22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw", paths.view_of()) == ["its root is not the jail's"]
+    assert tree_violations("90 80 0:55 /new / rw,nosuid - tmpfs mend-jail rw", paths.view_of()) == ["its root is not the jail's"]
+    assert tree_violations("", paths.view_of()).len() == 1
 }
