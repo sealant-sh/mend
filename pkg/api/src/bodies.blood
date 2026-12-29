@@ -44,6 +44,9 @@ pub struct Session {
     /// The sequence number of the session's latest event. A client that has seen it is up to date.
     pub last_seq: u64
     pub created_at: str
+    /// `idle`: no turn is open. `waiting`: a prompt waits for a machine to connect. `running`: a
+    /// turn is being run. `stopping`: the person asked to stop it and it has not settled yet.
+    pub state: str = "idle"
 }
 
 @derive(std.Json, Eq, Show)
@@ -61,6 +64,9 @@ pub struct Turn {
     /// The person asked to stop it and it has not settled yet.
     pub stopping: bool
     pub created_at: str
+    /// The sequence number of the turn's first event, `turn.queued`. A client that follows this
+    /// turn alone asks for the events after `first_seq - 1`.
+    pub first_seq: u64 = 0
 }
 
 @derive(std.Json, Eq, Show)

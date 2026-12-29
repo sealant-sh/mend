@@ -14,9 +14,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Everything, in one job: the checks and plain tests, the CLI against stand-in servers, the
+  # guest daemon, then what needs Postgres or Docker: the server on its database, the server with
+  # a real node running a scripted Codex in Docker workspaces (a prompt end to end, two sessions at
+  # once, the crash rounds), the CLI against both, and mend-node alone. A skipped test fails it.
   checks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     # A throwaway Postgres for the tests tagged `db`. Each test makes its own database on it.
     services:
       postgres:
@@ -45,7 +49,7 @@ jobs:
       - run: blood pkg fetch
       - run: blood --frozen check
       - run: blood --frozen lint
-      - run: blood --frozen test --skip-tag db
+      - run: blood --frozen test --skip-tag db --skip-tag docker
       - name: Build and run the CLI and the server
         run: |
           mkdir -p out
@@ -53,20 +57,6 @@ jobs:
           blood --frozen build mend.server.main -o out/mend-server
           ./out/mend --version
           ./out/mend-server --version
-      # Without these variables the database tests skip and say so. Here a skip fails the job.
-      - name: Database tests on Postgres 18
-        shell: bash
-        env:
-          MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
-          MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
-          MEND_CLI_BIN: ${{ github.workspace }}/out/mend
-        run: |
-          set -o pipefail
-          blood --frozen test --tag db --show-output 2>&1 | tee db-tests.log
-          if grep -q 'SKIPPED' db-tests.log; then
-            echo "a database test was skipped, which proves nothing" >&2
-            exit 1
-          fi
       # The CLI against stand-in servers: a redirect after the key was sent, and control
       # sequences that must reach a pipe untouched. A skip fails the job here too.
       - name: CLI against stand-in servers
@@ -91,33 +81,34 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends musl-dev
           blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
           apps/mend-guest/check-containers.sh out/mend-guest-static
-
-  # mend-node against a real Docker: a node killed mid-output and mid-reply, a node killed between
-  # `docker create` and its answer, and what the agent's user can reach. A skipped test fails it.
-  node-docker:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      BLOOD_CC: clang-18
-      BLOOD_TOOLCHAIN: local
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Install Blood
+      - name: Build mend-node and the base image
         run: |
-          ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
-          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
-      - run: blood pkg fetch
-      - name: Build mend-node, the static guest and the base image
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends musl-dev
-          mkdir -p out
           blood --frozen build node.main -o out/mend-node
-          blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
           docker build -t mend-base:ci images/base
-      - name: Run the Docker tests
+      - name: Database and node tests on Postgres 18 and Docker
+        shell: bash
+        env:
+          MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
+          MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
+          MEND_CLI_BIN: ${{ github.workspace }}/out/mend
+          MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
+          MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
+          MEND_NODE_TEST_IMAGE: mend-base:ci
+          MEND_CRASH_ROUNDS: "20"
         run: |
           set -o pipefail
-          MEND_NODE_TEST_BIN="$PWD/out/mend-node" MEND_GUEST="$PWD/out/mend-guest-static" \
-            MEND_NODE_TEST_IMAGE=mend-base:ci blood --frozen test --tag docker --show-output 2>&1 | tee out/docker-tests.txt
+          blood --frozen test --tag db --show-output 2>&1 | tee out/db-tests.txt
+          if grep -q 'SKIPPED' out/db-tests.txt; then
+            echo "a database or node test was skipped, which proves nothing" >&2
+            exit 1
+          fi
+      - name: Docker tests of mend-node alone
+        shell: bash
+        env:
+          MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
+          MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
+          MEND_NODE_TEST_IMAGE: mend-base:ci
+        run: |
+          set -o pipefail
+          blood --frozen test --tag docker --show-output 2>&1 | tee out/docker-tests.txt
           grep -q ' skipped=0 refused=0' out/docker-tests.txt || { echo "a Docker test was skipped or refused" >&2; exit 1; }

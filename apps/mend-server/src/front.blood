@@ -144,12 +144,12 @@ pub fn project_of(move r: store.ProjectRow) -> api.Project {
 }
 
 pub fn session_of(move r: store.SessionRow) -> api.Session {
-    api.Session { id: r.id, project_id: r.project_id, title: r.title, last_seq: seq_of(r.last_seq), created_at: r.created_at }
+    api.Session { id: r.id, project_id: r.project_id, title: r.title, last_seq: seq_of(r.last_seq), created_at: r.created_at, state: r.state }
 }
 
 pub fn turn_of(move r: store.TurnRow) -> api.Turn {
     let stopping = r.stop && r.phase != "settled"
-    api.Turn { id: r.id, ordinal: seq_of(r.ordinal), prompt: r.prompt, phase: r.phase, outcome: r.outcome, stopping, created_at: r.created_at }
+    api.Turn { id: r.id, ordinal: seq_of(r.ordinal), prompt: r.prompt, phase: r.phase, outcome: r.outcome, stopping, created_at: r.created_at, first_seq: seq_of(r.first_seq) }
 }
 
 /// Answers one authenticated API request. Someone else's session answers exactly like a missing

@@ -1,7 +1,8 @@
 namespace mend
 
 // End-to-end tests: the built `mend` (MEND_CLI_BIN) against the built `mend-server`
-// (MEND_SERVER_BIN) on a scratch database of the Postgres in MEND_TEST_DATABASE_URL. Each CLI
+// (MEND_SERVER_BIN) on a scratch database of the Postgres in MEND_TEST_DATABASE_URL, with a real
+// mend-node running a stand-in Codex in Docker (noderig_tests.blood). Each CLI
 // run gets its own config directory and an environment that holds nothing else, so the tests
 // never touch a real login. Checks are collected and asserted after the server stops and the
 // database is dropped, so a failure never leaves a server running. Every wait has a deadline
@@ -280,9 +281,13 @@ priv struct World {
     key: str
     /// The CLI's config directory, removed at the end.
     config: str
+    /// Where the node keeps its state, token and login.
+    root: str
+    /// The project's repository, with the stand-in Codex in it.
+    repo: str
 }
 
-priv fn new_world(url: str, server_bin: str) -> World needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs } fails { store.ControlError, std.sys.IoError, std.sys.Nonzero } {
+priv fn new_world(url: str, server_bin: str, words: u64, delay: str) -> World needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs } fails { store.ControlError, std.sys.IoError, std.sys.Nonzero } {
     let base = store.pg_config(url)?
     let db = store.scratch_name()?
     let _ = store.create_scratch(base, db)?
@@ -291,8 +296,10 @@ priv fn new_world(url: str, server_bin: str) -> World needs { std.sys.Net, std.s
     let tmp = std.sys.Env.var("TMPDIR") ?? ""
     let root = std.path.join(if tmp.is_empty() { "/tmp" } else { tmp }, "mend-cli-$db")
     std.sys.Fs.make_dir_all(root)?
+    make_node(root, server_bin, db_url)?
+    let repo = make_web_repo(root, words, delay)?
     // The CLI makes its own directory, so the test sees the mode it chose.
-    World { db, db_url, key, config: std.path.join(root, "config") }
+    World { db, db_url, key, config: std.path.join(root, "config"), root, repo }
 }
 
 priv fn end_world(w: World, url: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } fails { store.ControlError } {
@@ -301,10 +308,10 @@ priv fn end_world(w: World, url: str) needs { std.sys.Net, std.sys.Dns, std.sys.
 }
 
 /// Logs in and adds a project, checking both.
-priv fn log_in(cli: str, env: Vec<str>, port: u16, key: str, mut failures: Vec<str>) needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+priv fn log_in(cli: str, env: Vec<str>, port: u16, key: str, repo: str, mut failures: Vec<str>) needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let login = run_cli(cli, env, ["login", "http://127.0.0.1:$port"], "$key\n")?
     check(mut failures, login.code == 0, "login worked: $login")
-    let added = run_cli(cli, env, ["project", "add", "https://github.com/acme/web.git"], "")?
+    let added = run_cli(cli, env, ["project", "add", repo.clone()], "")?
     check(mut failures, added.code == 0 && added.err.contains("added project web"), "project add worked: $added")
 }
 
@@ -316,6 +323,7 @@ priv fn abort_cli(move c: Cli) needs { std.sys.Process } {
 }
 
 @tag("db")
+@timeout(ms: 900_000)
 test "a person logs in, adds a project, sends prompts and lists sessions, and errors say what to do" {
     provide { std.sys.Host } {
         let name = "a person logs in, adds a project, sends prompts and lists sessions, and errors say what to do"
@@ -323,12 +331,17 @@ test "a person logs in, adds a project, sends prompts and lists sessions, and er
             assert binaries_unset()
             return
         }
-        let w = new_world(url, server_bin)?
+        let .Some(kit) = needs_node_kit(name) else {
+            assert node_kit_unset()
+            return
+        }
+        let w = new_world(url, server_bin, 20, "0.01")?
         let failures: Vec<str> = []
         let config = w.config.clone()
         let env = cli_env(config, 60)
-        let srv = start_server(server_bin, w.db_url, 0, ["--echo-piece-ms", "20"])?
+        let srv = start_server(server_bin, w.db_url, 0, [])?
         let port = srv.port
+        let node_pid: u64 = 0
         let all_output: str = ""
         let ran = try {
             // Nothing works before login, and says so.
@@ -338,15 +351,29 @@ test "a person logs in, adds a project, sends prompts and lists sessions, and er
             let wrong = run_cli(cli, env, ["login", "http://127.0.0.1:$port"], "mend_0000000000000000000000000000000000000000000000000000000000000000\n")?
             check(mut failures, wrong.code == 3 && wrong.err.contains("refused your access key"), "a wrong key: $wrong")
             check(mut failures, !(std.sys.Fs.exists(std.path.join(config, LOGIN_FILE)) ?? true), "a refused key is not saved")
-            log_in(cli, env, port, w.key, mut failures)?
+            log_in(cli, env, port, w.key, w.repo, mut failures)?
             // The key is private: a 0700 directory and a 0600 file.
             let dir_mode = std.sys.Fs.stat(config)?.mode & 0o777
             let file_mode = std.sys.Fs.stat(std.path.join(config, LOGIN_FILE))?.mode & 0o777
             check(mut failures, dir_mode == 0o700 && file_mode == 0o600, "modes are 0700 and 0600: $dir_mode $file_mode")
             let projects = run_cli(cli, env, ["project", "ls", "--json"], "")?
             check(mut failures, projects.code == 0 && projects.out.lines().len() == 1 && projects.out.contains("\"name\":\"web\""), "project ls --json: $projects")
-            // One project, so codex needs no flag. The reply goes to stdout, the rest to stderr.
-            let first = run_cli(cli, env, ["codex", "hello there"], "")?
+            // One project, so codex needs no flag. No machine is connected yet: it says so once,
+            // and the prompt runs as soon as the node connects.
+            let waiting = spawn_cli(cli, env, ["codex", "hello there"], "")?
+            let said = try pump_until(mut waiting, 60_000, { _, err => err.contains("waiting for a machine") })
+            check(mut failures, said is .Ok(true), "codex said it waits for a machine: ${err_of(waiting)}")
+            let listing = try run_cli(cli, env, ["sessions"], "")
+            let listed_waiting = match move listing {
+                .Ok(r) => r,
+                .Err(_) => Ran { code: 255, out: "", err: "" },
+            }
+            check(mut failures, listed_waiting.out.contains("waiting for a machine"), "sessions shows the session waiting: $listed_waiting")
+            node_pid = start_node_bg(kit, w.root, port) ?? 0
+            check(mut failures, node_pid != 0, "the node started")
+            // The reply goes to stdout, the rest to stderr.
+            let first = finish_cli(move waiting, 300_000)?
+            check(mut failures, count_of(first.err, "waiting for a machine") == 1, "it said once that it waits: ${first.err}")
             check(mut failures, first.code == 0, "codex completed: $first")
             check(mut failures, !first.out.is_empty() && !first.out.contains("mend:"), "the reply is on stdout and nothing else: $first")
             let short = started_id(first.err)
@@ -359,7 +386,7 @@ test "a person logs in, adds a project, sends prompts and lists sessions, and er
             let replay = run_cli(cli, env, ["attach", short.clone()], "")?
             check(mut failures, replay.code == 0 && replay.out == piped_text, "attach replays the latest turn: $replay")
             let listed = run_cli(cli, env, ["sessions"], "")?
-            check(mut failures, listed.code == 0 && listed.out.contains(short) && listed.out.contains("hello there"), "sessions lists it: $listed")
+            check(mut failures, listed.code == 0 && listed.out.contains(short) && listed.out.contains("hello there") && listed.out.contains("idle"), "sessions lists it, idle: $listed")
             let listed_json = run_cli(cli, env, ["sessions", "--json"], "")?
             check(mut failures, listed_json.out.lines().len() == 1 && listed_json.out.starts_with("{\"id\":"), "sessions --json: $listed_json")
             let stopped = run_cli(cli, env, ["stop", short.clone()], "")?
@@ -375,11 +402,12 @@ test "a person logs in, adds a project, sends prompts and lists sessions, and er
             check(mut failures, tls.code == 2 && tls.err.contains("https is not supported"), "https is refused: $tls")
             let help = run_cli(cli, env, ["--help"], "")?
             check(mut failures, help.code == 0 && help.out.contains("Exit status"), "help documents the exit codes")
-            for r in [early, wrong, projects, first, piped, replay, listed, listed_json, stopped, bad_flag, unknown, remote, tls] {
+            for r in [early, wrong, projects, listed_waiting, first, piped, replay, listed, listed_json, stopped, bad_flag, unknown, remote, tls] {
                 all_output.push(r.out)
                 all_output.push(r.err)
             }
         }
+        end_node(kit, w.root, node_pid)
         let log = end_server(move srv, 15)?
         check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         check(mut failures, !log.contains(w.key), "the key never reached the server's log")
@@ -393,22 +421,29 @@ test "a person logs in, adds a project, sends prompts and lists sessions, and er
 }
 
 @tag("db")
-test "a server killed in the middle of a reply and restarted: the CLI resumes, prints each piece once, and exits 1" {
+@timeout(ms: 900_000)
+test "a server killed in the middle of a reply and restarted: the turn goes on, and the CLI resumes and prints each piece once" {
     provide { std.sys.Host } {
-        let name = "a server killed in the middle of a reply and restarted: the CLI resumes, prints each piece once, and exits 1"
+        let name = "a server killed in the middle of a reply and restarted: the turn goes on, and the CLI resumes and prints each piece once"
         let .Some((url, server_bin, cli)) = needs_binaries(name) else {
             assert binaries_unset()
             return
         }
-        let w = new_world(url, server_bin)?
+        let .Some(kit) = needs_node_kit(name) else {
+            assert node_kit_unset()
+            return
+        }
+        let w = new_world(url, server_bin, 120, "0.05")?
         let failures: Vec<str> = []
         let env = cli_env(w.config, 120)
-        let pace: Vec<str> = ["--echo-piece-ms", "200"]
+        let pace: Vec<str> = []
         let first = start_server(server_bin, w.db_url, 0, pace)?
         let port = first.port
-        let setup = try log_in(cli, env, port, w.key, mut failures)
+        let node_pid = start_node_bg(kit, w.root, port) ?? 0
+        check(mut failures, node_pid != 0, "the node started")
+        let setup = try log_in(cli, env, port, w.key, w.repo, mut failures)
         check(mut failures, setup.is_ok(), "logged in")
-        let spawned = try spawn_cli(cli, env, ["codex", "one two three four five six seven eight nine ten eleven twelve thirteen fourteen"], "")
+        let spawned = try spawn_cli(cli, env, ["codex", "one two three"], "")
         let c = match move spawned {
             .Ok(c) => c,
             .Err(e) => {
@@ -417,7 +452,7 @@ test "a server killed in the middle of a reply and restarted: the CLI resumes, p
             },
         }
         // Wait for part of the reply, then kill the server where it stands.
-        let some = try pump_until(mut c, 30_000, { out, _ => out.len() >= 20 })
+        let some = try pump_until(mut c, 300_000, { out, _ => out.len() >= 40 })
         check(mut failures, some is .Ok(true), "part of the reply arrived: ${out_of(c)}")
         let before = out_of(c)
         kill_quiet(move first)
@@ -435,29 +470,34 @@ test "a server killed in the middle of a reply and restarted: the CLI resumes, p
         let finished = try finish_cli(move c, 120_000)
         let after = try {
             let ran = finished?
-            check(mut failures, ran.code == 1, "the CLI exited 1 for the interrupted turn: $ran")
+            // The node and Codex kept working while the server was away: the turn completes.
+            check(mut failures, ran.code == 0, "the CLI exited 0 for the completed turn: $ran")
             check(mut failures, ran.out.starts_with(before), "the output kept what came before the kill")
+            check(mut failures, ran.out.contains("reply to one two three:") && ran.out.contains(" w119"), "the whole reply arrived: ${ran.out}")
+            check(mut failures, count_of(ran.out, " w60 ") == 1 && count_of(ran.out, "reply to") == 1, "no piece printed twice: ${ran.out}")
             check(mut failures, count_of(ran.err, "reconnecting") == 1, "it said once that it was reconnecting: ${ran.err}")
-            check(mut failures, ran.err.contains("reconnected") && ran.err.contains("interrupted"), "it reconnected and said how the turn ended: ${ran.err}")
+            check(mut failures, ran.err.contains("reconnected") && !ran.err.contains("interrupted"), "it reconnected, and the turn was not interrupted: ${ran.err}")
             // The record from the start, in one connection: the live output has every piece once.
             let short = started_id(ran.err)
             let replay = run_cli(cli, env, ["attach", short.clone(), "--json"], "")?
             let (recorded, rising) = texts_of(replay.out)
-            check(mut failures, replay.code == 1 && rising, "the replay ran in order and ended interrupted: $replay")
+            check(mut failures, replay.code == 0 && rising, "the replay ran in order and ended completed: $replay")
             check(mut failures, !recorded.is_empty() && ran.out == recorded, "the live output is the record's text, each piece once:\n live: ${ran.out}\n kept: $recorded")
             // The restarted server runs the next prompt to the end.
             let next = run_cli(cli, env, ["send", short, "after the restart"], "")?
             check(mut failures, next.code == 0 && !next.out.is_empty(), "a prompt after the restart completes: $next")
         }
+        end_node(kit, w.root, node_pid)
         let log = end_server(move second, 15)?
         check(mut failures, after.is_ok(), "ran without I/O errors: ${std.text.show(after)}")
-        check(mut failures, log.contains("recovered 1 open turns"), "the restarted server recovered the turn: $log")
+        check(mut failures, log.contains("recovered 1 open turns"), "the restarted server took the turn back: $log")
         end_world(w, url)?
         assert check_all(failures)
     }
 }
 
 @tag("db")
+@timeout(ms: 900_000)
 test "a server that stays away: the CLI gives up after its deadline with a clear message and exits 3" {
     provide { std.sys.Host } {
         let name = "a server that stays away: the CLI gives up after its deadline with a clear message and exits 3"
@@ -465,11 +505,16 @@ test "a server that stays away: the CLI gives up after its deadline with a clear
             assert binaries_unset()
             return
         }
-        let w = new_world(url, server_bin)?
+        let .Some(kit) = needs_node_kit(name) else {
+            assert node_kit_unset()
+            return
+        }
+        let w = new_world(url, server_bin, 120, "0.05")?
         let failures: Vec<str> = []
         let env = cli_env(w.config, 3)
-        let srv = start_server(server_bin, w.db_url, 0, ["--echo-piece-ms", "500"])?
-        let setup = try log_in(cli, env, srv.port, w.key, mut failures)
+        let srv = start_server(server_bin, w.db_url, 0, [])?
+        let node_pid = start_node_bg(kit, w.root, srv.port) ?? 0
+        let setup = try log_in(cli, env, srv.port, w.key, w.repo, mut failures)
         check(mut failures, setup.is_ok(), "logged in")
         let spawned = try spawn_cli(cli, env, ["codex", "one two three four five six seven eight"], "")
         let c = match move spawned {
@@ -479,7 +524,7 @@ test "a server that stays away: the CLI gives up after its deadline with a clear
                 fail e
             },
         }
-        let some = try pump_until(mut c, 30_000, { out, _ => !out.is_empty() })
+        let some = try pump_until(mut c, 300_000, { out, _ => !out.is_empty() })
         check(mut failures, some is .Ok(true), "the reply began")
         kill_quiet(move srv)
         let t0 = now_ns()
@@ -488,6 +533,7 @@ test "a server that stays away: the CLI gives up after its deadline with a clear
         check(mut failures, ran.code == 3, "it exited 3: $ran")
         check(mut failures, ran.err.contains("for 3 seconds") && ran.err.contains("mend attach"), "it said why and how to come back: ${ran.err}")
         check(mut failures, took_s >= 2 && took_s < 30, "it gave up after about 3 seconds: $took_s")
+        end_node(kit, w.root, node_pid)
         end_world(w, url)?
         assert check_all(failures)
     }
@@ -496,7 +542,8 @@ test "a server that stays away: the CLI gives up after its deadline with a clear
 /// Holds every write to `turns`, so a prompt the CLI sends waits until the lock goes.
 priv fn lock_turns(config: pg.Config) -> pg.Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {
     let c = pg.connect(config)?
-    let locked = try c.simple_query("BEGIN; LOCK TABLE turns IN ACCESS EXCLUSIVE MODE")
+    // Reads still pass, so the CLI can find its session first.
+    let locked = try c.simple_query("BEGIN; LOCK TABLE turns IN EXCLUSIVE MODE")
     if locked is .Err(e) {
         c.close()
         fail e
@@ -504,11 +551,11 @@ priv fn lock_turns(config: pg.Config) -> pg.Conn needs { std.sys.Net, std.sys.Dn
     c
 }
 
-/// Whether a prompt the CLI sent is waiting on the lock: `queue_prompt` reads the next ordinal.
+/// Whether a prompt the CLI sent is waiting on the lock: `queue_prompt` inserts the turn.
 priv fn prompt_waiting(config: pg.Config) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let opened = try pg.connect(config)
     let .Ok(c) = opened else { return false }
-    let res = try c.simple_query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%max(ordinal)%'")
+    let res = try c.simple_query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%INSERT INTO turns%'")
     c.close()
     let n: u64 = 0
     if res is .Ok(results) {
@@ -561,6 +608,7 @@ priv fn ctrl_c_while_sending(cli: str, env: Vec<str>, config: pg.Config, short: 
 priv fn unlock_now(mut c: pg.Conn) needs { std.sys.Net, std.sys.Poll } { let _ = try c.simple_query("ROLLBACK") }
 
 @tag("db")
+@timeout(ms: 900_000)
 test "Ctrl-C detaches and leaves the agent working; while a prompt is being sent it waits, and a second Ctrl-C exits at once" {
     provide { std.sys.Host } {
         let name = "Ctrl-C detaches and leaves the agent working; while a prompt is being sent it waits, and a second Ctrl-C exits at once"
@@ -568,16 +616,21 @@ test "Ctrl-C detaches and leaves the agent working; while a prompt is being sent
             assert binaries_unset()
             return
         }
-        let w = new_world(url, server_bin)?
+        let .Some(kit) = needs_node_kit(name) else {
+            assert node_kit_unset()
+            return
+        }
+        let w = new_world(url, server_bin, 60, "0.05")?
         let failures: Vec<str> = []
         let env = cli_env(w.config, 60)
         let config = store.pg_config(w.db_url)?
-        let srv = start_server(server_bin, w.db_url, 0, ["--echo-piece-ms", "150"])?
+        let srv = start_server(server_bin, w.db_url, 0, [])?
+        let node_pid = start_node_bg(kit, w.root, srv.port) ?? 0
         let ran: Option<()> = try {
-            log_in(cli, env, srv.port, w.key, mut failures)?
+            log_in(cli, env, srv.port, w.key, w.repo, mut failures)?
             // Ctrl-C in the middle of a reply.
             let c = spawn_cli(cli, env, ["codex", "one two three four five six seven eight nine ten"], "")?
-            let some = try pump_until(mut c, 30_000, { out, _ => !out.is_empty() })
+            let some = try pump_until(mut c, 300_000, { out, _ => !out.is_empty() })
             check(mut failures, some is .Ok(true), "the reply began")
             signal_cli(c, 2)
             let detached = finish_cli(move c, 30_000)?
@@ -594,6 +647,7 @@ test "Ctrl-C detaches and leaves the agent working; while a prompt is being sent
             check(mut failures, two.code == 1 && two.err.contains("may or may not have reached"), "the second Ctrl-C exited and said what is unknown: $two")
             check(mut failures, took_ms < 10_000, "it exited without waiting for the server: $took_ms ms")
         }
+        end_node(kit, w.root, node_pid)
         let _ = end_server(move srv, 15)?
         check(mut failures, ran.is_some(), "ran without I/O or database errors")
         end_world(w, url)?

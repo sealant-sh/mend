@@ -437,7 +437,9 @@ priv fn attach(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { 
         say("session $short has no turns yet. Send one with mend send $short \"<prompt>\".")
         return 1
     }
-    let f = Follow { session_id: session.id.clone(), turn_id: turn.id.clone(), last_seq: 0 }
+    // From just before the turn's first event, so a long session is not read from its start.
+    let from = if turn.first_seq > 0 { turn.first_seq - 1 } else { 0 }
+    let f = Follow { session_id: session.id.clone(), turn_id: turn.id.clone(), last_seq: from }
     follow(mut io, at, mut f, short, json)?
 }
 
@@ -468,6 +470,15 @@ priv struct StopLine {
     @std.Json(omit_empty: true) turn_id: Option<str> = .None
 }
 
+/// A session's state as `mend sessions` shows it.
+priv fn state_text(s: str) -> str {
+    match s {
+        "waiting" => "waiting for a machine",
+        "idle" | "running" | "stopping" => s.clone(),
+        _ => clean_text(s),
+    }
+}
+
 /// `mend sessions`.
 priv fn sessions(mut io: Io, at: Endpoint, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
     let list = list_sessions(mut io, at)?
@@ -485,11 +496,11 @@ priv fn sessions(mut io: Io, at: Endpoint, json: bool) -> u8 needs { std.sys.Std
     let ids: Vec<str> = []
     for x in list { ids.push(x.id.clone()) }
     let shorts = short_ids(ids)
-    let rows: Vec<Vec<str>> = [["ID", "PROJECT", "STARTED (UTC)", "TITLE"]]
+    let rows: Vec<Vec<str>> = [["ID", "PROJECT", "STATE", "STARTED (UTC)", "TITLE"]]
     for i in 0u64..list.len() {
         let .Some(x) = list.get_view(i) else { continue }
         let project = names.get_cloned(x.project_id) ?? ""
-        rows.push([shorts.get_cloned(i) ?? "", project, when(x.created_at), x.title.clone()])
+        rows.push([shorts.get_cloned(i) ?? "", project, state_text(x.state), when(x.created_at), x.title.clone()])
     }
     print_table(rows)
     0
@@ -656,6 +667,10 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
                 .Stopping => if !json {
                     out.end_line()
                     say("stopping the turn.")
+                },
+                .Waiting { reason } => {
+                    if !json { out.end_line() }
+                    say("waiting for a machine: ${clean_text(reason)}.")
                 },
                 .Settled { outcome, reason } => return .Settled { outcome: outcome.clone(), reason: reason.clone() },
                 _ => (),

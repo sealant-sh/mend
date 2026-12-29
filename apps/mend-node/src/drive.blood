@@ -308,6 +308,11 @@ priv fn advance(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>,
         }
         return
     }
+    // Codex has the prompt and has not said the turn began, so there is no turn to ask it to
+    // stop: the process goes, and the turn with it.
+    if r.starting is .Some((_, ours)) && find(s.st, ours) is .Some(i) && s.st.turns[i].stop {
+        fail Lost { why: "the turn was stopped before Codex said it began" }
+    }
     if r.starting.is_some() || !r.ready { return }
     for i in 0..s.st.turns.len() {
         let t = s.st.turns[i].state()

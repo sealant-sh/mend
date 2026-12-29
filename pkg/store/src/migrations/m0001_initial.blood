@@ -83,6 +83,8 @@ CREATE TABLE turns (
     epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0 AND epoch <= 4294967295),
     held boolean NOT NULL DEFAULT false,
     stop boolean NOT NULL DEFAULT false,
+    -- The sequence number of the turn's `turn.queued` event: where its events start.
+    first_seq bigint NOT NULL DEFAULT 0 CHECK (first_seq >= 0),
     created_at timestamptz NOT NULL DEFAULT now(),
     settled_at timestamptz,
     UNIQUE (session_id, ordinal),

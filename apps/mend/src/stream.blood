@@ -219,6 +219,8 @@ pub enum Seen {
     Running
     Text { text: str }
     Stopping
+    /// No machine is connected, so the prompt waits for one. Said once per turn.
+    Waiting { reason: str }
     Settled { outcome: str, reason: str }
 }
 
@@ -231,6 +233,8 @@ pub struct Follow {
     pub last_seq: u64
     /// The outcome, once the turn settled.
     pub outcome: Option<str> = .None
+    /// The turn's wait for a machine was already reported.
+    pub waited: bool = false
 }
 
 /// Takes one event. Each sequence number counts once, however often the server sends it.
@@ -244,6 +248,11 @@ pub fn Follow.take(mut f: Follow, e: SseEvent) -> Seen {
         "turn.running" => .Running,
         "turn.text" => .Text { text: data.text ?? "" },
         "turn.stopping" => .Stopping,
+        "session.waiting" => {
+            if f.waited { return .Other }
+            f.waited = true
+            .Waiting { reason: data.reason ?? "no machine is connected" }
+        },
         "turn.settled" => {
             let outcome = data.outcome ?? "failed"
             f.outcome = .Some(outcome.clone())

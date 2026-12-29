@@ -11,6 +11,7 @@ pub struct TurnRow {
     pub epoch: i64
     pub held: bool
     pub stop: bool
+    pub first_seq: i64
     pub created_at: str
     /// The session's repository, which the node brings into the workspace.
     pub repo: str
@@ -18,7 +19,7 @@ pub struct TurnRow {
 
 priv fn turn_select() -> str {
     let created = iso("t.created_at")
-    "SELECT t.id::text AS id, t.session_id::text AS session_id, t.ordinal::bigint AS ordinal, t.prompt, t.phase, t.outcome, t.epoch, t.held, t.stop, $created AS created_at, coalesce((SELECT r.url FROM sessions s JOIN repositories r ON r.project_id = s.project_id WHERE s.id = t.session_id ORDER BY r.position LIMIT 1), '') AS repo FROM turns t"
+    "SELECT t.id::text AS id, t.session_id::text AS session_id, t.ordinal::bigint AS ordinal, t.prompt, t.phase, t.outcome, t.epoch, t.held, t.stop, t.first_seq, $created AS created_at, coalesce((SELECT r.url FROM sessions s JOIN repositories r ON r.project_id = s.project_id WHERE s.id = t.session_id ORDER BY r.position LIMIT 1), '') AS repo FROM turns t"
 }
 
 pub fn outcome_name(o: session.Outcome) -> str {
@@ -100,7 +101,8 @@ pub fn queue_prompt(owner: str, session_id: str, text: str) -> Option<TurnRow> n
         if locked is .None { return .None }
         let ordinal = tx.scalar<i64>(sql"SELECT coalesce(max(ordinal), 0)::bigint + 1 FROM turns WHERE session_id = $session_id::uuid")?
         let id = tx.scalar<str>(sql"INSERT INTO turns (session_id, ordinal, prompt, phase) VALUES ($session_id::uuid, $ordinal, $text, 'queued') RETURNING id::text")?
-        let _ = append_event(tx, session_id, id, "turn.queued", sql"jsonb_build_object('turn_id', $id::text, 'ordinal', $ordinal::bigint, 'prompt', $text::text)")?
+        let first = append_event(tx, session_id, id, "turn.queued", sql"jsonb_build_object('turn_id', $id::text, 'ordinal', $ordinal::bigint, 'prompt', $text::text)")?
+        let _ = tx.exec(sql"UPDATE turns SET first_seq = $first WHERE id = $id::uuid")?
         let select = turn_select()
         .Some(tx.query_one<TurnRow>(sql"${sql.frag(select)} WHERE t.id = $id::uuid")?)
     })?
