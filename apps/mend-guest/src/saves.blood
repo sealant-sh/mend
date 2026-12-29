@@ -51,6 +51,9 @@ pub struct RestoreFile {
 pub struct ResultFile {
     pub ok: bool
     pub chain: str
+    /// The run of the worker that wrote it, as the daemon named it: a result of an earlier run
+    /// is never taken for this one's.
+    pub run: str = ""
     pub id: str = ""
     pub n: u64 = 0
     pub unchanged: bool = false
@@ -261,22 +264,30 @@ priv fn fault_of(e: capture.disk.CaptureError) -> (str, str) {
 }
 
 /// Fills in what failed, and writes it.
-priv fn write_result(state: str, r: ResultFile) needs { capture.disk.Sys, std.sys.Stdio } {
+/// A worker that cannot write what it did exits with this: its disk cannot be written.
+pub const EXIT_NO_RESULT: u8 = 75
+
+/// Writes what a run ended with; false when it cannot be written.
+priv fn write_result(state: str, r: ResultFile) -> bool needs { capture.disk.Sys, std.sys.Stdio } {
     let e = put_file(chain_dir(state, r.chain), "result", b(std.json.encode(r)).view_of())
     if e != 0 { say("cannot write the result of ${r.chain}: errno $e") }
+    e == 0
 }
+
+/// A worker's exit status for a run that `ok` or not, and whose result was `written` or not.
+priv fn status_of(ok: bool, written: bool) -> u8 { if !written { EXIT_NO_RESULT } else if ok { 0 } else { 1 } }
 
 /// Saves one chain: reads it into the store against its last capture and index, then writes its
 /// index and head. Returns whether it is saved.
-pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, slow_ms: u64) -> bool needs { capture.disk.Sys, czstd.Sys, std.tasks.Tasks, std.sys.Stdio } {
+pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, slow_ms: u64, run: str) -> u8 needs { capture.disk.Sys, czstd.Sys, std.tasks.Tasks, std.sys.Stdio } {
     let dir = chain_dir(state, def.name)
     let t0 = capture.disk.Sys.now_ns()
-    let result = ResultFile { ok: false, chain: def.name.clone() }
+    let result = ResultFile { ok: false, chain: def.name.clone(), run: run.clone() }
     if !make_private(dir) {
         result.fault = "Disk"
         result.detail = "cannot make $dir"
-        write_result(state, result)
-        return false
+        let w = write_result(state, result)
+        return status_of(false, w)
     }
     remove_file("$dir/result")
     let parent: Option<capture.format.Manifest> = .None
@@ -354,12 +365,12 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
         }
     }
     let ok = result.ok
-    write_result(state, result)
-    ok
+    let w = write_result(state, result)
+    status_of(ok, w)
 }
 
 /// `mend-guest save --state DIR (--chain NAME | --all) [--final]`.
-pub fn run_save(state: str, chain: str, final_save: bool) -> u8 needs { capture.disk.Sys, czstd.Sys, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, Sys } {
+pub fn run_save(state: str, chain: str, final_save: bool, run: str) -> u8 needs { capture.disk.Sys, czstd.Sys, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, Sys } {
     let slow: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_GUEST_SLOW_MS") ?? "0")
     let slow_ms = slow ?? 0
     // An automatic save gives way to the workspace; a final one has the machine to itself.
@@ -370,24 +381,24 @@ pub fn run_save(state: str, chain: str, final_save: bool) -> u8 needs { capture.
     }
     let _ = try capture.disk.make_store(store_dir(state))
     let kind: capture.format.CaptureKind = if final_save { .Final } else { .Auto }
-    let ok = true
+    let worst: u8 = 0
     for def in chain_defs(k) {
         if chain != "all" && def.name != chain { continue }
-        if !save_chain(state, def, kind, slow_ms) { ok = false }
+        worst = std.num.max(worst, save_chain(state, def, kind, slow_ms, run))
     }
-    if ok { 0 } else { 1 }
+    worst
 }
 
 /// `mend-guest restore --state DIR`: the restore in `<state>/capture/restore`, every chain of it
 /// in order, each over whatever an earlier run of it left. The marker goes last.
-pub fn run_restore(state: str) -> u8 needs { capture.disk.Sys, czstd.Sys, std.sys.Stdio, std.sys.Env } {
+pub fn run_restore(state: str, run: str) -> u8 needs { capture.disk.Sys, czstd.Sys, std.sys.Stdio, std.sys.Env } {
     let slow: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_GUEST_SLOW_MS") ?? "0")
     let slow_ms = slow ?? 0
     let .Some(r) = read_restore(state) else {
         say("no restore to do in $state")
         return 1
     }
-    let result = ResultFile { ok: false, chain: "restore" }
+    let result = ResultFile { ok: false, chain: "restore", run: run.clone() }
     let _ = make_private(chain_dir(state, "restore"))
     let t0 = capture.disk.Sys.now_ns()
     let linked: Vec<Vec<u8>> = []
@@ -398,8 +409,7 @@ pub fn run_restore(state: str) -> u8 needs { capture.disk.Sys, czstd.Sys, std.sy
         if !make_private(chain_dir(state, def.name)) {
             result.fault = "Disk"
             result.detail = "cannot make the state of ${def.name}"
-            write_result(state, result)
-            return 1
+            return status_of(false, write_result(state, result))
         }
         let opts = capture.disk.RestoreOptions { resume: true, select: def.select, uid: r.keep.uid, gid: r.keep.gid, slow_ms }
         let got = provide { capture.disk.DiskStore(store_dir(state)) } { try capture.disk.restore(def.root, id, move opts) }
@@ -416,8 +426,7 @@ pub fn run_restore(state: str) -> u8 needs { capture.disk.Sys, czstd.Sys, std.sy
                 if e != 0 {
                     result.fault = "Disk"
                     result.detail = "cannot write the head of ${def.name}: errno $e"
-                    write_result(state, result)
-                    return 1
+                    return status_of(false, write_result(state, result))
                 }
             }
             .Err(e) => {
@@ -425,8 +434,7 @@ pub fn run_restore(state: str) -> u8 needs { capture.disk.Sys, czstd.Sys, std.sy
                 result.detail = "restoring ${def.name}: ${std.text.show(e.fault)} at '${capture.disk.show_path(e.path.view_of())}' errno ${e.errno}"
                 result.paths = [hex_of(e.path.view_of())]
                 result.count = 1
-                write_result(state, result)
-                return 1
+                return status_of(false, write_result(state, result))
             }
         }
     }
@@ -455,14 +463,12 @@ pub fn run_restore(state: str) -> u8 needs { capture.disk.Sys, czstd.Sys, std.sy
     if ek != 0 {
         result.fault = "Disk"
         result.detail = "cannot write what is kept: errno $ek"
-        write_result(state, result)
-        return 1
+        return status_of(false, write_result(state, result))
     }
     remove_file("${capture_dir(state)}/restore")
     let _ = capture.disk.Sys.sync_dir_path(b(capture_dir(state)).view_of())
     result.ok = true
     result.ms = (capture.disk.Sys.now_ns() - t0).to_u64() / 1_000_000
     result.peak_rss_kib = capture.disk.Sys.peak_rss_kib()
-    write_result(state, result)
-    0
+    status_of(true, write_result(state, result))
 }

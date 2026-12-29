@@ -53,8 +53,16 @@ priv fn rig(bin: str, name: str) -> Rig needs { std.sys.Process } fails { std.sy
 /// Starts the guest as the first process of a namespace of its own. `slow_ms` slows each step of
 /// its saves and restores.
 priv fn Rig.up(mut r: Rig, slow_ms: u64) needs { std.sys.Process, Sys } fails { std.sys.IoError, std.sys.Nonzero } {
+    r.up_with(slow_ms, "")?
+}
+
+/// The same, with `setup` run first in the guest's namespace, which has a mount namespace of its
+/// own: a small disk for its state, say.
+priv fn Rig.up_with(mut r: Rig, slow_ms: u64, setup: str) needs { std.sys.Process, Sys } fails { std.sys.IoError, std.sys.Nonzero } {
     let _ = bash("rm -f '${r.socket}'")?
-    r.pid = bash("MEND_GUEST_SLOW_MS=$slow_ms setsid unshare --user --map-root-user --pid --fork --mount-proc '${r.bin}' serve --socket '${r.socket}' --state '${r.state}' >>'${r.dir}/guest.log' 2>&1 </dev/null & echo $$!")?.trim()
+    let inner = "$setup\nexec '${r.bin}' serve --socket '${r.socket}' --state '${r.state}'"
+    let _ = bash("cat > '${r.dir}/up.sh' <<'EOF'\n$inner\nEOF")?
+    r.pid = bash("MEND_GUEST_SLOW_MS=$slow_ms setsid unshare --user --map-root-user --mount --pid --fork --mount-proc bash '${r.dir}/up.sh' >>'${r.dir}/guest.log' 2>&1 </dev/null & echo $$!")?.trim()
     for _ in 0..500 {
         if bash_ok("test -S '${r.socket}'") { return }
         let _ = Sys.sleep_ms(10)
@@ -239,7 +247,8 @@ priv fn same_tree(a: str, b: str, scratch: str, skip: str) -> bool needs { std.s
 }
 
 priv fn git_view(repo: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    bash("cd '$repo' && git status --porcelain=v2 --branch --untracked-files=all --ignored && git stash list && git for-each-ref && git log --all --format='%H %s' && git fsck --no-progress 2>&1")?
+    // GIT_OPTIONAL_LOCKS=0: looking must not rewrite the index of the workspace looked at.
+    bash("cd '$repo' && export GIT_OPTIONAL_LOCKS=0 && git status --porcelain=v2 --branch --untracked-files=all --ignored && git stash list && git for-each-ref && git log --all --format='%H %s' && git fsck --no-progress 2>&1")?
 }
 
 /// The workspace of `a` and `b` are the same: the repository with its build directories, and the
@@ -300,5 +309,299 @@ test "files, a commit, a stash and a session come back in a new workspace, with 
             assert read.contains("\"files_read\":$git_files,")
             assert read.contains("\"bytes_new\":0,")
         }
+    }
+}
+
+/// Runs `script` in the guest's namespaces, as its root.
+priv fn Rig.inside(r: Rig, script: str) -> bool needs { std.sys.Process } {
+    bash_ok("g=$$(cat /proc/${r.pid}/task/${r.pid}/children | tr -d ' '); nsenter --target $$g --user --mount --pid --preserve-credentials bash -c '$script'")
+}
+
+/// The answer of a save, as a fault's name or `saved`.
+priv fn outcome(rep: guestproto.Reply) -> str {
+    match rep {
+        .Saved { .. } => "saved",
+        .Failed { error: .NotSaved { why, .. } } => std.text.show(why).replace("SaveFault.", ""),
+        other => std.text.show(other),
+    }
+}
+
+/// Restores `heads` of `from` into a new rig and says whether it is `from`'s workspace as it is.
+priv fn restores_to(from: Rig, heads: Vec<guestproto.Head>, name: str) -> bool needs { std.sys.Process, Sys } fails { std.sys.IoError, std.sys.Nonzero, Broke } {
+    let b = rig(from.bin, name)?
+    b.up(0)?
+    copy(from, b, heads.view_of())?
+    let got = call(b, .Restore { heads: heads.clone(), keep: b.keep() }, 120_000)?
+    let ok = got == guestproto.Reply.Restored { heads: heads.clone() } && same_workspace(from, b)
+    if !ok { let _ = dbg("restore into $name: ${std.text.show(got)}") }
+    b.done()
+    ok
+}
+
+@tag("guest-bin")
+@timeout(ms: 600_000)
+test "the guest killed at every moment of a save loses nothing saved, and its next save is right" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.sys.Stdio.eprintln(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "kill")?
+        make_workspace(a)?
+        let _ = bash("cd '${a.repo}' && for i in $$(seq 30); do printf \"file $$i\\n\" > f$$i; done")?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        a.kill()
+        let seen: Vec<Vec<guestproto.Head>> = []
+        let ns: Vec<u64> = []
+        // Each save is slowed to about 2 s; the guest is killed 0.1 s further into it each time.
+        for k in 0u64..16 {
+            let _ = bash("cd '${a.repo}' && printf 'edit $k\\n' >> a.txt && printf '$k' > 'new-$k' && git rm -q --cached --ignore-unmatch 'new-${k + 99}' && git add -A >/dev/null && git commit -qm 'edit $k' && printf 'x' >> '${a.home}/.codex/sessions/2026/12/29/rollout-1.jsonl'")?
+            a.up(25)?
+            let c = a.conn()?
+            let _ = c.send(.Save { final_save: false })?
+            let _ = Sys.sleep_ms((100 * k).to_i32())
+            a.kill()
+            c.close()
+            let heads: Vec<guestproto.Head> = []
+            for ch in ["repo", "bulk-linux-${std.text.trim(bash("uname -m")?)}-gnu", "home"] {
+                let h = bash("cat '${a.state}/capture/chains/$ch/head' 2>/dev/null || true")?.trim()
+                if h.is_empty() { continue }
+                let parts = h.split(" ")
+                heads.push(guestproto.Head { chain: ch.clone(), id: saves_unhex(parts[0]), n: std.num.parse_u64(parts[1]) ?? 0 })
+            }
+            if heads.len() != 3 { let _ = dbg(std.text.show(heads)) }
+            assert heads.len() == 3
+            ns.push(heads[0].n)
+            seen.push(heads)
+        }
+        // The chain never went back, and every save it ever recorded is still whole.
+        for i in 1..ns.len() { assert ns[i] >= ns[i - 1] }
+        a.up(0)?
+        assert settled(a, 1, 60_000)?
+        let fin = save(a, true)?
+        assert outcome(fin) == "saved"
+        let exact = restores_to(a, saved_heads(fin), "kill-b")?
+        let _ = call(a, .Thaw, 10_000)?
+        let old_whole = true
+        for hs in seen {
+            let b = rig(bin, "kill-old")?
+            b.up(0)?
+            copy(a, b, hs.view_of())?
+            let got = call(b, .Restore { heads: hs.clone(), keep: b.keep() }, 120_000)?
+            if got != (guestproto.Reply.Restored { heads: hs.clone() }) { old_whole = false }
+            let fsck = bash_ok("cd '${b.repo}' && git fsck --no-progress >/dev/null 2>&1")
+            if !fsck { old_whole = false }
+            b.done()
+        }
+        a.done()
+        assert exact
+        assert old_whole
+    }
+}
+
+priv fn saves_unhex(s: str) -> Vec<u8> { unhex(s) }
+
+@tag("guest-bin")
+@timeout(ms: 600_000)
+test "a restore killed at every moment goes on when the guest starts again, and nothing runs before it ends" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.sys.Stdio.eprintln(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "src")?
+        make_workspace(a)?
+        let _ = bash("cd '${a.repo}' && for i in $$(seq 40); do mkdir -p d$$i && printf \"file $$i\\n\" > d$$i/f; done")?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        let fin = save(a, true)?
+        let heads = saved_heads(fin)
+        assert heads.len() == 3
+        let all_exact = true
+        let refused_start = true
+        for k in 0u64..12 {
+            let b = rig(bin, "dst")?
+            b.up(20)?
+            copy(a, b, heads.view_of())?
+            let c = b.conn()?
+            let _ = c.send(.Restore { heads: heads.clone(), keep: b.keep() })?
+            let _ = Sys.sleep_ms((150 * k).to_i32())
+            b.kill()
+            c.close()
+            b.up(0)?
+            // A restore cut short goes on by itself, and until it is done nothing may run.
+            if saves(b)?.2 {
+                let st = call(b, .Start { start: guestproto.Start { name: "early", argv: ["true"], env: ["PATH=/usr/bin:/bin"], cwd: "/", user: .Current, io: .Pipes } }, 10_000)?
+                if st != (guestproto.Reply.Failed { error: .Restoring }) { refused_start = false }
+            }
+            // Killed before it took the request, it has none: the host asks again, as a node
+            // does until it hears the answer.
+            let again = call(b, .Restore { heads: heads.clone(), keep: b.keep() }, 120_000)?
+            if again != (guestproto.Reply.Restored { heads: heads.clone() }) {
+                let _ = dbg("restore asked again: ${std.text.show(again)}")
+                all_exact = false
+            }
+            if !same_workspace(a, b) { all_exact = false }
+            b.done()
+        }
+        a.done()
+        assert all_exact
+        assert refused_start
+    }
+}
+
+@tag("guest-bin")
+@timeout(ms: 600_000)
+test "writers that never stop are saved within the cadence, each save restores, and the final one is exact" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.sys.Stdio.eprintln(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "writers")?
+        make_workspace(a)?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        // The writer is the workspace's own, as an agent's build is: the final save stops it.
+        let script = "i=0; while :; do i=$$((i+1)); printf \"$$i\\n\" >> log.txt; printf x > \"n-$$((i % 50))\"; sleep 0.05; done"
+        let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+        let started = call(a, .Start { start: guestproto.Start { name: "writer", argv: ["bash", "-c", script], env: ["PATH=$path"], cwd: a.repo.clone(), user: .Current, io: .Pipes } }, 10_000)?
+        assert started is .Started { .. }
+        let marks: Vec<(u64, u64)> = []
+        let start = now()
+        while now() < start + 40_000 {
+            let (chains, _, _) = saves(a)?
+            for c in chains { if c.chain == "repo" { marks.push((now(), c.n)) } }
+            let _ = Sys.sleep_ms(500)
+        }
+        // A save at most every 10 s, with time for the save itself.
+        let longest: u64 = 0
+        let last_change = marks[0].0
+        let ns: Vec<u64> = []
+        for i in 1..marks.len() {
+            if marks[i].1 != marks[i - 1].1 {
+                longest = std.num.max(longest, marks[i].0 - last_change)
+                last_change = marks[i].0
+                ns.push(marks[i].1)
+            }
+        }
+        let (chains, _, _) = saves(a)?
+        let mid = heads_of(chains.view_of())
+        let b = rig(bin, "writers-mid")?
+        b.up(0)?
+        copy(a, b, mid.view_of())?
+        let mid_ok = call(b, .Restore { heads: mid.clone(), keep: b.keep() }, 120_000)? == guestproto.Reply.Restored { heads: mid.clone() }
+        let fsck = bash_ok("cd '${b.repo}' && git fsck --no-progress >/dev/null 2>&1")
+        b.done()
+        let _ = Sys.sleep_ms(300)
+        let fin = save(a, true)?
+        let exact = restores_to(a, saved_heads(fin), "writers-fin")?
+        a.done()
+        assert ns.len() >= 3
+        assert longest <= 13_000
+        assert mid_ok
+        assert fsck
+        assert outcome(fin) == "saved"
+        assert exact
+    }
+}
+
+@tag("guest-bin")
+@timeout(ms: 300_000)
+test "a full disk and a read-only one are said, and the saves before stay whole" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.sys.Stdio.eprintln(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "disk")?
+        make_workspace(a)?
+        a.up_with(0, "mount -t tmpfs -o size=3m,mode=0700 mend-state '${a.state}'")?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        let good = heads_of(saves(a)?.0.view_of())
+        // More than the guest's disk holds.
+        let _ = bash("head -c 6000000 /dev/urandom > '${a.repo}/big.bin'")?
+        let full = save(a, false)?
+        let (after_full, _, _) = saves(a)?
+        let said_full = after_full.find { c => c.chain == "repo" && c.error.contains("28") } is .Some(_)
+        let _ = bash("rm '${a.repo}/big.bin'")?
+        let again = save(a, false)?
+        // A read-only disk.
+        assert a.inside("mount -o remount,bind,ro '${a.state}'")
+        let _ = bash("printf more >> '${a.repo}/a.txt'")?
+        let ro = save(a, false)?
+        let (after_ro, _, _) = saves(a)?
+        let said_ro = after_ro.find { c => c.chain == "repo" && (c.error.contains("30") || c.error.contains("disk cannot be written")) } is .Some(_)
+        assert a.inside("mount -o remount,bind,rw '${a.state}'")
+        let back = save(a, false)?
+        // The first heads are of a tree since changed: the old save restores whole, if not the same.
+        let b = rig(bin, "disk-old")?
+        b.up(0)?
+        copy(a, b, good.view_of())?
+        let good_whole = call(b, .Restore { heads: good.clone(), keep: b.keep() }, 120_000)? == guestproto.Reply.Restored { heads: good.clone() }
+        b.done()
+        let now_whole = restores_to(a, saved_heads(back), "disk-new")?
+        a.done()
+        assert outcome(full) == "Disk"
+        assert said_full
+        assert outcome(again) == "saved"
+        assert outcome(ro) == "Disk"
+        assert said_ro
+        assert outcome(back) == "saved"
+        assert good_whole
+        assert now_whole
+    }
+}
+
+/// Makes `dir` a directory the guest's root cannot read: owned by an id its namespace does not
+/// map. False when this machine gives the test no such id.
+priv fn unreadable_dir(dir: str) -> bool needs { std.sys.Process } {
+    if bash_ok("unshare --user --map-root-user --map-users=1:100000:10 --map-groups=1:100000:10 bash -c \"mkdir -p '$dir' && printf secret > '$dir/f' && chown -R 5:5 '$dir' && chmod 700 '$dir'\"") { return true }
+    bash_ok("mkdir -p '$dir' && printf secret > '$dir/f' && sudo -n chown -R 100005:100005 '$dir' && sudo -n chmod 700 '$dir'")
+}
+
+priv fn drop_unreadable(dir: str) needs { std.sys.Process } {
+    let _ = bash_ok("unshare --user --map-root-user --map-users=1:100000:10 --map-groups=1:100000:10 rm -rf '$dir' 2>/dev/null || sudo -n rm -rf '$dir'")
+}
+
+@tag("guest-bin")
+@timeout(ms: 300_000)
+test "a directory the guest cannot read is carried by an automatic save and named by a final one" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.sys.Stdio.eprintln(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "unread")?
+        make_workspace(a)?
+        let _ = bash("mkdir -p '${a.repo}/locked' && printf before > '${a.repo}/locked/f'")?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        let _ = bash("rm -rf '${a.repo}/locked'")?
+        if !unreadable_dir("${a.repo}/locked") {
+            std.sys.Stdio.eprintln("SKIPPED: no id this test can give a directory that its namespace does not map (subuid or sudo)")
+            a.done()
+            return
+        }
+        let auto = save(a, false)?
+        let (chains, _, _) = saves(a)?
+        let carried = chains.find { c => c.chain == "repo" && c.unreadable == 1 } is .Some(_)
+        let fin = save(a, true)?
+        let named = match fin {
+            .Failed { error: .NotSaved { why: .Unreadable, paths, count, .. } } => count == 1 && paths == [std.bytes.of_str("locked")],
+            _ => false,
+        }
+        let _ = call(a, .Thaw, 10_000)?
+        drop_unreadable("${a.repo}/locked")
+        a.done()
+        assert outcome(auto) == "saved"
+        assert carried
+        assert named
     }
 }

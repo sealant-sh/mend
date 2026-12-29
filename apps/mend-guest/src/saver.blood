@@ -36,6 +36,8 @@ priv struct Waiter {
 
 priv struct Job {
     pid: i32
+    /// What its results must say they are of.
+    run: str
     /// A chain's name, or `all`.
     chain: str
     final_save: bool
@@ -72,6 +74,8 @@ pub struct Saver {
     priv final_reply: Option<guestproto.Reply> = .None
     priv restoring: bool = false
     priv restore_pid: i32 = 0
+    priv restore_run: str = ""
+    priv runs: u64 = 0
     priv restore_waiters: Vec<Waiter> = []
     priv restore_heads: Vec<guestproto.Head> = []
     /// A process was started: a restore would be too late.
@@ -112,11 +116,21 @@ priv fn helper_env() -> Vec<str> needs { std.sys.Env } {
     env
 }
 
-priv fn spawn_worker(sv: Saver, args: Vec<str>) -> i32 needs { Sys, std.sys.Env } {
+/// Starts a worker, its run named `run`.
+priv fn spawn_worker(sv: Saver, args: Vec<str>, run: str) -> i32 needs { Sys, std.sys.Env } {
     if sv.exe.is_empty() { return -2 }
     let argv: Vec<str> = [sv.exe.clone()]
     for a in args { argv.push(a.clone()) }
+    argv.push("--run")
+    argv.push(run.clone())
     Sys.spawn_helper(blob(argv).view_of(), blob(helper_env()).view_of())
+}
+
+/// A name for the next run of a worker: this guest's pid and a count, never one an earlier run
+/// of any guest on this disk had at the same time.
+priv fn Saver.next_run(mut sv: Saver) -> str needs { Sys, capture.disk.Sys } {
+    sv.runs += 1
+    "${Sys.getpid()}-${capture.disk.Sys.now_ns()}-${sv.runs}"
 }
 
 /// Starts watching every chain of what is kept, each due at once: a guest that restarted may
@@ -187,6 +201,11 @@ priv fn Saver.slot_busy(sv: Saver, small: bool) -> bool {
 /// Moves saving on: a request's save once nothing else runs, and each chain when it is due.
 pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<i32>) needs { Sys, capture.disk.Sys, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if sv.restoring {
+        // A save still running writes the chains a restore is about to: it ends first.
+        if !sv.jobs.is_empty() {
+            for j in sv.jobs { let _ = Sys.kill(j.pid, SIGKILL) }
+            return
+        }
         if sv.restore_pid == 0 { sv.start_restore() }
         return
     }
@@ -224,7 +243,8 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
         }
         let args: Vec<str> = ["save", "--state", sv.state.clone(), "--chain", "all"]
         if a.final_save { args.push("--final") }
-        let pid = spawn_worker(sv, args)
+        let run = sv.next_run()
+        let pid = spawn_worker(sv, args, run)
         if pid <= 0 {
             let r: guestproto.Reply = .Failed { error: .NotSaved { why: .Failed, detail: "cannot start a save: errno ${-pid}", paths: [], count: 0 } }
             for w in a.waiters { reply_to(mut clients, w, r.clone()) }
@@ -235,7 +255,7 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
             c.pending = false
             c.snapped = now
         }
-        sv.jobs.push(Job { pid, chain: "all", final_save: a.final_save, small: true, waiters: a.waiters.clone(), asked: true })
+        sv.jobs.push(Job { pid, run, chain: "all", final_save: a.final_save, small: true, waiters: a.waiters.clone(), asked: true })
         return
     }
     if sv.is_frozen { return }
@@ -244,7 +264,8 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
         let small = !sv.chains[i].def.bulk
         if sv.slot_busy(small) { continue }
         let name = sv.chains[i].def.name.clone()
-        let pid = spawn_worker(sv, ["save", "--state", sv.state.clone(), "--chain", name.clone()])
+        let run = sv.next_run()
+        let pid = spawn_worker(sv, ["save", "--state", sv.state.clone(), "--chain", name.clone()], run)
         if pid <= 0 {
             sv.chains[i].retry_at = now + 1_000
             continue
@@ -252,7 +273,7 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
         sv.chains[i].running = true
         sv.chains[i].pending = false
         sv.chains[i].snapped = now
-        sv.jobs.push(Job { pid, chain: name, final_save: false, small })
+        sv.jobs.push(Job { pid, run, chain: name, final_save: false, small })
     }
 }
 
@@ -332,7 +353,9 @@ priv fn exit_text(out: [i32]) -> str {
 pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32], now: u64) -> bool needs { Sys, capture.disk.Sys, std.sys.Stdio } {
     if pid == sv.restore_pid && pid > 0 {
         sv.restore_pid = 0
-        let r = read_result(sv.state, "restore")
+        let found = read_result(sv.state, "restore")
+        // Only this run's result: one an earlier run left says nothing of this one.
+        let r: Option<ResultFile> = if found is .Some(f) { if f.run == sv.restore_run { .Some(f) } else { .None } } else { .None }
         let ok = out[0] == 0 && out[1] == 0 && r.is_some() && (r.clone() ?? ResultFile { ok: false, chain: "" }).ok
         let reply: guestproto.Reply = if ok {
             sv.restoring = false
@@ -340,7 +363,7 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
             sv.begin(now)
             .Restored { heads: sv.restore_heads.clone() }
         } else {
-            let why = if r is .Some(f) { f.detail.clone() } else { "the restore ${exit_text(out)}" }
+            let why = if r is .Some(f) { f.detail.clone() } else if out[0] == 0 && out[1] == EXIT_NO_RESULT.to_i32() { "the guest's disk cannot be written" } else { "the restore ${exit_text(out)}" }
             slog("a restore failed: $why")
             .Failed { error: .NotRestored { detail: why } }
         }
@@ -357,7 +380,9 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
     for c in mut sv.chains {
         if job.chain != "all" && job.chain != c.def.name { continue }
         c.running = false
-        let res = read_result(sv.state, c.def.name)
+        let found = read_result(sv.state, c.def.name)
+        // Only this run's result: one an earlier run left says nothing of this one.
+        let res: Option<ResultFile> = if found is .Some(f) { if f.run == job.run { .Some(f) } else { .None } } else { .None }
         let fine = if res is .Some(r) { r.ok } else { false }
         if fine {
             let r = res ?? ResultFile { ok: false, chain: "" }
@@ -379,7 +404,11 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
                 (fault_named(r.fault), r.detail.clone(), ps, r.count)
             } else {
                 let none: Vec<Vec<u8>> = []
-                (guestproto.SaveFault.Failed, "the save ${exit_text(out)}", none, 0u64)
+                if out[0] == 0 && out[1] == EXIT_NO_RESULT.to_i32() {
+                    (guestproto.SaveFault.Disk, "the guest's disk cannot be written", none, 0u64)
+                } else {
+                    (guestproto.SaveFault.Failed, "the save ${exit_text(out)}", none, 0u64)
+                }
             }
             c.error = detail.clone()
             if !job.final_save {
@@ -401,8 +430,10 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
     true
 }
 
-priv fn Saver.start_restore(mut sv: Saver) needs { Sys, std.sys.Env, std.sys.Stdio } {
-    let pid = spawn_worker(sv, ["restore", "--state", sv.state.clone()])
+priv fn Saver.start_restore(mut sv: Saver) needs { Sys, capture.disk.Sys, std.sys.Env, std.sys.Stdio } {
+    let run = sv.next_run()
+    sv.restore_run = run.clone()
+    let pid = spawn_worker(sv, ["restore", "--state", sv.state.clone()], run)
     if pid <= 0 {
         slog("cannot start the restore: errno ${-pid}")
         sv.restore_pid = -1
@@ -505,7 +536,8 @@ pub fn Saver.handle(mut sv: Saver, client: u64, id: u64, req: guestproto.Request
         .Restore { heads, keep } => {
             if sv.restoring {
                 sv.restore_waiters.push(Waiter { client, id })
-                if sv.restore_pid <= 0 { sv.start_restore() }
+                // One that failed is tried again, by the next tick.
+                if sv.restore_pid < 0 { sv.restore_pid = 0 }
                 return .None
             }
             if sv.started || running > 0 { return .Some(failed(.TooLate)) }
@@ -531,7 +563,8 @@ pub fn Saver.handle(mut sv: Saver, client: u64, id: u64, req: guestproto.Request
             sv.restoring = true
             sv.restore_heads = heads.clone()
             sv.restore_waiters.push(Waiter { client, id })
-            sv.start_restore()
+            // Started by the next tick, once no save runs.
+            sv.restore_pid = 0
             .None
         },
         .ReadObject { space, key, at, len } => {
