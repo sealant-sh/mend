@@ -12,3 +12,34 @@ pub fn migrations() -> Vec<sql.Migration> {
 pub fn migrate() -> u64 needs { sql.Db } fails { sql.Error } {
     sql.migrate(migrations())?
 }
+
+/// Why `migrate_unless_newer` did not migrate.
+@derive(Eq, Show)
+pub enum Migrating {
+    /// The database has migrations this program does not know: a newer one made it.
+    Newer { have: i64, know: i64 }
+    Failed { why: str }
+}
+
+/// The newest migration this program knows.
+pub fn newest_known() -> i64 {
+    let n: i64 = 0
+    for m in migrations() { if m.version > n { n = m.version } }
+    n
+}
+
+/// The newest migration applied to the database, 0 when none is.
+pub fn newest_applied() -> i64 needs { sql.Db } fails { sql.Error } {
+    let made = sql"SELECT to_regclass('schema_migrations') IS NOT NULL".scalar<bool>()?
+    if !made { return 0 }
+    sql"SELECT coalesce(max(version), 0)::bigint FROM schema_migrations".scalar<i64>()?
+}
+
+/// Like `migrate`, but refuses a database a newer program has migrated past what this one
+/// knows, so an older binary never runs on a schema it does not understand.
+pub fn migrate_unless_newer() -> u64 needs { sql.Db } fails { Migrating } {
+    let have = newest_applied() catch { e => fail Migrating.Failed { why: std.text.show(e) } }
+    let know = newest_known()
+    if have > know { fail Migrating.Newer { have, know } }
+    migrate() catch { e => fail Migrating.Failed { why: std.text.show(e) } }
+}

@@ -1,0 +1,701 @@
+namespace mend
+
+// `mend server` end to end, against real Docker: the built mend (MEND_CLI_BIN) starts Postgres
+// in a container, the built mend-server (MEND_SERVER_BIN) and a mend-node (MEND_NODE_TEST_BIN)
+// with workspaces from MEND_NODE_TEST_IMAGE and the stand-in Codex that the server's rig uses.
+// Without them every test says SKIPPED. Each test has a directory of its own, so its install
+// shares nothing with another, and `end_site` removes everything it made, whatever happened,
+// then checks that nothing is left. Checks are collected and asserted after that.
+
+/// One install under test, in a directory of its own.
+priv struct Site {
+    dir: str
+    state: str
+    env: Vec<str>
+    kit: SiteKit
+}
+
+@derive(Eq, Show)
+priv struct SiteKit {
+    cli: str
+    server: str
+    node: str
+    guest: str
+    image: str
+}
+
+priv fn needs_site(name: str) -> Option<SiteKit> needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    let cli = std.sys.Env.var(CLI_BIN_ENV) ?? ""
+    let server = std.sys.Env.var(SERVER_BIN_ENV) ?? ""
+    let .Some(k) = needs_node_kit(name) else { return .None }
+    if cli.is_empty() || server.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs mend server; set $CLI_BIN_ENV and $SERVER_BIN_ENV to built binaries")
+        return .None
+    }
+    .Some(SiteKit { cli, server, node: k.node.clone(), guest: k.guest.clone(), image: k.image.clone() })
+}
+
+priv fn site_unset() -> bool needs { std.sys.Env } {
+    node_kit_unset() || (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty() || (std.sys.Env.var(SERVER_BIN_ENV) ?? "").is_empty()
+}
+
+/// A new site. Its CLI runs with an environment holding only what it needs.
+priv fn new_site(kit: SiteKit, extra: Vec<str>) -> Site needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let tmp = std.sys.Env.var("TMPDIR") ?? ""
+    let b = std.sys.Random.bytes(5) catch { _ => fail std.sys.IoError { kind: .Other { code: 0 }, path: "random" } }
+    let dir = std.path.join(if tmp.is_empty() { "/tmp" } else { tmp }, "mend-site-${std.enc.hex_str(b.view_of())}")
+    std.sys.Fs.make_dir_all(dir)?
+    // A login made from an API key: nothing to refresh, no expiry, and no secret.
+    std.sys.Fs.write(std.path.join(dir, "auth.json"), std.bytes.of_str(r#"{"auth_mode":"apikey","OPENAI_API_KEY":"not-a-secret"}"#))?
+    let env: Vec<str> = [
+        "MEND_STATE_DIR=${std.path.join(dir, "state")}", "MEND_CONFIG_DIR=${std.path.join(dir, "cfg")}",
+        "MEND_SERVER_PROGRAM=${kit.server}", "MEND_NODE_PROGRAM=${kit.node}", "MEND_GUEST=${kit.guest}",
+        "MEND_NODE_CODEX=bash /workspace/repo/fake-codex.sh", "$RECONNECT_ENV=180",
+    ]
+    for name in ["PATH", "HOME", "USER", "DOCKER_HOST", "DOCKER_CONFIG", "TMPDIR", "XDG_RUNTIME_DIR"] {
+        if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
+    }
+    // A variable in `extra` replaces the one above: the first of two would win.
+    let all: Vec<str> = []
+    for e in env {
+        let key = e.split("=").get_cloned(0) ?? ""
+        let replaced = false
+        for x in extra { if x.starts_with("$key=") { replaced = true } }
+        if !replaced { all.push(e.clone()) }
+    }
+    for e in extra { all.push(e.clone()) }
+    let env = all
+    Site { dir: dir.clone(), state: std.path.join(dir, "state"), env, kit: kit.clone() }
+}
+
+priv fn start_args(s: Site) -> Vec<str> {
+    ["server", "start", "--codex-login", std.path.join(s.dir, "auth.json"), "--image", s.kit.image.clone()]
+}
+
+/// Runs mend with `args` and waits up to `ms` for it.
+priv fn mend_run(s: Site, args: Vec<str>, ms: u64) -> Ran needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    finish_cli(spawn_cli(s.kit.cli, s.env, args, "")?, ms)?
+}
+
+priv fn start_site(s: Site) -> Ran needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    mend_run(s, start_args(s), 400_000)?
+}
+
+priv fn site_install(s: Site) -> Option<Install> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(std.path.join(s.state, "install.json"))
+    let .Some(t) = text else { return .None }
+    let decoded = try std.json.decode<Install>(t)
+    decoded.ok()
+}
+
+priv fn site_id(s: Site) -> str needs { std.sys.Fs } {
+    match site_install(s) {
+        .Some(i) => i.id.clone(),
+        .None => "",
+    }
+}
+
+/// Every keeper process of the install in `state`.
+priv fn keepers_of(state: str) -> Vec<u64> needs { std.sys.Fs } {
+    let out: Vec<u64> = []
+    for e in std.sys.Fs.list("/proc") ?? [] {
+        let pid = std.num.parse_u64(e.name) ?? 0
+        if pid == 0 { continue }
+        let argv = cmdline(pid)
+        if argv.len() == 4 && (argv.get_cloned(1) ?? "") == "server" && (argv.get_cloned(2) ?? "") == "keep" && (argv.get_cloned(3) ?? "") == state && started_of(pid) is .Some(_) {
+            out.push(pid)
+        }
+    }
+    out
+}
+
+/// The names of the containers labelled with install `id`, and their states.
+priv fn containers_of(id: str) -> Vec<str> needs { std.sys.Process } {
+    let out = try sh_out("docker ps --all --filter label=$INSTALL_LABEL=$id --format '{{.Names}} {{.State}}'")
+    match out {
+        .Ok(o) => {
+            let names: Vec<str> = []
+            for l in o.stdout.lines() { if !l.trim().is_empty() { names.push(l.trim()) } }
+            names
+        },
+        .Err(_) => ["docker ps failed"],
+    }
+}
+
+priv fn volumes_of(id: str) -> Vec<str> needs { std.sys.Process } {
+    let out = try sh_out("docker volume ls --quiet --filter label=$INSTALL_LABEL=$id")
+    match out {
+        .Ok(o) => {
+            let names: Vec<str> = []
+            for l in o.stdout.lines() { if !l.trim().is_empty() { names.push(l.trim()) } }
+            names
+        },
+        .Err(_) => ["docker volume ls failed"],
+    }
+}
+
+/// The ids of the running workspace containers of the site's node.
+priv fn workspaces_of(s: Site) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
+    let owner = node_id_of(s.state)
+    if owner.is_empty() { return [] }
+    let out = try sh_out("docker ps --quiet --filter label=sh.mend.owner=$owner")
+    match out {
+        .Ok(o) => {
+            let ids: Vec<str> = []
+            for l in o.stdout.lines() { if !l.trim().is_empty() { ids.push(l.trim()) } }
+            ids
+        },
+        .Err(_) => [],
+    }
+}
+
+/// Checks that exactly one healthy set of the site runs: status says so, one Postgres, one
+/// keeper, one server and one node.
+priv fn check_one_set(s: Site, mut failures: Vec<str>, when: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let st = mend_run(s, ["server", "status"], 120_000)?
+    check(mut failures, st.code == 0, "$when: status says every part runs and answers: $st")
+    let id = site_id(s)
+    let cs = containers_of(id)
+    check(mut failures, cs.len() == 1 && (cs.get_cloned(0) ?? "").ends_with(" running"), "$when: one Postgres container runs: $cs")
+    let ks = keepers_of(s.state)
+    check(mut failures, ks.len() == 1, "$when: one keeper runs: $ks")
+    let parts = find_parts(s.state)
+    let servers: u64 = 0
+    let nodes: u64 = 0
+    for (name, _) in parts { if name == "server" { servers += 1 } else { nodes += 1 } }
+    check(mut failures, servers == 1 && nodes == 1, "$when: one server and one node run: $servers and $nodes")
+    let listed = mend_run(s, ["sessions"], 60_000)?
+    check(mut failures, listed.code == 0, "$when: the saved login works: $listed")
+}
+
+/// Stops the site and removes everything it made, then returns what is still there.
+priv fn end_site(s: Site) -> Vec<str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let id = site_id(s)
+    let stopped = try mend_run(s, ["server", "stop"], 120_000)
+    if stopped is .Ok(r) && r.code != 0 { std.sys.Stdio.eprintln("mend server stop at the end said: $r") }
+    // Whatever stop left: the keeper, the parts, the containers, the volume, the workspaces.
+    for pid in keepers_of(s.state) { let _ = end_proc(Proc { pid, started: started_of(pid) ?? 0 }, 5_000) }
+    for (_, p) in find_parts(s.state) { let _ = end_proc(p, 5_000) }
+    let owner = node_id_of(s.state)
+    if !owner.is_empty() {
+        let _ = try sh_out("ids=$$(docker ps --all --quiet --filter label=sh.mend.owner=$owner); [ -z \"$$ids\" ] || docker rm --force --volumes $$ids >/dev/null")
+    }
+    if !id.is_empty() {
+        let _ = try sh_out("ids=$$(docker ps --all --quiet --filter label=$INSTALL_LABEL=$id); [ -z \"$$ids\" ] || docker rm --force $$ids >/dev/null")
+        let _ = try sh_out("vs=$$(docker volume ls --quiet --filter label=$INSTALL_LABEL=$id); [ -z \"$$vs\" ] || docker volume rm $$vs >/dev/null")
+    }
+    let left: Vec<str> = []
+    if !keepers_of(s.state).is_empty() { left.push("a keeper") }
+    if !find_parts(s.state).is_empty() { left.push("a server or node") }
+    if !id.is_empty() {
+        for c in containers_of(id) { left.push("container $c") }
+        for v in volumes_of(id) { left.push("volume $v") }
+    }
+    if !owner.is_empty() {
+        let ws = try sh_out("docker ps --all --quiet --filter label=sh.mend.owner=$owner")
+        if ws is .Ok(o) && !o.stdout.trim().is_empty() { left.push("workspaces ${o.stdout.trim()}") }
+    }
+    // The node's state holds files the workspace's user made, so it goes with sh.
+    let _ = try sh_out("rm -rf ${quote_sh(s.dir)}")
+    if std.sys.Fs.exists(s.dir) ?? false { left.push("the directory ${s.dir}") }
+    left
+}
+
+/// Writes a private file as mend server would.
+priv fn write_test_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_private_text(path, text) catch { st => fail std.sys.IoError { kind: .Other { code: 0 }, path: st.message } }
+}
+
+/// What the stand-in Codex replies to `text` with `words` words.
+priv fn stand_in_reply(text: str, words: u64) -> str {
+    let r = "reply to $text:"
+    for i in 0..words { r.push(" w$i") }
+    r
+}
+
+/// Whether any of `secrets` is in `text`.
+priv fn leaks(text: str, secrets: Vec<str>) -> bool {
+    for s in secrets { if !s.is_empty() && text.contains(s) { return true } }
+    false
+}
+
+@tag("docker")
+@timeout(ms: 1_200_000)
+test "mend server from nothing: a session runs to its diff, a stop in the middle of the next loses nothing, and no secret shows" {
+    provide { std.sys.Host } {
+        let name = "mend server from nothing: a session runs to its diff, a stop in the middle of the next loses nothing, and no secret shows"
+        let .Some(kit) = needs_site(name) else {
+            assert site_unset()
+            return
+        }
+        let s = new_site(kit, [])?
+        let failures: Vec<str> = []
+        // A port of its own, far from where the other tests' installs look: while this one is
+        // stopped, one of them could take a port that was free, and the reply followed across
+        // the stop would then go to the wrong server.
+        let rng = seed_of_now()
+        let own_port = 20_000 + next_random(mut rng) % 20_000
+        let ran = try {
+            let first = mend_run(s, ["server", "start", "--port", "$own_port", "--codex-login", std.path.join(s.dir, "auth.json"), "--image", kit.image.clone()], 400_000)?
+            check(mut failures, first.code == 0 && first.err.contains("Mend is running at http://127.0.0.1:$own_port") && first.err.contains("mend project add"), "start from nothing: $first")
+            check_one_set(s, mut failures, "after the first start")?
+            let before = load_keeper_state(s.state)
+            let again = start_site(s)?
+            check(mut failures, again.code == 0 && again.err.contains("already running") && again.err.contains("nothing changed"), "a second start changes nothing and says so: $again")
+            check(mut failures, load_keeper_state(s.state) == before, "the second start left the keeper and its parts as they were")
+            let status = mend_run(s, ["server", "status"], 60_000)?
+            for part in ["postgres  running, answers", "server    running, answers", "node      running, connected", "PostgreSQL 18", "mend-server 0.1.0-blood", "mend-node 0.1.0-blood", "logs"] {
+                check(mut failures, status.err.contains(part), "status shows $part: ${status.err}")
+            }
+            let repo = make_web_repo(s.dir, 300, "0.02")?
+            let added = mend_run(s, ["project", "add", repo.clone()], 60_000)?
+            check(mut failures, added.code == 0, "project add: $added")
+            let one = mend_run(s, ["codex", "first"], 300_000)?
+            check(mut failures, one.code == 0 && one.out == stand_in_reply("first", 300), "the first session's reply, whole and once: $one")
+            let short = started_id(one.err)
+            let d = mend_run(s, ["diff", short.clone()], 60_000)?
+            check(mut failures, d.code == 0 && d.out.contains("+first") && d.out.contains("changes.txt"), "the diff of the first session: $d")
+            // The second session: Mend stops in the middle of its reply and starts again.
+            let c = spawn_cli(kit.cli, s.env, ["codex", "second"], "")?
+            let some = try pump_until(mut c, 300_000, { out, _ => out.contains(" w30 ") })
+            check(mut failures, some is .Ok(true), "part of the second reply arrived: ${out_of(c)}")
+            let ws = workspaces_of(s)
+            let stopped = try mend_run(s, ["server", "stop"], 180_000)
+            check(mut failures, stopped is .Ok(r) && r.code == 0 && r.err.contains("Workspaces keep running"), "stop in the middle of a reply: ${std.text.show(stopped)}")
+            check(mut failures, find_parts(s.state).is_empty() && keepers_of(s.state).is_empty(), "stop left no server, node or keeper")
+            check(mut failures, !ws.is_empty() && workspaces_of(s) == ws, "the workspaces kept running through the stop: $ws")
+            let down = try mend_run(s, ["server", "status"], 60_000)
+            check(mut failures, down is .Ok(r) && r.code == 1 && r.err.contains("stopped"), "status says what stopped: ${std.text.show(down)}")
+            // The agent keeps working while Mend is down.
+            pause(2_000)
+            let back = try start_site(s)
+            check(mut failures, back is .Ok(r) && r.code == 0, "start again: ${std.text.show(back)}")
+            let finished = finish_cli(move c, 300_000)?
+            check(mut failures, finished.code == 0 && finished.out == stand_in_reply("second", 300), "the second reply arrived whole and once across the stop: $finished")
+            let short2 = started_id(finished.err)
+            let replay = mend_run(s, ["attach", short2, "--json"], 60_000)?
+            let (recorded, rising) = texts_of(replay.out)
+            check(mut failures, replay.code == 0 && rising && recorded == stand_in_reply("second", 300), "the record holds the second reply once: $recorded")
+            check_one_set(s, mut failures, "after the restart")?
+            // No secret in the process list, in docker inspect, in a log, or readable by others.
+            let secrets: Vec<str> = []
+            for f in ["postgres-password", "node-token", "access-key"] {
+                secrets.push((std.sys.Fs.read_text(secret_path(s.state, f)) ?? "").trim())
+            }
+            let ps = sh_out("ps -eo args")?
+            check(mut failures, !leaks(ps.stdout, secrets), "no secret in the process list")
+            let id = site_id(s)
+            let inspected = sh_out("docker inspect ${container_name(id)}")?
+            check(mut failures, inspected.stdout.contains("POSTGRES_PASSWORD_FILE") && !leaks(inspected.stdout, secrets), "no secret in docker inspect")
+            for part in ["server", "node"] {
+                let text = std.text.from_utf8_lossy((std.sys.Fs.read(log_path(s.state, part)) ?? []).view_of())
+                check(mut failures, !text.is_empty() && !leaks(text, secrets) && !text.contains("not-a-secret"), "no secret in the $part log")
+            }
+            let modes = sh_out("find ${quote_sh(s.state)} -maxdepth 2 \\( -path '*/node/*' -prune \\) -o -perm /077 -type f -name '*' -print; stat -c '%a %n' ${quote_sh(s.state)} ${quote_sh(s.state)}/secrets ${quote_sh(s.state)}/logs ${quote_sh(s.state)}/run")?
+            check(mut failures, modes.stdout.contains("700 ${s.state}\n") && modes.stdout.contains("700 ${s.state}/secrets") && modes.stdout.contains("700 ${s.state}/logs"), "the directories are 0700: ${modes.stdout}")
+            for f in ["install.json", "secrets/postgres-password", "secrets/database-url", "secrets/node-token", "secrets/access-key", "logs/server.log", "logs/node.log", "run/plan.json", "run/state.json"] {
+                let m = sh_out("stat -c %a ${quote_sh(std.path.join(s.state, f))}")?
+                check(mut failures, m.stdout.trim() == "600", "$f is 0600: ${m.stdout.trim()}")
+            }
+        }
+        let left = end_site(s)
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        check(mut failures, left.is_empty(), "nothing is left: $left")
+        assert check_all(failures)
+    }
+}
+
+@tag("docker")
+@timeout(ms: 900_000)
+test "two starts at once end in one healthy set" {
+    provide { std.sys.Host } {
+        let name = "two starts at once end in one healthy set"
+        let .Some(kit) = needs_site(name) else {
+            assert site_unset()
+            return
+        }
+        let s = new_site(kit, [])?
+        let failures: Vec<str> = []
+        let ran = try {
+            // From nothing, then from stopped.
+            for round in 0u64..2 {
+                let a = spawn_cli(kit.cli, s.env, start_args(s), "")?
+                let spawned = try spawn_cli(kit.cli, s.env, start_args(s), "")
+                let b = match move spawned {
+                    .Ok(x) => x,
+                    .Err(e) => {
+                        abort_cli(move a)
+                        fail e
+                    },
+                }
+                let first = try finish_cli(move a, 400_000)
+                let rb = finish_cli(move b, 400_000)?
+                let ra = first?
+                check(mut failures, ra.code == 0 && rb.code == 0, "round $round: both starts succeeded: $ra $rb")
+                check(mut failures, ra.err.contains("already running") || rb.err.contains("already running"), "round $round: one of them found it running: $ra $rb")
+                check_one_set(s, mut failures, "round $round")?
+                let stopped = mend_run(s, ["server", "stop"], 180_000)?
+                check(mut failures, stopped.code == 0, "round $round: stop: $stopped")
+            }
+        }
+        let left = end_site(s)
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        check(mut failures, left.is_empty(), "nothing is left: $left")
+        assert check_all(failures)
+    }
+}
+
+@tag("docker")
+@timeout(ms: 2_400_000)
+test "mend server start killed at random moments, then started again: one healthy set, no orphan, no lost password" {
+    provide { std.sys.Host } {
+        let name = "mend server start killed at random moments, then started again: one healthy set, no orphan, no lost password"
+        let .Some(kit) = needs_site(name) else {
+            assert site_unset()
+            return
+        }
+        let seed_text = std.sys.Env.var("MEND_START_KILL_SEED") ?? ""
+        let seed: u64 = if seed_text.is_empty() { std.sys.Clock.now() | 1 } else { std.num.parse_u64(seed_text) ?? 1 }
+        let rounds = std.num.parse_u64(std.sys.Env.var("MEND_START_KILL_ROUNDS") ?? "10") ?? 10
+        std.sys.Stdio.eprintln("start kill rounds: $rounds, seed $seed (MEND_START_KILL_SEED=$seed repeats them)")
+        let rng = seed
+        let s = new_site(kit, [])?
+        let failures: Vec<str> = []
+        let ran = try {
+            for round in 0u64..rounds {
+                // Every other round from nothing, so the kill can land while things are made.
+                let fresh = round % 2 == 0
+                if fresh {
+                    let left = end_site(s)
+                    check(mut failures, left.is_empty(), "round $round: the reset left nothing: $left")
+                    std.sys.Fs.make_dir_all(s.dir)?
+                    std.sys.Fs.write(std.path.join(s.dir, "auth.json"), std.bytes.of_str(r#"{"auth_mode":"apikey","OPENAI_API_KEY":"not-a-secret"}"#))?
+                }
+                let window: u64 = if fresh { 9_000 } else { 4_000 }
+                let at = next_random(mut rng) % window
+                // In half the rounds the keeper dies too, at the same moment: perhaps just after
+                // it started a part and before it wrote that down.
+                let keeper_too = next_random(mut rng) % 2 == 0
+                std.sys.Stdio.eprintln("round $round: ${if fresh { "from nothing" } else { "from stopped" }}, kill after $at ms${if keeper_too { ", the keeper too" } else { "" }}")
+                let c = spawn_cli(kit.cli, s.env, start_args(s), "")?
+                let pid = c.child.pid().to_u64()
+                pause(at)
+                let _ = try std.sys.Process.kill(pid, 9)
+                if keeper_too { for k in keepers_of(s.state) { let _ = try std.sys.Process.kill(k, 9) } }
+                let killed = finish_cli(move c, 60_000)?
+                let password = (std.sys.Fs.read_text(secret_path(s.state, "postgres-password")) ?? "").trim()
+                let again = start_site(s)?
+                check(mut failures, again.code == 0, "round $round (killed at $at ms, ${killed.code}): the next start succeeded: $again")
+                if again.code != 0 { std.sys.Stdio.eprintln(diagnose(s)) }
+                check_one_set(s, mut failures, "round $round")?
+                let now = (std.sys.Fs.read_text(secret_path(s.state, "postgres-password")) ?? "").trim()
+                check(mut failures, password.is_empty() || password == now, "round $round: the password was kept")
+                let stopped = mend_run(s, ["server", "stop"], 180_000)?
+                check(mut failures, stopped.code == 0, "round $round: stop: $stopped")
+                check(mut failures, find_parts(s.state).is_empty() && keepers_of(s.state).is_empty(), "round $round: stop left no process")
+            }
+        }
+        let left = end_site(s)
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        check(mut failures, left.is_empty(), "nothing is left: $left")
+        if !failures.is_empty() { std.sys.Stdio.eprintln("seed $seed: MEND_START_KILL_SEED=$seed repeats these rounds") }
+        assert check_all(failures)
+    }
+}
+
+/// What a failed round needs to be understood: ports, containers and the last log lines.
+priv fn diagnose(s: Site) -> str needs { std.sys.Process, std.sys.Fs } {
+    let id = site_id(s)
+    let url = (std.sys.Fs.read_text(secret_path(s.state, "database-url")) ?? "").trim()
+    let port_part = url.split("@").get_cloned(1) ?? ""
+    let out = try sh_out("docker ps --all --filter name=mend-postgres --format '{{.Names}} {{.State}} {{.Ports}} {{.Labels}}'; echo; docker logs --tail 15 ${container_name(id)} 2>&1; echo; tail -5 ${quote_sh(log_path(s.state, "server"))}")
+    let said = match out {
+        .Ok(o) => o.stdout.clone(),
+        .Err(_) => "",
+    }
+    "install $id, database at $port_part
+$said"
+}
+
+priv fn seed_of_now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() | 1 }
+
+@overflow(wrap)
+priv fn next_random(mut state: u64) -> u64 {
+    // xorshift64*
+    let x = state
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    state = x
+    x * 0x2545f4914f6cdd1d
+}
+
+/// Runs a start that must fail, and checks that it says `words` and leaves nothing running.
+priv fn refused_start(s: Site, args: Vec<str>, words: str, mut failures: Vec<str>) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let r = mend_run(s, args, 300_000)?
+    check(mut failures, r.code == 1 && r.err.contains(words), "a start missing something says \"$words\": $r")
+    check(mut failures, r.err.lines().len() <= 2, "it says so in one message: ${r.err}")
+    check(mut failures, keepers_of(s.state).is_empty() && find_parts(s.state).is_empty(), "it started no process: $words")
+    let id = site_id(s)
+    if !id.is_empty() {
+        let running: Vec<str> = []
+        for c in containers_of(id) { if c.ends_with(" running") { running.push(c.clone()) } }
+        check(mut failures, running.is_empty(), "it left no container running: $running")
+    }
+}
+
+@tag("docker")
+@timeout(ms: 900_000)
+test "each missing requirement is said in one plain message, and nothing is left started" {
+    provide { std.sys.Host } {
+        let name = "each missing requirement is said in one plain message, and nothing is left started"
+        let .Some(kit) = needs_site(name) else {
+            assert site_unset()
+            return
+        }
+        let s = new_site(kit, [])?
+        let failures: Vec<str> = []
+        let ran = try {
+            let args = start_args(s)
+            let missing_login: Vec<str> = ["server", "start", "--codex-login", std.path.join(s.dir, "no-such-auth.json"), "--image", kit.image.clone()]
+            refused_start(s, missing_login, "there is no Codex login at", mut failures)?
+            let missing_image: Vec<str> = ["server", "start", "--codex-login", std.path.join(s.dir, "auth.json"), "--image", "mend-no-such-image:never"]
+            refused_start(s, missing_image, "the workspace image mend-no-such-image:never is not here", mut failures)?
+            // Docker that is not there, and Docker that does not answer.
+            let no_docker = new_site(kit, ["MEND_DOCKER=${std.path.join(s.dir, "no-docker")}"])?
+            refused_start(no_docker, start_args(no_docker), "cannot run docker", mut failures)?
+            let _ = end_site(no_docker)
+            let dead = std.path.join(s.dir, "dead-docker")
+            std.sys.Fs.write(dead, std.bytes.of_str("#!/bin/sh\necho 'Cannot connect to the Docker daemon at unix:///nowhere.sock' >&2\nexit 1\n"))?
+            let _ = sh_out("chmod 755 ${quote_sh(dead)}")?
+            let dead_docker = new_site(kit, ["MEND_DOCKER=$dead"])?
+            refused_start(dead_docker, start_args(dead_docker), "Docker does not answer: Cannot connect to the Docker daemon", mut failures)?
+            let _ = end_site(dead_docker)
+            // Programs that are not there.
+            let no_server = new_site(kit, ["MEND_SERVER_PROGRAM=${std.path.join(s.dir, "no-mend-server")}"])?
+            refused_start(no_server, start_args(no_server), "cannot find mend-server", mut failures)?
+            let _ = end_site(no_server)
+            let no_guest = new_site(kit, ["MEND_GUEST=${std.path.join(s.dir, "no-guest")}"])?
+            refused_start(no_guest, start_args(no_guest), "cannot find mend-guest", mut failures)?
+            let _ = end_site(no_guest)
+            // A node that cannot run: the start says what it said, and stops what it started.
+            let bad_runtime = new_site(kit, ["MEND_NODE_KERNEL=${std.path.join(s.dir, "no-kernel")}"])?
+            let vm_args: Vec<str> = ["server", "start", "--runtime", "vm", "--codex-login", std.path.join(s.dir, "auth.json"), "--image", kit.image.clone()]
+            let r = mend_run(bad_runtime, vm_args, 300_000)?
+            check(mut failures, r.code == 1 && r.err.contains("mend-node stopped as it started"), "a node that cannot start is reported: $r")
+            check(mut failures, keepers_of(bad_runtime.state).is_empty() && find_parts(bad_runtime.state).is_empty(), "the failed start stopped what it started")
+            let id = site_id(bad_runtime)
+            let running: Vec<str> = []
+            for c in containers_of(id) { if c.ends_with(" running") { running.push(c.clone()) } }
+            check(mut failures, running.is_empty(), "the failed start stopped Postgres again: $running")
+            let left_bad = end_site(bad_runtime)
+            check(mut failures, left_bad.is_empty(), "nothing is left of the failed start: $left_bad")
+            // With everything there, it starts.
+            let ok = start_site(s)?
+            check(mut failures, ok.code == 0, "with everything there it starts: $ok")
+            let _ = args
+        }
+        let left = end_site(s)
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        check(mut failures, left.is_empty(), "nothing is left: $left")
+        assert check_all(failures)
+    }
+}
+
+@tag("docker")
+@timeout(ms: 900_000)
+test "a taken port is refused when asked for, and otherwise another is chosen and remembered" {
+    provide { std.sys.Host } {
+        let name = "a taken port is refused when asked for, and otherwise another is chosen and remembered"
+        let .Some(kit) = needs_site(name) else {
+            assert site_unset()
+            return
+        }
+        let s = new_site(kit, [])?
+        let failures: Vec<str> = []
+        let ran = try {
+            // Ports no parallel test looks at: one of those could hold a port here and let go of it
+            // between the two starts below.
+            let server_port = pick_port(30_000 + (random_below(10_000) ?? 0), 0) ?? 0
+            let postgres_port = pick_port(20_000 + (random_below(10_000) ?? 0), 0) ?? 0
+            let ready = try {
+                private_dirs(s.state)?
+                save_install(s.state, Install { id: random_hex(6)?, made_by: VERSION, server_port, postgres_port })?
+            }
+            check(mut failures, ready.is_ok(), "saved an install with its ports: ${std.text.show(ready)}")
+            let first = start_site(s)?
+            check(mut failures, first.code == 0, "start: $first")
+            let .Some(i1) = site_install(s) else { fail std.sys.IoError { kind: .NotFound, path: "install.json" } }
+            check(mut failures, i1.server_port == server_port && i1.postgres_port == postgres_port, "it took the remembered ports: $i1")
+            let repo = make_web_repo(s.dir, 5, "0.01")?
+            let added = mend_run(s, ["project", "add", repo], 60_000)?
+            check(mut failures, added.code == 0, "project add: $added")
+            let stopped = mend_run(s, ["server", "stop"], 180_000)?
+            check(mut failures, stopped.code == 0, "stop: $stopped")
+            // Another program takes both ports while Mend is stopped.
+            let holder = spawn_cli("python3", s.env, ["-c", "import socket,time\nss=[]\nfor p in (${i1.server_port},${i1.postgres_port}):\n  s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n  s.bind(('127.0.0.1',p)); s.listen(); ss.append(s)\nprint('held', flush=True)\ntime.sleep(600)"], "")?
+            let held = try pump_until(mut holder, 30_000, { out, _ => out.contains("held") })
+            check(mut failures, held is .Ok(true), "the ports are held: ${err_of(holder)}")
+            let inner = try {
+                let asked = mend_run(s, ["server", "start", "--port", "${i1.server_port}", "--codex-login", std.path.join(s.dir, "auth.json"), "--image", kit.image.clone()], 300_000)?
+                check(mut failures, asked.code == 1 && asked.err.contains("port ${i1.server_port} on 127.0.0.1 is in use by another program"), "a taken --port is refused: $asked")
+                check(mut failures, keepers_of(s.state).is_empty() && find_parts(s.state).is_empty(), "the refused start left no process")
+                let moved = start_site(s)?
+                check(mut failures, moved.code == 0 && moved.err.contains("port ${i1.server_port} is in use by another program"), "start moves to another port and says so: $moved")
+                let .Some(i2) = site_install(s) else { fail std.sys.IoError { kind: .NotFound, path: "install.json" } }
+                check(mut failures, i2.server_port != i1.server_port && i2.postgres_port != i1.postgres_port, "both ports were chosen again and remembered: $i1 $i2")
+                check(mut failures, moved.err.contains("http://127.0.0.1:${i2.server_port}"), "it says the new address: ${moved.err}")
+                check_one_set(s, mut failures, "on the new ports")?
+                let projects = mend_run(s, ["project", "ls"], 60_000)?
+                check(mut failures, projects.code == 0 && projects.out.contains("web"), "the data came along: $projects")
+            }
+            let _ = try std.sys.Process.kill(holder.child.pid().to_u64(), 9)
+            let _ = finish_cli(move holder, 10_000)?
+            inner?
+        }
+        let left = end_site(s)
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        check(mut failures, left.is_empty(), "nothing is left: $left")
+        assert check_all(failures)
+    }
+}
+
+@tag("docker")
+@timeout(ms: 900_000)
+test "two installs side by side do not touch each other, nor an unrelated container or process" {
+    provide { std.sys.Host } {
+        let name = "two installs side by side do not touch each other, nor an unrelated container or process"
+        let .Some(kit) = needs_site(name) else {
+            assert site_unset()
+            return
+        }
+        let a = new_site(kit, [])?
+        let b = new_site(kit, [])?
+        let failures: Vec<str> = []
+        // An unrelated container and process, and a record that names that process's pid.
+        let stranger = "mend-unrelated-${std.text.show(std.sys.Process.pid())}"
+        let made = sh_out("docker run --detach --name $stranger --label sh.mend.part=postgres ${kit.image} sleep 600")?
+        check(mut failures, succeeded(made), "the unrelated container started: ${made.stderr}")
+        let sleeper = spawn_cli("sleep", a.env, ["600"], "")?
+        let sleeper_pid = sleeper.child.pid().to_u64()
+        let ran = try {
+            let sa = spawn_cli(kit.cli, a.env, start_args(a), "")?
+            let spawned = try spawn_cli(kit.cli, b.env, start_args(b), "")
+            let sb = match move spawned {
+                .Ok(x) => x,
+                .Err(e) => {
+                    abort_cli(move sa)
+                    fail e
+                },
+            }
+            let first = try finish_cli(move sa, 400_000)
+            let rb = finish_cli(move sb, 400_000)?
+            let ra = first?
+            check(mut failures, ra.code == 0 && rb.code == 0, "both installs started at once: $ra $rb")
+            check_one_set(a, mut failures, "install a")?
+            check_one_set(b, mut failures, "install b")?
+            let ia = site_install(a) ?? Install { id: "", made_by: "" }
+            let ib = site_install(b) ?? Install { id: "", made_by: "" }
+            check(mut failures, ia.id != ib.id && ia.server_port != ib.server_port && ia.postgres_port != ib.postgres_port, "they have their own ids and ports: $ia $ib")
+            // A stale record naming an unrelated process: stop must not take it for the server.
+            let st = load_keeper_state(a.state)
+            let stopped = mend_run(a, ["server", "stop"], 180_000)?
+            check(mut failures, stopped.code == 0, "stop a: $stopped")
+            if st is .Some(k) {
+                let forged = k.clone()
+                forged.server = PartState { pid: sleeper_pid, started: 1 }
+                forged.keeper = Proc { pid: sleeper_pid, started: started_of(sleeper_pid) ?? 0 }
+                write_test_file(run_path(a.state, "state.json"), std.json.encode(forged))?
+            }
+            let stopped_again = mend_run(a, ["server", "stop"], 180_000)?
+            check(mut failures, stopped_again.code == 0 && stopped_again.err.contains("was not running"), "a second stop finds nothing to stop: $stopped_again")
+            check(mut failures, alive(Proc { pid: sleeper_pid, started: started_of(sleeper_pid) ?? 0 }) && started_of(sleeper_pid) is .Some(_), "the unrelated process still runs")
+            check_one_set(b, mut failures, "install b after a stopped")?
+            let restarted = start_site(a)?
+            check(mut failures, restarted.code == 0, "a starts again: $restarted")
+            check_one_set(a, mut failures, "install a again")?
+            let still = sh_out("docker inspect --format '{{.State.Status}}' $stranger")?
+            check(mut failures, still.stdout.trim() == "running", "the unrelated container still runs: ${still.stdout}")
+        }
+        let left_a = end_site(a)
+        let left_b = end_site(b)
+        let still = try sh_out("docker inspect --format '{{.State.Status}}' $stranger")
+        check(mut failures, still is .Ok(o) && o.stdout.trim() == "running", "the unrelated container survived the clean-up too")
+        check(mut failures, started_of(sleeper_pid) is .Some(_), "the unrelated process survived the clean-up too")
+        let _ = try sh_out("docker rm --force $stranger >/dev/null")
+        let _ = try std.sys.Process.kill(sleeper_pid, 9)
+        let _ = try finish_cli(move sleeper, 10_000)
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        check(mut failures, left_a.is_empty() && left_b.is_empty(), "nothing is left: $left_a $left_b")
+        assert check_all(failures)
+    }
+}
+
+@tag("docker")
+@timeout(ms: 900_000)
+test "a container with the install's name that it did not make is refused and left alone" {
+    provide { std.sys.Host } {
+        let name = "a container with the install's name that it did not make is refused and left alone"
+        let .Some(kit) = needs_site(name) else {
+            assert site_unset()
+            return
+        }
+        let s = new_site(kit, [])?
+        let failures: Vec<str> = []
+        let id = "0a0a0a0a0a0a"
+        let ran = try {
+            std.sys.Fs.make_dir_all(s.dir)?
+            let _ = sh_out("mkdir -m 700 ${quote_sh(s.state)}")?
+            write_test_file(std.path.join(s.state, "install.json"), std.json.encode(Install { id: id.clone(), made_by: "test" }))?
+            let made = sh_out("docker run --detach --name ${container_name(id)} ${kit.image} sleep 600")?
+            check(mut failures, succeeded(made), "the look-alike container started: ${made.stderr}")
+            let r = start_site(s)?
+            check(mut failures, r.code == 1 && r.err.contains("there is already a Docker container called ${container_name(id)} that Mend did not make"), "start refuses it: $r")
+            let stopped = mend_run(s, ["server", "stop"], 60_000)?
+            check(mut failures, stopped.code == 0, "stop: $stopped")
+            let still = sh_out("docker inspect --format '{{.State.Status}}' ${container_name(id)}")?
+            check(mut failures, still.stdout.trim() == "running", "the look-alike still runs: ${still.stdout}")
+        }
+        let _ = try sh_out("docker rm --force ${container_name(id)} >/dev/null")
+        let left = end_site(s)
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        check(mut failures, left.is_empty(), "nothing is left: $left")
+        assert check_all(failures)
+    }
+}
+
+@tag("docker")
+@timeout(ms: 900_000)
+test "a database a newer Mend made is refused plainly, and nothing is left started" {
+    provide { std.sys.Host } {
+        let name = "a database a newer Mend made is refused plainly, and nothing is left started"
+        let .Some(kit) = needs_site(name) else {
+            assert site_unset()
+            return
+        }
+        let s = new_site(kit, [])?
+        let failures: Vec<str> = []
+        let ran = try {
+            let first = start_site(s)?
+            check(mut failures, first.code == 0, "start: $first")
+            let server_log = std.sys.Fs.read_text(log_path(s.state, "server")) ?? ""
+            let _ = server_log
+            let id = site_id(s)
+            let sql = "INSERT INTO schema_migrations (version, name, checksum) SELECT 9999, 'from the future', checksum FROM schema_migrations LIMIT 1"
+            let bumped = sh_out("docker exec ${container_name(id)} psql --no-psqlrc --username mend --dbname mend --command ${quote_sh(sql)}")?
+            check(mut failures, succeeded(bumped), "a newer migration was recorded: ${bumped.stdout} ${bumped.stderr}")
+            let stopped = mend_run(s, ["server", "stop"], 180_000)?
+            check(mut failures, stopped.code == 0, "stop: $stopped")
+            let refused = start_site(s)?
+            check(mut failures, refused.code == 1 && refused.err.contains("the database was made by a newer mend-server: it has migration 9999 and this one (0.1.0-blood) knows up to 1"), "an older Mend refuses the newer database: $refused")
+            check(mut failures, keepers_of(s.state).is_empty() && find_parts(s.state).is_empty(), "the refused start left no process")
+            let running: Vec<str> = []
+            for c in containers_of(id) { if c.ends_with(" running") { running.push(c.clone()) } }
+            check(mut failures, running.is_empty(), "the refused start stopped Postgres again: $running")
+        }
+        let left = end_site(s)
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        check(mut failures, left.is_empty(), "nothing is left: $left")
+        assert check_all(failures)
+    }
+}

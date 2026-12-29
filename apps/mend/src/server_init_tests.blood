@@ -1,0 +1,47 @@
+namespace mend
+
+@tag("docker")
+@timeout(ms: 900_000)
+test "Postgres cut short while it first makes its database: the next start makes it again, and one that was made is kept" {
+    provide { std.sys.Host } {
+        let name = "Postgres cut short while it first makes its database"
+        let .Some(kit) = needs_site(name) else {
+            assert site_unset()
+            return
+        }
+        let s = new_site(kit, [])?
+        let failures: Vec<str> = []
+        let ran: Option<()> = try {
+            // As a start killed early leaves things: the install and its password are saved, and
+            // Postgres stops in the middle of its first start.
+            private_dirs(s.state)?
+            let id = random_hex(6)?
+            let port = pick_port(20_000 + random_below(20_000)?, 0)?
+            save_install(s.state, Install { id: id.clone(), made_by: VERSION, postgres_port: port })?
+            let _ = ensure_secret(secret_path(s.state, "postgres-password"), random_hex(24)?)?
+            let vol = docker(["volume", "create", "--label", "$INSTALL_LABEL=$id", volume_name(id)])?
+            check(mut failures, succeeded(vol), "made the volume: ${first_words(vol)}")
+            let first = run_postgres(s.state, id, port)?
+            check(mut failures, succeeded(first), "started Postgres: ${first_words(first)}")
+            let begun = sh_out("for i in $$(seq 500); do docker exec ${container_name(id)} sh -c 'ls /var/lib/postgresql/*/docker/PG_VERSION' >/dev/null 2>&1 && exit 0; done; exit 1")?
+            check(mut failures, succeeded(begun), "Postgres began to make its files")
+            let _ = docker(["kill", container_name(id)])?
+            let up = start_site(s)?
+            check(mut failures, up.code == 0, "the next start succeeded: $up")
+            check_one_set(s, mut failures, "after the cut")?
+            // A database that was made is never made again, also when its container is gone.
+            let marked = sh_out("docker exec ${container_name(id)} psql -qU mend -d mend -c 'CREATE TABLE keep_me()'")?
+            check(mut failures, succeeded(marked), "wrote to the database: ${first_words(marked)}")
+            let _ = mend_run(s, ["server", "stop"], 180_000)?
+            let _ = docker(["rm", "--force", container_name(id)])?
+            let again = start_site(s)?
+            check(mut failures, again.code == 0, "a start with the container gone: $again")
+            let kept = sh_out("docker exec ${container_name(id)} psql -qAtU mend -d mend -c 'SELECT count(*) FROM keep_me'")?
+            check(mut failures, kept.stdout.trim() == "0" && succeeded(kept), "the data is still there: ${first_words(kept)}")
+        }
+        let left = end_site(s)
+        check(mut failures, ran.is_some(), "ran without I/O errors")
+        check(mut failures, left.is_empty(), "nothing is left: $left")
+        assert check_all(failures)
+    }
+}

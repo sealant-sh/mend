@@ -266,7 +266,7 @@ priv fn read_head(mut io: Io, fd: std.os.Fd, deadline_ms: u64) -> (Head, std.byt
 }
 
 /// Reads the rest of a body after `head`.
-priv fn read_body(mut io: Io, fd: std.os.Fd, head: Head, raw: std.bytes.Bytes, deadline_ms: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+priv fn read_body(mut io: Io, fd: std.os.Fd, head: Head, raw: std.bytes.Bytes, deadline_ms: u64) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
     let body = std.bytes.Bytes.new()
     let chunks = Chunked {}
     let fresh = std.bytes.Bytes.new()
@@ -295,7 +295,7 @@ priv fn read_body(mut io: Io, fd: std.os.Fd, head: Head, raw: std.bytes.Bytes, d
             .Some(_) => (),
         }
     }
-    body.to_str() catch { _ => fail Trouble.Garbled }
+    body
 }
 
 /// The trouble an error answer means.
@@ -309,18 +309,28 @@ pub fn trouble_of(r: Reply) -> Trouble {
 /// Sends one request on its own connection and reads the whole answer. A redirect or a
 /// refused key is a failure; any other status is returned for the caller to judge.
 pub fn call(mut io: Io, at: Endpoint, verb: Verb, path: str, body: str) -> Reply needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let (status, bytes) = call_raw(mut io, at, verb, path, body)?
+    // An answer that is not text is not one mend understands; it is never read as empty.
+    let text = bytes.to_str() catch { _ => fail Trouble.Garbled }
+    Reply { status, body: text }
+}
+
+/// `call`, with the body as the bytes the server sent: a diff may hold any bytes.
+pub fn call_raw(mut io: Io, at: Endpoint, verb: Verb, path: str, body: str) -> (u16, std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
     let deadline = now_ms() + REQUEST_MS
     let fd = dial(mut io, at.server)?
     let got = try {
         send_all(mut io, fd, request_bytes(at, verb, path, body, 0), deadline)?
         let (head, raw) = read_head(mut io, fd, deadline)?
-        let text = read_body(mut io, fd, head, raw, deadline)?
-        Reply { status: head.status, body: text }
+        let bytes = read_body(mut io, fd, head, raw, deadline)?
+        (head.status, bytes)
     }
     std.sys.Net.close_quiet(move fd)
-    let reply = got?
-    if reply.status == 401 || (reply.status >= 300 && reply.status < 400) { fail trouble_of(reply) }
-    reply
+    let (status, bytes) = got?
+    if status == 401 || (status >= 300 && status < 400) {
+        fail trouble_of(Reply { status, body: std.text.from_utf8_lossy(bytes.view_of()) })
+    }
+    (status, bytes)
 }
 
 /// `call`, then the body as `T` when the status is `want`; any other status is a failure.
@@ -348,8 +358,8 @@ pub fn open_events(mut io: Io, at: Endpoint, id: str, after: u64) -> Events need
         send_all(mut io, fd, request_bytes(at, .Get, path, "", after), deadline)?
         let (head, raw) = read_head(mut io, fd, deadline)?
         if head.status != 200 {
-            let text = read_body(mut io, fd, head, raw, deadline) ?? ""
-            fail trouble_of(Reply { status: head.status, body: text })
+            let bytes = read_body(mut io, fd, head, raw, deadline) ?? std.bytes.Bytes.new()
+            fail trouble_of(Reply { status: head.status, body: std.text.from_utf8_lossy(bytes.view_of()) })
         }
         if !head.chunked { fail Trouble.Garbled }
         let first = std.bytes.Bytes.new()

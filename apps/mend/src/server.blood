@@ -1,0 +1,739 @@
+namespace mend
+
+// `mend server start`, `stop`, `status` and `logs`: Mend on this machine. See local.blood for
+// what is kept where, keeper.blood for the process that runs the server and the node, and
+// docker.blood for Postgres.
+
+/// How long `start` waits for another `start` or `stop` of the same install to finish.
+pub const LOCK_WAIT_MS: u64 = 900_000
+/// How long `start` waits for Postgres, then for the server and its node, to answer.
+pub const POSTGRES_WAIT_MS: u64 = 180_000
+pub const UP_WAIT_MS: u64 = 180_000
+/// How long `stop` waits for the keeper to stop the node and the server.
+pub const KEEPER_STOP_MS: u64 = 60_000
+
+priv fn note(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend: $line") }
+
+/// The programs mend server runs, and their versions.
+@derive(Eq, Show)
+pub struct Programs {
+    pub server: str
+    pub node: str
+    pub guest: str
+    pub server_version: str
+    pub node_version: str
+}
+
+/// `name` from the variable `env`, else beside this program, else on PATH.
+priv fn find_program(env: str, name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let own = std.sys.Env.var(env) ?? ""
+    if !own.is_empty() { return if std.sys.Fs.exists(own) ?? false { .Some(own) } else { .None } }
+    let me = std.sys.Process.self_path() ?? ""
+    let beside = std.path.join(std.path.parent(me) ?? ".", name)
+    if !me.is_empty() && (std.sys.Fs.exists(beside) ?? false) { return .Some(beside) }
+    for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
+        if dir.is_empty() { continue }
+        let p = std.path.join(dir, name)
+        if std.sys.Fs.exists(p) ?? false { return .Some(p) }
+    }
+    .None
+}
+
+/// What `program --version` says, which also shows that it runs here.
+priv fn version_of(program: str) -> str needs { std.sys.Process } fails { Stuck } {
+    let c = std.sys.command(program)
+    c.args = ["--version"]
+    let o = std.sys.Process.run_status(c) catch { _ => fail stuck("cannot run $program. Check that it is a program built for this machine.") }
+    if !succeeded(o) { fail stuck("$program --version failed: ${first_words(o)}") }
+    o.stdout.trim()
+}
+
+pub fn find_programs() -> Programs needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Stuck } {
+    let .Some(server) = find_program("MEND_SERVER_PROGRAM", "mend-server") else {
+        fail stuck("cannot find mend-server. Put it next to mend or on PATH, or set MEND_SERVER_PROGRAM to where it is.")
+    }
+    let .Some(node) = find_program("MEND_NODE_PROGRAM", "mend-node") else {
+        fail stuck("cannot find mend-node. Put it next to mend or on PATH, or set MEND_NODE_PROGRAM to where it is.")
+    }
+    // As the node looks for it: MEND_GUEST, else beside mend-node.
+    let own_guest = std.sys.Env.var("MEND_GUEST") ?? ""
+    let guest = if own_guest.is_empty() { std.path.join(std.path.parent(node) ?? ".", "mend-guest") } else { own_guest }
+    if !(std.sys.Fs.exists(guest) ?? false) {
+        fail stuck("cannot find mend-guest at $guest. Put the static build of mend-guest next to mend-node, or set MEND_GUEST to it.")
+    }
+    Programs { server: server.clone(), node: node.clone(), guest, server_version: version_of(server)?, node_version: version_of(node)? }
+}
+
+pub fn default_codex_login() -> str needs { std.sys.Env } {
+    let own = std.sys.Env.var("CODEX_HOME") ?? ""
+    if !own.is_empty() { return std.path.join(own, "auth.json") }
+    std.path.join(std.sys.Env.var("HOME") ?? "", ".codex/auth.json")
+}
+
+/// Checks that `path` is a Codex login. It is only read here, and never shown.
+pub fn check_codex_login(path: str) needs { std.sys.Fs } fails { Stuck } {
+    if !(std.sys.Fs.exists(path) ?? false) {
+        fail stuck("there is no Codex login at $path. Sign in with codex login, or pass --codex-login <file>, then run mend server start again.")
+    }
+    let text = std.sys.Fs.read_text(path) catch { _ => fail stuck("cannot read the Codex login at $path. Check that it is yours.") }
+    if !text.contains("\"tokens\"") && !text.contains("\"OPENAI_API_KEY\"") {
+        fail stuck("$path is not a Codex login. Sign in again with codex login, then run mend server start again.")
+    }
+}
+
+/// Whether nothing listens on `port` on loopback. The look binds as the server does, with
+/// SO_REUSEADDR, so connections a stopped server left closing do not count as taking it.
+pub fn port_free(port: u64) -> bool needs { std.sys.Net } {
+    if port == 0 || port > 65_535 { return false }
+    let opened = try std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f00_0001), port.to_u16()), std.sys.ListenOptions { reuse_addr: true })
+    match move opened {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            true
+        },
+        .Err(_) => false,
+    }
+}
+
+/// The first free port from `from` on.
+pub fn pick_port(from: u64, not: u64) -> u64 needs { std.sys.Net } fails { Stuck } {
+    for p in from..from + 500 {
+        if p != not && port_free(p) { return p }
+    }
+    fail stuck("found no free port on 127.0.0.1 from $from to ${from + 499}. Pass one with --port.")
+}
+
+/// The name this machine's node is recorded under.
+priv fn host_name() -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? ""
+    let h = text.trim()
+    if h.is_empty() || h.len() > 60 { "this machine" } else { h }
+}
+
+/// The name this machine's person is recorded under.
+priv fn person_name() -> str needs { std.sys.Env } {
+    let u = (std.sys.Env.var("USER") ?? "").trim()
+    if u.is_empty() || u.len() > 60 { "me" } else { u }
+}
+
+/// Runs `mend-server` once for `args`, and fails with what it said.
+priv fn server_tool(program: str, args: Vec<str>, what: str) needs { std.sys.Process } fails { Stuck } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    let o = std.sys.Process.run_status(c) catch { _ => fail stuck("cannot run $program.") }
+    if succeeded(o) { return }
+    let lines: Vec<str> = []
+    for l in o.stderr.trim().lines() {
+        let t = l.trim()
+        lines.push(if t.starts_with("mend-server: ") { t[13..].clone() } else { t.clone() })
+    }
+    fail stuck("could not $what: ${clean_text(std.text.join(lines, " "))}")
+}
+
+/// The last `n` lines of a log, for a message.
+pub fn log_tail(path: str, n: u64) -> str needs { std.sys.Fs } {
+    let text = std.text.from_utf8_lossy((std.sys.Fs.read(path) ?? []).view_of())
+    let lines = text.trim().lines()
+    let from = if lines.len() > n { lines.len() - n } else { 0 }
+    let out: Vec<str> = []
+    for i in from..lines.len() { out.push("    ${clean_text(lines.get_cloned(i) ?? "")}") }
+    std.text.join(out, "\n")
+}
+
+/// Makes or starts the install's Postgres, and waits until it answers. Returns its port and
+/// whether this call started it.
+priv fn ensure_postgres(root: str, mut inst: Install) -> (u64, bool) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Stuck } {
+    let name = container_name(inst.id)
+    let c = find_container(name)?
+    check_ours(c, "container", name, inst.id)?
+    if c.exists && c.status == "running" {
+        wait_postgres(name)?
+        return (c.port, false)
+    }
+    if !inst.postgres_made {
+        // Postgres stopped before it had once answered. The image takes a half-made database for
+        // a finished one and never mends it. Nothing was stored in it yet: make it again.
+        if c.exists { let _ = docker(["rm", "--force", name.clone()])? }
+        let half = find_volume(volume_name(inst.id))?
+        check_ours(half, "volume", volume_name(inst.id), inst.id)?
+        if half.exists {
+            let gone = docker(["volume", "rm", volume_name(inst.id)])?
+            if !succeeded(gone) { fail stuck("could not clear the database a stopped first start left: ${first_words(gone)}. Run docker volume rm ${volume_name(inst.id)}, then mend server start again.") }
+        }
+        c = Found { exists: false }
+    }
+    if c.exists {
+        let started = docker(["start", name.clone()])?
+        if succeeded(started) {
+            wait_postgres(name)?
+            return (c.port, true)
+        }
+        if !port_taken(started) { fail stuck("Postgres would not start: ${first_words(started)}. See mend server logs postgres.") }
+        // Its port went to another program while it was stopped. The container holds nothing:
+        // the data is in the volume, so it is made again on another port.
+        note("port ${c.port}, which Postgres had, is in use by another program, so Postgres moves to another one")
+        let _ = docker(["rm", "--force", name.clone()])?
+    }
+    let v = find_volume(volume_name(inst.id))?
+    check_ours(v, "volume", volume_name(inst.id), inst.id)?
+    if !v.exists {
+        let made = docker(["volume", "create", "--label", "$INSTALL_LABEL=${inst.id}", volume_name(inst.id)])?
+        if !succeeded(made) { fail stuck("could not make the Docker volume ${volume_name(inst.id)}: ${first_words(made)}") }
+    }
+    let tries: u64 = 0
+    loop {
+        let port = if inst.postgres_port != 0 && port_free(inst.postgres_port) { inst.postgres_port } else { pick_port(DEFAULT_POSTGRES_PORT.to_u64(), inst.postgres_port)? }
+        if port != inst.postgres_port {
+            inst.postgres_port = port
+            save_install(root, inst)?
+        }
+        let ran = run_postgres(root, inst.id, port)?
+        if succeeded(ran) { break }
+        // A start killed a moment ago had asked for it, and Docker made it after the look above.
+        // It may be making its database now, so it is given time before it is taken away.
+        if name_taken(ran) {
+            let until = now_ms() + 5_000
+            loop {
+                let late = find_container(name)?
+                check_ours(late, "container", name, inst.id)?
+                if late.exists && late.status == "running" {
+                    wait_postgres(name)?
+                    return (late.port, true)
+                }
+                if !late.exists || now_ms() > until { break }
+                pause(100)
+            }
+        }
+        // A container docker made but could not start is left behind; it is this install's.
+        let _ = docker(["rm", "--force", name.clone()])?
+        tries += 1
+        if name_taken(ran) && tries < 8 { continue }
+        if !port_taken(ran) || tries >= 8 { fail stuck("Postgres would not start: ${first_words(ran)}") }
+        // Another install took it at the same moment: try further on, where it is less likely to.
+        inst.postgres_port = pick_port(DEFAULT_POSTGRES_PORT.to_u64() + 1 + random_below(2_000)?, port)?
+    }
+    wait_postgres(name)?
+    (inst.postgres_port, true)
+}
+
+priv fn wait_postgres(name: str) needs { std.sys.Env, std.sys.Process, std.sys.Clock } fails { Stuck } {
+    let deadline = now_ms() + POSTGRES_WAIT_MS
+    loop {
+        if postgres_ready(name) { return }
+        let c = find_container(name)?
+        if !c.exists || c.status != "running" {
+            fail stuck("Postgres stopped as it started. It said:\n${postgres_tail(name, 8)}\nSee mend server logs postgres.")
+        }
+        if now_ms() > deadline { fail stuck("Postgres did not answer within ${POSTGRES_WAIT_MS / 1_000} s. See mend server logs postgres.") }
+        pause(250)
+    }
+}
+
+/// What `/health` says, or `None` when nothing answers.
+priv fn health_of(port: u64) -> Option<api.Health> needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } {
+    let s = parse_server("http://127.0.0.1:$port") ?? return .None
+    let opened = try Io.open()
+    let .Ok(io) = opened else { return .None }
+    let got = try call_json<api.Health>(mut io, Endpoint { server: s, key: "" }, .Get, api.Route.Health.pattern(), "", 200)
+    io.close()
+    got.ok()
+}
+
+pub fn node_id_of(root: str) -> str needs { std.sys.Fs } {
+    (std.sys.Fs.read_text(std.path.join(node_state(root), "node-id")) ?? "").trim()
+}
+
+/// Waits until the server answers as mend-server `version` and says this install's node is
+/// connected: then a session could run. Fails as soon as a part ends, with what it said.
+priv fn wait_up(root: str, port: u64, version: str, base: KeeperState) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Stuck } {
+    let deadline = now_ms() + UP_WAIT_MS
+    let want = version.replace("mend-server ", "")
+    let server_ok = false
+    loop {
+        if load_keeper_state(root) is .Some(st) {
+            if st.server.exits > base.server.exits {
+                fail stuck("mend-server stopped as it started (${st.server.last_exit}). It said:\n${log_tail(log_path(root, "server"), 8)}")
+            }
+            if st.node.exits > base.node.exits {
+                fail stuck("mend-node stopped as it started (${st.node.last_exit}). It said:\n${log_tail(log_path(root, "node"), 8)}")
+            }
+        }
+        if health_of(port) is .Some(h) {
+            if h.ok && h.version != want {
+                fail stuck("something other than this install's server answers on port $port (it says version ${clean_text(h.version)}). Stop it, or pass another --port.")
+            }
+            server_ok = h.ok
+            let node = node_id_of(root)
+            if h.ok && !node.is_empty() && h.node == node { return }
+        }
+        if now_ms() > deadline {
+            if server_ok { fail stuck("the node did not connect to the server within ${UP_WAIT_MS / 1_000} s. It said:\n${log_tail(log_path(root, "node"), 8)}") }
+            fail stuck("mend-server did not answer within ${UP_WAIT_MS / 1_000} s. It said:\n${log_tail(log_path(root, "server"), 8)}")
+        }
+        pause(200)
+    }
+}
+
+/// Stops what a failed start started, so nothing is left half started. Returns "" when that
+/// worked, or the words to add to the message when it did not.
+priv fn undo(root: str, id: str, keeper: bool, postgres: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let left: Vec<str> = []
+    if keeper {
+        let stopped = try stop_parts(root)
+        if stopped is .Err(e) { left.push(e.message.clone()) }
+    }
+    if postgres {
+        let stopped = try stop_postgres(id)
+        if stopped is .Err(e) { left.push(e.message.clone()) }
+    }
+    if left.is_empty() { "" } else { " Stopping what it had started failed too: ${std.text.join(left, " ")}" }
+}
+
+/// Whether the latest server the keeper started could not listen on `port`.
+priv fn lost_port(root: str, port: u64) -> bool needs { std.sys.Fs } {
+    let text = std.text.from_utf8_lossy((std.sys.Fs.read(log_path(root, "server")) ?? []).view_of())
+    let marker = "mend server: keeper started"
+    let from: u64 = 0
+    loop {
+        let .Ok(at) = try text.find_from(marker, from) else { break }
+        from = at + marker.len()
+    }
+    let last: str = text[from..].clone()
+    last.contains("cannot listen on 127.0.0.1:$port")
+}
+
+/// Starts the keeper in a session of its own, so it outlives this command and the terminal.
+priv fn spawn_keeper(root: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Stuck } {
+    let me = std.sys.Process.self_path() catch { _ => fail stuck("cannot tell where the mend program is, to start its keeper.") }
+    let c = std.sys.command(me)
+    c.args = ["server", "keep", root.clone()]
+    let spawned = try std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .File { path: std.path.join(std.path.join(root, "logs"), "keeper.log"), append: true },
+        own_group: false, reset_sigpipe: true, detached: true,
+    })
+    let .Ok(child) = move spawned else { fail stuck("could not start the keeper (mend server keep).") }
+    match move child.detach() {
+        .Ok(_) => (),
+        .Err(e) => {
+            let std.sys.IoDetachError { child: left, error: _ } = move e
+            left.abort()
+        },
+    }
+    // Until it holds its lock and has said who it is.
+    let deadline = now_ms() + 10_000
+    while now_ms() < deadline {
+        if running_keeper(root) is .Some(_) { return }
+        pause(50)
+    }
+    fail stuck("the keeper did not start. See ${std.path.join(std.path.join(root, "logs"), "keeper.log")}.")
+}
+
+/// Stops the keeper, which stops the node and then the server, and any part a dead keeper left
+/// running. Returns whether anything was running.
+pub fn stop_parts(root: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Stuck } {
+    let lock = run_path(root, "keeper.lock")
+    // A keeper that holds its lock but has not said who it is yet is a moment from doing so.
+    let k: Option<Proc> = .None
+    let deadline = now_ms() + 5_000
+    loop {
+        k = running_keeper(root)
+        if k is .Some(_) || !lock_held(lock) || now_ms() > deadline { break }
+        pause(50)
+    }
+    let any = false
+    if k is .Some(p) {
+        any = true
+        std.sys.Process.kill(p.pid, 15) ?? ()
+        let until = now_ms() + KEEPER_STOP_MS
+        while lock_held(lock) && now_ms() < until { pause(100) }
+        if lock_held(lock) && alive(p) {
+            let _ = end_proc(p, 0)
+        }
+    }
+    for (_, p) in find_parts(root) {
+        any = true
+        if !end_proc(p, NODE_STOP_MS) { fail stuck("could not stop process ${p.pid}. Stop it by hand, then run mend server stop again.") }
+    }
+    any
+}
+
+priv fn stop_postgres(id: str) -> bool needs { std.sys.Env, std.sys.Process } fails { Stuck } {
+    let name = container_name(id)
+    let c = find_container(name)?
+    if !c.exists || c.install != id || c.status != "running" { return false }
+    let o = docker(["stop", name])?
+    if !succeeded(o) { fail stuck("could not stop Postgres: ${first_words(o)}") }
+    true
+}
+
+/// Logs this machine's mend in to the server, unless it is logged in to another one.
+priv fn login_here(root: str, port: u64, key: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Stuck } {
+    let url = "http://127.0.0.1:$port"
+    let dir = config_dir() catch { p => fail stuck(p.message) }
+    let saved = try load_login(dir)
+    match saved {
+        .Ok(s) => {
+            if s.server == url && s.key == key { return "mend is logged in to it." }
+            if s.key != key && s.server != url {
+                return "mend stays logged in to ${s.server}. To use this server instead, run: mend login $url < ${secret_path(root, "access-key")}"
+            }
+        },
+        .Err(p) => if !p.missing { fail stuck(p.message) },
+    }
+    save_login(dir, Saved { server: url.clone(), key: key.clone() }) catch { p => fail stuck(p.message) }
+    "mend is logged in to it, with a key kept in ${std.path.join(dir, LOGIN_FILE)}."
+}
+
+/// What `start` was asked for, with what the install remembers filled in.
+priv fn merged(inst: Install, o: StartOptions) -> Install needs { std.sys.Env } {
+    let m = inst.clone()
+    if !o.runtime.is_empty() { m.runtime = o.runtime.clone() }
+    if m.runtime.is_empty() { m.runtime = "docker" }
+    if !o.image.is_empty() { m.image = o.image.clone() }
+    if m.image.is_empty() { m.image = DEFAULT_IMAGE }
+    if !o.codex_login.is_empty() { m.codex_login = o.codex_login.clone() }
+    if m.codex_login.is_empty() { m.codex_login = default_codex_login() }
+    m
+}
+
+priv fn runtime_words(runtime: str) -> str { if runtime == "vm" { "microVMs" } else { "Docker" } }
+
+/// `mend server start`.
+/// What `mend server start` was asked for. Empty fields, and a port of 0, were not given.
+@derive(Eq, Show)
+pub struct StartOptions {
+    pub runtime: str
+    pub image: str
+    pub codex_login: str
+    pub port: u64
+}
+
+pub fn server_start(o: StartOptions) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let ran = try {
+        let root = state_dir()?
+        private_dirs(root)?
+        let waited = try_lock(state_path(root, "lock"), 0)?
+        let lock = match move waited {
+            .Some(h) => h,
+            .None => {
+                note("another mend server command is working on $root; waiting for it to finish.")
+                try_lock(state_path(root, "lock"), LOCK_WAIT_MS)? ?? fail stuck("another mend server command kept $root busy for ${LOCK_WAIT_MS / 60_000} minutes. Check what it is doing, then try again.")
+            },
+        }
+        let r = try start_locked(root, o)
+        lock.release()
+        r?
+    }
+    match ran {
+        .Ok(()) => 0,
+        .Err(s) => {
+            note(s.message)
+            s.code
+        },
+    }
+}
+
+/// Whether everything of `inst` runs and answers as it should for `plan`.
+priv fn all_up(root: str, inst: Install, plan: Plan) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } {
+    if running_keeper(root) is .None { return false }
+    let .Ok(old) = try load_plan(root) else { return false }
+    if old != plan { return false }
+    if !postgres_ready(container_name(inst.id)) { return false }
+    let .Some(h) = health_of(inst.server_port) else { return false }
+    let node = node_id_of(root)
+    h.ok && !node.is_empty() && h.node == node
+}
+
+priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Stuck } {
+    let progs = find_programs()?
+    let had = load_install(root)?
+    let fresh = had is .None
+    let base = had ?? Install { id: random_hex(6)?, made_by: VERSION }
+    let inst = merged(base, o)
+    let port = o.port
+    if port != 0 { inst.server_port = port }
+    let url_now = "http://127.0.0.1:${inst.server_port}"
+    let plan = Plan { server_bin: progs.server.clone(), node_bin: progs.node.clone(), guest: progs.guest.clone(), server_port: inst.server_port, runtime: inst.runtime.clone(), image: inst.image.clone(), codex_login: inst.codex_login.clone() }
+    let keeper = running_keeper(root)
+    if !fresh && all_up(root, inst, plan) {
+        note("Mend is already running at $url_now; nothing changed. mend server status shows each part.")
+        return
+    }
+    if keeper is .Some(_) {
+        let .Ok(old) = try load_plan(root) else { fail stuck("the keeper runs without a plan. Run mend server stop, then mend server start.") }
+        if old != plan {
+            fail stuck("Mend is running with other settings (port ${old.server_port}, ${runtime_words(old.runtime)}, image ${old.image}). Run mend server stop first, then mend server start with the new ones.")
+        }
+    }
+    // What must be here before anything starts.
+    let _ = docker_version()?
+    if !image_present(POSTGRES_IMAGE) {
+        note("fetching the Postgres image $POSTGRES_IMAGE; this takes a minute the first time.")
+        let pulled = docker(["pull", "--quiet", POSTGRES_IMAGE])?
+        if !succeeded(pulled) { fail stuck("could not fetch $POSTGRES_IMAGE: ${first_words(pulled)}. Check the network, or docker pull it yourself, then run mend server start again.") }
+    }
+    if !image_present(inst.image) {
+        if inst.image == DEFAULT_IMAGE {
+            fail stuck("the workspace image $DEFAULT_IMAGE is not here. Build it from the Mend source with: docker build -t $DEFAULT_IMAGE images/base, then run mend server start again.")
+        }
+        fail stuck("the workspace image ${inst.image} is not here. Build or pull it, or pass another --image, then run mend server start again.")
+    }
+    check_codex_login(inst.codex_login)?
+    // The install's id is saved before anything is made with it.
+    save_install(root, inst)?
+    let pw_path = secret_path(root, "postgres-password")
+    let volume = find_volume(volume_name(inst.id))?
+    check_ours(volume, "volume", volume_name(inst.id), inst.id)?
+    check_ours(find_container(container_name(inst.id))?, "container", container_name(inst.id), inst.id)?
+    if volume.exists && !(std.sys.Fs.exists(pw_path) ?? false) {
+        fail stuck("the database volume ${volume_name(inst.id)} is here, but the password it was made with, kept in $pw_path, is gone. Put that file back. Or, to start again with an empty database, run docker volume rm ${volume_name(inst.id)}.")
+    }
+    let pw = ensure_secret(pw_path, random_hex(24)?)?
+    let _ = ensure_secret(secret_path(root, "node-token"), "mendnode_${random_hex(32)?}")?
+    let key = ensure_secret(secret_path(root, "access-key"), "${api.KEY_PREFIX}${random_hex(32)?}")?
+    let (pg_port, pg_started) = ensure_postgres(root, mut inst)?
+    // Saved before anything is stored in it.
+    if pg_port != inst.postgres_port || !inst.postgres_made {
+        inst.postgres_port = pg_port
+        inst.postgres_made = true
+        save_install(root, inst)?
+    }
+    let url_path = secret_path(root, "database-url")
+    let db_url = "postgres://mend:$pw@127.0.0.1:$pg_port/mend"
+    if (read_private(url_path)? ?? "").trim() != db_url { write_private_text(url_path, "$db_url\n")? }
+    // Migrations run here, so a database a newer Mend made is refused before anything runs.
+    let prepared = try {
+        server_tool(progs.server, ["create-person", "--name", person_name(), "--key-file", secret_path(root, "access-key"), "--database-url-file", url_path.clone()], "prepare the database")?
+        server_tool(progs.server, ["create-node", "--name", host_name(), "--token-file", secret_path(root, "node-token"), "--database-url-file", url_path.clone()], "record this machine's node")?
+    }
+    if prepared is .Err(s) { fail stuck("${s.message}${undo(root, inst.id, false, pg_started)}") }
+    // Another program can take a free port between the look and the server's bind; then the
+    // server is started again on the next free one.
+    let tries: u64 = 0
+    loop {
+        let started_keeper = false
+        let ok = try {
+            if running_keeper(root) is .None {
+                // The port is chosen only while nothing of this install holds it.
+                let wanted = if inst.server_port == 0 { DEFAULT_SERVER_PORT.to_u64() } else { inst.server_port }
+                let chosen = if port_free(wanted) { wanted } else {
+                    if port != 0 { fail stuck("port $port on 127.0.0.1 is in use by another program. Stop it, or pass another --port.") }
+                    let p = pick_port(wanted + 1, 0)?
+                    note("port $wanted is in use by another program, so the server takes port $p.")
+                    p
+                }
+                if chosen != inst.server_port {
+                    inst.server_port = chosen
+                    save_install(root, inst)?
+                }
+                plan.server_port = inst.server_port
+                write_private_text(run_path(root, "plan.json"), "${std.json.encode(plan)}\n")?
+                spawn_keeper(root)?
+                started_keeper = true
+            }
+            let base_state = load_keeper_state(root) ?? KeeperState { keeper: Proc { pid: 0, started: 0 } }
+            if started_keeper { base_state = KeeperState { keeper: base_state.keeper } }
+            wait_up(root, inst.server_port, progs.server_version, base_state)?
+        }
+        let .Err(s) = ok else { break }
+        let lost = started_keeper && port == 0 && tries < 8 && lost_port(root, inst.server_port)
+        if lost {
+            let left = undo(root, inst.id, true, false)
+            if !left.is_empty() { fail stuck("${s.message}$left") }
+            tries += 1
+            note("port ${inst.server_port} was taken just as the server started, so it tries the next free one.")
+            inst.server_port = pick_port(DEFAULT_SERVER_PORT.to_u64() + 1 + random_below(2_000)?, inst.server_port)?
+            save_install(root, inst)?
+            continue
+        }
+        fail stuck("${s.message}${undo(root, inst.id, started_keeper, pg_started)}")
+    }
+    let url = "http://127.0.0.1:${inst.server_port}"
+    let login = login_here(root, inst.server_port, key)?
+    note("Mend is running at $url, and its node runs workspaces in ${runtime_words(inst.runtime)}. This machine's $login")
+    std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln("Next:")
+    std.sys.Stdio.eprintln("  mend project add <repository url or path>")
+    std.sys.Stdio.eprintln("  mend codex \"<what Codex should do>\"")
+    std.sys.Stdio.eprintln("  mend diff <session>     shows the change Codex made")
+    std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln("mend server status shows each part, and mend server stop stops them.")
+}
+
+/// `mend server stop`.
+pub fn server_stop() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let ran = try {
+        let root = state_dir()?
+        let .Some(inst) = load_install(root)? else {
+            note("Mend is not set up in $root, so there is nothing to stop.")
+            return 0
+        }
+        let lock = try_lock(state_path(root, "lock"), LOCK_WAIT_MS)? ?? fail stuck("another mend server command kept $root busy. Check what it is doing, then try again.")
+        let r = try {
+            let parts = stop_parts(root)?
+            let pg = stop_postgres(inst.id)?
+            (parts, pg)
+        }
+        lock.release()
+        let (parts, pg) = r?
+        if parts || pg {
+            note("stopped Mend. Workspaces keep running, and the data stays in the Docker volume ${volume_name(inst.id)}; mend server start brings it all back.")
+        } else {
+            note("Mend was not running, so nothing changed.")
+        }
+    }
+    match ran {
+        .Ok(()) => 0,
+        .Err(s) => {
+            note(s.message)
+            s.code
+        },
+    }
+}
+
+priv fn row(name: str, state: str, detail: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("  ${pad(name, 10)}${pad(state, 22)}$detail")
+}
+
+priv fn part_detail(p: PartState) -> str {
+    if p.exits == 0 { return "" }
+    let times = if p.exits == 1 { "once" } else { "${p.exits} times" }
+    "; it ended $times since the keeper started, last with ${p.last_exit}"
+}
+
+/// `mend server status`.
+pub fn server_status() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } {
+    let ran = try {
+        let root = state_dir()?
+        let .Some(inst) = load_install(root)? else {
+            note("Mend is not set up in $root yet. Start it with mend server start.")
+            return 1
+        }
+        let all = true
+        std.sys.Stdio.eprintln("Mend on this machine: install ${inst.id}, made by mend ${inst.made_by}, data in $root")
+        let pg = find_container(container_name(inst.id))?
+        let pg_detail = "on 127.0.0.1:${pg.port}, data in Docker volume ${volume_name(inst.id)}"
+        if pg.exists && pg.install == inst.id && pg.status == "running" {
+            if postgres_ready(container_name(inst.id)) {
+                row("postgres", "running, answers", "PostgreSQL ${postgres_version(container_name(inst.id))} $pg_detail")
+            } else {
+                all = false
+                row("postgres", "running, silent", "$pg_detail; it may be starting")
+            }
+        } else {
+            all = false
+            let words = if !pg.exists { "not made yet" } else if pg.status == "exited" || pg.status == "created" { "stopped" } else { pg.status.clone() }
+            row("postgres", words, if pg.exists { pg_detail } else { "" })
+        }
+        let keeper = running_keeper(root)
+        let st = load_keeper_state(root)
+        let plan = try load_plan(root)
+        let url = "http://127.0.0.1:${inst.server_port}"
+        let h: Option<api.Health> = if keeper is .Some(_) { health_of(inst.server_port) } else { .None }
+        let server_state = match st {
+            .Some(s) => s.server.clone(),
+            .None => PartState {},
+        }
+        let node_state_now = match st {
+            .Some(s) => s.node.clone(),
+            .None => PartState {},
+        }
+        if keeper is .None {
+            all = false
+            row("server", "stopped", "")
+            row("node", "stopped", "")
+        } else {
+            let running = alive(Proc { pid: server_state.pid, started: server_state.started })
+            match h {
+                .Some(health) => row("server", "running, answers", "mend-server ${clean_text(health.version)} at $url, pid ${server_state.pid}${part_detail(server_state)}"),
+                .None => {
+                    all = false
+                    row("server", if running { "running, silent" } else { "not running" }, "at $url${part_detail(server_state)}")
+                },
+            }
+            let node_running = alive(Proc { pid: node_state_now.pid, started: node_state_now.started })
+            let node_version = match plan {
+                .Ok(p) => version_of(p.node_bin) ?? "",
+                .Err(_) => "",
+            }
+            let id = node_id_of(root)
+            let connected = h is .Some(health) && !id.is_empty() && health.node == id
+            let words = "$node_version, workspaces in ${runtime_words(inst.runtime)}, node $id, pid ${node_state_now.pid}${part_detail(node_state_now)}"
+            if connected {
+                row("node", "running, connected", words)
+            } else {
+                all = false
+                row("node", if node_running { "running, not connected" } else { "not running" }, words)
+            }
+        }
+        row("logs", "", "${std.path.join(root, "logs")}; mend server logs server|node|postgres")
+        if !all { std.sys.Stdio.eprintln("Not everything runs. mend server start starts what is stopped; mend server logs shows what a part said.") }
+        if all { 0u8 } else { 1u8 }
+    }
+    match ran {
+        .Ok(code) => code,
+        .Err(s) => {
+            note(s.message)
+            s.code
+        },
+    }
+}
+
+/// Copies the log at `path` from `offset` to standard output. Returns the new offset.
+priv fn copy_log(path: str, offset: u64) -> u64 needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes = std.sys.Fs.read(path) ?? []
+    let from = if bytes.len() < offset { 0 } else { offset }
+    if from < bytes.len() { std.sys.Stdio.write_out(bytes.slice(from, bytes.len()).view_of()) ?? () }
+    bytes.len()
+}
+
+/// `mend server logs`.
+pub fn server_logs(part: str, follow: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    let ran = try {
+        let root = state_dir()?
+        let .Some(inst) = load_install(root)? else {
+            note("Mend is not set up in $root yet. Start it with mend server start.")
+            return 1
+        }
+        if part == "postgres" {
+            let c = std.sys.command(docker_program())
+            c.args = if follow { ["logs", "--follow", container_name(inst.id)] } else { ["logs", container_name(inst.id)] }
+            c.stdout = .Inherit
+            c.stderr = .Inherit
+            let o = std.sys.Process.run_status(c) catch { _ => fail stuck("cannot run docker.") }
+            return if succeeded(o) { 0 } else { 1 }
+        }
+        let path = log_path(root, part)
+        if !(std.sys.Fs.exists(path) ?? false) {
+            note("there is no $part log yet at $path. It is made when mend server start runs the $part.")
+            return 1
+        }
+        let _ = copy_log("$path.1", 0)
+        let offset = copy_log(path, 0)
+        if !follow { return 0 }
+        let watching = try std.sys.Signals.open([.Int, .Term])
+        let .Ok(signals) = move watching else { fail stuck("could not watch for Ctrl-C.") }
+        let inode = (std.sys.Fs.stat(path) ?? std.sys.Stat { kind: .File, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0 }).inode
+        loop {
+            let got = try std.sys.Signals.wait(signals, .Some(250_000_000))
+            if got is .Ok(.Some(_)) { break }
+            let now = std.sys.Fs.stat(path) ?? std.sys.Stat { kind: .File, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0 }
+            if now.inode != inode {
+                // It was started again: what is left of the old one is now the older file.
+                let _ = copy_log("$path.1", offset)
+                inode = now.inode
+                offset = 0
+            }
+            offset = copy_log(path, offset)
+        }
+        signals.close() ?? ()
+        0u8
+    }
+    match ran {
+        .Ok(code) => code,
+        .Err(s) => {
+            note(s.message)
+            s.code
+        },
+    }
+}

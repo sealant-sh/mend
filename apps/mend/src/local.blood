@@ -1,0 +1,412 @@
+namespace mend
+
+// What `mend server` keeps on this machine, and how it tells its own processes from anyone
+// else's. Everything is under one state directory, so two installs with different directories
+// never touch each other.
+//
+//   install.json          the install's id, ports and options        0600
+//   lock                  held by start and stop while they work
+//   secrets/              0700
+//     postgres-password   made once; Postgres reads it from a mounted file
+//     database-url        the server reads it with --database-url-file
+//     node-token          the node reads it with --token-file
+//     access-key          this machine's person; also saved as the CLI's login
+//   node/                 the node's state (MEND_NODE_STATE)
+//   logs/                 server.log, node.log and one older file of each     0700
+//   run/                  the keeper's lock, plan and state                    0700
+
+pub const STATE_DIR_ENV: str = "MEND_STATE_DIR"
+pub const STATE_DIR_NAME: str = "mend-blood"
+/// The label on every container and volume an install makes, holding its id.
+pub const INSTALL_LABEL: str = "sh.mend.install"
+pub const POSTGRES_IMAGE: str = "postgres:18-alpine"
+pub const DEFAULT_IMAGE: str = "mend-base:dev"
+pub const DEFAULT_SERVER_PORT: u16 = 8470
+pub const DEFAULT_POSTGRES_PORT: u16 = 15432
+/// A log file is started again after this many bytes, keeping one older file.
+pub const LOG_MAX_BYTES: u64 = 8_388_608
+/// For tests: a smaller limit.
+pub const LOG_MAX_ENV: str = "MEND_SERVER_LOG_MAX_BYTES"
+
+/// Why a `mend server` command stopped: one plain message and the exit status.
+@derive(Eq, Show)
+pub struct Stuck {
+    pub message: str
+    pub code: u8 = 1
+}
+
+pub fn stuck(message: str) -> Stuck { Stuck { message: message.clone() } }
+
+/// What an install remembers between commands.
+@derive(std.Json, Eq, Show)
+pub struct Install {
+    /// 12 hexadecimal digits, in the names and labels of its container and volume.
+    pub id: str
+    /// The version of mend that made it.
+    pub made_by: str
+    pub server_port: u64 = 0
+    pub postgres_port: u64 = 0
+    /// Postgres has made its database and answered. Until then nothing was stored in it, so a
+    /// first start that was cut short is made again from nothing.
+    pub postgres_made: bool = false
+    pub runtime: str = "docker"
+    pub image: str = ""
+    pub codex_login: str = ""
+}
+
+/// What the keeper runs, written by `start` before it starts the keeper.
+@derive(std.Json, Eq, Show)
+pub struct Plan {
+    pub server_bin: str
+    pub node_bin: str
+    pub guest: str
+    pub server_port: u64
+    pub runtime: str
+    pub image: str
+    pub codex_login: str
+}
+
+/// A process, known by its pid and the moment it started, so a pid used again by another
+/// process is never taken for it.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Proc {
+    pub pid: u64
+    /// Clock ticks after boot, from /proc/<pid>/stat.
+    pub started: u64
+}
+
+/// One part the keeper runs, as `run/state.json` shows it.
+@derive(std.Json, Eq, Show)
+pub struct PartState {
+    /// 0 when it is not running.
+    pub pid: u64 = 0
+    pub started: u64 = 0
+    /// How many times it ended by itself since the keeper started.
+    pub exits: u64 = 0
+    /// How it ended last, such as `exit 1`.
+    pub last_exit: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct KeeperState {
+    pub keeper: Proc
+    pub server: PartState = PartState {}
+    pub node: PartState = PartState {}
+    /// The keeper is stopping its parts.
+    pub stopping: bool = false
+}
+
+pub fn state_path(root: str, rel: str) -> str { std.path.join(root, rel) }
+pub fn secret_path(root: str, name: str) -> str { std.path.join(std.path.join(root, "secrets"), name) }
+pub fn run_path(root: str, name: str) -> str { std.path.join(std.path.join(root, "run"), name) }
+pub fn log_path(root: str, part: str) -> str { std.path.join(std.path.join(root, "logs"), "$part.log") }
+pub fn node_state(root: str) -> str { std.path.join(root, "node") }
+pub fn container_name(id: str) -> str { "mend-postgres-$id" }
+pub fn volume_name(id: str) -> str { "mend-postgres-$id" }
+
+/// The state directory, as an absolute path: the process list and labels name it exactly.
+pub fn state_dir() -> str needs { std.sys.Env } fails { Stuck } {
+    let own = std.sys.Env.var(STATE_DIR_ENV) ?? ""
+    let dir = if !own.is_empty() {
+        own
+    } else {
+        let xdg = std.sys.Env.var("XDG_STATE_HOME") ?? ""
+        if !xdg.is_empty() {
+            std.path.join(xdg, STATE_DIR_NAME)
+        } else {
+            let home = std.sys.Env.var("HOME") ?? ""
+            if home.is_empty() { fail stuck("cannot tell where to keep Mend's data: set $STATE_DIR_ENV to a directory.") }
+            std.path.join(home, ".local/state/$STATE_DIR_NAME")
+        }
+    }
+    absolute(dir)?
+}
+
+pub fn absolute(dir: str) -> str needs { std.sys.Env } fails { Stuck } {
+    if dir.starts_with("/") { return std.path.normalize(dir) }
+    let here = std.sys.Env.var("PWD") ?? ""
+    if !here.starts_with("/") { fail stuck("cannot tell the current directory, so give $STATE_DIR_ENV as an absolute path.") }
+    std.path.normalize(std.path.join(here, dir))
+}
+
+/// Makes `dir` for this user alone, or checks that the one there is.
+pub fn private_dir(dir: str) needs { std.sys.Fs } fails { Stuck } {
+    let there = std.sys.Fs.exists(dir) ?? false
+    if !there {
+        let parent = std.path.parent(dir) ?? ""
+        if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent) catch { _ => fail stuck("cannot make the directory $parent. Check that you may write there, or set $STATE_DIR_ENV.") }
+        }
+        let made = try std.sys.Fs.create_dir_mode(dir, 0o700)
+        if made is .Err(e) && e.kind != .Exists { fail stuck("cannot make the directory $dir. Check that you may write there, or set $STATE_DIR_ENV.") }
+    }
+    let st = std.sys.Fs.stat(dir) catch { _ => fail stuck("cannot read the directory $dir. Check that it is yours.") }
+    if !(st.kind is .Dir) { fail stuck("$dir should be a directory, but it is not. Move it away, or set $STATE_DIR_ENV to another place.") }
+    if shared_mode(st.mode) { fail stuck("$dir can be opened by other users, and Mend keeps secrets there. Run chmod 700 $dir and try again.") }
+}
+
+/// Makes the state directory and the directories in it.
+pub fn private_dirs(root: str) needs { std.sys.Fs } fails { Stuck } {
+    private_dir(root)?
+    for d in ["secrets", "logs", "run"] { private_dir(state_path(root, d))? }
+}
+
+/// Writes `bytes` to `path` with mode 0600: whole under another name first, synced, then
+/// renamed, so a reader, or a command run after a crash, never sees half of it.
+pub fn write_private(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Stuck } {
+    let fresh = "$path.new"
+    // Left by a command that was stopped halfway; never read as the file itself.
+    if std.sys.Fs.exists(fresh) ?? false { std.sys.Fs.remove(fresh) ?? () }
+    let opened = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(fresh), .CreateNew, 0o600)
+    let .Ok(fd) = opened else { fail stuck("cannot write $fresh. Check that you may write there and the disk has room.") }
+    let wrote = try {
+        std.sys.Fs.write_all(fd, bytes)?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    let closed = try std.sys.Fs.close(fd)
+    if wrote.is_err() || closed.is_err() {
+        std.sys.Fs.remove(fresh) ?? ()
+        fail stuck("cannot write $fresh. Check that the disk has room.")
+    }
+    std.sys.Fs.rename(fresh, path) catch { _ => {
+        std.sys.Fs.remove(fresh) ?? ()
+        fail stuck("cannot replace $path. Check that you may write there.")
+    } }
+}
+
+pub fn write_private_text(path: str, text: str) needs { std.sys.Fs } fails { Stuck } {
+    write_private(path, std.bytes.of_str(text).view_of())?
+}
+
+/// The first line of a private file, or `None` when there is none. A file others can read is
+/// refused, and so is one that is not a file.
+pub fn read_private(path: str) -> Option<str> needs { std.sys.Fs } fails { Stuck } {
+    if !(std.sys.Fs.exists(path) ?? false) { return .None }
+    let st = std.sys.Fs.stat(path) catch { _ => fail stuck("cannot read $path.") }
+    if !(st.kind is .File) { fail stuck("$path should be a file, but it is not. Move it away and run mend server start again.") }
+    if shared_mode(st.mode) { fail stuck("$path can be read by other users. Run chmod 600 $path and try again.") }
+    let text = std.sys.Fs.read_text(path) catch { _ => fail stuck("cannot read $path.") }
+    .Some(text)
+}
+
+/// The secret in `path`, or `fresh`, saved, when there is none yet. A secret, once saved, is
+/// never made again: Postgres and the server already know it.
+pub fn ensure_secret(path: str, fresh: str) -> str needs { std.sys.Fs } fails { Stuck } {
+    if read_private(path)? is .Some(text) {
+        let line = (text.lines().get_cloned(0) ?? "").trim()
+        if line.is_empty() { fail stuck("$path is empty. Mend cannot make it again without losing what it protects; see mend server --help.") }
+        return line
+    }
+    write_private_text(path, "$fresh\n")?
+    fresh.clone()
+}
+
+/// A random number below `n`.
+pub fn random_below(n: u64) -> u64 needs { std.sys.Random } fails { Stuck } {
+    let b = std.sys.Random.bytes(8) catch { _ => fail stuck("this system gave no random bytes.") }
+    let v: u64 = 0
+    for x in b { v = (v << 8) | x.to_u64() }
+    if n == 0 { 0 } else { v % n }
+}
+
+/// `n` random bytes as hexadecimal.
+pub fn random_hex(n: u64) -> str needs { std.sys.Random } fails { Stuck } {
+    let b = std.sys.Random.bytes(n) catch { _ => fail stuck("this system gave no random bytes for a secret.") }
+    std.enc.hex_str(b.view_of())
+}
+
+pub fn load_install(root: str) -> Option<Install> needs { std.sys.Fs } fails { Stuck } {
+    let path = state_path(root, "install.json")
+    let .Some(text) = read_private(path)? else { return .None }
+    let i = std.json.decode<Install>(text) catch { _ => fail stuck("$path is damaged. Move it away to start a new install; the old one's data stays in its Docker volume.") }
+    if i.id.len() != 12 || !is_hex(i.id) { fail stuck("$path holds no install id. Move it away to start a new install.") }
+    .Some(i)
+}
+
+pub fn save_install(root: str, i: Install) needs { std.sys.Fs } fails { Stuck } {
+    write_private_text(state_path(root, "install.json"), "${std.json.encode(i)}\n")?
+}
+
+pub fn is_hex(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+/// A lock this process holds until it releases it or ends. The kernel lets go of it when the
+/// process ends, however it ends, so a killed command never leaves it held.
+pub linear struct Held { priv fd: std.os.Fd }
+
+pub fn Held.release(move h: Held) needs { std.sys.Fs } {
+    let Held { fd } = move h
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// Takes the lock in `path`, waiting up to `wait_ms`; `None` when someone else held it all along.
+pub fn try_lock(path: str, wait_ms: u64) -> Option<Held> needs { std.sys.Fs, std.sys.Clock } fails { Stuck } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate) catch { _ => fail stuck("cannot open the lock $path. Check that you may write there.") }
+    let deadline = now_ms() + wait_ms
+    loop {
+        let locked = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
+        match locked {
+            .Ok(()) => return .Some(Held { fd: move fd }),
+            .Err(e) => {
+                if e.kind != .WouldBlock {
+                    std.sys.Fs.close_quiet(move fd)
+                    fail stuck("cannot lock $path.")
+                }
+            },
+        }
+        if now_ms() >= deadline {
+            std.sys.Fs.close_quiet(move fd)
+            return .None
+        }
+        pause(50)
+    }
+}
+
+/// Whether some process holds the lock in `path` right now.
+pub fn lock_held(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if !(std.sys.Fs.exists(path) ?? false) { return false }
+    let probe = try try_lock(path, 0)
+    match move probe {
+        .Ok(.Some(h)) => {
+            h.release()
+            false
+        },
+        .Ok(.None) => true,
+        .Err(_) => false,
+    }
+}
+
+pub fn pause(ms: u64) {
+    let flag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(ms * 1_000_000)
+}
+
+/// A process's start time and state, from the text of /proc/<pid>/stat. Its name, in
+/// parentheses, may hold anything, so fields are counted from the last `)`.
+pub fn parse_stat(text: str) -> Option<(u64, bool)> {
+    let close = text.len()
+    let i = text.len()
+    while i > 0 {
+        i -= 1
+        if text.byte(i) == ')' {
+            close = i
+            break
+        }
+    }
+    if close >= text.len() || close + 2 > text.len() { return .None }
+    let rest: str = text[close + 2..text.len()].clone()
+    let f = rest.trim().split(" ")
+    // After the name: the state is field 3 and the start time field 22.
+    if f.len() < 20 { return .None }
+    let started: Option<u64> = try std.num.parse_u64(f[19])
+    let .Some(s) = started else { return .None }
+    .Some((s, f[0] == "Z" || f[0] == "X"))
+}
+
+/// The start time of `pid`, or `None` when it has ended or waits to be reaped.
+pub fn started_of(pid: u64) -> Option<u64> needs { std.sys.Fs } {
+    if pid == 0 { return .None }
+    let text: Option<str> = try std.sys.Fs.read_text("/proc/$pid/stat")
+    let .Some(t) = text else { return .None }
+    let .Some((started, ended)) = parse_stat(t) else { return .None }
+    if ended { .None } else { .Some(started) }
+}
+
+pub fn self_proc() -> Proc needs { std.sys.Fs, std.sys.Process } {
+    let pid = std.sys.Process.pid().to_u64()
+    Proc { pid, started: started_of(pid) ?? 0 }
+}
+
+/// Whether `p` is still that process, and running.
+pub fn alive(p: Proc) -> bool needs { std.sys.Fs } { p.pid != 0 && started_of(p.pid) == .Some(p.started) }
+
+/// The arguments `pid` was started with, its program first.
+pub fn cmdline(pid: u64) -> Vec<str> needs { std.sys.Fs } {
+    let read: Option<Vec<u8>> = try std.sys.Fs.read("/proc/$pid/cmdline")
+    let .Some(raw) = read else { return [] }
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0u64..raw.len() {
+        if raw[i] == 0 {
+            out.push(std.text.from_utf8_lossy(raw.slice(from, i).view_of()))
+            from = i + 1
+        }
+    }
+    if from < raw.len() { out.push(std.text.from_utf8_lossy(raw.slice(from, raw.len()).view_of())) }
+    out
+}
+
+/// Which part of the install in `root` a command line is: `server` for a mend-server reading
+/// this install's database URL, `node` for a mend-node with this install's token, else "".
+/// Those files are this install's alone, so no other program names them.
+pub fn part_of(argv: Vec<str>, root: str) -> str {
+    let .Some(program) = argv.get_view(0) else { return "" }
+    let url = secret_path(root, "database-url")
+    let token = secret_path(root, "node-token")
+    for i in 1u64..argv.len() {
+        let a = argv.get_cloned(i) ?? ""
+        let next = argv.get_cloned(i + 1) ?? ""
+        if a == "--database-url-file" && next == url && program.ends_with("mend-server") { return "server" }
+        if a == "--token-file" && next == token && program.ends_with("mend-node") { return "node" }
+    }
+    ""
+}
+
+/// Every running mend-server and mend-node of the install in `root`, found in the process list
+/// by the secrets they were started with. This is how processes a keeper left behind are found,
+/// even one started a moment before the keeper was stopped and never recorded.
+pub fn find_parts(root: str) -> Vec<(str, Proc)> needs { std.sys.Fs } {
+    let out: Vec<(str, Proc)> = []
+    let entries = std.sys.Fs.list("/proc") ?? []
+    for e in entries {
+        let pid = std.num.parse_u64(e.name) ?? 0
+        if pid == 0 { continue }
+        let part = part_of(cmdline(pid), root)
+        if part.is_empty() { continue }
+        let .Some(started) = started_of(pid) else { continue }
+        out.push((part, Proc { pid, started }))
+    }
+    out
+}
+
+/// Stops `p`: SIGTERM, then SIGKILL after `grace_ms`. Each signal goes only while the pid is
+/// still the process that started at `p.started`. Returns whether it has ended.
+pub fn end_proc(p: Proc, grace_ms: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if !alive(p) { return true }
+    // A pid that has just ended fails here; the look below sees that it has.
+    std.sys.Process.kill(p.pid, 15) ?? ()
+    let deadline = now_ms() + grace_ms
+    while now_ms() < deadline {
+        if !alive(p) { return true }
+        pause(50)
+    }
+    if !alive(p) { return true }
+    std.sys.Process.kill(p.pid, 9) ?? ()
+    let last = now_ms() + 10_000
+    while now_ms() < last {
+        if !alive(p) { return true }
+        pause(50)
+    }
+    !alive(p)
+}
+
+/// The keeper's state, or `None` when there is none or it is damaged.
+pub fn load_keeper_state(root: str) -> Option<KeeperState> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(run_path(root, "state.json"))
+    let .Some(t) = text else { return .None }
+    let decoded = try std.json.decode<KeeperState>(t)
+    decoded.ok()
+}
+
+/// The keeper of `root`, when one runs: it holds `run/keeper.lock`, and its state names a
+/// process that is still the one that wrote it.
+pub fn running_keeper(root: str) -> Option<Proc> needs { std.sys.Fs, std.sys.Clock } {
+    if !lock_held(run_path(root, "keeper.lock")) { return .None }
+    let .Some(st) = load_keeper_state(root) else { return .None }
+    if alive(st.keeper) { .Some(st.keeper) } else { .None }
+}

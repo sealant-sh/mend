@@ -59,6 +59,37 @@ test "the migrations make every table, apply once and stay recorded" {
 }
 
 @tag("db")
+test "a database migrated past what this program knows is refused, and an older one is migrated" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("a database migrated past what this program knows is refused, and an older one is migrated") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                // An empty database is older than this program: it is migrated.
+                assert newest_applied()? == 0
+                assert (try migrate_unless_newer()).ok() == .Some(1u64)
+                assert newest_applied()? == newest_known()
+                assert (try migrate_unless_newer()).ok() == .Some(0u64)
+                // A newer program recorded a migration this one does not know.
+                let future = newest_known() + 1
+                sql"INSERT INTO schema_migrations (version, name, checksum) SELECT $future, 'from the future', checksum FROM schema_migrations LIMIT 1".exec()?
+                let refused = try migrate_unless_newer()
+                assert refused.err() == .Some(Migrating.Newer { have: future, know: newest_known() })
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
 test "events appended at once from many tasks get every sequence number once" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let .Some(url) = test_database_url("events appended at once from many tasks get every sequence number once") else {

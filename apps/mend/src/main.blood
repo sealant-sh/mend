@@ -70,7 +70,7 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn run(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Tty } {
+priv fn run(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Tty, std.sys.Process, std.sys.Random } {
     match cmd {
         .Help { topic } => {
             out_text(help_for(topic) ?? MAIN_HELP)
@@ -81,6 +81,11 @@ priv fn run(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.
             0
         },
         .Login { server } => login(server),
+        .ServerStart { runtime, image, codex_login, port } => server_start(StartOptions { runtime: runtime.clone(), image: image.clone(), codex_login: codex_login.clone(), port: port.to_u64() }),
+        .ServerStop => server_stop(),
+        .ServerStatus => server_status(),
+        .ServerLogs { part, follow } => server_logs(part, follow),
+        .ServerKeep { state } => keep(state),
         _ => with_login(cmd),
     }
 }
@@ -133,6 +138,7 @@ priv fn with_login(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.F
             .Attach { session, json } => attach(mut io, at, session, json)?,
             .Stop { session, json } => stop(mut io, at, session, json)?,
             .Sessions { json } => sessions(mut io, at, json)?,
+            .Diff { session } => diff(mut io, at, session)?,
             _ => 2u8,
         }
     } catch {
@@ -461,6 +467,24 @@ priv fn stop(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { st
         say("session $short has no turn running, so there was nothing to stop.")
     }
     0
+}
+
+/// `mend diff`.
+priv fn diff(mut io: Io, at: Endpoint, wanted: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    let (status, bytes) = call_raw(mut io, at, .Get, api.Route.Diff.path_for(session.id), "")?
+    if status == 200 {
+        // As the agent's repository holds it, so `mend diff | git apply` works.
+        std.sys.Stdio.write_out(bytes.view_of()) ?? ()
+        if bytes.is_empty() { say("session $short changed nothing.") }
+        return 0
+    }
+    let r = Reply { status, body: std.text.from_utf8_lossy(bytes.view_of()) }
+    if trouble_of(r) is .Status { code, .. } && code == "no_change" {
+        say("session $short has no change yet: it is known once a turn ends.")
+        return 1
+    }
+    fail trouble_of(r)
 }
 
 @derive(std.Json)

@@ -2,9 +2,9 @@ Package {
     name: "mend"
     version: "0.1.0"
     entry: "mend.main"
-    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio, .Tty]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio, .Tty]
     // The end-to-end tests make scratch databases and run the server and the CLI.
-    test_caps: [.Db, .Random]
+    test_caps: [.Db]
     deps: [Dep { name: "api", caps: [] }]
     test_deps: [
         Dep { name: "verify", source: .Blood }

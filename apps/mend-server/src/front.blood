@@ -66,7 +66,7 @@ pub layer mend.server.Front: http.Exchange needs { Hub, std.sys.Clock, std.sys.N
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
-        if meta.route_id == api.Route.Health.id() { return json_reply(200, api.Health { ok: true }) }
+        if meta.route_id == api.Route.Health.id() { return json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node() }) }
         if meta.route_id == NODE_ROUTE_ID { return node_upgrade(req) }
         // Worker routes only land here when no worker lane is wired.
         error_reply(503, "unavailable", "the server is starting or stopping")
@@ -164,7 +164,7 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
     let needs_id = route == api.Route.GetSession || route == api.Route.SendPrompt || route == api.Route.Interrupt || route == api.Route.Events || route == api.Route.Diff
     if needs_id && !api.is_uuid(id) { return not_found() }
     match route {
-        .Health => json_reply(200, api.Health { ok: true }),
+        .Health => json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node() }),
         .ListProjects => {
             let out: Vec<api.Project> = []
             for p in move store.list_projects(person)? { out.push(project_of(move p)) }
