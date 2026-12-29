@@ -26,7 +26,7 @@ jobs:
           POSTGRES_PASSWORD: mend-ci
           POSTGRES_DB: mend
         ports:
-          - 127.0.0.1:5432:5432
+          - 5432:5432
         options: >-
           --health-cmd "pg_isready -U mend"
           --health-interval 2s
