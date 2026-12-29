@@ -34,6 +34,10 @@ priv fn shell_tree(dir: str) -> Vec<runnerproto.PathRule> needs { std.sys.Fs } {
     out
 }
 
+/// Ends a stand-in's script: it lives until the runner has checked its jail, as a monitor does. One
+/// that ends sooner leaves nothing to check, and is refused.
+priv fn until_checked(dir: str) -> str { "; until grep -q '\"jailed\":true' $dir/monitor.json 2>/dev/null; do sleep 0.01; done" }
+
 priv fn plan_in(dir: str, nft: str, argv: Vec<str>) -> runnerproto.Plan needs { std.sys.Fs } {
     runnerproto.Plan {
         argv: argv.clone(), env: ["PATH=/usr/bin:/bin:/run/current-system/sw/bin"], console: "$dir/console", exit_file: "$dir/exit",
@@ -77,7 +81,7 @@ test "the runner reads the monitor's status back and refuses one whose bounding 
         assert said.starts_with("refused the monitor's jail does not hold") && said.contains("CapBnd")
         assert left.is_empty()
         // The same plan, not planted, holds.
-        let q = plan_in(d.path(), nft, [shell()?, "-c", "grep -E '^(Cap|NoNewPrivs)' /proc/self/status; ls /proc/self/fd"])
+        let q = plan_in(d.path(), nft, [shell()?, "-c", "grep -E '^(Cap|NoNewPrivs)' /proc/self/status; ls /proc/self/fd${until_checked(d.path())}"])
         let ran = keep_plan(bin, d.path(), q)?
         let console = std.sys.Fs.read_text("${d.path()}/console") ?? ""
         assert ran.status == (std.sys.Exit.Code { code: 0 })
@@ -204,7 +208,7 @@ test "the monitor's file tree is its own paths: no socket, home or system file o
         let other = std.r#test.TempDir.with_prefix("mend-outside")?
         defer std.r#test.TempDir.close(move other)?
         std.sys.write_text("${other.path()}/secret", "of the host\n")?
-        let script = "for p in ${other.path()}/secret /etc/passwd /run/docker.sock /var/run/docker.sock /run/user /root /home /sys /dev/net; do [ -e $$p ] && echo there $$p; done; (echo x > /new-file) 2>/dev/null && echo wrote-root; echo mine > ${d.path()}/mine && echo wrote-own; echo done"
+        let script = "for p in ${other.path()}/secret /etc/passwd /run/docker.sock /var/run/docker.sock /run/user /root /home /sys /dev/net; do [ -e $$p ] && echo there $$p; done; (echo x > /new-file) 2>/dev/null && echo wrote-root; echo mine > ${d.path()}/mine && echo wrote-own; echo done${until_checked(d.path())}"
         let ran = keep_plan(bin, d.path(), plan_in(d.path(), nft, [shell()?, "-c", script]))?
         let console = std.sys.Fs.read_text("${d.path()}/console") ?? ""
         assert ran.status == (std.sys.Exit.Code { code: 0 })

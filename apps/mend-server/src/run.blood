@@ -300,8 +300,18 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
         signals.close() ?? ()
         return 1
     }
-    say("listening on http://${addr_text(o.listen_addr)}:${srv.port()}")
     let code = provide { Hub.Memory } {
+        // Before anything is answered: a node that connects at once must not hear that its token
+        // is wrong. Its next try would pass, but its log would have said so.
+        let tokens = provide { sql.pg.Pooled(pool) } {
+            try store.node_token_hashes()
+        }
+        // Without them the engine tries again on its next refresh, and nodes retry until then.
+        match tokens {
+            .Ok(hashes) => Hub.set_node_tokens(hashes),
+            .Err(e) => say("could not read the node tokens: database error ${std.text.show(e)}"),
+        }
+        say("listening on http://${addr_text(o.listen_addr)}:${srv.port()}")
         // The lease connection is linear, so it reaches the engine's thread through a channel.
         let to_engine: std.sync.Channel<store.Control> = std.sync.Channel.new(1)
         match move to_engine.send(move control) {

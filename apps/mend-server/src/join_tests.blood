@@ -6,7 +6,7 @@ namespace mend.server
 // stopped and their containers removed.
 
 /// Kills every stand-in Codex process in the session's workspace, as a crash of Codex would.
-priv fn kill_codex(r: Rig, sid: str) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+priv fn kill_codex(r: Rig, sid: str) -> bool needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs } {
     let script = "for p in /proc/[0-9]*; do grep -q fake-codex[.]sh \"$$p/cmdline\" 2>/dev/null && kill -9 \"$${p#/proc/}\"; done; true"
     let out = try in_workspace(r, sid, "root", script)
     out is .Ok(o) && o.status == (std.sys.Exit.Code { code: 0 })

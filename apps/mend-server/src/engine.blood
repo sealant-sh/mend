@@ -358,7 +358,6 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
     let e = Engine { active: Map.new(), link: no_link() }
     let recovered = provide { sql.pg.Pooled(pool) } {
         try {
-            Hub.set_node_tokens(store.node_token_hashes()?)
             recover(mut e)?
         }
     }
