@@ -2,6 +2,8 @@ namespace mend.server
 
 /// The pool's size. Workers, the engine and the feeder each hold at most one connection at a time.
 pub const DB_POOL_SIZE: u64 = 16
+/// How long a starting server waits for the lease of one that has just died.
+pub const LEASE_WAIT_MS: u64 = 5_000
 /// The most API requests running on workers at once. Beyond it the server answers 503.
 pub const MAX_IN_FLIGHT: u64 = 64
 
@@ -153,7 +155,13 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
         },
     }
     let holder = "mend-server pid ${std.sys.Process.pid()}"
-    let taken = try control.take_engine(holder)
+    let first_try = try control.take_engine(holder)
+    let taken = if first_try == .Err(store.ControlError.Held) {
+        say("waiting for the engine lease, which another server still holds")
+        try control.wait_engine(holder, LEASE_WAIT_MS)
+    } else {
+        first_try
+    }
     let epoch = match move taken {
         .Ok(n) => n,
         .Err(e) => {

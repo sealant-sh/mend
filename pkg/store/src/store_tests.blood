@@ -238,7 +238,7 @@ test "one server holds the engine lease and a closed connection frees it" {
                 fail ControlError.Db { why: "the first lease failed" }
             }
             assert refused.err() == .Some(ControlError.Held)
-            let e2 = second.take_engine("two") ?? 0
+            let e2 = second.wait_engine("two", 5_000) ?? 0
             second.close()
             assert e1 == 1 && e2 == 2
         }

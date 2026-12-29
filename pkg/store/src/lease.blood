@@ -90,6 +90,24 @@ pub fn Control.take_engine(mut c: Control, holder: str) -> u64 needs { std.sys.N
     std.num.parse_u64(epoch) catch { _ => fail ControlError.Db { why: "the lease epoch is not a number" } }
 }
 
+/// How often a server waiting for the lease asks for it again.
+const LEASE_RETRY_MS: u64 = 50
+
+/// Takes the engine lease as `take_engine` does, asking again for up to `wait_ms` while it is held.
+/// Postgres frees a dead server's lock only once it notices the closed connection, so a server
+/// restarted at once may find the lease still held for a moment.
+pub fn Control.wait_engine(mut c: Control, holder: str, wait_ms: u64) -> u64 needs { std.sys.Net, std.sys.Poll } fails { ControlError } {
+    let pause = std.sync.WaitFlag.new()
+    let result: Result<u64, ControlError> = loop (left: u64 = wait_ms / LEASE_RETRY_MS) {
+        let taken = try c.take_engine(holder)
+        if left == 0 || taken != .Err(ControlError.Held) { break taken }
+        let _ = pause.wait_timeout(LEASE_RETRY_MS * 1_000_000)
+        continue(left - 1)
+    }
+    pause.close()
+    result?
+}
+
 /// Checks that the connection holding the lease is still open. A server whose check fails has
 /// lost the lease and must stop.
 pub fn Control.check(mut c: Control) needs { std.sys.Net, std.sys.Poll } fails { ControlError } {

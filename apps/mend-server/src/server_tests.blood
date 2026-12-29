@@ -396,6 +396,36 @@ test "a second server on the same database refuses to start while the first hold
 }
 
 @tag("db")
+test "a server started while a dead one's lease is still being freed waits for it" {
+    provide { std.sys.Host } {
+        let .Some((url, bin)) = needs_server("a server started while a dead one's lease is still being freed waits for it") else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        // Postgres ends this session after a second and only then frees its lock, as it does with
+        // the connection of a server that was just killed.
+        let dead = pg.connect(config)?
+        let held = try dead.simple_query("SET idle_session_timeout = '1s'; SELECT pg_advisory_lock(${store.ENGINE_LOCK_KEY})")
+        let started = try start_server(bin, url_with_database(url, db), [])
+        dead.close()
+        let failures: Vec<str> = []
+        check(mut failures, held.is_ok(), "the lease was held")
+        match move started {
+            .Ok(srv) => {
+                let (_, log) = stop_server(move srv)?
+                check(mut failures, log.contains("waiting for the engine lease"), "it said it was waiting: $log")
+            },
+            .Err(_) => check(mut failures, false, "the server started once the lease was free"),
+        }
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}
+
+@tag("db")
 test "a server whose lease connection dies stops at once" {
     provide { std.sys.Host } {
         let .Some((url, bin)) = needs_server("a server whose lease connection dies stops at once") else {
