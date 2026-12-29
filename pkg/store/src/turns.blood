@@ -11,12 +11,15 @@ pub struct TurnRow {
     pub epoch: i64
     pub held: bool
     pub stop: bool
+    pub first_seq: i64
     pub created_at: str
+    /// The session's repository, which the node brings into the workspace.
+    pub repo: str
 }
 
 priv fn turn_select() -> str {
     let created = iso("t.created_at")
-    "SELECT t.id::text AS id, t.session_id::text AS session_id, t.ordinal::bigint AS ordinal, t.prompt, t.phase, t.outcome, t.epoch, t.held, t.stop, $created AS created_at FROM turns t"
+    "SELECT t.id::text AS id, t.session_id::text AS session_id, t.ordinal::bigint AS ordinal, t.prompt, t.phase, t.outcome, t.epoch, t.held, t.stop, t.first_seq, $created AS created_at, coalesce((SELECT r.url FROM sessions s JOIN repositories r ON r.project_id = s.project_id WHERE s.id = t.session_id ORDER BY r.position LIMIT 1), '') AS repo FROM turns t"
 }
 
 pub fn outcome_name(o: session.Outcome) -> str {
@@ -98,7 +101,8 @@ pub fn queue_prompt(owner: str, session_id: str, text: str) -> Option<TurnRow> n
         if locked is .None { return .None }
         let ordinal = tx.scalar<i64>(sql"SELECT coalesce(max(ordinal), 0)::bigint + 1 FROM turns WHERE session_id = $session_id::uuid")?
         let id = tx.scalar<str>(sql"INSERT INTO turns (session_id, ordinal, prompt, phase) VALUES ($session_id::uuid, $ordinal, $text, 'queued') RETURNING id::text")?
-        let _ = append_event(tx, session_id, id, "turn.queued", sql"jsonb_build_object('turn_id', $id::text, 'ordinal', $ordinal::bigint, 'prompt', $text::text)")?
+        let first = append_event(tx, session_id, id, "turn.queued", sql"jsonb_build_object('turn_id', $id::text, 'ordinal', $ordinal::bigint, 'prompt', $text::text)")?
+        let _ = tx.exec(sql"UPDATE turns SET first_seq = $first WHERE id = $id::uuid")?
         let select = turn_select()
         .Some(tx.query_one<TurnRow>(sql"${sql.frag(select)} WHERE t.id = $id::uuid")?)
     })?
@@ -143,8 +147,8 @@ pub fn request_stop(owner: str, session_id: str) -> Option<StopResult> needs { s
 @derive(Eq, Show)
 pub enum TurnStep {
     /// After a restart: the lease of whoever held the turn has lapsed. A queued turn goes back to
-    /// the queue. Any other is claimed by the engine, and one caught between sending and the
-    /// agent's acknowledgement settles as interrupted.
+    /// the queue. Any other is claimed by the engine and keeps its phase: the node is asked about
+    /// it, or given it again, which a node that has it ignores.
     Recover
     /// Claims a queued turn so it can be sent.
     Claim
@@ -153,6 +157,8 @@ pub enum TurnStep {
     Settle { outcome: session.Outcome, reason: str }
     /// Pieces of the agent's reply. Taken only from the runner holding the turn while it runs.
     Text { pieces: Vec<str> }
+    /// The node has no record of the turn.
+    Unknown
 }
 
 /// Applies `step` to turn `id` for the runner holding `epoch` (ignored by `Recover` and `Claim`),
@@ -172,9 +178,6 @@ pub fn step_turn(id: str, epoch: u32, step: TurnStep) -> Option<session.Turn> ne
                 }
                 let .Some(next) = lapsed.claim() else { return .None }
                 write_turn(tx, id, next)?
-                if next.phase is .Settled { .. } {
-                    let _ = append_event(tx, sid, id, "turn.settled", settled_data(id, .Interrupted, "the server stopped while it was being sent"))?
-                }
                 .Some(next)
             },
             .Claim => {
@@ -200,9 +203,17 @@ pub fn step_turn(id: str, epoch: u32, step: TurnStep) -> Option<session.Turn> ne
                 let _ = append_event(tx, sid, id, "turn.settled", settled_data(id, outcome, reason))?
                 .Some(next)
             },
+            .Unknown => {
+                let .Some(next) = t.apply(epoch, .Unknown) else { return .None }
+                if next == t { return .Some(t) }
+                write_turn(tx, id, next)?
+                let _ = append_event(tx, sid, id, "turn.settled", settled_data(id, .Interrupted, "the machine running it no longer has it"))?
+                .Some(next)
+            },
             .Text { pieces } => {
                 if !t.held || t.epoch != epoch || t.phase != session.Phase.Running { return .None }
-                for piece in pieces {
+                for p in pieces {
+                    let piece = without_nul(p)
                     let _ = append_event(tx, sid, id, "turn.text", sql"jsonb_build_object('turn_id', $id::text, 'text', $piece::text)")?
                 }
                 .Some(t)

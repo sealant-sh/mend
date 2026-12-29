@@ -13,10 +13,12 @@ pub enum Route {
     SendPrompt
     Interrupt
     Events
+    /// The session's change after its latest turn, as `git diff` bytes.
+    Diff
 }
 
 pub fn Route.all() -> Vec<Route> {
-    [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events]
+    [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff]
 }
 
 /// `GET` or `POST`.
@@ -37,6 +39,7 @@ pub fn Route.pattern(r: Route) -> str {
         .SendPrompt => "/sessions/{id}/prompts",
         .Interrupt => "/sessions/{id}/interrupt",
         .Events => "/sessions/{id}/events",
+        .Diff => "/sessions/{id}/diff",
     }
 }
 
@@ -52,6 +55,7 @@ pub fn Route.id(r: Route) -> u32 {
         .SendPrompt => 7,
         .Interrupt => 8,
         .Events => 9,
+        .Diff => 10,
     }
 }
 

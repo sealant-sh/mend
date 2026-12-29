@@ -14,7 +14,8 @@ pub struct ErrorBody {
 @derive(std.Json, Eq, Show)
 pub struct ProjectDraft {
     pub name: str
-    /// Git URLs. Phase 1 records them and clones nothing.
+    /// Git URLs, or paths on the node's machine. A session needs its project to have exactly one
+    /// for now.
     pub repositories: Vec<str> = []
 }
 
@@ -43,6 +44,9 @@ pub struct Session {
     /// The sequence number of the session's latest event. A client that has seen it is up to date.
     pub last_seq: u64
     pub created_at: str
+    /// `idle`: no turn is open. `waiting`: a prompt waits for a machine to connect. `running`: a
+    /// turn is being run. `stopping`: the person asked to stop it and it has not settled yet.
+    pub state: str = "idle"
 }
 
 @derive(std.Json, Eq, Show)
@@ -60,6 +64,9 @@ pub struct Turn {
     /// The person asked to stop it and it has not settled yet.
     pub stopping: bool
     pub created_at: str
+    /// The sequence number of the turn's first event, `turn.queued`. A client that follows this
+    /// turn alone asks for the events after `first_seq - 1`.
+    pub first_seq: u64 = 0
 }
 
 @derive(std.Json, Eq, Show)
@@ -78,7 +85,9 @@ pub struct PromptDraft { pub text: str }
 /// - `turn.running`: `turn_id`
 /// - `turn.text`: `turn_id`, `text`, a piece of the agent's reply
 /// - `turn.stopping`: `turn_id`
-/// - `turn.settled`: `turn_id`, `outcome`, and `reason` when the server settled it itself
+/// - `turn.settled`: `turn_id`, `outcome`, and `reason` when the server or the node settled it
+/// - `session.waiting`: `turn_id` of the prompt that waits, and `reason`: no machine is connected,
+///   so the prompt stays queued until one is
 @derive(std.Json, Eq, Show)
 pub struct EventData {
     pub turn_id: str

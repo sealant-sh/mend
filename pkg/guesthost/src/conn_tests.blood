@@ -138,3 +138,38 @@ test "the end of the stream is reported as closed" {
         let _ = c.into_stream()
     }
 }
+
+priv fn out_of(name: str, seq: u64) -> guestproto.Event { .Output { name: name.clone(), seq, stream: .Stdout, data: [] } }
+
+test "a reader of one process leaves every other process's events queued, in order" {
+    provide { std.sys.Clock.Test } {
+        let f = Fake.new(5)
+        put(mut f, out_of("codex", 4))
+        put(mut f, out_of("git", 0))
+        put(mut f, out_of("codex", 5))
+        put(mut f, .Exited { name: "git", seq: 1, exit: .Code { code: 0 } })
+        put(mut f, out_of("codex", 6))
+        let c = Conn.open(f)
+        assert c.next_for("git", 1_000)? == .Some(out_of("git", 0))
+        assert c.next_for("git", 1_000)? == .Some(guestproto.Event.Exited { name: "git", seq: 1, exit: .Code { code: 0 } })
+        assert c.queued() == 2
+        // The other reader gets all of its events, in the order they came.
+        assert c.next(1_000)? == .Some(out_of("codex", 4))
+        assert c.next(1_000)? == .Some(out_of("codex", 5))
+        assert c.next(1_000)? == .Some(out_of("codex", 6))
+    }
+}
+
+test "a full queue stops the reading and drops nothing" {
+    provide { std.sys.Clock.Test } {
+        let f = Fake.new(65_536)
+        for i in 0..MAX_QUEUED + 1 { put(mut f, out_of("codex", i)) }
+        put(mut f, out_of("git", 0))
+        let c = Conn.open(f)
+        let full = try c.next_for("git", 5_000)
+        assert full.err() is .Some(.Backlog { .. })
+        assert c.queued() == MAX_QUEUED
+        for i in 0..MAX_QUEUED + 1 { assert c.next(1_000)? == .Some(out_of("codex", i)) }
+        assert c.next_for("git", 1_000)? == .Some(out_of("git", 0))
+    }
+}

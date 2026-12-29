@@ -5,7 +5,9 @@ The host side of the guest protocol, over any byte stream. `caps: []`.
 - `Stream` is the transport: `send` all of some bytes, `recv` what arrives within a time. A relay's
   pipes (`runtime.Channel`), a Unix socket or a vsock connection each implement it.
 - `Conn<S>` frames calls with `wire`, matches each reply to its call by id, and keeps the events
-  that arrive meanwhile, in order, for `next`. `start` reports a name that exists as `Already`, so
+  that arrive meanwhile, in order, for `next`. `next_for(name)` reads one process's events and
+  keeps every other process's queued for whoever reads next. The queue holds at most 4,096
+  events or 16 MiB of output; once full, nothing more is read and the reader gets `Backlog`. `start` reports a name that exists as `Already`, so
   a caller that lost a reply can try again. `write_file` sends a file of any size in
   `guestproto.MAX_FILE` pieces, and `write_input` waits while a process's input is full.
 - `Follow` is pure: one reader of one process. It delivers each sequence once, drops the repeats

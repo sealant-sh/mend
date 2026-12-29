@@ -1,0 +1,183 @@
+namespace store
+
+@derive(sql.Row, Eq, Show)
+pub struct NodeRow {
+    pub id: str
+    pub name: str
+}
+
+@derive(sql.Row)
+priv struct HashRow { token_sha256: Vec<u8> }
+
+/// Records a node whose token hashes to `token_sha256`. The token itself is shown once and never
+/// kept.
+pub fn create_node(name: str, token_sha256: Vec<u8>) -> NodeRow needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO nodes (name, token_sha256) VALUES ($name, $token_sha256) RETURNING id::text AS id, name".query_one<NodeRow>()?
+}
+
+/// The hashes of every node token that is not revoked.
+pub fn node_token_hashes() -> Vec<Vec<u8>> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Vec<u8>> = []
+    for r in move sql"SELECT token_sha256 FROM nodes WHERE revoked_at IS NULL ORDER BY created_at".query_as<HashRow>()? { out.push(r.token_sha256) }
+    out
+}
+
+/// How many repositories project `project_id` of `owner` has, or `None` when there is no such
+/// project.
+pub fn project_repository_count(owner: str, project_id: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT (SELECT count(*) FROM repositories r WHERE r.project_id = p.id)::bigint FROM projects p WHERE p.id = $project_id::uuid AND p.owner_id = $owner::uuid".scalar_opt<i64>()?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct NodeMark {
+    pub id: str
+    pub node_pos: i64
+}
+
+/// The position of each session in `ids` that the server has from the node's log.
+pub fn node_positions(ids: Vec<str>) -> Vec<NodeMark> needs { sql.Db } fails { sql.Error } {
+    if ids.is_empty() { return [] }
+    sql"SELECT id::text AS id, node_pos FROM sessions WHERE id IN ${sql.list(ids)}".query_as<NodeMark>()?
+}
+
+/// `s` with each NUL byte replaced by U+FFFD: Postgres keeps no NUL in text, and an agent's reply
+/// may hold one. Everything else is kept as it is.
+pub fn without_nul(s: str) -> str {
+    let has = false
+    for i in 0..s.len() { if s.byte(i) == 0 { has = true } }
+    if !has { return s.clone() }
+    let b = std.bytes.Bytes.with_capacity(s.len() + 8)
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 0 {
+            b.push_byte(0xef)
+            b.push_byte(0xbf)
+            b.push_byte(0xbd)
+        } else {
+            b.push_byte(c)
+        }
+    }
+    b.to_str() ?? s.clone()
+}
+
+/// What `apply_entries` did.
+@derive(Eq, Show)
+pub struct Applied {
+    /// The server has every entry up to this position now.
+    pub upto: u64
+    /// Entries it had already, and skipped.
+    pub skipped: u64
+    /// The first entry was past the next position: entries are missing in between.
+    pub gap: bool
+    /// Turns the node's log moved to running, and turns it settled.
+    pub running: Vec<str> = []
+    pub settled: Vec<str> = []
+}
+
+priv fn node_outcome(o: nodeproto.Outcome) -> session.Outcome {
+    match o {
+        .Completed => .Completed,
+        .Failed => .Failed,
+        .Interrupted => .Interrupted,
+    }
+}
+
+/// The turn `id` of session `session_id`, with its lease taken by the engine if no one holds it.
+/// `None` when there is no such turn in that session.
+priv fn held_turn(tx: sql.Tx, session_id: str, id: str) -> Option<session.Turn> needs { sql.Db } fails { sql.Error } {
+    let select = turn_select()
+    let .Some(row) = tx.query_opt<TurnRow>(sql"${sql.frag(select)} WHERE t.id = $id::uuid AND t.session_id = $session_id::uuid FOR UPDATE")? else { return .None }
+    let t = row.state()?
+    if t.held || t.phase is .Settled { .. } { return .Some(t) }
+    let .Some(claimed) = t.claim() else { return .Some(t) }
+    write_turn(tx, id, claimed)?
+    .Some(claimed)
+}
+
+/// Applies entries of the node's log for session `session_id`, in order, in one transaction with
+/// the position they reach. An entry at or before the position the server has is skipped, so a
+/// node that sends again after a lost acknowledgement changes nothing twice. An entry that does not
+/// follow from where its turn is, such as text after the turn settled, is kept as read and does
+/// nothing. Returns `None` when there is no such session.
+pub fn apply_entries(session_id: str, entries: Vec<nodeproto.Entry>) -> Option<Applied> needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(have) = tx.scalar_opt<i64>(sql"SELECT node_pos FROM sessions WHERE id = $session_id::uuid FOR UPDATE")? else { return .None }
+        let pos: u64 = if have < 0 { 0 } else { have.to_u64() }
+        let skipped: u64 = 0
+        let running: Vec<str> = []
+        let settled: Vec<str> = []
+        for e in entries {
+            if e.pos <= pos {
+                skipped += 1
+                continue
+            }
+            if e.pos != pos + 1 { return .Some(Applied { upto: pos, skipped, gap: true }) }
+            pos = e.pos
+            let turn_id = e.turn.clone()
+            match e.body {
+                .Taken => {
+                    let .Some(t) = held_turn(tx, session_id, turn_id)? else { continue }
+                    let .Some(next) = t.apply(t.epoch, .Acknowledge) else { continue }
+                    write_turn(tx, turn_id, next)?
+                    let _ = append_event(tx, session_id, turn_id, "turn.running", turn_data(turn_id))?
+                    running.push(turn_id.clone())
+                },
+                .Text { text } => {
+                    let .Some(t) = held_turn(tx, session_id, turn_id)? else { continue }
+                    if !t.held || t.phase != session.Phase.Running { continue }
+                    let piece = without_nul(text)
+                    let _ = append_event(tx, session_id, turn_id, "turn.text", sql"jsonb_build_object('turn_id', $turn_id::text, 'text', $piece::text)")?
+                },
+                .Ended { outcome, reason } => {
+                    let .Some(t) = held_turn(tx, session_id, turn_id)? else { continue }
+                    let o = node_outcome(outcome)
+                    let .Some(next) = t.apply(t.epoch, .Settle { outcome: o }) else { continue }
+                    write_turn(tx, turn_id, next)?
+                    let _ = append_event(tx, session_id, turn_id, "turn.settled", settled_data(turn_id, o, without_nul(reason)))?
+                    settled.push(turn_id.clone())
+                },
+                .Change { part, data, last, size } => {
+                    let total = if size > std.i64.MAX.to_u64() { std.i64.MAX } else { size.to_i64() }
+                    if part == 0 {
+                        let _ = tx.exec(sql"UPDATE sessions SET change = $data, change_size = $total, change_complete = $last, change_turn = $turn_id::uuid WHERE id = $session_id::uuid")?
+                    } else {
+                        let _ = tx.exec(sql"UPDATE sessions SET change = coalesce(change, ''::bytea) || $data, change_complete = $last WHERE id = $session_id::uuid AND change_turn = $turn_id::uuid")?
+                    }
+                },
+            }
+        }
+        let at = pos.to_i64()
+        let _ = tx.exec(sql"UPDATE sessions SET node_pos = $at WHERE id = $session_id::uuid")?
+        .Some(Applied { upto: pos, skipped, gap: false, running, settled })
+    })?
+}
+
+/// Says once on the session record that turn `turn_id` waits for a machine. Returns whether it
+/// said so now.
+pub fn mark_waiting(session_id: str, turn_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(waiting) = tx.scalar_opt<bool>(sql"SELECT waiting FROM sessions WHERE id = $session_id::uuid FOR UPDATE")? else { return false }
+        if waiting { return false }
+        let _ = tx.exec(sql"UPDATE sessions SET waiting = true WHERE id = $session_id::uuid")?
+        let reason = "no machine is connected; the prompt waits until one is"
+        let _ = append_event(tx, session_id, turn_id, "session.waiting", sql"jsonb_build_object('turn_id', $turn_id::text, 'reason', $reason::text)")?
+        true
+    })?
+}
+
+pub fn clear_waiting(session_id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE sessions SET waiting = false WHERE id = $session_id::uuid AND waiting".exec()?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ChangeRow {
+    pub change: Option<Vec<u8>>
+    pub change_size: i64
+    pub change_complete: bool
+    pub change_turn: Option<str>
+}
+
+/// The latest change of session `session_id` if `owner` has the session.
+pub fn session_change(owner: str, session_id: str) -> Option<ChangeRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT change, change_size, change_complete, change_turn::text AS change_turn FROM sessions WHERE id = $session_id::uuid AND owner_id = $owner::uuid".query_opt<ChangeRow>()?
+}

@@ -63,6 +63,9 @@ test "following a turn shows each event once, and only that turn's" {
     let f = Follow { session_id: "s", turn_id: "t1", last_seq: 2 }
     assert f.take(ev(2, "turn.text", r#"{"turn_id":"t1","text":"old"}"#)) == Seen.Old
     assert f.take(ev(3, "turn.queued", r#"{"turn_id":"t1","ordinal":1,"prompt":"p"}"#)) == Seen.Other
+    assert f.take(ev(4, "session.waiting", r#"{"turn_id":"t1","reason":"no machine"}"#)) == Seen.Waiting { reason: "no machine" }
+    assert f.take(ev(5, "session.waiting", r#"{"turn_id":"t1","reason":"no machine"}"#)) == Seen.Other
+    f.last_seq = 3
     assert f.take(ev(4, "turn.running", r#"{"turn_id":"t1"}"#)) == Seen.Running
     assert f.take(ev(5, "turn.text", r#"{"turn_id":"t0","text":"other turn"}"#)) == Seen.Other
     assert f.take(ev(6, "turn.text", r#"{"turn_id":"t1","text":"You said:"}"#)) == Seen.Text { text: "You said:" }

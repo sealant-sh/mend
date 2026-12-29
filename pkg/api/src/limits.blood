@@ -1,9 +1,10 @@
 namespace api
 
-/// The largest request body the server reads.
-pub const MAX_BODY_BYTES: u64 = 65_536
-/// The longest prompt.
-pub const MAX_PROMPT_BYTES: u64 = 32_768
+/// The largest request body the server reads. A prompt at its limit fits even when JSON escapes
+/// every byte of it as `\u00XX`.
+pub const MAX_BODY_BYTES: u64 = 8_388_608
+/// The longest prompt: 1 MiB, enough for a pasted log.
+pub const MAX_PROMPT_BYTES: u64 = 1_048_576
 /// The longest project name or session title.
 pub const MAX_NAME_BYTES: u64 = 200
 /// The longest repository URL.

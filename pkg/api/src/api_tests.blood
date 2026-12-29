@@ -9,6 +9,7 @@ test "every route has its own id and comes back from it" {
     assert Route.from_id(0) is .None
     assert !Route.Health.needs_key() && Route.Events.needs_key()
     assert Route.Events.path_for("abc") == "/sessions/abc/events"
+    assert Route.Diff.path_for("abc") == "/sessions/abc/diff" && Route.Diff.method() == "GET"
 }
 
 test "a uuid is checked by shape" {

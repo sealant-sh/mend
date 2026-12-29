@@ -1,0 +1,517 @@
+namespace mend.server
+
+// The server and a node together, with a scripted Codex in Docker workspaces. See rig_tests.blood
+// for what they need. Checks are collected and asserted only after the server and the node are
+// stopped and their containers removed.
+
+/// Kills every stand-in Codex process in the session's workspace, as a crash of Codex would.
+priv fn kill_codex(r: Rig, sid: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let ws = "s-${sid.replace("-", "")}"
+    let script = "for p in /proc/[0-9]*; do grep -q fake-codex[.]sh \"$$p/cmdline\" 2>/dev/null && kill -9 \"$${p#/proc/}\"; done; true"
+    let out = try sh_run("'${r.kit.docker}' exec -u 0 mend-${node_owner(r)}-$ws sh -c '$script'")
+    out is .Ok(o) && o.status == (std.sys.Exit.Code { code: 0 })
+}
+
+/// The `"threadId":"..."` of a line.
+priv fn thread_of(line: str) -> str { json_field(line, "threadId") }
+
+@tag("db")
+@timeout(ms: 900_000)
+test "a prompt waits for a machine, runs on the node, and the next one reaches the same Codex thread" {
+    provide { std.sys.Host } {
+        let name = "a prompt waits for a machine, runs on the node, and the next one reaches the same Codex thread"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 40)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = bg_server(r, port, server_log, 0)?
+        let first = try {
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let t1 = prompt(port, r.key, sid, "first", mut failures)?
+            let seen: Vec<Seen> = []
+            let waited = read_stream(port, r.key, sid, .None, mut seen, 20_000, { s => count_kind(s, "session.waiting") >= 1 })?
+            check(mut failures, waited, "with no machine the session says it waits for one")
+            let listed = call(port, "GET", "/sessions", r.key, "")?
+            check(mut failures, listed.body.contains("\"state\":\"waiting\""), "the session reads as waiting: ${listed.body}")
+            check(mut failures, call(port, "GET", "/sessions/$sid", r.key, "")?.body.contains("\"phase\":\"queued\""), "the prompt stays queued")
+            (sid, t1)
+        }
+        let node = try bg_node(r, port, node_log)
+        let rest = try {
+            let (sid, t1) = first?
+            let s1 = read_until_settled(port, r.key, sid, t1, 300_000)?
+            let (text1, outcome1) = turn_text(s1.view_of(), t1)
+            check(mut failures, outcome1 == "completed", "the first turn completed: $outcome1")
+            check(mut failures, text1 == reply_to("first", 40), "the first reply: $text1")
+            check(mut failures, runs_from_one(s1.view_of()), "the record runs from 1 with no gap or repeat")
+            let d = call(port, "GET", "/sessions/$sid/diff", r.key, "")?
+            check(mut failures, d.status == 200 && d.body.contains("+first"), "the change after the first turn: ${d.status} ${d.body}")
+            // Codex dies between the turns. The next prompt goes to a new process on the same thread.
+            check(mut failures, kill_codex(r, sid), "the stand-in Codex was killed")
+            sleep_ms(1_000)
+            let t2 = prompt(port, r.key, sid, "second", mut failures)?
+            let s2 = read_until_settled(port, r.key, sid, t2, 120_000)?
+            let (text2, outcome2) = turn_text(s2.view_of(), t2)
+            check(mut failures, outcome2 == "completed", "the second turn completed: $outcome2")
+            check(mut failures, text2 == reply_to("second", 40), "the second reply: $text2")
+            let d2 = call(port, "GET", "/sessions/$sid/diff", r.key, "")?
+            check(mut failures, d2.body.contains("+first") && d2.body.contains("+second"), "the change after both turns: ${d2.body}")
+            let lines = sent_to_codex(r, sid)
+            check(mut failures, starts_of(lines, "first") == 1 && starts_of(lines, "second") == 1, "each prompt reached Codex once: $lines")
+            let threads: Vec<str> = []
+            let resumed = false
+            for l in lines {
+                if l.contains("\"turn/start\"") { threads.push(thread_of(l)) }
+                if l.contains("\"thread/resume\"") { resumed = true }
+            }
+            check(mut failures, threads.len() == 2 && threads[0] == threads[1] && !threads[0].is_empty(), "both turns went to one thread: $threads")
+            check(mut failures, resumed, "the new process resumed the thread by id: $lines")
+            // A prompt at the 1 MiB limit goes through every limit on the way: the request body,
+            // the node's frame, the guest's input, and a piece of reply longer than one entry.
+            let chunk: str = ""
+            for _ in 0u64..1_024 { chunk.push("x") }
+            let big: str = ""
+            for _ in 0u64..1_024 { big.push(chunk) }
+            let t3 = prompt(port, r.key, sid, big, mut failures)?
+            let s3 = read_until_settled(port, r.key, sid, t3, 300_000)?
+            let (text3, outcome3) = turn_text(s3.view_of(), t3)
+            check(mut failures, outcome3 == "completed", "the 1 MiB prompt's turn completed: $outcome3")
+            check(mut failures, text3 == reply_to(big, 40), "the reply to the 1 MiB prompt came whole: ${text3.len()} bytes")
+            check(mut failures, starts_of(sent_to_codex(r, sid), big) == 1, "the 1 MiB prompt reached Codex once")
+            let third = call(port, "GET", "/sessions", r.key, "")?
+            check(mut failures, third.body.contains("\"state\":\"idle\""), "the session is idle after: ${third.body}")
+        }
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        let said_node = std.sys.Fs.read_text(node_log) ?? ""
+        let said_server = std.sys.Fs.read_text(server_log) ?? ""
+        check(mut failures, node.is_ok() && rest.is_ok(), "ran without I/O errors: ${std.text.show(rest)}")
+        check(mut failures, !said_node.contains("not-a-secret") && !said_server.contains("not-a-secret"), "the login never reached a log")
+        check(mut failures, !said_server.contains(r.key), "the key never reached the server's log")
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n$said_node\nserver said:\n$said_server") }
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@timeout(ms: 900_000)
+test "two sessions at once: one whose agent never answers does not hold up the other" {
+    provide { std.sys.Host } {
+        let name = "two sessions at once: one whose agent never answers does not hold up the other"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let quiet = rig_path(r, "quiet")
+        let busy = rig_path(r, "busy")
+        std.sys.Fs.make_dir_all(quiet)?
+        std.sys.Fs.make_dir_all(busy)?
+        make_repo(quiet, "silent", 10)?
+        make_repo(busy, "normal", 20)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = bg_server(r, port, server_log, 0)?
+        let node = try bg_node(r, port, node_log)
+        let ran = try {
+            let a = session_on(port, r.key, quiet, mut failures)?
+            let b = session_on(port, r.key, busy, mut failures)?
+            let ta = prompt(port, r.key, a, "hold", mut failures)?
+            // The silent agent has the prompt before the other session starts.
+            let deadline = now_ns() + 300_000_000_000
+            while now_ns() < deadline && starts_of(sent_to_codex(r, a), "hold") == 0 { sleep_ms(200) }
+            check(mut failures, starts_of(sent_to_codex(r, a), "hold") == 1, "the silent agent got its prompt")
+            let tb = prompt(port, r.key, b, "go", mut failures)?
+            let sb = read_until_settled(port, r.key, b, tb, 300_000)?
+            let (text, outcome) = turn_text(sb.view_of(), tb)
+            check(mut failures, outcome == "completed", "the other session's turn completed: $outcome")
+            check(mut failures, text == reply_to("go", 20), "the other reply: $text")
+            let detail = call(port, "GET", "/sessions/$a", r.key, "")?
+            check(mut failures, detail.body.contains("\"phase\":\"running\""), "the silent session is still running: ${detail.body}")
+            // Stopping a turn the agent never began ends it, and the session can go on.
+            let stopped = call(port, "POST", "/sessions/$a/interrupt", r.key, "")?
+            check(mut failures, stopped.body.contains("\"stopping\""), "the stop was taken: ${stopped.body}")
+            let sa = read_until_settled(port, r.key, a, ta, 120_000)?
+            let (_, held) = turn_text(sa.view_of(), ta)
+            check(mut failures, held.starts_with("interrupted"), "the silent turn settled as interrupted: $held")
+        }
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        check(mut failures, node.is_ok() && ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if !failures.is_empty() {
+            let said_node = std.sys.Fs.read_text(node_log) ?? ""
+            let said_server = std.sys.Fs.read_text(server_log) ?? ""
+            std.sys.Stdio.eprintln("node said:\n$said_node\nserver said:\n$said_server")
+        }
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+/// Where a crash round kills: the server, the node, or both.
+priv fn victim_name(v: u64) -> str {
+    match v {
+        0 => "server",
+        1 => "node",
+        _ => "both",
+    }
+}
+
+/// A small generator for the crash rounds, seeded so a failure can be run again.
+@overflow(wrap)
+priv fn next_rand(mut state: u64) -> u64 {
+    // xorshift64*
+    let x = state
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    state = x
+    x * 0x2545f4914f6cdd1d
+}
+
+/// A program started in the background for the crash rounds, killed by its pid. Its output goes
+/// to `log`, which every start appends to.
+@derive(Copy, Eq, Show)
+priv struct Bg { pid: u64 }
+
+priv fn quote(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+/// Starts `argv` with `env` in the background, appending its stderr to `log`.
+priv fn start_bg(argv: Vec<str>, env: Vec<str>, log: str) -> Bg needs { std.sys.Process } fails { std.sys.IoError } {
+    let line = "exec env -i"
+    for e in env { line.push(" ${quote(e)}") }
+    for a in argv { line.push(" ${quote(a)}") }
+    let out = sh_run("($line </dev/null >/dev/null 2>>${quote(log)} & echo $$!)")?
+    let pid = std.num.parse_u64(out.stdout.trim()) ?? 0
+    if pid == 0 { fail std.sys.IoError { kind: .Other { code: 0 }, path: "start ${argv.get_cloned(0) ?? ""}" } }
+    Bg { pid }
+}
+
+priv fn kill_bg(b: Bg) needs { std.sys.Process } {
+    let _ = try std.sys.Process.kill(b.pid, 9)
+    // Gone for good before anything starts again in its place.
+    let _ = try sh_run("while kill -0 ${b.pid} 2>/dev/null; do sleep 0.05; done")
+}
+
+/// Waits until `log` has said `marker` `n` times.
+priv fn wait_said(log: str, marker: str, n: u64, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let text = std.sys.Fs.read_text(log) ?? ""
+        let count: u64 = 0
+        let from: u64 = 0
+        while (try text.find_from(marker, from)) is .Ok(at) {
+            count += 1
+            from = at + marker.len()
+        }
+        if count >= n { return true }
+        if now_ns() > deadline { return false }
+        sleep_ms(50)
+    }
+}
+
+/// The server on `port` in the background, once it listens.
+priv fn bg_server(r: Rig, port: u16, log: str, starts: u64) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let deadline = now_ns() + 60_000_000_000
+    let tries = starts
+    loop {
+        let b = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], log)?
+        tries += 1
+        // Each start says it listens, or that it cannot; a port just freed can take a moment.
+        if wait_said(log, "listening on http://127.0.0.1:$port", starts + 1, 30_000) { return b }
+        kill_bg(b)
+        if now_ns() > deadline { fail std.sys.IoError { kind: .TimedOut, path: "mend-server start" } }
+        sleep_ms(200)
+    }
+}
+
+/// A port the server can listen on: the one a server bound to port 0 got.
+priv fn free_port(r: Rig) -> u16 needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let probe = start_server_on(r.kit.server, r.db_url, 0)?
+    let port = probe.port
+    let _ = stop_server(move probe)?
+    port
+}
+
+priv fn bg_node(r: Rig, port: u16, log: str) -> Bg needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    bg_node_with(r, port, log, [], [])?
+}
+
+/// The node in the background with more arguments and environment.
+priv fn bg_node_with(r: Rig, port: u16, log: str, args: Vec<str>, env: Vec<str>) -> Bg needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let c = node_command(r, port)
+    let argv: Vec<str> = [r.kit.node.clone()]
+    for a in c.args { argv.push(a.clone()) }
+    for a in args { argv.push(a.clone()) }
+    let all = c.env ?? []
+    for e in env { all.push(e.clone()) }
+    start_bg(argv, all, log)?
+}
+
+@tag("db")
+@timeout(ms: 3_600_000)
+test "the server, the node or both killed at random moments of a turn: every reply once, every prompt once, every turn settled" {
+    provide { std.sys.Host } {
+        let name = "the server, the node or both killed at random moments of a turn: every reply once, every prompt once, every turn settled"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let seed_text = std.sys.Env.var("MEND_CRASH_SEED") ?? ""
+        let seed: u64 = if seed_text.is_empty() { std.sys.Clock.now() | 1 } else { std.num.parse_u64(seed_text) ?? 1 }
+        let rounds = std.num.parse_u64(std.sys.Env.var("MEND_CRASH_ROUNDS") ?? "12") ?? 12
+        std.sys.Stdio.eprintln("crash rounds: $rounds, seed $seed (MEND_CRASH_SEED=$seed repeats them)")
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        let words: u64 = 60
+        make_repo(repo, "normal", words)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        // One port across restarts, so the node finds the server again.
+        let port = free_port(r)?
+        let server_starts: u64 = 0
+        let ran = try {
+            let srv = bg_server(r, port, server_log, server_starts)?
+            server_starts += 1
+            let node = bg_node(r, port, node_log)?
+            let rng = seed
+            let completed: u64 = 0
+            let uncertain: u64 = 0
+            let sid = session_on(port, r.key, repo, mut failures)?
+            // The first turn makes the workspace, with no crash in it.
+            let t0 = prompt(port, r.key, sid, "warm", mut failures)?
+            let s0 = read_until_settled(port, r.key, sid, t0, 300_000)?
+            let (_, o) = turn_text(s0.view_of(), t0)
+            check(mut failures, o == "completed", "the warm-up turn completed: $o")
+            for round in 0..rounds {
+                let victim = next_rand(mut rng) % 3
+                // A turn here takes about a second and a half: kill anywhere in its first 2.5 s.
+                let delay_ms = next_rand(mut rng) % 2_500
+                let node_first = next_rand(mut rng) % 2 == 0
+                let text = "p$round"
+                let turn = prompt(port, r.key, sid, text, mut failures)?
+                sleep_ms(delay_ms)
+                if victim != 1 { kill_bg(srv) }
+                if victim != 0 { kill_bg(node) }
+                if victim != 0 && node_first { node = bg_node(r, port, node_log)? }
+                if victim != 1 {
+                    srv = bg_server(r, port, server_log, server_starts)?
+                    server_starts += 1
+                }
+                if victim != 0 && !node_first { node = bg_node(r, port, node_log)? }
+                let seen = read_until_settled(port, r.key, sid, turn, 180_000)?
+                let (got, outcome) = turn_text(seen.view_of(), turn)
+                let starts = starts_of(sent_to_codex(r, sid), text)
+                std.sys.Stdio.eprintln("round $round: killed the ${victim_name(victim)} after $delay_ms ms: '$outcome', ${got.len()} bytes, the prompt reached Codex $starts times")
+                check(mut failures, runs_from_one(seen.view_of()), "round $round: the record runs from 1 with no gap or repeat")
+                if outcome == "completed" {
+                    completed += 1
+                    check(mut failures, got == reply_to(text, words), "round $round: the whole reply once: $got")
+                    check(mut failures, starts == 1, "round $round: the prompt reached Codex once: $starts")
+                } else if outcome.starts_with("interrupted") && outcome.contains("cannot be known") {
+                    // The node died while writing the prompt to Codex: settled, never sent again.
+                    uncertain += 1
+                    check(mut failures, starts <= 1, "round $round: the prompt reached Codex at most once: $starts")
+                    check(mut failures, reply_to(text, words).starts_with(got), "round $round: what was shown is the start of the reply: $got")
+                } else {
+                    check(mut failures, false, "round $round: the turn settled as completed, or as interrupted because its delivery cannot be known: '$outcome'")
+                }
+            }
+            std.sys.Stdio.eprintln("crash rounds done: $completed completed, $uncertain interrupted while being written to Codex")
+            // Neither a node nor a server restart stops Codex: one process took every turn.
+            let started = codex_starts(r, sid)
+            check(mut failures, started == 1 + uncertain, "one Codex process for the session, and one more after each write that cannot be known: $started")
+            // A round that kills the node on purpose while it writes the prompt to Codex: the node
+            // waits after the write and before saving that Codex took it.
+            kill_bg(node)
+            node = bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_HOLD_TURN_WRITE_MS=60000"])?
+            let held = prompt(port, r.key, sid, "held", mut failures)?
+            let deadline = now_ns() + 120_000_000_000
+            while now_ns() < deadline && !wait_said(node_log, "holding the write of turn $held", 1, 100) {}
+            check(mut failures, starts_of(sent_to_codex(r, sid), "held") == 1, "Codex has the held prompt")
+            kill_bg(node)
+            node = bg_node(r, port, node_log)?
+            let sh = read_until_settled(port, r.key, sid, held, 180_000)?
+            let (held_text, held_outcome) = turn_text(sh.view_of(), held)
+            std.sys.Stdio.eprintln("the node killed while writing the prompt: '$held_outcome', ${held_text.len()} bytes")
+            check(mut failures, held_outcome.starts_with("interrupted") && held_outcome.contains("cannot be known"), "the turn killed in its write settled as interrupted: $held_outcome")
+            check(mut failures, held_text.is_empty(), "nothing of its reply was shown: $held_text")
+            let after = prompt(port, r.key, sid, "after", mut failures)?
+            let sa = read_until_settled(port, r.key, sid, after, 180_000)?
+            let (after_text, after_outcome) = turn_text(sa.view_of(), after)
+            check(mut failures, after_outcome == "completed" && after_text == reply_to("after", words), "the next prompt completed: $after_outcome")
+            check(mut failures, starts_of(sent_to_codex(r, sid), "held") == 1, "the held prompt was never sent again")
+            check(mut failures, codex_starts(r, sid) == started + 1, "Codex was started again once, after the write that cannot be known: ${codex_starts(r, sid)}")
+            kill_bg(node)
+            kill_bg(srv)
+        }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if !failures.is_empty() {
+            let n = std.sys.Fs.read_text(node_log) ?? ""
+            let s = std.sys.Fs.read_text(server_log) ?? ""
+            std.sys.Stdio.eprintln("seed $seed\nnode said:\n$n\nserver said:\n$s")
+        }
+        // A failure above may have left them running.
+        let _ = try sh_run("pkill -9 -f ${quote(rig_path(r, "token"))} ; pkill -9 -f ${quote(r.db_url)} ; true")
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@timeout(ms: 900_000)
+test "a reply survives the database refusing the first write of each kind" {
+    provide { std.sys.Host } {
+        let name = "a reply survives the database refusing the first write of each kind"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 30)?
+        let port = free_port(r)?
+        let admin = pg.connect(store.pg_config(r.db_url)?)?
+        let planted = try admin.simple_query(FAIL_FIRST_WRITES)
+        admin.close()
+        check(mut failures, planted.is_ok(), "the failures were planted")
+        let server_log = rig_path(r, "server.log")
+        let srv = bg_server(r, port, server_log, 0)?
+        let node = try bg_node(r, port, rig_path(r, "node.log"))
+        let ran = try {
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let t = prompt(port, r.key, sid, "survive", mut failures)?
+            let seen = read_until_settled(port, r.key, sid, t, 300_000)?
+            let (text, outcome) = turn_text(seen.view_of(), t)
+            check(mut failures, outcome == "completed", "the turn completed: $outcome")
+            check(mut failures, text == reply_to("survive", 30), "the reply: $text")
+            check(mut failures, runs_from_one(seen.view_of()), "each event once, in order")
+            check(mut failures, count_kind(seen.view_of(), "turn.running") == 1, "acknowledged once")
+        }
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        let log = std.sys.Fs.read_text(server_log) ?? ""
+        check(mut failures, node.is_ok() && ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        check(mut failures, log.contains("node message failed"), "the planted failures reached the engine: $log")
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+/// The phase of session `sid`'s latest turn.
+priv fn phase_of(port: u16, key: str, sid: str) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let detail = call(port, "GET", "/sessions/$sid", key, "")?
+    let last = ""
+    let from: u64 = 0
+    while (try detail.body.find_from("\"phase\":\"", from)) is .Ok(at) {
+        let start = at + 9
+        let end = detail.body.find_from("\"", start) ?? start
+        let p: str = detail.body[start..end].clone()
+        last = p
+        from = end
+    }
+    last
+}
+
+@tag("db")
+@timeout(ms: 1_800_000)
+test "with two slots, five sessions all run; a third waits for a free slot; an idle session comes back to the same Codex" {
+    provide { std.sys.Host } {
+        let name = "with two slots, five sessions all run; a third waits for a free slot; an idle session comes back to the same Codex"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = bg_server(r, port, server_log, 0)?
+        // Two slots, and a session gives its slot back after 300 ms without work.
+        let node = try bg_node_with(r, port, node_log, ["--max-sessions", "2"], ["MEND_NODE_TEST_IDLE_MS=300"])
+        let ran = try {
+            // Five sessions at once.
+            let sids: Vec<str> = []
+            let turns: Vec<str> = []
+            for i in 0u64..5 {
+                let repo = rig_path(r, "repo$i")
+                std.sys.Fs.make_dir_all(repo)?
+                make_repo(repo, "normal", 10)?
+                let sid = session_on(port, r.key, repo, mut failures)?
+                sids.push(sid.clone())
+                turns.push(prompt(port, r.key, sid, "five$i", mut failures)?)
+            }
+            for i in 0u64..5 {
+                let seen = read_until_settled(port, r.key, sids[i], turns[i], 300_000)?
+                let (text, outcome) = turn_text(seen.view_of(), turns[i])
+                check(mut failures, outcome == "completed" && text == reply_to("five$i", 10), "session $i of five completed: $outcome")
+            }
+            // Two busy sessions, then a third: it waits until a slot is free, then runs.
+            let slow0 = rig_path(r, "slow0")
+            let slow1 = rig_path(r, "slow1")
+            for d in [slow0.clone(), slow1.clone()] {
+                std.sys.Fs.make_dir_all(d)?
+                make_repo(d, "normal", 300)?
+            }
+            let a = session_on(port, r.key, slow0, mut failures)?
+            let b = session_on(port, r.key, slow1, mut failures)?
+            let ta = prompt(port, r.key, a, "slow a", mut failures)?
+            let tb = prompt(port, r.key, b, "slow b", mut failures)?
+            let deadline = now_ns() + 300_000_000_000
+            while now_ns() < deadline && (phase_of(port, r.key, a)? != "running" || phase_of(port, r.key, b)? != "running") { sleep_ms(100) }
+            let tc = prompt(port, r.key, sids[0], "third", mut failures)?
+            sleep_ms(1_500)
+            let c_phase = phase_of(port, r.key, sids[0])?
+            let a_phase = phase_of(port, r.key, a)?
+            let b_phase = phase_of(port, r.key, b)?
+            check(mut failures, c_phase == "sending" && a_phase == "running" && b_phase == "running", "the third waits while both slots are busy: $c_phase, $a_phase, $b_phase")
+            let sc = read_until_settled(port, r.key, sids[0], tc, 300_000)?
+            let (c_text, c_outcome) = turn_text(sc.view_of(), tc)
+            check(mut failures, c_outcome == "completed" && c_text == reply_to("third", 10), "the third ran once a slot was free: $c_outcome")
+            for (sid, t, label) in [(a, ta, "slow a"), (b, tb, "slow b")] {
+                let seen = read_until_settled(port, r.key, sid, t, 300_000)?
+                let (text, outcome) = turn_text(seen.view_of(), t)
+                check(mut failures, outcome == "completed" && text == reply_to(label, 300), "$label completed: $outcome")
+            }
+            // A prompt sent just as its session gives its slot back is never lost, and comes back
+            // to the same Codex process.
+            let rng: u64 = 0x9e3779b97f4a7c15
+            let one = sids[1].clone()
+            for k in 0u64..16 {
+                sleep_ms(150 + next_rand(mut rng) % 400)
+                let t = prompt(port, r.key, one, "idle$k", mut failures)?
+                let seen = read_until_settled(port, r.key, one, t, 120_000)?
+                let (text, outcome) = turn_text(seen.view_of(), t)
+                check(mut failures, outcome == "completed" && text == reply_to("idle$k", 10), "the prompt sent around the idle moment, round $k: $outcome")
+            }
+            check(mut failures, codex_starts(r, one) == 1, "one Codex process took every prompt of the session: ${codex_starts(r, one)}")
+            check(mut failures, wait_said(node_log, "connected to the server", 1, 1_000), "the node ran")
+        }
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        check(mut failures, node.is_ok() && ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if !failures.is_empty() {
+            let said_node = std.sys.Fs.read_text(node_log) ?? ""
+            let said_server = std.sys.Fs.read_text(server_log) ?? ""
+            std.sys.Stdio.eprintln("node said:\n$said_node\nserver said:\n$said_server")
+        }
+        end_rig(r)
+        assert report(failures)
+    }
+}

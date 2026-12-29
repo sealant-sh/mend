@@ -7,11 +7,13 @@ pub struct SessionRow {
     pub title: str
     pub last_seq: i64
     pub created_at: str
+    /// `idle`, `waiting` for a machine, `running` or `stopping`.
+    pub state: str
 }
 
 priv fn session_select() -> str {
     let created = iso("s.created_at")
-    "SELECT s.id::text AS id, s.project_id::text AS project_id, s.title, s.last_seq, $created AS created_at FROM sessions s"
+    "SELECT s.id::text AS id, s.project_id::text AS project_id, s.title, s.last_seq, $created AS created_at, CASE WHEN o.id IS NULL THEN 'idle' WHEN o.stop THEN 'stopping' WHEN s.waiting AND o.phase = 'queued' THEN 'waiting' ELSE 'running' END AS state FROM sessions s LEFT JOIN LATERAL (SELECT t.id, t.stop, t.phase FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled' ORDER BY t.ordinal LIMIT 1) o ON true"
 }
 
 /// Starts a session in `project_id`. `None` when `owner` has no such project.

@@ -1,6 +1,7 @@
 namespace node
 
 /// What every command that drives a workspace is told.
+@derive(Eq, Show)
 pub struct Ctx {
     pub root: str
     pub node: str

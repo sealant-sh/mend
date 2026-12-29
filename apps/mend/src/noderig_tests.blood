@@ -1,0 +1,165 @@
+namespace mend
+
+// A real mend-node for the end-to-end tests: workspaces in Docker from MEND_NODE_TEST_IMAGE,
+// the static guest in MEND_GUEST, the node in MEND_NODE_TEST_BIN, and a scripted stand-in for
+// `codex app-server` committed in the test repository. Without them the tests say SKIPPED. The
+// node runs in the background and is killed by its pid; `end_node` removes every container
+// it made, whatever happened.
+
+pub const NODE_BIN_ENV: str = "MEND_NODE_TEST_BIN"
+
+/// Stands in for `codex app-server`. The same script as in mend-server's tests.
+pub const FAKE_CODEX: str = """
+#!/bin/bash
+# A stand-in for `codex app-server`: it answers the adapter's requests, streams a reply to each
+# turn a word at a time, changes a file, and keeps every line it was sent in /tmp/fake-codex.in.
+# /workspace/repo/codex-mode says how: `normal`, or `silent`, which never answers a turn;
+# codex-words and codex-delay say how many words a reply has and the pause before each.
+log=/tmp/fake-codex.in
+mode=$$(cat /workspace/repo/codex-mode 2>/dev/null || echo normal)
+words=$$(cat /workspace/repo/codex-words 2>/dev/null || echo 100)
+delay=$$(cat /workspace/repo/codex-delay 2>/dev/null || echo 0.01)
+thread=""
+n=0
+pid=""
+stream() {
+  local t=$$1 u=$$2 x=$$3
+  echo '{"method":"turn/started","params":{"threadId":"'"$$t"'","turn":{"id":"'"$$u"'"}}}'
+  echo '{"method":"item/started","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","item":{"type":"agentMessage","id":"m'"$$u"'","text":""}}}'
+  local d='{"method":"item/agentMessage/delta","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","itemId":"m'"$$u"'","delta":'
+  local i=0
+  # Some pieces come several to one write, as Codex's do, so one output record holds them all.
+  printf '%s\\n%s\\n%s\\n' "$$d\\"reply to $$x:\\"}}" "$$d\\" w0\\"}}" "$$d\\" w1\\"}}"
+  i=2
+  while [ $$i -lt "$$words" ]; do
+    if [ $$((i % 7)) -eq 0 ] && [ $$((i + 1)) -lt "$$words" ]; then
+      printf '%s\\n%s\\n' "$$d\\" w$$i\\"}}" "$$d\\" w$$((i+1))\\"}}"
+      i=$$((i+2))
+    else
+      echo "$$d\\" w$$i\\"}}"
+      i=$$((i+1))
+    fi
+    sleep "$$delay"
+  done
+  echo "$$x" >> /workspace/repo/changes.txt
+  echo '{"method":"item/completed","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","item":{"type":"agentMessage","id":"m'"$$u"'","text":"done"}}}'
+  echo '{"method":"turn/completed","params":{"threadId":"'"$$t"'","turn":{"id":"'"$$u"'","status":"completed"}}}'
+  # Codex keeps reporting for a moment after a turn ends, while the node takes the change.
+  local k=0
+  while [ $$k -lt 20 ]; do
+    echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"'"$$t"'"}}'
+    k=$$((k+1))
+    sleep 0.01
+  done
+}
+while IFS= read -r l; do
+  printf '%s\\n' "$$l" >> $$log
+  id=$$(printf '%s' "$$l" | sed -n 's/^{"id":\\([0-9]*\\),.*/\\1/p')
+  case "$$l" in
+    *'"method":"initialize"'*) echo '{"id":'"$$id"',"result":{}}' ;;
+    *'"method":"thread/start"'*) thread="thread-$$$$"; echo '{"id":'"$$id"',"result":{"thread":{"id":"'"$$thread"'"}}}' ;;
+    *'"method":"thread/resume"'*) thread=$$(printf '%s' "$$l" | sed -n 's/.*"threadId":"\\([^"]*\\)".*/\\1/p'); echo '{"id":'"$$id"',"result":{"thread":{"id":"'"$$thread"'"}}}' ;;
+    *'"method":"turn/start"'*)
+      n=$$((n+1)); u="u$$$$-$$n"
+      text=$$(printf '%s' "$$l" | sed -n 's/.*"text":"\\([^"]*\\)".*/\\1/p')
+      [ "$$mode" = silent ] && continue
+      echo '{"id":'"$$id"',"result":{"turn":{"id":"'"$$u"'"}}}'
+      stream "$$thread" "$$u" "$$text" &
+      pid=$$! ;;
+    *'"method":"turn/interrupt"'*)
+      [ -n "$$pid" ] && kill "$$pid" 2>/dev/null
+      echo '{"id":'"$$id"',"result":{}}'
+      echo '{"method":"turn/completed","params":{"threadId":"'"$$thread"'","turn":{"id":"u'"$$$$-$$n"'","status":"interrupted"}}}' ;;
+  esac
+done
+"""
+
+@derive(Eq, Show)
+priv struct NodeKit {
+    node: str
+    guest: str
+    image: str
+    docker: str
+}
+
+priv fn sh_out(script: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", script.clone()]
+    std.sys.Process.run_status(c)?
+}
+
+/// What running a node needs, or `None` after saying on stderr that `name` was skipped.
+priv fn needs_node_kit(name: str) -> Option<NodeKit> needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    let node = std.sys.Env.var(NODE_BIN_ENV) ?? ""
+    let guest = std.sys.Env.var("MEND_GUEST") ?? ""
+    let image = std.sys.Env.var("MEND_NODE_TEST_IMAGE") ?? ""
+    let found = try sh_out("command -v docker && docker version --format '{{.Server.Version}}'")
+    let docker = match found {
+        .Ok(o) => if o.status == (std.sys.Exit.Code { code: 0 }) { o.stdout.lines().get_cloned(0) ?? "" } else { "" },
+        .Err(_) => "",
+    }
+    if node.is_empty() || guest.is_empty() || image.is_empty() || docker.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs a node; set $NODE_BIN_ENV, MEND_GUEST and MEND_NODE_TEST_IMAGE, and run Docker")
+        return .None
+    }
+    .Some(NodeKit { node, guest, image, docker: docker.trim() })
+}
+
+priv fn node_kit_unset() -> bool needs { std.sys.Env } {
+    (std.sys.Env.var(NODE_BIN_ENV) ?? "").is_empty() || (std.sys.Env.var("MEND_GUEST") ?? "").is_empty() || (std.sys.Env.var("MEND_NODE_TEST_IMAGE") ?? "").is_empty()
+}
+
+/// A git repository named `web` with the stand-in, under `root`. Returns its path.
+priv fn make_web_repo(root: str, words: u64, delay: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(root, "web")
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write(std.path.join(dir, "fake-codex.sh"), std.bytes.of_str(FAKE_CODEX))?
+    std.sys.Fs.write(std.path.join(dir, "codex-words"), std.bytes.of_str("$words\n"))?
+    std.sys.Fs.write(std.path.join(dir, "codex-delay"), std.bytes.of_str("$delay\n"))?
+    let out = sh_out("set -e; cd '$dir'; git init -q -b main; git config user.email t@example.com; git config user.name t; printf 'hello\\n' > a.txt; git add -A; git commit -qm init")?
+    if out.status != (std.sys.Exit.Code { code: 0 }) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "git init: ${out.stderr}" } }
+    dir
+}
+
+/// A node of its own under `root`, with a token from `server_bin` and a login with no secret.
+priv fn make_node(root: str, server_bin: str, db_url: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all(std.path.join(root, "state"))?
+    let cmd = std.sys.command(server_bin)
+    cmd.args = ["create-node", "--name", "test", "--database-url", db_url.clone()]
+    let token = std.sys.Process.run(cmd)?.stdout.trim()
+    std.sys.Fs.write(std.path.join(root, "token"), std.bytes.of_str("$token\n"))?
+    std.sys.Fs.write(std.path.join(root, "auth.json"), std.bytes.of_str(r#"{"auth_mode":"apikey","OPENAI_API_KEY":"not-a-secret"}"#))?
+}
+
+priv fn quote_sh(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+/// Starts the node in the background, serving the server on `port`. Returns its pid.
+priv fn start_node_bg(k: NodeKit, root: str, port: u16) -> u64 needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let line = "exec env -i"
+    let env: Vec<str> = ["MEND_NODE_STATE=${std.path.join(root, "state")}", "MEND_GUEST=${k.guest}", "MEND_NODE_DOCKER=${k.docker}", "MEND_NODE_CODEX=bash /workspace/repo/fake-codex.sh"]
+    for name in ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "TMPDIR"] {
+        if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
+    }
+    for e in env { line.push(" ${quote_sh(e)}") }
+    let args: Vec<str> = [k.node.clone(), "serve", "--server", "http://127.0.0.1:$port", "--token-file", std.path.join(root, "token"), "--codex-login", std.path.join(root, "auth.json"), "--image", k.image.clone()]
+    for a in args { line.push(" ${quote_sh(a)}") }
+    let log = std.path.join(root, "node.log")
+    let out = sh_out("($line </dev/null >/dev/null 2>>${quote_sh(log)} & echo $$!)")?
+    let pid = std.num.parse_u64(out.stdout.trim()) ?? 0
+    if pid == 0 { fail std.sys.IoError { kind: .Other { code: 0 }, path: "start mend-node" } }
+    pid
+}
+
+priv fn kill_pid(pid: u64) needs { std.sys.Process } {
+    if pid == 0 { return }
+    let _ = try std.sys.Process.kill(pid, 9)
+    let _ = try sh_out("while kill -0 $pid 2>/dev/null; do sleep 0.05; done")
+}
+
+/// Kills the node and removes every container it made.
+priv fn end_node(k: NodeKit, root: str, pid: u64) needs { std.sys.Process, std.sys.Fs } {
+    kill_pid(pid)
+    let owner = (std.sys.Fs.read_text(std.path.join(std.path.join(root, "state"), "node-id")) ?? "").trim()
+    if owner.is_empty() { return }
+    let _ = try sh_out("ids=$$('${k.docker}' ps --all --quiet --filter label=sh.mend.owner=$owner); [ -z \"$$ids\" ] || '${k.docker}' rm --force --volumes $$ids >/dev/null")
+}

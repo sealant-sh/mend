@@ -1,0 +1,95 @@
+namespace session
+
+/// Where a turn a node was given has got to. The node keeps this on disk, and every change to it
+/// goes into the session's log before the node sends anything about it.
+@derive(Copy, Eq, Hash, Show)
+pub enum Held {
+    /// Recorded, and not yet written to the agent.
+    Taken
+    /// Being written to the agent. A node that stops here cannot know whether the agent has it.
+    Delivering
+    /// The agent has it.
+    Delivered
+    Ended { outcome: Outcome }
+}
+
+/// One turn as the node holds it.
+@derive(Copy, Eq, Hash, Show)
+pub struct NodeTurn {
+    pub held: Held = .Taken
+    /// The server asked to stop it while the agent had it.
+    pub stop: bool = false
+}
+
+/// The server gives the node a turn. One it has never heard of is recorded; one it has is left
+/// as it is, so a turn id reaches the agent at most once however often it is given.
+pub fn NodeTurn.run(t: Option<NodeTurn>) -> NodeTurn {
+    match t {
+        .Some(have) => have,
+        .None => NodeTurn {},
+    }
+}
+
+/// The node starts writing the turn to the agent.
+pub fn NodeTurn.begin(t: NodeTurn) -> Option<NodeTurn> {
+    if t.held != Held.Taken || t.stop { return .None }
+    let next = t
+    next.held = .Delivering
+    .Some(next)
+}
+
+/// The write reached the agent.
+pub fn NodeTurn.written(t: NodeTurn) -> Option<NodeTurn> {
+    if t.held != Held.Delivering { return .None }
+    let next = t
+    next.held = .Delivered
+    .Some(next)
+}
+
+/// The agent ended the turn.
+pub fn NodeTurn.finish(t: NodeTurn, outcome: Outcome) -> Option<NodeTurn> {
+    if t.held != Held.Delivered { return .None }
+    let next = t
+    next.held = .Ended { outcome }
+    .Some(next)
+}
+
+/// The node refuses a turn it has not written, for example because its login expired.
+pub fn NodeTurn.refuse(t: NodeTurn) -> Option<NodeTurn> {
+    if t.held != Held.Taken { return .None }
+    let next = t
+    next.held = .Ended { outcome: .Failed }
+    .Some(next)
+}
+
+/// The node started again, or the agent went away. A write in flight may or may not have reached
+/// the agent, and a turn the agent had is gone with it: both end as interrupted and are never
+/// written again. A turn not yet written waits for the next agent.
+pub fn NodeTurn.restart(t: NodeTurn) -> NodeTurn {
+    let next = t
+    if t.held == Held.Delivering { next.held = .Ended { outcome: .Interrupted } }
+    next
+}
+
+/// The agent went away. Like `restart`, and the turn it had ends too.
+pub fn NodeTurn.lose(t: NodeTurn) -> NodeTurn {
+    let next = t.restart()
+    if t.held == Held.Delivered { next.held = .Ended { outcome: .Interrupted } }
+    next
+}
+
+/// The server asks to stop the turn. One the node has not written ends at once, and one it has
+/// never heard of is recorded as ended, so a `run` that arrives later never reaches the agent.
+/// One the agent has is marked, and ends when the agent says so.
+pub fn NodeTurn.interrupt(t: Option<NodeTurn>) -> NodeTurn {
+    let .Some(have) = t else { return NodeTurn { held: .Ended { outcome: .Interrupted } } }
+    let next = have
+    match have.held {
+        .Taken => next.held = .Ended { outcome: .Interrupted },
+        .Delivering | .Delivered => next.stop = true,
+        .Ended { .. } => {},
+    }
+    next
+}
+
+pub fn NodeTurn.ended(t: NodeTurn) -> bool { t.held is .Ended { .. } }

@@ -1,0 +1,91 @@
+namespace nodeproto
+
+/// The message version. Server and node refuse each other's messages when it differs.
+pub const VERSION: u8 = 1
+
+/// The path a node opens its channel on, and the protocol it asks to switch to there.
+pub const PATH: str = "/node/channel"
+pub const PROTOCOL: str = "mend-node"
+
+/// The prefix of every node token. A person's access key has another shape, so neither can stand
+/// in for the other even before the database is asked.
+pub const TOKEN_PREFIX: str = "mendnode_"
+
+/// The largest frame either side sends or reads.
+pub const MAX_FRAME: u64 = 4_194_304
+/// The longest prompt, the same as the API's.
+pub const MAX_PROMPT: u64 = 1_048_576
+/// The longest repository URL or path.
+pub const MAX_REPO: u64 = 4_096
+/// The longest piece of reply text in one entry.
+pub const MAX_TEXT: u64 = 1_048_576
+/// The longest reason a turn ended with.
+pub const MAX_REASON: u64 = 4_096
+/// The most bytes of a change in one entry. A larger change comes in several, in order.
+pub const MAX_CHANGE_PART: u64 = 524_288
+/// The largest change a node sends. A larger one is reported by its size alone.
+pub const MAX_CHANGE: u64 = 16_777_216
+/// A node stops adding entries to one frame once it holds this many bytes of them.
+pub const BATCH_BYTES: u64 = 1_048_576
+/// The most entries in one frame, and the most sessions in one hello.
+pub const MAX_ENTRIES: u64 = 4_096
+pub const MAX_ID: u64 = 64
+
+@derive(bind.Pack, Copy, Eq, Hash, Show)
+pub enum Outcome { Completed, Failed, Interrupted }
+
+/// What happened to one turn, in a session's log.
+@derive(bind.Pack, Eq, Show)
+pub enum Body {
+    /// The node recorded the turn. It gives it to the agent at most once.
+    Taken
+    /// More of the agent's reply.
+    Text { text: str }
+    /// The turn ended. Nothing about it follows except its change.
+    Ended { outcome: Outcome, reason: str }
+    /// Part of the session's change after the turn, as `git diff` bytes. Part 0 starts it, and
+    /// `last` ends it. `size` is the whole change's size; a change over `MAX_CHANGE` comes as one
+    /// empty last part that only says how large it is.
+    Change { part: u32, data: Vec<u8>, last: bool, size: u64 }
+}
+
+/// One entry of a session's log. Positions start at 1 and rise by one, with no gap.
+@derive(bind.Pack, Eq, Show)
+pub struct Entry {
+    pub pos: u64
+    pub turn: str
+    pub body: Body
+}
+
+/// The last position a node has in one session's log.
+@derive(bind.Pack, Eq, Show)
+pub struct Mark {
+    pub session: str
+    pub last: u64
+}
+
+/// From a node to the server.
+@derive(bind.Pack, Eq, Show)
+pub enum ToServer {
+    /// The first message on a channel: who the node is and how far each of its logs goes.
+    Hello { version: u8, node: str, sessions: Vec<Mark> }
+    /// Entries of a session's log, in order, from just after what the server acknowledged.
+    Entries { session: str, entries: Vec<Entry> }
+    /// The answer to `Ask`.
+    Know { session: str, turn: str, known: bool }
+}
+
+/// From the server to a node.
+@derive(bind.Pack, Eq, Show)
+pub enum ToNode {
+    /// The server accepted the node's hello.
+    Welcome { version: u8 }
+    /// Run this turn. A node that already has a turn by this id does nothing more.
+    Run { session: str, turn: str, prompt: str, repo: str }
+    /// Stop this turn. A node that never had it records it as stopped, so it never runs it.
+    Interrupt { session: str, turn: str }
+    /// The server has every entry of the session's log up to `upto`.
+    Ack { session: str, upto: u64 }
+    /// What does the node know about this turn?
+    Ask { session: str, turn: str }
+}

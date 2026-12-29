@@ -3,14 +3,14 @@ namespace session
 @derive(Copy, Eq, Hash, Show)
 pub enum Outcome { Completed, Failed, Interrupted }
 
-/// Where one prompt has got to.
+/// Where one prompt has got to, as the server sees it.
 @derive(Copy, Eq, Hash, Show)
 pub enum Phase {
-    /// Saved, and not yet given to the agent.
+    /// Saved, and not yet given to a node.
     Queued
-    /// Being given to the agent. A crash here leaves delivery unknown.
+    /// Being given to a node. The node may or may not have it: the server asks.
     Sending
-    /// The agent acknowledged it.
+    /// The node recorded it, and gives it to the agent once.
     Running
     Settled { outcome: Outcome }
 }
@@ -22,34 +22,34 @@ pub struct Turn {
     pub phase: Phase = .Queued
     pub epoch: u32 = 0
     pub held: bool = false
-    /// The person asked to stop it. The runner interrupts the agent and settles it once the agent
-    /// says it stopped.
+    /// The person asked to stop it. The runner asks the node to stop it and settles it once the
+    /// node says it stopped.
     pub stop: bool = false
 }
 
 @derive(Copy, Eq, Hash, Show)
 pub enum Event {
     Send
+    /// The node's log says it recorded the turn.
     Acknowledge
     Settle { outcome: Outcome }
+    /// The node says it has no record of the turn.
+    Unknown
 }
 
-/// The lease is taken by whoever finds it free. A prompt whose delivery is unknown is never sent
-/// again: it settles as interrupted, and the person decides whether to repeat it.
+/// The lease is taken by whoever finds it free. A turn keeps its phase: one caught while it was
+/// being sent is sent again, which is safe because a node takes each turn id once, and one the
+/// node already has is asked about.
 pub fn Turn.claim(t: Turn) -> Option<Turn> {
     if t.held || t.phase is .Settled { .. } { return .None }
     let next = t
     next.held = true
     next.epoch += 1
-    if t.phase == Phase.Sending {
-        next.phase = .Settled { outcome: .Interrupted }
-        next.held = false
-    }
     .Some(next)
 }
 
 /// The person asks to stop the turn. A queued turn settles at once as interrupted, so it is never
-/// sent. A turn the agent may have is marked, and settles when the runner hears back. `None` means
+/// sent. A turn a node may have is marked, and settles when the node says it stopped. `None` means
 /// the turn had already settled.
 pub fn Turn.request_stop(t: Turn) -> Option<Turn> {
     if t.phase is .Settled { .. } { return .None }
@@ -73,6 +73,11 @@ pub fn Turn.expire(t: Turn) -> Option<Turn> {
 
 /// Applies what the runner holding `epoch` reports. `None` refuses it: a stale runner, or an event
 /// that does not follow from where the turn is.
+///
+/// `Unknown` is the node's answer when it has no record of the turn. A turn still being sent
+/// stays as it is, because the node never had it and may be given it again. A turn the node
+/// recorded and then lost settles as interrupted: the agent may have had it, so it is never sent
+/// again.
 pub fn Turn.apply(t: Turn, epoch: u32, event: Event) -> Option<Turn> {
     if !t.held || epoch != t.epoch { return .None }
     let next = t
@@ -89,6 +94,14 @@ pub fn Turn.apply(t: Turn, epoch: u32, event: Event) -> Option<Turn> {
             if t.phase is .Settled { .. } { return .None }
             next.phase = .Settled { outcome }
             next.held = false
+        },
+        .Unknown => {
+            if t.phase == Phase.Running {
+                next.phase = .Settled { outcome: .Interrupted }
+                next.held = false
+            } else if t.phase != Phase.Sending {
+                return .None
+            }
         },
     }
     .Some(next)

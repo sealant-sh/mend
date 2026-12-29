@@ -9,6 +9,7 @@ pub fn show_error(e: guesthost.Error) -> str {
         .Garbled { why } => "unreadable bytes from the guest: $why",
         .Refused { error } => "the guest refused: ${std.text.show(error)}",
         .Unexpected { reply } => "an unexpected reply: $reply",
+        .Backlog { what } => "the connection is full: $what",
     }
 }
 
@@ -85,7 +86,8 @@ pub fn exec(mut c: guesthost.Conn<runtime.Channel>, user: str, argv: Vec<str>, c
     let f = guesthost.Follow.new(name, 0)
     let ran = Ran { exit: .Code { code: 255 }, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
     while !f.done() {
-        let got = c.next(1_000) catch { e => fail guest_failed(what, e) }
+        // Only this process's events: anything Codex says meanwhile stays queued for its reader.
+        let got = c.next_for(name, 1_000) catch { e => fail guest_failed(what, e) }
         let .Some(e) = got else { continue }
         match f.take(e) {
             .Output { stream, data, .. } => if stream == guestproto.Stream.Stderr { ran.err.push_bytes(data.view_of()) } else { ran.out.push_bytes(data.view_of()) },

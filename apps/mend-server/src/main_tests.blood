@@ -10,8 +10,8 @@ test "the listen address is an IPv4 literal and a port, and nothing else" {
 }
 
 test "the command line is read strictly" {
-    let o = parse_args(["--listen", "127.0.0.1:9000", "--echo-piece-ms", "5", "--database-url", "postgres://x"])?
-    assert o.command == Command.Serve && o.listen_port == 9000 && o.echo.piece_ms == 5 && o.database_url == "postgres://x"
+    let o = parse_args(["--listen", "127.0.0.1:9000", "--database-url", "postgres://x"])?
+    assert o.command == Command.Serve && o.listen_port == 9000 && o.database_url == "postgres://x"
     let c = parse_args(["create-person", "--name", "Ada"])?
     assert c.command == Command.CreatePerson { name: "Ada" }
     assert parse_args(["--version"])?.command == Command.Version
@@ -19,7 +19,9 @@ test "the command line is read strictly" {
     assert (try parse_args(["--bogus", "1"])).is_err()
     assert (try parse_args(["create-person"])).is_err()
     assert (try parse_args(["--name", "Ada"])).is_err()
-    assert (try parse_args(["--echo-piece-ms", "-1"])).is_err()
+    assert parse_args(["create-node", "--name", "laptop"])?.command == Command.CreateNode { name: "laptop" }
+    assert (try parse_args(["create-node"])).is_err()
+    assert (try parse_args(["--echo-piece-ms", "5"])).is_err()
     assert parse_args([])?.listen_addr == http.LOOPBACK
 }
 
@@ -32,6 +34,14 @@ test "an access key is 32 random bytes in hex and only its SHA-256 is kept" {
     // FIPS 180-2 test vector.
     assert std.enc.hex_str(key_hash("abc").view_of()) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     assert key_hash("abc").len() == 32
+    provide { std.sys.Random.Live } {
+        let t = new_node_token()?
+        assert nodeproto.is_token(t) && !api.is_access_key(t)
+        // The API reads no node token as a key, and the channel no key as a node token.
+        assert api.bearer_key("Bearer $t") is .None
+        assert node_bearer("Bearer $t") == .Some(t.clone())
+        assert node_bearer("Bearer ${new_access_key()?}") is .None
+    }
 }
 
 test "a stream is fed from its cursor, once, and a fill that read before a change keeps it behind" {

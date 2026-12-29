@@ -1,25 +1,70 @@
 # mend-node
 
-Starts workspaces on this machine and runs agents in them. For now a command line drives it; later
-the server does, over the node channel.
+Starts workspaces on this machine and runs agents in them for a `mend-server`.
 
 ```sh
+mend-node serve --server http://127.0.0.1:PORT --token-file FILE --codex-login FILE [--image IMAGE] [--user USER] [--max-sessions N]
 mend-node run --image IMAGE --repo URL|PATH [--name NAME] [--user USER] -- COMMAND...
-mend-node codex --repo URL|PATH --login FILE [--name NAME] [--image IMAGE] [--verbose] PROMPT
 mend-node diff NAME
 mend-node ls
 mend-node rm NAME
 ```
 
-`run` streams the command's output and exits with its status. `codex` runs `codex app-server` in
-the workspace through `agent.codex`, shows the reply as it streams, and ends with the change.
+`serve` runs the sessions the server gives this node. The node opens the channel, never the
+server: an HTTP upgrade on `/node/channel` carrying `wire` frames of `nodeproto` messages,
+reconnected with backoff. It speaks plain HTTP to this machine only, because Blood's TLS is
+unaudited; reach a remote server through a tunnel. `--token-file` holds the token
+`mend-server create-node` printed once. `run` streams a command's output and exits with its
+status, and is how the Docker tests drive a workspace by hand.
+
+## Sessions
+
+Each session has one workspace, `s-<session id>`, and one long-lived `codex app-server` in it,
+driven through `agent.codex`. A session runs in a slot, a thread of its own, so one slow
+workspace or a Codex that never answers holds up no other session.
+
+- **Slots are lent.** There are `--max-sessions` slots (32). A session with none waits in line,
+  with its messages in order, and gets the next one free; so do unfinished sessions found when
+  the node starts. A session idle for 30 seconds says how many messages it took, and the node
+  takes its slot back only when it sent no more than that, so a prompt sent at that moment is
+  never lost. Codex keeps running in the workspace, and the next prompt attaches to it again.
+- **A session that fails in its slot**, on a full disk for example, goes back in line with the
+  messages the slot had not taken, and is tried again five seconds later.
+- **Codex's output is never dropped.** The guest connection keeps the events of other processes
+  queued, in order, while the node runs `git` for the change; a full queue stops reading.
+
+- **The node is the durable side of the agent.** Each session has an ordered log in
+  `sessions/<id>/log`: a turn taken, pieces of the reply, its change and its end. An entry is
+  appended before anything about it is sent, and the server stores each entry's position in the
+  same transaction as what it changed, so nothing is applied twice. After a reconnect the node
+  sends from just after what the server acknowledged.
+- **A turn reaches Codex at most once.** "Run this turn" is idempotent by turn id. The turn is
+  marked as being written in the same save as the write in flight, so a node that stops during
+  the write knows it cannot tell whether Codex has it, ends the turn as interrupted, and never
+  writes it again. The rules are `session.NodeTurn`, and `pkg/session`'s model explores them
+  with the server's.
+- **Codex resumes mid-turn.** A restarted node feeds Codex's output from its delivery log to a new
+  adapter, with every input (a turn's start, a stop) given again at the point of the output it
+  was first given at. The adapter then asks for the same writes; those taken already are not
+  sent again, and entries already logged are not logged again.
+- **The second prompt goes to the same thread.** When the app-server is gone, the next one
+  resumes the thread by id.
+- **The change** goes into the log after each turn, as `git diff` bytes in 512 KiB parts, up
+  to 16 MiB; a larger one is reported by its size.
+- **The Codex login is a copy that cannot refresh.** `--codex-login` is read before each turn;
+  the workspace gets `tokens.refresh_token` replaced by a placeholder, so it can never rotate the
+  login and sign its owner out. A copy is written again when the file changed. A login whose
+  access token expires within ten minutes refuses the turn with a message to sign in again. No
+  part of it is ever logged.
 
 | Variable | Default |
 | :--- | :--- |
 | `MEND_NODE_STATE` | `$XDG_STATE_HOME/mend-node`, else `~/.local/state/mend-node` |
 | `MEND_GUEST` | `mend-guest` beside this program. It must be the static (musl) build. |
 | `MEND_NODE_DOCKER` | `docker` |
-| `MEND_NODE_IMAGE` | `mend-base:dev`, for `codex` (build it from `images/base`) |
+| `MEND_NODE_IMAGE` | `mend-base:dev`, the image sessions run in (build it from `images/base`) |
+| `MEND_NODE_CODEX` | `codex app-server`. Tests set it to a scripted stand-in. |
+| `MEND_NODE_TEST_IDLE_MS`, `MEND_NODE_TEST_HOLD_TURN_WRITE_MS` | For tests only: a shorter idle time, and a pause inside the write of a prompt to Codex. |
 
 ## What holds
 
@@ -30,12 +75,8 @@ the workspace through `agent.codex`, shows the reply as it streams, and ends wit
   chunk that was between the append and the write to standard output when the node died.
 - **A launch is idempotent** by workspace id: see `pkg/runtime`.
 - **Each run's process has a new name**, saved before it is started.
-- **Codex resumes mid-turn.** The adapter is rebuilt by feeding it the log again, and the writes it
-  asks for that the run record counts as taken are not sent again. A write that was in flight at
-  the crash is never sent again: the turn is reported as unknown.
-- **The login is a file.** `--login` is read here and written over the guest channel to
-  `~/.codex/auth.json`, mode 0600, as the agent's user. It is never in arguments, environment,
-  labels, image layers or logs.
+- **The login is a file**, written over the guest channel to `~/.codex/auth.json`, mode 0600,
+  as the agent's user. It is never in arguments, environment, labels, image layers or logs.
 - **Code goes in with `git clone` in the workspace**, as the agent's user. A path on this machine
   goes in as a `git bundle` of its branches, streamed in pieces. Uncommitted changes there are not
   in it. The change comes out as `git diff` against the commit it started from, with new files,
@@ -44,7 +85,9 @@ the workspace through `agent.codex`, shows the reply as it streams, and ends wit
 
 ## Tests
 
-`src/docker_tests.blood` needs Docker and is tagged `docker`. Without `MEND_NODE_TEST_BIN`,
+The server's tests in `apps/mend-server/src/join_tests.blood` run this node against a real
+server and Postgres, with a stand-in Codex; see that file. `src/docker_tests.blood` needs Docker
+and is tagged `docker`. Without `MEND_NODE_TEST_BIN`,
 `MEND_GUEST` and `MEND_NODE_TEST_IMAGE` its tests are reported as skipped. CI's `node-docker` job
 builds what they need, runs them, and fails if any was skipped:
 

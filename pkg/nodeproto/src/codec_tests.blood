@@ -1,0 +1,82 @@
+namespace nodeproto
+
+priv const S: str = "0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
+priv const T: str = "1b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
+
+priv fn every_to_server() -> Vec<ToServer> {
+    [
+        .Hello { version: VERSION, node: "n0a1b2c3d4e", sessions: [Mark { session: S, last: 9 }] },
+        .Entries { session: S, entries: [
+            Entry { pos: 3, turn: T, body: .Taken },
+            Entry { pos: 4, turn: T, body: .Text { text: "λ 👋" } },
+            Entry { pos: 5, turn: T, body: .Ended { outcome: .Interrupted, reason: "stopped" } },
+            Entry { pos: 6, turn: T, body: .Change { part: 0, data: [0, 0xe9, 10], last: true, size: 3 } },
+        ] },
+        .Know { session: S, turn: T, known: false },
+    ]
+}
+
+priv fn every_to_node() -> Vec<ToNode> {
+    [
+        .Welcome { version: VERSION },
+        .Run { session: S, turn: T, prompt: "do it", repo: "https://example.com/r.git" },
+        .Interrupt { session: S, turn: T },
+        .Ack { session: S, upto: 12 },
+        .Ask { session: S, turn: T },
+    ]
+}
+
+test "every message survives encoding and passes its own checks" {
+    for m in every_to_server() {
+        assert decode_to_server(encode_to_server(m).view_of())? == m
+        assert m.problem() is .None
+    }
+    for m in every_to_node() {
+        assert decode_to_node(encode_to_node(m).view_of())? == m
+        assert m.problem() is .None
+    }
+}
+
+test "a truncated, extended or other-version message is refused, never half read" {
+    for m in every_to_server() {
+        let bytes = encode_to_server(m)
+        for cut in 0..bytes.len() {
+            assert (try decode_to_server(bytes.view_of()[0..cut])).is_err()
+        }
+        let longer = bytes.clone()
+        longer.push(0)
+        assert (try decode_to_server(longer.view_of())).is_err()
+    }
+    let other = encode_to_node(.Welcome { version: VERSION })
+    other[2] = VERSION + 1
+    let refused = try decode_to_node(other.view_of())
+    assert refused.err() == .Some(Bad { at: 2, version: .Some(VERSION + 1) })
+    // A message for the other direction does not read as one for this direction.
+    assert (try decode_to_node(encode_to_server(.Know { session: S, turn: T, known: true }).view_of())).is_err()
+}
+
+test "ids, sizes and positions are checked" {
+    assert ToNode.Run { session: "x", turn: T, prompt: "p", repo: "r" }.problem() == .Some("id")
+    assert ToNode.Run { session: S, turn: T, prompt: "", repo: "r" }.problem() == .Some("prompt")
+    let big: str = ""
+    for _ in 0u64..(MAX_PROMPT + 1) { big.push("x") }
+    assert ToNode.Run { session: S, turn: T, prompt: big, repo: "r" }.problem() == .Some("prompt")
+    let gap = ToServer.Entries { session: S, entries: [Entry { pos: 1, turn: T, body: .Taken }, Entry { pos: 3, turn: T, body: .Taken }] }
+    assert gap.problem() == .Some("positions")
+    assert ToServer.Entries { session: S, entries: [] }.problem() == .Some("entries")
+    assert ToServer.Entries { session: S, entries: [Entry { pos: 0, turn: T, body: .Taken }] }.problem() == .Some("positions")
+    let part = Vec.filled<u8>(MAX_CHANGE_PART + 1, 0)
+    assert Body.Change { part: 0, data: part, last: true, size: 1 }.problem() == .Some("change part")
+    assert Body.Change { part: 0, data: [], last: true, size: MAX_CHANGE + 1 }.problem() is .None
+    assert Body.Change { part: 1, data: [], last: true, size: MAX_CHANGE + 1 }.problem() == .Some("change size")
+    assert ToServer.Hello { version: VERSION, node: "Bad Name", sessions: [] }.problem() == .Some("node")
+}
+
+test "a node token and an access key cannot be mistaken for each other" {
+    let token = "${TOKEN_PREFIX}0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert is_token(token)
+    assert !is_token("mend_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    assert !is_token("${token}0")
+    assert !is_token("${TOKEN_PREFIX}0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef")
+    assert is_uuid(S) && !is_uuid("${S}0")
+}

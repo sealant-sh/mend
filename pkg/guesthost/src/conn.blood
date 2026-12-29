@@ -28,24 +28,33 @@ pub enum Error {
     Refused { error: guestproto.Error }
     /// A reply of another kind than the request has.
     Unexpected { reply: str }
+    /// Events kept for whoever reads next fill the connection's queue, so nothing more is read
+    /// until they are taken. Nothing was dropped.
+    Backlog { what: str }
 }
 
 /// The largest frame either side sends.
 pub const FRAME_MAX: u64 = wire.DEFAULT_MAX
 /// How long a call waits for its reply unless told otherwise.
 pub const CALL_MS: u64 = 10_000
+/// The most events, and the most bytes of output, a connection keeps for a later reader.
+pub const MAX_QUEUED: u64 = 4_096
+pub const MAX_QUEUED_BYTES: u64 = 16_777_216
 
-/// One connection to a guest. Events that arrive while a call waits for its reply are kept, in
-/// order, for `next`.
+/// One connection to a guest. Events that arrive while a call waits for its reply, or while a
+/// reader waits for one process's events, are kept, in order, for whoever reads next. The queue
+/// is bounded: once it is full, nothing more is read and the reader is told so, and nothing is
+/// ever dropped.
 pub struct Conn<S> {
     priv s: S
     priv dec: wire.Decoder
     priv next_id: u64
     priv queue: Vec<guestproto.Event>
+    priv queued_bytes: u64
 }
 
 pub fn Conn.open<S: ?Discard + Stream>(move s: S) -> Conn<S> {
-    Conn { s, dec: wire.Decoder.new(FRAME_MAX), next_id: 1, queue: [] }
+    Conn { s, dec: wire.Decoder.new(FRAME_MAX), next_id: 1, queue: [], queued_bytes: 0 }
 }
 
 /// Gives the stream back, to be closed by whoever made it.
@@ -97,12 +106,69 @@ priv fn read_event<S: ?Discard + Stream>(mut c: Conn<S>, ms: u64) -> Option<gues
     }
 }
 
-/// The next event that is not a reply, within `ms`, or `None`.
-pub fn Conn.next<S: ?Discard + Stream>(mut c: Conn<S>, ms: u64) -> Option<guestproto.Event> needs { std.sys.Clock } fails { Error } {
-    if !c.queue.is_empty() {
-        let e = c.queue.remove(0) catch { std.NotFound { .. } => return .None }
-        return .Some(e)
+priv fn event_bytes(e: guestproto.Event) -> u64 {
+    match e {
+        .Output { data, .. } => data.len(),
+        _ => 0,
     }
+}
+
+/// The process an event is about, or "" for a reply.
+pub fn event_name(e: guestproto.Event) -> str {
+    match e {
+        .Output { name, .. } | .Gap { name, .. } | .Exited { name, .. } => name.clone(),
+        .Reply { .. } => "",
+    }
+}
+
+/// Fails when the queue is full, before another event is read, so an event read is always kept.
+/// The last event kept may take the bytes past `MAX_QUEUED_BYTES`, never the count past
+/// `MAX_QUEUED`.
+priv fn room<S: ?Discard + Stream>(c: Conn<S>) fails { Error } {
+    if c.queue.len() >= MAX_QUEUED || c.queued_bytes >= MAX_QUEUED_BYTES {
+        fail Error.Backlog { what: "${c.queue.len()} events wait for another reader" }
+    }
+}
+
+/// Keeps `e` for a later reader. Call `room` before reading it.
+priv fn keep<S: ?Discard + Stream>(mut c: Conn<S>, move e: guestproto.Event) {
+    c.queued_bytes += event_bytes(e)
+    c.queue.push(move e)
+}
+
+/// Takes the queued event at `i`.
+priv fn take_queued<S: ?Discard + Stream>(mut c: Conn<S>, i: u64) -> Option<guestproto.Event> {
+    let e = c.queue.remove(i) catch { std.NotFound { .. } => return .None }
+    let n = event_bytes(e)
+    c.queued_bytes = if c.queued_bytes > n { c.queued_bytes - n } else { 0 }
+    .Some(e)
+}
+
+/// How many events wait in the queue.
+pub fn Conn.queued<S: ?Discard + Stream>(c: Conn<S>) -> u64 { c.queue.len() }
+
+/// The next event of process `name` within `ms`, or `None`. Events of other processes that
+/// arrive meanwhile stay queued, in order, for whoever reads them next.
+pub fn Conn.next_for<S: ?Discard + Stream>(mut c: Conn<S>, name: str, ms: u64) -> Option<guestproto.Event> needs { std.sys.Clock } fails { Error } {
+    for i in 0..c.queue.len() {
+        if event_name(c.queue[i]) == name { return take_queued(mut c, i) }
+    }
+    let deadline = ms_now() + ms
+    loop {
+        let t = ms_now()
+        if t >= deadline && ms > 0 { return .None }
+        room(c)?
+        let .Some(e) = read_event(mut c, if deadline > t { deadline - t } else { 0 })? else { return .None }
+        if e is .Reply { .. } { continue }
+        if event_name(e) == name { return .Some(e) }
+        keep(mut c, move e)
+    }
+}
+
+/// The next event that is not a reply, within `ms`, or `None`. Queued events come first, in the
+/// order they arrived.
+pub fn Conn.next<S: ?Discard + Stream>(mut c: Conn<S>, ms: u64) -> Option<guestproto.Event> needs { std.sys.Clock } fails { Error } {
+    if !c.queue.is_empty() { return take_queued(mut c, 0) }
     loop {
         let .Some(e) = read_event(mut c, ms)? else { return .None }
         // A reply to a call nobody waits for any more is dropped.
@@ -118,11 +184,12 @@ pub fn Conn.call_within<S: ?Discard + Stream>(mut c: Conn<S>, req: guestproto.Re
     loop {
         let t = ms_now()
         if t >= deadline { fail Error.Timeout { what: "the reply to call $id" } }
+        room(c)?
         let .Some(e) = read_event(mut c, deadline - t)? else { continue }
         match move e {
             .Reply { id: got, reply } if got == id => return reply,
             .Reply { .. } => {},
-            other => c.queue.push(other),
+            other => keep(mut c, move other),
         }
     }
 }
@@ -212,10 +279,11 @@ pub fn Conn.write_input<S: ?Discard + Stream>(mut c: Conn<S>, name: str, data: [
                 full_since = .Some(since)
                 if ms_now() > since + CALL_MS { fail Error.Timeout { what: "room in $name's input" } }
                 // Read what came meanwhile, so the guest is never held up by this host.
+                room(c)?
                 let got = read_event(mut c, 10)?
                 match move got {
                     .Some(.Reply { .. }) | .None => {},
-                    .Some(other) => c.queue.push(other),
+                    .Some(other) => keep(mut c, move other),
                 }
             },
             .Failed { error } => fail Error.Refused { error },
