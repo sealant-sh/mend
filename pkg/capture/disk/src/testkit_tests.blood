@@ -3,17 +3,24 @@ namespace capture.disk
 // Helpers the disk tests share. Trees are made and compared by programs that are not this code:
 // sh, GNU tar, diff, rsync and git, found on PATH.
 
-/// Runs a shell script; its stdout, or a failure with its stderr.
+/// Runs a bash script; its stdout. One that fails has the reason in the test's output. Not `sh`,
+/// which is dash on Ubuntu and cannot `cd` past PATH_MAX.
 priv fn sh(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let c = std.sys.command("sh")
-    c.args = ["-c", "set -eu\n$script"]
-    let out = std.sys.Process.run(c)?
+    let c = std.sys.command("bash")
+    c.args = ["-c", "set -eu\ntrap 'echo \"failed ($$?): $$BASH_COMMAND\" >&2' ERR\n$script"]
+    let out = std.sys.Process.run(c) catch {
+        std.sys.Nonzero { output } => {
+            let _ = dbg(output.stderr.clone())
+            fail std.sys.Nonzero { output }
+        }
+        e => fail e
+    }
     out.stdout
 }
 
 /// Whether a script exits 0.
 priv fn sh_ok(script: str) -> bool needs { std.sys.Process } {
-    let c = std.sys.command("sh")
+    let c = std.sys.command("bash")
     c.args = ["-c", script.clone()]
     let st = try std.sys.Process.run_status(c)
     match st { .Ok(o) => o.status == .Code { code: 0 }, .Err(_) => false }

@@ -44,11 +44,25 @@ pub struct Entry {
     pub child: Option<Key> = .None
     /// A symlink's target, as bytes.
     pub target: Vec<u8> = []
-    /// Entries of one capture with the same group are one inode. 0: none.
+    /// Entries with the same group are one inode. 0: none. A directory carried from an earlier
+    /// capture (`carried`) was numbered by that one, so its groups are its own.
     pub group: u64 = 0
     pub flags: u64 = 0
     /// For a directory marked torn, the last whole read of it, which a restore takes instead.
     pub whole: Option<Key> = .None
+}
+
+/// The directory object a restore takes for a directory entry: the last whole one of a torn
+/// `.git`, or its own.
+pub fn Entry.tree(e: Entry) -> Option<Key> {
+    if e.flags & TORN != 0 && e.whole.is_some() { return e.whole }
+    e.child
+}
+
+/// Whether that object was written by an earlier capture. Its hard-link groups then have nothing
+/// to do with this one's, though their numbers may be the same.
+pub fn Entry.carried(e: Entry) -> bool {
+    e.kind == .Dir && (e.flags & UNREAD != 0 || (e.flags & TORN != 0 && e.whole.is_some()))
 }
 
 /// Whether `name` may be one entry's name: 1 to 255 bytes, no `/` or NUL, not `.` or `..`.

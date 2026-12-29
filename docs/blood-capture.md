@@ -88,9 +88,11 @@ One version of everything, written and read by one codebase: no feature negotiat
 registrar. A manifest of any other version is refused before anything is written.
 
 - **Chunks.** FastCDC 2020, 256 KiB minimum, 1 MiB average, 4 MiB maximum, normalization level 1
-  and the gear table of the fastcdc crate sealantd used (its cut points are a test), keyed by the
-  SHA-256 of their bytes. A file of one chunk is read once. SHA-256 is Blood's: it uses the SHA
-  extensions, 2.7 GB/s, so C would not be faster. zstd is the vendored C library, at level 3.
+  and the gear table of the fastcdc crate sealantd used (its cut points are a test). A file of
+  one chunk is read once. An object's key is the SHA-256 of its kind as one byte, then its bytes, so
+  a file holding a directory object's bytes is another object than the directory. SHA-256 is
+  Blood's: it uses the SHA extensions, 2.7 GB/s, so C would not be faster. zstd is the vendored C
+  library, at level 3.
 - **Packs.** zstd-compressed chunks in key order, then an index of `[key, kind, size, compressed]`
   with no offsets (each object starts where the one before ended, so none overlap), its length and
   a magic number, at most 64 MiB, keyed by SHA-256. Directory objects and chunk lists travel in
@@ -99,7 +101,9 @@ registrar. A manifest of any other version is refused before anything is written
   target, hard-link group, and `torn`, `unread` or `absent` flags (`absent`: unread and never read,
   so a restore leaves it out). A file of more than 16 chunks keeps them in a chunk list of its own,
   so a directory stays small when one of its files is large. A torn `.git` also names its last whole
-  read. Encoded as deterministic CBOR, so names are byte strings and nothing needs escaping: fields
+  read. A directory carried from an earlier save (an unread one, or that whole `.git`) keeps the
+  hard-link numbers of the save that read it, so a restore keeps them apart from this one's. Encoded
+  as deterministic CBOR, so names are byte strings and nothing needs escaping: fields
   at their default are left out, and the decoder takes only that one encoding.
 - **Manifest.** Deterministic CBOR: worktree, chain, `n`, parent, epoch, kind (`auto`, `mark`,
   `final`), root, packs. A final save also names the head of every chain it sealed. Its id is the

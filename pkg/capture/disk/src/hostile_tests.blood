@@ -12,7 +12,7 @@ priv struct Crafted {
 }
 
 priv fn obj(kind: capture.format.ObjectKind, move bytes: Vec<u8>) -> Crafted {
-    Crafted { key: capture.format.Key.of(bytes.view_of()), kind, bytes }
+    Crafted { key: capture.format.Key.of_object(kind, bytes.view_of()), kind, bytes }
 }
 
 priv fn dir_obj(entries: [capture.format.Entry]) -> Crafted {

@@ -1,12 +1,23 @@
 namespace capture.format
 
-/// A content key: the SHA-256 of an object's uncompressed bytes, or of a whole pack or manifest.
+/// A content key: of an object (`Key.of_object`), or the SHA-256 of a whole pack or manifest.
 @derive(Copy, Eq, Hash, Ord, Show)
 pub struct Key { pub b: [u8; 32] }
 
-/// The key of `bytes`.
+/// The key of a pack or a manifest: the SHA-256 of `bytes`.
 pub fn Key.of(bytes: [u8]) -> Key {
     Key { b: std.crypto.sha256(bytes) }
+}
+
+/// The key of an object in a pack: the SHA-256 of its kind as one byte, then its uncompressed
+/// bytes. The kind is in it so that a file holding the bytes of a directory object (an empty one
+/// is the one byte 0x80) is another object, not the same key under two kinds.
+pub fn Key.of_object(kind: ObjectKind, bytes: [u8]) -> Key {
+    let h = std.crypto.Sha256.new()
+    let k: [u8; 1] = [kind_val(kind).to_u8()]
+    h.update(k[0..1])
+    h.update(bytes)
+    Key { b: h.finish() }
 }
 
 /// A key from exactly 32 bytes.

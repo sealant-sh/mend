@@ -7,7 +7,8 @@ namespace capture.disk
 // carries what it last read, and a final capture fails `unreadable`. `.git` is read as files: refs,
 // `HEAD`, the index and operation state first, then loose objects, then packs, because git writes
 // an object before anything names it; then the first part is checked again, and a `.git` that does
-// not settle in three rounds is shipped marked torn, with the last whole one beside it.
+// not settle in three rounds is shipped marked torn, with the last whole one beside it, and a final
+// capture fails `unsettled`.
 
 pub struct Options {
     pub kind: capture.format.CaptureKind = .Auto
@@ -60,8 +61,13 @@ pub enum Fault {
     TooDeep
     /// A final capture found work it could not read.
     Unreadable
+    /// A final capture found a `.git` that kept changing.
+    Unsettled
     /// More packs than a capture may name.
     TooManyPacks
+    /// A directory object, a file's chunk list or the whole tree past the bound a restore holds it
+    /// to: refused here, not saved where nothing could restore it.
+    TooLarge
     Io
     Store(capture.format.StoreError)
     Damaged(capture.format.Damaged)
@@ -73,7 +79,7 @@ pub struct CaptureError {
     pub fault: Fault
     pub path: Vec<u8> = []
     pub errno: i64 = 0
-    /// For `Unreadable`: every path.
+    /// For `Unreadable` and `Unsettled`: every path.
     pub paths: Vec<Vec<u8>> = []
 }
 
@@ -139,6 +145,8 @@ priv struct Run {
     buf: Vec<u8>
     stats: Stats
     unreadable: Vec<Vec<u8>>
+    /// Git directories that did not settle.
+    unsettled: Vec<Vec<u8>>
     /// New objects waiting to be compressed, all at once on every core.
     batch: Vec<Waiting>
     batch_bytes: u64
@@ -251,7 +259,7 @@ priv fn Run.chunk_region(mut r: Run, fd: i32, start: u64, end: u64, mut out: Vec
         if hi == lo { break }
         let n = capture.format.cut(r.buf.view_of()[lo..hi])
         let piece = r.buf.view_of()[lo..lo + n]
-        let key = capture.format.Key.of(piece)
+        let key = capture.format.Key.of_object(.Chunk, piece)
         r.store(key, .Chunk, piece)?
         out.push(capture.format.Extent { offset: pos, len: n, key })
         pos += n
@@ -273,7 +281,7 @@ priv fn Run.read_content(mut r: Run, fd: i32, s: Stat) -> Vec<capture.format.Ext
         let n = got.to_u64()
         if n == 0 { return out }
         let piece = r.buf.view_of()[0..n]
-        let key = capture.format.Key.of(piece)
+        let key = capture.format.Key.of_object(.Chunk, piece)
         r.store(key, .Chunk, piece)?
         out.push(capture.format.Extent { offset: 0, len: n, key })
         return out
@@ -331,7 +339,8 @@ priv fn Run.set_content(mut r: Run, mut e: capture.format.Entry, size: u64, xs: 
     e.size = size
     if xs.len() > capture.format.INLINE_EXTENTS_MAX {
         let bytes = capture.format.encode_list(xs)
-        let key = capture.format.Key.of(bytes.view_of())
+        if bytes.len() > capture.format.TREE_OBJECT_MAX { fail fault(.TooLarge, e.name.view_of(), 0) }
+        let key = capture.format.Key.of_object(.List, bytes.view_of())
         r.store(key, .List, bytes.view_of())?
         e.list = .Some(key)
         e.extents = []
@@ -540,12 +549,15 @@ priv fn Run.unread(mut r: Run, path: [u8], name: [u8], s: Stat, kind: capture.fo
     r.stats.unread += 1
     let e = base_entry(name, s, kind)
     let carried = false
+    // All of them, also those of a chunk list: the next capture may carry this one again.
+    let xs: Vec<capture.format.Extent> = []
     if r.prev.recs.get_view(key_path) is .Some(rec) {
         if rec.entry.kind == kind && rec.entry.flags & capture.format.ABSENT == 0 && r.can_reuse(rec) {
             if kind == .File {
                 e.size = rec.entry.size
                 e.extents = rec.entry.extents.clone()
                 e.list = rec.entry.list
+                xs = rec.extents.clone()
                 r.mark_used(rec)
                 carried = true
             } else if kind == .Dir {
@@ -559,7 +571,7 @@ priv fn Run.unread(mut r: Run, path: [u8], name: [u8], s: Stat, kind: capture.fo
     }
     e.flags = capture.format.UNREAD
     if !carried { e.flags = capture.format.UNREAD | capture.format.ABSENT }
-    r.next.recs.insert(key_path, Rec { stat: s, entry: e.clone(), racy: true })
+    r.next.recs.insert(key_path, Rec { stat: s, entry: e.clone(), extents: xs, racy: true })
     e
 }
 
@@ -771,7 +783,7 @@ pub fn capture(root: str, move prev: Index, parent: Option<capture.format.Manife
     let r = Run {
         opts: options, prev, next: Index {}, catalog: capture.format.Catalog {}, data: capture.format.PackBuilder.new(),
         tree: capture.format.PackBuilder.new(), referenced: Set.new(), extra_packs: Set.new(), groups: Map.new(),
-        next_group: 0, buf: Vec.filled(2 * capture.format.CHUNK_MAX, 0u8), stats: Stats {}, unreadable: [], batch: [], batch_bytes: 0, batched: Set.new(),
+        next_group: 0, buf: Vec.filled(2 * capture.format.CHUNK_MAX, 0u8), stats: Stats {}, unreadable: [], unsettled: [], batch: [], batch_bytes: 0, batched: Set.new(),
     }
     if parent is .Some(p) {
         for pk in p.packs {
@@ -787,11 +799,18 @@ pub fn capture(root: str, move prev: Index, parent: Option<capture.format.Manife
     if r.opts.kind == .Final && !r.unreadable.is_empty() {
         fail CaptureError { fault: .Unreadable, paths: r.unreadable.clone() }
     }
+    if r.opts.kind == .Final && !r.unsettled.is_empty() {
+        fail CaptureError { fault: .Unsettled, paths: r.unsettled.clone() }
+    }
+    if r.stats.entries > capture.format.CAPTURE_ENTRIES_MAX { fail fault(.TooLarge, [], 0) }
     r.flush(false)?
     r.flush(true)?
     let packs: Set<capture.format.Key> = Set.new()
     for k in r.referenced.items_view() {
-        if r.catalog.places.get_view(k) is .Some(p) { let _ = packs.insert(p.pack) }
+        let .Some(p) = r.catalog.places.get_view(k) else {
+            fail fault(.Damaged(capture.format.Damaged { problem: .NotListed, object: .Some(k) }), [], 0)
+        }
+        let _ = packs.insert(p.pack)
     }
     for p in r.extra_packs.items_view() { let _ = packs.insert(p) }
     if packs.len() > capture.format.PACKS_MAX { fail fault(.TooManyPacks, [], 0) }
@@ -925,6 +944,7 @@ priv fn Run.walk(mut r: Run, rfd: i32) -> (capture.format.Key, Stat) needs { Sys
             if !fine {
                 stack[fi].flags = capture.format.TORN
                 r.stats.git_torn += 1
+                r.unsettled.push(stack[fi].path.clone())
             }
         }
         let .Some(done) = try_pop(mut stack) else { fail fault(.Io, [], 0) }
@@ -988,7 +1008,8 @@ priv fn Run.close_frame(mut r: Run, move f: Frame) -> (capture.format.Key, Stat,
     }
     r.stats.entries += unique.len()
     let bytes = capture.format.encode_dir(unique.view_of())
-    let key = capture.format.Key.of(bytes.view_of())
+    if bytes.len() > capture.format.TREE_OBJECT_MAX { fail fault(.TooLarge, f.path.view_of(), 0) }
+    let key = capture.format.Key.of_object(.Dir, bytes.view_of())
     r.store(key, .Dir, bytes.view_of())?
     let after = fstat(f.fd) ?? f.stat
     if f.path.len() > 0 { let _ = Sys.close(f.fd) }

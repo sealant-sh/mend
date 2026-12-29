@@ -89,12 +89,12 @@ priv fn sig_of(e: capture.format.Entry) -> Sig {
     Sig { kind: e.kind, mode: e.mode, sec: e.sec, nsec: e.nsec, size: e.size, extents: e.extents.clone(), list: e.list, target: e.target.clone() }
 }
 
-/// The directory a restore takes for an entry: the last whole one of a torn `.git`, or its own.
-priv fn tree_of(e: capture.format.Entry) -> Option<capture.format.Key> {
-    if e.flags & capture.format.TORN != 0 {
-        if e.whole is .Some(w) { return .Some(w) }
-    }
-    e.child
+/// A hard-link group: its number, and the capture that numbered it. 0 is this one, and each
+/// directory carried from an earlier capture is one of its own.
+@derive(Copy, Eq, Hash)
+priv struct LinkGroup {
+    scope: u64
+    group: u64
 }
 
 priv struct Plan {
@@ -152,11 +152,12 @@ priv fn plan(id: capture.format.Key) -> Plan needs { capture.format.Store, czstd
     }
     // Every directory, as often as it is named, with its depth: a tree that names one directory
     // many times expands, and the count stops it.
-    let todo: Vec<(capture.format.Key, u64, Vec<u8>)> = [(p.manifest.root, 1, [])]
+    let todo: Vec<(capture.format.Key, u64, u64, Vec<u8>)> = [(p.manifest.root, 1, 0, [])]
     let total: u64 = 0
-    let groups: Map<u64, Sig> = Map.new()
+    let scopes: u64 = 0
+    let groups: Map<LinkGroup, Sig> = Map.new()
     while todo.len() > 0 {
-        let (key, depth, path) = todo.pop() ?? (p.manifest.root, 1, [])
+        let (key, depth, scope, path) = todo.pop() ?? (p.manifest.root, 1, 0, [])
         if depth > capture.format.DEPTH_MAX { fail rfail(.TooLarge, path.view_of(), 0) }
         let entries = p.dir(key, path.view_of())?
         total += entries.len()
@@ -167,16 +168,22 @@ priv fn plan(id: capture.format.Key) -> Plan needs { capture.format.Store, czstd
             match e.kind {
                 .File => { let _ = p.extents(e, here.view_of())? }
                 .Dir => {
-                    if tree_of(e) is .Some(c) { todo.push((c, depth + 1, here.clone())) }
+                    let inner = scope
+                    if e.carried() {
+                        scopes += 1
+                        inner = scopes
+                    }
+                    if e.tree() is .Some(c) { todo.push((c, depth + 1, inner, here.clone())) }
                 }
                 .Symlink => {}
             }
             if e.group != 0 {
                 let s = sig_of(e)
-                if groups.get_view(e.group) is .Some(g) {
+                let lg = LinkGroup { scope, group: e.group }
+                if groups.get_view(lg) is .Some(g) {
                     if g != s { fail rfail(.BadLinks, here.view_of(), 0) }
                 } else {
-                    groups.insert(e.group, s)
+                    groups.insert(lg, s)
                 }
             }
         }
@@ -196,6 +203,7 @@ priv struct DirRec {
 priv struct WFrame {
     id: u64
     fd: i32
+    scope: u64
     entries: Vec<capture.format.Entry>
     next: u64
     existing: Map<Vec<u8>, Stat>
@@ -203,6 +211,7 @@ priv struct WFrame {
 
 priv struct Deferred {
     dir: u64
+    scope: u64
     entry: capture.format.Entry
 }
 
@@ -214,7 +223,9 @@ priv struct Writer {
     pid: i32
     counter: u64
     /// Where each hard-link group's first name was made.
-    first: Map<u64, (u64, Vec<u8>)>
+    first: Map<LinkGroup, (u64, Vec<u8>)>
+    /// Directories carried from an earlier capture so far.
+    scopes: u64
     links: Vec<Deferred>
     symlinks: Vec<Deferred>
     index: Index
@@ -321,7 +332,7 @@ priv fn same_content(fd: i32, size: u64, xs: [capture.format.Extent]) -> bool ne
         if !zeros_between(fd, at, x.offset, mut buf) { return false }
         let got = Sys.pread(fd, mut buf.items.slice_mut(0, x.len), x.offset.to_i64())
         if got < 0 || got.to_u64() != x.len { return false }
-        if capture.format.Key.of(buf.view_of()[0..x.len]) != x.key { return false }
+        if capture.format.Key.of_object(.Chunk, buf.view_of()[0..x.len]) != x.key { return false }
         at = x.offset + x.len
     }
     zeros_between(fd, at, size, mut buf)
@@ -479,7 +490,7 @@ pub fn restore(root: str, id: capture.format.Key, move options: RestoreOptions) 
     if rfd < 0 { fail rfail(.Io, [], -rfd.to_i64()) }
     let w = Writer {
         opts: options, stats: RestoreStats {}, dirs: [DirRec { parent: 0, name: [], mode: p.manifest.root_mode, sec: p.manifest.root_sec, nsec: p.manifest.root_nsec }],
-        root: rfd, pid: Sys.getpid(), counter: 0, first: Map.new(), links: [], symlinks: [], index: Index {}, index_bytes: 0, index_full: false,
+        root: rfd, pid: Sys.getpid(), counter: 0, first: Map.new(), scopes: 0, links: [], symlinks: [], index: Index {}, index_bytes: 0, index_full: false,
     }
     let result = try w.run(mut p, rfd)
     let _ = Sys.close(rfd)
@@ -521,7 +532,7 @@ priv fn Writer.run(mut w: Writer, mut p: Plan, rfd: i32) needs { Sys, capture.fo
     let root_existing = existing_of(rfd, [])?
     if !w.opts.resume && root_existing.len() > 0 { fail rfail(.NotEmpty, [], 0) }
     w.sweep(rfd, [], root_entries.view_of(), mut root_existing)?
-    let stack: Vec<WFrame> = [WFrame { id: 0, fd: rfd, entries: root_entries, next: 0, existing: root_existing }]
+    let stack: Vec<WFrame> = [WFrame { id: 0, fd: rfd, scope: 0, entries: root_entries, next: 0, existing: root_existing }]
     while stack.len() > 0 {
         let top = stack.len() - 1
         if stack[top].next >= stack[top].entries.len() {
@@ -533,6 +544,8 @@ priv fn Writer.run(mut w: Writer, mut p: Plan, rfd: i32) needs { Sys, capture.fo
         stack[top].next += 1
         let dir_id = stack[top].id
         let fd = stack[top].fd
+        let scope = stack[top].scope
+        let group = LinkGroup { scope, group: e.group }
         if e.flags & capture.format.ABSENT != 0 {
             w.stats.left_out += 1
             continue
@@ -552,30 +565,35 @@ priv fn Writer.run(mut w: Writer, mut p: Plan, rfd: i32) needs { Sys, capture.fo
                 let id = w.dirs.len()
                 w.dirs.push(DirRec { parent: dir_id, name: e.name.clone(), mode: e.mode, sec: e.sec, nsec: e.nsec })
                 w.stats.dirs += 1
-                let key = tree_of(e) ?? capture.format.Key { b: [0; 32] }
+                let key = e.tree() ?? capture.format.Key { b: [0; 32] }
                 let entries = p.dir(key, path.view_of())?
                 let ex = if have_dir { existing_of(cfd, path.view_of())? } else { Map.new() }
                 w.sweep(cfd, path.view_of(), entries.view_of(), mut ex)?
-                stack.push(WFrame { id, fd: cfd, entries, next: 0, existing: ex })
+                let inner = scope
+                if e.carried() {
+                    w.scopes += 1
+                    inner = w.scopes
+                }
+                stack.push(WFrame { id, fd: cfd, scope: inner, entries, next: 0, existing: ex })
                 w.step(path.view_of())?
             }
             .File => {
-                if e.group != 0 && w.first.contains(e.group) {
-                    w.links.push(Deferred { dir: dir_id, entry: e })
+                if e.group != 0 && w.first.contains(group) {
+                    w.links.push(Deferred { dir: dir_id, scope, entry: e })
                     continue
                 }
                 let xs = p.extents(e, path.view_of())?
                 w.write_file(p, fd, dir_id, e, xs.view_of(), existing)?
-                if e.group != 0 { w.first.insert(e.group, (dir_id, e.name.clone())) }
+                if e.group != 0 { w.first.insert(group, (dir_id, e.name.clone())) }
                 if (try lstat_at(fd, e.name.view_of())) is .Ok(s) { w.note(dir_id, e, s, xs.view_of()) }
             }
             .Symlink => {
-                if e.group != 0 && w.first.contains(e.group) {
-                    w.links.push(Deferred { dir: dir_id, entry: e })
+                if e.group != 0 && w.first.contains(group) {
+                    w.links.push(Deferred { dir: dir_id, scope, entry: e })
                     continue
                 }
-                if e.group != 0 { w.first.insert(e.group, (dir_id, e.name.clone())) }
-                w.symlinks.push(Deferred { dir: dir_id, entry: e })
+                if e.group != 0 { w.first.insert(group, (dir_id, e.name.clone())) }
+                w.symlinks.push(Deferred { dir: dir_id, scope, entry: e })
             }
         }
     }
@@ -626,7 +644,7 @@ priv fn Writer.make_links(mut w: Writer) needs { Sys } fails { RestoreError } {
     for d in todo {
         let e = d.entry
         let path = join(w.path_of(d.dir).view_of(), e.name.view_of())
-        let .Some(first) = w.first.get_cloned(e.group) else { fail rfail(.BadLinks, path.view_of(), 0) }
+        let .Some(first) = w.first.get_cloned(LinkGroup { scope: d.scope, group: e.group }) else { fail rfail(.BadLinks, path.view_of(), 0) }
         let (fdir, fname) = first
         let ffd = if fdir == 0 { w.root } else { w.open_dir(fdir)? }
         let fd = if d.dir == 0 { w.root } else { w.open_dir(d.dir)? }
@@ -646,7 +664,12 @@ priv fn Writer.make_links(mut w: Writer) needs { Sys } fails { RestoreError } {
                 fail rfail(.Io, path.view_of(), -m.to_i64())
             }
         }
-        if (try lstat_at(fd, e.name.view_of())) is .Ok(s) { w.note(d.dir, e, s, []) }
+        if (try lstat_at(fd, e.name.view_of())) is .Ok(s) {
+            // The first name's extents, the same file's: an entry names only its first 16.
+            let at_first = join(w.path_of(fdir).view_of(), fname.view_of())
+            let xs = if w.index.recs.get_view(at_first) is .Some(rec) { rec.extents.clone() } else { [] }
+            w.note(d.dir, e, s, xs.view_of())
+        }
         if fdir != 0 { let _ = Sys.close(ffd) }
         if d.dir != 0 { let _ = Sys.close(fd) }
         w.stats.links += 1
@@ -705,7 +728,7 @@ pub fn check(id: capture.format.Key) -> u64 needs { capture.format.Store, czstd.
             if e.flags & capture.format.ABSENT != 0 { continue }
             let here = join(path.view_of(), e.name.view_of())
             if e.kind == .Dir {
-                if tree_of(e) is .Some(c) { todo.push((c, here)) }
+                if e.tree() is .Some(c) { todo.push((c, here)) }
             } else if e.kind == .File {
                 let xs = p.extents(e, here.view_of())?
                 for x in xs { let _ = p.catalog.fetch(x.key, .Chunk) catch { d => fail damaged(d, here.view_of()) } }

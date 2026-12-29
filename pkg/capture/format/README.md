@@ -13,8 +13,10 @@ simple value is allowed. A map has small unsigned keys in increasing order, and 
 default (zero, empty, absent) is left out: the decoder refuses one written at its default, an unknown
 key, a key out of order, and bytes after the value.
 
-- **Key**: 32 bytes, the SHA-256 of an object's uncompressed bytes (a chunk, a directory, a chunk
-  list) or of a whole pack or manifest.
+- **Key**: 32 bytes. An object's is the SHA-256 of its kind as one byte (0 chunk, 1 directory, 2
+  chunk list), then its uncompressed bytes. The kind keeps a file that holds a directory object's
+  bytes apart from it: an empty directory is the one byte `0x80`. A pack's or a manifest's is the
+  SHA-256 of all of it.
 - **Chunk**: FastCDC 2020 with sealantd's parameters: 256 KiB minimum, 1 MiB average, 4 MiB
   maximum, normalization level 1, the gear table of destor (`GEAR[i]` is the first 8 bytes, big
   endian, of MD5 of 64 bytes of `i`). A file of 256 KiB or less is one chunk and read once.

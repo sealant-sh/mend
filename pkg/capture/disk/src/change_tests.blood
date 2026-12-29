@@ -256,3 +256,97 @@ test "the change index a capture keeps decodes to itself, so the next capture ca
         assert encode_index(back) == bytes
     }
 }
+
+@timeout(ms: 120_000)
+test "a file that stays unreadable is carried by every save after, and each of them restores" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("still-unreadable")?
+        let root = "$d/src"
+        // One small file, and one of more than 16 chunks, which keeps them in a chunk list.
+        let _ = sh("mkdir -p '$root' && printf KEEP > '$root/f' && head -c 90000000 /dev/urandom > '$root/big' && printf 0 > '$root/other'")?
+        let was = sh("cat '$root/f' '$root/big' | sha256sum")?
+        let snap = snap_once(root, "$d/store")?
+        let _ = sh("chmod 000 '$root/f' '$root/big'")?
+        let whole: u64 = 0
+        for i in 1u64..4 {
+            let _ = sh("printf $i > '$root/other'")?
+            snap = snap_after(root, "$d/store", move snap, .Auto)?
+            let r = try restore_into("$d/out$i", "$d/store", snap.id, false)
+            if r.is_ok() && sh("chmod 600 '$d/out$i/f' '$d/out$i/big' && cat '$d/out$i/f' '$d/out$i/big' | sha256sum")? == was { whole += 1 }
+        }
+        done(d)
+        assert whole == 3
+    }
+}
+
+@timeout(ms: 120_000)
+test "hard links in a directory carried from an earlier save do not mix with those of this one" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("carried-links")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root/z' && printf old > '$root/z/x' && ln '$root/z/x' '$root/z/y'")?
+        let first = snap_once(root, "$d/store")?
+        // The same content and metadata as z/x in one group, and other content in another.
+        let _ = sh("mkdir '$root/a' && cp -p '$root/z/x' '$root/a/p' && ln '$root/a/p' '$root/a/q' && printf new > '$root/a/r' && ln '$root/a/r' '$root/a/s' && chmod 000 '$root/z'")?
+        let second = snap_after(root, "$d/store", move first, .Auto)?
+        // And again from a capture that already carried it.
+        let _ = sh("printf more > '$root/more'")?
+        let third = snap_after(root, "$d/store", move second, .Auto)?
+        let r = try restore_into("$d/out", "$d/store", third.id, false)
+        let again = try restore_into("$d/out", "$d/store", third.id, true)
+        let _ = sh("chmod 755 '$root/z' && { test ! -d '$d/out/z' || chmod 755 '$d/out/z'; }")?
+        let links = sh("cd '$d/out' && stat -c %h a/p a/r z/x | tr '\\n' ' '; test a/p -ef a/q; test a/r -ef a/s; test z/x -ef z/y; if test a/p -ef z/x; then echo mixed; fi") ?? "not restored"
+        let same = same_tree(root, "$d/out", d) ?? false
+        done(d)
+        assert r.is_ok() && again.is_ok()
+        assert links.trim() == "2 2 2"
+        assert same
+    }
+}
+
+@timeout(ms: 120_000)
+test "a file whose bytes are a directory object's or a chunk list's is kept apart from it" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("same-bytes")?
+        let root = "$d/src"
+        // An empty directory's object is the one byte 0x80.
+        let _ = sh("mkdir -p '$root/empty' && printf '\\200' > '$root/byte'")?
+        let snap = snap_once(root, "$d/store")?
+        let r = try restore_into("$d/out", "$d/store", snap.id, false)
+        let same = same_tree(root, "$d/out", d) ?? false
+        done(d)
+        assert r.is_ok()
+        assert same
+    }
+}
+
+@timeout(ms: 120_000)
+test "a final save is refused while a .git does not settle, and an automatic one carries it torn" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("final-torn")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root/repo/.git/objects' && printf 'ref: refs/heads/main\\n' > '$root/repo/.git/HEAD' && printf x > '$root/repo/f' && printf o > '$root/repo/.git/objects/o' && ln '$root/repo/.git/objects/o' '$root/repo/.git/objects/twin'")?
+        let calm = snap_once(root, "$d/store")?
+        // Hard links of this save, numbered as those inside the whole .git it carries were.
+        let _ = sh("mkdir '$root/a' && printf new > '$root/a/p' && ln '$root/a/p' '$root/a/q'")?
+        let pid = sh("(setsid bash -c 'while :; do echo $$RANDOM > \"$root/repo/.git/MERGE_MSG\"; done' >/dev/null 2>&1 & echo $$!)")?.trim()
+        let _ = Sys.sleep_ms(200)
+        let parent = calm.manifest.clone()
+        let final_try = provide { DiskStore("$d/store") } { try capture(root, calm.index.clone(), .Some(parent.clone()), Options { kind: .Final, n: 2, slow_ms: 5 }) }
+        let auto = provide { DiskStore("$d/store") } { try capture(root, calm.index.clone(), .Some(parent.clone()), Options { kind: .Auto, n: 2, slow_ms: 5 }) }
+        let _ = sh("kill -- -$pid 2>/dev/null || kill $pid")?
+        let _ = Sys.sleep_ms(100)
+        let after = provide { DiskStore("$d/store") } { try capture(root, calm.index.clone(), .Some(parent.clone()), Options { kind: .Final, n: 2, slow_ms: 5 }) }
+        let auto_id = if auto is .Ok(a0) { a0.id } else { calm.id }
+        let restored = try restore_into("$d/out", "$d/store", auto_id, false)
+        let linked = sh_ok("cd '$d/out' && test a/p -ef a/q && test repo/.git/objects/o -ef repo/.git/objects/twin && test ! -e repo/.git/MERGE_MSG")
+        done(d)
+        assert restored.is_ok() && linked
+        let .Err(e) = final_try else { assert false; return }
+        assert e.fault == .Unsettled
+        assert e.paths == [std.bytes.of_str("repo/.git")]
+        let .Ok(a) = auto else { assert false; return }
+        assert a.stats.git_torn == 1
+        assert after.is_ok()
+    }
+}
