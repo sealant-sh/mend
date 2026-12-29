@@ -1,0 +1,114 @@
+namespace mend
+
+priv fn parsed(args: Vec<str>) -> Cmd fails { Usage } { parse_args(args)? }
+
+priv fn refused(args: Vec<str>) -> str {
+    match try parse_args(args) {
+        .Ok(_) => "",
+        .Err(u) => u.message.clone(),
+    }
+}
+
+test "every command reads its flags and operands" {
+    assert parsed([])? == Cmd.Help { topic: "" }
+    assert parsed(["--help"])? == Cmd.Help { topic: "" }
+    assert parsed(["help", "codex"])? == Cmd.Help { topic: "codex" }
+    assert parsed(["--version"])? == Cmd.Version
+    assert parsed(["login", "http://127.0.0.1:8470"])? == Cmd.Login { server: "http://127.0.0.1:8470" }
+    assert parsed(["project", "add", "--name", "web", "git@x:a/b.git", "https://x/c"])?
+        == Cmd.ProjectAdd { name: "web", repositories: ["git@x:a/b.git", "https://x/c"], json: false }
+    assert parsed(["project", "add", "--name=web"])? == Cmd.ProjectAdd { name: "web", repositories: [], json: false }
+    assert parsed(["project", "ls", "--json"])? == Cmd.ProjectList { json: true }
+    assert parsed(["codex", "fix", "the", "bug"])? == Cmd.Codex { project: "", prompt: .Some("fix the bug"), json: false }
+    assert parsed(["codex", "--project", "web", "--json", "hi"])? == Cmd.Codex { project: "web", prompt: .Some("hi"), json: true }
+    assert parsed(["codex"])? == Cmd.Codex { project: "", prompt: .None, json: false }
+    // After `--`, a prompt may start with a dash.
+    assert parsed(["codex", "--", "--json is a flag"])? == Cmd.Codex { project: "", prompt: .Some("--json is a flag"), json: false }
+    assert parsed(["send", "1a2b", "more"])? == Cmd.Send { session: "1a2b", prompt: .Some("more"), json: false }
+    assert parsed(["send", "1a2b"])? == Cmd.Send { session: "1a2b", prompt: .None, json: false }
+    assert parsed(["attach", "1a2b", "--json"])? == Cmd.Attach { session: "1a2b", json: true }
+    assert parsed(["stop", "1a2b"])? == Cmd.Stop { session: "1a2b", json: false }
+    assert parsed(["sessions"])? == Cmd.Sessions { json: false }
+}
+
+test "--help anywhere after a command asks for that command's help" {
+    assert parsed(["codex", "--help"])? == Cmd.Help { topic: "codex" }
+    assert parsed(["send", "x", "-h"])? == Cmd.Help { topic: "send" }
+    assert parsed(["project", "add", "--help"])? == Cmd.Help { topic: "project add" }
+    assert parsed(["project"])? == Cmd.Help { topic: "project" }
+    for topic in ["", "login", "project", "project add", "project ls", "codex", "send", "attach", "stop", "sessions"] {
+        let text = help_for(topic) ?? ""
+        assert text.contains("Usage") && text.contains("Exit status") && text.contains("3  the server could not be reached")
+    }
+    assert help_for("nope") is .None
+}
+
+test "wrong usage is refused with a plain reason" {
+    assert refused(["nope"]) == "there is no command called nope."
+    assert refused(["--bogus"]) == "--bogus is not a command."
+    assert refused(["login"]) == "login needs the server's URL."
+    assert refused(["login", "a", "b"]) == "login takes one the server's URL, not 2." || refused(["login", "a", "b"]).starts_with("login takes one")
+    assert refused(["sessions", "extra"]) == "sessions takes no arguments, but got extra."
+    assert refused(["codex", "--project"]) == "--project needs a value."
+    assert refused(["codex", "--project", "a", "--project", "b"]) == "--project is given twice."
+    assert refused(["codex", "--name", "x"]) == "codex does not take --name."
+    assert refused(["sessions", "--json=1"]) == "--json takes no value."
+    assert refused(["project", "add"]) == "project add needs a repository URL, or a name with --name."
+    assert refused(["project", "rm"]) == "project has no command called rm."
+    assert refused(["send"]) == "send needs a session."
+    assert refused(["attach"]) == "attach needs a session."
+    assert refused(["help", "nope"]) == "there is no command called nope."
+}
+
+test "a session is named by its id or the start of exactly one" {
+    let ids: Vec<str> = ["1a2b3c4d-0000-4000-8000-000000000001", "1a2b9999-0000-4000-8000-000000000002", "ffff0000-0000-4000-8000-000000000003"]
+    assert pick_id(ids, "1a2b3") == Pick.One { index: 0 }
+    assert pick_id(ids, "FFFF") == Pick.One { index: 2 }
+    assert pick_id(ids, "1a2b") == Pick.Several { indexes: [0, 1] }
+    assert pick_id(ids, "1") == Pick.Several { indexes: [0, 1] }
+    assert pick_id(ids, "9") == Pick.Nothing
+    assert pick_id(ids, "") == Pick.Nothing
+    assert pick_id(ids, "   ") == Pick.Nothing
+    assert pick_id(ids, "1a2b3c4d-0000-4000-8000-000000000001") == Pick.One { index: 0 }
+    // A whole id wins even when it is also the start of a longer one.
+    let nested: Vec<str> = ["abc", "abcd"]
+    assert pick_id(nested, "abc") == Pick.One { index: 0 }
+    assert pick_id([], "a") == Pick.Nothing
+}
+
+test "short ids are eight characters unless another id shares them" {
+    let ids: Vec<str> = ["1a2b3c4d-0000", "1a2b3c4e-0000", "ffff0000-0000"]
+    assert short_ids(ids) == ["1a2b3c4d", "1a2b3c4e", "ffff0000"]
+    let close: Vec<str> = ["1a2b3c4d-0000", "1a2b3c4d-1111"]
+    assert short_ids(close) == ["1a2b3c4d-0", "1a2b3c4d-1"]
+    let tiny: Vec<str> = ["abc"]
+    assert short_ids(tiny) == ["abc"]
+    // Every short id picks its own session back.
+    let many: Vec<str> = ["0b9f2d6e-3c4a", "0b9f2d6f-3c4a", "0b9f2d6e-3c4b", "1"]
+    let shorts = short_ids(many)
+    for i in 0u64..many.len() { assert pick_id(many, shorts[i]) == Pick.One { index: i } }
+}
+
+priv fn project(id: str, name: str) -> api.Project { api.Project { id: id.clone(), name: name.clone(), repositories: [], created_at: "" } }
+
+test "a project is chosen by name, by id, or because it is the only one" {
+    let one: Vec<api.Project> = [project("aaaa-1", "web")]
+    assert pick_project(one, "") == Pick.One { index: 0 }
+    assert pick_project([], "") == Pick.Nothing
+    let two: Vec<api.Project> = [project("aaaa-1", "web"), project("bbbb-2", "api"), project("cccc-3", "web")]
+    assert pick_project(two, "") == Pick.Several { indexes: [0, 1, 2] }
+    assert pick_project(two, "api") == Pick.One { index: 1 }
+    assert pick_project(two, "web") == Pick.Several { indexes: [0, 2] }
+    assert pick_project(two, "cccc") == Pick.One { index: 2 }
+    assert pick_project(two, "zzz") == Pick.Nothing
+}
+
+test "a project name and a session title come from what was typed" {
+    assert name_from_url("https://github.com/acme/web.git") == "web"
+    assert name_from_url("git@github.com:acme/api.git/") == "api"
+    assert name_from_url("https://example.com/repo") == "repo"
+    assert name_from_url("plain") == "plain"
+    assert title_from_prompt("  fix the bug\nand more", 200) == "fix the bug"
+    assert title_from_prompt("καλημέρα", 3) == "κ"
+    assert title_from_prompt("", 10) == ""
+}

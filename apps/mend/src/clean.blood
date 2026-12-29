@@ -1,0 +1,232 @@
+namespace mend
+
+// Text from the server is untrusted. Before it reaches a terminal, `Clean` removes everything a
+// terminal would act on: escape and control sequences, C0 and C1 controls, carriage returns and
+// bytes that are not UTF-8. Newlines, tabs and every other character stay. It keeps its state
+// between pieces, so a sequence split across two events is still removed.
+
+/// A sequence that runs longer than this many characters is given up: the characters after it
+/// print again. What it swallowed stays dropped, so no part of it reaches the terminal.
+pub const MAX_SEQUENCE: u64 = 4_096
+
+@derive(Copy, Eq, Show)
+priv enum Mode {
+    Ground
+    /// After ESC.
+    Esc
+    /// After ESC and one or more intermediate bytes.
+    EscInter
+    /// Inside a control sequence: ESC [ or CSI.
+    Csi
+    /// Inside a control string: OSC, DCS, SOS, PM or APC.
+    Str
+    /// After ESC inside a control string, where `\` ends it.
+    StrEsc
+}
+
+/// The filter's state between pieces.
+@derive(Copy, Eq, Show)
+pub struct Clean {
+    mode: Mode = .Ground
+    /// The code point of a UTF-8 character begun in an earlier piece, and how many bytes it still needs.
+    partial: u32 = 0
+    need: u64 = 0
+    /// The smallest and largest value the next continuation byte may have.
+    lo: u8 = 0x80
+    hi: u8 = 0xBF
+    /// Characters swallowed by the current sequence.
+    seq_len: u64 = 0
+}
+
+priv const REPLACEMENT: u32 = 0xFFFD
+
+priv fn push_char(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 {
+        out.push_byte(c.to_u8())
+    } else if c < 0x800 {
+        out.push_byte((0xC0 | (c >> 6)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else if c < 0x10000 {
+        out.push_byte((0xE0 | (c >> 12)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else {
+        out.push_byte((0xF0 | (c >> 18)).to_u8())
+        out.push_byte((0x80 | ((c >> 12) & 0x3F)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    }
+}
+
+/// Whether `c` ends or cancels any sequence: CAN and SUB.
+priv fn cancels(c: u32) -> bool { c == 0x18 || c == 0x1A }
+
+/// Whether `c` opens a control string as a C1 character.
+priv fn opens_string(c: u32) -> bool { c == 0x90 || c == 0x98 || c == 0x9D || c == 0x9E || c == 0x9F }
+
+/// One character in ground state: printed or dropped, or the start of a sequence.
+priv fn ground(mut c: Clean, ch: u32, mut out: std.bytes.Bytes) {
+    c.mode = .Ground
+    c.seq_len = 0
+    if ch == 0x1B {
+        c.mode = .Esc
+    } else if ch == 0x9B {
+        c.mode = .Csi
+    } else if opens_string(ch) {
+        c.mode = .Str
+    } else if ch == '\n' || ch == '\t' {
+        push_char(mut out, ch)
+    } else if ch < 0x20 || (ch >= 0x7F && ch <= 0x9F) {
+        // Other C0 controls, DEL and C1 controls, carriage return included: a lone `\r` can
+        // move the cursor back over a line and fake a prompt.
+    } else {
+        push_char(mut out, ch)
+    }
+}
+
+/// One whole character, in whatever state the filter is in.
+priv fn step(mut c: Clean, ch: u32, mut out: std.bytes.Bytes) {
+    if c.mode != .Ground {
+        c.seq_len += 1
+        if c.seq_len > MAX_SEQUENCE {
+            ground(mut c, ch, mut out)
+            return
+        }
+    }
+    match c.mode {
+        .Ground => ground(mut c, ch, mut out),
+        .Esc => {
+            if ch == '[' {
+                c.mode = .Csi
+            } else if ch == ']' || ch == 'P' || ch == 'X' || ch == '^' || ch == '_' {
+                c.mode = .Str
+            } else if ch >= 0x20 && ch <= 0x2F {
+                c.mode = .EscInter
+            } else if ch >= 0x30 && ch <= 0x7E {
+                c.mode = .Ground
+            } else if ch == 0x1B {
+                c.seq_len = 0
+            } else if cancels(ch) {
+                c.mode = .Ground
+            } else if ch < 0x20 {
+                // A terminal runs C0 controls inside a sequence. Here they are dropped.
+            } else {
+                // Not part of any sequence: the sequence ends and the character is read afresh.
+                ground(mut c, ch, mut out)
+            }
+        },
+        .EscInter => {
+            if ch >= 0x20 && ch <= 0x2F {
+            } else if ch >= 0x30 && ch <= 0x7E {
+                c.mode = .Ground
+            } else if ch == 0x1B {
+                c.mode = .Esc
+                c.seq_len = 0
+            } else if cancels(ch) {
+                c.mode = .Ground
+            } else if ch < 0x20 {
+            } else {
+                ground(mut c, ch, mut out)
+            }
+        },
+        .Csi => {
+            if ch >= 0x20 && ch <= 0x3F {
+            } else if ch >= 0x40 && ch <= 0x7E {
+                c.mode = .Ground
+            } else if ch == 0x1B {
+                c.mode = .Esc
+                c.seq_len = 0
+            } else if cancels(ch) {
+                c.mode = .Ground
+            } else if ch < 0x20 {
+            } else {
+                ground(mut c, ch, mut out)
+            }
+        },
+        .Str => {
+            if ch == 0x07 || ch == 0x9C || cancels(ch) {
+                c.mode = .Ground
+            } else if ch == 0x1B {
+                c.mode = .StrEsc
+            }
+        },
+        .StrEsc => {
+            if ch == '\\' {
+                c.mode = .Ground
+            } else {
+                // ESC inside a string ends it and starts a new escape.
+                c.mode = .Esc
+                c.seq_len = 0
+                step(mut c, ch, mut out)
+            }
+        },
+    }
+}
+
+/// Starts a UTF-8 character with lead byte `b`, or handles `b` when it is a whole character.
+priv fn lead(mut c: Clean, b: u8, mut out: std.bytes.Bytes) {
+    if b < 0x80 {
+        step(mut c, b.to_u32(), mut out)
+    } else if b >= 0xC2 && b <= 0xDF {
+        c.partial = (b & 0x1F).to_u32()
+        c.need = 1
+        c.lo = 0x80
+        c.hi = 0xBF
+    } else if b >= 0xE0 && b <= 0xEF {
+        c.partial = (b & 0x0F).to_u32()
+        c.need = 2
+        // No overlong forms and no surrogates.
+        c.lo = if b == 0xE0 { 0xA0 } else { 0x80 }
+        c.hi = if b == 0xED { 0x9F } else { 0xBF }
+    } else if b >= 0xF0 && b <= 0xF4 {
+        c.partial = (b & 0x07).to_u32()
+        c.need = 3
+        c.lo = if b == 0xF0 { 0x90 } else { 0x80 }
+        c.hi = if b == 0xF4 { 0x8F } else { 0xBF }
+    } else {
+        step(mut c, REPLACEMENT, mut out)
+    }
+}
+
+/// Filters `input` into `out`. A character or sequence cut off at the end of `input` is
+/// finished by the next call.
+pub fn Clean.feed(mut c: Clean, input: [u8], mut out: std.bytes.Bytes) {
+    for b in input {
+        if c.need == 0 {
+            lead(mut c, b, mut out)
+        } else if b >= c.lo && b <= c.hi {
+            c.partial = (c.partial << 6) | (b & 0x3F).to_u32()
+            c.need -= 1
+            c.lo = 0x80
+            c.hi = 0xBF
+            let ch = c.partial
+            if c.need == 0 { step(mut c, ch, mut out) }
+        } else {
+            // A broken character counts as one replacement, and `b` starts afresh.
+            c.need = 0
+            c.lo = 0x80
+            c.hi = 0xBF
+            step(mut c, REPLACEMENT, mut out)
+            lead(mut c, b, mut out)
+        }
+    }
+}
+
+/// Ends the input: a character still cut off becomes one replacement character.
+pub fn Clean.finish(mut c: Clean, mut out: std.bytes.Bytes) {
+    if c.need > 0 {
+        c.need = 0
+        c.lo = 0x80
+        c.hi = 0xBF
+        step(mut c, REPLACEMENT, mut out)
+    }
+}
+
+/// `s` with every control sequence removed, for short text such as a title or an error message.
+pub fn clean_text(s: str) -> str {
+    let c = Clean {}
+    let out = std.bytes.Bytes.new()
+    c.feed(std.bytes.of_str(s).view_of(), mut out)
+    c.finish(mut out)
+    out.to_str() ?? ""
+}

@@ -1,0 +1,295 @@
+namespace mend
+
+// Reading `GET /sessions/{id}/events`: the chunked body, the SSE frames in it, and which of them
+// to show. All of it is pure, so it is tested byte by byte.
+
+/// The longest SSE line or chunk-size line taken. A longer one means the stream is broken.
+pub const MAX_LINE: u64 = 1_048_576
+
+@derive(Copy, Eq, Show)
+priv enum ChunkAt {
+    /// Reading the hexadecimal size.
+    Size
+    /// After `;` on the size line, until its end.
+    Ext
+    /// The size line's `\r` came; its `\n` must follow.
+    SizeLf
+    Data
+    /// After a chunk's data, `\r` then `\n`.
+    DataCr
+    DataLf
+    /// After the last chunk: trailer lines until an empty one.
+    Trailer
+    TrailerLf
+    Done
+    Broken
+}
+
+/// A decoder for a `Transfer-Encoding: chunked` body that is fed as it arrives.
+@derive(Copy, Eq, Show)
+pub struct Chunked {
+    at: ChunkAt = .Size
+    size: u64 = 0
+    digits: u64 = 0
+    /// Bytes on the current trailer line.
+    line: u64 = 0
+}
+
+/// Whether the body ended properly with its last chunk.
+pub fn Chunked.is_done(d: Chunked) -> bool { d.at == .Done }
+
+/// Whether the body is not valid chunked encoding.
+pub fn Chunked.is_broken(d: Chunked) -> bool { d.at == .Broken }
+
+priv fn hex_value(b: u8) -> Option<u64> {
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u64()) }
+    if b >= 'a' && b <= 'f' { return .Some((b - 'a').to_u64() + 10) }
+    if b >= 'A' && b <= 'F' { return .Some((b - 'A').to_u64() + 10) }
+    .None
+}
+
+/// Moves the data in `input` to `out`.
+pub fn Chunked.feed(mut d: Chunked, input: [u8], mut out: std.bytes.Bytes) {
+    let i: u64 = 0
+    while i < input.len() {
+        let b = input[i]
+        match d.at {
+            .Size => {
+                if hex_value(b) is .Some(v) {
+                    // Sixteen hex digits would overflow; no chunk here is anywhere near that.
+                    if d.digits >= 12 {
+                        d.at = .Broken
+                        return
+                    }
+                    d.size = d.size * 16 + v
+                    d.digits += 1
+                } else if d.digits > 0 && b == ';' {
+                    d.at = .Ext
+                } else if d.digits > 0 && b == '\r' {
+                    d.at = .SizeLf
+                } else {
+                    d.at = .Broken
+                    return
+                }
+                i += 1
+            },
+            .Ext => {
+                if b == '\r' { d.at = .SizeLf }
+                i += 1
+            },
+            .SizeLf => {
+                if b != '\n' {
+                    d.at = .Broken
+                    return
+                }
+                d.at = if d.size == 0 { .Trailer } else { .Data }
+                d.line = 0
+                i += 1
+            },
+            .Data => {
+                let n = std.num.min(d.size, input.len() - i)
+                out.push_bytes(input[i..i + n])
+                d.size -= n
+                i += n
+                if d.size == 0 { d.at = .DataCr }
+            },
+            .DataCr => {
+                if b != '\r' {
+                    d.at = .Broken
+                    return
+                }
+                d.at = .DataLf
+                i += 1
+            },
+            .DataLf => {
+                if b != '\n' {
+                    d.at = .Broken
+                    return
+                }
+                d.at = .Size
+                d.size = 0
+                d.digits = 0
+                i += 1
+            },
+            .Trailer => {
+                if b == '\r' {
+                    d.at = .TrailerLf
+                } else {
+                    d.line += 1
+                    if d.line > MAX_LINE {
+                        d.at = .Broken
+                        return
+                    }
+                }
+                i += 1
+            },
+            .TrailerLf => {
+                if b != '\n' {
+                    d.at = .Broken
+                    return
+                }
+                d.at = if d.line == 0 { .Done } else { .Trailer }
+                d.line = 0
+                i += 1
+            },
+            .Done | .Broken => return,
+        }
+    }
+}
+
+/// One server-sent event. `id` is its sequence number, when it had a valid one.
+@derive(Eq, Show)
+pub struct SseEvent {
+    pub id: Option<u64>
+    pub kind: str
+    pub data: str
+}
+
+/// A parser for an SSE stream that is fed as it arrives.
+pub struct Sse {
+    line: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The last byte fed was `\r`, so a `\n` right after it ends nothing more.
+    after_cr: bool = false
+    id: Option<u64> = .None
+    kind: str = ""
+    data: str = ""
+    has_data: bool = false
+    pub broken: bool = false
+}
+
+priv fn take_line(mut p: Sse, mut out: Vec<SseEvent>) {
+    let raw = std.mem.take(mut p.line)
+    let text = raw.to_str() ?? ""
+    if text.is_empty() {
+        if p.has_data || p.id is .Some(_) || !p.kind.is_empty() {
+            out.push(SseEvent { id: p.id, kind: std.mem.take(mut p.kind), data: std.mem.take(mut p.data) })
+        }
+        p.id = .None
+        p.kind = ""
+        p.data = ""
+        p.has_data = false
+        return
+    }
+    if text.starts_with(":") { return }
+    let (field, value): (str, str) = match try text.find(":") {
+        .Ok(at) => {
+            let f: str = text[0..at].clone()
+            let rest: str = text[at + 1..].clone()
+            let v: str = if rest.starts_with(" ") { rest[1..].clone() } else { rest }
+            (f, v)
+        },
+        .Err(_) => (text.clone(), ""),
+    }
+    if field == "id" {
+        p.id = (try api.parse_event_id(value)).ok()
+    } else if field == "event" {
+        p.kind = value
+    } else if field == "data" {
+        if p.has_data { p.data.push("\n") }
+        p.data.push(value)
+        p.has_data = true
+    }
+}
+
+/// Parses whole events out of `input`, keeping a cut-off line for the next call.
+pub fn Sse.feed(mut p: Sse, input: [u8], mut out: Vec<SseEvent>) {
+    for b in input {
+        if p.broken { return }
+        if b == '\n' && p.after_cr {
+            p.after_cr = false
+            continue
+        }
+        p.after_cr = b == '\r'
+        if b == '\n' || b == '\r' {
+            take_line(mut p, mut out)
+        } else {
+            p.line.push_byte(b)
+            if p.line.len() > MAX_LINE { p.broken = true }
+        }
+    }
+}
+
+/// What one event means to someone following a turn.
+@derive(Eq, Show)
+pub enum Seen {
+    /// Its sequence number was seen already: it must not be shown again.
+    Old
+    /// Another turn's event, or one with nothing to show.
+    Other
+    Running
+    Text { text: str }
+    Stopping
+    Settled { outcome: str, reason: str }
+}
+
+/// Following one turn of a session across reconnects. `last_seq` is the last event seen, sent as
+/// `Last-Event-ID` on the next connection, so the server starts after it.
+@derive(Eq, Show)
+pub struct Follow {
+    pub session_id: str
+    pub turn_id: str
+    pub last_seq: u64
+    /// The outcome, once the turn settled.
+    pub outcome: Option<str> = .None
+}
+
+/// Takes one event. Each sequence number counts once, however often the server sends it.
+pub fn Follow.take(mut f: Follow, e: SseEvent) -> Seen {
+    let .Some(seq) = e.id else { return .Other }
+    if seq <= f.last_seq { return .Old }
+    f.last_seq = seq
+    let .Ok(data) = try std.json.decode<api.EventData>(e.data) else { return .Other }
+    if data.turn_id != f.turn_id { return .Other }
+    match e.kind {
+        "turn.running" => .Running,
+        "turn.text" => .Text { text: data.text ?? "" },
+        "turn.stopping" => .Stopping,
+        "turn.settled" => {
+            let outcome = data.outcome ?? "failed"
+            f.outcome = .Some(outcome.clone())
+            .Settled { outcome, reason: data.reason ?? "" }
+        },
+        _ => .Other,
+    }
+}
+
+/// How long to keep trying to reach the server after the connection drops, and how often.
+@derive(Copy, Eq, Show)
+pub struct Retry {
+    /// After this many milliseconds without the server, stop.
+    pub give_up_ms: u64
+    /// When the current outage began, or `None` while connected.
+    pub since_ms: Option<u64> = .None
+    pub attempt: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum RetryStep {
+    /// Wait `ms` and try again. `first` says the outage has just begun, so it is time to say so.
+    Wait { ms: u64, first: bool }
+    GiveUp
+}
+
+/// The first wait after a drop, and the longest.
+pub const RETRY_FIRST_MS: u64 = 100
+pub const RETRY_MAX_MS: u64 = 2_000
+
+/// The connection failed or dropped at `now_ms`.
+pub fn Retry.lost(mut r: Retry, now_ms: u64) -> RetryStep {
+    let first = r.since_ms is .None
+    let since = r.since_ms ?? now_ms
+    r.since_ms = .Some(since)
+    let gone = if now_ms > since { now_ms - since } else { 0 }
+    if gone >= r.give_up_ms { return .GiveUp }
+    let wait = std.num.min(RETRY_MAX_MS, RETRY_FIRST_MS << std.num.min(r.attempt, 5))
+    r.attempt += 1
+    .Wait { ms: std.num.min(wait, r.give_up_ms - gone), first }
+}
+
+/// The server answered. Returns whether an outage just ended.
+pub fn Retry.back(mut r: Retry) -> bool {
+    let was = r.since_ms is .Some(_)
+    r.since_ms = .None
+    r.attempt = 0
+    was
+}

@@ -1,8 +1,52 @@
 namespace mend
 
-test "an unknown command is refused with the usage" {
-    let args: Vec<str> = ["nope"]
-    let (text, ok) = answer(args)
-    assert !ok
-    assert text.starts_with("usage:")
+priv fn url_problem(raw: str) -> Option<UrlProblem> {
+    match try parse_server(raw) {
+        .Ok(_) => .None,
+        .Err(p) => .Some(p),
+    }
+}
+
+test "only plain http to this machine is taken as a server" {
+    let s = parse_server("http://127.0.0.1:8470")?
+    assert s == Server { url: "http://127.0.0.1:8470", host: "127.0.0.1:8470", ip: "127.0.0.1", port: 8470 }
+    assert parse_server(" HTTP://LocalHost:9/ ")?.url == "http://localhost:9"
+    assert parse_server("http://localhost:9")?.ip == "127.0.0.1"
+    assert parse_server("http://127.1.2.3")?.port == 80
+    let v6 = parse_server("http://[::1]:8470")?
+    assert v6.ip == "::1" && v6.host == "[::1]:8470"
+    assert url_problem("https://127.0.0.1:8470") == .Some(UrlProblem.Https)
+    assert url_problem("http://10.0.0.5:8470") == .Some(UrlProblem.NotLoopback { host: "10.0.0.5" })
+    assert url_problem("http://mend.example.com") == .Some(UrlProblem.NotLoopback { host: "mend.example.com" })
+    assert url_problem("http://[2001:db8::1]:80") == .Some(UrlProblem.NotLoopback { host: "[2001:db8::1]" })
+    // A name that looks like loopback but is not, and every malformed shape.
+    assert url_problem("http://127.0.0.1.evil.example") == .Some(UrlProblem.NotLoopback { host: "127.0.0.1.evil.example" })
+    for bad in ["", "127.0.0.1:8470", "ftp://127.0.0.1", "http://", "http://user:pw@127.0.0.1", "http://127.0.0.1:0", "http://127.0.0.1:65536", "http://127.0.0.1:80x", "http://127.0.0.1/api", "http://127.0.0.1?x", "http://[::1"] {
+        assert url_problem(bad) == .Some(UrlProblem.Malformed)
+    }
+    // Every refusal says what to do instead, and https points at an SSH tunnel.
+    assert UrlProblem.Https.message("https://x").contains("ssh -N -L")
+    assert UrlProblem.NotLoopback { host: "10.0.0.5" }.message("http://10.0.0.5").contains("ssh -N -L")
+}
+
+test "a response head gives its status, length and framing" {
+    let raw = std.bytes.of_str("HTTP/1.1 201 Created\r\ncontent-length: 2\r\nX: y\r\n\r\n{}")
+    let end = head_end(raw.view_of()) ?? 0
+    let h = parse_head(raw.view_of(), end)?
+    assert h == Head { status: 201, length: .Some(2), chunked: false, body_start: end }
+    let c = std.bytes.of_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+    assert parse_head(c.view_of(), head_end(c.view_of()) ?? 0)?.chunked
+    assert head_end(std.bytes.of_str("HTTP/1.1 200 OK\r\n").view_of()) is .None
+    for bad in ["HTTP/1.1 2x0 OK\r\n\r\n", "SSH-2.0-x\r\n\r\n", "HTTP/1.1 200 OK\r\nno colon\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n", "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n"] {
+        let b = std.bytes.of_str(bad)
+        assert (try parse_head(b.view_of(), head_end(b.view_of()) ?? 0)).is_err()
+    }
+}
+
+test "an error answer becomes trouble with its message" {
+    assert trouble_of(Reply { status: 401, body: "" }) == Trouble.Refused
+    assert trouble_of(Reply { status: 302, body: "" }) == Trouble.Redirect { status: 302 }
+    assert trouble_of(Reply { status: 404, body: r#"{"error":"not_found","message":"no such resource"}"# })
+        == Trouble.Status { status: 404, code: "not_found", message: "no such resource" }
+    assert trouble_of(Reply { status: 500, body: "<html>" }) == Trouble.Status { status: 500, code: "", message: "" }
 }

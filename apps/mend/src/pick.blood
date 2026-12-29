@@ -1,0 +1,117 @@
+namespace mend
+
+/// How many characters of an id are shown when no other id starts the same way.
+pub const SHORT_ID: u64 = 8
+
+/// Which of the ids a name given on the command line means.
+@derive(Eq, Show)
+pub enum Pick {
+    One { index: u64 }
+    Nothing
+    /// The indexes of every id that matches.
+    Several { indexes: Vec<u64> }
+}
+
+/// The id that `wanted` names: the id itself, or the start of exactly one id. Letters may be in
+/// either case.
+pub fn pick_id(ids: Vec<str>, wanted: str) -> Pick {
+    let w = std.text.ascii_lower_str(wanted.trim())
+    if w.is_empty() { return .Nothing }
+    let hits: Vec<u64> = []
+    for i in 0u64..ids.len() {
+        let id = ids.get_cloned(i) ?? ""
+        let lower = std.text.ascii_lower_str(id)
+        if lower == w { return .One { index: i } }
+        if lower.starts_with(w) { hits.push(i) }
+    }
+    if hits.is_empty() { return .Nothing }
+    if hits.len() == 1 { return .One { index: hits.get_cloned(0) ?? 0 } }
+    .Several { indexes: hits }
+}
+
+/// The length of the longest start that `a` and `b` share.
+priv fn shared(a: str, b: str) -> u64 {
+    let n: u64 = 0
+    while n < a.len() && n < b.len() && a.byte(n) == b.byte(n) { n += 1 }
+    n
+}
+
+/// Each id cut to `SHORT_ID` characters, or longer where that is needed to tell it from the others.
+pub fn short_ids(ids: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0u64..ids.len() {
+        let id = ids.get_cloned(i) ?? ""
+        let need = SHORT_ID
+        for j in 0u64..ids.len() {
+            if i == j { continue }
+            let other = ids.get_cloned(j) ?? ""
+            if other == id { continue }
+            let s = shared(id, other) + 1
+            if s > need { need = s }
+        }
+        // Ids are ASCII, but a cut must never land inside a character.
+        let end = id.floor_char_boundary(std.num.min(need, id.len()))
+        let cut: str = id[0..end]
+        out.push(cut.clone())
+    }
+    out
+}
+
+/// The project that `wanted` names: its exact name, else its id or the start of it. With
+/// `wanted` empty, the only project there is.
+pub fn pick_project(projects: Vec<api.Project>, wanted: str) -> Pick {
+    if wanted.trim().is_empty() {
+        if projects.len() == 1 { return .One { index: 0 } }
+        if projects.is_empty() { return .Nothing }
+        let all: Vec<u64> = []
+        for i in 0u64..projects.len() { all.push(i) }
+        return .Several { indexes: all }
+    }
+    let named: Vec<u64> = []
+    for i in 0u64..projects.len() {
+        if projects.get_view(i) is .Some(p) && p.name == wanted.trim() { named.push(i) }
+    }
+    if named.len() == 1 { return .One { index: named.get_cloned(0) ?? 0 } }
+    let ids: Vec<str> = []
+    for p in projects { ids.push(p.id.clone()) }
+    let by_id = pick_id(ids, wanted)
+    if by_id is .One { .. } { return by_id }
+    if named.len() > 1 { return .Several { indexes: named } }
+    by_id
+}
+
+/// A project name from a repository URL: its last path part, without `.git`.
+pub fn name_from_url(url: str) -> str {
+    let s = url.trim()
+    while s.ends_with("/") {
+        let cut: str = s[0..s.len() - 1]
+        s = cut.clone()
+    }
+    if s.ends_with(".git") {
+        let cut: str = s[0..s.len() - 4]
+        s = cut.clone()
+    }
+    let start: u64 = 0
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == '/' || b == ':' { start = i + 1 }
+    }
+    let name: str = s[start..]
+    name.clone()
+}
+
+/// A session title from a prompt: its first line, cut to at most `max` bytes on a character boundary.
+pub fn title_from_prompt(prompt: str, max: u64) -> str {
+    let first = prompt.trim()
+    let line: str = match try first.find("\n") {
+        .Ok(at) => {
+            let l: str = first[0..at]
+            l.trim()
+        },
+        .Err(_) => first.clone(),
+    }
+    if line.len() <= max { return line }
+    let end = line.floor_char_boundary(max)
+    let cut: str = line[0..end]
+    cut.clone()
+}
