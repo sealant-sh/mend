@@ -1,0 +1,108 @@
+namespace mendcap
+
+// The built mend-capture (MEND_CAPTURE_BIN), killed at random moments and given captures built
+// to take memory. Without the variable each test says SKIPPED, and CI fails on that.
+
+pub const BIN_ENV: str = "MEND_CAPTURE_BIN"
+
+priv fn bin(name: str) -> Option<str> needs { std.sys.Env, std.sys.Stdio } {
+    let b = std.sys.Env.var(BIN_ENV) ?? ""
+    if b.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the built mend-capture; set $BIN_ENV to it")
+        return .None
+    }
+    .Some(b)
+}
+
+priv fn sh(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", "set -eu\n$script"]
+    std.sys.Process.run(c)?.stdout
+}
+
+/// The value of `key=` in a line of mend-capture's output.
+priv fn field(line: str, key: str) -> u64 {
+    for part in line.trim().split(" ") {
+        if part.starts_with("$key=") { return std.num.parse_u64(part[key.len() + 1..part.len()]) ?? 0 }
+    }
+    0
+}
+
+priv fn same(a: str, b: str, scratch: str) -> bool needs { std.sys.Process } {
+    let script = "cd '$scratch' && for t in a b; do :; done; LC_ALL=C tar --sort=name --format=posix --numeric-owner --pax-option='exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime' -C '$a' -cf '$scratch/a.tar' . && LC_ALL=C tar --sort=name --format=posix --numeric-owner --pax-option='exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime' -C '$b' -cf '$scratch/b.tar' . && cmp -s '$scratch/a.tar' '$scratch/b.tar'"
+    let c = std.sys.command("sh")
+    c.args = ["-c", script]
+    let st = try std.sys.Process.run_status(c)
+    match st { .Ok(o) => o.status == .Code { code: 0 }, .Err(_) => false }
+}
+
+@tag("capture-bin")
+@timeout(ms: 900_000)
+test "a restore killed at any moment, then run again, ends right" {
+    provide { std.sys.Host } {
+        let .Some(b) = bin("a restore killed at any moment") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let d = sh("mktemp -d \"$${TMPDIR:-/tmp}/mend-capture-kill.XXXXXX\"")?.trim()
+        let _ = sh("""
+            mkdir -p '$d/src'
+            cd '$d/src'
+            for p in $$(seq 12); do mkdir -p "p$$p/q"; for f in $$(seq 8); do head -c $$((f * 700)) /dev/urandom > "p$$p/q/f$$f"; done; ln -s q "p$$p/link"; done
+            ln p1/q/f1 hard
+            head -c 3000000 /dev/urandom > big
+            chmod 0555 p3
+            touch -d '1977-07-07 07:07:07.7' p2/q/f2
+        """)?
+        let out = sh("'$b' snap '$d/src' '$d/store'")?
+        let id = out.trim().split(" ")[0].replace("id=", "")
+        let wrong: u64 = 0
+        let killed: u64 = 0
+        let rounds: u64 = 24
+        for i in 0..rounds {
+            // Kill after a different wait each round, while every step is slowed down.
+            let ms = 5 + (i * 37) % 400
+            let got = sh("""
+                chmod -R u+rwx '$d/out' 2>/dev/null || true
+                rm -rf '$d/out'
+                MEND_CAPTURE_SLOW_MS=3 '$b' restore '$d/store' '$id' '$d/out' >/dev/null 2>&1 &
+                pid=$$!
+                sleep $$(printf '0.%03d' $ms)
+                kill -9 $$pid 2>/dev/null && echo killed || echo finished
+                wait $$pid 2>/dev/null || true
+                '$b' restore '$d/store' '$id' '$d/out' --resume
+            """)?
+            if got.starts_with("killed") { killed += 1 }
+            if !same("$d/src", "$d/out", d) { wrong += 1 }
+        }
+        let _ = sh("chmod -R u+rwx '$d' 2>/dev/null || true; rm -rf '$d'")?
+        assert wrong == 0
+        assert killed >= rounds - 2
+    }
+}
+
+@tag("capture-bin")
+@timeout(ms: 600_000)
+test "a capture is restored and checked within a small, bounded amount of memory" {
+    provide { std.sys.Host } {
+        let .Some(b) = bin("bounded memory") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let d = sh("mktemp -d \"$${TMPDIR:-/tmp}/mend-capture-mem.XXXXXX\"")?.trim()
+        // 300 MB of files: what is read is streamed, a chunk at a time.
+        let _ = sh("mkdir -p '$d/src' && cd '$d/src' && for i in $$(seq 6); do head -c 50000000 /dev/urandom > f$$i; done")?
+        let snap = sh("'$b' snap '$d/src' '$d/store'")?
+        let id = snap.trim().split(" ")[0].replace("id=", "")
+        let check = sh("'$b' check '$d/store' '$id'")?
+        let restore = sh("'$b' restore '$d/store' '$id' '$d/out'")?
+        let _ = sh("rm -rf '$d'")?
+        // A capture holds a data pack being filled (64 MiB) and its bytes as it is finished (64
+        // MiB), a batch of new chunks and their frames being compressed (32 MiB each), and an 8
+        // MiB read buffer: about 200 MiB whatever the size of the tree, and its index. A restore
+        // holds a pack piece and a chunk.
+        assert field(snap, "peak_rss_kib") < 300_000
+        assert field(check, "peak_rss_kib") < 100_000
+        assert field(restore, "peak_rss_kib") < 100_000
+    }
+}

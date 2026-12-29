@@ -1,0 +1,229 @@
+namespace capture.disk
+
+// What a store returns, and what a capture says, may be an attack. These write damaged and
+// crafted objects into a store and check that a restore refuses them, names what is wrong, and
+// writes nothing where it must not.
+
+/// An object to put in a crafted pack: under `key`, which need not be its own.
+priv struct Crafted {
+    key: capture.format.Key
+    kind: capture.format.ObjectKind
+    bytes: Vec<u8>
+}
+
+priv fn obj(kind: capture.format.ObjectKind, move bytes: Vec<u8>) -> Crafted {
+    Crafted { key: capture.format.Key.of(bytes.view_of()), kind, bytes }
+}
+
+priv fn dir_obj(entries: [capture.format.Entry]) -> Crafted {
+    obj(.Dir, capture.format.encode_dir(entries))
+}
+
+/// Puts `objects` in one pack, and a manifest naming it with `root`. Returns the manifest's id.
+priv fn craft(objects: [Crafted], root: capture.format.Key) -> capture.format.Key needs { capture.format.Store, czstd.Sys } fails { capture.format.StoreError, czstd.Error } {
+    let b = capture.format.PackBuilder.new()
+    for o in objects {
+        let frame = czstd.compress(o.bytes.view_of())?
+        b.add(o.key, o.kind, o.bytes.len(), move frame)
+    }
+    let (bytes, pk, _) = capture.format.PackBuilder.finish(move b)
+    capture.format.Store.put(.Packs, pk, bytes.view_of())?
+    let m = capture.format.Manifest { root, packs: [pk], root_mode: 0o755 }
+    let mb = capture.format.encode_manifest(m)
+    let id = capture.format.Key.of(mb.view_of())
+    capture.format.Store.put(.Manifests, id, mb.view_of())?
+    id
+}
+
+priv fn file_entry(name: str, data: [u8], group: u64) -> (capture.format.Entry, Crafted) {
+    let c = obj(.Chunk, data.to_vec())
+    let e = capture.format.Entry { name: std.bytes.of_str(name), mode: 0o644, size: data.len(), extents: [capture.format.Extent { offset: 0, len: data.len(), key: c.key }], group }
+    (e, c)
+}
+
+/// Restores `id` into `$d/out` and returns the failure; nothing at all may be at `$d/out`.
+priv fn refused_whole(d: str, id: capture.format.Key) -> RestoreError needs { std.sys.Process, Sys, czstd.Sys } {
+    let got = try restore_into("$d/out", "$d/store", id, false)
+    let none = !sh_ok("test -e '$d/out'")
+    let _ = sh_ok("chmod -R u+rwx '$d/out' 2>/dev/null; rm -rf '$d/out'")
+    assert none
+    match got {
+        .Err(e) => e,
+        .Ok(_) => RestoreError { fault: .Io, errno: -1 },
+    }
+}
+
+@tag("slow")
+@timeout(ms: 900_000)
+test "every bit flipped and every cut in a stored manifest or pack is refused before anything is written, naming it" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("flips")?
+        let _ = sh("mkdir -p '$d/src/a' && printf one > '$d/src/a/x' && printf two > '$d/src/y' && ln -s a '$d/src/l'")?
+        let snap = snap_once("$d/src", "$d/store")?
+        let targets: Vec<(capture.format.Space, capture.format.Key)> = [(.Manifests, snap.id)]
+        for p in snap.manifest.packs { targets.push((.Packs, p)) }
+        let tried: u64 = 0
+        let named: u64 = 0
+        for t in targets {
+            let (space, key) = t
+            let path = object_path("$d/store", space, key)
+            let good = std.sys.Fs.read(path)?
+            for bit in 0..good.len() * 8 {
+                let bad = good.clone()
+                bad[bit / 8] = bad[bit / 8] ^ (1u8 << (bit % 8).to_u8())
+                std.sys.Fs.write(path, bad)?
+                let e = refused_whole(d, snap.id)
+                tried += 1
+                if e.fault is .Damaged(dm) {
+                    let names = if space == .Manifests { dm.manifest == .Some(key) } else { dm.pack == .Some(key) }
+                    if names { named += 1 }
+                }
+            }
+            for cut in 0..good.len() {
+                std.sys.Fs.write(path, good.slice(0, cut))?
+                let e = refused_whole(d, snap.id)
+                tried += 1
+                if e.fault is .Damaged(dm) {
+                    let names = if space == .Manifests { dm.manifest == .Some(key) } else { dm.pack == .Some(key) }
+                    if names { named += 1 }
+                }
+            }
+            std.sys.Fs.write(path, good)?
+        }
+        let after = try restore_into("$d/out", "$d/store", snap.id, false)
+        let same = same_tree("$d/src", "$d/out", d)?
+        done(d)
+        assert tried > 3_000
+        assert named == tried
+        assert after.is_ok() && same
+    }
+}
+
+@timeout(ms: 120_000)
+test "a store whose pack matches its key but whose objects do not is caught at the object, naming it" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("lies")?
+        make_store("$d/store")?
+        provide { DiskStore("$d/store") } {
+            // A chunk put under another chunk's key.
+            let (e, c) = file_entry("f", std.bytes.of_str("the truth").view_of(), 0)
+            let liar = Crafted { key: c.key, kind: .Chunk, bytes: std.bytes.of_str("the trash") }
+            let root = dir_obj([e])
+            let id = craft([liar, root.clone()], root.key)?
+            let got = try restore_into("$d/out", "$d/store", id, false)
+            let .Err(err) = got else { assert false; return }
+            let .Damaged(dm) = err.fault else { assert false; return }
+            assert dm.problem == .NotItsKey
+            assert dm.object == .Some(c.key)
+            assert err.path == std.bytes.of_str("f")
+            // Nothing is left under the file's name or a temporary one.
+            assert sh("ls -A '$d/out'")? == ""
+            // A directory object under the wrong key: refused before anything is written.
+            let real = dir_obj([])
+            let fake = Crafted { key: capture.format.Key.of(std.bytes.of_str("x").view_of()), kind: .Dir, bytes: real.bytes.clone() }
+            let id2 = craft([fake.clone()], fake.key)?
+            let _ = sh("rm -rf '$d/out'")?
+            let e2 = refused_whole(d, id2)
+            assert e2.fault == .Damaged(capture.format.Damaged { problem: .NotItsKey, pack: e2.fault_pack(), object: .Some(fake.key), at: 0 })
+        }
+        done(d)
+    }
+}
+
+priv fn RestoreError.fault_pack(e: RestoreError) -> Option<capture.format.Key> {
+    match e.fault { .Damaged(dm) => dm.pack, _ => .None }
+}
+
+@timeout(ms: 120_000)
+test "hard-link members that are not one file, and names that lead out, are refused before anything is written" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("bad-links")?
+        make_store("$d/store")?
+        provide { DiskStore("$d/store") } {
+            let (a, ca) = file_entry("a", std.bytes.of_str("one").view_of(), 1)
+            let (b, cb) = file_entry("b", std.bytes.of_str("two").view_of(), 1)
+            let root = dir_obj([a, b])
+            let id = craft([ca, cb, root.clone()], root.key)?
+            assert refused_whole(d, id).fault == .BadLinks
+            // A name `..`, which the encoder would never write, put in by hand.
+            let raw = std.bytes.Bytes.new()
+            capture.format.put_array(mut raw, 1)
+            capture.format.put_map(mut raw, 2)
+            capture.format.put_uint(mut raw, 0)
+            capture.format.put_bytes(mut raw, std.bytes.of_str("..").view_of())
+            capture.format.put_uint(mut raw, 1)
+            capture.format.put_uint(mut raw, 1)
+            let up = obj(.Dir, std.bytes.Bytes.into_vec(move raw))
+            let id2 = craft([up.clone()], up.key)?
+            let e2 = refused_whole(d, id2)
+            let .Damaged(dm) = e2.fault else { assert false; return }
+            assert dm.problem == .Malformed(.Invalid)
+            assert dm.object == .Some(up.key)
+        }
+        done(d)
+    }
+}
+
+@timeout(ms: 300_000)
+test "a tree that names one directory over and over, or goes too deep, is refused before anything is written" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("bomb")?
+        make_store("$d/store")?
+        provide { DiskStore("$d/store") } {
+            // Four levels of 1,000 names, each the same directory below: 10^12 entries in 4 objects.
+            let objects: Vec<Crafted> = []
+            let below = dir_obj([])
+            objects.push(below.clone())
+            for _ in 0..4 {
+                let entries: Vec<capture.format.Entry> = []
+                for i in 0..1_000 {
+                    let name = std.bytes.of_str("d${1_000 + i}")
+                    entries.push(capture.format.Entry { name, kind: .Dir, mode: 0o755, child: .Some(below.key) })
+                }
+                below = dir_obj(entries.view_of())
+                objects.push(below.clone())
+            }
+            let id = craft(objects.view_of(), below.key)?
+            assert refused_whole(d, id).fault == .TooLarge
+            // A chain of directories one deeper than DEPTH_MAX.
+            let chain: Vec<Crafted> = []
+            let at = dir_obj([])
+            chain.push(at.clone())
+            for _ in 0..capture.format.DEPTH_MAX {
+                at = dir_obj([capture.format.Entry { name: ['d'], kind: .Dir, mode: 0o755, child: .Some(at.key) }])
+                chain.push(at.clone())
+            }
+            let deep = craft(chain.view_of(), at.key)?
+            assert refused_whole(d, deep).fault == .TooLarge
+        }
+        done(d)
+    }
+}
+
+@timeout(ms: 120_000)
+test "a manifest of another version, or one naming a pack the store does not have, is refused before anything is written" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("version")?
+        make_store("$d/store")?
+        provide { DiskStore("$d/store") } {
+            let root = dir_obj([])
+            let good = craft([root.clone()], root.key)?
+            let m = capture.format.load_manifest(good)?
+            let bytes = capture.format.encode_manifest(m)
+            let v2 = bytes.clone()
+            v2[2] = 2
+            let id = capture.format.Key.of(v2.view_of())
+            capture.format.Store.put(.Manifests, id, v2.view_of())?
+            let e = refused_whole(d, id)
+            assert e.fault == .Damaged(capture.format.Damaged { problem: .Malformed(.Version), manifest: .Some(id), at: 2 })
+            let missing = m.clone()
+            missing.packs = [capture.format.Key { b: [9; 32] }]
+            let mb = capture.format.encode_manifest(missing)
+            let id2 = capture.format.Key.of(mb.view_of())
+            capture.format.Store.put(.Manifests, id2, mb.view_of())?
+            let e2 = refused_whole(d, id2)
+            assert e2.fault == .Damaged(capture.format.Damaged { problem: .Missing, pack: .Some(capture.format.Key { b: [9; 32] }) })
+        }
+        done(d)
+    }
+}

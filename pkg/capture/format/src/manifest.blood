@@ -1,0 +1,219 @@
+namespace capture.format
+
+// The manifest of one capture: where it sits on its chain, its root directory and every pack a
+// restore needs. Its id is the SHA-256 of its bytes. A manifest of any other version is refused
+// before anything else in it is read.
+
+pub const VERSION: u64 = 1
+
+@derive(Copy, Eq, Show)
+pub enum CaptureKind {
+    Auto
+    /// A checkpoint: kept as itself on the queue.
+    Mark
+    /// The final save of a session.
+    Final
+}
+
+/// The head of a chain a final save sealed.
+@derive(Eq, Show)
+pub struct Head {
+    pub chain: Vec<u8>
+    pub n: u64
+    pub id: Key
+}
+
+@derive(Eq, Show)
+pub struct Manifest {
+    pub worktree: Vec<u8> = []
+    pub chain: Vec<u8> = []
+    pub n: u64 = 0
+    pub parent: Option<Key> = .None
+    pub epoch: u64 = 0
+    pub kind: CaptureKind = .Auto
+    pub root: Key
+    pub root_mode: u32 = 0
+    pub root_sec: i64 = 0
+    pub root_nsec: u32 = 0
+    /// Every pack an object of the tree is in, sorted.
+    pub packs: Vec<Key> = []
+    /// Only in a final save.
+    pub sealed: Vec<Head> = []
+}
+
+priv fn kind_num(k: CaptureKind) -> u64 {
+    match k { .Auto => 0, .Mark => 1, .Final => 2 }
+}
+
+/// Whether the encoder may write `m`: sorted, unique packs within bounds, names within bounds.
+pub fn check_manifest(m: Manifest) -> bool {
+    if m.worktree.len() > LABEL_MAX || m.chain.len() > LABEL_MAX { return false }
+    if m.root_mode > 4_095 || m.root_nsec >= 1_000_000_000 { return false }
+    if m.packs.len() > PACKS_MAX || m.sealed.len() > SEALED_MAX { return false }
+    for i in 1..m.packs.len() { if !(m.packs[i - 1] < m.packs[i]) { return false } }
+    if !m.sealed.is_empty() && m.kind != .Final { return false }
+    for i in 0..m.sealed.len() {
+        if m.sealed[i].chain.len() > LABEL_MAX { return false }
+        if i > 0 && !name_before(m.sealed[i - 1].chain.view_of(), m.sealed[i].chain.view_of()) { return false }
+    }
+    true
+}
+
+pub fn encode_manifest(m: Manifest) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let fields: u64 = 2
+    if !m.worktree.is_empty() { fields += 1 }
+    if !m.chain.is_empty() { fields += 1 }
+    if m.n != 0 { fields += 1 }
+    if m.parent.is_some() { fields += 1 }
+    if m.epoch != 0 { fields += 1 }
+    if m.kind != .Auto { fields += 1 }
+    if m.root_mode != 0 { fields += 1 }
+    if m.root_sec != 0 { fields += 1 }
+    if m.root_nsec != 0 { fields += 1 }
+    if !m.packs.is_empty() { fields += 1 }
+    if !m.sealed.is_empty() { fields += 1 }
+    put_map(mut out, fields)
+    put_uint(mut out, 0)
+    put_uint(mut out, VERSION)
+    if !m.worktree.is_empty() {
+        put_uint(mut out, 1)
+        put_bytes(mut out, m.worktree.view_of())
+    }
+    if !m.chain.is_empty() {
+        put_uint(mut out, 2)
+        put_bytes(mut out, m.chain.view_of())
+    }
+    if m.n != 0 {
+        put_uint(mut out, 3)
+        put_uint(mut out, m.n)
+    }
+    if m.parent is .Some(p) {
+        put_uint(mut out, 4)
+        put_key(mut out, p)
+    }
+    if m.epoch != 0 {
+        put_uint(mut out, 5)
+        put_uint(mut out, m.epoch)
+    }
+    if m.kind != .Auto {
+        put_uint(mut out, 6)
+        put_uint(mut out, kind_num(m.kind))
+    }
+    put_uint(mut out, 7)
+    put_key(mut out, m.root)
+    if m.root_mode != 0 {
+        put_uint(mut out, 8)
+        put_uint(mut out, m.root_mode.to_u64())
+    }
+    if m.root_sec != 0 {
+        put_uint(mut out, 9)
+        put_int(mut out, m.root_sec)
+    }
+    if m.root_nsec != 0 {
+        put_uint(mut out, 10)
+        put_uint(mut out, m.root_nsec.to_u64())
+    }
+    if !m.packs.is_empty() {
+        put_uint(mut out, 11)
+        put_array(mut out, m.packs.len())
+        for p in m.packs { put_key(mut out, p) }
+    }
+    if !m.sealed.is_empty() {
+        put_uint(mut out, 12)
+        put_array(mut out, m.sealed.len())
+        for h in m.sealed {
+            put_array(mut out, 3)
+            put_bytes(mut out, h.chain.view_of())
+            put_uint(mut out, h.n)
+            put_key(mut out, h.id)
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A manifest from bytes anyone may have written. The version is read first, and a manifest of
+/// any other is refused as `Version` before the rest is looked at.
+pub fn decode_manifest(data: [u8]) -> Manifest fails { Malformed } {
+    if data.len() > MANIFEST_MAX { fail bad_at(.TooLarge, 0) }
+    let r = Reader {}
+    let fields = r.map(data, 13) catch { _ => fail bad_at(.Version, 0) }
+    if fields == 0 { fail bad_at(.Version, 0) }
+    let k0 = r.field(data, 0, true) catch { _ => fail bad_at(.Version, 0) }
+    if k0 != 0 { fail bad_at(.Version, 0) }
+    let vat = r.pos
+    let version = r.uint(data) catch { _ => fail bad_at(.Version, vat) }
+    if version != VERSION { fail bad_at(.Version, vat) }
+    let m = Manifest { root: Key { b: [0; 32] } }
+    let prev: u64 = 0
+    let have_root = false
+    for _ in 1..fields {
+        let fat = r.pos
+        let k = r.field(data, prev, false)?
+        prev = k
+        if k == 1 {
+            m.worktree = r.bytes(data, LABEL_MAX)?
+            if m.worktree.is_empty() { fail bad_at(.Default, fat) }
+        } else if k == 2 {
+            m.chain = r.bytes(data, LABEL_MAX)?
+            if m.chain.is_empty() { fail bad_at(.Default, fat) }
+        } else if k == 3 {
+            m.n = r.uint(data)?
+            if m.n == 0 { fail bad_at(.Default, fat) }
+        } else if k == 4 {
+            m.parent = .Some(r.key(data)?)
+        } else if k == 5 {
+            m.epoch = r.uint(data)?
+            if m.epoch == 0 { fail bad_at(.Default, fat) }
+        } else if k == 6 {
+            let v = r.uint(data)?
+            if v == 0 { fail bad_at(.Default, fat) }
+            if v == 1 { m.kind = .Mark } else if v == 2 { m.kind = .Final } else { fail bad_at(.Invalid, fat) }
+        } else if k == 7 {
+            m.root = r.key(data)?
+            have_root = true
+        } else if k == 8 {
+            let v = r.uint(data)?
+            if v == 0 { fail bad_at(.Default, fat) }
+            if v > 4_095 { fail bad_at(.Invalid, fat) }
+            m.root_mode = v.to_u32()
+        } else if k == 9 {
+            m.root_sec = r.int(data)?
+            if m.root_sec == 0 { fail bad_at(.Default, fat) }
+        } else if k == 10 {
+            let v = r.uint(data)?
+            if v == 0 { fail bad_at(.Default, fat) }
+            if v >= 1_000_000_000 { fail bad_at(.Invalid, fat) }
+            m.root_nsec = v.to_u32()
+        } else if k == 11 {
+            let n = r.array(data, PACKS_MAX, 34)?
+            if n == 0 { fail bad_at(.Default, fat) }
+            let packs: Vec<Key> = Vec.with_capacity(n)
+            for i in 0..n {
+                let pat = r.pos
+                let p = r.key(data)?
+                if i > 0 && !(packs[i - 1] < p) { fail bad_at(.OutOfOrder, pat) }
+                packs.push(p)
+            }
+            m.packs = packs
+        } else if k == 12 {
+            let n = r.array(data, SEALED_MAX, 37)?
+            if n == 0 { fail bad_at(.Default, fat) }
+            for i in 0..n {
+                let hat = r.pos
+                if r.array(data, 3, 1)? != 3 { fail bad_at(.Shape, hat) }
+                let chain = r.bytes(data, LABEL_MAX)?
+                let hn = r.uint(data)?
+                let id = r.key(data)?
+                if i > 0 && !name_before(m.sealed[i - 1].chain.view_of(), chain.view_of()) { fail bad_at(.OutOfOrder, hat) }
+                m.sealed.push(Head { chain, n: hn, id })
+            }
+        } else {
+            fail bad_at(.UnknownField, fat)
+        }
+    }
+    r.done(data)?
+    if !have_root { fail bad_at(.Shape, 0) }
+    if !m.sealed.is_empty() && m.kind != .Final { fail bad_at(.Shape, 0) }
+    m
+}

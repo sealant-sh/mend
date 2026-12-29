@@ -1,0 +1,76 @@
+namespace capture.disk
+
+// A store in a directory: `packs/` and `manifests/`, each object a file named by its key, 0600 in
+// directories of 0700, so no other user of the machine reads a workspace's work. A put writes a
+// fresh temporary name, fsyncs it, renames it into place and fsyncs the directory; an object
+// already there is kept as it is, so puts are write-once and a retry is harmless.
+
+priv fn space_dir(space: capture.format.Space) -> str {
+    match space { .Packs => "packs", .Manifests => "manifests" }
+}
+
+/// The path of an object in the store at `root`.
+pub fn object_path(root: str, space: capture.format.Space, key: capture.format.Key) -> str {
+    "$root/${space_dir(space)}/${key.hex()}"
+}
+
+/// Makes the store's directories, 0700.
+pub fn make_store(root: str) needs { Sys } fails { Errno } {
+    for d in [root.clone(), "$root/packs", "$root/manifests", "$root/tmp"] {
+        let r = Sys.mkdir_path(bytes_of(d).view_of())
+        if r < 0 && r.to_i64() != -EEXIST { fail Errno { code: -r.to_i64() } }
+    }
+}
+
+priv fn io(code: i64) -> capture.format.StoreError {
+    if code == ENOENT { .Missing } else { .Io { errno: code } }
+}
+
+pub layer DiskStore(root: str): capture.format.Store needs { Sys } {
+    fn put(space: capture.format.Space, key: capture.format.Key, bytes: [u8]) fails { capture.format.StoreError } {
+        let path = object_path(root, space, key)
+        let st: Vec<i64> = Vec.filled(12, 0i64)
+        if Sys.stat_path(bytes_of(path).view_of(), mut st.items.slice_mut(0, 12)) == 0 { return }
+        let pid = Sys.getpid()
+        let fd: i32 = -1
+        let tmp = ""
+        for attempt in 0u64..1_000 {
+            tmp = "$root/tmp/${key.hex()}.$pid.${Sys.now_ns()}.$attempt"
+            fd = Sys.open_path(bytes_of(tmp).view_of(), 1)
+            if fd >= 0 || fd.to_i64() != -EEXIST { break }
+        }
+        if fd < 0 { fail io(-fd.to_i64()) }
+        let w = Sys.pwrite(fd, bytes, 0)
+        let s = if w == bytes.len().to_i64() { Sys.fsync(fd) } else { -5 }
+        let _ = Sys.close(fd)
+        if w < 0 || s < 0 || w != bytes.len().to_i64() {
+            let _ = Sys.unlink_path(bytes_of(tmp).view_of())
+            fail io(if w < 0 { -w } else if s < 0 { -s.to_i64() } else { ENOSPC })
+        }
+        let r = Sys.rename_path(bytes_of(tmp).view_of(), bytes_of(path).view_of())
+        if r < 0 {
+            let _ = Sys.unlink_path(bytes_of(tmp).view_of())
+            fail io(-r.to_i64())
+        }
+        let _ = Sys.sync_dir_path(bytes_of("$root/${space_dir(space)}").view_of())
+    }
+
+    fn size(space: capture.format.Space, key: capture.format.Key) -> u64 fails { capture.format.StoreError } {
+        let st: Vec<i64> = Vec.filled(12, 0i64)
+        let r = Sys.stat_path(bytes_of(object_path(root, space, key)).view_of(), mut st.items.slice_mut(0, 12))
+        if r < 0 { fail io(-r.to_i64()) }
+        if st[0].to_u32() & S_IFMT != S_IFREG { fail .Io { errno: EINVAL } }
+        st[1].to_u64()
+    }
+
+    fn read(space: capture.format.Space, key: capture.format.Key, offset: u64, len: u64) -> Vec<u8> fails { capture.format.StoreError } {
+        let fd = Sys.open_path(bytes_of(object_path(root, space, key)).view_of(), 0)
+        if fd < 0 { fail io(-fd.to_i64()) }
+        let out = Vec.filled(len, 0u8)
+        let n = Sys.pread(fd, mut out.items.slice_mut(0, len), offset.to_i64())
+        let _ = Sys.close(fd)
+        if n < 0 { fail io(-n) }
+        if n.to_u64() != len { fail .Short }
+        out
+    }
+}

@@ -1,0 +1,102 @@
+namespace capture.disk
+
+// The change index: for each path a capture read, the change key it saw and what it made of it,
+// so the next capture reads only what changed. It lives on the workspace's own disk, beside the
+// queue, never in the store. A file read within RACY of its last change is marked racy and read
+// again whatever its stat says, since a write in the same clock tick would leave the key as it
+// was.
+
+/// What one path was, last time.
+@derive(Eq, Show)
+pub struct Rec {
+    pub stat: Stat
+    /// The entry the capture wrote for it, its name the last part of the path.
+    pub entry: capture.format.Entry
+    /// A file's extents, all of them, also when they went to a chunk list.
+    pub extents: Vec<capture.format.Extent> = []
+    pub racy: bool = false
+}
+
+pub struct Index {
+    pub recs: Map<Vec<u8>, Rec> = Map.new()
+}
+
+priv fn put_stat(mut out: std.bytes.Bytes, s: Stat) {
+    capture.format.put_array(mut out, 10)
+    capture.format.put_uint(mut out, s.mode.to_u64())
+    capture.format.put_uint(mut out, s.size)
+    capture.format.put_int(mut out, s.sec)
+    capture.format.put_uint(mut out, s.nsec.to_u64())
+    capture.format.put_int(mut out, s.csec)
+    capture.format.put_uint(mut out, s.cnsec.to_u64())
+    capture.format.put_uint(mut out, s.ino)
+    capture.format.put_uint(mut out, s.dev)
+    capture.format.put_uint(mut out, s.nlink)
+    capture.format.put_uint(mut out, s.blocks)
+}
+
+/// The index as bytes: a CBOR array of [path, stat, racy, entry as a one-entry directory,
+/// extents as a list or empty].
+pub fn encode_index(ix: Index) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    capture.format.put_array(mut out, ix.recs.len())
+    let paths: Vec<Vec<u8>> = []
+    for p in ix.recs.keys_view() { paths.push(p.clone()) }
+    paths.sort_by { a, b => compare_names(a.view_of(), b.view_of()) }
+    for p in paths {
+        let .Some(r) = ix.recs.get_view(p) else { continue }
+        capture.format.put_array(mut out, 5)
+        capture.format.put_bytes(mut out, p.view_of())
+        put_stat(mut out, r.stat)
+        capture.format.put_uint(mut out, if r.racy { 1 } else { 0 })
+        let one: Vec<capture.format.Entry> = [r.entry.clone()]
+        capture.format.put_bytes(mut out, capture.format.encode_dir(one.view_of()).view_of())
+        capture.format.put_bytes(mut out, capture.format.encode_list(r.extents.view_of()).view_of())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// An index from bytes. It is this workspace's own file, but a bad one is refused, never taken
+/// as empty: the caller decides to start over.
+pub fn decode_index(data: [u8]) -> Index fails { capture.format.Malformed } {
+    let r = capture.format.Reader {}
+    let n = r.array(data, capture.format.CAPTURE_ENTRIES_MAX, 8)?
+    let ix = Index {}
+    for _ in 0..n {
+        let at = r.pos
+        if r.array(data, 5, 1)? != 5 { fail capture.format.Malformed { why: .Shape, at } }
+        let path = r.bytes(data, 1_048_576)?
+        if r.array(data, 10, 1)? != 10 { fail capture.format.Malformed { why: .Shape, at } }
+        let s = Stat {
+            mode: r.uint(data)?.to_u32(), size: r.uint(data)?, sec: r.int(data)?, nsec: r.uint(data)?.to_u32(),
+            csec: r.int(data)?, cnsec: r.uint(data)?.to_u32(), ino: r.uint(data)?, dev: r.uint(data)?, nlink: r.uint(data)?, blocks: r.uint(data)?,
+        }
+        let racy = r.uint(data)? == 1
+        let one = r.bytes(data, capture.format.TREE_OBJECT_MAX)?
+        let entries = capture.format.decode_dir(one.view_of())?
+        let .Some(entry) = entries.get_cloned(0) else { fail capture.format.Malformed { why: .Shape, at } }
+        let xs_bytes = r.bytes(data, capture.format.TREE_OBJECT_MAX)?
+        let extents = list_or_empty(xs_bytes.view_of())?
+        ix.recs.insert(path, Rec { stat: s, entry, extents, racy })
+    }
+    r.done(data)?
+    ix
+}
+
+priv fn list_or_empty(data: [u8]) -> Vec<capture.format.Extent> fails { capture.format.Malformed } {
+    // An encoded list of 16 or fewer is refused by decode_list, which takes only chunk lists.
+    let r = capture.format.Reader {}
+    let n = r.array(data, capture.format.TREE_OBJECT_MAX / 36, 36)?
+    if n > capture.format.INLINE_EXTENTS_MAX { return capture.format.decode_list(data)? }
+    let out: Vec<capture.format.Extent> = []
+    for _ in 0..n {
+        let at = r.pos
+        if r.array(data, 3, 1)? != 3 { fail capture.format.Malformed { why: .Shape, at } }
+        let offset = r.uint(data)?
+        let len = r.uint(data)?
+        let key = r.key(data)?
+        out.push(capture.format.Extent { offset, len, key })
+    }
+    r.done(data)?
+    out
+}

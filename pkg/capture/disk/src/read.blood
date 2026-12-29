@@ -1,0 +1,1014 @@
+namespace capture.disk
+
+// Reading a directory into the format. Every name is opened relative to its directory's open
+// descriptor with O_NOFOLLOW, so nothing is read through a link and nothing changing the tree can
+// lead the reader outside the root. A file is lstat'd before and after it is read, three times at
+// most, then shipped marked torn. A file it cannot read is never a deletion: an automatic capture
+// carries what it last read, and a final capture fails `unreadable`. `.git` is read as files: refs,
+// `HEAD`, the index and operation state first, then loose objects, then packs, because git writes
+// an object before anything names it; then the first part is checked again, and a `.git` that does
+// not settle in three rounds is shipped marked torn, with the last whole one beside it.
+
+pub struct Options {
+    pub kind: capture.format.CaptureKind = .Auto
+    pub worktree: Vec<u8> = []
+    pub chain: Vec<u8> = []
+    pub n: u64 = 0
+    pub parent: Option<capture.format.Key> = .None
+    pub epoch: u64 = 0
+    /// A file whose ctime is this close to the start of its read is read again next time.
+    pub racy_ns: i64 = 2_000_000_000
+    pub attempts: u64 = 3
+    /// Sleeps this long after each file and directory: the tests slow every step down with it.
+    pub slow_ms: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub struct Stats {
+    pub files_read: u64 = 0
+    pub bytes_read: u64 = 0
+    pub files_reused: u64 = 0
+    pub chunks_new: u64 = 0
+    pub bytes_new: u64 = 0
+    pub objects_new: u64 = 0
+    pub packs_written: u64 = 0
+    pub pack_bytes: u64 = 0
+    pub dirs: u64 = 0
+    pub entries: u64 = 0
+    pub torn: u64 = 0
+    pub unread: u64 = 0
+    pub git_rounds: u64 = 0
+    pub git_torn: u64 = 0
+}
+
+pub struct Snap {
+    pub id: capture.format.Key
+    pub manifest: capture.format.Manifest
+    pub index: Index
+    pub stats: Stats
+    /// Paths that could not be read.
+    pub unreadable: Vec<Vec<u8>>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Fault {
+    /// The root is not a directory, or a link to one.
+    RootNotDir
+    /// A directory of more than ENTRIES_MAX names.
+    TooManyEntries
+    /// Deeper than DEPTH_MAX.
+    TooDeep
+    /// A final capture found work it could not read.
+    Unreadable
+    /// More packs than a capture may name.
+    TooManyPacks
+    Io
+    Store(capture.format.StoreError)
+    Damaged(capture.format.Damaged)
+    Compress(czstd.Error)
+}
+
+@derive(Eq, Show)
+pub struct CaptureError {
+    pub fault: Fault
+    pub path: Vec<u8> = []
+    pub errno: i64 = 0
+    /// For `Unreadable`: every path.
+    pub paths: Vec<Vec<u8>> = []
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Inode {
+    dev: u64
+    ino: u64
+}
+
+priv struct Group {
+    id: u64
+    stat: Stat
+    entry: capture.format.Entry
+    extents: Vec<capture.format.Extent>
+}
+
+@derive(Copy, Eq, Show)
+priv enum Area {
+    Plain
+    /// A git directory itself.
+    Git
+    /// Inside a git directory, outside its objects.
+    Refs
+    /// A git directory's `objects`.
+    Objects
+    /// Its `objects/pack`.
+    Pack
+    /// Inside objects, below the two above.
+    InObjects
+}
+
+priv struct Frame {
+    fd: i32
+    path: Vec<u8>
+    name: Vec<u8>
+    /// fstat when it was opened, before it was listed.
+    stat: Stat
+    order: Vec<Listed>
+    next: u64
+    entries: Vec<capture.format.Entry>
+    area: Area
+    /// The git directory frame this one is under, by its place in the stack.
+    git: Option<u64>
+    flags: u64
+    /// For a git frame: rounds read, whether this one failed, and what its first part looked like.
+    round: u64
+    unsettled: bool
+    seen: Map<Vec<u8>, Stat>
+    relists: u64
+}
+
+priv struct Run {
+    opts: Options
+    prev: Index
+    next: Index
+    catalog: capture.format.Catalog
+    data: capture.format.PackBuilder
+    tree: capture.format.PackBuilder
+    referenced: Set<capture.format.Key>
+    extra_packs: Set<capture.format.Key>
+    groups: Map<Inode, Group>
+    next_group: u64
+    buf: Vec<u8>
+    stats: Stats
+    unreadable: Vec<Vec<u8>>
+    /// New objects waiting to be compressed, all at once on every core.
+    batch: Vec<Waiting>
+    batch_bytes: u64
+    batched: Set<capture.format.Key>
+}
+
+priv struct Waiting {
+    key: capture.format.Key
+    kind: capture.format.ObjectKind
+    bytes: Vec<u8>
+}
+
+/// A batch is compressed once it holds this many bytes or objects.
+priv const BATCH_BYTES: u64 = 33_554_432
+priv const BATCH_OBJECTS: u64 = 512
+
+priv fn fault(f: Fault, path: [u8], errno: i64) -> CaptureError {
+    let p: Vec<u8> = []
+    for b in path { p.push(b) }
+    CaptureError { fault: f, path: p, errno }
+}
+
+/// Whether the object `key` is held: by the parent's packs, packs written by this capture, or one
+/// being filled.
+priv fn Run.known(r: Run, key: capture.format.Key) -> bool {
+    r.catalog.holds(key) || r.data.holds(key) || r.tree.holds(key) || r.batched.contains(key)
+}
+
+/// Compresses the waiting objects in parallel and puts each in its pack.
+priv fn Run.drain(mut r: Run) needs { capture.format.Store, czstd.Sys, std.tasks.Tasks } fails { CaptureError } {
+    if r.batch.is_empty() { return }
+    let waiting = std.mem.replace(mut r.batch, [])
+    r.batch_bytes = 0
+    r.batched = Set.new()
+    let frames = std.tasks.par_map(waiting.view_of()) { w => try czstd.compress(w.bytes.view_of()) }
+    for i in 0..waiting.len() {
+        let w = waiting[i]
+        let got = std.mem.replace(mut frames[i], .Ok([]))
+        let frame = match move got {
+            .Ok(f) => f,
+            .Err(e) => fail fault(.Compress(e), [], 0),
+        }
+        let tree = w.kind != .Chunk
+        let fits = if tree { r.tree.fits(frame.len()) } else { r.data.fits(frame.len()) }
+        if !fits { r.flush_builder(tree)? }
+        if tree { r.tree.add(w.key, w.kind, w.bytes.len(), move frame) } else { r.data.add(w.key, w.kind, w.bytes.len(), move frame) }
+    }
+}
+
+priv fn Run.flush(mut r: Run, tree: bool) needs { capture.format.Store, czstd.Sys, std.tasks.Tasks } fails { CaptureError } {
+    r.drain()?
+    r.flush_builder(tree)?
+}
+
+priv fn Run.flush_builder(mut r: Run, tree: bool) needs { capture.format.Store } fails { CaptureError } {
+    let b = if tree { std.mem.replace(mut r.tree, capture.format.PackBuilder.new()) } else { std.mem.replace(mut r.data, capture.format.PackBuilder.new()) }
+    if b.count() == 0 { return }
+    let (bytes, key, slots) = capture.format.PackBuilder.finish(move b)
+    capture.format.Store.put(.Packs, key, bytes.view_of()) catch { e => fail fault(.Store(e), [], 0) }
+    r.stats.packs_written += 1
+    r.stats.pack_bytes += bytes.len()
+    for s in slots {
+        if !r.catalog.places.contains(s.key) { r.catalog.places.insert(s.key, capture.format.Place { pack: key, slot: s }) }
+    }
+}
+
+/// Stores an object unless it is held already.
+priv fn Run.store(mut r: Run, key: capture.format.Key, kind: capture.format.ObjectKind, bytes: [u8]) needs { capture.format.Store, czstd.Sys, std.tasks.Tasks } fails { CaptureError } {
+    let _ = r.referenced.insert(key)
+    if r.known(key) { return }
+    r.batch.push(Waiting { key, kind, bytes: bytes.to_vec() })
+    r.batch_bytes += bytes.len()
+    let _ = r.batched.insert(key)
+    if r.batch_bytes >= BATCH_BYTES || r.batch.len() >= BATCH_OBJECTS { r.drain()? }
+    r.stats.objects_new += 1
+    if kind == .Chunk {
+        r.stats.chunks_new += 1
+        r.stats.bytes_new += bytes.len()
+    }
+}
+
+priv fn Run.slow(r: Run) needs { Sys } {
+    if r.opts.slow_ms > 0 { let _ = Sys.sleep_ms(r.opts.slow_ms.to_i32()) }
+}
+
+/// Chunks `len` bytes of `fd` from `start` into extents. A read that comes back short means the
+/// file shrank: the extents end there, and the stat after the read says it changed.
+priv fn Run.chunk_region(mut r: Run, fd: i32, start: u64, end: u64, mut out: Vec<capture.format.Extent>) needs { Sys, capture.format.Store, czstd.Sys, std.tasks.Tasks } fails { Errno, CaptureError } {
+    let cap = r.buf.len()
+    let lo: u64 = 0
+    let hi: u64 = 0
+    let pos = start
+    let eof = false
+    loop {
+        // Keep at least a chunk's worth ahead of `lo`, or everything left.
+        if !eof && hi - lo < capture.format.CHUNK_MAX && pos + (hi - lo) < end {
+            if lo > 0 {
+                for i in 0..(hi - lo) { r.buf[i] = r.buf[lo + i] }
+                hi -= lo
+                lo = 0
+            }
+            let want = std.num.min(cap - hi, end - pos - hi)
+            let got = Sys.pread(fd, mut r.buf.items.slice_mut(hi, hi + want), (pos + hi).to_i64())
+            if got < 0 { fail Errno { code: -got } }
+            r.stats.bytes_read += got.to_u64()
+            hi += got.to_u64()
+            if got.to_u64() < want { eof = true }
+            continue
+        }
+        if hi == lo { break }
+        let n = capture.format.cut(r.buf.view_of()[lo..hi])
+        let piece = r.buf.view_of()[lo..lo + n]
+        let key = capture.format.Key.of(piece)
+        r.store(key, .Chunk, piece)?
+        out.push(capture.format.Extent { offset: pos, len: n, key })
+        pos += n
+        lo += n
+        if lo == hi && (eof || pos >= end) { break }
+    }
+}
+
+/// The data of `fd`, `size` bytes long, as extents: only its data, so holes stay holes.
+priv fn Run.read_content(mut r: Run, fd: i32, s: Stat) -> Vec<capture.format.Extent> needs { Sys, capture.format.Store, czstd.Sys, std.tasks.Tasks } fails { Errno, CaptureError } {
+    let out: Vec<capture.format.Extent> = []
+    let size = s.size
+    if size == 0 { return out }
+    // A small file that is not sparse: one read, one chunk.
+    if size <= capture.format.CHUNK_MIN && s.blocks * 512 >= size {
+        let got = Sys.pread(fd, mut r.buf.items.slice_mut(0, size), 0)
+        if got < 0 { fail Errno { code: -got } }
+        r.stats.bytes_read += got.to_u64()
+        let n = got.to_u64()
+        if n == 0 { return out }
+        let piece = r.buf.view_of()[0..n]
+        let key = capture.format.Key.of(piece)
+        r.store(key, .Chunk, piece)?
+        out.push(capture.format.Extent { offset: 0, len: n, key })
+        return out
+    }
+    let pos: u64 = 0
+    while pos < size {
+        let d = Sys.seek(fd, pos.to_i64(), SEEK_DATA)
+        if d == -ENXIO { break }
+        if d == -EINVAL {
+            // No SEEK_DATA here: all of it is data.
+            r.chunk_region(fd, pos, size, mut out)?
+            break
+        }
+        if d < 0 { fail Errno { code: -d } }
+        let from = d.to_u64()
+        if from >= size { break }
+        let h = Sys.seek(fd, from.to_i64(), SEEK_HOLE)
+        if h < 0 { fail Errno { code: -h } }
+        let to = std.num.min(h.to_u64(), size)
+        if to <= from { break }
+        r.chunk_region(fd, from, to, mut out)?
+        pos = to
+    }
+    out
+}
+
+/// What reading one name found.
+priv enum Got {
+    Entry(capture.format.Entry)
+    /// It is gone.
+    Gone
+    /// It became something else between the listing and the read: look again.
+    Changed(Stat)
+    Unreadable(i64)
+}
+
+priv fn is_gone(code: i64) -> bool {
+    code == ENOENT || code == ENOTDIR || code == ELOOP
+}
+
+priv fn Run.racy(r: Run, s: Stat, started: i64) -> bool {
+    // i128 is not needed: seconds of a real file fit, and a ctime in the future is racy too.
+    let c = s.csec.saturating_mul(1_000_000_000).saturating_add(s.cnsec.to_i64())
+    started.saturating_sub(c) < r.opts.racy_ns
+}
+
+priv fn base_entry(name: [u8], s: Stat, kind: capture.format.Kind) -> capture.format.Entry {
+    let n: Vec<u8> = []
+    for b in name { n.push(b) }
+    capture.format.Entry { name: n, kind, mode: s.perm(), sec: s.sec, nsec: s.nsec }
+}
+
+/// Sets a file entry's content from `xs`: inline, or in a chunk list.
+priv fn Run.set_content(mut r: Run, mut e: capture.format.Entry, size: u64, xs: [capture.format.Extent]) needs { capture.format.Store, czstd.Sys, std.tasks.Tasks } fails { CaptureError } {
+    e.size = size
+    if xs.len() > capture.format.INLINE_EXTENTS_MAX {
+        let bytes = capture.format.encode_list(xs)
+        let key = capture.format.Key.of(bytes.view_of())
+        r.store(key, .List, bytes.view_of())?
+        e.list = .Some(key)
+        e.extents = []
+    } else {
+        e.list = .None
+        e.extents = []
+        for x in xs { e.extents.push(x) }
+    }
+}
+
+/// Whether every object a previous entry names is still held, so it can be named again.
+priv fn Run.can_reuse(r: Run, rec: Rec) -> bool {
+    for x in rec.extents { if !r.catalog.holds(x.key) { return false } }
+    if rec.entry.list is .Some(k) { if !r.catalog.holds(k) { return false } }
+    true
+}
+
+priv fn Run.mark_used(mut r: Run, rec: Rec) {
+    for x in rec.extents { let _ = r.referenced.insert(x.key) }
+    if rec.entry.list is .Some(k) { let _ = r.referenced.insert(k) }
+}
+
+priv fn Run.read_file(mut r: Run, dir: i32, path: [u8], name: [u8], first: Stat, fresh: bool) -> Got needs { Sys, capture.format.Store, czstd.Sys, std.tasks.Tasks } fails { CaptureError } {
+    let key_path = join(path, name)
+    // A name of an inode already read in this capture: the same content, the same group.
+    let inode = Inode { dev: first.dev, ino: first.ino }
+    let grouped = first.nlink > 1
+    if grouped {
+        if r.groups.get_view(inode) is .Some(g) {
+            if g.stat.same(first) {
+                let e = g.entry.clone()
+                e.name = []
+                for b in name { e.name.push(b) }
+                let xs = g.extents.clone()
+                for x in xs { let _ = r.referenced.insert(x.key) }
+                if e.list is .Some(k) { let _ = r.referenced.insert(k) }
+                r.next.recs.insert(key_path.clone(), Rec { stat: first, entry: e.clone(), extents: xs, racy: true })
+                return .Entry(e)
+            }
+        }
+    }
+    // Unchanged since the last capture, or earlier in this one.
+    if !fresh {
+        let reused: Option<Rec> = .None
+        if r.next.recs.get_view(key_path) is .Some(rec) {
+            if rec.entry.kind == .File && rec.stat.same(first) && rec.entry.flags == 0 { reused = .Some(rec.to_owned()) }
+        }
+        if reused.is_none() {
+            if r.prev.recs.get_view(key_path) is .Some(rec) {
+                if rec.entry.kind == .File && rec.stat.same(first) && !rec.racy && rec.entry.flags == 0 && r.can_reuse(rec) {
+                    r.stats.files_reused += 1
+                    reused = .Some(rec.to_owned())
+                }
+            }
+        }
+        if reused is .Some(rec) {
+            r.mark_used(rec)
+            let e = rec.entry.clone()
+            e.group = 0
+            if grouped && !r.groups.contains(inode) {
+                r.next_group += 1
+                e.group = r.next_group
+                r.groups.insert(inode, Group { id: r.next_group, stat: first, entry: e.clone(), extents: rec.extents.clone() })
+            }
+            r.next.recs.insert(key_path.clone(), Rec { stat: rec.stat, entry: e.clone(), extents: rec.extents.clone(), racy: false })
+            return .Entry(e)
+        }
+    }
+    let s = first
+    let started = Sys.now_ns()
+    let last_xs: Vec<capture.format.Extent> = []
+    let last_stat = first
+    let settled = false
+    let attempt: u64 = 0
+    while attempt < r.opts.attempts {
+        attempt += 1
+        let fd = Sys.open_file_at(dir, name)
+        if fd < 0 {
+            let code = -fd.to_i64()
+            if is_gone(code) {
+                let now = try lstat_at(dir, name)
+                match now {
+                    .Err(_) => { return .Gone }
+                    .Ok(n) => {
+                        if !n.is_file() { return .Changed(n) }
+                        s = n
+                        continue
+                    }
+                }
+            }
+            return .Unreadable(code)
+        }
+        let opened = fstat(fd) catch { e => {
+            let _ = Sys.close(fd)
+            return .Unreadable(e.code)
+        } }
+        if !opened.is_file() || opened.ino != s.ino || opened.dev != s.dev {
+            let _ = Sys.close(fd)
+            let now = try lstat_at(dir, name)
+            match now {
+                .Err(_) => { return .Gone }
+                .Ok(n) => {
+                    if !n.is_file() { return .Changed(n) }
+                    s = n
+                    continue
+                }
+            }
+        }
+        let xs = r.read_content(fd, opened) catch {
+            Errno { code } => {
+                let _ = Sys.close(fd)
+                return .Unreadable(code)
+            }
+            e => {
+                let _ = Sys.close(fd)
+                fail e
+            }
+        }
+        let after = fstat(fd) ?? opened
+        let _ = Sys.close(fd)
+        r.stats.files_read += 1
+        let named = try lstat_at(dir, name)
+        last_xs = xs
+        last_stat = after
+        if named is .Ok(n) {
+            if opened.same(after) && after.same(n) {
+                settled = true
+                break
+            }
+            if !n.is_file() { return .Changed(n) }
+            s = n
+        } else {
+            return .Gone
+        }
+    }
+    r.slow()
+    let e = base_entry(name, last_stat, .File)
+    let size = last_stat.size
+    // A torn read may have stopped short of the size it saw last.
+    let covered: u64 = if last_xs.is_empty() { 0 } else { last_xs[last_xs.len() - 1].offset + last_xs[last_xs.len() - 1].len }
+    if covered > size {
+        size = covered
+    }
+    r.set_content(mut e, size, last_xs.view_of())?
+    if !settled {
+        e.flags = capture.format.TORN
+        r.stats.torn += 1
+    }
+    let racy = !settled || r.racy(last_stat, started)
+    if grouped && settled {
+        if !r.groups.contains(inode) {
+            r.next_group += 1
+            e.group = r.next_group
+            r.groups.insert(inode, Group { id: r.next_group, stat: last_stat, entry: e.clone(), extents: last_xs.clone() })
+        }
+    }
+    r.next.recs.insert(key_path, Rec { stat: last_stat, entry: e.clone(), extents: last_xs, racy })
+    .Entry(e)
+}
+
+priv fn Run.read_link(mut r: Run, dir: i32, path: [u8], name: [u8], first: Stat) -> Got needs { Sys } {
+    let s = first
+    let buf = Vec.filled(4_096, 0u8)
+    let target: Vec<u8> = []
+    for _ in 0..r.opts.attempts {
+        let n = Sys.readlink_at(dir, name, mut buf.items.slice_mut(0, 4_096))
+        if n < 0 {
+            if is_gone(-n) || -n == EINVAL { return .Gone }
+            return .Unreadable(-n)
+        }
+        target = buf.slice(0, n.to_u64())
+        let now = try lstat_at(dir, name)
+        match now {
+            .Err(_) => { return .Gone }
+            .Ok(after) => {
+                if !after.is_link() { return .Changed(after) }
+                if after.same(s) { break }
+                s = after
+            }
+        }
+    }
+    if target.is_empty() { return .Gone }
+    let e = base_entry(name, s, .Symlink)
+    e.target = target
+    if s.nlink > 1 {
+        let inode = Inode { dev: s.dev, ino: s.ino }
+        if r.groups.get_view(inode) is .Some(g) {
+            if g.stat.same(s) && g.entry.kind == .Symlink && g.entry.target == e.target {
+                e.group = g.id
+            }
+        } else {
+            r.next_group += 1
+            e.group = r.next_group
+            r.groups.insert(inode, Group { id: r.next_group, stat: s, entry: e.clone(), extents: [] })
+        }
+    }
+    r.next.recs.insert(join(path, name), Rec { stat: s, entry: e.clone() })
+    .Entry(e)
+}
+
+/// An entry for something that could not be read: what was last read of it, marked unread, or
+/// absent when it never was.
+priv fn Run.unread(mut r: Run, path: [u8], name: [u8], s: Stat, kind: capture.format.Kind) -> capture.format.Entry needs { capture.format.Store, czstd.Sys } {
+    let key_path = join(path, name)
+    r.unreadable.push(key_path.clone())
+    r.stats.unread += 1
+    let e = base_entry(name, s, kind)
+    let carried = false
+    if r.prev.recs.get_view(key_path) is .Some(rec) {
+        if rec.entry.kind == kind && rec.entry.flags & capture.format.ABSENT == 0 && r.can_reuse(rec) {
+            if kind == .File {
+                e.size = rec.entry.size
+                e.extents = rec.entry.extents.clone()
+                e.list = rec.entry.list
+                r.mark_used(rec)
+                carried = true
+            } else if kind == .Dir {
+                let child = if rec.entry.whole is .Some(w) { w } else { rec.entry.child ?? capture.format.Key { b: [0; 32] } }
+                if r.carry_tree(child) {
+                    e.child = .Some(child)
+                    carried = true
+                }
+            }
+        }
+    }
+    e.flags = capture.format.UNREAD
+    if !carried { e.flags = capture.format.UNREAD | capture.format.ABSENT }
+    r.next.recs.insert(key_path, Rec { stat: s, entry: e.clone(), racy: true })
+    e
+}
+
+/// Names a directory of an earlier capture again: every pack its tree is in goes in the manifest.
+/// False when some of it is not held.
+priv fn Run.carry_tree(mut r: Run, key: capture.format.Key) -> bool needs { capture.format.Store, czstd.Sys } {
+    let todo: Vec<capture.format.Key> = [key]
+    let seen: Set<capture.format.Key> = Set.new()
+    let packs: Set<capture.format.Key> = Set.new()
+    let refs: Vec<capture.format.Key> = []
+    while todo.len() > 0 {
+        let k = todo.pop() ?? key
+        if seen.contains(k) { continue }
+        let _ = seen.insert(k)
+        let .Some(place) = r.catalog.places.get_view(k) else { return false }
+        let _ = packs.insert(place.pack)
+        refs.push(k)
+        let bytes = r.catalog.fetch(k, .Dir) catch { capture.format.Damaged { .. } => return false }
+        let entries = capture.format.decode_dir(bytes.view_of()) catch { capture.format.Malformed { .. } => return false }
+        for e in entries {
+            for x in e.extents {
+                let .Some(p) = r.catalog.places.get_view(x.key) else { return false }
+                let _ = packs.insert(p.pack)
+            }
+            if e.list is .Some(l) {
+                let .Some(p) = r.catalog.places.get_view(l) else { return false }
+                let _ = packs.insert(p.pack)
+                let lb = r.catalog.fetch(l, .List) catch { capture.format.Damaged { .. } => return false }
+                let xs = capture.format.decode_list(lb.view_of()) catch { capture.format.Malformed { .. } => return false }
+                for x in xs {
+                    let .Some(q) = r.catalog.places.get_view(x.key) else { return false }
+                    let _ = packs.insert(q.pack)
+                }
+            }
+            if e.child is .Some(c) { todo.push(c) }
+            if e.whole is .Some(w) { todo.push(w) }
+        }
+    }
+    for p in packs.items_view() { let _ = r.extra_packs.insert(p) }
+    for k in refs { let _ = r.referenced.insert(k) }
+    true
+}
+
+/// A git directory: one that holds `HEAD` and `objects`.
+priv fn is_git_dir(names: [Listed]) -> bool {
+    let head = false
+    let objects = false
+    for l in names {
+        if l.name.len() == 4 && l.name[0] == 'H' && l.name[1] == 'E' && l.name[2] == 'A' && l.name[3] == 'D' { head = true }
+        if is_named(l.name.view_of(), "objects") && (l.dtype == DT_DIR || l.dtype == 0) { objects = true }
+    }
+    head && objects
+}
+
+priv fn is_named(name: [u8], s: str) -> bool {
+    if name.len() != s.len() { return false }
+    for i in 0..name.len() { if name[i] != s.byte(i) { return false } }
+    true
+}
+
+/// `names` in the order they are read: `last` after all the others.
+priv fn order_with_last(move names: Vec<Listed>, last: str) -> Vec<Listed> {
+    let out: Vec<Listed> = []
+    let tail: Vec<Listed> = []
+    for l in names {
+        if is_named(l.name.view_of(), last) { tail.push(l.clone()) } else { out.push(l.clone()) }
+    }
+    for l in tail { out.push(l.clone()) }
+    out
+}
+
+priv fn area_below(parent: Area, name: [u8], is_git: bool) -> Area {
+    if is_git { return .Git }
+    match parent {
+        .Plain => .Plain,
+        .Git => if is_named(name, "objects") { .Objects } else { .Refs },
+        .Refs => .Refs,
+        .Objects => if is_named(name, "pack") { .Pack } else { .InObjects },
+        .Pack => .InObjects,
+        .InObjects => .InObjects,
+    }
+}
+
+/// Lists a directory, in the order it is read, failing past ENTRIES_MAX names. A directory
+/// removed since it was opened lists as empty.
+priv fn listing(fd: i32, path: [u8], area: Area) -> Vec<Listed> needs { Sys } fails { CaptureError } {
+    let listed = try list(fd)
+    let names = match listed {
+        .Ok(n) => n,
+        .Err(e) => {
+            if e.code == ENOENT { return [] }
+            fail fault(.Io, path, e.code)
+        }
+    }
+    ordered(move names, path, area)?
+}
+
+priv fn ordered(move names: Vec<Listed>, path: [u8], area: Area) -> Vec<Listed> fails { CaptureError } {
+    if names.len() > capture.format.ENTRIES_MAX { fail fault(.TooManyEntries, path, 0) }
+    match area {
+        .Git => order_with_last(move names, "objects"),
+        .Objects => order_with_last(move names, "pack"),
+        _ => names,
+    }
+}
+
+/// Whether the first part of a git directory still looks as it did when it was read: every name
+/// there, and nothing more, with the same change key.
+priv fn settled(fd: i32, seen: Map<Vec<u8>, Stat>) -> bool needs { Sys } {
+    let me = fstat(fd) catch { Errno { .. } => return false }
+    let .Some(was) = seen.get_view([]) else { return false }
+    if !me.same(was) { return false }
+    let matched: u64 = 1
+    let todo: Vec<(i32, Vec<u8>, bool)> = [(fd, [], true)]
+    let ok = true
+    while todo.len() > 0 && ok {
+        let (dfd, path, top) = todo.pop() ?? (fd, [], true)
+        let names = list(dfd) catch { Errno { .. } => {
+            ok = false
+            []
+        } }
+        let git_here = is_git_dir(names.view_of())
+        for l in names {
+            if (top || git_here) && is_named(l.name.view_of(), "objects") { continue }
+            let p = join(path.view_of(), l.name.view_of())
+            let st = lstat_at(dfd, l.name.view_of()) catch { Errno { .. } => {
+                ok = false
+                break
+            } }
+            if st.is_dir() {
+                let sub = Sys.open_dir_at(dfd, l.name.view_of())
+                if sub < 0 {
+                    ok = false
+                    break
+                }
+                let inner = list(sub) ?? []
+                if is_git_dir(inner.view_of()) {
+                    let _ = Sys.close(sub)
+                    continue
+                }
+                todo.push((sub, p.clone(), false))
+            }
+            let .Some(old) = seen.get_view(p) else {
+                ok = false
+                break
+            }
+            if !st.same(old) {
+                ok = false
+                break
+            }
+            matched += 1
+        }
+        if !top { let _ = Sys.close(dfd) }
+    }
+    for t in todo { if !t.2 { let _ = Sys.close(t.0) } }
+    ok && matched == seen.len()
+}
+
+/// A frame for a directory just opened; `None` when it was removed since.
+priv fn Run.open_frame(mut r: Run, fd: i32, move path: Vec<u8>, move name: Vec<u8>, area: Area, git: Option<u64>) -> Option<Frame> needs { Sys } fails { CaptureError } {
+    let st = fstat(fd) catch { e => fail fault(.Io, path.view_of(), e.code) }
+    let listed = try list(fd)
+    let names = match listed {
+        .Ok(n) => n,
+        .Err(e) => {
+            if e.code == ENOENT { return .None }
+            fail fault(.Io, path.view_of(), e.code)
+        }
+    }
+    let git_here = area != .Git && area != .InObjects && area != .Objects && area != .Pack && is_git_dir(names.view_of())
+    let a = if git_here { Area.Git } else { area }
+    let order = ordered(move names, path.view_of(), a)?
+    let f = Frame {
+        fd, path, name, stat: st, order, next: 0, entries: [], area: a, git, flags: 0,
+        round: 1, unsettled: false, seen: Map.new(), relists: 0,
+    }
+    if a == .Git { f.seen.insert([], st) }
+    r.stats.dirs += 1
+    .Some(f)
+}
+
+/// Records what a name in a git directory's first part was, for the check after the round.
+priv fn note_seen(mut stack: Vec<Frame>, frame: u64, path: [u8], s: Stat) {
+    let .Some(g) = stack[frame].git else { return }
+    let area = stack[frame].area
+    if area != .Git && area != .Refs { return }
+    let gpath = stack[g].path.clone()
+    // The path relative to the git directory.
+    let rel: Vec<u8> = []
+    let skip = if gpath.is_empty() { 0 } else { gpath.len() + 1 }
+    for i in skip..path.len() { rel.push(path[i]) }
+    stack[g].seen.insert(rel, s)
+}
+
+priv fn mark_unsettled(mut stack: Vec<Frame>, frame: u64) {
+    let .Some(g) = stack[frame].git else { return }
+    stack[g].unsettled = true
+}
+
+/// Reads `root` into the store and returns the capture, its manifest written last.
+pub fn capture(root: str, move prev: Index, parent: Option<capture.format.Manifest>, move options: Options) -> Snap needs { Sys, capture.format.Store, czstd.Sys, std.tasks.Tasks } fails { CaptureError } {
+    let _ = Sys.raise_fds()
+    let rfd = Sys.open_root(bytes_of(root).view_of())
+    if rfd < 0 {
+        let code = -rfd.to_i64()
+        if code == ENOTDIR || code == ELOOP { fail fault(.RootNotDir, [], code) }
+        fail fault(.Io, [], code)
+    }
+    let r = Run {
+        opts: options, prev, next: Index {}, catalog: capture.format.Catalog {}, data: capture.format.PackBuilder.new(),
+        tree: capture.format.PackBuilder.new(), referenced: Set.new(), extra_packs: Set.new(), groups: Map.new(),
+        next_group: 0, buf: Vec.filled(2 * capture.format.CHUNK_MAX, 0u8), stats: Stats {}, unreadable: [], batch: [], batch_bytes: 0, batched: Set.new(),
+    }
+    if parent is .Some(p) {
+        for pk in p.packs {
+            r.catalog.add_pack(pk) catch { d => {
+                let _ = Sys.close(rfd)
+                fail fault(.Damaged(d), [], 0)
+            } }
+        }
+    }
+    let result = try r.walk(rfd)
+    let _ = Sys.close(rfd)
+    let (root_key, root_stat) = result?
+    if r.opts.kind == .Final && !r.unreadable.is_empty() {
+        fail CaptureError { fault: .Unreadable, paths: r.unreadable.clone() }
+    }
+    r.flush(false)?
+    r.flush(true)?
+    let packs: Set<capture.format.Key> = Set.new()
+    for k in r.referenced.items_view() {
+        if r.catalog.places.get_view(k) is .Some(p) { let _ = packs.insert(p.pack) }
+    }
+    for p in r.extra_packs.items_view() { let _ = packs.insert(p) }
+    if packs.len() > capture.format.PACKS_MAX { fail fault(.TooManyPacks, [], 0) }
+    let list: Vec<capture.format.Key> = []
+    for p in packs.items_view() { list.push(p) }
+    list.sort()
+    let m = capture.format.Manifest {
+        worktree: r.opts.worktree.clone(), chain: r.opts.chain.clone(), n: r.opts.n, parent: r.opts.parent,
+        epoch: r.opts.epoch, kind: r.opts.kind, root: root_key, root_mode: root_stat.perm(), root_sec: root_stat.sec,
+        root_nsec: root_stat.nsec, packs: list,
+    }
+    let bytes = capture.format.encode_manifest(m)
+    let id = capture.format.Key.of(bytes.view_of())
+    capture.format.Store.put(.Manifests, id, bytes.view_of()) catch { e => fail fault(.Store(e), [], 0) }
+    Snap { id, manifest: m, index: std.mem.replace(mut r.next, Index {}), stats: r.stats, unreadable: r.unreadable.clone() }
+}
+
+/// The walk, with an explicit stack: a deep tree must not take the thread's stack. Returns the
+/// root directory's key and its stat.
+priv fn Run.walk(mut r: Run, rfd: i32) -> (capture.format.Key, Stat) needs { Sys, capture.format.Store, czstd.Sys, std.tasks.Tasks } fails { CaptureError } {
+    let stack: Vec<Frame> = []
+    let .Some(top) = r.open_frame(rfd, [], [], .Plain, .None)? else { fail fault(.RootNotDir, [], ENOENT) }
+    if top.area == .Git { top.git = .Some(0) }
+    stack.push(top)
+    loop {
+        let fi = stack.len() - 1
+        if stack[fi].next < stack[fi].order.len() {
+            let l = stack[fi].order[stack[fi].next].clone()
+            stack[fi].next += 1
+            let dfd = stack[fi].fd
+            let path = stack[fi].path.clone()
+            let area = stack[fi].area
+            let fresh = area == .Git || area == .Refs
+            let s = lstat_at(dfd, l.name.view_of()) catch { e => {
+                if is_gone(e.code) {
+                    if fresh { mark_unsettled(mut stack, fi) }
+                    if area == .Pack && stack[fi].relists < 3 { relist(mut stack, fi)? }
+                    continue
+                }
+                let x = lstat_or(e)
+                stack[fi].entries.push(r.unread(path.view_of(), l.name.view_of(), x, .File))
+                continue
+            } }
+            let here = join(path.view_of(), l.name.view_of())
+            let looked = s
+            let tries: u64 = 0
+            loop {
+                tries += 1
+                if looked.is_dir() {
+                    if stack.len() >= capture.format.DEPTH_MAX { fail fault(.TooDeep, here.view_of(), 0) }
+                    let cfd = Sys.open_dir_at(dfd, l.name.view_of())
+                    if cfd < 0 {
+                        let code = -cfd.to_i64()
+                        if is_gone(code) {
+                            let again = try lstat_at(dfd, l.name.view_of())
+                            if again is .Ok(n) {
+                                if tries < 4 {
+                                    looked = n
+                                    continue
+                                }
+                            }
+                            if fresh { mark_unsettled(mut stack, fi) }
+                            break
+                        }
+                        let e = r.unread(path.view_of(), l.name.view_of(), looked, .Dir)
+                        stack[fi].entries.push(e)
+                        break
+                    }
+                    let sub_area = area_below(area, l.name.view_of(), false)
+                    let git = stack[fi].git
+                    let opened = r.open_frame(cfd, here.clone(), l.name.clone(), sub_area, git)?
+                    let .Some(child) = opened else {
+                        // Removed after it was opened: git drops an empty loose-object directory.
+                        let _ = Sys.close(cfd)
+                        if fresh { mark_unsettled(mut stack, fi) }
+                        break
+                    }
+                    if child.area == .Git { child.git = .Some(stack.len()) }
+                    // A git directory's objects, and a git directory of its own inside it, are
+                    // not part of the first part the round checks again.
+                    if fresh && child.area == .Refs { note_seen(mut stack, fi, here.view_of(), child.stat) }
+                    stack.push(child)
+                    break
+                }
+                let got = if looked.is_file() {
+                    r.read_file(dfd, path.view_of(), l.name.view_of(), looked, fresh)?
+                } else if looked.is_link() {
+                    r.read_link(dfd, path.view_of(), l.name.view_of(), looked)
+                } else {
+                    // Sockets, fifos and devices are not kept.
+                    Got.Gone
+                }
+                match got {
+                    .Entry(e) => {
+                        if e.flags & capture.format.TORN != 0 && fresh { mark_unsettled(mut stack, fi) }
+                        if fresh {
+                            let final_stat = lstat_at(dfd, l.name.view_of()) ?? looked
+                            note_seen(mut stack, fi, here.view_of(), final_stat)
+                        }
+                        stack[fi].entries.push(e)
+                    }
+                    .Gone => {
+                        if fresh && (looked.is_file() || looked.is_link()) { mark_unsettled(mut stack, fi) }
+                        if area == .Pack && stack[fi].relists < 3 && looked.is_file() { relist(mut stack, fi)? }
+                    }
+                    .Changed(n) => {
+                        if tries < 4 {
+                            looked = n
+                            continue
+                        }
+                        if fresh { mark_unsettled(mut stack, fi) }
+                    }
+                    .Unreadable(_) => {
+                        let kind = if looked.is_link() { capture.format.Kind.Symlink } else { capture.format.Kind.File }
+                        let e = r.unread(path.view_of(), l.name.view_of(), looked, kind)
+                        stack[fi].entries.push(e)
+                    }
+                }
+                break
+            }
+            continue
+        }
+        // Every name of this directory is read.
+        if stack[fi].area == .Git {
+            let fine = !stack[fi].unsettled && settled(stack[fi].fd, stack[fi].seen)
+            r.stats.git_rounds += 1
+            if !fine && stack[fi].round < 3 {
+                restart_git(r, mut stack, fi)?
+                continue
+            }
+            if !fine {
+                stack[fi].flags = capture.format.TORN
+                r.stats.git_torn += 1
+            }
+        }
+        let .Some(done) = try_pop(mut stack) else { fail fault(.Io, [], 0) }
+        let (key, st, e) = r.close_frame(move done)?
+        if stack.is_empty() { return (key, st) }
+        let parent = stack.len() - 1
+        stack[parent].entries.push(e)
+    }
+}
+
+priv fn try_pop(mut stack: Vec<Frame>) -> Option<Frame> {
+    let r = try stack.pop()
+    r.ok()
+}
+
+priv fn lstat_or(e: Errno) -> Stat {
+    let _ = e
+    Stat { mode: S_IFREG, size: 0, sec: 0, nsec: 0, csec: 0, cnsec: 0, ino: 0, dev: 0, nlink: 1, blocks: 0 }
+}
+
+/// A pack directory whose listing went stale: list it again and read it from the start.
+priv fn relist(mut stack: Vec<Frame>, fi: u64) needs { Sys } fails { CaptureError } {
+    let fd = stack[fi].fd
+    let path = stack[fi].path.clone()
+    let area = stack[fi].area
+    let order = listing(fd, path.view_of(), area)?
+    stack[fi].order = order
+    stack[fi].next = 0
+    stack[fi].entries = []
+    stack[fi].relists += 1
+}
+
+/// A git directory that did not settle: read it again from the start.
+priv fn restart_git(r: Run, mut stack: Vec<Frame>, fi: u64) needs { Sys } fails { CaptureError } {
+    let fd = stack[fi].fd
+    let path = stack[fi].path.clone()
+    let st = fstat(fd) catch { e => fail fault(.Io, path.view_of(), e.code) }
+    let order = listing(fd, path.view_of(), .Git)?
+    stack[fi].order = order
+    stack[fi].next = 0
+    stack[fi].entries = []
+    stack[fi].round += 1
+    stack[fi].unsettled = false
+    stack[fi].seen = Map.new()
+    stack[fi].seen.insert([], st)
+    stack[fi].stat = st
+    r.slow()
+}
+
+/// Writes a finished directory's object; returns its key, its stat and its entry for the parent.
+priv fn Run.close_frame(mut r: Run, move f: Frame) -> (capture.format.Key, Stat, capture.format.Entry) needs { Sys, capture.format.Store, czstd.Sys, std.tasks.Tasks } fails { CaptureError } {
+    let entries = f.entries
+    entries.sort_by { a, b => compare_names(a.name.view_of(), b.name.view_of()) }
+    // A name read twice (a pack directory listed again, a name that changed kind) keeps its last.
+    let unique: Vec<capture.format.Entry> = []
+    for e in entries {
+        if unique.len() > 0 && unique[unique.len() - 1].name == e.name {
+            unique.truncate(unique.len() - 1)
+        }
+        unique.push(e.clone())
+    }
+    r.stats.entries += unique.len()
+    let bytes = capture.format.encode_dir(unique.view_of())
+    let key = capture.format.Key.of(bytes.view_of())
+    r.store(key, .Dir, bytes.view_of())?
+    let after = fstat(f.fd) ?? f.stat
+    if f.path.len() > 0 { let _ = Sys.close(f.fd) }
+    let flags = f.flags
+    if !after.same(f.stat) && f.area != .Git { flags = flags | capture.format.TORN }
+    let e = base_entry(f.name.view_of(), after, .Dir)
+    e.child = .Some(key)
+    e.flags = flags
+    if flags & capture.format.TORN != 0 && f.area == .Git {
+        // The last whole read of this git directory, which a restore takes instead.
+        if r.prev.recs.get_view(f.path) is .Some(rec) {
+            let whole = if rec.entry.flags & capture.format.TORN == 0 { rec.entry.child } else { rec.entry.whole }
+            if whole is .Some(w) {
+                if r.carry_tree(w) { e.whole = .Some(w) }
+            }
+        }
+    }
+    if flags & capture.format.TORN != 0 { r.stats.torn += 1 }
+    // The root has no name and no record: the manifest holds what it is.
+    if !f.path.is_empty() { r.next.recs.insert(f.path.clone(), Rec { stat: after, entry: e.clone(), racy: true }) }
+    r.slow()
+    (key, after, e)
+}

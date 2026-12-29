@@ -87,13 +87,20 @@ the server mints for it.
 One version of everything, written and read by one codebase: no feature negotiation, no older
 registrar. A manifest of any other version is refused before anything is written.
 
-- **Chunks.** FastCDC, 256 KiB minimum, 1 MiB average, 4 MiB maximum, keyed by the SHA-256 of their
-  bytes. A file of one chunk is read once.
-- **Packs.** zstd-compressed chunks, then an index, its length and a magic number, at most 64 MiB,
-  keyed by SHA-256. Directory objects travel in packs too.
+- **Chunks.** FastCDC 2020, 256 KiB minimum, 1 MiB average, 4 MiB maximum, normalization level 1
+  and the gear table of the fastcdc crate sealantd used (its cut points are a test), keyed by the
+  SHA-256 of their bytes. A file of one chunk is read once. SHA-256 is Blood's: it uses the SHA
+  extensions, 2.7 GB/s, so C would not be faster. zstd is the vendored C library, at level 3.
+- **Packs.** zstd-compressed chunks in key order, then an index of `[key, kind, size, compressed]`
+  with no offsets (each object starts where the one before ended, so none overlap), its length and
+  a magic number, at most 64 MiB, keyed by SHA-256. Directory objects and chunk lists travel in
+  packs of their own.
 - **Directory object.** Entries sorted by name bytes: name, kind, mode, mtime, size, chunks, link
-  target, hard-link group, and `torn` or `unread` flags. Encoded as deterministic CBOR, so names are byte
-  strings and nothing needs escaping.
+  target, hard-link group, and `torn`, `unread` or `absent` flags (`absent`: unread and never read,
+  so a restore leaves it out). A file of more than 16 chunks keeps them in a chunk list of its own,
+  so a directory stays small when one of its files is large. A torn `.git` also names its last whole
+  read. Encoded as deterministic CBOR, so names are byte strings and nothing needs escaping: fields
+  at their default are left out, and the decoder takes only that one encoding.
 - **Manifest.** Deterministic CBOR: worktree, chain, `n`, parent, epoch, kind (`auto`, `mark`,
   `final`), root, packs. A final save also names the head of every chain it sealed. Its id is the
   SHA-256 of its bytes. Objects go up first, the manifest last, then the register.
@@ -105,7 +112,8 @@ The edge cases, each a test ported from sealantd before the code:
   streamed, and objects of 16 MiB or more go up in parts.
 - A file that changes while it is read: `lstat` before and after, three attempts, then shipped marked
   torn and read again on the next snap. Size, mtime, ctime, inode, device and mode make the change key,
-  with a 2 s racy window.
+  with a 2 s racy window: a file whose ctime is within 2 s of the start of its read is read again
+  next time. A restore leaves an index of what it wrote, so the capture after it reads nothing.
 - A file it cannot read is never a deletion. An automatic snap carries the last content, and a final
   save fails `unreadable`.
 - A repository in the middle of anything. `.git` is read as files: refs, `HEAD`, the index and
@@ -115,7 +123,10 @@ The edge cases, each a test ported from sealantd before the code:
   again.
 - A repack while it reads. A repack writes its new pack before it removes the loose objects and old
   packs it replaces, so a loose object gone before it was read is in a pack listed after it, and a
-  listed pack that is gone means the packs are listed again. A `.git` that does not settle in three
+  listed pack that is gone means the packs are listed again. A loose-object directory git removed
+  after it was opened is gone too. A round settles when the first part (all but `objects`) lists and
+  `lstat`s the same after the objects were read: every file of it was then unchanged at one instant.
+  Nothing is skipped by name, lock files included. A `.git` that does not settle in three
   rounds is shipped marked torn, never as a final save. If the machine dies while that is the last
   save, a person gets every file of it, and the `.git` of the last whole save: commits made in those
   seconds are lost, their files are not.
@@ -124,9 +135,12 @@ The edge cases, each a test ported from sealantd before the code:
 ### What crosses from the guest is hostile
 
 The guest runs the agent's code, so the node and the server treat everything from it as an attack.
-A manifest is at most 16 MiB, a directory object at most 1 million entries, a name 255 bytes, a path
-4,096 components deep, a chunk 4 MiB once decompressed, a pack 64 MiB, and a capture names at most
-100,000 packs. Decompression stops at the declared size. A capture that breaks a bound or fails to
+A manifest is at most 16 MiB, a directory object at most 1 million entries and, like a chunk list,
+64 MiB once decompressed, a name 255 bytes, a link target 4,095, a path 4,096 components deep, a
+chunk 4 MiB once decompressed, a pack 64 MiB and 1 million objects, and a capture names at most
+100,000 packs, 8 million objects in them, and a tree of 8 million entries, counting a directory each
+time it is named (one directory named a thousand times in each of four levels is refused, not
+expanded). Decompression stops at the declared size. A capture that breaks a bound or fails to
 parse is refused whole; it is never read as empty. Keys are content hashes under the project, so a
 workspace learns only whether its own project holds an object, never another's. The node hashes every
 object it relays and refuses one that does not match its key, and the server checks again at
@@ -145,8 +159,11 @@ include ignored files such as `.env`, and let the owner exclude paths.
 A worktree has one lease. Taking it is one transaction: the epoch rises and the head to restore comes
 back in the same statement, so no register under the old epoch lands between the two (Mend's
 `capture-chains.ts`). The new workspace's guest restores that head before any user code runs. It
-writes every file to a fresh `O_EXCL` name and renames it, applies modes, mtimes and links last, and
-checks every object against its hash. Then the agent's session files go back and the agent resumes by
+checks the manifest, every pack against its key and the whole tree against the bounds before it
+writes anything, then writes every file to a fresh `O_EXCL` name and renames it, leaving 4 KiB blocks
+of zeros as holes, applies links, then directory modes and mtimes deepest first, and checks every
+object against its hash as it writes it. A pack's own hash is needed as well as each object's: a
+flipped bit zstd ignores decodes to the same bytes. Then the agent's session files go back and the agent resumes by
 its provider's session id. Setup commands never run over a restored capture.
 
 The server refuses a register from any epoch but the live one with `lease-lost`. That workspace stops
@@ -279,7 +296,8 @@ lifetimes, the old-writer trigger, the drain and recovery claims, and the remova
 ## The order to build it
 
 1. **The format.** Chunker, packs, directory objects, manifests, and a round trip through a local store,
-   with every edge case above as a test. Nothing runs in a workspace yet.
+   with every edge case above as a test. Nothing runs in a workspace yet. Built: `pkg/capture/format`,
+   `pkg/capture/disk`, `pkg/czstd` and `apps/mend-capture`.
 2. **Snap and restore in the guest.** `mend-guest` snaps a directory and restores it into another,
    with the sealantd scenarios ported as a list first, against an in-process store.
 3. **Ship and register.** The queue (`pkg/capture`), the node relay, the server's chain and lease in

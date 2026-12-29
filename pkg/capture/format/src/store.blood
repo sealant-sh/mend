@@ -1,0 +1,131 @@
+namespace capture.format
+
+// Where packs and manifests are kept: a disk here, the node's uploads and S3 later. Everything is
+// write-once and named by its content key. The store is not trusted to be right: whatever it
+// returns is checked (`Catalog`) against the keys that name it.
+
+@derive(Copy, Eq, Show)
+pub enum Space { Packs, Manifests }
+
+@derive(Copy, Eq, Show)
+pub enum StoreError {
+    /// The store has no object of that key: never read as empty.
+    Missing
+    /// It returned fewer bytes than asked for.
+    Short
+    Io { errno: i64 }
+}
+
+pub service Store {
+    /// Keeps `bytes` under `key`. A key already held keeps its first bytes.
+    fn put(space: Space, key: Key, bytes: [u8]) fails { StoreError }
+    fn size(space: Space, key: Key) -> u64 fails { StoreError }
+    /// `len` bytes from `offset`, exactly.
+    fn read(space: Space, key: Key, offset: u64, len: u64) -> Vec<u8> fails { StoreError }
+}
+
+/// What is wrong with what a store returned, and where.
+@derive(Copy, Eq, Show)
+pub enum Problem {
+    Missing
+    Store(StoreError)
+    /// A manifest or pack past its bound.
+    TooLarge
+    /// Bytes that are not their key's.
+    NotItsKey
+    Malformed(Why)
+    Frame(czstd.Error)
+    /// An object of another kind than the one named.
+    WrongKind
+    /// Not in any pack the manifest names.
+    NotListed
+    /// More objects or entries than a capture may name.
+    TooMany
+}
+
+@derive(Copy, Eq, Show)
+pub struct Damaged {
+    pub problem: Problem
+    pub manifest: Option<Key> = .None
+    pub pack: Option<Key> = .None
+    pub object: Option<Key> = .None
+    /// The offset in the object or pack, where it means something.
+    pub at: u64 = 0
+}
+
+/// A manifest by its id, checked against it and decoded.
+pub fn load_manifest(id: Key) -> Manifest needs { Store } fails { Damaged } {
+    let size = Store.size(.Manifests, id) catch {
+        StoreError.Missing => fail Damaged { problem: .Missing, manifest: .Some(id) },
+        e => fail Damaged { problem: .Store(e), manifest: .Some(id) },
+    }
+    if size > MANIFEST_MAX { fail Damaged { problem: .TooLarge, manifest: .Some(id) } }
+    let bytes = Store.read(.Manifests, id, 0, size) catch { e => fail Damaged { problem: .Store(e), manifest: .Some(id) } }
+    if Key.of(bytes.view_of()) != id { fail Damaged { problem: .NotItsKey, manifest: .Some(id) } }
+    decode_manifest(bytes.view_of()) catch { m => fail Damaged { problem: .Malformed(m.why), manifest: .Some(id), at: m.at } }
+}
+
+/// Where an object is.
+@derive(Copy, Eq, Show)
+pub struct Place {
+    pub pack: Key
+    pub slot: Slot
+}
+
+/// Every object in a set of packs, by key: the packs a manifest names, and packs written since.
+pub struct Catalog {
+    pub places: Map<Key, Place> = Map.new()
+}
+
+/// Reads the index of `pack` and adds its objects. Checks the index and its trailer, not the
+/// frames: `verify_pack` reads the whole pack.
+pub fn Catalog.add_pack(mut c: Catalog, pack: Key) needs { Store } fails { Damaged } {
+    let total = Store.size(.Packs, pack) catch {
+        StoreError.Missing => fail Damaged { problem: .Missing, pack: .Some(pack) },
+        e => fail Damaged { problem: .Store(e), pack: .Some(pack) },
+    }
+    if total > PACK_MAX { fail Damaged { problem: .TooLarge, pack: .Some(pack) } }
+    if total < TRAILER { fail Damaged { problem: .Malformed(.Truncated), pack: .Some(pack) } }
+    let tail = Store.read(.Packs, pack, total - TRAILER, TRAILER) catch { e => fail Damaged { problem: .Store(e), pack: .Some(pack) } }
+    let (start, len) = read_trailer(tail.view_of(), total) catch { m => fail Damaged { problem: .Malformed(m.why), pack: .Some(pack), at: m.at } }
+    let index = Store.read(.Packs, pack, start, len) catch { e => fail Damaged { problem: .Store(e), pack: .Some(pack) } }
+    let slots = decode_index(index.view_of(), start) catch { m => fail Damaged { problem: .Malformed(m.why), pack: .Some(pack), at: start + m.at } }
+    if c.places.len() + slots.len() > CAPTURE_OBJECTS_MAX { fail Damaged { problem: .TooMany, pack: .Some(pack) } }
+    for s in slots {
+        if !c.places.contains(s.key) { c.places.insert(s.key, Place { pack, slot: s }) }
+    }
+}
+
+pub fn Catalog.holds(c: Catalog, key: Key) -> bool { c.places.contains(key) }
+
+/// Reads all of `pack` and checks it against its key, a piece at a time.
+pub fn verify_pack(pack: Key) needs { Store } fails { Damaged } {
+    let total = Store.size(.Packs, pack) catch {
+        StoreError.Missing => fail Damaged { problem: .Missing, pack: .Some(pack) },
+        e => fail Damaged { problem: .Store(e), pack: .Some(pack) },
+    }
+    if total > PACK_MAX { fail Damaged { problem: .TooLarge, pack: .Some(pack) } }
+    let h = std.crypto.Sha256.new()
+    let at: u64 = 0
+    while at < total {
+        let n = std.num.min(total - at, 8 * MIB)
+        let piece = Store.read(.Packs, pack, at, n) catch { e => fail Damaged { problem: .Store(e), pack: .Some(pack), at } }
+        h.update(piece.view_of())
+        at += n
+    }
+    if (Key { b: h.finish() }) != pack { fail Damaged { problem: .NotItsKey, pack: .Some(pack) } }
+}
+
+/// The bytes of object `key`, which must be of `kind`: read from its pack, decompressed into
+/// exactly the size its slot names, and checked against its key.
+pub fn Catalog.fetch(c: Catalog, key: Key, kind: ObjectKind) -> Vec<u8> needs { Store, czstd.Sys } fails { Damaged } {
+    let .Some(place) = c.places.get_view(key) else { fail Damaged { problem: .NotListed, object: .Some(key) } }
+    let p = place
+    if p.slot.kind != kind { fail Damaged { problem: .WrongKind, pack: .Some(p.pack), object: .Some(key) } }
+    let frame = Store.read(.Packs, p.pack, p.slot.offset, p.slot.len) catch { e => fail Damaged { problem: .Store(e), pack: .Some(p.pack), object: .Some(key) } }
+    let size = czstd.declared(frame.view_of(), object_max(kind)) catch { e => fail Damaged { problem: .Frame(e), pack: .Some(p.pack), object: .Some(key), at: p.slot.offset } }
+    if size != p.slot.size { fail Damaged { problem: .Frame(.WrongSize), pack: .Some(p.pack), object: .Some(key), at: p.slot.offset } }
+    let bytes = czstd.decompress(frame.view_of(), size) catch { e => fail Damaged { problem: .Frame(e), pack: .Some(p.pack), object: .Some(key), at: p.slot.offset } }
+    if Key.of(bytes.view_of()) != key { fail Damaged { problem: .NotItsKey, pack: .Some(p.pack), object: .Some(key), at: p.slot.offset } }
+    bytes
+}

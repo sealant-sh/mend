@@ -1,0 +1,89 @@
+namespace czstd
+
+priv fn noise(n: u64, seed: u64) -> Vec<u8> {
+    let out = Vec.filled(n, 0u8)
+    let x = seed | 1
+    for i in 0..n {
+        x = x ^ (x << 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x << 17)
+        out[i] = if i % 4 == 0 { (x & 0xff).to_u8() } else { 'k' }
+    }
+    out
+}
+
+test "a frame decompresses to its bytes, at every size from nothing to 4 MiB" {
+    provide { Sys } {
+        let sizes: Vec<u64> = [0, 1, 2, 100, 4_095, 262_144, 1_048_577, 4_194_304]
+        for n in sizes {
+            let data = noise(n, n + 7)
+            let frame = compress(data.view_of())?
+            assert declared(frame.view_of(), 4_194_304)? == n
+            assert decompress(frame.view_of(), n)? == data
+        }
+    }
+}
+
+test "a frame that declares more than its caller allows is refused before memory is taken" {
+    provide { Sys } {
+        let frame = compress(noise(10_000, 3).view_of())?
+        let got = try declared(frame.view_of(), 9_999)
+        assert got == .Err(.TooLarge { size: 10_000, max: 9_999 })
+    }
+}
+
+test "a frame decompressed into another size than it declares is refused" {
+    provide { Sys } {
+        let frame = compress(noise(10_000, 4).view_of())?
+        assert (try decompress(frame.view_of(), 9_999)) == .Err(.WrongSize)
+        assert (try decompress(frame.view_of(), 10_001)) == .Err(.WrongSize)
+    }
+}
+
+test "two frames, a frame with bytes after it, and a cut frame are not one frame" {
+    provide { Sys } {
+        let frame = compress(noise(5_000, 5).view_of())?
+        let two = frame.clone()
+        for b in frame { two.push(b) }
+        assert (try declared(two.view_of(), 100_000)) == .Err(.NotOneFrame)
+        let extra = frame.clone()
+        extra.push(0)
+        assert (try declared(extra.view_of(), 100_000)) == .Err(.NotOneFrame)
+        let cut = frame.slice(0, frame.len() - 1)
+        assert (try declared(cut.view_of(), 100_000)) == .Err(.NotOneFrame)
+        assert (try declared([], 100_000)) == .Err(.NotOneFrame)
+    }
+}
+
+test "a skippable frame and a frame with a checksum are refused" {
+    provide { Sys } {
+        let skip: Vec<u8> = [0x50, 0x2a, 0x4d, 0x18, 4, 0, 0, 0, 1, 2, 3, 4]
+        assert (try declared(skip.view_of(), 100)) == .Err(.Skippable)
+        // The frame header descriptor's bit 2 is the checksum flag.
+        let frame = compress(noise(5_000, 6).view_of())?
+        let flagged = frame.clone()
+        flagged[4] = flagged[4] | 4
+        let got = try declared(flagged.view_of(), 100_000)
+        assert got.is_err()
+    }
+}
+
+// zstd ignores some bits, so a flip can decode to the same bytes: a pack's own key catches those.
+test "every bit flipped in a frame is refused or decompresses, and never traps" {
+    provide { Sys } {
+        let data = noise(3_000, 8)
+        let frame = compress(data.view_of())?
+        let refused: u64 = 0
+        for i in 0..frame.len() * 8 {
+            let bad = frame.clone()
+            bad[i / 8] = bad[i / 8] ^ (1u8 << (i % 8).to_u8())
+            let got = try declared(bad.view_of(), 4_194_304)
+            if got is .Ok(size) {
+                if (try decompress(bad.view_of(), size)).is_err() { refused += 1 }
+            } else {
+                refused += 1
+            }
+        }
+        assert refused > frame.len()
+    }
+}

@@ -1,0 +1,223 @@
+namespace mendcap
+
+// mend-capture: captures a directory into a store and restores it, by hand and for measuring.
+// The guest daemon does this itself from step 2 of docs/blood-capture.md; this program is the
+// format and the disk alone.
+
+const USAGE: str = """
+usage: mend-capture snap DIR STORE [--state STATE] [--final]
+       mend-capture restore STORE ID OUT [--resume]
+       mend-capture check STORE ID
+
+snap     reads DIR into STORE and prints the capture's id. With --state, STATE keeps the change
+         index and the last capture, so the next snap reads only what changed and continues it.
+         STORE and STATE must not be inside DIR.
+restore  writes capture ID into OUT, which must be empty or not there; with --resume, over a
+         restore of the same capture that was cut short.
+check    reads and checks all of capture ID without writing anything.
+
+Each prints one line of key=value counts, with seconds and peak memory. MEND_CAPTURE_SLOW_MS
+slows each step down by that many milliseconds, to try what happens in between.
+"""
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of())
+}
+
+priv fn complain(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-capture: $line") }
+
+priv fn slow_ms() -> u64 needs { std.sys.Env } {
+    let v = std.sys.Env.var("MEND_CAPTURE_SLOW_MS") ?? ""
+    std.num.parse_u64(v) ?? 0
+}
+
+priv fn seconds(ns: i64) -> str {
+    let ms = ns / 1_000_000
+    let frac = ms % 1000
+    let pad = if frac < 10 { "00" } else if frac < 100 { "0" } else { "" }
+    "${ms / 1000}.$pad$frac"
+}
+
+/// Whether `inner` is `outer` or under it, comparing the paths as given after normalizing.
+priv fn inside(inner: str, outer: str) -> bool {
+    let a = std.path.normalize(inner)
+    let b = std.path.normalize(outer)
+    a == b || a.starts_with("$b/")
+}
+
+priv fn write_atomic(path: str, bytes: [u8]) -> bool needs { capture.disk.Sys } {
+    let tmp = "$path.tmp.${capture.disk.Sys.getpid()}"
+    let fd = capture.disk.Sys.open_path(std.bytes.of_str(tmp).view_of(), 1)
+    if fd < 0 { return false }
+    let w = capture.disk.Sys.pwrite(fd, bytes, 0)
+    let s = capture.disk.Sys.fsync(fd)
+    let _ = capture.disk.Sys.close(fd)
+    if w != bytes.len().to_i64() || s < 0 {
+        let _ = capture.disk.Sys.unlink_path(std.bytes.of_str(tmp).view_of())
+        return false
+    }
+    capture.disk.Sys.rename_path(std.bytes.of_str(tmp).view_of(), std.bytes.of_str(path).view_of()) == 0
+}
+
+priv fn read_file(path: str) -> Option<Vec<u8>> needs { capture.disk.Sys } {
+    let st = try capture.disk.stat_path(path)
+    let .Ok(s) = st else { return .None }
+    let fd = capture.disk.Sys.open_path(std.bytes.of_str(path).view_of(), 0)
+    if fd < 0 { return .None }
+    let buf = Vec.filled(s.size, 0u8)
+    let n = capture.disk.Sys.pread(fd, mut buf.items.slice_mut(0, s.size), 0)
+    let _ = capture.disk.Sys.close(fd)
+    if n.to_u64() != s.size { return .None }
+    .Some(buf)
+}
+
+priv fn snap(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Env, capture.disk.Sys, czstd.Sys, std.tasks.Tasks } {
+    if args.len() < 3 {
+        complain(USAGE)
+        return 2
+    }
+    let root = args[1].clone()
+    let store = args[2].clone()
+    let state = ""
+    let kind = capture.format.CaptureKind.Auto
+    let i: u64 = 3
+    while i < args.len() {
+        if args[i] == "--state" && i + 1 < args.len() {
+            state = args[i + 1].clone()
+            i += 2
+        } else if args[i] == "--final" {
+            kind = .Final
+            i += 1
+        } else {
+            complain("unknown argument ${args[i]}")
+            return 2
+        }
+    }
+    if inside(store, root) || (!state.is_empty() && inside(state, root)) {
+        complain("the store and the state must be outside $root")
+        return 2
+    }
+    capture.disk.make_store(store) catch { e => {
+        complain("cannot make the store $store: errno ${e.code}")
+        return 1
+    } }
+    let prev = capture.disk.Index {}
+    let parent: Option<capture.format.Manifest> = .None
+    let parent_id: Option<capture.format.Key> = .None
+    let n: u64 = 1
+    if !state.is_empty() {
+        let _ = capture.disk.Sys.mkdir_path(std.bytes.of_str(state).view_of())
+        if read_file("$state/head") is .Some(h) {
+            let text = std.text.from_utf8(h) ?? ""
+            if capture.format.Key.parse(text.trim()) is .Some(id) {
+                let loaded = provide { capture.disk.DiskStore(store) } { try capture.format.load_manifest(id) }
+                match loaded {
+                    .Ok(m) => {
+                        n = m.n + 1
+                        parent = .Some(m)
+                        parent_id = .Some(id)
+                        if read_file("$state/index") is .Some(ix) {
+                            // A bad index is read as none, and said: the capture then reads everything.
+                            let decoded = try capture.disk.decode_index(ix.view_of())
+                            match decoded {
+                                .Ok(x) => { prev = x }
+                                .Err(m) => complain("the index in $state is refused (${std.text.show(m)}); reading everything"),
+                            }
+                        }
+                    }
+                    .Err(d) => {
+                        complain("the last capture in $state cannot be read: ${std.text.show(d)}")
+                        return 1
+                    }
+                }
+            }
+        }
+    }
+    let t0 = capture.disk.Sys.now_ns()
+    let got = provide { capture.disk.DiskStore(store) } {
+        try capture.disk.capture(root, move prev, parent, capture.disk.Options { kind, parent: parent_id, n, slow_ms: slow_ms() })
+    }
+    let t1 = capture.disk.Sys.now_ns()
+    match got {
+        .Ok(s) => {
+            if !state.is_empty() {
+                let ok = write_atomic("$state/index", capture.disk.encode_index(s.index).view_of()) && write_atomic("$state/head", std.bytes.of_str(s.id.hex()).view_of())
+                if !ok {
+                    complain("cannot write the state in $state")
+                    return 1
+                }
+            }
+            let st = s.stats
+            say("id=${s.id.hex()} n=$n seconds=${seconds(t1 - t0)} peak_rss_kib=${capture.disk.Sys.peak_rss_kib()} files_read=${st.files_read} files_reused=${st.files_reused} bytes_read=${st.bytes_read} chunks_new=${st.chunks_new} bytes_new=${st.bytes_new} objects_new=${st.objects_new} packs_written=${st.packs_written} pack_bytes=${st.pack_bytes} packs_named=${s.manifest.packs.len()} dirs=${st.dirs} entries=${st.entries} torn=${st.torn} unread=${st.unread} git_rounds=${st.git_rounds} git_torn=${st.git_torn}")
+            0
+        }
+        .Err(e) => {
+            let paths: Vec<str> = []
+            for p in e.paths { paths.push(capture.disk.show_path(p.view_of())) }
+            complain("capture failed: ${std.text.show(e.fault)} at '${capture.disk.show_path(e.path.view_of())}' errno ${e.errno} ${std.text.join(paths, " ")}")
+            1
+        }
+    }
+}
+
+priv fn restore(args: [str], check_only: bool) -> u8 needs { std.sys.Stdio, std.sys.Env, capture.disk.Sys, czstd.Sys } {
+    let need: u64 = if check_only { 3 } else { 4 }
+    if args.len() < need {
+        complain(USAGE)
+        return 2
+    }
+    let store = args[1].clone()
+    let .Some(id) = capture.format.Key.parse(args[2]) else {
+        complain("${args[2]} is not a capture id")
+        return 2
+    }
+    let resume = false
+    for a in args { if a == "--resume" { resume = true } }
+    let t0 = capture.disk.Sys.now_ns()
+    if check_only {
+        let got = provide { capture.disk.DiskStore(store) } { try capture.disk.check(id) }
+        let t1 = capture.disk.Sys.now_ns()
+        match got {
+            .Ok(n) => {
+                say("ok=1 entries=$n seconds=${seconds(t1 - t0)} peak_rss_kib=${capture.disk.Sys.peak_rss_kib()}")
+                return 0
+            }
+            .Err(e) => {
+                complain("check failed: ${std.text.show(e.fault)} at '${capture.disk.show_path(e.path.view_of())}'")
+                return 1
+            }
+        }
+    }
+    let out = args[3].clone()
+    let got = provide { capture.disk.DiskStore(store) } {
+        try capture.disk.restore(out, id, capture.disk.RestoreOptions { resume, slow_ms: slow_ms() })
+    }
+    let t1 = capture.disk.Sys.now_ns()
+    match got {
+        .Ok(r) => {
+            let st = r.stats
+            say("seconds=${seconds(t1 - t0)} peak_rss_kib=${capture.disk.Sys.peak_rss_kib()} files_written=${st.files_written} bytes_written=${st.bytes_written} files_kept=${st.files_kept} links=${st.links} symlinks=${st.symlinks} dirs=${st.dirs} removed=${st.removed} left_out=${st.left_out}")
+            0
+        }
+        .Err(e) => {
+            complain("restore failed: ${std.text.show(e.fault)} at '${capture.disk.show_path(e.path.view_of())}' errno ${e.errno}")
+            1
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, capture.disk.Sys, czstd.Sys } {
+        let args = std.os.args()
+        if args.is_empty() {
+            complain(USAGE)
+            return 2
+        }
+        let cmd = args[0].clone()
+        if cmd == "snap" { return snap(args.view_of()) }
+        if cmd == "restore" { return restore(args.view_of(), false) }
+        if cmd == "check" { return restore(args.view_of(), true) }
+        complain(USAGE)
+        2
+    }
+}
