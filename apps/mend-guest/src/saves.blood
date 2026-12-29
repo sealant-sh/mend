@@ -450,18 +450,17 @@ pub fn run_restore(state: str, run: str) -> u8 needs { capture.disk.Sys, czstd.S
     // the build chain's links next time.
     let shared: Vec<capture.disk.Peer> = []
     if repo_index is .Some(ix) {
+        let stats: Vec<(Vec<u8>, capture.disk.Stat)> = []
         for p in linked {
             let full = b("${r.keep.repo}/")
             for x in p { full.push(x) }
             let st = try capture.disk.stat_bytes(full.view_of())
             if st is .Ok(s) {
                 shared.push(capture.disk.Peer { path: p.clone(), stat: s })
-                if ix.get(p.view_of()) is .Some(rec) {
-                    rec.stat = s
-                    ix.set(p.view_of(), rec)
-                }
+                stats.push((p.clone(), s))
             }
         }
+        ix.restat(stats.view_of())
         let dir = chain_dir(state, "repo")
         let e1 = put_file(dir, "index", capture.disk.encode_index(ix).view_of())
         let e2 = put_file(dir, "shared", capture.disk.encode_peers(shared.view_of()).view_of())

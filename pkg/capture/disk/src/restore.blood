@@ -714,7 +714,7 @@ priv fn Writer.run(mut w: Writer, mut p: Plan, rfd: i32) needs { Sys, capture.fo
         }
     }
     w.make_symlinks()?
-    w.make_links()?
+    w.make_links(mut p)?
     w.set_dirs()?
 }
 
@@ -762,7 +762,7 @@ priv fn Writer.make_symlinks(mut w: Writer) needs { Sys } fails { RestoreError }
     }
 }
 
-priv fn Writer.make_links(mut w: Writer) needs { Sys } fails { RestoreError } {
+priv fn Writer.make_links(mut w: Writer, mut p: Plan) needs { Sys, capture.format.Store, czstd.Sys } fails { RestoreError } {
     let todo = std.mem.replace(mut w.links, [])
     for d in todo {
         let e = d.entry
@@ -790,9 +790,7 @@ priv fn Writer.make_links(mut w: Writer) needs { Sys } fails { RestoreError } {
             }
         }
         if (try lstat_at(fd, e.name.view_of())) is .Ok(s) {
-            // The first name's extents, the same file's: an entry names only its first 16.
-            let at_first = join(w.path_of(fdir).view_of(), fname.view_of())
-            let xs = if w.index.get(at_first.view_of()) is .Some(rec) { rec.extents.clone() } else { [] }
+            let xs = if e.kind == .File { p.extents(e, path.view_of())? } else { [] }
             w.note(d.dir, e, s, xs.view_of())
         }
         if fdir != 0 { let _ = Sys.close(ffd) }
@@ -803,19 +801,16 @@ priv fn Writer.make_links(mut w: Writer) needs { Sys } fails { RestoreError } {
     // Linking moved each first name's ctime and count: what the index holds for it is stale.
     let firsts: Vec<(u64, Vec<u8>)> = []
     w.first.for_each { g, f => if w.joined.contains(g) { firsts.push(f.clone()) } }
+    let stats: Vec<(Vec<u8>, Stat)> = []
     for f in firsts {
         let (dir, name) = f
         let path = join(w.path_of(dir).view_of(), name.view_of())
         let fd = if dir == 0 { w.root } else { w.open_dir(dir)? }
         let now = try lstat_at(fd, name.view_of())
         if dir != 0 { let _ = Sys.close(fd) }
-        if now is .Ok(s) {
-            if w.index.get(path.view_of()) is .Some(rec) {
-                rec.stat = s
-                w.index.set(path.view_of(), rec)
-            }
-        }
+        if now is .Ok(s) { stats.push((path, s)) }
     }
+    w.index.restat(stats.view_of())
 }
 
 /// Gives a directory of the table its owner, mode and mtime: the capture's, or for another

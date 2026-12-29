@@ -367,3 +367,24 @@ test "after both chains are restored, the repository's next capture is the one r
         assert again.manifest.root == src.manifest.root
     }
 }
+
+@timeout(ms: 60_000)
+test "a directory of 20,000 hard links is restored in time that grows with it, and the next save reads none of it" {
+    provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch("many-links")?
+        let root = "$d/src"
+        let _ = sh("mkdir -p '$root/a' '$root/b' && cd '$root/a' && for i in {1..20000}; do echo $$i > f$$i; done && cp -l f* ../b/")?
+        let first = snap_once(root, "$d/store")?
+        // Every link's record was found by decoding its whole directory: minutes for this many.
+        let back = restore_into("$d/out", "$d/store", first.id, false)?
+        let links = back.stats.links
+        let parent = first.manifest.clone()
+        let next = provide { DiskStore("$d/store") } {
+            capture("$d/out", move back.index, .Some(parent), Options { parent: .Some(first.id), n: 2 })?
+        }
+        done(d)
+        assert links == 20_000
+        assert next.stats.files_read == 0
+        assert next.manifest.root == first.manifest.root
+    }
+}

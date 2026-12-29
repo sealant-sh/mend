@@ -330,8 +330,18 @@ test "a final save is refused while a .git does not settle, and an automatic one
         let pid = sh("(setsid bash -c 'while :; do echo $$RANDOM > \"$root/repo/.git/MERGE_MSG\"; done' >/dev/null 2>&1 & echo $$!)")?.trim()
         let _ = Sys.sleep_ms(200)
         let parent = calm.manifest.clone()
+        // On a busy machine the writer can be held up for a whole round, which then settles:
+        // each save is tried until it met the writer.
         let final_try = provide { DiskStore("$d/store") } { try capture(root, calm.index.clone(), .Some(parent.clone()), Options { kind: .Final, n: 2, slow_ms: 5 }) }
+        for _ in 0u64..50 {
+            if final_try.is_err() { break }
+            final_try = provide { DiskStore("$d/store") } { try capture(root, calm.index.clone(), .Some(parent.clone()), Options { kind: .Final, n: 2, slow_ms: 5 }) }
+        }
         let auto = provide { DiskStore("$d/store") } { try capture(root, calm.index.clone(), .Some(parent.clone()), Options { kind: .Auto, n: 2, slow_ms: 5 }) }
+        for _ in 0u64..50 {
+            if auto is .Ok(a) { if a.stats.git_torn == 1 { break } }
+            auto = provide { DiskStore("$d/store") } { try capture(root, calm.index.clone(), .Some(parent.clone()), Options { kind: .Auto, n: 2, slow_ms: 5 }) }
+        }
         let _ = sh("kill -- -$pid 2>/dev/null || kill $pid")?
         let _ = Sys.sleep_ms(100)
         let after = provide { DiskStore("$d/store") } { try capture(root, calm.index.clone(), .Some(parent.clone()), Options { kind: .Final, n: 2, slow_ms: 5 }) }

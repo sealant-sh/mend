@@ -78,10 +78,13 @@ pub fn create_args(owner: str, spec: runtime.Spec, net: str) -> Vec<str> {
     a.push("0:0")
     a.push("--cap-drop")
     a.push("ALL")
-    // DAC_READ_SEARCH: a save reads every file of the workspace whatever its mode, as root.
-    // CHOWN, FOWNER and DAC_OVERRIDE: a restore writes them and gives them to the workspace's
-    // user. A process the guest starts as another user has none of them.
-    for cap in ["SETUID", "SETGID", "KILL", "DAC_READ_SEARCH", "DAC_OVERRIDE", "CHOWN", "FOWNER"] {
+    // DAC_OVERRIDE: a save reads every file of the workspace whatever its mode, as root. With
+    // CHOWN and FOWNER a restore writes them and gives them to the workspace's user. A process the
+    // guest starts as another user has none of them; one it starts as root has them all.
+    // Never DAC_READ_SEARCH, though it sounds the narrower: with it, root in the container opens
+    // any file of this machine by its handle (open_by_handle_at) through the directory mounted
+    // below, and Docker's seccomp profile allows that call only with it.
+    for cap in ["SETUID", "SETGID", "KILL", "DAC_OVERRIDE", "CHOWN", "FOWNER"] {
         a.push("--cap-add")
         a.push(cap.clone())
     }

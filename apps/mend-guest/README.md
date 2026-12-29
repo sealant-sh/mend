@@ -112,7 +112,7 @@ disk, and a new workspace comes back from a save. Shipping saves off the machine
   head that cannot be read is said in the log and the chain is read whole again. In a container
   the state is `/var/lib/mend-guest`; in a microVM it is in the overlay on the data disk.
 - **As root.** The guest reads every file whatever its mode: Docker gives the container
-  `DAC_READ_SEARCH`, `DAC_OVERRIDE`, `CHOWN` and `FOWNER` for it, which a process the guest starts
+  `DAC_OVERRIDE`, `CHOWN` and `FOWNER` for it, which a process the guest starts
   as another user does not keep. A microVM's guest sets `fs.protected_hardlinks` and
   `protected_symlinks`, as a distribution's init does, so the agent cannot link a file it may not
   write (`/etc/shadow`) into a save.
