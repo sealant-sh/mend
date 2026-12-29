@@ -88,64 +88,84 @@ priv fn open_under(root: str, path: [u8]) -> i32 needs { capture.disk.Sys } {
     fd
 }
 
-/// Watches the directory at `path` (from the root) and everything of the chain below it.
-/// False when the watches ran out or a directory could not be watched: the chain is then walked.
+/// One directory being watched and walked: its listing, and the next name of it to look at.
+priv struct Level {
+    fd: i32
+    path: Vec<u8>
+    part: capture.disk.Part
+    /// Names in it are outside any git directory.
+    plain: bool
+    names: Vec<capture.disk.Listed>
+    next: u64
+}
+
+/// Watches `fd`, the directory at `path`, and lists it. False when it cannot be watched.
+priv fn Watch.enter(mut w: Watch, fd: i32, move path: Vec<u8>, part: capture.disk.Part, plain: bool) -> Option<Level> needs { Sys, capture.disk.Sys } {
+    if w.dirs.len() >= w.max { return .None }
+    let wd = Sys.inotify_add(w.fd, fd, WATCH_MASK)
+    if wd < 0 { return .None }
+    w.dirs.insert(wd, WDir { path: path.clone(), part, plain })
+    let listed = try capture.disk.list(fd)
+    let .Ok(names) = listed else { return .None }
+    // A git directory: the names in it are a branch's, not a build's.
+    let head = false
+    let objects = false
+    for l in names {
+        if l.name == std.bytes.of_str("HEAD") { head = true }
+        if l.name == std.bytes.of_str("objects") { objects = true }
+    }
+    .Some(Level { fd, path, part, plain: plain && !(head && objects), names, next: 0 })
+}
+
+/// Watches the directory at `path` (from the root) and everything of the chain below it, one
+/// directory open for each level, never more. False when the watches ran out or a directory
+/// could not be watched: the chain is then walked.
 pub fn Watch.add_tree(mut w: Watch, def: ChainDef, path: [u8], part: capture.disk.Part, plain: bool) -> bool needs { Sys, capture.disk.Sys } {
     if w.fd < 0 { return false }
     let top = open_under(def.root, path)
     if top < 0 { return top.to_i64() == -capture.disk.ENOENT }
-    let todo: Vec<(i32, Vec<u8>, capture.disk.Part, bool)> = [(top, path.to_vec(), part, plain)]
-    let fine = true
-    while todo.len() > 0 {
-        let (fd, p, pt, pl) = todo.pop() ?? (top, [], part, plain)
-        if !fine {
-            let _ = capture.disk.Sys.close(fd)
-            continue
-        }
-        if w.dirs.len() >= w.max {
-            fine = false
-            let _ = capture.disk.Sys.close(fd)
-            continue
-        }
-        let wd = Sys.inotify_add(w.fd, fd, WATCH_MASK)
-        if wd < 0 {
-            fine = false
-            let _ = capture.disk.Sys.close(fd)
-            continue
-        }
-        w.dirs.insert(wd, WDir { path: p.clone(), part: pt, plain: pl })
-        let names = try capture.disk.list(fd)
-        if names is .Ok(list) {
-            // A git directory: the names in it are a branch's, not a build's.
-            let head = false
-            let objects = false
-            for l in list {
-                if l.name == std.bytes.of_str("HEAD") { head = true }
-                if l.name == std.bytes.of_str("objects") { objects = true }
-            }
-            let inner_plain = pl && !(head && objects)
-            for l in list {
-                if l.dtype != capture.disk.DT_DIR && l.dtype != 0 { continue }
-                let st = try capture.disk.lstat_at(fd, l.name.view_of())
-                let .Ok(s) = st else { continue }
-                if !s.is_dir() { continue }
-                let here = capture.disk.join(p.view_of(), l.name.view_of())
-                let child_plain = inner_plain && !is_git_name(l.name.view_of())
-                let cp = capture.disk.part_of(def.select, pt, here.view_of(), l.name.view_of(), true, inner_plain)
-                if cp == .Skip { continue }
-                let cfd = capture.disk.Sys.open_dir_at(fd, l.name.view_of())
-                if cfd < 0 {
-                    // Gone since it was listed: its parent's watch says so.
-                    if cfd.to_i64() != -capture.disk.ENOENT { fine = false }
-                    continue
-                }
-                todo.push((cfd, here, cp, child_plain))
-            }
-        } else {
-            fine = false
-        }
-        let _ = capture.disk.Sys.close(fd)
+    let stack: Vec<Level> = []
+    match w.enter(top, move path.to_vec(), part, plain) {
+        .Some(l) => stack.push(l),
+        .None => {
+            let _ = capture.disk.Sys.close(top)
+            return false
+        },
     }
+    let fine = true
+    while stack.len() > 0 && fine {
+        let i = stack.len() - 1
+        if stack[i].next >= stack[i].names.len() {
+            let _ = capture.disk.Sys.close(stack[i].fd)
+            stack.truncate(i)
+            continue
+        }
+        let l = stack[i].names[stack[i].next].clone()
+        stack[i].next += 1
+        if l.dtype != capture.disk.DT_DIR && l.dtype != 0 { continue }
+        let fd = stack[i].fd
+        let st = try capture.disk.lstat_at(fd, l.name.view_of())
+        let .Ok(s) = st else { continue }
+        if !s.is_dir() { continue }
+        let here = capture.disk.join(stack[i].path.view_of(), l.name.view_of())
+        let pl = stack[i].plain
+        let cp = capture.disk.part_of(def.select, stack[i].part, here.view_of(), l.name.view_of(), true, pl)
+        if cp == .Skip { continue }
+        let cfd = capture.disk.Sys.open_dir_at(fd, l.name.view_of())
+        if cfd < 0 {
+            // Gone since it was listed: its parent's watch says so.
+            if cfd.to_i64() != -capture.disk.ENOENT { fine = false }
+            continue
+        }
+        match w.enter(cfd, move here, cp, pl && !is_git_name(l.name.view_of())) {
+            .Some(next) => stack.push(next),
+            .None => {
+                let _ = capture.disk.Sys.close(cfd)
+                fine = false
+            },
+        }
+    }
+    for l in stack { let _ = capture.disk.Sys.close(l.fd) }
     fine
 }
 

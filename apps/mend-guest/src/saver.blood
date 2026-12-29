@@ -107,6 +107,14 @@ pub fn open_saver(state: str) -> Saver needs { Sys, capture.disk.Sys, std.sys.Fs
     // The running program itself, whatever path it had: in a microVM it is /init of a boot disk
     // that pivot_root let go of.
     sv.exe = "/proc/self/exe"
+    // Parts of objects a host was putting when this guest stopped: never finished, never kept.
+    let tmp = "${store_dir(state)}/tmp"
+    let names = try std.sys.Fs.list(tmp)
+    if names is .Ok(list) {
+        for e in list {
+            if e.name.starts_with("in-") { remove_file("$tmp/${e.name}") }
+        }
+    }
     if read_restore(state) is .Some(r) {
         sv.restoring = true
         for h in r.heads { sv.restore_heads.push(guestproto.Head { chain: h.chain.clone(), id: unhex(h.id), n: h.n }) }
@@ -526,7 +534,10 @@ pub fn Saver.handle(mut sv: Saver, client: u64, id: u64, req: guestproto.Request
             .None
         },
         .Thaw => {
+            let was = sv.is_frozen
             sv.thaw()
+            // What runs now may change anything: each chain is looked at again soon.
+            if was { for c in mut sv.chains { c.dirty(now) } }
             .Some(.Done)
         },
         .Saves => {

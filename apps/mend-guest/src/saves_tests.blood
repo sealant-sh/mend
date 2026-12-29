@@ -860,3 +860,29 @@ test "a repository moved away and made again is watched again" {
         assert watched
     }
 }
+
+@tag("guest-bin")
+@timeout(ms: 300_000)
+test "a directory of thousands of directories is watched with few descriptors, made before the guest or after" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.sys.Stdio.eprintln(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "many-dirs")?
+        make_workspace(a)?
+        let _ = bash("cd '${a.repo}/node_modules' && mkdir -p .pnpm && cd .pnpm && seq 3000 | sed 's/^/p/' | xargs mkdir")?
+        // Fewer descriptors than there are directories in one of them.
+        a.up_with(0, "ulimit -n 512")?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        let (before, _, _) = saves(a)?
+        // And the same made while it watches.
+        let _ = bash("cd '${a.repo}' && mkdir -p later/node_modules/.pnpm && cd later/node_modules/.pnpm && seq 3000 | sed 's/^/q/' | xargs mkdir")?
+        let _ = Sys.sleep_ms(1_000)
+        let (after, _, _) = saves(a)?
+        a.done()
+        assert before.find { c => !c.watched } is .None
+        assert after.find { c => !c.watched } is .None
+    }
+}

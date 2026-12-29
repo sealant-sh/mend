@@ -133,17 +133,14 @@ pub fn Index.put_dir(mut ix: Index, path: [u8], recs: Map<Vec<u8>, Rec>) {
     ix.dirs.insert(path.to_vec(), encode_recs(recs))
 }
 
-/// Adds one record to directory `path`, in the place of any it had for that name.
+/// Adds one record to directory `path`, in the place of any it had for that name. Appended where
+/// the directory's records are, so a restore of a directory of many names stays linear.
 pub fn Index.add(mut ix: Index, path: [u8], r: Rec) {
     let one = std.bytes.Bytes.new()
     put_rec(mut one, r)
-    if ix.dirs.get_view(path.to_vec()) is .Some(_) {
-        let old = ix.dirs.get_cloned(path.to_vec()) ?? []
-        for b in one.view_of() { old.push(b) }
-        ix.dirs.insert(path.to_vec(), old)
-    } else {
-        ix.dirs.insert(path.to_vec(), std.bytes.Bytes.into_vec(move one))
-    }
+    let empty: Vec<u8> = []
+    let i = ix.dirs.ensure(path.to_vec(), empty)
+    ix.dirs.with_value_mut(i) { v => for b in one.view_of() { v.push(b) } }
 }
 
 priv fn split(path: [u8]) -> (Vec<u8>, Vec<u8>) {

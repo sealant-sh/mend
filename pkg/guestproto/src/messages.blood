@@ -171,7 +171,7 @@ pub struct Chain {
     /// Empty when nothing is saved yet.
     pub id: Vec<u8>
     pub n: u64
-    /// Milliseconds since the guest started, of the last save.
+    /// When it last saved something new, in milliseconds on the guest's monotonic clock.
     pub saved_at: u64
     /// Changes not saved yet.
     pub pending: bool
