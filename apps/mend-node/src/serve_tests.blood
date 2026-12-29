@@ -1,0 +1,145 @@
+namespace node
+
+priv const SID: str = "0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
+
+@overflow(wrap)
+priv fn rand_next(mut state: u64) -> u64 {
+    let x = state
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    state = x
+    x * 0x2545f4914f6cdd1d
+}
+
+priv fn new_desk(slots: u64) -> Desk {
+    let d = Desk { books: Map.new(), seats: [], line: [], answers: [], root: "/nonexistent", next_gen: 0 }
+    for _ in 0..slots { d.seats.push(Seat { session: "", gen: 0, base: 0, sent: [], gone: false }) }
+    d
+}
+
+/// A stand-in slot: it takes its messages in order, goes idle whenever it has taken all it was
+/// given, leaves on `Leave`, and drops what comes for a session it is not serving.
+priv struct FakeSlot {
+    serving: bool
+    seen: u64
+    got: Vec<str>
+    dropped: u64
+    /// It left with a message taken after it said it was idle: that work would wait forever.
+    left_with_work: bool
+    /// `seen` when it last said it was idle.
+    idle_seen: u64
+    gen: u64
+}
+
+/// One step of the slot: takes one message, or says it is idle. Returns whether it did anything.
+priv fn slot_step(mut f: FakeSlot, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>, idle: bool) -> bool {
+    if idle {
+        if f.serving {
+            f.idle_seen = f.seen
+            let _ = up.send(.Idle { slot: 0, gen: f.gen, seen: f.seen })
+        }
+        return f.serving
+    }
+    let got = inbox.try_recv()
+    let .Ok(m) = got else { return false }
+    match m {
+        .Assign { gen, .. } => {
+            f.gen = gen
+            f.serving = true
+            f.seen = 0
+            f.idle_seen = 0
+        },
+        .Leave => {
+            if f.seen != f.idle_seen { f.left_with_work = true }
+            f.serving = false
+        },
+        .Run { turn, .. } => {
+            if f.serving {
+                f.got.push(turn.clone())
+                f.seen += 1
+            } else {
+                f.dropped += 1
+            }
+        },
+        _ => {},
+    }
+    true
+}
+
+test "a prompt sent as its session gives its slot back is never lost, whatever the timing" {
+    provide { std.sys.Stdio.Capture } {
+        for seed in 1u64..400 {
+            let rng = seed
+            let d = new_desk(1)
+            let inboxes: Vec<std.sync.Channel<SlotMsg>> = Vec.new_linear<std.sync.Channel<SlotMsg>>()
+            inboxes.push_linear(std.sync.Channel.new(0))
+            let up: std.sync.Channel<Up> = std.sync.Channel.new(0)
+            let f = FakeSlot { serving: false, seen: 0, got: [], dropped: 0, left_with_work: false, idle_seen: 0, gen: 0 }
+            let sent: u64 = 0
+            for _ in 0u64..60 {
+                match rand_next(mut rng) % 4 {
+                    0 => {
+                        if sent < 12 {
+                            route(mut d, inboxes, SID, .Run { turn: "t$sent", prompt: "p", repo: "r" })
+                            sent += 1
+                        }
+                    },
+                    1 => { let _ = take_up(up, mut d, inboxes, true, 0) },
+                    2 => { let _ = slot_step(mut f, inboxes[0], up, false) },
+                    _ => { let _ = slot_step(mut f, inboxes[0], up, true) },
+                }
+                seat_waiting(mut d, inboxes, 0)
+            }
+            // Let everything settle.
+            for _ in 0u64..200 {
+                let _ = take_up(up, mut d, inboxes, true, 0)
+                seat_waiting(mut d, inboxes, 0)
+                while slot_step(mut f, inboxes[0], up, false) {}
+            }
+            let want: Vec<str> = []
+            for i in 0..sent { want.push("t$i") }
+            assert f.dropped == 0 && !f.left_with_work
+            assert f.got == want
+            std.sync.Channel.release(move up)
+            inboxes.drain_with { move c => std.sync.Channel.release(move c) }
+        }
+    }
+}
+
+test "with every slot taken a session waits in line with its messages, and a failed one goes back" {
+    provide { std.sys.Stdio.Capture } {
+        let d = new_desk(1)
+        let inboxes: Vec<std.sync.Channel<SlotMsg>> = Vec.new_linear<std.sync.Channel<SlotMsg>>()
+        inboxes.push_linear(std.sync.Channel.new(0))
+        let up: std.sync.Channel<Up> = std.sync.Channel.new(0)
+        let other: str = "1b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
+        route(mut d, inboxes, SID, .Run { turn: "a", prompt: "p", repo: "r" })
+        seat_waiting(mut d, inboxes, 0)
+        route(mut d, inboxes, other, .Run { turn: "b", prompt: "p", repo: "r" })
+        route(mut d, inboxes, other, .Ask { turn: "b" })
+        seat_waiting(mut d, inboxes, 0)
+        assert d.line == [other.clone()]
+        // The first session fails after taking nothing: its message goes back, after the pause.
+        let _ = up.send(.Failed { slot: 0, gen: 1, session: SID, seen: 0, why: "disk full" })
+        let _ = take_up(up, mut d, inboxes, true, 1_000)
+        seat_waiting(mut d, inboxes, 1_000)
+        // The other session, which waited first, gets the slot with its messages in order.
+        let all: Vec<SlotMsg> = []
+        let _ = inboxes[0].drain(mut all)
+        assert all == [SlotMsg.Assign { session: SID, gen: 1 }, SlotMsg.Run { turn: "a", prompt: "p", repo: "r" }, SlotMsg.Assign { session: other.clone(), gen: 2 }, SlotMsg.Run { turn: "b", prompt: "p", repo: "r" }, SlotMsg.Ask { turn: "b" }]
+        assert d.line == [SID]
+        // It leaves once it took both; the failed one comes back after its pause, with its message.
+        let _ = up.send(.Idle { slot: 0, gen: 2, seen: 2 })
+        let _ = take_up(up, mut d, inboxes, true, 2_000)
+        seat_waiting(mut d, inboxes, 2_000)
+        let next: Vec<SlotMsg> = []
+        let _ = inboxes[0].drain(mut next)
+        assert next == [SlotMsg.Leave]
+        seat_waiting(mut d, inboxes, 1_000 + RETRY_MS)
+        let _ = inboxes[0].drain(mut next)
+        assert next == [SlotMsg.Leave, SlotMsg.Assign { session: SID, gen: 3 }, SlotMsg.Run { turn: "a", prompt: "p", repo: "r" }]
+        std.sync.Channel.release(move up)
+        inboxes.drain_with { move c => std.sync.Channel.release(move c) }
+    }
+}

@@ -78,7 +78,7 @@ priv fn put_login(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, copy: [u8
 /// Sends one write the adapter asked for, unless this process already took it. `delivered`
 /// names a turn that the write gives to Codex: it is marked delivered in the same save that says
 /// the write was taken.
-priv fn write(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, bytes: [u8], delivered: str) needs { std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
+priv fn write(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, bytes: [u8], delivered: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Broke, Lost } {
     if bytes.is_empty() { return }
     let k = r.asked
     r.asked += 1
@@ -86,6 +86,11 @@ priv fn write(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, b
     s.st.writing = true
     save(s)?
     c.write_input(s.st.run, bytes) catch { e => fail Lost { why: "writing to Codex: ${show_error(e)}" } }
+    if !delivered.is_empty() && s.cfg.hold_turn_write_ms > 0 {
+        say("holding the write of turn $delivered for ${s.cfg.hold_turn_write_ms} ms (MEND_NODE_TEST_HOLD_TURN_WRITE_MS)")
+        let flag = std.sync.WaitFlag.new()
+        let _ = flag.wait_timeout(s.cfg.hold_turn_write_ms * 1_000_000)
+    }
     s.st.writes = k + 1
     s.st.writing = false
     if !delivered.is_empty() && find(s.st, delivered) is .Some(i) {
@@ -236,7 +241,7 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
 }
 
 /// Gives the process an input: the start of turn `turn`, or a stop of it.
-priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, input: InputRec) needs { std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
+priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, input: InputRec) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
     // Replayed, an input's writes were all taken before: one that would go out now is a turn
     // reaching Codex a second time.
     if !r.live && r.asked >= s.st.writes { fail Lost { why: "the replay of Codex's conversation does not match what was sent" } }
@@ -320,7 +325,7 @@ priv fn resume(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync
 }
 
 /// What the session should do next with a ready process: start the next turn, or stop one.
-priv fn advance(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>) needs { std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
+priv fn advance(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
     if r.active is .Some((ours, _)) {
         if find(s.st, ours) is .Some(i) && s.st.turns[i].stop && !r.stopped.contains(ours) {
             let input = InputRec { at: r.follow.next, turn: ours.clone(), stop: true }
@@ -392,8 +397,8 @@ priv fn lose_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sy
     save(s)?
 }
 
-/// Drives the session's Codex until it has been idle for `IDLE_HANG_UP_MS`. Returns false when
-/// the link closed.
+/// Drives the session's Codex until it has been idle for `Serve.idle_ms`, or the session left.
+/// Returns false when the link closed.
 priv fn drive(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
     if s.st.doomed { lose_run(mut s, mut c, up, "its process was left in a state that cannot be known", true)? }
     loop {
@@ -443,7 +448,7 @@ priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>
         if !take_msgs(mut s, inbox, up)? { return false }
         if has_work(s) {
             idle_since = now_ms()
-        } else if now_ms() > idle_since + IDLE_HANG_UP_MS {
+        } else if now_ms() > idle_since + s.cfg.idle_ms {
             return true
         }
         advance(mut s, mut r, mut c, up)?

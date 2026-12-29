@@ -44,6 +44,13 @@ stream() {
   echo "$$x" >> /workspace/repo/changes.txt
   echo '{"method":"item/completed","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","item":{"type":"agentMessage","id":"m'"$$u"'","text":"done"}}}'
   echo '{"method":"turn/completed","params":{"threadId":"'"$$t"'","turn":{"id":"'"$$u"'","status":"completed"}}}'
+  # Codex keeps reporting for a moment after a turn ends, while the node takes the change.
+  local k=0
+  while [ $$k -lt 20 ]; do
+    echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"'"$$t"'"}}'
+    k=$$((k+1))
+    sleep 0.01
+  done
 }
 while IFS= read -r l; do
   printf '%s\\n' "$$l" >> $$log

@@ -3,7 +3,7 @@
 Starts workspaces on this machine and runs agents in them for a `mend-server`.
 
 ```sh
-mend-node serve --server http://127.0.0.1:PORT --token-file FILE --codex-login FILE [--image IMAGE] [--user USER]
+mend-node serve --server http://127.0.0.1:PORT --token-file FILE --codex-login FILE [--image IMAGE] [--user USER] [--max-sessions N]
 mend-node run --image IMAGE --repo URL|PATH [--name NAME] [--user USER] -- COMMAND...
 mend-node diff NAME
 mend-node ls
@@ -20,9 +20,18 @@ status, and is how the Docker tests drive a workspace by hand.
 ## Sessions
 
 Each session has one workspace, `s-<session id>`, and one long-lived `codex app-server` in it,
-driven through `agent.codex`. Each session runs in a slot of its own thread, so one slow
-workspace or a Codex that never answers holds up no other session. A session keeps its slot
-while the node runs, and a node runs at most 32 sessions at once.
+driven through `agent.codex`. A session runs in a slot, a thread of its own, so one slow
+workspace or a Codex that never answers holds up no other session.
+
+- **Slots are lent.** There are `--max-sessions` slots (32). A session with none waits in line,
+  with its messages in order, and gets the next one free; so do unfinished sessions found when
+  the node starts. A session idle for 30 seconds says how many messages it took, and the node
+  takes its slot back only when it sent no more than that, so a prompt sent at that moment is
+  never lost. Codex keeps running in the workspace, and the next prompt attaches to it again.
+- **A session that fails in its slot**, on a full disk for example, goes back in line with the
+  messages the slot had not taken, and is tried again five seconds later.
+- **Codex's output is never dropped.** The guest connection keeps the events of other processes
+  queued, in order, while the node runs `git` for the change; a full queue stops reading.
 
 - **The node is the durable side of the agent.** Each session has an ordered log in
   `sessions/<id>/log`: a turn taken, pieces of the reply, its change and its end. An entry is
@@ -55,6 +64,7 @@ while the node runs, and a node runs at most 32 sessions at once.
 | `MEND_NODE_DOCKER` | `docker` |
 | `MEND_NODE_IMAGE` | `mend-base:dev`, the image sessions run in (build it from `images/base`) |
 | `MEND_NODE_CODEX` | `codex app-server`. Tests set it to a scripted stand-in. |
+| `MEND_NODE_TEST_IDLE_MS`, `MEND_NODE_TEST_HOLD_TURN_WRITE_MS` | For tests only: a shorter idle time, and a pause inside the write of a prompt to Codex. |
 
 ## What holds
 

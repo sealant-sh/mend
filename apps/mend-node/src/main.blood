@@ -4,7 +4,7 @@ pub const VERSION: str = "0.1.0-blood"
 
 const USAGE: str = """
 usage: mend-node run --image IMAGE --repo URL|PATH [--name NAME] [--user USER] -- COMMAND...
-       mend-node serve --server http://127.0.0.1:PORT --token-file FILE --codex-login FILE [--image IMAGE] [--user USER]
+       mend-node serve --server http://127.0.0.1:PORT --token-file FILE --codex-login FILE [--image IMAGE] [--user USER] [--max-sessions N]
        mend-node diff NAME
        mend-node ls
        mend-node rm NAME
@@ -18,7 +18,7 @@ $$MEND_NODE_DOCKER the docker program, and $$MEND_NODE_IMAGE the image sessions 
 serve runs the sessions a mend-server gives this node. It opens the channel itself, over plain
 HTTP to this machine only, and reconnects when it drops. --token-file holds the token
 `mend-server create-node` printed. --codex-login is a Codex auth.json: each workspace gets a copy
-that cannot refresh it.
+that cannot refresh it. --max-sessions is how many sessions run at once (32); others wait in line.
 
 """
 
@@ -96,13 +96,17 @@ priv fn dispatch(command: str, rest: [str]) -> u8 needs { std.tasks.Tasks, std.s
                 cmd_run(ctx, w, p.words)?
             },
             "serve" => {
-                let p = parse(rest, ["--server", "--token-file", "--codex-login", "--image", "--user"], [])
+                let p = parse(rest, ["--server", "--token-file", "--codex-login", "--image", "--user", "--max-sessions"], [])
                 let server = flag(p, "--server", "")
                 let token = flag(p, "--token-file", "")
                 let login = flag(p, "--codex-login", "")
                 if p.bad.is_some() || server.is_empty() || token.is_empty() || login.is_empty() || !p.words.is_empty() { return usage() }
                 let image = flag(p, "--image", std.sys.Env.var("MEND_NODE_IMAGE") ?? "mend-base:dev")
-                let cfg = Serve { ctx, image, user: flag(p, "--user", "agent"), login, codex: app_server() }
+                let max = std.num.parse_u64(flag(p, "--max-sessions", "32")) ?? 0
+                if max == 0 || max > MAX_SLOTS { fail broke("--max-sessions takes a number from 1 to $MAX_SLOTS") }
+                let hold = std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_HOLD_TURN_WRITE_MS") ?? "0") ?? 0
+                let idle = std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_IDLE_MS") ?? "") ?? IDLE_MS
+                let cfg = Serve { ctx, image, user: flag(p, "--user", "agent"), login, codex: app_server(), hold_turn_write_ms: hold, idle_ms: idle, max_sessions: max }
                 cmd_serve(cfg, server, token)?
             },
             "diff" => if rest.len() == 1 { cmd_diff(ctx, rest[0])? } else { usage() },

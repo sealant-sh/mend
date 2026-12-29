@@ -1,8 +1,10 @@
 namespace node
 
 // One session on this node: its turns, its log, its workspace and its long-lived
-// `codex app-server`. Each session runs in a slot of its own thread, so one slow session never
-// holds up another.
+// `codex app-server`. A session runs in a slot, a thread of its own, so one slow session never
+// holds up another. A slot that has had nothing to do for a while says so, and the link takes it
+// back for another session when nothing was sent to it since; Codex keeps running in the
+// workspace, and the session's next prompt attaches to it again.
 //
 // The turn rules are `session.NodeTurn`'s. A turn is recorded and logged as taken before it can
 // reach Codex. It is written to Codex once: the record says it is being written, together with
@@ -15,9 +17,8 @@ namespace node
 // at the same points, so the adapter asks for the same writes. Those already taken are not sent
 // again, and entries already logged are not logged again.
 
-/// How long a session with nothing to do keeps its connection to the guest. Its slot is its own
-/// for as long as the node runs.
-pub const IDLE_HANG_UP_MS: u64 = 600_000
+/// How long a session with nothing to do keeps its slot, unless `Serve.idle_ms` says otherwise.
+pub const IDLE_MS: u64 = 30_000
 /// How long one wait for Codex's output lasts before the slot looks at its messages again.
 pub const PUMP_MS: u64 = 100
 
@@ -27,10 +28,13 @@ priv const UNCERTAIN_WRITE: str = "the node stopped while it was writing to Code
 /// What the link tells a slot.
 @derive(Eq, Show)
 pub enum SlotMsg {
-    Assign { session: str }
+    /// Serve `session`. `gen` numbers the assignment, and the slot names it in what it says.
+    Assign { session: str, gen: u64 }
     Run { turn: str, prompt: str, repo: str }
     Interrupt { turn: str }
     Ask { turn: str }
+    /// The session leaves the slot: the link takes it back.
+    Leave
 }
 
 /// What a slot tells the link.
@@ -38,7 +42,14 @@ pub enum SlotMsg {
 pub enum Up {
     Logged { session: str, entries: Vec<nodeproto.Entry> }
     Know { session: str, turn: str, known: bool }
-    Released { slot: u64, session: str }
+    /// The session has had nothing to do for `idle_ms`. `seen` counts the messages the slot took
+    /// since its `Assign`; the link takes the slot back only when it sent no more than that.
+    Idle { slot: u64, gen: u64, seen: u64 }
+    /// The session failed in its slot after taking `seen` messages. The slot waits for its next
+    /// `Assign`, and the messages it had not taken go back to the session's queue.
+    Failed { slot: u64, gen: u64, session: str, seen: u64, why: str }
+    /// The slot's thread ended: the link closed.
+    Released { slot: u64 }
 }
 
 /// What every slot is told.
@@ -51,6 +62,13 @@ pub struct Serve {
     pub login: str
     /// The command that runs `codex app-server` in the workspace.
     pub codex: Vec<str>
+    /// For tests: how long to wait after writing a turn's start to Codex and before saving that it
+    /// was taken, so a test can stop the node in that window. 0 everywhere else.
+    pub hold_turn_write_ms: u64 = 0
+    /// How long a session with nothing to do keeps its slot.
+    pub idle_ms: u64 = IDLE_MS
+    /// How many sessions run at once: the number of slots.
+    pub max_sessions: u64 = 32
 }
 
 priv struct Slot {
@@ -58,6 +76,12 @@ priv struct Slot {
     dir: str
     st: SessionState
     log: SessionLog
+    /// Messages taken since the `Assign`.
+    seen: u64
+    /// The link asked the session to leave.
+    left: bool
+    /// The assignment this session is serving under.
+    gen: u64
 }
 
 /// The workspace id of a session: `s-` and the hex digits of its id.
@@ -130,7 +154,7 @@ priv fn open_slot(cfg: Serve, session: str, up: std.sync.Channel<Up>) -> Slot ne
         started: false, opened_with: "", writes: 0, writing: false, inputs: [], doomed: false, turns: [], login_hash: "",
     }
     let (log, entries) = SessionLog.open(std.path.join(dir, "log"), session) catch { e => fail io("read the session log", e) }
-    let s = Slot { cfg: cfg.clone(), dir, st, log }
+    let s = Slot { cfg: cfg.clone(), dir, st, log, seen: 0, left: false, gen: 0 }
     let taken: Set<str> = Set.new()
     for e in entries {
         if find(s.st, e.turn) is .None {
@@ -167,6 +191,10 @@ priv fn has_work(s: Slot) -> bool {
 priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sys.Fs } fails { Broke } {
     match m {
         .Assign { .. } => {},
+        .Leave => {
+            s.left = true
+            return
+        },
         .Run { turn, prompt, repo } => {
             if find(s.st, turn) is .Some(_) { return }
             std.sys.Fs.write_atomic(prompt_path(s.dir, turn), std.bytes.of_str(prompt).view_of()) catch { e => fail io("write", e) }
@@ -192,12 +220,21 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
     }
 }
 
-/// Acts on every message waiting.
+/// Acts on one message and counts it. A message that fails is not counted, so the link gives it
+/// again.
+priv fn take(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sys.Fs } fails { Broke } {
+    let counted = !(m is .Leave) && !(m is .Assign { .. })
+    on_msg(mut s, up, m)?
+    if counted { s.seen += 1 }
+}
+
+/// Acts on every message waiting. Returns false when the link closed or the session left.
 priv fn take_msgs(mut s: Slot, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { std.sys.Fs } fails { Broke } {
     loop {
+        if s.left { return false }
         let got = inbox.try_recv()
         match move got {
-            .Ok(m) => on_msg(mut s, up, m)?,
+            .Ok(m) => take(mut s, up, m)?,
             .Err(.Empty) => return true,
             .Err(.Closed) => return false,
         }
@@ -216,16 +253,28 @@ priv fn fail_waiting(mut s: Slot, up: std.sync.Channel<Up>, why: str) needs { st
     }
 }
 
-/// Runs one session in a slot until the link closes.
-priv fn serve_session(mut s: Slot, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+/// Runs one session in slot `slot` until it leaves or the link closes. Returns false when the
+/// link closed.
+priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    let idle_since = now_ms()
+    let told_at: u64 = std.u64.MAX
     loop {
-        if !take_msgs(mut s, inbox, up)? { return }
+        if !take_msgs(mut s, inbox, up)? { return s.left }
         if !has_work(s) && !s.st.doomed {
-            let got = inbox.recv_timeout(500_000_000)
+            // Idle: say so once for each stretch of quiet, then wait to leave or to work again.
+            if now_ms() >= idle_since + s.cfg.idle_ms && told_at != s.seen {
+                let _ = up.send(.Idle { slot, gen: s.gen, seen: s.seen })
+                told_at = s.seen
+            }
+            let got = inbox.recv_timeout(100_000_000)
             match move got {
-                .Ok(m) => on_msg(mut s, up, m)?,
+                .Ok(m) => {
+                    take(mut s, up, m)?
+                    if s.left { return true }
+                    idle_since = now_ms()
+                },
                 .Err(.Timeout) => {},
-                .Err(_) => return,
+                .Err(_) => return false,
             }
             continue
         }
@@ -244,9 +293,10 @@ priv fn serve_session(mut s: Slot, inbox: std.sync.Channel<SlotMsg>, up: std.syn
                 let conn = c
                 let ran = try drive(mut s, mut conn, rec.base, inbox, up)
                 hang_up(conn)
+                idle_since = now_ms()
                 match move ran {
-                    .Ok(true) => {},
-                    .Ok(false) => return,
+                    .Ok(true) => if s.left { return true } else { idle_since = 0 },
+                    .Ok(false) => return s.left,
                     .Err(b) => {
                         say("session ${s.st.session}: ${b.why}")
                         fail_waiting(mut s, up, b.why)?
@@ -257,26 +307,61 @@ priv fn serve_session(mut s: Slot, inbox: std.sync.Channel<SlotMsg>, up: std.syn
     }
 }
 
-/// A slot's thread: serves each session the link assigns to it, one at a time.
+/// The workspace's lock. The slot the session just left may not have let go of it yet, so it is
+/// asked for again for up to ten seconds.
+priv fn lock_waiting(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { Broke } {
+    for _ in 0u64..100 {
+        let got = try lock_workspace(dir)
+        match move got {
+            .Ok(fd) => return fd,
+            .Err(_) => {
+                let flag = std.sync.WaitFlag.new()
+                let _ = flag.wait_timeout(100_000_000)
+            },
+        }
+    }
+    lock_workspace(dir)?
+}
+
+/// A slot's thread: serves each session the link assigns to it, one at a time, until the link
+/// closes. A session that fails is reported with how many messages it took, and the messages
+/// still waiting for it here are left for the link to give again.
 pub fn run_slot(cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } {
     loop {
         let got = try inbox.recv()
-        let .Ok(m) = got else { return }
-        let .Assign { session } = m else { continue }
+        let .Ok(m) = got else {
+            let _ = up.send(.Released { slot })
+            return
+        }
+        // Messages for a session that failed here wait at the link again.
+        let .Assign { session, gen } = m else { continue }
+        let seen: u64 = 0
         let dir = workspace_dir(cfg.ctx.root, workspace_of(session))
-        let locked = try lock_workspace(dir)
-        match move locked {
-            .Err(b) => say("session $session: ${b.why}"),
+        let locked = try lock_waiting(dir)
+        let outcome: Result<bool, Broke> = match move locked {
+            .Err(b) => .Err(b),
             .Ok(lock) => {
                 let served = try {
                     let s = open_slot(cfg, session, up)?
-                    serve_session(mut s, inbox, up)?
+                    s.gen = gen
+                    let r = try serve_session(mut s, slot, inbox, up)
+                    seen = s.seen
+                    r?
                 }
                 std.sys.Fs.close_quiet(move lock)
-                if served is .Err(b) { say("session $session stopped: ${b.why}") }
+                served
             },
         }
-        let _ = up.send(.Released { slot, session })
-        return
+        match move outcome {
+            .Ok(true) => {},
+            .Ok(false) => {
+                let _ = up.send(.Released { slot })
+                return
+            },
+            .Err(b) => {
+                say("session $session failed: ${b.why}")
+                let _ = up.send(.Failed { slot, gen, session: session.clone(), seen, why: b.why.clone() })
+            },
+        }
     }
 }

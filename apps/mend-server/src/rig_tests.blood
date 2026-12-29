@@ -48,6 +48,13 @@ stream() {
   echo "$$x" >> /workspace/repo/changes.txt
   echo '{"method":"item/completed","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","item":{"type":"agentMessage","id":"m'"$$u"'","text":"done"}}}'
   echo '{"method":"turn/completed","params":{"threadId":"'"$$t"'","turn":{"id":"'"$$u"'","status":"completed"}}}'
+  # Codex keeps reporting for a moment after a turn ends, while the node takes the change.
+  local k=0
+  while [ $$k -lt 20 ]; do
+    echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"'"$$t"'"}}'
+    k=$$((k+1))
+    sleep 0.01
+  done
 }
 while IFS= read -r l; do
   printf '%s\\n' "$$l" >> $$log
@@ -262,5 +269,12 @@ priv fn starts_of(lines: Vec<str>, text: str) -> u64 {
     let n: u64 = 0
     let marker = "\"text\":${std.json.encode(text)}"
     for l in lines { if l.contains("\"turn/start\"") && l.contains(marker) { n += 1 } }
+    n
+}
+
+/// How many Codex processes the session's workspace started: each one says `initialize` first.
+priv fn codex_starts(r: Rig, sid: str) -> u64 needs { std.sys.Process, std.sys.Fs } {
+    let n: u64 = 0
+    for l in sent_to_codex(r, sid) { if l.contains("\"method\":\"initialize\"") { n += 1 } }
     n
 }
