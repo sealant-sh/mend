@@ -18,8 +18,9 @@ rules describe `main` and do not apply here.
 - `pkg/vmm`: the `Vmm` service, which every microVM monitor implements. `pkg/vmm/ch` is Cloud
   Hypervisor v54.
 - `pkg/session`: the turn state machine, with its lease.
-- `marrow`: our own microVM monitor for Linux KVM. It depends on nothing else here except
-  `pkg/vmm`, so it can become its own repo.
+
+Marrow, our own microVM monitor, is a separate repo, `../marrow` (`sealant-sh/marrow`). Mend will start
+its program through a `Vmm` layer, as it does with Cloud Hypervisor.
 
 ## Working here
 
@@ -36,8 +37,6 @@ blood check
 blood lint
 blood test
 ```
-
-Tests tagged `kvm` start real guests and need `/dev/kvm`.
 
 - Give every package a `caps` list. A pure package has `caps: []`, and only an app provides
   `std.sys.Host`.
