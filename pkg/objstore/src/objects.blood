@@ -1,0 +1,255 @@
+namespace objstore
+
+// Where the server keeps captures: a directory on its own disk, or an S3 bucket. Both hold sealed
+// objects (`capture.vault`) under `projects/<project>/<packs|manifests>/<key>`, written once, and
+// both are written only through URLs the server presigns: a node gets a URL for each object it
+// uploads, and never a credential. A disk URL is a path on the server itself (`/store/<token>`),
+// which a node puts to as it puts to S3. An object that is there already is kept: S3 is asked with
+// `If-None-Match: *`, and the disk store answers 412 itself.
+
+pub enum Backend {
+    Disk { dir: str }
+    S3 { s3: S3 }
+}
+
+/// The store and the secret disk tokens are signed with.
+pub struct Objects {
+    pub backend: Backend
+    pub token_secret: Vec<u8>
+    /// How long the URLs it signs last.
+    pub url_seconds: u64 = URL_SECONDS
+}
+
+/// How long a presigned URL lasts.
+pub const URL_SECONDS: u64 = 900
+
+/// The largest sealed object the store takes: a pack of PACK_MAX, sealed.
+pub fn sealed_max() -> u64 { capture.vault.sealed_size(capture.format.PACK_MAX) }
+
+pub fn space_dir(s: capture.format.Space) -> str { match s { .Packs => "packs", .Manifests => "manifests" } }
+
+/// The object's name in the store.
+pub fn object_name(project: str, space: capture.format.Space, key: capture.format.Key) -> str {
+    "projects/$project/${space_dir(space)}/${key.hex()}"
+}
+
+/// The wall clock in Unix seconds.
+pub fn unix_now() -> i64 needs { std.sys.Clock } { unix_of_rfc3339(std.time.format_rfc3339(std.sys.Clock.wall())) }
+
+priv fn digits(s: str, at: u64, n: u64) -> i64 {
+    let v: i64 = 0
+    for i in at..at + n {
+        let b = if i < s.len() { s.byte(i) } else { '0' }
+        if b >= '0' && b <= '9' { v = v * 10 + (b - '0').to_i64() }
+    }
+    v
+}
+
+/// Unix seconds of `YYYY-MM-DDTHH:MM:SS...Z` (days from civil, after Howard Hinnant).
+pub fn unix_of_rfc3339(s: str) -> i64 {
+    let y0 = digits(s, 0, 4)
+    let m = digits(s, 5, 2)
+    let d = digits(s, 8, 2)
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let days = era * 146_097 + doe - 719_468
+    days * 86_400 + digits(s, 11, 2) * 3_600 + digits(s, 14, 2) * 60 + digits(s, 17, 2)
+}
+
+@derive(Copy, Eq, Show)
+pub enum StoreFault {
+    Missing
+    /// The store answered something else, or could not be reached.
+    Unavailable
+}
+
+/// Where a node puts `key`: an absolute URL, or a path on the server it talks to.
+pub fn Objects.put_url(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key, sealed: u64) -> str needs { std.sys.Clock, ossl.Sys } fails { StoreFault } {
+    match o.backend {
+        .Disk { .. } => {
+            let g = Grant { project: project.clone(), space, key, max: sealed, expires: unix_now() + o.url_seconds.to_i64() }
+            let t = sign_grant(o.token_secret.view_of(), g) catch { _ => fail StoreFault.Unavailable }
+            "/store/$t"
+        },
+        .S3 { s3 } => s3.url("PUT", object_name(project, space, key), unix_now(), o.url_seconds) catch { _ => fail StoreFault.Unavailable },
+    }
+}
+
+priv fn disk_path(dir: str, name: str) -> str { "$dir/$name" }
+
+/// The sealed object's size.
+pub fn Objects.size(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key) -> u64 needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { StoreFault } {
+    let name = object_name(project, space, key)
+    match o.backend {
+        .Disk { dir } => {
+            let st = std.sys.Fs.stat(disk_path(dir, name)) catch { e => if e.kind is .NotFound { fail StoreFault.Missing } else { fail StoreFault.Unavailable } }
+            st.len
+        },
+        .S3 { s3 } => {
+            let u = s3.url("HEAD", name, unix_now(), URL_SECONDS) catch { _ => fail StoreFault.Unavailable }
+            let url = parse_url(u) catch { _ => fail StoreFault.Unavailable }
+            let r = fetch("HEAD", url, [], [], 0, 30_000) catch { _ => fail StoreFault.Unavailable }
+            if r.status == 404 { fail StoreFault.Missing }
+            if r.status != 200 { fail StoreFault.Unavailable }
+            let n = r.header("Content-Length") ?? fail StoreFault.Unavailable
+            std.num.parse_u64(n) catch { _ => fail StoreFault.Unavailable }
+        },
+    }
+}
+
+/// `len` bytes of the sealed object from `offset`, exactly.
+pub fn Objects.read(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key, offset: u64, len: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { StoreFault } {
+    if len == 0 { return [] }
+    let name = object_name(project, space, key)
+    match o.backend {
+        .Disk { dir } => {
+            let fd = std.sys.Fs.open(disk_path(dir, name), std.sys.OpenHow.Read) catch { e => if e.kind is .NotFound { fail StoreFault.Missing } else { fail StoreFault.Unavailable } }
+            let into = std.bytes.Bytes.new()
+            let got = try std.sys.Fs.read_at(fd, offset, len, mut into)
+            std.sys.Fs.close_quiet(move fd)
+            let n = got.ok() ?? 0
+            if n != len { fail StoreFault.Unavailable }
+            std.bytes.Bytes.into_vec(move into)
+        },
+        .S3 { s3 } => {
+            let u = s3.url("GET", name, unix_now(), URL_SECONDS) catch { _ => fail StoreFault.Unavailable }
+            let url = parse_url(u) catch { _ => fail StoreFault.Unavailable }
+            let r = fetch("GET", url, [("Range", "bytes=$offset-${offset + len - 1}")], [], len + 1, 120_000) catch { _ => fail StoreFault.Unavailable }
+            if r.status == 404 { fail StoreFault.Missing }
+            if (r.status != 206 && r.status != 200) || r.body.len() < len { fail StoreFault.Unavailable }
+            if r.status == 200 { return r.body.slice(offset, offset + len) }
+            r.body
+        },
+    }
+}
+
+/// What a put to the disk store did.
+@derive(Copy, Eq, Show)
+pub enum DiskPut {
+    Kept
+    /// An object of that name was there: it is kept, and this is dropped.
+    There
+    /// The token is not this server's, has expired, or the body is past its bound.
+    Refused
+    Failed
+}
+
+/// Writes `body` as the object `token` names: to a fresh name, synced, then linked into place
+/// only if nothing is there, so a put is write-once and one cut short leaves nothing.
+pub fn Objects.disk_put(o: Objects, token: str, body: [u8]) -> DiskPut needs { std.sys.Fs, std.sys.Clock, std.sys.Random, ossl.Sys } {
+    let .Disk { dir } = o.backend else { return .Refused }
+    let .Some(g) = check_grant(o.token_secret.view_of(), token, unix_now()) else { return .Refused }
+    if body.len() > g.max || body.len() < capture.vault.HEADER { return .Refused }
+    let folder = "$dir/projects/${g.project}/${space_dir(g.space)}"
+    if !make_private_dirs(dir, ["projects", g.project.clone(), space_dir(g.space)]) { return .Failed }
+    let dest = "$folder/${g.key.hex()}"
+    if std.sys.Fs.exists(dest) ?? false { return .There }
+    let nonce = std.sys.Random.bytes(8) ?? []
+    let tmp = "$dir/tmp/${g.key.hex()}.${std.text.to_hex(nonce)}"
+    if !make_private_dirs(dir, ["tmp"]) { return .Failed }
+    let wrote = try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(tmp), std.sys.OpenHow.CreateNew, 0o600)?
+        let w = try std.sys.Fs.write_all(fd, body)
+        let s = try std.sys.Fs.sync(fd, .Stable)
+        std.sys.Fs.close_quiet(move fd)
+        w?
+        s?
+    }
+    if wrote.is_err() {
+        let _ = try std.sys.Fs.remove(tmp)
+        return .Failed
+    }
+    // A link fails when the name is taken, where a rename would replace it.
+    let linked = try std.sys.Fs.link_os(std.path.OsPath.from_str(tmp), std.path.OsPath.from_str(dest))
+    let _ = try std.sys.Fs.remove(tmp)
+    match linked {
+        .Ok(_) => {
+            let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder))
+            .Kept
+        },
+        .Err(e) => if e.kind == std.sys.IoKind.Exists { .There } else { .Failed },
+    }
+}
+
+/// Makes `root/parts[0]/parts[1]/...`, each 0700.
+pub fn make_private_dirs(root: str, parts: Vec<str>) -> bool needs { std.sys.Fs } {
+    let at = root.clone()
+    for p in parts {
+        if p.is_empty() || p.contains("/") || p == "." || p == ".." { return false }
+        at = "$at/$p"
+        if std.sys.Fs.exists(at) ?? false { continue }
+        let made = try std.sys.Fs.create_dir_mode(at, 0o700)
+        if made is .Err(e) && e.kind != std.sys.IoKind.Exists { return false }
+    }
+    true
+}
+
+/// A sealed object read by the server: its plain bytes, a segment at a time, through the
+/// project's key. Every read is checked by its tags; bytes the store returns that do not open are
+/// `Short`, never taken.
+pub struct SealedReader {
+    pub objects: Objects
+    pub project: str
+    pub public: Vec<u8>
+    pub private: Vec<u8>
+}
+
+priv fn store_err(f: StoreFault) -> capture.format.StoreError {
+    match f { .Missing => .Missing, .Unavailable => .Io { errno: 5 } }
+}
+
+priv fn opener_of(r: SealedReader, space: capture.format.Space, key: capture.format.Key) -> capture.vault.Opener needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { capture.format.StoreError } {
+    let head = r.objects.read(r.project, space, key, 0, capture.vault.HEADER) catch { f => fail store_err(f) }
+    let max = if space == .Packs { capture.format.PACK_MAX } else { capture.format.MANIFEST_MAX }
+    capture.vault.Opener.new(r.private.view_of(), r.public.view_of(), space, key, head.view_of(), max) catch { _ => fail capture.format.StoreError.Short }
+}
+
+/// The plain size of an object.
+pub fn SealedReader.size(r: SealedReader, space: capture.format.Space, key: capture.format.Key) -> u64 needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { capture.format.StoreError } {
+    let o = opener_of(r, space, key)?
+    let total = r.objects.size(r.project, space, key) catch { f => fail store_err(f) }
+    if total != capture.vault.sealed_size(o.size) { fail capture.format.StoreError.Short }
+    o.size
+}
+
+/// `len` plain bytes from `offset`, exactly.
+pub fn SealedReader.read(r: SealedReader, space: capture.format.Space, key: capture.format.Key, offset: u64, len: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { capture.format.StoreError } {
+    let o = opener_of(r, space, key)?
+    if offset > o.size || len > o.size - offset { fail capture.format.StoreError.Short }
+    let out: Vec<u8> = Vec.with_capacity(len)
+    if len == 0 { return out }
+    let first = offset / capture.vault.SEGMENT
+    let last = (offset + len - 1) / capture.vault.SEGMENT
+    let (start, _) = o.place(first)
+    let (lstart, llen) = o.place(last)
+    let sealed = r.objects.read(r.project, space, key, start, lstart + llen - start) catch { f => fail store_err(f) }
+    for i in first..last + 1 {
+        let (s, l) = o.place(i)
+        let at = s - start
+        let plain = o.open(i, sealed.view_of()[at..at + l]) catch { _ => fail capture.format.StoreError.Short }
+        let seg_start = i * capture.vault.SEGMENT
+        let from = if offset > seg_start { offset - seg_start } else { 0 }
+        let to = std.num.min(plain.len(), offset + len - seg_start)
+        for j in from..to { out.push(plain[j]) }
+    }
+    o.wipe()
+    out
+}
+
+/// The server's reads of a project's captures, as a `capture.format.Store`: what `load_manifest`,
+/// `Catalog` and `verify_pack` read through. It never writes.
+pub layer SealedStore(r: SealedReader): capture.format.Store needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } {
+    fn put(_space: capture.format.Space, _key: capture.format.Key, _bytes: [u8]) fails { capture.format.StoreError } {
+        fail capture.format.StoreError.Io { errno: 30 }
+    }
+    fn size(space: capture.format.Space, key: capture.format.Key) -> u64 fails { capture.format.StoreError } {
+        r.size(space, key)?
+    }
+    fn read(space: capture.format.Space, key: capture.format.Key, offset: u64, len: u64) -> Vec<u8> fails { capture.format.StoreError } {
+        r.read(space, key, offset, len)?
+    }
+}

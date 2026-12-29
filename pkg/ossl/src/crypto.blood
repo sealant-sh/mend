@@ -1,0 +1,103 @@
+namespace ossl
+
+// Random bytes, X25519, HMAC-SHA-256, HKDF and AES-256-GCM, all from OpenSSL's libcrypto
+// (`crypto.c`). Blood's own crypto is unaudited, so whatever keeps a secret goes through these.
+
+/// Why a crypto call refused: bad lengths, a low-order key, or OpenSSL's own failure.
+@derive(Copy, std.Show, std.Eq)
+pub struct CryptoError {}
+
+/// Ciphertext whose tag does not verify: forged, damaged, or under another key.
+@derive(Copy, std.Show, std.Eq)
+pub struct Forged {}
+
+pub const KEY_LEN: u64 = 32
+pub const NONCE_LEN: u64 = 12
+pub const TAG_LEN: u64 = 16
+
+/// `n` random bytes.
+pub fn random(n: u64) -> Vec<u8> needs { Sys } fails { CryptoError } {
+    let out = Vec.filled(n, 0u8)
+    if Sys.random(mut out) != 0 { fail CryptoError {} }
+    out
+}
+
+/// An X25519 key pair.
+@derive(Eq)
+pub struct KeyPair {
+    pub private: Vec<u8>
+    pub public: Vec<u8>
+}
+
+pub fn x25519_new() -> KeyPair needs { Sys } fails { CryptoError } {
+    let out = Vec.filled(64, 0u8)
+    if Sys.x25519_new(mut out) != 0 { fail CryptoError {} }
+    let kp = KeyPair { private: out.slice(0, 32), public: out.slice(32, 64) }
+    Sys.cleanse(mut out)
+    kp
+}
+
+/// The public key of `private`.
+pub fn x25519_public(private: [u8]) -> Vec<u8> needs { Sys } fails { CryptoError } {
+    let out = Vec.filled(32, 0u8)
+    if Sys.x25519_public(private, mut out) != 0 { fail CryptoError {} }
+    out
+}
+
+/// The shared secret of `private` and the other side's `public`. A public key of low order is
+/// refused.
+pub fn x25519(private: [u8], public: [u8]) -> Vec<u8> needs { Sys } fails { CryptoError } {
+    let out = Vec.filled(32, 0u8)
+    if Sys.x25519(private, public, mut out) != 0 { fail CryptoError {} }
+    out
+}
+
+pub fn hmac_sha256(key: [u8], data: [u8]) -> Vec<u8> needs { Sys } fails { CryptoError } {
+    let out = Vec.filled(32, 0u8)
+    if Sys.hmac_sha256(key, data, mut out) != 0 { fail CryptoError {} }
+    out
+}
+
+/// HKDF-SHA-256 (RFC 5869): `len` bytes, at most 255 blocks of 32.
+pub fn hkdf_sha256(salt: [u8], ikm: [u8], info: [u8], len: u64) -> Vec<u8> needs { Sys } fails { CryptoError } {
+    if len == 0 || len > 255 * 32 { fail CryptoError {} }
+    let prk = hmac_sha256(salt, ikm)?
+    let out: Vec<u8> = []
+    let prev: Vec<u8> = []
+    let i: u8 = 1
+    while out.len() < len {
+        let block: Vec<u8> = []
+        for b in prev { block.push(b) }
+        for b in info { block.push(b) }
+        block.push(i)
+        prev = hmac_sha256(prk.view_of(), block.view_of())?
+        for b in prev {
+            if out.len() < len { out.push(b) }
+        }
+        i += 1
+    }
+    Sys.cleanse(mut prk)
+    out
+}
+
+/// AES-256-GCM: the ciphertext of `plain`, then its tag.
+pub fn gcm_seal(key: [u8], nonce: [u8], aad: [u8], plain: [u8]) -> Vec<u8> needs { Sys } fails { CryptoError } {
+    let out = Vec.filled(plain.len() + TAG_LEN, 0u8)
+    let n = Sys.gcm_seal(key, nonce, aad, plain, mut out)
+    if n < 0 || n.to_u64() != plain.len() + TAG_LEN { fail CryptoError {} }
+    out
+}
+
+/// AES-256-GCM: the plaintext of `sealed` (ciphertext then tag). A tag that does not verify
+/// fails `Forged`, and nothing of the plaintext is returned.
+pub fn gcm_open(key: [u8], nonce: [u8], aad: [u8], sealed: [u8]) -> Vec<u8> needs { Sys } fails { CryptoError, Forged } {
+    if sealed.len() < TAG_LEN { fail Forged {} }
+    let out = Vec.filled(sealed.len() - TAG_LEN, 0u8)
+    let n = Sys.gcm_open(key, nonce, aad, sealed, mut out)
+    if n == -2 { fail Forged {} }
+    if n < 0 || n.to_u64() != sealed.len() - TAG_LEN { fail CryptoError {} }
+    out
+}
+
+/// Overwrites `buf` with zeros.
+pub fn wipe(mut buf: Vec<u8>) needs { Sys } { Sys.cleanse(mut buf) }

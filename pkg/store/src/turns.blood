@@ -99,6 +99,9 @@ pub fn queue_prompt(owner: str, session_id: str, text: str) -> Option<TurnRow> n
     sql.tx({ mut tx =>
         let locked = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid AND owner_id = $owner::uuid FOR UPDATE")?
         if locked is .None { return .None }
+        // A new prompt is the person working on: a stop's save is over, and the node lets the
+        // workspace's processes go on before it runs the turn.
+        save_live(tx, session_id)?
         let ordinal = tx.scalar<i64>(sql"SELECT coalesce(max(ordinal), 0)::bigint + 1 FROM turns WHERE session_id = $session_id::uuid")?
         let id = tx.scalar<str>(sql"INSERT INTO turns (session_id, ordinal, prompt, phase) VALUES ($session_id::uuid, $ordinal, $text, 'queued') RETURNING id::text")?
         let first = append_event(tx, session_id, id, "turn.queued", sql"jsonb_build_object('turn_id', $id::text, 'ordinal', $ordinal::bigint, 'prompt', $text::text)")?

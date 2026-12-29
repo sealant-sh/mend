@@ -28,6 +28,10 @@ test "every command reads its flags and operands" {
     assert parsed(["send", "1a2b"])? == Cmd.Send { session: "1a2b", prompt: .None, json: false }
     assert parsed(["attach", "1a2b", "--json"])? == Cmd.Attach { session: "1a2b", json: true }
     assert parsed(["stop", "1a2b"])? == Cmd.Stop { session: "1a2b", json: false }
+    assert parsed(["stop", "1a2b", "--save"])? == Cmd.Stop { session: "1a2b", json: false, save: true, wait: true }
+    assert parsed(["stop", "--save", "--no-wait", "1a2b"])? == Cmd.Stop { session: "1a2b", json: false, save: true, wait: false }
+    assert parsed(["saves", "1a2b", "--json"])? == Cmd.Saves { session: "1a2b", json: true }
+    assert (try parsed(["stop", "1a2b", "--no-wait"])).is_err()
     assert parsed(["sessions"])? == Cmd.Sessions { json: false }
 }
 
@@ -36,7 +40,7 @@ test "--help anywhere after a command asks for that command's help" {
     assert parsed(["send", "x", "-h"])? == Cmd.Help { topic: "send" }
     assert parsed(["project", "add", "--help"])? == Cmd.Help { topic: "project add" }
     assert parsed(["project"])? == Cmd.Help { topic: "project" }
-    for topic in ["", "login", "project", "project add", "project ls", "codex", "send", "attach", "stop", "sessions"] {
+    for topic in ["", "login", "project", "project add", "project ls", "codex", "send", "attach", "stop", "saves", "sessions"] {
         let text = help_for(topic) ?? ""
         assert text.contains("Usage") && text.contains("Exit status") && text.contains("3  the server could not be reached")
     }

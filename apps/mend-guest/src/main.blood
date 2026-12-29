@@ -2,7 +2,7 @@ namespace guest
 
 pub const VERSION: str = "0.1.0-blood"
 
-const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N] [--proxy-socket PATH [--ca FILE]]\n       mend-guest forward --listen 127.0.0.1:3128 --to PATH\n       mend-guest vm                    # PID 1 of a microVM\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH | --vsock CID:PORT\n       mend-guest connect --socket PATH | --vsock PATH [--port N]\n       mend-guest save --state DIR --chain NAME|all [--final] [--run TOKEN]   # run by serve\n       mend-guest restore --state DIR [--run TOKEN]                           # run by serve\n       mend-guest keep --socket PATH --repo DIR --home DIR --user NAME   # tells a guest what to save\n       mend-guest --version\n"
+const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N] [--proxy-socket PATH [--ca FILE]]\n       mend-guest forward --listen 127.0.0.1:3128 --to PATH\n       mend-guest vm                    # PID 1 of a microVM\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH | --vsock CID:PORT\n       mend-guest connect --socket PATH | --vsock PATH [--port N]\n       mend-guest save --state DIR --chain NAME|all [--final] [--run TOKEN]   # run by serve\n       mend-guest restore --state DIR [--run TOKEN]                           # run by serve\n       mend-guest keep --socket PATH --repo DIR --home DIR --user NAME [--worktree ID --epoch N]   # tells a guest what to save\n       mend-guest --version\n"
 
 /// The value after `flag` in `args`.
 priv fn flag(args: Vec<str>, name: str) -> Option<str> {
@@ -42,9 +42,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
                 if flag(rest, "--state") is .Some(st) && flag(rest, "--chain") is .Some(ch) { return run_save(st, ch, final_save, flag(rest, "--run") ?? "") }
             }
         }
-        if command == "keep" && flags_known(args, ["--socket", "--repo", "--home", "--user"]) {
+        if command == "keep" && flags_known(args, ["--socket", "--repo", "--home", "--user", "--worktree", "--epoch"]) {
             if flag(args, "--socket") is .Some(sock) && flag(args, "--repo") is .Some(repo) && flag(args, "--home") is .Some(home) && flag(args, "--user") is .Some(user) {
-                return keep_cmd(sock, guestproto.Keep { repo, home, user })
+                let epoch = std.num.parse_u64(flag(args, "--epoch") ?? "1") ?? 0
+                return keep_cmd(sock, guestproto.Keep { repo, home, user, worktree: flag(args, "--worktree") ?? "local", epoch: epoch.to_u32() })
             }
         }
         if command == "restore" && flags_known(args, ["--state", "--run"]) {

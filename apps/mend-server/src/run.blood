@@ -221,13 +221,69 @@ priv fn engine_thread(pool: sql.pg.Pool, control: std.sync.Channel<store.Control
     }
 }
 
+/// The master key in `path`: 32 random bytes in hex, made 0600 the first time.
+priv fn master_key(path: str) -> Option<Vec<u8>> needs { std.sys.Fs, ossl.Sys } {
+    if !(std.sys.Fs.exists(path) ?? false) {
+        let key = (try ossl.random(32)).ok() ?? return .None
+        let made = try {
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, 0o600)?
+            let w = try std.sys.Fs.write_all(fd, std.bytes.of_str("${std.text.to_hex(key)}\n").view_of())
+            let s = try std.sys.Fs.sync(fd, .Stable)
+            std.sys.Fs.close_quiet(move fd)
+            w?
+            s?
+        }
+        if made.is_err() { return .None }
+    }
+    let text = (try std.sys.Fs.read_text(path)).ok() ?? return .None
+    let hex = text.trim()
+    let out = store.unhex(hex)
+    if out.len() != 32 { return .None }
+    .Some(out)
+}
+
+priv fn env_or(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+
+/// The store `--store` names, and the master key, or why not.
+priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std.sys.Fs, std.sys.Env, ossl.Sys } {
+    if o.store.is_empty() { return .Ok(.None) }
+    if o.store_key_file.is_empty() { return .Err("--store needs --store-key-file") }
+    let .Some(master) = master_key(o.store_key_file) else { return .Err("cannot read or make the master key in ${o.store_key_file}: 64 hex digits") }
+    let secret = (try ossl.hmac_sha256(master.view_of(), std.bytes.of_str("mend disk store tokens 1").view_of())).ok() ?? return .Err("cannot derive the token key")
+    let backend: objstore.Backend = if o.store == "s3" {
+        let secret_file = std.sys.Env.var("MEND_S3_SECRET_ACCESS_KEY_FILE") ?? ""
+        let sk = if secret_file.is_empty() { std.sys.Env.var("MEND_S3_SECRET_ACCESS_KEY") ?? "" } else { ((try std.sys.Fs.read_text(secret_file)).ok() ?? "").trim() }
+        let s3 = objstore.S3 { endpoint: env_or("MEND_S3_ENDPOINT"), bucket: env_or("MEND_S3_BUCKET"), zone: env_or("MEND_S3_REGION"), access_key: env_or("MEND_S3_ACCESS_KEY_ID"), secret_key: sk }
+        if (try objstore.parse_url("${s3.endpoint}/")).is_err() { return .Err("MEND_S3_ENDPOINT must be http://ADDR:PORT on this machine or a private network; end TLS in front of the store") }
+        if s3.bucket.is_empty() || s3.zone.is_empty() || s3.access_key.is_empty() || s3.secret_key.is_empty() { return .Err("--store s3 needs MEND_S3_BUCKET, MEND_S3_REGION, MEND_S3_ACCESS_KEY_ID and MEND_S3_SECRET_ACCESS_KEY_FILE") }
+        .S3 { s3 }
+    } else {
+        if !(std.sys.Fs.exists(o.store) ?? false) {
+            let made = try std.sys.Fs.create_dir_mode(o.store, 0o700)
+            if made.is_err() { return .Err("cannot make ${o.store}") }
+        }
+        .Disk { dir: o.store.clone() }
+    }
+    // For tests, URLs that expire sooner.
+    let secs = std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_URL_SECONDS") ?? "") ?? objstore.URL_SECONDS
+    .Ok(.Some(Keeping { objects: objstore.Objects { backend, token_secret: secret, url_seconds: secs }, master }))
+}
+
 /// Runs the server: migrations, the engine lease, recovery, then the API, the feeder and the
 /// engine until SIGINT or SIGTERM.
-pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.tasks.Tasks } {
+pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ossl.Sys, czstd.Sys } {
     if o.database_url.is_empty() {
         say("no database URL: pass --database-url or set $DATABASE_ENV")
         return 2
     }
+    let keep = match open_keeping(o) {
+        .Ok(k) => k,
+        .Err(why) => {
+            say(why)
+            return 2
+        },
+    }
+    if keep is .Some(k) { say("keeping saves in ${if k.objects.backend is .S3 { .. } { "s3" } else { o.store.clone() }}") }
     // Before any thread starts, so every thread inherits the blocked signals and SIGTERM reaches
     // the watcher instead of ending the process.
     let watching = try std.sys.Signals.open([.Int, .Term])
@@ -280,7 +336,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
     let bound = try http.BoundServer.bind(http.ServerConfig {
         addr: o.listen_addr,
         port: o.listen_port,
-        config: http.Config { max_body: api.MAX_BODY_BYTES },
+        config: http.Config { max_body: std.num.max(api.MAX_BODY_BYTES, objstore.sealed_max()) },
         drain_ms: 2_000,
     })
     let .Ok((srv, handle)) = bound else {
@@ -301,6 +357,20 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
         return 1
     }
     let code = provide { Hub.Memory } {
+        // For tests: a disk store that misbehaves, its faults in the order given (`refuse`,
+        // `full`, `cut`, `lose`, `slowMS`, or `ok`), each `name*count`.
+        let faults: Vec<str> = []
+        for item in (std.sys.Env.var("MEND_SERVER_TEST_STORE_FAULTS") ?? "").split(",") {
+            let t = item.trim()
+            if t.is_empty() { continue }
+            let parts = t.split("*")
+            let times = std.num.parse_u64(parts.get_cloned(1) ?? "1") ?? 1
+            for _ in 0..std.num.min(times, 10_000) { faults.push(parts[0].clone()) }
+        }
+        if !faults.is_empty() {
+            say("the store plays ${faults.len()} faults for a test")
+            Hub.set_faults(faults)
+        }
         // Before anything is answered: a node that connects at once must not hear that its token
         // is wrong. Its next try would pass, but its log would have said so.
         let tokens = provide { sql.pg.Pooled(pool) } {
@@ -319,7 +389,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
             .Err(.Full { item }) | .Err(.Closed { item }) => item.close(),
         }
         let result = scope {
-            let t_workers = fork { provide { Api(pool), http.SseHub.None } { wpool.run() } }
+            let t_workers = fork { provide { Api(pool, keep.clone()), http.SseHub.None } { wpool.run() } }
             let t_feeder = fork { run_feeder(pool, handle) }
             let t_engine = fork { engine_thread(pool, to_engine, handle) }
             let served = run_front(move srv, wpool, signals)

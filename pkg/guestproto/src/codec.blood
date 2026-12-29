@@ -129,6 +129,7 @@ pub fn keep_problem(k: Keep) -> Option<str> {
     }
     if k.repo == k.home || k.repo.starts_with("${k.home}/") || k.home.starts_with("${k.repo}/") { return .Some("path") }
     if k.user.is_empty() || k.user.len() > MAX_USER || has_nul(k.user) || k.user.contains(":") || k.user.contains("/") { return .Some("user") }
+    if k.worktree.is_empty() || k.worktree.len() > 64 || has_nul(k.worktree) || k.epoch == 0 { return .Some("worktree") }
     .None
 }
 

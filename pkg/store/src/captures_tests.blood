@@ -1,0 +1,347 @@
+namespace store
+
+// The chain and lease on Postgres. Tagged `db`: they need MEND_TEST_DATABASE_URL.
+
+priv fn k(b: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(32, 0)
+    out[0] = 0xaa
+    out[30] = ((b >> 8) & 255).to_u8()
+    out[31] = (b & 255).to_u8()
+    out
+}
+
+priv fn reg(w: str, chain: str, epoch: u32, id: u64, n: u64, parent: u64) -> Register {
+    Register { worktree: w.clone(), chain: chain.clone(), epoch, id: k(id), n, parent: if parent == 0 { [] } else { k(parent) }, kind: "auto" }
+}
+
+priv fn scratch_pool(url: str, size: u64) -> (pg.Config, str, sql.pg.Pool) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { ControlError, sql.Error } {
+    let base = pg_config(url)?
+    let name = scratch_name()?
+    let config = create_scratch(base, name)?
+    let pc = sql.pg.PoolConfig.from_pg(config)
+    pc.max_size = size
+    let pool = sql.pg.Pool.open(pc) catch { _ => fail ControlError.Db { why: "pool" } }
+    (base, name, pool)
+}
+
+priv fn a_session() -> (str, str, str) needs { sql.Db } fails { sql.Error } {
+    let _ = migrate()?
+    let ada = create_person("Ada", key_of(1), "")?
+    let project = create_project(ada.id, "web", ["/tmp/repo"])?
+    let s = create_session(ada.id, project.id, "")? ?? fail sql.Error.NotFound
+    let w = worktree_of(s.id)? ?? fail sql.Error.NotFound
+    (ada.id, s.id, w.id)
+}
+
+@tag("db")
+test "the lease: the first holder takes it, keeps its epoch, and another takes it only by force with the heads" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("the lease") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (_, sid, w) = a_session()?
+                assert worktree_of(sid)?.map { move x => x.id } == .Some(w.clone())
+                let first = take_lease(w, "n1/a", false)?
+                assert first == .Held { epoch: 1, heads: [], taken: true }
+                assert take_lease(w, "n1/a", false)? == .Held { epoch: 1, heads: [], taken: false }
+                assert take_lease(w, "n2/b", false)? == .Other { holder: "n1/a" }
+                assert register(reg(w, "repo", 1, 1, 1, 0), true, "")?.answer == .Taken
+                let taken = take_lease(w, "n2/b", true)?
+                let .Held { epoch, heads, taken: t } = taken else { fail sql.Error.Decode }
+                assert epoch == 2 && t
+                assert heads == [HeadJson { chain: "repo", id: hex(k(1).view_of()), n: 1, kind: "auto" }]
+                // The old holder's next register is fenced.
+                assert register(reg(w, "repo", 1, 2, 2, 1), true, "")?.answer == .LeaseLost
+                assert precheck(reg(w, "repo", 1, 2, 2, 1))? == .LeaseLost
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a register is the chain's compare-and-set: taken, held on a repeat, wrong parent, and a refusal is final" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("register answers") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (_, _, w) = a_session()?
+                let _ = take_lease(w, "n1/a", false)?
+                assert register(reg(w, "repo", 1, 1, 1, 0), true, "")?.answer == .Taken
+                // A lost answer: the same register again.
+                assert register(reg(w, "repo", 1, 1, 1, 0), true, "")?.answer == .Held
+                // Another capture at the same place, or on another parent.
+                assert register(reg(w, "repo", 1, 9, 1, 0), true, "")?.answer == .WrongParent
+                assert register(reg(w, "repo", 1, 2, 2, 7), true, "")?.answer == .WrongParent
+                assert register(reg(w, "repo", 1, 2, 3, 1), true, "")?.answer == .WrongParent
+                // Chains are apart: home starts at 1.
+                assert register(reg(w, "home", 1, 50, 1, 0), true, "")?.answer == .Taken
+                // Missing objects: refused, and for good, however the objects come back.
+                assert register(reg(w, "repo", 1, 2, 2, 1), false, "pack gone")?.answer == .Missing
+                assert was_refused(w, k(2))?
+                assert register(reg(w, "repo", 1, 2, 2, 1), true, "")?.answer == .Missing
+                assert precheck(reg(w, "repo", 1, 2, 2, 1))? == .Missing
+                // The rebuild, another id at the same place, is taken.
+                assert register(reg(w, "repo", 1, 3, 2, 1), true, "")?.answer == .Taken
+                // The head itself stays held even when its objects are looked for and missed.
+                assert register(reg(w, "repo", 1, 3, 2, 1), false, "lost later")?.answer == .Held
+                assert !was_refused(w, k(3))?
+                let rows = captures_of(w)?
+                assert rows.len() == 3
+                let wt = worktree(w)? ?? fail sql.Error.NotFound
+                assert wt.head_list() == [
+                    HeadJson { chain: "home", id: hex(k(50).view_of()), n: 1, kind: "auto" },
+                    HeadJson { chain: "repo", id: hex(k(3).view_of()), n: 2, kind: "auto" },
+                ]
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a register that fails half way changes nothing, and its retry lands" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("a register that fails half way") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (_, _, w) = a_session()?
+                let _ = take_lease(w, "n1/a", false)?
+                // The database fails after the head moved and before the history is written.
+                let _ = sql"CREATE FUNCTION fail_once() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''the disk went away''; END'".exec()?
+                let _ = sql"CREATE TRIGGER fail_captures BEFORE INSERT ON captures FOR EACH ROW EXECUTE FUNCTION fail_once()".exec()?
+                let failed = try register(reg(w, "repo", 1, 1, 1, 0), true, "")
+                assert failed.is_err()
+                let wt = worktree(w)? ?? fail sql.Error.NotFound
+                assert wt.head_list().is_empty()
+                let _ = sql"DROP TRIGGER fail_captures ON captures".exec()?
+                assert register(reg(w, "repo", 1, 1, 1, 0), true, "")?.answer == .Taken
+                assert register(reg(w, "repo", 1, 1, 1, 0), true, "")?.answer == .Held
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+/// One shipper: registers captures `first..first+count` of `chain` in order under `epoch`, each
+/// on the one before (`base` for the first), until its lease is lost. Several run at once over the
+/// same captures, as copies of one register would.
+priv fn shipper(pool: sql.pg.Pool, w: str, epoch: u32, first: u64, count: u64, base: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    provide { sql.pg.Pooled(pool) } {
+        let i: u64 = 0
+        let tries: u64 = 0
+        while i < count && tries < 10_000 {
+            tries += 1
+            let id = first + i
+            let parent = if i == 0 { base } else { id - 1 }
+            // n is the place after the base's.
+            let n = id - first + 1 + (if base == 0 { 0 } else { base_n(w, base) })
+            let got = try register(reg(w, "repo", epoch, id, n, parent), true, "")
+            match got {
+                .Ok(r) => match r.answer {
+                    .Taken | .Held => i += 1,
+                    .LeaseLost => return,
+                    // A copy of this register landed first and the chain moved on.
+                    .WrongParent => i += 1,
+                    .Missing => return,
+                },
+                .Err(_) => {},
+            }
+        }
+    }
+}
+
+priv fn base_n(w: str, base: u64) -> u64 needs { sql.Db } {
+    let rows = captures_of(w) ?? []
+    for r in rows { if r.id == k(base) { return r.n.to_u64() } }
+    0
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct SeenRow { epoch: i64, heads: str }
+
+priv fn taker(pool: sql.pg.Pool, w: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let flag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(3_000_000)
+    provide { sql.pg.Pooled(pool) } {
+        let got = try take_lease(w, "n2/b", true)
+        if got is .Ok(.Held { epoch, heads, .. }) {
+            let e = epoch.to_i64()
+            let text = std.json.encode(heads)
+            let _ = try sql"INSERT INTO take_seen (epoch, heads) VALUES ($e, $text)".exec()
+        }
+    }
+}
+
+@tag("db")
+test "a takeover racing registers and their copies: nothing lands under the old epoch after the heads it read" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("a takeover racing registers") else {
+            assert database_unset()
+            return
+        }
+        let rounds: u64 = std.num.parse_u64(std.sys.Env.var("MEND_LEASE_RACE_ROUNDS") ?? "8") ?? 8
+        let (base, name, pool) = scratch_pool(url, 12)?
+        let checked = try {
+            let w0 = provide { sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let _ = sql"CREATE TABLE take_seen (epoch bigint, heads text)".exec()?
+                let ada = create_person("Ada", key_of(1), "")?
+                let project = create_project(ada.id, "web", ["/tmp/repo"])?
+                project.id
+            }
+            for round in 0..rounds {
+                let w = provide { sql.pg.Pooled(pool) } {
+                    let s = create_session(ada_of(w0)?, w0, "r$round")? ?? fail sql.Error.NotFound
+                    let wt = worktree_of(s.id)? ?? fail sql.Error.NotFound
+                    let _ = take_lease(wt.id, "n1/a", false)?
+                    wt.id
+                }
+                // Four copies of one shipper and the takeover, at once.
+                let jobs: Vec<u64> = [0, 1, 2, 3, 4]
+                std.tasks.par_for(jobs) { j => if j == 4 { taker(pool, w) } else { shipper(pool, w, 1, 1, 60, 0) } }
+                provide { sql.pg.Pooled(pool) } {
+                    let seen = sql"SELECT epoch, heads FROM take_seen".query_as<SeenRow>()?
+                    let _ = sql"DELETE FROM take_seen".exec()?
+                    assert seen.len() == 1
+                    let s = seen[0].clone()
+                    assert s.epoch == 2
+                    let at_take = decode_heads(s.heads)
+                    let n_take: i64 = if at_take.get_view(0) is .Some(h) { h.n.to_i64() } else { 0 }
+                    let rows = captures_of(w)?
+                    // Every capture of the old epoch is at or below the heads the take read, and
+                    // the chain has no gap and no capture twice.
+                    let expect: i64 = 1
+                    for r in rows {
+                        assert r.n == expect
+                        expect += 1
+                        if r.epoch == 1 { assert r.n <= n_take }
+                    }
+                    assert rows.len().to_i64() == n_take
+                }
+                // The new holder continues the chain from what it read.
+                provide { sql.pg.Pooled(pool) } {
+                    let wt = worktree(w)? ?? fail sql.Error.NotFound
+                    let n_now = if wt.head_list().get_view(0) is .Some(h) { h.n } else { 0 }
+                    let parent = if n_now == 0 { [] } else { k(n_now) }
+                    let r = Register { worktree: w.clone(), chain: "repo", epoch: 2, id: k(500), n: n_now + 1, parent, kind: "auto" }
+                    assert register(r, true, "")?.answer == .Taken
+                }
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+priv fn ada_of(project: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT owner_id::text FROM projects WHERE id = $project::uuid".scalar<str>()?
+}
+
+@tag("db")
+test "a stop's save is saved only once every head the final save named is on its chain" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("a stop's save") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, sid, w) = a_session()?
+                let _ = take_lease(w, "n1/a", false)?
+                assert (save_of(ada, sid)? ?? fail sql.Error.NotFound).state == "live"
+                let ask = ask_save(ada, sid)? ?? fail sql.Error.NotFound
+                assert ask == 1
+                assert (save_of(ada, sid)? ?? fail sql.Error.NotFound).state == "stopping"
+                assert open_saves()?.len() == 1
+                let heads: Vec<HeadJson> = [
+                    HeadJson { chain: "home", id: hex(k(10).view_of()), n: 1, kind: "final" },
+                    HeadJson { chain: "repo", id: hex(k(2).view_of()), n: 2, kind: "final" },
+                ]
+                assert register(reg(w, "repo", 1, 1, 1, 0), true, "")?.answer == .Taken
+                assert report_save(sid, ask, "saving", "", heads.clone())? == "saving"
+                let r = Register { worktree: w.clone(), chain: "repo", epoch: 1, id: k(2), n: 2, parent: k(1), kind: "final" }
+                let got = register(r, true, "")?
+                assert got.answer == .Taken && !got.saved
+                // A word on an older stop changes nothing.
+                assert report_save(sid, 0, "not_saved", "old", [])? == "saving"
+                let last = Register { worktree: w.clone(), chain: "home", epoch: 1, id: k(10), n: 1, parent: [], kind: "final" }
+                let done = register(last, true, "")?
+                assert done.answer == .Taken && done.saved
+                let s = save_of(ada, sid)? ?? fail sql.Error.NotFound
+                assert s.state == "saved"
+                // A late word on the same stop does not undo it.
+                assert report_save(sid, ask, "not_saved", "an upload that stalled", [])? == "saved"
+                // A new prompt: the person works on.
+                let _ = queue_prompt(ada, sid, "more")?
+                assert (save_of(ada, sid)? ?? fail sql.Error.NotFound).state == "live"
+                // A stop whose node says why it cannot save.
+                let ask2 = ask_save(ada, sid)? ?? fail sql.Error.NotFound
+                assert report_save(sid, ask2, "not_saved", "a refused capture", [])? == "not_saved"
+                let n = save_of(ada, sid)? ?? fail sql.Error.NotFound
+                assert n.state == "not_saved" && n.why == "a refused capture"
+                // Someone else's session reads as missing.
+                assert save_of(sid, sid)? is .None
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "checked packs, walked directories and project keys are kept by project" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("checked packs") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, _, _) = a_session()?
+                let p1 = sql"SELECT id::text FROM projects LIMIT 1".scalar<str>()?
+                let p2 = create_project(ada, "other", ["/tmp/x"])?.id
+                record_pack(p1, k(1), 10, 2)?
+                record_pack(p1, k(1), 10, 2)?
+                assert pack_checked(p1, k(1))?
+                assert !pack_checked(p2, k(1))?
+                let many: Vec<(Vec<u8>, u64)> = []
+                for i in 0u64..2_500 { many.push((k(i + 1), i)) }
+                record_dirs(p1, many.clone())?
+                record_dirs(p1, many.clone())?
+                let back = dirs_checked(p1, 10_000)?
+                assert back.len() == 2_500 && back.contains((k(7), 6))
+                assert dirs_checked(p2, 10_000)?.len() == 0
+                assert project_key(p1)? is .None
+                let a = put_project_key(p1, k(7), [1, 2, 3])?
+                let b = put_project_key(p1, k(8), [4])?
+                assert a == b && a.public == k(7)
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}

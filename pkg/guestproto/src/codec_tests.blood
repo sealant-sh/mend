@@ -27,6 +27,9 @@ priv fn every_request() -> Vec<Request> {
         .Shutdown { grace_ms: 0 },
         .WriteFile { path: "/home/agent/.codex/auth.json", data: [123, 125], mode: 384, user: .Name { name: "agent" }, append: false },
         .Keep { keep: sample_keep() },
+        .Next { bulk: true, wait_ms: 25_000 },
+        .Shipped { chain: "repo", id: [7u8; 32].to_vec(), answer: .Damaged { space: .Packs, key: [3u8; 32].to_vec() } },
+        .Shipped { chain: "home", id: [7u8; 32].to_vec(), answer: .Held },
         .Save { final_save: true },
         .Thaw,
         .Saves,
@@ -36,7 +39,7 @@ priv fn every_request() -> Vec<Request> {
     ]
 }
 
-priv fn sample_keep() -> Keep { Keep { repo: "/workspace/repo", home: "/home/agent", user: "agent" } }
+priv fn sample_keep() -> Keep { Keep { repo: "/workspace/repo", home: "/home/agent", user: "agent", worktree: "w1", epoch: 1 } }
 
 priv fn sample_head() -> Head { Head { chain: "bulk-linux-x86_64-gnu", id: [9u8; 32].to_vec(), n: 12 } }
 
@@ -54,7 +57,7 @@ priv fn every_event() -> Vec<Event> {
         .Gap { name: "a", from: 0, to: 2 },
         .Exited { name: "a", seq: 9, exit: .Code { code: 0 } },
         .Reply { id: 8, reply: .Saved { heads: [sample_head()] } },
-        .Reply { id: 9, reply: .Saves { chains: [Chain { chain: "repo", id: [1u8; 32].to_vec(), n: 3, saved_at: 10, pending: true, watched: false, error: "x", unreadable: 1, saves: 2 }], frozen: true, restoring: false, keep: .Some(sample_keep()) } },
+        .Reply { id: 9, reply: .Saves { chains: [Chain { chain: "repo", id: [1u8; 32].to_vec(), n: 3, saved_at: 10, pending: true, watched: false, error: "x", unreadable: 1, saves: 2, queued: 2, shipped_n: 1, fenced: false, repair: true }], frozen: true, restoring: false, keep: .Some(sample_keep()) } },
         .Reply { id: 10, reply: .Object { data: [0, 1], size: 2 } },
         .Reply { id: 11, reply: .Restored { heads: [] } },
         .Reply { id: 12, reply: .Failed { error: .NotSaved { why: .Changing, detail: "d", paths: [[0xffu8, 0x2f].to_vec()], count: 4 } } },
@@ -83,7 +86,7 @@ test "every event survives encoding" {
 // so a toolchain upgrade that changes it fails here instead of between a new host and an old guest.
 test "the encoding of a call is pinned" {
     let got = encode_call(Call { id: 300, request: .Attach { name: "ab", from: 5 } })
-    let want: Vec<u8> = [0x4d, 0x47, 2, 0xac, 0x02, 8, 2, 0x61, 0x62, 5]
+    let want: Vec<u8> = [0x4d, 0x47, 3, 0xac, 0x02, 8, 2, 0x61, 0x62, 5]
     assert got == want
 }
 
@@ -162,14 +165,16 @@ test "a file write names what is wrong with it" {
 test "a keep names two roots apart, absolute and plain, and a user" {
     assert keep_problem(sample_keep()).is_none()
     let bad: Vec<Keep> = [
-        Keep { repo: "workspace/repo", home: "/home/agent", user: "agent" },
-        Keep { repo: "/workspace/../etc", home: "/home/agent", user: "agent" },
-        Keep { repo: "/home/agent/repo", home: "/home/agent", user: "agent" },
-        Keep { repo: "/home", home: "/home/agent", user: "agent" },
-        Keep { repo: "/w", home: "/w", user: "agent" },
-        Keep { repo: "/w/", home: "/h", user: "agent" },
-        Keep { repo: "/w", home: "/h", user: "" },
-        Keep { repo: "/w", home: "/h", user: "a:b" },
+        Keep { repo: "workspace/repo", home: "/home/agent", user: "agent", worktree: "w1", epoch: 1 },
+        Keep { repo: "/workspace/../etc", home: "/home/agent", user: "agent", worktree: "w1", epoch: 1 },
+        Keep { repo: "/home/agent/repo", home: "/home/agent", user: "agent", worktree: "w1", epoch: 1 },
+        Keep { repo: "/home", home: "/home/agent", user: "agent", worktree: "w1", epoch: 1 },
+        Keep { repo: "/w", home: "/w", user: "agent", worktree: "w1", epoch: 1 },
+        Keep { repo: "/w/", home: "/h", user: "agent", worktree: "w1", epoch: 1 },
+        Keep { repo: "/w", home: "/h", user: "", worktree: "w1", epoch: 1 },
+        Keep { repo: "/w", home: "/h", user: "a:b", worktree: "w1", epoch: 1 },
+        Keep { repo: "/w", home: "/h", user: "a", worktree: "", epoch: 1 },
+        Keep { repo: "/w", home: "/h", user: "a", worktree: "w1", epoch: 0 },
     ]
     for k in bad { assert keep_problem(k).is_some() }
 }

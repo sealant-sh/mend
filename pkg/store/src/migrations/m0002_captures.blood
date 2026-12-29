@@ -1,0 +1,84 @@
+namespace store
+
+/// Worktrees, their lease and capture chains, the captures registered and refused, the packs and
+/// directory objects the server has checked, each project's key, and what a session's save is.
+pub const M0002_CAPTURES: str = r#"
+-- What a session's workspace saves, and the lease that may write it. Every chain's head lives in
+-- this one row, so taking the lease and reading the heads is one statement: a register under the
+-- old epoch waits for the row and then finds the new epoch.
+CREATE TABLE worktrees (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id uuid NOT NULL REFERENCES projects (id),
+    session_id uuid NOT NULL UNIQUE REFERENCES sessions (id),
+    -- Rises each time a workspace takes the worktree. 0: nothing ever has.
+    epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0 AND epoch <= 4294967295),
+    -- `<node id>/<workspace>` of the holder, '' when nobody holds it.
+    holder text NOT NULL DEFAULT '' CHECK (length(holder) <= 300),
+    -- Each chain's head: [{"chain", "id" (hex), "n", "kind"}], sorted by chain.
+    heads jsonb NOT NULL DEFAULT '[]'::jsonb,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX worktrees_project ON worktrees (project_id);
+
+-- Every capture a register appended, oldest first on each chain.
+CREATE TABLE captures (
+    worktree_id uuid NOT NULL REFERENCES worktrees (id),
+    chain text NOT NULL CHECK (length(chain) BETWEEN 1 AND 255),
+    n bigint NOT NULL CHECK (n > 0),
+    id bytea NOT NULL CHECK (length(id) = 32),
+    parent bytea CHECK (parent IS NULL OR length(parent) = 32),
+    kind text NOT NULL CHECK (kind IN ('auto', 'mark', 'final')),
+    epoch bigint NOT NULL,
+    registered_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (worktree_id, chain, n)
+);
+
+-- Captures refused because an object they need is missing or damaged, or because they break a
+-- bound. A refusal is final: a late copy of the register is refused again.
+CREATE TABLE capture_refusals (
+    worktree_id uuid NOT NULL REFERENCES worktrees (id),
+    id bytea NOT NULL CHECK (length(id) = 32),
+    why text NOT NULL,
+    refused_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (worktree_id, id)
+);
+
+-- Packs a register read whole from the store and found to be their key's, under their project.
+CREATE TABLE capture_packs (
+    project_id uuid NOT NULL REFERENCES projects (id),
+    key bytea NOT NULL CHECK (length(key) = 32),
+    size bigint NOT NULL CHECK (size >= 0),
+    objects bigint NOT NULL CHECK (objects >= 0),
+    verified_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (project_id, key)
+);
+
+-- Directory objects whose whole subtree a register walked and found in checked packs, with the
+-- entries it holds, counting a directory each time it is named.
+CREATE TABLE capture_dirs (
+    project_id uuid NOT NULL REFERENCES projects (id),
+    key bytea NOT NULL CHECK (length(key) = 32),
+    entries bigint NOT NULL CHECK (entries >= 0),
+    PRIMARY KEY (project_id, key)
+);
+
+-- The key a project's saves are sealed with: its public half, which nodes seal to, and its
+-- private half sealed under the server's master key. Neither a node nor the store sees the latter.
+CREATE TABLE project_keys (
+    project_id uuid PRIMARY KEY REFERENCES projects (id),
+    public bytea NOT NULL CHECK (length(public) = 32),
+    sealed bytea NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- What a person's stop made of the session's save. `save_ask` numbers stops; a node's report of
+-- an older one changes nothing. `save_heads` are the heads the final save made, as the node
+-- reported them: the save is `saved` once every one of them is its chain's head here.
+ALTER TABLE sessions
+    ADD COLUMN save_state text NOT NULL DEFAULT 'live' CHECK (save_state IN ('live', 'stopping', 'saving', 'saved', 'not_saved')),
+    ADD COLUMN save_why text NOT NULL DEFAULT '' CHECK (length(save_why) <= 2000),
+    ADD COLUMN save_ask bigint NOT NULL DEFAULT 0 CHECK (save_ask >= 0),
+    ADD COLUMN save_heads jsonb NOT NULL DEFAULT '[]'::jsonb,
+    ADD COLUMN save_asked_at timestamptz,
+    ADD COLUMN save_reported_at timestamptz;
+"#

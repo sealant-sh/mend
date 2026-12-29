@@ -11,11 +11,12 @@ namespace guest
 //   store/{packs,manifests,tmp}   the captures, written once by their keys (capture.disk.DiskStore)
 //   keep                           what is saved: the roots, the user, the platform
 //   restore                        a restore asked for and not done; nothing runs while it is here
-//   chains/<chain>/head            the chain's newest capture: its id and n
-//   chains/<chain>/index           the change index of that capture's read
+//   chains/<chain>/queue           the captures waiting to ship and the last the server holds:
+//                                  its newest is the chain's head (queue.blood)
+//   chains/<chain>/head            what a restore left, until the first queue is written
+//   chains/<chain>/index           the change index of the newest read
 //   chains/<chain>/shared          the repository's files with more than one name, for its build chain
 //   chains/<chain>/result          what the last run of a worker on it ended with
-//   chains/<chain>/queue           step 3's queue file, and the register beside it: not written yet
 //
 // Each file is written whole to a fresh name, fsynced, renamed over the old one and its directory
 // fsynced, so a kill at any moment leaves the old file or the new one. An index or a head that
@@ -31,6 +32,9 @@ pub struct KeepFile {
     pub uid: i64
     pub gid: i64
     pub platform: str
+    /// What every manifest names: the worktree, and the lease's epoch this workspace holds it under.
+    pub worktree: str = ""
+    pub epoch: u32 = 0
 }
 
 @derive(std.Json, Eq, Show)
@@ -71,6 +75,13 @@ pub struct ResultFile {
     pub bytes_read: u64 = 0
     pub bytes_new: u64 = 0
     pub entries: u64 = 0
+    /// Where the capture means to go on the queue, which the daemon commits if it still does.
+    pub plan_rebuild: bool = false
+    pub plan_n: u64 = 0
+    pub plan_parent: str = ""
+    pub plan_mark: bool = false
+    pub plan_count: u64 = 0
+    pub final_save: bool = false
 }
 
 /// One chain of a workspace: its name, its root, which names of the root are its, and its
@@ -258,6 +269,7 @@ priv fn fault_of(e: capture.disk.CaptureError) -> (str, str) {
             }
         }
         .Io => ("Failed", "cannot read '${capture.disk.show_path(e.path.view_of())}': errno ${e.errno}"),
+        .Damaged(_) => ("Disk", "the guest's own store holds a damaged pack of an earlier save"),
         .RootNotDir => ("Failed", "the root is not a directory (errno ${e.errno})"),
         f => ("Failed", "${std.text.show(f)} at '${capture.disk.show_path(e.path.view_of())}'"),
     }
@@ -290,18 +302,50 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
         return status_of(false, w)
     }
     remove_file("$dir/result")
-    let parent: Option<capture.format.Manifest> = .None
-    let parent_id: Option<capture.format.Key> = .None
-    let n: u64 = 1
+    let final_save = kind == .Final
+    // Where the capture goes, from the queue as it is now: the daemon, its only writer, commits
+    // it only if the queue still puts it there.
+    let .Some(cq) = read_queue(state, def.name) else {
+        result.fault = "Disk"
+        result.detail = "the queue of ${def.name} cannot be read"
+        let w = write_result(state, result)
+        return status_of(false, w)
+    }
+    let .Some(plan) = cq.plan(final_save) else {
+        result.fault = "Failed"
+        result.detail = "the queue of ${def.name} has nowhere to put a capture"
+        let w = write_result(state, result)
+        return status_of(false, w)
+    }
+    result.plan_rebuild = plan.rebuild
+    result.plan_n = plan.n
+    result.plan_parent = plan.parent.clone()
+    result.plan_mark = plan.mark
+    result.plan_count = plan.count
+    result.final_save = final_save
+    let n = plan.n
+    let parent_id: Option<capture.format.Key> = capture.format.Key.parse(plan.parent)
+    let base: Option<capture.format.Manifest> = .None
+    let base_id: Option<capture.format.Key> = capture.format.Key.parse(plan.base)
     let prev = capture.disk.Index.empty()
-    if read_head(state, def.name) is .Some(h) {
-        let id = capture.format.Key.parse(h.id) ?? capture.format.Key { b: [0; 32] }
+    if base_id is .Some(id) {
         let loaded = provide { capture.disk.DiskStore(store_dir(state)) } { try capture.format.load_manifest(id) }
         match loaded {
             .Ok(m) => {
-                n = h.n + 1
-                parent = .Some(m)
-                parent_id = .Some(id)
+                // A pack of that save this store no longer holds whole (the node found one that is
+                // not its key's, and it was dropped) is left out: what it held is read again and
+                // written anew, never named from a pack that is not there.
+                let kept: Vec<capture.format.Key> = []
+                for pk in m.packs {
+                    let c = capture.format.Catalog {}
+                    let whole = provide { capture.disk.DiskStore(store_dir(state)) } { try c.add_pack(pk) }
+                    if whole.is_ok() { kept.push(pk) }
+                }
+                if kept.len() != m.packs.len() {
+                    say("${m.packs.len() - kept.len()} packs of the last save of ${def.name} are gone or damaged: what they held is read again")
+                    m.packs = kept
+                }
+                base = .Some(m)
                 if get_file("$dir/index") is .Some(bytes) {
                     let decoded = try capture.disk.decode_index(bytes.view_of())
                     match decoded {
@@ -310,10 +354,14 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
                     }
                 }
             }
-            .Err(d) => say("the last capture of ${def.name} cannot be read (${std.text.show(d.problem)}): reading all of it again"),
+            .Err(d) => {
+                // The capture it continues is gone from this disk: it cannot be named as a parent.
+                result.fault = "Disk"
+                result.detail = "the capture ${def.name} continues cannot be read (${std.text.show(d.problem)})"
+                let w = write_result(state, result)
+                return status_of(false, w)
+            }
         }
-    } else if get_file("$dir/head") is .Some(_) {
-        say("the head of ${def.name} is damaged: reading all of it again")
     }
     let peers: Vec<capture.disk.Peer> = []
     if def.bulk {
@@ -322,14 +370,17 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
             if decoded is .Ok(p) { peers = p } else { say("the repository's table of linked files is damaged: its links are not kept until its next save") }
         }
     }
+    let keep = read_keep(state)
     let opts = capture.disk.Options {
-        kind, chain: std.bytes.of_str(def.name), n, parent: parent_id, select: def.select, peers,
-        keep_shared: def.name == "repo", skip_unchanged: kind == .Auto, slow_ms,
+        kind: if kind == .Auto && plan.mark { .Mark } else { kind }, chain: std.bytes.of_str(def.name), n, parent: parent_id, select: def.select, peers,
+        worktree: std.bytes.of_str(if keep is .Some(k) { k.worktree.clone() } else { "" }), epoch: if keep is .Some(k) { k.epoch.to_u64() } else { 0 },
+        base: base_id, rebuild: plan.count,
+        keep_shared: def.name == "repo", skip_unchanged: kind == .Auto && !plan.rebuild, slow_ms,
         // An automatic save compresses one object at a time, beside the agent's work; a final
         // one, with every process stopped, as many as half the cores.
         workers: if kind == .Auto { 1 } else { 0 },
     }
-    let got = provide { capture.disk.DiskStore(store_dir(state)) } { try capture.disk.capture(def.root, move prev, parent, move opts) }
+    let got = provide { capture.disk.DiskStore(store_dir(state)) } { try capture.disk.capture(def.root, move prev, base, move opts) }
     result.ms = (capture.disk.Sys.now_ns() - t0).to_u64() / 1_000_000
     result.peak_rss_kib = capture.disk.Sys.peak_rss_kib()
     match got {
@@ -342,14 +393,13 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
             result.entries = s.stats.entries
             let e1 = put_file(dir, "index", capture.disk.encode_index(s.index).view_of())
             let e2 = if def.name == "repo" { put_file(dir, "shared", capture.disk.encode_peers(s.shared.view_of()).view_of()) } else { 0 }
-            let e3 = if s.unchanged { 0 } else { write_head(state, HeadText { chain: def.name.clone(), id: s.id.hex(), n }) }
-            if e1 != 0 || e2 != 0 || e3 != 0 {
+            if e1 != 0 || e2 != 0 {
                 result.fault = "Disk"
-                result.detail = "cannot write the state of ${def.name}: errno ${std.num.max(e1, std.num.max(e2, e3))}"
+                result.detail = "cannot write the state of ${def.name}: errno ${std.num.max(e1, e2)}"
             } else {
                 result.ok = true
                 result.id = s.id.hex()
-                result.n = if s.unchanged { n - 1 } else { n }
+                result.n = if s.unchanged { capture.Queue.tip(cq.q).n } else { n }
                 result.unchanged = s.unchanged
                 for p in s.unreadable {
                     if result.paths.len() < guestproto.MAX_PATHS { result.paths.push(hex_of(p.view_of())) }
@@ -410,7 +460,7 @@ pub fn run_restore(state: str, run: str) -> u8 needs { capture.disk.Sys, czstd.S
         let .Some(h) = r.heads.find { h => h.chain == def.name } else {
             // A chain the restore has no head for starts again: what this disk saved of it
             // before is of another tree.
-            for f in ["head", "index", "shared", "result"] { remove_file("${chain_dir(state, def.name)}/$f") }
+            for f in ["head", "index", "shared", "result", "queue"] { remove_file("${chain_dir(state, def.name)}/$f") }
             continue
         }
         let .Some(id) = capture.format.Key.parse(h.id) else { continue }
@@ -419,6 +469,9 @@ pub fn run_restore(state: str, run: str) -> u8 needs { capture.disk.Sys, czstd.S
             result.detail = "cannot make the state of ${def.name}"
             return status_of(false, write_result(state, result))
         }
+        // What this disk queued of the chain before is of another tree: the restored head is the
+        // queue's start.
+        remove_file("${chain_dir(state, def.name)}/queue")
         let opts = capture.disk.RestoreOptions { resume: true, select: def.select, uid: r.keep.uid, gid: r.keep.gid, slow_ms }
         let got = provide { capture.disk.DiskStore(store_dir(state)) } { try capture.disk.restore(def.root, id, move opts) }
         match got {

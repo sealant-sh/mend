@@ -38,7 +38,8 @@ key, a key out of order, and bytes after the value.
   directory stays small when one of its files is huge.
 - **Manifest**: a CBOR map: `0` version (1), `1` worktree, `2` chain, `3` n, `4` parent, `5` epoch,
   `6` kind (0 auto, 1 mark, 2 final), `7` root directory, `8` root mode, `9` and `10` root mtime,
-  `11` packs (sorted keys), `12` the heads a final save sealed. At most 16 MiB and 100,000 packs.
+  `11` packs (sorted keys), `12` the heads a final save sealed, `13` how many times the capture at
+  this place was rebuilt after the server refused it, so a rebuild of an unchanged tree is another id. At most 16 MiB and 100,000 packs.
   Its id is the SHA-256 of its bytes.
 
 ## Bounds

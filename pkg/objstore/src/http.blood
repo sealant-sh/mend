@@ -1,0 +1,241 @@
+namespace objstore
+
+// A small HTTP/1.1 client for the object store: one request per connection, a body streamed out
+// a piece at a time with its length said first, and an answer read up to a bound. Every wait has
+// a deadline. It speaks plain HTTP to an address on this machine or a private network only: a
+// store reached over TLS goes through a proxy that ends it here, as the server is reached.
+
+@derive(Eq, Show)
+pub struct Url {
+    pub addr: u32
+    pub port: u16
+    /// `host:port` as written, for the Host header.
+    pub host: str
+    /// The path and query, starting with `/`.
+    pub target: str
+}
+
+@derive(Copy, Eq, Show)
+pub struct BadUrl {}
+
+/// `http://A.B.C.D:PORT/...` or `http://localhost:PORT/...`.
+pub fn parse_url(url: str) -> Url fails { BadUrl } {
+    if !url.starts_with("http://") { fail BadUrl {} }
+    let rest: str = url[7..].clone()
+    let slash = rest.find("/") ?? rest.len()
+    let hostport: str = rest[0..slash].clone()
+    let target: str = if slash < rest.len() { rest[slash..].clone() } else { "/" }
+    let colon = hostport.find(":") ?? fail BadUrl {}
+    let host: str = hostport[0..colon].clone()
+    let port = std.num.parse_u64(hostport[colon + 1..].clone()) catch { _ => fail BadUrl {} }
+    if port == 0 || port > 65_535 { fail BadUrl {} }
+    let addr: u32 = if host == "localhost" { 0x7f000001 } else {
+        let parts = host.split(".")
+        if parts.len() != 4 { fail BadUrl {} }
+        let a: u32 = 0
+        for p in parts {
+            if p.is_empty() || p.len() > 3 { fail BadUrl {} }
+            let n = std.num.parse_u64(p) catch { _ => fail BadUrl {} }
+            if n > 255 { fail BadUrl {} }
+            a = (a << 8) | n.to_u32()
+        }
+        a
+    }
+    for i in 0..target.len() {
+        let b = target.byte(i)
+        if b <= 0x20 || b >= 0x7f { fail BadUrl {} }
+    }
+    Url { addr, port: port.to_u16(), host: hostport, target }
+}
+
+/// Why a request got no answer.
+@derive(Eq, Show)
+pub enum HttpError {
+    Connect { why: str }
+    /// The connection broke or timed out.
+    Broken { why: str }
+    /// Not HTTP, or an answer past the bound.
+    Garbled { why: str }
+}
+
+pub struct Response {
+    pub status: u16
+    pub headers: Vec<(str, str)>
+    pub body: Vec<u8>
+}
+
+pub fn Response.header(r: Response, name: str) -> Option<str> {
+    for (k, v) in r.headers { if k.eq_ignore_ascii_case(name) { return .Some(v.clone()) } }
+    .None
+}
+
+/// One request on its own connection.
+pub linear struct Exchange {
+    priv raw: i32
+    priv poller: std.sys.Poller
+    priv deadline_ms: u64
+    priv sent: u64
+    priv length: u64
+    /// A HEAD: the answer's length names no body.
+    priv head_only: bool
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+priv fn wait_for(mut x: Exchange, readable: bool) needs { std.sys.Poll, std.sys.Clock } fails { HttpError } {
+    let flag: std.sys.InterestFlag = if readable { .Readable } else { .Writable }
+    std.sys.Poll.modify(mut x.poller, x.raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(flag)) catch { _ => fail HttpError.Broken { why: "poll" } }
+    let now = now_ms()
+    if now >= x.deadline_ms { fail HttpError.Broken { why: "timed out" } }
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut x.poller, mut events, .Some((x.deadline_ms - now) * 1_000_000)) catch { _ => fail HttpError.Broken { why: "poll" } }
+}
+
+priv fn send_all(mut x: Exchange, bytes: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { HttpError } {
+    let tx = std.bytes.Bytes.new()
+    tx.push_bytes(bytes)
+    let at: u64 = 0
+    while at < tx.len() {
+        let fd = std.os.from_raw(x.raw)
+        let n = try std.sys.Net.send_from(fd, tx, at)
+        let _ = std.os.into_raw(move fd)
+        match n {
+            .Ok(k) => at += k,
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail HttpError.Broken { why: "send: ${std.text.show(e.kind)}" } }
+                wait_for(mut x, false)?
+            },
+        }
+    }
+}
+
+/// Starts `method` on `url` with `headers` and a body of `length` bytes (none for 0 with
+/// `with_body` false), waiting `ms` in all for the whole exchange.
+pub fn Exchange.open(method: str, url: Url, headers: Vec<(str, str)>, length: u64, with_body: bool, ms: u64) -> Exchange needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { HttpError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(url.addr), url.port), .Some(std.os.Timespec { sec: 10, nsec: 0 })) catch { e => fail HttpError.Connect { why: std.text.show(e.kind) } }
+    let set = try std.sys.Net.set_nonblocking(fd, true)
+    let raw = std.os.into_raw(move fd)
+    let opened = try std.sys.Poll.open()
+    let .Ok(p) = opened else {
+        std.sys.Net.close_quiet(std.os.from_raw(raw))
+        fail HttpError.Connect { why: "poll" }
+    }
+    let x = Exchange { raw, poller: p, deadline_ms: now_ms() + ms, sent: 0, length, head_only: method == "HEAD" }
+    let reg = try std.sys.Poll.register(mut x.poller, raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable))
+    if set.is_err() || reg.is_err() {
+        x.abort()
+        fail HttpError.Connect { why: "socket" }
+    }
+    let head = std.bytes.Bytes.new()
+    head.push_str("$method ${url.target} HTTP/1.1\r\nHost: ${url.host}\r\nConnection: close\r\n")
+    if with_body || length > 0 { head.push_str("Content-Length: $length\r\n") }
+    for (k, v) in headers { head.push_str("$k: $v\r\n") }
+    head.push_str("\r\n")
+    let sent = try send_all(mut x, head.view_of())
+    if sent is .Err(e) {
+        x.abort()
+        fail e
+    }
+    x
+}
+
+/// More of the body. Writing past the length said is refused.
+pub fn Exchange.write(mut x: Exchange, bytes: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { HttpError } {
+    if x.sent + bytes.len() > x.length { fail HttpError.Garbled { why: "a body longer than its length" } }
+    send_all(mut x, bytes)?
+    x.sent += bytes.len()
+}
+
+/// Closes the connection without ending the body, so the other side keeps nothing of it.
+pub fn Exchange.abort(move x: Exchange) needs { std.sys.Net, std.sys.Poll } {
+    let Exchange { raw, poller, .. } = x
+    let p = poller
+    let _ = try std.sys.Poll.close(mut p)
+    std.sys.Net.close_quiet(std.os.from_raw(raw))
+}
+
+priv fn find_crlf2(b: [u8]) -> Option<u64> {
+    if b.len() < 4 { return .None }
+    for i in 0..b.len() - 3 {
+        if b[i] == '\r' && b[i + 1] == '\n' && b[i + 2] == '\r' && b[i + 3] == '\n' { return .Some(i) }
+    }
+    .None
+}
+
+/// The answer, its body at most `max` bytes. The whole body must have been written.
+pub fn Exchange.finish(move x: Exchange, max: u64) -> Response needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { HttpError } {
+    let got = try read_answer(mut x, max)
+    x.abort()
+    got?
+}
+
+priv fn read_answer(mut x: Exchange, max: u64) -> Response needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { HttpError } {
+    if x.sent != x.length { fail HttpError.Garbled { why: "the body was not all written" } }
+    let buf = std.bytes.Bytes.new()
+    let head_end: Option<u64> = .None
+    let want: Option<u64> = .None
+    let resp = Response { status: 0, headers: [], body: [] }
+    loop {
+        if head_end is .None {
+            if find_crlf2(buf.view_of()) is .Some(at) {
+                head_end = .Some(at + 4)
+                let text = std.text.from_utf8_slice(buf.view_of()[0..at]) catch { _ => fail HttpError.Garbled { why: "a head that is not text" } }
+                let lines = text.split("\r\n")
+                let first = lines.get_cloned(0) ?? ""
+                if !first.starts_with("HTTP/1.") || first.len() < 12 { fail HttpError.Garbled { why: "not HTTP" } }
+                let code = std.num.parse_u64(first[9..12].clone()) catch { _ => fail HttpError.Garbled { why: "status" } }
+                resp.status = code.to_u16()
+                for i in 1..lines.len() {
+                    let l = lines[i].clone()
+                    let c = l.find(":") ?? continue
+                    let k: str = l[0..c].trim()
+                    let v: str = l[c + 1..].trim()
+                    if k.eq_ignore_ascii_case("content-length") {
+                        let n = std.num.parse_u64(v) catch { _ => fail HttpError.Garbled { why: "length" } }
+                        want = .Some(n)
+                    }
+                    resp.headers.push((k, v))
+                }
+                if x.head_only || resp.status == 204 || resp.status == 304 { return resp }
+                if want is .Some(n) && n > max { fail HttpError.Garbled { why: "an answer of $n bytes" } }
+            } else if buf.len() > 65_536 {
+                fail HttpError.Garbled { why: "a head past 64 KiB" }
+            }
+        }
+        if head_end is .Some(h) {
+            let have = buf.len() - h
+            if have > max { fail HttpError.Garbled { why: "an answer past the bound" } }
+            if want is .Some(n) && have >= n {
+                resp.body = buf.view_of()[h..h + n].to_vec()
+                return resp
+            }
+        }
+        let fd = std.os.from_raw(x.raw)
+        let r = try std.sys.Net.recv_upto(fd, mut buf, 262_144)
+        let _ = std.os.into_raw(move fd)
+        match r {
+            .Ok(0) => {
+                let .Some(h) = head_end else { fail HttpError.Broken { why: "closed before answering" } }
+                if want is .Some(_) { fail HttpError.Broken { why: "closed in the body" } }
+                resp.body = buf.view_of()[h..].to_vec()
+                return resp
+            },
+            .Ok(_) => {},
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail HttpError.Broken { why: "recv: ${std.text.show(e.kind)}" } }
+                wait_for(mut x, true)?
+            },
+        }
+    }
+}
+
+/// One whole request with a body in memory.
+pub fn fetch(method: str, url: Url, headers: Vec<(str, str)>, body: [u8], max: u64, ms: u64) -> Response needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { HttpError } {
+    let x = Exchange.open(method, url, headers, body.len(), method == "PUT" || method == "POST", ms)?
+    let w = try x.write(body)
+    if w is .Err(e) {
+        x.abort()
+        fail e
+    }
+    x.finish(max)?
+}

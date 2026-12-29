@@ -33,6 +33,8 @@ pub enum SlotMsg {
     Run { turn: str, prompt: str, repo: str }
     Interrupt { turn: str }
     Ask { turn: str }
+    /// A person stopped the session: a final save, under the server's stop `ask`.
+    Stop { ask: u64 }
     /// The session leaves the slot: the link takes it back.
     Leave
 }
@@ -71,6 +73,8 @@ pub struct Serve {
     pub max_sessions: u64 = 32
     /// What a new session's workspace may reach.
     pub access: runtime.Access = runtime.Access {}
+    /// How saves reach the server.
+    pub reach: Reach = Reach { server: "", token_file: "" }
 }
 
 priv struct Slot {
@@ -84,6 +88,8 @@ priv struct Slot {
     left: bool
     /// The assignment this session is serving under.
     gen: u64
+    /// A stop the server asked for that this slot has not made a final save for: 0 when none.
+    stop_ask: u64 = 0
 }
 
 /// The workspace id of a session: `s-` and the hex digits of its id.
@@ -219,6 +225,10 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
         .Ask { turn } => {
             let _ = up.send(.Know { session: s.st.session.clone(), turn: turn.clone(), known: find(s.st, turn) is .Some(_) })
         },
+        .Stop { ask } => {
+            // Recorded first: the final save is made next, also after this node starts again.
+            s.stop_ask = ask
+        },
     }
 }
 
@@ -257,11 +267,15 @@ priv fn fail_waiting(mut s: Slot, up: std.sync.Channel<Up>, why: str) needs { st
 
 /// Runs one session in slot `slot` until it leaves or the link closes. Returns false when the
 /// link closed.
-priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { Broke } {
     let idle_since = now_ms()
     let told_at: u64 = std.u64.MAX
     loop {
         if !take_msgs(mut s, inbox, up)? { return s.left }
+        if s.stop_ask > 0 {
+            final_save(mut s)
+            continue
+        }
         if !has_work(s) && !s.st.doomed {
             // Idle: say so once for each stretch of quiet, then wait to leave or to work again.
             if now_ms() >= idle_since + s.cfg.idle_ms && told_at != s.seen {
@@ -273,7 +287,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
                 .Ok(m) => {
                     take(mut s, up, m)?
                     if s.left { return true }
-                    idle_since = now_ms()
+                    if s.stop_ask == 0 { idle_since = now_ms() }
                 },
                 .Err(.Timeout) => {},
                 .Err(_) => return false,
@@ -285,6 +299,18 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
             continue
         }
         let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: s.cfg.access.clone() }
+        let leased = try ensure_lease(s.cfg, s.st.session, s.st.workspace)
+        match leased {
+            .Ok(l) => {
+                w.worktree = l.worktree.clone()
+                w.epoch = l.epoch
+            },
+            .Err(b) => {
+                say("session ${s.st.session}: ${b.why}")
+                fail_waiting(mut s, up, "the workspace's saves have no lease: ${b.why}")?
+                continue
+            },
+        }
         let opened = try open_workspace(s.cfg.ctx, w)
         match move opened {
             .Err(b) => {
@@ -293,6 +319,8 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
             },
             .Ok((rec, c)) => {
                 let conn = c
+                // A final save stopped every process: a new turn is the person working on.
+                thaw_if_frozen(s.cfg.ctx, s.st.workspace, mut conn)
                 let ran = try drive(mut s, mut conn, rec.base, inbox, up)
                 hang_up(conn)
                 idle_since = now_ms()
@@ -328,7 +356,7 @@ priv fn lock_waiting(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { Broke }
 /// A slot's thread: serves each session the link assigns to it, one at a time, until the link
 /// closes. A session that fails is reported with how many messages it took, and the messages
 /// still waiting for it here are left for the link to give again.
-pub fn run_slot(cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } {
+pub fn run_slot(cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll } {
     loop {
         let got = try inbox.recv()
         let .Ok(m) = got else {
@@ -366,4 +394,103 @@ pub fn run_slot(cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std
             },
         }
     }
+}
+
+/// The lease of the session's worktree for its workspace: the one this node keeps, or one the
+/// server gives now.
+priv fn ensure_lease(cfg: Serve, session: str, workspace: str) -> LeaseFile needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { Broke } {
+    let dir = workspace_dir(cfg.ctx.root, workspace)
+    // A lease from a server that kept no saves then is asked for again: it may keep them now.
+    if load_lease(dir) is .Some(l) {
+        if !l.recipient.is_empty() || cfg.reach.server.is_empty() { return l }
+        let again = try lease_for(cfg.reach, session, workspace)
+        if again is .Ok(g) && g.epoch == l.epoch && !g.recipient.is_empty() {
+            if change_lease(dir, .Recipient { recipient: g.recipient.clone() })? is .Some(next) { return next }
+        }
+        return l
+    }
+    if cfg.reach.server.is_empty() { fail broke("this node has no server to save to") }
+    let g = lease_for(cfg.reach, session, workspace)?
+    std.sys.Fs.make_dir_all(dir) catch { e => fail io("make", e) }
+    let l = LeaseFile { session: session.clone(), workspace: workspace.clone(), worktree: g.worktree, project: g.project, epoch: g.epoch, recipient: g.recipient }
+    save_lease(dir, l)?
+    l
+}
+
+priv fn thaw_if_frozen(ctx: Ctx, workspace: str, mut c: guesthost.Conn<runtime.Channel>) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let dir = workspace_dir(ctx.root, workspace)
+    let .Some(l) = load_lease(dir) else { return }
+    if !l.frozen { return }
+    let thawed = try c.thaw()
+    if thawed is .Err(e) {
+        say("workspace $workspace: cannot let its processes go on: ${show_error(e)}")
+        return
+    }
+    let _ = try change_lease(dir, .Thawed)
+}
+
+/// Why a final save is not saved, in a person's words.
+pub fn not_saved_words(why: guestproto.SaveFault, detail: str, count: u64) -> str {
+    match why {
+        .Unreadable => "work that cannot be read ($count paths)",
+        .Unsettled => "a .git that kept changing",
+        .Changing => "files that kept changing after every process stopped ($count paths)",
+        .ProcessesRemain => "processes that could not be stopped",
+        .Disk => "the workspace's own disk",
+        .Failed => if detail.is_empty() { "the save failed" } else { detail.clone() },
+    }
+}
+
+/// The stop the server asked for: every process of the workspace stopped and a final save of a
+/// still disk, recorded for the ship manager to tell the server. The lanes ship it; the server
+/// says `saved` once every chain's final capture is registered.
+priv fn final_save(mut s: Slot) needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    let ask = s.stop_ask
+    s.stop_ask = 0
+    let dir = workspace_dir(s.cfg.ctx.root, s.st.workspace)
+    let .Some(lease) = load_lease(dir) else {
+        // Never given a workspace: nothing to save.
+        let word = nodeproto.SaveWord { session: s.st.session.clone(), ask, state: "empty" }
+        let said = try post_json<nodeproto.SaveWord, nodeproto.SaveState>(s.cfg.reach, "/node/save", word, 30_000)
+        if said.is_err() { s.stop_ask = ask }
+        return
+    }
+    let state = "not_saved"
+    let why = ""
+    let heads: Vec<nodeproto.ChainHead> = []
+    let frozen = false
+    if lease.recipient.is_empty() {
+        why = "this server keeps no saves"
+    } else if lease.fenced {
+        // Its saves can never land: another workspace holds the worktree.
+        why = "another workspace took over"
+    } else {
+        let opened = try connect(s.st.workspace, 20_000)
+        match move opened {
+            .Err(_) => why = "no answer from the workspace",
+            .Ok(c) => {
+                let conn = c
+                let got = try conn.save(true, RESTORE_MS)
+                hang_up(conn)
+                match got {
+                    .Ok(hs) => {
+                        state = "saving"
+                        frozen = true
+                        for h in hs { heads.push(nodeproto.ChainHead { chain: h.chain.clone(), id: std.text.to_hex(h.id), n: h.n, kind: "final" }) }
+                    },
+                    .Err(.Refused { error: .NotSaved { why: w, detail, count, .. } }) => {
+                        why = not_saved_words(w, detail, count)
+                        // Every process stays stopped: a retry saves the same still disk.
+                        frozen = true
+                    },
+                    .Err(e) => {
+                        why = "no answer from the workspace"
+                        say("session ${s.st.session}: the final save: ${show_error(e)}")
+                    },
+                }
+            },
+        }
+    }
+    let saved = try change_lease(dir, .Stop { ask, state, why, heads, frozen })
+    if saved is .Err(b) { say("session ${s.st.session}: ${b.why}") }
 }

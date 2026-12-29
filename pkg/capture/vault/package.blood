@@ -1,0 +1,10 @@
+Package {
+    name: "capture.vault"
+    version: "0.1.0"
+    caps: [.Random]
+    deps: [
+        Dep { name: "capture.format", caps: [] }
+        Dep { name: "ossl", caps: [.Random], allow_ffi: true }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

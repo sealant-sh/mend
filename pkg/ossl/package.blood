@@ -6,7 +6,7 @@ Package {
     ffi: Ffi {
         symbols: ["eo_*"]
         linux: Link {
-            c_sources: ["src/ossl.c"]
+            c_sources: ["src/ossl.c", "src/crypto.c"]
             c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
             libs: ["ssl", "crypto"]
         }

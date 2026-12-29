@@ -13,7 +13,8 @@ pub enum Cmd {
     Codex { project: str, prompt: Option<str>, json: bool }
     Send { session: str, prompt: Option<str>, json: bool }
     Attach { session: str, json: bool }
-    Stop { session: str, json: bool }
+    Stop { session: str, json: bool, save: bool = false, wait: bool = true }
+    Saves { session: str, json: bool }
     Sessions { json: bool }
     Diff { session: str }
     /// `mend server start`. Empty fields were not given, so what the install remembers is used.
@@ -46,6 +47,8 @@ priv struct Words {
     follow: bool = false
     /// Every other flag with a value.
     values: Map<str, str> = Map.new()
+    /// Flags without a value: `--save`, `--no-wait`.
+    switches: Vec<str> = []
 }
 
 priv fn usage(message: str, topic: str) -> Usage { Usage { message: message.clone(), topic: topic.clone() } }
@@ -86,6 +89,11 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
         if flag == "--json" {
             if inline is .Some(_) { fail usage("--json takes no value.", topic) }
             w.json = true
+            continue
+        }
+        if flag == "--save" || flag == "--no-wait" {
+            if inline is .Some(_) { fail usage("$flag takes no value.", topic) }
+            w.switches.push(flag)
             continue
         }
         if flag == "-f" || flag == "--follow" {
@@ -243,9 +251,17 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             .Attach { session: one(w, topic, "a session")?, json: w.json }
         },
         "stop" => {
+            let w = words(args, 1, topic, ["--json", "--save", "--no-wait"])?
+            if w.help { return .Help { topic } }
+            let save = w.switches.contains("--save")
+            let no_wait = w.switches.contains("--no-wait")
+            if no_wait && !save { fail usage("--no-wait goes with --save.", topic) }
+            .Stop { session: one(w, topic, "a session")?, json: w.json, save, wait: !no_wait }
+        },
+        "saves" => {
             let w = words(args, 1, topic, ["--json"])?
             if w.help { return .Help { topic } }
-            .Stop { session: one(w, topic, "a session")?, json: w.json }
+            .Saves { session: one(w, topic, "a session")?, json: w.json }
         },
         "sessions" => {
             let w = words(args, 1, topic, ["--json"])?
@@ -366,10 +382,24 @@ pub fn help_for(topic: str) -> Option<str> {
 
             """,
         "stop" => """
-            Usage: mend stop <session> [--json]
+            Usage: mend stop <session> [--save [--no-wait]] [--json]
 
+            With --save, stops the session with a final save of its workspace: every process
+            in it stops, its last changes are saved, and mend waits until the server holds them
+            all, then prints `saved`, or `not saved · <why> · workspace kept`. The workspace's
+            processes stay stopped until its next turn, which lets them go on. Asked again, it
+            tries again. With --no-wait it prints where the save is and returns.
+
+            Without --save:
             Asks the agent to stop the turn it is working on. A turn still waiting to be sent
             is dropped.
+
+            """,
+        "saves" => """
+            Usage: mend saves <session> [--json]
+
+            Says whether the session's work is saved, when each part of it last was, and why
+            not: `saving as it goes`, `saving`, `saved`, or `not saved · <why> · workspace kept`.
 
             """,
         "sessions" => """

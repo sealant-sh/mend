@@ -1,0 +1,104 @@
+namespace mend.server
+
+// Measurements of saves leaving a workspace, run by hand (tag `measure`): from a write to
+// `registered` for one edit and for a first save of a large node_modules, the node's and the
+// server's peak memory meanwhile, and the guest's store over a long run of steady edits.
+// MEND_MEASURE_EDIT_MINUTES says how long the edits go on (10).
+
+/// A chain's place as the server holds it, or 0.
+priv fn chain_place(port: u16, key: str, sid: str, chain: str) -> u64 needs { std.sys.Net, std.sys.Clock } {
+    let body = saves_body(port, key, sid)
+    let at = (try body.find("\"chain\":\"$chain")).ok() ?? return 0
+    let rest: str = body[at..].clone()
+    let n_at = (try rest.find("\"n\":")).ok() ?? return 0
+    let digits: str = rest[n_at + 4..].clone()
+    let end: u64 = 0
+    while end < digits.len() && digits.byte(end) >= '0' && digits.byte(end) <= '9' { end += 1 }
+    std.num.parse_u64(digits[0..end].clone()) ?? 0
+}
+
+priv fn bulk_chain(port: u16, key: str, sid: str) -> str needs { std.sys.Net, std.sys.Clock } {
+    let body = saves_body(port, key, sid)
+    let at = (try body.find("\"chain\":\"bulk-")).ok() ?? return ""
+    let rest: str = body[at + 9..].clone()
+    let end = (try rest.find("\"")).ok() ?? return ""
+    rest[0..end].clone()
+}
+
+/// Waits for `chain`'s place to pass `n`. Returns the milliseconds it took, or 0.
+priv fn until_past(port: u16, key: str, sid: str, chain: str, n: u64, ms: u64) -> u64 needs { std.sys.Net, std.sys.Clock } {
+    let t0 = now_ns()
+    while now_ns() < t0 + ms * 1_000_000 {
+        if chain_place(port, key, sid, chain) > n { return (now_ns() - t0) / 1_000_000 }
+        sleep_ms(50)
+    }
+    0
+}
+
+priv fn peak_kib(pid: u64) -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/$pid/status") ?? ""
+    for l in text.lines() {
+        if l.starts_with("VmHWM:") { return std.num.parse_u64(l.replace("VmHWM:", "").replace("kB", "").trim()) ?? 0 }
+    }
+    0
+}
+
+@tag("measure")
+@timeout(ms: 7_200_000)
+test "measured: a write to registered, for one edit and a large first save, the memory meanwhile, and the guest's store over steady edits" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "measured saves"
+        let failures: Vec<str> = []
+        let minutes = std.num.parse_u64(std.sys.Env.var("MEND_MEASURE_EDIT_MINUTES") ?? "10") ?? 10
+        let .Some((s, srv, node)) = saving(name, [], [], mut failures) else {
+            assert node_unset()
+            return
+        }
+        let ran = try {
+            check(mut failures, turn(s, "start", mut failures)? == "completed", "the first turn completed")
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered")
+            sleep_ms(3_000)
+            // One edit, five times.
+            let edits: Vec<u64> = []
+            for i in 0u64..5 {
+                let n = chain_place(s.port, s.r.key, s.sid, "repo")
+                let t0 = now_ns()
+                let _ = in_workspace(s.r, s.sid, "agent", "printf 'edit $i\\n' >> /workspace/repo/edit.txt")?
+                let waited = until_past(s.port, s.r.key, s.sid, "repo", n, 120_000)
+                edits.push(if waited == 0 { 0 } else { (now_ns() - t0) / 1_000_000 })
+                sleep_ms(3_000)
+            }
+            std.sys.Stdio.eprintln("measure: one edit to registered, ms: ${std.text.show(edits)} (${s.r.kit.runtime}, ${s.store})")
+            // A large node_modules, written at once.
+            let bulk = bulk_chain(s.port, s.r.key, s.sid)
+            let bn = chain_place(s.port, s.r.key, s.sid, bulk)
+            let made = in_workspace(s.r, s.sid, "root", "mkdir -p /workspace/repo/node_modules && cp -a /usr/lib /usr/share /workspace/repo/node_modules/ && chown -R agent: /workspace/repo/node_modules && du -sm /workspace/repo/node_modules | cut -f1 && find /workspace/repo/node_modules -type f | wc -l")?
+            let t1 = now_ns()
+            let lines = made.stdout.trim().lines()
+            let waited = until_past(s.port, s.r.key, s.sid, bulk, bn, 1_800_000)
+            let took = (now_ns() - t1) / 1_000_000
+            std.sys.Stdio.eprintln("measure: a first save of node_modules, ${lines.get_cloned(0) ?? "?"} MB in ${lines.get_cloned(1) ?? "?"} files, to registered: ${if waited == 0 { "not in time" } else { "$took ms" }} (its 30 s of quiet included)")
+            std.sys.Stdio.eprintln("measure: peak memory: node ${peak_kib(node.pid) / 1024} MiB, server ${peak_kib(srv.pid) / 1024} MiB")
+            // Steady edits, and the guest's store.
+            let du = "du -sk /var/lib/mend-guest/capture/store 2>/dev/null | cut -f1"
+            let before = in_workspace(s.r, s.sid, "root", du)?.stdout.trim()
+            let t2 = now_ns()
+            let k: u64 = 0
+            while now_ns() < t2 + minutes * 60_000_000_000 {
+                let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'line $k\\n' >> steady.txt && head -c 2000 /dev/urandom > blob-$$(( $k % 20 )).bin")?
+                k += 1
+                sleep_ms(2_000)
+            }
+            sleep_ms(20_000)
+            let after = in_workspace(s.r, s.sid, "root", du)?.stdout.trim()
+            std.sys.Stdio.eprintln("measure: $minutes minutes of steady edits ($k edits): the guest's store went from $before KiB to $after KiB")
+            std.sys.Stdio.eprintln("measure: peak memory after: node ${peak_kib(node.pid) / 1024} MiB, server ${peak_kib(srv.pid) / 1024} MiB")
+            let shipped = sh_run("grep 'shipped' '${s.node_log}' | tail -5")?
+            std.sys.Stdio.eprintln("measure: the node's ships:\n${shipped.stdout}")
+            stop_and_compare(s, mut failures, "after the measurements")?
+        }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        end_saving(s, srv, node, failures)
+        assert report(failures)
+    }
+}

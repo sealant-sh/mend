@@ -48,8 +48,28 @@ to the container's other users.
 
 ## Saves
 
-Step 2 of `docs/blood-capture.md`: the workspace saves itself into a store on the guest's own
-disk, and a new workspace comes back from a save. Shipping saves off the machine is step 3.
+Steps 2 and 3 of `docs/blood-capture.md`: the workspace saves itself into a store on the guest's
+own disk, queues each save to ship, gives the node the oldest when it asks, and a new workspace
+comes back from a save.
+
+- **The queue** (`queue.blood`): `chains/<chain>/queue`, one file written whole and renamed, by
+  `capture.Queue`'s rules. Its newest entry is the chain's head. The daemon is its only writer: a
+  save worker plans where its capture goes from the queue as it read it, and the daemon commits
+  the plan only if the queue still puts it there; a save that folded into the newest entry while
+  the oldest shipped is dropped and saved again. With nothing shipping, saves fold into the newest
+  entry, so the queue stays at two.
+- **Shipping** (`ship.blood`): `Next { bulk, wait_ms }` answers the oldest capture of the build
+  chains or of the others (`Queued`), at once or once there is one, or `Idle`; `Shipped` takes the
+  server's answer. `Taken` and `Held` take it off the queue; `Missing` and `Damaged` (an object of
+  this store that is not its key's, which is dropped) make the chain rebuild it from the disk at its
+  place, every later capture folded in, before anything else of it ships; `LeaseLost` stops the
+  chain shipping and keeps its queue.
+- **The sweep**: once nothing runs, every manifest and pack no queue names is removed from the
+  store: never a queued capture's, its parent's, or the last the server holds, nor a pack one of
+  them names. `Saves` says each chain's queue, the place the server last took, and whether it is
+  fenced or waits for a rebuild.
+- **A final save asked again**: one that worked answers the same heads; one that failed runs again,
+  its processes still stopped.
 
 - **What is kept** (`Keep`, kept across a restart of the guest): three chains. `repo` is the
   repository without its build directories; `bulk-<platform>` (`linux-x86_64-gnu`, the libc of the
@@ -106,8 +126,8 @@ disk, and a new workspace comes back from a save. Shipping saves off the machine
   settled) and stores nothing.
 - **Where** (`saves.blood`): `<state>/capture`, 0700 and root's. `store/` is a
   `capture.disk.DiskStore`; `keep` and `restore` are what is kept and a restore not done;
-  `chains/<chain>/` holds `head`, `index`, `shared` (the repository's files with more than one
-  name) and `result`. Step 3's queue file and register go in `chains/<chain>/queue`. Each file is
+  `chains/<chain>/` holds `queue`, `index`, `shared` (the repository's files with more than one
+  name), `result`, and `head`, which a restore leaves for the first queue to start from. Each file is
   written to a fresh name, fsynced, renamed over the old and its directory fsynced. An index or
   head that cannot be read is said in the log and the chain is read whole again. In a container
   the state is `/var/lib/mend-guest`; in a microVM it is in the overlay on the data disk.
@@ -285,6 +305,8 @@ the vsock address is written out there.
 | `src/client.blood`, `src/selftest.blood` | A blocking client and the end-to-end check. |
 | `src/saves.blood` | What is saved, where on the guest's disk, and the save and restore workers. |
 | `src/saver.blood` | The daemon's side: cadence, workers, the freeze of a final save, the requests. |
+| `src/queue.blood`, `src/queue_tests.blood` | Each chain's queue on disk, and plans committed only where the queue still puts them. |
+| `src/ship.blood` | The node's `Next` and `Shipped`, and the sweep of what nothing needs. |
 | `src/watch.blood` | One inotify instance for each chain. |
 | `src/saves_tests.blood` | The built guest (`MEND_GUEST_BIN`, tag `guest-bin`) in namespaces of its own: kills, writers, disk faults, hostile users. |
 | `check-containers.sh` | The static build's selftest in Alpine and Debian, as a child and as PID 1. |

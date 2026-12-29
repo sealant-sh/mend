@@ -23,11 +23,16 @@ pub struct Want {
     /// Another workspace of this node whose last saves a new one starts from, instead of the
     /// code of `repo`.
     pub from: str = ""
+    /// The worktree its saves are of, and the lease epoch it holds it under. A workspace run
+    /// without a server is its own worktree, at epoch 1.
+    pub worktree: str = ""
+    pub epoch: u32 = 1
 }
 
-/// What a workspace saves: its code and the agent's sessions in `user`'s home.
-pub fn keep_of(user: str) -> guestproto.Keep {
-    guestproto.Keep { repo: REPO, home: if user == "root" { "/root" } else { "/home/$user" }, user: user.clone() }
+/// What a workspace saves: its code and the agent's sessions in `user`'s home, as worktree
+/// `worktree` under lease epoch `epoch`.
+pub fn keep_of(user: str, worktree: str, epoch: u32) -> guestproto.Keep {
+    guestproto.Keep { repo: REPO, home: if user == "root" { "/root" } else { "/home/$user" }, user: user.clone(), worktree: worktree.clone(), epoch }
 }
 
 /// How long a restore of a large save may take.
@@ -56,7 +61,7 @@ pub fn restore_from(mut c: guesthost.Conn<runtime.Channel>, from: str, user: str
         .Err(e) => fail guest_failed("copying the saves of $from", e),
     }
     std.sys.Stdio.eprintln("mend-node: copied $bytes bytes of saves from $from")
-    c.restore(heads, keep_of(user), RESTORE_MS) catch { e => fail guest_failed("restoring the saves of $from", e) }
+    c.restore(heads, keep_of(user, from, 1), RESTORE_MS) catch { e => fail guest_failed("restoring the saves of $from", e) }
     let head = exec(mut c, user, ["git", "-C", REPO, "rev-parse", "HEAD"], "/", [])?
     if !head.ok() { fail broke("the restored repository has no HEAD: ${head.why()}") }
     (head.out.to_str() ?? "").trim()
@@ -102,7 +107,7 @@ pub fn open_workspace(ctx: Ctx, w: Want) -> (WorkspaceRecord, guesthost.Conn<run
             std.sys.Stdio.eprintln("mend-node: bringing ${w.repo} into ${w.id}")
             try { 
                 let b = bring_code(mut c, w.user, w.repo)?
-                c.keep(keep_of(w.user)) catch { e => fail guest_failed("telling ${w.id} what to save", e) }
+                c.keep(keep_of(w.user, if w.worktree.is_empty() { w.id.clone() } else { w.worktree.clone() }, w.epoch)) catch { e => fail guest_failed("telling ${w.id} what to save", e) }
                 b
             }
         }
@@ -349,7 +354,7 @@ pub fn cmd_saves(ctx: Ctx, id: str) -> u8 needs { runtime.Runtime, std.sys.Proce
     let out = std.bytes.Bytes.new()
     out.push_str("frozen=${s.frozen} restoring=${s.restoring}\n")
     for ch in s.chains {
-        out.push_str("${ch.chain} n=${ch.n} saves=${ch.saves} pending=${ch.pending} watched=${ch.watched} unreadable=${ch.unreadable} error=${ch.error}\n")
+        out.push_str("${ch.chain} n=${ch.n} saves=${ch.saves} pending=${ch.pending} watched=${ch.watched} unreadable=${ch.unreadable} queued=${ch.queued} shipped=${ch.shipped_n} fenced=${ch.fenced} repair=${ch.repair} error=${ch.error}\n")
     }
     let _ = try std.sys.Stdio.write_out(out.view_of())
     0

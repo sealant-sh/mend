@@ -1,0 +1,237 @@
+namespace capture.vault
+
+// Sealed objects: how a capture's packs and manifests are kept in the server's store, on its disk
+// or in S3. The node seals each object with the project's public key as it uploads it, so the
+// store and the network hold only ciphertext and the node holds nothing that opens it; the server
+// opens objects with the project's private key, which it keeps sealed under its own master key.
+//
+// An object is a 64-byte header and then segments of at most SEGMENT plain bytes, each sealed
+// with AES-256-GCM and followed by its tag:
+//
+//   0..8    "MENDSO01"
+//   8..40   an X25519 public key made for this object alone
+//   40..48  the plain size, big endian
+//   48..52  the segment size, big endian
+//   52..64  a random salt
+//
+// The object's key is HKDF-SHA-256 of X25519(that key, the project's public key), salted, with
+// the project's public key, the space and the content key in its info: an object moved under
+// another name, space or project does not open. Segment i has the nonce i (12 bytes, big endian)
+// and the header and a byte saying whether it is the last as its associated data, so segments
+// cannot be reordered, dropped or cut off at the end. An object of no bytes has one empty segment.
+// Every segment opens on its own, so a range of an object costs the segments it touches.
+
+pub const MAGIC: [u8; 8] = [0x4d, 0x45, 0x4e, 0x44, 0x53, 0x4f, 0x30, 0x31]
+pub const HEADER: u64 = 64
+pub const SEGMENT: u64 = 1_048_576
+pub const TAG: u64 = 16
+
+/// Bytes that are not a sealed object of this name, or do not open under this key.
+@derive(Copy, Eq, Show)
+pub enum Problem {
+    /// Not the header this format writes, or a size past what the caller allows.
+    Header
+    /// A segment whose tag does not verify: damaged, moved, or under another project's key.
+    Forged
+    /// Fewer bytes than the header says.
+    Short
+    /// OpenSSL refused.
+    Crypto
+}
+
+@derive(Copy, Eq, Show)
+pub struct Refused { pub problem: Problem }
+
+priv fn refused(p: Problem) -> Refused { Refused { problem: p } }
+
+priv fn space_byte(s: capture.format.Space) -> u8 { match s { .Packs => 1, .Manifests => 2 } }
+
+priv fn segments(size: u64) -> u64 { if size == 0 { 1 } else { (size + SEGMENT - 1) / SEGMENT } }
+
+/// The size of the sealed object of `plain` bytes.
+pub fn sealed_size(plain: u64) -> u64 { HEADER + plain + TAG * segments(plain) }
+
+priv fn put_be(mut out: Vec<u8>, v: u64, bytes: u64) {
+    let i = bytes
+    while i > 0 {
+        i -= 1
+        out.push(((v >> (8 * i)) & 255).to_u8())
+    }
+}
+
+priv fn get_be(b: [u8], at: u64, bytes: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..bytes { v = (v << 8) | b[at + i].to_u64() }
+    v
+}
+
+priv fn info(recipient: [u8], space: capture.format.Space, key: capture.format.Key) -> Vec<u8> {
+    let out = std.bytes.of_str("mend sealed object 1")
+    for b in recipient { out.push(b) }
+    out.push(space_byte(space))
+    for b in key.b { out.push(b) }
+    out
+}
+
+priv fn nonce(i: u64) -> Vec<u8> {
+    let out: Vec<u8> = [0, 0, 0, 0]
+    put_be(mut out, i, 8)
+    out
+}
+
+priv fn aad(header: [u8], last: bool) -> Vec<u8> {
+    let out = header.to_vec()
+    out.push(if last { 1 } else { 0 })
+    out
+}
+
+/// Seals one object as it streams: the header first, then each segment in order.
+pub struct Sealer {
+    priv data_key: Vec<u8>
+    priv head: Vec<u8>
+    priv size: u64
+}
+
+/// A sealer for an object of `size` plain bytes named `key` in `space`, for the project whose
+/// public key is `recipient`.
+pub fn Sealer.new(recipient: [u8], space: capture.format.Space, key: capture.format.Key, size: u64) -> Sealer needs { ossl.Sys } fails { Refused } {
+    if recipient.len() != 32 { fail refused(.Crypto) }
+    let eph = ossl.x25519_new() catch { _ => fail refused(.Crypto) }
+    let shared = ossl.x25519(eph.private.view_of(), recipient) catch { _ => fail refused(.Crypto) }
+    let salt = ossl.random(12) catch { _ => fail refused(.Crypto) }
+    let head: Vec<u8> = MAGIC.to_vec()
+    for b in eph.public { head.push(b) }
+    put_be(mut head, size, 8)
+    put_be(mut head, SEGMENT, 4)
+    for b in salt { head.push(b) }
+    let data_key = ossl.hkdf_sha256(salt.view_of(), shared.view_of(), info(recipient, space, key).view_of(), 32) catch { _ => fail refused(.Crypto) }
+    ossl.wipe(mut shared)
+    let priv_key = eph.private
+    ossl.wipe(mut priv_key)
+    Sealer { data_key, head, size }
+}
+
+pub fn Sealer.header(s: Sealer) -> Vec<u8> { s.head.clone() }
+
+/// Segment `i`, sealed. Every segment but the last holds exactly SEGMENT plain bytes.
+pub fn Sealer.segment(s: Sealer, i: u64, plain: [u8]) -> Vec<u8> needs { ossl.Sys } fails { Refused } {
+    let count = segments(s.size)
+    if i >= count { fail refused(.Header) }
+    let want = if i + 1 < count { SEGMENT } else { s.size - i * SEGMENT }
+    if plain.len() != want { fail refused(.Short) }
+    ossl.gcm_seal(s.data_key.view_of(), nonce(i).view_of(), aad(s.head.view_of(), i + 1 == count).view_of(), plain) catch { _ => fail refused(.Crypto) }
+}
+
+pub fn Sealer.wipe(mut s: Sealer) needs { ossl.Sys } { ossl.wipe(mut s.data_key) }
+
+/// The whole sealed object of `plain`.
+pub fn seal(recipient: [u8], space: capture.format.Space, key: capture.format.Key, plain: [u8]) -> Vec<u8> needs { ossl.Sys } fails { Refused } {
+    let s = Sealer.new(recipient, space, key, plain.len())?
+    let out = s.header()
+    let count = segments(plain.len())
+    for i in 0..count {
+        let start = i * SEGMENT
+        let end = std.num.min(start + SEGMENT, plain.len())
+        let seg = s.segment(i, plain[start..end])?
+        for b in seg { out.push(b) }
+    }
+    s.wipe()
+    out
+}
+
+/// Opens a sealed object a segment at a time.
+pub struct Opener {
+    priv data_key: Vec<u8>
+    priv head: Vec<u8>
+    pub size: u64
+}
+
+/// The opener of an object whose 64-byte header is `header`, named `key` in `space`, with the
+/// project's key pair. `max` bounds the plain size it may claim.
+pub fn Opener.new(private: [u8], public: [u8], space: capture.format.Space, key: capture.format.Key, header: [u8], max: u64) -> Opener needs { ossl.Sys } fails { Refused } {
+    if header.len() != HEADER { fail refused(.Short) }
+    for i in 0..8 { if header[i] != MAGIC[i] { fail refused(.Header) } }
+    let size = get_be(header, 40, 8)
+    if size > max || get_be(header, 48, 4) != SEGMENT { fail refused(.Header) }
+    let eph = header[8..40].to_vec()
+    let salt = header[52..64].to_vec()
+    let shared = ossl.x25519(private, eph.view_of()) catch { _ => fail refused(.Forged) }
+    let data_key = ossl.hkdf_sha256(salt.view_of(), shared.view_of(), info(public, space, key).view_of(), 32) catch { _ => fail refused(.Crypto) }
+    ossl.wipe(mut shared)
+    Opener { data_key, head: header.to_vec(), size }
+}
+
+pub fn Opener.segments(o: Opener) -> u64 { segments(o.size) }
+
+/// Where segment `i` starts in the sealed object, and how many sealed bytes it has.
+pub fn Opener.place(o: Opener, i: u64) -> (u64, u64) {
+    let start = HEADER + i * (SEGMENT + TAG)
+    let plain = if i + 1 < segments(o.size) { SEGMENT } else { o.size - i * SEGMENT }
+    (start, plain + TAG)
+}
+
+/// The plain bytes of segment `i` from its sealed bytes.
+pub fn Opener.open(o: Opener, i: u64, sealed: [u8]) -> Vec<u8> needs { ossl.Sys } fails { Refused } {
+    let count = segments(o.size)
+    if i >= count { fail refused(.Header) }
+    let (_, len) = o.place(i)
+    if sealed.len() != len { fail refused(.Short) }
+    ossl.gcm_open(o.data_key.view_of(), nonce(i).view_of(), aad(o.head.view_of(), i + 1 == count).view_of(), sealed) catch {
+        ossl.Forged {} => fail refused(.Forged),
+        _ => fail refused(.Crypto),
+    }
+}
+
+pub fn Opener.wipe(mut o: Opener) needs { ossl.Sys } { ossl.wipe(mut o.data_key) }
+
+/// The plain bytes of a whole sealed object.
+pub fn open(private: [u8], public: [u8], space: capture.format.Space, key: capture.format.Key, sealed: [u8], max: u64) -> Vec<u8> needs { ossl.Sys } fails { Refused } {
+    if sealed.len() < HEADER { fail refused(.Short) }
+    let o = Opener.new(private, public, space, key, sealed[0..HEADER], max)?
+    if sealed.len() != sealed_size(o.size) { fail refused(.Short) }
+    let out: Vec<u8> = Vec.with_capacity(o.size)
+    for i in 0..o.segments() {
+        let (start, len) = o.place(i)
+        let part = o.open(i, sealed[start..start + len])?
+        for b in part { out.push(b) }
+    }
+    o.wipe()
+    out
+}
+
+/// A project's key pair. The private half never leaves the server, and is kept sealed under its
+/// master key.
+pub struct ProjectKey {
+    pub public: Vec<u8>
+    pub private: Vec<u8>
+}
+
+pub fn ProjectKey.new() -> ProjectKey needs { ossl.Sys } fails { Refused } {
+    let kp = ossl.x25519_new() catch { _ => fail refused(.Crypto) }
+    ProjectKey { public: kp.public, private: kp.private }
+}
+
+priv fn key_aad(project: str) -> Vec<u8> {
+    let out = std.bytes.of_str("mend project key 1 ")
+    for b in std.bytes.of_str(project) { out.push(b) }
+    out
+}
+
+/// The private key sealed under the server's 32-byte master key, bound to the project's id: a
+/// random nonce, then the ciphertext and its tag.
+pub fn seal_private(master: [u8], project: str, private: [u8]) -> Vec<u8> needs { ossl.Sys } fails { Refused } {
+    if master.len() != 32 || private.len() != 32 { fail refused(.Crypto) }
+    let n = ossl.random(12) catch { _ => fail refused(.Crypto) }
+    let sealed = ossl.gcm_seal(master, n.view_of(), key_aad(project).view_of(), private) catch { _ => fail refused(.Crypto) }
+    let out = n
+    for b in sealed { out.push(b) }
+    out
+}
+
+pub fn open_private(master: [u8], project: str, sealed: [u8]) -> Vec<u8> needs { ossl.Sys } fails { Refused } {
+    if master.len() != 32 || sealed.len() != 12 + 32 + TAG { fail refused(.Header) }
+    ossl.gcm_open(master, sealed[0..12], key_aad(project).view_of(), sealed[12..]) catch {
+        ossl.Forged {} => fail refused(.Forged),
+        _ => fail refused(.Crypto),
+    }
+}

@@ -1,0 +1,113 @@
+namespace mend.server
+
+// A workspace whose guest is hostile, and uploads that go wrong on purpose.
+
+@tag("db")
+@tag("saves")
+@timeout(ms: 1_200_000)
+test "a pack in the guest's own store that is not its key's is never stored, and the capture is rebuilt from the disk" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "a pack in the guest's own store that is not its key's"
+        let failures: Vec<str> = []
+        let .Some((s, srv, node0)) = saving(name, [], [], mut failures) else {
+            assert node_unset()
+            return
+        }
+        let node = node0
+        let ran = try {
+            check(mut failures, turn(s, "start", mut failures)? == "completed", "the first turn completed")
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered")
+            // With the node away, an edit is saved, and the guest's store is changed under it: a
+            // byte of every pack written in the last minute.
+            kill_bg(node)
+            let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && head -c 400000 /dev/urandom > hostile.bin")?
+            sleep_ms(15_000)
+            let flipped = in_workspace(s.r, s.sid, "root", "cd /var/lib/mend-guest/capture/store/packs && n=0; for f in $$(find . -type f -mmin -1); do printf 'X' | dd of=$$f bs=1 seek=100 conv=notrunc 2>/dev/null; n=$$((n+1)); done; echo $$n")?
+            check(mut failures, (std.num.parse_u64(flipped.stdout.trim()) ?? 0) >= 1, "a pack was changed: ${flipped.stdout} ${flipped.stderr}")
+            node = bg_node_with(s.r, s.port, s.node_log, [], s.node_env.clone())?
+            stop_and_compare(s, mut failures, "after packs that were not their keys'")?
+            // The node found it before the server could: nothing was refused there.
+            check(mut failures, refusals(s.r) == 0, "the node refused the changed packs itself: ${refusals(s.r)} refusals")
+        }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        end_saving(s, srv, node, failures)
+        assert report(failures)
+    }
+}
+
+/// The disk store's token secret, as the server derives it from its master key.
+priv fn token_secret(r: Rig) -> Vec<u8> needs { std.sys.Fs, ossl.Sys } {
+    let text = std.sys.Fs.read_text(rig_path(r, "master.key")) ?? ""
+    let master = store.unhex(text.trim())
+    (try ossl.hmac_sha256(master.view_of(), std.bytes.of_str("mend disk store tokens 1").view_of())).ok() ?? []
+}
+
+@tag("db")
+@tag("saves")
+@timeout(ms: 600_000)
+test "an upload begun and never ended leaves nothing in the store, and a URL puts only its own object" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "an upload begun and never ended"
+        let failures: Vec<str> = []
+        let .Some((s, srv, node)) = saving(name, [], [], mut failures) else {
+            assert node_unset()
+            return
+        }
+        let ran: Option<()> = try {
+            check(mut failures, turn(s, "start", mut failures)? == "completed", "the first turn completed")
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered")
+            if s.store != "s3" {
+                let pid = project_of_session(s.r.db_url, s.sid) ?? ""
+                let key = capture.format.Key.of(std.bytes.of_str("never ended").view_of())
+                let g = objstore.Grant { project: pid.clone(), space: .Packs, key, max: 1_000_000, expires: objstore.unix_now() + 300 }
+                let token = objstore.sign_grant(token_secret(s.r).view_of(), g)?
+                // Half of a body, then the connection ends.
+                let u = objstore.parse_url("http://127.0.0.1:${s.port}/store/$token")?
+                let x = objstore.Exchange.open("PUT", u, [], 500_000, true, 30_000)?
+                let half = Vec.filled(250_000, 7u8)
+                let w = try x.write(half.view_of())
+                x.abort()
+                check(mut failures, w.is_ok(), "half of the upload went out")
+                sleep_ms(1_000)
+                let left = sh_run("ls '${s.store}/projects/$pid/packs/${key.hex()}' 2>/dev/null | wc -l; ls '${s.store}/tmp' 2>/dev/null | wc -l")?
+                check(mut failures, left.stdout.trim().lines() == ["0", "0"], "an upload cut short left nothing: ${left.stdout}")
+                // The token changed to name another object puts nothing there.
+                let other = capture.format.Key.of(std.bytes.of_str("other").view_of())
+                let forged = forge(token, key.hex(), other.hex())
+                let fu = objstore.parse_url("http://127.0.0.1:${s.port}/store/$forged")?
+                let r = objstore.fetch("PUT", fu, [], Vec.filled(1_000, 1u8).view_of(), 4_096, 30_000)?
+                check(mut failures, r.status == 403, "a token changed to name another object is refused: ${r.status}")
+                // Nor does a token of another server.
+                let g2 = objstore.Grant { project: pid.clone(), space: .Packs, key: other, max: 1_000_000, expires: objstore.unix_now() + 300 }
+                let foreign = objstore.sign_grant(Vec.filled(32, 9u8).view_of(), g2)?
+                let gu = objstore.parse_url("http://127.0.0.1:${s.port}/store/$foreign")?
+                let r2 = objstore.fetch("PUT", gu, [], Vec.filled(1_000, 1u8).view_of(), 4_096, 30_000)?
+                check(mut failures, r2.status == 403, "another server's token is refused: ${r2.status}")
+            }
+        }
+        check(mut failures, ran.is_some(), "ran without errors")
+        end_saving(s, srv, node, failures)
+        assert report(failures)
+    }
+}
+
+/// The project of session `id`, read on a pool of its own over `url`.
+priv fn project_of_session(url: str, id: str) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let got: Option<str> = try {
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(url)?))?
+        let p = try { provide { sql.pg.Pooled(pool) } { sql"SELECT project_id::text FROM sessions WHERE id = $id::uuid".scalar<str>()? } }
+        pool.close()
+        p?
+    }
+    got
+}
+
+/// `token` with `from` changed to `to` in the grant it names, its MAC kept.
+priv fn forge(token: str, from: str, to: str) -> str {
+    let dot = (try token.find(".")).ok() ?? return token.clone()
+    let text_hex: str = token[0..dot].clone()
+    let bytes = store.unhex(text_hex)
+    let text = std.text.from_utf8(bytes) ?? ""
+    let changed = text.replace(from, to)
+    "${std.text.to_hex(std.bytes.of_str(changed))}${token[dot..].clone()}"
+}

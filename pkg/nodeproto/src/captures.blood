@@ -1,0 +1,97 @@
+namespace nodeproto
+
+// What a node asks the server about a workspace's saves, as JSON over HTTP on the server's own
+// listener, under the node's token (`Authorization: Bearer mendnode_...`). The node channel stays
+// for turns: a register can take a while, and it never holds up a turn.
+
+/// `POST /node/lease`: the lease of the session's worktree for this node's workspace.
+@derive(std.Json, Eq, Show)
+pub struct LeaseAsk {
+    pub session: str
+    pub workspace: str
+}
+
+/// One chain's head on the server.
+@derive(std.Json, Eq, Show)
+pub struct ChainHead {
+    pub chain: str
+    /// The manifest's id in hex.
+    pub id: str
+    pub n: u64
+    pub kind: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct LeaseGiven {
+    pub worktree: str
+    pub project: str
+    pub epoch: u32
+    /// The project's public key in hex: what the node seals objects to. It opens nothing.
+    pub recipient: str
+    pub heads: Vec<ChainHead>
+}
+
+/// An object of a capture: `packs` or `manifests`, its key in hex and its plain size.
+@derive(std.Json, Eq, Show)
+pub struct ObjectRef {
+    pub space: str
+    pub key: str
+    pub size: u64
+}
+
+/// `POST /node/plan`: which of `objects` the store lacks, with a URL to put each.
+@derive(std.Json, Eq, Show)
+pub struct PlanAsk {
+    pub session: str
+    pub epoch: u32
+    pub objects: Vec<ObjectRef>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Put {
+    pub space: str
+    pub key: str
+    /// A presigned URL, or a path on this server (`/store/...`).
+    pub url: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Plan {
+    pub puts: Vec<Put>
+}
+
+/// The most objects one plan asks about.
+pub const PLAN_MAX: u64 = 2_048
+
+/// `POST /node/register`: capture `id` of `chain`, which the node uploaded.
+@derive(std.Json, Eq, Show)
+pub struct RegisterAsk {
+    pub session: str
+    pub chain: str
+    pub epoch: u32
+    pub id: str
+}
+
+/// `taken`, `held`, `wrong_parent`, `lease_lost`, `missing`, or `again` (ask later: the store
+/// failed, or the check ran out of time or found no room).
+@derive(std.Json, Eq, Show)
+pub struct RegisterAnswer {
+    pub answer: str
+    pub why: str = ""
+}
+
+/// `POST /node/save`: the node's word on stop `ask` of a session.
+@derive(std.Json, Eq, Show)
+pub struct SaveWord {
+    pub session: str
+    pub ask: u64
+    /// `saving` (the final save is made and ships: `heads`), or `not_saved` and why.
+    pub state: str
+    pub why: str = ""
+    pub heads: Vec<ChainHead> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SaveState {
+    pub state: str
+}

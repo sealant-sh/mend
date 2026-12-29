@@ -104,6 +104,23 @@ workspace or a Codex that never answers holds up no other session.
 | `MEND_NODE_TEST_EGRESS_OPEN`, `MEND_NODE_TEST_TEND_MS`, `MEND_NODE_TEST_PLANT_JAIL` | For tests only: ranges a proxy opens for a stand-in internet, a shorter tending time, a jail the runner must refuse. |
 | `MEND_NODE_TEST_IDLE_MS`, `MEND_NODE_TEST_HOLD_TURN_WRITE_MS`, `MEND_NODE_TEST_KVM` | For tests only: a shorter idle time, a pause inside the write of a prompt to Codex, another KVM device. |
 
+## Saves
+
+`ship.blood` is how a workspace's saves leave it (`docs/blood-capture-step3.md`). When a session's
+workspace is first opened the node takes the worktree's lease from the server (`POST /node/lease`)
+and keeps it in the workspace's `lease.json`, with the project's public key; the guest is told the
+worktree and the epoch. Each leased workspace gets two lanes, its build directories and the rest:
+a lane asks its guest for the oldest capture, reads the manifest and each pack the store lacks (the
+server's plan says which, with a presigned URL each) 512 KiB at a time, hashes each object as it
+streams and sends its last segment only once it is found to be its key's, seals each to the
+project's key, puts it, registers the capture and tells the guest the answer. A lane that fails
+waits from 1 s to a minute and tries again; the guest queues meanwhile.
+
+A stop (`Stop` on the channel) makes the final save in the session's slot: every process in the
+workspace stops, `lease.json` records that it is frozen and what the save came to, and the ship
+manager tells the server (`POST /node/save`) until it has heard. The next turn lets the processes go
+on. `mend-node saves NAME` shows each chain's queue.
+
 ## What holds
 
 - **A crash loses nothing.** The container, or the microVM, and its processes keep running. Each run has a

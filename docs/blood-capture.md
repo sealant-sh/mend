@@ -1,6 +1,7 @@
 # Work survives the machine: the design of Phase 3
 
-Status: proposed, 29 December 2026. Ticket SLNT-1792. It ports the rules of today's capture (sealantd
+Status: accepted, 29 December 2026; steps 1 to 3 built (`docs/blood-capture-step3.md` is step 3).
+Ticket SLNT-1792. It ports the rules of today's capture (sealantd
 `259578ed`, 28,000 lines), its receiver, removal ledger and landing (sealant `22222060`, Mend
 `bb38dddb`), and drops most of the mechanism. `pkg/capture` and `pkg/removal` hold its two state
 machines and their models.
@@ -55,7 +56,9 @@ that lost its worktree to another (below) shows `not saved · another workspace 
 | 5. Acked: the guest removes it from its queue | | A lost answer: the guest sends it again and hears `held`. |
 
 The queue is one file, written whole and renamed over the old one, so a crash leaves the old queue or
-the new one. Only the oldest entry is ever sent, and nothing is folded into it. A register is a
+the new one. The guest's daemon is its only writer: a save worker plans its place from the queue it
+read, and the daemon commits the plan only if the queue still puts it there. Only the oldest entry is
+ever sent, and nothing is folded into it. A register is a
 message that may land late, twice, or after its sender crashed or lost the worktree, and the oldest
 entry can only ever land as what it is. A snap folds into the newest entry when that is not the
 oldest and not a mark (a checkpoint or a final save), so the queue stays at two entries while uploads
@@ -63,22 +66,27 @@ are slow. A restart needs nothing from the server: the queue file keeps the last
 the next snap knows its place, and the guest keeps saving with the server out of reach. The register
 is one compare-and-set on the chain: the next `n` on the head, under the live lease epoch. A capture
 refused for missing objects is refused for good, and rebuilt from disk at its own place with every
-capture after it folded in, in the same single write. A late copy of the refused register is refused
-again, so it never lands beside the rebuilt one.
+capture after it folded in, in the same single write. The manifest counts its rebuilds (`rebuild`),
+so a rebuild of an unchanged tree is another capture and not the refused one again. A late copy of
+the refused register is refused again, so it never lands beside the rebuilt one.
 
 ### Through the node, not with presigned URLs
 
 The plan said workspaces upload with presigned URLs. That no longer fits. A workspace reaches the
 network only through its proxy, so direct uploads need a store rule in every policy, and a Restricted
 host list that forgets it stops saving. The proxy would also decrypt and copy every byte of the
-workspace's work. I recommend captures go over the guest channel to the node (vsock port 1025 in a
-microVM, the guest socket through `docker exec` in Docker), and the node uploads with presigned URLs
-the server mints for it.
+workspace's work. Captures go over the guest channel to the node, and the node uploads with
+presigned URLs the server mints for it. Built: each workspace has two lanes, its build directories'
+and the rest, each its own connection to the guest (vsock port 1024 in a microVM, the guest socket
+through `docker exec` in Docker), so a large upload never holds up an edit; port 1025 is not needed.
+The node asks the server over HTTP on its own listener under its node token (`/node/lease`,
+`/node/plan`, `/node/register`, `/node/save`), not on the node channel, so a register that takes
+a while never holds up a turn.
 
 - Bytes on the network are the same: the node is on the workspace's machine, so the extra hop is a
-  local copy. At an estimated 0.5 to 1 GB/s over vsock, a 2.5 GB final save adds 3 to 5 s to a
-  minute or more of upload, and each object under a millisecond to a 40 to 70 ms PUT. The build
-  measures this first.
+  local copy. The estimate was 0.5 to 1 GB/s over vsock. Measured (step 3): see
+  `docs/blood-capture-step3.md`; reading over the guest channel is a request and an answer for each
+  512 KiB, one at a time, and the measured rate is what a save pays.
 - What goes: the capture token in the workspace, URL quotas and lifetimes, and the proxy rule.
   Neither the workspace nor the node holds bucket credentials.
 - What it costs: saving needs the node. If it is down, the guest keeps queueing and ships when it
@@ -167,7 +175,10 @@ register.
 A save keeps `.env` files on purpose, and `.git/config` or a remote URL may hold a token the person
 put there. Mend's own logins never reach either: the proxy adds them outside the workspace. The store
 encrypts every object at rest with the project's key, sealed through OpenSSL, and objects are read
-only through the server under the project's access rules. The project's settings say that saves
+only through the server under the project's access rules. The node seals each object to the
+project's public key as it uploads it, so S3 holds only ciphertext and the node holds nothing that
+opens it; the project's private key is sealed under the server's master key. Why there, and the
+options, are in `docs/blood-capture-step3.md`. The project's settings say that saves
 include ignored files such as `.env`, and let the owner exclude paths.
 
 ## Restore, leases and stale writers
@@ -320,7 +331,7 @@ lifetimes, the old-writer trigger, the drain and recovery claims, and the remova
    (`apps/mend-guest/README.md`). Built.
 3. **Ship and register.** The queue (`pkg/capture`), the node relay, the server's chain and lease in
    `pkg/store`, and objects on disk or S3. Killing the guest, the node and the server at every step
-   in Docker loses nothing. A person sees `saved` after a Stop.
+   in Docker loses nothing. A person sees `saved` after a Stop. Built: `docs/blood-capture-step3.md`.
 4. **Resume on another node.** Lease take, restore, the agent's session files, the stale writer's
    pause and `Export as branch`. In both runtimes.
 5. **Removal.** `pkg/removal` in the server, the node's answers, labels in the API and CLI, discard.

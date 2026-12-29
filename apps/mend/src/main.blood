@@ -136,7 +136,8 @@ priv fn with_login(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.F
             .Codex { project, json, .. } => codex(mut io, at, project, prompt, json)?,
             .Send { session, json, .. } => send(mut io, at, session, prompt, json)?,
             .Attach { session, json } => attach(mut io, at, session, json)?,
-            .Stop { session, json } => stop(mut io, at, session, json)?,
+            .Stop { session, json, save, wait } => if save { stop_save(mut io, at, session, json, wait)? } else { stop(mut io, at, session, json)? },
+            .Saves { session, json } => saves(mut io, at, session, json)?,
             .Sessions { json } => sessions(mut io, at, json)?,
             .Diff { session } => diff(mut io, at, session)?,
             _ => 2u8,
@@ -466,6 +467,46 @@ priv fn stop(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { st
     } else {
         say("session $short has no turn running, so there was nothing to stop.")
     }
+    0
+}
+
+/// How long `mend stop --save` waits for the server's word before it says where the save is.
+pub const SAVE_WAIT_MS: u64 = 1_800_000
+
+/// The lines a person reads about a session's saves.
+priv fn show_saves(s: api.Saves) -> str {
+    let out = "${s.label}\n"
+    for c in s.chains {
+        let when = if c.secs < 0 { "" } else { ", ${c.secs} s ago" }
+        out.push("  ${c.chain}: capture ${c.n} (${c.kind}$when)\n")
+    }
+    out
+}
+
+/// `mend stop --save`.
+priv fn stop_save(mut io: Io, at: Endpoint, wanted: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    io.hold = true
+    let first = call_json<api.Saves>(mut io, at, .Post, api.Route.StopSession.path_for(session.id), "", 202)?
+    io.hold = false
+    let s = first
+    if wait {
+        if !json { say("saving session $short: every process in its workspace stops until its next turn") }
+        let deadline = now_ms() + SAVE_WAIT_MS
+        while (s.state == "stopping" || s.state == "saving") && now_ms() < deadline {
+            io.sleep(1_000)?
+            s = call_json<api.Saves>(mut io, at, .Get, api.Route.Saves.path_for(session.id), "", 200)?
+        }
+    }
+    if json { out_text("${std.json.encode(s)}\n") } else { out_text(show_saves(s)) }
+    if s.state == "saved" { 0 } else if s.state == "not_saved" { 3 } else { 4 }
+}
+
+/// `mend saves`.
+priv fn saves(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (session, _) = find_session(mut io, at, wanted)?
+    let s = call_json<api.Saves>(mut io, at, .Get, api.Route.Saves.path_for(session.id), "", 200)?
+    if json { out_text("${std.json.encode(s)}\n") } else { out_text(show_saves(s)) }
     0
 }
 

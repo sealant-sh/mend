@@ -101,7 +101,7 @@ jobs:
           MEND_CRASH_ROUNDS: "20"
         run: |
           set -o pipefail
-          blood --frozen test --tag db --show-output 2>&1 | tee out/db-tests.txt
+          blood --frozen test --tag db --skip-tag saves --show-output 2>&1 | tee out/db-tests.txt
           if grep -q 'SKIPPED' out/db-tests.txt; then
             echo "a database or node test was skipped, which proves nothing" >&2
             exit 1
@@ -169,6 +169,75 @@ jobs:
           blood --frozen test --tag docker --tag net --show-output 2>&1 | tee out/docker-net-tests.txt
           grep -q ' skipped=0 refused=0' out/docker-net-tests.txt || { echo "a Docker network test was skipped or refused" >&2; exit 1; }
           grep -q 'executed=5 ' out/docker-net-tests.txt || { echo "not every Docker network test ran" >&2; exit 1; }
+
+  # Saves leaving a workspace: the real server with a store on its disk and in S3 (a Garage
+  # container of the job's own), the real node and Docker workspaces. A store that misbehaves,
+  # URLs that expire, kills at random moments, the server away, another workspace taking the
+  # worktree, and a stop whose node or server goes away; each restore compared by find and
+  # sha256sum. A skipped test fails it.
+  shipping:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: mend
+          POSTGRES_PASSWORD: mend-ci
+          POSTGRES_DB: mend
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mend"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      BLOOD_CC: clang-18
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Blood, musl and OpenSSL 3 headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends musl-dev libssl-dev
+          ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - name: Build the server, the node, its proxy, the static guest and the base image
+        run: |
+          mkdir -p out
+          blood --frozen build mend.server.main -o out/mend-server
+          blood --frozen build node.main -o out/mend-node
+          blood --frozen build proxy.main -o out/mend-egress
+          blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
+          docker build -t mend-base:ci images/base
+      - name: An S3 store of the job's own
+        run: tooling/s3-standin.sh mend-ci-s3 39000 "$RUNNER_TEMP/s3.env"
+      - name: Saves on the server's disk and in S3
+        shell: bash
+        env:
+          MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
+          MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
+          MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
+          MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
+          MEND_NODE_TEST_IMAGE: mend-base:ci
+          MEND_SAVES_KILL_ROUNDS: "4"
+          MEND_SAVES_OUTAGE_MS: "60000"
+        run: |
+          set -o pipefail
+          . "$RUNNER_TEMP/s3.env"
+          blood --frozen test pkg/objstore --tag s3 --show-output 2>&1 | tee out/s3-tests.txt
+          blood --frozen test --tag saves --show-output 2>&1 | tee out/saves-tests.txt
+          MEND_TEST_SAVES_STORE=s3 blood --frozen test --tag saves -k "leaves its workspace" --show-output 2>&1 | tee out/saves-s3-tests.txt
+          for f in out/s3-tests.txt out/saves-tests.txt out/saves-s3-tests.txt; do
+            if grep -q 'SKIPPED' "$f"; then echo "a saves test was skipped, which proves nothing" >&2; exit 1; fi
+            grep -q ' skipped=0 refused=0' "$f" || { echo "a saves test was skipped or refused" >&2; exit 1; }
+          done
+          grep -q 'executed=8 ' out/saves-tests.txt || { echo "not every saves test ran" >&2; exit 1; }
+      - name: Remove the S3 store
+        if: always()
+        run: docker rm -f mend-ci-s3 || true
 
   # mend-egress: its OpenSSL binding, the pure policy core, and the built proxy end to end
   # against the stand-in internet in apps/mend-egress/testdata. A skipped test fails it.
@@ -399,6 +468,8 @@ jobs:
           grep -q ' skipped=0 refused=0' out/vm-tests.txt || { echo "a microVM test was skipped or refused" >&2; exit 1; }
           # Ended from outside, blood names the test that was still running.
           timeout 900 blood --frozen test --tag db --show-output apps/mend-server/src/join_tests.blood 2>&1 | tee out/vm-db-tests.txt
+          # Saves leaving a microVM, a stop, and kills at random moments.
+          MEND_SAVES_KILL_ROUNDS=3 timeout 1500 blood --frozen test --tag saves -k "leaves its workspace" -k "killed at random moments" --show-output 2>&1 | tee -a out/vm-db-tests.txt
           if grep -q 'SKIPPED' out/vm-db-tests.txt; then
             echo "a server test on microVMs was skipped, which proves nothing" >&2
             exit 1

@@ -54,6 +54,9 @@ priv fn node_upgrade(req: http.Request) -> http.Outcome needs { Hub } {
 pub layer mend.server.Front: http.Exchange needs { Hub, std.sys.Clock, std.sys.Net } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, nodeproto.PATH, NODE_ROUTE_ID, .Discard)?
+        for (method, path, id, max) in capture_routes() {
+            b.add_with_plan(method, path, id, .Worker { max_bytes: .Some(max) })?
+        }
         for r in api.Route.all() {
             let plan: http.BodyPlan = if r == api.Route.Health {
                 .Discard
@@ -97,11 +100,13 @@ pub layer mend.server.Front: http.Exchange needs { Hub, std.sys.Clock, std.sys.N
 
 /// The API routes that need the database, run on the worker pool. Each request provides its own
 /// `sql.Db` over the shared pool, because `sql.Db` itself cannot cross threads.
-pub layer mend.server.Api(pool: sql.pg.Pool): http.WorkerHandler needs { Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>): http.WorkerHandler needs { Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         provide { sql.pg.Pooled(pool) } {
-            answer(meta, req) catch {
-                e => {
+            let answered = if is_capture_route(meta.route_id) { try answer_capture(meta, req, keep.clone()) } else { try answer(meta, req) }
+            match answered {
+                .Ok(o) => o,
+                .Err(e) => {
                     std.sys.Stdio.eprintln("mend-server: request failed: database error ${std.text.show(e)}")
                     if e is .Busy || e is .Timeout || e is .Connection {
                         error_reply(503, "unavailable", "the database is busy; try again")
@@ -161,7 +166,7 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
     }
     // A session route's id: anything that is not a UUID cannot name a session.
     let id = req.param(0) ?? ""
-    let needs_id = route == api.Route.GetSession || route == api.Route.SendPrompt || route == api.Route.Interrupt || route == api.Route.Events || route == api.Route.Diff
+    let needs_id = route == api.Route.GetSession || route == api.Route.SendPrompt || route == api.Route.Interrupt || route == api.Route.Events || route == api.Route.Diff || route == api.Route.StopSession || route == api.Route.Saves
     if needs_id && !api.is_uuid(id) { return not_found() }
     match route {
         .Health => json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node() }),
@@ -229,6 +234,18 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             }
             json_reply(200, body)
         },
+        .StopSession => {
+            let .Some(_) = store.ask_save(person, id)? else { return not_found() }
+            // The turn the agent has, if any, stops too: a final save stops every process.
+            let _ = store.request_stop(person, id)?
+            Hub.changed(id)
+            Hub.kick()
+            json_reply(202, saves_now(person, id)? ?? api.Saves { state: "stopping", label: "saving" })
+        },
+        .Saves => {
+            let .Some(sv) = saves_now(person, id)? else { return not_found() }
+            json_reply(200, sv)
+        },
         .Diff => {
             let .Some(c) = store.session_change(person, id)? else { return not_found() }
             if c.change_turn is .None { return error_reply(404, "no_change", "no turn of this session has reported its change yet") }
@@ -256,4 +273,12 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             .Pull { head: stream_head() ?? http.ResponseHead.new(200), flight: http.FlightId.new(flight) }
         },
     }
+}
+
+/// What a person reads about session `id`'s saves, when they have it.
+priv fn saves_now(person: str, id: str) -> Option<api.Saves> needs { sql.Db } fails { sql.Error } {
+    let .Some(s) = store.save_of(person, id)? else { return .None }
+    let w = store.worktree_of_session(id)?
+    let rows = if w is .Some(wt) { store.capture_times(wt.id)? } else { [] }
+    .Some(saves_of(s, w, rows))
 }

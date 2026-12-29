@@ -148,7 +148,7 @@ priv fn setup(name: str, rest: Vec<str>) -> Setup needs { std.sys.Env, std.sys.P
     Setup { ctx, rest: rest.clone(), docker: d, vm }
 }
 
-priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { runtime.Runtime, std.tasks.Tasks, std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { runtime.Runtime, ossl.Sys, std.tasks.Tasks, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
     {
         match command {
             "run" => {
@@ -200,7 +200,7 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { runtime.Ru
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "--version" {
         let _ = try std.sys.Stdio.write_out(std.bytes.of_str("mend-node $VERSION\n").view_of())
@@ -213,7 +213,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Process, std.sys.C
     let rest: Vec<str> = []
     for i in 1..all.len() { rest.push(all[i].clone()) }
     // A layer that calls C is provided here, in `main`, and nowhere else.
-    provide { std.tasks.PoolTasks, linux.Sys } {
+    provide { std.tasks.PoolTasks, linux.Sys, ossl.Sys } {
         let said = try setup(name, rest)
         let .Ok(su) = said else {
             std.sys.Stdio.eprintln("mend-node: ${said.err().map { move b => b.why } ?? ""}")

@@ -2,8 +2,11 @@ Package {
     name: "mend.server"
     version: "0.1.0"
     entry: "mend.server.main"
+    // No C of its own: declared so it may provide the store's, OpenSSL's and zstd's layers.
+    ffi: Ffi {}
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     test_caps: [.Db]
+    test_deps: [Dep { name: "capture.disk", caps: [], allow_ffi: true }]
     deps: [
         Dep { name: "api", caps: [] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
@@ -14,5 +17,12 @@ Package {
         Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
         Dep { name: "store", caps: [.Clock, .Fs, .Net, .Random] }
         Dep { name: "wire", caps: [] }
+        Dep { name: "capture", caps: [] }
+        Dep { name: "capture.format", caps: [] }
+        Dep { name: "capture.check", caps: [], allow_ffi: true }
+        Dep { name: "capture.vault", caps: [.Random], allow_ffi: true }
+        Dep { name: "objstore", caps: [.Clock, .Fs, .Net, .Random], allow_ffi: true }
+        Dep { name: "ossl", caps: [.Random], allow_ffi: true }
+        Dep { name: "czstd", caps: [], allow_ffi: true }
     ]
 }

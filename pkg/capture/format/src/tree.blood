@@ -381,3 +381,37 @@ pub fn decode_list(data: [u8]) -> Vec<Extent> fails { Malformed } {
     if !extents_ordered(out.view_of()) { fail bad_at(.OutOfOrder, 0) }
     out
 }
+
+/// A directory object read one entry at a time, for a reader that must not hold all of a hostile
+/// one's entries at once: it checks what `decode_dir` checks, keeping only the last name.
+pub struct DirScan {
+    priv r: Reader
+    priv n: u64
+    priv i: u64
+    priv prev: Vec<u8>
+}
+
+/// Starts reading `data`. Fails at once when it is past TREE_OBJECT_MAX or names more than
+/// ENTRIES_MAX entries.
+pub fn DirScan.start(data: [u8]) -> DirScan fails { Malformed } {
+    if data.len() > TREE_OBJECT_MAX { fail bad_at(.TooLarge, 0) }
+    let r = Reader {}
+    let n = r.array(data, ENTRIES_MAX, 4)?
+    DirScan { r, n, i: 0, prev: [] }
+}
+
+pub fn DirScan.count(s: DirScan) -> u64 { s.n }
+
+/// The next entry, or `None` once every entry was read and nothing follows them.
+pub fn DirScan.next(mut s: DirScan, data: [u8]) -> Option<Entry> fails { Malformed } {
+    if s.i == s.n {
+        s.r.done(data)?
+        return .None
+    }
+    let at = s.r.pos
+    let e = read_entry(mut s.r, data)?
+    if s.i > 0 && !name_before(s.prev.view_of(), e.name.view_of()) { fail bad_at(.OutOfOrder, at) }
+    s.prev = e.name.clone()
+    s.i += 1
+    .Some(e)
+}

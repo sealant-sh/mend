@@ -17,6 +17,12 @@ pub struct Options {
     pub n: u64 = 0
     pub parent: Option<capture.format.Key> = .None
     pub epoch: u64 = 0
+    /// The manifest's `rebuild`: how many times this place was rebuilt after a refusal.
+    pub rebuild: u64 = 0
+    /// The id of the `parent` manifest given to `capture`, when it is not `parent`: a capture that
+    /// takes the place of a queued one is read against that one but continues its parent. An
+    /// unchanged tree answers with this id.
+    pub base: Option<capture.format.Key> = .None
     /// A file whose ctime is this close to the start of its read is read again next time.
     pub racy_ns: i64 = 2_000_000_000
     pub attempts: u64 = 3
@@ -968,13 +974,14 @@ pub fn capture(root: str, move prev: Index, parent: Option<capture.format.Manife
     let m = capture.format.Manifest {
         worktree: r.opts.worktree.clone(), chain: r.opts.chain.clone(), n: r.opts.n, parent: r.opts.parent,
         epoch: r.opts.epoch, kind: r.opts.kind, root: root_key, root_mode: root_stat.perm(), root_sec: root_stat.sec,
-        root_nsec: root_stat.nsec, packs: list,
+        root_nsec: root_stat.nsec, packs: list, rebuild: r.opts.rebuild,
     }
     let index = std.mem.replace(mut r.next, Index {})
     let shared = std.mem.replace(mut r.shared, [])
     if r.opts.skip_unchanged && r.opts.kind == .Auto {
         if parent is .Some(p) {
-            if r.opts.parent is .Some(pid) {
+            let base_id: Option<capture.format.Key> = if r.opts.base is .Some(b) { .Some(b) } else { r.opts.parent }
+            if base_id is .Some(pid) {
                 if p.root == m.root && p.root_mode == m.root_mode && p.root_sec == m.root_sec && p.root_nsec == m.root_nsec && p.packs == m.packs && p.kind == .Auto {
                     return Snap { id: pid, manifest: p.clone(), index, stats: r.stats, unreadable: r.unreadable.clone(), torn: r.torn.clone(), shared, unchanged: true }
                 }
