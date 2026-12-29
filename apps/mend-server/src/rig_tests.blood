@@ -101,6 +101,24 @@ priv fn sh_run(script: str) -> std.sys.Output needs { std.sys.Process } fails { 
     std.sys.Process.run_status(c)?
 }
 
+/// How long one command of the rig may take. None takes more than a few seconds.
+priv const TOOL_MS: u64 = 120_000
+
+/// Runs `cmd`, for `TOOL_MS` at most. One that does not end says so, with every process of the rig
+/// and what each waits in: a test that only waited would say nothing.
+priv fn run_limited(r: Rig, cmd: std.sys.Command, what: str) -> std.sys.Output needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let c = cmd.clone()
+    c.timeout_ns = TOOL_MS * 1_000_000
+    let got = try std.sys.Process.run_status(c)
+    if got is .Err(e) {
+        let ps = try sh_run("ps -eo pid,ppid,etimes,stat,wchan:28,args | grep -F '${r.dir}' | grep -v grep | cut -c1-260")
+        let seen: str = match ps { .Ok(o) => o.stdout.clone(), .Err(_) => "" }
+        std.sys.Stdio.eprintln("$what did not end well (${std.text.show(e.kind)}). The rig's processes:\n$seen")
+        fail e.clone()
+    }
+    got?
+}
+
 /// The kit, or `None` after saying on stderr that `name` was skipped.
 priv fn needs_node(name: str) -> Option<Kit> needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
     let .Some((url, server)) = needs_server(name) else { return .None }
@@ -181,7 +199,7 @@ priv fn end_rig(r: Rig) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.
         let base = std.path.join(rig_path(r, "state"), "vm/workspaces")
         for e in std.sys.Fs.list(base) ?? [] {
             let rm = node_tool(r, ["rm", e.name.clone()])
-            let gone = try std.sys.Process.run_status(rm)
+            let gone = try run_limited(r, rm, "mend-node rm ${e.name}")
             if gone is .Err(err) { std.sys.Stdio.eprintln("could not remove microVM ${e.name}: ${std.text.show(err.kind)}") }
         }
     } else if !owner.is_empty() {
@@ -226,9 +244,9 @@ priv fn node_tool(r: Rig, args: Vec<str>) -> std.sys.Command needs { std.sys.Env
 
 /// Runs `script` in session `sid`'s workspace as `user`, through the node, whatever the
 /// workspace runs in.
-pub fn in_workspace(r: Rig, sid: str, user: str, script: str) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+pub fn in_workspace(r: Rig, sid: str, user: str, script: str) -> std.sys.Output needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let ws = "s-${sid.replace("-", "")}"
-    std.sys.Process.run_status(node_tool(r, ["exec", ws, "--user", user.clone(), "--", "sh", "-c", script.clone()]))?
+    run_limited(r, node_tool(r, ["exec", ws.clone(), "--user", user.clone(), "--", "sh", "-c", script.clone()]), "mend-node exec $ws")?
 }
 
 /// Starts the server on `port`, or a free one for 0. A port a killed server just held may take a
@@ -301,7 +319,7 @@ priv fn read_until_settled(port: u16, key: str, sid: str, turn: str, ms: u64) ->
 }
 
 /// The lines the stand-in Codex of session `sid` was sent.
-priv fn sent_to_codex(r: Rig, sid: str) -> Vec<str> needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+priv fn sent_to_codex(r: Rig, sid: str) -> Vec<str> needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
     let out = try in_workspace(r, sid, "agent", "cat /tmp/fake-codex.in")
     match out {
         .Ok(o) => o.stdout.lines(),
@@ -318,7 +336,7 @@ priv fn starts_of(lines: Vec<str>, text: str) -> u64 {
 }
 
 /// How many Codex processes the session's workspace started: each one says `initialize` first.
-priv fn codex_starts(r: Rig, sid: str) -> u64 needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+priv fn codex_starts(r: Rig, sid: str) -> u64 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
     let n: u64 = 0
     for l in sent_to_codex(r, sid) { if l.contains("\"method\":\"initialize\"") { n += 1 } }
     n

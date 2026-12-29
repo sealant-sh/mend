@@ -266,9 +266,10 @@ jobs:
           MEND_VM_CRASH_ROUNDS: "12"
         run: |
           set -o pipefail
-          blood --frozen test --tag vm --show-output 2>&1 | tee out/vm-tests.txt
+          timeout 900 blood --frozen test --tag vm --show-output 2>&1 | tee out/vm-tests.txt
           grep -q ' skipped=0 refused=0' out/vm-tests.txt || { echo "a microVM test was skipped or refused" >&2; exit 1; }
-          blood --frozen test --tag db --show-output apps/mend-server/src/join_tests.blood 2>&1 | tee out/vm-db-tests.txt
+          # Ended from outside, blood names the test that was still running.
+          timeout 900 blood --frozen test --tag db --show-output apps/mend-server/src/join_tests.blood 2>&1 | tee out/vm-db-tests.txt
           if grep -q 'SKIPPED' out/vm-db-tests.txt; then
             echo "a server test on microVMs was skipped, which proves nothing" >&2
             exit 1
