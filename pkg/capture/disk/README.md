@@ -27,9 +27,23 @@ directory. The Linux calls are `src/disk.c`, behind `Sys`; nothing else here tou
   A git directory that does not settle in three rounds is marked torn, with the last whole read of it
   beside it (`whole`), which a restore takes. Nothing in it is skipped by its name, lock files
   included: a lock that lasts a whole round is the repository's state.
-- New objects are compressed in parallel batches (`std.tasks.par_map`) and packed: chunks in data
-  packs, directory objects and chunk lists in their own. The manifest names every pack an object of
-  the tree is in, and is written last.
+- New objects are compressed in batches of 16 MiB, at most four at once (`Options.workers`, half
+  the cores), and packed: chunks in data packs, directory objects and chunk lists in their own, each
+  written once it holds 16 MiB. The manifest names every pack an object of the tree is in, and is
+  written last. An automatic capture whose tree is its parent's writes no manifest
+  (`skip_unchanged`).
+- **Chains** (`select.blood`): `Options.select` says which names of the root are the capture's.
+  `Source` is a repository without its build directories (a directory named `node_modules`, `dist`,
+  `build`, `target`, `.turbo`, `.next`, `.output`, `.cache` or `coverage` outside a git directory);
+  `Bulk` is those directories, under skeleton entries for the directories that lead to them; `Home`
+  is the agents' sessions of a home without their logins. The tables are today's.
+- **Hard links.** A group is numbered from its first name's path. With `keep_shared` a capture lists
+  its files of more than one name (`Snap.shared`); a capture of another chain of the root given them
+  as `peers` names, for each of its files that is one of them, that path (`link`).
+- **Memory.** The change index is kept one directory at a time, encoded, and only the directories
+  on the walk's stack are decoded; the hard-link table keeps each first name's record encoded. On
+  next.js with its pnpm install (258,000 entries) a first capture peaks at 344 MB and one with
+  nothing changed at 228 MB, from 875 and 491.
 
 ## Writing back (`restore`)
 
@@ -47,6 +61,11 @@ directory. The Linux calls are `src/disk.c`, behind `Sys`; nothing else here tou
   the capture's chunks and its holes read as zeros.
 - Every name is one component, made relative to an open directory, so whatever the capture says
   nothing is written outside the root. An error names the path.
+- `RestoreOptions.select`: a name that is not the chain's is neither written nor removed, and a
+  directory the chain only passes through gets back the mode and mtime it had. `uid` and `gid`:
+  everything written is given to them, owner before mode. A file with a `link` is linked to that
+  name when it holds exactly the file's bytes (`Restored.linked` lists them: their change keys
+  moved).
 - It returns the change index of what it wrote, so the next capture reads nothing.
 
 It does not fsync what it writes: a restore killed at any moment and run again ends right, and

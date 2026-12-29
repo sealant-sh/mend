@@ -192,14 +192,20 @@ pub fn Watch.read(mut w: Watch, def: ChainDef) -> Seen needs { Sys, capture.disk
                 seen.changed = true
                 continue
             }
+            let .Some(d) = w.dirs.get_cloned(wd) else { continue }
             if mask & IN_IGNORED != 0 {
                 let _ = w.dirs.remove(wd)
+                // The root went, or was moved: a root made again in its place is watched anew.
+                if d.path.is_empty() {
+                    seen.lost = true
+                    seen.changed = true
+                }
                 continue
             }
-            let .Some(d) = w.dirs.get_cloned(wd) else { continue }
             if name.is_empty() {
                 // The directory itself: its mode or times, or it went.
                 seen.changed = true
+                if d.path.is_empty() && mask & (IN_DELETE_SELF | IN_MOVE_SELF) != 0 { seen.lost = true }
                 continue
             }
             let here = capture.disk.join(d.path.view_of(), name.view_of())

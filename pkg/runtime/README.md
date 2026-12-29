@@ -34,7 +34,10 @@ container:
   mode 0755: `docker cp` of a path keeps this machine's owner, which in a container is often
   the agent's own uid, and the agent could then replace what root runs.
 - running as root with every capability dropped except `SETUID`, `SETGID` and `KILL`, which the
-  guest needs to run processes as another user and signal them, and with `no-new-privileges`.
+  guest needs to run processes as another user and signal them, and `DAC_READ_SEARCH`,
+  `DAC_OVERRIDE`, `CHOWN` and `FOWNER`, with which it saves every file of the workspace whatever its
+  mode and gives what it restores to the workspace's user, and with `no-new-privileges`. A process
+  the guest starts as another user keeps none of them.
 - reached by `docker exec -i -u 0 <container> /.mend-guest connect`, a relay that joins its
   standard streams to the guest's socket. The socket stays `0600` root in a `0700` directory,
   and the guest refuses any other uid, so the agent's user cannot reach it.

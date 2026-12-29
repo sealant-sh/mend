@@ -214,19 +214,26 @@ priv const BATCH_OBJECTS: u64 = 512
 /// Packs are written once they hold this much: each builder is held in memory until then.
 priv const PACK_TARGET: u64 = 16_777_216
 
-/// A hard-link group's number: from the path of its first name, so a link made somewhere else in
-/// the tree leaves every other group's number, and the directories that name it, as they were.
-priv fn Run.group_for(mut r: Run, path: [u8]) -> u64 {
+/// A hard-link group's number, for an inode met first as `name` of the directory being read: the
+/// number its last capture gave it, while that name is the same inode, else one made from its
+/// inode. So a group keeps its number from one capture to the next, also when a new name of it is
+/// met first and after a restore (whose index holds the restored numbers), and a link made
+/// somewhere else in the tree leaves every other directory object as it was.
+priv fn Run.group_for(mut r: Run, name: [u8], s: Stat) -> u64 {
+    if r.here_prev.get_view(name.to_vec()) is .Some(rec) {
+        let id = rec.entry.group
+        if id != 0 && rec.stat.ino == s.ino && rec.stat.dev == s.dev && !r.used_groups.contains(id) {
+            let _ = r.used_groups.insert(id)
+            return id
+        }
+    }
     let salt: u64 = 0
     loop {
-        let h = std.crypto.Sha256.new()
-        h.update(path)
-        if salt > 0 {
-            let b = std.bytes.Bytes.new()
-            b.push_u64_be(salt)
-            h.update(b.view_of())
-        }
-        let d = h.finish()
+        let b = std.bytes.Bytes.new()
+        b.push_u64_be(s.dev)
+        b.push_u64_be(s.ino)
+        b.push_u64_be(salt)
+        let d = std.crypto.sha256(b.view_of())
         let id: u64 = 0
         for i in 0..8 { id = (id << 8) | d[i].to_u64() }
         id = id >> 11
@@ -453,10 +460,25 @@ priv fn Run.again(mut r: Run, g: Group, name: [u8], first: Stat) -> Option<captu
 
 /// Gives a file of more than one name its group, the first time this capture meets it, and its
 /// link to a name of it in another chain.
-priv fn Run.join_group(mut r: Run, mut e: capture.format.Entry, path: [u8], s: Stat, xs: [capture.format.Extent]) {
+priv fn Run.join_group(mut r: Run, mut e: capture.format.Entry, path: [u8], name: [u8], s: Stat, xs: [capture.format.Extent], reused: bool) {
     e.group = 0
     e.link = []
-    if s.nlink <= 1 { return }
+    if s.nlink <= 1 {
+        // A file unchanged since its last record keeps the group it had, alone: after a restore a
+        // file whose other name was outside the chain (pnpm's store) has no other, and its
+        // directory need not be stored again for that. A link that went moves the ctime, and
+        // the file is read again.
+        if reused {
+            if r.here_prev.get_view(name.to_vec()) is .Some(rec) {
+                let id = rec.entry.group
+                if id != 0 && rec.stat.same(s) && !r.used_groups.contains(id) {
+                    let _ = r.used_groups.insert(id)
+                    e.group = id
+                }
+            }
+        }
+        return
+    }
     let inode = Inode { dev: s.dev, ino: s.ino }
     if r.peers.get_view(inode) is .Some(p) {
         if p.stat.same(s) {
@@ -465,7 +487,7 @@ priv fn Run.join_group(mut r: Run, mut e: capture.format.Entry, path: [u8], s: S
         }
     }
     if r.groups.contains(inode) { return }
-    e.group = r.group_for(path)
+    e.group = r.group_for(name, s)
     let g = e.clone()
     g.name = std.bytes.of_str("x")
     r.groups.insert(inode, Group { id: e.group, stat: s, rec: encode_rec(Rec { stat: s, entry: g, extents: xs.to_vec() }) })
@@ -506,7 +528,7 @@ priv fn Run.read_file(mut r: Run, dir: i32, path: [u8], name: [u8], first: Stat,
         if reused is .Some(rec) {
             r.mark_used(rec)
             let e = rec.entry.clone()
-            r.join_group(mut e, key_path.view_of(), first, rec.extents.view_of())
+            r.join_group(mut e, key_path.view_of(), name, first, rec.extents.view_of(), true)
             r.here_next.insert(name.to_vec(), Rec { stat: rec.stat, entry: e.clone(), extents: rec.extents.clone(), racy: false })
             return .Entry(e)
         }
@@ -594,7 +616,7 @@ priv fn Run.read_file(mut r: Run, dir: i32, path: [u8], name: [u8], first: Stat,
         r.torn.push(key_path.clone())
     }
     let racy = !settled || r.racy(last_stat, started)
-    if settled { r.join_group(mut e, key_path.view_of(), last_stat, last_xs.view_of()) }
+    if settled { r.join_group(mut e, key_path.view_of(), name, last_stat, last_xs.view_of(), false) }
     r.here_next.insert(name.to_vec(), Rec { stat: last_stat, entry: e.clone(), extents: last_xs, racy })
     .Entry(e)
 }
@@ -631,7 +653,7 @@ priv fn Run.read_link(mut r: Run, dir: i32, path: [u8], name: [u8], first: Stat)
                 if g.stat.same(s) && w.entry.kind == .Symlink && w.entry.target == e.target { e.group = g.id }
             }
         } else {
-            e.group = r.group_for(join(path, name).view_of())
+            e.group = r.group_for(name, s)
             r.groups.insert(inode, Group { id: e.group, stat: s, rec: encode_rec(Rec { stat: s, entry: e.clone() }) })
         }
     }

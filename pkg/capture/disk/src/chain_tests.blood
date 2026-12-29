@@ -183,7 +183,7 @@ test "each login and machine-state path of today's tables is left out, and its n
 }
 
 @timeout(ms: 300_000)
-test "one new hard link early in a tree of linked files stores only the directories on its path" {
+test "one new hard link early in a tree of linked files stores only its directory, and a restore keeps every group's number" {
     provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
         let d = scratch("link-numbers")?
         let root = "$d/src"
@@ -200,13 +200,21 @@ test "one new hard link early in a tree of linked files stores only the director
         let _ = sh("mkdir '$root/a00' && ln '$d/store-outside/f605' '$root/a00/early'")?
         past_racy()
         let second = snap_after(root, "$d/store", move first, .Auto)?
-        let _ = restore_into("$d/out", "$d/store", second.id, false)?
+        let restored = restore_into("$d/out", "$d/store", second.id, false)?
         let same = same_tree(root, "$d/out", d)?
+        // The restored tree's inodes are new, and its groups keep their numbers all the same.
+        past_racy()
+        let again = provide { DiskStore("$d/store") } {
+            let p = second.manifest.clone()
+            capture("$d/out", move restored.index, .Some(p), Options { parent: .Some(second.id), n: 3 })?
+        }
         done(d)
-        // The root, the new directory and the one that held the group's first name: no other.
-        assert second.stats.objects_new <= 3
+        // The root and the new directory: no other.
+        assert second.stats.objects_new <= 2
         assert second.stats.pack_bytes < 4_096
         assert same
+        assert again.stats.objects_new == 0
+        assert again.manifest.root == second.manifest.root
     }
 }
 

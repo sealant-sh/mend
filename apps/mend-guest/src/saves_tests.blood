@@ -215,7 +215,7 @@ priv fn put_obj(mut c: Conn, space: guestproto.Space, key: [u8], bytes: [u8]) ne
 priv fn make_workspace(r: Rig) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let _ = bash("""
         cd '${r.repo}'
-        git init -q -b main --ref-format=files . && git config user.email t@example.com && git config user.name t
+        git -c init.defaultRefFormat=files init -q -b main . && git config user.email t@example.com && git config user.name t
         printf 'one\n' > a.txt && printf 'node_modules/\ndist/\n.env\n' > .gitignore && mkdir -p src && printf 'x\n' > src/m.js
         git add -A && git commit -qm one && git checkout -qb topic && printf 'two\n' >> a.txt && git commit -qam two && git checkout -q main
         printf 'stashed\n' >> src/m.js && git stash -q
@@ -825,5 +825,38 @@ test "a write through a name outside the chain, which no watch sees, is saved by
         a.done()
         assert saved
         assert got == "v1\nv2\n"
+    }
+}
+
+@tag("guest-bin")
+@timeout(ms: 300_000)
+test "a repository moved away and made again is watched again" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.sys.Stdio.eprintln(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "remade")?
+        make_workspace(a)?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        let n = chain_n(a, "repo")?
+        let _ = bash("mv '${a.repo}' '${a.dir}/old-repo' && mkdir '${a.repo}' && printf 'again\\n' > '${a.repo}/a.txt'")?
+        let remade = saved_past(a, "repo", n, 30_000)?
+        let _ = Sys.sleep_ms(11_000)
+        let n2 = chain_n(a, "repo")?
+        // Watched again: an edit is saved within the quiet time, not at the next walk.
+        let _ = bash("mkdir -p '${a.repo}/sub' && printf 'edit\\n' > '${a.repo}/sub/b.txt'")?
+        let t0 = now()
+        let edited = saved_past(a, "repo", n2, 30_000)?
+        let took = now() - t0
+        let (chains, _, _) = saves(a)?
+        let watched = chains.find { c => c.chain == "repo" && c.watched } is .Some(_)
+        a.done()
+        assert remade
+        assert edited
+        assert took <= 8_000
+        assert watched
     }
 }
