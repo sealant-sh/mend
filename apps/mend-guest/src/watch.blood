@@ -58,6 +58,8 @@ priv struct WDir {
 
 pub struct Watch {
     pub fd: i32 = -1
+    /// Counts its starts: a new descriptor may have the number of the one before.
+    pub gen: u64 = 0
     /// The most directories it watches.
     pub max: u64 = WATCH_MAX
     priv dirs: Map<i32, WDir> = Map.new()
@@ -189,6 +191,7 @@ pub fn Watch.add_tree(mut w: Watch, def: ChainDef, path: [u8], part: capture.dis
 /// Starts watching a chain from its root. Returns whether all of it is watched.
 pub fn Watch.start(mut w: Watch, def: ChainDef) -> bool needs { Sys, capture.disk.Sys } {
     w.close()
+    w.gen += 1
     w.fd = Sys.inotify()
     if w.fd < 0 { return false }
     w.ok = w.add_tree(def, [], capture.disk.root_part(def.select), true)

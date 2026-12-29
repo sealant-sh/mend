@@ -110,14 +110,8 @@ pub fn open_saver(state: str) -> Saver needs { Sys, capture.disk.Sys, std.sys.Fs
     // The running program itself, whatever path it had: in a microVM it is /init of a boot disk
     // that pivot_root let go of.
     sv.exe = "/proc/self/exe"
-    // Parts of objects a host was putting when this guest stopped: never finished, never kept.
-    let tmp = "${store_dir(state)}/tmp"
-    let names = try std.sys.Fs.list(tmp)
-    if names is .Ok(list) {
-        for e in list {
-            if e.name.starts_with("in-") { remove_file("$tmp/${e.name}") }
-        }
-    }
+    // What workers, or a host putting objects, left half written when this guest stopped.
+    sv.clean_tmp()
     if read_restore(state) is .Some(r) {
         sv.restoring = true
         for h in r.heads { sv.restore_heads.push(guestproto.Head { chain: h.chain.clone(), id: unhex(h.id), n: h.n }) }
@@ -167,11 +161,12 @@ pub fn Saver.begin(mut sv: Saver, now: u64) needs { Sys, capture.disk.Sys, std.s
     }
 }
 
-/// The watches' descriptors, for the loop to wait on.
-pub fn Saver.watch_fds(sv: Saver) -> Vec<(u64, i32)> {
-    let out: Vec<(u64, i32)> = []
+/// The watches' descriptors, for the loop to wait on: each chain's, and the watch's generation,
+/// since a watch started again often gets the number of the one it closed.
+pub fn Saver.watch_fds(sv: Saver) -> Vec<(u64, i32, u64)> {
+    let out: Vec<(u64, i32, u64)> = []
     for i in 0..sv.chains.len() {
-        if sv.chains[i].watch.fd >= 0 { out.push((i, sv.chains[i].watch.fd)) }
+        if sv.chains[i].watch.fd >= 0 { out.push((i, sv.chains[i].watch.fd, sv.chains[i].watch.gen)) }
     }
     out
 }
@@ -204,10 +199,17 @@ priv fn ChainRun.due(c: ChainRun) -> u64 {
 /// The next moment anything here is due, for the loop's sleep.
 pub fn Saver.next_due(sv: Saver, now: u64) -> u64 {
     let due = now + 60_000
-    if sv.restoring || sv.is_frozen { return due }
-    if !sv.asked.is_empty() { return now }
+    if sv.restoring {
+        // A restore waiting for no worker starts now; one running wakes the loop as it ends.
+        if sv.restore_pid == 0 && sv.jobs.is_empty() { return now }
+        return due
+    }
+    // A worker that ends wakes the loop by its SIGCHLD: what waits for one need not be looked
+    // at before, or the loop would never sleep.
+    if !sv.asked.is_empty() && sv.jobs.is_empty() { return now }
+    if sv.is_frozen { return due }
     for c in sv.chains {
-        if !c.running { due = std.num.min(due, c.due()) }
+        if !c.running && !sv.slot_busy(!c.def.bulk) { due = std.num.min(due, c.due()) }
         if c.watch.rewatch_at > 0 { due = std.num.min(due, c.watch.rewatch_at) }
     }
     due
@@ -250,10 +252,13 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
             return
         }
         let a = sv.asked.remove(0) ?? return
+        // Temporary files of workers killed on the way here: none runs now.
+        sv.clean_tmp()
         if a.final_save {
             match freeze(spare) {
                 .Ok(stopped) => {
-                    sv.frozen = stopped
+                    // Asked again after a failed one, what was stopped then stays in the list.
+                    for pid in stopped { if !sv.frozen.contains(pid) { sv.frozen.push(pid) } }
                     sv.is_frozen = true
                 }
                 .Err(why) => {
@@ -271,6 +276,8 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
         if pid <= 0 {
             let r: guestproto.Reply = .Failed { error: .NotSaved { why: .Failed, detail: "cannot start a save: errno ${-pid}", paths: [], count: 0 } }
             for w in a.waiters { reply_to(mut clients, w, r) }
+            // Nothing was saved: what this save stopped goes on.
+            if a.final_save { sv.thaw() }
             return
         }
         for c in mut sv.chains {
@@ -317,16 +324,18 @@ pub fn freeze(spare: Vec<i32>) -> std.Result<Vec<i32>, str> needs { Sys, std.sys
             let .Some(pid64) = n else { continue }
             let pid = pid64.to_i32()
             if pid == me || spare.contains(pid) { continue }
-            let text = std.sys.Fs.read_text("/proc/$pid/stat") ?? ""
-            let close = text.find(")") ?? continue
-            let rest = text[close + 1..text.len()].trim()
-            let fields = rest.split(" ")
-            if fields.len() < 7 { continue }
-            let flags: u64 = std.num.parse_u64(fields[6]) ?? 0
+            let .Some((st, flags)) = stat_state("/proc/$pid/stat") else { continue }
             // Kernel threads are not the workspace's, and never stop.
             if flags & 0x00200000 != 0 { continue }
-            let st = fields[0]
-            if st == "T" || st == "t" || st == "Z" || st == "X" { continue }
+            if st == "Z" {
+                // A leader that exited with its threads running: they are what runs.
+                if !threads_stopped(pid) {
+                    quiet = false
+                    if Sys.kill(pid, SIGSTOP) == 0 && !stopped.contains(pid) { stopped.push(pid) }
+                }
+                continue
+            }
+            if st == "T" || st == "t" || st == "X" { continue }
             quiet = false
             if Sys.kill(pid, SIGSTOP) == 0 && !stopped.contains(pid) { stopped.push(pid) }
         }
@@ -335,6 +344,46 @@ pub fn freeze(spare: Vec<i32>) -> std.Result<Vec<i32>, str> needs { Sys, std.sys
     }
     for pid in stopped { let _ = Sys.kill(pid, SIGCONT) }
     .Err("processes kept running after 400 rounds of SIGSTOP")
+}
+
+/// A process's state and flags from its `stat`: after the last `)`, since the name before it is
+/// the process's to choose and may hold `)` and spaces.
+priv fn stat_state(path: str) -> Option<(str, u64)> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let close: Option<u64> = .None
+    for i in 0..text.len() { if text.byte(i) == ')' { close = .Some(i) } }
+    let .Some(at) = close else { return .None }
+    let fields = text[at + 1..text.len()].trim().split(" ")
+    if fields.len() < 7 { return .None }
+    let flags: u64 = std.num.parse_u64(fields[6]) ?? 0
+    .Some((fields[0].clone(), flags))
+}
+
+/// Whether every thread of `pid` is stopped or gone.
+priv fn threads_stopped(pid: i32) -> bool needs { std.sys.Fs } {
+    let tasks = std.sys.Fs.list("/proc/$pid/task") catch { _ => return true }
+    for t in tasks {
+        let .Some((st, _)) = stat_state("/proc/$pid/task/${t.name}/stat") else { continue }
+        if st != "T" && st != "t" && st != "Z" && st != "X" { return false }
+    }
+    true
+}
+
+/// Removes what killed workers left half written: the store's temporary files and the chains'.
+/// Only while no worker runs, which may be writing them.
+priv fn Saver.clean_tmp(sv: Saver) needs { capture.disk.Sys, std.sys.Fs } {
+    if !sv.jobs.is_empty() || sv.restore_pid > 0 { return }
+    let tmp = "${store_dir(sv.state)}/tmp"
+    let names = try std.sys.Fs.list(tmp)
+    if names is .Ok(list) { for e in list { remove_file("$tmp/${e.name}") } }
+    let chains = try std.sys.Fs.list("${capture_dir(sv.state)}/chains")
+    if chains is .Ok(cs) {
+        for c in cs {
+            let dir = "${capture_dir(sv.state)}/chains/${c.name}"
+            let files = try std.sys.Fs.list(dir)
+            if files is .Ok(fs) { for f in fs { if f.name.starts_with(".") { remove_file("$dir/${f.name}") } } }
+        }
+    }
 }
 
 /// Lets the stopped processes go on.
@@ -467,6 +516,9 @@ priv fn Saver.start_restore(mut sv: Saver) needs { Sys, capture.disk.Sys, std.sy
 
 pub fn Saver.restoring(sv: Saver) -> bool { sv.restoring }
 
+/// Every process is stopped for a final save: nothing may start or be written until `Thaw`.
+pub fn Saver.frozen(sv: Saver) -> bool { sv.is_frozen }
+
 pub fn Saver.note_started(mut sv: Saver) { sv.started = true }
 
 pub fn Saver.worker_pids(sv: Saver) -> Vec<i32> {
@@ -504,7 +556,7 @@ priv fn object_key(key: [u8]) -> Option<capture.format.Key> {
 }
 
 /// Answers a request about saving, or `None` when its answer comes later.
-pub fn Saver.handle(mut sv: Saver, client: u64, id: u64, req: guestproto.Request, now: u64, running: u64) -> Option<guestproto.Reply> needs { Sys, capture.disk.Sys, czstd.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+pub fn Saver.handle(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u64, req: guestproto.Request, now: u64, running: u64) -> Option<guestproto.Reply> needs { Sys, capture.disk.Sys, czstd.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     match req {
         .Keep { keep } => {
             if sv.restoring { return .Some(failed(.Restoring)) }
@@ -540,6 +592,9 @@ pub fn Saver.handle(mut sv: Saver, client: u64, id: u64, req: guestproto.Request
             .None
         },
         .Thaw => {
+            // Not while a final save reads: it would read a disk being written.
+            let saving = sv.asked.find { a => a.final_save } is .Some(_) || sv.jobs.find { j => j.final_save } is .Some(_)
+            if saving { return .Some(failed(.Busy)) }
             let was = sv.is_frozen
             sv.thaw()
             // What runs now may change anything: each chain is looked at again soon.
@@ -560,10 +615,10 @@ pub fn Saver.handle(mut sv: Saver, client: u64, id: u64, req: guestproto.Request
             .Some(.Saves { chains: list, frozen: sv.is_frozen, restoring: sv.restoring, keep })
         },
         .Restore { heads, keep } => {
-            if sv.restoring {
+            if sv.restoring && sv.restore_pid > 0 {
+                // One is running: the same is waited for, another is asked again later.
+                if heads != sv.restore_heads { return .Some(failed(.Busy)) }
                 sv.restore_waiters.push(Waiter { client, id })
-                // One that failed is tried again, by the next tick.
-                if sv.restore_pid < 0 { sv.restore_pid = 0 }
                 return .None
             }
             if sv.started || running > 0 { return .Some(failed(.TooLate)) }
@@ -586,6 +641,14 @@ pub fn Saver.handle(mut sv: Saver, client: u64, id: u64, req: guestproto.Request
             for c in mut sv.chains { c.watch.close() }
             sv.chains = []
             sv.keep = .None
+            // Saves asked for are of a workspace about to be written over: they are not made.
+            let gone: guestproto.Reply = .Failed { error: .Restoring }
+            let asked = std.mem.replace(mut sv.asked, [])
+            for a in asked { for w in a.waiters { reply_to(mut clients, w, gone) } }
+            for j in mut sv.jobs {
+                for w in j.waiters { reply_to(mut clients, w, gone) }
+                j.waiters = []
+            }
             sv.restoring = true
             sv.restore_heads = heads.clone()
             sv.restore_waiters.push(Waiter { client, id })

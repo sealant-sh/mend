@@ -407,7 +407,12 @@ pub fn run_restore(state: str, run: str) -> u8 needs { capture.disk.Sys, czstd.S
     let linked: Vec<Vec<u8>> = []
     let repo_index: Option<capture.disk.Index> = .None
     for def in chain_defs(r.keep) {
-        let .Some(h) = r.heads.find { h => h.chain == def.name } else { continue }
+        let .Some(h) = r.heads.find { h => h.chain == def.name } else {
+            // A chain the restore has no head for starts again: what this disk saved of it
+            // before is of another tree.
+            for f in ["head", "index", "shared", "result"] { remove_file("${chain_dir(state, def.name)}/$f") }
+            continue
+        }
         let .Some(id) = capture.format.Key.parse(h.id) else { continue }
         if !make_private(chain_dir(state, def.name)) {
             result.fault = "Disk"
@@ -468,10 +473,13 @@ pub fn run_restore(state: str, run: str) -> u8 needs { capture.disk.Sys, czstd.S
         result.detail = "cannot write what is kept: errno $ek"
         return status_of(false, write_result(state, result))
     }
-    remove_file("${capture_dir(state)}/restore")
-    let _ = capture.disk.Sys.sync_dir_path(b(capture_dir(state)).view_of())
     result.ok = true
     result.ms = (capture.disk.Sys.now_ns() - t0).to_u64() / 1_000_000
     result.peak_rss_kib = capture.disk.Sys.peak_rss_kib()
-    status_of(true, write_result(state, result))
+    // The result first, the marker last: a restore whose end cannot be written is still to do,
+    // and is done again, which writes nothing it need not.
+    if !write_result(state, result) { return EXIT_NO_RESULT }
+    remove_file("${capture_dir(state)}/restore")
+    let _ = capture.disk.Sys.sync_dir_path(b(capture_dir(state)).view_of())
+    0
 }

@@ -848,7 +848,10 @@ test "a repository moved away and made again is watched again" {
         let n = chain_n(a, "repo")?
         let _ = bash("mv '${a.repo}' '${a.dir}/old-repo' && mkdir '${a.repo}' && printf 'again\\n' > '${a.repo}/a.txt'")?
         let remade = saved_past(a, "repo", n, 30_000)?
+        // Past the watches' start again and the save it makes, and quiet for a while: whatever
+        // saves the edit below can only have seen it.
         let _ = Sys.sleep_ms(11_000)
+        assert quiet_for(a, "repo", 4_000, 30_000)?
         let n2 = chain_n(a, "repo")?
         // Watched again: an edit is saved within the quiet time, not at the next walk.
         let _ = bash("mkdir -p '${a.repo}/sub' && printf 'edit\\n' > '${a.repo}/sub/b.txt'")?
@@ -888,6 +891,151 @@ test "a directory of thousands of directories is watched with few descriptors, m
         a.done()
         assert before.find { c => !c.watched } is .None
         assert after.find { c => !c.watched } is .None
+    }
+}
+
+/// Waits, within `ms`, until chain `chain` has had nothing waiting and no new save for `quiet` ms.
+priv fn quiet_for(r: Rig, chain: str, quiet: u64, ms: u64) -> bool needs { Sys } fails { Broke } {
+    let deadline = now() + ms
+    let since = now()
+    let last: u64 = 0
+    while now() < deadline {
+        let (chains, _, _) = saves(r)?
+        let .Some(i) = chains.find_index { c => c.chain == chain } else { return false }
+        let c = chains[i].clone()
+        if c.pending || c.saves != last {
+            last = c.saves
+            since = now()
+        } else if now() >= since + quiet {
+            return true
+        }
+        let _ = Sys.sleep_ms(100)
+    }
+    false
+}
+
+/// The CPU time of the guest's own process, not its workers', in clock ticks.
+priv fn guest_ticks(r: Rig) -> u64 needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let g = bash("cat /proc/${r.pid}/task/${r.pid}/children")?.trim()
+    let t = bash("awk '{print $$14 + $$15}' /proc/$g/stat")?.trim()
+    std.num.parse_u64(t) ?? 0
+}
+
+@tag("guest-bin")
+@timeout(ms: 300_000)
+test "the guest sleeps while its saves wait for a worker, and a Restore answers the saves it overtook" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.test.skip(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "sleeps")?
+        make_workspace(a)?
+        let _ = bash("cd '${a.repo}' && for i in $$(seq 200); do printf $$i > f$$i; done")?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        let heads = heads_of(saves(a)?.0.view_of())
+        a.kill()
+        // Each file a tenth of a second: a save of several seconds, and a second one asked
+        // behind it.
+        let _ = bash("cd '${a.repo}' && for i in $$(seq 200); do printf x >> f$$i; done")?
+        a.up(30)?
+        let c = a.conn()?
+        let first = c.send(.Save { final_save: false })?
+        let _ = Sys.sleep_ms(1_000)
+        let before = guest_ticks(a)?
+        let _ = Sys.sleep_ms(3_000)
+        let after = guest_ticks(a)?
+        // Asked for while the save is not done: it is answered, never as an empty success.
+        let r = c.call_within(.Restore { heads: heads.clone(), keep: a.keep() }, 30_000)?
+        let answers: Vec<guestproto.Reply> = []
+        let deadline = now() + 60_000
+        while answers.is_empty() && now() < deadline {
+            if c.next(1_000)? is .Some(.Reply { id, reply }) { if id == first { answers.push(reply.clone()) } }
+        }
+        c.close()
+        a.done()
+        // 3 s of a guest that only waits: a few ticks, not 300.
+        assert after - before < 30
+        assert r == guestproto.Reply.Restored { heads: heads.clone() }
+        assert answers == [guestproto.Reply.Failed { error: .Restoring }]
+    }
+}
+
+@tag("guest-bin")
+@timeout(ms: 300_000)
+test "a process named to look stopped is stopped by a final save, and nothing starts while it holds" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.test.skip(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "named")?
+        make_workspace(a)?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        // Its name ends like the state field of a stopped process, kernel-thread flag and all.
+        let script = "printf 'w) T 1 1 1 1 2097152' > /proc/self/comm; i=0; while :; do i=$$((i+1)); printf \"$$i\\n\" >> grows.txt; done"
+        let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+        let started = call(a, .Start { start: guestproto.Start { name: "named", argv: ["bash", "-c", script], env: ["PATH=$path"], cwd: a.repo.clone(), user: .Current, io: .Pipes } }, 10_000)?
+        assert started is .Started { .. }
+        let _ = Sys.sleep_ms(500)
+        let fin = save(a, true)?
+        let s1 = bash("stat -c %s '${a.repo}/grows.txt'")?
+        let _ = Sys.sleep_ms(1_000)
+        let s2 = bash("stat -c %s '${a.repo}/grows.txt'")?
+        let late = call(a, .Start { start: guestproto.Start { name: "late", argv: ["true"], env: ["PATH=$path"], cwd: "/", user: .Current, io: .Pipes } }, 10_000)?
+        // While it is still stopped, the save is the workspace as it is.
+        let exact = restores_to(a, saved_heads(fin), "named-b")?
+        let _ = call(a, .Thaw, 10_000)?
+        a.done()
+        assert outcome(fin) == "saved"
+        assert s1 == s2
+        assert late == guestproto.Reply.Failed { error: .Frozen }
+        assert exact
+    }
+}
+
+@tag("guest-bin")
+@timeout(ms: 300_000)
+test "a restore that failed is asked again with other heads and restores those, and a chain without a head starts again" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.test.skip(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "again-a")?
+        make_workspace(a)?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        let good = heads_of(saves(a)?.0.view_of())
+        let b = rig(bin, "again-b")?
+        b.up(0)?
+        // The repository's manifest without its packs: a restore of it fails.
+        let ca = a.conn()?
+        let cb = b.conn()?
+        let m = read_obj(mut ca, .Manifests, good[0].id.view_of())?
+        put_obj(mut cb, .Manifests, good[0].id.view_of(), m.view_of())?
+        ca.close()
+        cb.close()
+        let broken = call(b, .Restore { heads: [good[0].clone()], keep: b.keep() }, 60_000)?
+        let failed_first = broken is .Failed { error: .NotRestored { .. } }
+        // A chain of an earlier life of this disk, which the next restore has no head for.
+        let _ = bash("mkdir -p '${b.state}/capture/chains/home' && printf stale > '${b.state}/capture/chains/home/index'")?
+        let repo_only: Vec<guestproto.Head> = [good[0].clone(), good[1].clone()]
+        copy(a, b, repo_only.view_of())?
+        let second = call(b, .Restore { heads: repo_only.clone(), keep: b.keep() }, 120_000)?
+        let tree = same_tree(a.repo, b.repo, a.dir, "")
+        let stale_gone = !bash_ok("test -e '${b.state}/capture/chains/home/index'")
+        b.done()
+        a.done()
+        assert failed_first
+        assert second == guestproto.Reply.Restored { heads: repo_only.clone() }
+        assert tree
+        assert stale_gone
     }
 }
 

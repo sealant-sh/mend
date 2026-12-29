@@ -258,8 +258,10 @@ pub enum Error {
     /// The store has no such object, or the object sent is not its key's.
     NoObject
     BadObject
-    /// A save of the same kind is under way: ask again.
+    /// A save of the same kind is under way, or a restore of other heads: ask again.
     Busy
+    /// A final save stopped every process: nothing starts and nothing is written until `Thaw`.
+    Frozen
 }
 
 @derive(bind.Pack, Eq, Show)

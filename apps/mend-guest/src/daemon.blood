@@ -114,8 +114,8 @@ priv struct Guest {
     fwd_pid: i32 = 0
     fwd_at: u64 = 0
     sv: Saver = Saver {}
-    /// The watch descriptors epoll has, by chain.
-    watched: Vec<(u64, i32)> = []
+    /// The watch descriptors epoll has, by chain, with their generation.
+    watched: Vec<(u64, i32, u64)> = []
 }
 
 priv fn log(line: str) needs { std.sys.Stdio } {
@@ -218,8 +218,9 @@ priv fn blob(items: Vec<str>) -> std.bytes.Bytes {
 
 priv fn start(mut g: Guest, s: guestproto.Start) -> guestproto.Reply needs { Sys, std.sys.Fs } {
     if g.shutdown is .Some(_) { return failed(.ShuttingDown) }
-    // Nothing runs before a restore ends.
+    // Nothing runs before a restore ends, nor while a final save holds every process still.
     if g.sv.restoring() { return failed(.Restoring) }
+    if g.sv.frozen() { return failed(.Frozen) }
     if s.problem() is .Some(detail) { return failed(.Malformed { detail: detail.clone() }) }
     if find_proc(g, s.name) is .Some(_) { return failed(.Exists) }
     if g.procs.len() >= guestproto.MAX_PROCESSES { return failed(.TooMany) }
@@ -482,13 +483,13 @@ priv fn info(p: Proc) -> guestproto.Info {
 
 priv fn handle(mut g: Guest, ci: u64, id: u64, req: guestproto.Request, now: u64) -> Option<guestproto.Reply> needs { Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio, capture.disk.Sys, czstd.Sys } {
     match req {
-        .Keep { .. } => return g.sv.handle(g.clients[ci].key, id, req, now, running(g)),
-        .Save { .. } => return g.sv.handle(g.clients[ci].key, id, req, now, running(g)),
-        .Thaw => return g.sv.handle(g.clients[ci].key, id, req, now, running(g)),
-        .Saves => return g.sv.handle(g.clients[ci].key, id, req, now, running(g)),
-        .Restore { .. } => return g.sv.handle(g.clients[ci].key, id, req, now, running(g)),
-        .ReadObject { .. } => return g.sv.handle(g.clients[ci].key, id, req, now, running(g)),
-        .PutObject { .. } => return g.sv.handle(g.clients[ci].key, id, req, now, running(g)),
+        .Keep { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
+        .Save { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
+        .Thaw => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
+        .Saves => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
+        .Restore { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
+        .ReadObject { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
+        .PutObject { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
         _ => {},
     }
     .Some(handle_process(mut g, ci, req, now))
@@ -587,6 +588,7 @@ priv fn handle_process(mut g: Guest, ci: u64, req: guestproto.Request, now: u64)
         .WriteFile { path, data, mode, user, append } => {
             if g.shutdown is .Some(_) { return failed(.ShuttingDown) }
             if g.sv.restoring() { return failed(.Restoring) }
+            if g.sv.frozen() { return failed(.Frozen) }
             if guestproto.write_file_problem(path, data, mode, user) is .Some(detail) { return failed(.Malformed { detail: detail.clone() }) }
             let .Some(ids) = identity(user) else { return failed(.UnknownUser) }
             let r = Sys.write_file(cpath(path).view_of(), data.view_of(), ids.view_of(), mode, if append { 1 } else { 0 })
@@ -806,12 +808,14 @@ priv fn settle(mut g: Guest) needs { Sys } {
 priv fn sync_watches(mut g: Guest) needs { Sys } {
     let now_fds = g.sv.watch_fds()
     if now_fds == g.watched { return }
-    for (_, fd) in g.watched {
-        if !now_fds.contains((0, fd)) { let _ = Sys.watch(g.ep, WATCH_DEL, fd, 0, 0) }
-    }
-    for (i, fd) in now_fds {
-        let _ = Sys.watch(g.ep, WATCH_DEL, fd, 0, 0)
-        let _ = Sys.watch(g.ep, WATCH_ADD, fd, EPOLLIN, token(T_WATCH, i))
+    // A watch that went closed its descriptor, which took it out of epoll: one is never taken
+    // out by its number, which may be another descriptor's by now. Each new one goes in.
+    for w in now_fds {
+        if g.watched.contains(w) { continue }
+        let (i, fd, _) = w
+        if Sys.watch(g.ep, WATCH_ADD, fd, EPOLLIN, token(T_WATCH, i)) < 0 {
+            let _ = Sys.watch(g.ep, WATCH_MOD, fd, EPOLLIN, token(T_WATCH, i))
+        }
     }
     g.watched = now_fds
 }
