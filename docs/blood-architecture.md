@@ -1,6 +1,6 @@
 # Mend in Blood: architecture and migration plan
 
-Status: proposed, with Phase 1 under way. Ticket: SLNT-1792. Written 29 December 2026 from an
+Status: proposed, with Phase 1 done and Phase 2 under way. Ticket: SLNT-1792. Written 29 December 2026 from an
 inventory of sealantd `259578ed`, sealant `22222060` and Mend `bb38dddb`.
 
 ## What we are building
@@ -164,6 +164,15 @@ invariants before writing the code.
 
 These models cover process crashes. They say nothing about power loss, and neither did today's.
 
+### How a reply survives a crash
+
+The node is the durable side of an agent. It keeps one ordered log for each session, on disk, and
+writes to it before it sends anything. The server stores the node's log position in the same
+transaction as the text that came with it, and skips what it already has. A turn's id reaches the
+agent at most once: after a crash the server asks the node about a turn instead of guessing. A turn
+settles as interrupted only when the node stopped while it was writing the prompt to the agent, or when
+the node lost the turn.
+
 ## Data
 
 Postgres through `sql.pg`, in one schema with plain SQL migrations. The areas:
@@ -208,14 +217,24 @@ Each phase ends with something a person can do, run on a real machine.
 
 **Phase 0. Foundations. Done.** The workspace, CI, the `Vmm` contract, the turn model.
 
-**Phase 1. First session, in Docker.** `mend server`, `mend project add`, `mend codex "..."`. The
-agent runs in a container on this machine, its reply streams to the CLI, and killing the server
-mid-reply loses nothing. It needs `wire`, `guestproto`, `mend-guest` for processes and PTYs,
-`runtime.docker`, the Codex adapter, the first tables, and the session routes. Code comes in by
-`git clone`, and the change goes out as a diff.
+**Phase 1. First session, in Docker. Done.** `mend project add`, then `mend codex "..."`. The agent
+runs in a container on a node, its reply streams to the CLI, and killing the server, the node or both
+in the middle of a reply loses nothing and sends no prompt twice. Code goes in by `git clone`, and the
+change comes out as a diff. What it does not do yet:
 
-**Phase 2. The same session in a microVM.** `mend-runner`, `vmm.ch`, guest boot as PID 1, ext4 bases
-and data disks, TAP and nftables, and `mend-egress` with standard and restricted policies.
+- A workspace has Docker's ordinary network, so an agent can reach the local network. Phase 2 closes
+  that.
+- Workspaces are never removed, and a diff is all that comes back. Phase 3 does both.
+- One node, one repository per project, Codex only. Phase 4.
+- The server, the node and Postgres are started by hand. `mend server` comes with Phase 2.
+
+**Phase 2. The same session in a microVM.** In three parts that can be built side by side:
+
+1. The guest in a VM: `mend-guest` as PID 1, `vmm.ch` starting Cloud Hypervisor, a disk image made
+   from a container image, a data disk for each workspace, and the guest channel over vsock.
+2. The network: `mend-egress` with standard and restricted policies, DNS, and secrets it adds outside
+   the workspace. Docker workspaces use it too.
+3. The runner: `mend-runner` joins them, with the TAP device, the nftables rules and the jail.
 
 **Phase 3. Work survives the machine.** Capture, restore, seals, the removal ledger, resume on a new
 workspace, checkpoints and landing. This is the riskiest phase. It ports the models first and is
