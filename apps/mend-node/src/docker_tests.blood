@@ -151,6 +151,44 @@ test "a node killed mid-output loses and repeats no line" {
 
 @tag("docker")
 @timeout(ms: 300_000)
+test "the diff keeps a file that is not UTF-8, byte for byte" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit() else {
+            std.test.skip(SKIP)
+            return
+        }
+        let state = std.r#test.TempDir.with_prefix("mend-node-state")?
+        defer std.r#test.TempDir.close(move state)?
+        let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
+        defer std.r#test.TempDir.close(move repo)?
+        make_repo(repo.path())?
+        let id = "latin1-${random_hex(3)?}"
+        let state_dir = state.path()
+        defer cleanup(k, state_dir, id)
+        let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "sh", "-c", r"printf 'caf\351\n' > old.txt"]
+        let ran = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
+        assert ran.status == (std.sys.Exit.Code { code: 0 })
+        let shown = std.sys.spawn_io(node_cmd(k, state.path(), k.docker, ["diff", id.clone()]), std.sys.SpawnOptions.piped())?
+        shown.close_stdin()
+        let got = std.bytes.Bytes.new()
+        let reading = try {
+            while shown.read_stdout_within(mut got, 60_000_000_000)? > 0 {}
+        }
+        let ended = shown.close_exit()?
+        reading?
+        assert ended == (std.sys.Exit.Code { code: 0 })
+        // "+caf", then 0xe9, which is not UTF-8 on its own.
+        let want: Vec<u8> = ['+', 'c', 'a', 'f', 0xe9, '\n']
+        let found = false
+        for i in 0..got.len() {
+            if i + want.len() <= got.len() && got.view_range(i, i + want.len()) == want.view_of() { found = true }
+        }
+        assert found
+    }
+}
+
+@tag("docker")
+@timeout(ms: 300_000)
 test "a node killed before it learns its container exists makes no second one" {
     provide { std.sys.Host } {
         let .Some(k) = kit() else {

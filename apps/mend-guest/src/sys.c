@@ -510,7 +510,8 @@ static int write_as_user(const char *path, const uint8_t *data, size_t len, uint
     int fd;
     char tmp[4096 + 32];
     if (append) {
-        fd = open(path, O_WRONLY | O_APPEND | O_NOFOLLOW | O_CLOEXEC);
+        // Non-blocking, so a pipe planted here fails at once instead of waiting for a reader.
+        fd = open(path, O_WRONLY | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) return errno;
         struct stat st;
         if (fstat(fd, &st) < 0) return errno;

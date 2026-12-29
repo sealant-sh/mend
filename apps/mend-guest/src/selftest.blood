@@ -345,6 +345,11 @@ priv fn check_files(mut c: Conn) needs { Sys, std.sys.Fs } fails { Broke } {
     expect_done(write_file(mut c, link, "new", 384, false)?, "replace a link")?
     if read_back(target)? != "kept" { fail broke("a write followed a link") }
     if read_back(link)? != "new" { fail broke("the link was not replaced") }
+    // A named pipe nobody reads: opening it to write must fail, not hold up the whole guest.
+    let made = run(mut c, spec("mkfifo", ["mkfifo", "$dir/pipe"], .Pipes, .Current), 5_000)?
+    expect_exit(made, "mkfifo", .Code { code: 0 })?
+    let piped = write_file(mut c, "$dir/pipe", "x", 384, true)?
+    if !(piped is .Failed { error: .System { .. } }) { fail broke("an append to a pipe: ${std.text.show(piped)}") }
     let bad = write_file(mut c, "$dir/../x", "x", 384, false)?
     if bad != (guestproto.Reply.Failed { error: .Malformed { detail: "path" } }) { fail broke("a .. path: ${std.text.show(bad)}") }
     let setuid = write_file(mut c, "$dir/s", "x", 2541, false)?

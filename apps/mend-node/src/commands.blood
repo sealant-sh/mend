@@ -161,7 +161,8 @@ pub fn cmd_diff(ctx: Ctx, id: str) -> u8 needs { runtime.Runtime, std.sys.Proces
     let c = connect(id, 10_000)?
     let d = try diff(mut c, rec.user, rec.base)
     hang_up(c)
-    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(d?).view_of())
+    let change = d?
+    let _ = try std.sys.Stdio.write_out(change.view_of())
     0
 }
 

@@ -197,6 +197,10 @@ priv fn drive_codex(mut c: guesthost.Conn<runtime.Channel>, dir: str, w: Want, b
     }
     let change = diff(mut c, w.user, base)?
     show("\n--- the change in ${w.id} ---\n")
-    show(if change.is_empty() { "(no change)\n" } else { change })
+    if change.is_empty() {
+        show("(no change)\n")
+    } else {
+        let _ = try std.sys.Stdio.write_out(change.view_of())
+    }
     if ok { 0 } else { 1 }
 }

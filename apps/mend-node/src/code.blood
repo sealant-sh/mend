@@ -79,13 +79,14 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) 
 }
 
 /// The change in the workspace since `base`, new files included, as `git diff` shows it. The
-/// workspace's own index is left alone: a separate one collects every file.
-pub fn diff(mut c: guesthost.Conn<runtime.Channel>, user: str, base: str) -> str needs { std.sys.Clock, std.sys.Random } fails { Broke } {
+/// workspace's own index is left alone: a separate one collects every file. It is bytes, not text:
+/// a changed file may be in any encoding.
+pub fn diff(mut c: guesthost.Conn<runtime.Channel>, user: str, base: str) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Random } fails { Broke } {
     let index = "/tmp/mend-diff-${random_hex(6)?}.index"
     let env: Vec<str> = ["GIT_INDEX_FILE=$index"]
     need(exec(mut c, user, ["git", "-C", REPO, "add", "--all"], "/", env)?, "git add")?
     let d = exec(mut c, user, ["git", "-C", REPO, "diff", "--cached", "--binary", "--no-color", "--no-ext-diff", base.clone()], "/", env)?
     let _ = exec(mut c, user, ["rm", "-f", index], "/", [])?
     need(d, "git diff")?
-    d.out.to_str() ?? ""
+    d.out
 }
