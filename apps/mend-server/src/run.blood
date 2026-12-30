@@ -437,11 +437,15 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
             let t_workers = fork { provide { Api(pool, keep.clone()), http.SseHub.None } { wpool.run() } }
             let t_feeder = fork { run_feeder(pool, handle) }
             let t_engine = fork { engine_thread(pool, to_engine, handle) }
+            let grace = remove_after_secs()
+            Hub.set_grace(grace)
+            let t_remover = fork { run_remover(pool, handle, grace) }
             let store_secret: Vec<u8> = match keep.clone() { .Some(k) => k.objects.token_secret.clone(), .None => [] }
             let served = run_front(move srv, wpool, signals, store_secret)
             handle.shutdown()
             let engine_code = std.tasks.Task.join_ok(move t_engine)
             std.tasks.Task.join_ok(move t_feeder)
+            std.tasks.Task.join_ok(move t_remover)
             wpool.close()
             std.tasks.Task.join_ok(move t_workers)
             if served { engine_code } else { 1 }
@@ -455,4 +459,52 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
     pool.close()
     say("stopped")
     code
+}
+
+/// `mend-server forget-node`: says what is lost with node `node`, and with `yes` forgets it.
+pub fn forget_node_command(url: str, node: str, yes: bool) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    if url.is_empty() {
+        say("no database URL: pass --database-url or set $DATABASE_ENV")
+        return 2
+    }
+    let done = try {
+        let pool = open_once(url)?
+        let r = provide { sql.pg.Pooled(pool) } {
+            try {
+                let name = sql"SELECT name FROM nodes WHERE id::text = $node".scalar_opt<str>()?
+                let held = store.forgets_of(node)?
+                let n: u64 = if yes && name.is_some() { store.forget_node(node)? } else { 0 }
+                (name, held, n)
+            }
+        }
+        pool.close()
+        match move r {
+            .Ok(x) => x,
+            .Err(e) => fail store.ControlError.Db { why: std.text.show(e) },
+        }
+    }
+    let .Ok((name, held, n)) = done else {
+        say("cannot reach the database: ${done.err().map { move e => std.text.show(e) } ?? ""}")
+        return 1
+    }
+    let .Some(shown) = name else {
+        say("there is no node $node")
+        return 1
+    }
+    let out = std.bytes.Bytes.new()
+    let unsaved: u64 = 0
+    for f in held {
+        let what = if f.discarded { "discarded by its owner; nothing more is lost" } else if f.saved { "its work is saved; nothing is lost" } else if f.unsaved > 0 { "${f.unsaved} captures of its work no chain has, and every change since its last registered save, are lost" } else { "every change in it since its last registered save is lost" }
+        if !f.saved && !f.discarded { unsaved += 1 }
+        out.push_str("  workspace ${f.name} of session ${f.session_id}: $what\n")
+    }
+    if held.is_empty() { out.push_str("  it holds no workspace the server knows of\n") }
+    let lead = if yes { "forgot node $shown ($node): its token opens nothing again, and the $n workspaces it held read gone; their sessions go on elsewhere from their saves" } else { "forgetting node $shown ($node) loses this, and it cannot be undone: its token opens nothing again, and if the machine comes back it is refused and removes nothing by itself" }
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$lead\n").view_of())
+    let _ = try std.sys.Stdio.write_out(out.view_of())
+    if !yes {
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str("nothing was changed: $unsaved of those hold work that is not saved; run again with --yes to forget it\n").view_of())
+        return 3
+    }
+    0
 }

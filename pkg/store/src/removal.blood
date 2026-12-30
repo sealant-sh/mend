@@ -1,0 +1,554 @@
+namespace store
+
+// The removal ledger in Postgres: one row for each workspace a node has of a session, in each of
+// its incarnations. Every change to a row is one function of `pkg/removal`, run in one transaction
+// with the row locked. Locks are taken in one order everywhere: the session's row, then its
+// worktree's, then the workspace's, so none of them waits on another for good (`placement.blood`
+// says the same of the first two). A function that locks only a workspace's row never locks the
+// others after it.
+//
+// - An ask is opened, numbered, on the row of the workspace the server is about to send it to,
+//   before it is sent; a node delivers it to the guest, which takes it before anything acts on it.
+// - A status from the guest, through its node, records the evidence and closes the asks it covers.
+// - The remover authorizes on the version it read, then issues; the node fetches what is issued,
+//   acts, and says what it did, which completes or releases the removal.
+// - The owner's discard, the node's fence of a discarded workspace's asks, a forgotten node.
+
+/// The name of session `session`'s workspace on any node: `s-` and its id's hex digits.
+pub fn workspace_name(session: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("s-")
+    for i in 0..session.len() {
+        let c = session.byte(i)
+        if c >= 'A' && c <= 'Z' { b.push_byte(c + 32) } else if c != '-' { b.push_byte(c) }
+    }
+    b.to_str() ?? "s-"
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct WsRow {
+    pub id: str
+    pub session_id: str
+    pub node_id: str
+    pub name: str
+    pub inc: i64
+    pub version: i64
+    pub saved: bool
+    pub discarded: bool
+    pub ask0: i64
+    pub ask1: i64
+    pub ask2: i64
+    pub ask3: i64
+    pub last_ask: i64
+    pub taken: i64
+    pub seq: i64
+    pub removal: str
+    pub token: i64
+    pub auth_version: i64
+    pub basis: str
+    pub held: bool
+    pub next_token: i64
+    pub epoch: i64
+    pub fence_upto: i64
+    /// Seconds since the evidence last moved.
+    pub evidence_secs: i64
+    pub kept_why: str
+    pub discard_lost: str
+    pub discarded_by: str
+    pub discarded_secs: i64
+    pub forgotten: bool
+    pub removed_secs: i64
+}
+
+priv fn ws_select() -> str {
+    "SELECT id::text AS id, session_id::text AS session_id, node_id, name, inc, version, saved, discarded, ask0, ask1, ask2, ask3, last_ask, taken, seq, removal, token, auth_version, basis, coalesce(hold_until > now(), false) AS held, next_token, epoch, fence_upto, extract(epoch FROM now() - evidence_at)::bigint AS evidence_secs, kept_why, discard_lost, coalesce(discarded_by::text, '') AS discarded_by, coalesce(extract(epoch FROM now() - discarded_at)::bigint, -1) AS discarded_secs, forgotten, coalesce(extract(epoch FROM now() - removed_at)::bigint, -1) AS removed_secs FROM workspaces"
+}
+
+priv fn u32_of(v: i64) -> u32 { if v < 0 { 0 } else if v > 4_294_967_295 { std.u32.MAX } else { v.to_u64().to_u32() } }
+
+/// The row as `pkg/removal` holds it.
+pub fn WsRow.row(w: WsRow) -> removal.Row {
+    let basis: removal.Basis = match w.basis { "discarded" => .Discarded, "missing" => .Missing, _ => .Saved }
+    let rm: removal.Removal = match w.removal {
+        "authorized" => .Authorized { token: u32_of(w.token), version: u32_of(w.auth_version) },
+        "issued" => .Issued { token: u32_of(w.token) },
+        "removed" => .Removed { basis },
+        _ => .None,
+    }
+    removal.Row {
+        version: u32_of(w.version), saved: w.saved, discarded: w.discarded,
+        asks: [u32_of(w.ask0), u32_of(w.ask1), u32_of(w.ask2), u32_of(w.ask3)],
+        last_ask: u32_of(w.last_ask), taken: u32_of(w.taken), seq: u32_of(w.seq),
+        removal: rm, hold: w.held, next_token: u32_of(w.next_token),
+    }
+}
+
+/// Writes `r` over row `id`. The hold lasts `HOLD_SECS` from now while `r` holds it; the
+/// evidence's time moves with its version.
+priv fn write_ws(tx: sql.Tx, id: str, was: removal.Row, r: removal.Row) needs { sql.Db } fails { sql.Error } {
+    let (kind, token, auth, basis): (str, i64, i64, str) = match r.removal {
+        .None => ("none", 0, 0, ""),
+        .Authorized { token, version } => ("authorized", token.to_i64(), version.to_i64(), ""),
+        .Issued { token } => ("issued", token.to_i64(), 0, ""),
+        .Removed { basis } => ("removed", 0, 0, match basis { .Saved => "saved", .Discarded => "discarded", .Missing => "missing" }),
+    }
+    let v = r.version.to_i64()
+    let moved = r.version != was.version
+    let a0 = r.asks[0].to_i64()
+    let a1 = r.asks[1].to_i64()
+    let a2 = r.asks[2].to_i64()
+    let a3 = r.asks[3].to_i64()
+    let la = r.last_ask.to_i64()
+    let tk = r.taken.to_i64()
+    let sq = r.seq.to_i64()
+    let nt = r.next_token.to_i64()
+    let hold = r.hold
+    let removed = kind == "removed"
+    let _ = tx.exec(sql"UPDATE workspaces SET version = $v, saved = ${r.saved}, discarded = ${r.discarded}, ask0 = $a0, ask1 = $a1, ask2 = $a2, ask3 = $a3, last_ask = $la, taken = $tk, seq = $sq, removal = $kind, token = $token, auth_version = $auth, basis = $basis, next_token = $nt, hold_until = CASE WHEN $hold THEN now() + make_interval(secs => ${HOLD_SECS}) ELSE NULL END, evidence_at = CASE WHEN $moved THEN now() ELSE evidence_at END, removed_at = CASE WHEN $removed AND removed_at IS NULL THEN now() ELSE removed_at END WHERE id = $id::uuid")?
+}
+
+/// How long a remover holds an authorized removal before another may take it.
+pub const HOLD_SECS: i64 = 30
+
+/// The workspace of `session` on `node` that is not removed, locked, or the next one, made. The
+/// session's row must be locked by the caller, so two never make one each.
+priv fn live_or_new(tx: sql.Tx, session: str, node: str) -> WsRow needs { sql.Db } fails { sql.Error } {
+    let select = ws_select()
+    if tx.query_opt<WsRow>(sql"${sql.frag(select)} WHERE session_id = $session::uuid AND node_id = $node AND removal <> 'removed' FOR UPDATE")? is .Some(w) { return w }
+    let name = workspace_name(session)
+    let id = tx.scalar<str>(sql"INSERT INTO workspaces (session_id, node_id, name, inc) SELECT $session::uuid, $node, $name, coalesce(max(inc), 0) + 1 FROM workspaces WHERE session_id = $session::uuid AND node_id = $node RETURNING id::text")?
+    tx.query_one<WsRow>(sql"${sql.frag(select)} WHERE id = $id::uuid FOR UPDATE")?
+}
+
+/// What opening an ask came to.
+@derive(Eq, Show)
+pub enum AskOpened {
+    /// Send it with this incarnation and number. `again`: it was opened before, for the same
+    /// thing, and is sent again with the same number.
+    Opened { inc: u64, ask: u64, again: bool }
+    /// Not now: the workspace is being removed, was discarded, or has four asks open. Its words.
+    Waits { why: str }
+    NoSession
+}
+
+/// Opens an ask on the row of session `session`'s workspace on `node` before it is sent, for
+/// `kind` (`turn`, `stop`, `export`) and `ref`. One already open for `ref` is given again.
+pub fn open_ask(session: str, node: str, kind: str, ref: str) -> AskOpened needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session::uuid FOR UPDATE")? else { return AskOpened.NoSession }
+        let w = live_or_new(tx, session, node)?
+        let wid = w.id.clone()
+        if tx.scalar_opt<i64>(sql"SELECT ask FROM workspace_asks WHERE workspace_id = $wid::uuid AND ref = $ref ORDER BY ask DESC LIMIT 1")? is .Some(a) {
+            return AskOpened.Opened { inc: w.inc.to_u64(), ask: a.to_u64(), again: true }
+        }
+        let r = w.row()
+        let .Some(o) = r.open() else {
+            let why = if r.discarded { "its workspace on that machine was discarded and is being removed" } else if r.removal is .Issued { .. } || r.removal is .Authorized { .. } { "its workspace on that machine is being removed; a new one comes back from the saves" } else { "four asks of its workspace wait for its word" }
+            return AskOpened.Waits { why }
+        }
+        write_ws(tx, wid, r, o.row)?
+        let a = o.ask.to_i64()
+        let _ = tx.exec(sql"INSERT INTO workspace_asks (workspace_id, ask, kind, ref) VALUES ($wid::uuid, $a, $kind, $ref)")?
+        AskOpened.Opened { inc: w.inc.to_u64(), ask: o.ask.to_u64(), again: false }
+    })?
+}
+
+/// The workspace of `session` on `node` that is not removed, if there is one: its incarnation.
+pub fn live_inc(session: str, node: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT inc FROM workspaces WHERE session_id = $session::uuid AND node_id = $node AND removal <> 'removed'".scalar_opt<i64>()?
+}
+
+/// The guest's status of workspace `inc` of `session` on `node`, as the node passed it on.
+@derive(Eq, Show)
+pub struct StatusIn {
+    pub session: str
+    pub node: str
+    pub inc: i64
+    pub saved: bool
+    pub taken: u64
+    pub seq: u64
+}
+
+/// Records a status. It counts as saved only when the guest says so and the server agrees: the
+/// workspace holds the worktree, under the epoch it took, and the session's save is `saved`. A
+/// status for a workspace this node does not have is refused (`None`): a node answers for its
+/// own alone. Returns the row's label after it.
+pub fn record_status(st: StatusIn) -> Option<removal.Label> needs { sql.Db } fails { sql.Error } {
+    let name = workspace_name(st.session)
+    let holder = "${st.node}/$name"
+    let session = st.session.clone()
+    // Read before the row is locked, and so possibly older than it: a later ask is still open
+    // after it, and a takeover since does not make registered work unregistered.
+    let held = sql"SELECT EXISTS (SELECT 1 FROM worktrees w JOIN sessions s ON s.id = w.session_id WHERE w.session_id = $session::uuid AND w.holder = $holder AND s.save_state = 'saved')".scalar<bool>()?
+    sql.tx({ mut tx =>
+        let select = ws_select()
+        let node = st.node.clone()
+        let inc = st.inc
+        let .Some(w) = tx.query_opt<WsRow>(sql"${sql.frag(select)} WHERE session_id = $session::uuid AND node_id = $node AND inc = $inc FOR UPDATE")? else { return .None }
+        let r = w.row()
+        let next = r.record(removal.Status { saved: st.saved && held, taken: u32_of(st.taken.to_i64()), seq: u32_of(st.seq.to_i64()) })
+        if next != r {
+            let wid = w.id.clone()
+            write_ws(tx, wid, r, next)?
+            let upto = next.taken.to_i64()
+            let _ = tx.exec(sql"DELETE FROM workspace_asks WHERE workspace_id = $wid::uuid AND ask <= $upto")?
+        }
+        .Some(removal.label(next))
+    })?
+}
+
+/// The label's word for the API and the CLI.
+pub fn label_name(l: removal.Label) -> str {
+    match l {
+        .Kept => "kept",
+        .Saving => "saving",
+        .Saved => "saved",
+        .Removing => "removing",
+        .Gone => "gone",
+        .Stopped => "stopped",
+        .Discarded => "discarded",
+    }
+}
+
+// The remover.
+
+/// A workspace the remover may take: one discarded, or saved with nothing asked and either stood
+/// `grace_secs` since its evidence moved or lost the worktree to another, with no turn of its
+/// session queued, sent or running on its node: a prompt that waits runs in the workspace there.
+@derive(sql.Row, Eq, Show)
+pub struct Due {
+    pub id: str
+    pub version: i64
+}
+
+pub fn removals_due(grace_secs: i64, limit: i64) -> Vec<Due> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT x.id::text AS id, x.version FROM workspaces x LEFT JOIN worktrees w ON w.session_id = x.session_id JOIN sessions s ON s.id = x.session_id WHERE x.removal IN ('none', 'authorized') AND NOT x.forgotten AND (x.removal = 'none' OR x.hold_until IS NULL OR x.hold_until <= now()) AND x.ask0 = 0 AND x.ask1 = 0 AND x.ask2 = 0 AND x.ask3 = 0 AND (x.refused_at IS NULL OR x.refused_at <= now() - interval '60 seconds') AND (x.discarded OR (x.saved AND (x.evidence_at <= now() - make_interval(secs => $grace_secs) OR (x.epoch > 0 AND coalesce(w.holder, '') <> x.node_id || '/' || x.name)))) AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_id = x.session_id AND s.node_id = x.node_id AND (t.phase IN ('sending', 'running') OR (t.phase = 'queued' AND NOT x.discarded))) ORDER BY x.evidence_at LIMIT $limit".query_as<Due>()?
+}
+
+/// Discarded workspaces with asks open that their node has not been asked to fence: each is asked
+/// to fence up to its last ask.
+pub fn ask_fences() -> u64 needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE workspaces SET fence_upto = last_ask WHERE discarded AND removal <> 'removed' AND NOT forgotten AND fence_upto < last_ask AND (ask0 <> 0 OR ask1 <> 0 OR ask2 <> 0 OR ask3 <> 0)".exec()?.to_u64()
+}
+
+/// Authorizes the removal of row `id` decided on version `read`. Returns its token, or none.
+pub fn authorize_removal(id: str, read: i64) -> Option<u32> needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let select = ws_select()
+        let .Some(w) = tx.query_opt<WsRow>(sql"${sql.frag(select)} WHERE id = $id::uuid FOR UPDATE")? else { return .None }
+        let r = w.row()
+        // The one rule: the remover decides again on what it locked.
+        if removal.decide(r, false) == removal.Decision.Keep { return .None }
+        match r.authorize(u32_of(read)) {
+            .Granted { row, token } => {
+                write_ws(tx, id, r, row)?
+                .Some(token)
+            },
+            _ => .None,
+        }
+    })?
+}
+
+/// Issues the removal `token` of row `id` right before it is fetched by its node. Returns whether
+/// it was issued.
+pub fn issue_removal(id: str, token: u32) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let select = ws_select()
+        let .Some(w) = tx.query_opt<WsRow>(sql"${sql.frag(select)} WHERE id = $id::uuid FOR UPDATE")? else { return false }
+        let r = w.row()
+        match r.issue(token) {
+            .Send { row } => {
+                write_ws(tx, id, r, row)?
+                true
+            },
+            .Moved { row } => {
+                write_ws(tx, id, r, row)?
+                false
+            },
+            .Lost => false,
+        }
+    })?
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct IssuedRow { session_id: str, name: str, inc: i64, token: i64, basis: str, discarded: bool }
+
+@derive(sql.Row, Eq, Show)
+priv struct FenceRow { session_id: str, name: str, inc: i64, fence_upto: i64 }
+
+/// What the ledger asks of node `node`: every removal issued to it, and every fence.
+pub fn removals_for(node: str) -> nodeproto.Removals needs { sql.Db } fails { sql.Error } {
+    let out = nodeproto.Removals {}
+    for r in move sql"SELECT session_id::text AS session_id, name, inc, token, basis, discarded FROM workspaces WHERE node_id = $node AND removal = 'issued' AND NOT forgotten ORDER BY evidence_at LIMIT 256".query_as<IssuedRow>()? {
+        out.removals.push(nodeproto.RemovalAsk { session: r.session_id, workspace: r.name, inc: r.inc.to_u64(), token: r.token.to_u64(), basis: if r.discarded { "discarded" } else { "saved" } })
+    }
+    for f in move sql"SELECT session_id::text AS session_id, name, inc, fence_upto FROM workspaces WHERE node_id = $node AND discarded AND removal <> 'removed' AND NOT forgotten AND fence_upto > 0 AND (ask0 <> 0 OR ask1 <> 0 OR ask2 <> 0 OR ask3 <> 0) LIMIT 256".query_as<FenceRow>()? {
+        out.fences.push(nodeproto.FenceAsk { session: f.session_id, workspace: f.name, inc: f.inc.to_u64(), upto: f.fence_upto.to_u64() })
+    }
+    out
+}
+
+/// What the node did with a removal.
+@derive(Eq, Show)
+pub enum Outcome {
+    Acted
+    Refused { why: str }
+    /// It has nothing of that incarnation, and never will.
+    Gone
+}
+
+/// Node `node`'s word on removal `token` of its workspace `inc` of `session`. Returns whether it
+/// changed the ledger. A removal acted on, or a workspace gone, also lets its worktree's lease go
+/// (when this workspace holds it), forgets how far the server has the node's log of the session
+/// (the next workspace's log starts again), and its stale record.
+pub fn report_removed(session: str, node: str, inc: i64, token: u64, outcome: Outcome) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session::uuid FOR UPDATE")? else { return false }
+        let name = workspace_name(session)
+        let holder = "$node/$name"
+        let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $session::uuid FOR UPDATE")?
+        let select = ws_select()
+        let .Some(w) = tx.query_opt<WsRow>(sql"${sql.frag(select)} WHERE session_id = $session::uuid AND node_id = $node AND inc = $inc FOR UPDATE")? else { return false }
+        let r = w.row()
+        let t = u32_of(token.to_i64())
+        let next = match outcome {
+            .Acted => r.complete(t),
+            .Refused { why } => {
+                let wid = w.id.clone()
+                let short = if why.len() > 900 { why[0..why.floor_char_boundary(900)].clone() } else { why.clone() }
+                let _ = tx.exec(sql"UPDATE workspaces SET kept_why = $short, refused_at = now() WHERE id = $wid::uuid")?
+                r.release(t)
+            },
+            // The node's word that it has nothing of it: only for the request it was sent, or a
+            // workspace it was never given.
+            .Gone => if r.removal == (removal.Removal.Issued { token: t }) || token == 0 { r.gone() } else { r },
+        }
+        if next == r { return false }
+        let wid = w.id.clone()
+        write_ws(tx, wid, r, next)?
+        if next.removal is .Removed { basis } {
+            let _ = tx.exec(sql"DELETE FROM workspace_asks WHERE workspace_id = $wid::uuid")?
+            let _ = tx.exec(sql"UPDATE worktrees SET holder = '' WHERE session_id = $session::uuid AND holder = $holder")?
+            let _ = tx.exec(sql"DELETE FROM node_logs WHERE session_id = $session::uuid AND node_id = $node")?
+            let _ = tx.exec(sql"DELETE FROM stale_workspaces WHERE session_id = $session::uuid AND node_id = $node AND workspace = $name")?
+            let b = match basis { .Saved => "stopped", .Discarded => "discarded", .Missing => "gone" }
+            let _ = append_event(tx, session, "", "workspace.removed", sql"jsonb_build_object('node', $node::text, 'workspace', $name::text, 'inc', $inc::bigint, 'label', $b::text)")?
+        }
+        true
+    })?
+}
+
+/// Node `node` fenced its workspace `inc` of `session` up to `upto`.
+pub fn report_fenced(session: str, node: str, inc: i64, upto: u64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let select = ws_select()
+        let .Some(w) = tx.query_opt<WsRow>(sql"${sql.frag(select)} WHERE session_id = $session::uuid AND node_id = $node AND inc = $inc FOR UPDATE")? else { return false }
+        let r = w.row()
+        let next = r.fence(u32_of(upto.to_i64()))
+        if next == r { return false }
+        let wid = w.id.clone()
+        write_ws(tx, wid, r, next)?
+        let u = upto.to_i64()
+        let _ = tx.exec(sql"DELETE FROM workspace_asks WHERE workspace_id = $wid::uuid AND ask <= $u")?
+        true
+    })?
+}
+
+/// Records the lease's epoch workspace `holder` (`<node>/<name>`) of `session` took.
+pub fn note_epoch(tx: sql.Tx, session: str, node: str, epoch: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"UPDATE workspaces SET epoch = $epoch WHERE session_id = $session::uuid AND node_id = $node AND removal <> 'removed'")?
+}
+
+// What a person reads, and the owner's discard.
+
+/// Every workspace of session `id`, newest first in each node.
+pub fn workspaces_of(id: str) -> Vec<WsRow> needs { sql.Db } fails { sql.Error } {
+    let select = ws_select()
+    sql"${sql.frag(select)} WHERE session_id = $id::uuid ORDER BY node_id, inc DESC".query_as<WsRow>()?
+}
+
+pub fn workspace_row(id: str) -> Option<WsRow> needs { sql.Db } fails { sql.Error } {
+    let select = ws_select()
+    sql"${sql.frag(select)} WHERE id = $id::uuid".query_opt<WsRow>()?
+}
+
+/// The nodes a session cannot run on now: one whose workspace of it is discarded or being
+/// removed, or lost the worktree to another and is not removed; and whether its own node's
+/// workspace there ended (removed, or going: `session.Seen.ended`).
+@derive(Eq, Show)
+pub struct NotThere {
+    pub blocked: Vec<str>
+    pub ended: Vec<str>
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct EndRow { node_id: str, blocked: bool, ended: bool }
+
+pub fn not_there(id: str) -> NotThere needs { sql.Db } fails { sql.Error } {
+    let out = NotThere { blocked: [], ended: [] }
+    for r in move sql"SELECT x.node_id, bool_or(x.removal <> 'removed' AND (x.discarded OR x.removal = 'issued' OR (x.epoch > 0 AND coalesce(w.holder, '') <> x.node_id || '/' || x.name))) AS blocked, bool_and(x.removal = 'removed' OR x.discarded OR x.removal = 'issued') AS ended FROM workspaces x LEFT JOIN worktrees w ON w.session_id = x.session_id WHERE x.session_id = $id::uuid GROUP BY x.node_id".query_as<EndRow>()? {
+        if r.blocked { out.blocked.push(r.node_id.clone()) }
+        if r.ended { out.ended.push(r.node_id.clone()) }
+    }
+    out
+}
+
+/// What discarding a workspace would lose, in a person's words, and the code that confirms it.
+@derive(Eq, Show)
+pub struct DiscardPreview {
+    pub id: str
+    pub node: str
+    pub workspace: str
+    pub label: removal.Label
+    pub lost: str
+    pub code: str
+}
+
+/// The code a discard is confirmed with: the row and the version the person was shown, so a
+/// discard confirmed on what was shown before the evidence moved is refused.
+pub fn discard_code(w: WsRow) -> str {
+    let sum = std.crypto.sha256(std.bytes.of_str("${w.id}/${w.version}").view_of())
+    let head: Vec<u8> = []
+    for i in 0u64..3 { head.push(sum[i]) }
+    std.text.to_hex(head)
+}
+
+/// What discarding `w` would lose.
+priv fn lost_words(w: WsRow, unsaved: i64, since: i64) -> str {
+    if w.saved && !w.row().asked() { return "nothing: its work is saved, and its saves stay" }
+    let stale = if unsaved > 0 { "; $unsaved captures of its work that no chain has" } else { "" }
+    let when = if since < 0 { "every change in it: nothing of its work was registered" } else if since < 120 { "every change in it after its last registered save, $since s ago" } else { "every change in it after its last registered save, ${since / 60} min ago" }
+    "$when$stale. Commits, branches and stashes made in it since then are lost too; the session's saves and its branch stay."
+}
+
+/// The workspace `workspace` of session `id` on `node` ("" for the one there is) that is not
+/// removed, for `owner` alone, and what discarding it would lose.
+pub fn discard_preview(owner: str, id: str, workspace: str, node: str) -> Option<DiscardPreview> needs { sql.Db } fails { sql.Error } {
+    let .Some(_) = sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND owner_id = $owner::uuid".scalar_opt<str>()? else { return .None }
+    let select = ws_select()
+    let rows = sql"${sql.frag(select)} WHERE session_id = $id::uuid AND removal <> 'removed' AND (name = $workspace OR $workspace = '') AND (node_id = $node OR $node = '') ORDER BY created_at".query_as<WsRow>()?
+    if rows.len() != 1 { return .None }
+    let w = rows[0].clone()
+    let n = w.node_id.clone()
+    let unsaved = sql"SELECT coalesce(max(unsaved), 0)::bigint FROM stale_workspaces WHERE session_id = $id::uuid AND node_id = $n".scalar<i64>()?
+    let since = last_saved_secs(id)?
+    .Some(DiscardPreview { id: w.id.clone(), node: w.node_id.clone(), workspace: w.name.clone(), label: removal.label(w.row()), lost: lost_words(w, unsaved, since), code: discard_code(w) })
+}
+
+/// What a discard came to.
+@derive(Copy, Eq, Show)
+pub enum Discarded {
+    Done { label: removal.Label }
+    /// The workspace changed since the person was shown what it would lose: show it again.
+    Changed
+    /// A turn of the session runs in it: stop the session first.
+    Busy
+    NotFound
+}
+
+/// The owner discards workspace row `ws` of session `id`, confirming `code`. Audited: who, when,
+/// and what they were told is lost. Nothing is asked of it afterwards.
+pub fn discard(owner: str, id: str, ws: str, code: str) -> Discarded needs { sql.Db } fails { sql.Error } {
+    let .Some(preview) = sql"SELECT name FROM workspaces WHERE id = $ws::uuid AND session_id = $id::uuid".scalar_opt<str>()? else { return Discarded.NotFound }
+    let shown = discard_preview(owner, id, preview, "")?
+    sql.tx({ mut tx =>
+        let .Some(placed) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $id::uuid AND owner_id = $owner::uuid FOR UPDATE")? else { return Discarded.NotFound }
+        let select = ws_select()
+        let .Some(w) = tx.query_opt<WsRow>(sql"${sql.frag(select)} WHERE id = $ws::uuid AND session_id = $id::uuid FOR UPDATE")? else { return Discarded.NotFound }
+        if w.removal == "removed" { return Discarded.NotFound }
+        if discard_code(w) != code { return Discarded.Changed }
+        let busy = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM turns WHERE session_id = $id::uuid AND phase IN ('sending', 'running'))")?
+        if busy && placed == w.node_id { return Discarded.Busy }
+        let r = w.row()
+        let next = r.discard()
+        let lost = if shown is .Some(p) { p.lost.clone() } else { "" }
+        if next != r {
+            let wid = w.id.clone()
+            write_ws(tx, wid, r, next)?
+            let _ = tx.exec(sql"UPDATE workspaces SET discarded_by = $owner::uuid, discarded_at = now(), discard_lost = $lost WHERE id = $wid::uuid")?
+            let node = w.node_id.clone()
+            let name = w.name.clone()
+            let _ = append_event(tx, id, "", "workspace.discarded", sql"jsonb_build_object('node', $node::text, 'workspace', $name::text, 'by', $owner::text, 'lost', $lost::text)")?
+        }
+        Discarded.Done { label: removal.label(next) }
+    })?
+}
+
+// A node that never comes back.
+
+/// A workspace a forgotten node held, and what is lost with it.
+@derive(sql.Row, Eq, Show)
+pub struct Forgets {
+    pub session_id: str
+    pub name: str
+    pub inc: i64
+    pub saved: bool
+    pub discarded: bool
+    pub removal: str
+    pub unsaved: i64
+}
+
+/// What forgetting node `node` loses: each workspace it holds that is not removed.
+pub fn forgets_of(node: str) -> Vec<Forgets> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT x.session_id::text AS session_id, x.name, x.inc, x.saved, x.discarded, x.removal, coalesce((SELECT max(s.unsaved) FROM stale_workspaces s WHERE s.session_id = x.session_id AND s.node_id = x.node_id), 0)::bigint AS unsaved FROM workspaces x WHERE x.node_id = $node AND x.removal <> 'removed' ORDER BY x.created_at".query_as<Forgets>()?
+}
+
+/// The server's owner forgets node `node`: its token opens nothing again, every workspace it held
+/// is removed as gone, on this word and not the node's, and every session it ran may move at once.
+/// A node that comes back is refused, and removes nothing by itself. Returns how many workspaces.
+pub fn forget_node(node: str) -> u64 needs { sql.Db } fails { sql.Error } {
+    let .Some(_) = sql"UPDATE nodes SET revoked_at = coalesce(revoked_at, now()), forgotten_at = coalesce(forgotten_at, now()) WHERE id::text = $node RETURNING id::text".scalar_opt<str>()? else { return 0 }
+    let n: u64 = 0
+    for f in move forgets_of(node)? {
+        let sid = f.session_id.clone()
+        let done = sql.tx({ mut tx =>
+            let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")? else { return false }
+            let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $sid::uuid FOR UPDATE")?
+            let select = ws_select()
+            let inc = f.inc
+            let .Some(w) = tx.query_opt<WsRow>(sql"${sql.frag(select)} WHERE session_id = $sid::uuid AND node_id = $node AND inc = $inc FOR UPDATE")? else { return false }
+            let r = w.row()
+            let next = r.gone()
+            let wid = w.id.clone()
+            write_ws(tx, wid, r, next)?
+            let holder = "$node/${w.name}"
+            let name = w.name.clone()
+            let _ = tx.exec(sql"UPDATE workspaces SET forgotten = true WHERE id = $wid::uuid")?
+            let _ = tx.exec(sql"DELETE FROM workspace_asks WHERE workspace_id = $wid::uuid")?
+            let _ = tx.exec(sql"UPDATE worktrees SET holder = '' WHERE session_id = $sid::uuid AND holder = $holder")?
+            let _ = tx.exec(sql"DELETE FROM stale_workspaces WHERE session_id = $sid::uuid AND node_id = $node")?
+            let _ = append_event(tx, sid, "", "workspace.removed", sql"jsonb_build_object('node', $node::text, 'workspace', $name::text, 'inc', $inc::bigint, 'label', 'gone', 'forgotten', true)")?
+            true
+        })?
+        if done { n += 1 }
+    }
+    n
+}
+
+/// Whether node `node` was forgotten.
+pub fn node_forgotten(node: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM nodes WHERE id::text = $node AND forgotten_at IS NOT NULL)".scalar<bool>()?
+}
+
+// Asks whose purpose has passed.
+
+/// An ask still open whose turn settled, whose stop a newer one took over, or whose export was
+/// answered, on a node: the node is sent a no-op with its number, so its guest's next status closes
+/// it. The highest of each workspace's.
+@derive(sql.Row, Eq, Show)
+pub struct DeadAsk {
+    pub session_id: str
+    pub node_id: str
+    pub inc: i64
+    pub ask: i64
+}
+
+pub fn dead_asks() -> Vec<DeadAsk> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT x.session_id::text AS session_id, x.node_id, x.inc, max(a.ask) AS ask FROM workspace_asks a JOIN workspaces x ON x.id = a.workspace_id JOIN sessions s ON s.id = x.session_id WHERE x.removal <> 'removed' AND NOT x.discarded AND a.opened_at < now() - interval '5 seconds' AND ((a.kind = 'turn' AND EXISTS (SELECT 1 FROM turns t WHERE t.id::text = a.ref AND t.phase = 'settled')) OR (a.kind = 'stop' AND (a.ref <> 'stop:' || s.save_ask OR s.save_state IN ('saved', 'live'))) OR (a.kind = 'export' AND NOT EXISTS (SELECT 1 FROM stale_workspaces st WHERE st.session_id = x.session_id AND st.node_id = x.node_id AND st.export_state = 'asked' AND 'export:' || st.export_ask = a.ref))) GROUP BY x.session_id, x.node_id, x.inc LIMIT 256".query_as<DeadAsk>()?
+}
+
+/// The newest workspace of each of `owner`'s sessions, by when it was made, with its session.
+pub fn session_labels(owner: str) -> Vec<WsRow> needs { sql.Db } fails { sql.Error } {
+    let select = ws_select()
+    sql"${sql.frag(select)} WHERE id IN (SELECT DISTINCT ON (x.session_id) x.id FROM workspaces x JOIN sessions s ON s.id = x.session_id WHERE s.owner_id = $owner::uuid ORDER BY x.session_id, (x.removal <> 'removed') DESC, x.created_at DESC)".query_as<WsRow>()?
+}

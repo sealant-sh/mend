@@ -21,16 +21,19 @@ pub enum Route {
     Saves
     /// Export what a stale workspace of the session holds as a branch of the project's repository.
     Export
+    /// The owner discards a workspace's work that is not saved: without a code, what it would
+    /// lose and the code; with it, the discard.
+    Discard
 }
 
 pub fn Route.all() -> Vec<Route> {
-    [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export]
+    [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard]
 }
 
 /// `GET` or `POST`.
 pub fn Route.method(r: Route) -> str {
     match r {
-        .CreateProject | .CreateSession | .SendPrompt | .Interrupt | .StopSession | .Export => "POST",
+        .CreateProject | .CreateSession | .SendPrompt | .Interrupt | .StopSession | .Export | .Discard => "POST",
         _ => "GET",
     }
 }
@@ -49,6 +52,7 @@ pub fn Route.pattern(r: Route) -> str {
         .StopSession => "/sessions/{id}/stop",
         .Saves => "/sessions/{id}/saves",
         .Export => "/sessions/{id}/export",
+        .Discard => "/sessions/{id}/discard",
     }
 }
 
@@ -68,6 +72,7 @@ pub fn Route.id(r: Route) -> u32 {
         .StopSession => 11,
         .Saves => 12,
         .Export => 13,
+        .Discard => 14,
     }
 }
 

@@ -95,6 +95,13 @@ priv struct World {
     late_work: bool = false
     top_rank: u8 = 0
     weakened: bool = false
+    /// A fence the server asked of the node for a discarded workspace (the row's last ask then),
+    /// and the one the node made: it delivers no ask at or below it from then on.
+    fence_req: u32 = 0
+    fence_done: u32 = 0
+    /// Ghosts: the asks a fence closed on the row, and an ask the guest took after that.
+    fenced: u32 = 0
+    past_fence: bool = false
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -125,6 +132,12 @@ priv enum Act {
     Vanish
     NodeAct { t: u8 }
     NodeRefuse { t: u8 }
+    /// The server asks the node to fence a discarded workspace's asks.
+    FenceAsk
+    /// The node fences: it refuses every ask at or below the request's from now on.
+    NodeFence
+    /// The node's answer reaches the row: the asks up to it close.
+    FenceAnswer
 }
 
 priv struct LedgerModel {
@@ -157,6 +170,10 @@ priv struct LedgerModel {
     takes_old_status: bool = false
     /// The node delivers an ask at or below the highest it delivered.
     node_delivers_late: bool = false
+    /// The node's fence closes asks of a workspace nobody discarded.
+    fence_undiscarded: bool = false
+    /// The asks close on the server's fence request, before the node fenced.
+    fence_without_node: bool = false
 }
 
 impl verify.Named<Act> for LedgerModel {
@@ -186,6 +203,9 @@ impl verify.Named<Act> for LedgerModel {
             .Vanish => "vanish",
             .NodeAct { .. } => "node acts",
             .NodeRefuse { .. } => "node refuses",
+            .FenceAsk => "fence ask",
+            .NodeFence => "node fences",
+            .FenceAnswer => "fence answer",
         }
     }
 }
@@ -305,6 +325,9 @@ impl verify.Model<World, Act> for LedgerModel {
         for i in 0u8..s.statuses { out.push(.Record { i }) }
         out.push(.Discard)
         out.push(.Vanish)
+        out.push(.FenceAsk)
+        out.push(.NodeFence)
+        out.push(.FenceAnswer)
     }
 
     fn step(m: LedgerModel, s: World, a: Act) -> Option<World> {
@@ -538,6 +561,7 @@ impl verify.Model<World, Act> for LedgerModel {
                 if !s.present || (k <= s.node_high && !m.node_delivers_late) { return .Some(n) }
                 if k > s.node_high { n.node_high = k }
                 if k > s.took { n.took = k }
+                if k <= s.fenced { n.past_fence = true }
                 if !noop {
                     n.running = true
                     n.ran = s.ran | (1u8 << o)
@@ -611,6 +635,28 @@ impl verify.Model<World, Act> for LedgerModel {
                 n.pending[i] = false
                 n.node[i] = .Refused
             },
+            .FenceAsk => {
+                // Once, for the ask the row has last opened: a discarded row opens no more.
+                if s.fence_req != 0 || s.row.last_ask == 0 { return .None }
+                if !s.row.discarded && !m.fence_undiscarded { return .None }
+                n.fence_req = s.row.last_ask
+            },
+            .NodeFence => {
+                if s.fence_req == 0 || s.fence_done != 0 { return .None }
+                if s.fence_req > s.node_high { n.node_high = s.fence_req }
+                n.fence_done = s.fence_req
+            },
+            .FenceAnswer => {
+                let upto = if m.fence_without_node { s.fence_req } else { s.fence_done }
+                if upto == 0 { return .None }
+                let base = s.row
+                if m.fence_undiscarded { base.discarded = true }
+                let next = base.fence(upto)
+                next.discarded = s.row.discarded
+                if next == s.row { return .None }
+                n.row = next
+                if upto > n.fenced { n.fenced = upto }
+            },
         }
         if n.row.removal is .Removed { .. } { n.ever_removed = true }
         canonical(m, mut n)
@@ -631,6 +677,7 @@ impl verify.Model<World, Act> for LedgerModel {
         if s.weakened { flag(m, mut broken, "label weakened") }
         if shown(m, s).rank() > 0 && s.present { flag(m, mut broken, "removed label on a present workspace") }
         if s.lost_work { flag(m, mut broken, "unsaved work removed") }
+        if s.past_fence { flag(m, mut broken, "asked past a fence") }
     }
 }
 
@@ -777,6 +824,30 @@ test "the model catches a status that closes asks it does not cover" {
     let m = asks()
     m.record_closes_uncovered = true
     caught(m, "unsaved work removed")
+}
+
+test "the model catches a fence that closes the asks of a workspace nobody discarded" {
+    let m = asks()
+    m.fence_undiscarded = true
+    caught(m, "unsaved work removed")
+}
+
+test "the model catches asks closed by a fence the node has not made" {
+    let m = asks()
+    m.fence_without_node = true
+    caught(m, "asked past a fence")
+}
+
+test "a fence closes a discarded workspace's asks up to it, and nothing else" {
+    let two = opened(opened(Row {}))
+    assert two.fence(2) == two
+    let d = two.discard()
+    let f = d.fence(1)
+    assert f.asks == [0, 2, 0, 0] && f.version == d.version + 1
+    assert f.fence(1) == f
+    let all = f.fence(2)
+    assert !all.asked() && decide(all, false) == Decision.Remove { basis: .Discarded }
+    assert all.authorize(all.version) is .Granted { .. }
 }
 
 test "the model catches an ask taken after the owner discarded" {

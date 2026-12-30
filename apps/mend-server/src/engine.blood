@@ -53,6 +53,9 @@ priv struct Active {
     told: bool
     /// The node's current channel was asked to stop it.
     interrupted: bool
+    /// Its workspace's incarnation on that node and its ask there (`store.open_ask`).
+    inc: u64 = 0
+    ask: u64 = 0
 }
 
 /// One node's channel.
@@ -74,10 +77,12 @@ priv struct Link {
     /// The stop of each session this channel was told, by its number, and the exports.
     stops: Map<str, i64>
     exports: Map<str, i64>
+    /// The no-op of each workspace's ask this channel was told, by session.
+    noops: Map<str, i64>
 }
 
 priv fn new_link(raw: i32, node: str, now: u64) -> Link {
-    Link { raw, dec: wire.Decoder.new(nodeproto.MAX_FRAME), out: std.bytes.Bytes.new(), sent: 0, hello: false, node: node.clone(), name: "", opened_ms: now, heard_ms: now, said_ms: now, replaced: false, stops: Map.new(), exports: Map.new() }
+    Link { raw, dec: wire.Decoder.new(nodeproto.MAX_FRAME), out: std.bytes.Bytes.new(), sent: 0, hello: false, node: node.clone(), name: "", opened_ms: now, heard_ms: now, said_ms: now, replaced: false, stops: Map.new(), exports: Map.new(), noops: Map.new() }
 }
 
 /// The engine's view of the turns it runs and of the nodes. Only the engine thread touches it.
@@ -383,7 +388,7 @@ priv fn take_frames(mut e: Engine, i: u64) -> str needs { sql.Db, Hub, std.sys.S
 
 /// What the server knows of every node a decision about session `s` can weigh: the connected
 /// ones, and the node the session is on, connected or not. Returns them and the session's index.
-priv fn seen_for(e: Engine, current: str, loads: Map<str, i64>, stale: Vec<str>) -> (Vec<str>, Vec<session.Seen>, u64) needs { std.sys.Clock } {
+priv fn seen_for(e: Engine, current: str, loads: Map<str, i64>, stale: Vec<str>, ended: Vec<str>) -> (Vec<str>, Vec<session.Seen>, u64) needs { std.sys.Clock } {
     let ids: Vec<str> = []
     let seen: Vec<session.Seen> = []
     let now = now_ms()
@@ -392,7 +397,7 @@ priv fn seen_for(e: Engine, current: str, loads: Map<str, i64>, stale: Vec<str>)
         // is the session's, and that one is the person's to export or discard.
         if !l.hello || ids.contains(l.node) || (stale.contains(l.node) && l.node != current) { continue }
         ids.push(l.node.clone())
-        seen.push(session.Seen { connected: true, away_ms: 0, load: (loads.lookup(l.node) ?? 0).to_u64() })
+        seen.push(session.Seen { connected: true, away_ms: 0, ended: l.node == current && ended.contains(l.node), load: (loads.lookup(l.node) ?? 0).to_u64() })
     }
     let at = ids.find_index { x => x == current }
     let idx = match at {
@@ -403,7 +408,9 @@ priv fn seen_for(e: Engine, current: str, loads: Map<str, i64>, stale: Vec<str>)
             } else {
                 ids.push(current.clone())
                 let last = e.seen.lookup(current) ?? 0
-                seen.push(session.Seen { connected: false, away_ms: session.away_ms(now, last, e.started_ms) })
+                // Its workspace of the session there ended (removed, discarded or being removed):
+                // nothing there is waited for.
+                seen.push(session.Seen { connected: false, away_ms: session.away_ms(now, last, e.started_ms), ended: ended.contains(current) })
                 ids.len() - 1
             }
         },
@@ -425,8 +432,12 @@ priv fn placed(mut e: Engine, session_id: str, current: str, mut loads: Loads) -
         for l in move store.loads()? { loads.of.insert(l.node_id.clone(), l.sessions) }
         loads.read = true
     }
+    // A node that keeps a stale workspace of the session, or one of it that is discarded, being
+    // removed or lost the worktree, cannot take it until that one is removed.
     let stale = store.stale_nodes(session_id)?
-    let (ids, seen, idx) = seen_for(e, current, loads.of, stale)
+    let there = store.not_there(session_id)?
+    for b in there.blocked { if !stale.contains(b) { stale.push(b.clone()) } }
+    let (ids, seen, idx) = seen_for(e, current, loads.of, stale, there.ended)
     match session.place(idx, seen) {
         .Stay => current.clone(),
         .To(j) => {
@@ -487,14 +498,33 @@ priv fn tend(mut e: Engine) needs { sql.Db, Hub, std.sys.Stdio, std.sys.Clock } 
             let target = if node.is_empty() { (e.links.find { l => l.hello }).map { move l => l.node } ?? "" } else { node }
             let .Some(i) = link_of(e, target) else { continue }
             if e.links[i].stops.lookup(a.session_id) == .Some(a.ask) { continue }
-            tell(mut e, i, .Stop { session: a.session_id.clone(), ask: a.ask.to_u64() })
+            // A stop is an ask of the workspace there, when there is one; with none, the node has
+            // nothing of the session to save.
+            let (inc, wask) = match store.live_inc(a.session_id, target)? {
+                .None => (0u64, 0u64),
+                .Some(_) => match store.open_ask(a.session_id, target, "stop", "stop:${a.ask}")? {
+                    .Opened { inc, ask, .. } => (inc, ask),
+                    _ => continue,
+                },
+            }
+            tell(mut e, i, .Stop { session: a.session_id.clone(), ask: a.ask.to_u64(), inc, wask })
             e.links[i].stops.insert(a.session_id.clone(), a.ask)
         }
         for x in move store.open_exports()? {
             let .Some(i) = link_of(e, x.node_id) else { continue }
             if e.links[i].exports.lookup(x.session_id) == .Some(x.ask) { continue }
-            tell(mut e, i, .Export { session: x.session_id.clone(), ask: x.ask.to_u64(), branch: x.branch.clone() })
+            let .Opened { inc, ask: wask, .. } = store.open_ask(x.session_id, x.node_id, "export", "export:${x.ask}")? else { continue }
+            tell(mut e, i, .Export { session: x.session_id.clone(), ask: x.ask.to_u64(), branch: x.branch.clone(), inc, wask })
             e.links[i].exports.insert(x.session_id.clone(), x.ask)
+        }
+        // Asks whose purpose passed (a turn settled, a stop taken over, an export answered): a
+        // no-op with the number, so the guest's next status closes them.
+        for d in move store.dead_asks()? {
+            let .Some(i) = link_of(e, d.node_id) else { continue }
+            let key = "${d.session_id}/${d.inc}"
+            if e.links[i].noops.lookup(key) == .Some(d.ask) { continue }
+            tell(mut e, i, .Noop { session: d.session_id.clone(), inc: d.inc.to_u64(), ask: d.ask.to_u64() })
+            e.links[i].noops.insert(key, d.ask)
         }
     }
     let loads = Loads { of: Map.new(), read: false }
@@ -513,7 +543,21 @@ priv fn tend(mut e: Engine) needs { sql.Db, Hub, std.sys.Stdio, std.sys.Clock } 
         }
         if !mine.told {
             if mine.phase == session.Phase.Sending {
-                if !mine.stop { tell(mut e, i, .Run { session: mine.session_id.clone(), turn: id.clone(), prompt: mine.prompt.clone(), repo: mine.repo.clone(), thread: mine.thread.clone() }) }
+                if !mine.stop {
+                    // The same ask as before, when it is still open: a new one when a status
+                    // closed it, which the node refuses if its guest took a later one.
+                    match store.open_ask(mine.session_id, mine.node, "turn", id)? {
+                        .Opened { inc, ask, .. } => {
+                            mine.inc = inc
+                            mine.ask = ask
+                            tell(mut e, i, .Run { session: mine.session_id.clone(), turn: id.clone(), prompt: mine.prompt.clone(), repo: mine.repo.clone(), thread: mine.thread.clone(), inc, ask })
+                        },
+                        _ => {
+                            e.active.insert(id.clone(), mine)
+                            continue
+                        },
+                    }
+                }
             } else {
                 tell(mut e, i, .Ask { session: mine.session_id.clone(), turn: id.clone() })
             }
@@ -533,16 +577,28 @@ priv fn tend(mut e: Engine) needs { sql.Db, Hub, std.sys.Stdio, std.sys.Clock } 
         }
         let node = placed(mut e, row.session_id, row.node, mut loads)?
         let .Some(i) = link_of(e, node) else { continue }
+        // The turn's ask, opened on the workspace's row before anything is sent: a workspace being
+        // removed takes none, and the turn waits for the next one, which comes back from the saves.
+        let (inc, ask) = match store.open_ask(row.session_id, node, "turn", row.id)? {
+            .Opened { inc, ask, .. } => (inc, ask),
+            .Waits { why } => {
+                if e.waiting_said.insert(row.session_id.clone()) {
+                    if store.mark_waiting_why(row.session_id, "the prompt waits: $why")? { Hub.changed(row.session_id) }
+                }
+                continue
+            },
+            .NoSession => continue,
+        }
         let .Some(c) = store.step_turn(row.id, 0, .Claim)? else { continue }
         let .Some(_) = store.step_turn(row.id, c.epoch, .Send)? else { continue }
         store.clear_waiting(row.session_id)?
         let _ = e.waiting_said.remove(row.session_id)
         // The thread as the database has it now: a move just before may not be in the row.
         let thread = store.thread_of(row.session_id)?
-        tell(mut e, i, .Run { session: row.session_id.clone(), turn: row.id.clone(), prompt: row.prompt.clone(), repo: row.repo.clone(), thread: thread.clone() })
+        tell(mut e, i, .Run { session: row.session_id.clone(), turn: row.id.clone(), prompt: row.prompt.clone(), repo: row.repo.clone(), thread: thread.clone(), inc, ask })
         e.active.insert(row.id.clone(), Active {
             session_id: row.session_id.clone(), epoch: c.epoch, phase: .Sending, stop: false,
-            prompt: row.prompt.clone(), repo: row.repo.clone(), thread, node, told: true, interrupted: false,
+            prompt: row.prompt.clone(), repo: row.repo.clone(), thread, node, told: true, interrupted: false, inc, ask,
         })
         Hub.changed(row.session_id)
     }

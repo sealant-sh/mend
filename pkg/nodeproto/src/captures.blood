@@ -187,3 +187,77 @@ pub struct ExportWord {
     pub commit: str = ""
     pub why: str = ""
 }
+
+// The removal ledger: what a node says of its workspaces' work, and the removals it is asked for.
+
+/// `POST /node/status`: what the guest of this node's workspace said of its work, as it said it.
+@derive(std.Json, Eq, Show)
+pub struct StatusWord {
+    pub session: str
+    pub workspace: str
+    pub inc: u64
+    pub saved: bool
+    pub taken: u64
+    pub seq: u64
+    pub why: str = ""
+}
+
+/// What the server made of a status: the workspace's label now (`removal.Label`, lower case).
+@derive(std.Json, Eq, Show)
+pub struct StatusAnswer {
+    pub label: str
+}
+
+/// One removal the server's ledger issued to this node: remove workspace `workspace`, in its
+/// incarnation `inc`, on `basis` (`saved` or `discarded`), under `token`.
+@derive(std.Json, Eq, Show)
+pub struct RemovalAsk {
+    pub session: str
+    pub workspace: str
+    pub inc: u64
+    pub token: u64
+    pub basis: str
+}
+
+/// A discarded workspace's asks up to `upto` are to be fenced: delivered no more.
+@derive(std.Json, Eq, Show)
+pub struct FenceAsk {
+    pub session: str
+    pub workspace: str
+    pub inc: u64
+    pub upto: u64
+}
+
+/// `POST /node/removals`: every removal and fence the ledger holds for this node.
+@derive(std.Json, Eq, Show)
+pub struct Removals {
+    pub removals: Vec<RemovalAsk> = []
+    pub fences: Vec<FenceAsk> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RemovalsAsk {
+    pub node: str = ""
+}
+
+/// `POST /node/removed`: what the node did with removal `token`: `acted` (the workspace and every
+/// record of it are gone), `refused` (it is kept: `why`), or `gone` (the node has nothing of
+/// that incarnation, and never will). Kept on the node's disk before it is said.
+@derive(std.Json, Eq, Show)
+pub struct RemovedWord {
+    pub session: str
+    pub workspace: str
+    pub inc: u64
+    pub token: u64
+    pub outcome: str
+    pub why: str = ""
+}
+
+/// `POST /node/fenced`: the node delivers no ask at or below `upto` of that incarnation.
+@derive(std.Json, Eq, Show)
+pub struct FencedWord {
+    pub session: str
+    pub workspace: str
+    pub inc: u64
+    pub upto: u64
+}

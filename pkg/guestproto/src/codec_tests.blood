@@ -33,6 +33,9 @@ priv fn every_request() -> Vec<Request> {
         .Save { final_save: true, stop: 3 },
         .Thaw,
         .Saves,
+        .Take { ask: 7, work: true },
+        .Status,
+        .Close { require_saved: true },
         .Restore { heads: [sample_head()], keep: sample_keep() },
         .ReadObject { space: .Packs, key: [7u8; 32].to_vec(), at: 3, len: 4096 },
         .PutObject { space: .Manifests, key: [8u8; 32].to_vec(), at: 0, data: [1, 2], last: true },
@@ -62,6 +65,8 @@ priv fn every_event() -> Vec<Event> {
         .Reply { id: 11, reply: .Restored { heads: [] } },
         .Reply { id: 12, reply: .Failed { error: .NotSaved { why: .Changing, detail: "d", paths: [[0xffu8, 0x2f].to_vec()], count: 4 } } },
         .Reply { id: 13, reply: .Failed { error: .NotRestored { detail: "x" } } },
+        .Reply { id: 14, reply: .Status { saved: true, taken: 4, seq: 9, why: "", closed: true } },
+        .Reply { id: 15, reply: .Failed { error: .Superseded } },
     ]
 }
 
@@ -86,7 +91,7 @@ test "every event survives encoding" {
 // so a toolchain upgrade that changes it fails here instead of between a new host and an old guest.
 test "the encoding of a call is pinned" {
     let got = encode_call(Call { id: 300, request: .Attach { name: "ab", from: 5 } })
-    let want: Vec<u8> = [0x4d, 0x47, 4, 0xac, 0x02, 8, 2, 0x61, 0x62, 5]
+    let want: Vec<u8> = [0x4d, 0x47, 5, 0xac, 0x02, 8, 2, 0x61, 0x62, 5]
     assert got == want
 }
 

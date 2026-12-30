@@ -137,6 +137,8 @@ pub struct TurnRec {
     pub reason: str
     /// Codex's id for the turn, once Codex said it started.
     pub codex: str
+    /// Its ask on the server's removal ledger: the guest takes it before the turn reaches Codex.
+    pub ask: u64 = 0
 }
 
 /// What the current Codex process was given, at which point of its output: the start of a turn,
@@ -178,6 +180,9 @@ pub struct SessionState {
     pub moved: bool = false
     /// The agent's process was paused for it.
     pub paused: str = ""
+    /// The incarnation of the session's workspace here, as the server's removal ledger numbers
+    /// it: 0 before the server named one.
+    pub inc: u64 = 0
 }
 
 pub fn session_dir(root: str, session: str) -> str { std.path.join(std.path.join(root, "sessions"), session) }

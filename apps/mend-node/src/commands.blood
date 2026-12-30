@@ -308,14 +308,46 @@ pub fn cmd_stop(ctx: Ctx, id: str) -> u8 needs { runtime.Runtime, std.sys.Fs, st
     0
 }
 
-/// `mend-node rm`: the workspace's container and this node's records of it.
-pub fn cmd_rm(ctx: Ctx, id: str) -> u8 needs { runtime.Runtime, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+/// `mend-node rm`: the workspace's container and this node's records of it. A workspace whose
+/// work its guest does not say is saved now is kept, saying so, unless `discard` (the
+/// `--discard-unsaved` flag) says to lose it. The server hears the workspace is gone.
+pub fn cmd_rm(ctx: Ctx, id: str, discard: bool) -> u8 needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Broke } {
     if !runtime.valid_id(id) { fail broke("$id is not a workspace name") }
     let dir = workspace_dir(ctx.root, id)
     let lock = lock_workspace(dir)?
     defer std.sys.Fs.close_quiet(move lock)
+    let running = match runtime.Runtime.inspect(id) catch { e => fail broke("look at $id: ${show_runtime(e)}") } {
+        .Some(w) => w.state == .Running,
+        .None => false,
+    }
+    let here = load_workspace(dir)?.is_some() || load_lease(dir).is_some()
+    if (here || running) && !discard {
+        let why: str = if !running { "it is not running, so its guest cannot say whether its work is saved" } else {
+            match try connect(id, 10_000) {
+                .Ok(c) => {
+                    let conn = c
+                    let st = try conn.close_for_removal(true)
+                    hang_up(conn)
+                    match st {
+                        .Ok(s) => if s.saved { "" } else { "its work is not saved: ${s.why}" },
+                        .Err(e) => "its guest does not answer: ${show_error(e)}",
+                    }
+                },
+                .Err(b) => "its guest does not answer: ${b.why}",
+            }
+        }
+        if !why.is_empty() {
+            std.sys.Stdio.eprintln("mend-node: $id is kept: $why. Removing it loses every change since its last registered save; `mend-node rm --discard-unsaved $id` removes it anyway")
+            return 3
+        }
+    }
+    let session = if load_lease(dir) is .Some(le) { le.session.clone() } else { "" }
     runtime.Runtime.remove(id) catch { e => fail broke("remove $id: ${show_runtime(e)}") }
     std.sys.Fs.remove_tree(dir) catch { e => fail io("remove", e) }
+    // The server's ledger hears from this node's remover that this incarnation is gone.
+    if load_ledger(ctx.root, id) is .Some(l) && l.inc > l.dead && !session.is_empty() {
+        let _ = try ledger_apply(ctx.root, id, .Record { rec: RemovalRec { inc: l.inc, token: 0, outcome: "gone", session } })
+    }
     std.sys.Stdio.eprintln("mend-node: removed $id")
     0
 }

@@ -1,8 +1,9 @@
 namespace store
 
 // Where each session runs, and what moving it does. `session.place` decides; this file holds the
-// decision to Postgres. The session's row is always locked before its worktree's, as a register
-// and a report of a save take them, so the two never wait on each other:
+// decision to Postgres. The session's row is always locked before its worktree's, and both before
+// a workspace's (`removal.blood`), as a register and a report of a save take them too, so none of
+// them waits on another for good:
 //
 // - a move is a compare-and-set on the node the decision read, and in the same transaction the
 //   turns the old node may have settle as interrupted, never to be sent again: their node may
@@ -88,6 +89,7 @@ pub fn take_placed(session: str, node: str, holder: str) -> Taken needs { sql.Db
         if placed != node { return Taken.NotHere }
         let wid = w.id.clone()
         let r = tx.query_one<TakeRow>(sql"UPDATE worktrees SET epoch = epoch + 1, holder = $holder WHERE id = $wid::uuid RETURNING epoch, heads::text AS heads")?
+        note_epoch(tx, session, node, r.epoch)?
         Taken.Lease(.Held { epoch: r.epoch.to_u64().to_u32(), heads: decode_heads(r.heads), taken: true })
     })?
 }

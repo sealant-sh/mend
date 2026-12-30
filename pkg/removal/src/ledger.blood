@@ -154,6 +154,22 @@ pub fn Row.discard(r: Row) -> Row {
     next
 }
 
+/// The node's word, for a discarded workspace, that it delivered no ask above `upto` and never
+/// will deliver one at or below it: it closes the asks up to `upto`. Only a discard needs it: the
+/// work an ask under way may have done is the owner's to lose, and a guest that never answers
+/// again would otherwise keep its asks open for good. Without a discard it changes nothing.
+pub fn Row.fence(r: Row, upto: u32) -> Row {
+    if !r.discarded || r.removal is .Removed { .. } { return r }
+    let open = false
+    for a in r.asks { if a != 0 && a <= upto { open = true } }
+    if !open { return r }
+    let next = r.bump()
+    for i in 0u64..OPEN_ASKS {
+        if r.asks[i] <= upto { next.asks[i] = 0 }
+    }
+    next
+}
+
 @derive(Copy, Eq, Hash, Show)
 pub enum Decision {
     Remove { basis: Basis }

@@ -17,21 +17,31 @@ rules describe `main` and do not apply here.
 - `apps/mend`: the CLI. Its commands use the public API only, except `mend server`, which runs
   Postgres, the server and a node on this machine.
 - `apps/mend-server`: the API, the engine and the event streams, on Postgres. The engine holds a
-  channel for each node and places each session on one (`engine.blood`); `restore.blood` answers
-  a new workspace's restore with each object's own key and URL.
+  channel for each node and places each session on one (`engine.blood`), opening an ask on the
+  workspace's removal ledger row before every `Run`, `Stop` and `Export`; `restore.blood` answers
+  a new workspace's restore with each object's own key and URL; `remover.blood` authorizes and
+  issues the removals that are due, on a thread of its own. `mend-server forget-node` writes off a
+  node that never comes back. `docs/blood-capture-step5.md`.
 - `apps/mend-node`: runs sessions on a machine and keeps their durable logs, and relays each
-  workspace's saves to the store and the server (`ship.blood`). A new workspace of a session that
-  moved comes back from its registered saves (`restore.blood`); a stale one is paused, and its work
-  exported as a branch on the person's word (`export.blood`). `docs/blood-capture-step4.md`.
+  workspace's saves to the store and the server (`ship.blood`), with its guest's statuses. A new
+  workspace of a session that moved comes back from its registered saves (`restore.blood`); a stale
+  one is paused, and its work exported as a branch on the person's word (`export.blood`).
+  `docs/blood-capture-step4.md`. It delivers each ask to its guest in rising order and keeps what
+  it knows of the removal ledger beside each workspace (`ledger.blood`); it removes a workspace only
+  on a request the server issued, keeping its answer before it gives it (`remove.blood`).
+  `mend-node rm` keeps a workspace whose work is not saved unless `--discard-unsaved`.
 - `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output,
   and saves the workspace into a store on its own disk (`saver.blood`, `saves.blood`, `watch.blood`),
   queues each save to ship (`queue.blood`), gives the node the oldest and sweeps what nothing needs
   (`ship.blood`), and restores a save before anything runs. `docs/blood-capture.md` steps 2 and 3.
+  It takes each ask before anything acts on it and says whether its work is saved, counting its
+  statuses on its own disk (`Take`, `Status`, `Close`; step 5).
 - `pkg/session`: the turn rules on both sides, and where a session runs (`place.blood`), with
-  their models. `pkg/store`: SQL and migrations.
+  their models. `pkg/store`: SQL and migrations; `removal.blood` holds `pkg/removal`'s row to
+  Postgres, every writer locking the session, then the worktree, then the workspace.
 - `pkg/capture`: the capture queue and the server's chain, pure, with their model. `pkg/removal`:
   when a workspace may be removed, the same way. `docs/blood-capture.md` is Phase 3's design, and
-  `docs/blood-capture-step3.md` and `docs/blood-capture-step4.md` what steps 3 and 4 built.
+  `docs/blood-capture-step3.md`, `-step4.md` and `-step5.md` what steps 3 to 5 built.
 - `pkg/capture/check`: what the server reads of a capture before it acknowledges it, pure, within
   stated bounds, asking what earlier checks found through its `Facts` service. `pkg/capture/vault`: sealed objects (to a project's X25519 key, AES-256-GCM in
   segments) and project keys sealed under the server's master key, through `pkg/ossl`.
@@ -78,7 +88,8 @@ blood test
 - Give every package a `caps` list. A pure package has `caps: []`, and only an app provides
   `std.sys.Host`.
 - A test that needs Postgres is tagged `db`, one that needs Docker `docker`, and one that needs the
-  private `marrow` program `marrow`, which no CI job runs. A skipped test has
+  private `marrow` program `marrow`, which no CI job runs. The end-to-end suites are tagged by their
+  step too (`saves`, `resume`, `removal`), each run by a CI job of its own. A skipped test has
   proved nothing: say so, and make CI fail on it.
 - Tests wait for a condition with a generous deadline, never for a fixed short time.
 - Output from an agent, a repository or a diff may be any bytes. Never turn a decoding failure into

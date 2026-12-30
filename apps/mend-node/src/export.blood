@@ -43,8 +43,8 @@ printf '%s\n' "$commit"
 
 /// Exports what workspace `workspace` holds as `branch`, and tells the server how it went under
 /// `ask`.
-pub fn export_stale(cfg: Serve, session: str, workspace: str, paused: str, ask: u64, branch: str) needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll } {
-    let done = try export_to_branch(cfg.ctx, workspace, paused, ask, branch)
+pub fn export_stale(cfg: Serve, session: str, workspace: str, paused: str, ask: u64, branch: str, inc: u64, wask: u64) needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll } {
+    let done = try export_to_branch(cfg.ctx, workspace, paused, ask, branch, inc, wask)
     let word = match done {
         .Ok(commit) => nodeproto.ExportWord { session: session.clone(), workspace: workspace.clone(), ask, state: "exported", commit },
         .Err(b) => nodeproto.ExportWord { session: session.clone(), workspace: workspace.clone(), ask, state: "failed", why: b.why.clone() },
@@ -53,7 +53,7 @@ pub fn export_stale(cfg: Serve, session: str, workspace: str, paused: str, ask: 
     let _ = try post_json<nodeproto.ExportWord, nodeproto.SaveState>(cfg.reach, "/node/export", word, 30_000)
 }
 
-priv fn export_to_branch(ctx: Ctx, workspace: str, paused: str, ask: u64, branch: str) -> str needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+priv fn export_to_branch(ctx: Ctx, workspace: str, paused: str, ask: u64, branch: str, inc: u64, wask: u64) -> str needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
     if !nodeproto.export_branch_ok(branch) { fail broke("$branch is not a branch an export goes to") }
     let dir = workspace_dir(ctx.root, workspace)
     let .Some(rec) = load_workspace(dir)? else { fail broke("this node has no workspace $workspace") }
@@ -64,6 +64,21 @@ priv fn export_to_branch(ctx: Ctx, workspace: str, paused: str, ask: u64, branch
     // A stale workspace whose machine died is stopped: it is started again on its own disk, its
     // agent paused below.
     let (_, c) = open_workspace(ctx, Want { id: workspace.clone(), image: rec.image.clone(), repo: rec.repo.clone(), user: rec.user.clone() })?
+    // The export runs git in the workspace: its guest takes the export's ask first, and one the
+    // workspace refuses (discarded, or a later ask came first) runs nothing.
+    if wask > 0 {
+        match deliver_ask(ctx.root, workspace, inc, wask, true, mut c) {
+            .Taken => {},
+            .Refused { why } => {
+                hang_up(c)
+                fail broke("the workspace takes no export now: $why")
+            },
+            .Failed { why } => {
+                hang_up(c)
+                fail broke("the workspace's guest: $why")
+            },
+        }
+    }
     let made = try export_in(mut c, rec.user, ask)
     // A thaw lets every stopped process go on: the agent is paused again at once.
     if !paused.is_empty() { let _ = try c.done(.Signal { name: paused.clone(), signal: .Stop }) }

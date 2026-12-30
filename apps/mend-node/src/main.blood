@@ -14,7 +14,7 @@ usage: mend-node [--runtime docker|vm] COMMAND ...
        mend-node saves NAME
        mend-node thaw NAME
        mend-node run --image IMAGE --from OTHER [--name NAME] [--user USER] -- COMMAND...
-       mend-node rm NAME
+       mend-node rm [--discard-unsaved] NAME
        mend-node --version
 
 Workspaces run in Docker, or with --runtime vm (or $$MEND_NODE_RUNTIME=vm) in Cloud Hypervisor
@@ -179,7 +179,11 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { runtime.Ru
             },
             "diff" => if rest.len() == 1 { cmd_diff(ctx, rest[0])? } else { usage() },
             "ls" => if rest.is_empty() { cmd_ls(ctx)? } else { usage() },
-            "rm" => if rest.len() == 1 { cmd_rm(ctx, rest[0])? } else { usage() },
+            "rm" => {
+                let p = parse(rest, [], ["--discard-unsaved"])
+                if p.bad.is_some() || p.words.len() != 1 { return usage() }
+                cmd_rm(ctx, p.words[0], p.switches.contains("--discard-unsaved"))?
+            },
             "stop" => if rest.len() == 1 { cmd_stop(ctx, rest[0])? } else { usage() },
             "save" => {
                 let p = parse(rest, [], ["--final"])

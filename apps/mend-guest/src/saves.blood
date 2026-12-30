@@ -204,6 +204,34 @@ pub fn read_keep(state: str) -> Option<KeepFile> needs { capture.disk.Sys } { js
 pub fn read_restore(state: str) -> Option<RestoreFile> needs { capture.disk.Sys } { json_of<RestoreFile>("${capture_dir(state)}/restore") }
 pub fn read_result(state: str, chain: str) -> Option<ResultFile> needs { capture.disk.Sys } { json_of<ResultFile>("${chain_dir(state, chain)}/result") }
 
+/// What the guest has said of its work, kept on its disk before it says more: the highest ask it
+/// took, the highest of those that may change the work, the highest taken when the last final
+/// save that worked began, and how many statuses it gave.
+@derive(std.Json, Copy, Eq, Show)
+pub struct EvidenceFile {
+    pub taken: u64 = 0
+    /// Whether the highest taken was one that may change the work: the same ask asked again
+    /// is taken again only as what it was.
+    pub taken_work: bool = false
+    pub work: u64 = 0
+    pub sealed: u64 = 0
+    pub seq: u64 = 0
+}
+
+pub fn evidence_path(state: str) -> str { "${capture_dir(state)}/evidence" }
+
+/// The evidence file: `Some(default)` when there is none yet, `None` when it is there and cannot
+/// be read, which is never taken for none.
+pub fn read_evidence(state: str) -> Option<EvidenceFile> needs { capture.disk.Sys } {
+    let st = try capture.disk.stat_path(evidence_path(state))
+    if st.is_err() { return .Some(EvidenceFile {}) }
+    json_of<EvidenceFile>(evidence_path(state))
+}
+
+pub fn write_evidence(state: str, e: EvidenceFile) -> i64 needs { capture.disk.Sys } {
+    put_file(capture_dir(state), "evidence", b(std.json.encode(e)).view_of())
+}
+
 pub fn write_keep(state: str, k: KeepFile) -> i64 needs { capture.disk.Sys } {
     put_file(capture_dir(state), "keep", b(std.json.encode(k)).view_of())
 }

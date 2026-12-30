@@ -104,15 +104,20 @@ priv fn instances(k: Kit, state: str, owner: str, id: str) -> Vec<str> needs { s
     ids
 }
 
+/// Removes workspace `id` as a person would: `rm` alone keeps it (a workspace made by hand never
+/// saves, so its work is not saved) and says how to lose it, and `--discard-unsaved` removes it.
 priv fn remove(k: Kit, state: str, id: str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
-    let out = std.sys.Process.run_status(node_cmd(k, state, k.docker, ["rm", id.clone()]))?
+    let kept = std.sys.Process.run_status(node_cmd(k, state, k.docker, ["rm", id.clone()]))?
+    assert kept.status == (std.sys.Exit.Code { code: 3 })
+    assert kept.stderr.contains("$id is kept") && kept.stderr.contains("--discard-unsaved")
+    let out = std.sys.Process.run_status(node_cmd(k, state, k.docker, ["rm", "--discard-unsaved", id.clone()]))?
     assert out.status == (std.sys.Exit.Code { code: 0 })
 }
 
 /// Removes one workspace of a state that has others. The sockets are the state's, so `cleanup` of
 /// the last one takes them: without them a proxy cannot be reached, and `rm` leaves it running.
 priv fn remove_one(k: Kit, state: str, id: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
-    match try std.sys.Process.run_status(node_cmd(k, state, k.docker, ["rm", id.clone()])) {
+    match try std.sys.Process.run_status(node_cmd(k, state, k.docker, ["rm", "--discard-unsaved", id.clone()])) {
         .Ok(o) => if o.status != (std.sys.Exit.Code { code: 0 }) { std.sys.Stdio.eprintln("cannot remove $id: ${o.stderr}") },
         .Err(e) => std.sys.Stdio.eprintln("cannot remove $id: ${std.text.show(e.kind)}"),
     }

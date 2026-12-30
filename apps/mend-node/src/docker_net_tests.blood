@@ -31,7 +31,7 @@ priv fn d_left_running(r: Net, id: str) -> str needs { std.sys.Process } fails {
 /// file.
 priv fn d_removed_clean(r: Net, id: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Broke } {
     let proxy = d_proxy_pid(r, id)?
-    let out = node_run(r, ["rm", id.clone()])?
+    let out = node_run(r, ["rm", "--discard-unsaved", id.clone()])?
     want(ok_out(out), "rm $id: ${out.stderr}")?
     want(d_left_running(r, id)?.is_empty(), "nothing of $id runs after rm: ${d_left_running(r, id)?}")?
     if !proxy.is_empty() { want(sh("kill -0 $proxy 2>/dev/null && echo alive || true")?.stdout.trim().is_empty(), "the proxy $proxy is gone")? }
@@ -529,7 +529,7 @@ priv fn d_made_before(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, 
     let second = node_run(r, args)?
     want(ok_out(second) && !second.stderr.contains("still has Docker's own network"), "and says it once: ${second.stderr}")?
     want(!(std.sys.Fs.exists(d_ws(r, id)) ?? true) && d_proxy_pid(r, id)?.is_empty(), "it has no proxy")?
-    let out = node_run(r, ["rm", id.clone()])?
+    let out = node_run(r, ["rm", "--discard-unsaved", id.clone()])?
     want(ok_out(out), "rm $id: ${out.stderr}")?
     want(d_containers(r, id)?.is_empty(), "no container of $id is left")?
     // Made again, it goes through its proxy.

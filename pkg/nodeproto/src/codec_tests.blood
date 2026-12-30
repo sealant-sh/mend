@@ -21,13 +21,15 @@ priv fn every_to_server() -> Vec<ToServer> {
 priv fn every_to_node() -> Vec<ToNode> {
     [
         .Welcome { version: VERSION },
-        .Run { session: S, turn: T, prompt: "do it", repo: "https://example.com/r.git", thread: "" },
+        .Run { session: S, turn: T, prompt: "do it", repo: "https://example.com/r.git", thread: "", inc: 1, ask: 1 },
         .Interrupt { session: S, turn: T },
         .Ack { session: S, upto: 12 },
         .Ask { session: S, turn: T },
-        .Run { session: S, turn: T, prompt: "go on", repo: "/r", thread: "019b-thread" },
+        .Run { session: S, turn: T, prompt: "go on", repo: "/r", thread: "019b-thread", inc: 1, ask: 2 },
         .Moved { session: S },
-        .Export { session: S, ask: 2, branch: "mend/export/0b9f2d6e-1" },
+        .Stop { session: S, ask: 4, inc: 2, wask: 5 },
+        .Export { session: S, ask: 2, branch: "mend/export/0b9f2d6e-1", inc: 1, wask: 3 },
+        .Noop { session: S, inc: 2, ask: 9 },
         .Beat,
     ]
 }
@@ -62,11 +64,11 @@ test "a truncated, extended or other-version message is refused, never half read
 }
 
 test "ids, sizes and positions are checked" {
-    assert ToNode.Run { session: "x", turn: T, prompt: "p", repo: "r", thread: "" }.problem() == .Some("id")
-    assert ToNode.Run { session: S, turn: T, prompt: "", repo: "r", thread: "" }.problem() == .Some("prompt")
+    assert ToNode.Run { session: "x", turn: T, prompt: "p", repo: "r", thread: "", inc: 1, ask: 1 }.problem() == .Some("id")
+    assert ToNode.Run { session: S, turn: T, prompt: "", repo: "r", thread: "", inc: 1, ask: 1 }.problem() == .Some("prompt")
     let big: str = ""
     for _ in 0u64..(MAX_PROMPT + 1) { big.push("x") }
-    assert ToNode.Run { session: S, turn: T, prompt: big, repo: "r", thread: "" }.problem() == .Some("prompt")
+    assert ToNode.Run { session: S, turn: T, prompt: big, repo: "r", thread: "", inc: 1, ask: 1 }.problem() == .Some("prompt")
     let gap = ToServer.Entries { session: S, entries: [Entry { pos: 1, turn: T, body: .Taken }, Entry { pos: 3, turn: T, body: .Taken }] }
     assert gap.problem() == .Some("positions")
     assert ToServer.Entries { session: S, entries: [] }.problem() == .Some("entries")
@@ -78,7 +80,7 @@ test "ids, sizes and positions are checked" {
     assert ToServer.Hello { version: VERSION, node: "Bad Name", sessions: [] }.problem() == .Some("node")
     assert Body.Thread { id: "" }.problem() == .Some("thread")
     for bad in ["main", "mend/export/", "mend/export/a..b", "mend/export/A", "mend/export/a/b", "mend/export/x.", "refs/heads/mend/export/a"] {
-        assert ToNode.Export { session: S, ask: 1, branch: bad.clone() }.problem() == .Some("export")
+        assert ToNode.Export { session: S, ask: 1, branch: bad.clone(), inc: 1, wask: 1 }.problem() == .Some("export")
     }
 }
 

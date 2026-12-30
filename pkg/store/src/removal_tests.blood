@@ -1,0 +1,323 @@
+namespace store
+
+// The removal ledger on Postgres. Tagged `db`: they need MEND_TEST_DATABASE_URL.
+
+priv fn st(sid: str, node: str, inc: i64, saved: bool, taken: u64, seq: u64) -> StatusIn {
+    StatusIn { session: sid.clone(), node: node.clone(), inc, saved, taken, seq }
+}
+
+priv fn opened_ask(a: AskOpened) -> (u64, u64) {
+    if a is .Opened { inc, ask, .. } { (inc, ask) } else { (0, 0) }
+}
+
+priv fn row_of(sid: str, node: str) -> WsRow needs { sql.Db } fails { sql.Error } {
+    let rows = workspaces_of(sid)?
+    for r in rows { if r.node_id == node { return r.clone() } }
+    fail sql.Error.NotFound
+}
+
+/// The session on `node` holding its worktree, with its save `saved`.
+priv fn held_session(node: str) -> (str, str, str) needs { sql.Db } fails { sql.Error } {
+    let (ada, sid, w) = a_session()?
+    assert move_session(sid, "", node, "")? == .Some([])
+    let holder = "$node/${workspace_name(sid)}"
+    let _ = open_ask(sid, node, "turn", "first")?
+    assert take_placed(sid, node, holder)? is .Lease(_)
+    (ada, sid, w)
+}
+
+priv fn owner_of(sid: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT owner_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+}
+
+priv fn mark_saved(sid: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE sessions SET save_state = 'saved' WHERE id = $sid::uuid".exec()?
+}
+
+/// The remover's one look, as the server runs it.
+priv fn remove_due(grace: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let _ = ask_fences()?
+    let n: u64 = 0
+    for d in move removals_due(grace, 256)? {
+        let .Some(t) = authorize_removal(d.id, d.version)? else { continue }
+        if issue_removal(d.id, t)? { n += 1 }
+    }
+    n
+}
+
+@tag("db")
+test "asks open before they are sent, a status closes what it covers, and a saved workspace goes once, on current evidence" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("removal") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (_, sid, _) = held_session("n1")?
+                // The first ask was the held session's; a turn's is the second, and the same
+                // again for the same turn.
+                assert opened_ask(open_ask(sid, "n1", "turn", "t1")?) == (1, 2)
+                assert open_ask(sid, "n1", "turn", "t1")? == AskOpened.Opened { inc: 1, ask: 2, again: true }
+                // The guest's status before it took the turn's ask leaves that ask open.
+                assert record_status(st(sid, "n1", 1, true, 1, 1))? == .Some(.Saving)
+                // A node answers for its own workspaces alone.
+                assert record_status(st(sid, "n2", 1, true, 2, 2))? is .None
+                // Saved by the guest's word, and not by the server's: not saved.
+                assert record_status(st(sid, "n1", 1, true, 2, 2))? == .Some(.Kept)
+                mark_saved(sid)?
+                // An old status, again, changes nothing; a new one is saved.
+                assert record_status(st(sid, "n1", 1, true, 2, 2))? == .Some(.Kept)
+                assert record_status(st(sid, "n1", 1, true, 2, 3))? == .Some(.Saved)
+                // Not before it has stood the grace, unless another took its worktree.
+                assert remove_due(600)? == 0
+                // Nor while a prompt of the session waits for this node: it runs in this workspace.
+                let waiting = queue_prompt(owner_of(sid)?, sid, "soon")? ?? fail sql.Error.NotFound
+                assert remove_due(0)? == 0
+                let wid = waiting.id.clone()
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'interrupted' WHERE id = $wid::uuid".exec()?
+                assert remove_due(0)? == 1
+                let r = row_of(sid, "n1")?
+                assert r.removal == "issued" && removal.label(r.row()) == removal.Label.Removing
+                // Nothing is asked of it now: a prompt waits.
+                assert open_ask(sid, "n1", "turn", "t2")? is .Waits { .. }
+                // The remover never issues it twice.
+                assert remove_due(0)? == 0
+                let asked = removals_for("n1")?
+                assert asked.removals.len() == 1 && asked.removals[0].basis == "saved" && asked.removals[0].inc == 1
+                assert removals_for("n2")?.removals.is_empty()
+                // Another node's word changes nothing; a wrong token neither.
+                assert !report_removed(sid, "n2", 1, asked.removals[0].token, .Acted)?
+                assert !report_removed(sid, "n1", 1, asked.removals[0].token + 1, .Acted)?
+                assert report_removed(sid, "n1", 1, asked.removals[0].token, .Acted)?
+                // The same answer again changes nothing.
+                assert !report_removed(sid, "n1", 1, asked.removals[0].token, .Acted)?
+                let done = row_of(sid, "n1")?
+                assert removal.label(done.row()) == removal.Label.Stopped && done.removed_secs >= 0
+                // The lease went with it, and the next workspace's log starts again.
+                assert (placement(sid)? ?? fail sql.Error.NotFound).holder == ""
+                assert node_positions([sid.clone()], "n1")? == [NodeMark { id: sid.clone(), node_pos: 0 }]
+                // A late status of the removed workspace changes nothing, nor a gone.
+                let _ = record_status(st(sid, "n1", 1, false, 9, 9))?
+                assert !report_removed(sid, "n1", 1, 0, .Gone)?
+                assert removal.label(row_of(sid, "n1")?.row()) == removal.Label.Stopped
+                // The next prompt makes the next workspace, which the node is told by its number.
+                assert opened_ask(open_ask(sid, "n1", "turn", "t2")?) == (2, 1)
+                let there = not_there(sid)?
+                assert there.blocked.is_empty() && there.ended.is_empty()
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "never removed: unsaved, an ask open, a refused removal, and a workspace that lost its worktree goes at once once saved" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("removal kept") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (_, sid, _) = held_session("n1")?
+                mark_saved(sid)?
+                // Not saved, by the guest's word: kept whatever its age.
+                assert record_status(st(sid, "n1", 1, false, 1, 1))? == .Some(.Kept)
+                assert remove_due(0)? == 0
+                // Saved, then an ask opened before the remover authorizes: kept.
+                assert record_status(st(sid, "n1", 1, true, 1, 2))? == .Some(.Saved)
+                let r = row_of(sid, "n1")?
+                assert opened_ask(open_ask(sid, "n1", "turn", "t1")?) == (1, 2)
+                assert authorize_removal(r.id, r.version)? is .None
+                // A status written before that ask, delivered after it: the ask stays open.
+                assert record_status(st(sid, "n1", 1, true, 1, 3))? == .Some(.Saving)
+                assert remove_due(0)? == 0
+                // Authorized, then the evidence moves before it is issued: never sent.
+                assert record_status(st(sid, "n1", 1, true, 2, 4))? == .Some(.Saved)
+                let r2 = row_of(sid, "n1")?
+                let .Some(t) = authorize_removal(r2.id, r2.version)? else { fail sql.Error.NotFound }
+                assert record_status(st(sid, "n1", 1, true, 2, 5))? == .Some(.Saved)
+                assert !issue_removal(r2.id, t)?
+                assert row_of(sid, "n1")?.removal == "none"
+                // Issued, then the node refuses (its guest says not saved now): released, kept,
+                // the person reads why, and it is not asked again for a minute.
+                assert remove_due(0)? == 1
+                let asked = removals_for("n1")?
+                assert report_removed(sid, "n1", 1, asked.removals[0].token, .Refused { why: "its work is not saved now: processes run" })?
+                let kept = row_of(sid, "n1")?
+                assert kept.removal == "none" && kept.kept_why.contains("processes run")
+                assert remove_due(0)? == 0
+                // Another session on n2 takes the worktree from n1's saved workspace: that one goes
+                // without the grace.
+                let _ = sql"UPDATE workspaces SET refused_at = NULL".exec()?
+                assert move_session(sid, "n1", "n2", "moved")? is .Some(_)
+                let _ = open_ask(sid, "n2", "turn", "t3")?
+                assert take_placed(sid, "n2", "n2/${workspace_name(sid)}")? is .Lease(_)
+                let there = not_there(sid)?
+                assert there.blocked == ["n1"]
+                assert remove_due(600)? == 1
+                let a2 = removals_for("n1")?
+                // n2 holds it: n1's removal leaves its lease alone.
+                assert report_removed(sid, "n1", 1, a2.removals[0].token, .Gone)?
+                assert removal.label(row_of(sid, "n1")?.row()) == removal.Label.Gone
+                assert (placement(sid)? ?? fail sql.Error.NotFound).holder == "n2/${workspace_name(sid)}"
+                assert not_there(sid)?.blocked.is_empty()
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a discard is the owner's alone, on what was shown, audited, its asks fenced, and nothing asked after" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("removal discard") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = held_session("n1")?
+                let bob = create_person("Bob", key_of(2), "")?.id
+                assert discard_preview(bob, sid, "", "")? is .None
+                let p = discard_preview(ada, sid, "", "")? ?? fail sql.Error.NotFound
+                assert p.node == "n1" && p.workspace == workspace_name(sid) && p.lost.contains("every change in it")
+                assert discard(bob, sid, p.id, p.code)? == Discarded.NotFound
+                // A turn runs in it: stop first.
+                let t = queue_prompt(ada, sid, "go")? ?? fail sql.Error.NotFound
+                let c = step_turn(t.id, 0, .Claim)? ?? fail sql.Error.NotFound
+                let _ = step_turn(t.id, c.epoch, .Send)? ?? fail sql.Error.NotFound
+                assert discard(ada, sid, p.id, p.code)? == Discarded.Busy
+                let _ = request_stop(ada, sid)?
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'interrupted' WHERE session_id = $sid::uuid".exec()?
+                // The evidence moved since it was shown: shown again.
+                assert record_status(st(sid, "n1", 1, false, 0, 1))? is .Some(_)
+                assert discard(ada, sid, p.id, p.code)? == Discarded.Changed
+                let p2 = discard_preview(ada, sid, "", "")? ?? fail sql.Error.NotFound
+                assert discard(ada, sid, p2.id, p2.code)? is .Done { .. }
+                let d = row_of(sid, "n1")?
+                assert d.discarded && d.discarded_by == ada && d.discarded_secs >= 0 && d.discard_lost == p2.lost
+                // Nothing is asked of it after; the open ask (the first) waits for the node's fence.
+                assert open_ask(sid, "n1", "turn", "t9")? is .Waits { .. }
+                assert remove_due(0)? == 0
+                let f = removals_for("n1")?
+                assert f.fences.len() == 1 && f.fences[0].upto == 1 && f.removals.is_empty()
+                assert report_fenced(sid, "n1", 1, 1)?
+                // A prompt that waits for its node does not keep a discarded workspace: it waits for
+                // the next one.
+                let _ = queue_prompt(ada, sid, "next")? ?? fail sql.Error.NotFound
+                assert remove_due(0)? == 1
+                let asked = removals_for("n1")?
+                assert asked.removals[0].basis == "discarded" && asked.fences.is_empty()
+                assert report_removed(sid, "n1", 1, asked.removals[0].token, .Acted)?
+                assert removal.label(row_of(sid, "n1")?.row()) == removal.Label.Discarded
+                // The record says who and when, and that it was removed.
+                let kinds = sql"SELECT kind FROM session_events WHERE session_id = $sid::uuid AND kind LIKE 'workspace.%' ORDER BY seq".query_as<KindRow>()?
+                assert kinds.len() == 2 && kinds[0].kind == "workspace.discarded" && kinds[1].kind == "workspace.removed"
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct KindRow { kind: str }
+
+@tag("db")
+test "a node forgotten by the server's owner: what it held reads gone, its token opens nothing, and its sessions may move" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("removal forget") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let n = create_node("far", key_of(7))?
+                let (_, sid, _) = held_session(n.id)?
+                assert forgets_of(n.id)?.len() == 1
+                assert node_for_token(key_of(7))? == .Some(n.id.clone())
+                assert forget_node(n.id)? == 1
+                assert node_for_token(key_of(7))? is .None && node_forgotten(n.id)?
+                let r = row_of(sid, n.id)?
+                assert r.forgotten && removal.label(r.row()) == removal.Label.Gone
+                assert (placement(sid)? ?? fail sql.Error.NotFound).holder == ""
+                assert not_there(sid)?.ended == [n.id.clone()]
+                // A forgotten node's late word changes nothing.
+                assert !report_removed(sid, n.id, 1, 0, .Acted)?
+                assert removals_for(n.id)?.removals.is_empty()
+                assert forget_node(n.id)? == 0
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+/// One writer of the lock race: forty transactions of kind `k`, each failure kept in `lock_failed`.
+priv fn locker(pool: sql.pg.Pool, sid: str, w: str, holder: str, k: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    for i in 0u64..40 {
+        let r = provide { sql.pg.Pooled(pool) } {
+            try {
+                match (k + i) % 6 {
+                    0 => { let _ = register(reg(w, "repo", 1, 100 + i, 1, 0), true, "")? },
+                    1 => { let _ = take_placed(sid, "n1", holder)? },
+                    2 => { let _ = report_save(sid, 1, "saving", "", [])? },
+                    3 => { let _ = open_ask(sid, "n1", "turn", "r$k-$i")? },
+                    4 => { let _ = record_status(st(sid, "n1", 1, true, 1_000, k * 100 + i + 1))? },
+                    _ => { let _ = report_removed(sid, "n1", 1, 1, .Gone)? },
+                }
+            }
+        }
+        if r is .Err(e) {
+            let why = std.text.show(e)
+            let _ = provide { sql.pg.Pooled(pool) } { try sql"INSERT INTO lock_failed (why) VALUES ($why)".exec() }
+        }
+    }
+}
+
+// 3 s here; with the old lock order, Postgres finds deadlocks and it runs out of time.
+@timeout(ms: 120_000)
+@tag("db")
+test "registers, takeovers, moves, reports, asks, statuses and removals of one session never wait on each other for good" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("removal locks") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 12)?
+        let checked = try {
+            let (sid, w) = provide { sql.pg.Pooled(pool) } {
+                let (_, sid, w) = held_session("n1")?
+                let _ = sql"CREATE TABLE lock_failed (why text)".exec()?
+                (sid, w)
+            }
+            let holder = "n1/${workspace_name(sid)}"
+            let jobs: Vec<u64> = [0, 1, 2, 3, 4, 5]
+            std.tasks.par_for(jobs) { k => locker(pool, sid, w, holder, k) }
+            provide { sql.pg.Pooled(pool) } {
+                let failed = sql"SELECT why FROM lock_failed".query_as<WhyRow>()?
+                for f in failed { std.sys.Stdio.eprintln("lock race: ${f.why}") }
+                assert failed.is_empty()
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct WhyRow { why: str }

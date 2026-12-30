@@ -235,7 +235,7 @@ priv fn end_rig(r: Rig) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.
         // Each microVM, through the node, which kills its monitor and removes its disks.
         let base = std.path.join(rig_path(r, "state"), "vm/workspaces")
         for e in std.sys.Fs.list(base) ?? [] {
-            let rm = node_tool(r, ["rm", e.name.clone()])
+            let rm = node_tool(r, ["rm", "--discard-unsaved", e.name.clone()])
             let gone = try run_limited(r, rm, "mend-node rm ${e.name}")
             if gone is .Err(err) { std.sys.Stdio.eprintln("could not remove microVM ${e.name}: ${std.text.show(err.kind)}") }
         }

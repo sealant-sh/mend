@@ -53,6 +53,8 @@ pub struct Session {
     /// `idle`: no turn is open. `waiting`: a prompt waits for a machine to connect. `running`: a
     /// turn is being run. `stopping`: the person asked to stop it and it has not settled yet.
     pub state: str = "idle"
+    /// What its newest workspace's work is, as `Workspace.label` says: empty before it has one.
+    @std.Json(omit_empty) pub workspace: str = ""
 }
 
 @derive(std.Json, Eq, Show)
@@ -146,6 +148,53 @@ pub struct Saves {
     @std.Json(omit_empty) pub restore_why: str = ""
     /// Workspaces that lost the session's worktree to another, with work no chain has.
     pub stale: Vec<StaleWorkspace> = []
+    /// Every workspace the session has had on each machine, newest first: computed from the
+    /// removal ledger's row, never stored.
+    pub workspaces: Vec<Workspace> = []
+}
+
+/// One workspace of a session on one machine, as the removal ledger holds it.
+@derive(std.Json, Eq, Show)
+pub struct Workspace {
+    pub node: str
+    pub workspace: str
+    /// Its incarnation on that machine: a removed one is never taken for the next.
+    pub inc: u64
+    /// `kept` (not confirmed saved, so kept), `saving` (an ask is open), `saved` (confirmed, not
+    /// removed yet), `removing`, and once removed: `gone` (lost on its own, or its machine was
+    /// forgotten), `stopped` (removed after its final save) or `discarded` (by its owner). A
+    /// removed label never changes.
+    pub label: str
+    /// What a person reads.
+    pub words: str
+    /// What the owner can do: `discard`, `export`.
+    pub can: Vec<str> = []
+    @std.Json(omit_empty) pub discarded_by: str = ""
+    pub discarded_secs: i64 = -1
+    pub removed_secs: i64 = -1
+}
+
+/// `POST /sessions/{id}/discard`. `workspace` and `node` name the workspace (empty for the only
+/// one not removed). Without `confirm`, nothing changes: the answer says what would be lost and
+/// the code to confirm with.
+@derive(std.Json, Eq, Show)
+pub struct DiscardDraft {
+    @std.Json(omit_empty) pub workspace: str = ""
+    @std.Json(omit_empty) pub node: str = ""
+    @std.Json(omit_empty) pub confirm: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DiscardAnswer {
+    /// `preview` or `discarded`.
+    pub result: str
+    pub node: str
+    pub workspace: str
+    pub label: str
+    /// What a discard loses, in a person's words.
+    pub lost: str
+    /// The code that confirms it: it changes when the workspace's evidence does.
+    @std.Json(omit_empty) pub code: str = ""
 }
 
 /// A workspace that lost the session's worktree to another while it held work.

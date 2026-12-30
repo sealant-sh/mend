@@ -10,8 +10,15 @@ mend-node diff NAME
 mend-node exec NAME [--user USER] -- COMMAND...
 mend-node ls
 mend-node stop NAME
-mend-node rm NAME
+mend-node rm [--discard-unsaved] NAME
 ```
+
+`rm` removes a workspace only when its guest says its work is saved now, and closes it to new
+processes as it does; one that is not saved, does not answer, or is not running is kept, and `rm`
+says why (exit 3). `--discard-unsaved` removes it anyway, losing every change since its last
+registered save. A workspace made with `run` never saves, so it always needs the flag. Under
+`serve`, the node removes a workspace only on a request the server's removal ledger issued
+(`docs/blood-capture-step5.md`).
 
 Workspaces run in Docker, or with `--runtime vm` (or `MEND_NODE_RUNTIME=vm`) as Cloud
 Hypervisor v54 microVMs: see `pkg/runtime`'s README for how. A workspace keeps the runtime it was

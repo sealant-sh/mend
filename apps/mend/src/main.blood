@@ -140,6 +140,7 @@ priv fn with_login(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.F
             .Saves { session, json } => saves(mut io, at, session, json)?,
             .Export { session, workspace, json, wait } => export(mut io, at, session, workspace, json, wait)?,
             .Sessions { json } => sessions(mut io, at, json)?,
+            .Discard { session, workspace, node, confirm, json } => discard(mut io, at, session, workspace, node, confirm, json)?,
             .Diff { session } => diff(mut io, at, session)?,
             _ => 2u8,
         }
@@ -483,6 +484,10 @@ priv fn show_saves(s: api.Saves) -> str {
     }
     if s.restore == "restoring" { out.push("restoring on a new workspace\n") }
     if s.restore == "failed" { out.push("not restored · ${clean_text(s.restore_why)} · nothing runs until it is\n") }
+    if s.state == "not_saved" { out.push("  mend stop --save <session> tries again now; mend discard <session> loses what is not saved\n") }
+    for w in s.workspaces {
+        out.push("workspace ${clean_text(w.workspace)} (${w.inc}) on machine ${clean_text(w.node)}: ${clean_text(w.words)}\n")
+    }
     for w in s.stale {
         out.push("workspace ${clean_text(w.workspace)}: ${clean_text(w.label)}; ${w.unsaved} captures of its work no chain has\n")
         if w.export == "exported" { out.push("  exported as ${clean_text(w.branch)} (${clean_text(w.commit)})\n") }
@@ -603,11 +608,11 @@ priv fn sessions(mut io: Io, at: Endpoint, json: bool) -> u8 needs { std.sys.Std
     let ids: Vec<str> = []
     for x in list { ids.push(x.id.clone()) }
     let shorts = short_ids(ids)
-    let rows: Vec<Vec<str>> = [["ID", "PROJECT", "STATE", "STARTED (UTC)", "TITLE"]]
+    let rows: Vec<Vec<str>> = [["ID", "PROJECT", "STATE", "WORK", "STARTED (UTC)", "TITLE"]]
     for i in 0u64..list.len() {
         let .Some(x) = list.get_view(i) else { continue }
         let project = names.get_cloned(x.project_id) ?? ""
-        rows.push([shorts.get_cloned(i) ?? "", project, state_text(x.state), when(x.created_at), x.title.clone()])
+        rows.push([shorts.get_cloned(i) ?? "", project, state_text(x.state), if x.workspace.is_empty() { "-" } else { clean_text(x.workspace) }, when(x.created_at), x.title.clone()])
     }
     print_table(rows)
     0
@@ -785,4 +790,46 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
         }
         if got is .Ended { why } { return .Lost { why: why.clone() } }
     }
+}
+
+/// A line typed on the terminal, at most 64 bytes, without its newline.
+priv fn typed_line() -> str needs { std.sys.Stdio } {
+    let got = std.bytes.Bytes.new()
+    let buf = std.bytes.Bytes.new()
+    loop {
+        buf.clear()
+        let n = std.sys.Stdio.read_in(mut buf) ?? 0
+        if n == 0 { break }
+        got.push_bytes(buf.view_of())
+        if (try got.to_str()).ok() is .Some(t) && t.contains("\n") { break }
+        if got.len() > 64 { break }
+    }
+    (got.to_str() ?? "").trim()
+}
+
+/// `mend discard`: says what is lost, then, once confirmed, discards it.
+priv fn discard(mut io: Io, at: Endpoint, wanted: str, workspace: str, node: str, confirm: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    let path = api.Route.Discard.path_for(session.id)
+    let shown = call_json<api.DiscardAnswer>(mut io, at, .Post, path, std.json.encode(api.DiscardDraft { workspace: workspace.clone(), node: node.clone() }), 200)?
+    let code = if !confirm.is_empty() { confirm.clone() } else {
+        let lead = "discarding workspace ${clean_text(shown.workspace)} of session $short on machine ${clean_text(shown.node)} loses ${clean_text(shown.lost)}"
+        if !std.sys.Stdio.is_tty(0) || json {
+            if json { out_text("${std.json.encode(shown)}\n") } else {
+                out_text("$lead\n")
+                out_text("nothing was discarded: run mend discard $short ${clean_text(shown.workspace)} --confirm ${clean_text(shown.code)} to discard it\n")
+            }
+            return 5
+        }
+        out_text("$lead\n")
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str("Type discard to lose it, or anything else to keep it: ").view_of())
+        if typed_line() != "discard" {
+            say("nothing was discarded.")
+            return 5
+        }
+        shown.code.clone()
+    }
+    let done = call_json<api.DiscardAnswer>(mut io, at, .Post, path, std.json.encode(api.DiscardDraft { workspace: shown.workspace.clone(), node: shown.node.clone(), confirm: code }), 200)?
+    if json { out_text("${std.json.encode(done)}\n") } else { out_text("discarded workspace ${clean_text(done.workspace)} of session $short; it is removed once its machine answers, and the session's next prompt goes on from its saves\n") }
+    0
 }

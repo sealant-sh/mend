@@ -1,0 +1,233 @@
+namespace node
+
+// The node's remover: a thread of its own. It removes a workspace only on a request the server's
+// ledger issued (`POST /node/removals`), and answers each request once, the same after a
+// restart: it keeps its answer in the workspace's ledger file (`ledger.blood`) before it says it.
+//
+// For a request on `saved`, the workspace's guest is asked first, in the same call that closes it
+// to every new process, whether its work is saved now (`Close`): one that says no, or that runs
+// and does not answer, is kept, and the server hears why. A request on `discarded` goes on
+// whatever the guest says. Then `acting` is kept, and from there the removal is finished whatever
+// happens, also after this node starts again: the session's records leave the channel's books,
+// the runtime removes the container or microVM with its volume or disk, its proxy and network,
+// and this node's records of it go. Only `acted` is said. A request for an incarnation this node
+// has nothing of is answered `gone`, and that incarnation is never made here.
+
+/// How often the remover asks the server what it holds for this node.
+pub const REMOVER_MS: u64 = 1_000
+/// For tests (`MEND_NODE_TEST_REMOVE_HOLD_FILE`): a removal waits while that file is there and
+/// names the point it is at: `before` (the guest closed, nothing kept yet) or `after` (`acting`
+/// kept, the runtime not asked yet). The node says when it waits, so a test can kill it there.
+pub fn remove_hold_file() -> str needs { std.sys.Env } { std.sys.Env.var("MEND_NODE_TEST_REMOVE_HOLD_FILE") ?? "" }
+
+priv fn hold_at(path: str, point: str, ws: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if path.is_empty() { return }
+    let said = false
+    loop {
+        let text: Option<str> = try std.sys.Fs.read_text(path)
+        let .Some(t) = text else { return }
+        if t.trim() != point { return }
+        if !said {
+            say("workspace $ws: its removal holds $point")
+            said = true
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+priv fn tell_removed(reach: Reach, root: str, ws: str, rec: RemovalRec) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } {
+    let word = nodeproto.RemovedWord { session: rec.session.clone(), workspace: ws.clone(), inc: rec.inc, token: rec.token, outcome: rec.outcome.clone(), why: rec.why.clone() }
+    let said = try post_json<nodeproto.RemovedWord, nodeproto.SaveState>(reach, "/node/removed", word, 30_000)
+    if said.is_err() { return false }
+    let _ = try ledger_apply(root, ws, .Told { inc: rec.inc, token: rec.token })
+    true
+}
+
+/// Keeps `rec` as this node's answer, then says it.
+priv fn keep_answer(reach: Reach, root: str, ws: str, rec: RemovalRec) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let kept = try ledger_apply(root, ws, .Record { rec: rec.clone() })
+    if kept is .Err(b) {
+        say("workspace $ws: its removal's answer cannot be kept: ${b.why}; it is not said")
+        return
+    }
+    if rec.outcome != "acting" { let _ = tell_removed(reach, root, ws, rec) }
+}
+
+/// The session's records leave the channel's books, and its directory goes, on the channel's
+/// own thread, so nothing of the old workspace's log is sent after the server forgot it. False
+/// when a slot still serves it, or the channel did not answer: asked again next time.
+priv fn forget_session(up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, session: str) -> bool needs { std.sys.Clock } {
+    // An answer left from an earlier ask that timed out.
+    while (forgot.try_recv()).is_ok() {}
+    let _ = up.send(.Forget { session: session.clone() })
+    let deadline = std.sys.Clock.now() + 30_000_000_000
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return false }
+        let got = forgot.recv_timeout(deadline - now)
+        match move got {
+            .Ok(s) => {
+                if s == session { return true }
+                if s == "busy:$session" { return false }
+            },
+            _ => return false,
+        }
+    }
+}
+
+/// Finishes a removal begun (`acting`): the books, the runtime, the records. Returns whether it
+/// finished; one that did not is finished on a later round.
+priv fn finish_removal(reach: Reach, root: str, ws: str, rec: RemovalRec, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) -> bool needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    hold_at(reach.remove_hold_file, "after", ws)
+    if !rec.session.is_empty() && !forget_session(up, forgot, rec.session) {
+        say("workspace $ws: its session is still served here; its removal goes on in a moment")
+        return false
+    }
+    let gone = try runtime.Runtime.remove(ws)
+    if gone is .Err(e) {
+        say("workspace $ws: removing it: ${show_runtime(e)}; tried again")
+        return false
+    }
+    let dir = workspace_dir(root, ws)
+    let cleared = try std.sys.Fs.remove_tree(dir)
+    if cleared.is_err() && (std.sys.Fs.exists(dir) ?? true) {
+        say("workspace $ws: its records cannot be removed; tried again")
+        return false
+    }
+    let done = rec.clone()
+    done.outcome = "acted"
+    keep_answer(reach, root, ws, done)
+    say("workspace $ws: removed (incarnation ${rec.inc}, removal ${rec.token})")
+    true
+}
+
+/// Whether anything of workspace `ws` is on this node.
+priv fn present(root: str, ws: str) -> bool needs { runtime.Runtime, std.sys.Fs } {
+    let dir = workspace_dir(root, ws)
+    if std.sys.Fs.exists(std.path.join(dir, "workspace.json")) ?? true { return true }
+    if std.sys.Fs.exists(lease_path(dir)) ?? true { return true }
+    match try runtime.Runtime.inspect(ws) {
+        .Ok(.None) => false,
+        _ => true,
+    }
+}
+
+/// Acts on one removal the server issued.
+priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let ws = a.workspace.clone()
+    if !nodeproto.is_uuid(a.session) || ws != workspace_of(a.session) || a.inc == 0 { return }
+    let .Some(l) = load_ledger(root, ws) else {
+        say("workspace $ws: its ledger file cannot be read; its removal waits")
+        return
+    }
+    // The same request again: the same answer.
+    if l.answer(a.inc, a.token) is .Some(rec) {
+        if rec.outcome == "acting" { let _ = finish_removal(reach, root, ws, rec, up, forgot) } else { let _ = tell_removed(reach, root, ws, rec) }
+        return
+    }
+    let base = RemovalRec { inc: a.inc, token: a.token, outcome: "", session: a.session.clone() }
+    // An incarnation removed here, older than the one here, or never made: nothing of it is
+    // here, and it is never made.
+    let never = a.inc <= l.dead || (l.inc != 0 && a.inc < l.inc) || (l.inc <= a.inc && !present(root, ws))
+    if never {
+        let rec = base.clone()
+        rec.outcome = "gone"
+        keep_answer(reach, root, ws, rec)
+        return
+    }
+    if l.inc != a.inc {
+        // A newer incarnation than the one here: the server's ledger and this node disagree.
+        let rec = base.clone()
+        rec.outcome = "refused"
+        rec.why = "this machine holds another workspace of the session"
+        keep_answer(reach, root, ws, rec)
+        return
+    }
+    let dir = workspace_dir(root, ws)
+    let locked = try lock_workspace(dir)
+    let .Ok(lock) = locked else { return }
+    // The guest's word, now: closed to every new process when its work is saved.
+    let running = match try runtime.Runtime.inspect(ws) {
+        .Ok(.Some(w)) => w.state == .Running,
+        _ => false,
+    }
+    let kept_why: str = ""
+    if running {
+        let opened = try connect(ws, 10_000)
+        match move opened {
+            .Ok(c) => {
+                let conn = c
+                let st = try conn.close_for_removal(a.basis == "saved")
+                hang_up(conn)
+                match st {
+                    .Ok(s) => if a.basis == "saved" && !s.saved { kept_why = "its work is not saved now: ${s.why}" },
+                    .Err(e) => if a.basis == "saved" { kept_why = "no answer from the workspace: ${show_error(e)}" },
+                }
+            },
+            .Err(b) => if a.basis == "saved" { kept_why = "no answer from the workspace: ${b.why}" },
+        }
+    }
+    if !kept_why.is_empty() {
+        std.sys.Fs.close_quiet(move lock)
+        let rec = base.clone()
+        rec.outcome = "refused"
+        rec.why = kept_why.clone()
+        say("workspace $ws: kept: $kept_why")
+        keep_answer(reach, root, ws, rec)
+        return
+    }
+    hold_at(reach.remove_hold_file, "before", ws)
+    let acting = base.clone()
+    acting.outcome = "acting"
+    keep_answer(reach, root, ws, acting)
+    let _ = finish_removal(reach, root, ws, acting, up, forgot)
+    std.sys.Fs.close_quiet(move lock)
+}
+
+/// Every answer kept and not yet heard, and every removal begun: said, and finished.
+priv fn catch_up(reach: Reach, root: str, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let names = std.sys.Fs.list(ledger_dir(root)) ?? []
+    for e in names {
+        if !e.name.ends_with(".json") { continue }
+        let ws: str = e.name[0..e.name.len() - 5].clone()
+        let .Some(l) = load_ledger(root, ws) else { continue }
+        for rec in l.records {
+            if rec.outcome == "acting" {
+                let dir = workspace_dir(root, ws)
+                let locked = try lock_workspace(dir)
+                let .Ok(lock) = locked else { continue }
+                let _ = finish_removal(reach, root, ws, rec, up, forgot)
+                std.sys.Fs.close_quiet(move lock)
+            } else if !rec.told {
+                let _ = tell_removed(reach, root, ws, rec)
+            }
+        }
+    }
+}
+
+/// Fences a discarded workspace's asks up to `f.upto`, then says so.
+priv fn fence_one(reach: Reach, root: str, f: nodeproto.FenceAsk) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } {
+    if !nodeproto.is_uuid(f.session) || f.workspace != workspace_of(f.session) { return }
+    let applied = try ledger_apply(root, f.workspace, .Fence { inc: f.inc, upto: f.upto })
+    if applied.is_err() { return }
+    let word = nodeproto.FencedWord { session: f.session.clone(), workspace: f.workspace.clone(), inc: f.inc, upto: f.upto }
+    let _ = try post_json<nodeproto.FencedWord, nodeproto.SaveState>(reach, "/node/fenced", word, 30_000)
+}
+
+/// The remover's thread: until `stop` closes.
+pub fn run_remover(reach: Reach, root: str, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, stop: std.sync.Channel<u8>) needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    catch_up(reach, root, up, forgot)
+    loop {
+        let got = stop.recv_timeout(REMOVER_MS * 1_000_000)
+        match move got {
+            .Err(.Timeout) => {},
+            _ => return,
+        }
+        let asked = try post_json<nodeproto.RemovalsAsk, nodeproto.Removals>(reach, "/node/removals", nodeproto.RemovalsAsk {}, 30_000)
+        // A node the server refuses (forgotten, or its token revoked) removes nothing by itself.
+        let .Ok(r) = asked else { continue }
+        for f in r.fences { fence_one(reach, root, f) }
+        for a in r.removals { remove_issued(reach, root, a, up, forgot) }
+        catch_up(reach, root, up, forgot)
+    }
+}

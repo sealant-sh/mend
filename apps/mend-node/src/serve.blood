@@ -356,11 +356,12 @@ priv fn on_server(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMs
     }
     match move m {
         .Welcome { .. } | .Beat => {},
-        .Run { session, turn, prompt, repo, thread } => route(mut d, inboxes, session, .Run { turn, prompt, repo, thread }),
+        .Run { session, turn, prompt, repo, thread, inc, ask } => route(mut d, inboxes, session, .Run { turn, prompt, repo, thread, inc, ask }),
         .Moved { session } => route(mut d, inboxes, session, .Moved),
-        .Export { session, ask, branch } => route(mut d, inboxes, session, .Export { ask, branch }),
+        .Export { session, ask, branch, inc, wask } => route(mut d, inboxes, session, .Export { ask, branch, inc, wask }),
+        .Noop { session, inc, ask } => route(mut d, inboxes, session, .Noop { inc, ask }),
         .Interrupt { session, turn } => route(mut d, inboxes, session, .Interrupt { turn }),
-        .Stop { session, ask } => route(mut d, inboxes, session, .Stop { ask }),
+        .Stop { session, ask, inc, wask } => route(mut d, inboxes, session, .Stop { ask, inc, wask }),
         .Ask { session, turn } => {
             let idle = match d.books.get_view(session) {
                 .Some(b) => b.slot is .None && b.queue.is_empty(),
@@ -433,7 +434,7 @@ priv fn gone_count(d: Desk) -> u64 {
 }
 
 /// Takes everything the slots said. Returns whether anything came.
-priv fn take_up(up: std.sync.Channel<Up>, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, connected: bool, now: u64) -> bool needs { std.sys.Stdio } {
+priv fn take_up(up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, connected: bool, now: u64) -> bool needs { std.sys.Stdio, std.sys.Fs } {
     let any = false
     loop {
         let got = up.try_recv()
@@ -484,6 +485,17 @@ priv fn take_up(up: std.sync.Channel<Up>, mut d: Desk, inboxes: Vec<std.sync.Cha
                 d.seats[slot] = Seat { session: "", gen: 0, base: 0, sent: [], gone: false }
                 wait_in_line(mut d, session, rest, true, now + RETRY_MS)
             },
+            .Forget { session } => {
+                // A slot that still serves it keeps it: the remover asks again later.
+                if (d.seats.find_index { x => x.session == session }) is .Some(_) {
+                    let _ = forgot.send("busy:$session")
+                    continue
+                }
+                let _ = d.books.remove(session)
+                d.line.retain { x => x != session }
+                let _ = try std.sys.Fs.remove_tree(session_dir(d.root, session))
+                let _ = forgot.send(session.clone())
+            },
             .Released { slot } => {
                 let session = if d.seats.get_view(slot) is .Some(x) { x.session.clone() } else { "" }
                 if slot < d.seats.len() { d.seats[slot] = Seat { session: "", gen: 0, base: 0, sent: [], gone: true } }
@@ -499,10 +511,10 @@ priv fn take_up(up: std.sync.Channel<Up>, mut d: Desk, inboxes: Vec<std.sync.Cha
 }
 
 /// Passes messages both ways on an open channel until it breaks, or every slot is gone.
-priv fn talk(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, mut backoff: u64) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+priv fn talk(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut backoff: u64) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Broke } {
     loop {
         if gone_count(d) >= d.seats.len() { return }
-        let busy = take_up(up, mut d, inboxes, true, now_ms())
+        let busy = take_up(up, forgot, mut d, inboxes, true, now_ms())
         seat_waiting(mut d, inboxes, now_ms())
         for a in d.answers { put(mut c, a) }
         d.answers.clear()
@@ -536,14 +548,14 @@ priv fn talk(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, 
 }
 
 /// Runs the channel until the slots are gone: connects, says hello, and passes messages both ways.
-priv fn run_link(cfg: Serve, srv: Server, token: str, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } {
+priv fn run_link(cfg: Serve, srv: Server, token: str, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } {
     let d = Desk { books: Map.new(), seats: [], line: [], answers: [], root: cfg.ctx.root.clone(), next_gen: 0 }
     for _ in 0..inboxes.len() { d.seats.push(Seat { session: "", gen: 0, base: 0, sent: [], gone: false }) }
     scan_sessions(mut d)
     seat_waiting(mut d, inboxes, now_ms())
     let backoff: u64 = 100
     loop {
-        let _ = take_up(up, mut d, inboxes, false, now_ms())
+        let _ = take_up(up, forgot, mut d, inboxes, false, now_ms())
         seat_waiting(mut d, inboxes, now_ms())
         if gone_count(d) >= d.seats.len() { return }
         let opened = try open_chan(srv, token)
@@ -572,7 +584,7 @@ priv fn run_link(cfg: Serve, srv: Server, token: str, inboxes: Vec<std.sync.Chan
         }
         put(mut c, .Hello { version: nodeproto.VERSION, node: cfg.ctx.node.clone(), sessions: marks })
         d.answers.clear()
-        let ended = try talk(mut c, mut d, inboxes, up, mut backoff)
+        let ended = try talk(mut c, mut d, inboxes, up, forgot, mut backoff)
         close_chan(move c)
         if ended is .Err(b) { say("${b.why}; connecting again") }
         sleep_ms(backoff)
@@ -620,6 +632,7 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str) -> u8 needs { runti
         put_delay_file: std.sys.Env.var("MEND_NODE_TEST_PUT_DELAY_FILE") ?? "",
         store_ca_file: std.sys.Env.var("MEND_S3_CA_FILE") ?? "",
         store_reuse: (std.sys.Env.var("MEND_TEST_STORE_NO_REUSE") ?? "").is_empty(),
+        remove_hold_file: remove_hold_file(),
     }
     let ca_problem = objstore.ca_file_problem(cfg.reach.store_ca_file)
     if !ca_problem.is_empty() { fail broke(ca_problem) }
@@ -643,6 +656,8 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str) -> u8 needs { runti
     for _ in 0..lane_count { lane_inboxes.push_linear(std.sync.Channel.new(0)) }
     let lane_up: std.sync.Channel<LaneUp> = std.sync.Channel.new(0)
     let ship_stop: std.sync.Channel<u8> = std.sync.Channel.new(0)
+    let forgot: std.sync.Channel<str> = std.sync.Channel.new(16)
+    let remover_stop: std.sync.Channel<u8> = std.sync.Channel.new(0)
     scope {
         let lanes: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..lane_count {
@@ -650,6 +665,7 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str) -> u8 needs { runti
             lanes.push_linear(move t)
         }
         let manager = fork { run_ship_manager(cfg.reach, cfg.ctx.root, lane_inboxes, lane_up, ship_stop) }
+        let remover = fork { run_remover(cfg.reach, cfg.ctx.root, up, forgot, remover_stop) }
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..slots {
             let t = fork { run_slot(cfg, i, inboxes[i], up) }
@@ -657,17 +673,21 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str) -> u8 needs { runti
         }
         let every = cfg.ctx.tend_ms
         let tender = fork { tend_loop(stop, every) }
-        run_link(cfg, srv, token, inboxes, up)
+        run_link(cfg, srv, token, inboxes, up, forgot)
         for i in 0..slots { std.sync.Channel.close(inboxes[i]) }
         std.sync.Channel.close(stop)
         std.sync.Channel.close(ship_stop)
+        std.sync.Channel.close(remover_stop)
         for i in 0..lane_count { std.sync.Channel.close(lane_inboxes[i]) }
         tasks.drain_with { move t => std.tasks.Task.join_ok(move t) }
         std.tasks.Task.join_ok(move tender)
         std.tasks.Task.join_ok(move manager)
+        std.tasks.Task.join_ok(move remover)
         lanes.drain_with { move t => std.tasks.Task.join_ok(move t) }
     }
     std.sync.Channel.release(move ship_stop)
+    std.sync.Channel.release(move remover_stop)
+    std.sync.Channel.release(move forgot)
     std.sync.Channel.release(move lane_up)
     lane_inboxes.drain_with { move c => std.sync.Channel.release(move c) }
     std.sync.Channel.release(move stop)

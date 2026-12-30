@@ -1,0 +1,51 @@
+namespace mend.server
+
+// The remover: removes a workspace once its work is confirmed saved and has stood a while, or
+// once its owner discarded it, and at no other time. It runs on a thread of its own, so a hundred
+// removals never hold up a turn. Each removal is two transactions of `pkg/removal` on the row:
+// authorize on the version it read, then issue. The node fetches what is issued
+// (`POST /node/removals`), acts, keeps its answer on its disk and says it (`/node/removed`),
+// which completes or releases the removal. Nothing gives a removal up on a timer.
+//
+// When a saved workspace goes: once its evidence has stood `REMOVE_SAVED_AFTER_SECS` (ten
+// minutes) with nothing asked of it, or at once when another workspace took its worktree. A
+// person who sends a prompt within those minutes goes on in the same workspace, with nothing to
+// restore; after them, a new workspace comes back from the saves.
+
+/// How long a saved workspace stays before it is removed.
+pub const REMOVE_SAVED_AFTER_SECS: i64 = 600
+/// How often the remover looks.
+pub const REMOVER_TICK_MS: u64 = 1_000
+
+/// `REMOVE_SAVED_AFTER_SECS`, or what `MEND_SERVER_REMOVE_SAVED_AFTER_SECS` says.
+pub fn remove_after_secs() -> i64 needs { std.sys.Env } {
+    let v: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_SERVER_REMOVE_SAVED_AFTER_SECS") ?? "")
+    match v { .Some(n) if n <= 86_400 * 30 => n.to_i64(), _ => REMOVE_SAVED_AFTER_SECS }
+}
+
+/// One look: fences asked of discarded workspaces' nodes, and each removal due authorized and
+/// issued. Returns how many were issued.
+pub fn remover_once(grace: i64) -> u64 needs { sql.Db, Hub } fails { sql.Error } {
+    let _ = store.ask_fences()?
+    let issued: u64 = 0
+    for d in move store.removals_due(grace, 256)? {
+        let .Some(token) = store.authorize_removal(d.id, d.version)? else { continue }
+        if store.issue_removal(d.id, token)? {
+            issued += 1
+            if store.workspace_row(d.id)? is .Some(w) { Hub.changed(w.session_id) }
+        }
+    }
+    issued
+}
+
+pub fn run_remover(pool: sql.pg.Pool, handle: http.ServerHandle, grace: i64) needs { Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    loop {
+        if handle.is_done() || handle.is_stopping() { return }
+        let ran = provide { sql.pg.Pooled(pool) } { try remover_once(grace) }
+        match ran {
+            .Ok(n) => if n > 0 { std.sys.Stdio.eprintln("mend-server: $n workspaces issued for removal") },
+            .Err(err) => std.sys.Stdio.eprintln("mend-server: the remover failed: database error ${std.text.show(err)}"),
+        }
+        sleep_ms(REMOVER_TICK_MS)
+    }
+}

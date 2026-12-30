@@ -152,7 +152,7 @@ pub fn ToServer.problem(m: ToServer) -> Option<str> {
 pub fn ToNode.problem(m: ToNode) -> Option<str> {
     match m {
         .Welcome { .. } | .Beat => .None,
-        .Run { session, turn, prompt, repo, thread } => {
+        .Run { session, turn, prompt, repo, thread, .. } => {
             if !is_uuid(session) || !is_uuid(turn) { return .Some("id") }
             if prompt.is_empty() || prompt.len() > MAX_PROMPT { return .Some("prompt") }
             if repo.is_empty() || repo.len() > MAX_REPO { return .Some("repo") }
@@ -161,7 +161,7 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
         },
         .Export { session, branch, .. } => if is_uuid(session) && export_branch_ok(branch) { .None } else { .Some("export") },
         .Interrupt { session, turn } | .Ask { session, turn } => if is_uuid(session) && is_uuid(turn) { .None } else { .Some("id") },
-        .Ack { session, .. } | .Stop { session, .. } | .Moved { session } => if is_uuid(session) { .None } else { .Some("session") },
+        .Ack { session, .. } | .Stop { session, .. } | .Moved { session } | .Noop { session, .. } => if is_uuid(session) { .None } else { .Some("session") },
     }
 }
 
@@ -169,6 +169,6 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
 pub fn ToNode.session(m: ToNode) -> str {
     match m {
         .Welcome { .. } | .Beat => "",
-        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } => session.clone(),
+        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } => session.clone(),
     }
 }
