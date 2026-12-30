@@ -72,3 +72,36 @@ priv fn ended_keeper(exit_file: str, ms: u64) needs { Sys, std.sys.Clock } {
     let deadline = std.sys.Clock.now() + ms * 1_000_000
     while Sys.keeper_gone(cpath(exit_file).view_of()) == 0 && std.sys.Clock.now() < deadline { std.sys.Clock.sleep(std.time.millis(1)) }
 }
+
+test "a private socket is private from the start, and a directory another thread makes meanwhile is its own" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-linux-listen-")?
+        let dir = tmp.path()
+        let jobs: Vec<u64> = [0, 1]
+        // One thread binds sockets again and again while another makes directories.
+        std.tasks.par_for(jobs) { k =>
+            for i in 0u64..2_000 {
+                if k == 0 {
+                    let fd = Sys.unix_listen(cpath("$dir/s-$i").view_of(), 0o600)
+                    if fd >= 0 { let _ = Sys.close(fd) }
+                } else {
+                    let _ = try std.sys.Fs.make_dir_all("$dir/d-$i")
+                }
+            }
+        }
+        let shut: u64 = 0
+        let open: u64 = 0
+        for i in 0u64..2_000 {
+            let d = try std.sys.Fs.stat("$dir/d-$i")
+            if d is .Ok(st) && st.mode & 0o700 == 0o700 {} else { shut += 1 }
+            let f = try std.sys.Fs.stat("$dir/s-$i")
+            if f is .Ok(st) && st.mode & 0o777 == 0o600 {} else { open += 1 }
+        }
+        let fix = std.sys.command("chmod")
+        fix.args = ["-R", "u+rwX", dir.clone()]
+        let _ = try std.sys.Process.run_status(fix)
+        tmp.close()?
+        assert shut == 0
+        assert open == 0
+    }
+}

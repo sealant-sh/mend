@@ -497,11 +497,21 @@ test "writers that never stop are saved within the cadence, each save restores, 
                 ns.push(marks[i].1)
             }
         }
-        let (chains, _, _) = saves(a)?
-        let mid = heads_of(chains.view_of())
         let b = rig(bin, "writers-mid")?
         b.up(0)?
-        copy(a, b, mid.view_of())?
+        // Nothing ships here, so a later save takes the newest one's place while it is copied: then
+        // the ones there now are copied instead.
+        let mid: Vec<guestproto.Head> = []
+        let copied = false
+        for _ in 0u64..5 {
+            let (chains, _, _) = saves(a)?
+            mid = heads_of(chains.view_of())
+            if (try copy(a, b, mid.view_of())).is_ok() {
+                copied = true
+                break
+            }
+        }
+        assert copied
         let mid_ok = call(b, .Restore { heads: mid.clone(), keep: b.keep() }, 120_000)? == guestproto.Reply.Restored { heads: mid.clone() }
         let fsck = bash_ok("cd '${b.repo}' && git fsck --no-progress >/dev/null 2>&1")
         b.done()

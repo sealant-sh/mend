@@ -370,9 +370,9 @@ int32_t mg_listen(const uint8_t *path, size_t len) {
     }
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) return neg();
-    mode_t old = umask(0177);
-    int b = bind(fd, (struct sockaddr *)&addr, sizeof addr);
-    umask(old);
+    // bind gives the file the socket's own mode, less the umask, which stays as it is.
+    int b = fchmod(fd, 0600);
+    if (b == 0) b = bind(fd, (struct sockaddr *)&addr, sizeof addr);
     if (b < 0 || chmod(p, 0600) < 0 || listen(fd, 128) < 0) {
         int e = neg();
         close(fd);

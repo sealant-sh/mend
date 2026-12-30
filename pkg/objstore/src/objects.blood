@@ -148,6 +148,11 @@ pub fn Objects.read(o: Objects, project: str, space: capture.format.Space, key: 
     o.read_at(project, space, key, offset, len, 0)?
 }
 
+/// Room in an answer for what a store says when it has no object to give: S3 names a missing one
+/// in a page of XML longer than the smallest objects are, and an answer cut short at the object's
+/// size would read as a store that does not answer.
+pub const ERROR_PAGE_MAX: u64 = 65_536
+
 pub fn Objects.read_at(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key, offset: u64, len: u64, gen: u32) -> Vec<u8> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { StoreFault } {
     if len == 0 { return [] }
     let name = object_name_at(project, space, key, gen)
@@ -163,10 +168,14 @@ pub fn Objects.read_at(o: Objects, project: str, space: capture.format.Space, ke
         },
         .S3 { s3 } => {
             let url = s3.request("GET", name, unix_now(), URL_SECONDS) catch { _ => fail StoreFault.Unavailable }
-            let r = fetch("GET", url, [("Range", "bytes=$offset-${offset + len - 1}")], [], len + 1, 120_000) catch { _ => fail StoreFault.Unavailable }
+            let r = fetch("GET", url, [("Range", "bytes=$offset-${offset + len - 1}")], [], len + ERROR_PAGE_MAX, 120_000) catch { _ => fail StoreFault.Unavailable }
             if r.status == 404 { fail StoreFault.Missing }
             if (r.status != 206 && r.status != 200) || r.body.len() < len { fail StoreFault.Unavailable }
-            if r.status == 200 { return r.body.slice(offset, offset + len) }
+            if r.status == 200 {
+                if r.body.len() < offset + len { fail StoreFault.Unavailable }
+                return r.body.slice(offset, offset + len)
+            }
+            if r.body.len() != len { fail StoreFault.Unavailable }
             r.body
         },
     }
