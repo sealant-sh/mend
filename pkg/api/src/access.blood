@@ -1,0 +1,320 @@
+namespace api
+
+// The bodies of people, organizations and access. No body a server sends holds a password, a
+// cookie or a key, except the one answer that makes a key or a link, which shows it once.
+
+/// The most bytes of a password. Hashing costs the same whatever its length, but a bound keeps the
+/// body small.
+pub const MAX_PASSWORD_BYTES: u64 = 1_024
+pub const MIN_PASSWORD_BYTES: u64 = 10
+
+/// What is wrong with `p` as a new password, or "".
+pub fn password_problem(secret: std.Redacted<str>) -> str {
+    let p = secret.expose()
+    if p.len() < MIN_PASSWORD_BYTES { return "a password needs at least $MIN_PASSWORD_BYTES characters" }
+    if p.len() > MAX_PASSWORD_BYTES { return "a password has at most $MAX_PASSWORD_BYTES bytes" }
+    ""
+}
+
+@derive(std.Json, Show)
+pub struct SignInDraft {
+    pub login: str
+    pub password: std.Redacted<str>
+    /// The organization to act in; "" for the last one, or the first joined.
+    @std.Json(omit_empty)
+    pub organization: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct OrgRole {
+    pub id: str
+    pub name: str
+    pub role: str
+}
+
+/// Who the request is.
+@derive(std.Json, Eq, Show)
+pub struct Me {
+    pub person: str
+    pub name: str
+    @std.Json(omit_empty)
+    pub login: str = ""
+    pub organization: str
+    pub organization_name: str
+    pub role: str
+    pub operator: bool
+    /// `key` or `browser`.
+    pub via: str
+    pub organizations: Vec<OrgRole> = []
+    /// Where browsers reach the server: a request with a sign-in cookie must say it came from here.
+    @std.Json(omit_empty)
+    pub origin: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SwitchDraft { pub organization: str }
+
+@derive(std.Json, Show)
+pub struct PasswordDraft {
+    /// The current one; "" when the account has none yet.
+    pub old: std.Redacted<str> = std.Redacted.new("")
+    pub new: std.Redacted<str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Done {
+    pub result: str
+    @std.Json(omit_empty)
+    pub detail: str = ""
+}
+
+@derive(std.Json, Show)
+pub struct ResetDraft {
+    pub token: std.Redacted<str>
+    pub password: std.Redacted<str>
+}
+
+@derive(std.Json, Show)
+pub struct TokenDraft { pub token: std.Redacted<str> }
+
+@derive(std.Json, Eq, Show)
+pub struct InvitationLook {
+    pub organization: str
+    pub role: str
+    /// `open`, `accepted`, `revoked` or `expired`.
+    pub state: str
+}
+
+@derive(std.Json, Show)
+pub struct AcceptDraft {
+    pub token: std.Redacted<str>
+    /// For a new account: its name, login and password. Signed in, leave them out.
+    @std.Json(omit_empty)
+    pub name: str = ""
+    @std.Json(omit_empty)
+    pub login: str = ""
+    pub password: std.Redacted<str> = std.Redacted.new("")
+    /// With a name, a key for this machine is made and shown once.
+    @std.Json(omit_empty)
+    pub key_name: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Accepted {
+    pub person: str
+    pub organization: str
+    pub role: str
+    @std.Json(omit_empty)
+    pub key: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Member {
+    pub person: str
+    pub name: str
+    @std.Json(omit_empty)
+    pub login: str = ""
+    pub role: str
+    pub joined_at: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Org {
+    pub id: str
+    pub name: str
+    pub role: str
+    pub members: Vec<Member>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct InvitationDraft {
+    /// `owner` or `member`.
+    pub role: str = "member"
+    pub days: u64 = 7
+    @std.Json(omit_empty)
+    pub note: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Invitation {
+    pub id: str
+    pub role: str
+    pub state: str
+    @std.Json(omit_empty)
+    pub note: str = ""
+    pub created_at: str
+    pub expires_at: str
+    pub by: str
+    /// The link's secret, shown once when it is made.
+    @std.Json(omit_empty)
+    pub token: str = ""
+    @std.Json(omit_empty)
+    pub link: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct InvitationList { pub invitations: Vec<Invitation> }
+
+@derive(std.Json, Eq, Show)
+pub struct RoleDraft { pub role: str }
+
+/// A one-time link, shown once.
+@derive(std.Json, Eq, Show)
+pub struct Link {
+    pub token: str
+    pub link: str
+    pub expires_in_hours: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AuditEvent {
+    pub id: u64
+    pub at: str
+    pub actor: str
+    pub actor_name: str
+    pub action: str
+    pub subject: str
+    /// JSON: names and ids, never a secret.
+    pub detail: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AuditPage { pub events: Vec<AuditEvent> }
+
+@derive(std.Json, Eq, Show)
+pub struct Orphan {
+    pub id: str
+    pub name: str
+    pub creator: str
+    pub creator_name: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DepartedSession {
+    pub person: str
+    pub name: str
+    pub session: str
+    /// Whether its work is saved: `saved`, or how far its stop has got.
+    pub save: str
+    @std.Json(omit_empty)
+    pub why: str = ""
+    /// The machines that still hold a workspace of it.
+    pub on: Vec<str> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Departed {
+    pub projects: Vec<Orphan>
+    pub sessions: Vec<DepartedSession>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ShareDraft { pub shared: bool }
+
+@derive(std.Json, Eq, Show)
+pub struct KeyDraft {
+    pub name: str
+    /// 0: it never expires. At most 365.
+    pub days: u64 = 90
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Key {
+    pub id: str
+    pub name: str
+    pub organization: str
+    pub created_at: str
+    @std.Json(omit_empty)
+    pub expires_at: str = ""
+    pub state: str
+    /// The key itself, shown once when it is made.
+    @std.Json(omit_empty)
+    pub key: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct KeyList { pub keys: Vec<Key> }
+
+@derive(std.Json, Show)
+pub struct ApprovalDraft {
+    /// What the machine calls itself, for the person to recognise.
+    pub machine: str
+    /// The SHA-256 of the key it made and keeps, in hex.
+    pub key_sha256: str
+    /// The secret it asks after the approval with.
+    pub poll: std.Redacted<str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ApprovalStarted {
+    pub id: str
+    pub code: str
+    pub url: str
+    pub expires_in_secs: u64
+}
+
+@derive(std.Json, Show)
+pub struct PollDraft { pub poll: std.Redacted<str> }
+
+@derive(std.Json, Eq, Show)
+pub struct ApprovalState { pub state: str }
+
+@derive(std.Json, Eq, Show)
+pub struct OperatorOrg {
+    pub id: str
+    pub name: str
+    pub members: u64
+    pub owners: u64
+    pub open_sessions: u64
+    /// -1 when it has no limit.
+    pub max_open_sessions: i64
+    pub created_at: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct OperatorOrgList { pub organizations: Vec<OperatorOrg> }
+
+@derive(std.Json, Eq, Show)
+pub struct OrgDraft {
+    pub name: str
+    pub days: u64 = 7
+}
+
+@derive(std.Json, Eq, Show)
+pub struct OrgMade {
+    pub id: str
+    pub name: str
+    /// The first owner's invitation, shown once.
+    pub token: str
+    pub link: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct LimitDraft {
+    /// -1 for no limit.
+    pub max_open_sessions: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct OperatorPerson {
+    pub id: str
+    pub name: str
+    @std.Json(omit_empty)
+    pub login: str = ""
+    pub organizations: u64
+    pub operator: bool
+    pub disabled: bool
+}
+
+@derive(std.Json, Eq, Show)
+pub struct OperatorPeople { pub people: Vec<OperatorPerson> }
+
+/// Whether `s` is the hex of 32 bytes.
+pub fn is_hex32(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0u64..64 {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}

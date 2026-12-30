@@ -34,7 +34,7 @@ test "a mark or final save of the repository is a checkpoint from its register, 
                 let made = Made { algo: "sha1", commit: "c".repeat(40), tree: "t".repeat(40), head: "", branch: "refs/heads/main", foreign_count: 0, foreign_paths: "", notes: "" }
                 checkpoint_made(w, 2, made)?
                 assert capture_keeps(w)?.is_empty()
-                let list = checkpoints_of(ada, sid)? ?? []
+                let list = p_checkpoints_of(ada, sid)? ?? []
                 assert list.len() == 1 && list[0].state == "made" && list[0].kind == "mark"
                 // A final save, then a refusal for good.
                 assert register(mark_reg(w, 1, 3, 3, 2, "final"), true, "")?.answer == .Taken
@@ -43,8 +43,8 @@ test "a mark or final save of the repository is a checkpoint from its register, 
                 assert capture_keeps(w)?.is_empty()
                 // Someone else reads none of it.
                 let bob = create_person("Bob", key_of(2), "")?
-                assert checkpoints_of(bob.id, sid)? is .None
-                assert change_of(bob.id, sid)? is .None
+                assert p_checkpoints_of(bob.id, sid)? is .None
+                assert p_change_of(bob.id, sid)? is .None
                 // A turn's checkpoint of a capture registered and gone since is refused at once.
                 let _ = sql"DELETE FROM captures WHERE worktree_id = $w::uuid AND n = 1".exec()?
                 sql.tx({ mut tx => add_checkpoint(tx, w, 1)? })?
@@ -71,13 +71,13 @@ test "one landing of a session at a time, its mark heard only from the session's
                 let (ada, sid, w) = a_session()?
                 let _ = sql"UPDATE sessions SET node_id = 'n1' WHERE id = $sid::uuid".exec()?
                 let _ = sql"UPDATE sessions SET active_at = now() - interval '2 days' WHERE id = $sid::uuid".exec()?
-                let first = start_landing(sid, ada, "mend/x", false, 1_700_000_000, 0)?
+                let first = p_start_landing(sid, ada, "mend/x", false, 1_700_000_000, 0)?
                 // Asked by a person: its idle time starts again.
                 assert sql"SELECT active_at > now() - interval '1 minute' FROM sessions WHERE id = $sid::uuid".scalar<bool>()?
                 let _ = sql"UPDATE sessions SET active_at = now() - interval '2 days' WHERE id = $sid::uuid".exec()?
                 let .Started(l) = first else { fail sql.Error.Decode }
                 assert l.state == "marking" && l.seq > 0
-                assert start_landing(sid, ada, "mend/y", true, 1_700_000_000, 0)? is .Busy(_)
+                assert p_start_landing(sid, ada, "mend/y", true, 1_700_000_000, 0)? is .Busy(_)
                 assert marks_due()?.len() == 1
                 // Another node's word changes nothing; the session's node's moves it on.
                 assert !landing_marked(sid, "n2", l.seq, 5, "")?
@@ -98,7 +98,7 @@ test "one landing of a session at a time, its mark heard only from the session's
                 checkpoint_made(w, 5, Made { algo: "sha1", commit: "c".repeat(40), tree: "t".repeat(40), head: "", branch: "", foreign_count: 0, foreign_paths: "", notes: "" })?
                 assert sql"SELECT active_at < now() - interval '1 day' FROM sessions WHERE id = $sid::uuid".scalar<bool>()?
                 // Done, the next may start; a mark with no capture fails it, saying why.
-                let .Started(l2) = start_landing(sid, ada, "mend/x", false, 1_700_000_001, 0)? else { fail sql.Error.Decode }
+                let .Started(l2) = p_start_landing(sid, ada, "mend/x", false, 1_700_000_001, 0)? else { fail sql.Error.Decode }
                 assert landing_marked(sid, "n1", l2.seq, 0, "the workspace is being removed")?
                 let failed = landing(l2.id)? ?? fail sql.Error.NotFound
                 assert failed.state == "failed" && failed.why == "the workspace is being removed"

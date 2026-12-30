@@ -168,13 +168,14 @@ priv fn measured_run(pool: sql.pg.Pool, s3: bool, mut failures: Vec<str>) -> boo
         let (project, worktrees, extra) = provide { sql.pg.Pooled(pool) } {
             let _ = store.migrate()?
             let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x5a), "")?
-            let p = store.create_project(ada.id, "measured", ["/tmp/none"])?
+            let p = store.create_project(store.grant_as(ada.id, .CreateProject, "")? ?? fail sql.Error.NotFound, "measured", ["/tmp/none"], false)? ?? fail sql.Error.NotFound
+            let gs = store.grant_as(ada.id, .CreateSession, p.id)? ?? fail sql.Error.NotFound
             let ws: Vec<str> = []
             for _ in 0..SESSIONS {
-                let sess = store.create_session(ada.id, p.id, "")? ?? fail sql.Error.NotFound
+                let sess = store.create_session(gs, p.id, "")? ?? fail sql.Error.NotFound
                 ws.push((store.worktree_of(sess.id)? ?? fail sql.Error.NotFound).id.clone())
             }
-            let fifth = store.create_session(ada.id, p.id, "")? ?? fail sql.Error.NotFound
+            let fifth = store.create_session(gs, p.id, "")? ?? fail sql.Error.NotFound
             let ew = (store.worktree_of(fifth.id)? ?? fail sql.Error.NotFound).id.clone()
             let _ = store.take_lease(ew, "n1/x", false)?
             fill_measured_rows(p.id, ws.view_of())?

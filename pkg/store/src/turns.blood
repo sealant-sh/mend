@@ -97,12 +97,14 @@ priv fn settled_data(turn_id: str, outcome: session.Outcome, reason: str) -> sql
     }
 }
 
-/// Queues `text` as the next turn of session `session_id`, with its `turn.queued` event. `None`
-/// when `owner` has no such session.
-pub fn queue_prompt(owner: str, session_id: str, text: str) -> Option<TurnRow> needs { sql.Db } fails { sql.Error } {
+/// Queues `text` as the next turn of session `session_id`, with its `turn.queued` event, for `g`
+/// (`Steer`). `None` when there is no such session or the grant no longer stands.
+pub fn queue_prompt(g: access.Grant, session_id: str, text: str) -> Option<TurnRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.Steer || g.subject() != session_id { return .None }
     sql.tx({ mut tx =>
-        let locked = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid AND owner_id = $owner::uuid AND deleted_at IS NULL FOR UPDATE")?
+        let locked = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid AND deleted_at IS NULL FOR UPDATE")?
         if locked is .None { return .None }
+        if !hold(tx, g)? { return .None }
         touch(tx, session_id)?
         // A new prompt is the person working on: a stop's save is over, and the node lets the
         // workspace's processes go on before it runs the turn.
@@ -127,12 +129,23 @@ pub enum StopResult {
     Stopping { turn_id: str }
 }
 
-/// Asks to stop the oldest open turn of session `session_id`. `None` when `owner` has no such
-/// session.
-pub fn request_stop(owner: str, session_id: str) -> Option<StopResult> needs { sql.Db } fails { sql.Error } {
+/// Asks to stop the oldest open turn of session `session_id`, for `g` (`Steer` to interrupt, or
+/// `StopSession`). `None` when there is no such session or the grant no longer stands.
+pub fn request_stop(g: access.Grant, session_id: str) -> Option<StopResult> needs { sql.Db } fails { sql.Error } {
+    let act = g.action()
+    if (act != access.Action.Steer && act != access.Action.StopSession) || g.subject() != session_id { return .None }
     sql.tx({ mut tx =>
-        let locked = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid AND owner_id = $owner::uuid FOR UPDATE")?
+        let locked = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid FOR UPDATE")?
         if locked is .None { return .None }
+        if !hold(tx, g)? { return .None }
+        stop_open_turn(tx, session_id)?
+    })?
+}
+
+/// Asks to stop the oldest open turn of session `session_id`, whose row `tx` holds: for a
+/// person's stop, or the server's own (a removal, the idle stop).
+pub fn stop_open_turn(tx: sql.Tx, session_id: str) -> Option<StopResult> needs { sql.Db } fails { sql.Error } {
+    {
         let select = turn_select()
         let open = tx.query_opt<TurnRow>(sql"${sql.frag(select)} WHERE t.session_id = $session_id::uuid AND t.phase <> 'settled' ORDER BY t.ordinal LIMIT 1 FOR UPDATE")?
         let .Some(row) = open else { return .Some(StopResult.Idle) }
@@ -148,7 +161,21 @@ pub fn request_stop(owner: str, session_id: str) -> Option<StopResult> needs { s
             let _ = append_event(tx, session_id, id, "turn.stopping", turn_data(id))?
             .Some(StopResult.Stopping { turn_id: id })
         }
-    })?
+    }
+}
+
+/// Settles every turn of session `session_id` still queued as interrupted, with `why`, in `tx`,
+/// which holds the session's row: none of them was sent.
+pub fn settle_queued(tx: sql.Tx, session_id: str, why: str) needs { sql.Db } fails { sql.Error } {
+    let select = turn_select()
+    for row in tx.query_as<TurnRow>(sql"${sql.frag(select)} WHERE t.session_id = $session_id::uuid AND t.phase = 'queued' ORDER BY t.ordinal FOR UPDATE")? {
+        let id = row.id.clone()
+        let t = row.state()?
+        let .Some(next) = t.request_stop() else { continue }
+        if !(next.phase is .Settled { .. }) { continue }
+        write_turn(tx, id, next)?
+        let _ = append_event(tx, session_id, id, "turn.settled", settled_data(id, .Interrupted, why))?
+    }
 }
 
 /// One change the engine makes to a turn it runs.

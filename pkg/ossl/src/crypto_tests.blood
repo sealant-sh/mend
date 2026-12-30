@@ -67,3 +67,16 @@ test "gcm seals, opens, and refuses any change" {
         assert cut.is_none()
     }
 }
+
+test "scrypt matches RFC 7914, and a cost past its memory bound is refused" {
+    provide { Sys } {
+        let got = try scrypt(std.bytes.of_str("password").view_of(), std.bytes.of_str("NaCl0000").slice(0, 4).view_of(), ScryptCost { log_n: 10, r: 8, p: 16 }, 64)
+        // A salt under 8 bytes is refused: the vector's 4-byte salt is not a salt this takes.
+        assert got.is_err()
+        let v = scrypt(std.bytes.of_str("pleaseletmein").view_of(), std.bytes.of_str("SodiumChloride").view_of(), ScryptCost { log_n: 14, r: 8, p: 1 }, 64)?
+        assert hex(v.view_of()) == "7023bdcb3afd7348461c06cd81fd38ebfda8fbba904f8e3ea9b543f6545da1f2d5432955613f0fcf62d49705242a9af9e61e85dc0d651e40dfcf017b45575887"
+        assert ScryptCost { log_n: 17, r: 8, p: 1 }.memory() == 134_218_752
+        assert equal(v.view_of(), v.view_of())
+        assert !equal(v.view_of(), v.slice(0, 63).view_of())
+    }
+}

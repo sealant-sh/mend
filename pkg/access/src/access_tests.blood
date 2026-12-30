@@ -1,0 +1,238 @@
+namespace access
+
+// `decide` against the table in docs/blood-access.md, written here a second time as data: for
+// each action, who may do it, and what someone who may not is told. Every combination of the
+// facts that matter is tried, for every action, against every kind of target.
+
+/// Who may do an action, as the table says it.
+@derive(Copy, Eq, Show)
+priv enum Who {
+    /// Any member of the organization who sees the thing.
+    Member
+    /// Its owners.
+    Owner
+    /// Its owners, of a project they see.
+    OwnerWhoSees
+    /// The session's owner.
+    SessionOwner
+    /// The session's owner, or an owner of the organization, who need not see it.
+    SessionOwnerOrOwner
+    /// The member themselves.
+    Themselves
+    /// An owner, about someone else who is not the operator in their only organization.
+    OwnerOfOther
+    /// An owner, about someone else who is a plain member, not the operator, and in no other
+    /// organization.
+    OwnerOfPlainMember
+    /// An owner, of a private project whose creator left.
+    OwnerOfOrphan
+    /// The person whose it is.
+    Oneself
+    /// A machine's own person, or, for the organization's machine, an owner.
+    MachineHolder
+    /// An owner, or the machine's own person.
+    OwnerOrMachineOwner
+    Operator
+}
+
+/// What someone in the organization who sees the thing, and may not do it, is told.
+@derive(Copy, Eq, Show)
+priv enum Else { Refused, Hidden, OwnersRefused }
+
+/// The table: who may, what the others who see it are told, and whether a key may.
+priv fn table() -> Vec<(Action, Who, Else, bool)> {
+    [
+        (.ListProjects, .Member, .Hidden, true), (.CreateProject, .Member, .Hidden, true), (.ListSessions, .Member, .Hidden, true), (.ReadOrg, .Member, .Hidden, true),
+        (.Invite, .Owner, .Hidden, false), (.ListInvites, .Owner, .Hidden, true), (.RevokeInvite, .Owner, .Hidden, true), (.ReadAudit, .Owner, .Hidden, true), (.ListOrphans, .Owner, .Hidden, true),
+        (.ReadProject, .Member, .Refused, true), (.CreateSession, .Member, .Refused, true), (.ShareProject, .OwnerWhoSees, .Refused, true), (.TakeOver, .OwnerOfOrphan, .Refused, true),
+        (.ReadSession, .Member, .Refused, true), (.Steer, .SessionOwner, .Refused, true), (.StopSession, .SessionOwnerOrOwner, .Refused, true), (.Land, .SessionOwner, .Refused, true),
+        (.Export, .SessionOwner, .Refused, true), (.Discard, .SessionOwner, .Refused, true), (.DeleteSession, .SessionOwner, .Refused, true), (.Recover, .SessionOwner, .Refused, true),
+        (.ChangeRole, .Owner, .Hidden, false), (.RemoveMember, .OwnerOfOther, .OwnersRefused, true), (.Leave, .Themselves, .OwnersRefused, true), (.ResetLink, .OwnerOfPlainMember, .OwnersRefused, false),
+        (.ListKeys, .Oneself, .Hidden, false), (.CreateKey, .Oneself, .Hidden, false), (.RevokeKey, .Oneself, .Hidden, false), (.ChangePassword, .Oneself, .Hidden, false), (.SignOut, .Oneself, .Hidden, false),
+        (.SwitchOrg, .Oneself, .Hidden, false), (.ApproveMachine, .Oneself, .Hidden, false),
+        (.ConnectLogin, .Oneself, .Hidden, true), (.ListLogins, .Oneself, .Hidden, true), (.RemoveLogin, .Oneself, .Hidden, true),
+        (.AnswerRequest, .SessionOwner, .Refused, true), (.ListMachines, .Member, .Hidden, true),
+        (.PairMachine, .MachineHolder, .Hidden, false), (.ManageMachine, .MachineHolder, .Refused, true), (.EvictMachine, .OwnerOrMachineOwner, .Refused, true),
+        (.OperatorRead, .Operator, .Hidden, false), (.OperatorWrite, .Operator, .Hidden, false),
+    ]
+}
+
+/// The facts of one case, as flags.
+@derive(Copy, Eq, Show)
+priv struct Case {
+    same_org: bool
+    owner: bool
+    operator: bool
+    creator: bool
+    shared: bool
+    session_owner: bool
+    creator_member: bool
+    themselves: bool
+    elsewhere: bool
+    target_owner: bool
+    target_operator: bool
+    key: bool
+    /// The machine is a person's own, not the organization's.
+    personal: bool
+}
+
+priv fn bit(bits: u64, i: u64) -> bool { (bits >> i) & 1 == 1 }
+
+priv fn cases() -> Vec<Case> {
+    let out: Vec<Case> = []
+    for bits in 0u64..8_192 {
+        out.push(Case { same_org: bit(bits, 0), owner: bit(bits, 1), operator: bit(bits, 2), creator: bit(bits, 3), shared: bit(bits, 4), session_owner: bit(bits, 5), creator_member: bit(bits, 6), themselves: bit(bits, 7), elsewhere: bit(bits, 8), target_owner: bit(bits, 9), target_operator: bit(bits, 10), key: bit(bits, 11), personal: bit(bits, 12) })
+    }
+    out
+}
+
+priv fn actor_of(c: Case) -> Actor {
+    Actor { person: "me", org: "o1", role: if c.owner { Role.Owner } else { Role.Member }, operator: c.operator, via: if c.key { Via.Key } else { Via.Browser } }
+}
+
+priv fn target_of(c: Case, k: Kind) -> Target {
+    let org = if c.same_org { "o1" } else { "o2" }
+    let creator = if c.creator { "me" } else { "ann" }
+    match k {
+        .Org => .Org { org },
+        // The creator of a project is a member when the case says so, and always when it is me.
+        .Project => .Project { org, creator, shared: c.shared, creator_member: c.creator_member || c.creator },
+        .Session => .Session { org, creator, shared: c.shared, owner: if c.session_owner { "me" } else { "bob" } },
+        .Member => .Member { org, person: if c.themselves { "me" } else { "bob" }, role: if c.target_owner { Role.Owner } else { Role.Member }, elsewhere: c.elsewhere, operator: c.target_operator },
+        .Own => .Own { person: if c.themselves { "me" } else { "bob" } },
+        .Machine => .Machine { org, owner: if !c.personal { "" } else if c.themselves { "me" } else { "bob" } },
+        .Server => .Server,
+    }
+}
+
+/// What the table says, worked out from the flags without `decide`'s code.
+priv fn expected(c: Case, act: Action, who: Who, others: Else, by_key: bool) -> Verdict {
+    let k = act.kind()
+    let person = expected_person(c, act, who, others)
+    if person != Verdict.Allow || !c.key { return person }
+    // A key may do what its person may, except what needs a sign-in, and removing an owner.
+    if !by_key || (act == Action.RemoveMember && c.target_owner) { return .Refused }
+    let _ = k
+    .Allow
+}
+
+priv fn expected_person(c: Case, act: Action, who: Who, others: Else) -> Verdict {
+    let k = act.kind()
+    if k == Kind.Server { return if c.operator { .Allow } else { .Hidden } }
+    if k == Kind.Own { return if c.themselves { .Allow } else { .Hidden } }
+    if !c.same_org { return .Hidden }
+    // What the person can see of the thing at all.
+    let sees = match k {
+        .Project => c.shared || c.creator,
+        // Another member's own machine is theirs alone.
+        .Machine => !c.personal || c.themselves || (act == Action.EvictMachine && c.owner),
+        .Session => c.shared || c.creator || c.session_owner,
+        _ => true,
+    }
+    let may = match who {
+        .Member => sees,
+        .Owner => c.owner,
+        .OwnerWhoSees => c.owner && sees,
+        .SessionOwner => c.session_owner,
+        .SessionOwnerOrOwner => c.session_owner || c.owner,
+        .Themselves => c.themselves,
+        .OwnerOfOther => c.owner && !c.themselves && (c.elsewhere || !c.target_operator),
+        .OwnerOfPlainMember => c.owner && !c.themselves && !c.target_owner && !c.target_operator && !c.elsewhere,
+        .OwnerOfOrphan => c.owner && !c.shared && !c.creator && !c.creator_member,
+        .MachineHolder => if c.personal { c.themselves } else { c.owner },
+        .OwnerOrMachineOwner => c.owner || (c.personal && c.themselves),
+        .Oneself | .Operator => false,
+    }
+    if may { return .Allow }
+    if !sees { return .Hidden }
+    match others {
+        .Refused => .Refused,
+        .Hidden => .Hidden,
+        .OwnersRefused => if c.owner { .Refused } else { .Hidden },
+    }
+}
+
+test "every action follows the table, for every combination of the facts" {
+    let wrong: Vec<str> = []
+    let rows = table()
+    assert rows.len() == Action.all().len()
+    for act in Action.all() {
+        let found: Option<(Who, Else, bool)> = .None
+        for (a, w, e, k) in rows { if a == act { found = .Some((w, e, k)) } }
+        let .Some((who, others, by_key)) = found else {
+            wrong.push("${std.text.show(act)} is not in the table")
+            continue
+        }
+        for c in cases() {
+            let got = decide(actor_of(c), act, target_of(c, act.kind()))
+            let want = expected(c, act, who, others, by_key)
+            if got != want && wrong.len() < 20 { wrong.push("${std.text.show(act)} ${std.text.show(c)}: ${std.text.show(got)}, the table says ${std.text.show(want)}") }
+        }
+    }
+    for w in wrong { dbg(w.clone()) }
+    assert wrong.is_empty()
+}
+
+test "an action asked of a target of another kind is hidden, whoever asks" {
+    let kinds: Vec<Kind> = [.Org, .Project, .Session, .Member, .Own, .Machine, .Server]
+    for act in Action.all() {
+        for k in kinds {
+            if k == act.kind() { continue }
+            for c in cases() {
+                let a = actor_of(c)
+                a.operator = true
+                a.role = Role.Owner
+                assert decide(a, act, target_of(c, k)) == Verdict.Hidden
+            }
+        }
+    }
+}
+
+test "no one is anyone: an empty person or organization is hidden from everything" {
+    for act in Action.all() {
+        for c in cases() {
+            let a = actor_of(c)
+            a.person = ""
+            assert decide(a, act, target_of(c, act.kind())) == Verdict.Hidden
+        }
+    }
+    let a = Actor { person: "me", org: "", role: Role.Owner }
+    assert decide(a, Action.ListProjects, Target.Org { org: "" }) == Verdict.Hidden
+    assert decide(a, Action.ReadSession, Target.Session { org: "", creator: "me", shared: true, owner: "me" }) == Verdict.Hidden
+}
+
+test "the operator reads no organization's content: only the operator's actions" {
+    let op = Actor { person: "op", org: "o1", role: Role.Member, operator: true }
+    let theirs = Target.Session { org: "o2", creator: "ann", shared: true, owner: "ann" }
+    assert decide(op, Action.ReadSession, theirs) == Verdict.Hidden
+    assert decide(op, Action.StopSession, theirs) == Verdict.Hidden
+    assert decide(op, Action.ListProjects, Target.Org { org: "o2" }) == Verdict.Hidden
+    assert decide(op, Action.ReadAudit, Target.Org { org: "o2" }) == Verdict.Hidden
+    assert decide(op, Action.OperatorWrite, Target.Server) == Verdict.Refused
+    op.via = Via.Browser
+    assert decide(op, Action.OperatorWrite, Target.Server) == Verdict.Allow
+}
+
+test "an owner stops a session they cannot read, and reads nothing of it" {
+    let owner = Actor { person: "olga", org: "o1", role: Role.Owner }
+    let private = Target.Session { org: "o1", creator: "ann", shared: false, owner: "ann" }
+    assert decide(owner, Action.StopSession, private) == Verdict.Allow
+    assert decide(owner, Action.ReadSession, private) == Verdict.Hidden
+    assert decide(owner, Action.Steer, private) == Verdict.Hidden
+    let shared = Target.Session { org: "o1", creator: "ann", shared: true, owner: "ann" }
+    assert decide(owner, Action.Steer, shared) == Verdict.Refused
+    assert decide(owner, Action.Land, shared) == Verdict.Refused
+}
+
+test "a grant is for the action, the person and the organization it was checked for" {
+    let ann = Actor { person: "ann", org: "o1", role: Role.Member }
+    let t = Target.Session { org: "o1", creator: "ann", shared: false, owner: "ann" }
+    let .Ok(g) = check(ann, Action.Steer, t, "s1") else { assert false; return }
+    assert g.person() == "ann" && g.org() == "o1" && g.subject() == "s1" && g.action() == Action.Steer
+    assert still(g, ann, t)
+    // The same person, in another organization, or demoted to a stranger by the facts read again.
+    let elsewhere = Actor { person: "ann", org: "o2", role: Role.Owner }
+    assert !still(g, elsewhere, Target.Session { org: "o2", creator: "ann", shared: false, owner: "ann" })
+    assert !still(g, ann, Target.Session { org: "o1", creator: "ann", shared: false, owner: "bob" })
+    assert check(ann, Action.Steer, Target.Session { org: "o2", creator: "ann", shared: true, owner: "ann" }, "s1") == .Err(Verdict.Hidden)
+}

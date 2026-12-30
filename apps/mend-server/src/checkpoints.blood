@@ -414,7 +414,7 @@ pub fn run_checkpointer(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping
     }
 }
 
-priv fn query_param(req: http.Request, name: str) -> str {
+pub fn query_param(req: http.Request, name: str) -> str {
     let q = std.text.from_utf8_lossy(req.query())
     for part in q.split("&") {
         let kv = part.split("=")
@@ -472,13 +472,13 @@ priv fn diff_span(c: store.ChangeOf, turn: str) -> Result<(str, store.Checkpoint
 }
 
 /// Answers the session routes of checkpoints, diffs and landings.
-pub fn answer_change(route: api.Route, req: http.Request, person: str, id: str, keep: Option<Keeping>) -> http.Outcome needs { sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {
-    let .Some(c) = store.change_of(person, id)? else { return not_found() }
+pub fn answer_change(route: api.Route, req: http.Request, g: access.Grant, id: str, keep: Option<Keeping>) -> http.Outcome needs { sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+    let .Some(c) = store.change_of(g, id)? else { return not_found() }
     let .Some(k) = keep else { return error_reply(503, "no_store", "this server keeps no saves, so it makes no checkpoints, diffs or landings: start it with --store DIR (or --store s3 and --store-key-file FILE)") }
     let .Some(r) = k.repos.clone() else { return error_reply(503, "no_store", "this server keeps no git repositories for checkpoints: start it with --repos DIR") }
     match route {
         .Checkpoints => {
-            let rows = store.checkpoints_of(person, id)? ?? []
+            let rows = store.checkpoints_of(g, id)? ?? []
             let out: Vec<api.Checkpoint> = []
             for row in rows { out.push(checkpoint_view(row)) }
             json_reply(200, api.CheckpointList { base: c.base_commit.clone(), checkpoints: out })
@@ -516,7 +516,7 @@ pub fn answer_change(route: api.Route, req: http.Request, person: str, id: str, 
             if !behind.is_empty() { resp = resp.with_header("X-Mend-Behind", behind) }
             .Reply(resp)
         },
-        .Land | .Landings => answer_landing(route, req, person, c, k, r)?,
+        .Land | .Landings => answer_landing(route, req, g, c, k, r)?,
         _ => not_found(),
     }
 }

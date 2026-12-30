@@ -101,3 +101,28 @@ pub fn gcm_open(key: [u8], nonce: [u8], aad: [u8], sealed: [u8]) -> Vec<u8> need
 
 /// Overwrites `buf` with zeros.
 pub fn wipe(mut buf: Vec<u8>) needs { Sys } { Sys.cleanse(mut buf) }
+
+/// scrypt's cost: N = 2^`log_n`, block size `r`, parallelism `p`.
+@derive(Copy, std.Show, std.Eq)
+pub struct ScryptCost {
+    pub log_n: u32
+    pub r: u32
+    pub p: u32
+}
+
+/// The bytes scrypt needs at `cost`: 128 r N, and 128 r p for its first pass.
+pub fn ScryptCost.memory(c: ScryptCost) -> u64 {
+    let n: u64 = 1u64 << c.log_n.to_u64()
+    128 * c.r.to_u64() * n + 128 * c.r.to_u64() * c.p.to_u64()
+}
+
+/// scrypt (RFC 7914) of `pass` under `salt`, `len` bytes, on the calling thread. It may use
+/// what `cost` needs and one MiB more, never more.
+pub fn scrypt(pass: [u8], salt: [u8], cost: ScryptCost, len: u64) -> Vec<u8> needs { Sys } fails { CryptoError } {
+    let out = Vec.filled(len, 0u8)
+    if Sys.scrypt(pass, salt, cost.log_n, cost.r, cost.p, cost.memory() + 1_048_576, mut out) != 0 { fail CryptoError {} }
+    out
+}
+
+/// Whether `a` and `b` are the same bytes, in time that depends only on their lengths.
+pub fn equal(a: [u8], b: [u8]) -> bool needs { Sys } { Sys.equal(a, b) == 1 }

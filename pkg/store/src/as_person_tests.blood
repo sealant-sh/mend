@@ -1,0 +1,107 @@
+namespace store
+
+// The store's tests act as a person in the organization they joined first, asking `access` for
+// each grant as a route does. Someone who may not gets what a route would: nothing.
+
+priv fn p_create_project(person: str, name: str, repositories: Vec<str>) -> ProjectRow needs { sql.Db } fails { sql.Error } {
+    let g = grant_as(person, .CreateProject, "")? ?? fail sql.Error.NotFound
+    create_project(g, name, repositories, false)? ?? fail sql.Error.NotFound
+}
+
+priv fn p_create_session(person: str, project_id: str, title: str) -> Option<SessionRow> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .CreateSession, project_id)? else { return .None }
+    create_session(g, project_id, title)?
+}
+
+priv fn p_list_projects(person: str) -> Vec<ProjectRow> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .ListProjects, "")? else { return [] }
+    list_projects(g)?
+}
+
+priv fn p_list_sessions(person: str) -> Vec<SessionRow> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .ListSessions, "")? else { return [] }
+    list_sessions(g)?
+}
+
+priv fn p_get_session(person: str, id: str) -> Option<SessionRow> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .ReadSession, id)? else { return .None }
+    get_session(g, id)?
+}
+
+priv fn p_queue_prompt(person: str, id: str, text: str) -> Option<TurnRow> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .Steer, id)? else { return .None }
+    queue_prompt(g, id, text)?
+}
+
+priv fn p_request_stop(person: str, id: str) -> Option<StopResult> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .Steer, id)? else { return .None }
+    request_stop(g, id)?
+}
+
+priv fn p_ask_save(person: str, id: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .StopSession, id)? else { return .None }
+    ask_save(g, id)?
+}
+
+priv fn p_save_of(person: str, id: str) -> Option<SaveRow> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .ReadSession, id)? else { return .None }
+    save_of(g, id)?
+}
+
+priv fn p_ask_export(person: str, id: str, workspace: str) -> Option<(i64, str)> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .Export, id)? else { return .None }
+    ask_export(g, id, workspace)?
+}
+
+priv fn p_discard_preview(person: str, id: str, workspace: str, node: str) -> Option<DiscardPreview> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .Discard, id)? else { return .None }
+    discard_preview(g, id, workspace, node)?
+}
+
+priv fn p_discard(person: str, id: str, ws: str, code: str) -> Discarded needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .Discard, id)? else { return Discarded.NotFound }
+    discard(g, id, ws, code)?
+}
+
+priv fn p_delete_preview(person: str, id: str) -> Option<DeletePreview> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .DeleteSession, id)? else { return .None }
+    delete_preview(g, id)?
+}
+
+priv fn p_delete_session(person: str, id: str, code: str) -> Deleted needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .DeleteSession, id)? else { return Deleted.NotFound }
+    delete_session(g, id, code)?
+}
+
+priv fn p_deleting_of(person: str, id: str) -> Option<Deleting> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .DeleteSession, id)? else { return .None }
+    deleting_of(g, id)?
+}
+
+priv fn p_checkpoints_of(person: str, id: str) -> Option<Vec<CheckpointRow>> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .ReadSession, id)? else { return .None }
+    checkpoints_of(g, id)?
+}
+
+priv fn p_change_of(person: str, id: str) -> Option<ChangeOf> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .ReadSession, id)? else { return .None }
+    change_of(g, id)?
+}
+
+priv fn p_project_repository_count(person: str, id: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .ReadProject, id)? else { return .None }
+    project_repository_count(g, id)?
+}
+
+/// `start_landing`'s old order: the session, then who lands it.
+priv fn p_start_landing(id: str, person: str, branch: str, named: bool, when: i64, mark_n: i64) -> Started needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .Land, id)? else { return Started.Gone }
+    start_landing(g, id, branch, named, when, mark_n)?
+}
+
+/// A grant as `person`'s own sign-in, for what an access key may not do (invite, change a role).
+priv fn grant_signed(person: str, act: access.Action, subject: str) -> Option<access.Grant> needs { sql.Db } fails { sql.Error } {
+    let .Some(a) = actor_of_person(person)? else { return .None }
+    a.via = access.Via.Browser
+    ask(a, act, subject)?.ok()
+}

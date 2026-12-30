@@ -9,11 +9,19 @@ pub struct PersonRow {
 @derive(sql.Row)
 priv struct IdRow { id: str }
 
-/// Makes a person with one access key, stored as `key_sha256`, and returns the person.
+/// Makes a person with one access key, stored as `key_sha256`, in a new organization of their own
+/// named after them, as its owner. The first person of an install is its operator too. Returns
+/// the person.
 pub fn create_person(name: str, key_sha256: Vec<u8>, label: str) -> PersonRow needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
-        let person = tx.returning_one<PersonRow>(sql"INSERT INTO people (name) VALUES ($name) RETURNING id::text AS id, name")?
-        let _ = tx.exec(sql"INSERT INTO access_keys (person_id, key_sha256, label) VALUES (${person.id}::uuid, $key_sha256, $label)")?
+        // One person at a time is made first: two at once must not both be the operator.
+        let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(7001)")?
+        let first = !tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM people)")?
+        let person = tx.returning_one<PersonRow>(sql"INSERT INTO people (name, operator) VALUES ($name, $first) RETURNING id::text AS id, name")?
+        let org = tx.scalar<str>(sql"INSERT INTO organizations (name) VALUES ($name) RETURNING id::text")?
+        let _ = tx.exec(sql"INSERT INTO memberships (organization_id, person_id, role) VALUES ($org::uuid, ${person.id}::uuid, 'owner')")?
+        let _ = tx.exec(sql"INSERT INTO access_keys (person_id, organization_id, key_sha256, label) VALUES (${person.id}::uuid, $org::uuid, $key_sha256, $label)")?
+        let _ = tx.exec(sql"INSERT INTO audit_events (organization_id, actor_id, action, subject, detail) VALUES ($org::uuid, ${person.id}::uuid, 'organization.created', $org, jsonb_build_object('name', $name::text, 'first_owner', ${person.id}::text, 'operator', $first::boolean))")?
         person
     })?
 }

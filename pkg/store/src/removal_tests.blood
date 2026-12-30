@@ -73,7 +73,7 @@ test "asks open before they are sent, a status closes what it covers, and a save
                 // Not before it has stood the grace, unless another took its worktree.
                 assert remove_due(600)? == 0
                 // Nor while a prompt of the session waits for this node: it runs in this workspace.
-                let waiting = queue_prompt(owner_of(sid)?, sid, "soon")? ?? fail sql.Error.NotFound
+                let waiting = p_queue_prompt(owner_of(sid)?, sid, "soon")? ?? fail sql.Error.NotFound
                 assert remove_due(0)? == 0
                 let wid = waiting.id.clone()
                 let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'interrupted' WHERE id = $wid::uuid".exec()?
@@ -187,22 +187,22 @@ test "a discard is the owner's alone, on what was shown, audited, its asks fence
             provide { sql.pg.Pooled(pool) } {
                 let (ada, sid, _) = held_session("n1")?
                 let bob = create_person("Bob", key_of(2), "")?.id
-                assert discard_preview(bob, sid, "", "")? is .None
-                let p = discard_preview(ada, sid, "", "")? ?? fail sql.Error.NotFound
+                assert p_discard_preview(bob, sid, "", "")? is .None
+                let p = p_discard_preview(ada, sid, "", "")? ?? fail sql.Error.NotFound
                 assert p.node == "n1" && p.workspace == workspace_name(sid) && p.lost.contains("every change in it")
-                assert discard(bob, sid, p.id, p.code)? == Discarded.NotFound
+                assert p_discard(bob, sid, p.id, p.code)? == Discarded.NotFound
                 // A turn runs in it: stop first.
-                let t = queue_prompt(ada, sid, "go")? ?? fail sql.Error.NotFound
+                let t = p_queue_prompt(ada, sid, "go")? ?? fail sql.Error.NotFound
                 let c = step_turn(t.id, 0, .Claim)? ?? fail sql.Error.NotFound
                 let _ = step_turn(t.id, c.epoch, .Send)? ?? fail sql.Error.NotFound
-                assert discard(ada, sid, p.id, p.code)? == Discarded.Busy
-                let _ = request_stop(ada, sid)?
+                assert p_discard(ada, sid, p.id, p.code)? == Discarded.Busy
+                let _ = p_request_stop(ada, sid)?
                 let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'interrupted' WHERE session_id = $sid::uuid".exec()?
                 // The evidence moved since it was shown: shown again.
                 assert record_status(st(sid, "n1", 1, false, 0, 1))? is .Some(_)
-                assert discard(ada, sid, p.id, p.code)? == Discarded.Changed
-                let p2 = discard_preview(ada, sid, "", "")? ?? fail sql.Error.NotFound
-                assert discard(ada, sid, p2.id, p2.code)? is .Done { .. }
+                assert p_discard(ada, sid, p.id, p.code)? == Discarded.Changed
+                let p2 = p_discard_preview(ada, sid, "", "")? ?? fail sql.Error.NotFound
+                assert p_discard(ada, sid, p2.id, p2.code)? is .Done { .. }
                 let d = row_of(sid, "n1")?
                 assert d.discarded && d.discarded_by == ada && d.discarded_secs >= 0 && d.discard_lost == p2.lost
                 // Nothing is asked of it after; the open ask (the first) waits for the node's fence.
@@ -213,7 +213,7 @@ test "a discard is the owner's alone, on what was shown, audited, its asks fence
                 assert report_fenced(sid, "n1", 1, 1)?
                 // A prompt that waits for its node does not keep a discarded workspace: it waits for
                 // the next one.
-                let _ = queue_prompt(ada, sid, "next")? ?? fail sql.Error.NotFound
+                let _ = p_queue_prompt(ada, sid, "next")? ?? fail sql.Error.NotFound
                 assert remove_due(0)? == 1
                 let asked = removals_for("n1")?
                 assert asked.removals[0].basis == "discarded" && asked.fences.is_empty()
@@ -251,10 +251,10 @@ test "a discard says what this workspace loses, not what the session's other one
                 assert open_ask(sid, "n2", "turn", "t2")? is .Opened { .. }
                 let _ = sql"UPDATE workspaces SET epoch = 2 WHERE session_id = $sid::uuid AND node_id = 'n2'".exec()?
                 let _ = sql"${sql.frag(add)} ($w::uuid, 'repo', 2, decode(repeat('02', 32), 'hex'), 'auto', 2, now())".exec()?
-                let p = discard_preview(ada, sid, "", "n1")? ?? fail sql.Error.NotFound
+                let p = p_discard_preview(ada, sid, "", "n1")? ?? fail sql.Error.NotFound
                 assert p.lost.contains("180 min ago")
                 // The audit keeps what the person was told, though the session has two workspaces.
-                assert discard(ada, sid, p.id, p.code)? is .Done { .. }
+                assert p_discard(ada, sid, p.id, p.code)? is .Done { .. }
                 assert row_of(sid, "n1")?.discard_lost == p.lost
             }
         }

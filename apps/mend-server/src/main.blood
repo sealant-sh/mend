@@ -8,11 +8,12 @@ pub const DATABASE_ENV: str = "MEND_DATABASE_URL"
 pub const USAGE: str = """
     usage:
       mend-server [--listen ADDR:PORT] [--database-url URL | --database-url-file FILE]
-                  [--store DIR|s3 --store-key-file FILE] [--repos DIR]
+                  [--store DIR|s3 --store-key-file FILE] [--repos DIR] [--origin URL]
       mend-server create-person --name NAME [--key-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server create-node --name NAME [--token-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server forget-node --node ID [--yes] [--database-url URL | --database-url-file FILE]
       mend-server store [--database-url URL | --database-url-file FILE]
+      mend-server set-password (--person ID | --key-file FILE) [--login NAME] [--database-url URL | --database-url-file FILE] < PASSWORD
       mend-server --version
 
     The database URL comes from --database-url, the first line of --database-url-file, or
@@ -31,6 +32,12 @@ pub const USAGE: str = """
     and, with --yes, forgets it: its token opens nothing again, every workspace it held reads gone,
     and their sessions go on elsewhere from their saves. store says what each project's saves
     hold in the store, what is being deleted, and the deletions the store refused, with why.
+    --origin is where browsers reach the server (https://mend.example.com behind a proxy that
+    ends TLS): sign-in cookies are Secure and __Host- for https, and a request that carries one
+    must come from there. Without it, MEND_ORIGIN, else the address the server listens on.
+    set-password sets a person's password, and with --login what they sign in as, from the
+    first line of standard input, and ends their browser sign-ins. Whoever can reach the
+    server's database can do this, so it asks for no other proof.
 
     """
 
@@ -48,6 +55,8 @@ pub enum Command {
     ForgetNode { node: str, yes: bool }
     /// What the store holds for each project, and its deletions.
     Store
+    /// Sets a person's password from standard input, on the database's word alone.
+    SetPassword { person: str, login: str }
     Version
 }
 
@@ -68,6 +77,10 @@ pub struct Options {
     /// MEND_SERVER_REPOS, else `<store>/git` for a store on disk, or `repos` beside the store's
     /// key file with S3.
     pub repos: str = ""
+    /// Where browsers reach the server, `https://HOST[:PORT]` or `http://…`: links are made with
+    /// it, and a cookie-bearing request must come from it. This, else MEND_ORIGIN, else the
+    /// address it listens on.
+    pub origin: str = ""
 }
 
 /// `a.b.c.d:port` as an IPv4 address in host byte order and a port. Only an IPv4 literal is
@@ -129,6 +142,9 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
         } else if first == "store" {
             o.command = .Store
             i = 1
+        } else if first == "set-password" {
+            o.command = .SetPassword { person: "", login: "" }
+            i = 1
         } else if first == "--version" {
             o.command = .Version
             return o
@@ -157,6 +173,18 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             o.store_key_file = value.to_owned()
         } else if flag == "--repos" && o.command is .Serve {
             o.repos = value.to_owned()
+        } else if flag == "--origin" && o.command is .Serve {
+            if !origin_ok(value) { fail BadArgs {} }
+            o.origin = value.to_owned()
+        } else if flag == "--person" && o.command is .SetPassword { .. } {
+            if !api.is_uuid(value) { fail BadArgs {} }
+            let login = if o.command is .SetPassword { login, .. } { login.clone() } else { "" }
+            o.command = .SetPassword { person: value.to_owned(), login }
+        } else if flag == "--key-file" && o.command is .SetPassword { .. } {
+            o.secret_file = value.to_owned()
+        } else if flag == "--login" && o.command is .SetPassword { .. } {
+            let person = if o.command is .SetPassword { person, .. } { person.clone() } else { "" }
+            o.command = .SetPassword { person, login: value.to_owned() }
         } else if flag == "--key-file" && o.command is .CreatePerson { .. } {
             o.secret_file = value.to_owned()
         } else if flag == "--token-file" && o.command is .CreateNode { .. } {
@@ -178,6 +206,8 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
         fail BadArgs {}
     }
     if o.command is .ForgetNode { node, .. } && !api.is_uuid(node) { fail BadArgs {} }
+    let bad_person = if o.command is .SetPassword { person, .. } { !api.is_uuid(person) && o.secret_file.is_empty() } else { false }
+    if bad_person { fail BadArgs {} }
     o
 }
 
@@ -219,7 +249,30 @@ pub fn main() -> u8 {
             .CreateNode { name } => create_node_command(o.database_url, name, o.secret_file),
             .ForgetNode { node, yes } => forget_node_command(o.database_url, node, yes),
             .Store => store_command(o.database_url),
+            .SetPassword { person, login } => set_password_command(o.database_url, person, o.secret_file, login),
             .Serve => serve(o),
         }
     }
+}
+
+/// Whether `s` is an origin: `http://` or `https://`, a host, maybe a port, and nothing after.
+pub fn origin_ok(s: str) -> bool {
+    let rest: str = if s.starts_with("https://") { s[8..].clone() } else if s.starts_with("http://") { s[7..].clone() } else { return false }
+    if rest.is_empty() || rest.len() > 253 { return false }
+    for i in 0u64..rest.len() {
+        let b = rest.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == ':' || b == '[' || b == ']'
+        if !ok { return false }
+    }
+    true
+}
+
+/// The origins a browser may send for `origin`, or, without one, for the loopback address and
+/// port the server listens on.
+pub fn web_origins(origin: str, addr: u32, port: u16) -> Vec<str> {
+    if !origin.is_empty() { return [origin.clone()] }
+    let host = addr_text(addr)
+    let out: Vec<str> = ["http://$host:$port"]
+    if addr == http.LOOPBACK { out.push("http://localhost:$port") }
+    out
 }

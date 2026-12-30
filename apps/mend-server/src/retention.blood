@@ -189,6 +189,20 @@ pub fn retention_pause_ms() -> u64 needs { std.sys.Env } {
 pub fn run_retention(pool: sql.pg.Pool, handle: http.ServerHandle, keep: Option<Keeping>, idle_secs: i64, tick: u64, pause: u64) needs { Hub, std.tasks.Tasks, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     loop {
         if handle.is_done() || handle.is_stopping() { return }
+        // Sessions whose owner lost access are saved and stopped, here too: a server stopped
+        // between a removal and its stops does them when it comes back.
+        let access = provide { sql.pg.Pooled(pool) } {
+            try {
+                let stopped = store.stop_sessions_without_access(256)?
+                for st in stopped { Hub.changed(st.session) }
+                if !stopped.is_empty() {
+                    Hub.kick()
+                    rlog("stopped ${stopped.len()} sessions whose owner no longer has access, with a final save")
+                }
+                let _ = store.sweep_sign_in_failures()?
+            }
+        }
+        if access is .Err(err) { rlog("database error stopping sessions without access: ${std.text.show(err)}") }
         match try retention_once(pool, keep, idle_secs, pause) {
             .Ok(l) => {
                 if l.dropped + l.doomed + l.deleted + l.refused + l.stopped + l.purged > 0 {

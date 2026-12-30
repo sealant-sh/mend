@@ -26,6 +26,8 @@ priv struct Stream {
     gen: u64
     pulled_ms: u64
     fed_ms: u64
+    /// Who opened it, as their request was signed: it ends when they may no longer read it.
+    who: access.Actor
 }
 
 priv struct HubState {
@@ -51,11 +53,25 @@ priv struct HubState {
     deriving: Set<str> = Set.new()
     /// Diffs being made now.
     diffs: u64 = 0
+    /// Password hashes being worked out now.
+    hashes: u64 = 0
+    /// How the browser reaches this server, for cookies and the origin check.
+    web: Web = Web {}
     /// For tests: what the disk store does to its next puts (`MEND_SERVER_TEST_STORE_FAULTS`),
     /// and to its next reads (`get:` faults).
     faults: Vec<str>
     get_faults: Vec<str>
     delete_faults: Vec<str>
+}
+
+/// How browsers reach this server: the origins a cookie-bearing request may come from (the first is
+/// the one links are made with), whether it is https, and the secret device cookies are signed
+/// with.
+@derive(Eq, Show)
+pub struct Web {
+    pub origins: Vec<str> = []
+    pub secure: bool = false
+    pub device_secret: Vec<u8> = []
 }
 
 /// The most upgraded node channels waiting for the engine. More are refused and closed.
@@ -82,8 +98,18 @@ pub enum Take {
 /// Shared between the reactor, the API workers, the engine and the feeder: open event streams,
 /// and the doorbells that tell the engine and the feeder there is work.
 pub shareable service Hub {
-    /// Opens a stream of `session_id` after sequence number `after`. `None` when too many are open.
-    fn open(conn: u64, request: u64, session_id: str, after: i64, now_ms: u64) -> Option<u64>
+    /// Opens a stream of `session_id` after sequence number `after`, for `who`. `None` when too many
+    /// are open.
+    fn open(conn: u64, request: u64, session_id: str, after: i64, now_ms: u64, who: access.Actor) -> Option<u64>
+    /// Ends every stream of `person` (in `org`, or any when ""), or of `credential` when it is not
+    /// "": access to what they read ended. Returns how many.
+    fn end_access(person: str, org: str, credential: str) -> u64
+    /// Ends stream `flight`.
+    fn end_stream(flight: u64)
+    /// Every open stream, with its session and who opened it.
+    fn watchers() -> Vec<(u64, str, access.Actor)>
+    /// Whether a stream was ended since this was last asked: the reactor must pull to see it.
+    fn ended() -> bool
     /// Moves up to `max` bytes of `flight`'s frames into `out`.
     fn take(flight: u64, mut out: std.bytes.Bytes, max: u64, now_ms: u64) -> Take
     /// The response of `request` on `conn` ended.
@@ -140,6 +166,11 @@ pub shareable service Hub {
     /// A diff may be made: fewer than `slots` are. Pair with `diff_end`.
     fn diff_begin(slots: u64) -> bool
     fn diff_end()
+    /// A password hash may start: fewer than `slots` run. Give it back with `hash_end`.
+    fn hash_begin(slots: u64) -> bool
+    fn hash_end()
+    fn set_web(w: Web)
+    fn web() -> Web
     /// For tests: the faults the disk store plays, one put each, in order.
     fn set_faults(list: Vec<str>)
     /// The fault for the next put, or "".
@@ -159,15 +190,16 @@ pub layer mend.server.Hub.Memory: Hub {
     let st: std.sync.Shared<std.sync.Mutex<HubState>> = std.sync.Shared.new_mutex<HubState>(HubState { streams: Map.new(), next_flight: 1, tokens: [], nodes: [], upgrades: [], node: "", checking: [], faults: [], get_faults: [], delete_faults: [] })
     let engine_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     let feeder_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let ended_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 
-    fn open(conn: u64, request: u64, session_id: str, after: i64, now_ms: u64) -> Option<u64> {
+    fn open(conn: u64, request: u64, session_id: str, after: i64, now_ms: u64, who: access.Actor) -> Option<u64> {
         let opened = std.sync.Shared.with_mutex(st, { mut s =>
             if s.streams.len() >= MAX_STREAMS { return .None }
             let flight = s.next_flight
             s.next_flight += 1
             s.streams.insert(flight, Stream {
                 session_id: session_id.clone(), conn, request, cursor: after, buf: std.bytes.Bytes.new(),
-                more: true, gen: 1, pulled_ms: now_ms, fed_ms: now_ms,
+                more: true, gen: 1, pulled_ms: now_ms, fed_ms: now_ms, who: who.clone(),
             })
             .Some(flight)
         })
@@ -208,6 +240,44 @@ pub layer mend.server.Hub.Memory: Hub {
             for flight in gone { let _ = s.streams.remove(flight) }
         })
     }
+
+    fn end_access(person: str, org: str, credential: str) -> u64 {
+        let n = std.sync.Shared.with_mutex(st, { mut s =>
+            let gone: Vec<u64> = []
+            for flight in s.streams.keys_view() {
+                let .Some(x) = s.streams.get_view(flight) else { continue }
+                let hit = if !credential.is_empty() { x.who.credential == credential } else { x.who.person == person && (org.is_empty() || x.who.org == org) }
+                if hit { gone.push(flight) }
+            }
+            for flight in gone { let _ = s.streams.remove(flight) }
+            gone.len()
+        })
+        if n > 0 {
+            ended_bell.store(1, .Release)
+            feeder_bell.store(1, .Release)
+        }
+        n
+    }
+
+    fn end_stream(flight: u64) {
+        let had = std.sync.Shared.with_mutex(st, { mut s => s.streams.remove(flight).is_some() })
+        if had {
+            ended_bell.store(1, .Release)
+            feeder_bell.store(1, .Release)
+        }
+    }
+
+    fn watchers() -> Vec<(u64, str, access.Actor)> {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let out: Vec<(u64, str, access.Actor)> = []
+            for flight in s.streams.keys_view() {
+                if s.streams.get_view(flight) is .Some(x) { out.push((flight, x.session_id.clone(), x.who.clone())) }
+            }
+            out
+        })
+    }
+
+    fn ended() -> bool { ended_bell.swap(0, .AcqRel) != 0 }
 
     fn wants() -> Vec<Want> {
         std.sync.Shared.with_mutex(st, { mut s =>
@@ -331,6 +401,22 @@ pub layer mend.server.Hub.Memory: Hub {
             true
         })
     }
+
+    fn hash_begin(slots: u64) -> bool {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.hashes >= slots { return false }
+            s.hashes += 1
+            true
+        })
+    }
+
+    fn hash_end() {
+        std.sync.Shared.with_mutex(st, { mut s => if s.hashes > 0 { s.hashes -= 1 } })
+    }
+
+    fn set_web(w: Web) { std.sync.Shared.with_mutex(st, { mut s => s.web = w.clone() }) }
+
+    fn web() -> Web { std.sync.Shared.with_mutex(st, { mut s => s.web.clone() }) }
 
     fn diff_end() {
         std.sync.Shared.with_mutex(st, { mut s => if s.diffs > 0 { s.diffs -= 1 } })

@@ -458,6 +458,17 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
             .Ok(list) => Hub.set_node_tokens(list),
             .Err(e) => say("could not read the node tokens: database error ${std.text.show(e)}"),
         }
+        // Where browsers reach this server, and the secret its device cookies are signed with.
+        let origin = if !o.origin.is_empty() { o.origin.clone() } else { std.sys.Env.var("MEND_ORIGIN") ?? "" }
+        if !origin.is_empty() && !origin_ok(origin) {
+            say("MEND_ORIGIN is not an origin (http:// or https://, a host and maybe a port), so it is not used: $origin")
+        }
+        let origins = web_origins(if origin_ok(origin) { origin } else { "" }, o.listen_addr, srv.port())
+        let fresh = (try ossl.random(32)).ok() ?? []
+        let secret = provide { sql.pg.Pooled(pool) } { (try store.server_secret("device", fresh)).ok() ?? [] }
+        if secret.is_empty() { say("could not read the device secret: until it can be, browsers that signed in before are slowed like strangers") }
+        Hub.set_web(Web { origins: origins.clone(), secure: (origins.get_cloned(0) ?? "").starts_with("https://"), device_secret: secret })
+        say("browsers reach it at ${origins.get_cloned(0) ?? ""}")
         say("listening on http://${addr_text(o.listen_addr)}:${srv.port()}")
         // The lease connection is linear, so it reaches the engine's thread through a channel.
         let to_engine: std.sync.Channel<store.Control> = std.sync.Channel.new(1)
@@ -608,4 +619,75 @@ pub fn store_command(url: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.P
     out.push_str("\n")
     let _ = try std.sys.Stdio.write_out(out.view_of())
     0
+}
+
+/// `set-password`: sets person `person`'s password from the first line of standard input, and
+/// with `login` what they sign in as. Their browser sign-ins end. It rests on the database URL
+/// alone: whoever can reach the server's database can do this.
+pub fn set_password_command(url: str, person: str, key_file: str, login: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs, ossl.Sys } {
+    if url.is_empty() {
+        say("no database URL: pass --database-url or set $DATABASE_ENV")
+        return 2
+    }
+    let l = login.trim().lower()
+    if !l.is_empty() && !store.login_ok(l) {
+        say("a login is 1 to 64 lowercase letters, digits, '.', '_' or '-', starting with a letter or a digit")
+        return 2
+    }
+    let input = std.bytes.Bytes.new()
+    let got = try std.sys.Stdio.read_in(mut input)
+    let text = std.bytes.to_str(input.view_of()) ?? ""
+    // The line as it is, but for the line ending: a password may start or end with a space.
+    let line = text.lines().get_cloned(0) ?? ""
+    let password = std.Redacted.new(if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line })
+    if got.is_err() || password.expose().is_empty() {
+        say("give the password on standard input, never as an argument")
+        return 2
+    }
+    let problem = api.password_problem(password)
+    if !problem.is_empty() {
+        say(problem)
+        return 2
+    }
+    let .Some(hash) = hash_password(password) else {
+        say("the password could not be hashed")
+        return 1
+    }
+    let pool = open_once(url) catch { e => {
+        say(control_problem(e))
+        return 1
+    } }
+    // -1: no such person; -2: the login is someone else's; else how many sign-ins ended.
+    let done: Result<i64, sql.Error> = provide { sql.pg.Pooled(pool) } {
+        try {
+            // The person whose key is in `key_file`, when given: `mend server password` names
+            // this machine's person by the key the install keeps.
+            let who = if key_file.is_empty() { person.clone() } else {
+                let k = read_first_line(key_file) ?? ""
+                if api.is_access_key(k) { store.person_for_key(key_hash(k))? ?? "" } else { "" }
+            }
+            if store.account_of(who)? is .None { -1i64 } else if !l.is_empty() && !store.set_login(who, l)? { -2i64 } else {
+                store.set_password(who, hash, "", "", "set on the server")?.len().to_i64()
+            }
+        }
+    }
+    pool.close()
+    match done {
+        .Ok(-1) => {
+            say(if key_file.is_empty() { "no enabled person has the id $person" } else { "no enabled person has the key in $key_file" })
+            3
+        },
+        .Ok(-2) => {
+            say("another account signs in as $l: choose another login")
+            4
+        },
+        .Ok(n) => {
+            say("set the password${if l.is_empty() { "" } else { " and the login $l" }}; $n browser sign-ins ended")
+            0
+        },
+        .Err(e) => {
+            say("could not set the password: database error ${std.text.show(e)}")
+            1
+        },
+    }
 }

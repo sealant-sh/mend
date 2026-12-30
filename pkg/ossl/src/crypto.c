@@ -129,5 +129,26 @@ int64_t eo_gcm_open(const uint8_t *key, size_t klen, const uint8_t *nonce, size_
     return r;
 }
 
+/* scrypt (RFC 7914) of pass under salt: cost N = 2^log_n, block size r, parallelism p, `cap` bytes
+ * into out, on the calling thread. OpenSSL refuses to use more than `max_mem` bytes, so a cost the
+ * caller did not mean cannot take the machine's memory. Returns 0 or -1. */
+int32_t eo_scrypt(const uint8_t *pass, size_t plen, const uint8_t *salt, size_t slen, uint32_t log_n, uint32_t r,
+                  uint32_t p, uint64_t max_mem, uint8_t *out, size_t cap) {
+    if (plen > (size_t)INT32_MAX || slen < 8 || slen > 64 || cap < 16 || cap > 64 || log_n < 1 || log_n > 24 || r == 0 || p == 0) return -1;
+    int ok = EVP_PBE_scrypt((const char *)pass, plen, salt, slen, (uint64_t)1 << log_n, r, p, max_mem, out, cap);
+    ERR_clear_error();
+    if (ok != 1) {
+        OPENSSL_cleanse(out, cap);
+        return -1;
+    }
+    return 0;
+}
+
+/* Whether a and b hold the same bytes, in time that depends only on their lengths. */
+int32_t eo_equal(const uint8_t *a, size_t alen, const uint8_t *b, size_t blen) {
+    if (alen != blen) return 0;
+    return CRYPTO_memcmp(a, b, alen) == 0 ? 1 : 0;
+}
+
 /* Wipes n bytes where the compiler cannot elide it. */
 void eo_cleanse(uint8_t *buf, size_t n) { OPENSSL_cleanse(buf, n); }

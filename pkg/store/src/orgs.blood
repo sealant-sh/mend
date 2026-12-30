@@ -1,0 +1,745 @@
+namespace store
+
+// Organizations and who is in them: invitations, roles, leaving and removal, password resets, a
+// project's visibility and its take-over, access keys, machines' approvals, the operator's view,
+// and the audit log. Locks, in this order: the organization's row, then a member's row (through
+// `hold`), then whatever else the change touches. A session's row is never taken here: removing
+// a person commits first and stops their sessions after, each in its own transaction, so a prompt
+// that holds a session waits for no organization.
+
+priv fn org_lock(tx: sql.Tx, org: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(org) { return false }
+    tx.scalar_opt<str>(sql"SELECT id::text FROM organizations WHERE id = $org::uuid FOR UPDATE")?.is_some()
+}
+
+// Invitations.
+
+/// The longest an invitation lasts, and how long by default.
+pub const INVITATION_MAX_DAYS: i64 = 30
+pub const INVITATION_DAYS: i64 = 7
+
+@derive(sql.Row, Eq, Show)
+pub struct InvitationRow {
+    pub id: str
+    pub role: str
+    pub note: str
+    /// `open`, `accepted`, `revoked` or `expired`.
+    pub state: str
+    pub created_at: str
+    pub expires_at: str
+    pub by: str
+}
+
+priv fn invitation_select() -> str {
+    let made = iso("i.created_at")
+    let ends = iso("i.expires_at")
+    "SELECT i.id::text AS id, i.role, i.note, CASE WHEN i.accepted_at IS NOT NULL THEN 'accepted' WHEN i.revoked_at IS NOT NULL THEN 'revoked' WHEN i.expires_at <= now() THEN 'expired' ELSE 'open' END AS state, $made AS created_at, $ends AS expires_at, coalesce((SELECT p.name FROM people p WHERE p.id = i.created_by), 'the operator') AS by FROM invitations i"
+}
+
+/// An invitation to `g`'s organization (`Invite`), as `role`, for `days` (clamped to 1 to 30),
+/// keeping only `token_sha256`.
+pub fn create_invitation(g: access.Grant, role: access.Role, days: i64, note: str, token_sha256: Vec<u8>) -> Option<InvitationRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.Invite { return .None }
+    let org = g.org()
+    let by = g.person()
+    let d = std.num.clamp(days, 1, INVITATION_MAX_DAYS)
+    let r = role_name(role)
+    sql.tx({ mut tx =>
+        if !org_lock(tx, org)? || !hold(tx, g)? { return .None }
+        let id = tx.scalar<str>(sql"INSERT INTO invitations (organization_id, token_sha256, role, created_by, note, expires_at) VALUES ($org::uuid, $token_sha256, $r, $by::uuid, $note, now() + make_interval(days => $d::integer)) RETURNING id::text")?
+        audit(tx, org, by, "invitation.created", id, sql"jsonb_build_object('role', $r::text, 'days', $d::bigint)")?
+        let select = invitation_select()
+        .Some(tx.query_one<InvitationRow>(sql"${sql.frag(select)} WHERE i.id = $id::uuid")?)
+    })?
+}
+
+/// The invitations of `g`'s organization (`ListInvites`), newest first: at most 200.
+pub fn list_invitations(g: access.Grant) -> Vec<InvitationRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ListInvites { return [] }
+    let org = g.org()
+    let select = invitation_select()
+    sql"${sql.frag(select)} WHERE i.organization_id = $org::uuid ORDER BY i.created_at DESC LIMIT 200".query_as<InvitationRow>()?
+}
+
+/// Revokes invitation `id` of `g`'s organization (`RevokeInvite`) if it is still open.
+pub fn revoke_invitation(g: access.Grant, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.RevokeInvite || !is_uuid_text(id) { return false }
+    let org = g.org()
+    let by = g.person()
+    sql.tx({ mut tx =>
+        if !org_lock(tx, org)? || !hold(tx, g)? { return false }
+        let n = tx.exec(sql"UPDATE invitations SET revoked_at = now() WHERE id = $id::uuid AND organization_id = $org::uuid AND accepted_at IS NULL AND revoked_at IS NULL")?
+        if n == 1 { audit(tx, org, by, "invitation.revoked", id, sql"'{}'::jsonb")? }
+        n == 1
+    })?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct InvitationLook {
+    pub org_name: str
+    pub role: str
+    pub state: str
+}
+
+/// What the holder of an invitation's link reads before accepting: whose it is, as what, and
+/// whether it is still open. Nothing else of the organization.
+pub fn invitation_look(token_sha256: Vec<u8>) -> Option<InvitationLook> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT o.name AS org_name, i.role, CASE WHEN i.accepted_at IS NOT NULL THEN 'accepted' WHEN i.revoked_at IS NOT NULL THEN 'revoked' WHEN i.expires_at <= now() THEN 'expired' ELSE 'open' END AS state FROM invitations i JOIN organizations o ON o.id = i.organization_id WHERE i.token_sha256 = $token_sha256".query_opt<InvitationLook>()?
+}
+
+/// What accepting an invitation came to.
+@derive(Eq, Show)
+pub enum Accepted {
+    /// `person` is now a member of `org`.
+    Joined { person: str, org: str, role: str }
+    /// It was used, revoked or has expired.
+    Spent { state: str }
+    Unknown
+    /// The login is someone else's.
+    LoginTaken
+}
+
+@derive(sql.Row)
+priv struct OpenInvitation {
+    id: str
+    org: str
+    role: str
+    state: str
+}
+
+/// Takes the invitation `token_sha256` names, locked: used once, by whoever commits first.
+priv fn take_invitation(tx: sql.Tx, token_sha256: Vec<u8>) -> Result<OpenInvitation, Accepted> needs { sql.Db } fails { sql.Error } {
+    // The organization's row first, as a revoke takes them, so the two never wait on each other.
+    let .Some(org) = tx.scalar_opt<str>(sql"SELECT organization_id::text FROM invitations WHERE token_sha256 = $token_sha256")? else { return .Err(Accepted.Unknown) }
+    if !org_lock(tx, org)? { return .Err(Accepted.Unknown) }
+    let .Some(inv) = tx.query_opt<OpenInvitation>(sql"SELECT id::text AS id, organization_id::text AS org, role, CASE WHEN accepted_at IS NOT NULL THEN 'accepted' WHEN revoked_at IS NOT NULL THEN 'revoked' WHEN expires_at <= now() THEN 'expired' ELSE 'open' END AS state FROM invitations WHERE token_sha256 = $token_sha256 FOR UPDATE")? else { return .Err(Accepted.Unknown) }
+    if inv.state != "open" { return .Err(Accepted.Spent { state: inv.state.clone() }) }
+    .Ok(inv)
+}
+
+/// A new account accepts invitation `token_sha256`: `name` and `login`, with `password_hash`.
+/// With `key`, a key of the new member's in the organization is made too, named `key_name`.
+pub fn accept_invitation_new(token_sha256: Vec<u8>, name: str, login: str, password_hash: str, key: Option<Vec<u8>>, key_name: str) -> Accepted needs { sql.Db } fails { sql.Error } {
+    if !login_ok(login) { return Accepted.LoginTaken }
+    let made = try {
+        sql.tx({ mut tx =>
+            let inv = match move take_invitation(tx, token_sha256)? {
+                .Ok(i) => i,
+                .Err(a) => return a,
+            }
+            if tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM people WHERE login = $login)")? { return Accepted.LoginTaken }
+            let person = tx.scalar<str>(sql"INSERT INTO people (name, login, password_hash, password_changed_at) VALUES ($name, $login, $password_hash, now()) RETURNING id::text")?
+            join_by(tx, inv, person, key, key_name)?
+        })?
+    }
+    // Two new accounts taking one login at once: the second is told it is taken.
+    if made is .Err(sql.Error.UniqueViolation) { return Accepted.LoginTaken }
+    made?
+}
+
+/// Person `person`, signed in, accepts invitation `token_sha256`: they join, or a member invited
+/// as an owner becomes one. No second account is made.
+pub fn accept_invitation_as(token_sha256: Vec<u8>, person: str, key: Option<Vec<u8>>, key_name: str) -> Accepted needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let inv = match move take_invitation(tx, token_sha256)? {
+            .Ok(i) => i,
+            .Err(a) => return a,
+        }
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM people WHERE id = $person::uuid AND disabled_at IS NULL FOR UPDATE")? else { return Accepted.Unknown }
+        join_by(tx, inv, person, key, key_name)?
+    })?
+}
+
+priv fn join_by(tx: sql.Tx, inv: OpenInvitation, person: str, key: Option<Vec<u8>>, key_name: str) -> Accepted needs { sql.Db } fails { sql.Error } {
+    let org = inv.org.clone()
+    let iid = inv.id.clone()
+    let role = inv.role.clone()
+    let had = tx.scalar_opt<str>(sql"SELECT role FROM memberships WHERE organization_id = $org::uuid AND person_id = $person::uuid")?
+    let now_role = match had {
+        .Some(r) => {
+            if r == "member" && role == "owner" {
+                let _ = tx.exec(sql"UPDATE memberships SET role = 'owner' WHERE organization_id = $org::uuid AND person_id = $person::uuid")?
+                audit(tx, org, person, "member.role_changed", person, sql"jsonb_build_object('role', 'owner', 'by', 'invitation')")?
+                "owner"
+            } else { r }
+        },
+        .None => {
+            let _ = tx.exec(sql"INSERT INTO memberships (organization_id, person_id, role) VALUES ($org::uuid, $person::uuid, $role)")?
+            audit(tx, org, person, "member.added", person, sql"jsonb_build_object('role', $role::text, 'invitation', $iid::text)")?
+            role.clone()
+        },
+    }
+    let _ = tx.exec(sql"UPDATE invitations SET accepted_at = now(), accepted_by = $person::uuid WHERE id = $iid::uuid")?
+    audit(tx, org, person, "invitation.accepted", iid, sql"jsonb_build_object('role', $role::text)")?
+    if key is .Some(k) {
+        let kid = new_key(tx, person, org, k, key_name, 90)?
+        audit(tx, org, person, "access_key.created", kid, sql"jsonb_build_object('name', $key_name::text, 'days', 90, 'by', 'invitation')")?
+    }
+    Accepted.Joined { person: person.clone(), org, role: now_role }
+}
+
+// Members.
+
+@derive(sql.Row, Eq, Show)
+pub struct MemberRow {
+    pub person: str
+    pub name: str
+    pub login: str
+    pub role: str
+    pub joined_at: str
+}
+
+/// The members of `g`'s organization (`ReadOrg`), oldest first.
+pub fn members_of(g: access.Grant) -> Vec<MemberRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ReadOrg { return [] }
+    let org = g.org()
+    let joined = iso("m.created_at")
+    sql"SELECT m.person_id::text AS person, p.name, coalesce(p.login, '') AS login, m.role, ${sql.frag(joined)} AS joined_at FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = $org::uuid ORDER BY m.created_at, m.person_id".query_as<MemberRow>()?
+}
+
+pub fn org_name(org: str) -> str needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(org) { return "" }
+    sql"SELECT name FROM organizations WHERE id = $org::uuid".scalar_opt<str>()? ?? ""
+}
+
+/// What a change of role came to.
+@derive(Copy, Eq, Show)
+pub enum RoleChange { Done, Unchanged, LastOwner, NotFound }
+
+/// Makes the member `g` is for (`ChangeRole`) an owner or a member. The last owner stays: two
+/// owners demoting each other at once are one after the other, under the organization's lock, and
+/// the second is refused.
+pub fn change_role(g: access.Grant, role: access.Role) -> RoleChange needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ChangeRole { return RoleChange.NotFound }
+    let org = g.org()
+    let by = g.person()
+    let person = g.subject()
+    let r = role_name(role)
+    sql.tx({ mut tx =>
+        if !org_lock(tx, org)? || !hold(tx, g)? { return RoleChange.NotFound }
+        let .Some(now) = tx.scalar_opt<str>(sql"SELECT role FROM memberships WHERE organization_id = $org::uuid AND person_id = $person::uuid FOR UPDATE")? else { return RoleChange.NotFound }
+        if now == r { return RoleChange.Unchanged }
+        if now == "owner" {
+            let others = tx.scalar<i64>(sql"SELECT count(*)::bigint FROM memberships WHERE organization_id = $org::uuid AND role = 'owner' AND person_id <> $person::uuid")?
+            if others == 0 { return RoleChange.LastOwner }
+        }
+        let _ = tx.exec(sql"UPDATE memberships SET role = $r WHERE organization_id = $org::uuid AND person_id = $person::uuid")?
+        audit(tx, org, by, "member.role_changed", person, sql"jsonb_build_object('role', $r::text, 'was', $now::text)")?
+        RoleChange.Done
+    })?
+}
+
+/// What a removal came to.
+@derive(Eq, Show)
+pub enum Removal {
+    /// Gone from the organization. `credentials` are the keys and sign-ins that ended with it, so
+    /// their streams end too; `last` when it was their last organization.
+    Removed { person: str, credentials: Vec<str>, last: bool }
+    LastOwner
+    /// Leaving one's only organization: an owner removes them instead.
+    OnlyOrganization
+    NotFound
+}
+
+/// Removes the member `g` is for from `g`'s organization (`RemoveMember`, or `Leave` for oneself).
+/// Under the organization's lock: the last owner stays. Their keys for it are revoked, so being
+/// added back revives none, and the sign-ins acting in it end. From their last organization, all
+/// their sign-ins end, and the account opens nothing until another invitation is accepted with
+/// its login and password: it is not disabled, which is the operator's, so they can come back. Their sessions are stopped after this commits
+/// (`stop_sessions_without_access`); their private projects stay, unseen.
+pub fn remove_member(g: access.Grant) -> Removal needs { sql.Db } fails { sql.Error } {
+    let act = g.action()
+    if act != access.Action.RemoveMember && act != access.Action.Leave { return Removal.NotFound }
+    let org = g.org()
+    let by = g.person()
+    let person = if act == access.Action.Leave { g.person() } else { g.subject() }
+    sql.tx({ mut tx =>
+        if !org_lock(tx, org)? || !hold(tx, g)? { return Removal.NotFound }
+        let .Some(role) = tx.scalar_opt<str>(sql"SELECT role FROM memberships WHERE organization_id = $org::uuid AND person_id = $person::uuid FOR UPDATE")? else { return Removal.NotFound }
+        if role == "owner" {
+            let others = tx.scalar<i64>(sql"SELECT count(*)::bigint FROM memberships WHERE organization_id = $org::uuid AND role = 'owner' AND person_id <> $person::uuid")?
+            if others == 0 { return Removal.LastOwner }
+        }
+        let elsewhere = tx.scalar<i64>(sql"SELECT count(*)::bigint FROM memberships WHERE person_id = $person::uuid AND organization_id <> $org::uuid")?
+        if act == access.Action.Leave && elsewhere == 0 { return Removal.OnlyOrganization }
+        let _ = tx.exec(sql"DELETE FROM memberships WHERE organization_id = $org::uuid AND person_id = $person::uuid")?
+        let creds: Vec<str> = []
+        for k in tx.query_as<IdRow>(sql"UPDATE access_keys SET revoked_at = now(), revoked_why = 'removed' WHERE person_id = $person::uuid AND organization_id = $org::uuid AND revoked_at IS NULL RETURNING id::text AS id")? { creds.push("key:${k.id}") }
+        let last = elsewhere == 0
+        let ended = if last {
+            tx.query_as<IdRow>(sql"UPDATE web_sessions SET ended_at = now(), ended_why = 'removed' WHERE person_id = $person::uuid AND ended_at IS NULL RETURNING id::text AS id")?
+        } else {
+            tx.query_as<IdRow>(sql"UPDATE web_sessions SET ended_at = now(), ended_why = 'removed' WHERE person_id = $person::uuid AND organization_id = $org::uuid AND ended_at IS NULL RETURNING id::text AS id")?
+        }
+        for w in ended { creds.push("web:${w.id}") }
+        let what = if act == access.Action.Leave { "member.left" } else { "member.removed" }
+        audit(tx, org, by, what, person, sql"jsonb_build_object('role', $role::text, 'keys_revoked', ${creds.len().to_i64()}::bigint, 'last_organization', $last::boolean)")?
+        Removal.Removed { person: person.clone(), credentials: creds, last }
+    })?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct StoppedRow {
+    pub session: str
+    pub owner: str
+    pub org: str
+}
+
+/// Stops, as Phase 3's stop does, every open session whose owner may no longer steer it: not a
+/// member of its project's organization, or disabled. A final save is asked of each, never a
+/// discard. Each in its own transaction with its row locked, and decided again there. Returns
+/// the sessions stopped. The removal route calls it at once; the retention thread calls it too,
+/// so a server killed between a removal and its stops stops them when it comes back.
+pub fn stop_sessions_without_access(limit: i64) -> Vec<StoppedRow> needs { sql.Db } fails { sql.Error } {
+    let due = sql"SELECT s.id::text AS session, s.owner_id::text AS owner, p.organization_id::text AS org FROM sessions s JOIN projects p ON p.id = s.project_id JOIN people o ON o.id = s.owner_id WHERE s.deleted_at IS NULL AND (o.disabled_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = p.organization_id AND m.person_id = s.owner_id)) AND (s.save_state = 'live' OR EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled' AND NOT t.stop)) ORDER BY s.created_at LIMIT $limit".query_as<StoppedRow>()?
+    let out: Vec<StoppedRow> = []
+    for d in due {
+        let sid = d.session.clone()
+        let stopped = sql.tx({ mut tx =>
+            let .Some(_) = tx.scalar_opt<str>(sql"SELECT s.id::text FROM sessions s JOIN projects p ON p.id = s.project_id JOIN people o ON o.id = s.owner_id WHERE s.id = $sid::uuid AND s.deleted_at IS NULL AND (o.disabled_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = p.organization_id AND m.person_id = s.owner_id)) FOR UPDATE OF s")? else { return false }
+            let _ = ask_save_in(tx, sid)?
+            let _ = stop_open_turn(tx, sid)?
+            // Their prompts still queued never run: no one may send them now.
+            settle_queued(tx, sid, "its owner no longer has access")?
+            let _ = append_event(tx, sid, "", "session.stopped_no_access", sql"jsonb_build_object('why', 'its owner no longer has access: it is saved and stopped, never discarded')")?
+            let org = d.org.clone()
+            audit(tx, org, "", "session.stopped_no_access", sid, sql"jsonb_build_object('owner', ${d.owner}::text)")?
+            true
+        })?
+        if stopped { out.push(d.clone()) }
+    }
+    out
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct DepartedSession {
+    pub person: str
+    pub name: str
+    pub session: str
+    /// The session's save: `stopping`, `saving`, `saved`, `failed` or `live`.
+    pub save: str
+    pub why: str
+    /// The machines that still hold a workspace of it that is not removed, comma-separated.
+    pub on: str
+}
+
+/// For the owners (`ListOrphans`): the sessions of people no longer in the organization, with
+/// whether each is saved yet and where what is left waits. Being removed and having one's work
+/// saved are two facts: this says the second.
+pub fn departed_sessions(g: access.Grant) -> Vec<DepartedSession> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ListOrphans { return [] }
+    let org = g.org()
+    sql"SELECT s.owner_id::text AS person, o.name, s.id::text AS session, s.save_state AS save, s.save_why AS why, coalesce((SELECT string_agg(DISTINCT x.node_id, ',') FROM workspaces x WHERE x.session_id = s.id AND x.removal <> 'removed'), '') AS on FROM sessions s JOIN projects p ON p.id = s.project_id JOIN people o ON o.id = s.owner_id WHERE p.organization_id = $org::uuid AND s.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = p.organization_id AND m.person_id = s.owner_id AND o.disabled_at IS NULL) ORDER BY o.name, s.created_at LIMIT 500".query_as<DepartedSession>()?
+}
+
+// Password resets.
+
+/// How long a reset link lasts.
+pub const RESET_HOURS: i64 = 24
+
+/// A reset link for the member `g` is for (`ResetLink`), keeping only `token_sha256`. Earlier
+/// links of theirs stop working: only the newest does.
+pub fn create_reset(g: access.Grant, token_sha256: Vec<u8>) -> bool needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ResetLink { return false }
+    let org = g.org()
+    let by = g.person()
+    let person = g.subject()
+    sql.tx({ mut tx =>
+        if !org_lock(tx, org)? || !hold(tx, g)? { return false }
+        new_reset(tx, person, by, token_sha256)?
+        audit(tx, org, by, "member.password_reset_issued", person, sql"'{}'::jsonb")?
+        true
+    })?
+}
+
+priv fn new_reset(tx: sql.Tx, person: str, by: str, token_sha256: Vec<u8>) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"UPDATE password_resets SET revoked_at = now() WHERE person_id = $person::uuid AND used_at IS NULL AND revoked_at IS NULL")?
+    let who: Option<str> = if by.is_empty() { .None } else { .Some(by.clone()) }
+    let hours = RESET_HOURS
+    let _ = tx.exec(sql"INSERT INTO password_resets (person_id, token_sha256, created_by, expires_at) VALUES ($person::uuid, $token_sha256, $who::uuid, now() + make_interval(hours => $hours::integer))")?
+}
+
+/// The operator's reset link for any account (`OperatorWrite`), recorded in each of its
+/// organizations' logs.
+pub fn operator_reset(g: access.Grant, person: str, token_sha256: Vec<u8>) -> bool needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OperatorWrite || !is_uuid_text(person) { return false }
+    let by = g.person()
+    sql.tx({ mut tx =>
+        if !hold_operator(tx, g)? { return false }
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM people WHERE id = $person::uuid FOR UPDATE")? else { return false }
+        new_reset(tx, person, by, token_sha256)?
+        for o in tx.query_as<IdRow>(sql"SELECT organization_id::text AS id FROM memberships WHERE person_id = $person::uuid")? { audit(tx, o.id, by, "recovery.password_reset_issued", person, sql"jsonb_build_object('by', 'operator')")? }
+        audit(tx, "", by, "recovery.password_reset_issued", person, sql"'{}'::jsonb")?
+        true
+    })?
+}
+
+/// Whether reset link `r` of account `p` works now, as SQL: open, and still one its maker could
+/// give, by `access`'s rule for `ResetLink`. A link given for a plain member stops working once
+/// they own an organization, belong to another, or its maker is no longer an owner of theirs:
+/// else whoever holds it would take an account they may no longer reset.
+const RESET_STANDS: str = "r.used_at IS NULL AND r.revoked_at IS NULL AND r.expires_at > now() AND p.disabled_at IS NULL AND EXISTS (SELECT 1 FROM people c WHERE c.id = r.created_by AND c.disabled_at IS NULL AND (c.operator OR (NOT p.operator AND (SELECT count(*) FROM memberships x WHERE x.person_id = p.id) = 1 AND EXISTS (SELECT 1 FROM memberships t JOIN memberships o ON o.organization_id = t.organization_id WHERE t.person_id = p.id AND t.role <> 'owner' AND o.person_id = c.id AND o.role = 'owner'))))"
+
+/// Uses reset link `token_sha256`, once: sets the password to `password_hash` and ends every
+/// sign-in of the account, in one transaction, so a link is never spent for nothing. Returns the
+/// person and the sign-ins ended.
+pub fn use_reset(token_sha256: Vec<u8>, password_hash: str) -> Option<(str, Vec<str>)> needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(person) = tx.scalar_opt<str>(sql"SELECT person_id::text FROM password_resets WHERE token_sha256 = $token_sha256")? else { return .None }
+        // The account's row, which joining another organization takes too.
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM people WHERE id = $person::uuid FOR UPDATE")? else { return .None }
+        let n = tx.exec(sql"UPDATE password_resets r SET used_at = now() FROM people p WHERE p.id = r.person_id AND r.token_sha256 = $token_sha256 AND ${sql.frag(RESET_STANDS)}")?
+        if n != 1 { return .None }
+        .Some((person.clone(), set_password_in(tx, person, password_hash, "", person, "reset link")?))
+    })?
+}
+
+/// Whether a reset link is one that would work now, without using it.
+pub fn reset_open(token_sha256: Vec<u8>) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM password_resets r JOIN people p ON p.id = r.person_id WHERE r.token_sha256 = $token_sha256 AND ${sql.frag(RESET_STANDS)})".scalar<bool>()?
+}
+
+// Projects.
+
+@derive(Copy, Eq, Show)
+pub enum Visibility { Done, Unchanged, OthersSessions, NotFound }
+
+/// Shares project `g` is for (`ShareProject`) with the organization, or makes it private again.
+/// It stays shared while someone other than its creator has a session in it: making it private
+/// would hide their own work from them.
+pub fn set_shared(g: access.Grant, shared: bool) -> Visibility needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ShareProject { return Visibility.NotFound }
+    let id = g.subject()
+    let org = g.org()
+    let by = g.person()
+    sql.tx({ mut tx =>
+        let .Some(now) = tx.scalar_opt<bool>(sql"SELECT shared FROM projects WHERE id = $id::uuid FOR UPDATE")? else { return Visibility.NotFound }
+        if !hold(tx, g)? { return Visibility.NotFound }
+        if now == shared { return Visibility.Unchanged }
+        if !shared && tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.project_id = $id::uuid AND s.owner_id <> p.owner_id AND s.deleted_at IS NULL)")? { return Visibility.OthersSessions }
+        let _ = tx.exec(sql"UPDATE projects SET shared = $shared WHERE id = $id::uuid")?
+        audit(tx, org, by, "project.visibility_changed", id, sql"jsonb_build_object('shared', $shared::boolean)")?
+        Visibility.Done
+    })?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct OrphanRow {
+    pub id: str
+    pub name: str
+    pub creator: str
+    pub creator_name: str
+}
+
+/// For the owners (`ListOrphans`): private projects of people no longer in the organization, by
+/// name, for a take-over. Nothing in them is read.
+pub fn orphan_projects(g: access.Grant) -> Vec<OrphanRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ListOrphans { return [] }
+    let org = g.org()
+    sql"SELECT p.id::text AS id, p.name, p.owner_id::text AS creator, c.name AS creator_name FROM projects p JOIN people c ON c.id = p.owner_id WHERE p.organization_id = $org::uuid AND NOT p.shared AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = p.organization_id AND m.person_id = p.owner_id AND c.disabled_at IS NULL) ORDER BY p.created_at LIMIT 500".query_as<OrphanRow>()?
+}
+
+/// An owner takes over the private project `g` is for (`TakeOver`): it becomes theirs, recorded.
+pub fn take_over(g: access.Grant) -> bool needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.TakeOver { return false }
+    let id = g.subject()
+    let org = g.org()
+    let by = g.person()
+    sql.tx({ mut tx =>
+        let .Some(from) = tx.scalar_opt<str>(sql"SELECT owner_id::text FROM projects WHERE id = $id::uuid FOR UPDATE")? else { return false }
+        if !hold(tx, g)? { return false }
+        let _ = tx.exec(sql"UPDATE projects SET owner_id = $by::uuid, taken_over_from = $from::uuid, taken_over_at = now() WHERE id = $id::uuid")?
+        audit(tx, org, by, "project.taken_over", id, sql"jsonb_build_object('from', $from::text)")?
+        true
+    })?
+}
+
+/// Whether the organization of project `project` has room for another open session: under its
+/// limit, if the operator set one. `(open, limit)` when it has none.
+pub fn session_room(project: str) -> Option<(i64, i64)> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(project) { return .None }
+    let row = sql"SELECT (SELECT count(*) FROM sessions s JOIN projects q ON q.id = s.project_id WHERE q.organization_id = o.id AND s.deleted_at IS NULL AND (s.save_state <> 'saved' OR EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled')))::bigint AS a, coalesce(o.max_open_sessions, -1)::bigint AS b FROM organizations o JOIN projects p ON p.organization_id = o.id WHERE p.id = $project::uuid".query_opt<NumPair>()?
+    let .Some(r) = row else { return .None }
+    if r.b < 0 || r.a < r.b { return .None }
+    .Some((r.a, r.b))
+}
+
+@derive(sql.Row)
+priv struct NumPair { a: i64, b: i64 }
+
+// Access keys.
+
+@derive(sql.Row, Eq, Show)
+pub struct KeyRow {
+    pub id: str
+    pub name: str
+    pub org: str
+    pub created_at: str
+    /// "" when it never expires.
+    pub expires_at: str
+    /// `live`, `expired` or `revoked`.
+    pub state: str
+}
+
+priv fn key_select() -> str {
+    let made = iso("k.created_at")
+    let ends = iso("k.expires_at")
+    "SELECT k.id::text AS id, k.label AS name, k.organization_id::text AS org, $made AS created_at, coalesce($ends, '') AS expires_at, CASE WHEN k.revoked_at IS NOT NULL THEN 'revoked' WHEN k.expires_at IS NOT NULL AND k.expires_at <= now() THEN 'expired' ELSE 'live' END AS state FROM access_keys k"
+}
+
+/// The longest a key lasts.
+pub const KEY_MAX_DAYS: i64 = 365
+
+/// A new key of `g`'s person in their organization (`CreateKey`), named `name`, for `days` (0:
+/// it never expires), keeping only `key_sha256`.
+pub fn create_key(g: access.Grant, key_sha256: Vec<u8>, name: str, days: i64) -> Option<KeyRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.CreateKey || days < 0 || days > KEY_MAX_DAYS { return .None }
+    let person = g.person()
+    let org = g.org()
+    sql.tx({ mut tx =>
+        if !hold(tx, g)? { return .None }
+        let id = new_key(tx, person, org, key_sha256, name, days)?
+        audit(tx, org, person, "access_key.created", id, sql"jsonb_build_object('name', $name::text, 'days', $days::bigint)")?
+        let select = key_select()
+        .Some(tx.query_one<KeyRow>(sql"${sql.frag(select)} WHERE k.id = $id::uuid")?)
+    })?
+}
+
+priv fn new_key(tx: sql.Tx, person: str, org: str, key_sha256: Vec<u8>, name: str, days: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let ends: Option<i64> = if days > 0 { .Some(days) } else { .None }
+    tx.scalar<str>(sql"INSERT INTO access_keys (person_id, organization_id, key_sha256, label, expires_at) VALUES ($person::uuid, $org::uuid, $key_sha256, $name, now() + make_interval(days => $ends::integer)) RETURNING id::text")?
+}
+
+/// `g`'s person's keys in their organization (`ListKeys`), newest first. Never a key itself.
+pub fn list_keys(g: access.Grant) -> Vec<KeyRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ListKeys { return [] }
+    let person = g.person()
+    let org = g.org()
+    let select = key_select()
+    sql"${sql.frag(select)} WHERE k.person_id = $person::uuid AND k.organization_id = $org::uuid ORDER BY k.created_at DESC LIMIT 500".query_as<KeyRow>()?
+}
+
+/// Revokes key `id` of `g`'s person (`RevokeKey`). Returns its credential, so its streams end.
+pub fn revoke_key(g: access.Grant, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.RevokeKey || !is_uuid_text(id) { return .None }
+    let person = g.person()
+    let org = g.org()
+    sql.tx({ mut tx =>
+        if !hold(tx, g)? { return .None }
+        let n = tx.exec(sql"UPDATE access_keys SET revoked_at = now(), revoked_why = 'revoked' WHERE id = $id::uuid AND person_id = $person::uuid AND organization_id = $org::uuid AND revoked_at IS NULL")?
+        if n != 1 { return .None }
+        audit(tx, org, person, "access_key.revoked", id, sql"'{}'::jsonb")?
+        .Some("key:$id")
+    })?
+}
+
+// Machines' approvals.
+
+/// How long a machine's `mend login` waits for its person, and how many may wait at once.
+pub const APPROVAL_MINUTES: i64 = 10
+pub const MAX_WAITING_APPROVALS: i64 = 1_000
+
+/// A machine asks to be approved, showing `code`, with the hash of its own new key and of the
+/// secret it asks after it with. `None` when too many wait, or the code is taken.
+pub fn start_approval(code: str, poll_sha256: Vec<u8>, key_sha256: Vec<u8>, machine: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let made: Result<Option<str>, sql.Error> = try {
+        sql.tx({ mut tx =>
+            let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(7002)")?
+            let _ = tx.exec(sql"DELETE FROM approvals WHERE expires_at < now() - interval '1 hour'")?
+            let waiting = tx.scalar<i64>(sql"SELECT count(*)::bigint FROM approvals WHERE state = 'waiting' AND expires_at > now()")?
+            if waiting >= MAX_WAITING_APPROVALS { return Option<str>.None }
+            let minutes = APPROVAL_MINUTES
+            Option<str>.Some(tx.scalar<str>(sql"INSERT INTO approvals (code, poll_sha256, key_sha256, machine, expires_at) VALUES ($code, $poll_sha256, $key_sha256, $machine, now() + make_interval(mins => $minutes::integer)) RETURNING id::text")?)
+        })?
+    }
+    // A code another machine took meanwhile: it asks again with another.
+    if made is .Err(sql.Error.UniqueViolation) || made is .Err(sql.Error.Constraint) { return .None }
+    made?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ApprovalRow {
+    pub id: str
+    pub machine: str
+    /// `login` or `machine`.
+    pub kind: str
+    /// `waiting`, `approved`, `denied` or `expired`.
+    pub state: str
+}
+
+priv fn approval_select() -> str {
+    "SELECT id::text AS id, machine, kind, CASE WHEN state = 'waiting' AND expires_at <= now() THEN 'expired' ELSE state END AS state FROM approvals"
+}
+
+/// The approval a person typed or followed the code of.
+pub fn approval_by_code(code: str) -> Option<ApprovalRow> needs { sql.Db } fails { sql.Error } {
+    if code.len() != 9 { return .None }
+    let select = approval_select()
+    sql"${sql.frag(select)} WHERE code = $code".query_opt<ApprovalRow>()?
+}
+
+/// What the machine reads when it asks after its approval with its secret.
+pub fn poll_approval(id: str, poll_sha256: Vec<u8>) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return .None }
+    let select = approval_select()
+    let row = sql"${sql.frag(select)} WHERE id = $id::uuid AND poll_sha256 = $poll_sha256".query_opt<ApprovalRow>()?
+    row.map({ move r => r.state })
+}
+
+/// The person decides the machine's approval with `code` (`ApproveMachine`): with `approve`, its
+/// key is made, as their key in their organization, named `name`, for `days`. Once: the first
+/// decision stands.
+pub fn decide_approval(g: access.Grant, code: str, approve: bool, name: str, days: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ApproveMachine || days < 0 || days > KEY_MAX_DAYS { return .None }
+    let person = g.person()
+    let org = g.org()
+    sql.tx({ mut tx =>
+        let .Some(a) = tx.query_opt<ApprovalKey>(sql"SELECT id::text AS id, key_sha256 AS key FROM approvals WHERE code = $code AND kind = 'login' AND state = 'waiting' AND expires_at > now() FOR UPDATE")? else { return .None }
+        if !hold(tx, g)? { return .None }
+        let aid = a.id.clone()
+        if !approve {
+            let _ = tx.exec(sql"UPDATE approvals SET state = 'denied', person_id = $person::uuid, organization_id = $org::uuid, decided_at = now() WHERE id = $aid::uuid")?
+            return .Some("denied")
+        }
+        let kid = new_key(tx, person, org, a.key.clone(), name, days)?
+        let _ = tx.exec(sql"UPDATE approvals SET state = 'approved', person_id = $person::uuid, organization_id = $org::uuid, decided_at = now() WHERE id = $aid::uuid")?
+        audit(tx, org, person, "access_key.created", kid, sql"jsonb_build_object('name', $name::text, 'days', $days::bigint, 'by', 'approval')")?
+        .Some("approved")
+    })?
+}
+
+@derive(sql.Row)
+priv struct ApprovalKey { id: str, key: Vec<u8> }
+
+// The operator.
+
+/// `hold` for the operator's grants: still the operator, still enabled.
+priv fn hold_operator(tx: sql.Tx, g: access.Grant) -> bool needs { sql.Db } fails { sql.Error } {
+    let person = g.person()
+    if !is_uuid_text(person) { return false }
+    tx.scalar_opt<bool>(sql"SELECT operator FROM people WHERE id = $person::uuid AND disabled_at IS NULL FOR SHARE")? == .Some(true) && g.action().kind() == access.Kind.Server
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct OrgCount {
+    pub id: str
+    pub name: str
+    pub members: i64
+    pub owners: i64
+    pub open_sessions: i64
+    /// -1 when it has no limit.
+    pub max_open_sessions: i64
+    pub created_at: str
+}
+
+/// Every organization, with counts and nothing of what it holds (`OperatorRead`).
+pub fn operator_orgs(g: access.Grant) -> Vec<OrgCount> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OperatorRead { return [] }
+    let made = iso("o.created_at")
+    sql"SELECT o.id::text AS id, o.name, (SELECT count(*) FROM memberships m WHERE m.organization_id = o.id)::bigint AS members, (SELECT count(*) FROM memberships m WHERE m.organization_id = o.id AND m.role = 'owner')::bigint AS owners, (SELECT count(*) FROM sessions s JOIN projects p ON p.id = s.project_id WHERE p.organization_id = o.id AND s.deleted_at IS NULL AND s.save_state <> 'saved')::bigint AS open_sessions, coalesce(o.max_open_sessions, -1)::bigint AS max_open_sessions, ${sql.frag(made)} AS created_at FROM organizations o ORDER BY o.created_at, o.id".query_as<OrgCount>()?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct PersonCount {
+    pub id: str
+    pub name: str
+    pub login: str
+    pub organizations: i64
+    pub operator: bool
+    pub disabled: bool
+}
+
+/// Every account (`OperatorRead`): names, how many organizations, and whether it is enabled.
+pub fn operator_people(g: access.Grant) -> Vec<PersonCount> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OperatorRead { return [] }
+    sql"SELECT p.id::text AS id, p.name, coalesce(p.login, '') AS login, (SELECT count(*) FROM memberships m WHERE m.person_id = p.id)::bigint AS organizations, p.operator, p.disabled_at IS NOT NULL AS disabled FROM people p ORDER BY p.created_at, p.id LIMIT 5000".query_as<PersonCount>()?
+}
+
+/// The operator makes an empty organization named `name` and an invitation for its first owner,
+/// keeping only `token_sha256` (`OperatorWrite`). Returns the organization's id.
+pub fn create_org(g: access.Grant, name: str, token_sha256: Vec<u8>, days: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OperatorWrite { return .None }
+    let by = g.person()
+    let d = std.num.clamp(days, 1, INVITATION_MAX_DAYS)
+    sql.tx({ mut tx =>
+        if !hold_operator(tx, g)? { return .None }
+        let org = tx.scalar<str>(sql"INSERT INTO organizations (name) VALUES ($name) RETURNING id::text")?
+        let inv = tx.scalar<str>(sql"INSERT INTO invitations (organization_id, token_sha256, role, note, expires_at) VALUES ($org::uuid, $token_sha256, 'owner', 'first owner', now() + make_interval(days => $d::integer)) RETURNING id::text")?
+        audit(tx, org, by, "organization.created", org, sql"jsonb_build_object('name', $name::text, 'by', 'operator')")?
+        audit(tx, org, by, "invitation.created", inv, sql"jsonb_build_object('role', 'owner', 'days', $d::bigint, 'by', 'operator')")?
+        audit(tx, "", by, "organization.created", org, sql"jsonb_build_object('name', $name::text)")?
+        .Some(org)
+    })?
+}
+
+/// The operator's invitation of another owner for organization `org`.
+pub fn operator_invite_owner(g: access.Grant, org: str, token_sha256: Vec<u8>, days: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OperatorWrite { return false }
+    let by = g.person()
+    let d = std.num.clamp(days, 1, INVITATION_MAX_DAYS)
+    sql.tx({ mut tx =>
+        if !hold_operator(tx, g)? || !org_lock(tx, org)? { return false }
+        let inv = tx.scalar<str>(sql"INSERT INTO invitations (organization_id, token_sha256, role, note, expires_at) VALUES ($org::uuid, $token_sha256, 'owner', 'from the operator', now() + make_interval(days => $d::integer)) RETURNING id::text")?
+        audit(tx, org, by, "invitation.created", inv, sql"jsonb_build_object('role', 'owner', 'days', $d::bigint, 'by', 'operator')")?
+        true
+    })?
+}
+
+/// The operator sets how many sessions of `org` may be open at once; -1 for no limit.
+pub fn set_org_limit(g: access.Grant, org: str, limit: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OperatorWrite || limit < -1 || limit > 100_000 { return false }
+    let by = g.person()
+    let l: Option<i64> = if limit < 0 { .None } else { .Some(limit) }
+    sql.tx({ mut tx =>
+        if !hold_operator(tx, g)? || !org_lock(tx, org)? { return false }
+        let _ = tx.exec(sql"UPDATE organizations SET max_open_sessions = $l::integer WHERE id = $org::uuid")?
+        audit(tx, org, by, "organization.limit_set", org, sql"jsonb_build_object('max_open_sessions', $limit::bigint, 'by', 'operator')")?
+        true
+    })?
+}
+
+/// What disabling an account came to.
+@derive(Eq, Show)
+pub enum Disabled { Done { credentials: Vec<str> }, Operator, NotFound }
+
+/// The operator disables account `person`: it opens nothing again, its sign-ins end, and its
+/// sessions are stopped and saved (`stop_sessions_without_access`). The operator's own cannot be.
+pub fn disable_person(g: access.Grant, person: str) -> Disabled needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OperatorWrite || !is_uuid_text(person) { return Disabled.NotFound }
+    let by = g.person()
+    sql.tx({ mut tx =>
+        if !hold_operator(tx, g)? { return Disabled.NotFound }
+        let .Some(op) = tx.scalar_opt<bool>(sql"SELECT operator FROM people WHERE id = $person::uuid AND disabled_at IS NULL FOR UPDATE")? else { return Disabled.NotFound }
+        if op { return Disabled.Operator }
+        let _ = tx.exec(sql"UPDATE people SET disabled_at = now() WHERE id = $person::uuid")?
+        let creds: Vec<str> = []
+        for w in tx.query_as<IdRow>(sql"UPDATE web_sessions SET ended_at = now(), ended_why = 'disabled' WHERE person_id = $person::uuid AND ended_at IS NULL RETURNING id::text AS id")? { creds.push("web:${w.id}") }
+        for k in tx.query_as<IdRow>(sql"SELECT id::text AS id FROM access_keys WHERE person_id = $person::uuid AND revoked_at IS NULL")? { creds.push("key:${k.id}") }
+        for o in tx.query_as<IdRow>(sql"SELECT organization_id::text AS id FROM memberships WHERE person_id = $person::uuid")? { audit(tx, o.id, by, "account.disabled", person, sql"jsonb_build_object('by', 'operator')")? }
+        audit(tx, "", by, "account.disabled", person, sql"'{}'::jsonb")?
+        Disabled.Done { credentials: creds }
+    })?
+}
+
+// The audit log.
+
+@derive(sql.Row, Eq, Show)
+pub struct AuditRow {
+    pub id: i64
+    pub at: str
+    pub actor: str
+    pub actor_name: str
+    pub action: str
+    pub subject: str
+    pub detail: str
+}
+
+/// The audit log of `g`'s organization (`ReadAudit`), oldest first, after row `after`: at most
+/// `limit` rows, 500 at most.
+pub fn audit_of(g: access.Grant, after: i64, limit: i64) -> Vec<AuditRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ReadAudit { return [] }
+    let org = g.org()
+    let n = std.num.clamp(limit, 1, 500)
+    let at = iso("a.at")
+    sql"SELECT a.id, ${sql.frag(at)} AS at, coalesce(a.actor_id::text, '') AS actor, coalesce((SELECT p.name FROM people p WHERE p.id = a.actor_id), 'the server') AS actor_name, a.action, a.subject, a.detail::text AS detail FROM audit_events a WHERE a.organization_id = $org::uuid AND a.id > $after ORDER BY a.id LIMIT $n".query_as<AuditRow>()?
+}

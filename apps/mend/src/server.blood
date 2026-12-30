@@ -757,3 +757,70 @@ pub fn server_logs(part: str, follow: bool) -> u8 needs { std.sys.Env, std.sys.F
         },
     }
 }
+
+/// `mend server password [--login NAME] [--password-file FILE]`: sets the password of this
+/// machine's person, so they can sign in from a browser too. It goes through the install's
+/// database, as `mend server start` does: whoever can read the server's database can set anyone's
+/// password, and this rests on that alone.
+pub fn server_password(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } {
+    let login = ""
+    let file = ""
+    let i: u64 = 2
+    while i < words.len() {
+        let w = words.get_cloned(i) ?? ""
+        let v = words.get_cloned(i + 1) ?? ""
+        if w == "--help" || w == "-h" {
+            std.sys.Stdio.eprintln("Usage: mend server password [--login NAME] [--password-file FILE]\n\nSets the password of this machine's Mend person, and with --login what they sign in as, for\nthe browser (mend login, the approval page). It is set through the install's database:\nwhoever can read that database can do this, so it asks for no other proof. The password is\nasked for without being shown, or is the first line of --password-file or of standard input.")
+            return 0
+        }
+        if (w != "--login" && w != "--password-file") || v.is_empty() {
+            note("server password takes --login NAME and --password-file FILE.")
+            return 2
+        }
+        if w == "--login" { login = v } else { file = v }
+        i += 2
+    }
+    let ran = try {
+        let root = state_dir()?
+        let progs = find_programs()?
+        let .Some(_) = load_install(root)? else { fail stuck("Mend is not set up in $root yet. Start it with mend server start.") }
+        let password = std.Redacted.new(if file.is_empty() && std.sys.Stdio.is_tty(0) {
+            let a = (try std.sys.Tty.prompt_no_echo("New password: ", api.MAX_PASSWORD_BYTES)).ok() ?? fail stuck("no password was given.")
+            let b = (try std.sys.Tty.prompt_no_echo("Again: ", api.MAX_PASSWORD_BYTES)).ok() ?? fail stuck("no password was given.")
+            if a.view_of() != b.view_of() { fail stuck("the two passwords differ; nothing changed.") }
+            a.to_str() ?? ""
+        } else {
+            let text = if file.is_empty() { ((try std.sys.Stdio.read_all_bytes(4_096)).ok() ?? std.bytes.Bytes.new()).to_str() ?? "" } else { std.sys.Fs.read_text(file) ?? "" }
+            let line = text.lines().get_cloned(0) ?? ""
+            if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line }
+        })
+        let problem = api.password_problem(password)
+        if !problem.is_empty() { fail stuck("$problem; nothing changed.") }
+        let args: Vec<str> = ["set-password", "--key-file", secret_path(root, "access-key"), "--database-url-file", secret_path(root, "database-url")]
+        if !login.is_empty() {
+            args.push("--login")
+            args.push(login.clone())
+        }
+        let c = std.sys.command(progs.server)
+        c.args = args
+        // The password goes on the child's standard input, never in its arguments.
+        let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true }) catch { _ => fail stuck("cannot run ${progs.server}.") }
+        let wrote = try child.write_all(std.bytes.of_str("${password.expose()}\n").view_of())
+        child.close_stdin()
+        let out = child.close() catch { _ => fail stuck("${progs.server} did not finish.") }
+        if wrote.is_err() || !(out.status is .Code { code: 0 }) {
+            let said = out.stderr.trim().replace("mend-server: ", "")
+            fail stuck("could not set the password: ${clean_text(said)}")
+        }
+    }
+    match ran {
+        .Ok(()) => {
+            note("the password is set${if login.is_empty() { "" } else { ", and you sign in as ${login.trim().lower()}" }}. Whoever can read this server's database could do the same.")
+            0
+        },
+        .Err(s) => {
+            note(s.message)
+            1
+        },
+    }
+}

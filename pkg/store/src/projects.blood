@@ -7,6 +7,9 @@ pub struct ProjectRow {
     /// The repository URLs as a JSON array, in the order they were given.
     pub repositories: str
     pub created_at: str
+    /// Shared with its organization; else private to its creator.
+    pub shared: bool
+    pub creator_id: str
 }
 
 /// An instant as UTC RFC 3339 text with microseconds.
@@ -14,24 +17,41 @@ pub fn iso(column: str) -> str { "to_char($column AT TIME ZONE 'UTC', 'YYYY-MM-D
 
 priv fn project_select() -> str {
     let created = iso("p.created_at")
-    "SELECT p.id::text AS id, p.name, (SELECT coalesce(json_agg(r.url ORDER BY r.position), '[]')::text FROM repositories r WHERE r.project_id = p.id) AS repositories, $created AS created_at FROM projects p"
+    "SELECT p.id::text AS id, p.name, (SELECT coalesce(json_agg(r.url ORDER BY r.position), '[]')::text FROM repositories r WHERE r.project_id = p.id) AS repositories, $created AS created_at, p.shared, p.owner_id::text AS creator_id FROM projects p"
 }
 
-pub fn create_project(owner: str, name: str, repositories: Vec<str>) -> ProjectRow needs { sql.Db } fails { sql.Error } {
+/// Makes a project of `g`'s person (`CreateProject`) in their organization: private to them, or
+/// shared with the organization. `None` when the grant no longer stands.
+pub fn create_project(g: access.Grant, name: str, repositories: Vec<str>, shared: bool) -> Option<ProjectRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.CreateProject { return .None }
+    let owner = g.person()
+    let org = g.org()
     sql.tx({ mut tx =>
-        let id = tx.scalar<str>(sql"INSERT INTO projects (owner_id, name) VALUES ($owner::uuid, $name) RETURNING id::text")?
+        if !hold(tx, g)? { return .None }
+        let id = tx.scalar<str>(sql"INSERT INTO projects (owner_id, organization_id, name, shared) VALUES ($owner::uuid, $org::uuid, $name, $shared) RETURNING id::text")?
         let position: i64 = 0
         for url in repositories {
             position += 1
             let _ = tx.exec(sql"INSERT INTO repositories (project_id, url, position) VALUES ($id::uuid, $url, $position)")?
         }
         let select = project_select()
-        tx.query_one<ProjectRow>(sql"${sql.frag(select)} WHERE p.id = $id::uuid")?
+        .Some(tx.query_one<ProjectRow>(sql"${sql.frag(select)} WHERE p.id = $id::uuid")?)
     })?
 }
 
-/// The projects `owner` made, oldest first.
-pub fn list_projects(owner: str) -> Vec<ProjectRow> needs { sql.Db } fails { sql.Error } {
+/// The projects `g`'s person sees in their organization (`ListProjects`): shared ones and their
+/// own private ones, oldest first.
+pub fn list_projects(g: access.Grant) -> Vec<ProjectRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ListProjects { return [] }
+    let owner = g.person()
+    let org = g.org()
     let select = project_select()
-    sql"${sql.frag(select)} WHERE p.owner_id = $owner::uuid ORDER BY p.created_at, p.id".query_as<ProjectRow>()?
+    sql"${sql.frag(select)} WHERE p.organization_id = $org::uuid AND (p.shared OR p.owner_id = $owner::uuid) ORDER BY p.created_at, p.id".query_as<ProjectRow>()?
+}
+
+/// Project `id`, which `g` is for.
+pub fn get_project(g: access.Grant, id: str) -> Option<ProjectRow> needs { sql.Db } fails { sql.Error } {
+    if g.subject() != id || g.action().kind() != access.Kind.Project { return .None }
+    let select = project_select()
+    sql"${sql.frag(select)} WHERE p.id = $id::uuid".query_opt<ProjectRow>()?
 }

@@ -3,7 +3,7 @@ namespace store
 // Where a session runs, on Postgres. Tagged `db`: they need MEND_TEST_DATABASE_URL.
 
 priv fn sending_turn(owner: str, sid: str, text: str) -> str needs { sql.Db } fails { sql.Error } {
-    let t = queue_prompt(owner, sid, text)? ?? fail sql.Error.NotFound
+    let t = p_queue_prompt(owner, sid, text)? ?? fail sql.Error.NotFound
     let c = step_turn(t.id, 0, .Claim)? ?? fail sql.Error.NotFound
     let _ = step_turn(t.id, c.epoch, .Send)? ?? fail sql.Error.NotFound
     t.id.clone()
@@ -62,8 +62,8 @@ test "a move settles what the old node may have, the lease goes only to the node
                 assert report_stale(sid, "n1", "s-a", 1, 3)?
                 let st = stale_of(sid)?
                 assert st.len() == 1 && st[0].unsaved == 3 && st[0].export_state == ""
-                assert ask_export(create_person("Bob", key_of(2), "")?.id, sid, "s-a")? is .None
-                let (ask, branch) = ask_export(ada, sid, "s-a")? ?? fail sql.Error.NotFound
+                assert p_ask_export(create_person("Bob", key_of(2), "")?.id, sid, "s-a")? is .None
+                let (ask, branch) = p_ask_export(ada, sid, "s-a")? ?? fail sql.Error.NotFound
                 assert ask == 1 && branch == export_branch(sid, 1) && branch.starts_with("mend/export/")
                 assert open_exports()? == [ExportAsk { session_id: sid.clone(), node_id: "n1", workspace: "s-a", ask: 1, branch: branch.clone() }]
                 assert !report_export(sid, "n1", "s-a", 0, "exported", "abc", "")?

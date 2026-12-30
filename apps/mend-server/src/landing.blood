@@ -69,7 +69,7 @@ pub fn landing_view(l: store.LandingRow, repo: str) -> api.Landing {
 priv fn short(c: str) -> str { if c.len() > 12 { c[0..12].clone() } else { c.clone() } }
 
 /// `POST /sessions/{id}/land` and `GET /sessions/{id}/landings`.
-pub fn answer_landing(route: api.Route, req: http.Request, person: str, c: store.ChangeOf, k: Keeping, r: Repos) -> http.Outcome needs { sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+pub fn answer_landing(route: api.Route, req: http.Request, g: access.Grant, c: store.ChangeOf, k: Keeping, r: Repos) -> http.Outcome needs { sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {
     if route == api.Route.Landings {
         let out: Vec<api.Landing> = []
         for l in store.landings_of(c.id)? { out.push(landing_view(l, c.repo)) }
@@ -103,7 +103,7 @@ pub fn answer_landing(route: api.Route, req: http.Request, person: str, c: store
     let (n, kind) = store.repo_head(c.worktree_id)?
     let held = store.holds_workspace(c.id)?
     let mark_n: i64 = if n > 0 && ((c.save_state == "saved" && kind == "final") || !held) { n } else { 0 }
-    match store.start_landing(c.id, person, branch, !name.is_empty(), std.sys.Clock.wall().ns / 1_000_000_000, mark_n)? {
+    match store.start_landing(g, c.id, branch, !name.is_empty(), std.sys.Clock.wall().ns / 1_000_000_000, mark_n)? {
         .Gone => not_found(),
         .Busy(l) => error_reply(409, "busy", "another landing of the session is under way, to ${l.branch} (${landing_view(l, c.repo).words}); it ends on its own"),
         .Started(l) => {
@@ -114,9 +114,23 @@ pub fn answer_landing(route: api.Route, req: http.Request, person: str, c: store
     }
 }
 
+/// Whether `person` may still land session `session`, asked as the server acting for them.
+pub fn may_still_land(person: str, session: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some((_, org)) = store.session_owner_of(session)? else { return false }
+    let .Some(a) = store.actor_in(person, org)? else { return false }
+    store.ask(a, access.Action.Land, session)?.is_ok()
+}
+
 /// Moves landing `l` on as far as it can now.
 pub fn step_landing(k: Keeping, r: Repos, cfg: LandCfg, l: store.LandingRow) needs { sql.Db, Hub, gitrepo.Logins, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
     let .Some(c) = store.change_by_id(l.session_id)? else { return }
+    // A job asks too: whoever asked for the landing must still be allowed it at every step, so a
+    // person removed, or no longer the session's owner, lands nothing.
+    if !may_still_land(l.by_id, l.session_id)? {
+        let _ = store.landing_step(l.id, l.state, "failed", "the person who asked for it can no longer land this session: nothing landed", l.mark_n, l.checkpoint_n, "", false)?
+        Hub.changed(l.session_id)
+        return
+    }
     let next = match l.state {
         "marking" => {
             if l.mark_secs < 0 && l.age_secs > NODE_WAIT_SECS {

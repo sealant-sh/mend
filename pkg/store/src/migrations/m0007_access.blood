@@ -1,0 +1,173 @@
+namespace store
+
+/// People, organizations and access: accounts with a password, organizations and their members,
+/// invitations, one-time password resets, browser sign-ins, machines' approvals, keys that act in
+/// one organization with a name and an expiry, projects private or shared, and the audit log.
+/// Number 7: 8 is machines', 9 agents' and logins'.
+pub const M0007_ACCESS: str = r#"
+-- The tenant. Every project, key and sign-in acts in exactly one.
+CREATE TABLE organizations (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    name text NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
+    -- The most sessions of the organization that may be open (not stopped and saved) at once,
+    -- set by the operator. NULL: no limit.
+    max_open_sessions integer CHECK (max_open_sessions IS NULL OR max_open_sessions >= 0),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- An account. `login` is what a person signs in with, lowercase; NULL for a person made with an
+-- access key alone, who signs in with keys. Only a scrypt hash of the password is kept,
+-- with its settings and salt. `operator` runs the server and reads no organization's content. A person the
+-- operator disabled opens nothing.
+ALTER TABLE people
+    ADD COLUMN login text UNIQUE CHECK (login IS NULL OR login ~ '^[a-z0-9][a-z0-9._-]{0,63}$'),
+    ADD COLUMN password_hash text CHECK (password_hash IS NULL OR length(password_hash) <= 512),
+    ADD COLUMN password_changed_at timestamptz,
+    ADD COLUMN operator boolean NOT NULL DEFAULT false,
+    ADD COLUMN disabled_at timestamptz;
+
+-- Who belongs to which organization, and as what. Every change of a member's row locks the
+-- organization's row first, so two owners demoting each other at once are one after the other,
+-- and the last owner stays.
+CREATE TABLE memberships (
+    organization_id uuid NOT NULL REFERENCES organizations (id),
+    person_id uuid NOT NULL REFERENCES people (id),
+    role text NOT NULL CHECK (role IN ('owner', 'member')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (organization_id, person_id)
+);
+CREATE INDEX memberships_person ON memberships (person_id);
+
+-- A link that makes whoever opens it first a member. Only the SHA-256 of its secret is kept.
+-- Accepting it sets `accepted_at` where it is still NULL, so it is used once.
+CREATE TABLE invitations (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id uuid NOT NULL REFERENCES organizations (id),
+    token_sha256 bytea NOT NULL UNIQUE CHECK (length(token_sha256) = 32),
+    role text NOT NULL CHECK (role IN ('owner', 'member')),
+    -- The operator's invitation of a new organization's first owner has no person behind it here.
+    created_by uuid REFERENCES people (id),
+    note text NOT NULL DEFAULT '' CHECK (length(note) <= 200),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL,
+    accepted_at timestamptz,
+    accepted_by uuid REFERENCES people (id),
+    revoked_at timestamptz
+);
+CREATE INDEX invitations_org ON invitations (organization_id, created_at);
+
+-- A one-time link that sets a person's password, from an owner or the operator.
+CREATE TABLE password_resets (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    person_id uuid NOT NULL REFERENCES people (id),
+    token_sha256 bytea NOT NULL UNIQUE CHECK (length(token_sha256) = 32),
+    created_by uuid REFERENCES people (id),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL,
+    used_at timestamptz,
+    revoked_at timestamptz
+);
+CREATE INDEX password_resets_person ON password_resets (person_id);
+
+-- A browser's sign-in: the cookie's SHA-256, the organization it acts in, and when it ends. It
+-- ends at sign-out, at a password change, when it has been idle too long, or at `expires_at`.
+CREATE TABLE web_sessions (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    person_id uuid NOT NULL REFERENCES people (id),
+    organization_id uuid NOT NULL REFERENCES organizations (id),
+    token_sha256 bytea NOT NULL UNIQUE CHECK (length(token_sha256) = 32),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    seen_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL,
+    ended_at timestamptz,
+    ended_why text NOT NULL DEFAULT ''
+);
+CREATE INDEX web_sessions_person ON web_sessions (person_id) WHERE ended_at IS NULL;
+
+-- Failed sign-ins, counted so that repeated ones are slowed. `key` is the SHA-256 of what is
+-- counted: a login from browsers that never signed in as it, or one browser that did (its device
+-- cookie). A browser that signed in as a login before has a count of its own, so strangers
+-- guessing cannot lock its person out.
+CREATE TABLE sign_in_failures (
+    key bytea PRIMARY KEY CHECK (length(key) = 32),
+    failures integer NOT NULL DEFAULT 0 CHECK (failures >= 0),
+    first_at timestamptz NOT NULL DEFAULT now(),
+    next_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- A machine's `mend login`: it keeps its new key and sends only the key's SHA-256. A person who
+-- is signed in approves it in the browser, with the code the machine shows, for one organization;
+-- the key is made then. `poll_sha256` is the SHA-256 of the secret the machine asks with.
+CREATE TABLE approvals (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    code text NOT NULL UNIQUE CHECK (code ~ '^[A-Z0-9]{4}-[A-Z0-9]{4}$'),
+    poll_sha256 bytea NOT NULL CHECK (length(poll_sha256) = 32),
+    key_sha256 bytea NOT NULL UNIQUE CHECK (length(key_sha256) = 32),
+    machine text NOT NULL CHECK (length(machine) BETWEEN 1 AND 200),
+    -- `login`: a key for `mend login`. `machine`: pairing a machine that runs workspaces, which
+    -- 4.1b's migration fills in; whoever has that machine reads what runs there.
+    kind text NOT NULL DEFAULT 'login' CHECK (kind IN ('login', 'machine')),
+    state text NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'approved', 'denied')),
+    person_id uuid REFERENCES people (id),
+    organization_id uuid REFERENCES organizations (id),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL,
+    decided_at timestamptz
+);
+
+-- An access key acts as its person in one organization. It may expire, and it has a name.
+ALTER TABLE access_keys
+    ADD COLUMN organization_id uuid REFERENCES organizations (id),
+    ADD COLUMN expires_at timestamptz,
+    ADD COLUMN revoked_why text NOT NULL DEFAULT '';
+
+-- A project belongs to one organization, and is private to its creator (`owner_id`) unless it is
+-- shared with the organization. `taken_over_*`: an owner took a private project of someone who
+-- left; its creator is then the owner who took it.
+ALTER TABLE projects
+    ADD COLUMN organization_id uuid REFERENCES organizations (id),
+    ADD COLUMN shared boolean NOT NULL DEFAULT false,
+    ADD COLUMN taken_over_from uuid REFERENCES people (id),
+    ADD COLUMN taken_over_at timestamptz;
+
+-- What an install had before organizations: one organization, every person in it as an owner, the
+-- first of them the operator, and every project and key in it.
+DO $$
+DECLARE org uuid;
+BEGIN
+    IF EXISTS (SELECT 1 FROM people) THEN
+        INSERT INTO organizations (name) VALUES ('Mend') RETURNING id INTO org;
+        INSERT INTO memberships (organization_id, person_id, role)
+            SELECT org, id, 'owner' FROM people;
+        UPDATE people SET operator = true WHERE id = (SELECT id FROM people ORDER BY created_at, id LIMIT 1);
+        UPDATE projects SET organization_id = org;
+        UPDATE access_keys SET organization_id = org;
+    END IF;
+END $$;
+
+ALTER TABLE projects ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE access_keys ALTER COLUMN organization_id SET NOT NULL;
+CREATE INDEX projects_org ON projects (organization_id, created_at);
+
+-- The server's own secrets: `device` signs the cookie a browser keeps once it signed in as a login,
+-- so its sign-ins are counted apart from strangers'. Made once, the first time it is needed.
+CREATE TABLE server_secrets (
+    name text PRIMARY KEY CHECK (length(name) BETWEEN 1 AND 64),
+    value bytea NOT NULL CHECK (length(value) = 32),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Every change of access, for the organization's owners to read. `organization_id` is NULL for
+-- what is the operator's alone. `detail` holds names and ids, never a password, a cookie, a key or
+-- a link's secret.
+CREATE TABLE audit_events (
+    id bigserial PRIMARY KEY,
+    organization_id uuid REFERENCES organizations (id),
+    actor_id uuid REFERENCES people (id),
+    action text NOT NULL CHECK (length(action) BETWEEN 1 AND 64),
+    subject text NOT NULL DEFAULT '',
+    detail jsonb NOT NULL DEFAULT '{}'::jsonb,
+    at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX audit_events_org ON audit_events (organization_id, id);
+"#

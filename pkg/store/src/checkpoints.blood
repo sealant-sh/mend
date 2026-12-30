@@ -139,9 +139,10 @@ priv fn checkpoint_select() -> str {
     "SELECT k.n, k.state, k.why, k.commit_id, k.tree_id, k.head_id, k.branch, k.foreign_count, k.foreign_paths, k.notes, coalesce(c.kind, '') AS kind, coalesce((SELECT t.id::text FROM turns t WHERE t.session_id = w.session_id AND t.checkpoint_n = k.n ORDER BY t.ordinal DESC LIMIT 1), '') AS turn_id, coalesce((SELECT t.ordinal::bigint FROM turns t WHERE t.session_id = w.session_id AND t.checkpoint_n = k.n ORDER BY t.ordinal DESC LIMIT 1), 0) AS turn_ordinal, coalesce($made, '') AS made_at, coalesce($reg, '') AS registered_at, k.repo, k.algo FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id LEFT JOIN captures c ON c.worktree_id = k.worktree_id AND c.chain = 'repo' AND c.n = k.n"
 }
 
-/// The checkpoints of session `id`, oldest first, if `owner` has it.
-pub fn checkpoints_of(owner: str, id: str) -> Option<Vec<CheckpointRow>> needs { sql.Db } fails { sql.Error } {
-    let .Some(_) = sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND owner_id = $owner::uuid".query_opt<IdRow>()? else { return .None }
+/// The checkpoints of session `id`, which `g` is for, oldest first.
+pub fn checkpoints_of(g: access.Grant, id: str) -> Option<Vec<CheckpointRow>> needs { sql.Db } fails { sql.Error } {
+    if g.subject() != id || g.action().kind() != access.Kind.Session { return .None }
+    let .Some(_) = sql"SELECT id::text FROM sessions WHERE id = $id::uuid".query_opt<IdRow>()? else { return .None }
     let select = checkpoint_select()
     .Some(sql"${sql.frag(select)} WHERE w.session_id = $id::uuid ORDER BY k.n".query_as<CheckpointRow>()?)
 }
@@ -168,16 +169,19 @@ pub struct ChangeOf {
     pub save_state: str
 }
 
-/// Session `id`, with what a diff or a landing reads of it. Anyone but its owner reads it as
-/// missing.
-pub fn change_of(owner: str, id: str) -> Option<ChangeOf> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT s.id::text AS id, s.owner_id::text AS owner_id, p.name AS owner_name, s.project_id::text AS project_id, coalesce(w.id::text, '') AS worktree_id, s.base_commit, coalesce((SELECT r.url FROM repositories r WHERE r.project_id = s.project_id ORDER BY r.position LIMIT 1), '') AS repo, EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled') AS busy, s.save_state AS save_state FROM sessions s JOIN people p ON p.id = s.owner_id LEFT JOIN worktrees w ON w.session_id = s.id WHERE s.id = $id::uuid AND s.owner_id = $owner::uuid".query_opt<ChangeOf>()?
+/// Session `id`, which `g` is for, with what a diff or a landing reads of it.
+pub fn change_of(g: access.Grant, id: str) -> Option<ChangeOf> needs { sql.Db } fails { sql.Error } {
+    if g.subject() != id || g.action().kind() != access.Kind.Session { return .None }
+    change_row(id)?
+}
+
+priv fn change_row(id: str) -> Option<ChangeOf> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT s.id::text AS id, s.owner_id::text AS owner_id, p.name AS owner_name, s.project_id::text AS project_id, coalesce(w.id::text, '') AS worktree_id, s.base_commit, coalesce((SELECT r.url FROM repositories r WHERE r.project_id = s.project_id ORDER BY r.position LIMIT 1), '') AS repo, EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled') AS busy, s.save_state AS save_state FROM sessions s JOIN people p ON p.id = s.owner_id LEFT JOIN worktrees w ON w.session_id = s.id WHERE s.id = $id::uuid".query_opt<ChangeOf>()?
 }
 
 /// The same, by id alone: for the server's own threads.
 pub fn change_by_id(id: str) -> Option<ChangeOf> needs { sql.Db } fails { sql.Error } {
-    let .Some(o) = sql"SELECT owner_id::text AS id FROM sessions WHERE id = $id::uuid".query_opt<IdRow>()? else { return .None }
-    change_of(o.id, id)?
+    change_row(id)?
 }
 
 /// A turn and its checkpoint.
@@ -354,11 +358,14 @@ pub enum Started {
     Gone
 }
 
-/// Starts a landing of session `id` to `branch`, by `by`, whose commit is dated `when`. The
-/// session's row is held: one landing of a session at a time.
-pub fn start_landing(id: str, by: str, branch: str, named: bool, when: i64, mark_n: i64) -> Started needs { sql.Db } fails { sql.Error } {
+/// Starts a landing of session `id` to `branch`, for `g` (`Land`), whose commit is dated `when`.
+/// The session's row is held: one landing of a session at a time.
+pub fn start_landing(g: access.Grant, id: str, branch: str, named: bool, when: i64, mark_n: i64) -> Started needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.Land || g.subject() != id { return Started.Gone }
+    let by = g.person()
     sql.tx({ mut tx =>
         let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND deleted_at IS NULL FOR UPDATE")? else { return Started.Gone }
+        if !hold(tx, g)? { return Started.Gone }
         let select = landing_select()
         if tx.query_opt<LandingRow>(sql"${sql.frag(select)} WHERE l.session_id = $id::uuid AND l.state IN ('marking', 'deriving', 'committing', 'pushing')")? is .Some(l) { return Started.Busy(l) }
         // A landing that takes the final save of a stopped session needs no mark.

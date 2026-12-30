@@ -58,6 +58,17 @@ rules describe `main` and do not apply here.
   (`retain.blood`: `retain` and `PackState`, with the guard's model in `guard_tests.blood`).
   `pkg/removal`: when a workspace may be removed, the same way. `docs/blood-capture.md` is Phase 3's design, and
   `docs/blood-capture-step3.md`, `-step4.md` and `-step5.md` what steps 3 to 5 built.
+- `pkg/access`: who may do what to which thing, one pure function (`decide`) with its table, and
+  the `Grant` that every store function acting for a person takes, which only `check` makes.
+  `pkg/store`: `actors.blood` reads who a key or a sign-in is, the facts a decision needs (`ask`),
+  and decides again under the write's locks (`hold`); `accounts.blood` (logins, sign-ins, failure
+  counts, the audit helper) and `orgs.blood` (invitations, roles, removal, resets, sharing, keys,
+  approvals, the operator, the audit log). `apps/mend-server`: `gate.blood` says what each route
+  asks, with no default arm; `auth.blood` (scrypt through `pkg/ossl`, cookies, ADR 0004's origin
+  rule, the device cookie); `people.blood` the routes of people and access; `approve.blood` the one
+  HTML page, for `mend login`. `apps/mend/src/people.blood`: the CLI's access commands, which sign
+  in with a password for what a key may not do. A test of access is tagged `access`, and runs in
+  CI's job of that name. `docs/blood-access.md`.
 - `pkg/capture/check`: what the server reads of a capture before it acknowledges it, pure, within
   stated bounds, asking what earlier checks found through its `Facts` service. `pkg/capture/vault`: sealed objects (to a project's X25519 key, AES-256-GCM in
   segments) and project keys sealed under the server's master key, through `pkg/ossl`.

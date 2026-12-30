@@ -206,8 +206,8 @@ priv fn plan_choice(k: Keeping, w: store.WorktreeRow, chain: str, choice: str, n
 }
 
 /// `POST /sessions/{id}/recover`, for the session's owner: a preview, or the choice made.
-pub fn recover_choice(k: Keeping, person: str, sid: str, d: api.RecoverDraft) -> Result<api.RecoverAnswer, (u16, str)> needs { sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
-    let .Some(_) = store.get_session(person, sid)? else { return .Err((404, "no such session")) }
+pub fn recover_choice(k: Keeping, g: access.Grant, sid: str, d: api.RecoverDraft) -> Result<api.RecoverAnswer, (u16, str)> needs { sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+    let .Some(_) = store.get_session(g, sid)? else { return .Err((404, "no such session")) }
     let .Some(w) = store.worktree_of_session(sid)? else { return .Err((404, "the session has no saves")) }
     if d.chain.is_empty() || d.chain.len() > capture.format.LABEL_MAX { return .Err((400, "a chain")) }
     let build = !d.confirm.is_empty()
@@ -244,7 +244,7 @@ pub fn recover_choice(k: Keeping, person: str, sid: str, d: api.RecoverDraft) ->
     let wt = store.worktree(w.id)? ?? w
     let got = register_capture(k, wt, d.chain, epoch, id)?
     if got.answer != "taken" && got.answer != "held" { return .Err((503, "the new capture was not registered: ${got.answer} ${got.why}")) }
-    store.record_choice(sid, person, d.chain, d.choice, plan.from.to_i64(), m.n.to_i64(), plan.lost)?
+    if !store.record_choice(g, sid, d.chain, d.choice, plan.from.to_i64(), m.n.to_i64(), plan.lost)? { return .Err((404, "no such session")) }
     Hub.changed(sid)
     answer.result = "chosen"
     answer.n = m.n

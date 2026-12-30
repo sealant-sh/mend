@@ -1,0 +1,222 @@
+namespace store
+
+// Who a request is, the facts `access.decide` needs about what it asks of, and the second decision
+// a write makes inside its own transaction. `ask` is how a route gets a grant; `hold` is how a
+// write checks, under its locks, that the grant still stands.
+
+@derive(sql.Row)
+priv struct ActorRow {
+    person: str
+    org: str
+    role: str
+    operator: bool
+    credential: str
+}
+
+pub fn role_of(s: str) -> access.Role { if s == "owner" { access.Role.Owner } else { access.Role.Member } }
+
+pub fn role_name(r: access.Role) -> str { if r == access.Role.Owner { "owner" } else { "member" } }
+
+priv fn actor_of(move r: ActorRow, via: access.Via) -> access.Actor {
+    access.Actor { person: r.person, org: r.org, role: role_of(r.role), operator: r.operator, via, credential: r.credential }
+}
+
+/// The person a live key acts as, in its organization: a key that is revoked or expired, of a
+/// person disabled or no longer in the key's organization, acts as no one.
+pub fn actor_for_key(key_sha256: Vec<u8>) -> Option<access.Actor> needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT k.person_id::text AS person, k.organization_id::text AS org, m.role, p.operator, 'key:' || k.id::text AS credential FROM access_keys k JOIN people p ON p.id = k.person_id JOIN memberships m ON m.organization_id = k.organization_id AND m.person_id = k.person_id WHERE k.key_sha256 = $key_sha256 AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > now()) AND p.disabled_at IS NULL".query_opt<ActorRow>()?
+    row.map({ move r => actor_of(move r, access.Via.Key) })
+}
+
+/// The person a live browser sign-in acts as, in its organization.
+pub fn actor_for_web(token_sha256: Vec<u8>) -> Option<access.Actor> needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT w.person_id::text AS person, w.organization_id::text AS org, m.role, p.operator, 'web:' || w.id::text AS credential FROM web_sessions w JOIN people p ON p.id = w.person_id JOIN memberships m ON m.organization_id = w.organization_id AND m.person_id = w.person_id WHERE w.token_sha256 = $token_sha256 AND w.ended_at IS NULL AND w.expires_at > now() AND p.disabled_at IS NULL".query_opt<ActorRow>()?
+    row.map({ move r => actor_of(move r, access.Via.Browser) })
+}
+
+/// Person `person` as the server acting for them in `org`: for jobs a person asked for, which still
+/// need them to be a member. `None` when they are not, or are disabled.
+pub fn actor_in(person: str, org: str) -> Option<access.Actor> needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT m.person_id::text AS person, m.organization_id::text AS org, m.role, p.operator, '' AS credential FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.person_id = $person::uuid AND m.organization_id = $org::uuid AND p.disabled_at IS NULL".query_opt<ActorRow>()?
+    row.map({ move r => actor_of(move r, access.Via.Key) })
+}
+
+/// Person `person` in the organization they joined first, as the server acting for them. For
+/// tests and for commands run on the server's own machine.
+pub fn actor_of_person(person: str) -> Option<access.Actor> needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT m.person_id::text AS person, m.organization_id::text AS org, m.role, p.operator, '' AS credential FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.person_id = $person::uuid AND p.disabled_at IS NULL ORDER BY m.created_at, m.organization_id LIMIT 1".query_opt<ActorRow>()?
+    row.map({ move r => actor_of(move r, access.Via.Key) })
+}
+
+@derive(sql.Row)
+priv struct SessionFacts {
+    org: str
+    creator: str
+    shared: bool
+    owner: str
+}
+
+@derive(sql.Row)
+priv struct ProjectFacts {
+    org: str
+    creator: str
+    shared: bool
+    creator_member: bool
+}
+
+@derive(sql.Row)
+priv struct MemberFacts {
+    role: str
+    elsewhere: bool
+    operator: bool
+}
+
+/// The facts of `subject` that `act` is asked of, as the database has them now. A subject that is
+/// not there is a target in no organization, which `decide` hides from everyone.
+pub fn target_of(a: access.Actor, act: access.Action, subject: str) -> access.Target needs { sql.Db } fails { sql.Error } {
+    match act.kind() {
+        .Server => access.Target.Server,
+        .Own => access.Target.Own { person: if subject.is_empty() { a.person.clone() } else { subject.clone() } },
+        .Org => access.Target.Org { org: if subject.is_empty() { a.org.clone() } else { subject.clone() } },
+        .Session => {
+            if !is_uuid_text(subject) { return access.Target.Session { org: "", creator: "", shared: false, owner: "" } }
+            match sql"SELECT p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, s.owner_id::text AS owner FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = $subject::uuid".query_opt<SessionFacts>()? {
+                .Some(f) => access.Target.Session { org: f.org, creator: f.creator, shared: f.shared, owner: f.owner },
+                .None => access.Target.Session { org: "", creator: "", shared: false, owner: "" },
+            }
+        },
+        .Project => {
+            if !is_uuid_text(subject) { return access.Target.Project { org: "", creator: "", shared: false, creator_member: false } }
+            match sql"SELECT p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, EXISTS (SELECT 1 FROM memberships m JOIN people x ON x.id = m.person_id WHERE m.organization_id = p.organization_id AND m.person_id = p.owner_id AND x.disabled_at IS NULL) AS creator_member FROM projects p WHERE p.id = $subject::uuid".query_opt<ProjectFacts>()? {
+                .Some(f) => access.Target.Project { org: f.org, creator: f.creator, shared: f.shared, creator_member: f.creator_member },
+                .None => access.Target.Project { org: "", creator: "", shared: false, creator_member: false },
+            }
+        },
+        .Member => {
+            // No one named: oneself, as `Leave` asks.
+            let who = if subject.is_empty() { a.person.clone() } else { subject.clone() }
+            if !is_uuid_text(who) { return access.Target.Member { org: "", person: "", role: access.Role.Member, elsewhere: false } }
+            let org = a.org.clone()
+            match sql"SELECT m.role, EXISTS (SELECT 1 FROM memberships o WHERE o.person_id = m.person_id AND o.organization_id <> m.organization_id) AS elsewhere, p.operator FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = $org::uuid AND m.person_id = $who::uuid".query_opt<MemberFacts>()? {
+                .Some(f) => access.Target.Member { org, person: who.clone(), role: role_of(f.role), elsewhere: f.elsewhere, operator: f.operator },
+                .None => access.Target.Member { org: "", person: "", role: access.Role.Member, elsewhere: false },
+            }
+        },
+        // Machines are 4.1b's: until their table is here, there is none to name.
+        .Machine => access.Target.Machine { org: "", owner: "" },
+    }
+}
+
+/// Whether `s` is a UUID's text, so it can be cast without the database refusing the query.
+pub fn is_uuid_text(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0u64..36 {
+        let b = s.byte(i)
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        if dash { if b != '-' { return false } } else if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false }
+    }
+    true
+}
+
+/// Asks whether `a` may do `act` to `subject`: the facts read now, the decision `access`'s.
+pub fn ask(a: access.Actor, act: access.Action, subject: str) -> Result<access.Grant, access.Verdict> needs { sql.Db } fails { sql.Error } {
+    let t = target_of(a, act, subject)?
+    access.check(a, act, t, subject)
+}
+
+/// Person `person` asks, as the server acting for them in the organization they joined first.
+/// For tests and the server's own commands: `None` when they may not.
+pub fn grant_as(person: str, act: access.Action, subject: str) -> Option<access.Grant> needs { sql.Db } fails { sql.Error } {
+    let .Some(a) = actor_of_person(person)? else { return .None }
+    ask(a, act, subject)?.ok()
+}
+
+@derive(sql.Row)
+priv struct MemberHeld {
+    role: str
+    operator: bool
+}
+
+/// The second decision, inside the transaction that has `g`'s effect: the person is still a member
+/// with their credential live, read with their rows locked for share, so a removal, a revoke or a
+/// sign-out that commits first wins and one that comes after waits for this to commit; and
+/// `decide` still allows with the facts read now. Call it after taking the subject's own lock.
+pub fn hold(tx: sql.Tx, g: access.Grant) -> bool needs { sql.Db } fails { sql.Error } {
+    let a = g.actor()
+    let person = a.person.clone()
+    let org = a.org.clone()
+    if !is_uuid_text(person) || !is_uuid_text(org) { return false }
+    let .Some(row) = tx.query_opt<MemberHeld>(sql"SELECT m.role, p.operator FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = $org::uuid AND m.person_id = $person::uuid AND p.disabled_at IS NULL FOR SHARE OF m, p")? else { return false }
+    let cred = a.credential.clone()
+    if cred.starts_with("key:") {
+        let id: str = cred[4..].clone()
+        if !is_uuid_text(id) { return false }
+        let live = tx.scalar_opt<str>(sql"SELECT id::text FROM access_keys WHERE id = $id::uuid AND person_id = $person::uuid AND organization_id = $org::uuid AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) FOR SHARE")?
+        if live.is_none() { return false }
+    } else if cred.starts_with("web:") {
+        let id: str = cred[4..].clone()
+        if !is_uuid_text(id) { return false }
+        let live = tx.scalar_opt<str>(sql"SELECT id::text FROM web_sessions WHERE id = $id::uuid AND person_id = $person::uuid AND organization_id = $org::uuid AND ended_at IS NULL AND expires_at > now() FOR SHARE")?
+        if live.is_none() { return false }
+    } else if !cred.is_empty() {
+        return false
+    }
+    let now = access.Actor { person: person.clone(), org: org.clone(), role: role_of(row.role), operator: row.operator, via: a.via, credential: cred.clone() }
+    let t = target_in(tx, now, g.action(), g.subject())?
+    access.still(g, now, t)
+}
+
+/// `target_of`, read in `tx`.
+priv fn target_in(tx: sql.Tx, a: access.Actor, act: access.Action, subject: str) -> access.Target needs { sql.Db } fails { sql.Error } {
+    match act.kind() {
+        .Session => {
+            if !is_uuid_text(subject) { return access.Target.Session { org: "", creator: "", shared: false, owner: "" } }
+            match tx.query_opt<SessionFacts>(sql"SELECT p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, s.owner_id::text AS owner FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = $subject::uuid FOR SHARE OF p")? {
+                .Some(f) => access.Target.Session { org: f.org, creator: f.creator, shared: f.shared, owner: f.owner },
+                .None => access.Target.Session { org: "", creator: "", shared: false, owner: "" },
+            }
+        },
+        .Project => {
+            if !is_uuid_text(subject) { return access.Target.Project { org: "", creator: "", shared: false, creator_member: false } }
+            match tx.query_opt<ProjectFacts>(sql"SELECT p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, EXISTS (SELECT 1 FROM memberships m JOIN people x ON x.id = m.person_id WHERE m.organization_id = p.organization_id AND m.person_id = p.owner_id AND x.disabled_at IS NULL) AS creator_member FROM projects p WHERE p.id = $subject::uuid FOR SHARE OF p")? {
+                .Some(f) => access.Target.Project { org: f.org, creator: f.creator, shared: f.shared, creator_member: f.creator_member },
+                .None => access.Target.Project { org: "", creator: "", shared: false, creator_member: false },
+            }
+        },
+        .Member => {
+            let who = if subject.is_empty() { a.person.clone() } else { subject.clone() }
+            if !is_uuid_text(who) { return access.Target.Member { org: "", person: "", role: access.Role.Member, elsewhere: false } }
+            let org = a.org.clone()
+            match tx.query_opt<MemberFacts>(sql"SELECT m.role, EXISTS (SELECT 1 FROM memberships o WHERE o.person_id = m.person_id AND o.organization_id <> m.organization_id) AS elsewhere, p.operator FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = $org::uuid AND m.person_id = $who::uuid")? {
+                .Some(f) => access.Target.Member { org, person: who.clone(), role: role_of(f.role), elsewhere: f.elsewhere, operator: f.operator },
+                .None => access.Target.Member { org: "", person: "", role: access.Role.Member, elsewhere: false },
+            }
+        },
+        .Server => access.Target.Server,
+        .Own => access.Target.Own { person: if subject.is_empty() { a.person.clone() } else { subject.clone() } },
+        .Org => access.Target.Org { org: if subject.is_empty() { a.org.clone() } else { subject.clone() } },
+        .Machine => access.Target.Machine { org: "", owner: "" },
+    }
+}
+
+/// Who `who` is now, read again from their credential: `None` when it no longer acts as anyone,
+/// or acts as someone else. A job's actor, with no credential, is their membership.
+pub fn actor_for_credential(who: access.Actor) -> Option<access.Actor> needs { sql.Db } fails { sql.Error } {
+    let cred = who.credential.clone()
+    let row: Option<ActorRow> = if cred.starts_with("key:") {
+        let id: str = cred[4..].clone()
+        if !is_uuid_text(id) { return .None }
+        sql"SELECT k.person_id::text AS person, k.organization_id::text AS org, m.role, p.operator, 'key:' || k.id::text AS credential FROM access_keys k JOIN people p ON p.id = k.person_id JOIN memberships m ON m.organization_id = k.organization_id AND m.person_id = k.person_id WHERE k.id = $id::uuid AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > now()) AND p.disabled_at IS NULL".query_opt<ActorRow>()?
+    } else if cred.starts_with("web:") {
+        let id: str = cred[4..].clone()
+        if !is_uuid_text(id) { return .None }
+        sql"SELECT w.person_id::text AS person, w.organization_id::text AS org, m.role, p.operator, 'web:' || w.id::text AS credential FROM web_sessions w JOIN people p ON p.id = w.person_id JOIN memberships m ON m.organization_id = w.organization_id AND m.person_id = w.person_id WHERE w.id = $id::uuid AND w.ended_at IS NULL AND w.expires_at > now() AND p.disabled_at IS NULL".query_opt<ActorRow>()?
+    } else if cred.is_empty() {
+        return actor_in(who.person, who.org)?
+    } else {
+        return .None
+    }
+    let .Some(r) = row else { return .None }
+    if r.person != who.person || r.org != who.org { return .None }
+    .Some(actor_of(move r, who.via))
+}
