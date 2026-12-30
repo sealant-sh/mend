@@ -108,6 +108,8 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
         // A pack that opens under the project's key and is not its key's, as a node meaning harm
         // could upload one.
         let garbled: Vec<u8> = if fault == "garble" { garble(k, token)? } else { [] }
+        // Only a pack can be garbled: a manifest's put leaves the fault for the next.
+        if fault == "garble" && garbled.is_empty() { Hub.keep_fault(fault) }
         let body = if garbled.is_empty() { req.body_bytes() } else { garbled.view_of() }
         return match k.objects.disk_put(token, body) {
             .Kept => .Reply(http.Response.bytes(200, [])),

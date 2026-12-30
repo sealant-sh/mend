@@ -1,52 +1,18 @@
 namespace objstore
 
-// A small HTTP/1.1 client for the object store: one request per connection, a body streamed out
-// a piece at a time with its length said first, and an answer read up to a bound. Every wait has
-// a deadline. It speaks plain HTTP to an address on this machine or a private network only: a
-// store reached over TLS goes through a proxy that ends it here, as the server is reached.
-
-@derive(Eq, Show)
-pub struct Url {
-    pub addr: u32
-    pub port: u16
-    /// `host:port` as written, for the Host header.
-    pub host: str
-    /// The path and query, starting with `/`.
-    pub target: str
-}
-
-@derive(Copy, Eq, Show)
-pub struct BadUrl {}
-
-/// `http://A.B.C.D:PORT/...` or `http://localhost:PORT/...`.
-pub fn parse_url(url: str) -> Url fails { BadUrl } {
-    if !url.starts_with("http://") { fail BadUrl {} }
-    let rest: str = url[7..].clone()
-    let slash = rest.find("/") ?? rest.len()
-    let hostport: str = rest[0..slash].clone()
-    let target: str = if slash < rest.len() { rest[slash..].clone() } else { "/" }
-    let colon = hostport.find(":") ?? fail BadUrl {}
-    let host: str = hostport[0..colon].clone()
-    let port = std.num.parse_u64(hostport[colon + 1..].clone()) catch { _ => fail BadUrl {} }
-    if port == 0 || port > 65_535 { fail BadUrl {} }
-    let addr: u32 = if host == "localhost" { 0x7f000001 } else {
-        let parts = host.split(".")
-        if parts.len() != 4 { fail BadUrl {} }
-        let a: u32 = 0
-        for p in parts {
-            if p.is_empty() || p.len() > 3 { fail BadUrl {} }
-            let n = std.num.parse_u64(p) catch { _ => fail BadUrl {} }
-            if n > 255 { fail BadUrl {} }
-            a = (a << 8) | n.to_u32()
-        }
-        a
-    }
-    for i in 0..target.len() {
-        let b = target.byte(i)
-        if b <= 0x20 || b >= 0x7f { fail BadUrl {} }
-    }
-    Url { addr, port: port.to_u16(), host: hostport, target }
-}
+// A small HTTP/1.1 client for the object store, over TLS (through `pkg/ossl`) or plain HTTP to
+// this machine or a private network. A name is resolved with a deadline (`resolve`) and each of
+// its addresses tried in turn; a body is streamed out a piece at a time with its length said
+// first, and an answer read within bounds on its head, its body and its time (`frame.blood`).
+// Redirects are refused, naming where they point.
+//
+// A connection whose answer ended cleanly is kept for a few seconds, in `ossl`'s pool, under a
+// key naming its scheme, host, port and the roots it was checked with, so the next request to the
+// same store skips the TCP and TLS round trips. A kept connection the store closed meanwhile is
+// noticed before it is used. If a request on one fails before any byte of the answer arrives, it
+// is sent again on a new connection only when the store cannot have acted on it (its head was
+// not all sent) or when repeating it is harmless: GET, HEAD and DELETE, and PUT, which the
+// store's URLs make write-once. A POST is never sent twice.
 
 /// Why a request got no answer.
 @derive(Eq, Show)
@@ -54,8 +20,16 @@ pub enum HttpError {
     Connect { why: str }
     /// The connection broke or timed out.
     Broken { why: str }
-    /// Not HTTP, or an answer past the bound.
+    /// Not HTTP, or an answer past a bound.
     Garbled { why: str }
+    /// The name has no address, or no name server answered in time.
+    NoName { why: str }
+    /// Plain HTTP to an address that is neither this machine's nor a private network's.
+    NotAllowed { why: str }
+    /// TLS was refused: a certificate that does not verify, a version too old, no TLS at all.
+    Tls { why: str }
+    /// The store answered with a redirect, which is never followed.
+    Redirect { status: u16, to: str }
 }
 
 pub struct Response {
@@ -69,15 +43,30 @@ pub fn Response.header(r: Response, name: str) -> Option<str> {
     .None
 }
 
-/// One request on its own connection.
+/// How long a kept connection may sit idle before it is not used again.
+pub const IDLE_MS: u64 = 4_000
+/// The most of a roots or CA file that is read.
+priv const ROOTS_MAX: u64 = 4_194_304
+/// The longest a name may take to resolve.
+priv const RESOLVE_MS: u64 = 10_000
+
+/// One request on a connection of its own, or on one kept from an earlier request.
 pub linear struct Exchange {
     priv raw: i32
+    priv tls: Option<ossl.Conn>
     priv poller: std.sys.Poller
     priv deadline_ms: u64
+    priv quiet_ms: u64
     priv sent: u64
     priv length: u64
     /// A HEAD: the answer's length names no body.
     priv head_only: bool
+    /// Where the connection is kept after a clean answer; "" when it is not.
+    priv key: str
+    priv reused: bool
+    /// A byte of the answer arrived.
+    priv answered: bool
+    priv place: str
 }
 
 priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
@@ -86,12 +75,19 @@ priv fn wait_for(mut x: Exchange, readable: bool) needs { std.sys.Poll, std.sys.
     let flag: std.sys.InterestFlag = if readable { .Readable } else { .Writable }
     std.sys.Poll.modify(mut x.poller, x.raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(flag)) catch { _ => fail HttpError.Broken { why: "poll" } }
     let now = now_ms()
-    if now >= x.deadline_ms { fail HttpError.Broken { why: "timed out" } }
+    if now >= x.deadline_ms { fail HttpError.Broken { why: "${x.place} timed out" } }
+    let until = std.num.min(x.deadline_ms, now + x.quiet_ms)
     let events: Vec<std.sys.PollEvent> = []
-    let _ = std.sys.Poll.wait(mut x.poller, mut events, .Some((x.deadline_ms - now) * 1_000_000)) catch { _ => fail HttpError.Broken { why: "poll" } }
+    let n = std.sys.Poll.wait(mut x.poller, mut events, .Some((until - now) * 1_000_000)) catch { _ => fail HttpError.Broken { why: "poll" } }
+    if n == 0 {
+        if now_ms() >= x.deadline_ms { fail HttpError.Broken { why: "${x.place} timed out" } }
+        let what = if readable { "sent nothing" } else { "took nothing" }
+        let span = if x.quiet_ms % 1000 == 0 { "${x.quiet_ms / 1000} s" } else { "${x.quiet_ms} ms" }
+        fail HttpError.Broken { why: "${x.place} $what for $span" }
+    }
 }
 
-priv fn send_all(mut x: Exchange, bytes: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { HttpError } {
+priv fn send_raw(mut x: Exchange, bytes: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { HttpError } {
     let tx = std.bytes.Bytes.new()
     tx.push_bytes(bytes)
     let at: u64 = 0
@@ -102,36 +98,288 @@ priv fn send_all(mut x: Exchange, bytes: [u8]) needs { std.sys.Net, std.sys.Poll
         match n {
             .Ok(k) => at += k,
             .Err(e) => {
-                if !(e.kind is .WouldBlock) { fail HttpError.Broken { why: "send: ${std.text.show(e.kind)}" } }
+                if !(e.kind is .WouldBlock) { fail HttpError.Broken { why: "${x.place} broke the connection while taking the request (${std.text.show(e.kind)})" } }
                 wait_for(mut x, false)?
             },
         }
     }
 }
 
-/// Starts `method` on `url` with `headers` and a body of `length` bytes (none for 0 with
-/// `with_body` false), waiting `ms` in all for the whole exchange.
-pub fn Exchange.open(method: str, url: Url, headers: Vec<(str, str)>, length: u64, with_body: bool, ms: u64) -> Exchange needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { HttpError } {
-    let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(url.addr), url.port), .Some(std.os.Timespec { sec: 10, nsec: 0 })) catch { e => fail HttpError.Connect { why: std.text.show(e.kind) } }
-    let set = try std.sys.Net.set_nonblocking(fd, true)
-    let raw = std.os.into_raw(move fd)
+/// Bytes from the socket onto `into`, waiting for some: 0 when the far end closed.
+priv fn recv_raw(mut x: Exchange, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { HttpError } {
+    loop {
+        let fd = std.os.from_raw(x.raw)
+        let r = try std.sys.Net.recv_upto(fd, mut into, 262_144)
+        let _ = std.os.into_raw(move fd)
+        match r {
+            .Ok(n) => return n,
+            .Err(e) => {
+                if e.kind is .WouldBlock {
+                    wait_for(mut x, true)?
+                } else if e.kind == (std.sys.IoKind.Other { code: 104 }) || e.kind is .BrokenPipe {
+                    fail HttpError.Broken { why: "${x.place} reset the connection" }
+                } else {
+                    fail HttpError.Broken { why: "recv: ${std.text.show(e.kind)}" }
+                }
+            },
+        }
+    }
+}
+
+priv fn send_plain(mut x: Exchange, plain: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { HttpError } {
+    match x.tls {
+        .Some(c) => {
+            if !c.write(plain) { fail HttpError.Broken { why: "TLS to ${x.place} failed" } }
+            let out = std.bytes.Bytes.new()
+            c.take(mut out)
+            send_raw(mut x, out.view_of())?
+        },
+        .None => send_raw(mut x, plain)?,
+    }
+}
+
+/// Answer bytes onto `into`, waiting for some: 0 when the far end ended the connection cleanly.
+priv fn recv_plain(mut x: Exchange, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { HttpError } {
+    let .Some(c) = x.tls else {
+        let n = recv_raw(mut x, mut into)?
+        if n > 0 { x.answered = true }
+        return n
+    }
+    loop {
+        match c.read(mut into, 262_144) {
+            .Bytes(n) => {
+                x.answered = true
+                return n
+            },
+            .Closed => return 0,
+            .Failed => fail HttpError.Broken { why: "TLS from ${x.place} failed: ${c.failure().1}" },
+            .More => {
+                let wire = std.bytes.Bytes.new()
+                let n = recv_raw(mut x, mut wire)?
+                if n == 0 { fail HttpError.Broken { why: "${x.place} closed the connection without ending TLS" } }
+                if !c.feed(wire.view_of()) { fail HttpError.Broken { why: "TLS from ${x.place} failed" } }
+            },
+        }
+    }
+}
+
+priv fn verify_words(v: i64, host: str, roots: str) -> str {
+    let trust = "name its CA in MEND_S3_CA_FILE if it has one of its own"
+    match v {
+        9 => "the certificate of $host is not valid yet: is this machine's clock right?",
+        10 => "the certificate of $host has expired: the store must renew it",
+        18 => "$host shows a self-signed certificate: $trust",
+        19 => "the certificate of $host chains to a CA that is not among the roots in $roots: $trust",
+        2 | 20 | 21 => "the certificate of $host is not signed by a CA among the roots in $roots: $trust",
+        62 => "the certificate $host shows is for another name: the URL must name the store as its certificate does",
+        64 => "the certificate $host shows is for another address: the URL must name the store as its certificate does",
+        _ => "the certificate of $host did not verify (X.509 error $v)",
+    }
+}
+
+priv fn handshake(mut x: Exchange, c: ossl.Conn, u: Url, roots: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { HttpError } {
+    loop {
+        let step = c.handshake()
+        let out = std.bytes.Bytes.new()
+        c.take(mut out)
+        if out.len() > 0 { send_raw(mut x, out.view_of())? }
+        if step == .Done { break }
+        if step == .Failed {
+            let v = c.verify_result()
+            let (f, text) = c.failure()
+            let said = if text.is_empty() { "" } else { " (OpenSSL: $text)" }
+            let why: str = if v != 0 && (f == .Certificate || f == .Other) {
+                verify_words(v, u.host, roots)
+            } else {
+                match f {
+                    .OldVersion => "${u.host} does not speak TLS 1.2 or newer$said",
+                    .NotTls => "${u.authority} does not answer in TLS: is it an http:// store?$said",
+                    .Cut => "${u.host} closed the connection during the TLS handshake",
+                    _ => "the TLS handshake with ${u.host} failed$said",
+                }
+            }
+            fail HttpError.Tls { why }
+        }
+        let wire = std.bytes.Bytes.new()
+        let n = recv_raw(mut x, mut wire)?
+        if n == 0 { fail HttpError.Tls { why: "${u.host} closed the connection during the TLS handshake" } }
+        if !c.feed(wire.view_of()) { fail HttpError.Tls { why: "the TLS handshake with ${u.host} failed" } }
+    }
+    // The handshake verifies the chain and the name; both are asked again, and HTTP/1.1.
+    if c.verify_result() != 0 { fail HttpError.Tls { why: verify_words(c.verify_result(), u.host, roots) } }
+    if !c.http1() { fail HttpError.Tls { why: "${u.host} chose a protocol other than HTTP/1.1" } }
+}
+
+/// The roots a TLS connection to `u` is checked against, the file they came from, and the pool
+/// key that names the place and them.
+priv fn trust_of(u: Url) -> (Vec<u8>, str) needs { std.sys.Fs } fails { HttpError } {
+    if !u.dial.ca_file.is_empty() {
+        let pem = std.sys.Fs.read(u.dial.ca_file) catch { _ => fail HttpError.Tls { why: "cannot read the CA file ${u.dial.ca_file}" } }
+        if pem.len() > ROOTS_MAX { fail HttpError.Tls { why: "the CA file ${u.dial.ca_file} is past 4 MiB" } }
+        return (pem, u.dial.ca_file.clone())
+    }
+    let candidates: Vec<str> = if u.dial.roots_file.is_empty() { machine_roots() } else { [u.dial.roots_file.clone()] }
+    for path in candidates {
+        let got = try std.sys.Fs.read(path)
+        if got is .Ok(pem) {
+            if pem.len() > ROOTS_MAX { fail HttpError.Tls { why: "the roots in $path are past 4 MiB" } }
+            return (pem, path.clone())
+        }
+    }
+    fail HttpError.Tls { why: "no roots on this machine (looked in ${std.text.join(candidates, ", ")}): install its CA certificates, or name the store's CA in MEND_S3_CA_FILE" }
+}
+
+priv fn socket_addr(ip: egress.Ip, port: u16) -> std.sys.SocketAddr {
+    match ip {
+        .V4(a) => std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: a }, port),
+        .V6(hi, lo) => std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi, lo }, port),
+    }
+}
+
+/// A new connection to one of `u`'s addresses, each tried in turn: its socket, non-blocking.
+priv fn connect(u: Url, deadline_ms: u64) -> i32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } fails { HttpError } {
+    let found = resolve(u.host, u.dial, std.num.min(deadline_ms, now_ms() + RESOLVE_MS))?
+    let ips: Vec<egress.Ip> = []
+    for ip in found {
+        if u.tls || plain_ok(ip) { ips.push(ip) }
+    }
+    if ips.is_empty() {
+        fail HttpError.NotAllowed { why: "http://${u.authority} is ${std.text.join(found.map { ip => ip.text() }, ", ")}, not on this machine or a private network: use https://" }
+    }
+    let whys: Vec<str> = []
+    for i in 0..ips.len() {
+        let now = now_ms()
+        if now >= deadline_ms { break }
+        let last = i + 1 == ips.len()
+        let until = if last { deadline_ms } else { std.num.min(deadline_ms, now + u.dial.connect_ms) }
+        let r = try connect_one(socket_addr(ips[i], u.port), until)
+        match r {
+            .Ok(raw) => return raw,
+            .Err(why) => whys.push("${ips[i].text()} $why"),
+        }
+    }
+    fail HttpError.Connect { why: "no address of ${u.host} took the connection: ${std.text.join(whys, "; ")}" }
+}
+
+@derive(Eq, Show)
+priv struct NoConnect { why: str }
+
+priv fn connect_one(addr: std.sys.SocketAddr, until_ms: u64) -> i32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { NoConnect } {
+    let started = std.sys.Net.connect_start(addr) catch { e => fail NoConnect { why: std.text.show(e.kind) } }
+    let raw: i32 = match move started {
+        .Connected { fd } => return std.os.into_raw(move fd),
+        .InProgress { fd } => std.os.into_raw(move fd),
+    }
+    let poller = std.sys.Poll.open() catch { _ => {
+        std.sys.Net.close_quiet(std.os.from_raw(raw))
+        fail NoConnect { why: "poll" }
+    } }
+    let p = poller
+    let reg = try std.sys.Poll.register(mut p, raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable))
+    let now = now_ms()
+    let events: Vec<std.sys.PollEvent> = []
+    let n = if reg.is_ok() && now < until_ms { (try std.sys.Poll.wait(mut p, mut events, .Some((until_ms - now) * 1_000_000))).ok() ?? 0 } else { 0 }
+    let _ = try std.sys.Poll.close(mut p)
+    if n == 0 {
+        std.sys.Net.close_quiet(std.os.from_raw(raw))
+        fail NoConnect { why: "did not answer in time" }
+    }
+    let fd = std.os.from_raw(raw)
+    let done = try std.sys.Net.connect_finish(fd)
+    let raw2 = std.os.into_raw(move fd)
+    if done is .Err(e) {
+        std.sys.Net.close_quiet(std.os.from_raw(raw2))
+        fail NoConnect { why: std.text.show(e.kind) }
+    }
+    raw2
+}
+
+priv fn exchange_on(raw: i32, tls: Option<ossl.Conn>, move key: str, reused: bool, u: Url, deadline_ms: u64, length: u64, head_only: bool) -> Exchange needs { std.sys.Net, std.sys.Poll, ossl.Sys } fails { HttpError } {
+    let set = try {
+        let fd = std.os.from_raw(raw)
+        let s = try std.sys.Net.set_nonblocking(fd, true)
+        let _ = std.os.into_raw(move fd)
+        s?
+    }
     let opened = try std.sys.Poll.open()
     let .Ok(p) = opened else {
+        if tls is .Some(c) { c.free() }
         std.sys.Net.close_quiet(std.os.from_raw(raw))
         fail HttpError.Connect { why: "poll" }
     }
-    let x = Exchange { raw, poller: p, deadline_ms: now_ms() + ms, sent: 0, length, head_only: method == "HEAD" }
+    let x = Exchange { raw, tls, poller: p, deadline_ms, quiet_ms: u.dial.quiet_ms, sent: 0, length, head_only, key, reused, answered: false, place: u.authority.clone() }
     let reg = try std.sys.Poll.register(mut x.poller, raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable))
     if set.is_err() || reg.is_err() {
         x.abort()
         fail HttpError.Connect { why: "socket" }
     }
+    x
+}
+
+priv fn request_head(method: str, u: Url, headers: Vec<(str, str)>, length: u64, with_body: bool) -> std.bytes.Bytes fails { HttpError } {
     let head = std.bytes.Bytes.new()
-    head.push_str("$method ${url.target} HTTP/1.1\r\nHost: ${url.host}\r\nConnection: close\r\n")
+    head.push_str("$method ${u.target} HTTP/1.1\r\nHost: ${u.authority}\r\n")
+    if !u.dial.reuse { head.push_str("Connection: close\r\n") }
     if with_body || length > 0 { head.push_str("Content-Length: $length\r\n") }
-    for (k, v) in headers { head.push_str("$k: $v\r\n") }
+    for (k, v) in headers {
+        if k.contains("\r") || k.contains("\n") || k.contains(":") || v.contains("\r") || v.contains("\n") { fail HttpError.Garbled { why: "a request header with a line break" } }
+        head.push_str("$k: $v\r\n")
+    }
     head.push_str("\r\n")
-    let sent = try send_all(mut x, head.view_of())
+    head
+}
+
+/// Opens an exchange and sends its head: on a kept connection when `take_kept` and there is one,
+/// and on a new one when the kept one fails before the head is all out.
+priv fn open_at(method: str, u: Url, headers: Vec<(str, str)>, length: u64, with_body: bool, deadline_ms: u64, take_kept: bool) -> Exchange needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } fails { HttpError } {
+    if u.target.is_empty() { fail HttpError.Garbled { why: "an empty target" } }
+    let head = request_head(method, u, headers, length, with_body)?
+    let roots_pem: Vec<u8> = []
+    let roots_name = ""
+    let digest = ""
+    if u.tls {
+        let (pem, name) = trust_of(u)?
+        roots_pem = pem
+        roots_name = name
+        let (ctx, _, d) = ossl.Ctx.client_kept(roots_pem.view_of()) catch { _ => fail HttpError.Tls { why: "no certificates in $roots_name" } }
+        ctx.free()
+        digest = d
+    }
+    let key = if u.dial.reuse { "${if u.tls { "https" } else { "http" }}|${u.host}|${u.port}|$digest" } else { "" }
+    let head_only = method == "HEAD"
+    if take_kept && !key.is_empty() {
+        if ossl.pool_take(key, IDLE_MS) is .Some((raw, tls)) {
+            let x = exchange_on(raw, tls, key.clone(), true, u, deadline_ms, length, head_only)?
+            let sent = try send_plain(mut x, head.view_of())
+            if sent.is_ok() { return x }
+            // Its head never all went out, so the store did not act on it: a new connection.
+            x.abort()
+        }
+    }
+    let raw = connect(u, deadline_ms)?
+    let tls: Option<ossl.Conn> = .None
+    if u.tls {
+        let made = try {
+            let (ctx, _, _) = ossl.Ctx.client_kept(roots_pem.view_of())?
+            let c = try ossl.Conn.client(ctx, u.host)
+            ctx.free()
+            c?
+        }
+        let .Ok(c) = made else {
+            std.sys.Net.close_quiet(std.os.from_raw(raw))
+            fail HttpError.Tls { why: "cannot start TLS to ${u.host}" }
+        }
+        tls = .Some(c)
+    }
+    let x = exchange_on(raw, tls, key.clone(), false, u, deadline_ms, length, head_only)?
+    if tls is .Some(c) {
+        let shook = try handshake(mut x, c, u, roots_name)
+        if shook is .Err(e) {
+            x.abort()
+            fail e
+        }
+    }
+    let sent = try send_plain(mut x, head.view_of())
     if sent is .Err(e) {
         x.abort()
         fail e
@@ -139,18 +387,40 @@ pub fn Exchange.open(method: str, url: Url, headers: Vec<(str, str)>, length: u6
     x
 }
 
+/// Starts `method` on `url` with `headers` and a body of `length` bytes (none for 0 with
+/// `with_body` false), waiting `ms` in all for the whole exchange.
+pub fn Exchange.open(method: str, url: Url, headers: Vec<(str, str)>, length: u64, with_body: bool, ms: u64) -> Exchange needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } fails { HttpError } {
+    open_at(method, url, headers, length, with_body, now_ms() + ms, true)?
+}
+
 /// More of the body. Writing past the length said is refused.
-pub fn Exchange.write(mut x: Exchange, bytes: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { HttpError } {
+pub fn Exchange.write(mut x: Exchange, bytes: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { HttpError } {
     if x.sent + bytes.len() > x.length { fail HttpError.Garbled { why: "a body longer than its length" } }
-    send_all(mut x, bytes)?
+    send_plain(mut x, bytes)?
     x.sent += bytes.len()
 }
 
 /// Closes the connection without ending the body, so the other side keeps nothing of it.
-pub fn Exchange.abort(move x: Exchange) needs { std.sys.Net, std.sys.Poll } {
-    let Exchange { raw, poller, .. } = x
+pub fn Exchange.abort(move x: Exchange) needs { std.sys.Net, std.sys.Poll, ossl.Sys } {
+    let Exchange { raw, tls, poller, .. } = x
     let p = poller
     let _ = try std.sys.Poll.close(mut p)
+    if tls is .Some(c) { c.free() }
+    std.sys.Net.close_quiet(std.os.from_raw(raw))
+}
+
+/// Keeps the connection for the next request to the same place, or closes it.
+priv fn release(move x: Exchange, keep: bool) needs { std.sys.Net, std.sys.Poll, ossl.Sys } {
+    if !keep || x.key.is_empty() {
+        x.abort()
+        return
+    }
+    let Exchange { raw, tls, poller, key, .. } = x
+    let p = poller
+    let _ = try std.sys.Poll.deregister(mut p, raw)
+    let _ = try std.sys.Poll.close(mut p)
+    if ossl.pool_give(key, raw, tls) { return }
+    if tls is .Some(c) { c.free() }
     std.sys.Net.close_quiet(std.os.from_raw(raw))
 }
 
@@ -163,79 +433,137 @@ priv fn find_crlf2(b: [u8]) -> Option<u64> {
 }
 
 /// The answer, its body at most `max` bytes. The whole body must have been written.
-pub fn Exchange.finish(move x: Exchange, max: u64) -> Response needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { HttpError } {
+pub fn Exchange.finish(move x: Exchange, max: u64) -> Response needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { HttpError } {
     let got = try read_answer(mut x, max)
-    x.abort()
-    got?
+    match move got {
+        .Ok((r, keep)) => {
+            release(x, keep)
+            r
+        },
+        .Err(e) => {
+            x.abort()
+            fail e
+        },
+    }
 }
 
-priv fn read_answer(mut x: Exchange, max: u64) -> Response needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { HttpError } {
+priv fn is_redirect(status: u16) -> bool { status == 301 || status == 302 || status == 303 || status == 307 || status == 308 }
+
+/// The answer, and whether the connection may carry another request.
+priv fn read_answer(mut x: Exchange, max: u64) -> (Response, bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { HttpError } {
     if x.sent != x.length { fail HttpError.Garbled { why: "the body was not all written" } }
     let buf = std.bytes.Bytes.new()
-    let head_end: Option<u64> = .None
-    let want: Option<u64> = .None
-    let resp = Response { status: 0, headers: [], body: [] }
-    loop {
-        if head_end is .None {
-            if find_crlf2(buf.view_of()) is .Some(at) {
-                head_end = .Some(at + 4)
-                let text = std.text.from_utf8_slice(buf.view_of()[0..at]) catch { _ => fail HttpError.Garbled { why: "a head that is not text" } }
-                let lines = text.split("\r\n")
-                let first = lines.get_cloned(0) ?? ""
-                if !first.starts_with("HTTP/1.") || first.len() < 12 { fail HttpError.Garbled { why: "not HTTP" } }
-                let code = std.num.parse_u64(first[9..12].clone()) catch { _ => fail HttpError.Garbled { why: "status" } }
-                resp.status = code.to_u16()
-                for i in 1..lines.len() {
-                    let l = lines[i].clone()
-                    let c = l.find(":") ?? continue
-                    let k: str = l[0..c].trim()
-                    let v: str = l[c + 1..].trim()
-                    if k.eq_ignore_ascii_case("content-length") {
-                        let n = std.num.parse_u64(v) catch { _ => fail HttpError.Garbled { why: "length" } }
-                        want = .Some(n)
-                    }
-                    resp.headers.push((k, v))
-                }
-                if x.head_only || resp.status == 204 || resp.status == 304 { return resp }
-                if want is .Some(n) && n > max { fail HttpError.Garbled { why: "an answer of $n bytes" } }
-            } else if buf.len() > 65_536 {
-                fail HttpError.Garbled { why: "a head past 64 KiB" }
+    // The head, after any interim 1xx answers.
+    let (head, h) = loop {
+        if find_crlf2(buf.view_of()) is .Some(at) {
+            let hd = parse_head(buf.view_of()[0..at], x.head_only)?
+            if hd.status == 101 { fail HttpError.Garbled { why: "${x.place} switched protocols" } }
+            if hd.status >= 200 { break (hd, at + 4) }
+            let rest = buf.view_of()[at + 4..].to_vec()
+            buf = std.bytes.Bytes.new()
+            buf.push_bytes(rest.view_of())
+            continue
+        }
+        if buf.len() > HEAD_MAX { fail HttpError.Garbled { why: "${x.place} sent a head past 64 KiB" } }
+        let n = recv_plain(mut x, mut buf)?
+        if n == 0 {
+            if buf.len() == 0 { fail HttpError.Broken { why: "${x.place} closed the connection before answering" } }
+            fail HttpError.Broken { why: "${x.place} closed the connection in the middle of a head" }
+        }
+    }
+    if is_redirect(head.status) {
+        let to = head.header("Location") ?? (head.header("x-amz-bucket-region").map { move r => "the bucket's region, $r" } ?? "nowhere it says")
+        fail HttpError.Redirect { status: head.status, to }
+    }
+    let resp = Response { status: head.status, headers: head.headers.clone(), body: [] }
+    match head.framing {
+        .Empty => return (resp, !head.close && buf.len() == h),
+        .Length(n) => {
+            if n > max { fail HttpError.Garbled { why: "${x.place} sent an answer of $n bytes, past the $max asked for" } }
+            while buf.len() - h < n {
+                let k = recv_plain(mut x, mut buf)?
+                if k == 0 { fail HttpError.Broken { why: "${x.place} closed the connection in the middle of an answer" } }
             }
-        }
-        if head_end is .Some(h) {
-            let have = buf.len() - h
-            if have > max { fail HttpError.Garbled { why: "an answer past the bound" } }
-            if want is .Some(n) && have >= n {
-                resp.body = buf.view_of()[h..h + n].to_vec()
-                return resp
+            resp.body = buf.view_of()[h..h + n].to_vec()
+            return (resp, !head.close && buf.len() == h + n)
+        },
+        .Chunked => {
+            let d = Dechunk {}
+            let wire_max = 2 * max + 65_536
+            loop {
+                if d.step(buf.view_of()[h..], max)? { break }
+                if buf.len() - h > wire_max { fail HttpError.Garbled { why: "${x.place} sent chunks past ${wire_max} bytes" } }
+                let k = recv_plain(mut x, mut buf)?
+                if k == 0 { fail HttpError.Broken { why: "${x.place} closed the connection in the middle of an answer" } }
             }
-        }
-        let fd = std.os.from_raw(x.raw)
-        let r = try std.sys.Net.recv_upto(fd, mut buf, 262_144)
-        let _ = std.os.into_raw(move fd)
-        match r {
-            .Ok(0) => {
-                let .Some(h) = head_end else { fail HttpError.Broken { why: "closed before answering" } }
-                if want is .Some(_) { fail HttpError.Broken { why: "closed in the body" } }
-                resp.body = buf.view_of()[h..].to_vec()
-                return resp
-            },
-            .Ok(_) => {},
-            .Err(e) => {
-                if !(e.kind is .WouldBlock) { fail HttpError.Broken { why: "recv: ${std.text.show(e.kind)}" } }
-                wait_for(mut x, true)?
-            },
-        }
+            let used = d.pos
+            resp.body = std.bytes.Bytes.into_vec(move d.body)
+            return (resp, !head.close && buf.len() == h + used)
+        },
+        .Close => {
+            loop {
+                if buf.len() - h > max { fail HttpError.Garbled { why: "${x.place} sent an answer past the $max bytes asked for" } }
+                let k = recv_plain(mut x, mut buf)?
+                if k == 0 { break }
+            }
+            resp.body = buf.view_of()[h..].to_vec()
+            return (resp, false)
+        },
+    }
+}
+
+/// Whether sending `method` twice does no more than sending it once, as the store's URLs are used.
+priv fn repeatable(method: str) -> bool { method == "GET" || method == "HEAD" || method == "DELETE" || method == "PUT" }
+
+priv enum Tried {
+    Got(Response)
+    /// Failed; `again` when on a kept connection before any byte of the answer.
+    Failed(HttpError, bool)
+}
+
+priv fn fetch_at(method: str, url: Url, headers: Vec<(str, str)>, body: [u8], max: u64, deadline_ms: u64, take_kept: bool) -> Tried needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } {
+    let opened = try open_at(method, url, headers, body.len(), method == "PUT" || method == "POST", deadline_ms, take_kept)
+    let x = match move opened {
+        .Ok(x) => x,
+        .Err(e) => return .Failed(e, false),
+    }
+    let w = try x.write(body)
+    if w is .Err(e) {
+        let again = x.reused && !x.answered
+        x.abort()
+        return .Failed(e, again)
+    }
+    let got = try read_answer(mut x, max)
+    match move got {
+        .Ok((r, keep)) => {
+            release(x, keep)
+            .Got(r)
+        },
+        .Err(e) => {
+            let again = x.reused && !x.answered
+            x.abort()
+            .Failed(e, again)
+        },
     }
 }
 
 /// One whole request with a body in memory.
-pub fn fetch(method: str, url: Url, headers: Vec<(str, str)>, body: [u8], max: u64, ms: u64) -> Response needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { HttpError } {
-    let x = Exchange.open(method, url, headers, body.len(), method == "PUT" || method == "POST", ms)?
-    let w = try x.write(body)
-    if w is .Err(e) {
-        x.abort()
-        fail e
+pub fn fetch(method: str, url: Url, headers: Vec<(str, str)>, body: [u8], max: u64, ms: u64) -> Response needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } fails { HttpError } {
+    let deadline = now_ms() + ms
+    match move fetch_at(method, url, headers, body, max, deadline, true) {
+        .Got(r) => r,
+        .Failed(e, again) => {
+            if !again || !repeatable(method) || now_ms() >= deadline { fail e }
+            match move fetch_at(method, url, headers, body, max, deadline, false) {
+                .Got(r) => r,
+                .Failed(e2, _) => fail e2,
+            }
+        },
     }
-    x.finish(max)?
 }
+
+/// Connections kept for later requests, in all.
+pub fn kept_connections() -> u64 needs { ossl.Sys } { ossl.pool_count() }
+
+/// Closes every kept connection.
+pub fn forget_connections() needs { ossl.Sys } { ossl.pool_clear() }

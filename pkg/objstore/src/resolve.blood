@@ -1,0 +1,215 @@
+namespace objstore
+
+// Names to addresses, with a deadline. `getaddrinfo` has none, so the client reads the hosts file
+// and asks the name servers of resolv.conf itself, over UDP, for A and AAAA at once: a name
+// server that does not answer is asked again, then the next one, until the deadline. Answers are
+// read by `egress.parse_answer`, which takes hostile bytes and checks the id and the question; a
+// connected socket takes datagrams only from the server it asked. `localhost` and names under it
+// are this machine (RFC 6761). Search domains, NSS modules and DNS over TCP are not used.
+
+/// How long one name server is given to answer, each time it is asked.
+priv const DNS_TRY_MS: u64 = 1_500
+priv const DNS_ROUNDS: u64 = 2
+/// The most of a hosts file or a resolv.conf that is read.
+priv const FILE_MAX: u64 = 1_048_576
+
+priv fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in line.replace("\t", " ").split(" ") {
+        if !w.is_empty() { out.push(w.clone()) }
+    }
+    out
+}
+
+priv fn without_comment(line: str) -> str {
+    let at = line.find("#") ?? line.len()
+    line[0..at].clone()
+}
+
+/// The addresses a hosts file gives `name`, in its order.
+pub fn hosts_lookup(text: str, name: str) -> Vec<egress.Ip> {
+    let out: Vec<egress.Ip> = []
+    for line in text.lines() {
+        let w = words(without_comment(line))
+        if w.len() < 2 { continue }
+        let .Some(ip) = egress.parse_ip(w[0]) else { continue }
+        for i in 1..w.len() {
+            if lower(w[i]) == name && !out.contains(ip) {
+                out.push(ip)
+                break
+            }
+        }
+    }
+    out
+}
+
+/// The name servers resolv.conf names, at most three as glibc reads; 127.0.0.1 when it names none.
+pub fn nameservers(text: str) -> Vec<egress.Ip> {
+    let out: Vec<egress.Ip> = []
+    for line in text.lines() {
+        let w = words(without_comment(line.replace(";", "#")))
+        if w.len() < 2 || w[0] != "nameserver" { continue }
+        // A zone (fe80::1%eth0) is not followed.
+        if w[1].contains("%") { continue }
+        if egress.parse_ip(w[1]) is .Some(ip) && out.len() < 3 { out.push(ip) }
+    }
+    if out.is_empty() { out.push(.V4(0x7f000001)) }
+    out
+}
+
+priv fn read_small(path: str) -> str needs { std.sys.Fs } {
+    let fd = (try std.sys.Fs.open(path, std.sys.OpenHow.Read)).ok() ?? return ""
+    let into = std.bytes.Bytes.new()
+    let _ = try std.sys.Fs.read_at(fd, 0, FILE_MAX, mut into)
+    std.sys.Fs.close_quiet(move fd)
+    into.to_str() ?? ""
+}
+
+/// The addresses of `host`, IPv4 first, by `deadline_ms` (monotonic): an address literal is
+/// itself, `localhost` is this machine, then the hosts file, then DNS.
+pub fn resolve(host: str, dial: Dial, deadline_ms: u64) -> Vec<egress.Ip> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } fails { HttpError } {
+    if egress.parse_ip(host) is .Some(ip) { return [ip] }
+    if host == "localhost" || host.ends_with(".localhost") { return [.V4(0x7f000001), .V6(0, 1)] }
+    let listed = hosts_lookup(read_small(dial.hosts_file), host)
+    if !listed.is_empty() {
+        let v4: Vec<egress.Ip> = []
+        let v6: Vec<egress.Ip> = []
+        for ip in listed { if ip is .V4(_) { v4.push(ip) } else { v6.push(ip) } }
+        for ip in v6 { v4.push(ip) }
+        return v4
+    }
+    let servers = nameservers(read_small(dial.resolv_file))
+    let nx = false
+    for _ in 0..DNS_ROUNDS {
+        for s in servers {
+            if now_ms() >= deadline_ms { fail HttpError.NoName { why: "no name server answered for $host in time" } }
+            let until = std.num.min(deadline_ms, now_ms() + DNS_TRY_MS)
+            let got = try ask(host, s, dial.dns_port, until)
+            match got {
+                .Ok(a) => {
+                    if !a.ips.is_empty() { return a.ips }
+                    if a.nx { nx = true }
+                    if a.answered { fail HttpError.NoName { why: if nx { "no such name: $host" } else { "$host has no address" } } }
+                },
+                .Err(_) => {},
+            }
+        }
+    }
+    fail HttpError.NoName { why: "no name server answered for $host (${std.text.join(servers.map { ip => ip.text() }, ", ")})" }
+}
+
+priv struct Asked {
+    ips: Vec<egress.Ip>
+    /// Both questions had an answer that says something.
+    answered: bool
+    nx: bool
+}
+
+priv fn to_addr(ip: egress.Ip, port: u16) -> std.sys.SocketAddr {
+    match ip {
+        .V4(a) => std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: a }, port),
+        .V6(hi, lo) => std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi, lo }, port),
+    }
+}
+
+priv fn id16() -> u64 needs { ossl.Sys } {
+    let r = ossl.random(2) ?? [0, 1]
+    (r[0].to_u64() << 8) | r[1].to_u64()
+}
+
+/// A and AAAA of `host` from one name server, until `until_ms`. Fails when it did not answer both.
+priv fn ask(host: str, server: egress.Ip, port: u16, until_ms: u64) -> Asked needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { HttpError } {
+    let family: std.sys.IpFamily = if server is .V4(_) { .V4 } else { .V6 }
+    let fd = std.sys.Net.socket(family, .Datagram) catch { _ => fail HttpError.NoName { why: "no socket" } }
+    let raw = std.os.into_raw(move fd)
+    let done = try ask_on(raw, host, to_addr(server, port), until_ms)
+    std.sys.Net.close_quiet(std.os.from_raw(raw))
+    done?
+}
+
+priv fn ask_on(raw: i32, host: str, to: std.sys.SocketAddr, until_ms: u64) -> Asked needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { HttpError } {
+    let set = try {
+        let f = std.os.from_raw(raw)
+        let a = try std.sys.Net.set_nonblocking(f, true)
+        let b = try std.sys.Net.connect_fd(f, to)
+        let _ = std.os.into_raw(move f)
+        a?
+        b?
+    }
+    if set.is_err() { fail HttpError.NoName { why: "cannot reach the name server" } }
+    let id_a = id16()
+    let id_b = (id_a + 1 + (id16() % 65_000)) % 65_536
+    for (id, qtype) in [(id_a, egress.DNS_A), (id_b, egress.DNS_AAAA)] {
+        let q = egress.build_query(id, host, qtype)
+        let f = std.os.from_raw(raw)
+        let _ = try std.sys.Net.send(f, q.view_of())
+        let _ = std.os.into_raw(move f)
+    }
+    let poller = std.sys.Poll.open() catch { _ => fail HttpError.NoName { why: "poll" } }
+    let p = poller
+    let got = try wait_answers(mut p, raw, host, id_a, id_b, until_ms)
+    let _ = try std.sys.Poll.close(mut p)
+    got?
+}
+
+priv fn wait_answers(mut p: std.sys.Poller, raw: i32, host: str, id_a: u64, id_b: u64, until_ms: u64) -> Asked needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { HttpError } {
+    std.sys.Poll.register(mut p, raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch { _ => fail HttpError.NoName { why: "poll" } }
+    let a: Option<egress.Answer> = .None
+    let b: Option<egress.Answer> = .None
+    while a.is_none() || b.is_none() {
+        let buf = std.bytes.Bytes.new()
+        let f = std.os.from_raw(raw)
+        let r = try std.sys.Net.recv_upto(f, mut buf, egress.MAX_DNS)
+        let _ = std.os.into_raw(move f)
+        match r {
+            .Ok(n) => {
+                if n == 0 { continue }
+                let id = egress.peek_id(buf.view_of()) ?? continue
+                if id == id_a && a.is_none() {
+                    a = (try egress.parse_answer(buf.view_of(), id_a, host, egress.DNS_A)).ok()
+                } else if id == id_b && b.is_none() {
+                    b = (try egress.parse_answer(buf.view_of(), id_b, host, egress.DNS_AAAA)).ok()
+                }
+            },
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail HttpError.NoName { why: "the name server refused" } }
+                let now = now_ms()
+                if now >= until_ms { break }
+                let events: Vec<std.sys.PollEvent> = []
+                let _ = try std.sys.Poll.wait(mut p, mut events, .Some((until_ms - now) * 1_000_000))
+            },
+        }
+    }
+    let out = Asked { ips: [], answered: false, nx: false }
+    let said: u64 = 0
+    for ans in [a, b] {
+        let .Some(x) = ans else { continue }
+        if x.truncated { continue }
+        if x.rcode == egress.RCODE_OK || x.rcode == egress.RCODE_NXDOMAIN {
+            said += 1
+            if x.rcode == egress.RCODE_NXDOMAIN { out.nx = true }
+            for ip in x.ips { if !out.ips.contains(ip) { out.ips.push(ip) } }
+        }
+    }
+    out.answered = said == 2
+    if out.ips.is_empty() && !out.answered { fail HttpError.NoName { why: "no answer" } }
+    out
+}
+
+test "a hosts file names a host, in its order, and comments are not names" {
+    let text = "127.0.0.1 localhost\n# 10.0.0.9 store.test\n10.0.0.1\tstore.test other # note\n::1 store.test\nbogus store.test\n10.0.0.1 STORE.TEST\n"
+    let got = hosts_lookup(text, "store.test")
+    assert got.len() == 2
+    assert got[0] == egress.Ip.V4(0x0a000001)
+    assert got[1] == egress.Ip.V6(0, 1)
+    assert hosts_lookup(text, "note").is_empty()
+    assert hosts_lookup(text, "other").len() == 1
+}
+
+test "resolv.conf names at most three servers, and 127.0.0.1 when it names none" {
+    assert nameservers("") == [egress.Ip.V4(0x7f000001)]
+    let s = nameservers("search x\nnameserver 10.0.0.2\n; comment\nnameserver fe80::1%eth0\nnameserver ::1\nnameserver 1.1.1.1\nnameserver 8.8.8.8\n")
+    assert s.len() == 3
+    assert s[0] == egress.Ip.V4(0x0a000002)
+    assert s[1] == egress.Ip.V6(0, 1)
+}

@@ -171,7 +171,8 @@ jobs:
           grep -q 'executed=5 ' out/docker-net-tests.txt || { echo "not every Docker network test ran" >&2; exit 1; }
 
   # Saves leaving a workspace: the real server with a store on its disk and in S3 (a gateway
-  # container of the job's own), the real node and Docker workspaces. A store that misbehaves,
+  # container of the job's own, over TLS with a CA made for the run, and a second one over plain
+  # HTTP on this machine), the real node and Docker workspaces. A store that misbehaves,
   # URLs that expire, kills at random moments, the server away, another workspace taking the
   # worktree, and a stop whose node or server goes away; each restore compared by find and
   # sha256sum. A skipped test fails it.
@@ -213,8 +214,10 @@ jobs:
           blood --frozen build proxy.main -o out/mend-egress
           blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
           docker build -t mend-base:ci images/base
-      - name: An S3 store of the job's own
-        run: tooling/s3-standin.sh mend-ci-s3 39000 "$RUNNER_TEMP/s3.env"
+      - name: S3 stores of the job's own, over TLS and over plain HTTP
+        run: |
+          tooling/s3-standin.sh mend-ci-s3 39000 "$RUNNER_TEMP/s3.env" tls
+          tooling/s3-standin.sh mend-ci-s3-plain 39001 "$RUNNER_TEMP/s3-plain.env"
       - name: Saves on the server's disk and in S3
         shell: bash
         env:
@@ -228,18 +231,24 @@ jobs:
           MEND_SAVES_OUTAGE_MS: "60000"
         run: |
           set -o pipefail
+          (. "$RUNNER_TEMP/s3-plain.env" && blood --frozen test pkg/objstore --tag s3 --show-output) 2>&1 | tee out/s3-plain-tests.txt
           . "$RUNNER_TEMP/s3.env"
+          grep -q '^export MEND_TEST_S3_ENDPOINT=https://' "$RUNNER_TEMP/s3.env" || { echo "the S3 stand-in is not over TLS" >&2; exit 1; }
           blood --frozen test pkg/objstore --tag s3 --show-output 2>&1 | tee out/s3-tests.txt
+          MEND_TEST_S3_STYLE=virtual blood --frozen test pkg/objstore --tag s3 --show-output 2>&1 | tee out/s3-virtual-tests.txt
           blood --frozen test --tag saves --show-output 2>&1 | tee out/saves-tests.txt
           MEND_TEST_SAVES_STORE=s3 blood --frozen test --tag saves -k "leaves its workspace" --show-output 2>&1 | tee out/saves-s3-tests.txt
-          for f in out/s3-tests.txt out/saves-tests.txt out/saves-s3-tests.txt; do
+          for f in out/s3-plain-tests.txt out/s3-tests.txt out/s3-virtual-tests.txt out/saves-tests.txt out/saves-s3-tests.txt; do
             if grep -q 'SKIPPED' "$f"; then echo "a saves test was skipped, which proves nothing" >&2; exit 1; fi
             grep -q ' skipped=0 refused=0' "$f" || { echo "a saves test was skipped or refused" >&2; exit 1; }
           done
+          for f in out/s3-plain-tests.txt out/s3-tests.txt out/s3-virtual-tests.txt; do
+            grep -q 'executed=2 ' "$f" || { echo "not every S3 test ran in $f" >&2; exit 1; }
+          done
           grep -q 'executed=9 ' out/saves-tests.txt || { echo "not every saves test ran" >&2; exit 1; }
-      - name: Remove the S3 store
+      - name: Remove the S3 stores
         if: always()
-        run: docker rm -fv mend-ci-s3 || true
+        run: docker rm -fv mend-ci-s3 mend-ci-s3-plain || true
 
   # mend-egress: its OpenSSL binding, the pure policy core, and the built proxy end to end
   # against the stand-in internet in apps/mend-egress/testdata. A skipped test fails it.
@@ -258,7 +267,19 @@ jobs:
           ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: blood pkg fetch
-      - run: blood --frozen test pkg/ossl pkg/egress
+      # The object store's client too: TLS against servers of its own with certificates made for
+      # each test, and OpenSSL's s_server for TLS 1.1 (tag `tls`), which a skip fails.
+      - name: OpenSSL binding, egress core and the object store's client
+        shell: bash
+        run: |
+          set -o pipefail
+          openssl version
+          blood --frozen test pkg/ossl pkg/egress pkg/objstore --tag tls --show-output 2>&1 | tee tls-tests.log
+          blood --frozen test pkg/ossl pkg/egress pkg/objstore --skip-tag s3 2>&1 | tee client-tests.log
+          for f in tls-tests.log client-tests.log; do
+            grep -q ' skipped=0 refused=0' "$f" || { echo "a test was skipped or refused in $f" >&2; exit 1; }
+          done
+          grep -q 'executed=1 ' tls-tests.log || { echo "the TLS 1.1 test did not run" >&2; exit 1; }
       - name: Build mend-egress
         run: |
           mkdir -p out

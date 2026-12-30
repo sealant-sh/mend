@@ -267,7 +267,7 @@ priv fn fail_waiting(mut s: Slot, up: std.sync.Channel<Up>, why: str) needs { st
 
 /// Runs one session in slot `slot` until it leaves or the link closes. Returns false when the
 /// link closed.
-priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { Broke } {
+priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { Broke } {
     let idle_since = now_ms()
     let told_at: u64 = std.u64.MAX
     loop {
@@ -356,7 +356,7 @@ priv fn lock_waiting(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { Broke }
 /// A slot's thread: serves each session the link assigns to it, one at a time, until the link
 /// closes. A session that fails is reported with how many messages it took, and the messages
 /// still waiting for it here are left for the link to give again.
-pub fn run_slot(cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll } {
+pub fn run_slot(cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll } {
     loop {
         let got = try inbox.recv()
         let .Ok(m) = got else {
@@ -398,7 +398,7 @@ pub fn run_slot(cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std
 
 /// The lease of the session's worktree for its workspace: the one this node keeps, or one the
 /// server gives now.
-priv fn ensure_lease(cfg: Serve, session: str, workspace: str) -> LeaseFile needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { Broke } {
+priv fn ensure_lease(cfg: Serve, session: str, workspace: str) -> LeaseFile needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } fails { Broke } {
     let dir = workspace_dir(cfg.ctx.root, workspace)
     // A lease from a server that kept no saves then is asked for again: it may keep them now.
     if load_lease(dir) is .Some(l) {
@@ -444,7 +444,7 @@ pub fn not_saved_words(why: guestproto.SaveFault, detail: str, count: u64) -> st
 /// The stop the server asked for: every process of the workspace stopped and a final save of a
 /// still disk, recorded for the ship manager to tell the server. The lanes ship it; the server
 /// says `saved` once every chain's final capture is registered.
-priv fn final_save(mut s: Slot) needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+priv fn final_save(mut s: Slot) needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     let ask = s.stop_ask
     s.stop_ask = 0
     let dir = workspace_dir(s.cfg.ctx.root, s.st.workspace)

@@ -37,7 +37,10 @@ is removed and made again; the node says so the first time it reaches one.
 `serve` runs the sessions the server gives this node. The node opens the channel, never the
 server: an HTTP upgrade on `/node/channel` carrying `wire` frames of `nodeproto` messages,
 reconnected with backoff. It speaks plain HTTP to this machine only, because Blood's TLS is
-unaudited; reach a remote server through a tunnel. `--token-file` holds the token
+unaudited; reach a remote server through a tunnel. It uploads saves to the presigned URLs the
+server gives it: to the server itself for a disk store, or to S3 over TLS through OpenSSL
+(`pkg/objstore`). `MEND_S3_CA_FILE` names the store's CA when it has one of its own, as on the
+server; it is used only for the store, and a file that cannot be read stops `serve`. `--token-file` holds the token
 `mend-server create-node` printed once. `mend server start` runs a node like this for the
 server on its own machine. `run` streams a command's output and exits with its
 status, and is how the Docker tests drive a workspace by hand.

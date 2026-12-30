@@ -16,9 +16,13 @@ pub const USAGE: str = """
     The database URL comes from --database-url, the first line of --database-url-file, or
     MEND_DATABASE_URL. The server listens on 127.0.0.1:8470 unless told otherwise; put TLS in
     front of it with a reverse proxy. With --store the server keeps workspaces' saves: in DIR, or
-    with `s3` in the bucket MEND_S3_ENDPOINT (http://ADDR:PORT), MEND_S3_BUCKET, MEND_S3_REGION,
-    MEND_S3_ACCESS_KEY_ID and MEND_S3_SECRET_ACCESS_KEY_FILE name. Objects are sealed to each
-    project's key, which is sealed under the master key in --store-key-file. create-person prints the person's first access key, and
+    with `s3` in the bucket MEND_S3_ENDPOINT (https://HOST[:PORT], or http:// to this machine or a
+    private network), MEND_S3_BUCKET, MEND_S3_REGION, MEND_S3_ACCESS_KEY_ID and
+    MEND_S3_SECRET_ACCESS_KEY_FILE name. The store's certificate is checked against the machine's
+    roots, or against the CA in MEND_S3_CA_FILE when the store has one of its own. MEND_S3_STYLE
+    is `path` (the default: https://HOST/BUCKET/KEY) or `virtual` (https://BUCKET.HOST/KEY).
+    Objects are sealed to each project's key, which is sealed under the master key in
+    --store-key-file. create-person prints the person's first access key, and
     create-node the token a node opens its channel with: each is shown once. With --key-file or
     --token-file they take the key or token from that file instead, print nothing, and do nothing
     when it is already recorded.

@@ -186,8 +186,8 @@ pub fn create_node_command(url: str, name: str, token_file: str) -> u8 needs { s
 
 /// Serves HTTP on the calling thread until SIGINT or SIGTERM, or until the engine stops it.
 /// Returns whether it stopped cleanly.
-priv fn run_front(move srv: http.BoundServer, lane: http.WorkerPool, signals: std.sys.SignalWatcher) -> bool needs { Hub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } {
-    let served = provide { http.WorkerLane.FromPool(lane), Front, http.Ticker.None, http.SseHub.None, http.PipeLane.None } {
+priv fn run_front(move srv: http.BoundServer, lane: http.WorkerPool, signals: std.sys.SignalWatcher, store_secret: Vec<u8>) -> bool needs { Hub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, ossl.Sys } {
+    let served = provide { http.WorkerLane.FromPool(lane), Front(store_secret.clone()), http.Ticker.None, http.SseHub.None, http.PipeLane.None } {
         try {
             srv.run_on_signals(signals)?
             true
@@ -245,6 +245,14 @@ priv fn master_key(path: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Std
 
 priv fn env_or(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
 
+/// Why MEND_S3_CA_FILE cannot be used, "" when it can: a file of certificates, read now, for an
+/// https endpoint.
+pub fn store_ca_problem(ca_file: str, endpoint: str) -> str needs { std.sys.Fs, ossl.Sys } {
+    if ca_file.is_empty() { return "" }
+    if !endpoint.starts_with("https://") { return "MEND_S3_CA_FILE is for an https:// MEND_S3_ENDPOINT, not ${endpoint}" }
+    objstore.ca_file_problem(ca_file)
+}
+
 /// The store `--store` names, and the master key, or why not.
 priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ossl.Sys } {
     if o.store.is_empty() { return .Ok(.None) }
@@ -254,8 +262,15 @@ priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std
     let backend: objstore.Backend = if o.store == "s3" {
         let secret_file = std.sys.Env.var("MEND_S3_SECRET_ACCESS_KEY_FILE") ?? ""
         let sk = if secret_file.is_empty() { std.sys.Env.var("MEND_S3_SECRET_ACCESS_KEY") ?? "" } else { ((try std.sys.Fs.read_text(secret_file)).ok() ?? "").trim() }
-        let s3 = objstore.S3 { endpoint: env_or("MEND_S3_ENDPOINT"), bucket: env_or("MEND_S3_BUCKET"), zone: env_or("MEND_S3_REGION"), access_key: env_or("MEND_S3_ACCESS_KEY_ID"), secret_key: sk }
-        if (try objstore.parse_url("${s3.endpoint}/")).is_err() { return .Err("MEND_S3_ENDPOINT must be http://ADDR:PORT on this machine or a private network; end TLS in front of the store") }
+        let style_text = env_or("MEND_S3_STYLE")
+        let style: objstore.Style = match style_text { "" | "path" => .Path, "virtual" => .Virtual, _ => return .Err("MEND_S3_STYLE must be path or virtual, not $style_text") }
+        let ca_file = env_or("MEND_S3_CA_FILE")
+        // For measurements, MEND_TEST_STORE_NO_REUSE: a new connection for every request.
+        let ca_problem = store_ca_problem(ca_file, env_or("MEND_S3_ENDPOINT"))
+        if !ca_problem.is_empty() { return .Err(ca_problem) }
+        let s3 = objstore.S3 { endpoint: env_or("MEND_S3_ENDPOINT"), bucket: env_or("MEND_S3_BUCKET"), zone: env_or("MEND_S3_REGION"), access_key: env_or("MEND_S3_ACCESS_KEY_ID"), secret_key: sk, style, dial: objstore.Dial { ca_file, reuse: (std.sys.Env.var("MEND_TEST_STORE_NO_REUSE") ?? "").is_empty() } }
+        let problem = s3.problem()
+        if !problem.is_empty() { return .Err(problem) }
         if s3.bucket.is_empty() || s3.zone.is_empty() || s3.access_key.is_empty() || s3.secret_key.is_empty() { return .Err("--store s3 needs MEND_S3_BUCKET, MEND_S3_REGION, MEND_S3_ACCESS_KEY_ID and MEND_S3_SECRET_ACCESS_KEY_FILE") }
         .S3 { s3 }
     } else {
@@ -285,7 +300,22 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
             return 2
         },
     }
-    if keep is .Some(k) { say("keeping saves in ${if k.objects.backend is .S3 { .. } { "s3" } else { o.store.clone() }}") }
+    if keep is .Some(k) {
+        if k.objects.backend is .S3 { s3 } {
+            // A store that cannot be used as configured stops the start; one that is away now
+            // may come back.
+            match s3.probe() {
+                .Answers => say("keeping saves in s3: ${s3.endpoint}, bucket ${s3.bucket}"),
+                .Refused { why } => {
+                    say("the S3 store cannot be used: $why")
+                    return 2
+                },
+                .Away { why } => say("keeping saves in s3, which does not answer yet: $why"),
+            }
+        } else {
+            say("keeping saves in ${o.store}")
+        }
+    }
     // Before any thread starts, so every thread inherits the blocked signals and SIGTERM reaches
     // the watcher instead of ending the process.
     let watching = try std.sys.Signals.open([.Int, .Term])
@@ -394,7 +424,8 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
             let t_workers = fork { provide { Api(pool, keep.clone()), http.SseHub.None } { wpool.run() } }
             let t_feeder = fork { run_feeder(pool, handle) }
             let t_engine = fork { engine_thread(pool, to_engine, handle) }
-            let served = run_front(move srv, wpool, signals)
+            let store_secret: Vec<u8> = match keep.clone() { .Some(k) => k.objects.token_secret.clone(), .None => [] }
+            let served = run_front(move srv, wpool, signals, store_secret)
             handle.shutdown()
             let engine_code = std.tasks.Task.join_ok(move t_engine)
             std.tasks.Task.join_ok(move t_feeder)

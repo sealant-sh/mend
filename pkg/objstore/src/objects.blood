@@ -90,8 +90,7 @@ pub fn Objects.size(o: Objects, project: str, space: capture.format.Space, key: 
             st.len
         },
         .S3 { s3 } => {
-            let u = s3.url("HEAD", name, unix_now(), URL_SECONDS) catch { _ => fail StoreFault.Unavailable }
-            let url = parse_url(u) catch { _ => fail StoreFault.Unavailable }
+            let url = s3.request("HEAD", name, unix_now(), URL_SECONDS) catch { _ => fail StoreFault.Unavailable }
             let r = fetch("HEAD", url, [], [], 0, 30_000) catch { _ => fail StoreFault.Unavailable }
             if r.status == 404 { fail StoreFault.Missing }
             if r.status != 200 { fail StoreFault.Unavailable }
@@ -116,8 +115,7 @@ pub fn Objects.read(o: Objects, project: str, space: capture.format.Space, key: 
             std.bytes.Bytes.into_vec(move into)
         },
         .S3 { s3 } => {
-            let u = s3.url("GET", name, unix_now(), URL_SECONDS) catch { _ => fail StoreFault.Unavailable }
-            let url = parse_url(u) catch { _ => fail StoreFault.Unavailable }
+            let url = s3.request("GET", name, unix_now(), URL_SECONDS) catch { _ => fail StoreFault.Unavailable }
             let r = fetch("GET", url, [("Range", "bytes=$offset-${offset + len - 1}")], [], len + 1, 120_000) catch { _ => fail StoreFault.Unavailable }
             if r.status == 404 { fail StoreFault.Missing }
             if (r.status != 206 && r.status != 200) || r.body.len() < len { fail StoreFault.Unavailable }
@@ -151,8 +149,7 @@ pub fn Objects.get(o: Objects, project: str, space: capture.format.Space, key: c
             std.bytes.Bytes.into_vec(move into)
         },
         .S3 { s3 } => {
-            let u = s3.url("GET", name, unix_now(), URL_SECONDS) catch { _ => fail StoreFault.Unavailable }
-            let url = parse_url(u) catch { _ => fail StoreFault.Unavailable }
+            let url = s3.request("GET", name, unix_now(), URL_SECONDS) catch { _ => fail StoreFault.Unavailable }
             let r = fetch("GET", url, [], [], max, 300_000) catch { _ => fail StoreFault.Unavailable }
             if r.status == 404 { fail StoreFault.Missing }
             if r.status != 200 { fail StoreFault.Unavailable }
@@ -168,8 +165,7 @@ pub fn Objects.remove(o: Objects, project: str, space: capture.format.Space, key
     match o.backend {
         .Disk { dir } => (try std.sys.Fs.remove(disk_path(dir, name))).is_ok(),
         .S3 { s3 } => {
-            let .Some(u) = (try s3.url("DELETE", name, unix_now(), URL_SECONDS)).ok() else { return false }
-            let .Some(url) = (try parse_url(u)).ok() else { return false }
+            let .Some(url) = (try s3.request("DELETE", name, unix_now(), URL_SECONDS)).ok() else { return false }
             let .Some(r) = (try fetch("DELETE", url, [], [], 65_536, 30_000)).ok() else { return false }
             r.status == 204 || r.status == 200
         },
@@ -309,5 +305,35 @@ pub layer SealedStore(r: SealedReader): capture.format.Store needs { std.sys.Fs,
     }
     fn get(space: capture.format.Space, key: capture.format.Key, max: u64) -> Vec<u8> fails { capture.format.StoreError } {
         r.get(space, key, max)?
+    }
+}
+
+/// What asking the store for an object that is not there found.
+@derive(Eq, Show)
+pub enum Probe {
+    /// It answered as a store does.
+    Answers
+    /// It cannot be used as configured: a certificate that does not verify, plain HTTP to a
+    /// public address, a redirect. A person must change something.
+    Refused { why: str }
+    /// It could not be reached now.
+    Away { why: str }
+}
+
+/// Asks the bucket for an object that is not there, as the server does on start: 404, or 403 for
+/// credentials that may not list the bucket, is a store that answers.
+pub fn S3.probe(s: S3) -> Probe needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } {
+    let signed: Option<Url> = try s.request("HEAD", "mend-probe/not-there", unix_now(), 60)
+    let .Some(url) = signed else { return .Refused { why: "cannot sign for MEND_S3_ENDPOINT ${s.endpoint}" } }
+    match try fetch("HEAD", url, [], [], 0, 30_000) {
+        .Ok(r) => {
+            if r.status == 404 || r.status == 403 || r.status == 200 { .Answers } else { .Away { why: "the store at ${s.endpoint} answered ${r.status}" } }
+        },
+        .Err(e) => match e {
+            .Tls { why } => .Refused { why: why.clone() },
+            .NotAllowed { why } => .Refused { why: why.clone() },
+            .Redirect { status, to } => .Refused { why: "the store at ${s.endpoint} redirects ($status) to $to: MEND_S3_ENDPOINT, MEND_S3_REGION or MEND_S3_STYLE is not the bucket's" },
+            other => .Away { why: std.text.show(other) },
+        },
     }
 }

@@ -279,6 +279,12 @@ priv fn bg_node_with(r: Rig, port: u16, log: str, args: Vec<str>, env: Vec<str>)
     for a in c.args { argv.push(a.clone()) }
     for a in args { argv.push(a.clone()) }
     let all = c.env ?? []
+    // The store's CA, when the S3 stand-in serves TLS: the node checks the store's certificate
+    // against it.
+    let ca = std.sys.Env.var("MEND_TEST_S3_CA_FILE") ?? ""
+    if !ca.is_empty() { all.push("MEND_S3_CA_FILE=$ca") }
+    let no_reuse = std.sys.Env.var("MEND_TEST_STORE_NO_REUSE") ?? ""
+    if !no_reuse.is_empty() { all.push("MEND_TEST_STORE_NO_REUSE=$no_reuse") }
     for e in env { all.push(e.clone()) }
     start_bg(argv, all, log)?
 }

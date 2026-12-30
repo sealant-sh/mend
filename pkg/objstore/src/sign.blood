@@ -1,12 +1,17 @@
 namespace objstore
 
-// Presigned URLs. For S3, AWS Signature Version 4 in the query string, path style, the payload
-// unsigned; for the server's own disk, a token the server signs with a secret of its own. Either
-// URL lets its holder do one thing to one object until it expires, and nothing else: a node gets
-// these and never a credential.
+// Presigned URLs. For S3, AWS Signature Version 4 in the query string, the payload unsigned,
+// the bucket in the path or in the host name; for the server's own disk, a token the server
+// signs with a secret of its own. Either URL lets its holder do one thing to one object until it
+// expires, and nothing else: a node gets these and never a credential.
 
-/// What signs for an S3 bucket. `endpoint` is `http://A.B.C.D:PORT`, reached as `objstore.Url`
-/// says.
+/// Where the bucket goes in a URL: `https://ENDPOINT/BUCKET/KEY`, or
+/// `https://BUCKET.ENDPOINT/KEY`.
+@derive(Copy, Eq, Show)
+pub enum Style { Path, Virtual }
+
+/// What signs for an S3 bucket. `endpoint` is `https://HOST[:PORT]`, or `http://` to this machine
+/// or a private network, reached as `objstore.Url` says.
 @derive(Eq)
 pub struct S3 {
     pub endpoint: str
@@ -14,6 +19,36 @@ pub struct S3 {
     pub zone: str
     pub access_key: str
     pub secret_key: str
+    pub style: Style = .Path
+    /// How the server reaches the store: its CA, for one, when the store has its own.
+    pub dial: Dial = Dial {}
+}
+
+/// Whether `b` is a bucket name S3 takes: 3 to 63 lowercase letters, digits, dots and hyphens,
+/// starting and ending with a letter or a digit.
+pub fn bucket_ok(b: str) -> bool {
+    if b.len() < 3 || b.len() > 63 { return false }
+    for i in 0..b.len() {
+        let c = b.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-') { return false }
+    }
+    let first = b.byte(0)
+    let last = b.byte(b.len() - 1)
+    first != '.' && first != '-' && last != '.' && last != '-' && !b.contains("..")
+}
+
+/// Why the bucket cannot be used as configured, naming the setting to change; "" when it can.
+pub fn S3.problem(s: S3) -> str {
+    let .Ok(u) = try parse_url(s.endpoint) else { return "MEND_S3_ENDPOINT must be https://HOST[:PORT], or http://ADDRESS[:PORT] on this machine or a private network: not ${s.endpoint}" }
+    if u.target != "/" || s.endpoint.ends_with("/") { return "MEND_S3_ENDPOINT names the store alone, with no path: ${u.origin()}" }
+    let p = url_problem(u)
+    if !p.is_empty() { return "MEND_S3_ENDPOINT: $p" }
+    if !bucket_ok(s.bucket) { return "MEND_S3_BUCKET must be 3 to 63 lowercase letters, digits, dots and hyphens: not ${s.bucket}" }
+    if s.style == .Virtual {
+        if egress.parse_ip(u.host).is_some() { return "MEND_S3_STYLE=virtual needs MEND_S3_ENDPOINT to name a host, not an address" }
+        if u.tls && s.bucket.contains(".") { return "MEND_S3_STYLE=virtual cannot reach a bucket with a dot in its name over https: its host name would not match the store's certificate; use MEND_S3_STYLE=path" }
+    }
+    ""
 }
 
 priv fn hexs(b: [u8]) -> str { std.text.to_hex(b.to_vec()) }
@@ -85,12 +120,24 @@ pub fn sigv4_url(method: str, scheme_host: str, host: str, path: str, zone: str,
 }
 
 /// The presigned URL of `object` in the bucket. A PUT's signs `If-None-Match: *`, so the store
-/// keeps the object written first: a put that leaves the header out is refused, not taken.
+/// keeps the object written first: a put that leaves the header out is refused, not taken. The
+/// signature's host is the host as the endpoint names it, with its port when it names one.
 pub fn S3.url(s: S3, method: str, object: str, unix: i64, expires: u64) -> str needs { ossl.Sys } fails { ossl.CryptoError } {
-    let host: str = if s.endpoint.starts_with("http://") { s.endpoint[7..].clone() } else { s.endpoint.clone() }
-    let path = "/${uri_encode(s.bucket, false)}/${uri_encode(object, true)}"
+    let (scheme, authority) = match try parse_url(s.endpoint) {
+        .Ok(u) => (if u.tls { "https" } else { "http" }, u.authority),
+        .Err(_) => fail ossl.CryptoError {},
+    }
+    let key = uri_encode(object, true)
+    let (host, path) = if s.style == .Virtual { ("${s.bucket}.$authority", "/$key") } else { (authority, "/${uri_encode(s.bucket, false)}/$key") }
     let signed: Vec<(str, str)> = if method == "PUT" { [("if-none-match", "*")] } else { [] }
-    sigv4_url(method, s.endpoint, host, path, s.zone, s.access_key, s.secret_key, unix, expires, signed)?
+    sigv4_url(method, "$scheme://$host", host, path, s.zone, s.access_key, s.secret_key, unix, expires, signed)?
+}
+
+/// The presigned URL of `object`, parsed, to be reached as the bucket's `dial` says.
+pub fn S3.request(s: S3, method: str, object: str, unix: i64, expires: u64) -> Url needs { ossl.Sys } fails { ossl.CryptoError, BadUrl } {
+    let u = parse_url(s.url(method, object, unix, expires)?)?
+    u.dial = s.dial.clone()
+    u
 }
 
 /// What a disk token lets its holder do: put one object of at most `max` bytes before `expires`.

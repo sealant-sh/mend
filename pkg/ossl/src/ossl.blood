@@ -23,6 +23,12 @@ pub shareable extern service Sys {
     fn conn_verify(c: u64) -> i64 = "eo_conn_verify"
     fn conn_sni(c: u64, mut out: [u8]) -> i64 = "eo_conn_sni"
     fn conn_http1(c: u64) -> i32 = "eo_conn_http1"
+    fn conn_failure(c: u64, mut out: [u8], mut len: i64) -> i32 = "eo_conn_failure"
+    fn client_ctx_cached(digest: [u8], roots: [u8], mut count: i64) -> u64 = "eo_client_ctx_cached"
+    fn pool_give(key: [u8], fd: i32, conn: u64) -> i32 = "eo_pool_give"
+    fn pool_take(key: [u8], idle_ms: i64, mut conn: u64) -> i32 = "eo_pool_take"
+    fn pool_count() -> i64 = "eo_pool_count"
+    fn pool_clear() = "eo_pool_clear"
     fn make_ca(cn: [u8], mut out: [u8]) -> i64 = "eo_make_ca"
     fn issue(ca: u64, host: [u8], days: i32, mut out: [u8]) -> i64 = "eo_issue"
     fn random(mut out: [u8]) -> i32 = "eo_random"
@@ -213,3 +219,62 @@ pub fn Conn.sni(c: Conn) -> str needs { Sys } {
 pub fn Conn.http1(c: Conn) -> bool needs { Sys } {
     Sys.conn_http1(c.raw) == 1
 }
+
+/// What a failed handshake or read was.
+@derive(Copy, std.Show, std.Eq)
+pub enum Failure {
+    /// The peer speaks no TLS version this side allows: TLS 1.2 or newer.
+    OldVersion
+    /// The peer does not speak TLS at all.
+    NotTls
+    /// Its certificate did not verify: `verify_result` says why.
+    Certificate
+    /// The stream ended in the middle.
+    Cut
+    Other
+}
+
+/// Why the connection failed, and OpenSSL's own words for it ("" when it said nothing).
+pub fn Conn.failure(c: Conn) -> (Failure, str) needs { Sys } {
+    let out = Vec.filled(256, 0u8)
+    let n: i64 = 0
+    let k = Sys.conn_failure(c.raw, mut out, mut n)
+    let text = std.text.from_utf8_slice(out.view_of()[0..std.num.min(n.to_u64(), 256)]) ?? ""
+    let f: Failure = match k { 1 => .OldVersion, 2 => .NotTls, 3 => .Certificate, 4 => .Cut, _ => .Other }
+    (f, text)
+}
+
+/// A client context trusting only the certificates in `roots` (PEM), made once for each set of
+/// roots and kept: the next call with the same bytes parses nothing. Returns it, how many roots it
+/// holds, and their SHA-256 in hex. The caller frees the context it gets.
+pub fn Ctx.client_kept(roots: [u8]) -> (Ctx, u64, str) needs { Sys } fails { Error } {
+    let d = std.crypto.sha256(roots)
+    let digest: Vec<u8> = []
+    for b in d { digest.push(b) }
+    let count: i64 = 0
+    let raw = Sys.client_ctx_cached(digest.view_of(), roots, mut count)
+    if raw == 0 { fail .NoRoots }
+    (Ctx { raw }, count.to_u64(), std.text.to_hex(digest))
+}
+
+/// Keeps an idle connection under `key` for a later `pool_take` of the same key. True when kept,
+/// and then the pool owns the socket and the TLS connection; false leaves both the caller's.
+pub fn pool_give(key: str, fd: i32, conn: Option<Conn>) -> bool needs { Sys } {
+    let raw: u64 = match conn { .Some(c) => c.raw, .None => 0 }
+    Sys.pool_give(std.bytes.of_str(key), fd, raw) == 1
+}
+
+/// The latest connection kept under `key`, idle at most `idle_ms` and still open and quiet: its
+/// socket, and its TLS connection (none for plain HTTP). The caller owns them.
+pub fn pool_take(key: str, idle_ms: u64) -> Option<(i32, Option<Conn>)> needs { Sys } {
+    let raw: u64 = 0
+    let fd = Sys.pool_take(std.bytes.of_str(key), idle_ms.to_i64(), mut raw)
+    if fd < 0 { return .None }
+    .Some((fd, if raw == 0 { .None } else { .Some(Conn { raw }) }))
+}
+
+/// Idle connections kept, in all.
+pub fn pool_count() -> u64 needs { Sys } { Sys.pool_count().to_u64() }
+
+/// Closes every kept connection.
+pub fn pool_clear() needs { Sys } { Sys.pool_clear() }

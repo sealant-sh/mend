@@ -1,0 +1,83 @@
+namespace mend.server
+
+// The disk store's door: a put is judged on its head, before any byte of its body is read, so
+// anyone who can reach the server can make it hold a head and no more.
+
+/// The status of the answer to `head` alone, sent with no body after it however long it says the
+/// body is, within `ms`: 0 when no answer came.
+priv fn head_alone(port: u16, head: str, ms: u64) -> u64 needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = connect(port)?
+    let raw = std.bytes.Bytes.new()
+    let done = try {
+        std.sys.Net.send(fd, std.bytes.of_str(head).view_of())?
+        let deadline = now_ns() + ms * 1_000_000
+        while !(std.bytes.to_str(raw.view_of()) ?? "").contains("\r\n") {
+            // No answer by the deadline is 0, as no answer at all.
+            let got: Option<u64> = try recv_some(fd, mut raw, deadline)
+            if (got ?? 0) == 0 { break }
+        }
+    }
+    std.sys.Net.close_quiet(move fd)
+    done?
+    parse_reply(std.bytes.to_str(raw.view_of()) ?? "").status
+}
+
+@tag("db")
+test "a put to the disk store is refused on its head, before its body, unless its token, its length and its framing are right" {
+    provide { std.sys.Host, ossl.Sys } {
+        let .Some((url, bin)) = needs_server("a put to the disk store is refused on its head") else {
+            assert server_unset()
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("mend-door-")?
+        let r: Option<bool> = try door(tmp.path(), url, bin)
+        tmp.close()?
+        assert r ?? false
+    }
+}
+
+priv fn door(dir: str, url: str, bin: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Process, std.sys.Stdio, ossl.Sys } fails { std.sys.IoError, store.ControlError } {
+    {
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let _ = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let failures: Vec<str> = []
+        let srv = start_server(bin, db_url, ["--store", "$dir/store", "--store-key-file", "$dir/master.key"])?
+        let ran: Option<()> = try {
+            let port = srv.port
+            let master = store.unhex((std.sys.Fs.read_text("$dir/master.key")?).trim())
+            let secret = ossl.hmac_sha256(master.view_of(), std.bytes.of_str("mend disk store tokens 1").view_of())?
+            let key = capture.format.Key.of(std.bytes.of_str("door").view_of())
+            let g = objstore.Grant { project: "11111111-1111-4111-8111-111111111111", space: .Packs, key, max: 1_000, expires: objstore.unix_now() + 300 }
+            let good = objstore.sign_grant(secret.view_of(), g)?
+            let foreign = objstore.sign_grant(Vec.filled(32, 9u8).view_of(), g)?
+            let old = objstore.sign_grant(secret.view_of(), objstore.Grant { project: g.project.clone(), space: .Packs, key, max: 1_000, expires: objstore.unix_now() - 5 })?
+            let h = "Host: 127.0.0.1:$port\r\n"
+            // Each says a body of 60 MB, or none, and sends none: an answer at once is an answer
+            // before the body.
+            let cases: Vec<(str, u64, str)> = [
+                ("PUT /store/$foreign HTTP/1.1\r\n${h}Content-Length: 60000000\r\n\r\n", 403, "another server's token"),
+                ("PUT /store/$old HTTP/1.1\r\n${h}Content-Length: 500\r\n\r\n", 403, "an expired token"),
+                ("PUT /store/nonsense HTTP/1.1\r\n${h}Content-Length: 60000000\r\nExpect: 100-continue\r\n\r\n", 403, "a token that is no token, asking to continue"),
+                ("PUT /store/$good HTTP/1.1\r\n${h}Content-Length: 60000000\r\n\r\n", 403, "a length past the grant's"),
+                ("PUT /store/$good HTTP/1.1\r\n${h}Content-Length: 10\r\n\r\n", 403, "a length below a sealed object's header"),
+                ("PUT /store/$good HTTP/1.1\r\n${h}Transfer-Encoding: chunked\r\n\r\n", 411, "a body in chunks"),
+                ("PUT /store/$good HTTP/1.1\r\n$h\r\n", 411, "no length"),
+            ]
+            for (head, want, what) in cases {
+                let got = head_alone(port, head, 5_000)?
+                check(mut failures, got == want, "$what: $want before the body, got $got")
+            }
+            // The grant's own length, with its body: on to `disk_put`, which keeps a body that is
+            // not a sealed object's from nothing but its size check (here it passes) and stores it.
+            let u = objstore.parse_url("http://127.0.0.1:$port/store/$good")?
+            let r = objstore.fetch("PUT", u, [], Vec.filled(500, 1u8).view_of(), 4_096, 30_000)?
+            check(mut failures, r.status == 200, "a put its token allows is kept: ${r.status}")
+        }
+        let (_, log) = stop_server(move srv)?
+        check(mut failures, ran.is_some(), "ran without errors\n$log")
+        store.drop_scratch(base, db)?
+        report(failures)
+    }
+}

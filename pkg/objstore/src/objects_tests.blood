@@ -1,6 +1,8 @@
 namespace objstore
 
-// Tagged `s3`: they need MEND_TEST_S3_* from `tooling/s3-standin.sh`. The disk tests need nothing.
+// Tagged `s3`: they need MEND_TEST_S3_* from `tooling/s3-standin.sh`, over TLS when it was started
+// with `tls` (MEND_TEST_S3_CA_FILE then names its CA), and with the bucket in the host name when
+// MEND_TEST_S3_STYLE is `virtual`. The disk tests need nothing.
 
 priv fn s3_from_env() -> Option<S3> needs { std.sys.Env, std.sys.Stdio } {
     let endpoint = std.sys.Env.var("MEND_TEST_S3_ENDPOINT") ?? ""
@@ -11,6 +13,8 @@ priv fn s3_from_env() -> Option<S3> needs { std.sys.Env, std.sys.Stdio } {
     .Some(S3 {
         endpoint, bucket: std.sys.Env.var("MEND_TEST_S3_BUCKET") ?? "", zone: std.sys.Env.var("MEND_TEST_S3_REGION") ?? "",
         access_key: std.sys.Env.var("MEND_TEST_S3_ACCESS_KEY") ?? "", secret_key: std.sys.Env.var("MEND_TEST_S3_SECRET_KEY") ?? "",
+        style: if (std.sys.Env.var("MEND_TEST_S3_STYLE") ?? "") == "virtual" { .Virtual } else { .Path },
+        dial: Dial { ca_file: std.sys.Env.var("MEND_TEST_S3_CA_FILE") ?? "" },
     })
 }
 
@@ -20,19 +24,23 @@ priv fn pattern(n: u64, salt: u64) -> Vec<u8> {
     out
 }
 
-priv fn put(url: str, server: str, body: [u8]) -> u16 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    put_with(url, server, body, [("If-None-Match", "*")])
+priv fn put(url: str, server: str, body: [u8], ca: str) -> u16 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } {
+    put_with(url, server, body, [("If-None-Match", "*")], ca)
 }
 
-priv fn put_with(url: str, server: str, body: [u8], headers: Vec<(str, str)>) -> u16 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+/// A put to a presigned URL, as a node makes one: the store's CA, when it has one, for a URL of the
+/// store's.
+priv fn put_with(url: str, server: str, body: [u8], headers: Vec<(str, str)>, ca: str) -> u16 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } {
     let full = if url.starts_with("/") { "$server$url" } else { url.clone() }
     let u = parse_url(full) ?? return 0
+    if !url.starts_with("/") { u.dial.ca_file = ca.clone() }
     let r = fetch("PUT", u, headers, body, 65_536, 60_000) ?? return 0
     r.status
 }
 
 /// Puts, reads back in ranges through the key, and refuses what it must, on either backend.
 priv fn round_trip(objs: Objects, server: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, ossl.Sys } fails { capture.vault.Refused, StoreFault, capture.format.StoreError } {
+    let ca: str = match objs.backend { .S3 { s3 } => s3.dial.ca_file.clone(), _ => "" }
     let pk = capture.vault.ProjectKey.new()?
     let project = "00000000-0000-4000-8000-${std.text.to_hex(std.sys.Random.bytes(6) ?? [])}"
     let plain = pattern(2 * capture.vault.SEGMENT + 12_345, 7)
@@ -45,15 +53,15 @@ priv fn round_trip(objs: Objects, server: str) needs { std.sys.Fs, std.sys.Net, 
     if server.is_empty() {
         // Refused with 400 or 403, or the connection ended before the body was taken: nothing is
         // kept either way.
-        let bare = put_with(url, server, other_bytes.view_of(), [])
+        let bare = put_with(url, server, other_bytes.view_of(), [], ca)
         assert bare != 200
         assert (try objs.get(project, .Packs, key, sealed.len())) == .Err(StoreFault.Missing)
     }
-    assert put(url, server, sealed.view_of()) == 200
+    assert put(url, server, sealed.view_of(), ca) == 200
     // Write-once: a second put, of other bytes, is refused, and the first stays, with the header
     // or without it.
-    assert put(url, server, other_bytes.view_of()) == 412
-    let bare_again = put_with(url, server, other_bytes.view_of(), [])
+    assert put(url, server, other_bytes.view_of(), ca) == 412
+    let bare_again = put_with(url, server, other_bytes.view_of(), [], ca)
     assert bare_again != 200
     assert objs.get(project, .Packs, key, sealed.len())? == sealed
     let r = SealedReader { objects: objs.clone(), project: project.clone(), public: pk.public.clone(), private: pk.private.clone() }
@@ -78,7 +86,7 @@ priv fn round_trip(objs: Objects, server: str) needs { std.sys.Fs, std.sys.Net, 
     // A URL for one object puts nothing under another name.
     let url2 = r2.objects.put_url(project, .Manifests, key, 100)?
     let small = capture.vault.seal(pk.public.view_of(), .Manifests, key, std.bytes.of_str("m").view_of())?
-    assert put(url2, server, small.view_of()) == 200
+    assert put(url2, server, small.view_of(), ca) == 200
     assert (try r2.objects.size(project, .Packs, none)) == .Err(StoreFault.Missing)
 }
 
@@ -104,11 +112,13 @@ test "the S3 store refuses an expired URL and one for another object" {
         let key = capture.format.Key.of(std.bytes.of_str("expiring").view_of())
         let old = s3.url("PUT", object_name("p", .Packs, key), unix_now() - 1_000, 60)?
         // AWS answers 403 to an expired URL, others 400: either refuses it.
-        let e = put(old, "", std.bytes.of_str("x").view_of())
+        let e = put(old, "", std.bytes.of_str("x").view_of(), s3.dial.ca_file)
         assert e == 403 || e == 400
         let good = s3.url("PUT", object_name("p", .Packs, key), unix_now(), 60)?
+        // The bucket where the style puts it: in the host name, or in the path.
+        if s3.style == .Virtual { assert good.contains("://${s3.bucket}.") } else { assert good.contains("/${s3.bucket}/projects/") }
         let moved = good.replace(key.hex(), capture.format.Key.of(std.bytes.of_str("other").view_of()).hex())
-        let m = put(moved, "", std.bytes.of_str("x").view_of())
+        let m = put(moved, "", std.bytes.of_str("x").view_of(), s3.dial.ca_file)
         assert m == 403 || m == 400
     }
 }
