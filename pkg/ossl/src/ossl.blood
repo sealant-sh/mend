@@ -1,7 +1,9 @@
 namespace ossl
 
-/// The OpenSSL 3 calls in `ossl.c`. Handles are pointers as `u64`, and 0 is a failure.
-pub extern service Sys {
+/// The OpenSSL 3 calls in `ossl.c` and `crypto.c`. Handles are pointers as `u64`, and 0 is a
+/// failure. Any thread may call them: OpenSSL 3 locks what it shares, the crypto calls keep no
+/// state, and a handle is used by one thread at a time, its owner's.
+pub shareable extern service Sys {
     fn ca_load(cert: [u8], key: [u8]) -> u64 = "eo_ca_load"
     fn ca_free(ca: u64) = "eo_ca_free"
     fn ca_in_roots(ca: u64, roots: [u8]) -> i32 = "eo_ca_in_roots"
@@ -23,6 +25,14 @@ pub extern service Sys {
     fn conn_http1(c: u64) -> i32 = "eo_conn_http1"
     fn make_ca(cn: [u8], mut out: [u8]) -> i64 = "eo_make_ca"
     fn issue(ca: u64, host: [u8], days: i32, mut out: [u8]) -> i64 = "eo_issue"
+    fn random(mut out: [u8]) -> i32 = "eo_random"
+    fn x25519_new(mut out: [u8]) -> i32 = "eo_x25519_new"
+    fn x25519_public(private: [u8], mut out: [u8]) -> i32 = "eo_x25519_public"
+    fn x25519(private: [u8], public: [u8], mut out: [u8]) -> i32 = "eo_x25519"
+    fn hmac_sha256(key: [u8], data: [u8], mut out: [u8]) -> i32 = "eo_hmac_sha256"
+    fn gcm_seal(key: [u8], nonce: [u8], aad: [u8], plain: [u8], mut out: [u8]) -> i64 = "eo_gcm_seal"
+    fn gcm_open(key: [u8], nonce: [u8], aad: [u8], sealed: [u8], mut out: [u8]) -> i64 = "eo_gcm_open"
+    fn cleanse(mut buf: [u8]) = "eo_cleanse"
 }
 
 /// Why an OpenSSL call refused.

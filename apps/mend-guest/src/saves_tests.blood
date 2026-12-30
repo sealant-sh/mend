@@ -112,7 +112,7 @@ priv fn Rig.conn(r: Rig) -> Conn needs { Sys } fails { Broke } { Conn.open(r.soc
 
 /// What the guest keeps: the rig's repository and home, given to root (the test's own user, in
 /// its namespace).
-priv fn Rig.keep(r: Rig) -> guestproto.Keep { guestproto.Keep { repo: r.repo.clone(), home: r.home.clone(), user: "root" } }
+priv fn Rig.keep(r: Rig) -> guestproto.Keep { guestproto.Keep { repo: r.repo.clone(), home: r.home.clone(), user: "root", worktree: "w-test", epoch: 1 } }
 
 priv fn call(r: Rig, req: guestproto.Request, ms: u64) -> guestproto.Reply needs { Sys } fails { Broke } {
     let c = r.conn()?
@@ -153,7 +153,7 @@ priv fn heads_of(chains: [guestproto.Chain]) -> Vec<guestproto.Head> {
     out
 }
 
-priv fn save(r: Rig, final_save: bool) -> guestproto.Reply needs { Sys } fails { Broke } { call(r, .Save { final_save }, 600_000)? }
+priv fn save(r: Rig, final_save: bool) -> guestproto.Reply needs { Sys } fails { Broke } { call(r, .Save { final_save, stop: if final_save { 1 } else { 0 } }, 600_000)? }
 
 priv fn saved_heads(rep: guestproto.Reply) -> Vec<guestproto.Head> {
     match rep {
@@ -346,7 +346,7 @@ priv fn restores_to(from: Rig, heads: Vec<guestproto.Head>, name: str) -> bool n
 @tag("guest-bin")
 @timeout(ms: 600_000)
 test "the guest killed at every moment of a save loses nothing saved, and its next save is right" {
-    provide { std.sys.Host, Sys } {
+    provide { std.sys.Host, Sys, capture.disk.Sys, czstd.Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -365,23 +365,34 @@ test "the guest killed at every moment of a save loses nothing saved, and its ne
             let _ = bash("cd '${a.repo}' && printf 'edit $k\\n' >> a.txt && printf '$k' > 'new-$k' && git rm -q --cached --ignore-unmatch 'new-${k + 99}' && git add -A >/dev/null && git commit -qm 'edit $k' && printf 'x' >> '${a.home}/.codex/sessions/2026/12/29/rollout-1.jsonl'")?
             a.up(25)?
             let c = a.conn()?
-            let _ = c.send(.Save { final_save: false })?
+            let _ = c.send(.Save { final_save: false, stop: 0 })?
             let _ = Sys.sleep_ms((100 * k).to_i32())
             a.kill()
             c.close()
             let heads: Vec<guestproto.Head> = []
             for ch in ["repo", "bulk-linux-${std.text.trim(bash("uname -m")?)}-gnu", "home"] {
-                let h = bash("cat '${a.state}/capture/chains/$ch/head' 2>/dev/null || true")?.trim()
-                if h.is_empty() { continue }
-                let parts = h.split(" ")
-                heads.push(guestproto.Head { chain: ch.clone(), id: saves_unhex(parts[0]), n: std.num.parse_u64(parts[1]) ?? 0 })
+                // The head is the queue's newest capture, or the last the server holds.
+                let text = bash("cat '${a.state}/capture/chains/$ch/queue' 2>/dev/null || true")?.trim()
+                if text.is_empty() { continue }
+                let t: Option<QueueText> = try std.json.decode<QueueText>(text)
+                let .Some(cq) = queue_of_text(t ?? QueueText {}) else { continue }
+                let .Some(h) = cq.head() else { continue }
+                heads.push(guestproto.Head { chain: ch.clone(), id: saves_unhex(h.id), n: h.n })
             }
             if heads.len() != 3 { let _ = dbg(std.text.show(heads)) }
             assert heads.len() == 3
+            // Each head the kill left restores from the store as it is now.
+            for h in heads {
+                let id = capture.format.Key.from_bytes(h.id.view_of()) ?? capture.format.Key { b: [0; 32] }
+                let whole = provide { capture.disk.DiskStore("${a.state}/capture/store") } { try capture.disk.check(id) }
+                if whole.is_err() { let _ = dbg("head ${h.chain} ${h.n} does not restore after kill $k") }
+                assert whole.is_ok()
+            }
             ns.push(heads[0].n)
             seen.push(heads)
         }
-        // The chain never went back, and every save it ever recorded is still whole.
+        // The chain never went back, and each head it ever had restored when it had it. Those that
+        // a later save folded away are swept: what nothing queues is not kept.
         for i in 1..ns.len() { assert ns[i] >= ns[i - 1] }
         a.up(0)?
         assert settled(a, 1, 60_000)?
@@ -389,20 +400,10 @@ test "the guest killed at every moment of a save loses nothing saved, and its ne
         assert outcome(fin) == "saved"
         let exact = restores_to(a, saved_heads(fin), "kill-b")?
         let _ = call(a, .Thaw, 10_000)?
-        let old_whole = true
-        for hs in seen {
-            let b = rig(bin, "kill-old")?
-            b.up(0)?
-            copy(a, b, hs.view_of())?
-            let got = call(b, .Restore { heads: hs.clone(), keep: b.keep() }, 120_000)?
-            if got != (guestproto.Reply.Restored { heads: hs.clone() }) { old_whole = false }
-            let fsck = bash_ok("cd '${b.repo}' && git fsck --no-progress >/dev/null 2>&1")
-            if !fsck { old_whole = false }
-            b.done()
-        }
+        // Each head was checked whole as it was left; what later saves folded away is swept.
+        assert seen.len() == 16
         a.done()
         assert exact
-        assert old_whole
     }
 }
 
@@ -480,7 +481,9 @@ test "writers that never stop are saved within the cadence, each save restores, 
         let start = now()
         while now() < start + 40_000 {
             let (chains, _, _) = saves(a)?
-            for c in chains { if c.chain == "repo" { marks.push((now(), c.n)) } }
+            // Each save that stored something: with nothing shipping, later saves fold into the
+            // newest queued capture, so its place stays and its time moves.
+            for c in chains { if c.chain == "repo" { marks.push((now(), c.saved_at)) } }
             let _ = Sys.sleep_ms(500)
         }
         // A save at most every 10 s, with time for the save itself.
@@ -637,21 +640,23 @@ test "directories swapped for links while a save reads as root bring nothing fro
         let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
         let started = call(a, .Start { start: guestproto.Start { name: "swap", argv: ["bash", "-c", swap], env: ["PATH=$path"], cwd: a.repo.clone(), user: .Current, io: .Pipes } }, 10_000)?
         assert started is .Started { .. }
-        let all: Vec<Vec<guestproto.Head>> = []
+        // Each save restored at once: a later save folds into the newest queued capture and the
+        // one it replaced is swept.
+        let leaked = false
+        let restored_some: u64 = 0
         for _ in 0..6 {
             let rep = save(a, false)?
-            if rep is .Saved { heads } { all.push(heads.clone()) }
-        }
-        let _ = call(a, .Stop { name: "swap", grace_ms: 100 }, 10_000)?
-        let leaked = false
-        for hs in all {
+            let .Saved { heads } = rep else { continue }
             let b = rig(bin, "swap-b")?
             b.up(0)?
-            copy(a, b, hs.view_of())?
-            let _ = call(b, .Restore { heads: hs.clone(), keep: b.keep() }, 120_000)?
+            copy(a, b, heads.view_of())?
+            let _ = call(b, .Restore { heads: heads.clone(), keep: b.keep() }, 120_000)?
             if bash_ok("grep -rq OUTSIDE-MARKER '${b.repo}' '${b.home}'") { leaked = true }
+            restored_some += 1
             b.done()
         }
+        assert restored_some > 0
+        let _ = call(a, .Stop { name: "swap", grace_ms: 100 }, 10_000)?
         // A restore over a tree with links where its directories and files go writes through
         // none of them.
         let _ = bash_ok("cd '${a.repo}' && for i in $$(seq 20); do test -d d$$i || mv -T d$$i.x d$$i 2>/dev/null; unlink l$$i 2>/dev/null; true; done")
@@ -667,7 +672,7 @@ test "directories swapped for links while a save reads as root bring nothing fro
         let real = bash_ok("test -d '${b.repo}/src' && ! test -L '${b.repo}/src' && test -d '${b.repo}/.git' && ! test -L '${b.repo}/.git' && test -f '${b.repo}/a.txt'")
         b.done()
         a.done()
-        assert all.len() >= 3
+        assert restored_some >= 3
         assert !leaked
         assert restored == guestproto.Reply.Restored { heads: heads.clone() }
         assert untouched
@@ -754,17 +759,19 @@ priv fn saved_past(r: Rig, chain: str, n: u64, ms: u64) -> bool needs { Sys } fa
     let deadline = now() + ms
     while now() < deadline {
         let (chains, _, _) = saves(r)?
-        let hit = chains.find { c => c.chain == chain && c.n > n && !c.pending }
+        let hit = chains.find { c => c.chain == chain && c.saved_at > n && !c.pending }
         if hit.is_some() { return true }
         let _ = Sys.sleep_ms(100)
     }
     false
 }
 
+/// When the chain last saved something new: what `saved_past` waits to move. Its place does not
+/// tell, since a save folds into the newest queued capture while nothing ships.
 priv fn chain_n(r: Rig, chain: str) -> u64 needs { Sys } fails { Broke } {
     let (chains, _, _) = saves(r)?
     let .Some(i) = chains.find_index { c => c.chain == chain } else { return 0 }
-    chains[i].n
+    chains[i].saved_at
 }
 
 @tag("guest-bin")
@@ -942,7 +949,7 @@ test "the guest sleeps while its saves wait for a worker, and a Restore answers 
         let _ = bash("cd '${a.repo}' && for i in $$(seq 200); do printf x >> f$$i; done")?
         a.up(30)?
         let c = a.conn()?
-        let first = c.send(.Save { final_save: false })?
+        let first = c.send(.Save { final_save: false, stop: 0 })?
         let _ = Sys.sleep_ms(1_000)
         let before = guest_ticks(a)?
         let _ = Sys.sleep_ms(3_000)
@@ -1039,3 +1046,150 @@ test "a restore that failed is asked again with other heads and restores those, 
     }
 }
 
+
+// The built guest (MEND_GUEST_BIN, tag `guest-bin`) shipping to a node this test plays: `Next`
+// gives the oldest capture of each kind, `Shipped` takes it off the queue, a refusal is rebuilt,
+// a pack of its own store that is not its key's is dropped and its saves go on, a lost lease
+// stops it shipping, and the store keeps only what the queue still names.
+
+priv fn next_of(r: Rig, bulk: bool) -> guestproto.Reply needs { Sys } fails { Broke } {
+    call(r, .Next { bulk, wait_ms: 20_000 }, 30_000)?
+}
+
+priv fn store_count(r: Rig) -> u64 needs { std.sys.Process } {
+    let out = bash("find '${r.state}/capture/store/packs' '${r.state}/capture/store/manifests' -type f | wc -l") ?? "0"
+    std.num.parse_u64(out.trim()) ?? 0
+}
+
+priv fn queued(r: Rig, chain: str) -> u32 needs { Sys } fails { Broke } {
+    let (chains, _, _) = saves(r)?
+    for c in chains { if c.chain == chain { return c.queued } }
+    0
+}
+
+@tag("guest-bin")
+@timeout(ms: 600_000)
+test "the guest ships through its node: the oldest goes first, answers take it off, a refusal and a damaged pack are rebuilt, and the store keeps only what is queued" {
+    provide { std.sys.Host, Sys, capture.disk.Sys, czstd.Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.test.skip(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "ship")?
+        make_workspace(a)?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        // Three edits with nothing shipping: the queue stays at two, and the store does not grow
+        // with every save.
+        let counts: Vec<u64> = []
+        for i in 0u64..3 {
+            let _ = bash("printf 'edit $i\\n' >> '${a.repo}/a.txt'")?
+            let _ = save(a, false)?
+            counts.push(store_count(a))
+        }
+        assert queued(a, "repo")? == 2
+        assert counts[2] <= counts[1] + 1
+        // The oldest of the repository's chains first, with its place.
+        let first = next_of(a, false)?
+        let .Queued { chain, id, n, parent, .. } = first else { fail Broke { why: "Next: ${std.text.show(first)}" } }
+        assert n == 1 && parent.is_empty()
+        // Its manifest is in the store, and it is what Next said.
+        let c = a.conn()?
+        let m = read_obj(mut c, .Manifests, id.view_of())?
+        c.close()
+        let man = capture.format.decode_manifest(m.view_of()) catch { _ => fail Broke { why: "manifest" } }
+        assert man.n == 1 && man.chain == std.bytes.of_str(chain) && man.worktree == std.bytes.of_str("w-test") && man.epoch == 1
+        // Asked again with no answer, the same: only the oldest is ever given.
+        assert next_of(a, false)? == first
+        // A lost answer sent twice changes nothing more.
+        assert call(a, .Shipped { chain: chain.clone(), id: id.clone(), answer: .Taken }, 10_000)? == guestproto.Reply.Done
+        assert call(a, .Shipped { chain: chain.clone(), id: id.clone(), answer: .Held }, 10_000)? == guestproto.Reply.Done
+        let second = next_of(a, false)?
+        let .Queued { chain: ch2, id: id2, n: n2, parent: p2, .. } = second else { fail Broke { why: "Next after: ${std.text.show(second)}" } }
+        assert ch2 != chain || (n2 == 2 && p2 == id)
+        // The server refuses it: it is rebuilt from the disk at its place, as another capture.
+        assert call(a, .Shipped { chain: ch2.clone(), id: id2.clone(), answer: .Missing }, 10_000)? == guestproto.Reply.Done
+        let deadline = now() + 60_000
+        let rebuilt = second.clone()
+        while now() < deadline {
+            rebuilt = next_of(a, false)?
+            // The other small chain's captures ship meanwhile: this node takes them.
+            if rebuilt is .Queued { chain, id, .. } && chain != ch2 {
+                let _ = call(a, .Shipped { chain: chain.clone(), id: id.clone(), answer: .Taken }, 10_000)?
+                continue
+            }
+            if rebuilt is .Queued { id, .. } && id != id2 { break }
+            let _ = Sys.sleep_ms(200)
+        }
+        let .Queued { chain: ch3, id: id3, n: n3, .. } = rebuilt else { fail Broke { why: "after the refusal: ${std.text.show(rebuilt)}" } }
+        assert ch3 == ch2 && n3 == n2 && id3 != id2
+        // A pack of the guest's own store that is not its key's: the node says so. It is dropped,
+        // the capture rebuilt, and the saves after it go on.
+        let c2 = a.conn()?
+        let m3 = read_obj(mut c2, .Manifests, id3.view_of())?
+        c2.close()
+        let man3 = capture.format.decode_manifest(m3.view_of()) catch { _ => fail Broke { why: "manifest" } }
+        let bad = man3.packs.get_cloned(man3.packs.len() - 1) ?? fail Broke { why: "no pack" }
+        let _ = bash("printf 'X' | dd of='${capture.disk.object_path("${a.state}/capture/store", .Packs, bad)}' bs=1 seek=40 conv=notrunc 2>/dev/null")?
+        assert call(a, .Shipped { chain: ch3.clone(), id: id3.clone(), answer: .Damaged { space: .Packs, key: bad.b.to_vec() } }, 10_000)? == guestproto.Reply.Done
+        assert !bash_ok("test -e '${capture.disk.object_path("${a.state}/capture/store", .Packs, bad)}'")
+        let _ = bash("printf 'after the damage\\n' >> '${a.repo}/a.txt'")?
+        let after = save(a, false)?
+        assert outcome(after) == "saved"
+        let fin = save(a, true)?
+        assert outcome(fin) == "saved"
+        // Every head it has restores whole from its own store.
+        for h in saved_heads(fin) {
+            let k = capture.format.Key.from_bytes(h.id.view_of()) ?? fail Broke { why: "key" }
+            let whole = provide { capture.disk.DiskStore("${a.state}/capture/store") } { try capture.disk.check(k) }
+            assert whole.is_ok()
+        }
+        let _ = call(a, .Thaw, 10_000)?
+        // The lease lost: nothing more of that chain ships, and its queue stays.
+        let _ = bash("printf 'more\\n' >> '${a.repo}/a.txt'")?
+        let _ = save(a, false)?
+        let next = next_of(a, false)?
+        let .Queued { chain: ch4, id: id4, .. } = next else { fail Broke { why: "Next: ${std.text.show(next)}" } }
+        assert call(a, .Shipped { chain: ch4.clone(), id: id4.clone(), answer: .LeaseLost }, 10_000)? == guestproto.Reply.Done
+        let (chains, _, _) = saves(a)?
+        assert chains.find { c => c.chain == ch4 && c.fenced && c.queued >= 1 } is .Some(_)
+        a.done()
+    }
+}
+
+@tag("guest-bin")
+@timeout(ms: 600_000)
+test "a queue file that cannot be read keeps every capture it named: nothing is swept while it is so" {
+    provide { std.sys.Host, Sys, capture.disk.Sys, czstd.Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.test.skip(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "lostq")?
+        make_workspace(a)?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        for i in 0u64..3 {
+            let _ = bash("printf 'edit $i\\n' >> '${a.repo}/a.txt'")?
+            let _ = save(a, false)?
+        }
+        a.down()
+        // What the repository's queue names, then the file broken.
+        let q = "${a.state}/capture/chains/repo/queue"
+        let named = bash("grep -o '\"key\":\"[0-9a-f]*\"' '$q' | cut -d'\"' -f4")?.trim()
+        assert !named.is_empty()
+        let _ = bash("printf 'not a queue' > '$q'")?
+        a.up(0)?
+        // Saves go on, and each is followed by a sweep.
+        let _ = bash("printf 'home edit\\n' >> '${a.home}/notes.txt'")?
+        let _ = save(a, false)?
+        let _ = save(a, false)?
+        for k in named.split("\n") {
+            let .Some(key) = capture.format.Key.parse(k.trim()) else { continue }
+            assert bash_ok("test -e '${capture.disk.object_path("${a.state}/capture/store", .Manifests, key)}'")
+        }
+        a.done()
+    }
+}

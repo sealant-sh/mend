@@ -17,6 +17,8 @@ pub const READ_BUDGET: u64 = 4_194_304
 /// A node that has this many bytes unread from the server is dropped. It reconnects and is told
 /// again what it needs.
 pub const MAX_UNSENT: u64 = 67_108_864
+/// How often the engine looks for stops to tell the node.
+pub const STOPS_MS: u64 = 500
 /// A channel that says no hello in this long is closed.
 pub const HELLO_MS: u64 = 10_000
 
@@ -54,6 +56,9 @@ priv fn no_link() -> Link {
 priv struct Engine {
     active: Map<str, Active>
     link: Link
+    /// The stop of each session the current channel was told, by its number.
+    stops: Map<str, i64>
+    next_stops_ms: u64
 }
 
 priv fn log(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-server: $line") }
@@ -87,6 +92,7 @@ priv fn drop_link(mut e: Engine, why: str) needs { std.sys.Net, std.sys.Stdio } 
     log("$who disconnected: $why")
     e.link = no_link()
     untell(mut e)
+    e.stops = Map.new()
 }
 
 priv fn untell(mut e: Engine) {
@@ -286,7 +292,7 @@ priv fn take_frames(mut e: Engine) -> str needs { sql.Db, Hub, std.sys.Stdio } f
 /// Gives the node what it needs: turns it was not given on this channel, questions about turns it
 /// may have lost, stops, and the next prompt of each idle session. Without a node, a ready prompt
 /// stays queued and its session says it waits for a machine.
-priv fn tend(mut e: Engine) needs { sql.Db, Hub, std.sys.Stdio } fails { sql.Error } {
+priv fn tend(mut e: Engine) needs { sql.Db, Hub, std.sys.Stdio, std.sys.Clock } fails { sql.Error } {
     if !e.active.is_empty() {
         let ids: Vec<str> = []
         for id in e.active.keys_view() { ids.push(id.clone()) }
@@ -296,6 +302,14 @@ priv fn tend(mut e: Engine) needs { sql.Db, Hub, std.sys.Stdio } fails { sql.Err
                 mine.stop = true
                 e.active.insert(id.clone(), mine)
             }
+        }
+    }
+    if e.link.raw >= 0 && e.link.hello && now_ms() >= e.next_stops_ms {
+        e.next_stops_ms = now_ms() + STOPS_MS
+        for a in store.open_saves()? {
+            if e.stops.lookup(a.session_id) == .Some(a.ask) { continue }
+            tell(mut e, .Stop { session: a.session_id.clone(), ask: a.ask.to_u64() })
+            e.stops.insert(a.session_id.clone(), a.ask)
         }
     }
     if e.link.raw < 0 || !e.link.hello {
@@ -355,7 +369,7 @@ priv fn accept(mut e: Engine) needs { Hub, std.sys.Net, std.sys.Clock, std.sys.S
 /// Runs the engine until the server stops. Between ticks it checks the lease; a server that has
 /// lost it stops at once, so two engines never run.
 pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.ServerHandle) -> u8 needs { Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
-    let e = Engine { active: Map.new(), link: no_link() }
+    let e = Engine { active: Map.new(), link: no_link(), stops: Map.new(), next_stops_ms: 0 }
     let recovered = provide { sql.pg.Pooled(pool) } {
         try {
             recover(mut e)?

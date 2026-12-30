@@ -8,13 +8,17 @@ pub const DATABASE_ENV: str = "MEND_DATABASE_URL"
 pub const USAGE: str = """
     usage:
       mend-server [--listen ADDR:PORT] [--database-url URL | --database-url-file FILE]
+                  [--store DIR|s3 --store-key-file FILE]
       mend-server create-person --name NAME [--key-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server create-node --name NAME [--token-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server --version
 
     The database URL comes from --database-url, the first line of --database-url-file, or
     MEND_DATABASE_URL. The server listens on 127.0.0.1:8470 unless told otherwise; put TLS in
-    front of it with a reverse proxy. create-person prints the person's first access key, and
+    front of it with a reverse proxy. With --store the server keeps workspaces' saves: in DIR, or
+    with `s3` in the bucket MEND_S3_ENDPOINT (http://ADDR:PORT), MEND_S3_BUCKET, MEND_S3_REGION,
+    MEND_S3_ACCESS_KEY_ID and MEND_S3_SECRET_ACCESS_KEY_FILE name. Objects are sealed to each
+    project's key, which is sealed under the master key in --store-key-file. create-person prints the person's first access key, and
     create-node the token a node opens its channel with: each is shown once. With --key-file or
     --token-file they take the key or token from that file instead, print nothing, and do nothing
     when it is already recorded.
@@ -42,6 +46,10 @@ pub struct Options {
     pub database_url_file: str = ""
     /// For `create-person` and `create-node`: the file the key or token is read from.
     pub secret_file: str = ""
+    /// Where saves are kept: a directory, or `s3` for the bucket `MEND_S3_*` names. Empty: none.
+    pub store: str = ""
+    /// The server's master key, which seals each project's key: made 0600 when missing.
+    pub store_key_file: str = ""
 }
 
 /// `a.b.c.d:port` as an IPv4 address in host byte order and a port. Only an IPv4 literal is
@@ -114,6 +122,10 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             o.database_url = value.to_owned()
         } else if flag == "--database-url-file" && o.database_url.is_empty() {
             o.database_url_file = value.to_owned()
+        } else if flag == "--store" && o.command is .Serve {
+            o.store = value.to_owned()
+        } else if flag == "--store-key-file" && o.command is .Serve {
+            o.store_key_file = value.to_owned()
         } else if flag == "--key-file" && o.command is .CreatePerson { .. } {
             o.secret_file = value.to_owned()
         } else if flag == "--token-file" && o.command is .CreateNode { .. } {
@@ -148,7 +160,7 @@ pub fn addr_text(addr: u32) -> str {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, ossl.Sys, czstd.Sys } {
         let args = std.os.args()
         let o = parse_args(args) catch {
             _ => {

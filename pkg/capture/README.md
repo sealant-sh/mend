@@ -105,6 +105,25 @@ its invariant. "Found at" is the smallest bounds at which it is caught.
   queue and one refusal there takes the row past 10 million states.
 - Five snaps with a takeover.
 
+## How the code holds the model's steps
+
+- **A snap is one step.** In the guest it is a worker's read and a commit by the daemon, the queue's
+  only writer: the worker plans the capture's place from the queue as it read it, and the daemon
+  takes it only if `Queue.snap` on the queue as it is then gives the same `n` and parent, in one
+  write of the queue file. A plan the queue moved under (the oldest was taken while a fold into the
+  newest was planned) is dropped and the chain saved again, so what lands is what one `snap` at the
+  commit would make. A worker killed before the commit leaves an object nothing names, which the
+  sweep removes; nothing in the queue changed. `apps/mend-guest/src/queue_tests.blood` plants the
+  missing check and sees a fold land on what ships.
+- **A rebuild is one step** the same way, with `Queue.rebuild`. Its manifest counts its rebuilds, so
+  an unchanged tree rebuilt is another id, never the refused one.
+- **Claiming and uploading are one step** because puts are by content key and write-once; sealed
+  objects keep that: any put of a key holds the bytes of that key, sealed, and the first put stays.
+- **A register is one step** on the server: the worktree's row locked, `Chain.register` deciding,
+  and the head written with a compare-and-set on the epoch and heads it read
+  (`pkg/store/src/captures.blood`). Taking the lease is one statement that raises the epoch and
+  returns the heads.
+
 ## What the model does not cover
 
 - Power loss. A rename survives a process crash. The queue file must be fsynced before its rename,

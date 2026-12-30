@@ -1,0 +1,601 @@
+namespace node
+
+// The relay: a workspace's saves leave it through this node. Each workspace the server leased to
+// this node has two lanes, one for its build directories and one for the rest, so a first save of
+// node_modules never holds up an edit, and one workspace's lanes never wait on another's. A lane
+// asks its guest for the oldest capture to ship, reads the manifest and each pack the store lacks
+// a part at a time over the guest channel, hashes it, seals it to the project's public key and
+// puts it to a URL the server presigned, then registers the capture and tells the guest the
+// answer. Nothing a guest sends is trusted: every object is hashed against its key before the last
+// of it is sent, and one that is not its key's is never stored; every size is bounded before
+// memory is taken for it, and a lane holds at most two segments of an object at a time.
+//
+// A lane that fails tries again, waiting from 1 s up to a minute: the guest keeps queueing in the
+// meantime, so nothing is lost while the server or the store is away.
+
+/// How the node reaches the server for saves: its URL, and the file that holds the node's token.
+/// The token itself is read for each request and never kept here, so nothing that shows a
+/// `Reach` shows it.
+@derive(Eq, Show)
+pub struct Reach {
+    pub server: str
+    pub token_file: str
+    /// For tests (`MEND_NODE_TEST_PUT_DELAY_MS` and `_FILE`): a put that starts this late, once
+    /// for each time the test makes the file.
+    pub put_delay_ms: u64 = 0
+    pub put_delay_file: str = ""
+}
+
+priv fn token_of(r: Reach) -> str needs { std.sys.Fs } {
+    let t: Option<str> = try std.sys.Fs.read_text(r.token_file)
+    (t ?? "").trim()
+}
+
+/// What the node keeps of a workspace's lease, beside its record.
+@derive(std.Json, Eq, Show)
+pub struct LeaseFile {
+    pub session: str
+    pub workspace: str
+    pub worktree: str
+    pub project: str
+    pub epoch: u32
+    pub recipient: str
+    /// Another workspace took the worktree: nothing more ships from here.
+    pub fenced: bool = false
+    /// The last stop the server asked for, and what this node made of it, to tell the server.
+    pub stop_ask: u64 = 0
+    pub stop_state: str = ""
+    pub stop_why: str = ""
+    pub stop_heads: Vec<nodeproto.ChainHead> = []
+    pub stop_told: bool = true
+    /// A final save stopped the workspace's processes: a new turn lets them go on first.
+    pub frozen: bool = false
+}
+
+pub fn lease_path(dir: str) -> str { std.path.join(dir, "lease.json") }
+
+pub fn load_lease(dir: str) -> Option<LeaseFile> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(lease_path(dir))
+    let t = text ?? return .None
+    let l: Option<LeaseFile> = try std.json.decode<LeaseFile>(t)
+    l
+}
+
+pub fn save_lease(dir: str, l: LeaseFile) needs { std.sys.Fs } fails { Broke } {
+    std.sys.Fs.write_atomic(lease_path(dir), std.bytes.of_str(std.json.encode(l)).view_of()) catch { e => fail io("write", e) }
+}
+
+/// What one writer of `lease.json` changes in it. The slot, the lanes and the ship manager each
+/// change their own part, read and written again under the file's lock, so none undoes another's:
+/// a lost `frozen` would leave a workspace stopped that its next turn does not let go on.
+pub enum LeaseChange {
+    Fenced
+    Thawed
+    Recipient { recipient: str }
+    Told { ask: u64 }
+    Stop { ask: u64, state: str, why: str, heads: Vec<nodeproto.ChainHead>, frozen: bool }
+}
+
+/// Applies `change` to the workspace's lease, if it has one. Returns the lease as written.
+pub fn change_lease(dir: str, change: LeaseChange) -> Option<LeaseFile> needs { std.sys.Fs } fails { Broke } {
+    // No lease yet, nothing to change, and no lock taken: taking one would make the workspace's
+    // directory, with the lock file's mode, before the slot makes it as it should be.
+    if !(std.sys.Fs.exists(lease_path(dir)) ?? false) { return .None }
+    let lock = std.sys.Fs.lock_path(std.path.join(dir, "lease.lock")) catch { e => fail io("lock", e) }
+    let found = load_lease(dir)
+    let done: Result<Option<LeaseFile>, Broke> = match found {
+        .None => .Ok(.None),
+        .Some(l) => try {
+            match change {
+                .Fenced => l.fenced = true,
+                .Thawed => l.frozen = false,
+                .Recipient { recipient } => l.recipient = recipient.clone(),
+                .Told { ask } => if l.stop_ask == ask { l.stop_told = true },
+                .Stop { ask, state, why, heads, frozen } => {
+                    l.stop_ask = ask
+                    l.stop_state = state.clone()
+                    l.stop_why = why.clone()
+                    l.stop_heads = heads.clone()
+                    l.stop_told = false
+                    if frozen { l.frozen = true }
+                },
+            }
+            save_lease(dir, l)?
+            .Some(l)
+        },
+    }
+    std.sys.Fs.Lock.release(move lock)
+    done?
+}
+
+/// A server's answer that is not 200.
+@derive(Eq, Show)
+pub struct Answered {
+    pub status: u16
+    pub why: str
+}
+
+/// POSTs `body` as JSON to `path` on the server, with the node's token.
+pub fn post_json<T: std.Json, R: std.Json>(reach: Reach, path: str, body: T, ms: u64) -> R needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { Answered } {
+    let url = objstore.parse_url("${reach.server}$path") catch { _ => fail Answered { status: 0, why: "the server's URL" } }
+    let text = std.json.encode(body)
+    let r = objstore.fetch("POST", url, [("Authorization", "Bearer ${token_of(reach)}"), ("Content-Type", "application/json")], std.bytes.of_str(text).view_of(), 1_048_576, ms) catch {
+        e => fail Answered { status: 0, why: std.text.show(e) },
+    }
+    let got = std.text.from_utf8(r.body) ?? ""
+    if r.status != 200 { fail Answered { status: r.status, why: got } }
+    std.json.decode<R>(got) catch { _ => fail Answered { status: r.status, why: "an answer that is not the expected JSON" } }
+}
+
+/// The lease of `session`'s worktree for `workspace`.
+pub fn lease_for(reach: Reach, session: str, workspace: str) -> nodeproto.LeaseGiven needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { Broke } {
+    let ask = nodeproto.LeaseAsk { session: session.clone(), workspace: workspace.clone() }
+    post_json<nodeproto.LeaseAsk, nodeproto.LeaseGiven>(reach, "/node/lease", ask, 30_000) catch { a => fail broke("the server gave no lease for $workspace: ${a.status} ${a.why}") }
+}
+
+/// Where a capture's ship spent its time: reading from the guest, and in all.
+pub struct Timing {
+    pub read_ns: u64 = 0
+    pub read_bytes: u64 = 0
+    pub put_bytes: u64 = 0
+}
+
+/// What putting one object did.
+@derive(Eq, Show)
+priv enum Put {
+    Done
+    /// The guest's object is not its key's, or not the size it said.
+    Damaged
+    /// The URL was refused: expired, or not this object's. Ask for another.
+    Refused
+    Failed { why: str }
+}
+
+priv fn space_name(s: guestproto.Space) -> str { match s { .Packs => "packs", .Manifests => "manifests" } }
+priv fn fspace(s: guestproto.Space) -> capture.format.Space { match s { .Packs => .Packs, .Manifests => .Manifests } }
+
+/// An object's size in the guest's store.
+priv fn object_size(mut c: guesthost.Conn<runtime.Channel>, space: guestproto.Space, key: capture.format.Key) -> Option<u64> needs { std.sys.Clock } fails { guesthost.Error } {
+    match c.call(.ReadObject { space, key: key.b.to_vec(), at: 0, len: 0 })? {
+        .Object { size, .. } => .Some(size),
+        .Failed { error: .NoObject } => .None,
+        .Failed { error } => fail guesthost.Error.Refused { error },
+        other => fail guesthost.Error.Unexpected { reply: std.text.show(other) },
+    }
+}
+
+/// Streams object `key` from the guest to `url`, sealed to `recipient`, hashing it on the way:
+/// the last segment goes out only once every byte was found to be the key's.
+priv fn put_object(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, mut timing: Timing, space: guestproto.Space, key: capture.format.Key, size: u64, url: str, recipient: [u8]) -> Put needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { guesthost.Error } {
+    let full = if url.starts_with("/") { "${reach.server}$url" } else { url.clone() }
+    let .Some(u) = (try objstore.parse_url(full)).ok() else { return .Failed { why: "a URL this node cannot reach: $full" } }
+    // For tests: an upload that starts late, so its URL has expired, once for each time the test
+    // makes the file `MEND_NODE_TEST_PUT_DELAY_FILE` names.
+    if reach.put_delay_ms > 0 && !reach.put_delay_file.is_empty() && (std.sys.Fs.exists(reach.put_delay_file) ?? false) {
+        let _ = try std.sys.Fs.remove(reach.put_delay_file)
+        std.sys.Clock.sleep(std.time.millis(reach.put_delay_ms.to_i64()))
+    }
+    let .Some(sealer) = (try capture.vault.Sealer.new(recipient, fspace(space), key, size)).ok() else { return .Failed { why: "cannot seal" } }
+    // Ten minutes, and a second more for each 4 MB: a stalled store is given up on, not waited for.
+    let ms = 600_000 + size / 4_000
+    let opened = try objstore.Exchange.open("PUT", u, [("If-None-Match", "*"), ("Content-Type", "application/octet-stream")], capture.vault.sealed_size(size), true, ms)
+    let x = match move opened {
+        .Ok(x) => x,
+        .Err(e) => return .Failed { why: std.text.show(e) },
+    }
+    let w0 = try x.write(sealer.header().view_of())
+    if w0 is .Err(e) {
+        x.abort()
+        return .Failed { why: std.text.show(e) }
+    }
+    let h = std.crypto.Sha256.new()
+    let seg = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let i: u64 = 0
+    let bad = false
+    let why = ""
+    while at < size && !bad && why.is_empty() {
+        let want = std.num.min(guestproto.MAX_FILE, size - at)
+        let r0 = std.sys.Clock.now()
+        let got = try c.call(.ReadObject { space, key: key.b.to_vec(), at, len: want })
+        timing.read_ns += std.sys.Clock.now() - r0
+        timing.read_bytes += want
+        match move got {
+            .Ok(.Object { data, size: s2 }) => {
+                if s2 != size || data.len() != want { bad = true } else {
+                    h.update(data.view_of())
+                    seg.push_bytes(data.view_of())
+                    at += data.len()
+                    // A whole segment with more after it goes out now.
+                    if seg.len() >= capture.vault.SEGMENT && at < size {
+                        let plain = seg.view_of()[0..capture.vault.SEGMENT].to_vec()
+                        let rest = seg.view_of()[capture.vault.SEGMENT..].to_vec()
+                        seg = std.bytes.Bytes.new()
+                        seg.push_bytes(rest.view_of())
+                        let sealed = sealer.segment(i, plain.view_of()) ?? []
+                        i += 1
+                        let w = try x.write(sealed.view_of())
+                        if w is .Err(e) { why = std.text.show(e) }
+                    }
+                }
+            },
+            .Ok(.Failed { error: .NoObject }) => bad = true,
+            .Ok(_) => bad = true,
+            .Err(e) => {
+                x.abort()
+                sealer.wipe()
+                fail e
+            },
+        }
+    }
+    if !why.is_empty() {
+        x.abort()
+        sealer.wipe()
+        return .Failed { why }
+    }
+    if bad || (capture.format.Key { b: h.finish() }) != key {
+        // Not its key's: the connection ends before the last segment, so the store keeps nothing.
+        x.abort()
+        sealer.wipe()
+        return .Damaged
+    }
+    let last = sealer.segment(i, seg.view_of()) ?? []
+    sealer.wipe()
+    timing.put_bytes += capture.vault.sealed_size(size)
+    let w = try x.write(last.view_of())
+    if w is .Err(e) {
+        x.abort()
+        return .Failed { why: std.text.show(e) }
+    }
+    let done = try x.finish(65_536)
+    match done {
+        .Ok(r) => {
+            if r.status == 200 || r.status == 201 || r.status == 204 || r.status == 412 { return .Done }
+            if r.status == 403 || r.status == 400 { return .Refused }
+            .Failed { why: "the store answered ${r.status}" }
+        },
+        .Err(e) => .Failed { why: std.text.show(e) },
+    }
+}
+
+/// What one try at shipping a capture came to.
+@derive(Eq, Show)
+pub enum Shipped {
+    /// The guest was told the server's answer.
+    Told { answer: str }
+    /// Try again after a wait, for `why`.
+    Later { why: str }
+    /// Another workspace holds the worktree.
+    Fenced
+}
+
+priv fn answer_of(a: str) -> Option<guestproto.ShipAnswer> {
+    match a {
+        "taken" => .Some(.Taken),
+        "held" => .Some(.Held),
+        "wrong_parent" => .Some(.WrongParent),
+        "lease_lost" => .Some(.LeaseLost),
+        "missing" => .Some(.Missing),
+        _ => .None,
+    }
+}
+
+priv fn tell(mut c: guesthost.Conn<runtime.Channel>, chain: str, id: capture.format.Key, move a: guestproto.ShipAnswer) -> Shipped needs { std.sys.Clock } {
+    let shown = std.text.show(a)
+    let told = try c.done(.Shipped { chain: chain.clone(), id: id.b.to_vec(), answer: a })
+    if told is .Err(e) { return .Later { why: "the guest: ${show_error(e)}" } }
+    .Told { answer: shown }
+}
+
+/// Ships capture `id` of `chain`, which the guest said is next: its objects the store lacks, then
+/// its register.
+pub fn ship_one(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, lease: LeaseFile, chain: str, id: capture.format.Key, n: u64, parent: Vec<u8>) -> Shipped needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let damaged_manifest: guestproto.ShipAnswer = .Damaged { space: .Manifests, key: id.b.to_vec() }
+    let t0 = std.sys.Clock.now()
+    let timing = Timing {}
+    let idv = id.b.to_vec()
+    let read = try c.read_object(.Manifests, idv.view_of())
+    let bytes = match move read {
+        .Ok(b) => b,
+        .Err(.Refused { error: .NoObject }) | .Err(.Garbled { .. }) => return tell(mut c, chain, id, move damaged_manifest),
+        .Err(e) => return .Later { why: "the guest: ${show_error(e)}" },
+    }
+    if capture.format.Key.of(bytes.view_of()) != id { return tell(mut c, chain, id, move damaged_manifest) }
+    let .Some(m) = (try capture.format.decode_manifest(bytes.view_of())).ok() else { return tell(mut c, chain, id, move damaged_manifest) }
+    let parent_ok = match m.parent { .Some(p) => p.b.to_vec() == parent, .None => parent.is_empty() }
+    // A manifest that does not say what the guest said it is, or names another lease, is the guest's.
+    if m.chain != std.bytes.of_str(chain) || m.n != n || !parent_ok || m.worktree != std.bytes.of_str(lease.worktree) || m.epoch != lease.epoch.to_u64() {
+        return tell(mut c, chain, id, move damaged_manifest)
+    }
+    let recipient = store_unhex(lease.recipient)
+    if recipient.len() != 32 { return .Later { why: "the lease names no key" } }
+    // Which objects the store lacks, a batch at a time, the manifest last.
+    let objects: Vec<(guestproto.Space, capture.format.Key)> = []
+    for p in m.packs { objects.push((.Packs, p)) }
+    objects.push((.Manifests, id))
+    let at: u64 = 0
+    while at < objects.len() {
+        let end = std.num.min(at + nodeproto.PLAN_MAX, objects.len())
+        let refs: Vec<nodeproto.ObjectRef> = []
+        for j in at..end {
+            let (sp, k) = objects[j]
+            let max = if sp == .Packs { capture.format.PACK_MAX } else { capture.format.MANIFEST_MAX }
+            refs.push(nodeproto.ObjectRef { space: space_name(sp), key: k.hex(), size: max })
+        }
+        let ask = nodeproto.PlanAsk { session: lease.session.clone(), epoch: lease.epoch, objects: refs }
+        let planned = try post_json<nodeproto.PlanAsk, nodeproto.Plan>(reach, "/node/plan", ask, 60_000)
+        let plan = match move planned {
+            .Ok(p) => p,
+            .Err(a) => {
+                if a.status == 409 {
+                    // The server says another workspace holds the worktree: the guest stops shipping.
+                    let _ = tell(mut c, chain, id, .LeaseLost)
+                    return .Fenced
+                }
+                return .Later { why: "the server's plan: ${a.status} ${a.why}" }
+            },
+        }
+        for p in plan.puts {
+            let .Some(k) = capture.format.Key.parse(p.key) else { return .Later { why: "a plan naming a bad key" } }
+            let sp: guestproto.Space = if p.space == "packs" { .Packs } else { .Manifests }
+            let size = match try object_size(mut c, sp, k) {
+                .Ok(.Some(s)) => s,
+                .Ok(.None) => return tell(mut c, chain, id, .Damaged { space: sp, key: k.b.to_vec() }),
+                .Err(e) => return .Later { why: "the guest: ${show_error(e)}" },
+            }
+            let max = if sp == .Packs { capture.format.PACK_MAX } else { capture.format.MANIFEST_MAX }
+            if size > max { return tell(mut c, chain, id, .Damaged { space: sp, key: k.b.to_vec() }) }
+            let put = try put_object(reach, mut c, mut timing, sp, k, size, p.url, recipient.view_of())
+            match put {
+                .Ok(.Done) => {},
+                .Ok(.Damaged) => return tell(mut c, chain, id, .Damaged { space: sp, key: k.b.to_vec() }),
+                .Ok(.Refused) => return .Later { why: "the store refused a URL for ${k.hex()}" },
+                .Ok(.Failed { why }) => return .Later { why: "putting ${k.hex()}: $why" },
+                .Err(e) => return .Later { why: "the guest: ${show_error(e)}" },
+            }
+        }
+        at = end
+    }
+    let ask = nodeproto.RegisterAsk { session: lease.session.clone(), chain: chain.clone(), epoch: lease.epoch, id: id.hex() }
+    // A server busy checking others' captures is asked again after a second, as no failure: its
+    // checks of edits and of build chains have slots of their own, so the wait is short.
+    let busy_ms: u64 = 0
+    let a = loop {
+        let reg = try post_json<nodeproto.RegisterAsk, nodeproto.RegisterAnswer>(reach, "/node/register", ask, 1_800_000)
+        let got = match move reg {
+            .Ok(a) => a,
+            .Err(a) => return .Later { why: "the register: ${a.status} ${a.why}" },
+        }
+        if got.answer != "busy" { break got }
+        if busy_ms >= BUSY_MAX_MS { return .Later { why: "the server stayed busy checking other captures" } }
+        std.sys.Clock.sleep(std.time.millis(BUSY_WAIT_MS.to_i64()))
+        busy_ms += BUSY_WAIT_MS
+    }
+    let .Some(ans) = answer_of(a.answer) else { return .Later { why: "the server: ${a.answer} ${a.why}" } }
+    // A capture of a megabyte or more says where its time went: the guest channel, or the rest.
+    if timing.put_bytes >= 1_048_576 {
+        let ms = (std.sys.Clock.now() - t0) / 1_000_000
+        let rms = timing.read_ns / 1_000_000
+        let mbs = if rms > 0 { timing.read_bytes / 1_000 / rms } else { 0 }
+        say("${lease.workspace}: shipped $chain $n, ${timing.put_bytes / 1_048_576} MiB in $ms ms, $rms ms of it reading from the guest ($mbs MB/s), ${a.answer}")
+    }
+    if ans is .LeaseLost {
+        let _ = tell(mut c, chain, id, .LeaseLost)
+        return .Fenced
+    }
+    if ans is .WrongParent {
+        // The server's chain does not end where this capture continues it: shipping it again at
+        // once would get the same answer. It waits, and the person reads why.
+        let _ = tell(mut c, chain, id, .WrongParent)
+        return .Later { why: "the server's $chain does not end in the capture $n continues" }
+    }
+    tell(mut c, chain, id, ans)
+}
+
+/// How long a lane waits to ask a busy server again, and for how long in all.
+pub const BUSY_WAIT_MS: u64 = 1_000
+pub const BUSY_MAX_MS: u64 = 600_000
+
+priv fn store_unhex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if s.len() % 2 != 0 { return [] }
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        let hi = hexv(s.byte(i))
+        let lo = hexv(s.byte(i + 1))
+        if hi > 15 || lo > 15 { return [] }
+        out.push((hi << 4) | lo)
+        i += 2
+    }
+    out
+}
+
+priv fn hexv(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { return c - '0' }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+    255
+}
+
+/// What the manager tells a lane.
+@derive(Eq, Show)
+pub enum LaneMsg {
+    Ship { workspace: str, bulk: bool }
+    /// The workspace is gone or fenced: the lane lets it go.
+    Leave
+}
+
+/// What a lane tells the manager.
+@derive(Eq, Show)
+pub enum LaneUp {
+    /// The lane let its workspace go: it is gone, or fenced.
+    Free { lane: u64, workspace: str, bulk: bool, fenced: bool }
+    /// A try failed: the manager tells the server when a stop waits on it.
+    Trouble { workspace: str, why: str, since_ms: u64 }
+    Shipped { workspace: str }
+}
+
+/// A lane's thread: ships the workspace it is given until it is told to leave or the node stops.
+pub fn run_lane(reach: Reach, root: str, lane: u64, inbox: std.sync.Channel<LaneMsg>, up: std.sync.Channel<LaneUp>) needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    loop {
+        let got = try inbox.recv()
+        let .Ok(m) = got else { return }
+        let .Ship { workspace, bulk } = m else { continue }
+        let fenced = lane_ship(reach, root, workspace, bulk, inbox, up)
+        let _ = up.send(.Free { lane, workspace: workspace.clone(), bulk, fenced })
+    }
+}
+
+/// Ships `workspace`'s captures of one kind until told to leave. Returns whether it was fenced.
+priv fn lane_ship(reach: Reach, root: str, workspace: str, bulk: bool, inbox: std.sync.Channel<LaneMsg>, up: std.sync.Channel<LaneUp>) -> bool needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let dir = workspace_dir(root, workspace)
+    let backoff: u64 = 0
+    let failing_since: u64 = 0
+    let unreachable: u64 = 0
+    loop {
+        if backoff > 0 {
+            let waited = inbox.recv_timeout(backoff * 1_000_000)
+            match move waited {
+                .Ok(.Leave) => return false,
+                .Ok(_) => {},
+                .Err(.Timeout) => {},
+                .Err(_) => return false,
+            }
+        } else if inbox.try_recv() is .Ok(.Leave) {
+            return false
+        }
+        let .Some(lease) = load_lease(dir) else { return false }
+        if lease.fenced { return true }
+        let opened = try connect(workspace, 10_000)
+        let c = match move opened {
+            .Ok(c) => c,
+            .Err(b) => {
+                unreachable += 1
+                // A workspace that is gone for good: removed from this node.
+                if !(std.sys.Fs.exists(dir) ?? false) { return false }
+                if failing_since == 0 { failing_since = now_ms() }
+                let _ = up.send(.Trouble { workspace: workspace.clone(), why: "no answer from the workspace", since_ms: failing_since })
+                backoff = std.num.clamp(backoff * 2, 1_000, 60_000)
+                if unreachable % 10 == 1 { say("workspace $workspace: ${b.why}; its saves wait") }
+                continue
+            },
+        }
+        unreachable = 0
+        let idle: u64 = 0
+        // Ship whatever is next, until something fails or the lane is told to leave. A lane whose
+        // workspace has had nothing to ship for a minute lets it go, so a node with more
+        // workspaces than lanes ships them all in turn; the manager gives it back at once.
+        let outcome: Option<str> = loop {
+            if inbox.try_recv() is .Ok(.Leave) { break .Some("leave") }
+            let next = try c.call_within(.Next { bulk, wait_ms: 15_000 }, 30_000)
+            match move next {
+                .Ok(.Idle) => {
+                    idle += 1
+                    if idle >= IDLE_ROUNDS { break .Some("idle") }
+                    continue
+                },
+                .Ok(.Queued { chain, id, n, parent, .. }) => {
+                    let .Some(k) = capture.format.Key.from_bytes(id.view_of()) else { break .Some("bad") }
+                    let r = ship_one(reach, mut c, lease, chain, k, n, parent)
+                    match r {
+                        .Told { .. } => {
+                            backoff = 0
+                            failing_since = 0
+                            idle = 0
+                            let _ = up.send(.Shipped { workspace: workspace.clone() })
+                        },
+                        .Later { why } => {
+                            if failing_since == 0 { failing_since = now_ms() }
+                            let _ = up.send(.Trouble { workspace: workspace.clone(), why: why.clone(), since_ms: failing_since })
+                            say("workspace $workspace, $chain $n: $why; trying again")
+                            break .None
+                        },
+                        .Fenced => {
+                            let _ = try change_lease(dir, .Fenced)
+                            say("workspace $workspace: another workspace took the worktree; its saves stay on its disk")
+                            break .Some("fenced")
+                        },
+                    }
+                },
+                .Ok(other) => {
+                    say("workspace $workspace: its guest answered ${std.text.show(other)} to a ship")
+                    break .Some("unexpected")
+                },
+                .Err(e) => {
+                    if failing_since == 0 { failing_since = now_ms() }
+                    let _ = up.send(.Trouble { workspace: workspace.clone(), why: "no answer from the workspace", since_ms: failing_since })
+                    say("workspace $workspace: asking for its next capture: ${show_error(e)}")
+                    break .None
+                },
+            }
+        }
+        hang_up(c)
+        match outcome {
+            .Some("leave") | .Some("idle") => return false,
+            .Some("fenced") => return true,
+            _ => backoff = std.num.clamp(backoff * 2, 1_000, 60_000),
+        }
+    }
+}
+
+/// How many empty waits for a capture (15 s each) a lane takes before it lets its workspace go.
+pub const IDLE_ROUNDS: u64 = 4
+
+/// How long shipping may fail before a stop waiting on it says it is not saved.
+pub const STALL_MS: u64 = 120_000
+
+/// Keeps a lane on each kind of each leased workspace, tells the server what stops came to, and
+/// says when a stop's save has stalled. Runs until `stop` closes.
+pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<LaneMsg>>, up: std.sync.Channel<LaneUp>, stop: std.sync.Channel<u8>) needs { runtime.Runtime, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    // Which (workspace, bulk) each lane ships, "" when free.
+    let given: Vec<(str, bool)> = []
+    for _ in 0..lanes.len() { given.push(("", false)) }
+    let trouble: Map<str, (str, u64)> = Map.new()
+    let said: Set<str> = Set.new()
+    loop {
+        let got = stop.recv_timeout(1_000_000_000)
+        match move got {
+            .Err(.Timeout) => {},
+            _ => return,
+        }
+        loop {
+            let m = up.try_recv()
+            let .Ok(msg) = m else { break }
+            match msg {
+                .Free { lane, .. } => if lane < given.len() { given[lane] = ("", false) },
+                .Trouble { workspace, why, since_ms } => trouble.insert(workspace.clone(), (why.clone(), since_ms)),
+                .Shipped { workspace } => { let _ = trouble.remove(workspace) },
+            }
+        }
+        let base = std.path.join(root, "workspaces")
+        let names = std.sys.Fs.list(base) ?? []
+        for e in names {
+            let dir = workspace_dir(root, e.name)
+            let .Some(lease) = load_lease(dir) else { continue }
+            // What a stop came to, until the server has heard it.
+            if !lease.stop_told {
+                let word = nodeproto.SaveWord { session: lease.session.clone(), ask: lease.stop_ask, state: lease.stop_state.clone(), why: lease.stop_why.clone(), heads: lease.stop_heads.clone() }
+                let said = try post_json<nodeproto.SaveWord, nodeproto.SaveState>(reach, "/node/save", word, 30_000)
+                if said.is_ok() { let _ = try change_lease(dir, .Told { ask: lease.stop_ask }) }
+            } else if lease.stop_ask > 0 && lease.stop_state == "saving" {
+                // A stop whose captures have not shipped for a while: the person reads why.
+                if trouble.lookup(e.name) is .Some((why, since)) {
+                    if now_ms() > since + STALL_MS {
+                        let shown = if why == "no answer from the workspace" { why.clone() } else { "an upload that stalled" }
+                        let word = nodeproto.SaveWord { session: lease.session.clone(), ask: lease.stop_ask, state: "not_saved", why: shown }
+                        let _ = try post_json<nodeproto.SaveWord, nodeproto.SaveState>(reach, "/node/save", word, 30_000)
+                        trouble.insert(e.name.clone(), (why.clone(), now_ms()))
+                    }
+                }
+            }
+            // A server that keeps no saves gives no key to seal to: nothing of it ships.
+            if lease.fenced || lease.recipient.is_empty() { continue }
+            for bulk in [false, true] {
+                if (given.find { g => g.0 == e.name && g.1 == bulk }) is .Some(_) { continue }
+                let .Some(free) = given.find_index { g => g.0.is_empty() } else { continue }
+                given[free] = (e.name.clone(), bulk)
+                if !bulk && said.insert(e.name.clone()) { say("workspace ${e.name}: its saves ship from here") }
+                let _ = lanes[free].send(.Ship { workspace: e.name.clone(), bulk })
+            }
+        }
+    }
+}

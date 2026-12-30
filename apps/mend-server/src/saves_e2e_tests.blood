@@ -1,0 +1,298 @@
+namespace mend.server
+
+// A workspace's saves leaving it: the real server with a store, the real node, a workspace in
+// Docker (or a microVM with MEND_NODE_TEST_RUNTIME=vm). What the server registered is read back
+// from its store through the project's key, restored by capture.disk, and compared with the
+// workspace by `find` and `sha256sum`, never by this code.
+
+/// A file in each test repository that nothing else holds: it must never be readable in a store.
+pub const PLAIN_MARKER: str = "MEND-PLAINTEXT-MARKER-4f1c9e"
+
+/// The server on `port` with a store, once it listens.
+priv fn bg_server_store(r: Rig, port: u16, log: str, starts: u64, store: str) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let deadline = now_ns() + 60_000_000_000
+    loop {
+        let argv: Vec<str> = [r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--store-key-file", rig_path(r, "master.key")]
+        let env: Vec<str> = []
+        if store == "s3" {
+            argv.push("--store")
+            argv.push("s3")
+            for (from, to) in [("MEND_TEST_S3_ENDPOINT", "MEND_S3_ENDPOINT"), ("MEND_TEST_S3_BUCKET", "MEND_S3_BUCKET"), ("MEND_TEST_S3_REGION", "MEND_S3_REGION"), ("MEND_TEST_S3_ACCESS_KEY", "MEND_S3_ACCESS_KEY_ID"), ("MEND_TEST_S3_SECRET_KEY", "MEND_S3_SECRET_ACCESS_KEY")] {
+                env.push("$to=${std.sys.Env.var(from) ?? ""}")
+            }
+        } else {
+            argv.push("--store")
+            argv.push(store.clone())
+        }
+        let b = start_bg(argv, env, log)?
+        if wait_said(log, "listening on http://127.0.0.1:$port", starts + 1, 30_000) { return b }
+        kill_bg(b)
+        if now_ns() > deadline { fail std.sys.IoError { kind: .TimedOut, path: "mend-server start" } }
+        sleep_ms(200)
+    }
+}
+
+/// The session's saves as the API says them.
+priv fn saves_body(port: u16, key: str, sid: str) -> str needs { std.sys.Net, std.sys.Clock } {
+    let got = try call(port, "GET", "/sessions/$sid/saves", key, "")
+    match got { .Ok(r) => r.body, .Err(_) => "" }
+}
+
+/// Waits until the session's saves read `want` in `field`, or `ms` pass. Returns the last body.
+priv fn wait_saves(port: u16, key: str, sid: str, field: str, want: str, ms: u64) -> (bool, str) needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    let last = ""
+    loop {
+        last = saves_body(port, key, sid)
+        if json_field(last, field) == want { return (true, last) }
+        if now_ns() > deadline { return (false, last) }
+        sleep_ms(250)
+    }
+}
+
+/// Waits until `count` chains have a registered capture.
+priv fn wait_chains(port: u16, key: str, sid: str, count: u64, ms: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let body = saves_body(port, key, sid)
+        let n: u64 = 0
+        let from: u64 = 0
+        while (try body.find_from("\"chain\":", from)) is .Ok(at) {
+            n += 1
+            from = at + 8
+        }
+        if n >= count { return true }
+        if now_ns() > deadline { return false }
+        sleep_ms(250)
+    }
+}
+
+/// What `find` and `sha256sum` say of a tree: every name with its kind, mode, size and mtime, and
+/// every file's hash.
+/// A directory's own size is the filesystem's, not part of a save, so it is left out.
+pub const LISTING: str = "{ LC_ALL=C find . -mindepth 1 -type d -printf '%p d %m %T@\\n'; LC_ALL=C find . -mindepth 1 ! -type d -printf '%p %y %m %s %T@ %l\\n'; } | LC_ALL=C sort; LC_ALL=C find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum"
+
+@derive(sql.Row, Eq, Show)
+priv struct HeadsRow { project_id: str, heads: str }
+
+@derive(sql.Row, Eq, Show)
+priv struct PackRow { key: Vec<u8>, size: i64 }
+
+/// Whether any object the store holds for the session's project, as it holds it, has `marker`'s
+/// bytes in it: every pack the server checked and every manifest the chains name, read raw.
+/// Returns how many objects it read, whether one held it, and why it could not look.
+priv fn raw_holds(r: Rig, sid: str, where: str, marker: str) -> (u64, bool, str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Env, ossl.Sys } {
+    let got: Option<(u64, bool, str)> = try {
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let found = try {
+            provide { sql.pg.Pooled(pool) } {
+                let h = sql"SELECT project_id::text AS project_id, heads::text AS heads FROM worktrees WHERE session_id = $sid::uuid".query_one<HeadsRow>()?
+                let pid = h.project_id.clone()
+                let packs = sql"SELECT key, size FROM capture_packs WHERE project_id = $pid::uuid".query_as<PackRow>()?
+                (h, packs)
+            }
+        }
+        pool.close()
+        let (h, packs) = found?
+        let objects = objstore.Objects { backend: if where == "s3" { .S3 { s3: s3_env() } } else { .Disk { dir: where.clone() } }, token_secret: [] }
+        let needle = std.bytes.of_str(marker)
+        let n: u64 = 0
+        let hit = false
+        let why = ""
+        let all: Vec<(capture.format.Space, capture.format.Key)> = []
+        for p in packs { if capture.format.Key.from_bytes(p.key.view_of()) is .Some(k) { all.push((.Packs, k)) } }
+        for hd in store.decode_heads(h.heads) { if capture.format.Key.parse(hd.id) is .Some(k) { all.push((.Manifests, k)) } }
+        for (sp, k) in all {
+            let size: Option<u64> = try objects.size(h.project_id, sp, k)
+            let .Some(sz) = size else {
+                why = "an object the server holds is not in the store"
+                continue
+            }
+            let bytes: Option<Vec<u8>> = try objects.read(h.project_id, sp, k, 0, sz)
+            let .Some(b) = bytes else {
+                why = "an object cannot be read"
+                continue
+            }
+            n += 1
+            if contains_bytes(b.view_of(), needle.view_of()) { hit = true }
+        }
+        (n, hit, why)
+    }
+    got ?? (0, true, "the database or the store could not be read")
+}
+
+priv fn contains_bytes(hay: [u8], needle: [u8]) -> bool {
+    if needle.is_empty() || hay.len() < needle.len() { return false }
+    let first = needle[0]
+    for i in 0..hay.len() - needle.len() + 1 {
+        if hay[i] != first { continue }
+        let all = true
+        for j in 1..needle.len() {
+            if hay[i + j] != needle[j] {
+                all = false
+                break
+            }
+        }
+        if all { return true }
+    }
+    false
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct KeyRow { public: Vec<u8>, sealed: Vec<u8> }
+
+/// The session's registered heads, restored from the server's store into `out`, the repository's
+/// chains alone. Returns what went wrong, or "".
+priv fn restore_registered(r: Rig, sid: str, where: str, out: str, master_file: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Env, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let got: Option<str> = try {
+        let base = store.pg_config(r.db_url)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(base))?
+        let found = try {
+            provide { sql.pg.Pooled(pool) } {
+                let h = sql"SELECT project_id::text AS project_id, heads::text AS heads FROM worktrees WHERE session_id = $sid::uuid".query_one<HeadsRow>()?
+                let pid = h.project_id.clone()
+                let k = sql"SELECT public, sealed FROM project_keys WHERE project_id = $pid::uuid".query_one<KeyRow>()?
+                (h, k)
+            }
+        }
+        pool.close()
+        let (h, k) = found?
+        let master = store.unhex((std.sys.Fs.read_text(master_file)?).trim())
+        let private = capture.vault.open_private(master.view_of(), h.project_id, k.sealed.view_of()) catch { capture.vault.Refused { .. } => return "the project's key does not open under the master key" }
+        let objects = objstore.Objects { backend: if where == "s3" { .S3 { s3: s3_env() } } else { .Disk { dir: where.clone() } }, token_secret: [] }
+        let reader = objstore.SealedReader { objects, project: h.project_id.clone(), public: k.public.clone(), private }
+        let heads = store.decode_heads(h.heads)
+        let order: Vec<(str, capture.disk.Select)> = [("repo", .Source)]
+        for hd in heads { if hd.chain.starts_with("bulk-") { order.push((hd.chain.clone(), .Bulk)) } }
+        for (chain, sel) in order {
+            let .Some(hd) = heads.find { x => x.chain == chain } else { return "no head of $chain" }
+            let id = capture.format.Key.parse(hd.id) ?? return "a head that is not a key"
+            let done = provide { objstore.SealedStore(reader) } { try capture.disk.restore(out, id, capture.disk.RestoreOptions { resume: true, select: sel, uid: -1, gid: -1 }) }
+            if done is .Err(e) { return "restoring $chain: ${std.text.show(e.fault)} at ${capture.disk.show_path(e.path.view_of())}" }
+        }
+        ""
+    }
+    got ?? "the database or the store could not be read"
+}
+
+priv fn s3_env() -> objstore.S3 needs { std.sys.Env } {
+    objstore.S3 {
+        endpoint: std.sys.Env.var("MEND_TEST_S3_ENDPOINT") ?? "", bucket: std.sys.Env.var("MEND_TEST_S3_BUCKET") ?? "", zone: std.sys.Env.var("MEND_TEST_S3_REGION") ?? "",
+        access_key: std.sys.Env.var("MEND_TEST_S3_ACCESS_KEY") ?? "", secret_key: std.sys.Env.var("MEND_TEST_S3_SECRET_KEY") ?? "",
+    }
+}
+
+/// `mend saves` and `mend stop --save` against the server, by the built CLI (MEND_CLI_BIN). Without
+/// it they are said to be skipped, which CI fails on.
+priv fn cli_saves(r: Rig, port: u16, sid: str, mut failures: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+    if cli.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): `mend saves` and `mend stop --save` run the built CLI; set MEND_CLI_BIN")
+        return
+    }
+    let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+    let login = sh_run("printf '%s\n' '${r.key}' | $at login http://127.0.0.1:$port")?
+    check(mut failures, login.status == (std.sys.Exit.Code { code: 0 }), "the CLI logs in: ${login.stderr}")
+    let live = sh_run("$at saves $sid")?
+    check(mut failures, live.status == (std.sys.Exit.Code { code: 0 }) && live.stdout.starts_with("saving as it goes\n") && live.stdout.contains("  repo: capture "), "`mend saves` while the session is live: ${live.stdout}${live.stderr}")
+    let stopped = sh_run("timeout 300 $at stop $sid --save")?
+    check(mut failures, stopped.status == (std.sys.Exit.Code { code: 0 }) && stopped.stdout.starts_with("saved\n"), "`mend stop --save` waits and says saved: ${stopped.stdout}${stopped.stderr}")
+    for chain in ["repo", "home", "bulk-"] {
+        let ended = stopped.stdout.lines().any { l => l.starts_with("  $chain") && l.contains("(final") }
+        check(mut failures, ended, "`mend stop --save` shows $chain ending in a final save: ${stopped.stdout}")
+    }
+    let after = sh_run("$at saves $sid")?
+    check(mut failures, after.stdout.starts_with("saved\n"), "`mend saves` after the stop: ${after.stdout}${after.stderr}")
+    let unknown = sh_run("$at saves 00000000-0000-0000-0000-000000000000")?
+    check(mut failures, unknown.status != (std.sys.Exit.Code { code: 0 }), "`mend saves` of no session fails: ${unknown.stdout}")
+    std.sys.Stdio.eprintln("the CLI said:\n${live.stdout}${stopped.stdout}")
+}
+
+/// The store the saves tests use: `MEND_TEST_SAVES_STORE=s3` for the S3 stand-in, else a
+/// directory of the rig.
+priv fn store_for(r: Rig) -> str needs { std.sys.Env } {
+    if (std.sys.Env.var("MEND_TEST_SAVES_STORE") ?? "") == "s3" { "s3" } else { rig_path(r, "store") }
+}
+
+@tag("db")
+@tag("saves")
+@timeout(ms: 1_200_000)
+test "a session's work leaves its workspace, a stop says saved, and what the server registered restores whole" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "a session's work leaves its workspace, a stop says saved, and what the server registered restores whole"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 20)?
+        let _ = sh_run("set -e; cd '$repo'; printf '$PLAIN_MARKER\\n' > secret.txt; mkdir -p node_modules/pkg; head -c 3000000 /dev/urandom > node_modules/pkg/blob.bin; printf 'x' > node_modules/pkg/index.js; git add secret.txt; git commit -qm marker")?
+        let store = store_for(r)
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = bg_server_store(r, port, server_log, 0, store)?
+        let node = try bg_node(r, port, node_log)
+        let ran = try {
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let t1 = prompt(port, r.key, sid, "first", mut failures)?
+            let s1 = read_until_settled(port, r.key, sid, t1, 300_000)?
+            let (_, outcome1) = turn_text(s1.view_of(), t1)
+            check(mut failures, outcome1 == "completed", "the turn completed: $outcome1")
+            // Saved as it goes: every chain registers without a stop.
+            check(mut failures, wait_chains(port, r.key, sid, 3, 180_000), "every chain registered as it went: ${saves_body(port, r.key, sid)}")
+            let live = saves_body(port, r.key, sid)
+            check(mut failures, json_field(live, "state") == "live", "the saves read live: $live")
+            let before = in_workspace(r, sid, "root", "cd /workspace/repo && $LISTING")?
+            check(mut failures, before.status == (std.sys.Exit.Code { code: 0 }), "listed the workspace: ${before.stderr}")
+            let stopped = call(port, "POST", "/sessions/$sid/stop", r.key, "")?
+            check(mut failures, stopped.status == 202, "the stop was taken: ${stopped.status} ${stopped.body}")
+            let (saved, body) = wait_saves(port, r.key, sid, "state", "saved", 300_000)
+            check(mut failures, saved && json_field(body, "label") == "saved", "a stop says saved: $body")
+            check(mut failures, body.contains("\"kind\":\"final\""), "the chains end in final saves: $body")
+            // What the server registered, read back from its store, is the workspace.
+            let out = rig_path(r, "restored")
+            std.sys.Fs.make_dir_all(out)?
+            let why = restore_registered(r, sid, store, out, rig_path(r, "master.key"))
+            check(mut failures, why.is_empty(), "the registered heads restore: $why")
+            let after = sh_run("cd '$out' && $LISTING")?
+            check(mut failures, after.stdout == before.stdout && !after.stdout.is_empty(), "find and sha256sum say the restore is the workspace:\n--- workspace\n${before.stdout}\n--- restored\n${after.stdout}")
+            // The store holds no readable text of the workspace: every object, as it holds it.
+            let (read, hit, why_raw) = raw_holds(r, sid, store, PLAIN_MARKER)
+            check(mut failures, why_raw.is_empty() && read >= 4 && !hit, "no object of the $read in the store holds readable text: $why_raw")
+            if store != "s3" {
+                let found = sh_run("grep -rl '$PLAIN_MARKER' '$store' | head -3")?
+                check(mut failures, found.stdout.trim().is_empty(), "no object holds readable text: ${found.stdout}")
+                let perms = sh_run("find '$store' -perm /077 | head -3")?
+                check(mut failures, perms.stdout.trim().is_empty(), "no other user may read the store: ${perms.stdout}")
+            }
+            // Another master key opens nothing.
+            let _ = sh_run("head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > '${rig_path(r, "other.key")}'")?
+            let out2 = rig_path(r, "restored-other")
+            std.sys.Fs.make_dir_all(out2)?
+            let why2 = restore_registered(r, sid, store, out2, rig_path(r, "other.key"))
+            check(mut failures, why2.contains("does not open"), "a server without the project's key cannot read it: $why2")
+            // The person works on: a new turn lets the stopped processes go on, and runs.
+            let t2 = prompt(port, r.key, sid, "second", mut failures)?
+            let s2 = read_until_settled(port, r.key, sid, t2, 300_000)?
+            let (_, outcome2) = turn_text(s2.view_of(), t2)
+            check(mut failures, outcome2 == "completed", "a turn after the stop completed: $outcome2")
+            check(mut failures, json_field(saves_body(port, r.key, sid), "state") == "live", "the saves are live again")
+            // The same as a person types it: where the saves are, a stop that waits, and the word.
+            cli_saves(r, port, sid, mut failures)?
+        }
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        check(mut failures, node.is_ok() && ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if !failures.is_empty() {
+            let said_node = std.sys.Fs.read_text(node_log) ?? ""
+            let said_server = std.sys.Fs.read_text(server_log) ?? ""
+            std.sys.Stdio.eprintln("node said:\n$said_node\nserver said:\n$said_server")
+        }
+        end_rig(r)
+        assert report(failures)
+    }
+}

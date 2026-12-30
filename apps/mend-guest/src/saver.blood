@@ -10,7 +10,7 @@ namespace guest
 // twice as long each time up to a minute. At most one worker for the repository and the home,
 // and one for build directories, so a long first save of node_modules never holds up an edit.
 
-priv struct ChainRun {
+pub struct ChainRun {
     def: ChainDef
     watch: Watch
     pending: bool = false
@@ -21,11 +21,18 @@ priv struct ChainRun {
     retry_at: u64 = 0
     backoff: u64 = 0
     head: Option<HeadText> = .None
+    /// Its queue's file could not be read: nothing is swept while it is so, since what the file
+    /// names is not known.
+    queue_lost: bool = false
     saved_at: u64 = 0
     saves: u64 = 0
     error: str = ""
     unreadable: u64 = 0
     running: bool = false
+    /// Its queue: the daemon is its only writer.
+    queue: ChainQueue = ChainQueue {}
+    /// The server said another workspace holds the worktree: nothing more of it ships.
+    fenced: bool = false
 }
 
 @derive(Copy, Eq)
@@ -50,6 +57,8 @@ priv struct Job {
 
 priv struct Asked {
     final_save: bool
+    /// The person's stop a final save is for.
+    stop: u64 = 0
     waiters: Vec<Waiter>
 }
 
@@ -85,6 +94,10 @@ pub struct Saver {
     /// For the tests: fewer watches, and a shorter walk when nothing was seen.
     priv watch_max: u64 = WATCH_MAX
     priv reconcile_ms: u64 = 0
+    /// Shippers waiting for a capture to ship.
+    priv shippers: Vec<Shipper> = []
+    /// A sweep of the store is due once no worker runs.
+    priv sweep_due: bool = true
 }
 
 priv fn slog(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-guest: $line") }
@@ -154,7 +167,17 @@ pub fn Saver.begin(mut sv: Saver, now: u64) needs { Sys, capture.disk.Sys, std.s
     for d in chain_defs(k) {
         let def = d.clone()
         if sv.reconcile_ms > 0 { def.reconcile_ms = sv.reconcile_ms }
-        let c = ChainRun { def: def.clone(), watch: Watch { max: sv.watch_max }, pending: true, first: now, last: now, head: read_head(sv.state, def.name) }
+        let queue_lost = false
+        let queue = match read_queue(sv.state, def.name) {
+            .Some(q) => q,
+            .None => {
+                slog("the queue of ${def.name} cannot be read: it is not saved, and nothing is swept, until it can")
+                queue_lost = true
+                ChainQueue {}
+            },
+        }
+        let head: Option<HeadText> = if queue.head() is .Some(h) { .Some(HeadText { chain: def.name.clone(), id: h.id.clone(), n: h.n }) } else { .None }
+        let c = ChainRun { def: def.clone(), watch: Watch { max: sv.watch_max }, pending: true, first: now, last: now, head, queue, queue_lost }
         let ok = c.watch.start(def)
         if !ok { slog("cannot watch all of ${def.name} (${c.watch.count()} directories): it is walked every ${def.max_ms / 1000} s instead") }
         sv.chains.push(c)
@@ -180,7 +203,7 @@ pub fn Saver.on_watch(mut sv: Saver, i: u64, now: u64) needs { Sys, capture.disk
     if seen.lost && sv.chains[i].watch.rewatch_at == 0 { sv.chains[i].watch.rewatch_at = now + REWATCH_MS }
 }
 
-priv fn ChainRun.dirty(mut c: ChainRun, now: u64) {
+pub fn ChainRun.dirty(mut c: ChainRun, now: u64) {
     if !c.pending { c.first = now }
     c.pending = true
     c.last = now
@@ -207,8 +230,10 @@ pub fn Saver.next_due(sv: Saver, now: u64) -> u64 {
     // A worker that ends wakes the loop by its SIGCHLD: what waits for one need not be looked
     // at before, or the loop would never sleep.
     if !sv.asked.is_empty() && sv.jobs.is_empty() { return now }
-    if sv.is_frozen { return due }
+    if sv.shippers_due() is .Some(t) { due = std.num.min(due, t) }
+    if sv.sweep_due && sv.jobs.is_empty() { return now }
     for c in sv.chains {
+        if sv.is_frozen && c.queue.q.repair == 0 { continue }
         if !c.running && !sv.slot_busy(!c.def.bulk) { due = std.num.min(due, c.due()) }
         if c.watch.rewatch_at > 0 { due = std.num.min(due, c.watch.rewatch_at) }
     }
@@ -222,6 +247,11 @@ priv fn Saver.slot_busy(sv: Saver, small: bool) -> bool {
 
 /// Moves saving on: a request's save once nothing else runs, and each chain when it is due.
 pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<i32>) needs { Sys, capture.disk.Sys, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    sv.answer_shippers(mut clients, now, true)
+    if sv.jobs.is_empty() {
+        let n = sv.sweep()
+        if n > 0 { slog("swept $n objects no capture needs") }
+    }
     if sv.restoring {
         // A save still running writes the chains a restore is about to: it ends first.
         if !sv.jobs.is_empty() {
@@ -270,7 +300,11 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
             }
         }
         let args: Vec<str> = ["save", "--state", sv.state.clone(), "--chain", "all"]
-        if a.final_save { args.push("--final") }
+        if a.final_save {
+            args.push("--final")
+            args.push("--stop")
+            args.push("${a.stop}")
+        }
         let run = sv.next_run()
         let pid = spawn_worker(sv, args, run)
         if pid <= 0 {
@@ -288,9 +322,11 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
         sv.jobs.push(Job { pid, run, chain: "all", final_save: a.final_save, small: true, waiters: a.waiters.clone(), asked: true })
         return
     }
-    if sv.is_frozen { return }
     for i in 0..sv.chains.len() {
         if sv.chains[i].running || now < sv.chains[i].due() { continue }
+        // Frozen by a final save, nothing is saved but a rebuild the server asked for, which
+        // reads the same still disk.
+        if sv.is_frozen && sv.chains[i].queue.q.repair == 0 { continue }
         let small = !sv.chains[i].def.bulk
         if sv.slot_busy(small) { continue }
         let name = sv.chains[i].def.name.clone()
@@ -458,7 +494,17 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
         // Only this run's result: one an earlier run left says nothing of this one.
         let res: Option<ResultFile> = if found is .Some(f) { if f.run == job.run { .Some(f) } else { .None } } else { .None }
         let fine = if res is .Some(r) { r.ok } else { false }
-        if fine {
+        let committed = if fine {
+            let r = res.clone() ?? ResultFile { ok: false, chain: "" }
+            commit_result(sv.state, mut c, r, now)
+        } else { "" }
+        if !committed.is_empty() {
+            // The queue moved under the save: what it read is saved again at once.
+            slog("a save of ${c.def.name} is dropped: $committed")
+            c.dirty(now)
+            c.retry_at = 0
+            if job.final_save && failure.is_none() { failure = .Some(.NotSaved { why: .Failed, detail: "a save of ${c.def.name} raced the shipper; ask again", paths: [], count: 0 }) }
+        } else if fine {
             let r = res ?? ResultFile { ok: false, chain: "" }
             c.snapped = now
             c.error = ""
@@ -466,11 +512,11 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
             c.retry_at = 0
             c.unreadable = r.unreadable
             c.saves += 1
-            if !r.unchanged || c.head.is_none() {
-                c.head = .Some(HeadText { chain: c.def.name.clone(), id: r.id.clone(), n: r.n })
-                c.saved_at = now
+            if !r.unchanged { c.saved_at = now }
+            if c.queue.head() is .Some(h) {
+                c.head = .Some(HeadText { chain: c.def.name.clone(), id: h.id.clone(), n: h.n })
+                heads.push(guestproto.Head { chain: c.def.name.clone(), id: unhex(h.id), n: h.n })
             }
-            heads.push(guestproto.Head { chain: c.def.name.clone(), id: unhex(r.id), n: r.n })
         } else {
             let (why, detail, paths, count) = if res is .Some(r) {
                 let ps: Vec<Vec<u8>> = []
@@ -501,6 +547,8 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
     }
     if job.final_save { sv.final_reply = .Some(reply.clone()) }
     for w in job.waiters { reply_to(mut clients, w, reply) }
+    sv.sweep_due = true
+    sv.answer_shippers(mut clients, now, false)
     true
 }
 
@@ -545,7 +593,7 @@ priv fn keep_file(state: str, k: guestproto.Keep) -> std.Result<KeepFile, guestp
     // The guest's own state is never read into a save, nor written by a restore.
     if under(state, k.repo) || under(state, k.home) || under(k.repo, state) || under(k.home, state) { return .Err(.Malformed { detail: "path" }) }
     let .Some((uid, gid)) = account(k.user) else { return .Err(.UnknownUser) }
-    .Ok(KeepFile { repo: k.repo.clone(), home: k.home.clone(), user: k.user.clone(), uid, gid, platform: platform_key() })
+    .Ok(KeepFile { repo: k.repo.clone(), home: k.home.clone(), user: k.user.clone(), uid, gid, platform: platform_key(), worktree: k.worktree.clone(), epoch: k.epoch })
 }
 
 priv fn space_dir(s: guestproto.Space) -> str { match s { .Packs => "packs", .Manifests => "manifests" } }
@@ -572,11 +620,12 @@ pub fn Saver.handle(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u6
             sv.begin(now)
             .Some(.Done)
         },
-        .Save { final_save } => {
+        .Save { final_save, stop } => {
             if sv.restoring { return .Some(failed(.Restoring)) }
             if sv.keep.is_none() { return .Some(failed(.NoKeep)) }
             if final_save && sv.is_frozen {
-                if sv.final_reply is .Some(r) { return .Some(r.clone()) }
+                // Saved stays saved; a final save that failed is tried again, still frozen.
+                if sv.final_reply is .Some(r) && r is .Saved { .. } { return .Some(r.clone()) }
             }
             for a in mut sv.asked {
                 if a.final_save == final_save {
@@ -590,7 +639,7 @@ pub fn Saver.handle(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u6
                     return .None
                 }
             }
-            sv.asked.push(Asked { final_save, waiters: [Waiter { client, id }] })
+            sv.asked.push(Asked { final_save, stop, waiters: [Waiter { client, id }] })
             .None
         },
         .Thaw => {
@@ -611,9 +660,10 @@ pub fn Saver.handle(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u6
                 list.push(guestproto.Chain {
                     chain: c.def.name.clone(), id: hid, n, saved_at: c.saved_at, pending: c.pending || c.running,
                     watched: c.watch.ok, error: c.error.clone(), unreadable: c.unreadable, saves: c.saves,
+                    queued: c.queue.q.entries.len().to_u32(), shipped_n: c.queue.q.last.n, fenced: c.fenced, repair: c.queue.q.repair != 0,
                 })
             }
-            let keep: Option<guestproto.Keep> = if sv.keep is .Some(k) { .Some(guestproto.Keep { repo: k.repo.clone(), home: k.home.clone(), user: k.user.clone() }) } else { .None }
+            let keep: Option<guestproto.Keep> = if sv.keep is .Some(k) { .Some(guestproto.Keep { repo: k.repo.clone(), home: k.home.clone(), user: k.user.clone(), worktree: k.worktree.clone(), epoch: k.epoch }) } else { .None }
             .Some(.Saves { chains: list, frozen: sv.is_frozen, restoring: sv.restoring, keep })
         },
         .Restore { heads, keep } => {
@@ -675,6 +725,8 @@ pub fn Saver.handle(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u6
             .Some(.Object { data, size: s.size })
         },
         .PutObject { space, key, at, data, last } => .Some(sv.put_object(space, key, at, data, last)),
+        .Next { bulk, wait_ms } => sv.next(mut clients, client, id, bulk, wait_ms, now),
+        .Shipped { chain, id: key, answer } => .Some(sv.shipped(mut clients, chain, key, answer, now)),
         _ => .Some(failed(.Malformed { detail: "not a save request" })),
     }
 }

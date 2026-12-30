@@ -116,6 +116,7 @@ priv fn draw_manifest(mut t: std.Tape) -> Manifest {
     }
     packs.sort()
     m.packs = packs
+    m.rebuild = t.pick(3)
     if m.kind == .Final && t.bool() {
         m.sealed.push(Head { chain: std.bytes.of_str("bulk:x86_64-linux-gnu"), n: 4, id: draw_key(mut t) })
         m.sealed.push(Head { chain: std.bytes.of_str("src"), n: 9, id: draw_key(mut t) })
@@ -369,7 +370,7 @@ test "a pack builder never makes a pack past 64 MiB, counting the index at its l
 test "fuzz: no bytes make the directory, list, manifest or index decoders trap" (_seed: u64, mut tape: std.Tape) {
     for _ in 0u64..32 {
         let bytes = if tape.bool() { tape.bytes(200) } else { mutate(mut tape, encode_dir(draw_dir(mut tape).view_of())) }
-        let dir_ok = match try decode_dir(bytes.view_of()) { .Ok(d) => encode_dir(d.view_of()) == bytes, .Err(_) => true }
+        let dir_ok = match try decode_dir(bytes.view_of()) { .Ok(d) => encode_dir(d.view_of()) == bytes && scan_all(bytes.view_of()) == .Some(d), .Err(_) => scan_all(bytes.view_of()).is_none() }
         let list_ok = match try decode_list(bytes.view_of()) { .Ok(l) => encode_list(l.view_of()) == bytes, .Err(_) => true }
         let manifest_ok = match try decode_manifest(bytes.view_of()) { .Ok(m) => encode_manifest(m) == bytes, .Err(_) => true }
         let frames = tape.pick(5_000)
@@ -385,4 +386,40 @@ test "fuzz: no bytes near a manifest make its decoder trap or take two encodings
         let one = match try decode_manifest(bytes.view_of()) { .Ok(m) => encode_manifest(m) == bytes, .Err(_) => true }
         assert one
     }
+}
+
+/// Every entry `DirScan` reads, or `None` when it refuses the object.
+priv fn scan_all(data: [u8]) -> Option<Vec<Entry>> {
+    let got: Option<Vec<Entry>> = try {
+        let s = DirScan.start(data)?
+        let out: Vec<Entry> = []
+        loop {
+            let .Some(e) = s.next(data)? else { break }
+            out.push(e)
+        }
+        out
+    }
+    got
+}
+
+test "the streaming scan reads what decode_dir reads, and refuses what it refuses" {
+    let entries: Vec<Entry> = [Entry { name: std.bytes.of_str("a") }, Entry { name: std.bytes.of_str("b"), kind: .Dir, child: .Some(Key.of(std.bytes.of_str("x").view_of())) }]
+    let bytes = encode_dir(entries.view_of())
+    let got = scan_all(bytes.view_of()) ?? []
+    assert got == entries
+    let rev: Vec<Entry> = [entries[1].clone(), entries[0].clone()]
+    let swapped = encode_dir(rev.view_of())
+    assert scan_all(swapped.view_of()).is_none()
+    let extra = bytes.clone()
+    extra.push(0)
+    assert scan_all(extra.view_of()).is_none()
+}
+
+test "a rebuilt manifest is another manifest" {
+    let m = Manifest { root: Key.of(std.bytes.of_str("r").view_of()), n: 3 }
+    let a = encode_manifest(m)
+    m.rebuild = 1
+    let b = encode_manifest(m)
+    assert a != b
+    assert decode_manifest(b.view_of())?.rebuild == 1
 }

@@ -1,0 +1,536 @@
+namespace store
+
+// A session's worktree, its lease and its capture chains. The rules are `capture.Chain`'s: this
+// file holds them to Postgres. Every chain's head is in the worktree's row, so:
+//
+// - taking the lease is one statement, `UPDATE ... SET epoch = epoch + 1 ... RETURNING heads`:
+//   it waits for a register that holds the row and returns the heads it left, and a register
+//   that comes after finds the new epoch;
+// - a register locks the row, decides with `capture.Chain.register`, and writes the new head with
+//   a compare-and-set on the epoch and the heads it read, in one transaction. A refusal is
+//   written under the same lock, so a capture is never both refused and the head.
+
+/// One chain's head, as the worktree's row keeps it.
+@derive(std.Json, Eq, Show)
+pub struct HeadJson {
+    pub chain: str
+    /// The manifest's id, in hex.
+    pub id: str
+    pub n: u64
+    /// `auto`, `mark` or `final`.
+    pub kind: str
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct WorktreeRow {
+    pub id: str
+    pub project_id: str
+    pub session_id: str
+    pub epoch: i64
+    pub holder: str
+    pub heads: str
+    /// Why the holder's last register landed nowhere, '' when it landed.
+    pub trouble: str
+}
+
+pub fn WorktreeRow.head_list(w: WorktreeRow) -> Vec<HeadJson> { decode_heads(w.heads) }
+
+pub fn decode_heads(text: str) -> Vec<HeadJson> {
+    let got: Option<Vec<HeadJson>> = try std.json.decode<Vec<HeadJson>>(text)
+    got ?? []
+}
+
+priv fn worktree_select() -> str {
+    "SELECT id::text AS id, project_id::text AS project_id, session_id::text AS session_id, epoch, holder, heads::text AS heads, trouble FROM worktrees"
+}
+
+/// The worktree of session `session_id`, made the first time it is asked for. `None` when there is
+/// no such session.
+pub fn worktree_of(session_id: str) -> Option<WorktreeRow> needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO worktrees (project_id, session_id) SELECT s.project_id, s.id FROM sessions s WHERE s.id = $session_id::uuid ON CONFLICT (session_id) DO NOTHING".exec()?
+    let select = worktree_select()
+    sql"${sql.frag(select)} WHERE session_id = $session_id::uuid".query_opt<WorktreeRow>()?
+}
+
+pub fn worktree(id: str) -> Option<WorktreeRow> needs { sql.Db } fails { sql.Error } {
+    let select = worktree_select()
+    sql"${sql.frag(select)} WHERE id = $id::uuid".query_opt<WorktreeRow>()?
+}
+
+/// What taking the lease answered.
+@derive(Eq, Show)
+pub enum Lease {
+    /// The holder has the lease under `epoch`, and the chains' heads are these.
+    Held { epoch: u32, heads: Vec<HeadJson>, taken: bool }
+    /// Another holder has it. Step 4 decides when it may be taken over.
+    Other { holder: str }
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct TakeRow { epoch: i64, heads: str }
+
+/// Gives worktree `id` to `holder`. A holder that has it keeps its epoch. A worktree nobody
+/// holds, or any worktree with `force`, is taken: the epoch rises and the heads come back in the
+/// same statement.
+pub fn take_lease(id: str, holder: str, force: bool) -> Lease needs { sql.Db } fails { sql.Error } {
+    let .Some(w) = worktree(id)? else { fail sql.Error.Decode }
+    if w.holder == holder && w.epoch > 0 {
+        return .Held { epoch: w.epoch.to_u64().to_u32(), heads: w.head_list(), taken: false }
+    }
+    let got = sql"UPDATE worktrees SET epoch = epoch + 1, holder = $holder WHERE id = $id::uuid AND (holder = '' OR holder = $holder OR $force) RETURNING epoch, heads::text AS heads".query_opt<TakeRow>()?
+    match got {
+        .Some(r) => .Held { epoch: r.epoch.to_u64().to_u32(), heads: decode_heads(r.heads), taken: true },
+        .None => {
+            let now = worktree(id)? ?? w
+            .Other { holder: now.holder }
+        },
+    }
+}
+
+/// A register: capture `id` at `n` on `parent` (empty: the chain's start) of `chain`, under
+/// `epoch`, as its manifest says.
+@derive(Eq, Show)
+pub struct Register {
+    pub worktree: str
+    pub chain: str
+    pub epoch: u32
+    pub id: Vec<u8>
+    pub n: u64
+    pub parent: Vec<u8>
+    pub kind: str
+    /// The person's stop a final capture is for, from its manifest.
+    pub stop: u64 = 0
+}
+
+/// Small numbers for the keys one decision compares, so `capture.Chain.register` decides it.
+/// The zero key, and none, are 0.
+priv struct Names { keys: Vec<Vec<u8>> }
+
+priv fn Names.of(mut ns: Names, key: [u8]) -> u64 {
+    let zero = true
+    for b in key { if b != 0 { zero = false } }
+    if key.is_empty() || zero { return 0 }
+    for i in 0..ns.keys.len() { if ns.keys[i].view_of() == key { return i + 1 } }
+    ns.keys.push(key.to_vec())
+    ns.keys.len()
+}
+
+priv fn head_in(heads: [HeadJson], chain: str) -> Option<HeadJson> {
+    for h in heads { if h.chain == chain { return .Some(h.clone()) } }
+    .None
+}
+
+/// What `capture.Chain.register` answers for `r` against the row's epoch and heads, with
+/// `refused` as known.
+pub fn decide(epoch: i64, heads: [HeadJson], r: Register, refused: bool) -> capture.Answer {
+    let ns = Names { keys: [] }
+    let head = head_in(heads, r.chain)
+    let pos = match head {
+        .Some(h) => capture.Pos { id: ns.of(unhex(h.id).view_of()), n: h.n },
+        .None => capture.Pos {},
+    }
+    let c = capture.Chain { head: pos, epoch: epoch.to_u64().to_u32() }
+    let e = capture.Entry { id: ns.of(r.id.view_of()), n: r.n, parent: ns.of(r.parent.view_of()) }
+    c.register(r.epoch, e, refused)
+}
+
+priv fn hexd(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { return c - '0' }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+    255
+}
+
+pub fn unhex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if s.len() % 2 != 0 { return [] }
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        let hi = hexd(s.byte(i))
+        let lo = hexd(s.byte(i + 1))
+        if hi == 255 || lo == 255 { return [] }
+        out.push((hi << 4) | lo)
+        i += 2
+    }
+    out
+}
+
+pub fn hex(b: [u8]) -> str { std.text.to_hex(b.to_vec()) }
+
+priv fn with_head(heads: [HeadJson], h: HeadJson) -> Vec<HeadJson> {
+    let out: Vec<HeadJson> = []
+    let placed = false
+    for x in heads {
+        if x.chain == h.chain { continue }
+        if !placed && h.chain < x.chain {
+            out.push(h.clone())
+            placed = true
+        }
+        out.push(x.clone())
+    }
+    if !placed { out.push(h.clone()) }
+    out
+}
+
+/// What a register did.
+@derive(Eq, Show)
+pub struct Registered {
+    pub answer: capture.Answer
+    /// The session's save became `saved` with this register.
+    pub saved: bool = false
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct LockRow { epoch: i64, heads: str, session_id: str }
+
+/// Whether worktree `w` refused capture `id` before.
+pub fn was_refused(w: str, id: Vec<u8>) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM capture_refusals WHERE worktree_id = $w::uuid AND id = $id)".scalar<bool>()?
+}
+
+/// The answer `r` gets now, without the objects looked at: `Taken` means it would be taken if
+/// every object it needs is there and whole. Every other answer stands: an epoch only rises, a
+/// held capture stays registered, and a refusal is final.
+pub fn precheck(r: Register) -> capture.Answer needs { sql.Db } fails { sql.Error } {
+    let .Some(w) = worktree(r.worktree)? else { return .LeaseLost }
+    let refused = was_refused(r.worktree, r.id.clone())?
+    decide(w.epoch, w.head_list().view_of(), r, refused)
+}
+
+/// The register itself: `objects_ok` says whether every object the capture needs is in the store
+/// and whole, and `why` why not. One transaction, holding the worktree's row.
+pub fn register(r: Register, objects_ok: bool, why: str) -> Registered needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let w = r.worktree.clone()
+        let .Some(row) = tx.query_opt<LockRow>(sql"SELECT epoch, heads::text AS heads, session_id::text AS session_id FROM worktrees WHERE id = $w::uuid FOR UPDATE")? else {
+            return Registered { answer: .LeaseLost }
+        }
+        let id = r.id.clone()
+        let refused = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM capture_refusals WHERE worktree_id = $w::uuid AND id = $id)")?
+        let heads = decode_heads(row.heads)
+        let answer = decide(row.epoch, heads.view_of(), r, refused || !objects_ok)
+        match answer {
+            .Taken => {
+                let next = with_head(heads.view_of(), HeadJson { chain: r.chain.clone(), id: hex(r.id.view_of()), n: r.n, kind: r.kind.clone() })
+                let text = std.json.encode(next)
+                let epoch = row.epoch
+                let old = row.heads.clone()
+                // The compare-and-set: the epoch and the heads this decision read.
+                let moved = tx.exec(sql"UPDATE worktrees SET heads = $text::jsonb WHERE id = $w::uuid AND epoch = $epoch AND heads = $old::jsonb")?
+                if moved != 1 { fail sql.Error.Decode }
+                let n = r.n.to_i64()
+                let chain = r.chain.clone()
+                let kind = r.kind.clone()
+                let stop = r.stop.to_i64()
+                let parent: sql.Val = if r.parent.is_empty() { sql.Val.Null } else { sql.bytes(r.parent.clone()) }
+                let _ = tx.exec(sql"INSERT INTO captures (worktree_id, chain, n, id, parent, kind, epoch, stop) VALUES ($w::uuid, $chain, $n, $id, $parent, $kind, $epoch, $stop)")?
+                let _ = tx.exec(sql"UPDATE worktrees SET trouble = '' WHERE id = $w::uuid AND trouble <> ''")?
+                let saved = settle_save(tx, row.session_id, next.view_of())?
+                Registered { answer, saved }
+            },
+            .Missing => {
+                if !refused {
+                    let _ = tx.exec(sql"INSERT INTO capture_refusals (worktree_id, id, why) VALUES ($w::uuid, $id, $why) ON CONFLICT DO NOTHING")?
+                }
+                Registered { answer }
+            },
+            .WrongParent => {
+                let note = "${r.chain} continues a capture this server's chain does not end in"
+                let _ = tx.exec(sql"UPDATE worktrees SET trouble = $note WHERE id = $w::uuid")?
+                Registered { answer }
+            },
+            _ => Registered { answer },
+        }
+    })?
+}
+
+/// Every capture registered on worktree `w`, oldest first on each chain.
+@derive(sql.Row, Eq, Show)
+pub struct CaptureRow {
+    pub chain: str
+    pub n: i64
+    pub id: Vec<u8>
+    pub kind: str
+    pub epoch: i64
+}
+
+pub fn captures_of(w: str) -> Vec<CaptureRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT chain, n, id, kind, epoch FROM captures WHERE worktree_id = $w::uuid ORDER BY chain, n".query_as<CaptureRow>()?
+}
+
+/// Whether the store's copy of pack `key` was read whole and found to be its key's.
+pub fn pack_checked(project: str, key: Vec<u8>) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM capture_packs WHERE project_id = $project::uuid AND key = $key)".scalar<bool>()?
+}
+
+/// Hex of each key, joined by commas, for `string_to_array`.
+priv fn hex_list(keys: [Vec<u8>]) -> str {
+    let parts: Vec<str> = []
+    for k in keys { parts.push(hex(k.view_of())) }
+    std.text.join(parts, ",")
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct PackId { pub key: Vec<u8>, pub id: i64 }
+
+/// Of `keys`, the packs of `project` a check found good, with their numbers.
+pub fn known_packs(project: str, keys: Vec<Vec<u8>>) -> Vec<PackId> needs { sql.Db } fails { sql.Error } {
+    if keys.is_empty() { return [] }
+    let list = hex_list(keys.view_of())
+    sql"SELECT key, id FROM capture_packs WHERE project_id = $project::uuid AND key IN (SELECT decode(x, 'hex') FROM unnest(string_to_array($list, ',')) AS x)".query_as<PackId>()?
+}
+
+/// Where an object is in a pack: its kind (0 chunk, 1 directory, 2 chunk list), its offset and
+/// compressed length in the pack, and its size decompressed.
+@derive(sql.Row, Eq, Show)
+pub struct ObjectRow {
+    pub key: Vec<u8>
+    pub pack: i64
+    pub kind: i64
+    pub off: i64
+    pub len: i64
+    pub size: i64
+}
+
+/// Keeps pack `key` of `project` as found good, with where each of its objects is, in one
+/// transaction: a pack known good always has its objects. Returns its number.
+pub fn add_pack(project: str, key: Vec<u8>, size: u64, objects: Vec<ObjectRow>) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let s = size.to_i64()
+        let o = objects.len().to_i64()
+        let made = tx.scalar_opt<i64>(sql"INSERT INTO capture_packs (project_id, key, size, objects) VALUES ($project::uuid, $key, $s, $o) ON CONFLICT (project_id, key) DO NOTHING RETURNING id")?
+        let .Some(id) = made else {
+            // Another check kept it, objects and all.
+            return tx.scalar<i64>(sql"SELECT id FROM capture_packs WHERE project_id = $project::uuid AND key = $key")?
+        }
+        let at: u64 = 0
+        while at < objects.len() {
+            let end = std.num.min(at + 4_096, objects.len())
+            let keys: Vec<str> = []
+            let kinds: Vec<str> = []
+            let offs: Vec<str> = []
+            let lens: Vec<str> = []
+            let sizes: Vec<str> = []
+            for i in at..end {
+                let r = objects[i].clone()
+                keys.push(hex(r.key.view_of()))
+                kinds.push("${r.kind}")
+                offs.push("${r.off}")
+                lens.push("${r.len}")
+                sizes.push("${r.size}")
+            }
+            let kl = std.text.join(keys, ",")
+            let tl = std.text.join(kinds, ",")
+            let ol = std.text.join(offs, ",")
+            let ll = std.text.join(lens, ",")
+            let sl = std.text.join(sizes, ",")
+            let _ = tx.exec(sql"INSERT INTO capture_objects (project_id, key, pack, kind, off, len, size) SELECT $project::uuid, decode(k, 'hex'), $id, t::smallint, o::bigint, l::bigint, z::bigint FROM unnest(string_to_array($kl, ','), string_to_array($tl, ','), string_to_array($ol, ','), string_to_array($ll, ','), string_to_array($sl, ',')) AS u(k, t, o, l, z) ON CONFLICT DO NOTHING")?
+            at = end
+        }
+        id
+    })?
+}
+
+/// Of `keys`, the objects of `project` held in one of `packs`.
+pub fn find_objects(project: str, keys: Vec<Vec<u8>>, packs: Vec<i64>) -> Vec<ObjectRow> needs { sql.Db } fails { sql.Error } {
+    if keys.is_empty() || packs.is_empty() { return [] }
+    let list = hex_list(keys.view_of())
+    let ps: Vec<str> = []
+    for p in packs { ps.push("$p") }
+    let pl = std.text.join(ps, ",")
+    sql"SELECT key, pack, kind::bigint AS kind, off, len, size FROM capture_objects WHERE project_id = $project::uuid AND key IN (SELECT decode(x, 'hex') FROM unnest(string_to_array($list, ',')) AS x) AND pack = ANY (string_to_array($pl, ',')::bigint[])".query_as<ObjectRow>()?
+}
+
+/// A directory a check walked whole: its entries, and the packs its tree was found in, by number
+/// and space-separated, or, past the most a record names, its object's frame.
+@derive(sql.Row, Eq, Show)
+pub struct DirFact {
+    pub key: Vec<u8>
+    pub entries: i64
+    pub packs: str
+    pub capped: bool
+    pub frame: Vec<u8>
+}
+
+/// Of `keys`, the directories of `project` a check walked.
+pub fn known_dirs(project: str, keys: Vec<Vec<u8>>) -> Vec<DirFact> needs { sql.Db } fails { sql.Error } {
+    if keys.is_empty() { return [] }
+    let list = hex_list(keys.view_of())
+    sql"SELECT key, entries, coalesce(array_to_string(packs, ' '), '') AS packs, packs IS NULL AS capped, coalesce(frame, ''::bytea) AS frame FROM capture_dirs WHERE project_id = $project::uuid AND key IN (SELECT decode(x, 'hex') FROM unnest(string_to_array($list, ',')) AS x)".query_as<DirFact>()?
+}
+
+/// Keeps directories walked whole, each replacing what was kept of it.
+pub fn add_dirs(project: str, dirs: Vec<DirFact>) needs { sql.Db } fails { sql.Error } {
+    let at: u64 = 0
+    while at < dirs.len() {
+        let keys: Vec<str> = []
+        let counts: Vec<str> = []
+        let packs: Vec<str> = []
+        let frames: Vec<str> = []
+        let bytes: u64 = 0
+        while at < dirs.len() && keys.len() < 1_000 && bytes < 8_000_000 {
+            let d = dirs[at].clone()
+            keys.push(hex(d.key.view_of()))
+            counts.push("${d.entries}")
+            packs.push(if d.capped { "-" } else { d.packs.clone() })
+            frames.push(hex(d.frame.view_of()))
+            bytes += d.frame.len()
+            at += 1
+        }
+        let kl = std.text.join(keys, ",")
+        let cl = std.text.join(counts, ",")
+        let pl = std.text.join(packs, ",")
+        let fl = std.text.join(frames, ",")
+        let _ = sql"INSERT INTO capture_dirs (project_id, key, entries, packs, frame) SELECT $project::uuid, decode(k, 'hex'), n::bigint, CASE WHEN p = '-' THEN NULL ELSE string_to_array(p, ' ')::bigint[] END, CASE WHEN f = '' THEN NULL ELSE decode(f, 'hex') END FROM unnest(string_to_array($kl, ','), string_to_array($cl, ','), string_to_array($pl, ','), string_to_array($fl, ',')) AS t(k, n, p, f) ON CONFLICT (project_id, key) DO UPDATE SET entries = EXCLUDED.entries, packs = EXCLUDED.packs, frame = EXCLUDED.frame".exec()?
+    }
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ProjectKeyRow {
+    pub public: Vec<u8>
+    pub sealed: Vec<u8>
+}
+
+/// The project's key, if it has one.
+pub fn project_key(project: str) -> Option<ProjectKeyRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT public, sealed FROM project_keys WHERE project_id = $project::uuid".query_opt<ProjectKeyRow>()?
+}
+
+/// Keeps `public` and `sealed` as the project's key unless it has one, and returns the one it has.
+pub fn put_project_key(project: str, public: Vec<u8>, sealed: Vec<u8>) -> ProjectKeyRow needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO project_keys (project_id, public, sealed) VALUES ($project::uuid, $public, $sealed) ON CONFLICT DO NOTHING".exec()?
+    project_key(project)? ?? fail sql.Error.Decode
+}
+
+// What a session's save is.
+
+@derive(sql.Row, Eq, Show)
+pub struct SaveRow {
+    pub state: str
+    pub why: str
+    pub ask: i64
+    pub heads: str
+    /// Seconds since the stop was asked, -1 when none was.
+    pub asked_secs: i64
+    pub reported_secs: i64
+}
+
+priv fn save_select() -> str {
+    "SELECT save_state AS state, save_why AS why, save_ask AS ask, save_heads::text AS heads, coalesce(extract(epoch FROM now() - save_asked_at)::bigint, -1) AS asked_secs, coalesce(extract(epoch FROM now() - save_reported_at)::bigint, -1) AS reported_secs FROM sessions"
+}
+
+/// The save of session `id`, when `owner` has it.
+pub fn save_of(owner: str, id: str) -> Option<SaveRow> needs { sql.Db } fails { sql.Error } {
+    let select = save_select()
+    sql"${sql.frag(select)} WHERE id = $id::uuid AND owner_id = $owner::uuid".query_opt<SaveRow>()?
+}
+
+pub fn save_of_session(id: str) -> Option<SaveRow> needs { sql.Db } fails { sql.Error } {
+    let select = save_select()
+    sql"${sql.frag(select)} WHERE id = $id::uuid".query_opt<SaveRow>()?
+}
+
+/// A person asks to stop session `id` with a final save. Returns the stop's number. A stop asked
+/// again while one is under way, or after it failed, is a retry: a new number, the same save,
+/// which final captures of the first stop it retries settle (`save_first`). A stop after a prompt
+/// is a new save: final captures of a stop before the prompt never settle it.
+pub fn ask_save(owner: str, id: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE sessions SET save_state = CASE WHEN save_state = 'saved' THEN 'saved' ELSE 'stopping' END, save_why = CASE WHEN save_state = 'saved' THEN save_why ELSE '' END, save_heads = CASE WHEN save_state = 'saved' THEN save_heads ELSE '[]'::jsonb END, save_first = CASE WHEN save_state = 'live' OR save_first = 0 THEN save_ask + 1 ELSE save_first END, save_ask = save_ask + 1, save_asked_at = now() WHERE id = $id::uuid AND owner_id = $owner::uuid RETURNING save_ask".scalar_opt<i64>()?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct AskRow {
+    pub session_id: str
+    pub ask: i64
+}
+
+/// Sessions whose stop is under way, newest first: at most 256. A save that is not saved waits
+/// for the person to ask again, which makes it `stopping`.
+pub fn open_saves() -> Vec<AskRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id::text AS session_id, save_ask AS ask FROM sessions WHERE save_state IN ('stopping', 'saving') AND save_ask > 0 ORDER BY save_asked_at DESC LIMIT 256".query_as<AskRow>()?
+}
+
+/// The session's save is back to live: a person gave it a new prompt.
+pub fn save_live(tx: sql.Tx, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"UPDATE sessions SET save_state = 'live', save_why = '' WHERE id = $id::uuid AND save_state <> 'live'")?
+}
+
+/// Whether every chain the final save named ends, in `heads`, in a final capture. Which one is the
+/// caller's to check (`settle_save`: registered after the stop was asked), since its id and place
+/// may not be those the node reported: a capture the server refused is rebuilt at its own place
+/// with every later one folded in, so a final save rebuilt can land below where it was made.
+pub fn heads_reached(final_heads: [HeadJson], heads: [HeadJson]) -> bool {
+    if final_heads.is_empty() { return false }
+    for f in final_heads {
+        let .Some(h) = head_in(heads, f.chain) else { return false }
+        if h.kind != "final" { return false }
+    }
+    true
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct SaveLock { state: str, heads: str, first: i64 }
+
+/// Marks the session saved when its final save's heads are all on their chains. Returns whether
+/// this made it saved.
+priv fn settle_save(tx: sql.Tx, session_id: str, chain_heads: [HeadJson]) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some(s) = tx.query_opt<SaveLock>(sql"SELECT save_state AS state, save_heads::text AS heads, save_first AS first FROM sessions WHERE id = $session_id::uuid FOR UPDATE")? else { return false }
+    if s.state != "saving" && s.state != "not_saved" { return false }
+    let finals = decode_heads(s.heads)
+    if !heads_reached(finals.view_of(), chain_heads) { return false }
+    // Each of those final captures was made for this stop or a retry of it, as its manifest says
+    // (a rebuild carries the newest stop it folds in): one of a stop before the last prompt is not
+    // this save's, however late it lands.
+    let first = s.first
+    for f in finals {
+        let .Some(h) = head_in(chain_heads, f.chain) else { return false }
+        let chain = f.chain.clone()
+        let n = h.n.to_i64()
+        let fresh = tx.scalar<bool>(sql"SELECT coalesce((SELECT c.stop >= $first AND $first > 0 FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = $session_id::uuid AND c.chain = $chain AND c.n = $n), false)")?
+        if !fresh { return false }
+    }
+    let _ = tx.exec(sql"UPDATE sessions SET save_state = 'saved', save_why = '' WHERE id = $session_id::uuid")?
+    true
+}
+
+/// The node's word on stop `ask` of session `id`: its final save made `heads` (state `saving`), or
+/// it is not saved and why (`not_saved`). A word on an older stop changes nothing. Returns the
+/// state the session's save is in after it.
+pub fn report_save(id: str, ask: i64, state: str, why: str, heads: Vec<HeadJson>) -> str needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        // The worktree's row first, as a register takes them, so the two never wait on each other.
+        let wt = tx.scalar_opt<str>(sql"SELECT heads::text FROM worktrees WHERE session_id = $id::uuid FOR UPDATE")?
+        let .Some(cur) = tx.query_opt<SaveRow>(sql"SELECT save_state AS state, save_why AS why, save_ask AS ask, save_heads::text AS heads, 0::bigint AS asked_secs, 0::bigint AS reported_secs FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return "" }
+        if ask != cur.ask || cur.state == "live" || cur.state == "saved" { return cur.state }
+        if state == "empty" {
+            // The session never had a workspace: there is nothing to save.
+            let _ = tx.exec(sql"UPDATE sessions SET save_state = 'saved', save_why = '', save_reported_at = now() WHERE id = $id::uuid")?
+            return "saved"
+        }
+        let text = if heads.is_empty() { cur.heads.clone() } else { std.json.encode(heads) }
+        let s = state.clone()
+        let w = why.clone()
+        let _ = tx.exec(sql"UPDATE sessions SET save_state = $s, save_why = $w, save_heads = $text::jsonb, save_reported_at = now() WHERE id = $id::uuid")?
+        if wt is .Some(h) {
+            if settle_save(tx, id, decode_heads(h).view_of())? { return "saved" }
+        }
+        state.clone()
+    })?
+}
+
+/// When each chain's newest capture was registered.
+@derive(sql.Row, Eq, Show)
+pub struct CaptureSince {
+    pub chain: str
+    pub n: i64
+    pub secs: i64
+}
+
+pub fn capture_times(w: str) -> Vec<CaptureSince> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT DISTINCT ON (chain) chain, n, extract(epoch FROM now() - registered_at)::bigint AS secs FROM captures WHERE worktree_id = $w::uuid ORDER BY chain, n DESC".query_as<CaptureSince>()?
+}
+
+/// The worktree of session `id`, if it has one yet.
+pub fn worktree_of_session(id: str) -> Option<WorktreeRow> needs { sql.Db } fails { sql.Error } {
+    let select = worktree_select()
+    sql"${sql.frag(select)} WHERE session_id = $id::uuid".query_opt<WorktreeRow>()?
+}

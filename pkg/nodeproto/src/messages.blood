@@ -1,7 +1,7 @@
 namespace nodeproto
 
 /// The message version. Server and node refuse each other's messages when it differs.
-pub const VERSION: u8 = 1
+pub const VERSION: u8 = 2
 
 /// The path a node opens its channel on, and the protocol it asks to switch to there.
 pub const PATH: str = "/node/channel"
@@ -88,4 +88,7 @@ pub enum ToNode {
     Ack { session: str, upto: u64 }
     /// What does the node know about this turn?
     Ask { session: str, turn: str }
+    /// A person stopped the session: make a final save, ship it, and say so with
+    /// `POST /node/save` under this `ask`. A later `Run` lets the workspace go on.
+    Stop { session: str, ask: u64 }
 }

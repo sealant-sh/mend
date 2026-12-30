@@ -112,3 +112,32 @@ pub struct InterruptResult {
     pub result: str
     pub turn_id: Option<str>
 }
+
+/// One chain of a session's saves, as the server holds it.
+@derive(std.Json, Eq, Show)
+pub struct ChainSaved {
+    /// `repo`, `bulk-<platform>` or `home`.
+    pub chain: str
+    /// Its newest registered capture: its place on the chain, and `auto`, `mark` or `final`.
+    pub n: u64
+    pub kind: str
+    /// Seconds since it was registered.
+    pub secs: i64
+}
+
+/// `GET /sessions/{id}/saves`, and the answer to `POST /sessions/{id}/stop`.
+@derive(std.Json, Eq, Show)
+pub struct Saves {
+    /// `live`: the work is saved as it goes. `stopping`: a stop asked for a final save and the
+    /// workspace has not answered. `saving`: the final save is made and ships. `saved`. `not_saved`.
+    pub state: str
+    /// What a person reads: `saved`, `saving`, `saving as it goes`, or
+    /// `not saved · <why> · workspace kept`.
+    pub label: str
+    @std.Json(omit_empty) pub why: str = ""
+    /// The workspace is kept, whatever else happens, until its work is saved or discarded.
+    pub workspace_kept: bool = false
+    /// Seconds since the last capture of any chain was registered, -1 when none was.
+    pub last_secs: i64 = -1
+    pub chains: Vec<ChainSaved> = []
+}

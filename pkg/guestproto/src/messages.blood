@@ -1,7 +1,7 @@
 namespace guestproto
 
 /// The message version. Host and guest refuse each other's messages when it differs.
-pub const VERSION: u8 = 2
+pub const VERSION: u8 = 3
 
 /// The most processes one guest runs or remembers at once.
 pub const MAX_PROCESSES: u64 = 256
@@ -106,8 +106,9 @@ pub enum Request {
     Keep { keep: Keep }
     /// Saves every chain now. A final save first stops every process of the workspace (they
     /// stay stopped until `Thaw` or `Shutdown`), then reads a disk nothing writes to; it answers
-    /// `Saved`, or fails with `NotSaved` and why.
-    Save { final_save: bool }
+    /// `Saved`, or fails with `NotSaved` and why. `stop` is the number of the person's stop a
+    /// final save is for (0 for none), which its captures carry.
+    Save { final_save: bool, stop: u64 }
     /// Lets the processes a final save stopped go on.
     Thaw
     /// What each chain has saved, and what is waiting.
@@ -122,6 +123,28 @@ pub enum Request {
     /// With `last`, the object is checked against its key and kept; one that is not its key's is
     /// refused and dropped.
     PutObject { space: Space, key: Vec<u8>, at: u64, data: Vec<u8>, last: bool }
+    /// The capture to ship next: the oldest queued of the build chains (`bulk`) or of the others,
+    /// answered `Queued` once there is one, or `Idle` after `wait_ms`.
+    Next { bulk: bool, wait_ms: u32 }
+    /// What the server answered to the register of capture `id` of `chain`.
+    Shipped { chain: str, id: Vec<u8>, answer: ShipAnswer }
+}
+
+/// The server's answer to a register, as the node passes it on, or what the node found.
+@derive(bind.Pack, Eq, Show)
+pub enum ShipAnswer {
+    /// On the chain: the guest takes it out of its queue.
+    Taken
+    /// On the chain already: an answer that was lost.
+    Held
+    /// Not the next on the chain.
+    WrongParent
+    /// Another workspace took the worktree: nothing more ships from here, and the queue is kept.
+    LeaseLost
+    /// The server refused it for an object missing or damaged: it is rebuilt from the disk.
+    Missing
+    /// An object of the guest's store is not its key's: it is dropped, and the capture rebuilt.
+    Damaged { space: Space, key: Vec<u8> }
 }
 
 /// What a workspace saves: the repository at `repo` (its build directories on a chain of their
@@ -131,6 +154,10 @@ pub struct Keep {
     pub repo: str
     pub home: str
     pub user: str
+    /// The worktree the saves are of, and the lease's epoch this workspace holds it under: each
+    /// capture's manifest names both, and the server takes it only under that epoch.
+    pub worktree: str
+    pub epoch: u32
 }
 
 /// The newest capture of a chain: its name and its manifest's id, 32 bytes.
@@ -183,6 +210,13 @@ pub struct Chain {
     pub unreadable: u64
     /// Saves of it that ended well since the guest started, one with nothing changed among them.
     pub saves: u64
+    /// Captures queued to ship, and the place of the last one the server took.
+    pub queued: u32
+    pub shipped_n: u64
+    /// The server said another workspace took the worktree: nothing more ships.
+    pub fenced: bool
+    /// A capture the server refused waits to be rebuilt.
+    pub repair: bool
 }
 
 /// A request from the host. The reply carries the same `id`.
@@ -279,6 +313,11 @@ pub enum Reply {
     /// Bytes of an object, and its whole size.
     Object { data: Vec<u8>, size: u64 }
     Restored { heads: Vec<Head> }
+    /// The capture to ship: its manifest's id, its place, its parent (empty at the chain's start)
+    /// and its kind (0 auto, 1 mark, 2 final).
+    Queued { chain: str, id: Vec<u8>, n: u64, parent: Vec<u8>, kind: u8 }
+    /// Nothing to ship.
+    Idle
 }
 
 /// A message from the guest.

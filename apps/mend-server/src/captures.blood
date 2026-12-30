@@ -1,0 +1,397 @@
+namespace mend.server
+
+// The server's side of saves leaving a workspace: the node takes a worktree's lease, asks which
+// objects the store lacks and gets a presigned URL for each, uploads them sealed to the project's
+// key, then registers the capture. The server checks that the capture restores before it
+// acknowledges it (`capture.check`), and appends it to its chain under the live epoch
+// (`store.register`). Everything here runs on API workers, so a long check never holds up a
+// turn. Build chains' checks and the rest's have slots of their own (BULK_SLOTS, SMALL_SLOTS), so
+// a first save of a large tree never holds up an edit; a register that finds no slot free is told
+// `busy`, which the node asks again after a second, as no failure.
+//
+// Encryption is the node's: it seals each object to the project's public key as it uploads it,
+// so the store, S3 included, only ever holds ciphertext, and the node holds nothing that opens
+// it. The project's private key is sealed under the server's master key and opened only here,
+// to read a capture back.
+
+/// What the server needs to keep saves: the store, and its master key.
+pub struct Keeping {
+    pub objects: objstore.Objects
+    pub master: Vec<u8>
+    /// For tests: how long each build chain's check waits before it starts.
+    pub slow_check_ms: u64 = 0
+}
+
+/// Checks of the repository's and the home's captures running at once, in all and of one
+/// project: an edit's check takes milliseconds, and never waits on a build chain's.
+pub const SMALL_SLOTS: u64 = 4
+pub const SMALL_PER_PROJECT: u64 = 2
+/// Checks of build chains' captures running at once, in all and of one project: a first save of
+/// node_modules may take a minute, and two workspaces of a project each have one.
+pub const BULK_SLOTS: u64 = 2
+pub const BULK_PER_PROJECT: u64 = 2
+
+pub const LEASE_ROUTE: u32 = 101
+pub const PLAN_ROUTE: u32 = 102
+pub const REGISTER_ROUTE: u32 = 103
+pub const SAVE_ROUTE: u32 = 104
+pub const STORE_ROUTE: u32 = 105
+
+/// The node routes and their bodies' bounds.
+pub fn capture_routes() -> Vec<(http.Method, str, u32, u64)> {
+    [
+        (.Post, "/node/lease", LEASE_ROUTE, 65_536),
+        (.Post, "/node/plan", PLAN_ROUTE, 1_048_576),
+        (.Post, "/node/register", REGISTER_ROUTE, 65_536),
+        (.Post, "/node/save", SAVE_ROUTE, 65_536),
+        (.Put, "/store/{token}", STORE_ROUTE, objstore.sealed_max()),
+    ]
+}
+
+pub fn is_capture_route(id: u32) -> bool { id >= LEASE_ROUTE && id <= STORE_ROUTE }
+
+priv fn node_reply<T: std.Json>(status: u16, value: T) -> http.Outcome { .Reply(http.Response.json(status, value)) }
+
+priv fn refuse(status: u16, code: str, message: str) -> http.Outcome {
+    .Reply(http.Response.json(status, api.ErrorBody { error: code.clone(), message: message.clone() }))
+}
+
+/// The node a request's token names.
+priv fn node_of(req: http.Request) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let .Some(token) = node_bearer(req.header("Authorization") ?? "") else { return .None }
+    store.node_for_token(key_hash(token))?
+}
+
+priv fn body_of<T: std.Json>(req: http.Request) -> Option<T> {
+    let text = std.text.from_utf8_slice(req.body_bytes()) ?? return .None
+    let v: Option<T> = try std.json.decode<T>(text)
+    v
+}
+
+priv fn space_of(s: str) -> Option<capture.format.Space> {
+    match s { "packs" => .Some(.Packs), "manifests" => .Some(.Manifests), _ => .None }
+}
+
+priv fn heads_out(hs: Vec<store.HeadJson>) -> Vec<nodeproto.ChainHead> {
+    let out: Vec<nodeproto.ChainHead> = []
+    for h in hs { out.push(nodeproto.ChainHead { chain: h.chain.clone(), id: h.id.clone(), n: h.n, kind: h.kind.clone() }) }
+    out
+}
+
+/// The project's key pair, made the first time it is needed: its private half opened from the
+/// database with the master key.
+priv fn project_keys(k: Keeping, project: str) -> Option<(Vec<u8>, Vec<u8>)> needs { sql.Db, ossl.Sys } fails { sql.Error } {
+    let row = match store.project_key(project)? {
+        .Some(r) => r,
+        .None => {
+            let .Some(pk) = (try capture.vault.ProjectKey.new()).ok() else { return .None }
+            let .Some(sealed) = (try capture.vault.seal_private(k.master.view_of(), project, pk.private.view_of())).ok() else { return .None }
+            store.put_project_key(project, pk.public.clone(), sealed)?
+        },
+    }
+    let .Some(private) = (try capture.vault.open_private(k.master.view_of(), project, row.sealed.view_of())).ok() else { return .None }
+    .Some((row.public.clone(), private))
+}
+
+/// Answers a node's request about saves, or a put to the disk store.
+pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Keeping>) -> http.Outcome needs { sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+    if meta.route_id == STORE_ROUTE {
+        let .Some(k) = keep.clone() else { return refuse(503, "no_store", "this server keeps no saves: start it with --store") }
+        let token = req.param(0) ?? ""
+        // For tests, a store that misbehaves, one put at a time.
+        let fault = Hub.next_fault()
+        if fault.starts_with("slow") { sleep_ms(std.num.parse_u64(fault.replace("slow", "")) ?? 2_000) }
+        if fault == "refuse" { return refuse(503, "unavailable", "the store refuses for now") }
+        if fault == "full" { return refuse(507, "full", "the store is full") }
+        if fault == "cut" { return refuse(500, "internal", "the store failed half way") }
+        if fault == "lose" { return .Reply(http.Response.bytes(200, [])) }
+        // A pack that opens under the project's key and is not its key's, as a node meaning harm
+        // could upload one.
+        let garbled: Vec<u8> = if fault == "garble" { garble(k, token)? } else { [] }
+        let body = if garbled.is_empty() { req.body_bytes() } else { garbled.view_of() }
+        return match k.objects.disk_put(token, body) {
+            .Kept => .Reply(http.Response.bytes(200, [])),
+            .There => .Reply(http.Response.bytes(412, [])),
+            .Refused => refuse(403, "refused", "this URL does not let that be put"),
+            .Failed => refuse(503, "unavailable", "the store could not keep it; try again"),
+        }
+    }
+    let .Some(node) = node_of(req)? else { return refuse(401, "unauthorized", "send Authorization: Bearer <node token>") }
+    // A server that keeps no saves still leases worktrees, so sessions run; it gives no key to
+    // seal to, and nothing ships.
+    if (meta.route_id == PLAN_ROUTE || meta.route_id == REGISTER_ROUTE) && keep.is_none() {
+        return refuse(503, "no_store", "this server keeps no saves: start it with --store")
+    }
+    match meta.route_id {
+        LEASE_ROUTE => {
+            let .Some(ask) = body_of<nodeproto.LeaseAsk>(req) else { return refuse(400, "invalid", "a lease body") }
+            if !api.is_uuid(ask.session) || !runtime_id_ok(ask.workspace) { return refuse(400, "invalid", "a session and a workspace") }
+            let .Some(w) = store.worktree_of(ask.session)? else { return refuse(404, "not_found", "no such session") }
+            let holder = "$node/${ask.workspace}"
+            match store.take_lease(w.id, holder, false)? {
+                .Held { epoch, heads, .. } => {
+                    let recipient = match keep.clone() {
+                        .Some(k) => {
+                            let .Some((public, _)) = project_keys(k, w.project_id)? else { return refuse(503, "unavailable", "the project's key cannot be opened") }
+                            store.hex(public.view_of())
+                        },
+                        .None => "",
+                    }
+                    node_reply(200, nodeproto.LeaseGiven { worktree: w.id.clone(), project: w.project_id.clone(), epoch, recipient, heads: heads_out(heads) })
+                },
+                .Other { .. } => refuse(409, "leased", "another workspace holds this worktree"),
+            }
+        },
+        PLAN_ROUTE => {
+            let .Some(k) = keep.clone() else { return refuse(503, "no_store", "no store") }
+            let .Some(ask) = body_of<nodeproto.PlanAsk>(req) else { return refuse(400, "invalid", "a plan body") }
+            if ask.objects.len() > nodeproto.PLAN_MAX { return refuse(400, "invalid", "at most ${nodeproto.PLAN_MAX} objects") }
+            let .Some(w) = store.worktree_of(ask.session)? else { return refuse(404, "not_found", "no such session") }
+            if !w.holder.starts_with("$node/") || w.epoch != ask.epoch.to_i64() { return refuse(409, "lease_lost", "this workspace no longer holds the worktree") }
+            let puts: Vec<nodeproto.Put> = []
+            for o in ask.objects {
+                let .Some(space) = space_of(o.space) else { return refuse(400, "invalid", "a space") }
+                let .Some(key) = capture.format.Key.parse(o.key) else { return refuse(400, "invalid", "a key") }
+                let max = if space == .Packs { capture.format.PACK_MAX } else { capture.format.MANIFEST_MAX }
+                if o.size > max { return refuse(400, "invalid", "an object past its bound") }
+                if space == .Packs && store.pack_checked(w.project_id, key.b.to_vec())? { continue }
+                // A pack the store has already is not put again: its bytes are checked at register.
+                // A manifest is small, and a put to its taken name is answered 412, which the node
+                // counts as put: it costs no request to the store here.
+                if space == .Packs && (try k.objects.size(w.project_id, space, key)).is_ok() { continue }
+                let .Some(url) = (try k.objects.put_url(w.project_id, space, key, capture.vault.sealed_size(o.size))).ok() else { return refuse(503, "unavailable", "the store cannot sign a URL") }
+                puts.push(nodeproto.Put { space: o.space.clone(), key: o.key.clone(), url })
+            }
+            node_reply(200, nodeproto.Plan { puts })
+        },
+        REGISTER_ROUTE => {
+            let .Some(k) = keep.clone() else { return refuse(503, "no_store", "no store") }
+            let .Some(ask) = body_of<nodeproto.RegisterAsk>(req) else { return refuse(400, "invalid", "a register body") }
+            let .Some(w) = store.worktree_of(ask.session)? else { return refuse(404, "not_found", "no such session") }
+            let .Some(id) = capture.format.Key.parse(ask.id) else { return refuse(400, "invalid", "an id") }
+            if ask.chain.is_empty() || ask.chain.len() > capture.format.LABEL_MAX { return refuse(400, "invalid", "a chain") }
+            if !w.holder.starts_with("$node/") { return node_reply(200, nodeproto.RegisterAnswer { answer: "lease_lost" }) }
+            let a = register_capture(k, w, ask.chain, ask.epoch, id)?
+            if a.answer == "taken" { Hub.changed(w.session_id) }
+            node_reply(200, a)
+        },
+        SAVE_ROUTE => {
+            let .Some(word) = body_of<nodeproto.SaveWord>(req) else { return refuse(400, "invalid", "a save body") }
+            if word.state != "saving" && word.state != "not_saved" && word.state != "empty" { return refuse(400, "invalid", "a state") }
+            let .Some(w) = store.worktree_of(word.session)? else { return refuse(404, "not_found", "no such session") }
+            // A session this node never had a workspace for has no holder: nothing of it to save.
+            // Only the holder's word can make a save `saved`. A word that it is not saved changes
+            // nothing a register could, so a workspace that lost the worktree may still say why.
+            let holds = w.holder.starts_with("$node/")
+            if word.state == "saving" && !holds { return refuse(409, "lease_lost", "this workspace no longer holds the worktree") }
+            if word.state == "empty" && !w.holder.is_empty() && !holds { return refuse(409, "lease_lost", "this workspace no longer holds the worktree") }
+            let heads: Vec<store.HeadJson> = []
+            for h in word.heads { heads.push(store.HeadJson { chain: h.chain.clone(), id: h.id.clone(), n: h.n, kind: h.kind.clone() }) }
+            let why = if word.why.len() > 1_000 { word.why[0..word.why.floor_char_boundary(1_000)].clone() } else { word.why.clone() }
+            let state = store.report_save(word.session, word.ask.to_i64(), word.state, why, heads)?
+            Hub.changed(word.session)
+            node_reply(200, nodeproto.SaveState { state })
+        },
+        _ => refuse(404, "not_found", "no such resource"),
+    }
+}
+
+/// For the test fault `garble`: other bytes sealed as pack `token` names, or none.
+priv fn garble(k: Keeping, token: str) -> Vec<u8> needs { sql.Db, ossl.Sys, std.sys.Clock } fails { sql.Error } {
+    let .Some(g) = objstore.check_grant(k.objects.token_secret.view_of(), token, objstore.unix_now()) else { return [] }
+    if g.space != .Packs { return [] }
+    let .Some((public, _)) = project_keys(k, g.project)? else { return [] }
+    (try capture.vault.seal(public.view_of(), g.space, g.key, std.bytes.of_str("not this pack").view_of())).ok() ?? []
+}
+
+/// Workspace names as `runtime.valid_id` takes them: a-z, 0-9 and -, 1 to 63.
+priv fn runtime_id_ok(s: str) -> bool {
+    if s.is_empty() || s.len() > 63 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') { return false }
+    }
+    true
+}
+
+priv fn answer_name(a: capture.Answer) -> str {
+    match a {
+        .Taken => "taken",
+        .Held => "held",
+        .WrongParent => "wrong_parent",
+        .LeaseLost => "lease_lost",
+        .Missing => "missing",
+    }
+}
+
+priv fn kind_name(k: capture.format.CaptureKind) -> str { match k { .Auto => "auto", .Mark => "mark", .Final => "final" } }
+
+priv fn log_capture(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-server: $line") }
+
+/// The register itself: the manifest read through the project's key, the answer that stands
+/// without the objects looked at, then the check, then the compare-and-set.
+priv fn register_capture(k: Keeping, w: store.WorktreeRow, chain: str, epoch: u32, id: capture.format.Key) -> nodeproto.RegisterAnswer needs { sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    let .Some((public, private)) = project_keys(k, w.project_id)? else { return nodeproto.RegisterAnswer { answer: "again", why: "the project's key cannot be opened" } }
+    let reader = objstore.SealedReader { objects: k.objects.clone(), project: w.project_id.clone(), public, private }
+    let read = provide { objstore.SealedStore(reader) } { try capture.check.manifest(id) }
+    let r = store.Register { worktree: w.id.clone(), chain: chain.clone(), epoch, id: id.b.to_vec(), n: 0, parent: [], kind: "auto" }
+    let m = match move read {
+        .Ok(m) => m,
+        .Err(.Again { why, .. }) => return nodeproto.RegisterAnswer { answer: "again", why },
+        .Err(.Refused { why }) => {
+            // A capture already the head stays held, its manifest read or not.
+            for h in w.head_list() {
+                if h.chain == chain && h.id == id.hex() && epoch.to_i64() == w.epoch { return nodeproto.RegisterAnswer { answer: "held" } }
+            }
+            let got = store.register(r, false, why)?
+            return nodeproto.RegisterAnswer { answer: answer_name(got.answer), why }
+        },
+        .Err(.Good { .. }) => return nodeproto.RegisterAnswer { answer: "again", why: "the manifest" },
+    }
+    r.n = m.n
+    r.parent = if m.parent is .Some(p) { p.b.to_vec() } else { [] }
+    r.kind = kind_name(m.kind)
+    r.stop = if m.kind == .Final { m.stop } else { 0 }
+    // A manifest must say it is what the node registers it as.
+    let says_it = m.chain == std.bytes.of_str(chain) && m.worktree == std.bytes.of_str(w.id) && m.epoch == epoch.to_u64() && m.n > 0
+    if !says_it {
+        let got = store.register(r, false, "the manifest is not this worktree's, chain's or epoch's")?
+        return nodeproto.RegisterAnswer { answer: answer_name(got.answer), why: "the manifest is not this worktree's, chain's or epoch's" }
+    }
+    let pre = store.precheck(r)?
+    if pre != capture.Answer.Taken { return nodeproto.RegisterAnswer { answer: answer_name(pre) } }
+    // Before a slot is taken: a database that fails here must not keep one.
+    let reader = reader_again(k, w)?
+    let bulk = chain.starts_with("bulk-")
+    let free = if bulk { Hub.verify_begin(w.project_id, true, BULK_SLOTS, BULK_PER_PROJECT) } else { Hub.verify_begin(w.project_id, false, SMALL_SLOTS, SMALL_PER_PROJECT) }
+    if !free { return nodeproto.RegisterAnswer { answer: "busy", why: "the server is checking other captures" } }
+    // For tests, a build chain's check that takes its time.
+    if bulk && k.slow_check_ms > 0 { sleep_ms(k.slow_check_ms) }
+    let verdict = provide { objstore.SealedStore(reader), DbFacts(w.project_id) } { capture.check.check(id, capture.check.Budget {}) }
+    Hub.verify_end(w.project_id, bulk)
+    match verdict {
+        .Good { .. } => {
+            let got = store.register(r, true, "")?
+            if got.answer == capture.Answer.Taken { log_capture("registered ${chain} ${m.n} of worktree ${w.id}") }
+            nodeproto.RegisterAnswer { answer: answer_name(got.answer) }
+        },
+        .Refused { why, damaged } => {
+            log_capture("refused ${chain} ${m.n} of worktree ${w.id}: $why")
+            // A pack the store holds that is not its key's is removed, so the rebuild can put it
+            // again. One a check found good never is: a registered capture may name it.
+            for p in damaged {
+                if !store.pack_checked(w.project_id, p.b.to_vec())? && k.objects.remove(w.project_id, .Packs, p) {
+                    log_capture("removed pack ${p.hex()} of project ${w.project_id}: it is not its key's")
+                }
+            }
+            let got = store.register(r, false, why)?
+            nodeproto.RegisterAnswer { answer: answer_name(got.answer), why }
+        },
+        .Again { why } => nodeproto.RegisterAnswer { answer: "again", why },
+    }
+}
+
+priv fn reader_again(k: Keeping, w: store.WorktreeRow) -> objstore.SealedReader needs { sql.Db, ossl.Sys } fails { sql.Error } {
+    let (public, private) = project_keys(k, w.project_id)? ?? ([], [])
+    objstore.SealedReader { objects: k.objects.clone(), project: w.project_id.clone(), public, private }
+}
+
+priv fn unsure(e: sql.Error) -> capture.check.Unsure { capture.check.Unsure { why: std.text.show(e) } }
+
+priv fn kind_code(k: capture.format.ObjectKind) -> i64 { match k { .Chunk => 0, .Dir => 1, .List => 2 } }
+
+priv fn slot_of(r: store.ObjectRow) -> Option<capture.format.Slot> {
+    let key = capture.format.Key.from_bytes(r.key.view_of()) ?? return .None
+    let kind: capture.format.ObjectKind = match r.kind { 0 => .Chunk, 1 => .Dir, 2 => .List, _ => return .None }
+    if r.off < 0 || r.len <= 0 || r.size <= 0 { return .None }
+    .Some(capture.format.Slot { key, kind, size: r.size.to_u64(), offset: r.off.to_u64(), len: r.len.to_u64() })
+}
+
+priv fn keys_of(keys: Vec<capture.format.Key>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for k in keys { out.push(k.b.to_vec()) }
+    out
+}
+
+/// What the server knows of one project's captures, from the database (`capture.check.Facts`).
+priv layer DbFacts(project: str): capture.check.Facts needs { sql.Db } {
+    fn packs(packs: Vec<capture.format.Key>) -> Vec<(capture.format.Key, i64)> fails { capture.check.Unsure } {
+        let rows = store.known_packs(project, keys_of(packs)) catch { e => fail unsure(e) }
+        let out: Vec<(capture.format.Key, i64)> = []
+        for r in rows { if capture.format.Key.from_bytes(r.key.view_of()) is .Some(k) { out.push((k, r.id)) } }
+        out
+    }
+
+    fn add_pack(pack: capture.format.Key, size: u64, slots: Vec<capture.format.Slot>) -> i64 fails { capture.check.Unsure } {
+        let rows: Vec<store.ObjectRow> = Vec.with_capacity(slots.len())
+        for s in slots { rows.push(store.ObjectRow { key: s.key.b.to_vec(), pack: 0, kind: kind_code(s.kind), off: s.offset.to_i64(), len: s.len.to_i64(), size: s.size.to_i64() }) }
+        store.add_pack(project, pack.b.to_vec(), size, rows) catch { e => fail unsure(e) }
+    }
+
+    fn objects(keys: Vec<capture.format.Key>, packs: Vec<i64>) -> Vec<(i64, capture.format.Slot)> fails { capture.check.Unsure } {
+        let rows = store.find_objects(project, keys_of(keys), packs) catch { e => fail unsure(e) }
+        let out: Vec<(i64, capture.format.Slot)> = []
+        for r in rows { if slot_of(r) is .Some(s) { out.push((r.pack, s)) } }
+        out
+    }
+
+    fn dirs(keys: Vec<capture.format.Key>) -> Vec<capture.check.Walked> fails { capture.check.Unsure } {
+        let rows = store.known_dirs(project, keys_of(keys)) catch { e => fail unsure(e) }
+        let out: Vec<capture.check.Walked> = []
+        for r in rows {
+            let .Some(key) = capture.format.Key.from_bytes(r.key.view_of()) else { continue }
+            let packs: Option<Vec<i64>> = if r.capped { .None } else {
+                let v: Vec<i64> = []
+                for p in r.packs.split(" ") { let n: Option<i64> = try std.num.parse_i64(p)
+                    if n is .Some(x) { v.push(x) } }
+                .Some(v)
+            }
+            out.push(capture.check.Walked { key, entries: r.entries.to_u64(), packs, frame: r.frame.clone() })
+        }
+        out
+    }
+
+    fn add_dirs(dirs: Vec<capture.check.Walked>) fails { capture.check.Unsure } {
+        let rows: Vec<store.DirFact> = Vec.with_capacity(dirs.len())
+        for d in dirs {
+            let ps: Vec<str> = []
+            if d.packs is .Some(v) { for p in v { ps.push("$p") } }
+            rows.push(store.DirFact { key: d.key.b.to_vec(), entries: d.entries.to_i64(), packs: std.text.join(ps, " "), capped: d.packs.is_none(), frame: d.frame.clone() })
+        }
+        store.add_dirs(project, rows) catch { e => fail unsure(e) }
+    }
+}
+
+/// What a person reads about a session's saves.
+pub fn saves_of(s: store.SaveRow, w: Option<store.WorktreeRow>, rows: Vec<store.CaptureSince>) -> api.Saves {
+    let kept_why = "no answer from the workspace"
+    let (state, label, why, kept) = match s.state {
+        "saved" => ("saved", "saved", "", false),
+        "saving" => ("saving", "saving", "", true),
+        "not_saved" => ("not_saved", "not saved · ${s.why} · workspace kept", s.why.clone(), true),
+        "stopping" => {
+            if s.asked_secs > STOP_ANSWER_SECS && s.reported_secs < 0 {
+                ("not_saved", "not saved · $kept_why · workspace kept", kept_why, true)
+            } else {
+                ("stopping", "saving", "", true)
+            }
+        },
+        _ => {
+            let trouble = if w is .Some(wt) { wt.trouble.clone() } else { "" }
+            if trouble.is_empty() { ("live", "saving as it goes", "", false) } else { ("live", "not saving · $trouble", trouble, false) }
+        },
+    }
+    let chains: Vec<api.ChainSaved> = []
+    let last: i64 = -1
+    if w is .Some(wt) {
+        for h in wt.head_list() {
+            let secs = (rows.find { r => r.chain == h.chain && r.n.to_u64() == h.n }).map { move r => r.secs } ?? -1
+            if secs >= 0 && (last < 0 || secs < last) { last = secs }
+            chains.push(api.ChainSaved { chain: h.chain.clone(), n: h.n, kind: h.kind.clone(), secs })
+        }
+    }
+    api.Saves { state, label, why, workspace_kept: kept, last_secs: last, chains }
+}
+
+/// How long a stop waits for the workspace's word before a person reads that it did not answer.
+pub const STOP_ANSWER_SECS: i64 = 60

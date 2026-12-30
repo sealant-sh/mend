@@ -22,6 +22,11 @@ pub fn node_token_hashes() -> Vec<Vec<u8>> needs { sql.Db } fails { sql.Error } 
     out
 }
 
+/// The node whose token hashes to `hash`, while it is not revoked.
+pub fn node_for_token(hash: Vec<u8>) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id::text FROM nodes WHERE token_sha256 = $hash AND revoked_at IS NULL".scalar_opt<str>()?
+}
+
 /// How many repositories project `project_id` of `owner` has, or `None` when there is no such
 /// project.
 pub fn project_repository_count(owner: str, project_id: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {

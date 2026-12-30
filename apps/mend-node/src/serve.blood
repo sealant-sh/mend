@@ -14,6 +14,8 @@ namespace node
 
 /// The most slots `--max-sessions` may ask for.
 pub const MAX_SLOTS: u64 = 256
+/// The most shipping lanes a node runs.
+pub const MAX_LANES: u64 = 64
 /// How long a session that failed in its slot waits before it is tried again.
 pub const RETRY_MS: u64 = 5_000
 /// The longest pause between tries to reach the server.
@@ -353,6 +355,7 @@ priv fn on_server(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMs
         .Welcome { .. } => {},
         .Run { session, turn, prompt, repo } => route(mut d, inboxes, session, .Run { turn, prompt, repo }),
         .Interrupt { session, turn } => route(mut d, inboxes, session, .Interrupt { turn }),
+        .Stop { session, ask } => route(mut d, inboxes, session, .Stop { ask }),
         .Ask { session, turn } => {
             let idle = match d.books.get_view(session) {
                 .Some(b) => b.slot is .None && b.queue.is_empty(),
@@ -592,11 +595,17 @@ priv fn tend_loop(stop: std.sync.Channel<u8>, every: u64) needs { runtime.Runtim
 }
 
 /// `mend-node serve`: runs this node's sessions for the server until the process is stopped.
-pub fn cmd_serve(cfg: Serve, server: str, token_file: str) -> u8 needs { runtime.Runtime, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Broke } {
+pub fn cmd_serve(given: Serve, server: str, token_file: str) -> u8 needs { runtime.Runtime, ossl.Sys, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Broke } {
     let srv = parse_server(server)?
+    let cfg = given.clone()
     let token_text = std.sys.Fs.read_text(token_file) catch { _ => fail broke("cannot read the node token file $token_file") }
     let token = token_text.trim()
     if !nodeproto.is_token(token) { fail broke("$token_file does not hold a node token; make one with `mend-server create-node`") }
+    cfg.reach = Reach {
+        server: "http://${addr_text(srv.addr)}:${srv.port}", token_file: token_file.clone(),
+        put_delay_ms: std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_PUT_DELAY_MS") ?? "") ?? 0,
+        put_delay_file: std.sys.Env.var("MEND_NODE_TEST_PUT_DELAY_FILE") ?? "",
+    }
     if !(std.sys.Fs.exists(cfg.login) ?? false) { fail broke("no Codex login file at ${cfg.login}") }
     std.sys.Fs.make_dir_all(std.path.join(cfg.ctx.root, "sessions")) catch { e => fail io("make", e) }
     let lock_fd = std.sys.Fs.open(std.path.join(cfg.ctx.root, "serve.lock"), std.sys.OpenHow.ReadWriteCreate) catch { e => fail io("open", e) }
@@ -611,7 +620,19 @@ pub fn cmd_serve(cfg: Serve, server: str, token_file: str) -> u8 needs { runtime
     let slots = std.num.clamp(cfg.max_sessions, 1, MAX_SLOTS)
     for _ in 0..slots { inboxes.push_linear(std.sync.Channel.new(0)) }
     let stop: std.sync.Channel<u8> = std.sync.Channel.new(0)
+    // Two lanes for each workspace that may run at once: its build directories and the rest.
+    let lane_count = std.num.clamp(2 * slots, 2, MAX_LANES)
+    let lane_inboxes: Vec<std.sync.Channel<LaneMsg>> = Vec.new_linear<std.sync.Channel<LaneMsg>>()
+    for _ in 0..lane_count { lane_inboxes.push_linear(std.sync.Channel.new(0)) }
+    let lane_up: std.sync.Channel<LaneUp> = std.sync.Channel.new(0)
+    let ship_stop: std.sync.Channel<u8> = std.sync.Channel.new(0)
     scope {
+        let lanes: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..lane_count {
+            let t = fork { run_lane(cfg.reach, cfg.ctx.root, i, lane_inboxes[i], lane_up) }
+            lanes.push_linear(move t)
+        }
+        let manager = fork { run_ship_manager(cfg.reach, cfg.ctx.root, lane_inboxes, lane_up, ship_stop) }
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..slots {
             let t = fork { run_slot(cfg, i, inboxes[i], up) }
@@ -622,9 +643,16 @@ pub fn cmd_serve(cfg: Serve, server: str, token_file: str) -> u8 needs { runtime
         run_link(cfg, srv, token, inboxes, up)
         for i in 0..slots { std.sync.Channel.close(inboxes[i]) }
         std.sync.Channel.close(stop)
+        std.sync.Channel.close(ship_stop)
+        for i in 0..lane_count { std.sync.Channel.close(lane_inboxes[i]) }
         tasks.drain_with { move t => std.tasks.Task.join_ok(move t) }
         std.tasks.Task.join_ok(move tender)
+        std.tasks.Task.join_ok(move manager)
+        lanes.drain_with { move t => std.tasks.Task.join_ok(move t) }
     }
+    std.sync.Channel.release(move ship_stop)
+    std.sync.Channel.release(move lane_up)
+    lane_inboxes.drain_with { move c => std.sync.Channel.release(move c) }
     std.sync.Channel.release(move stop)
     std.sync.Channel.release(move up)
     inboxes.drain_with { move c => std.sync.Channel.release(move c) }

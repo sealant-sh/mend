@@ -1,0 +1,113 @@
+namespace store
+
+/// Worktrees, their lease and capture chains, the captures registered and refused, the packs and
+/// directory objects the server has checked, each project's key, and what a session's save is.
+pub const M0002_CAPTURES: str = r#"
+-- What a session's workspace saves, and the lease that may write it. Every chain's head lives in
+-- this one row, so taking the lease and reading the heads is one statement: a register under the
+-- old epoch waits for the row and then finds the new epoch.
+CREATE TABLE worktrees (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id uuid NOT NULL REFERENCES projects (id),
+    session_id uuid NOT NULL UNIQUE REFERENCES sessions (id),
+    -- Rises each time a workspace takes the worktree. 0: nothing ever has.
+    epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0 AND epoch <= 4294967295),
+    -- `<node id>/<workspace>` of the holder, '' when nobody holds it.
+    holder text NOT NULL DEFAULT '' CHECK (length(holder) <= 300),
+    -- Each chain's head: [{"chain", "id" (hex), "n", "kind"}], sorted by chain.
+    heads jsonb NOT NULL DEFAULT '[]'::jsonb,
+    -- Why the holder's last register landed nowhere (a capture that continues another than the
+    -- chain's head), for the person to read; '' once one lands.
+    trouble text NOT NULL DEFAULT '' CHECK (length(trouble) <= 600),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX worktrees_project ON worktrees (project_id);
+
+-- Every capture a register appended, oldest first on each chain.
+CREATE TABLE captures (
+    worktree_id uuid NOT NULL REFERENCES worktrees (id),
+    chain text NOT NULL CHECK (length(chain) BETWEEN 1 AND 255),
+    n bigint NOT NULL CHECK (n > 0),
+    id bytea NOT NULL CHECK (length(id) = 32),
+    parent bytea CHECK (parent IS NULL OR length(parent) = 32),
+    kind text NOT NULL CHECK (kind IN ('auto', 'mark', 'final')),
+    epoch bigint NOT NULL,
+    -- For a final capture, the person's stop it was made for, as its manifest says; else 0.
+    stop bigint NOT NULL DEFAULT 0 CHECK (stop >= 0),
+    registered_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (worktree_id, chain, n)
+);
+
+-- Captures refused because an object they need is missing or damaged, or because they break a
+-- bound. A refusal is final: a late copy of the register is refused again.
+CREATE TABLE capture_refusals (
+    worktree_id uuid NOT NULL REFERENCES worktrees (id),
+    id bytea NOT NULL CHECK (length(id) = 32),
+    why text NOT NULL,
+    refused_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (worktree_id, id)
+);
+
+-- Packs a register read whole from the store and found to be their key's, under their project,
+-- each with a number its directories' records name it by.
+CREATE TABLE capture_packs (
+    id bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
+    project_id uuid NOT NULL REFERENCES projects (id),
+    key bytea NOT NULL CHECK (length(key) = 32),
+    size bigint NOT NULL CHECK (size >= 0),
+    objects bigint NOT NULL CHECK (objects >= 0),
+    verified_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (project_id, key)
+);
+
+-- Where each object of a checked pack is, kept in the same transaction as the pack: a check
+-- finds an object of a pack it does not read again here. `kind`: 0 chunk, 1 directory, 2 chunk
+-- list; `off` and `len` its frame in the pack, `size` decompressed.
+CREATE TABLE capture_objects (
+    project_id uuid NOT NULL REFERENCES projects (id),
+    key bytea NOT NULL CHECK (length(key) = 32),
+    pack bigint NOT NULL REFERENCES capture_packs (id),
+    kind smallint NOT NULL CHECK (kind IN (0, 1, 2)),
+    off bigint NOT NULL CHECK (off >= 0),
+    len bigint NOT NULL CHECK (len > 0),
+    size bigint NOT NULL CHECK (size > 0),
+    PRIMARY KEY (project_id, key, pack)
+);
+
+-- Directory objects whose whole subtree a register walked, with the entries it holds, counting a
+-- directory each time it is named, and the packs (by number) its tree was found in: a later
+-- capture that names all of them restores it without a walk. Past 64 packs, `packs` is NULL and
+-- `frame` is the directory object's frame, so walking it again reads no store.
+CREATE TABLE capture_dirs (
+    project_id uuid NOT NULL REFERENCES projects (id),
+    key bytea NOT NULL CHECK (length(key) = 32),
+    entries bigint NOT NULL CHECK (entries >= 0),
+    packs bigint[] CHECK (packs IS NULL OR cardinality(packs) BETWEEN 1 AND 64),
+    frame bytea CHECK ((packs IS NULL) = (frame IS NOT NULL)),
+    PRIMARY KEY (project_id, key)
+);
+
+-- The key a project's saves are sealed with: its public half, which nodes seal to, and its
+-- private half sealed under the server's master key. Neither a node nor the store sees the latter.
+CREATE TABLE project_keys (
+    project_id uuid PRIMARY KEY REFERENCES projects (id),
+    public bytea NOT NULL CHECK (length(public) = 32),
+    sealed bytea NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- What a person's stop made of the session's save. `save_ask` numbers stops; a node's report of
+-- an older one changes nothing. `save_first` is the first stop of this save, which later stops
+-- retry until a prompt. `save_heads` are the heads the final save made, as the node reported
+-- them: the save is `saved` once each of their chains ends in a final capture made for
+-- `save_first` or a later stop.
+ALTER TABLE sessions
+    ADD COLUMN save_state text NOT NULL DEFAULT 'live' CHECK (save_state IN ('live', 'stopping', 'saving', 'saved', 'not_saved')),
+    ADD COLUMN save_why text NOT NULL DEFAULT '' CHECK (length(save_why) <= 2000),
+    ADD COLUMN save_ask bigint NOT NULL DEFAULT 0 CHECK (save_ask >= 0),
+    ADD COLUMN save_first bigint NOT NULL DEFAULT 0 CHECK (save_first >= 0),
+    ADD COLUMN save_heads jsonb NOT NULL DEFAULT '[]'::jsonb,
+    ADD COLUMN save_asked_at timestamptz,
+    ADD COLUMN save_reported_at timestamptz;
+CREATE INDEX sessions_open_saves ON sessions (save_asked_at) WHERE save_state IN ('stopping', 'saving');
+"#

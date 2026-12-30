@@ -1,0 +1,250 @@
+namespace guest
+
+// Each chain's queue, on the guest's disk as `chains/<chain>/queue`: the captures waiting to ship,
+// oldest first, the one the server refused and waits to be rebuilt, and the last one the server
+// is known to hold. The rules are `capture.Queue`'s; this file keeps one on disk. Its newest entry,
+// or else `last`, is the chain's head: a save goes in the queue in the same write that makes it
+// the head, one file written whole and renamed over the old one (`put_file`).
+//
+// The daemon is the queue's only writer. A save worker plans where its capture goes from the
+// queue as it read it, and the daemon commits the plan only if the queue still puts it there
+// (`ChainQueue.commit`): a save that folds into the newest entry, while the shipper took the
+// oldest away, is dropped and saved again, so nothing is ever folded into a capture on its way.
+//
+// `capture.Queue` names captures by small numbers. `keys` gives each its manifest's key, and
+// `next` is the next number: numbers are never used twice on a disk.
+
+@derive(std.Json, Eq, Show)
+pub struct EntryText {
+    pub id: u64
+    pub n: u64
+    pub parent: u64
+    pub mark: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct KeyText {
+    pub id: u64
+    /// The manifest's key, in hex.
+    pub key: str
+    /// How many times this place was rebuilt.
+    pub rebuild: u64 = 0
+    /// A final save's capture.
+    pub final_save: bool = false
+    /// The stop a final save was for.
+    pub stop: u64 = 0
+}
+
+@derive(std.Json, Eq, Show)
+pub struct QueueText {
+    pub entries: Vec<EntryText> = []
+    pub repair: u64 = 0
+    pub last_id: u64 = 0
+    pub last_n: u64 = 0
+    pub keys: Vec<KeyText> = []
+    pub next: u64 = 1
+}
+
+/// A chain's queue as the daemon holds it.
+@derive(Eq, Show)
+pub struct ChainQueue {
+    pub q: capture.Queue = capture.Queue {}
+    pub keys: Map<u64, KeyText> = Map.new()
+    pub next: u64 = 1
+}
+
+pub fn queue_path(state: str, chain: str) -> str { "${chain_dir(state, chain)}/queue" }
+
+pub fn ChainQueue.key_of(cq: ChainQueue, id: u64) -> Option<capture.format.Key> {
+    if id == 0 { return .None }
+    let .Some(k) = cq.keys.get_view(id) else { return .None }
+    capture.format.Key.parse(k.key)
+}
+
+/// The chain's head: its newest capture, queued or held by the server.
+pub fn ChainQueue.head(cq: ChainQueue) -> Option<HeadText> {
+    let tip = cq.q.tip()
+    let .Some(k) = cq.key_of(tip.id) else { return .None }
+    .Some(HeadText { chain: "", id: k.hex(), n: tip.n })
+}
+
+/// The number of capture `key`, among those this queue names.
+pub fn ChainQueue.id_of(cq: ChainQueue, key: capture.format.Key) -> Option<u64> {
+    let hex = key.hex()
+    for e in cq.q.entries { if (cq.keys.get_view(e.id) is .Some(k)) && k.key == hex { return .Some(e.id) } }
+    if cq.keys.get_view(cq.q.last.id) is .Some(k) && k.key == hex { return .Some(cq.q.last.id) }
+    .None
+}
+
+/// The entry of number `id`, if queued.
+pub fn ChainQueue.entry(cq: ChainQueue, id: u64) -> Option<capture.Entry> {
+    for e in cq.q.entries { if e.id == id { return .Some(e) } }
+    .None
+}
+
+/// The queue's text, naming only the keys it still uses.
+pub fn ChainQueue.text(cq: ChainQueue) -> QueueText {
+    let t = QueueText { repair: cq.q.repair, last_id: cq.q.last.id, last_n: cq.q.last.n, next: cq.next }
+    let used: Set<u64> = Set.new()
+    let _ = used.insert(cq.q.last.id)
+    for e in cq.q.entries {
+        t.entries.push(EntryText { id: e.id, n: e.n, parent: e.parent, mark: e.mark })
+        let _ = used.insert(e.id)
+        let _ = used.insert(e.parent)
+    }
+    for id in used.items_view() {
+        if cq.keys.lookup(id) is .Some(k) { t.keys.push(k) }
+    }
+    t.keys.sort_by { a, b => if a.id < b.id { Ordering.Less } else if a.id > b.id { Ordering.Greater } else { Ordering.Equal } }
+    t
+}
+
+pub fn queue_of_text(t: QueueText) -> Option<ChainQueue> {
+    let cq = ChainQueue { next: t.next }
+    for k in t.keys {
+        if capture.format.Key.parse(k.key) is .None || k.id == 0 || k.id >= t.next { return .None }
+        cq.keys.insert(k.id, k.clone())
+    }
+    let prev_n = t.last_n
+    let prev_id = t.last_id
+    for i in 0..t.entries.len() {
+        let e = t.entries[i]
+        // Each entry's n is one more than the one before it, and every number has its key.
+        if e.n == 0 || (i > 0 && e.n != t.entries[i - 1].n + 1) || !cq.keys.contains(e.id) { return .None }
+        if i == 0 && (e.n != prev_n + 1 || e.parent != prev_id) && t.repair == 0 { return .None }
+        cq.q.entries.push(capture.Entry { id: e.id, n: e.n, parent: e.parent, mark: e.mark })
+    }
+    if prev_id != 0 && !cq.keys.contains(prev_id) { return .None }
+    cq.q.repair = t.repair
+    cq.q.last = capture.Pos { id: prev_id, n: prev_n }
+    .Some(cq)
+}
+
+/// Reads a chain's queue. A chain with none yet starts from its `head`, as a restore leaves it: the
+/// server holds that capture. `None`: the file is there and cannot be read.
+pub fn read_queue(state: str, chain: str) -> Option<ChainQueue> needs { capture.disk.Sys } {
+    let path = queue_path(state, chain)
+    let .Some(bytes) = get_file(path) else {
+        let cq = ChainQueue {}
+        if read_head(state, chain) is .Some(h) {
+            cq.keys.insert(1, KeyText { id: 1, key: h.id.clone() })
+            cq.q.last = capture.Pos { id: 1, n: h.n }
+            cq.next = 2
+        }
+        return .Some(cq)
+    }
+    let text = std.text.from_utf8(bytes) ?? return .None
+    let t: Option<QueueText> = try std.json.decode<QueueText>(text)
+    queue_of_text(t ?? return .None)
+}
+
+pub fn write_queue(state: str, chain: str, cq: ChainQueue) -> i64 needs { capture.disk.Sys } {
+    put_file(chain_dir(state, chain), "queue", b(std.json.encode(cq.text())).view_of())
+}
+
+/// Where a save worker means its capture to go, read from the queue as it was when it started.
+@derive(Eq, Show)
+pub struct Plan {
+    /// A rebuild of the refused capture, or a snap.
+    pub rebuild: bool
+    pub n: u64
+    /// The parent's key, empty at the chain's start.
+    pub parent: str
+    pub mark: bool
+    /// The manifest's `rebuild`.
+    pub count: u64
+    /// What it is read against: the chain's head, or for a rebuild the refused capture's parent.
+    pub base: str
+    /// A final save, or a rebuild that folds one in: it is saved as a final save.
+    pub fin: bool = false
+    /// The stop it is for, when final: a rebuild's is the newest of those it folds in.
+    pub stop: u64 = 0
+}
+
+/// The plan of the next save of `cq`: a rebuild when one is due, else a snap.
+pub fn ChainQueue.plan(cq: ChainQueue, final_save: bool, stop: u64) -> Option<Plan> {
+    let mark = final_save
+    if cq.q.repair != 0 {
+        let .Some(r) = cq.q.rebuild(std.u64.MAX) else { return .None }
+        let count: u64 = 0
+        let fin = final_save
+        let newest = if final_save { stop } else { 0 }
+        for e in r.folded {
+            if cq.keys.get_view(e.id) is .Some(k) {
+                count = std.num.max(count, k.rebuild)
+                if k.final_save {
+                    fin = true
+                    newest = std.num.max(newest, k.stop)
+                }
+            }
+        }
+        let parent = (cq.key_of(r.entry.parent) ?? capture.format.Key { b: [0; 32] }).hex()
+        let p = if r.entry.parent == 0 { "" } else { parent }
+        return .Some(Plan { rebuild: true, n: r.entry.n, parent: p.clone(), mark: r.entry.mark || mark, count: count + 1, base: p, fin, stop: newest })
+    }
+    let .Some(s) = cq.q.snap(std.u64.MAX, mark) else { return .None }
+    let parent = if s.entry.parent == 0 { "" } else { (cq.key_of(s.entry.parent) ?? capture.format.Key { b: [0; 32] }).hex() }
+    let base = if cq.key_of(cq.q.tip().id) is .Some(k) { k.hex() } else { "" }
+    .Some(Plan { rebuild: false, n: s.entry.n, parent, mark, count: 0, base, fin: final_save, stop: if final_save { stop } else { 0 } })
+}
+
+/// Puts capture `key`, saved as `p` planned, in the queue, if the queue still puts it there.
+/// False: it does not, and the capture is dropped; the chain is saved again.
+pub fn ChainQueue.commit(mut cq: ChainQueue, p: Plan, key: capture.format.Key, final_save: bool) -> bool {
+    let id = cq.next
+    let planned_parent = p.parent.clone()
+    if p.rebuild {
+        if cq.q.repair == 0 { return false }
+        let .Some(r) = cq.q.rebuild(id) else { return false }
+        let parent = if r.entry.parent == 0 { "" } else { (cq.key_of(r.entry.parent) ?? return false).hex() }
+        if r.entry.n != p.n || parent != planned_parent { return false }
+        cq.q = r.queue
+        // A rebuild folds a mark in, and is one when the save is final.
+        if p.mark && !r.entry.mark {
+            let last = cq.q.entries.len() - 1
+            cq.q.entries[last].mark = true
+        }
+    } else {
+        let .Some(s) = cq.q.snap(id, p.mark) else { return false }
+        let parent = if s.entry.parent == 0 { "" } else { (cq.key_of(s.entry.parent) ?? return false).hex() }
+        if s.entry.n != p.n || parent != planned_parent { return false }
+        cq.q = s.queue
+    }
+    cq.keys.insert(id, KeyText { id, key: key.hex(), rebuild: p.count, final_save: final_save || p.fin, stop: p.stop })
+    cq.next = id + 1
+    true
+}
+
+/// The server answered for capture `key`. Returns whether the queue changed.
+pub fn ChainQueue.answer(mut cq: ChainQueue, key: capture.format.Key, a: guestproto.ShipAnswer) -> bool {
+    let .Some(id) = cq.id_of(key) else { return false }
+    let .Some(e) = cq.entry(id) else { return false }
+    match a {
+        .Taken | .Held => {
+            cq.q = cq.q.ack(e)
+            true
+        },
+        .Missing | .Damaged { .. } => {
+            // Only the oldest is ever sent, and nothing is refused twice.
+            if cq.q.repair == id { return false }
+            cq.q = cq.q.refuse(id)
+            true
+        },
+        .WrongParent | .LeaseLost => false,
+    }
+}
+
+/// The capture to ship: the oldest entry, unless it waits for its rebuild.
+pub fn ChainQueue.claim(cq: ChainQueue) -> Option<capture.Entry> { cq.q.claim() }
+
+/// The manifests nothing may remove: every queued capture's and the last the server holds.
+pub fn ChainQueue.live(cq: ChainQueue) -> Vec<capture.format.Key> {
+    let out: Vec<capture.format.Key> = []
+    if cq.key_of(cq.q.last.id) is .Some(k) { out.push(k) }
+    for e in cq.q.entries {
+        if cq.key_of(e.id) is .Some(k) { out.push(k) }
+        // A rebuild is read against the parent of the capture it replaces.
+        if cq.key_of(e.parent) is .Some(k) { if !out.contains(k) { out.push(k) } }
+    }
+    out
+}

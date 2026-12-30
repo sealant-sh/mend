@@ -1,0 +1,528 @@
+namespace mend.server
+
+// Saves leaving a workspace while things go wrong: a store that refuses, fills, fails half way,
+// loses what it said it kept, or is slow; URLs that expire; the server, the node, the guest and
+// the database killed at random moments; the server away while the work goes on; another
+// workspace taking the worktree; and a stop whose node or server goes away before its answer.
+// Each ends with what the server registered restored and compared with the workspace by `find`
+// and `sha256sum`.
+
+/// One running setup: the rig, the server with a store, the node, a session.
+priv struct Saving {
+    r: Rig
+    port: u16
+    store: str
+    server_log: str
+    node_log: str
+    server_env: Vec<str>
+    node_env: Vec<str>
+    sid: str
+    starts: u64
+}
+
+priv fn bg_server_env(s: Saving) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let deadline = now_ns() + 60_000_000_000
+    loop {
+        let argv: Vec<str> = [s.r.kit.server.clone(), "--listen", "127.0.0.1:${s.port}", "--database-url", s.r.db_url.clone(), "--store-key-file", rig_path(s.r, "master.key"), "--store"]
+        let env: Vec<str> = s.server_env.clone()
+        if s.store == "s3" {
+            argv.push("s3")
+            for (from, to) in [("MEND_TEST_S3_ENDPOINT", "MEND_S3_ENDPOINT"), ("MEND_TEST_S3_BUCKET", "MEND_S3_BUCKET"), ("MEND_TEST_S3_REGION", "MEND_S3_REGION"), ("MEND_TEST_S3_ACCESS_KEY", "MEND_S3_ACCESS_KEY_ID"), ("MEND_TEST_S3_SECRET_KEY", "MEND_S3_SECRET_ACCESS_KEY")] {
+                env.push("$to=${std.sys.Env.var(from) ?? ""}")
+            }
+        } else {
+            argv.push(s.store.clone())
+        }
+        let b = start_bg(argv, env, s.server_log)?
+        let said = std.sys.Fs.read_text(s.server_log) ?? ""
+        let before = count_of(said, "listening on http://127.0.0.1:${s.port}")
+        if wait_said(s.server_log, "listening on http://127.0.0.1:${s.port}", before + 1, 30_000) { return b }
+        kill_bg(b)
+        if now_ns() > deadline { fail std.sys.IoError { kind: .TimedOut, path: "mend-server start" } }
+        sleep_ms(200)
+    }
+}
+
+priv fn count_of(text: str, marker: str) -> u64 {
+    let n: u64 = 0
+    let from: u64 = 0
+    while (try text.find_from(marker, from)) is .Ok(at) {
+        n += 1
+        from = at + marker.len()
+    }
+    n
+}
+
+priv fn saving(name: str, server_env: Vec<str>, node_env: Vec<str>, mut failures: Vec<str>) -> Option<(Saving, Bg, Bg)> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let .Some(kit) = needs_node(name) else { return .None }
+    let made: Option<(Saving, Bg, Bg)> = try {
+        let r = new_rig(kit)?
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 10)?
+        let _ = sh_run("set -e; cd '$repo'; printf '$PLAIN_MARKER\\n' > secret.txt; git add secret.txt; git commit -qm marker")?
+        let port = free_port(r)?
+        let s = Saving { r: r.clone(), port, store: store_for(r), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"), server_env: server_env.clone(), node_env: node_env.clone(), sid: "", starts: 0 }
+        let srv = bg_server_env(s)?
+        let node = bg_node_with(r, port, s.node_log, [], s.node_env.clone())?
+        let sid = session_on(port, r.key, repo, mut failures)?
+        s.sid = sid
+        (s, srv, node)
+    }
+    made
+}
+
+/// Ends it all: the processes, then the rig.
+priv fn end_saving(s: Saving, srv: Bg, node: Bg, failures: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    kill_bg(node)
+    kill_bg(srv)
+    if !failures.is_empty() {
+        std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(s.node_log) ?? ""}\nserver said:\n${std.sys.Fs.read_text(s.server_log) ?? ""}")
+    }
+    end_rig(s.r)
+}
+
+/// A turn, settled. Returns its outcome.
+priv fn turn(s: Saving, text: str, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let t = prompt(s.port, s.r.key, s.sid, text, mut failures)?
+    let seen = read_until_settled(s.port, s.r.key, s.sid, t, 300_000)?
+    let (_, outcome) = turn_text(seen.view_of(), t)
+    outcome
+}
+
+/// A turn, settled, its prompt asked again while the server is coming back. Returns its outcome.
+priv fn turn_patient(s: Saving, text: str, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let deadline = now_ns() + 120_000_000_000
+    loop {
+        let sent = try call(s.port, "POST", "/sessions/${s.sid}/prompts", s.r.key, "{\"text\":${std.json.encode(text)}}")
+        if sent is .Ok(r) && r.status == 202 {
+            let t = json_field(r.body, "id")
+            let seen = read_until_settled(s.port, s.r.key, s.sid, t, 300_000)?
+            let (_, outcome) = turn_text(seen.view_of(), t)
+            return outcome
+        }
+        if now_ns() > deadline {
+            failures.push("a prompt was not taken within two minutes")
+            return ""
+        }
+        sleep_ms(500)
+    }
+}
+
+/// The workspace as `find` and `sha256sum` list it, then a stop, then the server's store restored
+/// and listed the same way: the two must be one.
+priv fn stop_and_compare(s: Saving, mut failures: Vec<str>, what: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } fails { std.sys.IoError } {
+    let before = in_workspace(s.r, s.sid, "root", "cd /workspace/repo && $LISTING")?
+    let stopped = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+    check(mut failures, stopped.status == 202, "$what: the stop was taken: ${stopped.status}")
+    let (saved, body) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 600_000)
+    check(mut failures, saved, "$what: a stop says saved: $body${if saved { "" } else { "\n${stops_of(s.r, s.sid)}" }}")
+    let out = rig_path(s.r, "restored-${now_ns()}")
+    std.sys.Fs.make_dir_all(out)?
+    let why = restore_registered(s.r, s.sid, s.store, out, rig_path(s.r, "master.key"))
+    check(mut failures, why.is_empty(), "$what: the registered heads restore: $why")
+    let after = sh_run("cd '$out' && $LISTING")?
+    check(mut failures, after.stdout == before.stdout && !before.stdout.is_empty(), "$what: the restore is the workspace, by find and sha256sum:\n--- workspace\n${before.stdout}\n--- restored\n${after.stdout}")
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct StopRow { chain: str, n: i64, kind: str, stop: i64 }
+
+/// What the server holds of a session's stops, for a failure's message.
+priv fn stops_of(r: Rig, sid: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let got: Option<str> = try {
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let found = try {
+            provide { sql.pg.Pooled(pool) } {
+                let rows = sql"SELECT c.chain, c.n, c.kind, c.stop FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = $sid::uuid ORDER BY c.chain, c.n".query_as<StopRow>()?
+                let sess = sql"SELECT 'ask ' || save_ask || ', first ' || save_first || ', heads ' || save_heads::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                "captures ${std.text.show(rows)}; the session: $sess"
+            }
+        }
+        pool.close()
+        found?
+    }
+    got ?? "the database could not be read"
+}
+
+priv fn refusals(r: Rig) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let got: Option<i64> = try {
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let n = try { provide { sql.pg.Pooled(pool) } { sql"SELECT count(*)::bigint FROM capture_refusals".scalar<i64>()? } }
+        pool.close()
+        n?
+    }
+    got ?? -1
+}
+
+@tag("db")
+@tag("saves")
+@timeout(ms: 1_800_000)
+test "a store that refuses, fills, fails half way, loses what it kept, keeps what is not its key's or is slow, and URLs that expire: the work still ships and restores" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "a store that refuses, fills, fails half way, loses what it kept or is slow"
+        let failures: Vec<str> = []
+        let delay_file = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/mend-put-delay-${now_ns()}"
+        let .Some((s, srv, node)) = saving(name, ["MEND_SERVER_TEST_STORE_FAULTS=refuse*3,full*2,cut*2,lose*1,slow1500*2,ok*4,lose*1,garble*2", "MEND_SERVER_TEST_URL_SECONDS=2"], ["MEND_NODE_TEST_PUT_DELAY_MS=3500", "MEND_NODE_TEST_PUT_DELAY_FILE=$delay_file"], mut failures) else {
+            assert node_unset()
+            return
+        }
+        let ran = try {
+            let _ = sh_run("touch '$delay_file'")?
+            check(mut failures, turn(s, "one", mut failures)? == "completed", "the first turn completed")
+            let _ = sh_run("touch '$delay_file'")?
+            check(mut failures, turn(s, "two", mut failures)? == "completed", "the second turn completed")
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 600_000), "every chain registered through the faults: ${saves_body(s.port, s.r.key, s.sid)}")
+            stop_and_compare(s, mut failures, "after the faults")?
+            // An object lost after the store said yes is found at register, and the capture
+            // rebuilt in its place.
+            check(mut failures, refusals(s.r) >= 1, "a capture whose object was lost was refused, and rebuilt: ${refusals(s.r)}")
+            let said = std.sys.Fs.read_text(s.node_log) ?? ""
+            check(mut failures, said.contains("trying again"), "the node tried again after the store failed")
+            // A pack the store kept that is not its key's is removed, and put again by the rebuild.
+            let server_said = std.sys.Fs.read_text(s.server_log) ?? ""
+            check(mut failures, server_said.contains("removed pack"), "a pack that is not its key's was removed from the store")
+            check(mut failures, !(std.sys.Fs.exists(delay_file) ?? true), "a URL was used after it expired")
+        }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        end_saving(s, srv, node, failures)
+        assert report(failures)
+    }
+}
+
+/// A pseudo-random number from `seed`.
+@overflow(wrap)
+priv fn mix(seed: u64) -> u64 {
+    let x = seed ^ 0x9e3779b97f4a7c15
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@tag("db")
+@tag("saves")
+@timeout(ms: 3_600_000)
+test "the server, the node, the guest and the database killed at random moments while saves ship: what is registered restores, and nothing written is lost" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "killed at random moments while saves ship"
+        let failures: Vec<str> = []
+        let rounds = std.num.parse_u64(std.sys.Env.var("MEND_SAVES_KILL_ROUNDS") ?? "4") ?? 4
+        let pg_container = std.sys.Env.var("MEND_TEST_PG_CONTAINER") ?? ""
+        let .Some((s0, srv0, node0)) = saving(name, [], [], mut failures) else {
+            assert node_unset()
+            return
+        }
+        let s = s0
+        let srv = srv0
+        let node = node0
+        let seed = now_ns()
+        let kinds: Vec<str> = []
+        let ran = try {
+            check(mut failures, turn(s, "start", mut failures)? == "completed", "the first turn completed")
+            for k in 0..rounds {
+                let x = mix(seed + k)
+                // An edit outside any turn, the size of a small file or of a big one.
+                let size: u64 = if x % 3 == 0 { 3_000_000 } else { 200 }
+                let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && head -c $size /dev/urandom > edit-$k.bin && printf 'round $k\\n' >> rounds.txt")?
+                // A moment into the saves: anywhere from at once to ten seconds.
+                sleep_ms((x >> 8) % 10_000)
+                let kind = match (x >> 20) % 5 {
+                    0 => "server",
+                    1 => "node",
+                    2 => "both",
+                    3 => "guest",
+                    _ => if pg_container.is_empty() { "server" } else { "database" },
+                }
+                // A microVM's guest is killed with its machine, which the node alone knows how to
+                // find: there the round kills the node and the server instead.
+                if kind == "guest" && s.r.kit.runtime == "vm" { kind = "both" }
+                kinds.push(kind.clone())
+                if kind == "server" || kind == "both" { kill_bg(srv) }
+                if kind == "node" || kind == "both" { kill_bg(node) }
+                if kind == "guest" {
+                    // The guest is the first process of the workspace: the workspace goes with it,
+                    // and its disk stays. The next turn starts it again.
+                    let ws = "s-${s.sid.replace("-", "")}"
+                    let _ = sh_run("'${s.r.kit.docker}' kill --signal KILL '$ws' >/dev/null 2>&1 || true")?
+                }
+                if kind == "database" { let _ = sh_run("docker restart --time 1 '$pg_container' >/dev/null")? }
+                sleep_ms((x >> 32) % 3_000)
+                // A server whose database went away lost its engine lease and stopped, as it
+                // must: it is started again, as its keeper would.
+                if kind == "database" {
+                    kill_bg(srv)
+                    sleep_ms(2_000)
+                    srv = bg_server_env(s)?
+                }
+                if kind == "server" || kind == "both" { srv = bg_server_env(s)? }
+                if kind == "node" || kind == "both" { node = bg_node_with(s.r, s.port, s.node_log, [], s.node_env)? }
+                let o = turn_patient(s, "after $k", mut failures)?
+                check(mut failures, o == "completed" || o == "interrupted" || o == "failed", "round $k ($kind): the turn settled: $o")
+            }
+            // Every edit is in the workspace still, and the stop saves it all.
+            let have = in_workspace(s.r, s.sid, "root", "cat /workspace/repo/rounds.txt")?
+            check(mut failures, have.stdout.lines().len() == rounds, "every round's edit is in the workspace: ${have.stdout}")
+            stop_and_compare(s, mut failures, "after $rounds rounds of kills (${std.text.join(kinds, ", ")})")?
+        }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        std.sys.Stdio.eprintln("kill rounds: $rounds, seed $seed: ${std.text.join(kinds, " ")}")
+        end_saving(s, srv, node, failures)
+        assert report(failures)
+    }
+}
+
+/// The guest's own count of queued captures of `chain`, as `mend-node saves` says it, or -1.
+priv fn queued_of(r: Rig, sid: str, chain: str) -> i64 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let ws = "s-${sid.replace("-", "")}"
+    let got = try run_limited(r, node_tool(r, ["saves", ws]), "mend-node saves")
+    let .Ok(o) = got else { return -1 }
+    for l in o.stdout.lines() {
+        if !l.starts_with("$chain ") { continue }
+        for part in l.split(" ") {
+            if part.starts_with("queued=") { return std.num.parse_i64(part.replace("queued=", "")) ?? -1 }
+        }
+    }
+    -1
+}
+
+@tag("db")
+@tag("saves")
+@timeout(ms: 1_800_000)
+test "the server away while the work goes on: the guest keeps saving, its queue stays small, and everything ships when it is back" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "the server away while the work goes on"
+        let failures: Vec<str> = []
+        let away_ms = std.num.parse_u64(std.sys.Env.var("MEND_SAVES_OUTAGE_MS") ?? "90000") ?? 90_000
+        let .Some((s, srv0, node)) = saving(name, [], [], mut failures) else {
+            assert node_unset()
+            return
+        }
+        let srv = srv0
+        let ran = try {
+            check(mut failures, turn(s, "start", mut failures)? == "completed", "the first turn completed")
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered before the outage")
+            kill_bg(srv)
+            let t0 = now_ns()
+            let edits: u64 = 0
+            let most: i64 = 0
+            let slowest: u64 = 0
+            while now_ns() < t0 + away_ms * 1_000_000 {
+                // An edit, and how long the workspace took to take it: never held up.
+                let e0 = now_ns()
+                let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'edit $edits\\n' >> away.txt")?
+                slowest = std.num.max(slowest, (now_ns() - e0) / 1_000_000)
+                edits += 1
+                let q = queued_of(s.r, s.sid, "repo")
+                most = std.num.max(most, q)
+                sleep_ms(1_500)
+            }
+            check(mut failures, most >= 1 && most <= 2, "the repository's queue stayed at one or two captures while the server was away: $most")
+            check(mut failures, slowest < 20_000, "no edit was held up: the slowest took $slowest ms")
+            srv = bg_server_env(s)?
+            // Back: what was queued ships, and the queue empties.
+            let deadline = now_ns() + 300_000_000_000
+            let drained = false
+            while now_ns() < deadline {
+                if queued_of(s.r, s.sid, "repo") == 0 { drained = true; break }
+                sleep_ms(500)
+            }
+            check(mut failures, drained, "the queue emptied once the server was back")
+            std.sys.Stdio.eprintln("outage: $away_ms ms, $edits edits, the queue at most $most, the slowest edit $slowest ms")
+            stop_and_compare(s, mut failures, "after the server was away")?
+        }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        end_saving(s, srv, node, failures)
+        assert report(failures)
+    }
+}
+
+/// Another holder takes the session's worktree. Returns its id, the lease and how many captures it
+/// had.
+priv fn take_over(r: Rig, sid: str) -> Option<(str, store.Lease, u64)> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let got: Option<(str, store.Lease, u64)> = try {
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let taken = try {
+            provide { sql.pg.Pooled(pool) } {
+                let w = store.worktree_of(sid)? ?? fail sql.Error.NotFound
+                let l = store.take_lease(w.id, "other-node/other-workspace", true)?
+                let before = store.captures_of(w.id)?.len()
+                (w.id, l, before)
+            }
+        }
+        pool.close()
+        taken?
+    }
+    got
+}
+
+priv fn captures_count(r: Rig, wid: str) -> Option<u64> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let got: Option<u64> = try {
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let n = try { provide { sql.pg.Pooled(pool) } { store.captures_of(wid)?.len() } }
+        pool.close()
+        n?
+    }
+    got
+}
+
+@tag("db")
+@tag("saves")
+@timeout(ms: 1_200_000)
+test "two workspaces on one worktree: only the one with the lease registers, and the other's work stays on its disk" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "two workspaces on one worktree"
+        let failures: Vec<str> = []
+        let .Some((s, srv, node)) = saving(name, [], [], mut failures) else {
+            assert node_unset()
+            return
+        }
+        let ran: Option<()> = try {
+            check(mut failures, turn(s, "start", mut failures)? == "completed", "the first turn completed")
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered")
+            // Another workspace takes the worktree, as step 4's takeover will: the epoch rises.
+            let (wid, lease, before) = take_over(s.r, s.sid) ?? fail std.sys.IoError { kind: .Other { code: 0 }, path: "the takeover" }
+            check(mut failures, lease is .Held { epoch: 2, .. }, "the takeover's epoch is 2: ${std.text.show(lease)}")
+            // The first workspace works on: its saves are refused, and kept.
+            let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'after the takeover\\n' > mine.txt")?
+            sleep_ms(30_000)
+            let after = captures_count(s.r, wid)
+            check(mut failures, after == .Some(before), "nothing of the old holder landed after the takeover: $before then ${std.text.show(after)}")
+            let ws = "s-${s.sid.replace("-", "")}"
+            let shown = run_limited(s.r, node_tool(s.r, ["saves", ws]), "mend-node saves")?
+            check(mut failures, shown.stdout.contains("fenced=true"), "the workspace knows it lost the worktree: ${shown.stdout}")
+            check(mut failures, queued_of(s.r, s.sid, "repo") >= 1, "its unshipped work stays queued on its disk")
+            let still = in_workspace(s.r, s.sid, "root", "cat /workspace/repo/mine.txt")?
+            check(mut failures, still.stdout.contains("after the takeover"), "its work stays on its disk")
+            let stopped = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+            check(mut failures, stopped.status == 202, "a stop is taken")
+            let (said, body) = wait_saves(s.port, s.r.key, s.sid, "state", "not_saved", 180_000)
+            check(mut failures, said && body.contains("another workspace took over") && body.contains("workspace kept"), "a stop says another workspace took over and the workspace is kept: $body")
+        }
+        check(mut failures, ran.is_some(), "ran without errors")
+        end_saving(s, srv, node, failures)
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@tag("saves")
+@timeout(ms: 1_800_000)
+test "a stop whose node or server goes away before its answer still ends saved, and the next turn lets the workspace go on" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "a stop whose node or server goes away before its answer"
+        let failures: Vec<str> = []
+        let .Some((s, srv0, node0)) = saving(name, [], [], mut failures) else {
+            assert node_unset()
+            return
+        }
+        let srv = srv0
+        let node = node0
+        let ran = try {
+            check(mut failures, turn(s, "start", mut failures)? == "completed", "the first turn completed")
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered")
+            // The node dies as the stop reaches it.
+            let _ = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+            sleep_ms(300)
+            kill_bg(node)
+            let (no_answer, body1) = wait_saves(s.port, s.r.key, s.sid, "label", "not saved · no answer from the workspace · workspace kept", 120_000)
+            check(mut failures, no_answer, "with no node a stop says so, and keeps the workspace: $body1")
+            node = bg_node_with(s.r, s.port, s.node_log, [], s.node_env.clone())?
+            let (saved1, b1) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
+            check(mut failures, saved1, "the node back, the stop is saved: $b1")
+            // The person works on: the frozen workspace goes on.
+            check(mut failures, turn(s, "after the first stop", mut failures)? == "completed", "a turn after the stop lets the workspace go on")
+            // The server dies as the node answers the next stop.
+            let _ = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+            sleep_ms(500)
+            kill_bg(srv)
+            sleep_ms(5_000)
+            srv = bg_server_env(s)?
+            let (saved2, b2) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
+            check(mut failures, saved2, "the server back, the second stop is saved: $b2")
+            check(mut failures, turn(s, "after the second stop", mut failures)? == "completed", "a turn after the second stop")
+            stop_and_compare(s, mut failures, "after the stops")?
+        }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        end_saving(s, srv, node, failures)
+        assert report(failures)
+    }
+}
+
+/// The newest registered place of `chain` of session `sid`, 0 when none.
+priv fn chain_n(port: u16, key: str, sid: str, chain: str) -> u64 needs { std.sys.Net, std.sys.Clock } {
+    let body = saves_body(port, key, sid)
+    let got: Option<api.Saves> = try std.json.decode<api.Saves>(body)
+    let .Some(s) = got else { return 0 }
+    for c in s.chains { if c.chain == chain || (chain.ends_with("-") && c.chain.starts_with(chain)) { return c.n } }
+    0
+}
+
+/// Writes an edit in the repository of `sid` and returns how long, in ms, until a new capture of
+/// its `repo` chain is registered, or 0 when none is within `ms`.
+priv fn edit_lands(s: Saving, sid: str, line: str, ms: u64) -> u64 needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let before = chain_n(s.port, s.r.key, sid, "repo")
+    let t0 = now_ns()
+    let _ = in_workspace(s.r, sid, "agent", "cd /workspace/repo && printf '$line\\n' >> edits.txt")?
+    let deadline = t0 + ms * 1_000_000
+    while now_ns() < deadline {
+        if chain_n(s.port, s.r.key, sid, "repo") > before { return (now_ns() - t0) / 1_000_000 }
+        sleep_ms(200)
+    }
+    0
+}
+
+@tag("db")
+@tag("saves")
+@timeout(ms: 1_200_000)
+test "a build chain's slow check holds up no edit, of its workspace or of another of its project" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "a build chain's slow check holds up no edit"
+        let failures: Vec<str> = []
+        // Every check of a build chain takes 60 s more than it would.
+        let .Some((s, srv, node)) = saving(name, ["MEND_SERVER_TEST_SLOW_CHECK_MS=60000"], [], mut failures) else {
+            assert node_unset()
+            return
+        }
+        let ran: Option<()> = try {
+            check(mut failures, turn(s, "start", mut failures)? == "completed", "the first turn completed")
+            // A second workspace of the same project.
+            let got = call(s.port, "GET", "/sessions/${s.sid}", s.r.key, "")?
+            let pid = json_field(got.body, "project_id")
+            let made = call(s.port, "POST", "/sessions", s.r.key, "{\"project_id\":\"$pid\"}")?
+            check(mut failures, made.status == 201, "a second session: ${made.status}")
+            let sid2 = json_field(made.body, "id")
+            let s2 = Saving { r: s.r.clone(), port: s.port, store: s.store.clone(), server_log: s.server_log.clone(), node_log: s.node_log.clone(), server_env: [], node_env: [], sid: sid2.clone(), starts: 0 }
+            check(mut failures, turn(s2, "start", mut failures)? == "completed", "the second workspace's first turn completed")
+            // Each workspace's three chains, its build chain's checked in a minute more.
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 300_000), "the first workspace's chains registered")
+            check(mut failures, wait_chains(s.port, s.r.key, sid2, 3, 300_000), "the second workspace's chains registered")
+            let bulk1 = chain_n(s.port, s.r.key, s.sid, "bulk-")
+            let bulk2 = chain_n(s.port, s.r.key, sid2, "bulk-")
+            // Both write a build directory: each build chain's check now takes a minute.
+            for sid in [s.sid.clone(), sid2.clone()] {
+                let _ = in_workspace(s.r, sid, "agent", "mkdir -p /workspace/repo/node_modules/big && head -c 3000000 /dev/urandom > /workspace/repo/node_modules/big/blob")?
+            }
+            // Past the build chain's 30 s of quiet, both its checks run.
+            sleep_ms(40_000)
+            for (sid, who) in [(s.sid.clone(), "the first"), (sid2.clone(), "the second")] {
+                let took = edit_lands(s, sid, "an edit while the build checks run", 30_000)?
+                check(mut failures, took > 0 && took < 15_000, "$who workspace's edit registers within 15 s while the build chains are checked: $took ms")
+            }
+            // Both build chains land, side by side, not one after the other.
+            let t0 = now_ns()
+            let both = false
+            while now_ns() < t0 + 180_000_000_000 {
+                if chain_n(s.port, s.r.key, s.sid, "bulk-") > bulk1 && chain_n(s.port, s.r.key, sid2, "bulk-") > bulk2 { both = true }
+                if both { break }
+                sleep_ms(500)
+            }
+            // Within the one minute each check waits, and the quiet before it, not two.
+            check(mut failures, both && now_ns() - t0 < 100_000_000_000, "both build chains register, side by side: ${(now_ns() - t0) / 1_000_000} ms")
+            let busy = count_of(std.sys.Fs.read_text(s.node_log) ?? "", "checking other captures")
+            check(mut failures, busy == 0, "a busy server is asked again as no failure, never logged as one: $busy times")
+        }
+        check(mut failures, ran.is_some(), "ran without errors")
+        end_saving(s, srv, node, failures)
+        assert report(failures)
+    }
+}

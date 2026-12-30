@@ -1,0 +1,183 @@
+namespace guest
+
+// The guest's side of shipping: the node asks for the next capture to ship (`Next`), reads its
+// manifest and packs with `ReadObject`, uploads them, registers the capture and tells the guest
+// the server's answer (`Shipped`). Only the oldest entry of a queue is ever given, so a register
+// of it still on its way can only land as what it is. The guest never talks to the server: what
+// it ships and how is the node's.
+//
+// Once a capture is taken, what nothing needs any more is swept from the store (`sweep`): never a
+// manifest a queue names, as queued or as the last the server holds, nor the parent a rebuild
+// reads against, nor any pack one of them names. That covers the change index (a read reuses
+// only what its parent's packs hold), a directory carried from an earlier save and a torn
+// `.git`'s last whole read (both are named by the manifest's packs), and it runs only while no
+// worker runs and nothing is coming in, so nothing a worker is writing is swept.
+
+/// A node waiting for a capture to ship.
+@derive(Copy, Eq)
+priv struct Shipper {
+    client: u64
+    id: u64
+    bulk: bool
+    until: u64
+}
+
+/// The most shippers waiting at once; an older one is answered `Idle`.
+pub const SHIPPERS_MAX: u64 = 8
+
+/// Commits a worker's capture to its chain's queue. Returns why it was dropped, or "".
+pub fn commit_result(state: str, mut c: ChainRun, r: ResultFile, now: u64) -> str needs { capture.disk.Sys, std.sys.Stdio } {
+    if r.unchanged { return "" }
+    let .Some(key) = capture.format.Key.parse(r.id) else { return "its id cannot be read" }
+    let p = Plan { rebuild: r.plan_rebuild, n: r.plan_n, parent: r.plan_parent.clone(), mark: r.plan_mark, count: r.plan_count, base: "", fin: r.final_save, stop: r.plan_stop }
+    let next = c.queue.clone()
+    if !next.commit(p, key, r.final_save) { return "the queue no longer puts it at ${r.plan_n}" }
+    let e = write_queue(state, c.def.name, next)
+    if e != 0 { return "the queue cannot be written: errno $e" }
+    c.queue = next
+    let _ = now
+    ""
+}
+
+priv fn kind_byte(cq: ChainQueue, e: capture.Entry) -> u8 {
+    let fin = if cq.keys.get_view(e.id) is .Some(k) { k.final_save } else { false }
+    if fin { 2 } else if e.mark { 1 } else { 0 }
+}
+
+/// What a shipper of `bulk` chains gets now, if anything.
+priv fn Saver.claimable(sv: Saver, bulk: bool) -> Option<guestproto.Reply> {
+    if sv.restoring { return .None }
+    // The chain whose oldest capture is oldest goes first: the lowest number.
+    let best: Option<(u64, u64)> = .None
+    for i in 0..sv.chains.len() {
+        let c = sv.chains[i]
+        if c.def.bulk != bulk || c.fenced { continue }
+        let .Some(e) = c.queue.claim() else { continue }
+        let better = match best { .Some((_, id)) => e.id < id, .None => true }
+        if better { best = .Some((i, e.id)) }
+    }
+    let .Some((i, _)) = best else { return .None }
+    let c = sv.chains[i]
+    let e = c.queue.claim() ?? return .None
+    let key = c.queue.key_of(e.id) ?? return .None
+    let parent: Vec<u8> = if c.queue.key_of(e.parent) is .Some(p) { p.b.to_vec() } else { [] }
+    .Some(.Queued { chain: c.def.name.clone(), id: key.b.to_vec(), n: e.n, parent, kind: kind_byte(c.queue, e) })
+}
+
+/// `Next`: a capture to ship now, or later when one is queued, or `Idle` after `wait_ms`.
+pub fn Saver.next(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u64, bulk: bool, wait_ms: u32, now: u64) -> Option<guestproto.Reply> {
+    if sv.claimable(bulk) is .Some(r) { return .Some(r) }
+    if wait_ms == 0 { return .Some(.Idle) }
+    if sv.shippers.len() >= SHIPPERS_MAX {
+        let old = sv.shippers.remove(0) ?? return .Some(.Idle)
+        reply_to(mut clients, Waiter { client: old.client, id: old.id }, .Idle)
+    }
+    sv.shippers.push(Shipper { client, id, bulk, until: now + std.num.min(wait_ms.to_u64(), 60_000) })
+    .None
+}
+
+/// Answers every waiting shipper that has a capture now, and with `timeouts` those whose wait
+/// ended, and drops those whose client is gone.
+pub fn Saver.answer_shippers(mut sv: Saver, mut clients: Vec<Client>, now: u64, timeouts: bool) {
+    let keep: Vec<Shipper> = []
+    let waiting = std.mem.replace(mut sv.shippers, [])
+    for w in waiting {
+        let alive = clients.find { c => c.key == w.client && !c.dead } is .Some(_)
+        if !alive { continue }
+        if sv.claimable(w.bulk) is .Some(r) {
+            reply_to(mut clients, Waiter { client: w.client, id: w.id }, r)
+        } else if timeouts && now >= w.until {
+            reply_to(mut clients, Waiter { client: w.client, id: w.id }, .Idle)
+        } else {
+            keep.push(w)
+        }
+    }
+    sv.shippers = keep
+}
+
+/// When the next shipper's wait ends.
+pub fn Saver.shippers_due(sv: Saver) -> Option<u64> {
+    let due: Option<u64> = .None
+    for w in sv.shippers { due = .Some(std.num.min(due ?? w.until, w.until)) }
+    due
+}
+
+/// `Shipped`: the server's answer for capture `key` of `chain`.
+pub fn Saver.shipped(mut sv: Saver, mut clients: Vec<Client>, chain: str, key: Vec<u8>, answer: guestproto.ShipAnswer, now: u64) -> guestproto.Reply needs { capture.disk.Sys, std.sys.Stdio } {
+    let .Some(k) = object_key(key.view_of()) else { return failed(.Malformed { detail: "key" }) }
+    let .Some(i) = sv.chains.find_index { c => c.def.name == chain } else { return failed(.Malformed { detail: "chain" }) }
+    if answer is .Damaged { space, key: bad } {
+        // An object of this store that is not its key's: dropped, so the rebuild writes it again.
+        if object_key(bad.view_of()) is .Some(bk) {
+            let sp = if space == .Packs { capture.format.Space.Packs } else { capture.format.Space.Manifests }
+            slog("an object of ${chain}'s captures is not its key's: ${bk.hex()} is dropped and the capture rebuilt")
+            remove_file(capture.disk.object_path(store_dir(sv.state), sp, bk))
+        }
+    }
+    if answer is .LeaseLost {
+        if !sv.chains[i].fenced { slog("another workspace took the worktree: ${chain} ships nothing more, and its queue is kept") }
+        sv.chains[i].fenced = true
+        return .Done
+    }
+    if answer is .WrongParent {
+        sv.chains[i].error = "the server holds another capture where ${chain}'s oldest goes"
+        return .Done
+    }
+    let next = sv.chains[i].queue.clone()
+    if !next.answer(k, answer) { return .Done }
+    let e = write_queue(sv.state, chain, next)
+    if e != 0 { return failed(.System { errno: e.to_i32() }) }
+    sv.chains[i].queue = next
+    if sv.chains[i].queue.q.repair != 0 {
+        // Rebuilt from the disk now: nothing of this chain ships before it is.
+        slog("the server refused a capture of ${chain}: it is rebuilt from the disk")
+        sv.chains[i].dirty(now)
+        sv.chains[i].retry_at = 0
+    }
+    sv.sweep_due = true
+    sv.answer_shippers(mut clients, now, false)
+    .Done
+}
+
+/// Removes from the store every manifest and pack no queue needs. Only while no worker runs and
+/// nothing is coming in. Returns how many objects it removed.
+pub fn Saver.sweep(mut sv: Saver) -> u64 needs { capture.disk.Sys, std.sys.Fs, std.sys.Stdio } {
+    if !sv.sweep_due || !sv.jobs.is_empty() || sv.restoring || sv.restore_pid > 0 || !sv.incoming.is_empty() || sv.keep.is_none() { return 0 }
+    sv.sweep_due = false
+    for c in sv.chains {
+        if c.queue_lost {
+            slog("the queue of ${c.def.name} cannot be read: nothing is swept")
+            return 0
+        }
+    }
+    let store = store_dir(sv.state)
+    let manifests: Set<capture.format.Key> = Set.new()
+    for c in sv.chains { for k in c.queue.live() { let _ = manifests.insert(k) } }
+    // A chain this guest no longer saves leaves nothing to sweep until it is known: its queue
+    // file may still name captures.
+    let packs: Set<capture.format.Key> = Set.new()
+    for m in manifests.items_view() {
+        let loaded = provide { capture.disk.DiskStore(store) } { try capture.format.load_manifest(m) }
+        match loaded {
+            .Ok(man) => for p in man.packs { let _ = packs.insert(p) },
+            .Err(_) => {
+                // A manifest a queue names and this disk cannot read: nothing is swept, so
+                // nothing it might name goes.
+                slog("a capture the queue names cannot be read: nothing is swept")
+                return 0
+            },
+        }
+    }
+    let removed: u64 = 0
+    for (dir, keep) in [("manifests", manifests), ("packs", packs)] {
+        let listed = try std.sys.Fs.list("$store/$dir")
+        let .Ok(names) = listed else { continue }
+        for e in names {
+            let .Some(k) = capture.format.Key.parse(e.name) else { continue }
+            if keep.contains(k) { continue }
+            remove_file("$store/$dir/${e.name}")
+            removed += 1
+        }
+    }
+    removed
+}

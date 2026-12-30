@@ -1,0 +1,106 @@
+namespace guest
+
+priv fn qkey(i: u64) -> capture.format.Key {
+    let b: [u8; 32] = [0; 32]
+    b[0] = 0x51
+    b[31] = (i & 255).to_u8()
+    b[30] = ((i >> 8) & 255).to_u8()
+    capture.format.Key { b }
+}
+
+/// Plans a save and commits it at once, as one with nothing in between.
+priv fn qsave(mut cq: ChainQueue, i: u64, final_save: bool) -> bool {
+    let .Some(p) = cq.plan(final_save, if final_save { 1 } else { 0 }) else { return false }
+    cq.commit(p, qkey(i), final_save)
+}
+
+test "a save goes on the queue in the write that makes it the head, and folds only into the newest" {
+    let cq = ChainQueue {}
+    assert cq.head().is_none()
+    assert qsave(mut cq, 1, false)
+    assert cq.head() == .Some(HeadText { chain: "", id: qkey(1).hex(), n: 1 })
+    assert qsave(mut cq, 2, false)
+    assert qsave(mut cq, 3, false)
+    // Two entries: the oldest and one the later saves fold into, at its place.
+    assert cq.q.entries.len() == 2
+    assert cq.head() == .Some(HeadText { chain: "", id: qkey(3).hex(), n: 2 })
+    // A final save is kept as itself.
+    assert qsave(mut cq, 4, true)
+    assert cq.q.entries.len() == 3
+    let claimed = cq.claim() ?? capture.Entry { id: 0, n: 0, parent: 0 }
+    assert cq.key_of(claimed.id) == .Some(qkey(1)) && claimed.n == 1
+}
+
+test "a fold planned before the oldest was taken is dropped, never folded into what ships" {
+    let cq = ChainQueue {}
+    assert qsave(mut cq, 1, false)
+    assert qsave(mut cq, 2, false)
+    // A worker plans to fold into entry 2 while entry 1 ships.
+    let plan = cq.plan(false, 0) ?? Plan { rebuild: false, n: 0, parent: "", mark: false, count: 0, base: "" }
+    assert plan.n == 2
+    // Entry 1 is taken, so entry 2 is now the oldest, and may be on its way.
+    assert cq.answer(qkey(1), .Taken)
+    assert cq.claim().map { move e => e.n } == .Some(2)
+    assert !cq.commit(plan, qkey(3), false)
+    assert cq.head() == .Some(HeadText { chain: "", id: qkey(2).hex(), n: 2 })
+    // An append planned before an answer still lands where it was planned.
+    let append = cq.plan(false, 0) ?? plan
+    assert cq.answer(qkey(2), .Held)
+    assert cq.commit(append, qkey(4), false)
+    assert cq.head() == .Some(HeadText { chain: "", id: qkey(4).hex(), n: 3 })
+}
+
+test "a refusal is rebuilt at its place with what came after it, as another capture" {
+    let cq = ChainQueue {}
+    assert qsave(mut cq, 1, false)
+    assert qsave(mut cq, 2, false)
+    assert qsave(mut cq, 3, true)
+    assert cq.answer(qkey(1), .Missing)
+    // Nothing ships and nothing snaps before the rebuild.
+    assert cq.claim().is_none()
+    let p = cq.plan(false, 0) ?? Plan { rebuild: false, n: 0, parent: "", mark: false, count: 0, base: "" }
+    assert p.rebuild && p.n == 1 && p.parent == "" && p.count == 1 && p.mark
+    // It folds the final save in: it is one, for that save's stop.
+    assert p.fin && p.stop == 1
+    assert cq.commit(p, qkey(9), false)
+    assert cq.q.entries.len() == 1 && cq.q.repair == 0
+    assert cq.claim().map { move e => e.mark } == .Some(true)
+    // Refused again: the next rebuild counts on.
+    assert cq.answer(qkey(9), .Missing)
+    let p2 = cq.plan(false, 0) ?? p
+    assert p2.count == 2 && p2.fin && p2.stop == 1
+    // A late copy of the first refusal changes nothing.
+    assert !cq.answer(qkey(1), .Missing)
+}
+
+test "the queue file comes back as it was written, and a damaged one is refused" {
+    let cq = ChainQueue {}
+    assert qsave(mut cq, 1, false)
+    assert qsave(mut cq, 2, false)
+    assert qsave(mut cq, 3, false)
+    assert cq.answer(qkey(1), .Taken)
+    let back = queue_of_text(cq.text()) ?? ChainQueue {}
+    assert back.q == cq.q && back.next == cq.next
+    assert back.head() == cq.head()
+    // The keys no queue entry names are not kept.
+    assert cq.text().keys.len() == 2
+    let bad = cq.text()
+    bad.entries[0].n = 7
+    assert queue_of_text(bad) is .None
+    let nokey = cq.text()
+    nokey.keys = []
+    assert queue_of_text(nokey) is .None
+}
+
+test "what the sweep keeps: every queued capture, its parent, and the last the server holds" {
+    let cq = ChainQueue {}
+    assert qsave(mut cq, 1, false)
+    assert cq.answer(qkey(1), .Taken)
+    assert qsave(mut cq, 2, false)
+    assert qsave(mut cq, 3, false)
+    assert qsave(mut cq, 4, false)
+    let live = cq.live()
+    assert live.contains(qkey(1)) && live.contains(qkey(2)) && live.contains(qkey(4))
+    // Folded away, and nothing needs it.
+    assert !live.contains(qkey(3))
+}

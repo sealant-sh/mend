@@ -114,7 +114,8 @@ priv fn passed_env(extra: Vec<str>, node: bool) -> Vec<str> needs { std.sys.Env 
 }
 
 priv fn server_part(root: str, plan: Plan) -> Part needs { std.sys.Env } {
-    let argv: Vec<str> = [plan.server_bin.clone(), "--listen", "127.0.0.1:${plan.server_port}", "--database-url-file", secret_path(root, "database-url")]
+    // Saves are kept beside the install, sealed under a master key of its own.
+    let argv: Vec<str> = [plan.server_bin.clone(), "--listen", "127.0.0.1:${plan.server_port}", "--database-url-file", secret_path(root, "database-url"), "--store", std.path.join(root, "saves"), "--store-key-file", secret_path(root, "store-key")]
     Part { name: "server", argv, env: passed_env([], false), state: PartState {}, next_ms: 0, up_ms: 0, failing: 0 }
 }
 

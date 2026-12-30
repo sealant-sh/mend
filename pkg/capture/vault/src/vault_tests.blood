@@ -1,0 +1,92 @@
+namespace capture.vault
+
+priv fn pattern(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(n)
+    for i in 0..n { out.push(((i * 31 + i / 7) & 255).to_u8()) }
+    out
+}
+
+priv fn contains(hay: [u8], needle: [u8]) -> bool {
+    if needle.len() == 0 || hay.len() < needle.len() { return false }
+    for i in 0..hay.len() - needle.len() + 1 {
+        let all = true
+        for j in 0..needle.len() { if hay[i + j] != needle[j] { all = false; break } }
+        if all { return true }
+    }
+    false
+}
+
+test "an object comes back whole at every size around a segment" {
+    provide { ossl.Sys } {
+        let pk = ProjectKey.new()?
+        for n in [0u64, 1, 15, 16, 17, SEGMENT - 1, SEGMENT, SEGMENT + 1, 2 * SEGMENT + 3] {
+            let plain = pattern(n)
+            let key = capture.format.Key.of(plain.view_of())
+            let s = seal(pk.public.view_of(), .Packs, key, plain.view_of())?
+            assert s.len() == sealed_size(n)
+            assert open(pk.private.view_of(), pk.public.view_of(), .Packs, key, s.view_of(), 1 << 30)? == plain
+        }
+    }
+}
+
+test "a sealed object holds no readable text and opens under nothing else" {
+    provide { ossl.Sys } {
+        let pk = ProjectKey.new()?
+        let other = ProjectKey.new()?
+        let plain = std.bytes.of_str("SECRET_TOKEN=hunter2 in .env.local, repeated SECRET_TOKEN=hunter2")
+        let key = capture.format.Key.of(plain.view_of())
+        let s = seal(pk.public.view_of(), .Packs, key, plain.view_of())?
+        assert !contains(s.view_of(), std.bytes.of_str("hunter2").view_of())
+        let o1: Option<Vec<u8>> = try open(other.private.view_of(), other.public.view_of(), .Packs, key, s.view_of(), 1 << 20)
+        assert o1.is_none()
+        // Another name or another space.
+        let o2: Option<Vec<u8>> = try open(pk.private.view_of(), pk.public.view_of(), .Manifests, key, s.view_of(), 1 << 20)
+        assert o2.is_none()
+        let o3: Option<Vec<u8>> = try open(pk.private.view_of(), pk.public.view_of(), .Packs, capture.format.Key.of(s.view_of()), s.view_of(), 1 << 20)
+        assert o3.is_none()
+    }
+}
+
+test "every flipped bit, a cut, a dropped or swapped segment is refused" {
+    provide { ossl.Sys } {
+        let pk = ProjectKey.new()?
+        let plain = pattern(2 * SEGMENT + 100)
+        let key = capture.format.Key.of(plain.view_of())
+        let s = seal(pk.public.view_of(), .Packs, key, plain.view_of())?
+        // A bit in the header, in each segment and in each tag.
+        for at in [0u64, 9, 41, 50, 60, HEADER, HEADER + SEGMENT + 3, s.len() - 1, s.len() - 17] {
+            let bad = s.clone()
+            bad[at] = bad[at] ^ 4
+            let r: Option<Vec<u8>> = try open(pk.private.view_of(), pk.public.view_of(), .Packs, key, bad.view_of(), 1 << 30)
+            assert r.is_none()
+        }
+        let cut: Option<Vec<u8>> = try open(pk.private.view_of(), pk.public.view_of(), .Packs, key, s.slice(0, s.len() - 1).view_of(), 1 << 30)
+        assert cut.is_none()
+        // The last segment dropped and the header's size cut to match: the second segment is not
+        // marked last, so it does not open as the end.
+        let o = Opener.new(pk.private.view_of(), pk.public.view_of(), .Packs, key, s.view_of()[0..HEADER], 1 << 30)?
+        let (a0, l0) = o.place(0)
+        let (a1, l1) = o.place(1)
+        let sw: Option<Vec<u8>> = try o.open(0, s.view_of()[a1..a1 + l1])
+        assert sw.is_none()
+        assert o.open(0, s.view_of()[a0..a0 + l0])? == plain.slice(0, SEGMENT)
+        // A size past what the caller allows is refused before anything is read.
+        let big: Option<Opener> = try Opener.new(pk.private.view_of(), pk.public.view_of(), .Packs, key, s.view_of()[0..HEADER], 100)
+        assert big.is_none()
+    }
+}
+
+test "a project key opens only under its master key and its own project" {
+    provide { ossl.Sys } {
+        let pk = ProjectKey.new()?
+        let master = ossl.random(32)?
+        let other = ossl.random(32)?
+        let sealed = seal_private(master.view_of(), "p1", pk.private.view_of())?
+        assert !contains(sealed.view_of(), pk.private.view_of())
+        assert open_private(master.view_of(), "p1", sealed.view_of())? == pk.private
+        let a: Option<Vec<u8>> = try open_private(other.view_of(), "p1", sealed.view_of())
+        assert a.is_none()
+        let b: Option<Vec<u8>> = try open_private(master.view_of(), "p2", sealed.view_of())
+        assert b.is_none()
+    }
+}

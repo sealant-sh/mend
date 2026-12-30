@@ -37,6 +37,10 @@ priv struct HubState {
     nodes: Vec<i32>
     /// The id of the node whose channel the engine holds and that said hello, or "".
     node: str
+    /// Projects whose capture a register is checking now, and whether of a build chain.
+    checking: Vec<(str, bool)>
+    /// For tests: what the disk store does to its next puts (`MEND_SERVER_TEST_STORE_FAULTS`).
+    faults: Vec<str>
 }
 
 /// The most upgraded node channels waiting for the engine. More are refused and closed.
@@ -98,10 +102,19 @@ pub shareable service Hub {
     fn set_node(id: str)
     /// The node that is connected, or "".
     fn node() -> str
+    /// A check of a capture of `project` may start: of those of its kind (a build chain's, or
+    /// the rest), fewer than `slots` run, and fewer than `per_project` of this project's. Pair
+    /// with `verify_end`.
+    fn verify_begin(project: str, bulk: bool, slots: u64, per_project: u64) -> bool
+    fn verify_end(project: str, bulk: bool)
+    /// For tests: the faults the disk store plays, one put each, in order.
+    fn set_faults(list: Vec<str>)
+    /// The fault for the next put, or "".
+    fn next_fault() -> str
 }
 
 pub layer mend.server.Hub.Memory: Hub {
-    let st: std.sync.Shared<std.sync.Mutex<HubState>> = std.sync.Shared.new_mutex<HubState>(HubState { streams: Map.new(), next_flight: 1, tokens: [], nodes: [], node: "" })
+    let st: std.sync.Shared<std.sync.Mutex<HubState>> = std.sync.Shared.new_mutex<HubState>(HubState { streams: Map.new(), next_flight: 1, tokens: [], nodes: [], node: "", checking: [], faults: [] })
     let engine_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     let feeder_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 
@@ -237,6 +250,44 @@ pub layer mend.server.Hub.Memory: Hub {
     }
 
     fn node() -> str { std.sync.Shared.with_mutex(st, { mut s => s.node.clone() }) }
+
+    fn verify_begin(project: str, bulk: bool, slots: u64, per_project: u64) -> bool {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let all: u64 = 0
+            let mine: u64 = 0
+            for (p, b) in s.checking {
+                if b != bulk { continue }
+                all += 1
+                if p == project { mine += 1 }
+            }
+            if all >= slots || mine >= per_project { return false }
+            s.checking.push((project.clone(), bulk))
+            true
+        })
+    }
+
+    fn verify_end(project: str, bulk: bool) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            for i in 0..s.checking.len() {
+                let (p, b) = s.checking[i].clone()
+                if p == project && b == bulk {
+                    let _: Option<(str, bool)> = try s.checking.remove(i)
+                    return
+                }
+            }
+        })
+    }
+
+    fn set_faults(list: Vec<str>) {
+        std.sync.Shared.with_mutex(st, { mut s => s.faults = list.clone() })
+    }
+
+    fn next_fault() -> str {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.faults.is_empty() { return "" }
+            s.faults.remove(0) ?? ""
+        })
+    }
 
     fn node_token_ok(hash: Vec<u8>) -> bool {
         std.sync.Shared.with_mutex(st, { mut s =>

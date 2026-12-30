@@ -490,6 +490,8 @@ priv fn handle(mut g: Guest, ci: u64, id: u64, req: guestproto.Request, now: u64
         .Restore { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
         .ReadObject { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
         .PutObject { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
+        .Next { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
+        .Shipped { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
         _ => {},
     }
     .Some(handle_process(mut g, ci, req, now))

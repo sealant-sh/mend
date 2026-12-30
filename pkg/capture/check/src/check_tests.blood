@@ -1,0 +1,405 @@
+namespace capture.check
+
+// Captures read by capture.disk from real trees, and captures written by hand to break every
+// bound, checked as the server checks them.
+
+priv fn sh(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("bash")
+    c.args = ["-c", "set -eu\n$script"]
+    std.sys.Process.run(c)?.stdout
+}
+
+priv fn scratch() -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    sh("mktemp -d /tmp/mend-check-XXXXXX")?.trim()
+}
+
+priv fn done(d: str) needs { std.sys.Process } {
+    let _: Option<str> = try sh("rm -rf -- '$d'")
+}
+
+/// Hand-written objects, packed and put in the store.
+priv struct Kit {
+    b: capture.format.PackBuilder
+    packs: Vec<capture.format.Key>
+}
+
+priv fn Kit.object(mut k: Kit, kind: capture.format.ObjectKind, bytes: [u8]) -> capture.format.Key needs { czstd.Sys } fails { czstd.Error } {
+    let key = capture.format.Key.of_object(kind, bytes)
+    if !k.b.holds(key) {
+        let frame = czstd.compress(bytes)?
+        k.b.add(key, kind, bytes.len(), frame)
+    }
+    key
+}
+
+priv fn Kit.dir(mut k: Kit, entries: Vec<capture.format.Entry>) -> capture.format.Key needs { czstd.Sys } fails { czstd.Error } {
+    k.object(.Dir, capture.format.encode_dir(entries.view_of()).view_of())?
+}
+
+/// Ends the pack being built and stores it.
+priv fn Kit.flush(mut k: Kit) needs { capture.format.Store } fails { capture.format.StoreError } {
+    if k.b.count() == 0 { return }
+    let b = std.mem.replace(mut k.b, capture.format.PackBuilder.new())
+    let (bytes, key, _) = b.finish()
+    capture.format.Store.put(.Packs, key, bytes.view_of())?
+    k.packs.push(key)
+}
+
+priv fn Kit.manifest(mut k: Kit, root: capture.format.Key) -> capture.format.Key needs { capture.format.Store } fails { capture.format.StoreError } {
+    k.flush()?
+    let packs = k.packs.clone()
+    packs.sort()
+    let m = capture.format.Manifest { root, packs, n: 1 }
+    let bytes = capture.format.encode_manifest(m)
+    let id = capture.format.Key.of(bytes.view_of())
+    capture.format.Store.put(.Manifests, id, bytes.view_of())?
+    id
+}
+
+priv fn file(name: str, chunk: capture.format.Key, size: u64) -> capture.format.Entry {
+    capture.format.Entry { name: std.bytes.of_str(name), size, extents: [capture.format.Extent { offset: 0, len: size, key: chunk }] }
+}
+
+priv fn sub(name: str, child: capture.format.Key) -> capture.format.Entry {
+    capture.format.Entry { name: std.bytes.of_str(name), kind: .Dir, child: .Some(child) }
+}
+
+priv fn is_refused(v: Verdict, part: str) -> bool {
+    match v {
+        .Refused { why } => {
+            if !why.contains(part) { let _ = dbg(why.clone()) }
+            why.contains(part)
+        },
+        .Good { .. } => false,
+        .Again { why, .. } => {
+            let _ = dbg(why.clone())
+            false
+        },
+    }
+}
+
+/// A check with nothing known: a project's first.
+priv fn fresh(id: capture.format.Key, budget: Budget) -> Verdict needs { capture.format.Store, czstd.Sys, std.sys.Clock } {
+    provide { capture.check.Facts.Memory } { check(id, budget) }
+}
+
+/// What the store was asked: whole objects and ranges.
+priv struct Asked { gets: u64 = 0, reads: u64 = 0 }
+
+/// A store that counts what it is asked, over another.
+priv layer capture.format.Store.Counted(n: view std.sync.Shared<std.sync.Mutex<Asked>>): capture.format.Store needs { capture.format.Store } {
+    fn put(space: capture.format.Space, key: capture.format.Key, bytes: [u8]) fails { capture.format.StoreError } { capture.format.Store.put(space, key, bytes)? }
+    fn size(space: capture.format.Space, key: capture.format.Key) -> u64 fails { capture.format.StoreError } {
+        std.sync.Shared.with_mutex(n, { mut a => a.reads += 1 })
+        capture.format.Store.size(space, key)?
+    }
+    fn read(space: capture.format.Space, key: capture.format.Key, offset: u64, len: u64) -> Vec<u8> fails { capture.format.StoreError } {
+        std.sync.Shared.with_mutex(n, { mut a => a.reads += 1 })
+        capture.format.Store.read(space, key, offset, len)?
+    }
+    fn get(space: capture.format.Space, key: capture.format.Key, max: u64) -> Vec<u8> fails { capture.format.StoreError } {
+        std.sync.Shared.with_mutex(n, { mut a => a.gets += 1 })
+        capture.format.Store.get(space, key, max)?
+    }
+}
+
+priv fn asked(n: view std.sync.Shared<std.sync.Mutex<Asked>>) -> (u64, u64) {
+    std.sync.Shared.with_mutex(n, { mut a =>
+        let got = (a.gets, a.reads)
+        a.gets = 0
+        a.reads = 0
+        got
+    })
+}
+
+@timeout(ms: 120_000)
+test "a capture of a real tree is good, and the next check walks only what is new" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let d = scratch()?
+        let _ = sh("""
+            mkdir -p '$d/src/a/b' '$d/src/c' && cd '$d/src'
+            head -c 3000000 /dev/urandom > a/big.bin
+            for i in $$(seq 1 200); do printf 'file %s\n' $$i > a/b/f$$i.txt; done
+            printf 'x' > c/one
+            """)?
+        let n = std.sync.Shared.new_mutex<Asked>(Asked {})
+        let checked: Option<()> = try {
+            capture.disk.make_store("$d/store")?
+            provide { capture.disk.DiskStore("$d/store"), capture.format.Store.Counted(n), capture.check.Facts.Memory } {
+                let s1 = capture.disk.capture("$d/src", capture.disk.Index.empty(), .None, capture.disk.Options { workers: 1 })?
+                let _ = asked(n)
+                let v1 = check(s1.id, Budget {})
+                // Each pack is read once, whole, and nothing else but the manifest.
+                assert v1 == Verdict.Good { read: s1.manifest.packs.len(), walked: 4 }
+                assert asked(n) == (1 + s1.manifest.packs.len(), 0)
+                // The root holds a and c, a holds big.bin and b, b holds 200 files, c one: 205.
+                let root = capture.check.Facts.dirs([s1.manifest.root]) catch { _ => fail capture.format.StoreError.Short }
+                assert root.len() == 1 && root[0].entries == 205 && root[0].packs is .Some(_)
+                // The same capture again: only its manifest is read, and nothing is walked.
+                assert check(s1.id, Budget {}) == Verdict.Good { read: 0, walked: 0 }
+                assert asked(n) == (1, 0)
+                let _ = sh("printf 'changed\n' > '$d/src/c/one'")?
+                let before = s1.manifest.packs.clone()
+                let s2 = capture.disk.capture("$d/src", s1.index, .Some(s1.manifest), capture.disk.Options { parent: .Some(s1.id), n: 2, workers: 1 })?
+                let fresh_packs = s2.manifest.packs.len() - packs_reused(s2.manifest.packs.clone(), before)
+                let _ = asked(n)
+                // Only the new packs are read, once each, and only the root and c are walked.
+                assert check(s2.id, Budget {}) == Verdict.Good { read: fresh_packs, walked: 2 }
+                assert asked(n) == (1 + fresh_packs, 0)
+            }
+        }
+        std.sync.Shared.release_mutex(move n)
+        done(d)
+        assert checked.is_some()
+    }
+}
+
+priv fn packs_reused(now: Vec<capture.format.Key>, before: Vec<capture.format.Key>) -> u64 {
+    let n: u64 = 0
+    for p in now { if before.contains(p) { n += 1 } }
+    n
+}
+
+@timeout(ms: 120_000)
+test "a pack missing, changed or left out of the manifest refuses the capture" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys } {
+        let d = scratch()?
+        let checked: Option<()> = try {
+            capture.disk.make_store("$d/store")?
+            provide { capture.disk.DiskStore("$d/store") } {
+                let k = Kit { b: capture.format.PackBuilder.new(), packs: [] }
+                let c1 = k.object(.Chunk, std.bytes.of_str("hello").view_of())?
+                k.flush()?
+                let chunk_pack = k.packs[0]
+                let root = k.dir([file("hello.txt", c1, 5)])?
+                let id = k.manifest(root)?
+                assert fresh(id, Budget {}) is .Good { .. }
+                // The manifest without the chunk's pack.
+                let m = capture.format.load_manifest(id) catch { _ => fail capture.format.StoreError.Short }
+                let tree_only: Vec<capture.format.Key> = []
+                for p in m.packs { if p != chunk_pack { tree_only.push(p) } }
+                let bytes = capture.format.encode_manifest(capture.format.Manifest { root, packs: tree_only, n: 1 })
+                let short_id = capture.format.Key.of(bytes.view_of())
+                capture.format.Store.put(.Manifests, short_id, bytes.view_of())?
+                assert is_refused(fresh(short_id, Budget {}), "names a chunk in no pack")
+                // The chunk's pack changed on the disk, then gone.
+                let path = capture.disk.object_path("$d/store", .Packs, chunk_pack)
+                let _ = sh("chmod u+w '$path'; printf 'X' | dd of='$path' bs=1 seek=3 conv=notrunc 2>/dev/null")?
+                assert is_refused(fresh(id, Budget {}), "damaged")
+                let _ = sh("rm -f '$path'")?
+                assert is_refused(fresh(id, Budget {}), "missing")
+                // A manifest that is not there.
+                assert is_refused(fresh(capture.format.Key.of(std.bytes.of_str("none").view_of()), Budget {}), "missing")
+            }
+        }
+        done(d)
+        assert checked.is_some()
+    }
+}
+
+@timeout(ms: 120_000)
+test "a tree that expands without end is refused at once, not walked" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys } {
+        let d = scratch()?
+        let checked: Option<()> = try {
+            capture.disk.make_store("$d/store")?
+            provide { capture.disk.DiskStore("$d/store") } {
+                let k = Kit { b: capture.format.PackBuilder.new(), packs: [] }
+                let c1 = k.object(.Chunk, std.bytes.of_str("x").view_of())?
+                // One directory named a thousand times in each of four levels.
+                let level = k.dir([file("f", c1, 1)])?
+                for _ in 0u64..4 {
+                    let names: Vec<capture.format.Entry> = []
+                    for i in 0u64..1_000 { names.push(sub("d${1_000 + i}", level)) }
+                    level = k.dir(names)?
+                }
+                let id = k.manifest(level)?
+                let t0 = std.sys.Clock.now()
+                assert is_refused(fresh(id, Budget {}), "more than 8388608 entries")
+                // It read five directory objects, not 10^12.
+                assert std.sys.Clock.now() - t0 < 20_000_000_000
+            }
+        }
+        done(d)
+        assert checked.is_some()
+    }
+}
+
+@timeout(ms: 300_000)
+test "directory objects that decompress to their bound in great numbers stop at the check's budget" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys } {
+        let d = scratch()?
+        let checked: Option<()> = try {
+            capture.disk.make_store("$d/store")?
+            provide { capture.disk.DiskStore("$d/store") } {
+                let k = Kit { b: capture.format.PackBuilder.new(), packs: [] }
+                let c1 = k.object(.Chunk, std.bytes.of_str("x").view_of())?
+                // Directories of 60,000 long names each: small packed, 15 MB each decompressed.
+                let subs: Vec<capture.format.Entry> = []
+                for j in 0u64..12 {
+                    let entries: Vec<capture.format.Entry> = []
+                    for i in 0u64..60_000 {
+                        let name = "${1_000_000 + i}-${j}-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                        entries.push(file(name, c1, 1))
+                    }
+                    let key = k.dir(entries)?
+                    subs.push(sub("s${100 + j}", key))
+                    k.flush()?
+                }
+                let root = k.dir(subs)?
+                let id = k.manifest(root)?
+                let whole = fresh(id, Budget {})
+                if whole is .Refused { why } { let _ = dbg(why.clone()) }
+                if whole is .Again { why, .. } { let _ = dbg(why.clone()) }
+                assert whole is .Good { .. }
+                assert is_refused(fresh(id, Budget { bytes: 50_000_000 }), "past 50000000 bytes")
+                // Out of time is not a refusal: it comes back later.
+                assert fresh(id, Budget { ms: 0 }) is .Again { .. }
+            }
+        }
+        done(d)
+        assert checked.is_some()
+    }
+}
+
+@timeout(ms: 120_000)
+test "objects that are not their keys' and kinds that are swapped are refused" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys } {
+        let d = scratch()?
+        let checked: Option<()> = try {
+            capture.disk.make_store("$d/store")?
+            provide { capture.disk.DiskStore("$d/store") } {
+                let k = Kit { b: capture.format.PackBuilder.new(), packs: [] }
+                let c1 = k.object(.Chunk, std.bytes.of_str("x").view_of())?
+                // A directory object under a key that is not its bytes'.
+                let real = capture.format.encode_dir([file("a", c1, 1)])
+                let wrong = capture.format.Key.of_object(.Dir, std.bytes.of_str("something else").view_of())
+                let frame = czstd.compress(real.view_of())?
+                k.b.add(wrong, .Dir, real.len(), frame)
+                let id = k.manifest(wrong)?
+                assert is_refused(fresh(id, Budget {}), "not its key's")
+                // A file whose chunk is a directory object.
+                let k2 = Kit { b: capture.format.PackBuilder.new(), packs: [] }
+                let inner = k2.dir([])?
+                let root2 = k2.dir([file("a", inner, 1)])?
+                let id2 = k2.manifest(root2)?
+                assert is_refused(fresh(id2, Budget {}), "names a chunk in no pack")
+                // A directory whose child is a chunk.
+                let k3 = Kit { b: capture.format.PackBuilder.new(), packs: [] }
+                let c3 = k3.object(.Chunk, std.bytes.of_str("y").view_of())?
+                let root3 = k3.dir([sub("s", c3)])?
+                let id3 = k3.manifest(root3)?
+                assert is_refused(fresh(id3, Budget {}), "another kind")
+            }
+        }
+        done(d)
+        assert checked.is_some()
+    }
+}
+
+
+@timeout(ms: 120_000)
+test "a directory checked before is walked again when the manifest leaves out a pack its tree needs" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys } {
+        let d = scratch()?
+        let n = std.sync.Shared.new_mutex<Asked>(Asked {})
+        let checked: Option<()> = try {
+            capture.disk.make_store("$d/store")?
+            provide { capture.disk.DiskStore("$d/store"), capture.format.Store.Counted(n), capture.check.Facts.Memory } {
+                let k = Kit { b: capture.format.PackBuilder.new(), packs: [] }
+                // The chunk in a pack of its own, then the directory that needs it, then the root.
+                let c = k.object(.Chunk, std.bytes.of_str("work").view_of())?
+                k.flush()?
+                let sub_dir = k.dir([file("f", c, 4)])?
+                let root1 = k.dir([sub("a", sub_dir)])?
+                let id1 = k.manifest(root1)?
+                assert check(id1, Budget {}) is .Good { .. }
+                let all_packs = k.packs.clone()
+                // The next capture names the same directory and not the chunk's pack: it does not
+                // restore, and the server says so.
+                let _ = k.packs.remove(0)?
+                let root2 = k.dir([sub("a", sub_dir), sub("b", sub_dir)])?
+                let id2 = k.manifest(root2)?
+                let restored = try capture.disk.restore("$d/out", id2, capture.disk.RestoreOptions {})
+                assert restored.is_err()
+                assert is_refused(check(id2, Budget {}), "names a chunk in no pack")
+                // With every pack named, the directory is not walked again.
+                k.packs = all_packs
+                let root3 = k.dir([sub("a", sub_dir), sub("c", sub_dir)])?
+                let id3 = k.manifest(root3)?
+                let _ = asked(n)
+                assert check(id3, Budget {}) == Verdict.Good { read: 1, walked: 1 }
+                assert asked(n) == (2, 0)
+            }
+        }
+        std.sync.Shared.release_mutex(move n)
+        done(d)
+        assert checked.is_some()
+    }
+}
+
+@timeout(ms: 120_000)
+test "a directory whose tree spans more packs than a record names is walked again from its kept frame" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys } {
+        let d = scratch()?
+        let n = std.sync.Shared.new_mutex<Asked>(Asked {})
+        let checked: Option<()> = try {
+            capture.disk.make_store("$d/store")?
+            provide { capture.disk.DiskStore("$d/store"), capture.format.Store.Counted(n), capture.check.Facts.Memory } {
+                let k = Kit { b: capture.format.PackBuilder.new(), packs: [] }
+                // A file in each of PACKS_CAP + 6 packs, in one directory.
+                let files: Vec<capture.format.Entry> = []
+                for i in 0u64..PACKS_CAP + 6 {
+                    let c = k.object(.Chunk, std.bytes.of_str("file $i").view_of())?
+                    k.flush()?
+                    files.push(file("f${1_000 + i}", c, std.bytes.of_str("file $i").len()))
+                }
+                let wide = k.dir(files)?
+                let root1 = k.dir([sub("w", wide)])?
+                let id1 = k.manifest(root1)?
+                assert check(id1, Budget {}) is .Good { .. }
+                let rec = capture.check.Facts.dirs([wide]) catch { _ => fail capture.format.StoreError.Short }
+                assert rec.len() == 1 && rec[0].packs is .None && !rec[0].frame.is_empty()
+                // A capture beside it: the wide directory is walked again, from its kept frame and
+                // what is known of its packs, reading nothing more of the store.
+                let root2 = k.dir([sub("w", wide), sub("x", wide)])?
+                let id2 = k.manifest(root2)?
+                let _ = asked(n)
+                assert check(id2, Budget {}) == Verdict.Good { read: 1, walked: 2 }
+                assert asked(n) == (2, 0)
+            }
+        }
+        std.sync.Shared.release_mutex(move n)
+        done(d)
+        assert checked.is_some()
+    }
+}
+
+@timeout(ms: 120_000)
+test "a directory kept by its frame is refused when no named pack holds the directory object itself" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys } {
+        let d = scratch()?
+        let checked: Option<()> = try {
+            capture.disk.make_store("$d/store")?
+            provide { capture.disk.DiskStore("$d/store"), capture.check.Facts.Memory } {
+                let k = Kit { b: capture.format.PackBuilder.new(), packs: [] }
+                let files: Vec<capture.format.Entry> = []
+                for i in 0u64..PACKS_CAP + 6 {
+                    let c = k.object(.Chunk, std.bytes.of_str("file $i").view_of())?
+                    k.flush()?
+                    files.push(file("f${1_000 + i}", c, std.bytes.of_str("file $i").len()))
+                }
+                let wide = k.dir(files)?
+                let id1 = k.manifest(k.dir([sub("w", wide)])?)?
+                assert check(id1, Budget {}) is .Good { .. }
+                // The next capture names every file's pack, and not the one the directory is in.
+                let _ = k.packs.pop()?
+                let id2 = k.manifest(k.dir([sub("w", wide), sub("x", wide)])?)?
+                assert (try capture.disk.restore("$d/out", id2, capture.disk.RestoreOptions {})).is_err()
+                assert is_refused(check(id2, Budget {}), "is in no pack the manifest names")
+            }
+        }
+        done(d)
+        assert checked.is_some()
+    }
+}

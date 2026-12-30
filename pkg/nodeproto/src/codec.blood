@@ -145,7 +145,7 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
             .None
         },
         .Interrupt { session, turn } | .Ask { session, turn } => if is_uuid(session) && is_uuid(turn) { .None } else { .Some("id") },
-        .Ack { session, .. } => if is_uuid(session) { .None } else { .Some("session") },
+        .Ack { session, .. } | .Stop { session, .. } => if is_uuid(session) { .None } else { .Some("session") },
     }
 }
 
@@ -153,6 +153,6 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
 pub fn ToNode.session(m: ToNode) -> str {
     match m {
         .Welcome { .. } => "",
-        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } => session.clone(),
+        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } => session.clone(),
     }
 }

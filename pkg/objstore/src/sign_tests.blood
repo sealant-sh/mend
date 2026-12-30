@@ -1,0 +1,39 @@
+namespace objstore
+
+test "a SigV4 presigned URL matches AWS's own example" {
+    provide { ossl.Sys } {
+        // docs.aws.amazon.com, "Authenticating Requests: Using Query Parameters".
+        let unix: i64 = 1_369_353_600
+        assert amz_date(unix) == "20130524T000000Z"
+        let url = sigv4_url("GET", "https://examplebucket.s3.amazonaws.com", "examplebucket.s3.amazonaws.com", "/test.txt", "us-east-1", "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", unix, 86_400, [])?
+        assert url.ends_with("X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404")
+        assert url.contains("X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request")
+    }
+}
+
+test "a disk token names one object, opens only under its secret, and expires" {
+    provide { ossl.Sys } {
+        let secret = ossl.random(32)?
+        let g = Grant { project: "p1", space: .Packs, key: capture.format.Key.of(std.bytes.of_str("x").view_of()), max: 100, expires: 1_000 }
+        let t = sign_grant(secret.view_of(), g)?
+        assert check_grant(secret.view_of(), t, 999) == .Some(g.clone())
+        assert check_grant(secret.view_of(), t, 1_001) is .None
+        let other = ossl.random(32)?
+        assert check_grant(other.view_of(), t, 999) is .None
+        // A changed grant with the old MAC.
+        let g2 = Grant { project: "p2", space: .Packs, key: g.key, max: 100, expires: 1_000 }
+        let t2 = sign_grant(secret.view_of(), g2)?
+        let dot = t.find(".") ?? 0
+        let dot2 = t2.find(".") ?? 0
+        let forged = "${t2[0..dot2].clone()}.${t[dot + 1..].clone()}"
+        assert check_grant(secret.view_of(), forged, 999) is .None
+        assert check_grant(secret.view_of(), "zz", 0) is .None
+    }
+}
+
+test "unix seconds of a wall time" {
+    assert unix_of_rfc3339("1970-01-01T00:00:00Z") == 0
+    assert unix_of_rfc3339("2013-05-24T00:00:00Z") == 1_369_353_600
+    assert unix_of_rfc3339("2026-12-29T13:45:07.25Z") == 1_798_551_907
+    assert amz_date(1_798_551_907) == "20261229T134507Z"
+}

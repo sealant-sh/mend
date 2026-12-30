@@ -1,0 +1,156 @@
+namespace objstore
+
+// Presigned URLs. For S3, AWS Signature Version 4 in the query string, path style, the payload
+// unsigned; for the server's own disk, a token the server signs with a secret of its own. Either
+// URL lets its holder do one thing to one object until it expires, and nothing else: a node gets
+// these and never a credential.
+
+/// What signs for an S3 bucket. `endpoint` is `http://A.B.C.D:PORT`, reached as `objstore.Url`
+/// says.
+@derive(Eq)
+pub struct S3 {
+    pub endpoint: str
+    pub bucket: str
+    pub zone: str
+    pub access_key: str
+    pub secret_key: str
+}
+
+priv fn hexs(b: [u8]) -> str { std.text.to_hex(b.to_vec()) }
+
+priv fn sha256_hex(s: str) -> str {
+    let d = std.crypto.sha256(std.bytes.of_str(s).view_of())
+    let v: Vec<u8> = []
+    for b in d { v.push(b) }
+    std.text.to_hex(v)
+}
+
+/// Percent-encodes everything but the unreserved characters, as SigV4 asks.
+pub fn uri_encode(s: str, keep_slash: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let hex = "0123456789ABCDEF"
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let unreserved = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~'
+        if unreserved || (keep_slash && b == '/') {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((b >> 4).to_u64()))
+            out.push_byte(hex.byte((b & 15).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn two(v: i64) -> str { if v < 10 { "0$v" } else { "$v" } }
+
+/// `YYYYMMDDTHHMMSSZ` for `unix` seconds.
+pub fn amz_date(unix: i64) -> str {
+    let days = if unix >= 0 { unix / 86_400 } else { -((-unix + 86_399) / 86_400) }
+    let secs = unix - days * 86_400
+    let d = std.time.civil_from_days(days)
+    let text = std.time.format_date(d)
+    let ymd = text.replace("-", "")
+    let h = secs / 3600
+    let m = (secs % 3600) / 60
+    let s = secs % 60
+    "${ymd}T${two(h)}${two(m)}${two(s)}Z"
+}
+
+/// A SigV4 presigned URL for `method` on `path` (already encoded, starting with `/`) at `host`.
+/// `signed` are headers besides `host` the request must carry exactly, with lowercase names in
+/// order: a request without them does not match the signature.
+pub fn sigv4_url(method: str, scheme_host: str, host: str, path: str, zone: str, access_key: str, secret_key: str, unix: i64, expires: u64, signed: Vec<(str, str)>) -> str needs { ossl.Sys } fails { ossl.CryptoError } {
+    let date = amz_date(unix)
+    let day: str = date[0..8].clone()
+    let scope = "$day/$zone/s3/aws4_request"
+    let cred = uri_encode("$access_key/$scope", false)
+    let names: Vec<str> = ["host"]
+    let lines = "host:$host\n"
+    for (n, v) in signed {
+        names.push(n.clone())
+        lines = "$lines$n:$v\n"
+    }
+    let signed_names = std.text.join(names, ";")
+    let query = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=$cred&X-Amz-Date=$date&X-Amz-Expires=$expires&X-Amz-SignedHeaders=${uri_encode(signed_names, false)}"
+    let canonical = "$method\n$path\n$query\n$lines\n$signed_names\nUNSIGNED-PAYLOAD"
+    let to_sign = "AWS4-HMAC-SHA256\n$date\n$scope\n${sha256_hex(canonical)}"
+    let k1 = ossl.hmac_sha256(std.bytes.of_str("AWS4$secret_key").view_of(), std.bytes.of_str(day).view_of())?
+    let k2 = ossl.hmac_sha256(k1.view_of(), std.bytes.of_str(zone).view_of())?
+    let k3 = ossl.hmac_sha256(k2.view_of(), std.bytes.of_str("s3").view_of())?
+    let k4 = ossl.hmac_sha256(k3.view_of(), std.bytes.of_str("aws4_request").view_of())?
+    let sig = ossl.hmac_sha256(k4.view_of(), std.bytes.of_str(to_sign).view_of())?
+    "$scheme_host$path?$query&X-Amz-Signature=${hexs(sig.view_of())}"
+}
+
+/// The presigned URL of `object` in the bucket. A PUT's signs `If-None-Match: *`, so the store
+/// keeps the object written first: a put that leaves the header out is refused, not taken.
+pub fn S3.url(s: S3, method: str, object: str, unix: i64, expires: u64) -> str needs { ossl.Sys } fails { ossl.CryptoError } {
+    let host: str = if s.endpoint.starts_with("http://") { s.endpoint[7..].clone() } else { s.endpoint.clone() }
+    let path = "/${uri_encode(s.bucket, false)}/${uri_encode(object, true)}"
+    let signed: Vec<(str, str)> = if method == "PUT" { [("if-none-match", "*")] } else { [] }
+    sigv4_url(method, s.endpoint, host, path, s.zone, s.access_key, s.secret_key, unix, expires, signed)?
+}
+
+/// What a disk token lets its holder do: put one object of at most `max` bytes before `expires`.
+@derive(Eq, Show)
+pub struct Grant {
+    pub project: str
+    pub space: capture.format.Space
+    pub key: capture.format.Key
+    pub max: u64
+    pub expires: i64
+}
+
+priv fn space_name(s: capture.format.Space) -> str { match s { .Packs => "packs", .Manifests => "manifests" } }
+
+priv fn grant_text(g: Grant) -> str { "v1|${g.project}|${space_name(g.space)}|${g.key.hex()}|${g.max}|${g.expires}" }
+
+/// The token of `g`, signed with `secret`: the grant's text in hex, a dot, and its MAC.
+pub fn sign_grant(secret: [u8], g: Grant) -> str needs { ossl.Sys } fails { ossl.CryptoError } {
+    let text = grant_text(g)
+    let mac = ossl.hmac_sha256(secret, std.bytes.of_str(text).view_of())?
+    "${hexs(std.bytes.of_str(text).view_of())}.${hexs(mac.view_of())}"
+}
+
+priv fn unhex(s: str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 { return .None }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let hi = hexd(s.byte(i)) ?? return .None
+        let lo = hexd(s.byte(i + 1)) ?? return .None
+        out.push((hi << 4) | lo)
+        i += 2
+    }
+    .Some(out)
+}
+
+priv fn hexd(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    .None
+}
+
+/// The grant a token names, when its MAC is `secret`'s and it has not expired at `now`.
+pub fn check_grant(secret: [u8], token: str, now: i64) -> Option<Grant> needs { ossl.Sys } {
+    if token.len() > 1_024 { return .None }
+    let dot = token.find(".") ?? return .None
+    let text_bytes = unhex(token[0..dot].clone()) ?? return .None
+    let mac = unhex(token[dot + 1..].clone()) ?? return .None
+    let want = ossl.hmac_sha256(secret, text_bytes.view_of()) ?? return .None
+    if mac.len() != 32 { return .None }
+    let diff: u8 = 0
+    for i in 0u64..32 { diff = diff | (mac[i] ^ want[i]) }
+    if diff != 0 { return .None }
+    let text = std.text.from_utf8(text_bytes) ?? return .None
+    let parts = text.split("|")
+    if parts.len() != 6 || parts[0] != "v1" { return .None }
+    let space: capture.format.Space = match parts[2] { "packs" => .Packs, "manifests" => .Manifests, _ => return .None }
+    let key = capture.format.Key.parse(parts[3]) ?? return .None
+    let max = std.num.parse_u64(parts[4]) ?? return .None
+    let expires = std.num.parse_i64(parts[5]) ?? return .None
+    if now > expires { return .None }
+    .Some(Grant { project: parts[1].clone(), space, key, max, expires })
+}
