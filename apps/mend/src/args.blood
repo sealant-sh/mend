@@ -6,7 +6,12 @@ pub enum Cmd {
     /// `topic` is a command's name, or empty for the whole program.
     Help { topic: str }
     Version
-    Login { server: str }
+    /// `mend login <url> [--key-stdin]`: the browser approves this machine, or a key is read.
+    Login { server: str, key_stdin: bool = false, browser: bool = false }
+    /// A command of people, organizations and access, as typed (`people.blood`).
+    Access { words: Vec<str> }
+    /// `mend server password [--login NAME]`: sets the local person's password.
+    ServerPassword { words: Vec<str> }
     ProjectAdd { name: str, repositories: Vec<str>, json: bool }
     ProjectList { json: bool }
     /// `prompt` is `None` when it comes from standard input.
@@ -106,7 +111,7 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
             w.json = true
             continue
         }
-        if flag == "--save" || flag == "--no-wait" || flag == "--without" {
+        if flag == "--save" || flag == "--no-wait" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" {
             if inline is .Some(_) { fail usage("$flag takes no value.", topic) }
             w.switches.push(flag)
             continue
@@ -257,14 +262,17 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
         }
         fail usage("session has no command called $sub.", "session delete")
     }
+    if is_access_command(first, args.get_cloned(1) ?? "") { return .Access { words: args.clone() } }
+    if first == "server" && (args.get_cloned(1) ?? "") == "password" { return .ServerPassword { words: args.clone() } }
     if first == "server" { return parse_server_cmd(args)? }
     if first.starts_with("-") { fail usage("$first is not a command.", "") }
     let topic = first
     match topic {
         "login" => {
-            let w = words(args, 1, topic, [])?
+            let w = words(args, 1, topic, ["--key-stdin", "--browser"])?
             if w.help { return .Help { topic } }
-            .Login { server: one(w, topic, "the server's URL")? }
+            if w.switches.contains("--key-stdin") && w.switches.contains("--browser") { fail usage("login takes --key-stdin or --browser, not both.", topic) }
+            .Login { server: one(w, topic, "the server's URL")?, key_stdin: w.switches.contains("--key-stdin"), browser: w.switches.contains("--browser") }
         },
         "codex" => {
             let w = words(args, 1, topic, ["--project", "--json"])?
@@ -362,7 +370,8 @@ pub const MAIN_HELP: str = """
     mend: start coding agents on your Mend server and follow them from the terminal.
 
     Usage:
-      mend login <server url>
+      mend login <server url> [--key-stdin]
+      mend whoami, mend org, mend keys, mend invite, mend join <link>, mend members ...
       mend project add [--name <name>] <repository url>...
       mend project ls [--json]
       mend codex [--project <name or id>] [--json] [<prompt>]
@@ -399,11 +408,15 @@ pub fn help_for(topic: str) -> Option<str> {
     let body = match topic {
         "" => MAIN_HELP,
         "login" => """
-            Usage: mend login <server url>
+            Usage: mend login <server url> [--key-stdin | --browser]
 
-            Saves the server and your access key, after checking the key with the server.
-            mend asks for the key without showing it, or reads it from standard input when
-            that is not a terminal:
+            Opens your browser to approve this machine, and keeps the key it is given. mend makes
+            the key itself and sends the server only its hash; you sign in on the page if you
+            have to, check that it shows the code mend shows, and approve. The page is
+            <server url>/approve; open it yourself if no browser opens.
+
+            With --key-stdin, or when standard input is not a terminal and --browser is not given,
+            it takes a key you already have instead, after checking it with the server:
 
               mend-server create-person --name Ada | mend login http://127.0.0.1:8470
 

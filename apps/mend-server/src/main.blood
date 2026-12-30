@@ -13,7 +13,7 @@ pub const USAGE: str = """
       mend-server create-node --name NAME [--token-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server forget-node --node ID [--yes] [--database-url URL | --database-url-file FILE]
       mend-server store [--database-url URL | --database-url-file FILE]
-      mend-server set-password --person ID [--login NAME] [--database-url URL | --database-url-file FILE] < PASSWORD
+      mend-server set-password (--person ID | --key-file FILE) [--login NAME] [--database-url URL | --database-url-file FILE] < PASSWORD
       mend-server --version
 
     The database URL comes from --database-url, the first line of --database-url-file, or
@@ -180,6 +180,8 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             if !api.is_uuid(value) { fail BadArgs {} }
             let login = if o.command is .SetPassword { login, .. } { login.clone() } else { "" }
             o.command = .SetPassword { person: value.to_owned(), login }
+        } else if flag == "--key-file" && o.command is .SetPassword { .. } {
+            o.secret_file = value.to_owned()
         } else if flag == "--login" && o.command is .SetPassword { .. } {
             let person = if o.command is .SetPassword { person, .. } { person.clone() } else { "" }
             o.command = .SetPassword { person, login: value.to_owned() }
@@ -204,7 +206,7 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
         fail BadArgs {}
     }
     if o.command is .ForgetNode { node, .. } && !api.is_uuid(node) { fail BadArgs {} }
-    let bad_person = if o.command is .SetPassword { person, .. } { !api.is_uuid(person) } else { false }
+    let bad_person = if o.command is .SetPassword { person, .. } { !api.is_uuid(person) && o.secret_file.is_empty() } else { false }
     if bad_person { fail BadArgs {} }
     o
 }
@@ -247,7 +249,7 @@ pub fn main() -> u8 {
             .CreateNode { name } => create_node_command(o.database_url, name, o.secret_file),
             .ForgetNode { node, yes } => forget_node_command(o.database_url, node, yes),
             .Store => store_command(o.database_url),
-            .SetPassword { person, login } => set_password_command(o.database_url, person, login),
+            .SetPassword { person, login } => set_password_command(o.database_url, person, o.secret_file, login),
             .Serve => serve(o),
         }
     }

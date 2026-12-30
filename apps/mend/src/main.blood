@@ -80,7 +80,9 @@ priv fn run(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.
             out_text("mend $VERSION\n")
             0
         },
-        .Login { server } => login(server),
+        .Login { server, key_stdin, browser } => if browser || (!key_stdin && std.sys.Stdio.is_tty(0)) { login_browser(server) } else { login(server) },
+        .Access { words } => access_command(words, saved_endpoint()),
+        .ServerPassword { words } => server_password(words),
         .ServerStart { runtime, image, codex_login, port } => server_start(StartOptions { runtime: runtime.clone(), image: image.clone(), codex_login: codex_login.clone(), port: port.to_u64() }),
         .ServerStop => server_stop(),
         .ServerStatus => server_status(),
@@ -1027,4 +1029,101 @@ priv fn discard(mut io: Io, at: Endpoint, wanted: str, workspace: str, node: str
     let done = call_json<api.DiscardAnswer>(mut io, at, .Post, path, std.json.encode(api.DiscardDraft { workspace: shown.workspace.clone(), node: shown.node.clone(), confirm: code }), 200)?
     if json { out_text("${std.json.encode(done)}\n") } else { out_text("discarded workspace ${clean_text(done.workspace)} of session $short; it is removed once its machine answers, and the session's next prompt goes on from its saves\n") }
     0
+}
+
+/// The saved login as an endpoint, or `None` when there is none to use.
+priv fn saved_endpoint() -> Option<Endpoint> needs { std.sys.Env, std.sys.Fs } {
+    let dir = (try config_dir()).ok() ?? return .None
+    let saved = (try load_login(dir)).ok() ?? return .None
+    let s = (try parse_server(saved.server)).ok() ?? return .None
+    .Some(Endpoint { server: s, key: saved.key })
+}
+
+/// How long `mend login` waits for the browser, and how often it asks.
+pub const APPROVAL_WAIT_MS: u64 = 600_000
+pub const APPROVAL_POLL_MS: u64 = 2_000
+
+/// `mend login <url>` at a terminal: this machine makes its key, the browser approves it.
+priv fn login_browser(raw: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let s = parse_server(raw) catch { p => {
+        say(p.message(raw))
+        return 2
+    } }
+    let dir = config_dir() catch { p => {
+        say(p.message)
+        return 1
+    } }
+    let made = try {
+        let k = std.sys.Random.bytes(32)?
+        let p = std.sys.Random.bytes(32)?
+        ("${api.KEY_PREFIX}${std.enc.hex_str(k.view_of())}", std.enc.hex_str(p.view_of()))
+    }
+    let .Ok((key, poll)) = made else {
+        say("no randomness for a key.")
+        return 1
+    }
+    let digest = std.crypto.sha256(std.bytes.of_str(key).view_of())
+    let kb: Vec<u8> = []
+    for b in digest { kb.push(b) }
+    let kh = std.enc.hex_str(kb.view_of())
+    let opened = try Io.open()
+    let .Ok(io) = opened else {
+        say("could not watch for Ctrl-C on this system.")
+        return 1
+    }
+    let at = Endpoint { server: s.clone(), key: "" }
+    let got = try {
+        let started = call_json<api.ApprovalStarted>(mut io, at, .Post, api.Route.StartApproval.pattern(), std.json.encode(api.ApprovalDraft { machine: machine_name(), key_sha256: kh, poll: poll.clone() }), 201)?
+        say("approve this machine in your browser: ${started.url}")
+        say("check that the page shows ${started.code}. Waiting for up to ${started.expires_in_secs / 60} minutes; Ctrl-C stops.")
+        open_browser(started.url)
+        let deadline = now_ms() + APPROVAL_WAIT_MS
+        let path = api.Route.PollApproval.path_for(started.id)
+        loop {
+            let st = call_json<api.ApprovalState>(mut io, at, .Post, path, std.json.encode(api.PollDraft { poll: poll.clone() }), 200)?
+            if st.state != "waiting" { break st.state }
+            if now_ms() > deadline { break "expired" }
+            io.sleep(APPROVAL_POLL_MS)?
+        }
+    }
+    io.close()
+    let state = match move got {
+        .Ok(st) => st,
+        .Err(t) => return report(t, s),
+    }
+    if state != "approved" {
+        say(if state == "denied" { "the approval was denied; nothing was saved." } else { "the code expired before it was approved; nothing was saved. Run mend login again." })
+        return 1
+    }
+    save_login(dir, Saved { server: s.url.clone(), key: key.clone() }) catch { p => {
+        say(p.message)
+        return 1
+    } }
+    say("logged in to ${s.url}. The key is in ${std.path.join(dir, LOGIN_FILE)}, which only you can read; mend keys lists it.")
+    0
+}
+
+/// Opens `url` in the browser, if this machine has one to open. Nothing is waited for, and a
+/// failure is only a page the person opens themselves.
+priv fn open_browser(url: str) needs { std.sys.Process, std.sys.Env } {
+    if (std.sys.Env.var("MEND_NO_BROWSER") ?? "") != "" { return }
+    for program in ["xdg-open", "open"] {
+        let c = std.sys.command(program)
+        c.args = [url.clone()]
+        let spawned = try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })
+        match move spawned {
+            .Ok(child) => {
+                // A browser that is not reaped now is reaped by whoever outlives it.
+                match move std.sys.IoChild.detach(move child) {
+                    .Ok(_) => (),
+                    .Err(e) => {
+                        let std.sys.IoDetachError { child: left, error: _ } = move e
+                        left.abort()
+                    },
+                }
+                return
+            },
+            .Err(_) => (),
+        }
+    }
 }

@@ -4,7 +4,7 @@ namespace mend
 pub const MAX_HEAD: u64 = 65_536
 
 /// The head of an HTTP/1.1 response.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct Head {
     pub status: u16
     /// `Content-Length`, when given.
@@ -12,6 +12,8 @@ pub struct Head {
     pub chunked: bool
     /// Where the body starts in the bytes read.
     pub body_start: u64
+    /// The sign-in cookie the server set, `name=value`, or "": only a password sign-in sets one.
+    pub session_cookie: str = ""
 }
 
 @derive(Copy, Eq, Show)
@@ -55,6 +57,9 @@ pub fn parse_head(raw: [u8], end: u64) -> Head fails { BadHead } {
             let n = std.num.parse_u64(value) ?? fail BadHead {}
             if head.length is .Some(old) && old != n { fail BadHead {} }
             head.length = .Some(n)
+        } else if name == "set-cookie" {
+            let pair: str = match try value.find(";") { .Ok(at) => value[0..at].trim(), .Err(_) => value.clone() }
+            if pair.starts_with("mend_session=") || pair.starts_with("__Host-mend_session=") { head.session_cookie = pair }
         } else if name == "transfer-encoding" {
             let te = std.text.ascii_lower_str(value)
             if te == "chunked" {

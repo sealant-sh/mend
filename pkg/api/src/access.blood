@@ -45,6 +45,9 @@ pub struct Me {
     /// `key` or `browser`.
     pub via: str
     pub organizations: Vec<OrgRole> = []
+    /// Where browsers reach the server: a request with a sign-in cookie must say it came from here.
+    @std.Json(omit_empty)
+    pub origin: str = ""
 }
 
 @derive(std.Json, Eq, Show)

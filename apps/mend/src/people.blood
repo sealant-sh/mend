@@ -1,0 +1,672 @@
+namespace mend
+
+// People, organizations and access from the terminal. A command acts with the saved key. What a
+// key may not do (make or revoke keys, invite, change roles, reset a password, the operator's
+// commands) is done with a password sign-in for that one command: mend asks for the password
+// without showing it, or reads it from --password-file or standard input, never from an argument,
+// and signs out when the command is done.
+
+/// The commands of this file, by their first word.
+pub const ACCESS_COMMANDS: str = " whoami keys org invite invitations join members leave password audit departed operator "
+
+pub fn is_access_command(first: str, second: str) -> bool {
+    if first.is_empty() || first.contains(" ") { return false }
+    if first == "project" { return second == "share" || second == "take-over" }
+    ACCESS_COMMANDS.contains(" $first ")
+}
+
+pub const ACCESS_HELP: str = """
+    Usage:
+      mend whoami [--json]
+      mend org [--json]                              the organization and its members
+      mend keys [--json]                             your keys in this organization
+      mend keys add <name> [--days N]                a new key, shown once (0 days: never expires)
+      mend keys revoke <key id>
+      mend invite [--owner] [--days N] [--note TEXT] a link that makes whoever opens it a member
+      mend invitations [--json]
+      mend invitations revoke <invitation id>
+      mend join <link> [--name NAME] [--login LOGIN] a new account, logged in on this machine
+      mend join <link> --as-me                       join with the account you are logged in as
+      mend members role <person id> owner|member
+      mend members remove <person id>                their sessions are saved and stopped
+      mend members reset <person id>                 a one-time password reset link for them
+      mend leave
+      mend password                                  change your password
+      mend password reset <link>                     set it with a reset link
+      mend audit [--json] [--after N]                the organization's audit log, for owners
+      mend departed [--json]                         what people who left still have here
+      mend project share <project> [--private]
+      mend project take-over <project id>            a private project of someone who left
+      mend operator orgs | people [--json]
+      mend operator org add <name>                   an organization, and its first owner's link
+      mend operator org limit <org id> <sessions>    -1 for no limit
+      mend operator org invite <org id>              another owner's link
+      mend operator reset <person id>
+      mend operator disable <person id>
+
+    Commands an access key may not do sign in with your password for that one command. Give
+    --login NAME (or MEND_LOGIN) for your login. The password is asked for without showing it;
+    without a terminal it is the first line of --password-file FILE or of standard input. For
+    mend password, the current password comes first and the new one on the next line.
+
+    """
+
+/// Flags and operands of an access command.
+priv struct Args {
+    operands: Vec<str>
+    flags: Map<str, str>
+    switches: Set<str>
+}
+
+priv fn parse_words(args: Vec<str>, from: u64) -> Args needs { std.sys.Stdio } fails { Done } {
+    let a = Args { operands: [], flags: Map.new(), switches: Set.new() }
+    let valued: Vec<str> = ["--days", "--note", "--name", "--login", "--password-file", "--after", "--key-name"]
+    let i = from
+    while i < args.len() {
+        let w = args.get_cloned(i) ?? ""
+        i += 1
+        if !w.starts_with("--") {
+            a.operands.push(w)
+            continue
+        }
+        if valued.contains(w) {
+            let .Some(v) = args.get_cloned(i) else {
+                say("$w needs a value.")
+                fail done(2)
+            }
+            i += 1
+            a.flags.insert(w, v)
+        } else if w == "--json" || w == "--owner" || w == "--private" || w == "--as-me" || w == "--help" {
+            let _ = a.switches.insert(w)
+        } else {
+            say("$w is not a flag this command takes. Run mend $ACCESS_HELP_TOPIC --help.")
+            fail done(2)
+        }
+    }
+    a
+}
+
+priv const ACCESS_HELP_TOPIC: str = "keys"
+
+/// What a password sign-in reads its secrets from: the terminal, a file, or standard input, read
+/// once and in lines.
+priv struct Secrets {
+    lines: Vec<str>
+    read: bool
+    next: u64
+    file: str
+    /// Every secret given so far, in order.
+    given: Vec<str>
+}
+
+priv fn secrets_of(a: Args) -> Secrets { Secrets { lines: [], read: false, next: 0, file: a.flags.lookup("--password-file") ?? "", given: [] } }
+
+/// The next secret: typed without being shown, or the next line of the file or of standard input.
+/// Never from an argument.
+priv fn next_secret(mut s: Secrets, prompt: str) -> str needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty } fails { Done } {
+    if s.file.is_empty() && std.sys.Stdio.is_tty(0) {
+        let typed = try std.sys.Tty.prompt_no_echo(prompt, api.MAX_PASSWORD_BYTES)
+        return match move typed {
+            .Ok(b) => {
+                let t = b.to_str() ?? ""
+                s.given.push(t.clone())
+                t
+            },
+            .Err(_) => {
+                say("no password was given.")
+                fail done(1)
+            },
+        }
+    }
+    if !s.read {
+        let text = if s.file.is_empty() {
+            let got = try std.sys.Stdio.read_all_bytes(16_384)
+            match move got { .Ok(b) => b.to_str() ?? "", .Err(_) => "" }
+        } else {
+            std.sys.Fs.read_text(s.file) ?? ""
+        }
+        for l in text.lines() { s.lines.push(if l.ends_with("\r") { l[0..l.len() - 1].clone() } else { l.clone() }) }
+        s.read = true
+    }
+    let .Some(line) = s.lines.get_cloned(s.next) else {
+        say(if s.file.is_empty() { "no password on standard input: give it on its first line, or run mend in a terminal." } else { "${s.file} has no line ${s.next + 1} for the password." })
+        fail done(2)
+    }
+    s.next += 1
+    s.given.push(line.clone())
+    line
+}
+
+/// The login a password sign-in is for: --login, else MEND_LOGIN, else asked.
+priv fn login_name(a: Args) -> str needs { std.sys.Env, std.sys.Stdio } fails { Done } {
+    if a.flags.lookup("--login") is .Some(l) { return l.trim() }
+    let env = std.sys.Env.var("MEND_LOGIN") ?? ""
+    if !env.is_empty() { return env.trim() }
+    if std.sys.Stdio.is_tty(0) {
+        std.sys.Stdio.eprintln("Login:")
+        let l = typed_line()
+        if !l.is_empty() { return l }
+    }
+    say("give your login with --login NAME, or set MEND_LOGIN.")
+    fail done(2)
+}
+
+/// Signs in with a password for one command: an endpoint that carries the cookie.
+priv fn password_endpoint(mut io: Io, at: Endpoint, a: Args, mut secrets: Secrets) -> Endpoint needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let login = login_name(a)?
+    let password = next_secret(mut secrets, "Password for $login: ")?
+    let body = std.json.encode(api.SignInDraft { login: login.clone(), password: password.clone() })
+    let (status, text, cookie) = sign_in_call(mut io, Endpoint { server: at.server.clone(), key: "" }, body)?
+    if status == 401 {
+        say("wrong login or password.")
+        fail done(3)
+    }
+    if status == 429 || status == 503 {
+        let m = std.json.decode<api.ErrorBody>(text) ?? api.ErrorBody { error: "", message: "try again later" }
+        say(m.message)
+        fail done(1)
+    }
+    if status != 200 || cookie.is_empty() { fail trouble_of(Reply { status, body: text }) }
+    let me = std.json.decode<api.Me>(text) catch { _ => fail Trouble.Garbled }
+    Endpoint { server: at.server.clone(), key: "", cookie, origin: if me.origin.is_empty() { at.server.url.clone() } else { me.origin.clone() } }
+}
+
+priv fn sign_out(mut io: Io, at: Endpoint) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } {
+    if at.cookie.is_empty() { return }
+    let _ = try call(mut io, at, .Post, api.Route.SignOut.pattern(), "")
+}
+
+/// Whether `r` says an access key may not do this.
+priv fn key_refused(r: Reply) -> bool {
+    r.status == 403 && r.body.contains("an access key cannot")
+}
+
+/// One request: with the key, and when the server says a key may not, again with a password
+/// sign-in that ends with it.
+priv fn act(mut io: Io, at: Endpoint, a: Args, mut secrets: Secrets, verb: Verb, path: str, body: str) -> Reply needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let first = call(mut io, at, verb, path, body)?
+    if !key_refused(first) { return first }
+    let signed = password_endpoint(mut io, at, a, mut secrets)?
+    let got = try call(mut io, signed, verb, path, body)
+    sign_out(mut io, signed)
+    got?
+}
+
+priv fn expect<T: std.Json>(r: Reply, want: u16) -> T fails { Trouble } {
+    if r.status != want { fail trouble_of(r) }
+    std.json.decode<T>(r.body) catch { _ => fail Trouble.Garbled }
+}
+
+priv fn put_json(body: str) needs { std.sys.Stdio } { out_text("${std.json.format_pretty(body) ?? body}\n") }
+
+priv fn need_id(a: Args, at: u64, what: str) -> str needs { std.sys.Stdio } fails { Done } {
+    let .Some(id) = a.operands.get_cloned(at) else {
+        say("give $what.")
+        fail done(2)
+    }
+    if !api.is_uuid(id) {
+        say("$id is not an id: ids are shown by mend org, mend keys and mend invitations.")
+        fail done(2)
+    }
+    id
+}
+
+/// The secret of a link this server made, from the link or the bare secret.
+priv fn link_token(s: str) -> Option<str> {
+    let t = s.trim()
+    let at = (try t.find("#")).ok()
+    let tok: str = match at { .Some(i) => t[i + 1..].clone(), .None => t.clone() }
+    if api.is_hex32(tok) { .Some(tok) } else { .None }
+}
+
+/// Runs an access command, `words` as typed.
+pub fn access_command(words: Vec<str>, at: Option<Endpoint>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let opened = try Io.open()
+    let .Ok(io) = opened else {
+        say("could not watch for Ctrl-C on this system.")
+        return 1
+    }
+    let ran = try access_in(mut io, words, at)
+    io.close()
+    match ran {
+        .Ok(code) => code,
+        .Err(e) => e.code,
+    }
+}
+
+priv fn access_in(mut io: Io, words: Vec<str>, saved: Option<Endpoint>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Done } {
+    let first = words.get_cloned(0) ?? ""
+    let second = words.get_cloned(1) ?? ""
+    let subs: Vec<str> = ["add", "revoke", "role", "remove", "reset", "share", "take-over", "orgs", "people", "org", "disable"]
+    let sub = if subs.contains(second) { second.clone() } else { "" }
+    let a = parse_words(words, if sub.is_empty() { 1 } else { 2 })?
+    if a.switches.contains("--help") {
+        out_text(ACCESS_HELP)
+        return 0
+    }
+    let secrets = secrets_of(a)
+    // `join` with a link needs no login: it makes one.
+    if first == "join" && !a.switches.contains("--as-me") { return join_new(mut io, a, mut secrets, saved)? }
+    let .Some(at) = saved else {
+        say("you are not logged in. Run mend login <server url> first.")
+        return 3
+    }
+    let json = a.switches.contains("--json")
+    access_run(mut io, at, first, sub, a, mut secrets, json) catch {
+        Done { code } => code,
+        t => report_trouble(t, at.server),
+    }
+}
+
+priv fn report_trouble(t: Trouble, s: Server) -> u8 needs { std.sys.Stdio } {
+    if t is .Status { status: 403, message, .. } {
+        say("${clean_text(message)} (status 403)")
+        return 1
+    }
+    if t is .Status { status: 409, message, .. } {
+        say(clean_text(message))
+        return 1
+    }
+    report(t, s)
+}
+
+priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut secrets: Secrets, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
+    match first {
+        "whoami" => {
+            let r = call(mut io, at, .Get, api.Route.Me.pattern(), "")?
+            let me = expect<api.Me>(r, 200)?
+            if json { put_json(r.body) } else {
+                out_text("${me.name}${if me.login.is_empty() { "" } else { " (${me.login})" }}, ${me.role} of ${me.organization_name}${if me.operator { ", and this server's operator" } else { "" }}, by ${if me.via == "key" { "an access key" } else { "a browser sign-in" }}\n")
+                for o in me.organizations { if o.id != me.organization { out_text("  also ${o.role} of ${o.name} (${o.id})\n") } }
+            }
+            0
+        },
+        "org" => {
+            let r = call(mut io, at, .Get, api.Route.GetOrg.pattern(), "")?
+            let o = expect<api.Org>(r, 200)?
+            if json { put_json(r.body) } else {
+                out_text("${o.name} (${o.id}): you are its ${o.role}\n")
+                let rows: Vec<Vec<str>> = [["PERSON", "NAME", "LOGIN", "ROLE", "JOINED"]]
+                for m in o.members { rows.push([m.person.clone(), m.name.clone(), m.login.clone(), m.role.clone(), when(m.joined_at)]) }
+                print_table(rows)
+            }
+            0
+        },
+        "keys" => {
+            if sub == "add" {
+                let .Some(name) = a.operands.get_cloned(0) else {
+                    say("name the key: mend keys add <name>.")
+                    return 2
+                }
+                let days = std.num.parse_u64(a.flags.lookup("--days") ?? "90") ?? 90
+                let r = act(mut io, at, a, mut secrets, .Post, api.Route.CreateKey.pattern(), std.json.encode(api.KeyDraft { name, days }))?
+                let k = expect<api.Key>(r, 201)?
+                say("made the key ${k.name} (${k.id})${if k.expires_at.is_empty() { ", which never expires" } else { ", until ${when(k.expires_at)}" }}. It follows, and is not shown again.")
+                out_text("${k.key}\n")
+                return 0
+            }
+            if sub == "revoke" {
+                let id = need_id(a, 0, "the key's id (mend keys lists them)")?
+                let r = act(mut io, at, a, mut secrets, .Post, api.Route.RevokeKey.path_for(id), "")?
+                let _ = expect<api.Done>(r, 200)?
+                say("revoked the key $id: it opens nothing, and its streams end.")
+                return 0
+            }
+            let r = act(mut io, at, a, mut secrets, .Get, api.Route.ListKeys.pattern(), "")?
+            let ks = expect<api.KeyList>(r, 200)?
+            if json { put_json(r.body) } else {
+                let rows: Vec<Vec<str>> = [["KEY", "NAME", "STATE", "MADE", "EXPIRES"]]
+                for k in ks.keys { rows.push([k.id.clone(), k.name.clone(), k.state.clone(), when(k.created_at), if k.expires_at.is_empty() { "never" } else { when(k.expires_at) }]) }
+                print_table(rows)
+            }
+            0
+        },
+        "invite" => {
+            let days = std.num.parse_u64(a.flags.lookup("--days") ?? "7") ?? 7
+            let role = if a.switches.contains("--owner") { "owner" } else { "member" }
+            let draft = api.InvitationDraft { role: role.clone(), days, note: a.flags.lookup("--note") ?? "" }
+            let r = act(mut io, at, a, mut secrets, .Post, api.Route.CreateInvitation.pattern(), std.json.encode(draft))?
+            let i = expect<api.Invitation>(r, 201)?
+            say("an invitation as $role until ${when(i.expires_at)}, for whoever opens it first: the link follows, and is not shown again. They join with mend join <link>.")
+            out_text("${i.link}\n")
+            0
+        },
+        "invitations" => {
+            if sub == "revoke" {
+                let id = need_id(a, 0, "the invitation's id")?
+                let r = call(mut io, at, .Post, api.Route.RevokeInvitation.path_for(id), "")?
+                let _ = expect<api.Done>(r, 200)?
+                say("revoked the invitation $id.")
+                return 0
+            }
+            let r = call(mut io, at, .Get, api.Route.ListInvitations.pattern(), "")?
+            let l = expect<api.InvitationList>(r, 200)?
+            if json { put_json(r.body) } else {
+                let rows: Vec<Vec<str>> = [["INVITATION", "ROLE", "STATE", "BY", "EXPIRES"]]
+                for i in l.invitations { rows.push([i.id.clone(), i.role.clone(), i.state.clone(), i.by.clone(), when(i.expires_at)]) }
+                print_table(rows)
+            }
+            0
+        },
+        "join" => {
+            let .Some(token) = link_token(a.operands.get_cloned(0) ?? "") else {
+                say("give the invitation's link: mend join <link>.")
+                return 2
+            }
+            let r = call(mut io, at, .Post, api.Route.AcceptInvitation.pattern(), std.json.encode(api.AcceptDraft { token }))?
+            if r.status == 410 || r.status == 404 {
+                say(if r.status == 410 { "that invitation was used, revoked or has expired: ask for a new one." } else { "that is not an invitation of this server." })
+                return 1
+            }
+            let j = expect<api.Accepted>(r, 201)?
+            say("joined as ${j.role} of ${j.organization}. Your key acts in the organization it was made in: mend keys add, from a sign-in in ${j.organization}, makes one for it.")
+            0
+        },
+        "members" => {
+            let id = need_id(a, 0, "the person's id (mend org lists them)")?
+            if sub == "role" {
+                let role = a.operands.get_cloned(1) ?? ""
+                if role != "owner" && role != "member" {
+                    say("give the role: owner or member.")
+                    return 2
+                }
+                let r = act(mut io, at, a, mut secrets, .Post, api.Route.ChangeRole.path_for(id), std.json.encode(api.RoleDraft { role: role.clone() }))?
+                let d = expect<api.Done>(r, 200)?
+                say(if d.result == "unchanged" { "they already are." } else { "done: they are now $role." })
+                return 0
+            }
+            if sub == "remove" {
+                let r = act(mut io, at, a, mut secrets, .Post, api.Route.RemoveMember.path_for(id), "")?
+                let d = expect<api.Done>(r, 200)?
+                say("removed. Their requests and streams ended, and their sessions are saved and stopped, never discarded: mend departed says when each is saved.${if d.detail.is_empty() { "" } else { " ${d.detail}." }}")
+                return 0
+            }
+            if sub == "reset" {
+                let r = act(mut io, at, a, mut secrets, .Post, api.Route.ResetLink.path_for(id), "")?
+                let l = expect<api.Link>(r, 201)?
+                say("a reset link for ${l.expires_in_hours} hours, used once: whoever has it sets the password, so give it to them alone. It follows, and is not shown again. They use it with mend password reset <link>.")
+                out_text("${l.link}\n")
+                return 0
+            }
+            say("members takes role, remove or reset.")
+            2
+        },
+        "leave" => {
+            let r = call(mut io, at, .Post, api.Route.Leave.pattern(), "")?
+            let _ = expect<api.Done>(r, 200)?
+            say("you left the organization. Your key for it opens nothing any more.")
+            0
+        },
+        "password" => {
+            if sub == "reset" || a.operands.get_cloned(0) == .Some("reset") {
+                let link = if sub == "reset" { a.operands.get_cloned(0) ?? "" } else { a.operands.get_cloned(1) ?? "" }
+                let .Some(token) = link_token(link) else {
+                    say("give the reset link: mend password reset <link>.")
+                    return 2
+                }
+                let pw = next_secret(mut secrets, "New password: ")?
+                let r = call(mut io, Endpoint { server: at.server.clone(), key: "" }, .Post, api.Route.UseReset.pattern(), std.json.encode(api.ResetDraft { token, password: pw }))?
+                if r.status == 404 {
+                    say("that reset link was used, replaced or has expired: ask for a new one.")
+                    return 1
+                }
+                let _ = expect<api.Done>(r, 200)?
+                say("the password is set, and every sign-in of the account ended.")
+                return 0
+            }
+            let signed = password_endpoint(mut io, at, a, mut secrets)?
+            let new = next_secret(mut secrets, "New password: ")?
+            let old = secrets_used_last(secrets)
+            let got = try call(mut io, signed, .Post, api.Route.ChangePassword.pattern(), std.json.encode(api.PasswordDraft { old, new }))
+            sign_out(mut io, signed)
+            let d = expect<api.Done>(got?, 200)?
+            say("changed: ${d.detail}.")
+            0
+        },
+        "audit" => {
+            let after = a.flags.lookup("--after") ?? "0"
+            let r = call(mut io, at, .Get, "${api.Route.Audit.pattern()}?after=${std.num.parse_u64(after) ?? 0}", "")?
+            let p = expect<api.AuditPage>(r, 200)?
+            if json { put_json(r.body) } else {
+                let rows: Vec<Vec<str>> = [["#", "WHEN", "WHO", "WHAT", "OF", "DETAIL"]]
+                for e in p.events { rows.push(["${e.id}", when(e.at), e.actor_name.clone(), e.action.clone(), e.subject.clone(), e.detail.clone()]) }
+                print_table(rows)
+            }
+            0
+        },
+        "departed" => {
+            let r = call(mut io, at, .Get, api.Route.Departed.pattern(), "")?
+            let d = expect<api.Departed>(r, 200)?
+            if json { put_json(r.body) } else {
+                out_text("Sessions of people who left, and whether each is saved:\n")
+                let rows: Vec<Vec<str>> = [["SESSION", "WHOSE", "SAVED", "WAITING ON"]]
+                for s in d.sessions { rows.push([s.session.clone(), s.name.clone(), if s.save == "saved" { "yes" } else { "not yet: ${s.save}${if s.why.is_empty() { "" } else { ", ${s.why}" }}" }, std.text.join(s.on, ", ")]) }
+                print_table(rows)
+                out_text("Private projects of people who left (mend project take-over <id>):\n")
+                let prows: Vec<Vec<str>> = [["PROJECT", "NAME", "WHOSE"]]
+                for p in d.projects { prows.push([p.id.clone(), p.name.clone(), p.creator_name.clone()]) }
+                print_table(prows)
+            }
+            0
+        },
+        "project" => {
+            let id = need_id(a, 0, "the project's id (mend project ls lists them)")?
+            if sub == "share" {
+                let shared = !a.switches.contains("--private")
+                let r = call(mut io, at, .Post, api.Route.ShareProject.path_for(id), std.json.encode(api.ShareDraft { shared }))?
+                let d = expect<api.Done>(r, 200)?
+                say(if d.result == "unchanged" { "it already is." } else if shared { "shared with the organization: everyone in it reads its sessions." } else { "private: only you see it." })
+                return 0
+            }
+            let r = call(mut io, at, .Post, api.Route.TakeOver.path_for(id), "")?
+            let _ = expect<api.Done>(r, 200)?
+            say("the project is yours now, and that is recorded in the audit log.")
+            0
+        },
+        "operator" => operator(mut io, at, sub, a, mut secrets, json)?,
+        _ => {
+            out_text(ACCESS_HELP)
+            2
+        },
+    }
+}
+
+/// The current password: the first secret given, which `password_endpoint` read.
+priv fn secrets_used_last(s: Secrets) -> str { s.given.get_cloned(0) ?? "" }
+
+priv fn operator(mut io: Io, at: Endpoint, sub: str, a: Args, mut secrets: Secrets, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    // The operator's commands never go by key (ADR 0023): straight to a password sign-in.
+    let signed = password_endpoint(mut io, at, a, mut secrets)?
+    let got = operator_signed(mut io, signed, sub, a, json) catch {
+        Done { code } => {
+            sign_out(mut io, signed)
+            fail done(code)
+        },
+        t => {
+            sign_out(mut io, signed)
+            fail t
+        },
+    }
+    sign_out(mut io, signed)
+    got
+}
+
+priv fn operator_signed(mut io: Io, at: Endpoint, sub: str, a: Args, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    if sub == "orgs" {
+        let r = call(mut io, at, .Get, api.Route.OperatorOrgs.pattern(), "")?
+        let l = expect<api.OperatorOrgList>(r, 200)?
+        if json { put_json(r.body) } else {
+            let rows: Vec<Vec<str>> = [["ORGANIZATION", "NAME", "MEMBERS", "OWNERS", "OPEN SESSIONS", "LIMIT"]]
+            for o in l.organizations { rows.push([o.id.clone(), o.name.clone(), "${o.members}", "${o.owners}", "${o.open_sessions}", if o.max_open_sessions < 0 { "none" } else { "${o.max_open_sessions}" }]) }
+            print_table(rows)
+        }
+        return 0
+    }
+    if sub == "people" {
+        let r = call(mut io, at, .Get, api.Route.OperatorPeople.pattern(), "")?
+        let l = expect<api.OperatorPeople>(r, 200)?
+        if json { put_json(r.body) } else {
+            let rows: Vec<Vec<str>> = [["PERSON", "NAME", "LOGIN", "ORGANIZATIONS", ""]]
+            for p in l.people { rows.push([p.id.clone(), p.name.clone(), p.login.clone(), "${p.organizations}", if p.disabled { "disabled" } else if p.operator { "operator" } else { "" }]) }
+            print_table(rows)
+        }
+        return 0
+    }
+    if sub == "org" {
+        let what = a.operands.get_cloned(0) ?? ""
+        if what == "add" {
+            let name = std.text.join(a.operands.slice(1, a.operands.len()), " ")
+            if name.trim().is_empty() {
+                say("name the organization: mend operator org add <name>.")
+                return 2
+            }
+            let r = call(mut io, at, .Post, api.Route.OperatorCreateOrg.pattern(), std.json.encode(api.OrgDraft { name: name.trim() }))?
+            let m = expect<api.OrgMade>(r, 201)?
+            say("made ${m.name} (${m.id}), with no one in it. Its first owner joins with this link, which is not shown again:")
+            out_text("${m.link}\n")
+            return 0
+        }
+        let id = a.operands.get_cloned(1) ?? ""
+        if !api.is_uuid(id) {
+            say("give the organization's id (mend operator orgs lists them).")
+            return 2
+        }
+        if what == "limit" {
+            let n = std.num.parse_i64(a.operands.get_cloned(2) ?? "") ?? -2
+            if n < -1 {
+                say("give how many sessions may be open at once, or -1 for no limit.")
+                return 2
+            }
+            let r = call(mut io, at, .Post, api.Route.OperatorLimit.path_for(id), std.json.encode(api.LimitDraft { max_open_sessions: n }))?
+            let _ = expect<api.Done>(r, 200)?
+            say(if n < 0 { "no limit." } else { "at most $n open sessions." })
+            return 0
+        }
+        if what == "invite" {
+            let r = call(mut io, at, .Post, api.Route.OperatorInviteOwner.path_for(id), "")?
+            let l = expect<api.Link>(r, 201)?
+            say("an owner's invitation, used once; it follows, and is not shown again:")
+            out_text("${l.link}\n")
+            return 0
+        }
+        say("operator org takes add, limit or invite.")
+        return 2
+    }
+    let id = a.operands.get_cloned(0) ?? ""
+    if !api.is_uuid(id) {
+        say("give the person's id (mend operator people lists them).")
+        return 2
+    }
+    if sub == "reset" {
+        let r = call(mut io, at, .Post, api.Route.OperatorReset.path_for(id), "")?
+        let l = expect<api.Link>(r, 201)?
+        say("a reset link for ${l.expires_in_hours} hours, used once, recorded in each of their organizations' logs; it follows, and is not shown again:")
+        out_text("${l.link}\n")
+        return 0
+    }
+    if sub == "disable" {
+        let r = call(mut io, at, .Post, api.Route.OperatorDisable.path_for(id), "")?
+        let _ = expect<api.Done>(r, 200)?
+        say("disabled: it opens nothing, its streams ended, and its sessions are saved and stopped.")
+        return 0
+    }
+    out_text(ACCESS_HELP)
+    2
+}
+
+/// `mend join <link>` for a new account: its name, login and password, then this machine is
+/// logged in with the key the server makes for it.
+priv fn join_new(mut io: Io, a: Args, mut secrets: Secrets, saved: Option<Endpoint>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Done } {
+    let link = a.operands.get_cloned(0) ?? ""
+    let .Some(token) = link_token(link) else {
+        say("give the invitation's link: mend join <link>.")
+        return 2
+    }
+    // The server is the link's: http://HOST:PORT/join#…
+    let base: str = match try link.find("/join") { .Ok(at) => link[0..at].clone(), .Err(_) => "" }
+    let server = if !base.is_empty() { base } else {
+        let .Some(s) = saved else {
+            say("give the whole link, with its server.")
+            return 2
+        }
+        s.server.url.clone()
+    }
+    let s = parse_server(server) catch { p => {
+        say(p.message(server))
+        return 2
+    } }
+    let at = Endpoint { server: s.clone(), key: "" }
+    let look = try call(mut io, at, .Post, api.Route.LookInvitation.pattern(), std.json.encode(api.TokenDraft { token: token.clone() }))
+    let l = match move look {
+        .Ok(r) if r.status == 200 => std.json.decode<api.InvitationLook>(r.body) ?? api.InvitationLook { organization: "", role: "", state: "" },
+        .Ok(_) => {
+            say("that is not an invitation of ${s.url}.")
+            return 1
+        },
+        .Err(t) => return report(t, s),
+    }
+    if l.state != "open" {
+        say("that invitation is ${l.state}: ask for a new one.")
+        return 1
+    }
+    say("joining ${l.organization} as ${l.role}.")
+    let name = a.flags.lookup("--name") ?? ""
+    if name.is_empty() && std.sys.Stdio.is_tty(0) {
+        std.sys.Stdio.eprintln("Your name:")
+        name = typed_line()
+    }
+    let login = a.flags.lookup("--login") ?? ""
+    if login.is_empty() && std.sys.Stdio.is_tty(0) {
+        std.sys.Stdio.eprintln("Login (what you sign in with):")
+        login = typed_line()
+    }
+    if name.trim().is_empty() || login.trim().is_empty() {
+        say("give your name and a login: --name NAME --login LOGIN.")
+        return 2
+    }
+    let password = next_secret(mut secrets, "New password: ")?
+    let problem = api.password_problem(password)
+    if !problem.is_empty() {
+        say("$problem.")
+        return 2
+    }
+    let machine = machine_name()
+    let draft = api.AcceptDraft { token: token.clone(), name: name.trim(), login: login.trim(), password, key_name: a.flags.lookup("--key-name") ?? machine }
+    let got = try call(mut io, at, .Post, api.Route.AcceptInvitation.pattern(), std.json.encode(draft))
+    let r = match move got {
+        .Ok(r) => r,
+        .Err(t) => return report(t, s),
+    }
+    if r.status == 409 {
+        say("that login is taken: choose another with --login.")
+        return 1
+    }
+    if r.status == 410 {
+        say("that invitation was used, revoked or has expired: ask for a new one.")
+        return 1
+    }
+    let j = expect<api.Accepted>(r, 201) catch { t => return report(t, s) }
+    if j.key.is_empty() {
+        say("joined. Log this machine in with mend login ${s.url}.")
+        return 0
+    }
+    let dir = config_dir() catch { p => {
+        say(p.message)
+        return 1
+    } }
+    save_login(dir, Saved { server: s.url.clone(), key: j.key.clone() }) catch { p => {
+        say(p.message)
+        return 1
+    } }
+    say("joined ${l.organization} as ${j.role}, and logged in to ${s.url} on this machine.")
+    0
+}
+
+/// What this machine calls itself, for a key's name.
+pub fn machine_name() -> str needs { std.sys.Env, std.sys.Fs } {
+    let h = (std.sys.Fs.read_text("/etc/hostname") ?? "").trim()
+    if !h.is_empty() && h.len() <= 64 { return h }
+    let e = (std.sys.Env.var("HOSTNAME") ?? "").trim()
+    if !e.is_empty() && e.len() <= 64 { return e }
+    "this machine"
+}

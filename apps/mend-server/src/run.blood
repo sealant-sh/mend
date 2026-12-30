@@ -624,7 +624,7 @@ pub fn store_command(url: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.P
 /// `set-password`: sets person `person`'s password from the first line of standard input, and
 /// with `login` what they sign in as. Their browser sign-ins end. It rests on the database URL
 /// alone: whoever can reach the server's database can do this.
-pub fn set_password_command(url: str, person: str, login: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs, ossl.Sys } {
+pub fn set_password_command(url: str, person: str, key_file: str, login: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs, ossl.Sys } {
     if url.is_empty() {
         say("no database URL: pass --database-url or set $DATABASE_ENV")
         return 2
@@ -660,15 +660,21 @@ pub fn set_password_command(url: str, person: str, login: str) -> u8 needs { std
     // -1: no such person; -2: the login is someone else's; else how many sign-ins ended.
     let done: Result<i64, sql.Error> = provide { sql.pg.Pooled(pool) } {
         try {
-            if store.account_of(person)? is .None { -1i64 } else if !l.is_empty() && !store.set_login(person, l)? { -2i64 } else {
-                store.set_password(person, hash, "", "", "set on the server")?.len().to_i64()
+            // The person whose key is in `key_file`, when given: `mend server password` names
+            // this machine's person by the key the install keeps.
+            let who = if key_file.is_empty() { person.clone() } else {
+                let k = read_first_line(key_file) ?? ""
+                if api.is_access_key(k) { store.person_for_key(key_hash(k))? ?? "" } else { "" }
+            }
+            if store.account_of(who)? is .None { -1i64 } else if !l.is_empty() && !store.set_login(who, l)? { -2i64 } else {
+                store.set_password(who, hash, "", "", "set on the server")?.len().to_i64()
             }
         }
     }
     pool.close()
     match done {
         .Ok(-1) => {
-            say("no enabled person has the id $person")
+            say(if key_file.is_empty() { "no enabled person has the id $person" } else { "no enabled person has the key in $key_file" })
             3
         },
         .Ok(-2) => {
