@@ -215,6 +215,33 @@ priv fn blob(items: Vec<str>) -> std.bytes.Bytes {
     b
 }
 
+/// Forgets process `i`, which has exited: its attachments, its files and its journal.
+priv fn forget(mut g: Guest, i: u64) needs { Sys } {
+    let key = g.procs[i].key
+    for c in mut g.clients { c.atts.retain { a => a.key != key } }
+    let p = g.procs.remove(i) ?? return
+    if p.cur_fd >= 0 { let _ = Sys.close(p.cur_fd) }
+    if p.prev_fd >= 0 { let _ = Sys.close(p.prev_fd) }
+    let _ = Sys.unlink(cpath(journal_path(g.dir, p.name, p.journal.cur.gen)).view_of())
+    if p.journal.prev is .Some(s) { let _ = Sys.unlink(cpath(journal_path(g.dir, p.name, s.gen)).view_of()) }
+}
+
+/// The process to forget to make room for a new one: the one that exited first, of those whose
+/// exit is written and that nobody is attached to. None when every one runs or is read.
+priv fn oldest_forgettable(g: Guest) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..g.procs.len() {
+        let p = g.procs[i]
+        if p.journal.exit is .None { continue }
+        let key = p.key
+        let read = g.clients.any({ c => c.atts.any({ a => a.key == key }) })
+        if read { continue }
+        let older = match best { .None => true, .Some(b) => p.reaped_at < g.procs[b].reaped_at }
+        if older { best = .Some(i) }
+    }
+    best
+}
+
 priv fn start(mut g: Guest, s: guestproto.Start) -> guestproto.Reply needs { Sys, std.sys.Fs } {
     if g.shutdown is .Some(_) { return failed(.ShuttingDown) }
     // Nothing runs before a restore ends, nor while a final save holds every process still.
@@ -223,7 +250,13 @@ priv fn start(mut g: Guest, s: guestproto.Start) -> guestproto.Reply needs { Sys
     if g.sv.frozen() { return failed(.Frozen) }
     if s.problem() is .Some(detail) { return failed(.Malformed { detail: detail.clone() }) }
     if find_proc(g, s.name) is .Some(_) { return failed(.Exists) }
-    if g.procs.len() >= guestproto.MAX_PROCESSES { return failed(.TooMany) }
+    // Full: room is made by forgetting the process that exited first, of those nobody reads. Its
+    // record would otherwise stay for good, and a workspace whose agent restarted that often
+    // could start nothing again.
+    if g.procs.len() >= guestproto.MAX_PROCESSES {
+        let .Some(i) = oldest_forgettable(g) else { return failed(.TooMany) }
+        forget(mut g, i)
+    }
     let .Some(ids) = identity(s.user) else { return failed(.UnknownUser) }
     let tty: [u16; 3] = match s.io {
         .Pipes => [0, 0, 0],
@@ -581,13 +614,7 @@ priv fn handle_process(mut g: Guest, ci: u64, req: guestproto.Request, now: u64)
         .Remove { name } => {
             let .Some(i) = find_proc(g, name) else { return failed(.UnknownProcess) }
             if g.procs[i].journal.exit is .None { return failed(.Running) }
-            let key = g.procs[i].key
-            for c in mut g.clients { c.atts.retain { a => a.key != key } }
-            let p = g.procs.remove(i) ?? return failed(.UnknownProcess)
-            if p.cur_fd >= 0 { let _ = Sys.close(p.cur_fd) }
-            if p.prev_fd >= 0 { let _ = Sys.close(p.prev_fd) }
-            let _ = Sys.unlink(cpath(journal_path(g.dir, p.name, p.journal.cur.gen)).view_of())
-            if p.journal.prev is .Some(s) { let _ = Sys.unlink(cpath(journal_path(g.dir, p.name, s.gen)).view_of()) }
+            forget(mut g, i)
             .Done
         },
         .WriteFile { path, data, mode, user, append } => {
