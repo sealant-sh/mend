@@ -65,6 +65,9 @@ pub fn route_action(r: api.Route) -> Option<access.Action> {
 /// What an owner reads when a reset link is not theirs to give.
 pub const RESET_REFUSED: str = "an owner here cannot give this person a reset link: ask the server's operator, who can (mend operator reset)"
 
+/// What an owner reads when a removal is refused.
+pub const REMOVE_REFUSED: str = "this person cannot be removed here: leave instead of removing yourself, sign in with your password to remove an owner, and the server's operator stays in their only organization"
+
 pub fn forbidden(message: str) -> http.Outcome {
     .Reply(http.Response.json(403, api.ErrorBody { error: "forbidden", message: message.clone() }))
 }
@@ -79,6 +82,8 @@ pub fn refusal(v: access.Verdict, a: access.Actor, act: access.Action) -> http.O
                 // The same words for every reason (an owner, the operator, someone who belongs
                 // elsewhere too), so they say nothing of where else the person is.
                 forbidden(RESET_REFUSED)
+            } else if act == access.Action.RemoveMember {
+                forbidden(REMOVE_REFUSED)
             } else {
                 forbidden("this is not yours to do")
             }

@@ -148,7 +148,7 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
         },
         .RemoveMember | .Leave => {
             match store.remove_member(g)? {
-                .Removed { person, credentials, disabled } => {
+                .Removed { person, credentials, last } => {
                     end_streams(credentials)
                     let _ = Hub.end_access(person, a.org, "")
                     // Their sessions: saved and stopped by Phase 3's stop, never discarded. The
@@ -156,7 +156,7 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
                     let stopped = store.stop_sessions_without_access(1_000)?
                     for st in stopped { Hub.changed(st.session) }
                     Hub.kick()
-                    json_reply(200, api.Done { result: if route == api.Route.Leave { "left" } else { "removed" }, detail: if disabled { "it was their last organization: the account is disabled" } else { "" } })
+                    json_reply(200, api.Done { result: if route == api.Route.Leave { "left" } else { "removed" }, detail: if last { "it was their last organization: they can sign in again once they accept another invitation" } else { "" } })
                 },
                 .LastOwner => conflict("last_owner", "the organization's last owner stays: make someone else an owner first"),
                 .OnlyOrganization => conflict("only_organization", "this is your only organization: ask one of its owners to remove you instead"),
@@ -291,34 +291,53 @@ pub fn me_of(a: access.Actor) -> api.Me needs { sql.Db, Hub } fails { sql.Error 
     api.Me { person: a.person.clone(), name: acct.name.clone(), login: acct.login.clone(), organization: a.org.clone(), organization_name: store.org_name(a.org)?, role: store.role_name(a.role), operator: a.operator, via: if a.via == access.Via.Key { "key" } else { "browser" }, organizations: orgs, origin: link_base() }
 }
 
-/// Signs `login` in with `password`, for this request's browser: the cookies to set, or the reply
-/// that refuses. The same answer, in about the same time, for a login that does not exist.
-pub fn sign_in(req: http.Request, login: str, password: std.Redacted<str>, org: str) -> Result<(access.Actor, Vec<str>), http.Outcome> needs { sql.Db, Hub, ossl.Sys } fails { sql.Error } {
-    let w = Hub.web()
-    let l = login.trim().lower()
-    if l.is_empty() || l.len() > 64 || password.expose().len() > api.MAX_PASSWORD_BYTES { return .Err(error_reply(401, "wrong", "wrong login or password")) }
-    let key = failure_key(req, l, w)
+/// What a login and password came to.
+enum LoginCheck {
+    Right(store.AccountRow)
+    Wrong
+    /// Not checked: slowed, or the server is busy.
+    Later(http.Outcome)
+}
+
+/// Checks `password` for `login` (lowercase), slowed as every sign-in is. The same answer, in
+/// about the same time, for a login that does not exist.
+priv fn check_login(req: http.Request, l: str, password: std.Redacted<str>) -> LoginCheck needs { sql.Db, Hub, ossl.Sys } fails { sql.Error } {
+    if l.is_empty() || l.len() > 64 || password.expose().len() > api.MAX_PASSWORD_BYTES { return LoginCheck.Wrong }
+    let key = failure_key(req, l, Hub.web())
     let wait = store.sign_in_wait(key)?
     if wait > 0 {
         // A refused attempt spends nothing, so knocking does not push the wait further out.
-        return .Err(.Reply(http.Response.json(429, api.ErrorBody { error: "slowed", message: "too many failed sign-ins; try again in $wait s" }).with_header("Retry-After", "$wait")))
+        return LoginCheck.Later(.Reply(http.Response.json(429, api.ErrorBody { error: "slowed", message: "too many failed sign-ins; try again in $wait s" }).with_header("Retry-After", "$wait")))
     }
     let acct = store.account_for_login(l)?
     let stored = match acct { .Some(x) => x.password_hash.clone(), .None => DUMMY_HASH }
-    if !Hub.hash_begin(HASH_SLOTS) { return .Err(busy_hashing()) }
+    if !Hub.hash_begin(HASH_SLOTS) { return LoginCheck.Later(busy_hashing()) }
     let checked = check_password(password, stored)
     let again: Option<str> = if checked == Checked.RightOld { hash_password(password) } else { .None }
     Hub.hash_end()
     let .Some(account) = acct else {
         store.sign_in_failed(key)?
-        return .Err(error_reply(401, "wrong", "wrong login or password"))
+        return LoginCheck.Wrong
     }
     if checked == Checked.Wrong {
         store.sign_in_failed(key)?
-        return .Err(error_reply(401, "wrong", "wrong login or password"))
+        return LoginCheck.Wrong
     }
     store.sign_in_succeeded(key)?
     if again is .Some(h) { store.rehash_password(account.id, stored, h)? }
+    LoginCheck.Right(account)
+}
+
+/// Signs `login` in with `password`, for this request's browser: the cookies to set, or the reply
+/// that refuses.
+pub fn sign_in(req: http.Request, login: str, password: std.Redacted<str>, org: str) -> Result<(access.Actor, Vec<str>), http.Outcome> needs { sql.Db, Hub, ossl.Sys } fails { sql.Error } {
+    let w = Hub.web()
+    let l = login.trim().lower()
+    let account = match move check_login(req, l, password)? {
+        .Right(a) => a,
+        .Wrong => return .Err(error_reply(401, "wrong", "wrong login or password")),
+        .Later(r) => return .Err(r),
+    }
     let .Some(token) = new_token() else { return .Err(error_reply(503, "unavailable", "no randomness")) }
     let .Some(web) = store.start_web_session(account.id, org, token_hash(token))? else {
         return .Err(error_reply(403, "no_organization", if org.is_empty() { "this account belongs to no organization" } else { "this account is not in that organization" }))
@@ -328,6 +347,19 @@ pub fn sign_in(req: http.Request, login: str, password: std.Redacted<str>, org: 
     let .Some(a) = store.actor_for_web(token_hash(token))? else { return .Err(error_reply(503, "unavailable", "the sign-in did not take")) }
     let _ = web
     .Ok((a, cookies))
+}
+
+priv fn spent_reply(state: str) -> http.Outcome { error_reply(410, "spent", "this invitation is $state: ask for a new one") }
+
+priv fn login_taken() -> http.Outcome { conflict("login_taken", "that login is taken: choose another, or give its own password to join as that account") }
+
+priv fn accepted_reply(got: store.Accepted, key: str) -> http.Outcome {
+    match got {
+        .Joined { person, org, role } => json_reply(201, api.Accepted { person: person.clone(), organization: org.clone(), role: role.clone(), key: key.clone() }),
+        .Spent { state } => spent_reply(state),
+        .Unknown => not_found(),
+        .LoginTaken => login_taken(),
+    }
 }
 
 /// The routes whose authority is a secret they carry.
@@ -385,19 +417,25 @@ priv fn answer_secret(route: api.Route, req: http.Request) -> http.Outcome needs
                 if d.name.trim().is_empty() || d.name.len() > api.MAX_NAME_BYTES { return error_reply(400, "invalid", "give your name") }
                 let problem = api.password_problem(d.password)
                 if !problem.is_empty() { return error_reply(400, "invalid", problem) }
-                if store.invitation_look(token_hash(d.token))? is .None { return not_found() }
+                let .Some(look) = store.invitation_look(token_hash(d.token))? else { return not_found() }
+                if look.state != "open" { return spent_reply(look.state) }
+                // The login of an account that exists, with its password: they join as it. This is
+                // how someone removed from their last organization comes back, who cannot sign in.
+                if store.account_for_login(login)? is .Some(_) {
+                    let who = match move check_login(req, login, d.password)? {
+                        .Right(a) => a.id.clone(),
+                        .Wrong => return login_taken(),
+                        .Later(r) => return r,
+                    }
+                    return accepted_reply(store.accept_invitation_as(token_hash(d.token), who, key_hash_of, d.key_name.trim())?, key)
+                }
                 if !Hub.hash_begin(HASH_SLOTS) { return busy_hashing() }
                 let h = hash_password(d.password)
                 Hub.hash_end()
                 let .Some(hash) = h else { return error_reply(503, "unavailable", "the password could not be hashed") }
                 store.accept_invitation_new(token_hash(d.token), d.name.trim(), login, hash, key_hash_of, d.key_name.trim())?
             }
-            match got {
-                .Joined { person, org, role } => json_reply(201, api.Accepted { person, organization: org, role, key: key.clone() }),
-                .Spent { state } => error_reply(410, "spent", "this invitation is $state: ask for a new one"),
-                .Unknown => not_found(),
-                .LoginTaken => conflict("login_taken", "that login is taken: choose another"),
-            }
+            accepted_reply(got, key)
         },
         .StartApproval => start_approval_route(req)?,
         .PollApproval => {

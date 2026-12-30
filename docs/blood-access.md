@@ -45,7 +45,7 @@ someone in the same organization; anything in another organization is hidden fro
 | Send a turn, interrupt, land, export, discard, delete, recover | the session's owner | refused | yes |
 | Stop a session | its owner, or an organization owner, who need not see it | refused | yes |
 | Change a role | an owner | hidden | no |
-| Remove a member | an owner, of someone else | refused to owners, hidden to members | not an owner |
+| Remove a member | an owner, of someone else who is not the operator in their only organization | refused to owners, hidden to members | not an owner |
 | Leave | the member themselves | | yes |
 | Issue a password reset link | an owner, for a plain member in no other organization who is not the operator | refused to owners, hidden to members | no |
 | List, make and revoke keys; change the password; sign out; switch organization; approve a machine | the person themselves | | no |
@@ -177,7 +177,10 @@ out.
 - **Leaving and removal.** The last owner cannot leave or be removed, and no one leaves their only
   organization: an owner removes them. A removal, in one transaction: the membership goes, the
   person's keys for the organization are revoked (joining again revives none), and their sign-ins
-  acting in it end; from their last organization, the account is disabled. Then, at once: their
+  acting in it end; from their last organization, all of them end. The account is then in no
+  organization and opens nothing, but it is not disabled: they come back by accepting a new
+  invitation with their login and password. The operator is not removed from their only
+  organization, since no one could then run the server. Then, at once: their
   streams end, and their sessions are saved and stopped by Phase 3's stop (`ask_save` and the
   turn's stop), never discarded; prompts of theirs still queued settle as interrupted. Being
   removed and having one's work saved are two facts: `GET /org/departed` (`mend departed`) says, for
@@ -186,7 +189,7 @@ out.
 - **Their private projects** stay, unseen. An owner finds them by id (`mend departed` lists them)
   and takes one over (`mend project take-over`), which the audit log records.
 - **Reset links**: one-time, 24 hours, only the newest works; using one ends every sign-in of the
-  account. See the table for who may give one.
+  account. It works only while its maker could still give it, and not after the password changes. See the table for who may give one.
 
 ## Projects
 

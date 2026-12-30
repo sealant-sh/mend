@@ -14,6 +14,12 @@ priv fn two_people() -> (str, str, str, str) needs { sql.Db } fails { sql.Error 
     (ada, carol, org, sid)
 }
 
+/// `owner`'s reset link for `person`, which works now.
+priv fn give_reset(owner: str, person: str, token: Vec<u8>) needs { sql.Db } fails { sql.Error } {
+    let g = grant_signed(owner, .ResetLink, person)? ?? fail sql.Error.NotFound
+    if !create_reset(g, token)? || !reset_open(token)? { fail sql.Error.NotFound }
+}
+
 @tag("db")
 test "a grant taken before its person was removed does nothing after" {
     provide { std.sys.Host } {
@@ -40,8 +46,8 @@ test "a grant taken before its person was removed does nothing after" {
                 let leave = ask(a, .Leave, "")?.ok() ?? fail sql.Error.NotFound
                 // Ada removes her.
                 let .Some(ga) = grant_as(ada, .RemoveMember, carol)? else { fail sql.Error.NotFound }
-                let .Removed { credentials, disabled, .. } = remove_member(ga)? else { fail sql.Error.NotFound }
-                assert disabled && credentials.len() == 1
+                let .Removed { credentials, last, .. } = remove_member(ga)? else { fail sql.Error.NotFound }
+                assert last && credentials.len() == 1
                 assert actor_for_key(key_of(3))? is .None
                 // Every grant she held is refused now, and changed nothing.
                 assert queue_prompt(steer, sid, "after")? is .None
@@ -180,3 +186,88 @@ test "an organization's limit holds when sessions are started at once" {
         checked?
     }
 }
+
+@tag("db")
+test "someone removed from their last organization joins again with the account they had" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("someone removed from their last organization joins again with the account they had") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, org, _) = two_people()?
+                let .Some(g) = grant_as(ada, .RemoveMember, carol)? else { fail sql.Error.NotFound }
+                let .Removed { last, .. } = remove_member(g)? else { fail sql.Error.NotFound }
+                assert last
+                // They sign in nowhere, and their account is still theirs.
+                assert start_web_session(carol, "", key_of(4))? is .None
+                assert account_for_login("carol")? is .Some(_)
+                let g2 = grant_signed(ada, .Invite, "")? ?? fail sql.Error.NotFound
+                let _ = create_invitation(g2, .Member, 7, "", key_of(5))? ?? fail sql.Error.NotFound
+                assert accept_invitation_as(key_of(5), carol, .None, "")? == Accepted.Joined { person: carol.clone(), org, role: "member" }
+                assert start_web_session(carol, "", key_of(6))? is .Some(_)
+                // The key they had before the removal stays revoked.
+                assert actor_for_key(key_of(3))? is .None
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+
+@tag("db")
+test "a reset link stops working once its maker could no longer give it, or the password changed" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("a reset link stops working once its maker could no longer give it, or the password changed") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, org, _) = two_people()?
+                // Ada is an owner only: the operator's links rest on nothing else.
+                sql"UPDATE people SET operator = false WHERE id = $ada::uuid".exec()?
+                // Promoted to owner, then a plain member again.
+                give_reset(ada, carol, key_of(20))?
+                sql"UPDATE memberships SET role = 'owner' WHERE person_id = $carol::uuid".exec()?
+                assert !reset_open(key_of(20))? && use_reset(key_of(20), "$$scrypt$$stolen")? is .None
+                sql"UPDATE memberships SET role = 'member' WHERE person_id = $carol::uuid".exec()?
+                // In another organization too.
+                let other = sql"INSERT INTO organizations (name) VALUES ('Other') RETURNING id::text".scalar<str>()?
+                sql"INSERT INTO memberships (organization_id, person_id, role) VALUES ($other::uuid, $carol::uuid, 'owner')".exec()?
+                assert !reset_open(key_of(20))? && use_reset(key_of(20), "$$scrypt$$stolen")? is .None
+                sql"DELETE FROM memberships WHERE organization_id = $other::uuid".exec()?
+                assert reset_open(key_of(20))?
+                // Their password changed: the link was for the old one.
+                let _ = set_password(carol, "$$scrypt$$mine", "", carol, "test")?
+                assert !reset_open(key_of(20))?
+                // Its maker no longer an owner.
+                give_reset(ada, carol, key_of(21))?
+                sql"UPDATE memberships SET role = 'member' WHERE person_id = $ada::uuid AND organization_id = $org::uuid".exec()?
+                assert !reset_open(key_of(21))?
+                sql"UPDATE memberships SET role = 'owner' WHERE person_id = $ada::uuid AND organization_id = $org::uuid".exec()?
+                // And one that stands works once.
+                assert use_reset(key_of(21), "$$scrypt$$new")? is .Some(_)
+                assert use_reset(key_of(21), "$$scrypt$$again")? is .None
+                assert sql"SELECT password_hash FROM people WHERE id = $carol::uuid".scalar<str>()? == "$$scrypt$$new"
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+

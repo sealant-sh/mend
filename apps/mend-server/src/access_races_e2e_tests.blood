@@ -410,6 +410,17 @@ test "a person removed while they send prompts and read a stream: their streams 
             check(mut failures, send(port, "GET", "/sessions/${mine[1]}", ada.key, "", "", "")?.status == 200, "and then reads its session")
             let audit = send(port, "GET", "/org/audit", ada.key, "", "", "")?
             check(mut failures, audit.body.contains("member.removed") && audit.body.contains("project.taken_over") && audit.body.contains("session.stopped_no_access"), "the audit log has the removal, the stops and the take-over")
+            // Carol comes back: another invitation, with the login and password she had. A wrong
+            // password for her login neither joins nor spends the invitation.
+            let inv = send(port, "POST", "/org/invitations", "", ada.cookie, origin, r#"{"role":"member"}"#)?
+            let t = json_field(inv.body, "token")
+            check(mut failures, sign_in_as(port, origin, "carol", "carol's long password")?.is_empty(), "in no organization, Carol signs in nowhere")
+            let wrong = call(port, "POST", "/invitations/accept", "", "{\"token\":\"$t\",\"name\":\"Carol\",\"login\":\"carol\",\"password\":\"someone else's password\"}")?
+            check(mut failures, wrong.status == 409 && wrong.body.contains("login_taken"), "another's password does not join as Carol: ${wrong.status} ${wrong.body}")
+            let back = call(port, "POST", "/invitations/accept", "", "{\"token\":\"$t\",\"name\":\"Carol\",\"login\":\"carol\",\"password\":\"carol's long password\"}")?
+            check(mut failures, back.status == 201 && json_field(back.body, "person") == carol.id, "Carol joins again as herself: ${back.status} ${back.body}")
+            check(mut failures, !sign_in_as(port, origin, "carol", "carol's long password")?.is_empty(), "and signs in")
+            check(mut failures, send(port, "GET", "/sessions/${mine[0]}", carol.key, "", "", "")?.status == 401, "her old key stays revoked")
             std.sys.Stdio.eprintln("access: removal raced ${prompted.len()} prompts ($ok taken before, $gone refused after); streams ended within $took ms")
         }
         let log = close_access_rig(move rig)

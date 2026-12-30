@@ -16,8 +16,8 @@ CREATE TABLE organizations (
 );
 
 -- An account. `login` is what a person signs in with, lowercase; NULL for a person made with an
--- access key alone, who signs in with keys. Only an Argon2id hash of the password is kept, as a
--- PHC string. `operator` runs the server and reads no organization's content. A person the
+-- access key alone, who signs in with keys. Only a scrypt hash of the password is kept,
+-- with its settings and salt. `operator` runs the server and reads no organization's content. A person the
 -- operator disabled opens nothing.
 ALTER TABLE people
     ADD COLUMN login text UNIQUE CHECK (login IS NULL OR login ~ '^[a-z0-9][a-z0-9._-]{0,63}$'),

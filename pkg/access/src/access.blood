@@ -277,7 +277,8 @@ priv fn decide_person(a: Actor, act: Action, t: Target) -> Verdict {
             match act {
                 .Leave => if me { .Allow } else if owner { .Refused } else { .Hidden },
                 .ChangeRole => if owner { .Allow } else { .Hidden },
-                .RemoveMember => if !owner { .Hidden } else if me { .Refused } else { .Allow },
+                // The operator with no organization could not sign in, and no one else is one.
+                .RemoveMember => if !owner { .Hidden } else if me || (operator && !elsewhere) { .Refused } else { .Allow },
                 // A reset hands the account to whoever gets the link. An owner gives one only for
                 // a member who is not an owner, not the operator, and in no other organization:
                 // else an owner here would take an account that owns, or runs, something else.

@@ -19,7 +19,7 @@ priv enum Who {
     SessionOwnerOrOwner
     /// The member themselves.
     Themselves
-    /// An owner, about someone else.
+    /// An owner, about someone else who is not the operator in their only organization.
     OwnerOfOther
     /// An owner, about someone else who is a plain member, not the operator, and in no other
     /// organization.
@@ -136,7 +136,7 @@ priv fn expected_person(c: Case, act: Action, who: Who, others: Else) -> Verdict
         .SessionOwner => c.session_owner,
         .SessionOwnerOrOwner => c.session_owner || c.owner,
         .Themselves => c.themselves,
-        .OwnerOfOther => c.owner && !c.themselves,
+        .OwnerOfOther => c.owner && !c.themselves && (c.elsewhere || !c.target_operator),
         .OwnerOfPlainMember => c.owner && !c.themselves && !c.target_owner && !c.target_operator && !c.elsewhere,
         .OwnerOfOrphan => c.owner && !c.shared && !c.creator && !c.creator_member,
         .MachineHolder => if c.personal { c.themselves } else { c.owner },

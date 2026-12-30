@@ -25,7 +25,8 @@ pub const ACCESS_HELP: str = """
       mend invite [--owner] [--days N] [--note TEXT] a link that makes whoever opens it a member
       mend invitations [--json]
       mend invitations revoke <invitation id>
-      mend join <link> [--name NAME] [--login LOGIN] a new account, logged in on this machine
+      mend join <link> [--name NAME] [--login LOGIN] a new account, or the one with that login
+                                                     and password, logged in on this machine
       mend join <link> --as-me                       join with the account you are logged in as
       mend members role <person id> owner|member
       mend members remove <person id>                their sessions are saved and stopped

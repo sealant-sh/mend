@@ -109,9 +109,11 @@ priv struct OpenInvitation {
 
 /// Takes the invitation `token_sha256` names, locked: used once, by whoever commits first.
 priv fn take_invitation(tx: sql.Tx, token_sha256: Vec<u8>) -> Result<OpenInvitation, Accepted> needs { sql.Db } fails { sql.Error } {
+    // The organization's row first, as a revoke takes them, so the two never wait on each other.
+    let .Some(org) = tx.scalar_opt<str>(sql"SELECT organization_id::text FROM invitations WHERE token_sha256 = $token_sha256")? else { return .Err(Accepted.Unknown) }
+    if !org_lock(tx, org)? { return .Err(Accepted.Unknown) }
     let .Some(inv) = tx.query_opt<OpenInvitation>(sql"SELECT id::text AS id, organization_id::text AS org, role, CASE WHEN accepted_at IS NOT NULL THEN 'accepted' WHEN revoked_at IS NOT NULL THEN 'revoked' WHEN expires_at <= now() THEN 'expired' ELSE 'open' END AS state FROM invitations WHERE token_sha256 = $token_sha256 FOR UPDATE")? else { return .Err(Accepted.Unknown) }
     if inv.state != "open" { return .Err(Accepted.Spent { state: inv.state.clone() }) }
-    if !org_lock(tx, inv.org)? { return .Err(Accepted.Unknown) }
     .Ok(inv)
 }
 
@@ -231,8 +233,8 @@ pub fn change_role(g: access.Grant, role: access.Role) -> RoleChange needs { sql
 @derive(Eq, Show)
 pub enum Removal {
     /// Gone from the organization. `credentials` are the keys and sign-ins that ended with it, so
-    /// their streams end too; `disabled` when it was their last organization.
-    Removed { person: str, credentials: Vec<str>, disabled: bool }
+    /// their streams end too; `last` when it was their last organization.
+    Removed { person: str, credentials: Vec<str>, last: bool }
     LastOwner
     /// Leaving one's only organization: an owner removes them instead.
     OnlyOrganization
@@ -241,8 +243,9 @@ pub enum Removal {
 
 /// Removes the member `g` is for from `g`'s organization (`RemoveMember`, or `Leave` for oneself).
 /// Under the organization's lock: the last owner stays. Their keys for it are revoked, so being
-/// added back revives none, and the sign-ins acting in it end. From their last organization, the
-/// account is disabled and all its sign-ins end. Their sessions are stopped after this commits
+/// added back revives none, and the sign-ins acting in it end. From their last organization, all
+/// their sign-ins end, and the account opens nothing until another invitation is accepted with
+/// its login and password: it is not disabled, which is the operator's, so they can come back. Their sessions are stopped after this commits
 /// (`stop_sessions_without_access`); their private projects stay, unseen.
 pub fn remove_member(g: access.Grant) -> Removal needs { sql.Db } fails { sql.Error } {
     let act = g.action()
@@ -262,17 +265,16 @@ pub fn remove_member(g: access.Grant) -> Removal needs { sql.Db } fails { sql.Er
         let _ = tx.exec(sql"DELETE FROM memberships WHERE organization_id = $org::uuid AND person_id = $person::uuid")?
         let creds: Vec<str> = []
         for k in tx.query_as<IdRow>(sql"UPDATE access_keys SET revoked_at = now(), revoked_why = 'removed' WHERE person_id = $person::uuid AND organization_id = $org::uuid AND revoked_at IS NULL RETURNING id::text AS id")? { creds.push("key:${k.id}") }
-        let disabled = elsewhere == 0
-        let ended = if disabled {
-            let _ = tx.exec(sql"UPDATE people SET disabled_at = now() WHERE id = $person::uuid")?
+        let last = elsewhere == 0
+        let ended = if last {
             tx.query_as<IdRow>(sql"UPDATE web_sessions SET ended_at = now(), ended_why = 'removed' WHERE person_id = $person::uuid AND ended_at IS NULL RETURNING id::text AS id")?
         } else {
             tx.query_as<IdRow>(sql"UPDATE web_sessions SET ended_at = now(), ended_why = 'removed' WHERE person_id = $person::uuid AND organization_id = $org::uuid AND ended_at IS NULL RETURNING id::text AS id")?
         }
         for w in ended { creds.push("web:${w.id}") }
         let what = if act == access.Action.Leave { "member.left" } else { "member.removed" }
-        audit(tx, org, by, what, person, sql"jsonb_build_object('role', $role::text, 'keys_revoked', ${creds.len().to_i64()}::bigint, 'account_disabled', $disabled::boolean)")?
-        Removal.Removed { person: person.clone(), credentials: creds, disabled }
+        audit(tx, org, by, what, person, sql"jsonb_build_object('role', $role::text, 'keys_revoked', ${creds.len().to_i64()}::bigint, 'last_organization', $last::boolean)")?
+        Removal.Removed { person: person.clone(), credentials: creds, last }
     })?
 }
 
@@ -372,23 +374,29 @@ pub fn operator_reset(g: access.Grant, person: str, token_sha256: Vec<u8>) -> bo
     })?
 }
 
+/// Whether reset link `r` of account `p` works now, as SQL: open, and still one its maker could
+/// give, by `access`'s rule for `ResetLink`. A link given for a plain member stops working once
+/// they own an organization, belong to another, or its maker is no longer an owner of theirs:
+/// else whoever holds it would take an account they may no longer reset.
+const RESET_STANDS: str = "r.used_at IS NULL AND r.revoked_at IS NULL AND r.expires_at > now() AND p.disabled_at IS NULL AND EXISTS (SELECT 1 FROM people c WHERE c.id = r.created_by AND c.disabled_at IS NULL AND (c.operator OR (NOT p.operator AND (SELECT count(*) FROM memberships x WHERE x.person_id = p.id) = 1 AND EXISTS (SELECT 1 FROM memberships t JOIN memberships o ON o.organization_id = t.organization_id WHERE t.person_id = p.id AND t.role <> 'owner' AND o.person_id = c.id AND o.role = 'owner'))))"
+
 /// Uses reset link `token_sha256`, once: sets the password to `password_hash` and ends every
-/// sign-in of the account. Returns the person and the sign-ins ended.
+/// sign-in of the account, in one transaction, so a link is never spent for nothing. Returns the
+/// person and the sign-ins ended.
 pub fn use_reset(token_sha256: Vec<u8>, password_hash: str) -> Option<(str, Vec<str>)> needs { sql.Db } fails { sql.Error } {
-    let used: Option<str> = sql.tx({ mut tx =>
-        let .Some(person) = tx.scalar_opt<str>(sql"UPDATE password_resets SET used_at = now() WHERE token_sha256 = $token_sha256 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now() RETURNING person_id::text")? else { return .None }
-        let live = tx.scalar_opt<str>(sql"SELECT id::text FROM people WHERE id = $person::uuid AND disabled_at IS NULL FOR UPDATE")?
-        if live.is_none() { return .None }
-        .Some(person)
+    sql.tx({ mut tx =>
+        let .Some(person) = tx.scalar_opt<str>(sql"SELECT person_id::text FROM password_resets WHERE token_sha256 = $token_sha256")? else { return .None }
+        // The account's row, which joining another organization takes too.
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM people WHERE id = $person::uuid FOR UPDATE")? else { return .None }
+        let n = tx.exec(sql"UPDATE password_resets r SET used_at = now() FROM people p WHERE p.id = r.person_id AND r.token_sha256 = $token_sha256 AND ${sql.frag(RESET_STANDS)}")?
+        if n != 1 { return .None }
+        .Some((person.clone(), set_password_in(tx, person, password_hash, "", person, "reset link")?))
     })?
-    let .Some(person) = used else { return .None }
-    let ended = set_password(person, password_hash, "", person, "reset link")?
-    .Some((person, ended))
 }
 
 /// Whether a reset link is one that would work now, without using it.
 pub fn reset_open(token_sha256: Vec<u8>) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"SELECT EXISTS (SELECT 1 FROM password_resets r JOIN people p ON p.id = r.person_id WHERE r.token_sha256 = $token_sha256 AND r.used_at IS NULL AND r.revoked_at IS NULL AND r.expires_at > now() AND p.disabled_at IS NULL)".scalar<bool>()?
+    sql"SELECT EXISTS (SELECT 1 FROM password_resets r JOIN people p ON p.id = r.person_id WHERE r.token_sha256 = $token_sha256 AND ${sql.frag(RESET_STANDS)})".scalar<bool>()?
 }
 
 // Projects.
