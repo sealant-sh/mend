@@ -90,7 +90,7 @@ priv fn deleter(pool: sql.pg.Pool, k: Keeping, rows: Vec<store.TrashRow>, lane: 
         if i % DELETERS != lane { continue }
         if std.sys.Clock.now() > until { break }
         let t = rows[i].clone()
-        let begun = provide { sql.pg.Pooled(pool) } { try store.trash_begin(t) }
+        let begun = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.trash_begin(t) }
         let go = match begun {
             .Ok(g) => g,
             .Err(e) => {
@@ -100,7 +100,7 @@ priv fn deleter(pool: sql.pg.Pool, k: Keeping, rows: Vec<store.TrashRow>, lane: 
         }
         if !go { continue }
         let answer = delete_one(k, t)
-        let wrote = provide { sql.pg.Pooled(pool) } {
+        let wrote = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             try {
                 match answer {
                     .Gone => {
@@ -124,21 +124,21 @@ priv fn deleter(pool: sql.pg.Pool, k: Keeping, rows: Vec<store.TrashRow>, lane: 
 pub fn retention_once(pool: sql.pg.Pool, keep: Option<Keeping>, idle_secs: i64, pause_ms: u64) -> Looked needs { Hub, std.tasks.Tasks, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { sql.Error } {
     let out = Looked {}
     // 1. Worktrees due.
-    let due = provide { sql.pg.Pooled(pool) } { store.retain_due(64)? }
+    let due = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.retain_due(64)? }
     for w in due {
-        let r = provide { sql.pg.Pooled(pool) } { store.retain_worktree(w)? }
+        let r = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.retain_worktree(w)? }
         out.dropped += r.dropped
     }
     if out.dropped > 0 { step_done("dropped", pause_ms) }
     // 2. Candidates.
-    let projects = provide { sql.pg.Pooled(pool) } { store.candidate_projects(16)? }
+    let projects = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.candidate_projects(16)? }
     for p in projects {
-        out.doomed += provide { sql.pg.Pooled(pool) } { store.doom_candidates(p, 1_000)? }
+        out.doomed += provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.doom_candidates(p, 1_000)? }
     }
     if out.doomed > 0 { step_done("doomed", pause_ms) }
     // 3. The trash.
     if keep is .Some(k) {
-        let rows = provide { sql.pg.Pooled(pool) } { store.trash_due(DELETES_PER_LOOK)? }
+        let rows = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.trash_due(DELETES_PER_LOOK)? }
         if !rows.is_empty() {
             // Four deleters, each its own share of the rows: a slow delete holds up only its own.
             let tallies = scope {
@@ -156,12 +156,12 @@ pub fn retention_once(pool: sql.pg.Pool, keep: Option<Keeping>, idle_secs: i64, 
         }
     }
     // 4. Uploads never registered.
-    out.swept = provide { sql.pg.Pooled(pool) } { store.sweep_uploads(UPLOAD_SECS, 256)? }
+    out.swept = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.sweep_uploads(UPLOAD_SECS, 256)? }
     // 5. Idle sessions.
     if idle_secs > 0 {
-        let idle = provide { sql.pg.Pooled(pool) } { store.idle_due(idle_secs, 32)? }
+        let idle = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.idle_due(idle_secs, 32)? }
         for sid in idle {
-            let stopped = provide { sql.pg.Pooled(pool) } { store.idle_stop(sid, idle_secs)? }
+            let stopped = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.idle_stop(sid, idle_secs)? }
             if stopped is .Some(ask) {
                 out.stopped += 1
                 rlog("session $sid stopped after ${idle_secs / 60} min with nothing asked of it (stop $ask)")
@@ -170,9 +170,9 @@ pub fn retention_once(pool: sql.pg.Pool, keep: Option<Keeping>, idle_secs: i64, 
         }
     }
     // 6. Deleted sessions.
-    let gone = provide { sql.pg.Pooled(pool) } { store.purge_due(32)? }
+    let gone = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.purge_due(32)? }
     for sid in gone {
-        if provide { sql.pg.Pooled(pool) } { store.purge_session(sid)? } {
+        if provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.purge_session(sid)? } {
             out.purged += 1
             Hub.changed(sid)
         }
@@ -191,7 +191,7 @@ pub fn run_retention(pool: sql.pg.Pool, handle: http.ServerHandle, keep: Option<
         if handle.is_done() || handle.is_stopping() { return }
         // Sessions whose owner lost access are saved and stopped, here too: a server stopped
         // between a removal and its stops does them when it comes back.
-        let access = provide { sql.pg.Pooled(pool) } {
+        let access = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             try {
                 let stopped = store.stop_sessions_without_access(256)?
                 for st in stopped { Hub.changed(st.session) }

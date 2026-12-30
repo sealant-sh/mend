@@ -308,11 +308,11 @@ pub fn run_refresher(pool: sql.pg.Pool, handle: http.ServerHandle, k: LoginKey, 
     let made = try std.sys.Fs.create_dir_mode(r.dir, 0o700)
     if made is .Err(e) && e.kind != .Exists { said("the refresher cannot make ${r.dir}: ${std.text.show(e.kind)}") }
     // A directory whose login is gone holds a login of no one's in the clear: it goes at start.
-    let swept = provide { sql.pg.Pooled(pool) } { try sweep_gone(r) }
+    let swept = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sweep_gone(r) }
     if swept is .Err(e) { said("the refresher could not look for directories of logins that are gone: ${std.text.show(e)}") }
     let flag = std.sync.WaitFlag.new()
     while !(handle.is_done() || handle.is_stopping()) {
-        let worked = provide { sql.pg.Pooled(pool) } {
+        let worked = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             try {
                 let claimed = store.claim_refresh(r.holder, REFRESH_LEASE_S)?
                 match claimed {

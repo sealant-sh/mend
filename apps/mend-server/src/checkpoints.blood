@@ -399,7 +399,7 @@ pub fn run_checkpointer(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping
     let next_sweep = now_ms() + std.num.min(30_000, every)
     loop {
         if handle.is_done() || handle.is_stopping() { return }
-        let ran = provide { sql.pg.Pooled(pool) } { try checkpointer_once(k, r) }
+        let ran = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try checkpointer_once(k, r) }
         let busy = match ran {
             .Ok(n) => n > 0,
             .Err(err) => {
@@ -409,7 +409,7 @@ pub fn run_checkpointer(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping
         }
         if every > 0 && now_ms() >= next_sweep {
             next_sweep = now_ms() + every
-            let swept = provide { sql.pg.Pooled(pool) } { try sweep_repos(r) }
+            let swept = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sweep_repos(r) }
             if swept is .Err(e) { say("the sweep of the server's repositories failed: ${std.text.show(e)}") }
         }
         if !busy { sleep_ms(CHECKPOINT_TICK_MS) }

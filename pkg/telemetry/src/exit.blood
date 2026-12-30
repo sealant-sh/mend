@@ -25,7 +25,7 @@ pub enum Ending {
 /// The status a trap exits with.
 pub const TRAP_EXIT: i64 = 101
 
-/// Every kind a trap names, as Blood 0.0.26 names them: words a supervisor's `Vocabulary` takes.
+/// Every kind a trap names, as Blood 0.0.28 names them: words a supervisor's `Vocabulary` takes.
 pub fn trap_kinds() -> Vec<str> {
     ["integer_overflow", "division_by_zero", "shift_out_of_bounds", "bounds_check", "utf8_boundary", "requires_violation", "ensures_violation", "assertion_failed", "empty_read", "use_after_free", "double_free", "change_under_view", "step_budget_exceeded", "heap_budget_exceeded", "buffer_copy_budget_exceeded"]
 }

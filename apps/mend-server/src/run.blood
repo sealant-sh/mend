@@ -24,7 +24,7 @@ priv fn open_and_migrate(config: pg.Config, mut control: store.Control) -> sql.p
     let pool = sql.pg.Pool.open(pc) catch { e => fail store.ControlError.Db { why: "cannot open the database pool: ${std.text.show(e)}" } }
     let migrated = try {
         control.lock_migrations()?
-        let ran = provide { sql.pg.Pooled(pool) } { try store.migrate_unless_newer() }
+        let ran = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.migrate_unless_newer() }
         let applied = match ran {
             .Ok(n) => n,
             .Err(store.Migrating.Newer { have, know }) => {
@@ -43,7 +43,7 @@ priv fn open_and_migrate(config: pg.Config, mut control: store.Control) -> sql.p
             pool
         },
         .Err(e) => {
-            pool.close()
+            provide { tls.Disabled } { pool.close() }
             fail e
         },
     }
@@ -84,18 +84,18 @@ pub fn create_person_command(url: str, name: str, key_file: str) -> u8 needs { s
         let key = match given {
             .Some(k) => k.clone(),
             .None => new_access_key() catch { _ => {
-                pool.close()
+                provide { tls.Disabled } { pool.close() }
                 fail store.ControlError.Db { why: "no randomness for the key" }
             } },
         }
-        let person = provide { sql.pg.Pooled(pool) } {
+        let person = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             try {
                 let have: Option<str> = if given is .Some(_) { store.person_for_key(key_hash(key))? } else { .None }
                 let row: Option<store.PersonRow> = if have is .Some(_) { .None } else { .Some(store.create_person(name.trim(), key_hash(key), "first key")?) }
                 row
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         match move person {
             .Ok(p) => (p, key),
             .Err(e) => fail store.ControlError.Db { why: "cannot create the person: ${std.text.show(e)}" },
@@ -142,11 +142,11 @@ pub fn create_node_command(url: str, name: str, token_file: str) -> u8 needs { s
         let token = match given {
             .Some(t) => t.clone(),
             .None => new_node_token() catch { _ => {
-                pool.close()
+                provide { tls.Disabled } { pool.close() }
                 fail store.ControlError.Db { why: "no randomness for the token" }
             } },
         }
-        let node = provide { sql.pg.Pooled(pool) } {
+        let node = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             try {
                 let have = false
                 if given is .Some(_) {
@@ -157,7 +157,7 @@ pub fn create_node_command(url: str, name: str, token_file: str) -> u8 needs { s
                 row
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         match move node {
             .Ok(n) => (n, token),
             .Err(e) => fail store.ControlError.Db { why: "cannot record the node: ${std.text.show(e)}" },
@@ -419,7 +419,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
         .Err(e) => {
             say(control_problem(e))
             control.close()
-            pool.close()
+            provide { tls.Disabled } { pool.close() }
             signals.close() ?? ()
             return 1
         },
@@ -438,7 +438,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
     let .Ok((srv, handle)) = bound else {
         say("cannot listen on ${addr_text(o.listen_addr)}:${o.listen_port}")
         control.close()
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         signals.close() ?? ()
         return 1
     }
@@ -448,7 +448,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
         srv.close()
         handle.release()
         control.close()
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         signals.close() ?? ()
         return 1
     }
@@ -498,7 +498,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
         }
         // Before anything is answered: a node that connects at once must not hear that its token
         // is wrong. Its next try would pass, but its log would have said so.
-        let tokens = provide { sql.pg.Pooled(pool) } {
+        let tokens = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             try store.node_tokens()
         }
         // Without them the engine tries again on its next refresh, and nodes retry until then.
@@ -513,7 +513,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
         }
         let origins = web_origins(if origin_ok(origin) { origin } else { "" }, o.listen_addr, srv.port())
         let fresh = (try ossl.random(32)).ok() ?? []
-        let secret = provide { sql.pg.Pooled(pool) } { (try store.server_secret("device", fresh)).ok() ?? [] }
+        let secret = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try store.server_secret("device", fresh)).ok() ?? [] }
         if secret.is_empty() { say("could not read the device secret: until it can be, browsers that signed in before are slowed like strangers") }
         Hub.set_web(Web { origins: origins.clone(), secure: (origins.get_cloned(0) ?? "").starts_with("https://"), device_secret: secret })
         say("browsers reach it at ${origins.get_cloned(0) ?? ""}")
@@ -574,7 +574,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
     wpool.release()
     handle.release()
     signals.close() ?? ()
-    pool.close()
+    provide { tls.Disabled } { pool.close() }
     say("stopped")
     code
 }
@@ -587,7 +587,7 @@ pub fn forget_node_command(url: str, node: str, yes: bool) -> u8 needs { std.sys
     }
     let done = try {
         let pool = open_once(url)?
-        let r = provide { sql.pg.Pooled(pool) } {
+        let r = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             try {
                 let name = sql"SELECT name FROM nodes WHERE id::text = $node".scalar_opt<str>()?
                 let held = store.forgets_of(node)?
@@ -595,7 +595,7 @@ pub fn forget_node_command(url: str, node: str, yes: bool) -> u8 needs { std.sys
                 (name, held, n)
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         match move r {
             .Ok(x) => x,
             .Err(e) => fail store.ControlError.Db { why: std.text.show(e) },
@@ -638,7 +638,7 @@ pub fn store_command(url: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.P
     }
     let done = try {
         let pool = open_once(url)?
-        let r = provide { sql.pg.Pooled(pool) } {
+        let r = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             try {
                 let rows = sql"SELECT p.id::text AS id, p.name, coalesce(o.name, '') AS owner, (SELECT count(*) FROM sessions s WHERE s.project_id = p.id AND s.deleted_at IS NULL)::bigint AS sessions FROM projects p LEFT JOIN people o ON o.id = p.owner_id ORDER BY p.created_at".query_as<ProjectSizeRow>()?
                 let sizes: Vec<(ProjectSizeRow, store.StoreSize)> = []
@@ -646,7 +646,7 @@ pub fn store_command(url: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.P
                 (sizes, store.trash_state()?)
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         match move r {
             .Ok(x) => x,
             .Err(e) => fail store.ControlError.Db { why: std.text.show(e) },
@@ -708,7 +708,7 @@ pub fn set_password_command(url: str, person: str, key_file: str, login: str) ->
         return 1
     } }
     // -1: no such person; -2: the login is someone else's; else how many sign-ins ended.
-    let done: Result<i64, sql.Error> = provide { sql.pg.Pooled(pool) } {
+    let done: Result<i64, sql.Error> = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
         try {
             // The person whose key is in `key_file`, when given: `mend server password` names
             // this machine's person by the key the install keeps.
@@ -721,7 +721,7 @@ pub fn set_password_command(url: str, person: str, key_file: str, login: str) ->
             }
         }
     }
-    pool.close()
+    provide { tls.Disabled } { pool.close() }
     match done {
         .Ok(-1) => {
             say(if key_file.is_empty() { "no enabled person has the id $person" } else { "no enabled person has the key in $key_file" })

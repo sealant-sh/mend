@@ -896,7 +896,7 @@ priv fn shown_nodes(e: Engine) -> str {
 /// lost it stops at once, so two engines never run.
 pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.ServerHandle, login_key: Option<LoginKey> = .None, request_wait_s: i64 = store.REQUEST_WAIT_S, replay: bool = false, leave_secs: i64 = store.OWNER_LEAVE_SECS) -> u8 needs { Hub, ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Set.new(), login_key: login_key.clone(), request_wait_s, replay, leave_secs }
-    let recovered = provide { sql.pg.Pooled(pool) } {
+    let recovered = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
         try {
             recover(mut e)?
         }
@@ -947,7 +947,7 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
         }
         if now >= next_tokens || Hub.take_tokens_changed() {
             let leave = e.leave_secs
-            let reloaded = provide { sql.pg.Pooled(pool) } {
+            let reloaded = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 try {
                     for (node, hash) in Hub.take_tokens_shown() {
                         if store.confirm_token(node, hash)? { log("node $node showed its new token: the one it replaced opens nothing now") }
@@ -965,7 +965,7 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
                 for x in list { m.insert(x.id.clone(), x.clone()) }
                 e.machines = m
             }
-            let tokens = provide { sql.pg.Pooled(pool) } { try store.node_tokens() }
+            let tokens = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.node_tokens() }
             if tokens is .Ok(list) {
                 // A node revoked or forgotten while its channel is open: it is given nothing more.
                 let k: u64 = 0
@@ -984,7 +984,7 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
         if now >= e.next_seen_ms {
             e.next_seen_ms = now + SEEN_MS
             let ids = linked_ids(e)
-            let _ = provide { sql.pg.Pooled(pool) } { try store.note_seen(ids) } // discard: it is written again 10 s later; a missed write only makes "last heard" older
+            let _ = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.note_seen(ids) } // discard: it is written again 10 s later; a missed write only makes "last heard" older
         }
         let busy = false
         // Every node's channel in turn; one that breaks is dropped and the rest go on.
@@ -1005,7 +1005,7 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
                 },
                 .Err(b) => b.why.clone(),
             }
-            let handled = provide { sql.pg.Pooled(pool) } { try take_frames(mut e, i) }
+            let handled = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try take_frames(mut e, i) }
             let why: str = match handled {
                 .Ok(w) => w,
                 .Err(err) => {
@@ -1044,7 +1044,7 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
             }
             r += 1
         }
-        let ran = provide { sql.pg.Pooled(pool) } {
+        let ran = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             try {
                 if lost_track {
                     let _ = recover(mut e)?

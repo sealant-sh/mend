@@ -174,8 +174,8 @@ priv fn settled_text(s: Saving, turn: str) -> (str, str) needs { std.sys.Net, st
 priv fn holder_of(r: Rig, sid: str) -> (str, i64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let got: Option<(str, i64)> = try {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
-        let w = provide { sql.pg.Pooled(pool) } { try store.worktree_of_session(sid) }
-        pool.close()
+        let w = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.worktree_of_session(sid) }
+        provide { tls.Disabled } { pool.close() }
         let row = w? ?? fail sql.Error.NotFound
         (row.holder.clone(), row.epoch)
     }
@@ -345,8 +345,8 @@ priv fn cut_back(c: Cut) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(c.
 priv fn captures_under(r: Rig, sid: str, epoch: i64) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let got: Option<i64> = try {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
-        let n = provide { sql.pg.Pooled(pool) } { try sql"SELECT count(*)::bigint FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = $sid::uuid AND c.epoch = $epoch".scalar<i64>() }
-        pool.close()
+        let n = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sql"SELECT count(*)::bigint FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = $sid::uuid AND c.epoch = $epoch".scalar<i64>() }
+        provide { tls.Disabled } { pool.close() }
         n?
     }
     got ?? -1

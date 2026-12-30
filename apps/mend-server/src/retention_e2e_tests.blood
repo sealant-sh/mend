@@ -17,8 +17,8 @@ priv fn retaining_env(grace: u64, more: Vec<str>) -> Vec<str> {
 priv fn db_run(r: Rig, q: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let got: Option<bool> = try {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
-        let ran = provide { sql.pg.Pooled(pool) } { try sql"${sql.frag(q)}".exec() }
-        pool.close()
+        let ran = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sql"${sql.frag(q)}".exec() }
+        provide { tls.Disabled } { pool.close() }
         let _ = ran?
         true
     }
@@ -29,8 +29,8 @@ priv fn db_run(r: Rig, q: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys
 priv fn db_num(r: Rig, q: str) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let got: Option<i64> = try {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
-        let n = provide { sql.pg.Pooled(pool) } { try sql"${sql.frag(q)}".scalar<i64>() }
-        pool.close()
+        let n = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sql"${sql.frag(q)}".scalar<i64>() }
+        provide { tls.Disabled } { pool.close() }
         n?
     }
     got ?? -1
@@ -40,8 +40,8 @@ priv fn db_num(r: Rig, q: str) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.
 priv fn db_text(r: Rig, q: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let got: Option<str> = try {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
-        let n = provide { sql.pg.Pooled(pool) } { try sql"${sql.frag(q)}".scalar<str>() }
-        pool.close()
+        let n = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sql"${sql.frag(q)}".scalar<str>() }
+        provide { tls.Disabled } { pool.close() }
         n?
     }
     got ?? ""
@@ -94,7 +94,7 @@ priv fn restore_at(r: Rig, sid: str, where: str, chain: str, n: u64, out: str) -
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
         let nn = n.to_i64()
         let found = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let f = sql"SELECT w.project_id::text AS project_id, c.id FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = $sid::uuid AND c.chain = $chain AND c.n = $nn".query_one<RestoreFacts>()?
                 let pid = f.project_id.clone()
                 let k = sql"SELECT public, sealed FROM project_keys WHERE project_id = $pid::uuid".query_one<KeyRow>()?
@@ -102,7 +102,7 @@ priv fn restore_at(r: Rig, sid: str, where: str, chain: str, n: u64, out: str) -
                 (f, k, gens)
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         let (f, k, gens) = found?
         let master = store.unhex((std.sys.Fs.read_text(rig_path(r, "master.key"))?).trim())
         let private = capture.vault.open_private(master.view_of(), f.project_id, k.sealed.view_of()) catch { capture.vault.Refused { .. } => return "the project's key does not open" }
@@ -150,7 +150,7 @@ priv fn dead_bytes(r: Rig, sid: str, where: str) -> (i64, i64) needs { std.sys.N
     let got: Option<(i64, i64)> = try {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
         let read = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let pid = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
                 let k = sql"SELECT public, sealed FROM project_keys WHERE project_id = $pid::uuid".query_one<KeyRow>()?
                 let gens = sql"SELECT key, gen::bigint AS gen FROM capture_packs WHERE project_id = $pid::uuid AND state = 'live'".query_as<GenRow>()?
@@ -159,7 +159,7 @@ priv fn dead_bytes(r: Rig, sid: str, where: str) -> (i64, i64) needs { std.sys.N
                 (pid, k, gens, ids, objs)
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         let (pid, k, gens, ids, objs) = read?
         let master = store.unhex((std.sys.Fs.read_text(rig_path(r, "master.key"))?).trim())
         let private = capture.vault.open_private(master.view_of(), pid, k.sealed.view_of()) catch { capture.vault.Refused { .. } => return (0, 0) }

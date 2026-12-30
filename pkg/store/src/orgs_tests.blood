@@ -32,7 +32,7 @@ test "a grant taken before its person was removed does nothing after" {
         let config = create_scratch(base, name)?
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let (ada, carol, org, sid) = two_people()?
                 // Carol's grants, each asked as a route would ask, through her key.
@@ -69,7 +69,7 @@ test "a grant taken before its person was removed does nothing after" {
                 assert stop_sessions_without_access(10)?.is_empty()
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -87,7 +87,7 @@ test "a key revoked, or a sign-in ended, after its grant was taken does nothing 
         let config = create_scratch(base, name)?
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let (_, carol, org, sid) = two_people()?
                 let .Some(a) = actor_for_key(key_of(3))? else { fail sql.Error.NotFound }
@@ -106,7 +106,7 @@ test "a key revoked, or a sign-in ended, after its grant was taken does nothing 
                 assert turns == 0
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -124,7 +124,7 @@ test "the last owner stays, and leaving one's only organization is refused" {
         let config = create_scratch(base, name)?
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let (ada, carol, _, _) = two_people()?
                 let .Some(g) = grant_signed(ada, .ChangeRole, ada)? else { fail sql.Error.NotFound }
@@ -142,7 +142,7 @@ test "the last owner stays, and leaving one's only organization is refused" {
                 assert change_role(down, .Member)? == RoleChange.Done
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -162,7 +162,7 @@ test "an organization's limit holds when sessions are started at once" {
         pc.max_size = 8
         let pool = sql.pg.Pool.open(pc)?
         let checked = try {
-            let (ada, pid) = provide { sql.pg.Pooled(pool) } {
+            let (ada, pid) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let ada = create_person("Ada", key_of(1), "")?.id
                 let org = sql"SELECT organization_id::text FROM memberships WHERE person_id = $ada::uuid".scalar<str>()?
@@ -172,16 +172,16 @@ test "an organization's limit holds when sessions are started at once" {
             let made = scope {
                 let tasks: Vec<std.tasks.Task<bool, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<bool, std.tasks.NoError>>()
                 for _ in 0u8..8 {
-                    tasks.push_linear(fork { provide { sql.pg.Pooled(pool) } { (try p_create_session(ada, pid, "")).ok().map({ move o => o.is_some() }) ?? false } })
+                    tasks.push_linear(fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try p_create_session(ada, pid, "")).ok().map({ move o => o.is_some() }) ?? false } })
                 }
                 let ok: u64 = 0
                 Vec.drain_with(move tasks) { move t => if std.tasks.Task.join_ok(move t) { ok += 1 } }
                 ok
             }
             assert made == 3
-            provide { sql.pg.Pooled(pool) } { assert session_room(pid)? == .Some((3, 3)) }
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { assert session_room(pid)? == .Some((3, 3)) }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -199,7 +199,7 @@ test "someone removed from their last organization joins again with the account 
         let config = create_scratch(base, name)?
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let (ada, carol, org, _) = two_people()?
                 let .Some(g) = grant_as(ada, .RemoveMember, carol)? else { fail sql.Error.NotFound }
@@ -216,7 +216,7 @@ test "someone removed from their last organization joins again with the account 
                 assert actor_for_key(key_of(3))? is .None
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -235,7 +235,7 @@ test "a reset link stops working once its maker could no longer give it, or the 
         let config = create_scratch(base, name)?
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let (ada, carol, org, _) = two_people()?
                 // Ada is an owner only: the operator's links rest on nothing else.
@@ -265,7 +265,7 @@ test "a reset link stops working once its maker could no longer give it, or the 
                 assert sql"SELECT password_hash FROM people WHERE id = $carol::uuid".scalar<str>()? == "$$scrypt$$new"
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }

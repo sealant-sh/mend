@@ -67,7 +67,7 @@ priv fn encode_spans(resource: otel.Resource, items: [SpanItem]) -> Vec<u8> {
         spans.push(otel.SpanData {
             context: otel.TraceContext { span: it.ctx },
             parent_span_id: it.parent_id,
-            parent_is_remote: it.parent_is_remote,
+            parent_locality: if it.parent_is_remote { .Remote } else { .Local },
             name: it.name.clone(),
             kind: .Internal,
             start_time_unix_nano: it.start_ns,
