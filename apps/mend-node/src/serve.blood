@@ -336,6 +336,14 @@ priv fn scan_sessions(mut d: Desk) needs { std.sys.Fs } {
     }
 }
 
+/// Asks the slot at seat `i` to offer itself back once it has nothing to do: the remover waits for
+/// its workspace. Its `Idle` comes at once then, and the link takes the slot back only when the
+/// slot took every message sent to it.
+priv fn release_seat(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, i: u64) {
+    let _ = inboxes[i].send(.Release)
+    d.seats[i].sent.push(.Release)
+}
+
 /// Hands a message from the server to the session's slot, or to its place in line.
 priv fn route(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, session: str, move m: SlotMsg) {
     let b = book_of(mut d, session)
@@ -514,9 +522,14 @@ priv fn take_up(up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut d: 
                 d.seats[slot] = Seat { session: "", gen: 0, base: 0, sent: [], gone: false }
                 wait_in_line(mut d, session, rest, true, now + RETRY_MS)
             },
+            .Release { session } => {
+                if (d.seats.find_index { x => x.session == session }) is .Some(i) { release_seat(mut d, inboxes, i) }
+            },
             .Forget { session } => {
-                // A slot that still serves it keeps it: the remover asks again later.
-                if (d.seats.find_index { x => x.session == session }) is .Some(_) {
+                // A slot that still serves it keeps it: the remover asks again later, and the slot
+                // is asked to offer itself back once it has nothing to do.
+                if (d.seats.find_index { x => x.session == session }) is .Some(i) {
+                    release_seat(mut d, inboxes, i)
                     let _ = forgot.send("busy:$session")
                     continue
                 }
