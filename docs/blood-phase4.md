@@ -43,7 +43,7 @@ which of them hold here, and what is left out. A thread that builds a piece read
 ### 4.1 Three that can be built side by side
 
 **a. People, organizations and access.** `pkg/access`: one pure function answers who may do what to
-which thing, and every route asks it. Accounts with a password (Argon2id, from OpenSSL) and a browser
+which thing, and every route asks it. Accounts with a password (scrypt, from OpenSSL: Ubuntu 24.04's has no Argon2id) and a browser
 sign-in cookie; invitations; roles; private and shared projects; access keys with names, expiry and
 revocation; the operator's commands; an audit log. `mend login` opens the browser to approve a
 machine, and still takes a key. *Ends with:* two organizations on one server, two people in each. A
