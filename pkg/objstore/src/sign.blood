@@ -140,7 +140,8 @@ pub fn S3.request(s: S3, method: str, object: str, unix: i64, expires: u64) -> U
     u
 }
 
-/// What a disk token lets its holder do: put one object of at most `max` bytes before `expires`.
+/// What a disk token lets its holder do before `expires`: put one object of at most `max` bytes,
+/// or, with `get`, read that one object. A token of one kind is never the other.
 @derive(Eq, Show)
 pub struct Grant {
     pub project: str
@@ -148,11 +149,12 @@ pub struct Grant {
     pub key: capture.format.Key
     pub max: u64
     pub expires: i64
+    pub get: bool = false
 }
 
 priv fn space_name(s: capture.format.Space) -> str { match s { .Packs => "packs", .Manifests => "manifests" } }
 
-priv fn grant_text(g: Grant) -> str { "v1|${g.project}|${space_name(g.space)}|${g.key.hex()}|${g.max}|${g.expires}" }
+priv fn grant_text(g: Grant) -> str { "v2|${if g.get { "get" } else { "put" }}|${g.project}|${space_name(g.space)}|${g.key.hex()}|${g.max}|${g.expires}" }
 
 /// The token of `g`, signed with `secret`: the grant's text in hex, a dot, and its MAC.
 pub fn sign_grant(secret: [u8], g: Grant) -> str needs { ossl.Sys } fails { ossl.CryptoError } {
@@ -193,11 +195,12 @@ pub fn check_grant(secret: [u8], token: str, now: i64) -> Option<Grant> needs { 
     if diff != 0 { return .None }
     let text = std.text.from_utf8(text_bytes) ?? return .None
     let parts = text.split("|")
-    if parts.len() != 6 || parts[0] != "v1" { return .None }
-    let space: capture.format.Space = match parts[2] { "packs" => .Packs, "manifests" => .Manifests, _ => return .None }
-    let key = capture.format.Key.parse(parts[3]) ?? return .None
-    let max = std.num.parse_u64(parts[4]) ?? return .None
-    let expires = std.num.parse_i64(parts[5]) ?? return .None
+    if parts.len() != 7 || parts[0] != "v2" { return .None }
+    let get = match parts[1] { "get" => true, "put" => false, _ => return .None }
+    let space: capture.format.Space = match parts[3] { "packs" => .Packs, "manifests" => .Manifests, _ => return .None }
+    let key = capture.format.Key.parse(parts[4]) ?? return .None
+    let max = std.num.parse_u64(parts[5]) ?? return .None
+    let expires = std.num.parse_i64(parts[6]) ?? return .None
     if now > expires { return .None }
-    .Some(Grant { project: parts[1].clone(), space, key, max, expires })
+    .Some(Grant { project: parts[2].clone(), space, key, max, expires, get })
 }

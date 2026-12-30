@@ -1,0 +1,144 @@
+namespace mend.server
+
+// Two ways a machine really goes that a killed process does not show: its network falls silent
+// with every connection still open, and it dies before the first save of its code was registered.
+
+@tag("db")
+@tag("resume")
+@timeout(ms: 1_200_000)
+test "a machine that falls silent with its connections open loses the session, and stands down when it is back" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "a machine that falls silent with its connections open"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let failures: Vec<str> = []
+        let r = new_rig(kit)?
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 10)?
+        let port = free_port(r)?
+        let s = Saving { r: r.clone(), port, store: store_for(r), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"), server_env: [], node_env: [], sid: "", starts: 0 }
+        let srv = bg_server_env(s)?
+        let b = node_b(r)?
+        let cut = cut_proxy(r, port)?
+        let node_a = bg_node(r, cut.port, s.node_log)?
+        let nb: Option<Bg> = .None
+        let ran: Option<()> = try {
+            s.sid = session_on(port, r.key, repo, mut failures)?
+            check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+            check(mut failures, wait_chains(port, r.key, s.sid, 3, 180_000), "every chain registered")
+            // An idle channel stays open: nothing but its beats passes for longer than the quiet
+            // that ends one.
+            sleep_ms(nodeproto.QUIET_MS + 5_000)
+            check(mut failures, !(std.sys.Fs.read_text(s.node_log) ?? "").contains("connecting again"), "an idle channel is not taken for a dead one")
+            // The network between node A and the server stops passing anything. No connection is
+            // closed, and new ones are taken by the kernel and never answered.
+            std.sys.Process.kill(cut.proc.pid, 19)?
+            let silent = now_ns()
+            nb = .Some(bg_node_b(r, b, port)?)
+            let t = prompt(port, r.key, s.sid, "recall", mut failures)?
+            let seen = try read_until_settled(port, r.key, s.sid, t, 120_000)
+            let (text0, outcome0) = match seen { .Ok(v) => turn_text(v.view_of(), t), .Err(_) => ("", "never settled") }
+            // Given to node A before its silence was noticed, it settles when the session moves.
+            let (text, outcome) = if outcome0.starts_with("interrupted") && outcome0.contains("moved to another") {
+                let t2 = prompt(port, r.key, s.sid, "recall", mut failures)?
+                settled_text(s, t2)
+            } else { (text0, outcome0) }
+            let ms = (now_ns() - silent) / 1_000_000
+            check(mut failures, outcome == "completed" && text.contains("history: first"), "the session goes on on node B with its history: $outcome $text")
+            check(mut failures, ms >= 25_000, "the move waited for the lease, from the last word of node A: $ms ms")
+            let (holder, epoch) = holder_of(r, s.sid)
+            check(mut failures, epoch == 2, "node B holds the worktree: $holder $epoch")
+            check(mut failures, wait_said(s.node_log, "nothing came from the server", 1, 30_000), "node A noticed the silence too")
+            // Its agent writes on meanwhile, so it has work the server never got.
+            let wrote = in_workspace(r, s.sid, "agent", "cd /workspace/repo && printf 'while silent\n' > silent.txt")?
+            check(mut failures, wrote.status == (std.sys.Exit.Code { code: 0 }), "node A's workspace runs on: ${wrote.stderr}")
+            // The network is back: node A connects again and stands down.
+            std.sys.Process.kill(cut.proc.pid, 18)?
+            let deadline = now_ns() + 120_000_000_000
+            let shown = saves_body(port, r.key, s.sid)
+            while !shown.contains("another workspace took over") && now_ns() < deadline {
+                sleep_ms(1_000)
+                shown = saves_body(port, r.key, s.sid)
+            }
+            check(mut failures, shown.contains("another workspace took over · workspace kept"), "node A is back and stands down: $shown")
+            check(mut failures, turn(s, "third", mut failures)? == "completed", "the session stays on node B")
+        }
+        check(mut failures, ran.is_some(), "ran without errors")
+        if nb is .Some(x) { kill_bg(x) }
+        kill_bg(cut.proc)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(b.log) ?? ""}") }
+        end_b(r, b)
+        end_saving(s, srv, node_a, failures)
+        assert report(failures)
+    }
+}
+
+/// Leaves session `sid` with its conversation registered and nothing of its code, as a machine
+/// that died while the first save of a large repository was still going up.
+priv fn forget_code(r: Rig, sid: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let done: Option<()> = try {
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let ran = provide { sql.pg.Pooled(pool) } {
+            try {
+                let _ = sql"DELETE FROM captures c USING worktrees w WHERE w.id = c.worktree_id AND w.session_id = $sid::uuid AND c.chain <> 'home'".exec()?
+                let _ = sql"UPDATE worktrees SET heads = (SELECT jsonb_agg(h) FROM jsonb_array_elements(heads) h WHERE h->>'chain' = 'home') WHERE session_id = $sid::uuid".exec()?
+            }
+        }
+        pool.close()
+        ran?
+    }
+    if done.is_some() { "" } else { "the database refused" }
+}
+
+@tag("db")
+@tag("resume")
+@timeout(ms: 1_200_000)
+test "a session whose code was never saved starts again from its repository, with its conversation" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "a session whose code was never saved"
+        let failures: Vec<str> = []
+        let .Some((s, srv, node)) = saving(name, [], [], mut failures) else {
+            assert node_unset()
+            return
+        }
+        let b = node_b(s.r)?
+        let nb: Option<Bg> = .None
+        let ran: Option<()> = try {
+            check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered once")
+            let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf '600\n' > codex-words && printf '0.05\n' > codex-delay")?
+            let long = prompt(s.port, s.r.key, s.sid, "long", mut failures)?
+            sleep_ms(5_000)
+            kill_machine_a(s.r, node, s.sid)
+            let forgot = forget_code(s.r, s.sid)
+            check(mut failures, forgot.is_empty(), "only the conversation is registered: $forgot")
+            nb = .Some(bg_node_b(s.r, b, s.port)?)
+            let (_, how) = settled_text(s, long)
+            check(mut failures, how.starts_with("interrupted") && how.contains("nothing of its work had been saved yet"), "the person reads that none of the code was saved: $how")
+            let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+            let (text, outcome) = settled_text(s, t)
+            check(mut failures, outcome == "completed" && text.contains("history: first"), "the session goes on with its conversation: $outcome $text")
+            // The agent has the repository, not an empty directory.
+            let want = sh_run("git -C '${rig_path(s.r, "repo")}' rev-parse main")?.stdout.trim()
+            let has = in_workspace_b(s.r, b, s.sid, "agent", "cd /workspace/repo && git rev-parse HEAD && cat secret.txt")?
+            check(mut failures, has.stdout.starts_with(want) && has.stdout.contains(PLAIN_MARKER), "node B's workspace has the project's code at $want: ${has.stdout}${has.stderr}")
+            // And saves it from there on, the code's chain from its start and the conversation's
+            // from where it was.
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registers from node B")
+            let out = rig_path(s.r, "registered")
+            std.sys.Fs.make_dir_all(out)?
+            let why = restore_registered(s.r, s.sid, s.store, out, rig_path(s.r, "master.key"))
+            check(mut failures, why.is_empty() && std.sys.Fs.exists(std.path.join(out, "secret.txt"))?, "what node B registered holds the code: $why")
+            check(mut failures, !saves_body(s.port, s.r.key, s.sid).contains("not saved"), "nothing of node B's is refused: ${saves_body(s.port, s.r.key, s.sid)}")
+        }
+        check(mut failures, ran.is_some(), "ran without errors")
+        if nb is .Some(x) { kill_bg(x) }
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(b.log) ?? ""}") }
+        end_b(s.r, b)
+        end_saving(s, srv, node, failures)
+        assert report(failures)
+    }
+}

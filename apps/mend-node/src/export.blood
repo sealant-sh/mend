@@ -1,0 +1,104 @@
+namespace node
+
+// `Export as branch`: what a stale workspace holds becomes a branch of the project's repository,
+// and the session's own branch is never touched. The server runs no git on a workspace's `.git`.
+// The commits are made where the work is, by the workspace's own git, as its user, inside its
+// sandbox, and leave it as a bundle: data, which this node fetches into the project's repository
+// with every object checked (`transfer.fsckObjects`), to a new branch under `mend/export/`, never
+// forced. The commit it makes:
+//
+// - its tree is what `git add -A` would stage of the work tree: every tracked file as it is now
+//   and every untracked file git does not ignore, through an index of its own, so the workspace's
+//   own index is left as it is;
+// - its first parent is the workspace's `HEAD`, with every commit made there; the others are each
+//   stash entry, oldest last, so the stashes are kept too.
+//
+// What a branch cannot hold, and the workspace keeps until it is discarded: ignored files
+// (`node_modules`, `.env`), what was staged as distinct from not, an operation in progress (a
+// merge, rebase or bisect), other branches, tags and reflogs, hooks and config, empty
+// directories, and the agent's conversation. The workspace and its queue stay as they were.
+
+/// The most bytes of a bundle this node takes out of a workspace.
+pub const EXPORT_MAX: u64 = 1_073_741_824
+
+priv const EXPORT_SCRIPT: str = r#"set -eu
+cd /workspace/repo
+idx=$(mktemp /tmp/mend-export-XXXXXX.index)
+trap 'rm -f "$idx"' EXIT
+export GIT_INDEX_FILE="$idx"
+if git rev-parse -q --verify HEAD >/dev/null; then git read-tree HEAD; set -- -p HEAD; else set --; fi
+git add -A
+tree=$(git write-tree)
+for s in $(git stash list --format=%H 2>/dev/null | head -n 50); do set -- "$@" -p "$s"; done
+commit=$(printf 'Work of a workspace that lost its worktree to another (%s)\n\nExported by Mend: the work tree as git add -A stages it, on its HEAD, with each stash as a parent.\n' "$MEND_EXPORT_ASK" | git -c user.name=Mend -c user.email=mend@localhost commit-tree "$tree" "$@")
+git update-ref refs/mend/export "$commit"
+rm -f /tmp/mend-export.bundle
+if git for-each-ref --format=x refs/remotes | grep -q x; then
+  git bundle create --quiet /tmp/mend-export.bundle refs/mend/export --not --remotes
+else
+  git bundle create --quiet /tmp/mend-export.bundle refs/mend/export
+fi
+printf '%s\n' "$commit"
+"#
+
+/// Exports what workspace `workspace` holds as `branch`, and tells the server how it went under
+/// `ask`.
+pub fn export_stale(cfg: Serve, session: str, workspace: str, paused: str, ask: u64, branch: str) needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll } {
+    let done = try export_to_branch(cfg.ctx, workspace, paused, ask, branch)
+    let word = match done {
+        .Ok(commit) => nodeproto.ExportWord { session: session.clone(), workspace: workspace.clone(), ask, state: "exported", commit },
+        .Err(b) => nodeproto.ExportWord { session: session.clone(), workspace: workspace.clone(), ask, state: "failed", why: b.why.clone() },
+    }
+    say("session $session: export $ask of $workspace as $branch: ${word.state} ${word.commit}${word.why}")
+    let _ = try post_json<nodeproto.ExportWord, nodeproto.SaveState>(cfg.reach, "/node/export", word, 30_000)
+}
+
+priv fn export_to_branch(ctx: Ctx, workspace: str, paused: str, ask: u64, branch: str) -> str needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    if !nodeproto.export_branch_ok(branch) { fail broke("$branch is not a branch an export goes to") }
+    let dir = workspace_dir(ctx.root, workspace)
+    let .Some(rec) = load_workspace(dir)? else { fail broke("this node has no workspace $workspace") }
+    if is_url(rec.repo) {
+        fail broke("the project's repository is reached by URL: pushing to it needs a Git login through the proxy, which is not built yet")
+    }
+    let repo = std.sys.Fs.resolve(rec.repo) catch { _ => fail broke("no repository at ${rec.repo}") }
+    // A stale workspace whose machine died is stopped: it is started again on its own disk, its
+    // agent paused below.
+    let (_, c) = open_workspace(ctx, Want { id: workspace.clone(), image: rec.image.clone(), repo: rec.repo.clone(), user: rec.user.clone() })?
+    let made = try export_in(mut c, rec.user, ask)
+    // A thaw lets every stopped process go on: the agent is paused again at once.
+    if !paused.is_empty() { let _ = try c.done(.Signal { name: paused.clone(), signal: .Stop }) }
+    hang_up(c)
+    let (commit, bundle) = made?
+    // The bundle is the workspace's: data, checked object by object as it is taken in.
+    let tmp = std.path.join(dir, "export-$ask.bundle")
+    std.sys.Fs.write_atomic(tmp, bundle.view_of()) catch { e => fail io("write", e) }
+    let cmd = std.sys.command("git")
+    cmd.args = ["-C", repo.clone(), "-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "-c", "core.hooksPath=/dev/null", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", tmp.clone(), "refs/mend/export:refs/heads/$branch"]
+    let out = try std.sys.Process.run_status(cmd)
+    let _ = try std.sys.Fs.remove(tmp)
+    let .Ok(o) = out else { fail broke("cannot run git in ${rec.repo}") }
+    if o.status != (std.sys.Exit.Code { code: 0 }) { fail broke("git fetch of the export into ${rec.repo}: ${o.stderr.trim()}") }
+    // The commit as the project's repository has it, not as the workspace said it.
+    let tip = std.sys.command("git")
+    tip.args = ["-C", repo.clone(), "rev-parse", "--verify", "--quiet", "refs/heads/$branch"]
+    let at = (try std.sys.Process.run_status(tip)).ok() ?? fail broke("cannot run git in ${rec.repo}")
+    if at.stdout.trim() != commit { fail broke("the branch $branch is at '${at.stdout.trim()}', and the workspace said $commit") }
+    commit
+}
+
+/// Makes the export's commit and bundle in the workspace, and reads the bundle out.
+priv fn export_in(mut c: guesthost.Conn<runtime.Channel>, user: str, ask: u64) -> (str, Vec<u8>) needs { std.sys.Clock, std.sys.Random } fails { Broke } {
+    // A final save stopped every process: the export's git must run, and the agent stays paused.
+    let _ = try c.thaw()
+    let made = exec(mut c, user, ["sh", "-c", EXPORT_SCRIPT], "/", ["MEND_EXPORT_ASK=$ask"])?
+    if !made.ok() { fail broke("making the export in the workspace: ${made.why()}") }
+    let commit = (made.out.to_str() ?? "").trim()
+    if commit.len() != 40 && commit.len() != 64 { fail broke("the workspace's git said '$commit' for the export's commit") }
+    let size = exec(mut c, user, ["stat", "-c", "%s", "/tmp/mend-export.bundle"], "/", [])?
+    let n = std.num.parse_u64((size.out.to_str() ?? "").trim()) ?? std.u64.MAX
+    if !size.ok() || n > EXPORT_MAX { fail broke("the export's bundle is past ${EXPORT_MAX / 1_048_576} MiB, or cannot be read") }
+    let read = exec(mut c, user, ["cat", "/tmp/mend-export.bundle"], "/", [])?
+    if !read.ok() || read.out.len() != n { fail broke("the export's bundle could not be read whole") }
+    let _ = exec(mut c, user, ["rm", "-f", "/tmp/mend-export.bundle"], "/", [])?
+    (commit, std.bytes.Bytes.into_vec(move read.out))
+}

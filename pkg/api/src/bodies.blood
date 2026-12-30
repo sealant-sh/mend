@@ -140,4 +140,41 @@ pub struct Saves {
     /// Seconds since the last capture of any chain was registered, -1 when none was.
     pub last_secs: i64 = -1
     pub chains: Vec<ChainSaved> = []
+    /// What the session's last restore on a new workspace came to: `restoring`, or `failed`, with
+    /// why; empty when there was none or it went well.
+    @std.Json(omit_empty) pub restore: str = ""
+    @std.Json(omit_empty) pub restore_why: str = ""
+    /// Workspaces that lost the session's worktree to another, with work no chain has.
+    pub stale: Vec<StaleWorkspace> = []
+}
+
+/// A workspace that lost the session's worktree to another while it held work.
+@derive(std.Json, Eq, Show)
+pub struct StaleWorkspace {
+    pub workspace: str
+    /// `not saved · another workspace took over · workspace kept`.
+    pub label: str
+    /// Captures it holds that no chain has.
+    pub unsaved: u64
+    pub since_secs: i64
+    /// What a person can do: `export`, and later `discard`.
+    pub can: Vec<str> = []
+    /// Its last export: `asked`, `exported` or `failed`, the branch, its commit and why.
+    @std.Json(omit_empty) pub export: str = ""
+    @std.Json(omit_empty) pub branch: str = ""
+    @std.Json(omit_empty) pub commit: str = ""
+    @std.Json(omit_empty) pub export_why: str = ""
+}
+
+/// `POST /sessions/{id}/export`: which stale workspace to export.
+@derive(std.Json, Eq, Show)
+pub struct ExportDraft {
+    pub workspace: str
+}
+
+/// What `POST /sessions/{id}/export` started: the branch it goes to.
+@derive(std.Json, Eq, Show)
+pub struct ExportStarted {
+    pub workspace: str
+    pub branch: str
 }

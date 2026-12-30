@@ -1,0 +1,84 @@
+namespace session
+
+// Where a session runs: on the node its worktree's lease was given to, while that node has it,
+// and on another once it cannot. A lapsed lease is not an ended holder: a node that is not
+// connected may still be running the agent and writing, cut off from the server, so the session
+// moves only when the node said its workspace ended, or when the node has been away for the
+// lease's 30 s while this server was up to hear from it. Time the server itself was down never
+// counts: a server that starts again gives every node the whole lease to connect again.
+//
+// Moving the session is not what makes the old workspace stop. Its saves stop landing because the
+// new workspace takes the worktree, which raises the lease's epoch (`capture.Chain.take`); the
+// old one, if it is alive, finds its lease lost at its next register and keeps its work for the
+// person. Placement decides when that may happen. `place_tests.blood` explores it with nodes that
+// die, are cut off, come back, and a server that stops and starts.
+
+/// How long a node may be away before its sessions move: the worktree lease's time.
+pub const LEASE_MS: u64 = 30_000
+
+/// What the server knows of one node, for one session.
+@derive(Copy, Eq, Hash, Show)
+pub struct Seen {
+    /// It holds a channel to this server now.
+    pub connected: bool = false
+    /// How long since this server last heard from it, counting from this server's own start when
+    /// it has not heard from it since: never the time the server was down.
+    pub away_ms: u64 = 0
+    /// The node said the session's workspace there ended: removed, or gone for good.
+    pub ended: bool = false
+    /// Sessions it runs now: a new or moved session goes to the node with the fewest.
+    pub load: u64 = 0
+}
+
+/// Where the session goes.
+@derive(Copy, Eq, Hash, Show)
+pub enum Place {
+    /// It stays where it is.
+    Stay
+    /// It goes to node `i`: a session that had no node, or one whose node ended or was away
+    /// past the lease.
+    To(u64)
+    /// Its node is away and may come back: it waits `left_ms` more before it may move.
+    Wait { left_ms: u64 }
+    /// No node can take it now.
+    Nowhere
+}
+
+/// No node yet.
+pub const NO_NODE: u64 = std.u64.MAX
+
+/// The connected node with the fewest sessions, `skip` aside, the lowest index on a tie.
+priv fn least(nodes: [Seen], skip: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..nodes.len() {
+        if i == skip || !nodes[i].connected { continue }
+        best = match best {
+            .None => .Some(i),
+            .Some(b) => if nodes[i].load < nodes[b].load { .Some(i) } else { .Some(b) },
+        }
+    }
+    best
+}
+
+/// Where a session whose node is `current` (an index of `nodes`, or `NO_NODE`) goes now.
+pub fn place(current: u64, nodes: [Seen]) -> Place {
+    if current >= nodes.len() {
+        return match least(nodes, NO_NODE) { .Some(i) => .To(i), .None => .Nowhere }
+    }
+    let here = nodes[current]
+    if here.connected && !here.ended { return .Stay }
+    if !here.ended && here.away_ms < LEASE_MS { return .Wait { left_ms: LEASE_MS - here.away_ms } }
+    // Ended, or away past the lease. The node itself may take it again, as a new workspace, when
+    // it is the one connected: it restores from the server like any other.
+    match least(nodes, current) {
+        .Some(i) => .To(i),
+        .None => if here.connected { .To(current) } else { .Nowhere },
+    }
+}
+
+/// How long node is away, in milliseconds, at `now`: since `seen_ms` (0 for never in this
+/// server's life), and never from before `started_ms`, when this server began to listen.
+pub fn away_ms(now: u64, seen_ms: u64, started_ms: u64) -> u64 {
+    let from = std.num.max(seen_ms, started_ms)
+    if now > from { now - from } else { 0 }
+}

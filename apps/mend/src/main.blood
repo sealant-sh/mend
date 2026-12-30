@@ -138,6 +138,7 @@ priv fn with_login(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.F
             .Attach { session, json } => attach(mut io, at, session, json)?,
             .Stop { session, json, save, wait } => if save { stop_save(mut io, at, session, json, wait)? } else { stop(mut io, at, session, json)? },
             .Saves { session, json } => saves(mut io, at, session, json)?,
+            .Export { session, workspace, json, wait } => export(mut io, at, session, workspace, json, wait)?,
             .Sessions { json } => sessions(mut io, at, json)?,
             .Diff { session } => diff(mut io, at, session)?,
             _ => 2u8,
@@ -475,12 +476,53 @@ pub const SAVE_WAIT_MS: u64 = 1_800_000
 
 /// The lines a person reads about a session's saves.
 priv fn show_saves(s: api.Saves) -> str {
-    let out = "${s.label}\n"
+    let out = "${clean_text(s.label)}\n"
     for c in s.chains {
         let when = if c.secs < 0 { "" } else { ", ${c.secs} s ago" }
-        out.push("  ${c.chain}: capture ${c.n} (${c.kind}$when)\n")
+        out.push("  ${clean_text(c.chain)}: capture ${c.n} (${clean_text(c.kind)}$when)\n")
+    }
+    if s.restore == "restoring" { out.push("restoring on a new workspace\n") }
+    if s.restore == "failed" { out.push("not restored · ${clean_text(s.restore_why)} · nothing runs until it is\n") }
+    for w in s.stale {
+        out.push("workspace ${clean_text(w.workspace)}: ${clean_text(w.label)}; ${w.unsaved} captures of its work no chain has\n")
+        if w.export == "exported" { out.push("  exported as ${clean_text(w.branch)} (${clean_text(w.commit)})\n") }
+        else if w.export == "failed" { out.push("  its export failed: ${clean_text(w.export_why)}\n") }
+        else if w.export == "asked" { out.push("  exporting as ${clean_text(w.branch)}\n") }
+        else { out.push("  mend export <session> ${clean_text(w.workspace)} makes its work a branch\n") }
     }
     out
+}
+
+/// `mend export`.
+priv fn export(mut io: Io, at: Endpoint, wanted: str, workspace: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    let body = std.json.encode(api.ExportDraft { workspace: workspace.clone() })
+    io.hold = true
+    let started = call_json<api.ExportStarted>(mut io, at, .Post, api.Route.Export.path_for(session.id), body, 202)?
+    io.hold = false
+    if !wait {
+        if json { out_text("${std.json.encode(started)}\n") } else { say("exporting workspace $workspace of session $short as ${started.branch}") }
+        return 0
+    }
+    if !json { say("exporting workspace $workspace of session $short as ${started.branch}") }
+    let deadline = now_ms() + SAVE_WAIT_MS
+    loop {
+        let s = call_json<api.Saves>(mut io, at, .Get, api.Route.Saves.path_for(session.id), "", 200)?
+        let .Some(w) = s.stale.find { x => x.workspace == workspace } else { fail Trouble.Status { status: 404, code: "not_found", message: "the session no longer has a stale workspace $workspace" } }
+        if w.export == "exported" {
+            if json { out_text("${std.json.encode(w)}\n") } else { out_text("exported as ${clean_text(w.branch)} (${clean_text(w.commit)})\n") }
+            return 0
+        }
+        if w.export == "failed" {
+            if json { out_text("${std.json.encode(w)}\n") } else { say("the export failed: ${clean_text(w.export_why)}") }
+            return 3
+        }
+        if now_ms() >= deadline {
+            say("the export has not answered yet; mend saves $short shows when it does")
+            return 4
+        }
+        io.sleep(1_000)?
+    }
 }
 
 /// `mend stop --save`.

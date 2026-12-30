@@ -36,6 +36,11 @@ pub const PLAN_ROUTE: u32 = 102
 pub const REGISTER_ROUTE: u32 = 103
 pub const SAVE_ROUTE: u32 = 104
 pub const STORE_ROUTE: u32 = 105
+pub const RESTORE_ROUTE: u32 = 106
+pub const RESTORED_ROUTE: u32 = 107
+pub const STALE_ROUTE: u32 = 108
+pub const EXPORT_ROUTE: u32 = 109
+pub const STORE_GET_ROUTE: u32 = 110
 
 /// The node routes and their bodies' bounds.
 pub fn capture_routes() -> Vec<(http.Method, str, u32, u64)> {
@@ -45,10 +50,15 @@ pub fn capture_routes() -> Vec<(http.Method, str, u32, u64)> {
         (.Post, "/node/register", REGISTER_ROUTE, 65_536),
         (.Post, "/node/save", SAVE_ROUTE, 65_536),
         (.Put, "/store/{token}", STORE_ROUTE, objstore.sealed_max()),
+        (.Post, "/node/restore", RESTORE_ROUTE, 65_536),
+        (.Post, "/node/restored", RESTORED_ROUTE, 262_144),
+        (.Post, "/node/stale", STALE_ROUTE, 65_536),
+        (.Post, "/node/export", EXPORT_ROUTE, 65_536),
+        (.Get, "/store/{token}", STORE_GET_ROUTE, 0),
     ]
 }
 
-pub fn is_capture_route(id: u32) -> bool { id >= LEASE_ROUTE && id <= STORE_ROUTE }
+pub fn is_capture_route(id: u32) -> bool { id >= LEASE_ROUTE && id <= STORE_GET_ROUTE }
 
 priv fn node_reply<T: std.Json>(status: u16, value: T) -> http.Outcome { .Reply(http.Response.json(status, value)) }
 
@@ -118,10 +128,26 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             .Failed => refuse(503, "unavailable", "the store could not keep it; try again"),
         }
     }
+    if meta.route_id == STORE_GET_ROUTE {
+        let .Some(k) = keep.clone() else { return refuse(503, "no_store", "this server keeps no saves: start it with --store") }
+        // For tests, a store that loses an object or answers half of it.
+        let fault = Hub.next_get_fault()
+        if fault == "lose" { return refuse(404, "not_found", "no such object") }
+        if fault == "down" { return refuse(503, "unavailable", "the store is out of reach") }
+        if fault.starts_with("slow") { sleep_ms(std.num.parse_u64(fault.replace("slow", "")) ?? 2_000) }
+        let .Some(bytes) = k.objects.disk_get(req.param(0) ?? "") else { return refuse(404, "not_found", "no such object, or this URL does not read it") }
+        if fault == "flip" && bytes.len() > capture.vault.HEADER + 10 {
+            let bad = bytes.clone()
+            bad[capture.vault.HEADER + 7] = bad[capture.vault.HEADER + 7] ^ 1
+            return .Reply(http.Response.bytes(200, bad))
+        }
+        if fault == "cut" { return .Reply(http.Response.bytes(200, bytes.slice(0, bytes.len() / 2))) }
+        return .Reply(http.Response.bytes(200, bytes))
+    }
     let .Some(node) = node_of(req)? else { return refuse(401, "unauthorized", "send Authorization: Bearer <node token>") }
     // A server that keeps no saves still leases worktrees, so sessions run; it gives no key to
     // seal to, and nothing ships.
-    if (meta.route_id == PLAN_ROUTE || meta.route_id == REGISTER_ROUTE) && keep.is_none() {
+    if (meta.route_id == PLAN_ROUTE || meta.route_id == REGISTER_ROUTE || meta.route_id == RESTORE_ROUTE) && keep.is_none() {
         return refuse(503, "no_store", "this server keeps no saves: start it with --store")
     }
     match meta.route_id {
@@ -130,8 +156,15 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             if !api.is_uuid(ask.session) || !runtime_id_ok(ask.workspace) { return refuse(400, "invalid", "a session and a workspace") }
             let .Some(w) = store.worktree_of(ask.session)? else { return refuse(404, "not_found", "no such session") }
             let holder = "$node/${ask.workspace}"
-            match store.take_lease(w.id, holder, false)? {
-                .Held { epoch, heads, .. } => {
+            // Taken only by the node the session is placed on (`session.place`): a lapsed lease is
+            // not an ended holder.
+            let given = match (if ask.peek { store.peek_placed(ask.session, node, holder)? } else { store.take_placed(ask.session, node, holder)? }) {
+                .Lease(l) => l,
+                .NotHere => return refuse(409, "elsewhere", "this session runs on another node"),
+            }
+            match given {
+                .Held { epoch, heads, taken } => {
+                    if taken { log_capture("worktree ${w.id} given to $holder under epoch $epoch") }
                     let recipient = match keep.clone() {
                         .Some(k) => {
                             let .Some((public, _)) = project_keys(k, w.project_id)? else { return refuse(503, "unavailable", "the project's key cannot be opened") }
@@ -193,6 +226,44 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             let state = store.report_save(word.session, word.ask.to_i64(), word.state, why, heads)?
             Hub.changed(word.session)
             node_reply(200, nodeproto.SaveState { state })
+        },
+        RESTORE_ROUTE => {
+            let .Some(k) = keep.clone() else { return refuse(503, "no_store", "no store") }
+            let .Some(ask) = body_of<nodeproto.RestoreAsk>(req) else { return refuse(400, "invalid", "a restore body") }
+            if !api.is_uuid(ask.session) || !runtime_id_ok(ask.workspace) || ask.chain.is_empty() || ask.chain.len() > capture.format.LABEL_MAX { return refuse(400, "invalid", "a session, a workspace and a chain") }
+            let .Some(w) = store.worktree_of(ask.session)? else { return refuse(404, "not_found", "no such session") }
+            let .Some(p) = store.placement(ask.session)? else { return refuse(404, "not_found", "no such session") }
+            // Only the node the session runs on, or the workspace that holds its worktree: the
+            // objects of another worktree or project are never named, keyed or signed for it.
+            if p.node_id != node && w.holder != "$node/${ask.workspace}" { return refuse(409, "elsewhere", "this session runs on another node") }
+            match restore_plan(k, w, ask)? {
+                .Ok(plan) => node_reply(200, plan),
+                .Err(why) => refuse(why.0, why.1, why.2),
+            }
+        },
+        RESTORED_ROUTE => {
+            let .Some(word) = body_of<nodeproto.RestoredWord>(req) else { return refuse(400, "invalid", "a restored body") }
+            if word.state != "restoring" && word.state != "restored" && word.state != "failed" { return refuse(400, "invalid", "a state") }
+            let state = if word.state == "restored" { "" } else { word.state.clone() }
+            let why = restore_words(word)
+            let said = store.report_restore(word.session, node, state, why)?
+            if said { Hub.changed(word.session) }
+            node_reply(200, nodeproto.SaveState { state: if said { "noted" } else { "elsewhere" } })
+        },
+        STALE_ROUTE => {
+            let .Some(word) = body_of<nodeproto.StaleWord>(req) else { return refuse(400, "invalid", "a stale body") }
+            if !api.is_uuid(word.session) || !runtime_id_ok(word.workspace) { return refuse(400, "invalid", "a session and a workspace") }
+            let noted = store.report_stale(word.session, node, word.workspace, word.epoch.to_i64(), std.num.min(word.unsaved, 1_000_000).to_i64())?
+            if noted { Hub.changed(word.session) }
+            node_reply(200, nodeproto.SaveState { state: if noted { "stale" } else { "holds" } })
+        },
+        EXPORT_ROUTE => {
+            let .Some(word) = body_of<nodeproto.ExportWord>(req) else { return refuse(400, "invalid", "an export body") }
+            if word.state != "exported" && word.state != "failed" { return refuse(400, "invalid", "a state") }
+            if !api.is_uuid(word.session) || !runtime_id_ok(word.workspace) || word.commit.len() > 64 { return refuse(400, "invalid", "a session and a workspace") }
+            let said = store.report_export(word.session, node, word.workspace, word.ask.to_i64(), word.state, word.commit, word.why)?
+            if said { Hub.changed(word.session) }
+            node_reply(200, nodeproto.SaveState { state: if said { word.state.clone() } else { "stale" } })
         },
         _ => refuse(404, "not_found", "no such resource"),
     }
@@ -274,7 +345,12 @@ priv fn register_capture(k: Keeping, w: store.WorktreeRow, chain: str, epoch: u3
     match verdict {
         .Good { .. } => {
             let got = store.register(r, true, "")?
-            if got.answer == capture.Answer.Taken { log_capture("registered ${chain} ${m.n} of worktree ${w.id}") }
+            if got.answer == capture.Answer.Taken {
+                log_capture("registered ${chain} ${m.n} of worktree ${w.id}")
+                // What a restore derives each object's key from, read now while the register is
+                // fresh: a restore then asks the store for nothing but the objects themselves.
+                keep_seals(k, w, chain, m.n, id, m.packs)?
+            }
             nodeproto.RegisterAnswer { answer: answer_name(got.answer) }
         },
         .Refused { why, damaged } => {
@@ -393,6 +469,15 @@ pub fn saves_of(s: store.SaveRow, w: Option<store.WorktreeRow>, rows: Vec<store.
         }
     }
     api.Saves { state, label, why, workspace_kept: kept, last_secs: last, chains }
+}
+
+/// A stale workspace as a person reads it.
+pub fn stale_of(r: store.StaleRow) -> api.StaleWorkspace {
+    api.StaleWorkspace {
+        workspace: r.workspace.clone(), label: "not saved · another workspace took over · workspace kept",
+        unsaved: if r.unsaved < 0 { 0 } else { r.unsaved.to_u64() }, since_secs: r.since_secs, can: ["export"],
+        export: r.export_state.clone(), branch: r.export_branch.clone(), commit: r.export_commit.clone(), export_why: r.export_why.clone(),
+    }
 }
 
 /// How long a stop waits for the workspace's word before a person reads that it did not answer.

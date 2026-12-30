@@ -1,7 +1,7 @@
 namespace guestproto
 
 /// The message version. Host and guest refuse each other's messages when it differs.
-pub const VERSION: u8 = 3
+pub const VERSION: u8 = 4
 
 /// The most processes one guest runs or remembers at once.
 pub const MAX_PROCESSES: u64 = 256
@@ -309,7 +309,8 @@ pub enum Reply {
     Attached { first: u64, next: u64, dropped: u64 }
     Failed { error: Error }
     Saved { heads: Vec<Head> }
-    Saves { chains: Vec<Chain>, frozen: bool, restoring: bool, keep: Option<Keep> }
+    /// `platform` is the workspace's userland (`linux-x86_64-gnu`): which build chain is its.
+    Saves { chains: Vec<Chain>, frozen: bool, restoring: bool, keep: Option<Keep>, platform: str }
     /// Bytes of an object, and its whole size.
     Object { data: Vec<u8>, size: u64 }
     Restored { heads: Vec<Head> }

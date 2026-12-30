@@ -161,6 +161,40 @@ pub fn Opener.new(private: [u8], public: [u8], space: capture.format.Space, key:
     Opener { data_key, head: header.to_vec(), size }
 }
 
+/// The key that opens the one object whose header is `header`, named `key` in `space`, derived
+/// with the project's key pair. It opens that object alone: another object of the project has
+/// another key, and the project's private key never leaves the server. A server gives it to a
+/// node that restores the object, with the object's URL, instead of anything that opens more.
+pub fn data_key(private: [u8], public: [u8], space: capture.format.Space, key: capture.format.Key, header: [u8], max: u64) -> Vec<u8> needs { ossl.Sys } fails { Refused } {
+    let o = Opener.new(private, public, space, key, header, max)?
+    o.data_key.clone()
+}
+
+/// The opener of an object from its own data key (`data_key`) and its header. A key that is not
+/// this object's opens no segment: each is refused as `Forged`.
+pub fn Opener.with_key(data_key: [u8], header: [u8], max: u64) -> Opener fails { Refused } {
+    if header.len() != HEADER || data_key.len() != 32 { fail refused(.Short) }
+    for i in 0..8 { if header[i] != MAGIC[i] { fail refused(.Header) } }
+    let size = get_be(header, 40, 8)
+    if size > max || get_be(header, 48, 4) != SEGMENT { fail refused(.Header) }
+    Opener { data_key: data_key.to_vec(), head: header.to_vec(), size }
+}
+
+/// The plain bytes of a whole sealed object, opened with its own data key.
+pub fn open_with_key(data_key: [u8], sealed: [u8], max: u64) -> Vec<u8> needs { ossl.Sys } fails { Refused } {
+    if sealed.len() < HEADER { fail refused(.Short) }
+    let o = Opener.with_key(data_key, sealed[0..HEADER], max)?
+    if sealed.len() != sealed_size(o.size) { fail refused(.Short) }
+    let out: Vec<u8> = Vec.with_capacity(o.size)
+    for i in 0..o.segments() {
+        let (start, len) = o.place(i)
+        let part = o.open(i, sealed[start..start + len])?
+        for b in part { out.push(b) }
+    }
+    o.wipe()
+    out
+}
+
 pub fn Opener.segments(o: Opener) -> u64 { segments(o.size) }
 
 /// Where segment `i` starts in the sealed object, and how many sealed bytes it has.

@@ -79,6 +79,29 @@ pub fn Objects.put_url(o: Objects, project: str, space: capture.format.Space, ke
     }
 }
 
+/// Where a node reads `key` from: a presigned GET on S3, or a path on the server it talks to
+/// whose token reads that one object and nothing else.
+pub fn Objects.get_url(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key) -> str needs { std.sys.Clock, ossl.Sys } fails { StoreFault } {
+    match o.backend {
+        .Disk { .. } => {
+            let g = Grant { project: project.clone(), space, key, max: sealed_max(), expires: unix_now() + o.url_seconds.to_i64(), get: true }
+            let t = sign_grant(o.token_secret.view_of(), g) catch { _ => fail StoreFault.Unavailable }
+            "/store/$t"
+        },
+        .S3 { s3 } => s3.url("GET", object_name(project, space, key), unix_now(), o.url_seconds) catch { _ => fail StoreFault.Unavailable },
+    }
+}
+
+/// The sealed object a disk GET token names, read whole: `None` when the token is not this
+/// server's read token, has expired, or names nothing the store holds.
+pub fn Objects.disk_get(o: Objects, token: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } {
+    let .Disk { .. } = o.backend else { return .None }
+    let .Some(g) = check_grant(o.token_secret.view_of(), token, unix_now()) else { return .None }
+    if !g.get { return .None }
+    let got: Option<Vec<u8>> = try o.get(g.project, g.space, g.key, g.max)
+    got
+}
+
 priv fn disk_path(dir: str, name: str) -> str { "$dir/$name" }
 
 /// The sealed object's size.
@@ -188,6 +211,7 @@ pub enum DiskPut {
 pub fn Objects.disk_put(o: Objects, token: str, body: [u8]) -> DiskPut needs { std.sys.Fs, std.sys.Clock, std.sys.Random, ossl.Sys } {
     let .Disk { dir } = o.backend else { return .Refused }
     let .Some(g) = check_grant(o.token_secret.view_of(), token, unix_now()) else { return .Refused }
+    if g.get { return .Refused }
     if body.len() > g.max || body.len() < capture.vault.HEADER { return .Refused }
     let folder = "$dir/projects/${g.project}/${space_dir(g.space)}"
     if !make_private_dirs(dir, ["projects", g.project.clone(), space_dir(g.space)]) { return .Failed }

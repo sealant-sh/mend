@@ -28,6 +28,13 @@ test "a disk token names one object, opens only under its secret, and expires" {
         let forged = "${t2[0..dot2].clone()}.${t[dot + 1..].clone()}"
         assert check_grant(secret.view_of(), forged, 999) is .None
         assert check_grant(secret.view_of(), "zz", 0) is .None
+        // A read token is another grant: the put's MAC never makes a read of it, or the other way.
+        let r = Grant { project: "p1", space: .Packs, key: g.key, max: 100, expires: 1_000, get: true }
+        let tr = sign_grant(secret.view_of(), r)?
+        assert check_grant(secret.view_of(), tr, 999) == .Some(r.clone())
+        let dotr = tr.find(".") ?? 0
+        assert check_grant(secret.view_of(), "${tr[0..dotr].clone()}.${t[dot + 1..].clone()}", 999) is .None
+        assert check_grant(secret.view_of(), "${t[0..dot].clone()}.${tr[dotr + 1..].clone()}", 999) is .None
     }
 }
 

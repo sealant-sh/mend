@@ -1,0 +1,270 @@
+namespace session
+
+// `place`, explored with two nodes and a server, in ticks of 10 s (the lease is three). A node
+// may die and start again, be cut off from the server while it runs, and come back; its channel
+// may drop at any moment; it may say its workspace ended. The server may stop and start, and
+// forgets what it knew of each node when it does. A node that is up and not cut off connects
+// again before the clock moves on, as `mend-node serve` does within its 5 s backoff: so a session
+// that moves away from a node that is up and reachable was moved on a lapse.
+
+priv const NONE: u8 = 255
+priv const T_MAX: u8 = 7
+priv const TICK_MS: u64 = 10_000
+
+@derive(Copy, Eq, Hash)
+priv struct PlaceWorld {
+    /// The time, in ticks.
+    t: u8
+    up: bool
+    /// When this server's life began.
+    started: u8
+    alive: [bool; 2]
+    cut: [bool; 2]
+    /// The server holds the node's channel.
+    conn: [bool; 2]
+    /// When this server last heard from the node: NONE for never in this life.
+    seen: [u8; 2]
+    /// The node said the session's workspace there ended. The server keeps it in its database.
+    ended: [bool; 2]
+    /// The session's node: NONE before it has one.
+    at: u8
+    crashes: u8
+    deaths: u8
+    /// Since when each node has been up and reachable without a break: NONE while it is not.
+    ok_since: [u8; 2]
+    /// Set by a move away from a node that had been up and reachable since before the last tick,
+    /// and had not said its workspace ended: one the session should have waited for. (A node
+    /// that came back within this tick may be moved off: the server cannot have heard from it.)
+    lapse_move: bool
+}
+
+@derive(Copy, Eq, Hash)
+priv enum PlaceAct {
+    Tick
+    ServerStop
+    ServerStart
+    Connect { i: u8 }
+    Drop { i: u8 }
+    Cut { i: u8 }
+    Uncut { i: u8 }
+    Die { i: u8 }
+    Revive { i: u8 }
+    End { i: u8 }
+    Decide
+}
+
+@derive(Copy)
+priv struct PlaceModel {
+    /// Counts the time the server was down as the node's time away.
+    ignore_start: bool = false
+    /// Moves a session as soon as its node is not connected.
+    move_on_lapse: bool = false
+    /// Moves a session only on its node's word, never because the node is away.
+    only_on_word: bool = false
+}
+
+impl verify.Named<PlaceAct> for PlaceModel {
+    fn action_name(_m: PlaceModel, a: PlaceAct) -> str {
+        match a {
+            .Tick => "tick",
+            .ServerStop => "server stop",
+            .ServerStart => "server start",
+            .Connect { .. } => "connect",
+            .Drop { .. } => "drop",
+            .Cut { .. } => "cut",
+            .Uncut { .. } => "uncut",
+            .Die { .. } => "die",
+            .Revive { .. } => "revive",
+            .End { .. } => "end",
+            .Decide => "decide",
+        }
+    }
+}
+
+/// What the server knows of each node, as the server computes it, with the model's planted bug.
+priv fn seen_of(m: PlaceModel, s: PlaceWorld) -> [Seen; 2] {
+    let out: [Seen; 2] = [Seen {}, Seen {}]
+    for i in 0u64..2 {
+        let seen_ms: u64 = if s.seen[i] == NONE { 0 } else { s.seen[i].to_u64() * TICK_MS }
+        let started_ms: u64 = if m.ignore_start { 0 } else { s.started.to_u64() * TICK_MS }
+        let away = away_ms(s.t.to_u64() * TICK_MS, seen_ms, started_ms)
+        let shown: u64 = if m.only_on_word { 0 } else if m.move_on_lapse && !s.conn[i] { LEASE_MS } else { away }
+        out[i] = Seen { connected: s.conn[i], away_ms: shown, ended: s.ended[i], load: 0 }
+    }
+    out
+}
+
+priv fn healthy(s: PlaceWorld, i: u64) -> bool { s.alive[i] && !s.cut[i] }
+
+impl verify.Model<PlaceWorld, PlaceAct> for PlaceModel {
+    fn init(_m: PlaceModel, mut out: Vec<PlaceWorld>) {
+        out.push(PlaceWorld {
+            t: 0, up: true, started: 0, alive: [true, true], cut: [false, false], conn: [false, false], seen: [NONE, NONE],
+            ended: [false, false], at: NONE, crashes: 0, deaths: 0, ok_since: [0, 0], lapse_move: false,
+        })
+    }
+
+    fn actions(_m: PlaceModel, _s: PlaceWorld, mut out: Vec<PlaceAct>) {
+        out.push(.Tick)
+        out.push(.ServerStop)
+        out.push(.ServerStart)
+        out.push(.Decide)
+        for i in 0u8..2 {
+            out.push(.Connect { i })
+            out.push(.Drop { i })
+            out.push(.Cut { i })
+            out.push(.Uncut { i })
+            out.push(.Die { i })
+            out.push(.Revive { i })
+            out.push(.End { i })
+        }
+    }
+
+    fn step(m: PlaceModel, s: PlaceWorld, a: PlaceAct) -> Option<PlaceWorld> {
+        let n = s
+        match a {
+            .Tick => {
+                if s.t >= T_MAX { return .None }
+                // A node that is up and reachable has connected before the clock moves on.
+                for i in 0u64..2 { if s.up && healthy(s, i) && !s.conn[i] { return .None } }
+                n.t += 1
+                for i in 0u64..2 { if n.conn[i] { n.seen[i] = n.t } }
+            },
+            .ServerStop => {
+                if !s.up || s.crashes >= 2 { return .None }
+                n.up = false
+                n.crashes += 1
+                n.conn = [false, false]
+                n.seen = [NONE, NONE]
+            },
+            .ServerStart => {
+                if s.up { return .None }
+                n.up = true
+                n.started = s.t
+            },
+            .Connect { i } => {
+                let k = i.to_u64()
+                if !s.up || !healthy(s, k) || s.conn[k] { return .None }
+                n.conn[k] = true
+                n.seen[k] = s.t
+            },
+            .Drop { i } => {
+                let k = i.to_u64()
+                if !s.conn[k] { return .None }
+                n.conn[k] = false
+            },
+            .Cut { i } => {
+                let k = i.to_u64()
+                if !s.alive[k] || s.cut[k] { return .None }
+                n.cut[k] = true
+                n.conn[k] = false
+                n.ok_since[k] = NONE
+            },
+            .Uncut { i } => {
+                let k = i.to_u64()
+                if !s.cut[k] { return .None }
+                n.cut[k] = false
+                if s.alive[k] { n.ok_since[k] = s.t }
+            },
+            .Die { i } => {
+                let k = i.to_u64()
+                if !s.alive[k] || s.deaths >= 2 { return .None }
+                n.alive[k] = false
+                n.conn[k] = false
+                n.deaths += 1
+                n.ok_since[k] = NONE
+            },
+            .Revive { i } => {
+                let k = i.to_u64()
+                if s.alive[k] { return .None }
+                n.alive[k] = true
+                if !s.cut[k] { n.ok_since[k] = s.t }
+                // A node that starts again has a new workspace or none: what it says comes anew.
+            },
+            .End { i } => {
+                let k = i.to_u64()
+                // Said on the node's channel, about the workspace of the session it holds.
+                if !s.conn[k] || s.at != i || s.ended[k] { return .None }
+                n.ended[k] = true
+            },
+            .Decide => {
+                if !s.up { return .None }
+                let nodes = seen_of(m, s)
+                let current: u64 = if s.at == NONE { NO_NODE } else { s.at.to_u64() }
+                let .To(j) = place(current, nodes) else { return .None }
+                if j.to_u8() == s.at { return .None }
+                if s.at != NONE {
+                    let x = s.at.to_u64()
+                    if s.ok_since[x] != NONE && s.ok_since[x] < s.t && !s.ended[x] { n.lapse_move = true }
+                }
+                n.at = j.to_u8()
+                // The node it went to takes the worktree as a new workspace: nothing it says of
+                // an earlier one counts.
+                n.ended[j] = false
+            },
+        }
+        .Some(n)
+    }
+
+    fn check(m: PlaceModel, s: PlaceWorld, mut broken: Vec<verify.FailureId>) {
+        if s.lapse_move { broken.push(verify.FailureId.invariant("state", .Custom("moved on a lapse"))) }
+        // Never a session that could be taken and is not: its node ended, or has been away for
+        // the whole lease while this server was up, and the other node is connected.
+        if s.up && s.at != NONE {
+            let x = s.at.to_u64()
+            let y = 1 - x
+            let started = s.started.to_u64() * TICK_MS
+            let seen_ms: u64 = if s.seen[x] == NONE { 0 } else { s.seen[x].to_u64() * TICK_MS }
+            let gone = s.ended[x] || (!s.conn[x] && away_ms(s.t.to_u64() * TICK_MS, seen_ms, started) >= LEASE_MS)
+            if gone && s.conn[y] && place(x, seen_of(m, s)) != Place.To(y) {
+                broken.push(verify.FailureId.invariant("state", .Custom("stuck")))
+            }
+        }
+        if s.up && s.at == NONE && (s.conn[0] || s.conn[1]) && place(NO_NODE, seen_of(m, s)) is .Nowhere {
+            broken.push(verify.FailureId.invariant("state", .Custom("stuck")))
+        }
+    }
+}
+
+@timeout(ms: 300_000)
+test "a session moves only off a node that ended or stayed away the whole lease, and never waits past it" {
+    let _ = verify.spec<PlaceModel, PlaceWorld, PlaceAct>(PlaceModel {}).explore(.{ name: "place" })
+}
+
+@timeout(ms: 300_000)
+test "the model catches a server that counts its own downtime as the node's" {
+    let bad = verify.spec<PlaceModel, PlaceWorld, PlaceAct>(PlaceModel { ignore_start: true })
+    bad.try_explore(.{ name: "place" }).verdict.assert_violated()
+}
+
+@timeout(ms: 300_000)
+test "the model catches a move on a lapse" {
+    let bad = verify.spec<PlaceModel, PlaceWorld, PlaceAct>(PlaceModel { move_on_lapse: true })
+    bad.try_explore(.{ name: "place" }).verdict.assert_violated()
+}
+
+@timeout(ms: 300_000)
+test "the model catches a session that waits for a word that never comes" {
+    let bad = verify.spec<PlaceModel, PlaceWorld, PlaceAct>(PlaceModel { only_on_word: true })
+    bad.try_explore(.{ name: "place" }).verdict.assert_violated()
+}
+
+test "placement, step by step" {
+    let up = Seen { connected: true }
+    let away = Seen { connected: false, away_ms: 10_000 }
+    let gone = Seen { connected: false, away_ms: LEASE_MS }
+    assert place(NO_NODE, [up, up]) == Place.To(0)
+    assert place(NO_NODE, [Seen { connected: true, load: 3 }, Seen { connected: true, load: 1 }]) == Place.To(1)
+    assert place(NO_NODE, [away, gone]) == Place.Nowhere
+    assert place(0, [up, up]) == Place.Stay
+    assert place(0, [away, up]) == Place.Wait { left_ms: 20_000 }
+    assert place(0, [gone, up]) == Place.To(1)
+    assert place(0, [gone, away]) == Place.Nowhere
+    // A node that said its workspace ended: another takes it, or the node itself.
+    assert place(0, [Seen { connected: true, ended: true }, up]) == Place.To(1)
+    assert place(0, [Seen { connected: true, ended: true }, away]) == Place.To(0)
+    // A server that just started gives every node the whole lease.
+    assert away_ms(100_000, 0, 95_000) == 5_000
+    assert away_ms(100_000, 98_000, 95_000) == 2_000
+    assert away_ms(100_000, 0, 120_000) == 0
+}

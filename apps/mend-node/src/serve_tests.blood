@@ -81,7 +81,7 @@ test "a prompt sent as its session gives its slot back is never lost, whatever t
                 match rand_next(mut rng) % 4 {
                     0 => {
                         if sent < 12 {
-                            route(mut d, inboxes, SID, .Run { turn: "t$sent", prompt: "p", repo: "r" })
+                            route(mut d, inboxes, SID, .Run { turn: "t$sent", prompt: "p", repo: "r", thread: "" })
                             sent += 1
                         }
                     },
@@ -114,9 +114,9 @@ test "with every slot taken a session waits in line with its messages, and a fai
         inboxes.push_linear(std.sync.Channel.new(0))
         let up: std.sync.Channel<Up> = std.sync.Channel.new(0)
         let other: str = "1b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
-        route(mut d, inboxes, SID, .Run { turn: "a", prompt: "p", repo: "r" })
+        route(mut d, inboxes, SID, .Run { turn: "a", prompt: "p", repo: "r", thread: "" })
         seat_waiting(mut d, inboxes, 0)
-        route(mut d, inboxes, other, .Run { turn: "b", prompt: "p", repo: "r" })
+        route(mut d, inboxes, other, .Run { turn: "b", prompt: "p", repo: "r", thread: "" })
         route(mut d, inboxes, other, .Ask { turn: "b" })
         seat_waiting(mut d, inboxes, 0)
         assert d.line == [other.clone()]
@@ -127,7 +127,7 @@ test "with every slot taken a session waits in line with its messages, and a fai
         // The other session, which waited first, gets the slot with its messages in order.
         let all: Vec<SlotMsg> = []
         let _ = inboxes[0].drain(mut all)
-        assert all == [SlotMsg.Assign { session: SID, gen: 1 }, SlotMsg.Run { turn: "a", prompt: "p", repo: "r" }, SlotMsg.Assign { session: other.clone(), gen: 2 }, SlotMsg.Run { turn: "b", prompt: "p", repo: "r" }, SlotMsg.Ask { turn: "b" }]
+        assert all == [SlotMsg.Assign { session: SID, gen: 1 }, SlotMsg.Run { turn: "a", prompt: "p", repo: "r", thread: "" }, SlotMsg.Assign { session: other.clone(), gen: 2 }, SlotMsg.Run { turn: "b", prompt: "p", repo: "r", thread: "" }, SlotMsg.Ask { turn: "b" }]
         assert d.line == [SID]
         // It leaves once it took both; the failed one comes back after its pause, with its message.
         let _ = up.send(.Idle { slot: 0, gen: 2, seen: 2 })
@@ -138,7 +138,7 @@ test "with every slot taken a session waits in line with its messages, and a fai
         assert next == [SlotMsg.Leave]
         seat_waiting(mut d, inboxes, 1_000 + RETRY_MS)
         let _ = inboxes[0].drain(mut next)
-        assert next == [SlotMsg.Leave, SlotMsg.Assign { session: SID, gen: 3 }, SlotMsg.Run { turn: "a", prompt: "p", repo: "r" }]
+        assert next == [SlotMsg.Leave, SlotMsg.Assign { session: SID, gen: 3 }, SlotMsg.Run { turn: "a", prompt: "p", repo: "r", thread: "" }]
         std.sync.Channel.release(move up)
         inboxes.drain_with { move c => std.sync.Channel.release(move c) }
     }

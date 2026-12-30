@@ -19,16 +19,18 @@ pub enum Route {
     StopSession
     /// Whether the session's work is saved, when, and why not.
     Saves
+    /// Export what a stale workspace of the session holds as a branch of the project's repository.
+    Export
 }
 
 pub fn Route.all() -> Vec<Route> {
-    [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves]
+    [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export]
 }
 
 /// `GET` or `POST`.
 pub fn Route.method(r: Route) -> str {
     match r {
-        .CreateProject | .CreateSession | .SendPrompt | .Interrupt | .StopSession => "POST",
+        .CreateProject | .CreateSession | .SendPrompt | .Interrupt | .StopSession | .Export => "POST",
         _ => "GET",
     }
 }
@@ -46,6 +48,7 @@ pub fn Route.pattern(r: Route) -> str {
         .Diff => "/sessions/{id}/diff",
         .StopSession => "/sessions/{id}/stop",
         .Saves => "/sessions/{id}/saves",
+        .Export => "/sessions/{id}/export",
     }
 }
 
@@ -64,6 +67,7 @@ pub fn Route.id(r: Route) -> u32 {
         .Diff => 10,
         .StopSession => 11,
         .Saves => 12,
+        .Export => 13,
     }
 }
 

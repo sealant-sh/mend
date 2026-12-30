@@ -12,7 +12,10 @@ pub const NODE_BIN_ENV: str = "MEND_NODE_TEST_BIN"
 /// Stands in for `codex app-server`: it answers the adapter's requests, streams a reply to each
 /// turn a word at a time, appends the prompt to `changes.txt`, and keeps every line it was sent in
 /// /tmp/fake-codex.in. `codex-mode` in the repository says `normal`, or `silent`, which never
-/// answers a turn; `codex-words` says how many words a reply has.
+/// answers a turn; `codex-words` says how many words a reply has. Like Codex, it keeps each
+/// thread's conversation in the agent's home (`~/.codex/sessions/fake-<thread>.txt`), and a
+/// resume of a thread whose conversation is not there fails, never starting a new one. The prompt
+/// `recall` is answered `history: ` and every earlier prompt of the thread.
 pub const FAKE_CODEX: str = """
 #!/bin/bash
 # A stand-in for `codex app-server`: it answers the adapter's requests, streams a reply to each
@@ -20,6 +23,8 @@ pub const FAKE_CODEX: str = """
 # /workspace/repo/codex-mode says how: `normal`, or `silent`, which never answers a turn;
 # codex-words and codex-delay say how many words a reply has and the pause before each.
 log=/tmp/fake-codex.in
+hist="$$HOME/.codex/sessions"
+mkdir -p "$$hist"
 mode=$$(cat /workspace/repo/codex-mode 2>/dev/null || echo normal)
 words=$$(cat /workspace/repo/codex-words 2>/dev/null || echo 100)
 delay=$$(cat /workspace/repo/codex-delay 2>/dev/null || echo 0.01)
@@ -28,6 +33,9 @@ n=0
 pid=""
 stream() {
   local t=$$1 u=$$2 x=$$3
+  # Read for each turn, so a test can make one turn long.
+  words=$$(cat /workspace/repo/codex-words 2>/dev/null || echo 100)
+  delay=$$(cat /workspace/repo/codex-delay 2>/dev/null || echo 0.01)
   echo '{"method":"turn/started","params":{"threadId":"'"$$t"'","turn":{"id":"'"$$u"'"}}}'
   echo '{"method":"item/started","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","item":{"type":"agentMessage","id":"m'"$$u"'","text":""}}}'
   local d='{"method":"item/agentMessage/delta","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","itemId":"m'"$$u"'","delta":'
@@ -61,12 +69,32 @@ while IFS= read -r l; do
   id=$$(printf '%s' "$$l" | sed -n 's/^{"id":\\([0-9]*\\),.*/\\1/p')
   case "$$l" in
     *'"method":"initialize"'*) echo '{"id":'"$$id"',"result":{}}' ;;
-    *'"method":"thread/start"'*) thread="thread-$$$$"; echo '{"id":'"$$id"',"result":{"thread":{"id":"'"$$thread"'"}}}' ;;
-    *'"method":"thread/resume"'*) thread=$$(printf '%s' "$$l" | sed -n 's/.*"threadId":"\\([^"]*\\)".*/\\1/p'); echo '{"id":'"$$id"',"result":{"thread":{"id":"'"$$thread"'"}}}' ;;
+    *'"method":"thread/start"'*)
+      thread="thread-$$$$-$$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \\n')"
+      : > "$$hist/fake-$$thread.txt"
+      echo '{"id":'"$$id"',"result":{"thread":{"id":"'"$$thread"'"}}}' ;;
+    *'"method":"thread/resume"'*)
+      want=$$(printf '%s' "$$l" | sed -n 's/.*"threadId":"\\([^"]*\\)".*/\\1/p')
+      # As Codex: a thread whose conversation is not in the home does not resume.
+      if [ -f "$$hist/fake-$$want.txt" ]; then
+        thread="$$want"; echo '{"id":'"$$id"',"result":{"thread":{"id":"'"$$thread"'"}}}'
+      else
+        echo '{"id":'"$$id"',"error":{"code":-32600,"message":"no rollout found for thread id '"$$want"'"}}'
+      fi ;;
     *'"method":"turn/start"'*)
       n=$$((n+1)); u="u$$$$-$$n"
       text=$$(printf '%s' "$$l" | sed -n 's/.*"text":"\\([^"]*\\)".*/\\1/p')
       [ "$$mode" = silent ] && continue
+      if [ "$$text" = recall ]; then
+        earlier=$$(tr '\\n' ' ' < "$$hist/fake-$$thread.txt" | sed 's/ $$//')
+        echo "$$text" >> "$$hist/fake-$$thread.txt"
+        echo '{"id":'"$$id"',"result":{"turn":{"id":"'"$$u"'"}}}'
+        echo '{"method":"turn/started","params":{"threadId":"'"$$thread"'","turn":{"id":"'"$$u"'"}}}'
+        echo '{"method":"item/completed","params":{"threadId":"'"$$thread"'","turnId":"'"$$u"'","item":{"type":"agentMessage","id":"m'"$$u"'","text":"history: '"$$earlier"'"}}}'
+        echo '{"method":"turn/completed","params":{"threadId":"'"$$thread"'","turn":{"id":"'"$$u"'","status":"completed"}}}'
+        continue
+      fi
+      echo "$$text" >> "$$hist/fake-$$thread.txt"
       echo '{"id":'"$$id"',"result":{"turn":{"id":"'"$$u"'"}}}'
       stream "$$thread" "$$u" "$$text" &
       pid=$$! ;;

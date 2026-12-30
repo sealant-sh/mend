@@ -1,0 +1,142 @@
+namespace mend.server
+
+// What a new workspace needs to restore a session's saves: for one chain at a time, its head's
+// manifest and every pack it names, each with a URL that reads that object alone and the key that
+// opens it alone. The store holds only ciphertext sealed to the project's key, which never leaves
+// the server: the server derives each object's own data key from its seal (`capture.vault
+// .data_key`), and a node that restores holds keys for the objects of that capture and nothing
+// else. It reads the ciphertext straight from the store, opens it, checks it against its content
+// key, and hands it to its guest.
+//
+// The seal of each pack and manifest is read from the store once, at register (`keep_seals`), so a
+// restore asks the store for nothing but the objects themselves; one not read then is read here.
+
+/// The plain size a seal says its object holds.
+priv fn seal_size(seal: [u8]) -> u64 {
+    if seal.len() != capture.vault.HEADER { return 0 }
+    let v: u64 = 0
+    for i in 40u64..48 { v = (v << 8) | seal[i].to_u64() }
+    v
+}
+
+/// The seal of an object as the store holds it: `None` when the store no longer has it, and a
+/// failure when it cannot be reached.
+priv fn read_seal(k: Keeping, project: str, space: capture.format.Space, key: capture.format.Key) -> Option<Vec<u8>> needs { ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { objstore.StoreFault } {
+    let got = try k.objects.read(project, space, key, 0, capture.vault.HEADER)
+    let fault: Option<objstore.StoreFault> = match got { .Ok(_) => .None, .Err(f) => .Some(f) }
+    match fault {
+        .None => got.ok(),
+        .Some(.Missing) => .None,
+        .Some(f) => fail f,
+    }
+}
+
+/// Keeps the seals of a capture just registered, and of the packs it names that have none yet.
+/// A store that does not answer now leaves them to be read at a restore.
+pub fn keep_seals(k: Keeping, w: store.WorktreeRow, chain: str, n: u64, id: capture.format.Key, packs: Vec<capture.format.Key>) needs { sql.Db, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    let m = try read_seal(k, w.project_id, .Manifests, id)
+    if m is .Ok(.Some(seal)) { store.set_capture_seal(w.id, chain, n.to_i64(), seal)? }
+    let keys: Vec<Vec<u8>> = []
+    for p in packs { keys.push(p.b.to_vec()) }
+    for r in move store.pack_seals(w.project_id, keys)? {
+        if r.seal.is_some() { continue }
+        let .Some(key) = capture.format.Key.from_bytes(r.key.view_of()) else { continue }
+        let got = try read_seal(k, w.project_id, .Packs, key)
+        if got is .Ok(.Some(seal)) { store.set_pack_seal(w.project_id, r.key, seal)? }
+    }
+}
+
+/// Why a restore plan is refused: the status, the code and the words.
+priv fn no_plan(status: u16, code: str, why: str) -> Result<nodeproto.RestoreChain, (u16, str, str)> { .Err((status, code.clone(), why.clone())) }
+
+/// The fetch of one object: its URL, its own key, its size.
+priv fn fetch_of(k: Keeping, project: str, space: capture.format.Space, key: capture.format.Key, seal: [u8], public: [u8], private: [u8]) -> Option<nodeproto.Fetch> needs { ossl.Sys, std.sys.Clock } {
+    let max = if space == .Packs { capture.format.PACK_MAX } else { capture.format.MANIFEST_MAX }
+    let .Some(dk) = (try capture.vault.data_key(private, public, space, key, seal, max)).ok() else { return .None }
+    let .Some(url) = (try k.objects.get_url(project, space, key)).ok() else { return .None }
+    .Some(nodeproto.Fetch { space: if space == .Packs { "packs" } else { "manifests" }, key: key.hex(), url, data_key: store.hex(dk.view_of()), size: seal_size(seal) })
+}
+
+/// The restore of one chain of worktree `w`, as `ask` says it.
+pub fn restore_plan(k: Keeping, w: store.WorktreeRow, ask: nodeproto.RestoreAsk) -> Result<nodeproto.RestoreChain, (u16, str, str)> needs { sql.Db, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    let .Some((public, private)) = project_keys(k, w.project_id)? else { return no_plan(503, "unavailable", "the project's key cannot be opened") }
+    let n: i64 = if ask.n > 0 { ask.n.to_i64() } else {
+        let .Some(h) = w.head_list().find { h => h.chain == ask.chain } else { return no_plan(404, "no_chain", "the worktree has no capture of ${ask.chain}") }
+        h.n.to_i64()
+    }
+    let .Some(c) = store.capture_at(w.id, ask.chain, n)? else { return no_plan(404, "no_capture", "the worktree has no capture $n of ${ask.chain}") }
+    let .Some(id) = capture.format.Key.from_bytes(c.id.view_of()) else { return no_plan(500, "internal", "a capture id that is not a key") }
+    let seal: Vec<u8> = match c.seal {
+        .Some(s) => s.clone(),
+        .None => {
+            let got = try read_seal(k, w.project_id, .Manifests, id)
+            match got {
+                .Ok(.Some(s)) => {
+                    store.set_capture_seal(w.id, ask.chain, n, s.clone())?
+                    s
+                },
+                .Ok(.None) => return no_plan(410, "lost", "the store no longer has the manifest of ${ask.chain} capture $n"),
+                .Err(_) => return no_plan(503, "unavailable", "the store does not answer"),
+            }
+        },
+    }
+    let .Some(manifest) = fetch_of(k, w.project_id, .Manifests, id, seal.view_of(), public.view_of(), private.view_of()) else { return no_plan(503, "unavailable", "the manifest's key or URL cannot be made") }
+    // The packs come from the manifest itself, read through the project's key: never from what a
+    // node says.
+    let reader = objstore.SealedReader { objects: k.objects.clone(), project: w.project_id.clone(), public: public.clone(), private: private.clone() }
+    let bytes = provide { objstore.SealedStore(reader) } { try capture.format.Store.get(.Manifests, id, capture.format.MANIFEST_MAX) }
+    let .Ok(mb) = bytes else { return no_plan(503, "unavailable", "the store does not give the manifest of ${ask.chain} capture $n") }
+    let .Some(m) = (try capture.format.decode_manifest(mb.view_of())).ok() else { return no_plan(500, "internal", "the manifest of ${ask.chain} capture $n does not decode") }
+    let from = std.num.min(ask.from, m.packs.len())
+    let end = std.num.min(from + nodeproto.RESTORE_PAGE, m.packs.len())
+    let keys: Vec<Vec<u8>> = []
+    for i in from..end { keys.push(m.packs[i].b.to_vec()) }
+    let seals: Map<Vec<u8>, Vec<u8>> = Map.new()
+    for r in move store.pack_seals(w.project_id, keys)? { if r.seal is .Some(s) { seals.insert(r.key.clone(), s.clone()) } }
+    let packs: Vec<nodeproto.Fetch> = []
+    let lost: Vec<str> = []
+    for i in from..end {
+        let key = m.packs[i]
+        let kb = key.b.to_vec()
+        let seal: Vec<u8> = match seals.lookup(kb) {
+            .Some(s) => s,
+            .None => {
+                let got = try read_seal(k, w.project_id, .Packs, key)
+                match got {
+                    .Ok(.Some(s)) => {
+                        store.set_pack_seal(w.project_id, kb, s.clone())?
+                        s
+                    },
+                    .Ok(.None) => {
+                        lost.push(key.hex())
+                        continue
+                    },
+                    .Err(_) => return no_plan(503, "unavailable", "the store does not answer"),
+                }
+            },
+        }
+        let .Some(f) = fetch_of(k, w.project_id, .Packs, key, seal.view_of(), public.view_of(), private.view_of()) else { return no_plan(503, "unavailable", "a pack's key or URL cannot be made") }
+        packs.push(f)
+    }
+    .Ok(nodeproto.RestoreChain { chain: ask.chain.clone(), id: id.hex(), n: n.to_u64(), kind: c.kind.clone(), secs: c.secs, manifest, packs, more: end < m.packs.len(), lost })
+}
+
+/// The first of `keys`, cut to 12 characters, when it is a key in hex: they come from a node.
+priv fn short_key(keys: [str]) -> str {
+    if keys.len() == 0 { return "" }
+    if capture.format.Key.parse(keys[0]) is .None { return "?" }
+    keys[0][0..12].clone()
+}
+
+/// What a person reads of a restore that failed.
+pub fn restore_words(word: nodeproto.RestoredWord) -> str {
+    if word.state != "failed" { return "" }
+    let parts: Vec<str> = []
+    for c in word.chains {
+        if !c.lost.is_empty() { parts.push("the store no longer has ${c.lost.len()} of the packs of ${c.chain} capture ${c.n} (${short_key(c.lost)}…)") }
+        if !c.damaged.is_empty() { parts.push("${c.damaged.len()} packs of ${c.chain} capture ${c.n} are damaged in the store (${short_key(c.damaged)}…)") }
+    }
+    let why = if word.why.len() > 1_000 { word.why[0..word.why.floor_char_boundary(1_000)].clone() } else { word.why.clone() }
+    if !why.is_empty() { parts.push(why) }
+    if parts.is_empty() { "the restore failed" } else { std.text.join(parts, "; ") }
+}

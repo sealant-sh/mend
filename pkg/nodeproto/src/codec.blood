@@ -105,7 +105,20 @@ pub fn Body.problem(b: Body) -> Option<str> {
             if size > MAX_CHANGE && (part != 0 || !data.is_empty() || !last) { return .Some("change size") }
             .None
         },
+        .Thread { id } => if id.is_empty() || id.len() > MAX_REASON { .Some("thread") } else { .None },
     }
+}
+
+/// Whether `b` is a branch name the server may ask for: `mend/export/` and then letters, digits,
+/// `-` and `.`, never `..`, at most 200 bytes.
+pub fn export_branch_ok(b: str) -> bool {
+    let prefix = "mend/export/"
+    if !b.starts_with(prefix) || b.len() > 200 || b.len() == prefix.len() || b.contains("..") || b.ends_with(".") { return false }
+    for i in prefix.len()..b.len() {
+        let c = b.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.') { return false }
+    }
+    true
 }
 
 /// What is wrong with a message from a node, if anything: an id of the wrong shape, too many
@@ -131,28 +144,31 @@ pub fn ToServer.problem(m: ToServer) -> Option<str> {
             .None
         },
         .Know { session, turn, .. } => if is_uuid(session) && is_uuid(turn) { .None } else { .Some("id") },
+        .Beat => .None,
     }
 }
 
 /// What is wrong with a message from the server, if anything.
 pub fn ToNode.problem(m: ToNode) -> Option<str> {
     match m {
-        .Welcome { .. } => .None,
-        .Run { session, turn, prompt, repo } => {
+        .Welcome { .. } | .Beat => .None,
+        .Run { session, turn, prompt, repo, thread } => {
             if !is_uuid(session) || !is_uuid(turn) { return .Some("id") }
             if prompt.is_empty() || prompt.len() > MAX_PROMPT { return .Some("prompt") }
             if repo.is_empty() || repo.len() > MAX_REPO { return .Some("repo") }
+            if thread.len() > MAX_REASON { return .Some("thread") }
             .None
         },
+        .Export { session, branch, .. } => if is_uuid(session) && export_branch_ok(branch) { .None } else { .Some("export") },
         .Interrupt { session, turn } | .Ask { session, turn } => if is_uuid(session) && is_uuid(turn) { .None } else { .Some("id") },
-        .Ack { session, .. } | .Stop { session, .. } => if is_uuid(session) { .None } else { .Some("session") },
+        .Ack { session, .. } | .Stop { session, .. } | .Moved { session } => if is_uuid(session) { .None } else { .Some("session") },
     }
 }
 
-/// The session a message is about, or `""` for a hello or a welcome.
+/// The session a message is about, or `""` for a welcome or a beat.
 pub fn ToNode.session(m: ToNode) -> str {
     match m {
-        .Welcome { .. } => "",
-        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } => session.clone(),
+        .Welcome { .. } | .Beat => "",
+        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } => session.clone(),
     }
 }
