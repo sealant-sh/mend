@@ -192,17 +192,33 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             let .Some(w) = store.worktree_of(ask.session)? else { return refuse(404, "not_found", "no such session") }
             if !w.holder.starts_with("$node/") || w.epoch != ask.epoch.to_i64() { return refuse(409, "lease_lost", "this workspace no longer holds the worktree") }
             let puts: Vec<nodeproto.Put> = []
+            let pack_keys: Vec<Vec<u8>> = []
+            for o in ask.objects {
+                if o.space == "packs" { if capture.format.Key.parse(o.key) is .Some(key) { pack_keys.push(key.b.to_vec()) } }
+            }
+            let states = store.pack_states(w.project_id, pack_keys)?
             for o in ask.objects {
                 let .Some(space) = space_of(o.space) else { return refuse(400, "invalid", "a space") }
                 let .Some(key) = capture.format.Key.parse(o.key) else { return refuse(400, "invalid", "a key") }
                 let max = if space == .Packs { capture.format.PACK_MAX } else { capture.format.MANIFEST_MAX }
                 if o.size > max { return refuse(400, "invalid", "an object past its bound") }
-                if space == .Packs && store.pack_checked(w.project_id, key.b.to_vec())? { continue }
+                let gen: u32 = if space == .Packs {
+                    let st = states.lookup(key.b.to_vec()) ?? capture.PackState.Absent
+                    match st.plan() {
+                        .Skip => continue,
+                        // Being deleted: put anew once it is gone, as its next generation.
+                        .Wait => return refuse(503, "busy", "a pack this capture names is being removed from the store; it is put again once it is gone"),
+                        .Put { gen } => gen,
+                    }
+                } else { 0 }
+                // Noted before the store is asked, so the sweep of uploads never registered counts
+                // from now (`store.sweep_uploads`).
+                store.note_upload(w.project_id, o.space, key.b.to_vec(), gen)?
                 // A pack the store has already is not put again: its bytes are checked at register.
                 // A manifest is small, and a put to its taken name is answered 412, which the node
                 // counts as put: it costs no request to the store here.
-                if space == .Packs && (try k.objects.size(w.project_id, space, key)).is_ok() { continue }
-                let .Some(url) = (try k.objects.put_url(w.project_id, space, key, capture.vault.sealed_size(o.size))).ok() else { return refuse(503, "unavailable", "the store cannot sign a URL") }
+                if space == .Packs && (try k.objects.size_at(w.project_id, space, key, gen)).is_ok() { continue }
+                let .Some(url) = (try k.objects.put_url_at(w.project_id, space, key, capture.vault.sealed_size(o.size), gen)).ok() else { return refuse(503, "unavailable", "the store cannot sign a URL") }
                 puts.push(nodeproto.Put { space: o.space.clone(), key: o.key.clone(), url })
             }
             node_reply(200, nodeproto.Plan { puts })
@@ -253,6 +269,25 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             let .Some(word) = body_of<nodeproto.RestoredWord>(req) else { return refuse(400, "invalid", "a restored body") }
             if word.state != "restoring" && word.state != "restored" && word.state != "failed" { return refuse(400, "invalid", "a state") }
             let state = if word.state == "restored" { "" } else { word.state.clone() }
+            // A pack the node found missing is lost only once the store says so too: a node's
+            // word alone marks nothing. Then nothing takes it as stored, and the owner may choose
+            // how to go on (`recover.blood`).
+            if word.state == "failed" && keep is .Some(k) {
+                if store.worktree_of_session(word.session)? is .Some(wt) {
+                    let checked: u64 = 0
+                    for c in word.chains {
+                        for h in c.lost {
+                            if checked >= 64 { break }
+                            checked += 1
+                            let .Some(key) = capture.format.Key.parse(h) else { continue }
+                            let .Live { gen } = store.pack_state(wt.project_id, key.b.to_vec())? else { continue }
+                            if (try k.objects.size_at(wt.project_id, .Packs, key, gen)) == .Err(objstore.StoreFault.Missing) {
+                                if store.mark_lost(wt.project_id, key.b.to_vec(), gen)? { log_capture("pack ${key.hex()} of project ${wt.project_id} is lost: the store does not have it") }
+                            }
+                        }
+                    }
+                }
+            }
             let why = restore_words(word)
             let said = store.report_restore(word.session, node, state, why)?
             if said { Hub.changed(word.session) }
@@ -372,23 +407,37 @@ priv fn register_capture(k: Keeping, w: store.WorktreeRow, chain: str, epoch: u3
     }
     let pre = store.precheck(r)?
     if pre != capture.Answer.Taken { return nodeproto.RegisterAnswer { answer: answer_name(pre) } }
+    // Which generation of each pack the check reads: a live one's, or the one its plan put. A pack
+    // being deleted is put again once it is gone; until then the capture waits.
+    let keys: Vec<Vec<u8>> = []
+    for p in m.packs { keys.push(p.b.to_vec()) }
+    let gens: Map<Vec<u8>, u32> = Map.new()
+    let states = store.pack_states(w.project_id, keys.clone())?
+    for key in keys {
+        let st = states.lookup(key) ?? capture.PackState.Absent
+        let .Some(g) = st.reads() else { return nodeproto.RegisterAnswer { answer: "again", why: "a pack it names is being removed from the store; it is put again once it is gone" } }
+        gens.insert(key.clone(), g)
+    }
+    r.packs = keys
     // Before a slot is taken: a database that fails here must not keep one.
     let reader = reader_again(k, w)?
+    reader.gens = gens.clone()
     let bulk = chain.starts_with("bulk-")
     let free = if bulk { Hub.verify_begin(w.project_id, true, BULK_SLOTS, BULK_PER_PROJECT) } else { Hub.verify_begin(w.project_id, false, SMALL_SLOTS, SMALL_PER_PROJECT) }
     if !free { return nodeproto.RegisterAnswer { answer: "busy", why: "the server is checking other captures" } }
     // For tests, a build chain's check that takes its time.
     if bulk && k.slow_check_ms > 0 { sleep_ms(k.slow_check_ms) }
-    let verdict = provide { objstore.SealedStore(reader), DbFacts(w.project_id) } { capture.check.check(id, capture.check.Budget {}) }
+    let verdict = provide { objstore.SealedStore(reader), DbFacts(w.project_id, gens) } { capture.check.check(id, capture.check.Budget {}) }
     Hub.verify_end(w.project_id, bulk)
     match verdict {
         .Good { .. } => {
             let got = store.register(r, true, "")?
+            if !got.again.is_empty() { return nodeproto.RegisterAnswer { answer: "again", why: got.again } }
             if got.answer == capture.Answer.Taken {
                 log_capture("registered ${chain} ${m.n} of worktree ${w.id}")
                 // What a restore derives each object's key from, read now while the register is
                 // fresh: a restore then asks the store for nothing but the objects themselves.
-                keep_seals(k, w, chain, m.n, id, m.packs)?
+                keep_seals(k, w, chain, m.n, id, m.packs, gens)?
             }
             nodeproto.RegisterAnswer { answer: answer_name(got.answer) }
         },
@@ -397,7 +446,8 @@ priv fn register_capture(k: Keeping, w: store.WorktreeRow, chain: str, epoch: u3
             // A pack the store holds that is not its key's is removed, so the rebuild can put it
             // again. One a check found good never is: a registered capture may name it.
             for p in damaged {
-                if !store.pack_checked(w.project_id, p.b.to_vec())? && k.objects.remove(w.project_id, .Packs, p) {
+                let gen = gens.lookup(p.b.to_vec()) ?? 0
+                if !store.pack_checked(w.project_id, p.b.to_vec())? && k.objects.delete(w.project_id, .Packs, p, gen) == objstore.Deleted.Gone {
                     log_capture("removed pack ${p.hex()} of project ${w.project_id}: it is not its key's")
                 }
             }
@@ -431,7 +481,7 @@ priv fn keys_of(keys: Vec<capture.format.Key>) -> Vec<Vec<u8>> {
 }
 
 /// What the server knows of one project's captures, from the database (`capture.check.Facts`).
-priv layer DbFacts(project: str): capture.check.Facts needs { sql.Db } {
+priv layer DbFacts(project: str, gens: Map<Vec<u8>, u32>): capture.check.Facts needs { sql.Db } {
     fn packs(packs: Vec<capture.format.Key>) -> Vec<(capture.format.Key, i64)> fails { capture.check.Unsure } {
         let rows = store.known_packs(project, keys_of(packs)) catch { e => fail unsure(e) }
         let out: Vec<(capture.format.Key, i64)> = []
@@ -442,7 +492,10 @@ priv layer DbFacts(project: str): capture.check.Facts needs { sql.Db } {
     fn add_pack(pack: capture.format.Key, size: u64, slots: Vec<capture.format.Slot>) -> i64 fails { capture.check.Unsure } {
         let rows: Vec<store.ObjectRow> = Vec.with_capacity(slots.len())
         for s in slots { rows.push(store.ObjectRow { key: s.key.b.to_vec(), pack: 0, kind: kind_code(s.kind), off: s.offset.to_i64(), len: s.len.to_i64(), size: s.size.to_i64() }) }
-        store.add_pack(project, pack.b.to_vec(), size, rows) catch { e => fail unsure(e) }
+        let gen = gens.lookup(pack.b.to_vec()) ?? 0
+        let got = store.add_pack(project, pack.b.to_vec(), size, rows, gen) catch { e => fail unsure(e) }
+        // A pack that was doomed since its plan: never brought back; put anew once it is gone.
+        got ?? fail capture.check.Unsure { why: "a pack it names is being removed from the store" }
     }
 
     fn objects(keys: Vec<capture.format.Key>, packs: Vec<i64>) -> Vec<(i64, capture.format.Slot)> fails { capture.check.Unsure } {

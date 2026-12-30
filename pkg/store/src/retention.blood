@@ -1,0 +1,774 @@
+namespace store
+
+// What is kept, and for how long, held to Postgres. The rules are `capture.retain` and
+// `capture.PackState`'s; this file is their transactions.
+//
+// The guard. Packs are shared between the captures, chains and sessions of a project, and a
+// register may take one as stored (its plan did not put it again, and its check trusted the row)
+// while retention decides nothing names it. The two meet on one lock per project, a Postgres
+// advisory lock taken in the transaction:
+//
+// - a register's commit takes it shared, and commits only if every pack its manifest names is
+//   `live`, read under it; then it writes the spans that name them;
+// - the doom takes it exclusive, and dooms a pack only if no span names it, read under it.
+//
+// So a register and a doom never both land on one pack: whichever takes the lock second sees what
+// the first wrote. A doomed pack is never live again: its deletion may already be on its way to
+// the store. Its name carries its generation, so the next put of it is another name, and a delete
+// that lands late removes nothing a capture needs. Every deletion is sent twice, a day apart.
+//
+// Locks: the session's row, then its worktree's, then the workspace's, then the project's guard,
+// as every writer takes them.
+
+/// The project's guard, shared: taken by a register's commit.
+pub fn guard_shared(tx: sql.Tx, project: str) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"SELECT pg_advisory_xact_lock_shared(hashtextextended($project, 6))")?
+}
+
+/// The project's guard, exclusive: taken by the doom and the sweep of uploads.
+pub fn guard_exclusive(tx: sql.Tx, project: str) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(hashtextextended($project, 6))")?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct PackRow {
+    pub id: i64
+    pub gen: i64
+    pub state: str
+}
+
+/// The row as `capture.PackState` holds it. A state the schema does not allow reads as doomed:
+/// nothing takes it as stored.
+pub fn PackRow.state_of(r: PackRow) -> capture.PackState {
+    let gen = gen_of(r.gen)
+    match r.state {
+        "live" => .Live { gen },
+        "gone" => .Gone { gen },
+        "lost" => .Lost { gen },
+        _ => .Doomed { gen },
+    }
+}
+
+/// The `state` and `gen` columns for `s`. `Absent` has no row.
+pub fn state_columns(s: capture.PackState) -> (str, i64) {
+    match s {
+        .Absent => ("live", 0),
+        .Live { gen } => ("live", gen.to_i64()),
+        .Doomed { gen } => ("doomed", gen.to_i64()),
+        .Gone { gen } => ("gone", gen.to_i64()),
+        .Lost { gen } => ("lost", gen.to_i64()),
+    }
+}
+
+priv fn gen_of(v: i64) -> u32 { if v < 0 { 0 } else if v > 1_000_000 { 1_000_000 } else { v.to_u64().to_u32() } }
+
+/// The state of pack `key` of `project`.
+pub fn pack_state(project: str, key: Vec<u8>) -> capture.PackState needs { sql.Db } fails { sql.Error } {
+    match sql"SELECT id, gen, state FROM capture_packs WHERE project_id = $project::uuid AND key = $key".query_opt<PackRow>()? {
+        .Some(r) => r.state_of(),
+        .None => .Absent,
+    }
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct KeyedPack { key: Vec<u8>, id: i64, gen: i64, state: str }
+
+priv fn keys_hex(keys: [Vec<u8>]) -> str {
+    let parts: Vec<str> = []
+    for k in keys { parts.push(hex(k.view_of())) }
+    std.text.join(parts, ",")
+}
+
+priv fn num_list(ns: [i64]) -> str {
+    let parts: Vec<str> = []
+    for n in ns { parts.push("$n") }
+    std.text.join(parts, ",")
+}
+
+/// The state of each of `keys` of `project`; a key with no row is `Absent`.
+pub fn pack_states(project: str, keys: Vec<Vec<u8>>) -> Map<Vec<u8>, capture.PackState> needs { sql.Db } fails { sql.Error } {
+    let out: Map<Vec<u8>, capture.PackState> = Map.new()
+    for k in keys { out.insert(k.clone(), capture.PackState.Absent) }
+    let at: u64 = 0
+    while at < keys.len() {
+        let end = std.num.min(at + 4_096, keys.len())
+        let list = keys_hex(keys[at..end])
+        for r in move sql"SELECT key, id, gen, state FROM capture_packs WHERE project_id = $project::uuid AND key IN (SELECT decode(x, 'hex') FROM unnest(string_to_array($list, ',')) AS x)".query_as<KeyedPack>()? {
+            out.insert(r.key.clone(), PackRow { id: r.id, gen: r.gen, state: r.state.clone() }.state_of())
+        }
+        at = end
+    }
+    out
+}
+
+/// How many different keys there are in `keys`.
+pub fn distinct(keys: [Vec<u8>]) -> u64 {
+    let seen: Set<Vec<u8>> = Set.new()
+    for k in keys { let _ = seen.insert(k.clone()) }
+    seen.len()
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct IdNum { id: i64 }
+
+@derive(sql.Row, Eq, Show)
+priv struct PackNum { pack: i64 }
+
+/// Under the project's guard, shared, in a register's transaction: the numbers of the packs among
+/// `keys` that are live now. The caller commits only if all are.
+pub fn live_packs(tx: sql.Tx, worktree: str, keys: [Vec<u8>]) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    if keys.is_empty() { return [] }
+    let .Some(project) = tx.scalar_opt<str>(sql"SELECT project_id::text FROM worktrees WHERE id = $worktree::uuid")? else { return [] }
+    guard_shared(tx, project)?
+    let out: Vec<i64> = []
+    let seen: Set<i64> = Set.new()
+    let at: u64 = 0
+    while at < keys.len() {
+        let end = std.num.min(at + 4_096, keys.len())
+        let list = keys_hex(keys[at..end])
+        for r in move tx.query_as<IdNum>(sql"SELECT id FROM capture_packs WHERE project_id = $project::uuid AND state = 'live' AND key IN (SELECT decode(x, 'hex') FROM unnest(string_to_array($list, ',')) AS x)")? {
+            if seen.insert(r.id) { out.push(r.id) }
+        }
+        at = end
+    }
+    out
+}
+
+/// Capture `n` of `chain` names `packs`: the spans its parent left open for packs it no longer
+/// names close at `n - 1`, and one opens for each it names first. Only what changed is written.
+pub fn span(tx: sql.Tx, worktree: str, chain: str, n: i64, packs: Vec<i64>) needs { sql.Db } fails { sql.Error } {
+    // Spans from `n` on belong to captures that are not on the chain: only a chain rewound by
+    // hand leaves them, and they name nothing.
+    let _ = tx.exec(sql"DELETE FROM capture_spans WHERE worktree_id = $worktree::uuid AND chain = $chain AND first_n >= $n")?
+    let open: Set<i64> = Set.new()
+    for r in move tx.query_as<PackNum>(sql"SELECT pack FROM capture_spans WHERE worktree_id = $worktree::uuid AND chain = $chain AND last_n IS NULL")? { let _ = open.insert(r.pack) }
+    let now: Set<i64> = Set.new()
+    for p in packs { let _ = now.insert(p) }
+    let closed: Vec<i64> = []
+    for p in open.items_view() { if !now.contains(p) { closed.push(p) } }
+    let opened: Vec<i64> = []
+    for p in packs { if !open.contains(p) { opened.push(p) } }
+    let before = n - 1
+    if !closed.is_empty() {
+        let l = num_list(closed.view_of())
+        let _ = tx.exec(sql"UPDATE capture_spans SET last_n = $before WHERE worktree_id = $worktree::uuid AND chain = $chain AND last_n IS NULL AND pack = ANY (string_to_array($l, ',')::bigint[])")?
+    }
+    let at: u64 = 0
+    while at < opened.len() {
+        let end = std.num.min(at + 4_096, opened.len())
+        let l = num_list(opened[at..end])
+        let _ = tx.exec(sql"INSERT INTO capture_spans (worktree_id, chain, pack, first_n) SELECT $worktree::uuid, $chain, p, $n FROM unnest(string_to_array($l, ',')::bigint[]) AS p ON CONFLICT DO NOTHING")?
+        at = end
+    }
+}
+
+// The plan's side.
+
+/// A put of generation `gen` of object `key` is signed now: the sweep of uploads never registered
+/// (`sweep_uploads`) counts from here.
+pub fn note_upload(project: str, space: str, key: Vec<u8>, gen: u32) needs { sql.Db } fails { sql.Error } {
+    let g = gen.to_i64()
+    let _ = sql"INSERT INTO capture_uploads (project_id, space, key, gen) VALUES ($project::uuid, $space, $key, $g) ON CONFLICT (project_id, space, key, gen) DO UPDATE SET planned_at = now()".exec()?
+}
+
+/// A restore found generation `gen` of pack `key` missing, and the store said so too: nothing
+/// takes it as stored, and a workspace that still has it may put it there again.
+pub fn mark_lost(project: str, key: Vec<u8>, gen: u32) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(row) = tx.query_opt<PackRow>(sql"SELECT id, gen, state FROM capture_packs WHERE project_id = $project::uuid AND key = $key FOR UPDATE")? else { return false }
+        let .Some(next) = row.state_of().missing(gen) else { return false }
+        let (state, g) = state_columns(next)
+        let id = row.id
+        let _ = tx.exec(sql"UPDATE capture_packs SET state = $state, gen = $g, seal = NULL, state_at = now() WHERE id = $id")?
+        true
+    })?
+}
+
+// A restore under way.
+
+/// A restore of capture `n` of `chain` signs URLs that work for `secs`: the capture is kept until
+/// they lapse. `false`: it is not there; the restore says so. The worktree's row is locked, as
+/// retention's drop locks it, so a pin and a drop never both land.
+pub fn pin_capture(worktree: str, chain: str, n: i64, secs: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE id = $worktree::uuid FOR SHARE")? else { return false }
+        let there = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM captures WHERE worktree_id = $worktree::uuid AND chain = $chain AND n = $n)")?
+        if !there { return false }
+        let _ = tx.exec(sql"INSERT INTO capture_pins (worktree_id, chain, n, until) VALUES ($worktree::uuid, $chain, $n, now() + make_interval(secs => $secs)) ON CONFLICT (worktree_id, chain, n) DO UPDATE SET until = greatest(capture_pins.until, EXCLUDED.until)")?
+        true
+    })?
+}
+
+// Retention of one worktree.
+
+@derive(sql.Row, Eq, Show)
+priv struct HeldRow { chain: str, n: i64, kind: str, at: i64, id: Vec<u8> }
+
+@derive(sql.Row, Eq, Show)
+priv struct PlaceRow { chain: str, n: i64 }
+
+@derive(sql.Row, Eq, Show)
+priv struct RetainLock { project_id: str, ending: bool, now: i64 }
+
+/// What one look at a worktree did.
+@derive(Eq, Show)
+pub struct RetainRun {
+    pub dropped: u64 = 0
+    /// Packs left with no span of this worktree: each is looked at again under the guard.
+    pub candidates: u64 = 0
+}
+
+priv fn kind_of(k: str) -> capture.Kind {
+    match k { "mark" => .Mark, "final" => .Final, _ => .Auto }
+}
+
+/// Whether the checkpoint thread's table is there (migration 5).
+pub fn needs_table() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT to_regclass('capture_needs') IS NOT NULL".scalar<bool>()?
+}
+
+/// Worktrees retention should look at now, oldest due first, and those of deleted sessions.
+pub fn retain_due(limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id::text AS id FROM worktrees WHERE retain_at <= now() ORDER BY retain_at LIMIT $limit".query_as<IdRow>()?
+    let out: Vec<str> = []
+    for r in move rows { out.push(r.id) }
+    out
+}
+
+/// One look at worktree `w`, in one transaction with its session's row and its own locked: which
+/// of its captures are kept now (`capture.retain`, with what a restore pins and what the
+/// checkpoint thread needs, both read under the same lock), the rest dropped with their manifests
+/// put in the trash, and the spans no kept capture is in deleted, their packs left to the doom. A
+/// session being deleted keeps nothing.
+pub fn retain_worktree(w: str, with_needs: bool) -> RetainRun needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(sid) = tx.scalar_opt<str>(sql"SELECT session_id::text FROM worktrees WHERE id = $w::uuid")? else { return RetainRun {} }
+        let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
+        let .Some(lk) = tx.query_opt<RetainLock>(sql"SELECT w.project_id::text AS project_id, s.deleted_at IS NOT NULL AS ending, extract(epoch FROM now())::bigint AS now FROM worktrees w JOIN sessions s ON s.id = w.session_id WHERE w.id = $w::uuid FOR UPDATE OF w")? else { return RetainRun {} }
+        let rows = tx.query_as<HeldRow>(sql"SELECT chain, n, kind, extract(epoch FROM registered_at)::bigint AS at, id FROM captures WHERE worktree_id = $w::uuid ORDER BY chain, n")?
+        let needed: Vec<capture.Place> = []
+        for p in move tx.query_as<PlaceRow>(sql"SELECT chain, n FROM capture_pins WHERE worktree_id = $w::uuid AND until > now()")? { needed.push(capture.Place { chain: p.chain, n: p.n.to_u64() }) }
+        if with_needs {
+            for p in move tx.query_as<PlaceRow>(sql"SELECT chain, n FROM capture_needs WHERE worktree_id = $w::uuid")? { needed.push(capture.Place { chain: p.chain, n: p.n.to_u64() }) }
+        }
+        let held: Vec<capture.Held> = Vec.with_capacity(rows.len())
+        for r in rows { held.push(capture.Held { chain: r.chain.clone(), n: r.n.to_u64(), kind: kind_of(r.kind), at: r.at }) }
+        let kept = capture.retain(held.view_of(), lk.now, needed.view_of())
+        let keep: Vec<bool> = if lk.ending { Vec.filled(rows.len(), false) } else { kept.keep.clone() }
+        let out = RetainRun {}
+        let chains: Vec<str> = []
+        for r in rows { if !chains.contains(r.chain) { chains.push(r.chain.clone()) } }
+        let project = lk.project_id.clone()
+        for c in chains {
+            let drop_ns: Vec<i64> = []
+            let keep_ns: Vec<i64> = []
+            for i in 0..rows.len() {
+                if rows[i].chain != c { continue }
+                if keep[i] { keep_ns.push(rows[i].n) } else {
+                    drop_ns.push(rows[i].n)
+                    let id = rows[i].id.clone()
+                    let _ = tx.exec(sql"INSERT INTO store_trash (project_id, space, key) VALUES ($project::uuid, 'manifests', $id) ON CONFLICT DO NOTHING")?
+                }
+            }
+            if drop_ns.is_empty() { continue }
+            out.dropped += drop_ns.len()
+            let dl = num_list(drop_ns.view_of())
+            let kl = num_list(keep_ns.view_of())
+            let lo = drop_ns[0]
+            let hi = drop_ns[drop_ns.len() - 1]
+            let _ = tx.exec(sql"DELETE FROM captures WHERE worktree_id = $w::uuid AND chain = $c AND n = ANY (string_to_array($dl, ',')::bigint[])")?
+            let _ = tx.exec(sql"DELETE FROM capture_pins WHERE worktree_id = $w::uuid AND chain = $c AND n = ANY (string_to_array($dl, ',')::bigint[])")?
+            // The spans that touch what was dropped and hold no kept capture: their packs are named
+            // by nothing this chain keeps. Only those spans are read, never the chain's whole.
+            let gone = tx.query_as<PackNum>(sql"DELETE FROM capture_spans s WHERE s.worktree_id = $w::uuid AND s.chain = $c AND s.first_n <= $hi AND (s.last_n IS NULL OR s.last_n >= $lo) AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(string_to_array(nullif($kl, ''), ',')::bigint[], ARRAY[]::bigint[])) AS k WHERE k >= s.first_n AND (s.last_n IS NULL OR k <= s.last_n)) RETURNING s.pack")?
+            for p in gone {
+                let pk = p.pack
+                let _ = tx.exec(sql"INSERT INTO pack_candidates (project_id, pack) VALUES ($project::uuid, $pk) ON CONFLICT DO NOTHING")?
+                out.candidates += 1
+            }
+        }
+        let _ = tx.exec(sql"DELETE FROM capture_pins WHERE worktree_id = $w::uuid AND until <= now()")?
+        // Next look: when a kept capture may go on its age, or when the soonest pin lapses.
+        let pin_next = tx.scalar<i64>(sql"SELECT coalesce(extract(epoch FROM min(until))::bigint, 0) FROM capture_pins WHERE worktree_id = $w::uuid")?
+        let next = if lk.ending { 0 } else if pin_next > 0 && pin_next < kept.next { pin_next } else { kept.next }
+        if next == 0 || next == std.i64.MAX {
+            let _ = tx.exec(sql"UPDATE worktrees SET retain_at = NULL WHERE id = $w::uuid")?
+        } else {
+            let _ = tx.exec(sql"UPDATE worktrees SET retain_at = to_timestamp($next) WHERE id = $w::uuid")?
+        }
+        out
+    })?
+}
+
+// The doom: packs nothing names, under the project's guard.
+
+@derive(sql.Row, Eq, Show)
+priv struct ProjectOf { project_id: str }
+
+/// Projects with packs to look at again.
+pub fn candidate_projects(limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for r in move sql"SELECT DISTINCT project_id::text AS project_id FROM pack_candidates LIMIT $limit".query_as<ProjectOf>()? { out.push(r.project_id) }
+    out
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct Candidate { pack: i64, key: Vec<u8>, gen: i64, state: str }
+
+/// Up to `limit` of `project`'s candidates, in one transaction under its guard, exclusive: each
+/// pack no span names now is doomed and put in the trash. A project that still has captures
+/// registered before retention knew their packs (`captures.spanned`) dooms nothing: what those
+/// name is not known here. Returns how many were doomed.
+pub fn doom_candidates(project: str, limit: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        guard_exclusive(tx, project)?
+        let rows = tx.query_as<Candidate>(sql"SELECT c.pack, p.key, p.gen, p.state FROM pack_candidates c JOIN capture_packs p ON p.id = c.pack WHERE c.project_id = $project::uuid ORDER BY c.pack LIMIT $limit FOR UPDATE OF p")?
+        if rows.is_empty() { return 0 }
+        let ids: Vec<i64> = []
+        for r in rows { ids.push(r.pack) }
+        let l = num_list(ids.view_of())
+        let _ = tx.exec(sql"DELETE FROM pack_candidates WHERE project_id = $project::uuid AND pack = ANY (string_to_array($l, ',')::bigint[])")?
+        let legacy = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.project_id = $project::uuid AND NOT c.spanned)")?
+        if legacy { return 0 }
+        // Read under the guard: every register that named one of these has committed its spans.
+        let named: Set<i64> = Set.new()
+        // One lookup of the pack's index for each, never a scan of every span.
+        for p in move tx.query_as<PackNum>(sql"SELECT c AS pack FROM unnest(string_to_array($l, ',')::bigint[]) AS c WHERE EXISTS (SELECT 1 FROM capture_spans s WHERE s.pack = c)")? { let _ = named.insert(p.pack) }
+        let doomed: u64 = 0
+        for r in rows {
+            let was = PackRow { id: r.pack, gen: r.gen, state: r.state.clone() }.state_of()
+            let .Some(next) = was.doom(named.contains(r.pack)) else { continue }
+            let (state, gen) = state_columns(next)
+            let id = r.pack
+            let key = r.key.clone()
+            let _ = tx.exec(sql"UPDATE capture_packs SET state = $state, gen = $gen, state_at = now() WHERE id = $id")?
+            let _ = tx.exec(sql"INSERT INTO store_trash (project_id, space, key, gen) VALUES ($project::uuid, 'packs', $key, $gen) ON CONFLICT DO NOTHING")?
+            doomed += 1
+        }
+        doomed
+    })?
+}
+
+// The trash.
+
+@derive(sql.Row, Eq, Show)
+pub struct TrashRow {
+    pub id: i64
+    pub project_id: str
+    pub space: str
+    pub key: Vec<u8>
+    pub gen: i64
+    pub again: bool
+    pub tries: i64
+}
+
+/// Deletions due, oldest first.
+pub fn trash_due(limit: i64) -> Vec<TrashRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, project_id::text AS project_id, space, key, gen, again, tries FROM store_trash WHERE due_at <= now() ORDER BY due_at, id LIMIT $limit".query_as<TrashRow>()?
+}
+
+/// The store said `t`'s object is gone: deleted now, or not there. A doomed pack is gone (its next
+/// put is a new generation), and its objects' places and the directory facts that name it go with
+/// it; the deletion is sent once more a day later.
+pub fn trash_done(t: TrashRow) needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let tid = t.id
+        let .Some(_) = tx.scalar_opt<i64>(sql"SELECT id FROM store_trash WHERE id = $tid FOR UPDATE")? else { return }
+        let _ = tx.exec(sql"DELETE FROM store_trash WHERE id = $tid")?
+        if t.again { return }
+        let project = t.project_id.clone()
+        let key = t.key.clone()
+        let gen = t.gen
+        let space = t.space.clone()
+        let _ = tx.exec(sql"INSERT INTO store_trash (project_id, space, key, gen, again, due_at) VALUES ($project::uuid, $space, $key, $gen, true, now() + interval '1 day') ON CONFLICT DO NOTHING")?
+        if t.space != "packs" { return }
+        let .Some(row) = tx.query_opt<PackRow>(sql"SELECT id, gen, state FROM capture_packs WHERE project_id = $project::uuid AND key = $key FOR UPDATE")? else { return }
+        let .Some(next) = row.state_of().deleted(gen_of(gen)) else { return }
+        let (state, g) = state_columns(next)
+        let id = row.id
+        let _ = tx.exec(sql"DELETE FROM capture_dirs WHERE project_id = $project::uuid AND (packs && ARRAY[$id]::bigint[] OR key IN (SELECT o.key FROM capture_objects o WHERE o.project_id = $project::uuid AND o.pack = $id AND o.kind = 1))")?
+        let _ = tx.exec(sql"DELETE FROM capture_objects WHERE project_id = $project::uuid AND pack = $id")?
+        let _ = tx.exec(sql"UPDATE capture_packs SET state = $state, gen = $g, seal = NULL, state_at = now() WHERE id = $id")?
+    })?
+}
+
+/// The store did not delete `t`'s object, and why: it is tried again later, a minute to an hour
+/// apart.
+pub fn trash_failed(t: TrashRow, why: str) needs { sql.Db } fails { sql.Error } {
+    let tid = t.id
+    let short = if why.len() > 900 { why[0..why.floor_char_boundary(900)].clone() } else { why.clone() }
+    let _ = sql"UPDATE store_trash SET tries = tries + 1, why = $short, due_at = now() + make_interval(secs => least(3600, 60 * power(2, least(tries, 6)))::double precision) WHERE id = $tid".exec()?
+}
+
+/// Deletions waiting, failing, and why the oldest failing one did, for the operator.
+@derive(sql.Row, Eq, Show)
+pub struct TrashState {
+    pub waiting: i64
+    pub failing: i64
+    pub why: str
+}
+
+pub fn trash_state() -> TrashState needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*)::bigint AS waiting, (count(*) FILTER (WHERE tries > 0))::bigint AS failing, coalesce((SELECT why FROM store_trash WHERE tries > 0 ORDER BY due_at LIMIT 1), '') AS why FROM store_trash WHERE NOT again".query_one<TrashState>()?
+}
+
+// Uploads whose register never came.
+
+@derive(sql.Row, Eq, Show)
+priv struct UploadRow { project_id: str, space: str, key: Vec<u8>, gen: i64 }
+
+/// Puts signed more than `older_secs` ago that nothing registered since. The object goes to the
+/// trash, under the project's guard, as a doomed pack, so a register that wants it after waits for
+/// it to be gone and puts it anew; a generation no row names again is deleted outright. Returns
+/// how many were looked at.
+pub fn sweep_uploads(older_secs: i64, limit: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT project_id::text AS project_id, space, key, gen FROM capture_uploads WHERE planned_at < now() - make_interval(secs => $older_secs) ORDER BY planned_at LIMIT $limit".query_as<UploadRow>()?
+    for u in rows {
+        sql.tx({ mut tx =>
+            let project = u.project_id.clone()
+            let key = u.key.clone()
+            let gen = u.gen
+            let space = u.space.clone()
+            guard_exclusive(tx, project)?
+            let gone = tx.exec(sql"DELETE FROM capture_uploads WHERE project_id = $project::uuid AND space = $space AND key = $key AND gen = $gen AND planned_at < now() - make_interval(secs => $older_secs)")?
+            if gone == 0 { return }
+            if u.space == "manifests" {
+                let named = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.project_id = $project::uuid AND c.id = $key)")?
+                if !named { let _ = tx.exec(sql"INSERT INTO store_trash (project_id, space, key) VALUES ($project::uuid, 'manifests', $key) ON CONFLICT DO NOTHING")? }
+                return
+            }
+            let row = tx.query_opt<PackRow>(sql"SELECT id, gen, state FROM capture_packs WHERE project_id = $project::uuid AND key = $key FOR UPDATE")?
+            let was = match row { .Some(r) => r.state_of(), .None => capture.PackState.Absent }
+            let g = gen_of(gen)
+            if was.abandoned(g) is .Some(next) {
+                let (state, ng) = state_columns(next)
+                let _ = tx.exec(sql"INSERT INTO capture_packs (project_id, key, size, objects, gen, state) VALUES ($project::uuid, $key, 0, 0, $ng, $state) ON CONFLICT (project_id, key) DO UPDATE SET state = EXCLUDED.state, gen = EXCLUDED.gen, state_at = now()")?
+                let _ = tx.exec(sql"INSERT INTO store_trash (project_id, space, key, gen) VALUES ($project::uuid, 'packs', $key, $ng) ON CONFLICT DO NOTHING")?
+            } else if was.reads() != .Some(g) {
+                // A generation no row will name again: deleting it harms nothing.
+                let _ = tx.exec(sql"INSERT INTO store_trash (project_id, space, key, gen) VALUES ($project::uuid, 'packs', $key, $gen) ON CONFLICT DO NOTHING")?
+            }
+        })?
+    }
+    rows.len()
+}
+
+// What the store costs.
+
+@derive(sql.Row, Eq, Show)
+pub struct StoreSize {
+    /// Bytes of packs and manifests, as their plain size: sealing adds a few bytes a segment.
+    pub bytes: i64
+    pub packs: i64
+    pub captures: i64
+    /// Bytes of packs nothing names any more, still to be deleted.
+    pub deleting: i64
+}
+
+/// What project `project` holds in the store.
+pub fn project_size(project: str) -> StoreSize needs { sql.Db } fails { sql.Error } {
+    sql"SELECT (coalesce((SELECT sum(size) FROM capture_packs WHERE project_id = $project::uuid AND state IN ('live', 'lost', 'doomed')), 0) + coalesce((SELECT sum(c.size) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.project_id = $project::uuid), 0))::bigint AS bytes, (SELECT count(*) FROM capture_packs WHERE project_id = $project::uuid AND state IN ('live', 'lost', 'doomed'))::bigint AS packs, (SELECT count(*) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.project_id = $project::uuid)::bigint AS captures, coalesce((SELECT sum(size) FROM capture_packs WHERE project_id = $project::uuid AND state = 'doomed'), 0)::bigint AS deleting".query_one<StoreSize>()?
+}
+
+/// What session `id`'s saves name in the store, and of that, what no other session of its project
+/// names: what deleting it would free.
+@derive(sql.Row, Eq, Show)
+pub struct SessionSize {
+    pub bytes: i64
+    pub only: i64
+    pub captures: i64
+}
+
+pub fn session_size(id: str) -> SessionSize needs { sql.Db } fails { sql.Error } {
+    let .Some(w) = sql"SELECT id::text FROM worktrees WHERE session_id = $id::uuid".scalar_opt<str>()? else { return SessionSize { bytes: 0, only: 0, captures: 0 } }
+    sql"WITH mine AS (SELECT DISTINCT pack FROM capture_spans WHERE worktree_id = $w::uuid), m AS (SELECT coalesce(sum(size), 0) AS b FROM captures WHERE worktree_id = $w::uuid) SELECT (coalesce((SELECT sum(p.size) FROM capture_packs p JOIN mine ON mine.pack = p.id), 0) + (SELECT b FROM m))::bigint AS bytes, (coalesce((SELECT sum(p.size) FROM capture_packs p JOIN mine ON mine.pack = p.id WHERE NOT EXISTS (SELECT 1 FROM capture_spans o WHERE o.pack = p.id AND o.worktree_id <> $w::uuid)), 0) + (SELECT b FROM m))::bigint AS only, (SELECT count(*) FROM captures WHERE worktree_id = $w::uuid)::bigint AS captures".query_one<SessionSize>()?
+}
+
+// The idle stop.
+
+/// Sessions idle for `secs` with a workspace that is neither removed nor discarded: nothing queued
+/// or running, no turn queued or settled for `secs`, and a save that is live, or did not save after
+/// an idle stop and has waited to be asked again (an hour, doubling, at most a day). Oldest first.
+pub fn idle_due(secs: i64, limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT s.id::text AS id FROM sessions s WHERE s.deleted_at IS NULL AND s.active_at < now() - make_interval(secs => $secs) AND (s.save_state = 'live' OR (s.save_state = 'not_saved' AND s.idle_asked_at IS NOT NULL AND s.idle_asked_at >= s.active_at AND s.idle_asked_at < now() - make_interval(secs => least(86400, 3600 * power(2, least(s.idle_tries, 5)))::double precision))) AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled') AND EXISTS (SELECT 1 FROM workspaces x WHERE x.session_id = s.id AND x.removal <> 'removed' AND NOT x.discarded) ORDER BY s.active_at LIMIT $limit".query_as<IdRow>()?
+    let out: Vec<str> = []
+    for r in move rows { out.push(r.id) }
+    out
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct IdleLock { state: str, idle: bool, open: bool, tries: i64, asked_after: bool }
+
+/// Stops session `id` for being idle `secs`, as a person's stop does, if it still is: decided again
+/// with its row locked, so a prompt that comes as the stop begins is either seen here, and nothing
+/// stops, or queued after the stop, and goes on from its save. Returns the stop's number.
+pub fn idle_stop(id: str, secs: i64) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(s) = tx.query_opt<IdleLock>(sql"SELECT save_state AS state, active_at < now() - make_interval(secs => $secs) AS idle, EXISTS (SELECT 1 FROM turns t WHERE t.session_id = sessions.id AND t.phase <> 'settled') AS open, idle_tries AS tries, coalesce(idle_asked_at >= active_at, false) AS asked_after FROM sessions WHERE id = $id::uuid AND deleted_at IS NULL FOR UPDATE")? else { return .None }
+        if !s.idle || s.open { return .None }
+        if s.state != "live" && !(s.state == "not_saved" && s.asked_after) { return .None }
+        let tries = if s.state == "not_saved" { s.tries + 1 } else { 0 }
+        let ask = tx.scalar<i64>(sql"UPDATE sessions SET save_state = 'stopping', save_why = '', save_heads = '[]'::jsonb, save_first = CASE WHEN save_state = 'live' OR save_first = 0 THEN save_ask + 1 ELSE save_first END, save_ask = save_ask + 1, save_asked_at = now(), idle_asked_at = now(), idle_tries = $tries WHERE id = $id::uuid RETURNING save_ask")?
+        let mins = secs / 60
+        let words = "stopped after $mins min with nothing asked of it; its work is saved as a stop saves it, and the next prompt goes on from it"
+        let _ = append_event(tx, id, "", "session.idle_stop", sql"jsonb_build_object('ask', $ask::bigint, 'words', $words::text)")?
+        .Some(ask)
+    })?
+}
+
+/// When session `id` stops for being idle, as `YYYY-MM-DD HH:MM UTC`, or '' when it will not now:
+/// something is queued or running, its save is not live, it has no workspace, or the idle stop is
+/// off.
+pub fn idle_at(id: str, secs: i64) -> str needs { sql.Db } fails { sql.Error } {
+    if secs <= 0 { return "" }
+    sql"SELECT coalesce((SELECT to_char((active_at + make_interval(secs => $secs)) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC' FROM sessions s WHERE s.id = $id::uuid AND s.deleted_at IS NULL AND s.save_state = 'live' AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled') AND EXISTS (SELECT 1 FROM workspaces x WHERE x.session_id = s.id AND x.removal <> 'removed' AND NOT x.discarded)), '')".scalar<str>()?
+}
+
+/// Something was asked of session `id`, or a turn of it settled: its idle time starts again.
+pub fn touch(tx: sql.Tx, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"UPDATE sessions SET active_at = now(), idle_tries = 0 WHERE id = $id::uuid")?
+}
+
+// Deleting a session.
+
+/// What deleting a session loses, in a person's words, and the code that confirms it. `busy`:
+/// why it cannot be deleted now.
+@derive(Eq, Show)
+pub struct DeletePreview {
+    pub lost: str
+    pub code: str
+    pub busy: str = ""
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct DeleteFacts { turns: i64, last_seq: i64, open: bool, captures: i64 }
+
+priv fn delete_code(id: str, f: DeleteFacts, ws: [WsRow]) -> str {
+    let text = "$id/${f.last_seq}/${f.captures}/${f.turns}"
+    for w in ws { text.push("/${w.id}:${w.version}:${w.removal}") }
+    let sum = std.crypto.sha256(std.bytes.of_str(text).view_of())
+    let head: Vec<u8> = []
+    for i in 0u64..3 { head.push(sum[i]) }
+    std.text.to_hex(head)
+}
+
+/// Bytes as a person reads them.
+pub fn bytes_words(b: i64) -> str {
+    if b < 1_048_576 { return "${(b + 1_023) / 1_024} KiB" }
+    if b < 10_737_418_240 { return "${(b + 524_288) / 1_048_576} MiB" }
+    "${(b + 536_870_912) / 1_073_741_824} GiB"
+}
+
+priv fn delete_words(f: DeleteFacts, size: SessionSize, ws: [WsRow]) -> str needs { sql.Db } fails { sql.Error } {
+    let parts: Vec<str> = []
+    parts.push("its conversation and its ${f.turns} turns")
+    parts.push("its ${size.captures} saves, ${bytes_words(size.bytes)} in the store, of which ${bytes_words(size.only)} no other session of the project shares and is freed")
+    for w in ws {
+        if w.removal == "removed" { continue }
+        let l = lost_words_of(w)?
+        parts.push("its workspace ${w.name} on machine ${w.node_id}, and in it ${l}")
+    }
+    "${std.text.join(parts, "; ")} Branches already landed or exported to the project's repository are yours and stay."
+}
+
+priv fn delete_facts(tx: sql.Tx, id: str) -> Option<DeleteFacts> needs { sql.Db } fails { sql.Error } {
+    tx.query_opt<DeleteFacts>(sql"SELECT (SELECT count(*) FROM turns t WHERE t.session_id = s.id)::bigint AS turns, s.last_seq, EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase IN ('sending', 'running')) AS open, coalesce((SELECT count(*) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = s.id), 0)::bigint AS captures FROM sessions s WHERE s.id = $id::uuid")?
+}
+
+/// Why a session cannot be deleted now.
+pub const DELETE_BUSY: str = "a turn of it is running: stop it first (mend stop)"
+
+/// What deleting session `id` would lose, for `owner` alone.
+pub fn delete_preview(owner: str, id: str) -> Option<DeletePreview> needs { sql.Db } fails { sql.Error } {
+    let .Some(_) = sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND owner_id = $owner::uuid AND deleted_at IS NULL".scalar_opt<str>()? else { return .None }
+    let ws = workspaces_of(id)?
+    let size = session_size(id)?
+    let facts = sql.tx({ mut tx => delete_facts(tx, id)? })?
+    let .Some(f) = facts else { return .None }
+    let busy = if f.open { DELETE_BUSY } else { "" }
+    let lost = delete_words(f, size, ws.view_of())?
+    .Some(DeletePreview { lost, code: delete_code(id, f, ws.view_of()), busy })
+}
+
+/// What a deletion came to.
+@derive(Eq, Show)
+pub enum Deleted {
+    Done
+    /// The session changed since its owner was shown what it loses: show it again.
+    Changed
+    Busy { why: str }
+    NotFound
+}
+
+/// The owner deletes session `id`, confirming `code`. In one transaction with its row locked: it
+/// is marked deleted, with who, when and what they were told; its queued turns settle; every
+/// workspace it has that is not removed is discarded on the ledger, so its node removes it as it
+/// removes any, never around it; and its worktree is due for retention, which keeps nothing of a
+/// deleted session. What is left goes once every workspace is removed (`purge_session`).
+pub fn delete_session(owner: str, id: str, code: str) -> Deleted needs { sql.Db } fails { sql.Error } {
+    let .Some(shown) = delete_preview(owner, id)? else { return Deleted.NotFound }
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND owner_id = $owner::uuid AND deleted_at IS NULL FOR UPDATE")? else { return Deleted.NotFound }
+        let .Some(f) = delete_facts(tx, id)? else { return Deleted.NotFound }
+        if f.open { return Deleted.Busy { why: DELETE_BUSY } }
+        let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $id::uuid FOR UPDATE")?
+        let select = ws_select_text()
+        let ws = tx.query_as<WsRow>(sql"${sql.frag(select)} WHERE session_id = $id::uuid ORDER BY node_id, inc DESC FOR UPDATE")?
+        if delete_code(id, f, ws.view_of()) != code { return Deleted.Changed }
+        let lost = shown.lost.clone()
+        let _ = tx.exec(sql"UPDATE sessions SET deleted_at = now(), deleted_by = $owner::uuid, delete_lost = $lost WHERE id = $id::uuid")?
+        let _ = tx.exec(sql"UPDATE turns SET phase = 'settled', outcome = 'interrupted', settled_at = now() WHERE session_id = $id::uuid AND phase = 'queued'")?
+        for w in ws {
+            if w.removal == "removed" { continue }
+            discard_row(tx, owner, id, w, "everything in it: the session was deleted")?
+        }
+        let _ = tx.exec(sql"UPDATE worktrees SET retain_at = now() WHERE session_id = $id::uuid")?
+        let _ = append_event(tx, id, "", "session.deleted", sql"jsonb_build_object('by', $owner::text, 'lost', $lost::text)")?
+        Deleted.Done
+    })?
+}
+
+/// Deleted sessions whose workspaces are all removed and whose captures are all dropped: what is
+/// left of them can go.
+pub fn purge_due(limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT s.id::text AS id FROM sessions s WHERE s.deleted_at IS NOT NULL AND s.purged_at IS NULL AND NOT EXISTS (SELECT 1 FROM workspaces x WHERE x.session_id = s.id AND x.removal <> 'removed') AND NOT EXISTS (SELECT 1 FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = s.id) ORDER BY s.deleted_at LIMIT $limit".query_as<IdRow>()?
+    let out: Vec<str> = []
+    for r in move rows { out.push(r.id) }
+    out
+}
+
+/// What is left of deleted session `id` goes, in one transaction: its turns, its record, its
+/// workspaces' rows, its worktree and everything that names it, the checkpoint thread's rows of it
+/// when they are there. The session's own row stays, with who deleted it, when, and what they were
+/// told; nothing else of it is kept.
+pub fn purge_session(id: str, with_needs: bool) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND deleted_at IS NOT NULL AND purged_at IS NULL FOR UPDATE")? else { return false }
+        let w = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $id::uuid FOR UPDATE")?
+        let live = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM workspaces WHERE session_id = $id::uuid AND removal <> 'removed')")?
+        if live { return false }
+        if w is .Some(wt) {
+            let left = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM captures WHERE worktree_id = $wt::uuid)")?
+            if left { return false }
+            if with_needs { let _ = tx.exec(sql"DELETE FROM capture_needs WHERE worktree_id = $wt::uuid")? }
+            let checkpoints = tx.scalar<bool>(sql"SELECT to_regclass('checkpoints') IS NOT NULL")?
+            if checkpoints { let _ = tx.exec(sql"DELETE FROM checkpoints WHERE worktree_id = $wt::uuid")? }
+            let _ = tx.exec(sql"DELETE FROM capture_pins WHERE worktree_id = $wt::uuid")?
+            let _ = tx.exec(sql"DELETE FROM capture_spans WHERE worktree_id = $wt::uuid")?
+            let _ = tx.exec(sql"DELETE FROM capture_refusals WHERE worktree_id = $wt::uuid")?
+            let _ = tx.exec(sql"DELETE FROM worktrees WHERE id = $wt::uuid")?
+        }
+        let _ = tx.exec(sql"DELETE FROM workspace_asks WHERE workspace_id IN (SELECT id FROM workspaces WHERE session_id = $id::uuid)")?
+        let _ = tx.exec(sql"DELETE FROM workspaces WHERE session_id = $id::uuid")?
+        let _ = tx.exec(sql"DELETE FROM stale_workspaces WHERE session_id = $id::uuid")?
+        let _ = tx.exec(sql"DELETE FROM node_logs WHERE session_id = $id::uuid")?
+        let _ = tx.exec(sql"DELETE FROM session_events WHERE session_id = $id::uuid")?
+        let _ = tx.exec(sql"UPDATE sessions SET change_turn = NULL, change = NULL, change_size = 0, change_complete = false, title = '', last_seq = 0 WHERE id = $id::uuid")?
+        let _ = tx.exec(sql"DELETE FROM turns WHERE session_id = $id::uuid")?
+        let _ = tx.exec(sql"UPDATE sessions SET purged_at = now() WHERE id = $id::uuid")?
+        true
+    })?
+}
+
+/// What is still being deleted of session `id`, for the person who deleted it.
+@derive(sql.Row, Eq, Show)
+pub struct Deleting {
+    pub deleted_secs: i64
+    pub purged: bool
+    /// Workspaces not removed yet, and saves not dropped yet.
+    pub workspaces: i64
+    pub captures: i64
+    pub lost: str
+}
+
+pub fn deleting_of(owner: str, id: str) -> Option<Deleting> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT extract(epoch FROM now() - s.deleted_at)::bigint AS deleted_secs, s.purged_at IS NOT NULL AS purged, (SELECT count(*) FROM workspaces x WHERE x.session_id = s.id AND x.removal <> 'removed')::bigint AS workspaces, coalesce((SELECT count(*) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = s.id), 0)::bigint AS captures, s.delete_lost AS lost FROM sessions s WHERE s.id = $id::uuid AND s.owner_id = $owner::uuid AND s.deleted_at IS NOT NULL".query_opt<Deleting>()?
+}
+
+/// The size of capture `n` of `chain`'s manifest, as its seal says.
+pub fn set_capture_size(w: str, chain: str, n: i64, size: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE captures SET size = $size WHERE worktree_id = $w::uuid AND chain = $chain AND n = $n".exec()?
+}
+
+// Going on after a lost pack.
+
+@derive(sql.Row, Eq, Show)
+pub struct LostChain {
+    pub chain: str
+    pub n: i64
+    pub lost: i64
+}
+
+/// Each chain of worktree `w` whose head names a pack that is not live: lost, or being deleted.
+pub fn lost_chains(w: str) -> Vec<LostChain> needs { sql.Db } fails { sql.Error } {
+    let .Some(wt) = worktree(w)? else { return [] }
+    let out: Vec<LostChain> = []
+    for h in wt.head_list() {
+        let chain = h.chain.clone()
+        let n = h.n.to_i64()
+        let lost = sql"SELECT count(*)::bigint FROM capture_spans s JOIN capture_packs p ON p.id = s.pack WHERE s.worktree_id = $w::uuid AND s.chain = $chain AND s.first_n <= $n AND (s.last_n IS NULL OR s.last_n >= $n) AND p.state <> 'live'".scalar<i64>()?
+        if lost > 0 { out.push(LostChain { chain, n, lost }) }
+    }
+    out
+}
+
+/// Captures of `chain` below `n` that name no pack that is not live, newest first: whole, as far
+/// as the server knows.
+pub fn whole_below(w: str, chain: str, n: i64, limit: i64) -> Vec<CaptureSince> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT c.chain, c.n, extract(epoch FROM now() - c.registered_at)::bigint AS secs FROM captures c WHERE c.worktree_id = $w::uuid AND c.chain = $chain AND c.n < $n AND NOT EXISTS (SELECT 1 FROM capture_spans s JOIN capture_packs p ON p.id = s.pack WHERE s.worktree_id = $w::uuid AND s.chain = $chain AND s.first_n <= c.n AND (s.last_n IS NULL OR s.last_n >= c.n) AND p.state <> 'live') ORDER BY c.n DESC LIMIT $limit".query_as<CaptureSince>()?
+}
+
+/// The kind of capture `n` of `chain`.
+pub fn capture_kind(w: str, chain: str, n: i64) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT coalesce((SELECT kind FROM captures WHERE worktree_id = $w::uuid AND chain = $chain AND n = $n), '')".scalar<str>()?
+}
+
+/// The packs capture `n` of `chain` names that are not live, by key.
+pub fn not_live_at(w: str, chain: str, n: i64) -> Vec<Vec<u8>> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT p.key AS key, p.id AS id FROM capture_spans s JOIN capture_packs p ON p.id = s.pack WHERE s.worktree_id = $w::uuid AND s.chain = $chain AND s.first_n <= $n AND (s.last_n IS NULL OR s.last_n >= $n) AND p.state <> 'live' ORDER BY p.key".query_as<PackId>()?
+    let out: Vec<Vec<u8>> = []
+    for r in move rows { out.push(r.key) }
+    out
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct KeyOnly { key: Vec<u8> }
+
+/// The objects held in project `project`'s packs `packs` (by key): what a lost pack takes with it.
+pub fn objects_in(project: str, packs: Vec<Vec<u8>>) -> Vec<Vec<u8>> needs { sql.Db } fails { sql.Error } {
+    if packs.is_empty() { return [] }
+    let list = keys_hex(packs.view_of())
+    let rows = sql"SELECT DISTINCT o.key FROM capture_objects o JOIN capture_packs p ON p.id = o.pack WHERE p.project_id = $project::uuid AND p.key IN (SELECT decode(x, 'hex') FROM unnest(string_to_array($list, ',')) AS x)".query_as<KeyOnly>()?
+    let out: Vec<Vec<u8>> = []
+    for r in move rows { out.push(r.key) }
+    out
+}
+
+/// The owner chose how session `id` goes on after a lost pack: kept on the session's row with who
+/// and when, and on its record. Its restore is no longer failed: the next prompt restores the new
+/// head.
+pub fn record_choice(id: str, owner: str, chain: str, choice: str, from: i64, n: i64, words: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return }
+        let _ = tx.exec(sql"UPDATE sessions SET restore_choice = restore_choice || jsonb_build_array(jsonb_build_object('chain', $chain::text, 'choice', $choice::text, 'from', $from::bigint, 'n', $n::bigint, 'lost', $words::text, 'by', $owner::text, 'at', now())), restore_state = '', restore_why = '' WHERE id = $id::uuid")?
+        let _ = append_event(tx, id, "", "restore.chosen", sql"jsonb_build_object('chain', $chain::text, 'choice', $choice::text, 'from', $from::bigint, 'n', $n::bigint, 'by', $owner::text, 'lost', $words::text)")?
+    })?
+}
+
+/// What the owner chose after lost packs, oldest first, in a person's words.
+pub fn choices_of(id: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT (e->>'chain') || ': ' || CASE WHEN e->>'choice' = 'earlier' THEN 'went on from capture ' || (e->>'from') ELSE 'went on without the files that needed a lost pack, from capture ' || (e->>'from') END || ', as capture ' || (e->>'n') || '; ' || (e->>'lost') AS why FROM sessions s, jsonb_array_elements(s.restore_choice) AS e WHERE s.id = $id::uuid AND jsonb_typeof(s.restore_choice) = 'array'".query_as<WhyText>()?
+    let out: Vec<str> = []
+    for r in move rows { out.push(r.why) }
+    out
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct WhyText { why: str }
+
+/// Of `ids`, project `project`'s packs, with their keys.
+pub fn pack_ids(project: str, ids: Vec<i64>) -> Vec<PackId> needs { sql.Db } fails { sql.Error } {
+    if ids.is_empty() { return [] }
+    let l = num_list(ids.view_of())
+    sql"SELECT key, id FROM capture_packs WHERE project_id = $project::uuid AND id = ANY (string_to_array($l, ',')::bigint[])".query_as<PackId>()?
+}

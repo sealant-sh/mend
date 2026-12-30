@@ -21,8 +21,8 @@ priv fn seal_size(seal: [u8]) -> u64 {
 
 /// The seal of an object as the store holds it: `None` when the store no longer has it, and a
 /// failure when it cannot be reached.
-priv fn read_seal(k: Keeping, project: str, space: capture.format.Space, key: capture.format.Key) -> Option<Vec<u8>> needs { ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { objstore.StoreFault } {
-    let got = try k.objects.read(project, space, key, 0, capture.vault.HEADER)
+priv fn read_seal(k: Keeping, project: str, space: capture.format.Space, key: capture.format.Key, gen: u32) -> Option<Vec<u8>> needs { ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { objstore.StoreFault } {
+    let got = try k.objects.read_at(project, space, key, 0, capture.vault.HEADER, gen)
     let fault: Option<objstore.StoreFault> = match got { .Ok(_) => .None, .Err(f) => .Some(f) }
     match fault {
         .None => got.ok(),
@@ -33,15 +33,19 @@ priv fn read_seal(k: Keeping, project: str, space: capture.format.Space, key: ca
 
 /// Keeps the seals of a capture just registered, and of the packs it names that have none yet.
 /// A store that does not answer now leaves them to be read at a restore.
-pub fn keep_seals(k: Keeping, w: store.WorktreeRow, chain: str, n: u64, id: capture.format.Key, packs: Vec<capture.format.Key>) needs { sql.Db, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
-    let m = try read_seal(k, w.project_id, .Manifests, id)
-    if m is .Ok(.Some(seal)) { store.set_capture_seal(w.id, chain, n.to_i64(), seal)? }
+pub fn keep_seals(k: Keeping, w: store.WorktreeRow, chain: str, n: u64, id: capture.format.Key, packs: Vec<capture.format.Key>, gens: Map<Vec<u8>, u32>) needs { sql.Db, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    let m = try read_seal(k, w.project_id, .Manifests, id, 0)
+    if m is .Ok(.Some(seal)) {
+        // What the manifest costs in the store, from its seal.
+        store.set_capture_size(w.id, chain, n.to_i64(), seal_size(seal.view_of()).to_i64())?
+        store.set_capture_seal(w.id, chain, n.to_i64(), seal)?
+    }
     let keys: Vec<Vec<u8>> = []
     for p in packs { keys.push(p.b.to_vec()) }
     for r in move store.pack_seals(w.project_id, keys)? {
         if r.seal.is_some() { continue }
         let .Some(key) = capture.format.Key.from_bytes(r.key.view_of()) else { continue }
-        let got = try read_seal(k, w.project_id, .Packs, key)
+        let got = try read_seal(k, w.project_id, .Packs, key, gens.lookup(r.key.clone()) ?? 0)
         if got is .Ok(.Some(seal)) { store.set_pack_seal(w.project_id, r.key, seal)? }
     }
 }
@@ -50,10 +54,10 @@ pub fn keep_seals(k: Keeping, w: store.WorktreeRow, chain: str, n: u64, id: capt
 priv fn no_plan(status: u16, code: str, why: str) -> Result<nodeproto.RestoreChain, (u16, str, str)> { .Err((status, code.clone(), why.clone())) }
 
 /// The fetch of one object: its URL, its own key, its size.
-priv fn fetch_of(k: Keeping, project: str, space: capture.format.Space, key: capture.format.Key, seal: [u8], public: [u8], private: [u8]) -> Option<nodeproto.Fetch> needs { ossl.Sys, std.sys.Clock } {
+priv fn fetch_of(k: Keeping, project: str, space: capture.format.Space, key: capture.format.Key, seal: [u8], public: [u8], private: [u8], gen: u32) -> Option<nodeproto.Fetch> needs { ossl.Sys, std.sys.Clock } {
     let max = if space == .Packs { capture.format.PACK_MAX } else { capture.format.MANIFEST_MAX }
     let .Some(dk) = (try capture.vault.data_key(private, public, space, key, seal, max)).ok() else { return .None }
-    let .Some(url) = (try k.objects.get_url(project, space, key)).ok() else { return .None }
+    let .Some(url) = (try k.objects.get_url_at(project, space, key, gen)).ok() else { return .None }
     .Some(nodeproto.Fetch { space: if space == .Packs { "packs" } else { "manifests" }, key: key.hex(), url, data_key: store.hex(dk.view_of()), size: seal_size(seal) })
 }
 
@@ -65,11 +69,14 @@ pub fn restore_plan(k: Keeping, w: store.WorktreeRow, ask: nodeproto.RestoreAsk)
         h.n.to_i64()
     }
     let .Some(c) = store.capture_at(w.id, ask.chain, n)? else { return no_plan(404, "no_capture", "the worktree has no capture $n of ${ask.chain}") }
+    // Kept for as long as the URLs signed here work, so retention never deletes what this restore
+    // reads; one dropped first is refused here, and the node says so and asks for the head.
+    if !store.pin_capture(w.id, ask.chain, n, k.objects.url_seconds.to_i64() + 60)? { return no_plan(404, "no_capture", "the worktree no longer keeps capture $n of ${ask.chain}") }
     let .Some(id) = capture.format.Key.from_bytes(c.id.view_of()) else { return no_plan(500, "internal", "a capture id that is not a key") }
     let seal: Vec<u8> = match c.seal {
         .Some(s) => s.clone(),
         .None => {
-            let got = try read_seal(k, w.project_id, .Manifests, id)
+            let got = try read_seal(k, w.project_id, .Manifests, id, 0)
             match got {
                 .Ok(.Some(s)) => {
                     store.set_capture_seal(w.id, ask.chain, n, s.clone())?
@@ -80,7 +87,7 @@ pub fn restore_plan(k: Keeping, w: store.WorktreeRow, ask: nodeproto.RestoreAsk)
             }
         },
     }
-    let .Some(manifest) = fetch_of(k, w.project_id, .Manifests, id, seal.view_of(), public.view_of(), private.view_of()) else { return no_plan(503, "unavailable", "the manifest's key or URL cannot be made") }
+    let .Some(manifest) = fetch_of(k, w.project_id, .Manifests, id, seal.view_of(), public.view_of(), private.view_of(), 0) else { return no_plan(503, "unavailable", "the manifest's key or URL cannot be made") }
     // The packs come from the manifest itself, read through the project's key: never from what a
     // node says.
     let reader = objstore.SealedReader { objects: k.objects.clone(), project: w.project_id.clone(), public: public.clone(), private: private.clone() }
@@ -92,22 +99,36 @@ pub fn restore_plan(k: Keeping, w: store.WorktreeRow, ask: nodeproto.RestoreAsk)
     let keys: Vec<Vec<u8>> = []
     for i in from..end { keys.push(m.packs[i].b.to_vec()) }
     let seals: Map<Vec<u8>, Vec<u8>> = Map.new()
+    let states = store.pack_states(w.project_id, keys.clone())?
     for r in move store.pack_seals(w.project_id, keys)? { if r.seal is .Some(s) { seals.insert(r.key.clone(), s.clone()) } }
     let packs: Vec<nodeproto.Fetch> = []
     let lost: Vec<str> = []
     for i in from..end {
         let key = m.packs[i]
         let kb = key.b.to_vec()
+        // A kept capture's packs are live (the guard). One a restore found missing before is lost:
+        // the store is asked again (below, with no seal kept), since it may have it back, and a
+        // node checks every object against its key. It stays lost to registers until a check
+        // reads it whole.
+        let gen = match states.lookup(kb.clone()) ?? capture.PackState.Absent {
+            .Live { gen } | .Lost { gen } => gen,
+            _ => {
+                lost.push(key.hex())
+                continue
+            },
+        }
         let seal: Vec<u8> = match seals.lookup(kb) {
             .Some(s) => s,
             .None => {
-                let got = try read_seal(k, w.project_id, .Packs, key)
+                let got = try read_seal(k, w.project_id, .Packs, key, gen)
                 match got {
                     .Ok(.Some(s)) => {
                         store.set_pack_seal(w.project_id, kb, s.clone())?
                         s
                     },
                     .Ok(.None) => {
+                        // The store said so itself: lost.
+                        let _ = store.mark_lost(w.project_id, kb.clone(), gen)?
                         lost.push(key.hex())
                         continue
                     },
@@ -115,7 +136,7 @@ pub fn restore_plan(k: Keeping, w: store.WorktreeRow, ask: nodeproto.RestoreAsk)
                 }
             },
         }
-        let .Some(f) = fetch_of(k, w.project_id, .Packs, key, seal.view_of(), public.view_of(), private.view_of()) else { return no_plan(503, "unavailable", "a pack's key or URL cannot be made") }
+        let .Some(f) = fetch_of(k, w.project_id, .Packs, key, seal.view_of(), public.view_of(), private.view_of(), gen) else { return no_plan(503, "unavailable", "a pack's key or URL cannot be made") }
         packs.push(f)
     }
     .Ok(nodeproto.RestoreChain { chain: ask.chain.clone(), id: id.hex(), n: n.to_u64(), kind: c.kind.clone(), secs: c.secs, manifest, packs, more: end < m.packs.len(), lost })

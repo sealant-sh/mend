@@ -8,6 +8,8 @@ pub fn migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 2, name: "captures", up: M0002_CAPTURES },
         sql.Migration { version: 3, name: "resume", up: M0003_RESUME },
         sql.Migration { version: 4, name: "removal", up: M0004_REMOVAL },
+        // 5 is the checkpoint thread's.
+        sql.Migration { version: 6, name: "retention", up: M0006_RETENTION },
     ]
 }
 

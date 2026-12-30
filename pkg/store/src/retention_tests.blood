@@ -1,0 +1,637 @@
+namespace store
+
+// Retention on Postgres. Tagged `db`: they need MEND_TEST_DATABASE_URL.
+
+priv fn pk(b: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(32, 0)
+    out[0] = 0xbb
+    out[29] = ((b >> 16) & 255).to_u8()
+    out[30] = ((b >> 8) & 255).to_u8()
+    out[31] = (b & 255).to_u8()
+    out
+}
+
+priv fn mk(b: u64) -> Vec<u8> {
+    let out = pk(b)
+    out[0] = 0xcc
+    out
+}
+
+/// A register of capture `id` at `n` on its parent, naming packs `packs`.
+priv fn named(w: str, chain: str, epoch: u32, id: u64, n: u64, parent: u64, kind: str, packs: [u64]) -> Register {
+    let ps: Vec<Vec<u8>> = []
+    for p in packs { ps.push(pk(p)) }
+    Register { worktree: w.clone(), chain: chain.clone(), epoch, id: mk(id), n, parent: if parent == 0 { [] } else { mk(parent) }, kind: kind.clone(), packs: ps, size: 100 }
+}
+
+priv fn project_of(w: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT project_id::text FROM worktrees WHERE id = $w::uuid".scalar<str>()?
+}
+
+/// Packs a check found good, as generation 0.
+priv fn good(project: str, packs: [u64]) needs { sql.Db } fails { sql.Error } {
+    for p in packs { let _ = add_pack(project, pk(p), 1_000, [], 0)? }
+}
+
+priv fn state_of(project: str, p: u64) -> capture.PackState needs { sql.Db } fails { sql.Error } { pack_state(project, pk(p))? }
+
+/// Moves every capture of `w` back `secs` in time: the clock, as retention reads it, moved on.
+priv fn age(w: str, secs: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE captures SET registered_at = registered_at - make_interval(secs => $secs) WHERE worktree_id = $w::uuid".exec()?
+    let _ = sql"UPDATE worktrees SET retain_at = now() WHERE id = $w::uuid".exec()?
+}
+
+/// One whole retention pass, as the server runs it, with the store answering every delete.
+priv fn pass(with_needs: bool) -> u64 needs { sql.Db } fails { sql.Error } {
+    let dropped: u64 = 0
+    for w in move retain_due(1_000)? { dropped += retain_worktree(w, with_needs)?.dropped }
+    for p in move candidate_projects(100)? { let _ = doom_candidates(p, 1_000)? }
+    for t in move trash_due(1_000)? { if !t.again { trash_done(t)? } }
+    dropped
+}
+
+priv fn kept_ns(w: str, chain: str) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<i64> = []
+    for c in move captures_of(w)? { if c.chain == chain { out.push(c.n) } }
+    out
+}
+
+/// What no kept capture may ever see: a span naming a pack that is not live.
+priv fn broken_spans() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*)::bigint FROM capture_spans s JOIN capture_packs p ON p.id = s.pack WHERE p.state <> 'live'".scalar<i64>()?
+}
+
+/// The packs capture `n` of `chain` names, by its spans.
+priv fn packs_of(w: str, chain: str, n: i64) -> Vec<Vec<u8>> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT p.key AS key, p.id AS id FROM capture_spans s JOIN capture_packs p ON p.id = s.pack WHERE s.worktree_id = $w::uuid AND s.chain = $chain AND s.first_n <= $n AND (s.last_n IS NULL OR s.last_n >= $n) ORDER BY p.key".query_as<PackId>()?
+    let out: Vec<Vec<u8>> = []
+    for r in move rows { out.push(r.key) }
+    out
+}
+
+priv fn another_session(owner: str, project: str) -> (str, str) needs { sql.Db } fails { sql.Error } {
+    let s = create_session(owner, project, "")? ?? fail sql.Error.NotFound
+    let w = worktree_of(s.id)? ?? fail sql.Error.NotFound
+    (s.id, w.id)
+}
+
+@tag("db")
+test "a register writes only the spans that changed, and commits only on live packs read under the guard" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("spans") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (_, _, w) = a_session()?
+                let p = project_of(w)?
+                let _ = take_lease(w, "n1/a", false)?
+                good(p, [1, 2, 3, 4])?
+                assert register(named(w, "repo", 1, 1, 1, 0, "auto", [1, 2]), true, "")?.answer == .Taken
+                assert register(named(w, "repo", 1, 2, 2, 1, "auto", [1, 2, 3]), true, "")?.answer == .Taken
+                // An edit adds one pack: one new span, nothing else written.
+                assert sql"SELECT count(*)::bigint FROM capture_spans".scalar<i64>()? == 3
+                assert register(named(w, "repo", 1, 3, 3, 2, "auto", [2, 3]), true, "")?.answer == .Taken
+                assert packs_of(w, "repo", 1)? == [pk(1), pk(2)]
+                assert packs_of(w, "repo", 2)? == [pk(1), pk(2), pk(3)]
+                assert packs_of(w, "repo", 3)? == [pk(2), pk(3)]
+                // A pack with no row, or one not live, refuses the commit for now, not for good.
+                let got = register(named(w, "repo", 1, 4, 4, 3, "auto", [3, 9]), true, "")?
+                assert got.answer == .Taken && !got.again.is_empty()
+                let _ = sql"UPDATE capture_packs SET state = 'doomed' WHERE key = ${pk(4)}".exec()?
+                assert !register(named(w, "repo", 1, 4, 4, 3, "auto", [3, 4]), true, "")?.again.is_empty()
+                assert kept_ns(w, "repo")? == [1, 2, 3]
+                // Gone, then put again and found good as the next generation: live once more.
+                let _ = sql"UPDATE capture_packs SET state = 'gone' WHERE key = ${pk(4)}".exec()?
+                assert add_pack(p, pk(4), 1_000, [], 0)? is .None
+                assert add_pack(p, pk(4), 1_000, [], 1)? is .Some(_)
+                assert state_of(p, 4)? == .Live { gen: 1 }
+                assert register(named(w, "repo", 1, 4, 4, 3, "auto", [3, 4]), true, "")?.again == ""
+                assert broken_spans()? == 0
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "retention keeps today's rule, deletes only what no capture of any session names, and each generation once" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("retention") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, _, w) = a_session()?
+                let p = project_of(w)?
+                let (_, w2) = another_session(ada, p)?
+                let _ = take_lease(w, "n1/a", false)?
+                let _ = take_lease(w2, "n2/b", false)?
+                good(p, [1, 2, 3, 4, 5])?
+                // Capture 1 names 1 and 2, 2 names 3 (a mark), 3 names 4, the head names 5.
+                assert register(named(w, "repo", 1, 1, 1, 0, "auto", [1, 2]), true, "")?.answer == .Taken
+                assert register(named(w, "repo", 1, 2, 2, 1, "mark", [3]), true, "")?.answer == .Taken
+                assert register(named(w, "repo", 1, 3, 3, 2, "auto", [4]), true, "")?.answer == .Taken
+                assert register(named(w, "repo", 1, 4, 4, 3, "auto", [5]), true, "")?.answer == .Taken
+                // Another session of the project shares pack 2.
+                assert register(named(w2, "repo", 1, 50, 1, 0, "auto", [2]), true, "")?.answer == .Taken
+                // Nothing goes within a day.
+                assert pass(false)? == 0
+                // Eight days on: 1 and 3 go; the mark and the head stay.
+                age(w, 8 * 86_400)?
+                assert pass(false)? == 2
+                assert kept_ns(w, "repo")? == [2, 4]
+                assert state_of(p, 1)? == .Gone { gen: 0 }
+                assert state_of(p, 2)? == .Live { gen: 0 }
+                assert state_of(p, 3)? == .Live { gen: 0 }
+                assert state_of(p, 4)? == .Gone { gen: 0 }
+                assert state_of(p, 5)? == .Live { gen: 0 }
+                assert broken_spans()? == 0
+                // Each object deleted is deleted once more a day later, and the manifests of the
+                // dropped captures went too.
+                assert sql"SELECT count(*)::bigint FROM store_trash WHERE again".scalar<i64>()? == 4
+                // A pass again changes nothing.
+                assert pass(false)? == 0
+                // A capture the checkpoint thread needs stays whatever its age; the table is the
+                // checkpoint thread's, made here as its migration makes it.
+                let _ = sql"CREATE TABLE IF NOT EXISTS capture_needs (worktree_id uuid NOT NULL, chain text NOT NULL, n bigint NOT NULL, why text NOT NULL, PRIMARY KEY (worktree_id, chain, n, why))".exec()?
+                assert register(named(w, "repo", 1, 5, 5, 4, "auto", [5]), true, "")?.answer == .Taken
+                assert register(named(w, "repo", 1, 6, 6, 5, "auto", [5]), true, "")?.answer == .Taken
+                let _ = sql"INSERT INTO capture_needs VALUES ($w::uuid, 'repo', 5, 'diff-base')".exec()?
+                age(w, 8 * 86_400)?
+                assert pass(true)? == 1
+                assert kept_ns(w, "repo")? == [2, 5, 6]
+                // And a restore under way: its capture is kept until its URLs lapse.
+                assert pin_capture(w, "repo", 5, 900)?
+                let _ = sql"DELETE FROM capture_needs".exec()?
+                let _ = sql"UPDATE worktrees SET retain_at = now()".exec()?
+                assert pass(true)? == 0
+                let _ = sql"UPDATE capture_pins SET until = now() - interval '1 second'".exec()?
+                let _ = sql"UPDATE worktrees SET retain_at = now()".exec()?
+                assert pass(true)? == 1
+                assert kept_ns(w, "repo")? == [2, 6]
+                // A pin of a capture that is gone is refused: the restore says so.
+                assert !pin_capture(w, "repo", 5, 900)?
+                assert broken_spans()? == 0
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a doom that comes between a register's check and its commit sends the register back to its plan, and the pack comes back as its next generation" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("guard") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, _, w) = a_session()?
+                let p = project_of(w)?
+                let (_, w2) = another_session(ada, p)?
+                let _ = take_lease(w, "n1/a", false)?
+                let _ = take_lease(w2, "n2/b", false)?
+                good(p, [1, 2])?
+                assert register(named(w, "repo", 1, 1, 1, 0, "auto", [1]), true, "")?.answer == .Taken
+                assert register(named(w, "repo", 1, 2, 2, 1, "auto", [2]), true, "")?.answer == .Taken
+                // Session 2's plan finds pack 1 stored and does not put it; its check trusts the
+                // row. Then retention drops capture 1 and dooms pack 1.
+                assert pack_state(p, pk(1))?.plan() == capture.Plan.Skip
+                age(w, 8 * 86_400)?
+                let _ = pass(false)?
+                // The commit reads the pack again under the guard: not now.
+                let got = register(named(w2, "repo", 1, 50, 1, 0, "auto", [1]), true, "")?
+                assert !got.again.is_empty() && kept_ns(w2, "repo")? == []
+                // The plan puts it anew as generation 1, and the check finds it good there.
+                assert pack_state(p, pk(1))?.plan() == capture.Plan.Put { gen: 1 }
+                assert add_pack(p, pk(1), 1_000, [], 1)? is .Some(_)
+                assert register(named(w2, "repo", 1, 50, 1, 0, "auto", [1]), true, "")?.again == ""
+                // A delete of generation 0 that lands late, and the one a day later, name a
+                // generation nothing names: the trash still holds it, and only it.
+                let left = sql"SELECT gen::bigint FROM store_trash WHERE key = ${pk(1)} AND again".scalar<i64>()?
+                assert left == 0
+                assert broken_spans()? == 0
+                // A doomed pack is never brought back by a check that reads it whole.
+                let _ = sql"UPDATE capture_packs SET state = 'doomed' WHERE key = ${pk(2)}".exec()?
+                assert add_pack(p, pk(2), 1_000, [], 0)? is .None
+                assert pack_state(p, pk(2))?.plan() == capture.Plan.Wait
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct Flip { n: i64 }
+
+/// One writer of the race: `rounds` registers of session `w`'s chain naming pack 1 (`k` even), or
+/// retention passes that drop everything and doom (`k` odd). Failures go to `race_failed`.
+priv fn racer(pool: sql.pg.Pool, w: str, k: u64, rounds: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let _ = provide { sql.pg.Pooled(pool) } {
+        try {
+            for i in 0..rounds {
+                if k % 2 == 0 {
+                    let n = sql"SELECT coalesce(max(n), 0)::bigint FROM captures WHERE worktree_id = $w::uuid".scalar<i64>()?
+                    let parent = sql"SELECT coalesce((SELECT id FROM captures WHERE worktree_id = $w::uuid AND n = $n), ''::bytea)".scalar<Vec<u8>>()?
+                    let p = project_of(w)?
+                    // Each capture names one of two packs both sessions share, so the one its
+                    // parent named is often left to the doom.
+                    let x = 1 + i % 3
+                    // The plan and the check, then the commit.
+                    match pack_state(p, pk(x))? {
+                        .Live { .. } => {},
+                        s => if s.reads() is .Some(g) { let _ = add_pack(p, pk(x), 1_000, [], g)? },
+                    }
+                    // Time between the check and the commit, for a doom to come in.
+                    let _ = sql"SELECT pg_sleep(0.01)".exec()?
+                    let r = Register { worktree: w.clone(), chain: "repo", epoch: 1, id: mk(k * 10_000 + i + 1), n: (n + 1).to_u64(), parent, kind: "auto", packs: [pk(x)], size: 1 }
+                    let _ = register(r, true, "")?
+                } else {
+                    let _ = sql"UPDATE captures SET registered_at = now() - interval '9 days'".exec()?
+                    let _ = sql"UPDATE worktrees SET retain_at = now()".exec()?
+                    // Old captures go, and with them the spans; the head stays, so its pack does.
+                    let _ = pass(false)?
+                }
+                if broken_spans()? > 0 {
+                    let _ = sql"INSERT INTO race_failed VALUES ('a span names a pack that is not live')".exec()?
+                }
+            }
+        } catch { e => {
+            let why = std.text.show(e)
+            let _ = try sql"INSERT INTO race_failed VALUES ($why)".exec()
+        } }
+    }
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct RaceWhy { why: str }
+
+@tag("db")
+@timeout(ms: 300_000)
+test "registers of two sessions and two retention passes at once never leave a kept capture naming a pack that is not live" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("guard race") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 8)?
+        let checked = try {
+            let (w1, w2) = provide { sql.pg.Pooled(pool) } {
+                let (ada, _, w) = a_session()?
+                let p = project_of(w)?
+                let (_, w2) = another_session(ada, p)?
+                let _ = take_lease(w, "n1/a", false)?
+                let _ = take_lease(w2, "n2/b", false)?
+                let _ = sql"CREATE TABLE race_failed (why text)".exec()?
+                (w, w2)
+            }
+            let jobs: Vec<u64> = [0, 1, 2, 3]
+            std.tasks.par_for(jobs) { k => racer(pool, if k < 2 { w1 } else { w2 }, k, 40) }
+            provide { sql.pg.Pooled(pool) } {
+                for f in move sql"SELECT why FROM race_failed".query_as<RaceWhy>()? { std.sys.Stdio.eprintln("guard race: ${f.why}") }
+                assert sql"SELECT count(*)::bigint FROM race_failed".scalar<i64>()? == 0
+                // Both sessions registered, and retention deleted things meanwhile.
+                assert sql"SELECT count(*)::bigint FROM captures".scalar<i64>()? >= 2
+                assert broken_spans()? == 0
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "an upload whose register never came goes after a day, as a doomed pack, and a register after it puts it anew" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("uploads") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (_, _, w) = a_session()?
+                let p = project_of(w)?
+                note_upload(p, "packs", pk(7), 0)?
+                note_upload(p, "manifests", mk(7), 0)?
+                note_upload(p, "packs", pk(8), 0)?
+                assert sweep_uploads(86_400, 100)? == 0
+                // Pack 8 was found good since: it is kept.
+                let _ = add_pack(p, pk(8), 10, [], 0)?
+                let _ = sql"UPDATE capture_uploads SET planned_at = now() - interval '25 hours'".exec()?
+                assert sweep_uploads(86_400, 100)? <= 3
+                assert pack_state(p, pk(7))? == .Doomed { gen: 0 }
+                assert pack_state(p, pk(8))? == .Live { gen: 0 }
+                assert sql"SELECT count(*)::bigint FROM store_trash WHERE space = 'manifests' AND key = ${mk(7)}".scalar<i64>()? == 1
+                assert pack_state(p, pk(7))?.plan() == capture.Plan.Wait
+                for t in move trash_due(100)? { trash_done(t)? }
+                assert pack_state(p, pk(7))?.plan() == capture.Plan.Put { gen: 1 }
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a delete the store refuses is tried again later, and the trash says why" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("trash") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (_, _, w) = a_session()?
+                let p = project_of(w)?
+                note_upload(p, "manifests", mk(1), 0)?
+                let _ = sql"UPDATE capture_uploads SET planned_at = now() - interval '25 hours'".exec()?
+                let _ = sweep_uploads(86_400, 10)?
+                let due = trash_due(10)?
+                assert due.len() == 1
+                trash_failed(due[0], "403 AccessDenied")?
+                assert trash_due(10)?.is_empty()
+                let st = trash_state()?
+                assert st.waiting == 1 && st.failing == 1 && st.why == "403 AccessDenied"
+                let _ = sql"UPDATE store_trash SET due_at = now()".exec()?
+                let again = trash_due(10)?
+                assert again.len() == 1 && again[0].tries == 1
+                trash_done(again[0])?
+                assert trash_state()?.waiting == 0
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "the idle stop: due after its time with nothing asked, stops as a person's stop, and a prompt as it begins is never lost" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("idle") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let _ = open_ask(sid, "n1", "turn", "first")?
+                // A day has not passed.
+                assert idle_due(86_400, 10)?.is_empty()
+                assert idle_at(sid, 86_400)? != ""
+                assert idle_at(sid, 0)? == ""
+                // The clock moves on by 25 hours.
+                let _ = sql"UPDATE sessions SET active_at = now() - interval '25 hours'".exec()?
+                assert idle_due(86_400, 10)? == [sid.clone()]
+                // A prompt that comes first: nothing stops, and the time starts again.
+                let t = queue_prompt(ada, sid, "go on")? ?? fail sql.Error.NotFound
+                assert idle_stop(sid, 86_400)? is .None
+                assert idle_due(86_400, 10)?.is_empty()
+                let tid = t.id.clone()
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed' WHERE id = $tid::uuid".exec()?
+                let _ = sql"UPDATE sessions SET active_at = now() - interval '25 hours'".exec()?
+                // The stop, as a person's: a stop numbered, and the session's record says so.
+                let .Some(ask) = idle_stop(sid, 86_400)? else { fail sql.Error.NotFound }
+                assert (save_of_session(sid)? ?? fail sql.Error.NotFound).state == "stopping" && ask == 1
+                assert idle_stop(sid, 86_400)? is .None
+                // A prompt after it: the save goes back to live, and the turn is queued after the
+                // stop, so it goes on from the final save.
+                let _ = queue_prompt(ada, sid, "after")? ?? fail sql.Error.NotFound
+                assert (save_of_session(sid)? ?? fail sql.Error.NotFound).state == "live"
+                // A final save that failed is not asked again at once, but after an hour.
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed'".exec()?
+                let _ = sql"UPDATE sessions SET active_at = now() - interval '25 hours', save_state = 'live'".exec()?
+                let _ = idle_stop(sid, 86_400)?
+                let _ = sql"UPDATE sessions SET save_state = 'not_saved'".exec()?
+                assert idle_due(86_400, 10)?.is_empty()
+                let _ = sql"UPDATE sessions SET idle_asked_at = now() - interval '61 minutes'".exec()?
+                assert idle_due(86_400, 10)? == [sid.clone()]
+                assert idle_stop(sid, 86_400)? is .Some(_)
+                // A session with no workspace has nothing to stop.
+                let (_, sid2) = another_session(ada, sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?)?
+                let _ = sql"UPDATE sessions SET active_at = now() - interval '25 hours'".exec()?
+                assert !idle_due(86_400, 10)?.contains(sid2)
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "deleting a session: its owner alone, on the code of what they were shown, its workspaces discarded on the ledger, and nothing of it left once they are removed" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("delete") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, sid, w) = held_session("n1")?
+                let p = project_of(w)?
+                good(p, [1, 2])?
+                assert register(named(w, "repo", 1, 1, 1, 0, "auto", [1, 2]), true, "")?.answer == .Taken
+                let (_, w2) = another_session(ada, p)?
+                let _ = take_lease(w2, "n2/b", false)?
+                assert register(named(w2, "repo", 1, 50, 1, 0, "auto", [2]), true, "")?.answer == .Taken
+                let bob = create_person("Bob", key_of(2), "")?
+                assert delete_preview(bob.id, sid)? is .None
+                let .Some(shown) = delete_preview(ada, sid)? else { fail sql.Error.NotFound }
+                assert shown.lost.contains("1 saves") && shown.lost.contains("stay")
+                assert delete_session(bob.id, sid, shown.code)? == Deleted.NotFound
+                assert delete_session(ada, sid, "000000")? == Deleted.Changed
+                // A turn running: not now.
+                let t = queue_prompt(ada, sid, "busy")? ?? fail sql.Error.NotFound
+                let tid = t.id.clone()
+                let _ = sql"UPDATE turns SET phase = 'running' WHERE id = $tid::uuid".exec()?
+                let busy = delete_preview(ada, sid)? ?? fail sql.Error.NotFound
+                assert delete_session(ada, sid, busy.code)? == Deleted.Busy { why: DELETE_BUSY }
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed' WHERE id = $tid::uuid".exec()?
+                // The code changed with the turn: the old one deletes nothing.
+                assert delete_session(ada, sid, shown.code)? == Deleted.Changed
+                let now = delete_preview(ada, sid)? ?? fail sql.Error.NotFound
+                assert delete_session(ada, sid, now.code)? == Deleted.Done
+                assert get_session(ada, sid)? is .None && queue_prompt(ada, sid, "no")? is .None
+                // Its workspace, still there until its node removes it, registers nothing more.
+                assert register(named(w, "repo", 1, 2, 2, 1, "auto", [1]), true, "")?.answer == .LeaseLost
+                // Its workspace is discarded on the ledger, not removed around it.
+                let ws = row_of(sid, "n1")?
+                assert ws.discarded && ws.removal != "removed"
+                // Retention keeps nothing of it; the pack it shares stays.
+                let _ = pass(false)?
+                assert kept_ns(w, "repo")? == []
+                assert pack_state(p, pk(1))? == .Gone { gen: 0 }
+                assert pack_state(p, pk(2))? == .Live { gen: 0 }
+                // Nothing more goes until its workspace is removed.
+                assert purge_due(10)?.is_empty() && !purge_session(sid, false)?
+                let _ = sql"UPDATE workspaces SET removal = 'removed', basis = 'discarded' WHERE session_id = $sid::uuid".exec()?
+                assert purge_due(10)? == [sid.clone()]
+                assert purge_session(sid, false)?
+                assert sql"SELECT count(*)::bigint FROM worktrees WHERE session_id = $sid::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM turns WHERE session_id = $sid::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM workspaces WHERE session_id = $sid::uuid".scalar<i64>()? == 0
+                let d = deleting_of(ada, sid)? ?? fail sql.Error.NotFound
+                assert d.purged && d.lost == now.lost
+                // The other session goes on.
+                assert kept_ns(w2, "repo")? == [1]
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+/// The next number of a small generator (xorshift64*).
+@overflow(wrap)
+priv fn rnext(mut state: u64) -> u64 {
+    let x = state
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    state = x
+    x * 0x2545f4914f6cdd1d
+}
+
+@tag("db")
+@timeout(ms: 300_000)
+test "random histories of sessions sharing packs: every kept capture still names only live packs after each pass" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("random histories") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let seed: u64 = 0x5eed_2026_1230
+        std.sys.Stdio.eprintln("random histories: seed $seed")
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, _, w0) = a_session()?
+                let p = project_of(w0)?
+                let ws: Vec<str> = [w0]
+                for _ in 0..3u64 { ws.push(another_session(ada, p)?.1.clone()) }
+                for i in 0..ws.len() { let _ = take_lease(ws[i], "n$i/a", false)? }
+                // What each capture names, as the test made it: (worktree, n) -> packs.
+                let truth: Map<str, Vec<u64>> = Map.new()
+                let ns: Vec<u64> = [0, 0, 0, 0]
+                let id: u64 = 1
+                for round in 0..300u64 {
+                    let wi = rnext(mut seed) % 4
+                    let w = ws[wi]
+                    // A capture names 1 to 6 packs of 40 shared by every session.
+                    let packs: Vec<u64> = []
+                    let count = 1 + rnext(mut seed) % 6
+                    for _ in 0..count {
+                        let x = 1 + rnext(mut seed) % 40
+                        if !packs.contains(x) { packs.push(x) }
+                    }
+                    for x in packs {
+                        let s = pack_state(p, pk(x))?
+                        if !(s is .Live { .. }) { if s.reads() is .Some(g) { let _ = add_pack(p, pk(x), 1_000, [], g)? } }
+                    }
+                    let kind = match rnext(mut seed) % 10 { 0 => "mark", _ => "auto" }
+                    let prev = sql"SELECT coalesce((SELECT id FROM captures WHERE worktree_id = $w::uuid ORDER BY n DESC LIMIT 1), ''::bytea)".scalar<Vec<u8>>()?
+                    let r = Register { worktree: w.clone(), chain: "repo", epoch: 1, id: mk(id), n: ns[wi] + 1, parent: prev, kind, packs: [], size: 1 }
+                    for x in packs { r.packs.push(pk(x)) }
+                    let got = register(r, true, "")?
+                    if got.answer == capture.Answer.Taken && got.again.is_empty() {
+                        ns[wi] += 1
+                        truth.insert("$w/${ns[wi]}", packs.clone())
+                    }
+                    id += 1
+                    // Now and then, time moves on and retention runs.
+                    if rnext(mut seed) % 7 == 0 {
+                        let hours = (rnext(mut seed) % 60).to_i64()
+                        let _ = sql"UPDATE captures SET registered_at = registered_at - make_interval(hours => $hours::int)".exec()?
+                        let _ = sql"UPDATE worktrees SET retain_at = now()".exec()?
+                        let _ = pass(false)?
+                        // Every kept capture names exactly what it was registered with, all live.
+                        assert broken_spans()? == 0
+                        for w in ws {
+                            for c in move captures_of(w)? {
+                                let want = truth.lookup("$w/${c.n}") ?? []
+                                let keys: Vec<Vec<u8>> = []
+                                for x in want { keys.push(pk(x)) }
+                                keys.sort()
+                                let got = packs_of(w, "repo", c.n)?
+                                if got != keys {
+                                    std.sys.Stdio.eprintln("random histories: seed $seed, round $round, capture ${c.n} of $w names other packs than it was registered with")
+                                    assert false
+                                }
+                            }
+                        }
+                    }
+                }
+                // Packs no kept capture names are gone or going; none still named is.
+                let named_gone = sql"SELECT count(*)::bigint FROM capture_packs p WHERE p.state <> 'live' AND EXISTS (SELECT 1 FROM capture_spans s WHERE s.pack = p.id)".scalar<i64>()?
+                assert named_gone == 0
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "another project's pack of the same key is never doomed, trashed or counted, whatever a capture of this one names" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("projects apart") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, _, w) = a_session()?
+                let p = project_of(w)?
+                let other = create_project(ada, "other", ["/tmp/other"])?
+                let s2 = create_session(ada, other.id, "")? ?? fail sql.Error.NotFound
+                let w2 = (worktree_of(s2.id)? ?? fail sql.Error.NotFound).id.clone()
+                let _ = take_lease(w, "n1/a", false)?
+                let _ = take_lease(w2, "n2/b", false)?
+                // The same content, so the same keys, in both projects.
+                good(p, [1, 2])?
+                good(other.id, [1, 2])?
+                assert register(named(w, "repo", 1, 1, 1, 0, "auto", [1, 2]), true, "")?.answer == .Taken
+                assert register(named(w, "repo", 1, 2, 2, 1, "auto", [2]), true, "")?.answer == .Taken
+                assert register(named(w2, "repo", 1, 50, 1, 0, "auto", [1, 2]), true, "")?.answer == .Taken
+                // A capture of this project naming a key only the other project has is not taken:
+                // the other's row is not this project's.
+                let _ = sql"INSERT INTO capture_packs (project_id, key, size, objects) VALUES (${other.id}::uuid, ${pk(77)}, 1, 0)".exec()?
+                assert !register(named(w, "repo", 1, 3, 3, 2, "auto", [2, 77]), true, "")?.again.is_empty()
+                age(w, 8 * 86_400)?
+                let _ = pass(false)?
+                assert state_of(p, 1)? == .Gone { gen: 0 }
+                assert pack_state(other.id, pk(1))? == .Live { gen: 0 } && pack_state(other.id, pk(77))? == .Live { gen: 0 }
+                let others = sql"SELECT count(*)::bigint FROM store_trash WHERE project_id = ${other.id}::uuid".scalar<i64>()?
+                assert others == 0
+                assert project_size(other.id)?.packs == 3 && project_size(other.id)?.deleting == 0
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}

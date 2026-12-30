@@ -20,6 +20,12 @@ pub enum Cmd {
     Sessions { json: bool }
     /// `mend discard <session> [<workspace>] [--node ID] [--confirm CODE]`.
     Discard { session: str, workspace: str, node: str, confirm: str, json: bool }
+    /// `mend session delete <session> [--confirm CODE]`.
+    SessionDelete { session: str, confirm: str, json: bool }
+    /// `mend recover <session> <chain> (--earlier N | --without) [--confirm CODE]`.
+    Recover { session: str, chain: str, choice: str, n: u64, confirm: str, json: bool }
+    /// `mend project store <project>`: what its saves cost in the store.
+    ProjectStore { project: str, json: bool }
     Diff { session: str }
     /// `mend server start`. Empty fields were not given, so what the install remembers is used.
     ServerStart { runtime: str, image: str, codex_login: str, port: u16 }
@@ -95,7 +101,7 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
             w.json = true
             continue
         }
-        if flag == "--save" || flag == "--no-wait" {
+        if flag == "--save" || flag == "--no-wait" || flag == "--without" {
             if inline is .Some(_) { fail usage("$flag takes no value.", topic) }
             w.switches.push(flag)
             continue
@@ -227,7 +233,24 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             none(w, topic)?
             return .ProjectList { json: w.json }
         }
+        if sub == "store" {
+            let topic = "project store"
+            let w = words(args, 2, topic, ["--json"])?
+            if w.help { return .Help { topic } }
+            return .ProjectStore { project: one(w, topic, "a project")?, json: w.json }
+        }
         fail usage("project has no command called $sub.", "project")
+    }
+    if first == "session" {
+        let sub = args.get_cloned(1) ?? ""
+        if sub == "" || sub == "--help" || sub == "-h" { return .Help { topic: "session delete" } }
+        if sub == "delete" {
+            let topic = "session delete"
+            let w = words(args, 2, topic, ["--json", "--confirm"])?
+            if w.help { return .Help { topic } }
+            return .SessionDelete { session: one(w, topic, "a session")?, confirm: w.values.lookup("--confirm") ?? "", json: w.json }
+        }
+        fail usage("session has no command called $sub.", "session delete")
     }
     if first == "server" { return parse_server_cmd(args)? }
     if first.starts_with("-") { fail usage("$first is not a command.", "") }
@@ -279,6 +302,19 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             if w.operands.is_empty() || w.operands.len() > 2 { fail usage("discard needs a session, and the workspace when it has more than one (`mend saves` names them).", topic) }
             .Discard { session: w.operands[0].clone(), workspace: w.operands.get_cloned(1) ?? "", node: w.values.lookup("--node") ?? "", confirm: w.values.lookup("--confirm") ?? "", json: w.json }
         },
+        "recover" => {
+            let w = words(args, 1, topic, ["--json", "--earlier", "--without", "--confirm"])?
+            if w.help { return .Help { topic } }
+            if w.operands.len() != 2 { fail usage("recover needs a session and the chain that lost a pack, as `mend saves` names it.", topic) }
+            let without = w.switches.contains("--without")
+            let earlier = w.values.lookup("--earlier")
+            if without == earlier.is_some() { fail usage("recover goes on from --earlier N, or --without the files that need the lost pack: one of them.", topic) }
+            let n: u64 = match earlier {
+                .Some(v) => std.num.parse_u64(v) catch { _ => fail usage("--earlier takes a capture's number.", topic) },
+                .None => 0,
+            }
+            .Recover { session: w.operands[0].clone(), chain: w.operands[1].clone(), choice: if without { "without" } else { "earlier" }, n, confirm: w.values.lookup("--confirm") ?? "", json: w.json }
+        },
         "sessions" => {
             let w = words(args, 1, topic, ["--json"])?
             if w.help { return .Help { topic } }
@@ -319,6 +355,9 @@ pub const MAIN_HELP: str = """
       mend saves <session> [--json]
       mend export <session> <workspace> [--json] [--no-wait]
       mend diff <session>
+      mend session delete <session> [--confirm CODE]
+      mend recover <session> <chain> (--earlier N | --without) [--confirm CODE]
+      mend project store <project> [--json]
       mend server start | stop | status | logs
       mend --help, mend <command> --help, mend --version
 
@@ -441,6 +480,37 @@ pub fn help_for(topic: str) -> Option<str> {
             one discards nothing. The session's saves and its branch stay, and its next prompt
             goes on from them. Only the session's owner can discard; it is recorded with who and
             when, and nothing is asked of the workspace after it.
+
+            """,
+        "session delete" => """
+            Usage: mend session delete <session> [--confirm CODE] [--json]
+
+            Deletes the session: its conversation and turns, its saves in the store (what no other
+            session of the project shares is freed), and every workspace it has, each removed by its
+            machine as any workspace is, after its work there is discarded. It first says what is
+            lost and asks you to type delete. Without a terminal it changes nothing: it prints what
+            is lost and a code, and `--confirm CODE` deletes. The code changes when the session
+            does, so an old one deletes nothing. A session with a turn running is not deleted: stop
+            it first. Branches already landed or exported to the project's repository are yours and
+            stay. Only the session's owner can delete it, and it is recorded with who and when.
+
+            """,
+        "recover" => """
+            Usage: mend recover <session> <chain> (--earlier N | --without) [--confirm CODE] [--json]
+
+            After a restore found the store without a pack the session's saves need, goes on in
+            one of two ways, which mend saves lists: from an earlier capture N of the chain that
+            needs no lost pack (what came after it is not restored), or --without every file that
+            needs the lost pack, each named first. Nothing runs on part of the work until you
+            choose. It first says what is lost and asks you to type recover; without a terminal it
+            prints that and a code, and `--confirm CODE` goes on. The choice is recorded.
+
+            """,
+        "project store" => """
+            Usage: mend project store <project> [--json]
+
+            What the project's saves cost in the store: bytes, captures and packs, and what is being
+            deleted. mend saves says the same of one session, and what deleting it frees.
 
             """,
         "sessions" => """

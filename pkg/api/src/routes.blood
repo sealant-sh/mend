@@ -24,21 +24,29 @@ pub enum Route {
     /// The owner discards a workspace's work that is not saved: without a code, what it would
     /// lose and the code; with it, the discard.
     Discard
+    /// The owner deletes the session: without a code, what it loses and the code; with it, the
+    /// deletion.
+    DeleteSession
+    /// After a restore that lost a pack, the owner chooses how to go on: an earlier capture that is
+    /// whole, or everything but the files that need the lost pack. Without a code, what each loses.
+    Recover
+    /// What a project's saves cost in the store.
+    ProjectStore
 }
 
 pub fn Route.all() -> Vec<Route> {
-    [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard]
+    [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore]
 }
 
 /// `GET` or `POST`.
 pub fn Route.method(r: Route) -> str {
     match r {
-        .CreateProject | .CreateSession | .SendPrompt | .Interrupt | .StopSession | .Export | .Discard => "POST",
+        .CreateProject | .CreateSession | .SendPrompt | .Interrupt | .StopSession | .Export | .Discard | .DeleteSession | .Recover => "POST",
         _ => "GET",
     }
 }
 
-/// The path pattern, with `{id}` for a session id.
+/// The path pattern, with `{id}` for a session's id, or a project's for `ProjectStore`.
 pub fn Route.pattern(r: Route) -> str {
     match r {
         .Health => "/health",
@@ -53,6 +61,9 @@ pub fn Route.pattern(r: Route) -> str {
         .Saves => "/sessions/{id}/saves",
         .Export => "/sessions/{id}/export",
         .Discard => "/sessions/{id}/discard",
+        .DeleteSession => "/sessions/{id}/delete",
+        .Recover => "/sessions/{id}/recover",
+        .ProjectStore => "/projects/{id}/store",
     }
 }
 
@@ -73,6 +84,9 @@ pub fn Route.id(r: Route) -> u32 {
         .Saves => 12,
         .Export => 13,
         .Discard => 14,
+        .DeleteSession => 15,
+        .Recover => 16,
+        .ProjectStore => 17,
     }
 }
 

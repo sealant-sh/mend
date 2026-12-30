@@ -295,7 +295,8 @@ No longer apply:
   that opens and is not its key's is removed and put again (tested).
 - A pack checked once is not checked again, so a store that loses an object after its register is
   found only by a restore (step 4).
-- Nothing is deleted from the server's store but a pack found not its key's (steps 5 and 6).
+- Nothing is deleted from the server's store but a pack found not its key's (steps 5 and 6). Step 6
+  deletes what no kept capture names: `docs/blood-capture-step6-retention.md`.
 - **Losing the master key loses every save.** `mend server start` makes it in
   `<install>/secrets/store-key` and says so; `mend-server` says so when it makes one. Back it up
   with the database, apart from the store.

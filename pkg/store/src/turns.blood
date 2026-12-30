@@ -101,8 +101,9 @@ priv fn settled_data(turn_id: str, outcome: session.Outcome, reason: str) -> sql
 /// when `owner` has no such session.
 pub fn queue_prompt(owner: str, session_id: str, text: str) -> Option<TurnRow> needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
-        let locked = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid AND owner_id = $owner::uuid FOR UPDATE")?
+        let locked = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid AND owner_id = $owner::uuid AND deleted_at IS NULL FOR UPDATE")?
         if locked is .None { return .None }
+        touch(tx, session_id)?
         // A new prompt is the person working on: a stop's save is over, and the node lets the
         // workspace's processes go on before it runs the turn.
         save_live(tx, session_id)?
@@ -207,6 +208,7 @@ pub fn step_turn(id: str, epoch: u32, step: TurnStep) -> Option<session.Turn> ne
             .Settle { outcome, reason } => {
                 let .Some(next) = t.apply(epoch, .Settle { outcome }) else { return .None }
                 write_turn(tx, id, next)?
+                touch(tx, sid)?
                 let _ = append_event(tx, sid, id, "turn.settled", settled_data(id, outcome, reason))?
                 .Some(next)
             },

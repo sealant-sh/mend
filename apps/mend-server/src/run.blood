@@ -416,6 +416,19 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
             say("the store's reads play ${get_faults.len()} faults for a test")
             Hub.set_get_faults(get_faults)
         }
+        // And its deletes: `refuse`, `gone`, `slowMS` or `ok`, each `name*count`.
+        let delete_faults: Vec<str> = []
+        for item in (std.sys.Env.var("MEND_SERVER_TEST_STORE_DELETE_FAULTS") ?? "").split(",") {
+            let t = item.trim()
+            if t.is_empty() { continue }
+            let parts = t.split("*")
+            let times = std.num.parse_u64(parts.get_cloned(1) ?? "1") ?? 1
+            for _ in 0..std.num.min(times, 10_000) { delete_faults.push(parts[0].clone()) }
+        }
+        if !delete_faults.is_empty() {
+            say("the store's deletes play ${delete_faults.len()} faults for a test")
+            Hub.set_delete_faults(delete_faults)
+        }
         // Before anything is answered: a node that connects at once must not hear that its token
         // is wrong. Its next try would pass, but its log would have said so.
         let tokens = provide { sql.pg.Pooled(pool) } {
@@ -440,12 +453,18 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
             let grace = remove_after_secs()
             Hub.set_grace(grace)
             let t_remover = fork { run_remover(pool, handle, grace) }
+            let idle = idle_stop_secs()
+            Hub.set_idle(idle)
+            let tick = retention_tick_ms()
+            let pause = retention_pause_ms()
+            let t_retention = fork { run_retention(pool, handle, keep.clone(), idle, tick, pause) }
             let store_secret: Vec<u8> = match keep.clone() { .Some(k) => k.objects.token_secret.clone(), .None => [] }
             let served = run_front(move srv, wpool, signals, store_secret)
             handle.shutdown()
             let engine_code = std.tasks.Task.join_ok(move t_engine)
             std.tasks.Task.join_ok(move t_feeder)
             std.tasks.Task.join_ok(move t_remover)
+            std.tasks.Task.join_ok(move t_retention)
             wpool.close()
             std.tasks.Task.join_ok(move t_workers)
             if served { engine_code } else { 1 }
@@ -506,5 +525,49 @@ pub fn forget_node_command(url: str, node: str, yes: bool) -> u8 needs { std.sys
         let _ = try std.sys.Stdio.write_out(std.bytes.of_str("nothing was changed: $unsaved of those hold work that is not saved; run again with --yes to forget it\n").view_of())
         return 3
     }
+    0
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct ProjectSizeRow { id: str, name: str, owner: str, sessions: i64 }
+
+/// `mend-server store`: what the store holds for each project, for the server's operator.
+pub fn store_command(url: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    if url.is_empty() {
+        say("no database URL: pass --database-url or set $DATABASE_ENV")
+        return 2
+    }
+    let done = try {
+        let pool = open_once(url)?
+        let r = provide { sql.pg.Pooled(pool) } {
+            try {
+                let rows = sql"SELECT p.id::text AS id, p.name, coalesce(o.name, '') AS owner, (SELECT count(*) FROM sessions s WHERE s.project_id = p.id AND s.deleted_at IS NULL)::bigint AS sessions FROM projects p LEFT JOIN people o ON o.id = p.owner_id ORDER BY p.created_at".query_as<ProjectSizeRow>()?
+                let sizes: Vec<(ProjectSizeRow, store.StoreSize)> = []
+                for p in rows { sizes.push((p.clone(), store.project_size(p.id)?)) }
+                (sizes, store.trash_state()?)
+            }
+        }
+        pool.close()
+        match move r {
+            .Ok(x) => x,
+            .Err(e) => fail store.ControlError.Db { why: std.text.show(e) },
+        }
+    }
+    let .Ok((sizes, trash)) = done else {
+        say("cannot reach the database: ${done.err().map { move e => std.text.show(e) } ?? ""}")
+        return 1
+    }
+    let out = std.bytes.Bytes.new()
+    let total: i64 = 0
+    for (p, z) in sizes {
+        total += z.bytes
+        out.push_str("project ${p.name} (${p.id}) of ${p.owner}: ${store.bytes_words(z.bytes)} in ${z.captures} captures and ${z.packs} packs, ${p.sessions} sessions")
+        if z.deleting > 0 { out.push_str("; ${store.bytes_words(z.deleting)} nothing names, being deleted") }
+        out.push_str("\n")
+    }
+    out.push_str("in all: ${store.bytes_words(total)}; ${trash.waiting} deletions waiting")
+    if trash.failing > 0 { out.push_str(", ${trash.failing} of them refused by the store and tried again later: ${trash.why}") }
+    out.push_str("\n")
+    let _ = try std.sys.Stdio.write_out(out.view_of())
     0
 }

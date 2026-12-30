@@ -71,6 +71,11 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) 
         let _ = exec(mut c, user, ["rm", "-f", bundle], "/", [])?
         need(cloned, "git clone of the bundle of $path")?
     }
+    // The workspace's git never repacks on its own: a repack writes every object again in new
+    // packs, and the next save would upload the whole repository again (docs/blood-capture.md).
+    // The setting is in the repository's own config, so it travels with its saves.
+    need(exec(mut c, user, ["git", "-C", REPO, "config", "gc.auto", "0"], "/", [])?, "git config gc.auto 0")?
+    need(exec(mut c, user, ["git", "-C", REPO, "config", "maintenance.auto", "false"], "/", [])?, "git config maintenance.auto false")?
     let head = exec(mut c, user, ["git", "-C", REPO, "rev-parse", "HEAD"], "/", [])?
     need(head, "git rev-parse HEAD")?
     let base = (head.out.to_str() ?? "").trim()

@@ -1,0 +1,250 @@
+namespace mend.server
+
+// What retention costs, measured: a project with 1,000 captures over four sessions naming 10,000
+// packs, on the server's disk or in S3 (MEND_TEST_SAVES_STORE=s3) reached through
+// `tooling/tcp-delay.py`, so each round trip to the store takes 40 ms. The server's own retention
+// look runs here, in this process, as its thread runs it, while a fifth session registers a
+// capture after another, each timed. Tagged `measure`; it prints what it measured.
+
+priv const SESSIONS: u64 = 4
+priv const CAPTURES_EACH: u64 = 250
+priv const PACKS_EACH_CAPTURE: u64 = 10
+/// How many captures each pack stays named for.
+priv const PACK_LIFE: u64 = 30
+
+priv fn mkey_at(prefix: u64, i: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(32, 0)
+    out[0] = prefix.to_u8()
+    for j in 0u64..8 { out[31 - j] = ((i >> (j * 8)) & 255).to_u8() }
+    out
+}
+
+/// This process's peak resident memory since `peak_reset`, in KiB.
+priv fn own_peak_kib() -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/self/status") ?? ""
+    for l in text.lines() {
+        if l.starts_with("VmHWM:") {
+            let digits = l.replace("VmHWM:", "").replace("kB", "").trim()
+            return std.num.parse_u64(digits) ?? 0
+        }
+    }
+    0
+}
+
+priv fn own_peak_reset() needs { std.sys.Fs } { let _ = try std.sys.Fs.write("/proc/self/clear_refs", std.bytes.of_str("5")) }
+
+/// Rows read by scans of whole tables that grow with a project's history, so far.
+priv fn scanned_rows() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT coalesce(sum(seq_tup_read), 0)::bigint FROM pg_stat_user_tables WHERE relname IN ('captures', 'capture_packs', 'capture_spans', 'capture_objects', 'capture_dirs')".scalar<i64>()?
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct ScanRow { relname: str, n: i64 }
+
+/// Rows read by whole-table scans of each of retention's tables, so far.
+priv fn scans_by_table() -> Map<str, i64> needs { sql.Db } fails { sql.Error } {
+    let out: Map<str, i64> = Map.new()
+    for r in move sql"SELECT relname::text AS relname, coalesce(seq_tup_read, 0)::bigint AS n FROM pg_stat_user_tables WHERE relname IN ('captures', 'capture_packs', 'capture_spans', 'capture_objects', 'capture_dirs', 'worktrees', 'sessions', 'store_trash', 'capture_uploads', 'pack_candidates', 'capture_pins', 'workspaces', 'turns')".query_as<ScanRow>()? { out.insert(r.relname.clone(), r.n) }
+    out
+}
+
+priv fn scan_words(before: Map<str, i64>, after: Map<str, i64>) -> str {
+    let parts: Vec<str> = []
+    after.for_each({ t, n =>
+        let d = n - (before.lookup(t) ?? 0)
+        if d > 0 { parts.push("$t $d") }
+    })
+    if parts.is_empty() { "none" } else { std.text.join(parts, ", ") }
+}
+
+/// Writes every object of the project into the store: packs, then manifests.
+priv fn fill_measured_store(k: Keeping, project: str) -> u64 needs { ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let body = Vec.filled<u8>(capture.vault.HEADER + 64, 7)
+    let put: u64 = 0
+    let packs = SESSIONS * CAPTURES_EACH * PACKS_EACH_CAPTURE
+    for i in 1..packs + 1 {
+        let .Some(key) = capture.format.Key.from_bytes(mkey_at(0xa0, i).view_of()) else { continue }
+        if k.objects.put(project, .Packs, key, 0, body.view_of()) { put += 1 }
+    }
+    for i in 1..SESSIONS * CAPTURES_EACH + 1 {
+        let .Some(key) = capture.format.Key.from_bytes(mkey_at(0xb0, i).view_of()) else { continue }
+        if k.objects.put(project, .Manifests, key, 0, body.view_of()) { put += 1 }
+    }
+    put
+}
+
+/// The rows of a history: four sessions of 250 captures each, a capture an hour less two minutes
+/// apart (ten days), each opening ten packs that the next thirty name.
+priv fn fill_measured_rows(project: str, worktrees: [str]) needs { sql.Db } fails { sql.Error } {
+    let packs = SESSIONS * CAPTURES_EACH * PACKS_EACH_CAPTURE
+    let _ = sql"INSERT INTO capture_packs (project_id, key, size, objects) SELECT $project::uuid, decode('a0' || lpad(to_hex(i), 62, '0'), 'hex'), 1048576, 10 FROM generate_series(1, $packs) AS i".exec()?
+    // Ten objects in each, as a check keeps them: 100,000 rows.
+    let _ = sql"INSERT INTO capture_objects (project_id, key, pack, kind, off, len, size) SELECT $project::uuid, decode('d0' || lpad(to_hex(p.id * 16 + j), 62, '0'), 'hex'), p.id, 0, j * 100, 100, 200 FROM capture_packs p, generate_series(0, 9) AS j WHERE p.project_id = $project::uuid".exec()?
+    for wi in 0..worktrees.len() {
+        let w = worktrees[wi].clone()
+        let base = (wi * CAPTURES_EACH).to_i64()
+        let each = CAPTURES_EACH.to_i64()
+        let _ = sql"INSERT INTO captures (worktree_id, chain, n, id, kind, epoch, registered_at, size) SELECT $w::uuid, 'repo', n, decode('b0' || lpad(to_hex($base + n), 62, '0'), 'hex'), CASE WHEN n % 50 = 0 THEN 'mark' ELSE 'auto' END, 1, now() - make_interval(mins => (($each - n) * 58)::int), 4096 FROM generate_series(1, $each) AS n".exec()?
+        let per = PACKS_EACH_CAPTURE.to_i64()
+        let life = PACK_LIFE.to_i64()
+        let _ = sql"INSERT INTO capture_spans (worktree_id, chain, pack, first_n, last_n) SELECT $w::uuid, 'repo', p.id, n, CASE WHEN n + $life - 1 >= $each THEN NULL ELSE n + $life - 1 END FROM generate_series(1, $each) AS n, LATERAL (SELECT id FROM capture_packs WHERE project_id = $project::uuid AND key IN (SELECT decode('a0' || lpad(to_hex(($base + n - 1) * $per + j), 62, '0'), 'hex') FROM generate_series(1, $per) AS j)) AS p".exec()?
+        let last = sql"SELECT id FROM captures WHERE worktree_id = $w::uuid AND n = $each".scalar<Vec<u8>>()?
+        let hl: Vec<store.HeadJson> = [store.HeadJson { chain: "repo", id: store.hex(last.view_of()), n: CAPTURES_EACH, kind: "auto" }]
+        let heads = std.json.encode(hl)
+        let _ = sql"UPDATE worktrees SET heads = $heads::jsonb, epoch = 1, holder = 'n1/w', retain_at = now() WHERE id = $w::uuid".exec()?
+    }
+}
+
+priv fn percentile_of(xs: Vec<u64>, p: u64) -> u64 {
+    if xs.is_empty() { return 0 }
+    let v = xs.clone()
+    v.sort()
+    v[std.num.min(v.len() - 1, v.len() * p / 100)]
+}
+
+/// The fifth session's registers while retention runs: each names fifty packs the heads keep.
+priv fn registers_while(pool: sql.pg.Pool, w: str, stop: std.sync.Atomic<bool>) -> Vec<u64> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let n: u64 = 0
+    let times: Vec<u64> = []
+    loop {
+        if stop.load(.Acquire) { return times }
+        let ps: Vec<Vec<u8>> = []
+        // The packs the newest captures of the first session name: live throughout.
+        for j in 0..50u64 { ps.push(mkey_at(0xa0, (CAPTURES_EACH - 1) * PACKS_EACH_CAPTURE - j)) }
+        let parent: Vec<u8> = if n == 0 { [] } else { mkey_at(0xc0, n) }
+        let r = store.Register { worktree: w.clone(), chain: "repo", epoch: 1, id: mkey_at(0xc0, n + 1), n: n + 1, parent, kind: "auto", packs: ps }
+        let t0 = now_ns()
+        let got = provide { sql.pg.Pooled(pool) } { try store.register(r, true, "") }
+        times.push((now_ns() - t0) / 1_000_000)
+        if got is .Ok(x) && x.answer == capture.Answer.Taken && x.again.is_empty() { n += 1 }
+        sleep_ms(20)
+    }
+}
+
+priv fn delay_connections(file: str) -> u64 needs { std.sys.Fs } { std.num.parse_u64((std.sys.Fs.read_text(file) ?? "0").trim()) ?? 0 }
+
+priv fn measure_retention(name: str) -> bool needs { Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ossl.Sys, czstd.Sys } {
+    let .Some(url) = store.test_database_url(name) else { return store.database_unset() }
+    let s3 = (std.sys.Env.var("MEND_TEST_SAVES_STORE") ?? "") == "s3"
+    let failures: Vec<str> = []
+    let made: Option<bool> = try {
+        let base = store.pg_config(url)?
+        let dbname = store.scratch_name()?
+        let config = store.create_scratch(base, dbname)?
+        let pc = sql.pg.PoolConfig.from_pg(config)
+        pc.max_size = 8
+        let pool = sql.pg.Pool.open(pc)?
+        let measured: Option<bool> = try measured_run(pool, s3, mut failures)
+        pool.close()
+        store.drop_scratch(base, dbname)?
+        measured ?? false
+    }
+    check(mut failures, made.is_some(), "the measurement ran")
+    report(failures)
+}
+
+priv fn measured_run(pool: sql.pg.Pool, s3: bool, mut failures: Vec<str>) -> bool needs { Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ossl.Sys, czstd.Sys } fails { std.sys.IoError, sql.Error } {
+        let dir = (sh_run("mktemp -d")?).stdout.trim()
+        let _ = sh_run("mkdir -m 0700 '$dir/store'")?
+        let count_file = "$dir/connections"
+        let delay: Option<Bg> = .None
+        let backend: objstore.Backend = .Disk { dir: "$dir/store" }
+        let far: objstore.Backend = .Disk { dir: "$dir/store" }
+        if s3 {
+            let near = s3_env()
+            backend = .S3 { s3: near.clone() }
+            // The same bucket through a proxy that adds 40 ms to every round trip.
+            let p = 20_000 + (now_ns() / 1_000) % 20_000
+            let target = near.endpoint.split(":").get_cloned(2) ?? "9000"
+            let root = std.sys.Env.var("MEND_REPO_ROOT") ?? std.sys.Env.var("PWD") ?? "."
+            delay = .Some(start_bg(["python3", "-I", std.path.join(root, "tooling/tcp-delay.py"), "$p", target.trim_matches("/"), "40", count_file.clone()], ["PATH=${std.sys.Env.var("PATH") ?? ""}"], "$dir/delay.log")?)
+            sleep_ms(500)
+            let farther = near.clone()
+            farther.endpoint = near.endpoint.replace(":$target", ":$p")
+            far = .S3 { s3: farther }
+        }
+        let keep = Keeping { objects: objstore.Objects { backend, token_secret: std.bytes.of_str("measure-secret") }, master: [] }
+        let keep_far = Keeping { objects: objstore.Objects { backend: far, token_secret: std.bytes.of_str("measure-secret") }, master: [] }
+        let (project, worktrees, extra) = provide { sql.pg.Pooled(pool) } {
+            let _ = store.migrate()?
+            let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x5a), "")?
+            let p = store.create_project(ada.id, "measured", ["/tmp/none"])?
+            let ws: Vec<str> = []
+            for _ in 0..SESSIONS {
+                let sess = store.create_session(ada.id, p.id, "")? ?? fail sql.Error.NotFound
+                ws.push((store.worktree_of(sess.id)? ?? fail sql.Error.NotFound).id.clone())
+            }
+            let fifth = store.create_session(ada.id, p.id, "")? ?? fail sql.Error.NotFound
+            let ew = (store.worktree_of(fifth.id)? ?? fail sql.Error.NotFound).id.clone()
+            let _ = store.take_lease(ew, "n1/x", false)?
+            fill_measured_rows(p.id, ws.view_of())?
+            (p.id.clone(), ws, ew)
+        }
+        let t_fill = now_ns()
+        let put = fill_measured_store(keep, project)
+        std.sys.Stdio.eprintln("retention measured: ${if s3 { "S3" } else { "disk" }}: $put objects put in ${(now_ns() - t_fill) / 1_000_000} ms to set up")
+        let seq0 = provide { sql.pg.Pooled(pool) } { scanned_rows()? }
+        let by0 = provide { sql.pg.Pooled(pool) } { scans_by_table()? }
+        own_peak_reset()
+        let kib0 = own_peak_kib()
+        let stop = std.sync.Atomic.new(false)
+        let t0 = now_ns()
+        let looks: u64 = 0
+        let total = Looked {}
+        let c0 = delay_connections(count_file)
+        let times = scope {
+            let reg = fork { registers_while(pool, extra, stop) }
+            let failed: Option<str> = .None
+            loop {
+                let got = try retention_once(pool, .Some(keep_far.clone()), 0, 0)
+                let .Ok(l) = got else {
+                    failed = .Some("a look failed")
+                    break
+                }
+                looks += 1
+                total.dropped += l.dropped
+                total.doomed += l.doomed
+                total.deleted += l.deleted
+                total.refused += l.refused
+                let left: i64 = provide { sql.pg.Pooled(pool) } { (try sql"SELECT (SELECT count(*) FROM store_trash WHERE NOT again AND due_at <= now()) + (SELECT count(*) FROM pack_candidates) + (SELECT count(*) FROM worktrees WHERE retain_at <= now())".scalar<i64>()).ok() ?? 0 }
+                if left == 0 || looks > 10_000 { break }
+            }
+            stop.store(true, .Release)
+            let t = std.tasks.Task.join_ok(move reg)
+            if failed is .Some(w) { failures.push(w) }
+            t
+        }
+        let ms = (now_ns() - t0) / 1_000_000
+        let peak = own_peak_kib()
+        let requests = delay_connections(count_file) - c0
+        // A look with nothing due: what it reads.
+        sleep_ms(1_500)
+        let seq1 = provide { sql.pg.Pooled(pool) } { scanned_rows()? }
+        let by1 = provide { sql.pg.Pooled(pool) } { scans_by_table()? }
+        let t1 = now_ns()
+        let idle = retention_once(pool, .Some(keep_far), 0, 0)?
+        let idle_ms = (now_ns() - t1) / 1_000_000
+        sleep_ms(1_500)
+        let seq2 = provide { sql.pg.Pooled(pool) } { scanned_rows()? }
+        let by2 = provide { sql.pg.Pooled(pool) } { scans_by_table()? }
+        let kept = provide { sql.pg.Pooled(pool) } { sql"SELECT count(*)::bigint FROM captures".scalar<i64>()? }
+        let named_gone = provide { sql.pg.Pooled(pool) } { sql"SELECT count(*)::bigint FROM capture_spans s JOIN capture_packs p ON p.id = s.pack WHERE p.state <> 'live'".scalar<i64>()? }
+        std.sys.Stdio.eprintln("retention measured: ${if s3 { "S3 through a 40 ms round trip" } else { "disk" }}: ${total.dropped} of ${SESSIONS * CAPTURES_EACH} captures dropped (${kept} kept), ${total.doomed} of ${SESSIONS * CAPTURES_EACH * PACKS_EACH_CAPTURE} packs doomed, ${total.deleted} objects deleted (${total.refused} refused), in $ms ms over $looks looks; ${if s3 { "$requests connections to the store; " } else { "" }}peak memory ${peak / 1_024} MiB (from ${kib0 / 1_024}); while it ran, ${times.len()} registers of another session: median ${percentile_of(times, 50)} ms, p95 ${percentile_of(times, 95)} ms, max ${percentile_of(times, 100)} ms")
+        std.sys.Stdio.eprintln("retention measured: a look with nothing due took $idle_ms ms; it read ${seq2 - seq1} rows of the tables that grow with history by whole-table scans (the loaded looks ${seq1 - seq0}: ${scan_words(by0, by1)}); by table: ${scan_words(by1, by2)}; it did ${idle.dropped + idle.doomed + idle.deleted}")
+        check(mut failures, total.dropped > 0 && total.deleted > 0, "retention dropped and deleted")
+        check(mut failures, put == SESSIONS * CAPTURES_EACH * (PACKS_EACH_CAPTURE + 1), "every object was put: $put")
+        check(mut failures, named_gone == 0, "no kept capture names a pack that is not live")
+        check(mut failures, seq2 - seq1 < 100, "a look with nothing due scans no table that grows with history whole: ${seq2 - seq1} rows")
+        if delay is .Some(d) { kill_bg(d) }
+        let _ = sh_run("rm -rf '$dir'")?
+        true
+}
+
+@tag("db")
+@tag("measure")
+@timeout(ms: 3_600_000)
+test "measured: retention over a project of 1,000 captures and 10,000 packs" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ossl.Sys, czstd.Sys, Hub.Memory } {
+        assert measure_retention("measured: retention over a project of 1,000 captures and 10,000 packs")
+    }
+}

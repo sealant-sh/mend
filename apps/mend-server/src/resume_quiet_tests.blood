@@ -84,6 +84,7 @@ priv fn forget_code(r: Rig, sid: str) -> str needs { std.sys.Net, std.sys.Dns, s
         let ran = provide { sql.pg.Pooled(pool) } {
             try {
                 let _ = sql"DELETE FROM captures c USING worktrees w WHERE w.id = c.worktree_id AND w.session_id = $sid::uuid AND c.chain <> 'home'".exec()?
+                let _ = sql"DELETE FROM capture_spans s USING worktrees w WHERE w.id = s.worktree_id AND w.session_id = $sid::uuid AND s.chain <> 'home'".exec()?
                 let _ = sql"UPDATE worktrees SET heads = (SELECT jsonb_agg(h) FROM jsonb_array_elements(heads) h WHERE h->>'chain' = 'home') WHERE session_id = $sid::uuid".exec()?
             }
         }

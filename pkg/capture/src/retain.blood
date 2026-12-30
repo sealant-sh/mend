@@ -1,0 +1,208 @@
+namespace capture
+
+// What is kept of a session's saves, and for how long, and when an object of the store may go.
+// Two pure parts, which the server holds to Postgres (`pkg/store/src/retention.blood`):
+//
+// - `retain`: which registered captures a session keeps. Every `auto` capture for 24 hours, then
+//   the newest of each UTC hour for 7 days; every `mark` and `final`, each chain's head, and every
+//   capture something else still reads (a checkpoint, a landing, a diff's base, a restore under
+//   way), for the session's life.
+// - `PackState`: one pack of a project in the store, as the server's row says it is. Packs are
+//   shared between the captures, chains and sessions of a project, so a pack goes only once no
+//   kept capture names it, and never while a register may still take it as stored. The steps of
+//   the guard (`docs/blood-capture-step6-retention.md`) are its transitions, and
+//   `retain_tests.blood` explores them with every register, upload, restore and deletion crashing
+//   or arriving late.
+
+/// The kind of a registered capture, as its manifest says.
+@derive(Copy, Eq, Hash, Show)
+pub enum Kind { Auto, Mark, Final }
+
+/// One registered capture of a session, as retention reads it.
+@derive(Eq, Show)
+pub struct Held {
+    pub chain: str
+    pub n: u64
+    pub kind: Kind
+    /// When it was registered, in Unix seconds.
+    pub at: i64
+}
+
+/// A capture by its chain and place: what something else still reads.
+@derive(Eq, Hash, Show)
+pub struct Place {
+    pub chain: str
+    pub n: u64
+}
+
+pub const HOUR_SECS: i64 = 3_600
+/// Every `auto` capture is kept this long.
+pub const ALL_SECS: i64 = 86_400
+/// The newest `auto` capture of each hour is kept this long.
+pub const HOURLY_SECS: i64 = 604_800
+
+/// What `retain` decided.
+@derive(Eq, Show)
+pub struct Retained {
+    /// For each capture `retain` was given, in its order: kept.
+    pub keep: Vec<bool>
+    /// The earliest time, in Unix seconds, at which the answer can change with nothing new
+    /// registered or needed: when a kept `auto` capture turns 24 hours or 7 days old. `MAX` when
+    /// nothing kept will ever go on its age.
+    pub next: i64
+}
+
+/// Which of a session's captures are kept at `now`. `held` is every capture of the session that is
+/// still kept; each chain's head is its highest `n` there. `needed` names captures something else
+/// reads, which are kept whatever their age.
+///
+/// An `auto` capture younger than 24 hours is kept. From 24 hours old, only the newest `auto`
+/// capture of its UTC hour (by registration time, the newest by `n`) is kept, until it is 7 days
+/// old; an hour's newest is chosen among all of that hour's `auto` captures, young or old, so a
+/// capture that is the hour's newest stays so as it ages. Exactly 24 hours old is thinned, and
+/// exactly 7 days old is dropped. `mark` and `final` captures are never dropped on their age.
+pub fn retain(held: [Held], now: i64, needed: [Place]) -> Retained {
+    let heads: Map<str, u64> = Map.new()
+    for h in held {
+        let top = heads.lookup(h.chain) ?? 0
+        if h.n > top { heads.insert(h.chain.clone(), h.n) }
+    }
+    // The newest auto capture of each (chain, hour).
+    let newest: Map<str, u64> = Map.new()
+    for h in held {
+        if h.kind != Kind.Auto { continue }
+        let key = "${h.chain}\n${hour_of(h.at)}"
+        let top = newest.lookup(key) ?? 0
+        if h.n > top { newest.insert(key, h.n) }
+    }
+    let want: Set<str> = Set.new()
+    for p in needed { let _ = want.insert("${p.chain}\n${p.n}") }
+    let keep: Vec<bool> = Vec.with_capacity(held.len())
+    let next = std.i64.MAX
+    for h in held {
+        let age = if now > h.at { now - h.at } else { 0 }
+        let head = (heads.lookup(h.chain) ?? 0) == h.n
+        let sure = h.kind != Kind.Auto || head || want.contains("${h.chain}\n${h.n}")
+        let winner = (newest.lookup("${h.chain}\n${hour_of(h.at)}") ?? 0) == h.n
+        let kept = sure || age < ALL_SECS || (winner && age < HOURLY_SECS)
+        keep.push(kept)
+        if !kept || sure { continue }
+        // When this one's answer changes on its age alone.
+        let at = if age < ALL_SECS && !winner { h.at + ALL_SECS } else { h.at + HOURLY_SECS }
+        if at < next { next = at }
+    }
+    Retained { keep, next }
+}
+
+/// The UTC hour a time is in, counted from 1970.
+pub fn hour_of(at: i64) -> i64 {
+    if at >= 0 { at / HOUR_SECS } else { (at - HOUR_SECS + 1) / HOUR_SECS }
+}
+
+/// One pack of a project, as the server's row says it is. A pack's name in the store carries its
+/// generation (`gen`), so a deletion that lands late, after the pack was put again, removes a
+/// generation nothing names: a removed generation is a tombstone, and never comes back.
+@derive(Copy, Eq, Hash, Show)
+pub enum PackState {
+    /// No check ever found it good.
+    Absent
+    /// A check read generation `gen` whole and found it its key's. A register may take it as
+    /// stored, and a plan does not put it again.
+    Live { gen: u32 }
+    /// No kept capture named it, under the project's guard: generation `gen` is being deleted, and
+    /// nothing takes it as stored.
+    Doomed { gen: u32 }
+    /// The store said generation `gen` is gone. The next put is generation `gen + 1`.
+    Gone { gen: u32 }
+    /// A restore found the store without generation `gen`, and the store said so: nothing takes it
+    /// as stored, and a workspace that still has it may put it there again.
+    Lost { gen: u32 }
+}
+
+/// What a plan answers for a pack a capture names.
+@derive(Copy, Eq, Show)
+pub enum Plan {
+    /// The store has it, as a check found: it is not put again.
+    Skip
+    /// Put it, as generation `gen`.
+    Put { gen: u32 }
+    /// It is being deleted: ask again once it is gone, then put it anew.
+    Wait
+}
+
+/// The plan's answer for a pack in state `s`.
+pub fn PackState.plan(s: PackState) -> Plan {
+    match s {
+        .Absent => .Put { gen: 0 },
+        .Live { .. } => .Skip,
+        .Doomed { .. } => .Wait,
+        .Gone { gen } => .Put { gen: gen + 1 },
+        .Lost { gen } => .Put { gen },
+    }
+}
+
+/// The generation a check reads when it has no live row to trust: the one the plan puts. `None`
+/// while the pack is being deleted.
+pub fn PackState.reads(s: PackState) -> Option<u32> {
+    match s.plan() {
+        .Put { gen } => .Some(gen),
+        .Skip => if s is .Live { gen } { .Some(gen) } else { .None },
+        .Wait => .None,
+    }
+}
+
+/// A check read generation `gen` whole and found it its key's. A doomed pack is never brought
+/// back: its deletion may already be on its way to the store.
+pub fn PackState.verified(s: PackState, gen: u32) -> Option<PackState> {
+    match s {
+        .Live { gen: g } => if g == gen { .Some(s) } else { .None },
+        .Doomed { .. } => .None,
+        _ => if s.reads() == .Some(gen) { .Some(.Live { gen }) } else { .None },
+    }
+}
+
+/// Under the project's guard, with no capture naming it: the pack goes. `None`: it stays.
+pub fn PackState.doom(s: PackState, named: bool) -> Option<PackState> {
+    if named { return .None }
+    match s {
+        .Live { gen } | .Lost { gen } => .Some(.Doomed { gen }),
+        _ => .None,
+    }
+}
+
+/// The store answered that generation `gen` is gone: deleted now, or not there already.
+pub fn PackState.deleted(s: PackState, gen: u32) -> Option<PackState> {
+    match s {
+        .Doomed { gen: g } => if g == gen { .Some(.Gone { gen }) } else { .None },
+        _ => .None,
+    }
+}
+
+/// A put of generation `gen` was signed a day ago and nothing registered since that names it: it
+/// goes as a doomed pack would, so a register that wants it after waits until it is gone and puts
+/// it anew. `None`: a check found it good since, or it is not the generation a put would make.
+pub fn PackState.abandoned(s: PackState, gen: u32) -> Option<PackState> {
+    match s {
+        .Absent => if gen == 0 { .Some(.Doomed { gen }) } else { .None },
+        .Gone { gen: g } => if gen == g + 1 { .Some(.Doomed { gen }) } else { .None },
+        _ => .None,
+    }
+}
+
+/// A restore found generation `gen` missing and the store confirmed it.
+pub fn PackState.missing(s: PackState, gen: u32) -> Option<PackState> {
+    match s {
+        .Live { gen: g } => if g == gen { .Some(.Lost { gen }) } else { .None },
+        _ => .None,
+    }
+}
+
+/// A register may take its capture only if every pack it names is live, read under the project's
+/// guard in the register's own transaction: a check that found a pack good earlier is not enough,
+/// since retention may have doomed it since.
+pub fn may_take(packs: [PackState]) -> bool {
+    for p in packs {
+        if !(p is .Live { .. }) { return false }
+    }
+    true
+}

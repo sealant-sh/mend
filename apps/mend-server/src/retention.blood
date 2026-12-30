@@ -1,0 +1,194 @@
+namespace mend.server
+
+// What is kept, and for how long: a thread of its own, once every few seconds, so no slow store
+// or long look holds up a turn or a register. Each look is a list of steps, each one or a few
+// transactions of `pkg/store/src/retention.blood`, each safe to repeat, so a server killed between
+// any two goes on from where it was at its next look: nothing is "already done" until its row says
+// so.
+//
+// 1. Worktrees due (a capture may go on its age, or its session was deleted): `capture.retain`
+//    decides, dropped captures go with their manifests to the trash, and the packs no kept span
+//    names are candidates.
+// 2. Candidates, a project at a time under its guard: a pack nothing names now is doomed and put
+//    in the trash. The guard is the register's: `store.retention.blood` says why both never land.
+// 3. The trash: each object deleted in its own request, at most `DELETES_PER_LOOK` a look, four at
+//    once, for a minute at most, so a store that is slow, silent or refusing holds up nothing else
+//    for long; a refusal is tried again from a minute to an hour later, and the operator reads why.
+// 4. Uploads planned a day ago that nothing registered: to the trash, as doomed packs.
+// 5. Sessions idle for the server's idle time: stopped as a person's stop is.
+// 6. Deleted sessions whose workspaces are all removed and whose saves are all gone: what is left
+//    of them goes.
+
+/// How often retention looks.
+pub const RETENTION_TICK_MS: u64 = 5_000
+/// At most this many deletions a look, four at once.
+pub const DELETES_PER_LOOK: i64 = 512
+pub const DELETERS: u64 = 4
+/// A look's deletions stop after this long, so a store that is slow or does not answer holds up
+/// the idle stops and the rest of the look for a minute at most; what is left waits for the next.
+pub const DELETE_BUDGET_MS: u64 = 60_000
+/// An upload planned this long ago that nothing registered since goes to the trash.
+pub const UPLOAD_SECS: i64 = 86_400
+/// A session with nothing asked of it for this long is stopped (`MEND_SERVER_IDLE_STOP_SECS`; 0
+/// turns it off).
+pub const IDLE_STOP_SECS: i64 = 86_400
+
+/// The idle time, or what `MEND_SERVER_IDLE_STOP_SECS` says; 0 is off.
+pub fn idle_stop_secs() -> i64 needs { std.sys.Env } {
+    let v: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_SERVER_IDLE_STOP_SECS") ?? "")
+    match v { .Some(n) if n <= 86_400 * 365 => n.to_i64(), _ => IDLE_STOP_SECS }
+}
+
+/// How often retention looks, or what `MEND_SERVER_RETENTION_TICK_MS` says (for tests).
+pub fn retention_tick_ms() -> u64 needs { std.sys.Env } {
+    let v: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_SERVER_RETENTION_TICK_MS") ?? "")
+    match v { .Some(n) if n >= 50 && n <= 3_600_000 => n, _ => RETENTION_TICK_MS }
+}
+
+/// What one look did.
+@derive(Eq, Show)
+pub struct Looked {
+    pub dropped: u64 = 0
+    pub doomed: u64 = 0
+    pub deleted: u64 = 0
+    pub refused: u64 = 0
+    pub swept: u64 = 0
+    pub stopped: u64 = 0
+    pub purged: u64 = 0
+}
+
+priv fn rlog(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-server: retention: $line") }
+
+/// For tests: a pause after each step a look takes, so a test can kill the server between two.
+priv fn step_done(step: str, pause_ms: u64) needs { std.sys.Stdio } {
+    if pause_ms == 0 { return }
+    rlog("step $step")
+    sleep_ms(pause_ms)
+}
+
+/// One object deleted from the store, as the trash names it: the store's answer.
+priv fn delete_one(k: Keeping, t: store.TrashRow) -> objstore.Deleted needs { Hub, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    // For tests: a store that refuses deletes, is slow, or answers for objects already gone.
+    let fault = Hub.next_delete_fault()
+    if fault == "refuse" { return .Failed { why: "the store answered 403" } }
+    if fault.starts_with("slow") { sleep_ms(std.num.parse_u64(fault.replace("slow", "")) ?? 2_000) }
+    let space: capture.format.Space = if t.space == "packs" { .Packs } else { .Manifests }
+    let .Some(key) = capture.format.Key.from_bytes(t.key.view_of()) else { return .Failed { why: "a key that is not one" } }
+    let gen = if t.gen < 0 { 0u32 } else { t.gen.to_u64().to_u32() }
+    if fault == "gone" {
+        // Deleted by someone else first: the store answers as for one it deleted.
+        let _ = k.objects.delete(t.project_id, space, key, gen)
+    }
+    k.objects.delete(t.project_id, space, key, gen)
+}
+
+priv fn deleter(pool: sql.pg.Pool, k: Keeping, rows: Vec<store.TrashRow>, lane: u64) -> (u64, u64) needs { Hub, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let done: u64 = 0
+    let refused: u64 = 0
+    let until = std.sys.Clock.now() + DELETE_BUDGET_MS * 1_000_000
+    for i in 0..rows.len() {
+        if i % DELETERS != lane { continue }
+        if std.sys.Clock.now() > until { break }
+        let t = rows[i].clone()
+        let answer = delete_one(k, t)
+        let wrote = provide { sql.pg.Pooled(pool) } {
+            try {
+                match answer {
+                    .Gone => {
+                        store.trash_done(t)?
+                        done += 1
+                    },
+                    .Failed { why } => {
+                        store.trash_failed(t, why)?
+                        refused += 1
+                    },
+                }
+            }
+        }
+        if wrote is .Err(e) { rlog("the trash: database error ${std.text.show(e)}") }
+    }
+    (done, refused)
+}
+
+/// One look, as the thread runs it. `keep` is the store; without one, nothing is deleted from a
+/// store but everything else is done.
+pub fn retention_once(pool: sql.pg.Pool, keep: Option<Keeping>, idle_secs: i64, pause_ms: u64) -> Looked needs { Hub, std.tasks.Tasks, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { sql.Error } {
+    let out = Looked {}
+    let with_needs = provide { sql.pg.Pooled(pool) } { store.needs_table()? }
+    // 1. Worktrees due.
+    let due = provide { sql.pg.Pooled(pool) } { store.retain_due(64)? }
+    for w in due {
+        let r = provide { sql.pg.Pooled(pool) } { store.retain_worktree(w, with_needs)? }
+        out.dropped += r.dropped
+    }
+    if out.dropped > 0 { step_done("dropped", pause_ms) }
+    // 2. Candidates.
+    let projects = provide { sql.pg.Pooled(pool) } { store.candidate_projects(16)? }
+    for p in projects {
+        out.doomed += provide { sql.pg.Pooled(pool) } { store.doom_candidates(p, 1_000)? }
+    }
+    if out.doomed > 0 { step_done("doomed", pause_ms) }
+    // 3. The trash.
+    if keep is .Some(k) {
+        let rows = provide { sql.pg.Pooled(pool) } { store.trash_due(DELETES_PER_LOOK)? }
+        if !rows.is_empty() {
+            // Four deleters, each its own share of the rows: a slow delete holds up only its own.
+            let tallies = scope {
+                let t0 = fork { deleter(pool, k, rows, 0) }
+                let t1 = fork { deleter(pool, k, rows, 1) }
+                let t2 = fork { deleter(pool, k, rows, 2) }
+                let t3 = fork { deleter(pool, k, rows, 3) }
+                [std.tasks.Task.join_ok(move t0), std.tasks.Task.join_ok(move t1), std.tasks.Task.join_ok(move t2), std.tasks.Task.join_ok(move t3)]
+            }
+            for (d, r) in tallies {
+                out.deleted += d
+                out.refused += r
+            }
+            step_done("deleted", pause_ms)
+        }
+    }
+    // 4. Uploads never registered.
+    out.swept = provide { sql.pg.Pooled(pool) } { store.sweep_uploads(UPLOAD_SECS, 256)? }
+    // 5. Idle sessions.
+    if idle_secs > 0 {
+        let idle = provide { sql.pg.Pooled(pool) } { store.idle_due(idle_secs, 32)? }
+        for sid in idle {
+            let stopped = provide { sql.pg.Pooled(pool) } { store.idle_stop(sid, idle_secs)? }
+            if stopped is .Some(ask) {
+                out.stopped += 1
+                rlog("session $sid stopped after ${idle_secs / 60} min with nothing asked of it (stop $ask)")
+                Hub.changed(sid)
+            }
+        }
+    }
+    // 6. Deleted sessions.
+    let gone = provide { sql.pg.Pooled(pool) } { store.purge_due(32)? }
+    for sid in gone {
+        if provide { sql.pg.Pooled(pool) } { store.purge_session(sid, with_needs)? } {
+            out.purged += 1
+            Hub.changed(sid)
+        }
+    }
+    out
+}
+
+/// For tests: a pause after each step of a look (`MEND_SERVER_TEST_RETENTION_PAUSE_MS`).
+pub fn retention_pause_ms() -> u64 needs { std.sys.Env } {
+    std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_RETENTION_PAUSE_MS") ?? "") ?? 0
+}
+
+/// The retention thread: a look every `tick` ms, until the server stops.
+pub fn run_retention(pool: sql.pg.Pool, handle: http.ServerHandle, keep: Option<Keeping>, idle_secs: i64, tick: u64, pause: u64) needs { Hub, std.tasks.Tasks, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    loop {
+        if handle.is_done() || handle.is_stopping() { return }
+        match try retention_once(pool, keep, idle_secs, pause) {
+            .Ok(l) => {
+                if l.dropped + l.doomed + l.deleted + l.refused + l.stopped + l.purged > 0 {
+                    rlog("dropped ${l.dropped} captures, doomed ${l.doomed} packs, deleted ${l.deleted} objects (${l.refused} refused), stopped ${l.stopped} idle sessions, purged ${l.purged} deleted sessions")
+                }
+            },
+            .Err(err) => rlog("database error ${std.text.show(err)}"),
+        }
+        sleep_ms(tick)
+    }
+}

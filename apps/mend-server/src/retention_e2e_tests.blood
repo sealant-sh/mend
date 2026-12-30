@@ -1,0 +1,640 @@
+namespace mend.server
+
+// What is kept, and for how long, end to end: the real server with a store, a real node, a
+// workspace in Docker (or a microVM with MEND_NODE_TEST_RUNTIME=vm) and the scripted Codex. Time
+// is moved by moving the database's record of when things happened, never by waiting for it.
+// What a kept capture holds is asked of `find`, `sha256sum` and git, in the workspace when it was
+// made and in a restore of it from the server's store afterwards.
+
+/// A server whose retention looks four times a second, and whose saved workspaces stay `grace`.
+priv fn retaining_env(grace: u64, more: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["MEND_SERVER_RETENTION_TICK_MS=250", "MEND_SERVER_REMOVE_SAVED_AFTER_SECS=$grace"]
+    for m in more { out.push(m.clone()) }
+    out
+}
+
+/// Runs `q` on the rig's database.
+priv fn db_run(r: Rig, q: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let got: Option<bool> = try {
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let ran = provide { sql.pg.Pooled(pool) } { try sql"${sql.frag(q)}".exec() }
+        pool.close()
+        let _ = ran?
+        true
+    }
+    got ?? false
+}
+
+/// One number from the rig's database, -1 when it cannot be read.
+priv fn db_num(r: Rig, q: str) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let got: Option<i64> = try {
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let n = provide { sql.pg.Pooled(pool) } { try sql"${sql.frag(q)}".scalar<i64>() }
+        pool.close()
+        n?
+    }
+    got ?? -1
+}
+
+/// One text from the rig's database, "" when it cannot be read.
+priv fn db_text(r: Rig, q: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let got: Option<str> = try {
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let n = provide { sql.pg.Pooled(pool) } { try sql"${sql.frag(q)}".scalar<str>() }
+        pool.close()
+        n?
+    }
+    got ?? ""
+}
+
+/// The repository chain's head of session `sid`, 0 before it has one.
+priv fn repo_head(r: Rig, sid: str) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let n = db_num(r, "SELECT coalesce((SELECT max(c.n) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = '$sid'::uuid AND c.chain = 'repo'), 0)::bigint")
+    if n < 0 { 0 } else { n.to_u64() }
+}
+
+/// Waits until a repository capture past `past` is registered and the workspace holds nothing
+/// more to ship. Returns its place, 0 when none came.
+priv fn next_capture(s: Saving, past: u64, ms: u64) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let n = repo_head(s.r, s.sid)
+        if n > past {
+            let places = chain_places(s.r, s.sid)
+            if (places.lookup("repo") ?? 0) == n { return n }
+        }
+        if now_ns() > deadline { return 0 }
+        sleep_ms(300)
+    }
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct RestoreFacts { project_id: str, id: Vec<u8> }
+
+@derive(sql.Row, Eq, Show)
+priv struct GenRow { key: Vec<u8>, gen: i64 }
+
+/// Capture `n` of `chain` of session `sid`, restored from the server's store into `out` as a
+/// restore reads it: each pack at the generation the server's rows name. Returns what went wrong,
+/// or "".
+priv fn restore_at(r: Rig, sid: str, where: str, chain: str, n: u64, out: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Env, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let got: Option<str> = try {
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let nn = n.to_i64()
+        let found = try {
+            provide { sql.pg.Pooled(pool) } {
+                let f = sql"SELECT w.project_id::text AS project_id, c.id FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = $sid::uuid AND c.chain = $chain AND c.n = $nn".query_one<RestoreFacts>()?
+                let pid = f.project_id.clone()
+                let k = sql"SELECT public, sealed FROM project_keys WHERE project_id = $pid::uuid".query_one<KeyRow>()?
+                let gens = sql"SELECT key, gen::bigint AS gen FROM capture_packs WHERE project_id = $pid::uuid AND state = 'live'".query_as<GenRow>()?
+                (f, k, gens)
+            }
+        }
+        pool.close()
+        let (f, k, gens) = found?
+        let master = store.unhex((std.sys.Fs.read_text(rig_path(r, "master.key"))?).trim())
+        let private = capture.vault.open_private(master.view_of(), f.project_id, k.sealed.view_of()) catch { capture.vault.Refused { .. } => return "the project's key does not open" }
+        let objects = objstore.Objects { backend: if where == "s3" { .S3 { s3: s3_env() } } else { .Disk { dir: where.clone() } }, token_secret: [] }
+        let reader = objstore.SealedReader { objects, project: f.project_id.clone(), public: k.public.clone(), private }
+        for g in gens { reader.gens.insert(g.key.clone(), if g.gen < 0 { 0 } else { g.gen.to_u64().to_u32() }) }
+        let id = capture.format.Key.from_bytes(f.id.view_of()) ?? return "a capture id that is not a key"
+        let sel: capture.disk.Select = if chain == "home" { .Home } else if chain.starts_with("bulk-") { .Bulk } else { .Source }
+        let done = provide { objstore.SealedStore(reader) } { try capture.disk.restore(out, id, capture.disk.RestoreOptions { resume: true, select: sel, uid: -1, gid: -1 }) }
+        if done is .Err(e) { return "restoring $chain $n: ${std.text.show(e.fault)} at ${capture.disk.show_path(e.path.view_of())}" }
+        ""
+    }
+    got ?? "the database or the store could not be read"
+}
+
+/// Every kept repository capture of `sid` whose listing was recorded, restored and listed: each
+/// must be the workspace as it was when it was made. Returns how many were restored.
+priv fn kept_restore(s: Saving, listed: Map<u64, str>, mut failures: Vec<str>, what: str) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Env, std.sys.Process, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let kept = db_text(s.r, "SELECT coalesce(string_agg(c.n::text, ' ' ORDER BY c.n), '') FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = '${s.sid}'::uuid AND c.chain = 'repo'")
+    let done: u64 = 0
+    for t in kept.split(" ") {
+        let .Some(n) = (try std.num.parse_u64(t)).ok() else { continue }
+        let .Some(want) = listed.lookup(n) else { continue }
+        let out = rig_path(s.r, "kept-${now_ns()}")
+        let made = try std.sys.Fs.make_dir_all(out)
+        if made.is_err() { continue }
+        let why = restore_at(s.r, s.sid, s.store, "repo", n, out)
+        check(mut failures, why.is_empty(), "$what: kept capture $n restores: $why")
+        let after = try sh_run("cd '$out' && $LISTING")
+        let got = match after { .Ok(o) => o.stdout, .Err(_) => "" }
+        check(mut failures, got == want, "$what: kept capture $n is the workspace as it was then, by find and sha256sum:\n--- then\n$want\n--- restored\n$got")
+        let _ = try sh_run("rm -rf '$out'")
+        done += 1
+    }
+    done
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct ObjLen { key: Vec<u8>, len: i64 }
+
+/// Of the bytes of the live packs of session `sid`'s project, the share that is chunks no kept
+/// capture of the session's chains reaches: what keeping mostly dead packs whole costs. Each kept
+/// capture's tree is walked from the store. Returns (dead bytes, live pack bytes).
+priv fn dead_bytes(r: Rig, sid: str, where: str) -> (i64, i64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Env, czstd.Sys, ossl.Sys } {
+    let got: Option<(i64, i64)> = try {
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let read = try {
+            provide { sql.pg.Pooled(pool) } {
+                let pid = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                let k = sql"SELECT public, sealed FROM project_keys WHERE project_id = $pid::uuid".query_one<KeyRow>()?
+                let gens = sql"SELECT key, gen::bigint AS gen FROM capture_packs WHERE project_id = $pid::uuid AND state = 'live'".query_as<GenRow>()?
+                let ids = sql"SELECT c.id AS key, 0::bigint AS len FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.project_id = $pid::uuid".query_as<ObjLen>()?
+                let objs = sql"SELECT o.key, o.len FROM capture_objects o JOIN capture_packs p ON p.id = o.pack WHERE p.project_id = $pid::uuid AND p.state = 'live' AND o.kind = 0".query_as<ObjLen>()?
+                (pid, k, gens, ids, objs)
+            }
+        }
+        pool.close()
+        let (pid, k, gens, ids, objs) = read?
+        let master = store.unhex((std.sys.Fs.read_text(rig_path(r, "master.key"))?).trim())
+        let private = capture.vault.open_private(master.view_of(), pid, k.sealed.view_of()) catch { capture.vault.Refused { .. } => return (0, 0) }
+        let objects = objstore.Objects { backend: if where == "s3" { .S3 { s3: s3_env() } } else { .Disk { dir: where.clone() } }, token_secret: [] }
+        let reader = objstore.SealedReader { objects, project: pid.clone(), public: k.public.clone(), private }
+        for g in gens { reader.gens.insert(g.key.clone(), if g.gen < 0 { 0 } else { g.gen.to_u64().to_u32() }) }
+        let reached: Set<Vec<u8>> = Set.new()
+        provide { objstore.SealedStore(reader) } {
+            for c in ids {
+                let .Some(id) = capture.format.Key.from_bytes(c.key.view_of()) else { continue }
+                let .Ok(m) = try capture.format.load_manifest(id) else { continue }
+                let cat = capture.format.Catalog {}
+                for p in m.packs { let _ = try cat.add_pack(p) }
+                let todo: Vec<capture.format.Key> = [m.root]
+                let seen: Set<Vec<u8>> = Set.new()
+                loop {
+                    let .Some(d) = (try todo.pop()).ok() else { break }
+                    if !seen.insert(d.b.to_vec()) { continue }
+                    let .Ok(bytes) = try cat.fetch(d, .Dir) else { continue }
+                    let .Ok(entries) = try capture.format.decode_dir(bytes.view_of()) else { continue }
+                    for e in entries {
+                        if e.child is .Some(ch) { todo.push(ch) }
+                        if e.whole is .Some(wh) { todo.push(wh) }
+                        for x in e.extents { let _ = reached.insert(x.key.b.to_vec()) }
+                        if e.list is .Some(l) {
+                            if (try cat.fetch(l, .List)) is .Ok(lb) {
+                                if (try capture.format.decode_list(lb.view_of())) is .Ok(xs) { for x in xs { let _ = reached.insert(x.key.b.to_vec()) } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let dead: i64 = 0
+        let all: i64 = 0
+        for o in objs {
+            all += o.len
+            if !reached.contains(o.key) { dead += o.len }
+        }
+        (dead, all)
+    }
+    got ?? (0, 0)
+}
+
+/// Every object of project `pid` in a disk store, by name: what another project's retention must
+/// leave as it is.
+priv fn store_names(where: str, pid: str) -> str needs { std.sys.Process } {
+    let got = try sh_run("cd '$where/projects/$pid' 2>/dev/null && LC_ALL=C find . -type f | LC_ALL=C sort")
+    match got { .Ok(o) => o.stdout, .Err(_) => "" }
+}
+
+/// The edit of step `k`, chosen by `seed`: new files, changed ones, removed ones, a commit now and
+/// then, so captures share some packs and not others.
+priv fn edit_of(k: u64, seed: u64) -> str {
+    let x = (seed >> ((k % 8) * 8)) & 255
+    let s = "set -e; cd /workspace/repo; export GIT_OPTIONAL_LOCKS=0; git config user.email a@example.com; git config user.name agent; "
+    s.push("head -c ${1_000 + x * 300} /dev/urandom > f$k.bin; ")
+    s.push("printf 'line $k\\n' >> notes.txt; ")
+    if k >= 2 && x % 3 == 0 { s.push("rm -f f${k - 2}.bin; ") }
+    if x % 2 == 0 { s.push("mkdir -p d$k/e; printf 'deep $k' > d$k/e/x.txt; ") }
+    if x % 4 == 1 { s.push("git add -A && git commit -qm 'step $k'; ") }
+    s.push("true")
+    s
+}
+
+/// The session's chains moved back `hours`, and `mins` more for each place below the head, so a
+/// history of a few minutes reads as one of days, some of its captures sharing an hour.
+priv fn age_history(r: Rig, sid: str, hours: u64, mins: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    db_run(r, "UPDATE captures c SET registered_at = c.registered_at - make_interval(hours => $hours, mins => ((SELECT max(n) FROM captures x WHERE x.worktree_id = c.worktree_id AND x.chain = c.chain) - c.n)::int * $mins) FROM worktrees w WHERE w.id = c.worktree_id AND w.session_id = '$sid'::uuid") && db_run(r, "UPDATE worktrees SET retain_at = now() WHERE session_id = '$sid'::uuid")
+}
+
+/// Lines of `before` that `after` lacks.
+priv fn gone_lines(before: str, after: str) -> u64 {
+    let have: Set<str> = Set.new()
+    for l in after.lines() { let _ = have.insert(l.clone()) }
+    let n: u64 = 0
+    for l in before.lines() { if !have.contains(l) { n += 1 } }
+    n
+}
+
+/// Waits until retention has looked at session `sid`'s worktree since it was made due, and has no
+/// deletion left that is due: what it decided is in the store.
+priv fn retention_settled(r: Rig, sid: str, ms: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let due = db_num(r, "SELECT count(*)::bigint FROM worktrees WHERE session_id = '$sid'::uuid AND retain_at <= now()")
+        let left = db_num(r, "SELECT (SELECT count(*) FROM store_trash WHERE NOT again AND due_at <= now()) + (SELECT count(*) FROM pack_candidates) + (SELECT count(*) FROM capture_packs WHERE state = 'doomed')")
+        if due == 0 && left == 0 { return true }
+        if now_ns() > deadline { return false }
+        sleep_ms(250)
+    }
+}
+
+/// What the store's rows say that no kept capture may see: a capture naming a pack that is not
+/// live, or a live pack whose generation the disk store does not hold.
+priv fn store_holes(r: Rig, where: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs } {
+    let named = db_num(r, "SELECT count(*)::bigint FROM capture_spans s JOIN capture_packs p ON p.id = s.pack WHERE p.state <> 'live'")
+    if named != 0 { return "$named spans name a pack that is not live" }
+    if where == "s3" { return "" }
+    let names = db_text(r, "SELECT coalesce(string_agg('projects/' || p.project_id::text || '/packs/' || encode(p.key, 'hex') || CASE WHEN p.gen > 0 THEN '.g' || p.gen ELSE '' END, ' '), '') FROM capture_packs p WHERE p.state = 'live' AND EXISTS (SELECT 1 FROM capture_spans s WHERE s.pack = p.id)")
+    let missing: Vec<str> = []
+    for n in names.split(" ") {
+        if n.is_empty() { continue }
+        if !(std.sys.Fs.exists("$where/$n") ?? false) { missing.push(n.clone()) }
+    }
+    if missing.is_empty() { "" } else { "the store lacks ${missing.len()} packs a kept capture names: ${missing[0]}" }
+}
+
+priv fn kept_whole(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, retaining_env(3_600, []), [], mut failures) else { return node_unset() }
+    let seed: u64 = 0x2026_1230_1617 ^ now_ns()
+    std.sys.Stdio.eprintln("kept captures restore whole: seed $seed")
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let gc = in_workspace(s.r, s.sid, "agent", "git -C /workspace/repo config gc.auto; git -C /workspace/repo config maintenance.auto")?
+        check(mut failures, gc.stdout == "0\nfalse\n", "the workspace's git never repacks on its own: ${gc.stdout}${gc.stderr}")
+        // Another project, whose store nothing here may touch.
+        let other_repo = rig_path(s.r, "other-repo")
+        std.sys.Fs.make_dir_all(other_repo)?
+        make_repo(other_repo, "normal", 5)?
+        let other = session_on(s.port, s.r.key, other_repo, mut failures)?
+        let o = s.clone()
+        o.sid = other.clone()
+        check(mut failures, turn(o, "other", mut failures)? == "completed", "the other project's turn completed")
+        let other_pid = db_text(s.r, "SELECT project_id::text FROM sessions WHERE id = '$other'::uuid")
+        let _ = next_capture(o, 0, 120_000)
+        let other_before = store_names(s.store, other_pid)
+        check(mut failures, !other_before.is_empty() || s.store == "s3", "the other project has saves in the store")
+        // A second session of this project: its first save shares packs with this one's.
+        let pid = db_text(s.r, "SELECT project_id::text FROM sessions WHERE id = '${s.sid}'::uuid")
+        let made = call(s.port, "POST", "/sessions", s.r.key, "{\"project_id\":\"$pid\"}")?
+        let twin = s.clone()
+        twin.sid = json_field(made.body, "id")
+        check(mut failures, turn(twin, "twin", mut failures)? == "completed", "the second session's turn completed")
+        let twin_first = next_capture(twin, 0, 120_000)
+        let twin_listing = in_workspace(twin.r, twin.sid, "root", "cd /workspace/repo && $LISTING")?.stdout
+        let twin_listed: Map<u64, str> = Map.new()
+        twin_listed.insert(twin_first, twin_listing)
+        // A history of edits, each a capture, with retention running over it as it grows.
+        let listed: Map<u64, str> = Map.new()
+        let past = next_capture(s, 0, 120_000)
+        listed.insert(past, in_workspace(s.r, s.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone())
+        let rounds: u64 = 14
+        for k in 0..rounds {
+            let e = in_workspace(s.r, s.sid, "agent", edit_of(k, seed))?
+            check(mut failures, e.status == (std.sys.Exit.Code { code: 0 }), "edit $k: ${e.stderr}")
+            let n = next_capture(s, past, 120_000)
+            check(mut failures, n > past, "edit $k was registered")
+            if n == 0 { break }
+            past = n
+            listed.insert(n, in_workspace(s.r, s.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone())
+            // Now and then the clock moves on, by up to half a day for each place on the chain,
+            // and retention runs while the next edits save.
+            if (seed >> (k % 16)) % 3 == 0 || k == rounds - 1 {
+                let hours = (seed >> (k * 5 % 48)) % 60
+                let mins = 5 + (seed >> (k * 3 % 40)) % 40
+                check(mut failures, age_history(s.r, s.sid, hours, mins) && age_history(s.r, twin.sid, hours, mins), "the clock moved by $hours h and $mins min a place")
+                check(mut failures, retention_settled(s.r, s.sid, 120_000), "retention settled after edit $k")
+                let holes = store_holes(s.r, s.store)
+                check(mut failures, holes.is_empty(), "after edit $k: $holes")
+                let restored = kept_restore(s, listed, mut failures, "after edit $k")
+                check(mut failures, restored >= 1, "after edit $k, kept captures were restored")
+            }
+        }
+        let dropped = db_num(s.r, "SELECT count(*)::bigint FROM store_trash WHERE again AND space = 'manifests'")
+        check(mut failures, dropped > 0, "retention dropped captures: $dropped manifests deleted")
+        let gone = db_num(s.r, "SELECT count(*)::bigint FROM capture_packs WHERE state = 'gone'")
+        std.sys.Stdio.eprintln("kept captures restore whole: $dropped captures dropped, $gone packs deleted, ${listed.len()} captures made")
+        let (dead, all) = dead_bytes(s.r, s.sid, s.store)
+        std.sys.Stdio.eprintln("kept captures restore whole: of $all bytes of chunks in live packs, $dead are reached by no kept capture (${if all > 0 { dead * 100 / all } else { 0 }}%)")
+        // The second session's capture shares packs with dropped ones of this one's: whole.
+        let _ = kept_restore(twin, twin_listed, mut failures, "the second session")
+        // Nothing of the other project was named or deleted.
+        check(mut failures, gone_lines(other_before, store_names(s.store, other_pid)) == 0, "nothing of the other project's store went")
+        check(mut failures, db_num(s.r, "SELECT count(*)::bigint FROM store_trash WHERE project_id = '$other_pid'::uuid") == 0, "nothing of the other project is in the trash")
+        // The workspace goes on: a turn after it all, and its saves still land.
+        check(mut failures, turn(s, "last", mut failures)? == "completed", "a turn after retention completed")
+        let z = call(s.port, "GET", "/projects/$pid/store", s.r.key, "")?
+        check(mut failures, z.status == 200 && z.body.contains("\"bytes\":"), "the project's store size: ${z.body}")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("retention")
+@timeout(ms: 1_800_000)
+test "every kept capture restores whole after retention runs again and again over sessions sharing packs, and another project is left alone" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert kept_whole("every kept capture restores whole after retention runs again and again over sessions sharing packs, and another project is left alone")
+    }
+}
+
+/// The server's pid, once it listens again after `restart`.
+priv fn restart(s: Saving, srv: Bg) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    kill_bg(srv)
+    bg_server_env(s)?
+}
+
+/// Retention killed at each of its steps, frozen in another, two looks at once after a restart,
+/// against a store that refuses deletes, is slow and answers for objects already gone: once it all
+/// settles, every kept capture restores whole and nothing a capture names is missing.
+priv fn killed_retention(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let env = retaining_env(3_600, ["MEND_SERVER_TEST_RETENTION_PAUSE_MS=2000", "MEND_SERVER_TEST_STORE_DELETE_FAULTS=refuse*4,slow3000*2,gone*4"])
+    let .Some((s, srv0, node)) = saving(name, env, [], mut failures) else { return node_unset() }
+    let srv = srv0
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let listed: Map<u64, str> = Map.new()
+        let past = next_capture(s, 0, 120_000)
+        for k in 0..8u64 {
+            let _ = in_workspace(s.r, s.sid, "agent", edit_of(k, 0x9e37_79b9_7f4a_7c15))?
+            let n = next_capture(s, past, 120_000)
+            check(mut failures, n > past, "edit $k was registered")
+            past = n
+            listed.insert(n, in_workspace(s.r, s.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone())
+        }
+        // Nine days on: all but the head go.
+        check(mut failures, age_history(s.r, s.sid, 24 * 9, 1), "the clock moved")
+        let steps: Vec<str> = ["dropped", "doomed", "deleted"]
+        // Each step's marker counted before the restart that leads to it: after a restart the next
+        // step may come at once.
+        let before = count_of(std.sys.Fs.read_text(s.server_log) ?? "", "retention: step dropped")
+        for si in 0..steps.len() {
+            let step = steps[si].clone()
+            let said = wait_said(s.server_log, "retention: step $step", before + 1, 120_000)
+            check(mut failures, said, "retention reached step $step")
+            if step == "deleted" {
+                // Frozen first, in the middle of its deletions: a server that stops answering.
+                let _ = try std.sys.Process.kill(srv.pid, 19)
+                sleep_ms(3_000)
+                let _ = try std.sys.Process.kill(srv.pid, 18)
+            }
+            let next = steps.get_cloned(si + 1) ?? "none"
+            before = count_of(std.sys.Fs.read_text(s.server_log) ?? "", "retention: step $next")
+            srv = restart(s, srv)?
+            // Edits go on while it starts again, and their registers land.
+            let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf '$step' > after-$step.txt")?
+            let n = next_capture(s, past, 120_000)
+            check(mut failures, n > past, "a register after the kill at $step landed")
+            if n > past { past = n }
+            listed.insert(past, in_workspace(s.r, s.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone())
+            let _ = db_run(s.r, "UPDATE worktrees SET retain_at = now() WHERE session_id = '${s.sid}'::uuid")
+        }
+        // The store's faults are played again by every start: wait for the deletions to settle.
+        check(mut failures, retention_settled(s.r, s.sid, 300_000), "retention settled after its kills")
+        let holes = store_holes(s.r, s.store)
+        check(mut failures, holes.is_empty(), holes)
+        let restored = kept_restore(s, listed, mut failures, "after the kills")
+        check(mut failures, restored >= 1, "the kept captures were restored")
+        let log = std.sys.Fs.read_text(s.server_log) ?? ""
+        check(mut failures, log.contains("refused)"), "the server said deletes were refused")
+        let left = db_num(s.r, "SELECT count(*)::bigint FROM capture_packs WHERE state = 'gone'")
+        check(mut failures, left > 0, "packs were deleted: $left")
+        // Deleted twice over: every second delete is waiting its day.
+        check(mut failures, db_num(s.r, "SELECT count(*)::bigint FROM store_trash WHERE again AND due_at > now() + interval '23 hours'") > 0, "the second deletes wait a day")
+        check(mut failures, turn(s, "after", mut failures)? == "completed", "a turn after it all completed")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("retention")
+@timeout(ms: 1_800_000)
+test "retention killed at every step and frozen, against a store that is slow, refuses deletes and answers for objects already gone, leaves every kept capture whole" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert killed_retention("retention killed at every step and frozen, against a store that is slow, refuses deletes and answers for objects already gone, leaves every kept capture whole")
+    }
+}
+
+/// The built CLI as the rig's owner, logged in, or "" without one (which the test fails on).
+priv fn cli_at(r: Rig, port: u16, mut failures: Vec<str>) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+    if cli.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): this runs the built CLI; set MEND_CLI_BIN")
+        failures.push("MEND_CLI_BIN is not set")
+        return ""
+    }
+    let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+    let login = sh_run("printf '%s\n' '${r.key}' | $at login http://127.0.0.1:$port")?
+    check(mut failures, login.status == (std.sys.Exit.Code { code: 0 }), "the CLI logs in: ${login.stderr}")
+    at
+}
+
+priv fn idle_events(r: Rig, sid: str) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    db_num(r, "SELECT count(*)::bigint FROM session_events WHERE session_id = '$sid'::uuid AND kind = 'session.idle_stop'")
+}
+
+/// A day with nothing asked, by the clock moved on: the session stops as a person's stop does, a
+/// dev server in it with it; then a prompt goes on from its saves. Then a server off for a day, a
+/// prompt as the stop begins, and a machine away when the time comes.
+priv fn idle_stops(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some((s, srv0, node0)) = saving(name, retaining_env(3, ["MEND_SERVER_IDLE_STOP_SECS=86400"]), [], mut failures) else { return node_unset() }
+    let srv = srv0
+    let node = node0
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        // A dev server the person started, still running.
+        let dev = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && (setsid sleep 100000 >/dev/null 2>&1 &) && printf 'dev' > dev.txt")?
+        check(mut failures, dev.status == (std.sys.Exit.Code { code: 0 }), "a dev server runs: ${dev.stderr}")
+        let at = cli_at(s.r, s.port, mut failures)?
+        if !at.is_empty() {
+            let shown = sh_run("$at saves ${s.sid}")?
+            check(mut failures, shown.stdout.contains("stops on its own at") && shown.stdout.contains("UTC") && shown.stdout.contains("dev server"), "`mend saves` says when it stops, and that a dev server does not keep it up: ${shown.stdout}${shown.stderr}")
+        }
+        let _ = next_capture(s, 0, 120_000)
+        // A day and an hour with nothing asked.
+        check(mut failures, db_run(s.r, "UPDATE sessions SET active_at = now() - interval '25 hours' WHERE id = '${s.sid}'::uuid"), "the clock moved")
+        let (saved, b0) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
+        check(mut failures, saved, "the idle session stopped and saved: $b0")
+        check(mut failures, idle_events(s.r, s.sid) == 1, "the session's record says it stopped for being idle, once")
+        let (gone, b1) = wait_label(s, 1, "stopped", 120_000)
+        check(mut failures, gone, "its workspace was removed by the removal rule: $b1")
+        let still = sh_run("ps -eo args | grep -c '^sleep 100000' || true")?
+        check(mut failures, still.stdout.trim() == "0", "the dev server went with the workspace: ${still.stdout}")
+        // The next prompt goes on from the saves.
+        let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+        let (text, outcome) = settled_text(s, t)
+        check(mut failures, outcome == "completed" && text.contains("history: first"), "the next prompt goes on with the conversation: $outcome $text")
+        let back = in_workspace(s.r, s.sid, "root", "cat /workspace/repo/dev.txt")?
+        check(mut failures, back.stdout == "dev", "the work written before the idle stop is back: ${back.stdout}")
+        // A prompt as the stop begins: either it is seen and nothing stops, or it runs after the
+        // stop's save. Never lost.
+        check(mut failures, db_run(s.r, "UPDATE sessions SET active_at = now() - interval '25 hours' WHERE id = '${s.sid}'::uuid"), "the clock moved again")
+        let raced = prompt(s.port, s.r.key, s.sid, "race", mut failures)?
+        let (rt, ro) = settled_text(s, raced)
+        check(mut failures, ro == "completed" && rt.contains("race"), "a prompt as the stop begins runs: $ro $rt")
+        // A server that was off for a day: on start, the session stops.
+        kill_bg(srv)
+        check(mut failures, db_run(s.r, "UPDATE sessions SET active_at = now() - interval '30 hours' WHERE id = '${s.sid}'::uuid"), "a day passed with the server off")
+        let before = idle_events(s.r, s.sid)
+        srv = bg_server_env(s)?
+        let (saved2, b2) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
+        check(mut failures, saved2 && idle_events(s.r, s.sid) == before + 1, "a server back after a day stops the idle session: $b2")
+        // A machine away when the time comes: the stop waits for it, and is not asked again and
+        // again meanwhile.
+        let _ = wait_label(s, 3, "stopped", 60_000)
+        let t3 = prompt(s.port, s.r.key, s.sid, "again", mut failures)?
+        let (_, o3) = settled_text(s, t3)
+        check(mut failures, o3 == "completed", "a turn on a new workspace")
+        let _ = next_capture(s, repo_head(s.r, s.sid), 30_000)
+        kill_bg(node)
+        let asked = idle_events(s.r, s.sid)
+        check(mut failures, db_run(s.r, "UPDATE sessions SET active_at = now() - interval '25 hours' WHERE id = '${s.sid}'::uuid"), "the clock moved with the machine away")
+        sleep_ms(15_000)
+        check(mut failures, idle_events(s.r, s.sid) == asked + 1, "the idle stop was asked once while the machine is away: ${idle_events(s.r, s.sid) - asked}")
+        node = bg_node_with(s.r, s.port, s.node_log, [], s.node_env.clone())?
+        let (saved3, b3) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
+        check(mut failures, saved3, "the machine back, the stop it missed saves: $b3")
+        check(mut failures, idle_events(s.r, s.sid) == asked + 1, "and was asked only once")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("retention")
+@timeout(ms: 1_800_000)
+test "the idle stop: a day with nothing asked stops the session as a stop does, a dev server with it, and a server off for a day, a prompt as it begins and a machine away lose nothing" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert idle_stops("the idle stop: a day with nothing asked stops the session as a stop does, a dev server with it, and a server off for a day, a prompt as it begins and a machine away lose nothing")
+    }
+}
+
+/// A final save that fails keeps the workspace and is not asked again every second.
+priv fn idle_unsaved(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, retaining_env(3, ["MEND_SERVER_IDLE_STOP_SECS=86400"]), [], mut failures) else { return node_unset() }
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let _ = next_capture(s, 0, 120_000)
+        // The store now refuses every put: the final save cannot leave the workspace.
+        let refusing = s.clone()
+        refusing.server_env.push("MEND_SERVER_TEST_STORE_FAULTS=refuse*100000")
+        let srv2 = restart(refusing, srv)?
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'unsaved' > unsaved.txt")?
+        check(mut failures, db_run(s.r, "UPDATE sessions SET active_at = now() - interval '25 hours' WHERE id = '${s.sid}'::uuid"), "the clock moved")
+        let (not_saved, b0) = wait_saves(s.port, s.r.key, s.sid, "state", "not_saved", 400_000)
+        check(mut failures, not_saved, "the idle stop's save did not land, and says so: $b0")
+        sleep_ms(10_000)
+        check(mut failures, idle_events(s.r, s.sid) == 1, "it is not asked again every second: ${idle_events(s.r, s.sid)}")
+        let (kept, b1) = wait_label(s, 1, "kept", 5_000)
+        check(mut failures, kept, "the workspace is kept: $b1")
+        // Read from outside the workspace: its processes are stopped by the final save, and the
+        // guest starts none until it is thawed.
+        let there = if s.r.kit.runtime == "vm" { in_workspace(s.r, s.sid, "root", "cat /workspace/repo/unsaved.txt")? } else { sh_run("'${s.r.kit.docker}' exec 'mend-${node_owner(s.r)}-${ws_of(s.sid)}' cat /workspace/repo/unsaved.txt")? }
+        check(mut failures, there.stdout == "unsaved", "its unsaved work is there: ${there.stdout}${there.stderr}")
+        kill_bg(srv2)
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("retention")
+@timeout(ms: 1_800_000)
+test "an idle stop whose final save fails keeps the workspace and is not asked again every second" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert idle_unsaved("an idle stop whose final save fails keeps the workspace and is not asked again every second")
+    }
+}
+
+/// The code a CLI's words name after `--confirm `.
+priv fn code_in(text: str) -> str {
+    let at = text.find("--confirm ") ?? return ""
+    let rest: str = text[at + 10..].clone()
+    let parts = rest.split(" ")
+    (parts.get_cloned(0) ?? "").trim()
+}
+
+/// `mend session delete` as a person types it, without a terminal: it says what is lost and a
+/// code and deletes nothing; with the code it deletes. The workspace goes by the removal ledger,
+/// the saves the session alone named go from the store, the other session's stay whole, and no
+/// row of it is left but the one that says who deleted it.
+priv fn deleted(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, retaining_env(3_600, []), [], mut failures) else { return node_unset() }
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && head -c 300000 /dev/urandom > mine.bin")?
+        let _ = next_capture(s, 0, 120_000)
+        let pid = db_text(s.r, "SELECT project_id::text FROM sessions WHERE id = '${s.sid}'::uuid")
+        let made = call(s.port, "POST", "/sessions", s.r.key, "{\"project_id\":\"$pid\"}")?
+        let twin = s.clone()
+        twin.sid = json_field(made.body, "id")
+        check(mut failures, turn(twin, "twin", mut failures)? == "completed", "the other session's turn completed")
+        let tn = next_capture(twin, 0, 120_000)
+        let twin_listed: Map<u64, str> = Map.new()
+        twin_listed.insert(tn, in_workspace(twin.r, twin.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone())
+        let before = store_names(s.store, pid)
+        let at = cli_at(s.r, s.port, mut failures)?
+        if !at.is_empty() {
+            let shown = sh_run("$at session delete ${s.sid}")?
+            check(mut failures, shown.status == (std.sys.Exit.Code { code: 5 }) && shown.stdout.contains("loses its conversation") && shown.stdout.contains("are yours and stay") && shown.stdout.contains("--confirm"), "without a terminal it says what is lost and deletes nothing: ${shown.stdout}${shown.stderr}")
+            check(mut failures, turn(s, "still here", mut failures)? == "completed", "the session goes on after the preview")
+            // The code changed with that turn: the old one deletes nothing.
+            let old = code_in(shown.stdout)
+            let stale = sh_run("$at session delete ${s.sid} --confirm $old")?
+            check(mut failures, stale.status != (std.sys.Exit.Code { code: 0 }) && stale.stderr.contains("changed"), "an old code deletes nothing: ${stale.stdout}${stale.stderr}")
+            let again = sh_run("$at session delete ${s.sid} --json")?
+            let fresh = json_field(again.stdout, "code")
+            let done = sh_run("$at session delete ${s.sid} --confirm $fresh")?
+            check(mut failures, done.status == (std.sys.Exit.Code { code: 0 }) && done.stdout.contains("deleted session"), "with its code it deletes: ${done.stdout}${done.stderr}")
+        }
+        // Gone by the ledger, then everything else.
+        let deadline = now_ns() + 300_000_000_000
+        loop {
+            if db_num(s.r, "SELECT count(*)::bigint FROM sessions WHERE id = '${s.sid}'::uuid AND purged_at IS NOT NULL") == 1 { break }
+            if now_ns() > deadline { break }
+            sleep_ms(500)
+        }
+        check(mut failures, db_num(s.r, "SELECT count(*)::bigint FROM sessions WHERE id = '${s.sid}'::uuid AND purged_at IS NOT NULL AND deleted_by IS NOT NULL") == 1, "the session is deleted, and who did it is kept")
+        for t in ["turns", "session_events", "workspaces", "worktrees", "node_logs"] {
+            check(mut failures, db_num(s.r, "SELECT count(*)::bigint FROM $t WHERE session_id = '${s.sid}'::uuid") == 0, "no row of it is left in $t")
+        }
+        let vols = volumes_of(s.r, s.sid)
+        let left = leftovers(s.r, rig_path(s.r, "state"), s.sid, vols)
+        check(mut failures, left.is_empty(), "the machine holds nothing of its workspace:\n$left")
+        check(mut failures, retention_settled(s.r, twin.sid, 120_000), "retention settled")
+        let after = store_names(s.store, pid)
+        check(mut failures, after != before, "what the deleted session alone named left the store")
+        let holes = store_holes(s.r, s.store)
+        check(mut failures, holes.is_empty(), holes)
+        let _ = kept_restore(twin, twin_listed, mut failures, "the session that stays")
+        let gone = call(s.port, "GET", "/sessions/${s.sid}/saves", s.r.key, "")?
+        let listed = call(s.port, "GET", "/sessions", s.r.key, "")?
+        check(mut failures, !listed.body.contains(s.sid), "the deleted session is not listed")
+        let _ = gone
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("retention")
+@timeout(ms: 1_800_000)
+test "deleting a session by the CLI: what is lost said first, a code that changes with the session, its workspace gone by the ledger, its own saves gone and the other session's whole" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert deleted("deleting a session by the CLI: what is lost said first, a code that changes with the session, its workspace gone by the ledger, its own saves gone and the other session's whole")
+    }
+}
