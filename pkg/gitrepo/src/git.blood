@@ -3,7 +3,10 @@ namespace gitrepo
 // Running the server's git on a repository of the server's own. Every run has the same clean
 // environment: no system or global config (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL`), a home
 // with nothing in it, no prompt for a login, no hooks (`core.hooksPath=/dev/null`) and no
-// fsmonitor, and a deadline. Input comes from a file and output goes to one, so a run that says a
+// fsmonitor, no maintenance of its own (`maintenance.auto=false`, `gc.auto=0`), and a deadline.
+// A fetch or a commit would otherwise start `git maintenance run --auto --detach`, which outlives
+// the run and repacks, deleting packs: in a person's repository after a landing, under whatever
+// their own git is reading, and in the server's while another thread reads it. Input comes from a file and output goes to one, so a run that says a
 // lot never fills a pipe, and bytes stay bytes.
 
 pub struct Git {
@@ -68,7 +71,7 @@ pub fn run(g: Git, dir: str, args: [str], input: str, max_out: u64, extra_env: [
     let mask = if g.private { "umask 077; " } else { "" }
     let script = "${mask}set -o pipefail; in=$$1; out=$$2; max=$$3; secs=$$4; shift 4; [ -n \"$$in\" ] || in=/dev/null; timeout -s KILL \"$$secs\" \"$$@\" < \"$$in\" | head -c \"$$max\" > \"$$out\"; s=(\"$${PIPESTATUS[@]}\"); exit \"$${s[0]}\""
     let secs = std.num.max(1, (g.timeout_ms + 999) / 1_000)
-    let all: Vec<str> = ["-c", script, "mend-git", input.clone(), out_file.clone(), "${max_out + 1}", "$secs", g.program.clone(), "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.file.allow=always", "-C", dir.clone()]
+    let all: Vec<str> = ["-c", script, "mend-git", input.clone(), out_file.clone(), "${max_out + 1}", "$secs", g.program.clone(), "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "protocol.file.allow=always", "-C", dir.clone()]
     for a in args { all.push(a.clone()) }
     c.args = all
     let env = env_of(g)

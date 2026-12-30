@@ -14,6 +14,12 @@ priv fn landed_in(g: Git, server: str, parent: str, msg: str) -> str needs { std
     c
 }
 
+/// The processes whose working directory is `dir` or under it, as their command lines: what is
+/// still at work in a repository. A detached child of git is already forked when git returns.
+priv fn running_in(dir: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    sh("for p in /proc/[0-9]*; do c=$$(readlink \"$$p/cwd\" 2>/dev/null) || continue; case \"$$c\" in '$dir'|'$dir'/*) tr '\\0' ' ' < \"$$p/cmdline\"; echo;; esac; done; true")?.trim()
+}
+
 priv fn git_of_env() -> Git needs { std.sys.Env } {
     Git { path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", scratch: std.sys.Env.var("TMPDIR") ?? "/tmp", timeout_ms: 60_000 }
 }
@@ -30,6 +36,9 @@ test "a landing fetched into a repository on this machine moves its branch only 
         let _ = sh("git -C '$d/server.git' fetch -q '$d/project' main:refs/mend/base/s")?
         let one = landed_in(g, "$d/server.git", main, "one")?
         let first = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x")
+        // Nothing of the server's is left at work in the person's repository once a push returns:
+        // git's detached maintenance would repack it, deleting packs, under the person's own git.
+        let left = running_in("$d/project")?
         let again = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x")
         let at1 = read_ref(g, "$d/project", "refs/heads/mend/x")
         let two = landed_in(g, "$d/server.git", one, "two")?
@@ -45,13 +54,59 @@ test "a landing fetched into a repository on this machine moves its branch only 
         let bad_name = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/a..b")
         let nowhere = push(g, "$d/nowhere", "$d/server.git", "refs/mend/landed/s/1", "mend/y")
         let main_after = read_ref(g, "$d/project", "refs/heads/main")
-        let fsck = sh_ok("git -C '$d/project' fsck --strict --no-dangling")
+        let fsck = sh("git -C '$d/project' fsck --strict --no-dangling 2>&1; echo \"fsck exit $$?\"")?
+        let left_at_end = running_in("$d/project")?
         done(d)
-        assert first == Pushed.Pushed && again == Pushed.Pushed && at1 == one
-        assert forward == Pushed.Pushed && at2 == two
-        assert moved is .Diverged { .. } && at3 == team
-        assert main_branch is .Refused { .. } && bad_name is .Refused { .. } && nowhere is .Refused { .. }
-        assert main_after == main && fsck
+        assert left == ""
+        assert left_at_end == ""
+        assert first == Pushed.Pushed
+        assert again == Pushed.Pushed
+        assert at1 == one
+        assert forward == Pushed.Pushed
+        assert at2 == two
+        assert moved is .Diverged { .. }
+        assert at3 == team
+        assert main_branch is .Refused { .. }
+        assert bad_name is .Refused { .. }
+        assert nowhere is .Refused { .. }
+        assert main_after == main
+        assert fsck.trim().ends_with("fsck exit 0")
+    }
+}
+
+@tag("git")
+@timeout(ms: 300_000)
+test "landings leave the person's repository as git left it: nothing repacks it, nothing is left running" {
+    provide { std.sys.Host, Logins.None } {
+        let d = scratch("pushquiet")?
+        let g = git_of_env()
+        let _ = sh("git init -q -b main '$d/project' && cd '$d/project' && printf a > a && git add a && git -c user.name=t -c user.email=t@t commit -qm a")?
+        let main = read_ref(g, "$d/project", "refs/heads/main")
+        let _ = init(g, "$d/server.git", .Sha1)
+        let _ = sh("git -C '$d/server.git' fetch -q '$d/project' main:refs/mend/base/s")?
+        // Each landing brings a pack of its own. A fetch then starts
+        // `git maintenance run --auto --detach`, whose geometric repack deletes packs in the
+        // background, under whatever the person's git is reading.
+        let at = main
+        let pushed: u64 = 0
+        let left: Vec<str> = []
+        for i in 0u64..6 {
+            at = landed_in(g, "$d/server.git", at, "landing $i")?
+            if push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x") == Pushed.Pushed { pushed += 1 }
+            let r = running_in("$d/project")?
+            if !r.is_empty() { left.push(r) }
+        }
+        // Whatever was started, given time to finish, so what it did is on disk.
+        let _ = sh("for i in $$(seq 300); do busy=; for p in /proc/[0-9]*; do c=$$(readlink \"$$p/cwd\" 2>/dev/null) || continue; case \"$$c\" in '$d/project'|'$d/project'/*) busy=1;; esac; done; [ -z \"$$busy\" ] && exit 0; sleep 0.1; done; exit 0")?
+        let repacked = sh("cd '$d/project/.git/objects/pack' && for f in multi-pack-index *.mtimes *.bitmap; do [ -e \"$$f\" ] && echo \"$$f\"; done; true")?.trim()
+        let fsck = sh("git -C '$d/project' fsck --strict --no-dangling 2>&1; echo \"fsck exit $$?\"")?
+        let at_end = read_ref(g, "$d/project", "refs/heads/mend/x")
+        done(d)
+        assert pushed == 6
+        assert at_end == at
+        assert left.is_empty()
+        assert repacked == ""
+        assert fsck.trim().ends_with("fsck exit 0")
     }
 }
 
