@@ -78,6 +78,9 @@ pub enum LeaseChange {
 
 /// Applies `change` to the workspace's lease, if it has one. Returns the lease as written.
 pub fn change_lease(dir: str, change: LeaseChange) -> Option<LeaseFile> needs { std.sys.Fs } fails { Broke } {
+    // No lease yet, nothing to change, and no lock taken: taking one would make the workspace's
+    // directory, with the lock file's mode, before the slot makes it as it should be.
+    if !(std.sys.Fs.exists(lease_path(dir)) ?? false) { return .None }
     let lock = std.sys.Fs.lock_path(std.path.join(dir, "lease.lock")) catch { e => fail io("lock", e) }
     let found = load_lease(dir)
     let done: Result<Option<LeaseFile>, Broke> = match found {

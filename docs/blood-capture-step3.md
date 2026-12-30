@@ -1,6 +1,6 @@
 # Step 3 of Phase 3: saves leave the workspace
 
-Status: built, 30 December 2026. Ticket SLNT-1792. `docs/blood-capture.md` is the design; this file
+Status: built, 30 December 2026, and changed after its review the same day. Ticket SLNT-1792. `docs/blood-capture.md` is the design; this file
 is what step 3 built against it, and the scenarios of today's code it ports or leaves, written before
 the code that covers them.
 
@@ -158,8 +158,29 @@ Over an hour of steady edits (1,768 edits, one every 2 s, Docker, disk), the gue
 
 The guest channel is a request and an answer for each 512 KiB, one at a time, over `docker exec`'s
 pipes in Docker and vsock in a microVM; it reads at 0.7 to 1.3 GB/s, as the design estimated, and
-is a small part of each ship. The S3 stand-in is Garage in a container on this machine, so its puts
-are the larger part of the S3 columns; a real bucket adds its network.
+is a small part of each ship. Those S3 columns are from step 3's first version, with Garage on this
+machine.
+
+A store far away, after the review: `tooling/tcp-delay.py` in front of the S3 stand-in (MinIO)
+adds 40 ms to every round trip of the node's and the server's, and counts their connections, one
+for each request (`measured over a far store`, Docker):
+
+| | To `registered` | Requests to the store |
+| :--- | ---: | ---: |
+| One edit, 6 packs on its chain (2,000 ms of it is the guest's quiet time) | 2,595 ms | 6 |
+| One edit, 101 packs on its chain | 2,594 ms | 6 |
+| One edit, 501 packs on its chain | 2,645 ms | 6 |
+| A first save of three real `node_modules` (npm, 3,888 MB, 60,723 directories, 394,288 files; 30 s of it is the build chain's quiet time, 9.7 s writing them) | 59.6 s | 101 |
+| The edit after it | 2,648 ms | 6 |
+| The same edit just after the server restarted | 2,909 ms | 9 |
+
+Peak memory over the run: 16 MiB for the node, 90 MiB for the server. An edit's requests are the
+plan's HEAD of its new pack, the node's puts of it and of the manifest, and the register's GETs of
+the manifest and the new pack. A pack found good before is never
+asked for again, so an edit costs the same with 5 packs on its chain or 500. Before the review, the
+same edit read the size, trailer and index of every pack the manifest named, and a first save of
+43 MiB of `node_modules` took 107 s to register over the same 40 ms, with 5,943 connections to the
+store in ten minutes.
 
 ## Who lets a stopped workspace go on
 

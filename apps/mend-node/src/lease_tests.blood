@@ -1,0 +1,33 @@
+namespace node
+
+// The workspace's lease file: each writer changes its own part under the file's lock, and a
+// workspace with no lease yet is left as it is.
+
+test "a workspace with no lease is left as it is, and a lease's writers each change their own part" {
+    provide { std.sys.Host } {
+        let c = std.sys.command("mktemp")
+        c.args = ["-d", "/tmp/mend-lease-XXXXXX"]
+        let d = std.sys.Process.run(c)?.stdout.trim()
+        let ws = "$d/ws"
+        let checked: Option<()> = try {
+            // Before the slot makes the workspace's directory: nothing is made, nor locked.
+            assert change_lease(ws, .Thawed)? is .None
+            assert !(std.sys.Fs.exists(ws)?)
+            std.sys.Fs.make_dir_all(ws)?
+            assert change_lease(ws, .Thawed)? is .None
+            assert !(std.sys.Fs.exists("$ws/lease.lock")?)
+            save_lease(ws, LeaseFile { session: "s", workspace: "w", worktree: "t", project: "p", epoch: 1, recipient: "", frozen: true })?
+            let _ = change_lease(ws, .Recipient { recipient: "ab" })?
+            let _ = change_lease(ws, .Fenced)?
+            let l = load_lease(ws) ?? fail Broke { why: "no lease" }
+            // Each change kept the others'.
+            assert l.recipient == "ab" && l.fenced && l.frozen
+            let thawed = change_lease(ws, .Thawed)? ?? fail Broke { why: "no lease" }
+            assert !thawed.frozen && thawed.fenced
+        }
+        let rm = std.sys.command("rm")
+        rm.args = ["-rf", "--", d]
+        let _: Option<std.sys.Output> = try std.sys.Process.run(rm)
+        assert checked.is_some()
+    }
+}
