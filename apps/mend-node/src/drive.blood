@@ -453,9 +453,36 @@ priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, in
     write(mut s, mut r, mut c, bytes.view_of(), input.turn)?
 }
 
+/// Stops agent process `name`: true once it is stopped, or the guest has no such process running.
+priv fn stop_agent<S: ?Discard + guesthost.Stream>(mut c: guesthost.Conn<S>, name: str) -> bool needs { std.sys.Clock } {
+    let stopped = try c.done(.Stop { name: name.clone(), grace_ms: 2_000 })
+    match stopped {
+        .Ok(_) => true,
+        .Err(e) => match e {
+            .Refused { error } => error == guestproto.Error.UnknownProcess || error == guestproto.Error.NotRunning,
+            _ => false,
+        },
+    }
+}
+
+/// Stops each of `strays`, earlier agent processes whose stop did not go through, and gives back
+/// the ones still running.
+priv fn stop_strays<S: ?Discard + guesthost.Stream>(mut c: guesthost.Conn<S>, strays: Vec<str>) -> Vec<str> needs { std.sys.Clock } {
+    let left: Vec<str> = []
+    for n in strays { if !stop_agent(mut c, n) { left.push(n.clone()) } }
+    left
+}
+
 /// Starts a new agent process for the session, resuming its conversation when it has one. The
-/// owner's login is in place first: an agent reads it when it starts.
+/// owner's login is in place first: an agent reads it when it starts. An earlier process whose
+/// stop did not go through is stopped first, and while one still runs nothing starts: two agents
+/// would take one conversation.
 priv fn start_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { runtime.Runtime, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke, Lost } {
+    s.st.strays = stop_strays(mut c, s.st.strays)
+    if !s.st.strays.is_empty() {
+        save(s)?
+        fail Lost { why: "an earlier ${agent_name(agent_of(s.st))} process (${std.text.join(s.st.strays, ", ")}) cannot be stopped, so no other starts beside it on its conversation" }
+    }
     let which = agent_of(s.st)
     s.st.run_no += 1
     s.st.run = "$which-${s.st.run_no}-${random_hex(4)?}"
@@ -640,8 +667,9 @@ priv fn lose_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sy
             }
         }
     }
-    if !s.st.run.is_empty() && s.st.started {
-        let _ = try c.done(.Stop { name: s.st.run.clone(), grace_ms: 2_000 })
+    if !s.st.run.is_empty() && s.st.started && !stop_agent(mut c, s.st.run) {
+        say("session ${s.st.session}: cannot stop ${s.st.run} now; it is stopped before the next process starts")
+        s.st.strays.push(s.st.run.clone())
     }
     s.st.run = ""
     s.st.started = false

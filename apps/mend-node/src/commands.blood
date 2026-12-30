@@ -76,7 +76,7 @@ pub fn say_open_network(dir: str, id: str) needs { std.sys.Fs, std.sys.Stdio } {
     let said = std.path.join(dir, "open-network-said")
     if std.sys.Fs.exists(said) ?? false { return }
     std.sys.Stdio.eprintln("mend-node: workspace $id was made before Docker workspaces went through a proxy, and still has Docker's own network: it can reach this machine and its local network, and --access does not hold for it. Remove it (mend-node rm $id) and make it again to close that.")
-    let _ = try std.sys.write_text(said, "")
+    let _ = try std.sys.write_text(said, "") // discard: a note that cannot be written only means the warning above is said again next time
 }
 
 /// The workspace `w.id`, launched if it is not running, with its code in. Safe to repeat after a
@@ -195,7 +195,8 @@ priv fn drive_run(mut c: guesthost.Conn<runtime.Channel>, dir: str, w: Want, arg
     }
     rec.done = true
     save_run(dir, rec)?
-    let _ = try c.done(.Remove { name: rec.name })
+    let removed = try c.done(.Remove { name: rec.name.clone() })
+    if removed is .Err(e) { std.sys.Stdio.eprintln("mend-node: the guest kept the record of ${rec.name}, which takes one of its places: ${std.text.show(e)}") }
     exit_status(log.exit ?? .Code { code: 255 })
 }
 
@@ -219,9 +220,9 @@ priv fn follow_output(id: str, mut c: guesthost.Conn<runtime.Channel>, mut f: gu
             .Step { step } => match step {
                 .Output { stream, data, .. } => {
                     if stream == guestproto.Stream.Stderr {
-                        let _ = try std.sys.Stdio.write_err_bytes(data.view_of())
+                        std.sys.Stdio.write_err_bytes(data.view_of()) catch { e => fail io("write the output", e) }
                     } else {
-                        let _ = try std.sys.Stdio.write_out(data.view_of())
+                        std.sys.Stdio.write_out(data.view_of()) catch { e => fail io("write the output", e) }
                     }
                 },
                 .Gap { from, to } => std.sys.Stdio.eprintln("mend-node: output $from to ${to - 1} was lost before it was read"),
@@ -247,7 +248,7 @@ pub fn cmd_diff(ctx: Ctx, id: str) -> u8 needs { runtime.Runtime, std.sys.Proces
     let d = try diff(mut c, rec.user, rec.base)
     hang_up(c)
     let change = d?
-    let _ = try std.sys.Stdio.write_out(change.view_of())
+    std.sys.Stdio.write_out(change.view_of()) catch { e => fail io("write the output", e) }
     0
 }
 
@@ -277,7 +278,7 @@ pub fn cmd_ls(ctx: Ctx) -> u8 needs { runtime.Runtime, std.sys.Fs, std.sys.Stdio
     lines.sort()
     let out = "WORKSPACE\tSTATE\tIMAGE\tREPO\n"
     for l in lines { out.push("$l\n") }
-    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())
+    std.sys.Stdio.write_out(std.bytes.of_str(out).view_of()) catch { e => fail io("write the output", e) }
     0
 }
 
@@ -290,8 +291,8 @@ pub fn cmd_exec(ctx: Ctx, id: str, user: str, argv: Vec<str>) -> u8 needs { runt
     let ran = try exec(mut c, user, argv, "/", [])
     hang_up(c)
     let r = ran?
-    let _ = try std.sys.Stdio.write_out(r.out.view_of())
-    let _ = try std.sys.Stdio.write_err_bytes(r.err.view_of())
+    std.sys.Stdio.write_out(r.out.view_of()) catch { e => fail io("write the output", e) }
+    std.sys.Stdio.write_err_bytes(r.err.view_of()) catch { e => fail io("write the output", e) }
     exit_status(r.exit)
 }
 
@@ -346,7 +347,11 @@ pub fn cmd_rm(ctx: Ctx, id: str, discard: bool) -> u8 needs { runtime.Runtime, s
     std.sys.Fs.remove_tree(dir) catch { e => fail io("remove", e) }
     // The server's ledger hears from this node's remover that this incarnation is gone.
     if load_ledger(ctx.root, id) is .Some(l) && l.inc > l.dead && !session.is_empty() {
-        let _ = try ledger_apply(ctx.root, id, .Record { rec: RemovalRec { inc: l.inc, token: 0, outcome: "gone", session } })
+        let recorded = try ledger_apply(ctx.root, id, .Record { rec: RemovalRec { inc: l.inc, token: 0, outcome: "gone", session } })
+        if recorded is .Err(b) {
+            std.sys.Stdio.eprintln("mend-node: removed $id, but cannot record that it is gone, so the server may not hear it: ${b.why}")
+            return 1
+        }
     }
     std.sys.Stdio.eprintln("mend-node: removed $id")
     0
@@ -362,7 +367,7 @@ pub fn cmd_save(ctx: Ctx, id: str, final_save: bool) -> u8 needs { runtime.Runti
     match got {
         .Ok(heads) => {
             for h in heads {
-                let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${h.chain} ${h.n} ${std.text.to_hex(h.id)}\n").view_of())
+                std.sys.Stdio.write_out(std.bytes.of_str("${h.chain} ${h.n} ${std.text.to_hex(h.id)}\n").view_of()) catch { e => fail io("write the output", e) }
             }
             0
         }
@@ -391,7 +396,7 @@ pub fn cmd_saves(ctx: Ctx, id: str) -> u8 needs { runtime.Runtime, std.sys.Proce
     for ch in s.chains {
         out.push_str("${ch.chain} n=${ch.n} saves=${ch.saves} pending=${ch.pending} watched=${ch.watched} unreadable=${ch.unreadable} queued=${ch.queued} shipped=${ch.shipped_n} fenced=${ch.fenced} repair=${ch.repair} error=${ch.error}\n")
     }
-    let _ = try std.sys.Stdio.write_out(out.view_of())
+    std.sys.Stdio.write_out(out.view_of()) catch { e => fail io("write the output", e) }
     0
 }
 

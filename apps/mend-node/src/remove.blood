@@ -39,7 +39,7 @@ priv fn tell_removed(reach: Reach, root: str, ws: str, rec: RemovalRec) -> bool 
     let word = nodeproto.RemovedWord { session: rec.session.clone(), workspace: ws.clone(), inc: rec.inc, token: rec.token, outcome: rec.outcome.clone(), why: rec.why.clone() }
     let said = try post_json<nodeproto.RemovedWord, nodeproto.SaveState>(reach, "/node/removed", word, 30_000)
     if said.is_err() { return false }
-    let _ = try ledger_apply(root, ws, .Told { inc: rec.inc, token: rec.token })
+    let _ = try ledger_apply(root, ws, .Told { inc: rec.inc, token: rec.token }) // discard: a record not marked told is told again by catch_up, and the server takes the same word twice
     true
 }
 
@@ -223,7 +223,7 @@ priv fn fence_one(reach: Reach, root: str, f: nodeproto.FenceAsk) needs { std.sy
     let applied = try ledger_apply(root, f.workspace, .Fence { inc: f.inc, upto: f.upto })
     if applied.is_err() { return }
     let word = nodeproto.FencedWord { session: f.session.clone(), workspace: f.workspace.clone(), inc: f.inc, upto: f.upto }
-    let _ = try post_json<nodeproto.FencedWord, nodeproto.SaveState>(reach, "/node/fenced", word, 30_000)
+    let _ = try post_json<nodeproto.FencedWord, nodeproto.SaveState>(reach, "/node/fenced", word, 30_000) // discard: the server asks the fence again in every list of removals while its asks are open, and the fence here holds already
 }
 
 /// The remover's thread: until `stop` closes.

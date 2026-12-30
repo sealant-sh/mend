@@ -50,7 +50,7 @@ pub fn export_stale(cfg: Serve, session: str, workspace: str, paused: str, ask: 
         .Err(b) => nodeproto.ExportWord { session: session.clone(), workspace: workspace.clone(), ask, state: "failed", why: b.why.clone() },
     }
     say("session $session: export $ask of $workspace as $branch: ${word.state} ${word.commit}${word.why}")
-    let _ = try post_json<nodeproto.ExportWord, nodeproto.SaveState>(cfg.reach, "/node/export", word, 30_000)
+    let _ = tell_server(cfg.reach, "/node/export", word, "session $session's export $ask")
 }
 
 priv fn export_to_branch(ctx: Ctx, workspace: str, paused: str, ask: u64, branch: str, inc: u64, wask: u64) -> str needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
@@ -81,14 +81,17 @@ priv fn export_to_branch(ctx: Ctx, workspace: str, paused: str, ask: u64, branch
     }
     let made = try export_in(mut c, rec.user, ask)
     // A thaw lets every stopped process go on: the agent is paused again at once.
-    if !paused.is_empty() { let _ = try c.done(.Signal { name: paused.clone(), signal: .Stop }) }
+    if !paused.is_empty() {
+        let again = try c.done(.Signal { name: paused.clone(), signal: .Stop })
+        if again is .Err(e) { say("workspace $workspace: its agent $paused was let go on by the export and cannot be paused again: ${std.text.show(e)}") }
+    }
     hang_up(c)
     let (commit, bundle) = made?
     // The bundle is the workspace's: data, checked object by object as it is taken in.
     let tmp = std.path.join(dir, "export-$ask.bundle")
     std.sys.Fs.write_atomic(tmp, bundle.view_of()) catch { e => fail io("write", e) }
     let out = try std.sys.Process.run_status(export_fetch(repo, tmp, branch))
-    let _ = try std.sys.Fs.remove(tmp)
+    let _ = try std.sys.Fs.remove(tmp) // discard: a bundle left here is the workspace's own data, in its directory, and goes with it
     let .Ok(o) = out else { fail broke("cannot run git in ${rec.repo}") }
     if o.status != (std.sys.Exit.Code { code: 0 }) { fail broke("git fetch of the export into ${rec.repo}: ${o.stderr.trim()}") }
     // The commit as the project's repository has it, not as the workspace said it.
@@ -116,7 +119,7 @@ priv fn export_fetch(repo: str, bundle: str, branch: str) -> std.sys.Command {
 /// Makes the export's commit and bundle in the workspace, and reads the bundle out.
 priv fn export_in(mut c: guesthost.Conn<runtime.Channel>, user: str, ask: u64) -> (str, Vec<u8>) needs { std.sys.Clock, std.sys.Random } fails { Broke } {
     // A final save stopped every process: the export's git must run, and the agent stays paused.
-    let _ = try c.thaw()
+    let _ = try c.thaw() // discard: a guest with nothing stopped refuses a thaw; one that stays stopped makes the export's git below fail, and that is said
     let made = exec(mut c, user, ["sh", "-c", EXPORT_SCRIPT], "/", ["MEND_EXPORT_ASK=$ask"])?
     if !made.ok() { fail broke("making the export in the workspace: ${made.why()}") }
     let commit = (made.out.to_str() ?? "").trim()
