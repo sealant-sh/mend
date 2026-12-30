@@ -694,7 +694,7 @@ test "a database a newer Mend made is refused plainly, and nothing is left start
             let stopped = mend_run(s, ["server", "stop"], 180_000)?
             check(mut failures, stopped.code == 0, "stop: $stopped")
             let refused = start_site(s)?
-            check(mut failures, refused.code == 1 && refused.err.contains("the database was made by a newer mend-server: it has migration 9999 and this one (0.1.0-blood) knows up to 1"), "an older Mend refuses the newer database: $refused")
+            check(mut failures, refused.code == 1 && refused.err.contains("the database was made by a newer mend-server: it has migration 9999 and this one (0.1.0-blood) knows up to ${store.newest_known()}"), "an older Mend refuses the newer database: $refused")
             check(mut failures, keepers_of(s.state).is_empty() && find_parts(s.state).is_empty(), "the refused start left no process")
             let running: Vec<str> = []
             for c in containers_of(id) { if c.ends_with(" running") { running.push(c.clone()) } }
