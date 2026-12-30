@@ -96,19 +96,19 @@ priv struct Secrets {
     next: u64
     file: str
     /// Every secret given so far, in order.
-    given: Vec<str>
+    given: Vec<std.Redacted<str>>
 }
 
 priv fn secrets_of(a: Args) -> Secrets { Secrets { lines: [], read: false, next: 0, file: a.flags.lookup("--password-file") ?? "", given: [] } }
 
 /// The next secret: typed without being shown, or the next line of the file or of standard input.
 /// Never from an argument.
-priv fn next_secret(mut s: Secrets, prompt: str) -> str needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty } fails { Done } {
+priv fn next_secret(mut s: Secrets, prompt: str) -> std.Redacted<str> needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty } fails { Done } {
     if s.file.is_empty() && std.sys.Stdio.is_tty(0) {
         let typed = try std.sys.Tty.prompt_no_echo(prompt, api.MAX_PASSWORD_BYTES)
         return match move typed {
             .Ok(b) => {
-                let t = b.to_str() ?? ""
+                let t = std.Redacted.new(b.to_str() ?? "")
                 s.given.push(t.clone())
                 t
             },
@@ -133,8 +133,9 @@ priv fn next_secret(mut s: Secrets, prompt: str) -> str needs { std.sys.Stdio, s
         fail done(2)
     }
     s.next += 1
-    s.given.push(line.clone())
-    line
+    let t = std.Redacted.new(line)
+    s.given.push(t.clone())
+    t
 }
 
 /// The login a password sign-in is for: --login, else MEND_LOGIN, else asked.
@@ -155,7 +156,8 @@ priv fn login_name(a: Args) -> str needs { std.sys.Env, std.sys.Stdio } fails { 
 priv fn password_endpoint(mut io: Io, at: Endpoint, a: Args, mut secrets: Secrets) -> Endpoint needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
     let login = login_name(a)?
     let password = next_secret(mut secrets, "Password for $login: ")?
-    let body = std.json.encode(api.SignInDraft { login: login.clone(), password: password.clone() })
+    // The one place the password is written out: the body of the sign-in request itself.
+    let body = std.json.encode(SignInWire { login: login.clone(), password: password.expose().to_owned() })
     let (status, text, cookie) = sign_in_call(mut io, Endpoint { server: at.server.clone(), key: "" }, body)?
     if status == 401 {
         say("wrong login or password.")
@@ -168,11 +170,11 @@ priv fn password_endpoint(mut io: Io, at: Endpoint, a: Args, mut secrets: Secret
     }
     if status != 200 || cookie.is_empty() { fail trouble_of(Reply { status, body: text }) }
     let me = std.json.decode<api.Me>(text) catch { _ => fail Trouble.Garbled }
-    Endpoint { server: at.server.clone(), key: "", cookie, origin: if me.origin.is_empty() { at.server.url.clone() } else { me.origin.clone() } }
+    Endpoint { server: at.server.clone(), key: "", cookie: std.Redacted.new(cookie), origin: if me.origin.is_empty() { at.server.url.clone() } else { me.origin.clone() } }
 }
 
 priv fn sign_out(mut io: Io, at: Endpoint) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } {
-    if at.cookie.is_empty() { return }
+    if at.cookie.expose().is_empty() { return }
     let _ = try call(mut io, at, .Post, api.Route.SignOut.pattern(), "")
 }
 
@@ -353,7 +355,7 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
                 say("give the invitation's link: mend join <link>.")
                 return 2
             }
-            let r = call(mut io, at, .Post, api.Route.AcceptInvitation.pattern(), std.json.encode(api.AcceptDraft { token }))?
+            let r = call(mut io, at, .Post, api.Route.AcceptInvitation.pattern(), wire_accept_as(token))?
             if r.status == 410 || r.status == 404 {
                 say(if r.status == 410 { "that invitation was used, revoked or has expired: ask for a new one." } else { "that is not an invitation of this server." })
                 return 1
@@ -405,7 +407,7 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
                     return 2
                 }
                 let pw = next_secret(mut secrets, "New password: ")?
-                let r = call(mut io, Endpoint { server: at.server.clone(), key: "" }, .Post, api.Route.UseReset.pattern(), std.json.encode(api.ResetDraft { token, password: pw }))?
+                let r = call(mut io, Endpoint { server: at.server.clone(), key: "" }, .Post, api.Route.UseReset.pattern(), wire_reset(token, pw))?
                 if r.status == 404 {
                     say("that reset link was used, replaced or has expired: ask for a new one.")
                     return 1
@@ -417,7 +419,7 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
             let signed = password_endpoint(mut io, at, a, mut secrets)?
             let new = next_secret(mut secrets, "New password: ")?
             let old = secrets_used_last(secrets)
-            let got = try call(mut io, signed, .Post, api.Route.ChangePassword.pattern(), std.json.encode(api.PasswordDraft { old, new }))
+            let got = try call(mut io, signed, .Post, api.Route.ChangePassword.pattern(), wire_password(old, new))
             sign_out(mut io, signed)
             let d = expect<api.Done>(got?, 200)?
             say("changed: ${d.detail}.")
@@ -472,7 +474,7 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
 }
 
 /// The current password: the first secret given, which `password_endpoint` read.
-priv fn secrets_used_last(s: Secrets) -> str { s.given.get_cloned(0) ?? "" }
+priv fn secrets_used_last(s: Secrets) -> std.Redacted<str> { s.given.get_cloned(0) ?? std.Redacted.new("") }
 
 priv fn operator(mut io: Io, at: Endpoint, sub: str, a: Args, mut secrets: Secrets, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
     // The operator's commands never go by key (ADR 0023): straight to a password sign-in.
@@ -596,7 +598,7 @@ priv fn join_new(mut io: Io, a: Args, mut secrets: Secrets, saved: Option<Endpoi
         return 2
     } }
     let at = Endpoint { server: s.clone(), key: "" }
-    let look = try call(mut io, at, .Post, api.Route.LookInvitation.pattern(), std.json.encode(api.TokenDraft { token: token.clone() }))
+    let look = try call(mut io, at, .Post, api.Route.LookInvitation.pattern(), wire_token(token))
     let l = match move look {
         .Ok(r) if r.status == 200 => std.json.decode<api.InvitationLook>(r.body) ?? api.InvitationLook { organization: "", role: "", state: "" },
         .Ok(_) => {
@@ -631,8 +633,7 @@ priv fn join_new(mut io: Io, a: Args, mut secrets: Secrets, saved: Option<Endpoi
         return 2
     }
     let machine = machine_name()
-    let draft = api.AcceptDraft { token: token.clone(), name: name.trim(), login: login.trim(), password, key_name: a.flags.lookup("--key-name") ?? machine }
-    let got = try call(mut io, at, .Post, api.Route.AcceptInvitation.pattern(), std.json.encode(draft))
+    let got = try call(mut io, at, .Post, api.Route.AcceptInvitation.pattern(), wire_accept_new(token, name.trim(), login.trim(), password, a.flags.lookup("--key-name") ?? machine))
     let r = match move got {
         .Ok(r) => r,
         .Err(t) => return report(t, s),
@@ -669,4 +670,34 @@ pub fn machine_name() -> str needs { std.sys.Env, std.sys.Fs } {
     let e = (std.sys.Env.var("HOSTNAME") ?? "").trim()
     if !e.is_empty() && e.len() <= 64 { return e }
     "this machine"
+}
+
+// The request bodies that carry a secret. `api`'s drafts hold theirs as `std.Redacted`, whose JSON
+// is "<REDACTED>": these write the secret out, here and nowhere else.
+
+@derive(std.Json)
+priv struct SignInWire { login: str, password: str }
+
+@derive(std.Json)
+priv struct ResetWire { token: str, password: str }
+
+@derive(std.Json)
+priv struct PasswordWire { old: str, new: str }
+
+@derive(std.Json)
+priv struct TokenWire { token: str }
+
+@derive(std.Json)
+priv struct AcceptWire { token: str, name: str, login: str, password: str, key_name: str }
+
+priv fn wire_reset(token: str, pw: std.Redacted<str>) -> str { std.json.encode(ResetWire { token: token.clone(), password: pw.expose().to_owned() }) }
+
+priv fn wire_password(old: std.Redacted<str>, new: std.Redacted<str>) -> str { std.json.encode(PasswordWire { old: old.expose().to_owned(), new: new.expose().to_owned() }) }
+
+priv fn wire_token(token: str) -> str { std.json.encode(TokenWire { token: token.clone() }) }
+
+priv fn wire_accept_as(token: str) -> str { std.json.encode(TokenWire { token: token.clone() }) }
+
+priv fn wire_accept_new(token: str, name: str, login: str, pw: std.Redacted<str>, key_name: str) -> str {
+    std.json.encode(AcceptWire { token: token.clone(), name: name.clone(), login: login.clone(), password: pw.expose().to_owned(), key_name: key_name.clone() })
 }

@@ -41,7 +41,7 @@ pub struct Endpoint {
     pub key: str
     /// A password sign-in's cookie, for the commands that need one, and the origin the server
     /// wants such a request to come from. Both "" otherwise.
-    pub cookie: str = ""
+    pub cookie: std.Redacted<str> = std.Redacted.new("")
     pub origin: str = ""
 }
 
@@ -231,8 +231,8 @@ priv fn request_bytes(at: Endpoint, verb: Verb, path: str, body: str, last_event
         out.push_str(key)
         out.push_str("\r\n")
     }
-    if !at.cookie.is_empty() {
-        out.push_str("Cookie: ${at.cookie}\r\nOrigin: ${at.origin}\r\n")
+    if !at.cookie.expose().is_empty() {
+        out.push_str("Cookie: ${at.cookie.expose()}\r\nOrigin: ${at.origin}\r\n")
     }
     if last_event_id > 0 { out.push_str("Last-Event-ID: $last_event_id\r\n") }
     if verb == .Get && path.ends_with("/events") {

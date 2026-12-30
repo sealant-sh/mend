@@ -18,9 +18,9 @@ pub const HASH_SLOTS: u64 = 2
 pub const SCRYPT_MAX_LOG_N: u32 = 20
 
 /// A new password hash: `$scrypt$ln=17,r=8,p=1$<salt hex>$<hash hex>`.
-pub fn hash_password(password: str) -> Option<str> needs { ossl.Sys } {
+pub fn hash_password(password: std.Redacted<str>) -> Option<str> needs { ossl.Sys } {
     let salt = (try ossl.random(16)).ok() ?? return .None
-    let h = (try ossl.scrypt(std.bytes.of_str(password).view_of(), salt.view_of(), SCRYPT, 32)).ok() ?? return .None
+    let h = (try ossl.scrypt(std.bytes.of_str(password.expose()).view_of(), salt.view_of(), SCRYPT, 32)).ok() ?? return .None
     .Some("$$scrypt$$ln=${SCRYPT.log_n},r=${SCRYPT.r},p=${SCRYPT.p}$$${std.enc.hex_str(salt.view_of())}$$${std.enc.hex_str(h.view_of())}")
 }
 
@@ -84,10 +84,10 @@ pub const DUMMY_HASH: str = "$$scrypt$$ln=17,r=8,p=1$$00000000000000000000000000
 
 /// Checks `password` against `stored`, in time that does not depend on how much of it matches.
 /// Hashes once whatever `stored` is, a hash it cannot read included.
-pub fn check_password(password: str, stored: str) -> Checked needs { ossl.Sys } {
+pub fn check_password(password: std.Redacted<str>, stored: str) -> Checked needs { ossl.Sys } {
     let s = parse_hash(stored) ?? (parse_hash(DUMMY_HASH) ?? return Checked.Wrong)
     let real = parse_hash(stored).is_some()
-    let got = (try ossl.scrypt(std.bytes.of_str(password).view_of(), s.salt.view_of(), s.cost, s.hash.len())).ok() ?? return Checked.Wrong
+    let got = (try ossl.scrypt(std.bytes.of_str(password.expose()).view_of(), s.salt.view_of(), s.cost, s.hash.len())).ok() ?? return Checked.Wrong
     if !ossl.equal(got.view_of(), s.hash.view_of()) || !real || stored == DUMMY_HASH { return Checked.Wrong }
     if s.cost != SCRYPT { .RightOld } else { .Right }
 }
@@ -98,15 +98,15 @@ pub fn session_cookie_name(secure: bool) -> str { if secure { "__Host-mend_sessi
 pub fn device_cookie_name(secure: bool) -> str { if secure { "__Host-mend_device" } else { "mend_device" } }
 
 /// A `Set-Cookie` value: host-only, for the whole origin, never readable by a page's scripts.
-pub fn set_cookie(name: str, value: str, max_age: i64, secure: bool) -> str {
-    let s = "$name=$value; Path=/; HttpOnly; SameSite=Lax; Max-Age=$max_age"
+pub fn set_cookie(name: str, value: std.Redacted<str>, max_age: i64, secure: bool) -> str {
+    let s = "$name=${value.expose()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=$max_age"
     if secure { s.push("; Secure") }
     s
 }
 
 /// The value of cookie `name`, when the request carries it once. Twice is a cookie planted
 /// beside ours (for a parent domain, over http): neither is trusted.
-pub fn cookie(req: http.Request, name: str) -> Option<str> {
+pub fn cookie(req: http.Request, name: str) -> Option<std.Redacted<str>> {
     let header = req.header("Cookie") ?? return .None
     if header.len() > 8_192 { return .None }
     let found: Option<str> = .None
@@ -121,31 +121,36 @@ pub fn cookie(req: http.Request, name: str) -> Option<str> {
         }
     }
     if count != 1 { return .None }
-    found
+    found.map({ move v => std.Redacted.new(v) })
 }
 
 /// Whether `token` has the shape of a sign-in's cookie: 64 lowercase hex digits.
 pub fn is_token(token: str) -> bool { api.is_hex32(token) }
 
 /// A new random token: the hex of 32 bytes.
-pub fn new_token() -> Option<str> needs { ossl.Sys } {
+pub fn new_token() -> Option<std.Redacted<str>> needs { ossl.Sys } {
     let b = (try ossl.random(32)).ok() ?? return .None
-    .Some(std.enc.hex_str(b.view_of()))
+    .Some(std.Redacted.new(std.enc.hex_str(b.view_of())))
 }
 
+/// Whether a secret has a token's shape.
+pub fn is_secret(t: std.Redacted<str>) -> bool { is_token(t.expose()) }
+
 /// The SHA-256 of a token, which is all the database keeps of it.
-pub fn token_hash(token: str) -> Vec<u8> { key_hash(token) }
+pub fn token_hash(token: std.Redacted<str>) -> Vec<u8> { key_hash(token.expose()) }
 
 /// The device cookie for a browser that signed in as `login`: a nonce and its HMAC under the
 /// server's secret, so only this server makes one.
-pub fn device_cookie(login: str, secret: [u8]) -> Option<str> needs { ossl.Sys } {
-    let nonce = new_token() ?? return .None
+pub fn device_cookie(login: str, secret: [u8]) -> Option<std.Redacted<str>> needs { ossl.Sys } {
+    let b = (try ossl.random(32)).ok() ?? return .None
+    let nonce = std.enc.hex_str(b.view_of())
     let mac = (try ossl.hmac_sha256(secret, std.bytes.of_str("$login\n$nonce").view_of())).ok() ?? return .None
-    .Some("$nonce.${std.enc.hex_str(mac.view_of())}")
+    .Some(std.Redacted.new("$nonce.${std.enc.hex_str(mac.view_of())}"))
 }
 
 /// The nonce of a device cookie this server made for a browser that signed in as `login`.
-pub fn device_of(value: str, login: str, secret: [u8]) -> Option<str> needs { ossl.Sys } {
+pub fn device_of(secret_value: std.Redacted<str>, login: str, secret: [u8]) -> Option<str> needs { ossl.Sys } {
+    let value = secret_value.expose()
     if value.len() != 129 || secret.is_empty() { return .None }
     let nonce: str = value[0..64].clone()
     let mac: str = value[65..].clone()
@@ -158,7 +163,7 @@ pub fn device_of(value: str, login: str, secret: [u8]) -> Option<str> needs { os
 /// What failed sign-ins of `login` are counted under: this browser's own count when it signed in
 /// as `login` before, else the count of every browser that never did.
 pub fn failure_key(req: http.Request, login: str, w: Web) -> Vec<u8> needs { ossl.Sys } {
-    let device = cookie(req, device_cookie_name(w.secure)) ?? ""
+    let device = cookie(req, device_cookie_name(w.secure)) ?? std.Redacted.new("")
     match device_of(device, login, w.device_secret.view_of()) {
         .Some(nonce) => key_hash("device:$nonce:$login"),
         .None => key_hash("login:$login"),
@@ -223,7 +228,7 @@ pub fn caller_of(req: http.Request, method: str) -> Caller needs { sql.Db, Hub }
         }
     }
     let .Some(t) = token else { return Caller.Nobody }
-    if !is_token(t) { return Caller.Nobody }
+    if !is_secret(t) { return Caller.Nobody }
     match store.actor_for_web(token_hash(t))? {
         .Some(a) => {
             let cred = a.credential.clone()

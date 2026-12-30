@@ -84,7 +84,7 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
             let _ = store.end_web_session(wid, a.person, "signed out")?
             end_streams([a.credential.clone()])
             let w = Hub.web()
-            .Reply(http.Response.json(200, api.Done { result: "signed out" }).with_header("Set-Cookie", set_cookie(session_cookie_name(w.secure), "", 0, w.secure)))
+            .Reply(http.Response.json(200, api.Done { result: "signed out" }).with_header("Set-Cookie", set_cookie(session_cookie_name(w.secure), std.Redacted.new(""), 0, w.secure)))
         },
         .SwitchOrg => {
             let d = match move read_body<api.SwitchDraft>(req) { .Ok(d) => d, .Err(r) => return r }
@@ -98,7 +98,7 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
             let d = match move read_body<api.PasswordDraft>(req) { .Ok(d) => d, .Err(r) => return r }
             let problem = api.password_problem(d.new)
             if !problem.is_empty() { return error_reply(400, "invalid", problem) }
-            if d.old.len() > api.MAX_PASSWORD_BYTES { return error_reply(400, "invalid", "a password has at most ${api.MAX_PASSWORD_BYTES} bytes") }
+            if d.old.expose().len() > api.MAX_PASSWORD_BYTES { return error_reply(400, "invalid", "a password has at most ${api.MAX_PASSWORD_BYTES} bytes") }
             let .Some(acct) = store.account_of(a.person)? else { return not_found() }
             if !Hub.hash_begin(HASH_SLOTS) { return busy_hashing() }
             let right = acct.password_hash.is_empty() || check_password(d.old, acct.password_hash) != Checked.Wrong
@@ -122,8 +122,9 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
             let .Some(token) = new_token() else { return error_reply(503, "unavailable", "no randomness") }
             let .Some(inv) = store.create_invitation(g, store.role_of(d.role), d.days.to_i64(), d.note, token_hash(token))? else { return not_found() }
             let shown = invitation_view(inv)
-            shown.token = token.clone()
-            shown.link = "${link_base()}/join#$token"
+            // Shown once, here: the one place the link's secret leaves the server.
+            shown.token = token.expose().to_owned()
+            shown.link = "${link_base()}/join#${token.expose()}"
             json_reply(201, shown)
         },
         .ListInvitations => {
@@ -165,7 +166,7 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
         .ResetLink => {
             let .Some(token) = new_token() else { return error_reply(503, "unavailable", "no randomness") }
             if !store.create_reset(g, token_hash(token))? { return not_found() }
-            json_reply(201, api.Link { token: token.clone(), link: "${link_base()}/reset#$token", expires_in_hours: store.RESET_HOURS.to_u64() })
+            json_reply(201, api.Link { token: token.expose().to_owned(), link: "${link_base()}/reset#${token.expose()}", expires_in_hours: store.RESET_HOURS.to_u64() })
         },
         .Audit => {
             let after = std.num.parse_u64(query_param(req, "after")) ?? 0
@@ -234,7 +235,7 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
             if d.name.trim().is_empty() || d.name.len() > 200 { return error_reply(400, "invalid", "name the organization") }
             let .Some(token) = new_token() else { return error_reply(503, "unavailable", "no randomness") }
             let .Some(org) = store.create_org(g, d.name.trim(), token_hash(token), d.days.to_i64())? else { return not_found() }
-            json_reply(201, api.OrgMade { id: org, name: d.name.trim(), token: token.clone(), link: "${link_base()}/join#$token" })
+            json_reply(201, api.OrgMade { id: org, name: d.name.trim(), token: token.expose().to_owned(), link: "${link_base()}/join#${token.expose()}" })
         },
         .OperatorLimit => {
             let oid = req.param(0) ?? ""
@@ -246,13 +247,13 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
             let oid = req.param(0) ?? ""
             let .Some(token) = new_token() else { return error_reply(503, "unavailable", "no randomness") }
             if !api.is_uuid(oid) || !store.operator_invite_owner(g, oid, token_hash(token), store.INVITATION_DAYS)? { return not_found() }
-            json_reply(201, api.Link { token: token.clone(), link: "${link_base()}/join#$token", expires_in_hours: (store.INVITATION_DAYS * 24).to_u64() })
+            json_reply(201, api.Link { token: token.expose().to_owned(), link: "${link_base()}/join#${token.expose()}", expires_in_hours: (store.INVITATION_DAYS * 24).to_u64() })
         },
         .OperatorReset => {
             let pid = req.param(0) ?? ""
             let .Some(token) = new_token() else { return error_reply(503, "unavailable", "no randomness") }
             if !api.is_uuid(pid) || !store.operator_reset(g, pid, token_hash(token))? { return not_found() }
-            json_reply(201, api.Link { token: token.clone(), link: "${link_base()}/reset#$token", expires_in_hours: store.RESET_HOURS.to_u64() })
+            json_reply(201, api.Link { token: token.expose().to_owned(), link: "${link_base()}/reset#${token.expose()}", expires_in_hours: store.RESET_HOURS.to_u64() })
         },
         .OperatorDisable => {
             let pid = req.param(0) ?? ""
@@ -292,10 +293,10 @@ pub fn me_of(a: access.Actor) -> api.Me needs { sql.Db, Hub } fails { sql.Error 
 
 /// Signs `login` in with `password`, for this request's browser: the cookies to set, or the reply
 /// that refuses. The same answer, in about the same time, for a login that does not exist.
-pub fn sign_in(req: http.Request, login: str, password: str, org: str) -> Result<(access.Actor, Vec<str>), http.Outcome> needs { sql.Db, Hub, ossl.Sys } fails { sql.Error } {
+pub fn sign_in(req: http.Request, login: str, password: std.Redacted<str>, org: str) -> Result<(access.Actor, Vec<str>), http.Outcome> needs { sql.Db, Hub, ossl.Sys } fails { sql.Error } {
     let w = Hub.web()
     let l = login.trim().lower()
-    if l.is_empty() || l.len() > 64 || password.len() > api.MAX_PASSWORD_BYTES { return .Err(error_reply(401, "wrong", "wrong login or password")) }
+    if l.is_empty() || l.len() > 64 || password.expose().len() > api.MAX_PASSWORD_BYTES { return .Err(error_reply(401, "wrong", "wrong login or password")) }
     let key = failure_key(req, l, w)
     let wait = store.sign_in_wait(key)?
     if wait > 0 {
@@ -346,7 +347,7 @@ priv fn answer_secret(route: api.Route, req: http.Request) -> http.Outcome needs
         },
         .UseReset => {
             let d = match move read_body<api.ResetDraft>(req) { .Ok(d) => d, .Err(r) => return r }
-            if !is_token(d.token) { return not_found() }
+            if !is_secret(d.token) { return not_found() }
             let problem = api.password_problem(d.password)
             if !problem.is_empty() { return error_reply(400, "invalid", problem) }
             if !store.reset_open(token_hash(d.token))? { return not_found() }
@@ -360,13 +361,13 @@ priv fn answer_secret(route: api.Route, req: http.Request) -> http.Outcome needs
         },
         .LookInvitation => {
             let d = match move read_body<api.TokenDraft>(req) { .Ok(d) => d, .Err(r) => return r }
-            if !is_token(d.token) { return not_found() }
+            if !is_secret(d.token) { return not_found() }
             let .Some(l) = store.invitation_look(token_hash(d.token))? else { return not_found() }
             json_reply(200, api.InvitationLook { organization: l.org_name.clone(), role: l.role.clone(), state: l.state.clone() })
         },
         .AcceptInvitation => {
             let d = match move read_body<api.AcceptDraft>(req) { .Ok(d) => d, .Err(r) => return r }
-            if !is_token(d.token) { return not_found() }
+            if !is_secret(d.token) { return not_found() }
             if d.key_name.len() > 200 { return error_reply(400, "invalid", "a key's name has at most 200 bytes") }
             let key = if d.key_name.trim().is_empty() { "" } else { new_access_key() catch { _ => return error_reply(503, "unavailable", "no randomness") } }
             let key_hash_of: Option<Vec<u8>> = if key.is_empty() { .None } else { .Some(key_hash(key)) }
@@ -402,7 +403,7 @@ priv fn answer_secret(route: api.Route, req: http.Request) -> http.Outcome needs
         .PollApproval => {
             let aid = req.param(0) ?? ""
             let d = match move read_body<api.PollDraft>(req) { .Ok(d) => d, .Err(r) => return r }
-            if !api.is_uuid(aid) || !is_token(d.poll) { return not_found() }
+            if !api.is_uuid(aid) || !is_secret(d.poll) { return not_found() }
             let .Some(state) = store.poll_approval(aid, token_hash(d.poll))? else { return not_found() }
             json_reply(200, api.ApprovalState { state })
         },

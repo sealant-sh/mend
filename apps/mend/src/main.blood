@@ -1058,11 +1058,13 @@ priv fn login_browser(raw: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sy
         let p = std.sys.Random.bytes(32)?
         ("${api.KEY_PREFIX}${std.enc.hex_str(k.view_of())}", std.enc.hex_str(p.view_of()))
     }
-    let .Ok((key, poll)) = made else {
+    let .Ok((plain_key, plain_poll)) = made else {
         say("no randomness for a key.")
         return 1
     }
-    let digest = std.crypto.sha256(std.bytes.of_str(key).view_of())
+    let key = std.Redacted.new(plain_key)
+    let poll = std.Redacted.new(plain_poll)
+    let digest = std.crypto.sha256(std.bytes.of_str(key.expose()).view_of())
     let kb: Vec<u8> = []
     for b in digest { kb.push(b) }
     let kh = std.enc.hex_str(kb.view_of())
@@ -1073,14 +1075,14 @@ priv fn login_browser(raw: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sy
     }
     let at = Endpoint { server: s.clone(), key: "" }
     let got = try {
-        let started = call_json<api.ApprovalStarted>(mut io, at, .Post, api.Route.StartApproval.pattern(), std.json.encode(api.ApprovalDraft { machine: machine_name(), key_sha256: kh, poll: poll.clone() }), 201)?
+        let started = call_json<api.ApprovalStarted>(mut io, at, .Post, api.Route.StartApproval.pattern(), std.json.encode(ApprovalWire { machine: machine_name(), key_sha256: kh, poll: poll.expose().to_owned() }), 201)?
         say("approve this machine in your browser: ${started.url}")
         say("check that the page shows ${started.code}. Waiting for up to ${started.expires_in_secs / 60} minutes; Ctrl-C stops.")
         open_browser(started.url)
         let deadline = now_ms() + APPROVAL_WAIT_MS
         let path = api.Route.PollApproval.path_for(started.id)
         loop {
-            let st = call_json<api.ApprovalState>(mut io, at, .Post, path, std.json.encode(api.PollDraft { poll: poll.clone() }), 200)?
+            let st = call_json<api.ApprovalState>(mut io, at, .Post, path, std.json.encode(PollWire { poll: poll.expose().to_owned() }), 200)?
             if st.state != "waiting" { break st.state }
             if now_ms() > deadline { break "expired" }
             io.sleep(APPROVAL_POLL_MS)?
@@ -1095,7 +1097,7 @@ priv fn login_browser(raw: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sy
         say(if state == "denied" { "the approval was denied; nothing was saved." } else { "the code expired before it was approved; nothing was saved. Run mend login again." })
         return 1
     }
-    save_login(dir, Saved { server: s.url.clone(), key: key.clone() }) catch { p => {
+    save_login(dir, Saved { server: s.url.clone(), key: key.expose().to_owned() }) catch { p => {
         say(p.message)
         return 1
     } }
@@ -1127,3 +1129,10 @@ priv fn open_browser(url: str) needs { std.sys.Process, std.sys.Env } {
         }
     }
 }
+
+/// The approval's bodies, which carry its secret written out: `api`'s drafts hold it redacted.
+@derive(std.Json)
+priv struct ApprovalWire { machine: str, key_sha256: str, poll: str }
+
+@derive(std.Json)
+priv struct PollWire { poll: str }

@@ -784,7 +784,7 @@ pub fn server_password(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, s
         let root = state_dir()?
         let progs = find_programs()?
         let .Some(_) = load_install(root)? else { fail stuck("Mend is not set up in $root yet. Start it with mend server start.") }
-        let password = if file.is_empty() && std.sys.Stdio.is_tty(0) {
+        let password = std.Redacted.new(if file.is_empty() && std.sys.Stdio.is_tty(0) {
             let a = (try std.sys.Tty.prompt_no_echo("New password: ", api.MAX_PASSWORD_BYTES)).ok() ?? fail stuck("no password was given.")
             let b = (try std.sys.Tty.prompt_no_echo("Again: ", api.MAX_PASSWORD_BYTES)).ok() ?? fail stuck("no password was given.")
             if a.view_of() != b.view_of() { fail stuck("the two passwords differ; nothing changed.") }
@@ -793,7 +793,7 @@ pub fn server_password(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, s
             let text = if file.is_empty() { ((try std.sys.Stdio.read_all_bytes(4_096)).ok() ?? std.bytes.Bytes.new()).to_str() ?? "" } else { std.sys.Fs.read_text(file) ?? "" }
             let line = text.lines().get_cloned(0) ?? ""
             if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line }
-        }
+        })
         let problem = api.password_problem(password)
         if !problem.is_empty() { fail stuck("$problem; nothing changed.") }
         let args: Vec<str> = ["set-password", "--key-file", secret_path(root, "access-key"), "--database-url-file", secret_path(root, "database-url")]
@@ -805,7 +805,7 @@ pub fn server_password(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, s
         c.args = args
         // The password goes on the child's standard input, never in its arguments.
         let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true }) catch { _ => fail stuck("cannot run ${progs.server}.") }
-        let wrote = try child.write_all(std.bytes.of_str("$password\n").view_of())
+        let wrote = try child.write_all(std.bytes.of_str("${password.expose()}\n").view_of())
         child.close_stdin()
         let out = child.close() catch { _ => fail stuck("${progs.server} did not finish.") }
         if wrote.is_err() || !(out.status is .Code { code: 0 }) {

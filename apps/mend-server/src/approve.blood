@@ -55,7 +55,7 @@ pub fn start_approval_route(req: http.Request) -> http.Outcome needs { sql.Db, H
     let machine = d.machine.trim()
     if machine.is_empty() || machine.len() > 200 { return error_reply(400, "invalid", "name the machine") }
     let .Some(key) = unhex32(d.key_sha256) else { return error_reply(400, "invalid", "key_sha256 is the hex of the key's SHA-256") }
-    if !is_token(d.poll) { return error_reply(400, "invalid", "poll is the hex of 32 random bytes") }
+    if !is_secret(d.poll) { return error_reply(400, "invalid", "poll is the hex of 32 random bytes") }
     for _ in 0u64..5 {
         let .Some(code) = new_code() else { return error_reply(503, "unavailable", "no randomness") }
         if store.start_approval(code, token_hash(d.poll), key, machine)? is .Some(id) {
@@ -190,7 +190,7 @@ pub fn answer_approve_page(route: api.Route, req: http.Request) -> http.Outcome 
     let action = fields.lookup("do") ?? ""
     if route == api.Route.ApproveForm && action == "sign-in" {
         let login = fields.lookup("login") ?? ""
-        let password = fields.lookup("password") ?? ""
+        let password = std.Redacted.new(fields.lookup("password") ?? "")
         return match move sign_in(req, login, password, "")? {
             .Ok((_, cookies)) => {
                 .Reply(with_cookies(http.Response.text(303, "").with_header("Location", "/approve?code=$code").with_header("Cache-Control", "no-store"), cookies))

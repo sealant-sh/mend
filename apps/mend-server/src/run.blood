@@ -639,8 +639,8 @@ pub fn set_password_command(url: str, person: str, key_file: str, login: str) ->
     let text = std.bytes.to_str(input.view_of()) ?? ""
     // The line as it is, but for the line ending: a password may start or end with a space.
     let line = text.lines().get_cloned(0) ?? ""
-    let password: str = if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line }
-    if got.is_err() || password.is_empty() {
+    let password = std.Redacted.new(if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line })
+    if got.is_err() || password.expose().is_empty() {
         say("give the password on standard input, never as an argument")
         return 2
     }

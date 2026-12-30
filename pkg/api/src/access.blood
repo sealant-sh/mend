@@ -9,16 +9,17 @@ pub const MAX_PASSWORD_BYTES: u64 = 1_024
 pub const MIN_PASSWORD_BYTES: u64 = 10
 
 /// What is wrong with `p` as a new password, or "".
-pub fn password_problem(p: str) -> str {
+pub fn password_problem(secret: std.Redacted<str>) -> str {
+    let p = secret.expose()
     if p.len() < MIN_PASSWORD_BYTES { return "a password needs at least $MIN_PASSWORD_BYTES characters" }
     if p.len() > MAX_PASSWORD_BYTES { return "a password has at most $MAX_PASSWORD_BYTES bytes" }
     ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Show)
 pub struct SignInDraft {
     pub login: str
-    pub password: str
+    pub password: std.Redacted<str>
     /// The organization to act in; "" for the last one, or the first joined.
     @std.Json(omit_empty)
     pub organization: str = ""
@@ -53,12 +54,11 @@ pub struct Me {
 @derive(std.Json, Eq, Show)
 pub struct SwitchDraft { pub organization: str }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Show)
 pub struct PasswordDraft {
     /// The current one; "" when the account has none yet.
-    @std.Json(omit_empty)
-    pub old: str = ""
-    pub new: str
+    pub old: std.Redacted<str> = std.Redacted.new("")
+    pub new: std.Redacted<str>
 }
 
 @derive(std.Json, Eq, Show)
@@ -68,14 +68,14 @@ pub struct Done {
     pub detail: str = ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Show)
 pub struct ResetDraft {
-    pub token: str
-    pub password: str
+    pub token: std.Redacted<str>
+    pub password: std.Redacted<str>
 }
 
-@derive(std.Json, Eq, Show)
-pub struct TokenDraft { pub token: str }
+@derive(std.Json, Show)
+pub struct TokenDraft { pub token: std.Redacted<str> }
 
 @derive(std.Json, Eq, Show)
 pub struct InvitationLook {
@@ -85,16 +85,15 @@ pub struct InvitationLook {
     pub state: str
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Show)
 pub struct AcceptDraft {
-    pub token: str
+    pub token: std.Redacted<str>
     /// For a new account: its name, login and password. Signed in, leave them out.
     @std.Json(omit_empty)
     pub name: str = ""
     @std.Json(omit_empty)
     pub login: str = ""
-    @std.Json(omit_empty)
-    pub password: str = ""
+    pub password: std.Redacted<str> = std.Redacted.new("")
     /// With a name, a key for this machine is made and shown once.
     @std.Json(omit_empty)
     pub key_name: str = ""
@@ -236,14 +235,14 @@ pub struct Key {
 @derive(std.Json, Eq, Show)
 pub struct KeyList { pub keys: Vec<Key> }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Show)
 pub struct ApprovalDraft {
     /// What the machine calls itself, for the person to recognise.
     pub machine: str
     /// The SHA-256 of the key it made and keeps, in hex.
     pub key_sha256: str
     /// The secret it asks after the approval with.
-    pub poll: str
+    pub poll: std.Redacted<str>
 }
 
 @derive(std.Json, Eq, Show)
@@ -254,8 +253,8 @@ pub struct ApprovalStarted {
     pub expires_in_secs: u64
 }
 
-@derive(std.Json, Eq, Show)
-pub struct PollDraft { pub poll: str }
+@derive(std.Json, Show)
+pub struct PollDraft { pub poll: std.Redacted<str> }
 
 @derive(std.Json, Eq, Show)
 pub struct ApprovalState { pub state: str }
