@@ -26,7 +26,7 @@ priv struct Shipper {
 pub const SHIPPERS_MAX: u64 = 8
 
 /// Commits a worker's capture to its chain's queue. Returns why it was dropped, or "".
-pub fn commit_result(state: str, mut c: ChainRun, r: ResultFile, now: u64) -> str needs { capture.disk.Sys, std.sys.Stdio } {
+pub fn commit_result(state: str, mut c: ChainRun, r: ResultFile, now: u64) -> str needs { capture.disk.Sys } {
     if r.unchanged { return "" }
     let .Some(key) = capture.format.Key.parse(r.id) else { return "its id cannot be read" }
     let p = Plan { rebuild: r.plan_rebuild, n: r.plan_n, parent: r.plan_parent.clone(), mark: r.plan_mark, count: r.plan_count, base: "", fin: r.final_save, stop: r.plan_stop }
@@ -103,19 +103,19 @@ pub fn Saver.shippers_due(sv: Saver) -> Option<u64> {
 }
 
 /// `Shipped`: the server's answer for capture `key` of `chain`.
-pub fn Saver.shipped(mut sv: Saver, mut clients: Vec<Client>, chain: str, key: Vec<u8>, answer: guestproto.ShipAnswer, now: u64) -> guestproto.Reply needs { capture.disk.Sys, std.sys.Stdio } {
+pub fn Saver.shipped(mut sv: Saver, mut clients: Vec<Client>, chain: str, key: Vec<u8>, answer: guestproto.ShipAnswer, now: u64) -> guestproto.Reply needs { std.Log, capture.disk.Sys } {
     let .Some(k) = object_key(key.view_of()) else { return failed(.Malformed { detail: "key" }) }
     let .Some(i) = sv.chains.find_index { c => c.def.name == chain } else { return failed(.Malformed { detail: "chain" }) }
     if answer is .Damaged { space, key: bad } {
         // An object of this store that is not its key's: dropped, so the rebuild writes it again.
         if object_key(bad.view_of()) is .Some(bk) {
             let sp = if space == .Packs { capture.format.Space.Packs } else { capture.format.Space.Manifests }
-            slog("an object of ${chain}'s captures is not its key's: ${bk.hex()} is dropped and the capture rebuilt")
+            std.Log.log(.Error, "guest.ship", "an object of ${chain}'s captures is not its key's: ${bk.hex()} is dropped and the capture rebuilt", [.Str(telemetry.ERROR_PLACE, "guest.ship.shipped")])
             remove_file(capture.disk.object_path(store_dir(sv.state), sp, bk))
         }
     }
     if answer is .LeaseLost {
-        if !sv.chains[i].fenced { slog("another workspace took the worktree: ${chain} ships nothing more, and its queue is kept") }
+        if !sv.chains[i].fenced { std.Log.log(.Warn, "guest.ship", "another workspace took the worktree: ${chain} ships nothing more, and its queue is kept") }
         sv.chains[i].fenced = true
         return .Done
     }
@@ -130,7 +130,7 @@ pub fn Saver.shipped(mut sv: Saver, mut clients: Vec<Client>, chain: str, key: V
     sv.chains[i].queue = next
     if sv.chains[i].queue.q.repair != 0 {
         // Rebuilt from the disk now: nothing of this chain ships before it is.
-        slog("the server refused a capture of ${chain}: it is rebuilt from the disk")
+        std.Log.log(.Warn, "guest.ship", "the server refused a capture of ${chain}: it is rebuilt from the disk")
         sv.chains[i].dirty(now)
         sv.chains[i].retry_at = 0
     }
@@ -141,12 +141,12 @@ pub fn Saver.shipped(mut sv: Saver, mut clients: Vec<Client>, chain: str, key: V
 
 /// Removes from the store every manifest and pack no queue needs. Only while no worker runs and
 /// nothing is coming in. Returns how many objects it removed.
-pub fn Saver.sweep(mut sv: Saver) -> u64 needs { capture.disk.Sys, std.sys.Fs, std.sys.Stdio } {
+pub fn Saver.sweep(mut sv: Saver) -> u64 needs { std.Log, capture.disk.Sys, std.sys.Fs } {
     if !sv.sweep_due || !sv.jobs.is_empty() || sv.restoring || sv.restore_pid > 0 || !sv.incoming.is_empty() || sv.keep.is_none() { return 0 }
     sv.sweep_due = false
     for c in sv.chains {
         if c.queue_lost {
-            slog("the queue of ${c.def.name} cannot be read: nothing is swept")
+            std.Log.log(.Error, "guest.ship", "the queue of ${c.def.name} cannot be read: nothing is swept", [.Str(telemetry.ERROR_PLACE, "guest.ship.sweep")])
             return 0
         }
     }
@@ -163,7 +163,7 @@ pub fn Saver.sweep(mut sv: Saver) -> u64 needs { capture.disk.Sys, std.sys.Fs, s
             .Err(_) => {
                 // A manifest a queue names and this disk cannot read: nothing is swept, so
                 // nothing it might name goes.
-                slog("a capture the queue names cannot be read: nothing is swept")
+                std.Log.log(.Error, "guest.ship", "a capture the queue names cannot be read: nothing is swept", [.Str(telemetry.ERROR_PLACE, "guest.ship.sweep")])
                 return 0
             },
         }

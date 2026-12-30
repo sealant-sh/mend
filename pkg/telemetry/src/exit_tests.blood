@@ -1,0 +1,37 @@
+namespace telemetry
+
+// The standard error of a real program built with Blood 0.0.26 that trapped, its secret held in a
+// `std.Redacted` and in a `Vec<str>` it indexed past its end.
+priv const BOUNDS: str = """
+blood trap: bounds_check in traptest:traptest.pick at trap.blood:3: index 5 out of bounds for len 1
+backtrace:
+  #0 0x60c48cec6217
+  #1 0x60c48cec6ab9
+  #2 0x75a88002b390
+"""
+
+priv const OVERFLOW: str = """
+earlier words of the program's own
+blood trap: integer_overflow in traptest:traptest.main at trap.blood:15
+backtrace:
+  #0 0x5edc65f9a177
+"""
+
+test "a trap's line names its kind and function, and no string's value" {
+    assert trap_of(BOUNDS) == .Some(("bounds_check", "traptest.pick"))
+    assert trap_of(OVERFLOW) == .Some(("integer_overflow", "traptest.main"))
+    assert !BOUNDS.contains("PLANTED")
+    assert trap_of("blood trap: \nnothing") == .None
+    assert trap_of("a line that says blood trap: bounds_check in x:y at z") == .None
+    for k in ["bounds_check", "integer_overflow"] { assert trap_kinds().contains(k) }
+}
+
+test "an ending is a trap only with exit 101 and a trap's line" {
+    assert ending_of(.Some(0), .None, "") == .Clean
+    assert ending_of(.Some(101), .None, BOUNDS) == .Trapped { kind: "bounds_check", place: "traptest.pick" }
+    assert ending_of(.Some(101), .None, "no trap said") == .Failed(101)
+    assert ending_of(.Some(1), .None, BOUNDS) == .Failed(1)
+    assert ending_of(.None, .Some(9), "") == .Signalled(9)
+    assert ending_of(.Some(101), .None, BOUNDS).kind() == "exit.trap"
+    assert ending_of(.None, .Some(9), "").kind() == "exit.signal"
+}

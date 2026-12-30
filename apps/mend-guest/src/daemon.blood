@@ -37,6 +37,8 @@ pub struct Options {
 /// How long the guest waits before it starts a forwarder that ended again.
 pub const FORWARD_RESTART_MS: u64 = 250
 
+/// A turn of the loop this long is said, at most once a second.
+priv const LATE_MS: u64 = 250
 const T_LISTEN: u64 = 1
 const T_SIGNAL: u64 = 2
 const T_CLIENT: u64 = 3
@@ -118,9 +120,6 @@ priv struct Guest {
     watched: Vec<(u64, i32, u64)> = []
 }
 
-priv fn log(line: str) needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("mend-guest: $line")
-}
 
 /// Points epoll at `fd` for `new` events, from `old`. Returns what it watches now.
 priv fn rewatch(ep: i32, fd: i32, old: u32, new: u32, tok: u64) -> u32 needs { Sys } {
@@ -376,7 +375,7 @@ priv fn on_output(mut g: Guest, pi: u64, err: bool) needs { Sys } {
 /// Reaps every child that has exited. A process the guest started gets its status; anything
 /// else is an orphan that was handed to the guest as subreaper or PID 1, and is only counted.
 /// Nothing else in the guest waits for children, so no status is taken from under it.
-priv fn reap(mut g: Guest, now: u64) needs { Sys, capture.disk.Sys, std.sys.Stdio } {
+priv fn reap(mut g: Guest, now: u64) needs { std.Log, Sys, capture.disk.Sys } {
     let out: [i32; 3] = [0; 3]
     loop {
         let pid = Sys.reap(mut out)
@@ -482,7 +481,7 @@ priv fn info(p: Proc) -> guestproto.Info {
     guestproto.Info { name: p.name.clone(), pid: p.pid.to_u32(), pty: p.pty, state: state_of(p), first: p.journal.first(), next: p.journal.next() }
 }
 
-priv fn handle(mut g: Guest, ci: u64, id: u64, req: guestproto.Request, now: u64) -> Option<guestproto.Reply> needs { Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio, capture.disk.Sys, czstd.Sys } {
+priv fn handle(mut g: Guest, ci: u64, id: u64, req: guestproto.Request, now: u64) -> Option<guestproto.Reply> needs { std.Log, Sys, std.sys.Fs, capture.disk.Sys, czstd.Sys } {
     match req {
         .Keep { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
         .Save { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
@@ -608,7 +607,7 @@ priv fn handle_process(mut g: Guest, ci: u64, req: guestproto.Request, now: u64)
 
 /// Reads what a client sent and answers each whole request. A client with too much unsent is
 /// not read until it catches up.
-priv fn on_client(mut g: Guest, ci: u64, now: u64) needs { Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio, capture.disk.Sys, czstd.Sys } {
+priv fn on_client(mut g: Guest, ci: u64, now: u64) needs { std.Log, Sys, std.sys.Fs, capture.disk.Sys, czstd.Sys } {
     if g.clients[ci].dead || pending(g.clients[ci]) >= CLIENT_HARD { return }
     let buf = std.bytes.Bytes.zeroed(READ_CHUNK)
     let n = Sys.read(g.clients[ci].fd, mut buf.slice_mut(0, READ_CHUNK))
@@ -687,7 +686,7 @@ priv fn pump(mut g: Guest, ci: u64) needs { Sys } {
     g.clients[ci].atts.retain { a => !a.done }
 }
 
-priv fn accept(mut g: Guest) needs { Sys, std.sys.Stdio } {
+priv fn accept(mut g: Guest) needs { std.Log, Sys } {
     loop {
         let fd = Sys.accept(g.listen)
         if fd < 0 { break }
@@ -695,20 +694,20 @@ priv fn accept(mut g: Guest) needs { Sys, std.sys.Stdio } {
             // Only the host. A process in this machine, root or not, is never a client.
             let cid = Sys.vsock_peer(fd)
             if cid != guestproto.HOST_CID.to_i64() {
-                log("refused a vsock connection from CID $cid")
+                std.Log.log(.Warn, "guest.daemon", "refused a vsock connection from CID $cid")
                 let _ = Sys.close(fd)
                 continue
             }
         } else {
             let uid = Sys.peer_uid(fd)
             if uid < 0 || (uid != g.euid && uid != 0) {
-                log("refused a connection from uid $uid")
+                std.Log.log(.Warn, "guest.daemon", "refused a connection from uid $uid")
                 let _ = Sys.close(fd)
                 continue
             }
         }
         if g.clients.len() >= MAX_CLIENTS {
-            log("refused a connection: $MAX_CLIENTS clients already")
+            std.Log.log(.Warn, "guest.daemon", "refused a connection: $MAX_CLIENTS clients already")
             let _ = Sys.close(fd)
             continue
         }
@@ -719,7 +718,7 @@ priv fn accept(mut g: Guest) needs { Sys, std.sys.Stdio } {
     }
 }
 
-priv fn dispatch(mut g: Guest, tok: u64, flags: u32, now: u64) needs { Sys, std.sys.Fs, std.sys.Stdio, std.sys.Env, capture.disk.Sys, czstd.Sys } {
+priv fn dispatch(mut g: Guest, tok: u64, flags: u32, now: u64) needs { std.Log, Sys, std.sys.Fs, capture.disk.Sys, czstd.Sys } {
     let kind = tok & 255
     let key = tok >> 8
     let readable = (flags & (EPOLLIN | EPOLLHUP | EPOLLERR)) != 0
@@ -733,7 +732,7 @@ priv fn dispatch(mut g: Guest, tok: u64, flags: u32, now: u64) needs { Sys, std.
         let bits = Sys.signals(g.sig)
         if (bits & 1) != 0 { reap(mut g, now) }
         if (bits & 14) != 0 {
-            log("stopping on a signal")
+            std.Log.log(.Info, "guest.daemon", "stopping on a signal")
             begin_shutdown(mut g, now, g.opts.stop_grace_ms)
         }
         return
@@ -754,7 +753,7 @@ priv fn dispatch(mut g: Guest, tok: u64, flags: u32, now: u64) needs { Sys, std.
                 break
             }
             if power_pressed(buf.view_range(0, n.to_u64())) {
-                log("stopping on the power button")
+                std.Log.log(.Info, "guest.daemon", "stopping on the power button")
                 begin_shutdown(mut g, now, g.opts.stop_grace_ms)
             }
         }
@@ -847,17 +846,17 @@ priv fn finished(mut g: Guest, now: u64) -> bool {
 }
 
 /// Makes `state` and an empty journal directory in it, and returns the directory.
-priv fn prepare_state(state: str) -> Option<str> needs { Sys, std.sys.Fs, std.sys.Stdio } {
+priv fn prepare_state(state: str) -> Option<str> needs { std.Log, Sys, std.sys.Fs } {
     let dir = std.path.join(state, "journal")
     if Sys.make_dir(cpath(state).view_of()) < 0 {
-        log("cannot make $state")
+        std.Log.log(.Error, "guest.daemon", "cannot make $state", [.Str(telemetry.ERROR_PLACE, "guest.daemon.prepare_state")])
         return .None
     }
     // Journals of an earlier run name processes that are gone.
     let cleared = try { if std.sys.Fs.exists(dir)? { std.sys.Fs.remove_tree(dir)? } }
-    if cleared is .Err(e) { log("cannot clear $dir: ${std.text.show(e.kind)}") }
+    if cleared is .Err(e) { std.Log.log(.Error, "guest.daemon", "cannot clear $dir: ${std.text.show(e.kind)}", [.Str(telemetry.ERROR_PLACE, "guest.daemon.prepare_state")]) }
     if Sys.make_dir(cpath(dir).view_of()) < 0 {
-        log("cannot make $dir")
+        std.Log.log(.Error, "guest.daemon", "cannot make $dir", [.Str(telemetry.ERROR_PLACE, "guest.daemon.prepare_state")])
         return .None
     }
     .Some(dir)
@@ -865,44 +864,44 @@ priv fn prepare_state(state: str) -> Option<str> needs { Sys, std.sys.Fs, std.sy
 
 /// Runs the guest on the Unix socket at `socket` until it is told to stop. Journals go under
 /// `state`. Returns the exit status.
-pub fn serve(socket: str, state: str, opts: Options) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio, std.sys.Env, capture.disk.Sys, czstd.Sys } {
+pub fn serve(socket: str, state: str, options: Options) -> u8 needs { std.Log, Sys, std.sys.Fs, std.sys.Env, capture.disk.Sys, czstd.Sys } {
     let sig = Sys.init()
     if sig < 0 {
-        log("cannot take signals: errno ${-sig}")
+        std.Log.log(.Error, "guest.daemon", "cannot take signals: errno ${-sig}", [.Str(telemetry.ERROR_PLACE, "guest.daemon.serve")])
         return 1
     }
     let .Some(dir) = prepare_state(state) else { return 1 }
     let listen = Sys.listen(cpath(socket).view_of())
     if listen < 0 {
-        log("cannot listen on $socket: errno ${-listen}")
+        std.Log.log(.Error, "guest.daemon", "cannot listen on $socket: errno ${-listen}", [.Str(telemetry.ERROR_PLACE, "guest.daemon.serve")])
         return 1
     }
-    let code = run_loop(sig, listen, state, dir, opts, false, [], "on $socket")
+    let code = run_loop(sig, listen, state, dir, options, false, [], "on $socket")
     let _ = Sys.unlink(cpath(socket).view_of())
     code
 }
 
 /// Runs the guest on vsock `port`, taking connections from the host's CID alone, until it is
 /// told to stop: by `Shutdown`, a signal, or the power button on one of `inputs`.
-pub fn serve_vsock(port: u32, state: str, opts: Options, inputs: Vec<i32>) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio, std.sys.Env, capture.disk.Sys, czstd.Sys } {
+pub fn serve_vsock(port: u32, state: str, options: Options, inputs: Vec<i32>) -> u8 needs { std.Log, Sys, std.sys.Fs, std.sys.Env, capture.disk.Sys, czstd.Sys } {
     let sig = Sys.init()
     if sig < 0 {
-        log("cannot take signals: errno ${-sig}")
+        std.Log.log(.Error, "guest.daemon", "cannot take signals: errno ${-sig}", [.Str(telemetry.ERROR_PLACE, "guest.daemon.serve_vsock")])
         return 1
     }
     let .Some(dir) = prepare_state(state) else { return 1 }
     let listen = Sys.vsock_listen(port)
     if listen < 0 {
-        log("cannot listen on vsock port $port: errno ${-listen}")
+        std.Log.log(.Error, "guest.daemon", "cannot listen on vsock port $port: errno ${-listen}", [.Str(telemetry.ERROR_PLACE, "guest.daemon.serve_vsock")])
         return 1
     }
-    run_loop(sig, listen, state, dir, opts, true, inputs, "on vsock port $port")
+    run_loop(sig, listen, state, dir, options, true, inputs, "on vsock port $port")
 }
 
-priv fn run_loop(sig: i32, listen: i32, state: str, dir: str, opts: Options, vsock: bool, inputs: Vec<i32>, where_: str) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio, std.sys.Env, capture.disk.Sys, czstd.Sys } {
+priv fn run_loop(sig: i32, listen: i32, state: str, dir: str, opts: Options, vsock: bool, inputs: Vec<i32>, where_: str) -> u8 needs { std.Log, Sys, std.sys.Fs, std.sys.Env, capture.disk.Sys, czstd.Sys } {
     let ep = Sys.epoll()
     if ep < 0 {
-        log("cannot make an epoll: errno ${-ep}")
+        std.Log.log(.Error, "guest.daemon", "cannot make an epoll: errno ${-ep}", [.Str(telemetry.ERROR_PLACE, "guest.daemon.run_loop")])
         return 1
     }
     let _ = Sys.watch(ep, WATCH_ADD, listen, EPOLLIN, token(T_LISTEN, 0))
@@ -912,12 +911,14 @@ priv fn run_loop(sig: i32, listen: i32, state: str, dir: str, opts: Options, vso
     keep_forwarder(mut g, now())
     g.sv.begin(now())
     sync_watches(mut g)
-    log("serving $where_ as pid ${Sys.getpid()}")
+    std.Log.log(.Info, "guest.daemon", "serving $where_ as pid ${Sys.getpid()}")
     let events: [u64; 128] = [0; 128]
+    let late_said: u64 = 0
     loop {
         let n = Sys.wait(ep, mut events, timeout(g, now()))
+        let woke = now()
         if n < 0 {
-            log("epoll failed: errno ${-n}")
+            std.Log.log(.Error, "guest.daemon", "epoll failed: errno ${-n}", [.Str(telemetry.ERROR_PLACE, "guest.daemon.run_loop")])
             break
         }
         for i in 0..n.to_u64() {
@@ -930,6 +931,12 @@ priv fn run_loop(sig: i32, listen: i32, state: str, dir: str, opts: Options, vso
             g.sv.tick(mut g.clients, t, sp)
         }
         settle(mut g)
+        // How long this turn of the loop held it: a loop that something blocks shows here.
+        let held = now().saturating_sub(woke)
+        if held >= LATE_MS && woke >= late_said + 1_000 {
+            std.Log.log(.Warn, "guest.loop", "a turn of the loop took $held ms", [.Uint(telemetry.DURATION_MS, held)])
+            late_said = woke
+        }
         if finished(mut g, t) { break }
     }
     for c in g.clients { let _ = Sys.close(c.fd) }
@@ -941,6 +948,6 @@ priv fn run_loop(sig: i32, listen: i32, state: str, dir: str, opts: Options, vso
     }
     let _ = Sys.close(listen)
     let _ = Sys.close(ep)
-    log("stopped")
+    std.Log.log(.Info, "guest.daemon", "stopped")
     0
 }

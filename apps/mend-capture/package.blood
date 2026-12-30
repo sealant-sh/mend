@@ -3,11 +3,13 @@ Package {
     version: "0.1.0"
     entry: "mendcap.main"
     ffi: Ffi {}
-    caps: [.Env, .Stdio, .Fs, .Scheduler]
-    test_caps: [.Process, .Clock]
+    caps: [.Env, .Stdio, .Fs, .Scheduler, .Clock]
+    test_caps: [.Process]
     deps: [
         Dep { name: "capture.format", caps: [] }
         Dep { name: "capture.disk", caps: [], allow_ffi: true }
         Dep { name: "czstd", caps: [], allow_ffi: true }
+        Dep { name: "telemetry", caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
     ]
 }

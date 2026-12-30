@@ -7,6 +7,8 @@ Package {
         Dep { name: "egress", caps: [] }
         Dep { name: "ossl", caps: [.Random], allow_ffi: true }
         Dep { name: "linux", caps: [], allow_ffi: true }
+        Dep { name: "telemetry", caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
     ]
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

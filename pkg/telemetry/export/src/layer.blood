@@ -1,0 +1,137 @@
+namespace telemetry.export
+
+// `Export`: a `std.Log` layer that queues what may leave of each record and each ended span, and
+// passes every record on unchanged to the layer beneath it. Put it beneath `log.With`, so its
+// records carry `service` and `version`, and above the local sink:
+//
+//     provide { std.Log.Null, log.Stderr(t.stderr()), telemetry.export.Export(q, cfg.min_level), log.With(t.fields()), log.Filter.By(t.filter()) } {
+//         telemetry.export.with_worker(q, cfg, { => ... })
+//     }
+//
+// The worker runs inside these layers but never logs, so nothing it does comes back to the queue.
+//
+// It never waits and never fails: a full queue drops the record and counts it. A record at
+// `Error` also becomes an error for Sentry, named by its `error.kind` and `error.place` (or its
+// target when it has none).
+
+priv fn tracker_close(move state: std.sync.Mutex<log.SpanTracker>) {
+    let _ = std.sync.Mutex.into_inner<log.SpanTracker>(move state)
+}
+
+priv fn wall_ns() -> u64 needs { std.sys.Clock } {
+    let w = std.sys.Clock.wall().ns
+    if w < 0 { 0 } else { w.to_u64() }
+}
+
+priv fn queue_log(q: Queue, level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, fields: [std.log.Field], ts: u64) {
+    let tgt = q.words.admit(target, "log")
+    if q.errors_wanted && level is .Error {
+        let kind = field_code(q, fields, telemetry.ERROR_KIND) ?? tgt.clone()
+        let place = field_code(q, fields, telemetry.ERROR_PLACE) ?? tgt.clone()
+        put(q, .Error(ErrorItem { ts_ns: ts, target: tgt.clone(), kind, place, ctx, fields: telemetry.admit_all(fields, q.words) }))
+    }
+    put(q, .Log(LogItem { ts_ns: ts, level, target: tgt, ctx, fields: telemetry.admit_all(fields, q.words) }))
+}
+
+priv fn field_code(q: Queue, fields: [std.log.Field], key: str) -> Option<str> {
+    for f in fields {
+        if f is .Str(k, v) {
+            let kb: [u8] = k
+            let want: [u8] = key
+            if kb.eq(want) && q.words.has(v.to_owned()) { return .Some(v.to_owned()) }
+        }
+    }
+    .None
+}
+
+priv fn tracker_begin(q: Queue, state: std.sync.Mutex<log.SpanTracker>, now_ns: u64, wall: u64, level: std.log.Level, target: str, eff_parent: Option<std.log.SpanContext>, inner: Option<log.SpanTracker.Meta>, name: str, fields: [std.log.Field]) -> Option<log.SpanTracker.Meta> {
+    let kept: Vec<log.OwnedField> = telemetry.admit_all(fields, q.words)
+    let tgt = q.words.admit(target, "span")
+    let nm = q.words.admit(name, "span")
+    std.sync.Mutex.with<log.SpanTracker, Option<log.SpanTracker.Meta>>(state) { mut st =>
+        let ids: log.SpanTracker.IdGenerator = if inner is .None { log.SpanTracker.IdGenerator.seeded(wall, now_ns) } else { log.SpanTracker.IdGenerator.monotonic() }
+        let (meta, ds_opened) = ids.resolve(eff_parent, inner, now_ns)
+        if st.is_full() { return if ds_opened { .Some(meta) } else { .None } }
+        let start_wall = wall.saturating_sub(now_ns.saturating_sub(meta.start_ns))
+        let start_i: i64 = if start_wall > std.i64.MAX.to_u64() { std.i64.MAX } else { start_wall.to_i64() }
+        if st.begin_emitted(meta, level, tgt, nm, ds_opened, start_i, kept.clone()) { .Some(meta) } else if ds_opened { .Some(meta) } else { .None }
+    }
+}
+
+priv fn queue_span(q: Queue, move act: log.SpanTracker.Active, status: std.log.SpanStatus, end_fields: [std.log.Field], now_ns: u64) {
+    let duration = now_ns.saturating_sub(act.start_ns)
+    let start: u64 = if act.start_wall_ns < 0 { 0 } else { act.start_wall_ns.to_u64() }
+    let fields: Vec<log.OwnedField> = move act.fields
+    for f in telemetry.admit_all(end_fields, q.words) {
+        if fields.len() >= telemetry.MAX_FIELDS { break }
+        let dup = for x in fields { if x.key == f.key { break true } } else { false }
+        if !dup { fields.push(f.clone()) }
+    }
+    put(q, .Span(SpanItem {
+        ctx: act.ctx,
+        parent_id: act.parent_id,
+        parent_is_remote: act.parent_is_remote,
+        start_ns: start,
+        end_ns: start.saturating_add(duration),
+        target: move act.target,
+        name: move act.name,
+        status,
+        fields,
+    }))
+}
+
+/// Queues what may leave of each record at or above `min_level` and of each ended span, and
+/// passes everything on.
+pub layer Export(q: Queue, min_level: std.log.Level): std.Log needs { std.Log, std.sys.Clock } {
+    let state: std.sync.Mutex<log.SpanTracker> = std.sync.Mutex.new<log.SpanTracker>(log.SpanTracker.new())
+    defer tracker_close(move state)
+    @inline
+    fn enabled(level: std.log.Level, target: str) -> bool {
+        log.level_at_least(level, min_level) || (level is .Error) || std.Log.enabled(level, target)
+    }
+    fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        let eff_ctx = if ctx is .Some { ctx } else { std.sync.Mutex.with(state) { mut st => st.current() } }
+        if log.level_at_least(level, min_level) || (level is .Error) {
+            queue_log(q, level, target, eff_ctx, fields, wall_ns())
+        }
+        std.Log.emit(level, target, eff_ctx, msg, fields)
+    }
+    fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
+        let pre = std.sync.Mutex.with<log.SpanTracker, log.SpanTracker.Preflight>(state) { mut st => st.preflight(log.level_at_least(level, min_level), parent) }
+        match pre {
+            .Full => std.Log.begin_span(level, target, parent, name, fields),
+            .Shadow(eff_parent) => {
+                let opened: Option<std.log.SpanOpen> = std.Log.begin_span(level, target, eff_parent, name, fields)
+                match move opened {
+                    .Some(open) => {
+                        let meta = log.SpanTracker.Meta.from_open(move open)
+                        std.sync.Mutex.with<log.SpanTracker, ()>(state) { mut st => st.enter_shadow(meta, level) }
+                        .Some(meta.to_open())
+                    },
+                    .None => .None,
+                }
+            },
+            .Ready(eff_parent) => {
+                let opened: Option<std.log.SpanOpen> = std.Log.begin_span(level, target, eff_parent, name, fields)
+                let inner: Option<log.SpanTracker.Meta> = match move opened {
+                    .Some(open) => .Some(log.SpanTracker.Meta.from_open(move open)),
+                    .None => .None,
+                }
+                match tracker_begin(q, state, std.sys.Clock.now(), wall_ns(), level, target, eff_parent, inner, name, fields) {
+                    .Some(meta) => .Some(meta.to_open()),
+                    .None => .None,
+                }
+            },
+        }
+    }
+    fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) {
+        let meta = log.SpanTracker.Meta.from_open(move open)
+        let now_ns = std.sys.Clock.now()
+        let (act_opt, forward) = std.sync.Mutex.with<log.SpanTracker, (Option<log.SpanTracker.Active>, bool)>(state) { mut st => st.leave_emitted(meta.ctx) }
+        match move act_opt {
+            .Some(act) => queue_span(q, move act, status, fields, now_ns),
+            .None => (),
+        }
+        if forward { std.Log.end_span(meta.to_open(), status, fields) }
+    }
+}

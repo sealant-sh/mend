@@ -1,0 +1,227 @@
+namespace telemetry.export
+
+// What a batch looks like on the wire: OTLP/HTTP protobuf by `otel`'s encoders, and a Sentry
+// envelope. Everything here was admitted before it was queued; these only arrange it.
+
+priv fn attrs_of(fields: [log.OwnedField]) -> Vec<otel.Attribute> {
+    let out: Vec<otel.Attribute> = Vec.with_capacity(fields.len())
+    for f in fields {
+        out.push(match f.value {
+            .Str(s) => otel.Attribute.str(f.key, s),
+            .Int(x) => otel.Attribute.int(f.key, x),
+            .Uint(x) => if x <= std.i64.MAX.to_u64() { otel.Attribute.int(f.key, x.to_i64()) } else { otel.Attribute.str(f.key, "$x") },
+            .Float(x) => otel.Attribute.float(f.key, x),
+            .Bool(b) => otel.Attribute.bool(f.key, b),
+        })
+    }
+    out
+}
+
+/// The resource every export names: `service.name` (a code) and `service.version`, admitted.
+pub fn resource_of(service: str, version: str) -> otel.Resource {
+    otel.Resource.new([
+        otel.Attribute.str("service.name", if telemetry.is_code(service) { service.clone() } else { "mend" }),
+        otel.Attribute.str("service.version", telemetry.admit_version(version, "unknown")),
+    ])
+}
+
+priv fn severity_text(level: std.log.Level) -> str {
+    match level { .Trace => "TRACE", .Debug => "DEBUG", .Info => "INFO", .Warn => "WARN", .Error => "ERROR" }
+}
+
+/// An `ExportLogsServiceRequest` for `items`. A record's body is its target: its message stays here.
+priv fn encode_logs(resource: otel.Resource, items: [LogItem]) -> Vec<u8> {
+    let scopes: Vec<otel.ScopeLogs> = []
+    let name: str = ""
+    let records: Vec<otel.LogRecord> = []
+    for it in items {
+        let (flags, tid, sid): (u8, Option<std.log.TraceId>, Option<std.log.SpanId>) = match it.ctx {
+            .Some(c) => (c.flags, .Some(c.trace_id), .Some(c.span_id)),
+            .None => (0, .None, .None),
+        }
+        if !records.is_empty() && name != it.target {
+            scopes.push(otel.ScopeLogs { scope: otel.Scope.new(name), log_records: std.mem.take(mut records) })
+        }
+        name = it.target.clone()
+        records.push(otel.LogRecord {
+            time_unix_nano: it.ts_ns,
+            observed_time_unix_nano: it.ts_ns,
+            severity_number: otel.SeverityNumber.from_level(it.level),
+            severity_text: severity_text(it.level),
+            body: .Some(.Str(it.target.clone())),
+            event_name: it.target.clone(),
+            attributes: attrs_of(it.fields),
+            flags,
+            trace_id: tid,
+            span_id: sid,
+        })
+    }
+    if !records.is_empty() { scopes.push(otel.ScopeLogs { scope: otel.Scope.new(name), log_records: records }) }
+    otel.encode_export_logs_request(otel.ExportLogsRequest { resource_logs: [otel.ResourceLogs { resource: resource.clone(), scope_logs: scopes }] })
+}
+
+/// An `ExportTraceServiceRequest` for `items`.
+priv fn encode_spans(resource: otel.Resource, items: [SpanItem]) -> Vec<u8> {
+    let spans: Vec<otel.SpanData> = Vec.with_capacity(items.len())
+    for it in items {
+        spans.push(otel.SpanData {
+            context: otel.TraceContext { span: it.ctx },
+            parent_span_id: it.parent_id,
+            parent_is_remote: it.parent_is_remote,
+            name: it.name.clone(),
+            kind: .Internal,
+            start_time_unix_nano: it.start_ns,
+            end_time_unix_nano: it.end_ns,
+            attributes: attrs_of(it.fields),
+            status: match it.status { .Unset => .Unset, .Ok => .Ok, .Error => .Error("") },
+            scope: otel.Scope.new(it.target),
+        })
+    }
+    otel.encode_spans_proto(resource, spans)
+}
+
+priv fn sum(name: str, help: str, now: u64, start: u64, points: Vec<(str, str, u64)>) -> otel.Metric {
+    let dps: Vec<otel.NumberDataPoint> = []
+    for (k, v, n) in points {
+        dps.push(otel.NumberDataPoint {
+            start_time_unix_nano: start,
+            time_unix_nano: now,
+            value: .Some(.Int(if n > std.i64.MAX.to_u64() { std.i64.MAX } else { n.to_i64() })),
+            attributes: [otel.Attribute.str(k, v)],
+        })
+    }
+    otel.Metric { name: name.clone(), description: help.clone(), unit: "1", data: .Sum(otel.Sum { data_points: dps, aggregation_temporality: .Cumulative, is_monotonic: true }) }
+}
+
+/// An `ExportMetricsServiceRequest` of the exporter's own counts, cumulative since `start`.
+pub fn encode_counts(resource: otel.Resource, c: Counts, start: u64, now: u64) -> Vec<u8> fails { otel.Error } {
+    let ms: Vec<otel.Metric> = [
+        sum("mend.telemetry.queued", "Records taken into the export queue.", now, start, [("signal", "logs", c.queued_logs), ("signal", "spans", c.queued_spans), ("signal", "errors", c.queued_errors)]),
+        sum("mend.telemetry.dropped", "Records dropped because the export queue was full.", now, start, [("signal", "logs", c.dropped_logs), ("signal", "spans", c.dropped_spans), ("signal", "errors", c.dropped_errors)]),
+        sum("mend.telemetry.sent", "Records a collector or Sentry took.", now, start, [("signal", "logs", c.sent_logs), ("signal", "spans", c.sent_spans), ("signal", "errors", c.sent_errors)]),
+        sum("mend.telemetry.failed", "Records not taken: their request failed, or was not tried while its destination was backed off.", now, start, [("signal", "logs", c.failed_logs), ("signal", "spans", c.failed_spans), ("signal", "errors", c.failed_errors)]),
+    ]
+    otel.encode_export_metrics_request(otel.ExportMetricsRequest { resource_metrics: [otel.ResourceMetrics { resource: resource.clone(), scope_metrics: [otel.ScopeMetrics { scope: otel.Scope.new("mend.telemetry"), metrics: ms }] }] })?
+}
+
+/// The exporter's own counts in Prometheus text, for a `/metrics` page.
+pub fn prometheus_counts(c: Counts) -> str {
+    let out = std.bytes.Bytes.new()
+    let rows: Vec<(str, str, str, u64)> = [
+        ("mend_telemetry_queued_total", "Records taken into the export queue.", "logs", c.queued_logs),
+        ("mend_telemetry_queued_total", "", "spans", c.queued_spans),
+        ("mend_telemetry_queued_total", "", "errors", c.queued_errors),
+        ("mend_telemetry_dropped_total", "Records dropped because the export queue was full.", "logs", c.dropped_logs),
+        ("mend_telemetry_dropped_total", "", "spans", c.dropped_spans),
+        ("mend_telemetry_dropped_total", "", "errors", c.dropped_errors),
+        ("mend_telemetry_sent_total", "Records a collector or Sentry took.", "logs", c.sent_logs),
+        ("mend_telemetry_sent_total", "", "spans", c.sent_spans),
+        ("mend_telemetry_sent_total", "", "errors", c.sent_errors),
+        ("mend_telemetry_failed_total", "Records not taken: their request failed, or was not tried while its destination was backed off.", "logs", c.failed_logs),
+        ("mend_telemetry_failed_total", "", "spans", c.failed_spans),
+        ("mend_telemetry_failed_total", "", "errors", c.failed_errors),
+    ]
+    for (name, help, signal, n) in rows {
+        if !help.is_empty() {
+            out.push_str("# HELP $name $help\n# TYPE $name counter\n")
+        }
+        out.push_str("$name{signal=\"$signal\"} ")
+        out.push_u64(n)
+        out.push_byte('\n')
+    }
+    out.to_str() ?? ""
+}
+
+priv fn json_fields(mut out: std.bytes.Bytes, fields: [log.OwnedField]) {
+    out.push_byte('{')
+    for i in 0..fields.len() {
+        if i > 0 { out.push_byte(',') }
+        std.json.push_str(mut out, fields[i].key)
+        out.push_byte(':')
+        match fields[i].value {
+            .Str(s) => std.json.push_str(mut out, s),
+            .Int(x) => out.push_i64(x),
+            .Uint(x) => out.push_u64(x),
+            .Float(x) => { let s: str = ""; s.push_f64_shortest(x); if x.is_finite() { out.push_str(s) } else { out.push_str("null") } },
+            .Bool(b) => out.push_str(if b { "true" } else { "false" }),
+        }
+    }
+    out.push_byte('}')
+}
+
+/// Who an envelope is from: the program, its version, and Sentry's environment and release.
+pub struct Origin {
+    pub service: str
+    pub version: str
+    pub environment: str = ""
+    pub release: str = ""
+}
+
+/// One Sentry envelope holding the event of `e`, its id `event_id` (32 lowercase hex). Its
+/// exception is the error's kind and place; its words are not in it.
+pub fn envelope(event_id: str, from: Origin, e: ErrorItem) -> Vec<u8> {
+    let service = from.service
+    let version = from.version
+    let environment = from.environment
+    let release = from.release
+    let ev = std.bytes.Bytes.new()
+    ev.push_str("{\"event_id\":")
+    std.json.push_str(mut ev, event_id)
+    ev.push_str(",\"timestamp\":")
+    ev.push_u64(e.ts_ns / 1_000_000_000)
+    ev.push_byte('.')
+    let ms = (e.ts_ns / 1_000_000) % 1_000
+    if ms < 100 { ev.push_byte('0') }
+    if ms < 10 { ev.push_byte('0') }
+    ev.push_u64(ms)
+    ev.push_str(",\"platform\":\"other\",\"level\":\"error\",\"logger\":")
+    std.json.push_str(mut ev, e.target)
+    let svc = if telemetry.is_code(service) { service.clone() } else { "mend" }
+    ev.push_str(",\"release\":")
+    std.json.push_str(mut ev, telemetry.admit_version(release, telemetry.admit_version(version, "unknown")))
+    if !environment.is_empty() {
+        ev.push_str(",\"environment\":")
+        std.json.push_str(mut ev, if telemetry.is_code(environment) { environment.clone() } else { "production" })
+    }
+    ev.push_str(",\"tags\":{\"service\":")
+    std.json.push_str(mut ev, svc)
+    ev.push_str(",\"error.place\":")
+    std.json.push_str(mut ev, e.place)
+    ev.push_str("},\"exception\":{\"values\":[{\"type\":")
+    std.json.push_str(mut ev, e.kind)
+    ev.push_str(",\"value\":")
+    std.json.push_str(mut ev, e.kind)
+    ev.push_str(",\"module\":")
+    std.json.push_str(mut ev, e.place)
+    ev.push_str(",\"mechanism\":{\"type\":\"log\",\"handled\":true}}]},\"fingerprint\":[")
+    std.json.push_str(mut ev, svc)
+    ev.push_byte(',')
+    std.json.push_str(mut ev, e.kind)
+    ev.push_byte(',')
+    std.json.push_str(mut ev, e.place)
+    ev.push_str("],\"extra\":")
+    json_fields(mut ev, e.fields)
+    if e.ctx is .Some(c) {
+        ev.push_str(",\"contexts\":{\"trace\":{\"trace_id\":")
+        std.json.push_str(mut ev, c.trace_id.to_hex())
+        ev.push_str(",\"span_id\":")
+        std.json.push_str(mut ev, c.span_id.to_hex())
+        ev.push_str("}}")
+    }
+    ev.push_byte('}')
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"event_id\":")
+    std.json.push_str(mut out, event_id)
+    out.push_str("}\n{\"type\":\"event\",\"content_type\":\"application/json\",\"length\":")
+    out.push_u64(ev.len())
+    out.push_str("}\n")
+    out.push_bytes(ev.view_of())
+    out.push_byte('\n')
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// An error for `envelope`, built outside the queue: for a supervisor that reports how a child
+/// ended. `target`, `kind` and `place` must be words of `words`, or they are replaced.
+pub fn ErrorItem.of(ts_ns: u64, target: str, kind: str, place: str, fields: [std.log.Field], words: telemetry.Vocabulary) -> ErrorItem {
+    ErrorItem { ts_ns, target: words.admit(target, "log"), kind: words.admit(kind, "error"), place: words.admit(place, "unknown"), ctx: .None, fields: telemetry.admit_all(fields, words) }
+}

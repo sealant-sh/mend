@@ -156,16 +156,16 @@ priv fn accept_all(mut f: Forwarder) needs { Sys } {
 }
 
 /// Runs the forwarder from `host:port` to the Unix socket at `to` until it is killed.
-pub fn forward(host: str, port: u32, to: str) -> u8 needs { Sys, std.sys.Stdio } {
+pub fn forward(host: str, port: u32, to: str) -> u8 needs { std.Log, Sys } {
     let _ = Sys.ignore_pipe()
     let listen = Sys.tcp_listen(ip_be(host), port)
     if listen < 0 {
-        log("forward: cannot listen on $host:$port: errno ${-listen}")
+        std.Log.log(.Error, "guest.forward", "cannot listen on $host:$port: errno ${-listen}", [.Str(telemetry.ERROR_PLACE, "guest.forward.forward")])
         return 1
     }
     let ep = Sys.epoll()
     if ep < 0 {
-        log("forward: cannot make an epoll: errno ${-ep}")
+        std.Log.log(.Error, "guest.forward", "cannot make an epoll: errno ${-ep}", [.Str(telemetry.ERROR_PLACE, "guest.forward.forward")])
         return 1
     }
     let _ = Sys.watch(ep, WATCH_ADD, listen, EPOLLIN, F_LISTEN)
@@ -175,12 +175,12 @@ pub fn forward(host: str, port: u32, to: str) -> u8 needs { Sys, std.sys.Stdio }
     // Two descriptors a connection, and a few of its own.
     let room = if nofile > 32 { (nofile.to_u64() - 16) / 2 } else { 8 }
     let f = Forwarder { ep, listen, to: cpath(to), most: std.num.min(FORWARD_MAX, room), scratch: std.bytes.Bytes.zeroed(FORWARD_BUFFER) }
-    log("forward: $host:$port to $to, at most ${f.most} connections")
+    std.Log.log(.Info, "guest.forward", "$host:$port to $to, at most ${f.most} connections")
     let events: [u64; 128] = [0; 128]
     loop {
         let n = Sys.wait(ep, mut events, -1)
         if n < 0 {
-            log("forward: epoll failed: errno ${-n}")
+            std.Log.log(.Error, "guest.forward", "epoll failed: errno ${-n}", [.Str(telemetry.ERROR_PLACE, "guest.forward.forward")])
             return 1
         }
         for k in 0..n.to_u64() {

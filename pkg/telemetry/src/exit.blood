@@ -1,0 +1,74 @@
+namespace telemetry
+
+// How a program ended, as its parent sees it. A trap skips `defer` and a signal or the OOM killer
+// leaves the program no say, so a program cannot report its own end: its parent (the egress's
+// keeper and the node, the runner, the node for a guest) reads the status and the last lines of
+// its standard error, and reports from them.
+//
+// A trap writes `blood trap: <kind> in <package>:<function> at <file>:<line>[: <detail>]` and a
+// backtrace of addresses, then exits 101. Its detail may hold numbers (an index, a length), never
+// a string's value.
+
+/// How a program ended.
+@derive(Eq, Show)
+pub enum Ending {
+    /// Exit 0.
+    Clean
+    /// Exit with this status, not 0 and not a trap's.
+    Failed(i64)
+    /// A Blood trap: its kind (`bounds_check`) and the function it was in (`guest.saver.tick`).
+    Trapped { kind: str, place: str }
+    /// Ended by this signal. SIGKILL is what the OOM killer sends, and what `kill -9` does.
+    Signalled(i64)
+}
+
+/// The status a trap exits with.
+pub const TRAP_EXIT: i64 = 101
+
+/// Every kind a trap names, as Blood 0.0.26 names them: words a supervisor's `Vocabulary` takes.
+pub fn trap_kinds() -> Vec<str> {
+    ["integer_overflow", "division_by_zero", "shift_out_of_bounds", "bounds_check", "utf8_boundary", "requires_violation", "ensures_violation", "assertion_failed", "empty_read", "use_after_free", "double_free", "change_under_view", "step_budget_exceeded", "heap_budget_exceeded", "buffer_copy_budget_exceeded"]
+}
+
+/// The kind and the function of the last trap line in `text`, the end of a program's standard
+/// error. Only a line that starts with `blood trap: ` counts.
+pub fn trap_of(text: str) -> Option<(str, str)> {
+    let found: Option<(str, str)> = .None
+    for line in text.lines() {
+        let l: str = line.trim()
+        if !l.starts_with("blood trap: ") { continue }
+        let rest: str = l[12..].clone()
+        let sp = rest.find(" in ") ?? rest.len()
+        let kind: str = rest[0..sp].clone()
+        if kind.is_empty() || sp == rest.len() { continue }
+        let after: str = rest[sp + 4..].clone()
+        let end = after.find(" at ") ?? after.len()
+        let full: str = after[0..end].clone()
+        let colon = full.find(":") ?? std.u64.MAX
+        let place: str = if colon == std.u64.MAX { full } else { full[colon + 1..].clone() }
+        found = .Some((kind, place))
+    }
+    found
+}
+
+/// How a program ended, from how its parent saw it: an exit status, or a signal; and the end of
+/// its standard error.
+pub fn ending_of(status: Option<i64>, signal: Option<i64>, stderr_tail: str) -> Ending {
+    if signal is .Some(s) { return .Signalled(s) }
+    let code = status ?? 0
+    if code == 0 { return .Clean }
+    if code == TRAP_EXIT {
+        if trap_of(stderr_tail) is .Some((kind, place)) { return .Trapped { kind, place } }
+    }
+    .Failed(code)
+}
+
+/// The error kind a supervisor reports for `e`: `exit.ok`, `exit.failed`, `exit.trap`, `exit.signal`.
+pub fn Ending.kind(e: Ending) -> str {
+    match e {
+        .Clean => "exit.ok",
+        .Failed(_) => "exit.failed",
+        .Trapped { .. } => "exit.trap",
+        .Signalled(_) => "exit.signal",
+    }
+}

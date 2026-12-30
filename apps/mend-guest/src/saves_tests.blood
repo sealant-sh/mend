@@ -1203,3 +1203,28 @@ test "a queue file that cannot be read keeps every capture it named: nothing is 
         a.done()
     }
 }
+
+@tag("guest-bin")
+@timeout(ms: 300_000)
+test "a guest whose log cannot be written, as on a full disk, serves and saves as before" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.test.skip(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "full-log")?
+        make_workspace(a)?
+        // Every write to its standard error fails with ENOSPC.
+        a.up_with(0, "exec 2>/dev/full")?
+        let kept = call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        let first = settled(a, 1, 60_000)?
+        let _ = bash("printf more >> '${a.repo}/a.txt'")?
+        let saved = save(a, false)?
+        let alive = bash_ok("kill -0 ${a.pid}")
+        a.done()
+        assert kept
+        assert first
+        assert outcome(saved) == "saved"
+        assert alive
+    }
+}

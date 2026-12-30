@@ -1,0 +1,179 @@
+namespace telemetry.export
+
+// What the queue holds and what its encoders write, with no network.
+
+/// Made-up secrets, names and words of every kind a program holds: none may leave.
+priv fn planted() -> Vec<str> {
+    [
+        "sk-ant-api03-PLANTEDsecret0001",
+        "ghp_PLANTED0123456789abcdefABCDEF012345",
+        "AKIAPLANTED7EXAMPLE",
+        "wJalrXUtnFEMI/K7MDENG/PLANTEDKEY",
+        "postgres://mend:planted-pw@db:5432/mend",
+        "https://plantedkey0001@sentry.test/42",
+        "X-Amz-Signature=planted0011aabb",
+        "mend_planted00112233445566778899aabbccddeeff00112233445566778899aabbccdd",
+        "mendnode_planted00112233445566778899aabbccddeeff",
+        "please refactor the planted-login handler",
+        "src/planted_secret_file.rs",
+        "planted-private-repo",
+        "planted/branch-name",
+        "Planted Person Name",
+    ]
+}
+
+priv fn holds(hay: [u8], needle: str) -> bool {
+    let n: [u8] = needle
+    if n.len() == 0 || n.len() > hay.len() { return false }
+    for i in 0..(hay.len() - n.len() + 1) {
+        if hay[i..i + n.len()].eq(n) { return true }
+    }
+    false
+}
+
+/// Records with a planted value in every place a program could put one.
+priv fn log_planted(s: str) needs { std.Log } {
+    std.Log.log(.Info, "planted", "a message that names $s", [.Str("prompt", s), .Str(telemetry.SESSION_ID, s), .Str(telemetry.REASON, s), .Str(telemetry.ERROR_TEXT, s), .Str(telemetry.PATH, s), .Str(telemetry.NAME, s), .Uint(telemetry.COUNT, 3)])
+    std.Log.log(.Error, s, "failed: $s", [.Str(telemetry.ERROR_KIND, s), .Str(telemetry.ERROR_PLACE, s), .Str(telemetry.ERROR_TEXT, s)])
+    let sp = std.Log.span_at(.Info, s, .None, s, [.Str("token", s), .Str(telemetry.SESSION_ID, "0b0e6b4e-8d3c-4b52-9f6a-1c2d3e4f5a6b")])
+    std.Log.log(.Warn, "planted.inner", s)
+    sp.end_with(.Error, [.Str(telemetry.ERROR_TEXT, s)])
+}
+
+priv fn test_words() -> telemetry.Vocabulary { telemetry.Vocabulary.of(["planted", "planted.inner", "turn", "save", "flood", "quiet", "loud", "store.refused", "guest.saver", "io.no_space", "guest.saver.write", "mend-test", "mend-guest"]) }
+
+priv fn drain(q: Queue) -> Batch {
+    let b = Batch {}
+    while take_now(q) is .Some(item) { add(mut b, move item) }
+    b
+}
+
+test "what is queued holds no planted secret, prompt, path or name, in any encoding" {
+    let q = Queue.new(1024, true, test_words())
+    provide { std.sys.Clock.Fixed, std.Log.Null, Export(q, .Info) } {
+        for s in planted() { log_planted(s) }
+    }
+    let b = drain(q)
+    assert b.logs.len() == planted().len() * 3
+    assert b.errors.len() == planted().len()
+    assert b.spans.len() == planted().len()
+    let res = resource_of("mend-test", "0.1.0")
+    let logs = encode_logs(res, b.logs)
+    let spans = encode_spans(res, b.spans)
+    let envs: Vec<u8> = []
+    for e in b.errors {
+        let env = envelope("00112233445566778899aabbccddeeff", Origin { service: "mend-test", version: "0.1.0", environment: "test", release: "0.1.0" }, e)
+        envs.append_move(move env)
+    }
+    for s in planted() {
+        assert !holds(logs, s)
+        assert !holds(spans, s)
+        assert !holds(envs, s)
+    }
+    // What may leave did: the session id, the count, the span's name fell back to `span`.
+    assert holds(spans, "0b0e6b4e-8d3c-4b52-9f6a-1c2d3e4f5a6b")
+    assert holds(logs, telemetry.COUNT)
+    assert holds(envs, "\"type\":\"log\"")
+    q.close()
+}
+
+test "a planted secret held in std.Redacted does not show in a record, a config or its error" {
+    let secret = "plantedsentrykey0001"
+    let c = sentry_of(std.Redacted.new("https://$secret@sentry.test/42"))?
+    assert c.url == "https://sentry.test/api/42/envelope/"
+    assert c.key.eq_str(secret)
+    assert !std.text.show(c.key).contains(secret)
+    let bad = try sentry_of(std.Redacted.new("https://$secret@sentry.test/not-a-number"))
+    assert bad is .Err(e) && !e.why.contains(secret)
+    let o = otlp_of("https://otel.test:4318/", .Some("authorization=Bearer%20plantedtoken0001"), .None, .None)?
+    assert o.base == "https://otel.test:4318"
+    assert o.headers.len() == 1
+    assert !std.text.show(o.headers[0]).contains("plantedtoken0001")
+    let bad2 = try otlp_of("ftp://plantedtoken0001", .None, .None, .None)
+    assert bad2 is .Err(e2) && !e2.why.contains("plantedtoken0001")
+}
+
+test "a DSN with a path, a port and a secret part names Sentry's envelope URL" {
+    let c = sentry_of(std.Redacted.new("https://pub:sec@sentry.test:9000/base/7"))?
+    assert c.url == "https://sentry.test:9000/base/api/7/envelope/"
+    assert c.key.eq_str("pub")
+    for d in ["sentry.test/1", "https://@sentry.test/1", "https://k@/1", "https://k@sentry.test/", "https://k@sentry.test"] {
+        assert (try sentry_of(std.Redacted.new(d.clone()))).is_err()
+    }
+}
+
+test "a flood of records holds the queue's capacity, and every one dropped is counted" {
+    let q = Queue.new(64, false, test_words())
+    provide { std.sys.Clock.Fixed, std.Log.Null, Export(q, .Info) } {
+        for i in 0u64..200_000 { std.Log.log(.Info, "flood", "record", [.Uint(telemetry.COUNT, i)]) }
+    }
+    assert q.len() == 64
+    let c = q.counts()
+    assert c.queued_logs == 64
+    assert c.dropped_logs == 200_000 - 64
+    // The count of what was dropped is itself exported.
+    let m = try encode_counts(resource_of("mend-test", "0.1.0"), c, 1, 2)
+    q.close()
+    assert m is .Ok(bytes) && holds(bytes, "mend.telemetry.dropped")
+    assert prometheus_counts(c).contains("mend_telemetry_dropped_total{signal=\"logs\"} 199936")
+}
+
+test "below the least level nothing is queued, but an error always is" {
+    let q = Queue.new(16, true, test_words())
+    provide { std.sys.Clock.Fixed, std.Log.Null, Export(q, .Warn) } {
+        std.Log.log(.Info, "quiet", "not exported")
+        std.Log.log(.Error, "loud", "exported", [.Str(telemetry.ERROR_KIND, "store.refused")])
+    }
+    let b = drain(q)
+    assert b.logs.len() == 1
+    assert b.errors.len() == 1
+    assert b.errors[0].kind == "store.refused"
+    assert b.errors[0].place == "loud"
+    q.close()
+}
+
+test "a span's parent and trace are kept, and a remote parent is marked" {
+    let q = Queue.new(16, false, test_words())
+    let parent = std.log.SpanContext.parse_traceparent("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+    provide { std.sys.Clock.Test, std.Log.Null, Export(q, .Info) } {
+        let outer = std.Log.span_at(.Info, "turn", parent, "turn")
+        let inner = std.Log.span("save")
+        inner.end()
+        outer.end()
+    }
+    let b = drain(q)
+    assert b.spans.len() == 2
+    assert b.spans[0].name == "save"
+    assert b.spans[1].name == "turn"
+    assert b.spans[1].ctx.trace_id.to_hex() == "0af7651916cd43dd8448eb211c80319c"
+    assert b.spans[1].parent_is_remote
+    assert b.spans[0].parent_id == .Some(b.spans[1].ctx.span_id)
+    assert b.spans[0].ctx.trace_id == b.spans[1].ctx.trace_id
+    q.close()
+}
+
+test "an envelope is three lines: its header, the item's header with the event's length, the event" {
+    let e = ErrorItem.of(1_700_000_000_123_000_000, "guest.saver", "io.no_space", "guest.saver.write", [.Uint(telemetry.COUNT, 2), .Str("words", "no space on /data")], test_words())
+    let env = envelope("00112233445566778899aabbccddeeff", Origin { service: "mend-guest", version: "0.1.0", environment: "production", release: "0.1.0" }, e)
+    let text = std.text.from_utf8(env)?
+    let lines = text.split("\n")
+    assert lines.len() == 4
+    assert lines[3] == ""
+    assert lines[0] == "{\"event_id\":\"00112233445566778899aabbccddeeff\"}"
+    assert lines[1].contains("\"length\":${lines[2].len()}")
+    assert lines[2].contains("\"timestamp\":1700000000.123")
+    assert lines[2].contains("\"fingerprint\":[\"mend-guest\",\"io.no_space\",\"guest.saver.write\"]")
+    assert !lines[2].contains("no space on")
+}
+
+test "a disabled config sends nothing and lets the body run" {
+    let c = Config { service: "mend-test", version: "0.1.0" }
+    assert !c.enabled()
+    let q = Queue.of(c)
+    let got = provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        with_worker<u64>(q, c, { => 7 })
+    }
+    assert got == 7
+    q.close()
+}
+

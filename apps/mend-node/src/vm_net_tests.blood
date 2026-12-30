@@ -285,7 +285,7 @@ priv fn reaches_only_its_proxy(r: Net) needs { std.sys.Env, std.sys.Process, std
     for n in ["own.test", "loop.test", "meta.test", "lan.test", "six.test", "mapped.test"] { same("the addresses the guest gets for $n", field_of(names, n), "0")? }
     let plog = proxy_log(r, id)
     // The host's own address is private here, and refused as that before it is the host's.
-    for why in ["ip=10.88.0.1 decision=deny reason=blocked:", "ip=10.88.0.9 decision=deny reason=blocked:private", "ip=169.254.169.254 decision=deny reason=blocked:cloud_metadata"] {
+    for why in ["\"ip\":\"10.88.0.1\",\"decision\":\"deny\",\"reason\":\"blocked:", "\"ip\":\"10.88.0.9\",\"decision\":\"deny\",\"reason\":\"blocked:private\"", "\"ip\":\"169.254.169.254\",\"decision\":\"deny\",\"reason\":\"blocked:cloud_metadata\""] {
         want(plog.contains(why), "the proxy refused with `$why`:\n$plog")?
     }
 

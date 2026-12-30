@@ -117,8 +117,3 @@ pub fn now_ms() -> u64 needs { std.sys.Clock } {
     std.sys.Clock.now() / 1_000_000
 }
 
-/// One line on stderr. Callers pass hosts, ports, addresses, decisions and counts, never a path,
-/// a query, a header or a body.
-pub fn log(line: str) needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("mend-egress: $line")
-}

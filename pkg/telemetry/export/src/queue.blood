@@ -1,0 +1,155 @@
+namespace telemetry.export
+
+// The one queue between a program and what leaves it. A record is cut to what may leave
+// (`telemetry.admit_all`) before it is queued, so nothing else is ever held for sending. A put
+// never waits: when the queue is full the record is dropped and counted. Only the worker takes
+// from it, and only the worker waits on a collector or on Sentry.
+
+/// A log record, as it may leave.
+priv struct LogItem {
+    priv ts_ns: u64
+    priv level: std.log.Level
+    priv target: str
+    priv ctx: Option<std.log.SpanContext>
+    priv fields: Vec<log.OwnedField>
+}
+
+/// An ended span, as it may leave.
+priv struct SpanItem {
+    priv ctx: std.log.SpanContext
+    priv parent_id: Option<std.log.SpanId>
+    priv parent_is_remote: bool
+    priv start_ns: u64
+    priv end_ns: u64
+    priv target: str
+    priv name: str
+    priv status: std.log.SpanStatus
+    priv fields: Vec<log.OwnedField>
+}
+
+/// An error, for Sentry: its kind and place, never its words.
+pub struct ErrorItem {
+    priv ts_ns: u64
+    priv target: str
+    priv kind: str
+    priv place: str
+    priv ctx: Option<std.log.SpanContext>
+    priv fields: Vec<log.OwnedField>
+}
+
+priv enum Item {
+    Log(LogItem)
+    Span(SpanItem)
+    Error(ErrorItem)
+}
+
+/// What the queue and the worker have done since the program started. Each is a count of
+/// records (logs, spans, errors) or of requests.
+@derive(Eq, Show)
+pub struct Counts {
+    /// Records taken into the queue, by signal.
+    pub queued_logs: u64 = 0
+    pub queued_spans: u64 = 0
+    pub queued_errors: u64 = 0
+    /// Records dropped because the queue was full or closed, by signal.
+    pub dropped_logs: u64 = 0
+    pub dropped_spans: u64 = 0
+    pub dropped_errors: u64 = 0
+    /// Records a collector or Sentry took (a 2xx answer to the request that held them).
+    pub sent_logs: u64 = 0
+    pub sent_spans: u64 = 0
+    pub sent_errors: u64 = 0
+    /// Records in requests that failed, or that were not sent while a destination was backed off.
+    pub failed_logs: u64 = 0
+    pub failed_spans: u64 = 0
+    pub failed_errors: u64 = 0
+    /// Requests that failed, of all kinds.
+    pub failed_requests: u64 = 0
+    /// Metric exports a collector took.
+    pub sent_metrics: u64 = 0
+}
+
+/// The bounded queue. Share it by read borrow with `Export` and `run`; `close` it once both are done.
+pub struct Queue {
+    priv ch: std.sync.Channel<Item>
+    priv cap: u64
+    priv counts: std.sync.Shared<std.sync.Mutex<Counts>>
+    priv errors_wanted: bool
+    /// Whether anything is exported: when not, the queue takes nothing and counts nothing.
+    priv on: bool
+    priv words: telemetry.Vocabulary
+    priv last_error: std.sync.Shared<std.sync.Mutex<str>>
+}
+
+/// A queue of `capacity` records (at least 1), whose codes must be words of `words`. Errors are
+/// queued only when `errors_wanted`: when Sentry is set.
+pub fn Queue.new(capacity: u64, errors_wanted: bool, move words: telemetry.Vocabulary) -> Queue {
+    let cap = if capacity == 0 { 1 } else { capacity }
+    Queue {
+        ch: std.sync.Channel.new<Item>(cap),
+        cap,
+        counts: std.sync.Shared.new_mutex<Counts>(Counts {}),
+        errors_wanted,
+        on: true,
+        words,
+        last_error: std.sync.Shared.new_mutex<str>(""),
+    }
+}
+
+/// The queue of `c`.
+pub fn Queue.of(c: Config) -> Queue {
+    let ws: Vec<str> = c.codes.clone()
+    ws.push(c.service.clone())
+    Queue { on: c.enabled(), ..Queue.new(c.capacity, c.sentry.is_some(), telemetry.Vocabulary.of(ws)) }
+}
+
+pub fn Queue.capacity(q: Queue) -> u64 { q.cap }
+pub fn Queue.len(q: Queue) -> u64 { q.ch.len() }
+pub fn Queue.counts(q: Queue) -> Counts { std.sync.Shared.with_mutex<Counts, Counts>(q.counts) { mut c => c.clone() } }
+
+/// What the last failed request was, as a code: `otlp.logs:broken`, `sentry:status_429`. Empty
+/// when none failed.
+pub fn Queue.last_error(q: Queue) -> str { std.sync.Shared.with_mutex<str, str>(q.last_error) { mut s => s.clone() } }
+
+/// Closes the queue to new records. The worker sends what is in it, then returns.
+pub fn Queue.shutdown(q: Queue) { if !q.ch.is_closed() { q.ch.close() } }
+
+/// Releases the queue, dropping what is left in it.
+pub fn Queue.close(move q: Queue) {
+    let Queue { ch, counts, last_error, .. } = move q
+    if !ch.is_closed() { ch.close() }
+    let _ = std.sync.Channel.into_vec<Item>(move ch)
+    std.sync.Shared.release_mutex<Counts>(move counts)
+    std.sync.Shared.release_mutex<str>(move last_error)
+}
+
+priv fn count(q: Queue, f: (mut Counts) -> ()) {
+    std.sync.Shared.with_mutex<Counts, ()>(q.counts) { mut c => f(mut c) }
+}
+
+priv fn put(q: Queue, move item: Item) {
+    if !q.on { return }
+    let kind: u8 = match item { .Log(_) => 0, .Span(_) => 1, .Error(_) => 2 }
+    let ok = q.ch.try_send(move item).is_ok()
+    count(q) { mut c =>
+        if ok {
+            if kind == 0 { c.queued_logs += 1 } else if kind == 1 { c.queued_spans += 1 } else { c.queued_errors += 1 }
+        } else {
+            if kind == 0 { c.dropped_logs += 1 } else if kind == 1 { c.dropped_spans += 1 } else { c.dropped_errors += 1 }
+        }
+    }
+}
+
+priv fn take(q: Queue, wait_ns: u64) -> Result<Item, std.sync.RecvTimeoutError> { q.ch.recv_timeout(wait_ns) }
+
+priv fn take_now(q: Queue) -> Option<Item> {
+    match q.ch.try_recv() {
+        .Ok(item) => .Some(move item),
+        .Err(_) => .None,
+    }
+}
+
+priv fn note_failure(q: Queue, what: str) {
+    let w = what.clone()
+    std.sync.Shared.with_mutex<str, ()>(q.last_error) { mut s => s = w.clone() }
+}
