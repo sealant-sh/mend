@@ -176,7 +176,9 @@ priv fn old_tls(dir: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.
             std.sys.Stdio.eprintln("FAILED: needs the openssl program on PATH")
             assert false
         }
-        let pid = sh("cd '$dir' && setsid openssl s_server -quiet -accept 127.0.0.1:$port -cert leaf.pem -key leaf.key -tls1_1 -cipher 'DEFAULT:@SECLEVEL=0' >s_server.log 2>&1 </dev/null & echo $$!")?
+        // It serves two connections, the readiness probe and the client, then exits. The pid is
+        // s_server's own (exec), so the kill below ends it if the client never came.
+        let pid = sh("cd '$dir' && (exec openssl s_server -quiet -naccept 2 -accept 127.0.0.1:$port -cert leaf.pem -key leaf.key -tls1_1 -cipher 'DEFAULT:@SECLEVEL=0' >s_server.log 2>&1 </dev/null) & echo $$!")?
         let t0 = ms_now()
         while !can_connect(port) && ms_now() < t0 + 20_000 { std.sys.Clock.sleep(std.time.millis(50)) }
         let got = err_text(try fetch("GET", dialed("https://localhost:$port/", path, 5_000), [], [], 1_000, 10_000))
