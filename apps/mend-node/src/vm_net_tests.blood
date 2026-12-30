@@ -363,8 +363,8 @@ priv fn reaches_only_its_proxy(r: Net) needs { std.sys.Env, std.sys.Process, std
     for name in ["name", "addr", "listener"] { same("$name with no rules", field_of(none, name), "000")? }
     for name in ["dns", "dns_listener"] { same("$name with no rules", field_of(none, name), "0")? }
     let after = proxy_log(r, id)
-    want(after.contains("reason=no_original_destination"), "the proxy refused a connection the kernel did not redirect:\n$after")?
-    want(after.contains("reason=not_redirected"), "the proxy dropped a datagram the rules did not mark:\n$after")?
+    want(after.contains("\"reason\":\"no_original_destination\""), "the proxy refused a connection the kernel did not redirect:\n$after")?
+    want(after.contains("\"reason\":\"not_redirected\""), "the proxy dropped a datagram the rules did not mark:\n$after")?
 
     removed_clean(r, id, ns)?
     removed_clean(r, "net-b", b_ns)?
