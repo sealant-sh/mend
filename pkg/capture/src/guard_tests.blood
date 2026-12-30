@@ -337,15 +337,12 @@ priv fn gexplored(m: GuardModel) -> verify.Explored<GWorld, GAct, verify.Exact<G
     verify.spec<GuardModel, GWorld, GAct>(m.clone()).try_explore(.{ name: "guard" })
 }
 
-priv fn gcaught(m: GuardModel, what: str) needs { std.test.Asserts } {
-    let one = m.clone()
-    one.only = what.clone()
-    let p = gexplored(one).verdict
-    if p is .Violated { id, .. } {
-        assert id.text().contains(what)
-    } else {
-        p.assert_violated()
-    }
+/// The planted bug `mutant`, explored with every check on, breaks the check named `what`, and that
+/// one first, as a TLA+ row names the invariant it must break. A bug another check finds first is
+/// caught for another reason than the one its test names.
+priv fn gcaught(m: GuardModel, mutant: str, what: str) needs { std.test.Asserts } {
+    let p = gexplored(m).verdict
+    verify.breaks(mutant, p, .{ op: .Some("state"), kind: .Some(.Custom(what.clone())) }).assert_caught()
 }
 
 @timeout(ms: 300_000)
@@ -359,27 +356,27 @@ test "the guard: no register, upload, restore or deletion, late or crashed, leav
 }
 
 test "the guard model catches a store that gives every generation one name" {
-    gcaught(GuardModel { no_generations: true }, "registered capture lacks a pack")
+    gcaught(GuardModel { no_generations: true }, "no_generations", "registered capture lacks a pack")
 }
 
 test "the guard model catches a register that trusts its check at commit" {
-    gcaught(GuardModel { trust_check: true }, "registered capture lacks a pack")
+    gcaught(GuardModel { trust_check: true }, "trust_check", "registered capture lacks a pack")
 }
 
 test "the guard model catches a doom that reads the names before it writes" {
-    gcaught(GuardModel { doom_snapshot: true }, "registered capture lacks a pack")
+    gcaught(GuardModel { doom_snapshot: true }, "doom_snapshot", "registered capture lacks a pack")
 }
 
 test "the guard model catches a check that brings a doomed pack back" {
-    gcaught(GuardModel { revive_doomed: true }, "registered capture lacks a pack")
+    gcaught(GuardModel { revive_doomed: true }, "revive_doomed", "registered capture lacks a pack")
 }
 
 test "the guard model catches a drop decided outside the worktree's lock" {
-    gcaught(GuardModel { need_outside_lock: true }, "needed capture dropped")
+    gcaught(GuardModel { need_outside_lock: true }, "need_outside_lock", "needed capture dropped")
 }
 
 test "the guard model catches a drop of a capture a restore is reading" {
-    gcaught(GuardModel { pin_ignored: true }, "restore lost a pack it was reading")
+    gcaught(GuardModel { pin_ignored: true }, "pin_ignored", "restore lost a pack it was reading")
 }
 
 test "one name for every generation is caught only with two deletes on the wire: a late one" {

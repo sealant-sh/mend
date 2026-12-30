@@ -1,0 +1,280 @@
+# Each gate in gates.py, shown failing on a planted case and passing without it: a check that
+# cannot fail proves nothing. Run: python3 -I tooling/gates/test_gates.py
+import collections
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import gates  # noqa: E402
+
+REAL = {k: getattr(gates, k) for k in ("ROOT", "LINT_BASELINE", "WAITS_BASELINE", "PURITY_ALLOWED", "SUITES", "LISTS", "WORKFLOW")}
+
+
+class Tree(unittest.TestCase):
+    """A repository of the test's own, with the gates pointed at it."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="gates-"))
+        gates.ROOT = self.root
+        gates.LINT_BASELINE = self.root / "lint-baseline.tsv"
+        gates.WAITS_BASELINE = self.root / "waits-baseline.tsv"
+        gates.PURITY_ALLOWED = self.root / "purity-allowed.tsv"
+        gates.LISTS = self.root / "suites"
+        gates.LISTS.mkdir()
+        gates._LINES.clear()
+        gates.say = lambda text="": None
+
+    def tearDown(self):
+        for k, v in REAL.items():
+            setattr(gates, k, v)
+        gates._LINES.clear()
+        shutil.rmtree(self.root)
+
+    def put(self, rel, text):
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        gates._LINES.clear()
+
+    def fails(self, fn, *args, says=()):
+        with self.assertRaises(gates.Gate) as e:
+            fn(*args)
+        for s in says:
+            self.assertIn(s, str(e.exception))
+        return str(e.exception)
+
+
+def finding(rule, rel, line, fn, snippet):
+    return {"rule": rule, "def_name": fn, "span": {"file": rel, "line": line, "snippet": snippet}}
+
+
+class Lint(Tree):
+    SRC = "namespace a\n\nfn f() {\n    let _ = try g()\n}\n"
+
+    def run_lint(self, findings, update=False):
+        p = self.root / "lint.json"
+        p.write_text(json.dumps({"schema_version": 1, "findings": findings}))
+        gates.lint(str(p), update)
+
+    def baseline(self, *rows):
+        gates.write_tsv(gates.LINT_BASELINE, ["test"], collections.Counter(rows))
+
+    def test_a_new_discard_fails_and_says_what_to_do(self):
+        self.put("apps/a/src/a.blood", self.SRC)
+        f = finding("silent_try_discard", "apps/a/src/a.blood", 4, "a.f", "try g()")
+        self.fails(self.run_lint, [f], says=("apps/a/src/a.blood:4", "// discard:", "Do not add to the baseline"))
+
+    def test_a_discard_in_the_baseline_passes_and_moving_it_changes_nothing(self):
+        self.put("apps/a/src/a.blood", "namespace a\n\n\n\nfn f() {\n    let _ = try g()\n}\n")
+        self.baseline(("silent_try_discard", "apps/a/src/a.blood", "a.f", "try g()"))
+        self.run_lint([finding("silent_try_discard", "apps/a/src/a.blood", 6, "a.f", "try  g()")])
+
+    def test_a_second_equal_discard_in_one_function_is_new(self):
+        self.put("apps/a/src/a.blood", self.SRC)
+        self.baseline(("silent_try_discard", "apps/a/src/a.blood", "a.f", "try g()"))
+        f = finding("silent_try_discard", "apps/a/src/a.blood", 4, "a.f", "try g()")
+        self.fails(self.run_lint, [f, f], says=("1 new findings",))
+
+    def test_a_marked_discard_passes_and_an_empty_reason_fails(self):
+        self.put("apps/a/src/a.blood", "namespace a\nfn f() {\n    let _ = try g() // discard: a leftover is removed at start\n}\n")
+        self.run_lint([finding("silent_try_discard", "apps/a/src/a.blood", 3, "a.f", "try g()")])
+        self.put("apps/a/src/a.blood", "namespace a\nfn f() {\n    // Why it is safe:\n    // discard: the next start removes it\n    let _ = try g()\n}\n")
+        self.run_lint([finding("silent_try_discard", "apps/a/src/a.blood", 5, "a.f", "try g()")])
+        self.put("apps/a/src/a.blood", "namespace a\nfn f() {\n    let _ = try g() // discard:\n}\n")
+        self.fails(self.run_lint, [finding("silent_try_discard", "apps/a/src/a.blood", 3, "a.f", "try g()")], says=("says nothing",))
+
+    def test_a_marker_with_no_discard_under_it_fails(self):
+        self.put("apps/a/src/a.blood", "namespace a\nfn f() {\n    // discard: nothing here\n    let x = 1\n}\n")
+        self.fails(self.run_lint, [], says=("marks no silent_try_discard",))
+
+    def test_a_finding_that_went_must_leave_the_baseline_and_update_never_adds(self):
+        self.put("apps/a/src/a.blood", self.SRC)
+        old = ("unused_needs", "apps/a/src/a.blood", "a.old", "pub fn old")
+        self.baseline(old)
+        self.fails(self.run_lint, [], says=("are gone", "lint --update"))
+        new = finding("unused_fails", "apps/a/src/a.blood", 3, "a.f", "fn f")
+        self.fails(self.run_lint, [new], True, says=("1 new findings",))
+        self.assertEqual(gates.read_tsv(gates.LINT_BASELINE), collections.Counter())
+        self.run_lint([], True)
+
+    def test_other_rules_are_not_gated(self):
+        self.put("apps/a/src/a.blood", self.SRC)
+        self.run_lint([finding("needless_clone", "apps/a/src/a.blood", 4, "a.f", "x.clone()")])
+
+
+class Waits(Tree):
+    def test_a_long_sleep_in_a_test_fails_and_a_reason_or_a_short_one_passes(self):
+        self.put("apps/a/src/a_tests.blood", 'namespace a\ntest "t" {\n    sleep_ms(1_000)\n}\n')
+        self.fails(gates.waits, says=("apps/a/src/a_tests.blood:3", "in t", "wait.until"))
+        self.put("apps/a/src/a_tests.blood", 'namespace a\ntest "t" {\n    sleep_ms(1_000) // wait: the idle stop counts a quiet second\n}\n')
+        gates.waits()
+        self.put("apps/a/src/a_tests.blood", 'namespace a\ntest "t" {\n    sleep_ms(999)\n    Sys.sleep_ms(20)\n}\n')
+        gates.waits()
+        self.put("apps/a/src/a_tests.blood", 'namespace a\ntest "t" {\n    // wait:\n    sleep_ms(2_000)\n}\n')
+        self.fails(gates.waits, says=("says nothing",))
+
+    def test_every_form_of_a_literal_sleep_counts(self):
+        for call in ("Sys.sleep_ms(5_000)", "std.sys.Clock.sleep(std.time.millis(1500))", "std.sys.Clock.sleep(std.time.seconds(2))"):
+            self.put("pkg/a/src/a_tests.blood", f'namespace a\npriv fn helper() {{\n    {call}\n}}\n')
+            self.fails(gates.waits, says=("in helper",))
+
+    def test_a_sleep_outside_a_test_file_is_not_this_gates(self):
+        self.put("apps/a/src/a.blood", 'namespace a\nfn f() {\n    sleep_ms(10_000)\n}\n')
+        gates.waits()
+
+    def test_the_baseline_holds_old_ones_and_must_lose_gone_ones(self):
+        self.put("apps/a/src/a_tests.blood", 'namespace a\ntest "t" {\n    sleep_ms(3_000)\n}\n')
+        gates.write_tsv(gates.WAITS_BASELINE, ["test"], collections.Counter([("apps/a/src/a_tests.blood", "t", "sleep_ms(3_000)")]))
+        gates.waits()
+        self.put("apps/a/src/a_tests.blood", 'namespace a\ntest "t" {\n    wait()\n}\n')
+        self.fails(gates.waits, says=("are gone",))
+        gates.waits(update=True)
+        gates.waits()
+
+
+class Purity(Tree):
+    def pkg(self, rel, manifest, files):
+        self.put(f"{rel}/package.blood", manifest)
+        for name, text in files.items():
+            self.put(f"{rel}/src/{name}", text)
+
+    def allow(self, *rows):
+        self.put("purity-allowed.tsv", "# test\n" + "".join("\t".join(r) + "\n" for r in rows))
+
+    def test_an_extern_service_in_a_pure_package_fails_unless_allowed(self):
+        self.pkg("pkg/c", 'Package { name: "c", caps: [] }', {"c.blood": "namespace c\npub extern service Sys {\n}\n"})
+        self.allow()
+        self.fails(gates.purity, says=("c has `caps: []`", "pkg/c/src/c.blood:2: extern service"))
+        self.allow(("c", "c", "the zstd library"))
+        gates.purity()
+
+    def test_a_host_service_in_needs_fails_but_not_in_a_test_nor_a_package_with_caps(self):
+        self.pkg("pkg/p", 'Package {\n    name: "p"\n    caps: []\n    deps: [Dep { name: "q", caps: [.Clock] }]\n}', {
+            "p.blood": "namespace p\npub fn now() -> u64 needs {\n    std.sys.Clock\n} { 0 }\n",
+            "p_tests.blood": "namespace p\npriv fn t() needs { std.sys.Fs } {}\n",
+        })
+        self.pkg("pkg/q", 'Package { name: "q", caps: [.Clock] }', {"q.blood": "namespace q\npub fn now() needs { std.sys.Clock } {}\n"})
+        self.allow()
+        text = self.fails(gates.purity, says=("p has `caps: []`", "pkg/p/src/p.blood:2: needs std.sys.Clock"))
+        self.assertNotIn("Fs", text)
+        self.assertNotIn("q has", text)
+
+    def test_a_nested_package_is_judged_on_its_own(self):
+        self.pkg("pkg/p", 'Package { name: "p", caps: [] }', {"p.blood": "namespace p\n"})
+        self.pkg("pkg/p/inner", 'Package { name: "p.inner", caps: [.Fs] }', {"i.blood": "namespace p.inner\npub fn f() needs { std.sys.Fs } {}\n"})
+        self.allow()
+        gates.purity()
+
+    def test_a_dependency_allowed_ffi_must_itself_be_allowed_c(self):
+        self.pkg("pkg/p", 'Package { name: "p", caps: [], deps: [Dep { name: "z", caps: [], allow_ffi: true }] }', {"p.blood": "namespace p\n"})
+        self.pkg("pkg/z", 'Package { name: "z", caps: [.Fs] }', {"z.blood": "namespace z\n"})
+        self.allow()
+        self.fails(gates.purity, says=("depends on z with allow_ffi",))
+
+    def test_an_allowed_row_no_longer_needed_fails(self):
+        self.pkg("pkg/p", 'Package { name: "p", caps: [] }', {"p.blood": "namespace p\n"})
+        self.allow(("p", "c", "it used to have C"))
+        self.fails(gates.purity, says=("no longer holds c",))
+
+    def test_a_package_without_caps_fails(self):
+        self.pkg("pkg/p", 'Package { name: "p" }', {"p.blood": "namespace p\n"})
+        self.allow()
+        self.fails(gates.purity, says=("has no `caps` list",))
+
+
+GOOD_WORKFLOW = """name: x
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+  b-c:
+    needs: [a]
+    runs-on: ubuntu-24.04
+  check:
+    name: Check
+    if: always()
+    needs: [a, b-c]
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: x
+"""
+
+
+class Workflow(unittest.TestCase):
+    def setUp(self):
+        self.say = gates.say
+        gates.say = lambda text="": None
+
+    def tearDown(self):
+        gates.say = self.say
+
+    def test_the_real_workflow_passes(self):
+        gates.workflow()
+
+    def test_a_job_check_does_not_need_fails(self):
+        gates.workflow(GOOD_WORKFLOW)
+        bad = GOOD_WORKFLOW.replace("  check:", "  d:\n    runs-on: ubuntu-24.04\n  check:")
+        with self.assertRaises(gates.Gate) as e:
+            gates.workflow(bad)
+        self.assertIn("add to its needs: d", str(e.exception))
+
+    def test_check_that_does_not_always_run_fails(self):
+        with self.assertRaises(gates.Gate) as e:
+            gates.workflow(GOOD_WORKFLOW.replace("    if: always()\n", ""))
+        self.assertIn("always()", str(e.exception))
+
+    def test_needs_fails_on_any_result_but_success(self):
+        gates.needs_ok(json.dumps({"a": {"result": "success"}, "b": {"result": "success"}}))
+        for bad in ("failure", "skipped", "cancelled"):
+            with self.assertRaises(gates.Gate):
+                gates.needs_ok(json.dumps({"a": {"result": "success"}, "b": {"result": bad}}))
+        with self.assertRaises(gates.Gate):
+            gates.needs_ok("{}")
+
+
+def choice(name, stop="Complete", stderr="", cached=False, refusal="", detail=""):
+    return {"name": name, "refusal": refusal, "cached": cached,
+            "observation": {"stop": stop, "stdout": "", "stderr": stderr, "detail": detail, "rerun": ""}}
+
+
+def run_json(choices, **top):
+    d = {"choices": choices, "exclusions": [], "refusals": [], "skipped": 0, "refused": 0, "omitted": 0,
+         "cached": 0, "failed": 0, "ok": True, "exit_code": 0}
+    d.update(top)
+    return d
+
+
+class Judge(Tree):
+    def test_a_clean_run_of_exactly_its_list_passes(self):
+        gates.judge("s", "s", run_json([choice("a.one"), choice("a.two")]), ["a.one", "a.two"])
+
+    def test_a_test_that_vanished_or_appeared_fails(self):
+        self.fails(gates.judge, "s", "s", run_json([choice("a.one")]), ["a.one", "a.two"], says=("no longer ran 1", "a.two", "lists --update s"))
+        self.fails(gates.judge, "s", "s", run_json([choice("a.one"), choice("a.new")]), ["a.one"], says=("does not name", "a.new"))
+
+    def test_a_test_that_skipped_itself_fails(self):
+        c = choice("a.one", stderr='SKIPPED (not passed): "x" runs the built CLI; set MEND_CLI_BIN\n')
+        self.fails(gates.judge, "s", "s", run_json([c]), ["a.one"], says=("skipped itself", "MEND_CLI_BIN"))
+
+    def test_a_cached_or_refused_test_fails(self):
+        self.fails(gates.judge, "s", "s", run_json([choice("a.one", cached=True)], cached=1), ["a.one"], says=("cached",))
+        self.fails(gates.judge, "s", "s", run_json([choice("a.one", refusal="[check] rejected")], refused=1), ["a.one"], says=("refused: a.one",))
+
+    def test_a_real_failed_run_names_each_failure_and_the_skip(self):
+        data = json.loads((HERE / "testdata" / "failed-run.json").read_text())
+        want = [c["name"] for c in data["choices"]] + ["wait.planted: skipped"]
+        text = self.fails(gates.judge, "s", "s", data, want, says=(
+            "failed: wait.planted: fails", "5 != 99", "failed: wait.planted: traps", "bounds_check",
+            "exclusions", "1 tests skipped", "wait.planted: skipped",
+        ))
+        self.assertNotIn("failed: wait.a condition already true", text)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

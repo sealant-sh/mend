@@ -1,0 +1,5 @@
+# The tests suite `resume-vm` runs: work resuming on another node in microVMs
+# Written by `gates.py lists --update resume-vm`; read by `gates.py run resume-vm`.
+mend.server.a node cut off while its agent writes loses the session, ships nothing when it is back, and its work becomes a branch
+mend.server.a session resumes on another node after a stop that said saved
+mend.server.a session resumes on another node after its machine dies without a final save

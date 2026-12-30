@@ -1,0 +1,9 @@
+# The tests suite `removal` runs: a workspace going once its work is saved
+# Written by `gates.py lists --update removal`; read by `gates.py run removal`.
+mend.server.a node forgotten while it is connected gets nothing more, and its session goes on elsewhere
+mend.server.a prompt soon after a stop goes on in the same workspace, which stays
+mend.server.a removal whose node is frozen, killed before and after it acts, and whose server is killed, finishes once and leaves nothing, and a prompt that raced it goes on from the final save
+mend.server.a saved workspace whose guest does not answer is kept until it does
+mend.server.a server that keeps no saves never removes a workspace
+mend.server.a stopped session's workspace goes once saved, leaves nothing on the machine, and the next prompt goes on from the saves
+mend.server.a workspace whose save cannot reach the store is kept, says why, and goes only on its owner's discard

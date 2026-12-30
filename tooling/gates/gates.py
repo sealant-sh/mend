@@ -1,0 +1,743 @@
+# The gates CI keeps mistakes out with, and what a person does when one fails. Each says what it
+# found by file, function and text, and what to do about it. `docs/blood-gates.md` says why each
+# exists. Python 3.10 or newer, the standard library only.
+#
+#   python3 -I tooling/gates/gates.py static            every check below that needs no test run
+#   python3 -I tooling/gates/gates.py lint [--update]   new silent_try_discard, unused_needs, unused_fails
+#   python3 -I tooling/gates/gates.py purity            caps: [] packages hold no C and need no host
+#   python3 -I tooling/gates/gates.py waits [--update]  a sleep of a second or more says `// wait:`
+#   python3 -I tooling/gates/gates.py workflow          the Check job needs every other job
+#   python3 -I tooling/gates/gates.py lists [--update] [SUITE...]
+#                                                       each suite's committed list is what it selects
+#   python3 -I tooling/gates/gates.py run SUITE [--label NAME] [--timeout SEC]
+#                                                       runs a suite and checks what ran, from its JSON
+#
+# `--update` only ever takes findings out of a baseline: a new one is fixed or marked at its place.
+import argparse
+import collections
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+LINT_BASELINE = HERE / "lint-baseline.tsv"
+WAITS_BASELINE = HERE / "waits-baseline.tsv"
+PURITY_ALLOWED = HERE / "purity-allowed.tsv"
+SUITES = HERE / "suites.json"
+LISTS = HERE / "suites"
+WORKFLOW = ROOT / ".github" / "workflows" / "blood.yml"
+ME = "python3 -I tooling/gates/gates.py"
+
+GATED_RULES = ("silent_try_discard", "unused_needs", "unused_fails")
+# The marker that says a dropped failure is meant, and the one for a long sleep.
+DISCARD = "// discard:"
+WAIT = "// wait:"
+
+
+class Gate(Exception):
+    """A gate that failed: what it says is for the person who reads the log."""
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def blood_flags():
+    # CI refuses a lock that is out of date; a person's checkout may be mid-change.
+    return ["--frozen"] if os.environ.get("CI") == "true" else []
+
+
+def norm(text):
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def read_tsv(path):
+    """The rows of a baseline, skipping comments: a multiset of tab-separated tuples."""
+    rows = collections.Counter()
+    if not path.exists():
+        return rows
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        rows[tuple(line.split("\t"))] += 1
+    return rows
+
+
+def write_tsv(path, header, rows):
+    lines = [f"# {h}" for h in header]
+    for row in sorted(rows.elements()):
+        lines.append("\t".join(row))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+_LINES = {}
+
+
+def source_lines(rel):
+    if rel not in _LINES:
+        try:
+            _LINES[rel] = (ROOT / rel).read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            _LINES[rel] = []
+    return _LINES[rel]
+
+
+def marker_at(rel, line, marker):
+    """The reason a `marker` comment gives for line `line` (1-based) of `rel`: at the end of the
+    line, or in the comment lines right above it. None when there is no marker; "" when the
+    marker says nothing after it."""
+    lines = source_lines(rel)
+    if not 1 <= line <= len(lines):
+        return None
+    i = line - 1
+    if marker in lines[i]:
+        return lines[i].split(marker, 1)[1].strip()
+    i -= 1
+    while i >= 0 and lines[i].lstrip().startswith("//"):
+        if marker in lines[i]:
+            return lines[i].split(marker, 1)[1].strip()
+        i -= 1
+    return None
+
+
+def markers_in(rel, marker):
+    """The lines a `marker` comment stands for: its own when it ends a line of code, or the first
+    line of code under its comment block."""
+    lines = source_lines(rel)
+    out = []
+    for i, text in enumerate(lines):
+        if marker not in text:
+            continue
+        code = text.split("//", 1)[0].strip()
+        if code:
+            out.append(i + 1)
+            continue
+        j = i + 1
+        while j < len(lines) and lines[j].lstrip().startswith("//"):
+            j += 1
+        out.append(j + 1)
+    return out
+
+
+def blood_files(pattern="*.blood"):
+    for top in ("apps", "pkg"):
+        for p in sorted((ROOT / top).rglob(pattern)):
+            if "/.blood/" in str(p) or "/vendor/" in str(p):
+                continue
+            yield p.relative_to(ROOT).as_posix()
+
+
+# --- lint -------------------------------------------------------------------------------------
+
+
+def lint_findings(from_file=None):
+    if from_file:
+        data = json.loads(Path(from_file).read_text(encoding="utf-8"))
+    else:
+        r = subprocess.run(["blood", *blood_flags(), "--json", "lint"], cwd=ROOT, capture_output=True, text=True)
+        try:
+            data = json.loads(r.stdout)
+        except json.JSONDecodeError:
+            raise Gate(f"`blood --json lint` gave no JSON (exit {r.returncode}):\n{r.stdout[-4000:]}\n{r.stderr[-4000:]}")
+        if r.returncode != 0:
+            raise Gate(f"`blood lint` failed (exit {r.returncode}): run `blood lint` and fix what it says.\n{r.stderr[-4000:]}")
+    if data.get("schema_version") != 1 or "findings" not in data:
+        raise Gate("`blood --json lint` changed its shape: this gate reads schema_version 1. Read the new one and update gates.py.")
+    return data["findings"]
+
+
+def lint(from_file=None, update=False):
+    findings = lint_findings(from_file)
+    current = collections.Counter()
+    places = collections.defaultdict(list)
+    marked = set()
+    problems = []
+    for f in findings:
+        rule = f.get("rule", "")
+        if rule not in GATED_RULES:
+            continue
+        span = f.get("span", {})
+        rel, line = span.get("file", ""), int(span.get("line", 0))
+        key = (rule, rel, f.get("def_name", ""), norm(span.get("snippet", "")))
+        if rule == "silent_try_discard":
+            why = marker_at(rel, line, DISCARD)
+            if why is not None:
+                marked.add((rel, line))
+                if not why:
+                    problems.append(f"{rel}:{line}: `{DISCARD}` says nothing: say what makes losing this failure safe.")
+                continue
+        current[key] += 1
+        places[key].append(f"{rel}:{line}")
+    # A marker that stands for no discard is a word that says more than is known.
+    for rel in blood_files():
+        for line in markers_in(rel, DISCARD):
+            if (rel, line) not in marked:
+                problems.append(f"{rel}:{line}: `{DISCARD}` marks no silent_try_discard here: move it to the discard it explains, or remove it.")
+    base = read_tsv(LINT_BASELINE)
+    new = current - base
+    gone = base - current
+    if update:
+        write_tsv(LINT_BASELINE, LINT_HEADER, base & current)
+        say(f"lint: the baseline lost {sum(gone.values())} findings that are gone; it never gains any.")
+        gone = collections.Counter()
+    if new:
+        problems.append(lint_new_text(new, places))
+    if gone:
+        rows = "\n".join("  " + "  ".join(k) for k in sorted(gone.elements()))
+        problems.append(
+            f"{sum(gone.values())} findings in {LINT_BASELINE.relative_to(ROOT)} are gone, which is good. Take them out of it:\n"
+            f"  {ME} lint --update\n{rows}"
+        )
+    if problems:
+        raise Gate("lint:\n" + "\n\n".join(problems))
+    say(f"lint: no new {', '.join(GATED_RULES)}; {sum(base.values())} left in the baseline, {len(marked)} discards marked with their reason.")
+
+
+LINT_HEADER = [
+    "The silent_try_discard, unused_needs and unused_fails findings `blood lint` had when the gate began.",
+    "Rule, file, function and the code, tab-separated, so moving a line does not change it.",
+    "This file only shrinks: fix or mark a new finding at its place. `gates.py lint --update` drops gone ones.",
+]
+
+
+def lint_new_text(new, places):
+    rows = []
+    for key in sorted(new):
+        rule, rel, fn, snippet = key
+        for place in places[key][-new[key]:]:
+            rows.append(f"  {rule}  {place}  in {fn}\n      {snippet}")
+    return (
+        f"{sum(new.values())} new findings that {LINT_BASELINE.relative_to(ROOT)} does not hold:\n"
+        + "\n".join(rows)
+        + f"""
+
+What to do with each:
+  silent_try_discard: a failure is dropped without a word. Pass it on with `?`, act on it in a
+    `catch`, or log it. If losing it is safe, say why at the place, at the end of the line or in
+    the comment right above it:
+        let _ = try std.sys.Fs.remove(tmp) {DISCARD} a leftover is removed at the next start
+    A reason that is not true is worse than none: say what makes it safe, not that it is.
+  unused_needs, unused_fails: the row names a service or a failure the body never uses. Take it
+    out of `needs {{ }}` or `fails {{ }}`, and out of the callers' rows it reached.
+Do not add to the baseline. If you only moved or renamed the code, the old line shows as gone
+and the new one as new: mark the new one with its reason, then run `{ME} lint --update`."""
+    )
+
+
+# --- purity -----------------------------------------------------------------------------------
+
+NEEDS_RE = re.compile(r"\bneeds\s*\{([^}]*)\}", re.S)
+HOST_RE = re.compile(r"\bstd\.sys\.([A-Z][A-Za-z]*)")
+
+
+def manifest(path):
+    text = re.sub(r"//[^\n]*", "", path.read_text(encoding="utf-8"))
+    name = re.search(r'\bname:\s*"([^"]+)"', text).group(1)
+    # Take out the deps, whose own `caps:` are not the package's, before reading its own.
+    deps_text = text
+    split = re.split(r"\btest_deps\s*:", text, maxsplit=1)
+    prod = split[0]
+    no_deps = re.sub(r"Dep\s*\{[^}]*\}", "", prod)
+    caps = re.search(r"(?<![A-Za-z_])caps:\s*\[([^\]]*)\]", no_deps)
+    caps = [c.strip() for c in caps.group(1).split(",") if c.strip()] if caps else None
+    ffi_deps = [m.group(1) for m in re.finditer(r'Dep\s*\{[^}]*name:\s*"([^"]+)"[^}]*allow_ffi:\s*true[^}]*\}', prod)]
+    c_sources = "c_sources" in text
+    return {"name": name, "caps": caps, "ffi_deps": ffi_deps, "c": c_sources, "text": deps_text}
+
+
+def purity():
+    allowed = {}
+    for row in read_tsv(PURITY_ALLOWED):
+        if len(row) != 3 or not row[2].strip():
+            raise Gate(f"{PURITY_ALLOWED.relative_to(ROOT)}: every row is package, what (c or host:Service), and why: {row}")
+        allowed[(row[0], row[1])] = row[2]
+    used = set()
+    problems = []
+    pures = 0
+    manifests = sorted(list((ROOT / "apps").rglob("package.blood")) + list((ROOT / "pkg").rglob("package.blood")))
+    by_name = {}
+    for m in manifests:
+        info = manifest(m)
+        info["dir"] = m.parent
+        by_name[info["name"]] = info
+    for name, info in sorted(by_name.items()):
+        if info["caps"] is None:
+            problems.append(f"{info['dir'].relative_to(ROOT)}/package.blood has no `caps` list: AGENTS.md asks every package for one.")
+            continue
+        if info["caps"]:
+            continue
+        pures += 1
+        # Its own sources, not those of a package nested under it, nor its tests.
+        own = []
+        for p in sorted(info["dir"].rglob("*.blood")):
+            if p.name.endswith("_tests.blood") or p.name == "package.blood":
+                continue
+            nearest = p.parent
+            while not (nearest / "package.blood").exists():
+                nearest = nearest.parent
+            if nearest == info["dir"]:
+                own.append(p)
+        found = collections.defaultdict(list)
+        if info["c"]:
+            found["c"].append(f"{info['dir'].relative_to(ROOT)}/package.blood: c_sources")
+        for p in own:
+            text = p.read_text(encoding="utf-8")
+            rel = p.relative_to(ROOT).as_posix()
+            for i, line in enumerate(text.splitlines(), 1):
+                if re.search(r"\bextern\s+service\b", line) and not line.lstrip().startswith("//"):
+                    found["c"].append(f"{rel}:{i}: extern service")
+            bare = re.sub(r"//[^\n]*", "", text)
+            for mm in NEEDS_RE.finditer(bare):
+                line = bare.count("\n", 0, mm.start()) + 1
+                for svc in HOST_RE.findall(mm.group(1)):
+                    found[f"host:{svc}"].append(f"{rel}:{line}: needs std.sys.{svc}")
+        for dep in info["ffi_deps"]:
+            d = by_name.get(dep)
+            if d is None or not (d["c"] or (dep, "c") in allowed):
+                found["c"].append(f"depends on {dep} with allow_ffi")
+        for what, where in sorted(found.items()):
+            if (name, what) in allowed:
+                used.add((name, what))
+                continue
+            problems.append(
+                f"{name} has `caps: []`, so it is pure, but holds {'C' if what == 'c' else 'std.sys.' + what[5:]}:\n    "
+                + "\n    ".join(where[:8])
+                + ("\n    ..." if len(where) > 8 else "")
+                + "\n  A pure package says what it needs as a service of its own, which the app provides; C and the"
+                "\n  host's services stay in the packages listed in "
+                f"{PURITY_ALLOWED.relative_to(ROOT)}. Move it there, or give the package the caps it uses."
+            )
+    for key in sorted(set(allowed) - used):
+        problems.append(f"{PURITY_ALLOWED.relative_to(ROOT)}: {key[0]} no longer holds {key[1]}: take its row out.")
+    if problems:
+        raise Gate("purity:\n" + "\n\n".join(problems))
+    say(f"purity: {pures} packages with `caps: []` hold no C and need no host service, but the {len(allowed)} rows allowed.")
+
+
+# --- waits ------------------------------------------------------------------------------------
+
+SLEEP_RE = re.compile(
+    r"(?:\b|\.)(?:sleep_ms\(\s*(?P<ms>[0-9_]+)\s*\)"
+    r"|sleep\(\s*std\.time\.millis\(\s*(?P<ms2>[0-9_]+)\s*\)\s*\)"
+    r"|sleep\(\s*std\.time\.seconds\(\s*(?P<s>[0-9_]+)\s*\)\s*\))"
+)
+FN_RE = re.compile(r'^\s*(?:test\s+"(?P<test>(?:[^"\\]|\\.)*)"|(?:pub\s+|priv\s+)?fn\s+(?P<fn>[A-Za-z_][A-Za-z0-9_.]*))')
+
+
+def long_sleeps():
+    """Every literal sleep of a second or more in a test file: (file, function, call, line)."""
+    out = []
+    for rel in blood_files("*_tests.blood"):
+        fn = ""
+        for i, line in enumerate(source_lines(rel), 1):
+            m = FN_RE.match(line)
+            if m:
+                fn = m.group("test") or m.group("fn")
+            code = line.split("//", 1)[0]
+            for s in SLEEP_RE.finditer(code):
+                ms = int((s.group("ms") or s.group("ms2") or "0").replace("_", ""))
+                if s.group("s"):
+                    ms = int(s.group("s").replace("_", "")) * 1000
+                if ms >= 1000:
+                    out.append((rel, fn, norm(s.group(0).lstrip(".")), i))
+    return out
+
+
+WAITS_HEADER = [
+    "The literal sleeps of a second or more in tests that said no `// wait:` when the gate began.",
+    "File, test or function, and the call, tab-separated, so moving a line does not change it.",
+    "This file only shrinks: a new one waits for its condition (pkg/wait), or says `// wait:` and why",
+    "no event marks the moment. `gates.py waits --update` drops the ones that are gone.",
+]
+
+
+def waits(update=False):
+    current = collections.Counter()
+    where = collections.defaultdict(list)
+    problems = []
+    marked = 0
+    for rel, fn, call, line in long_sleeps():
+        why = marker_at(rel, line, WAIT)
+        if why is not None:
+            marked += 1
+            if not why:
+                problems.append(f"{rel}:{line}: `{WAIT}` says nothing: say why no event marks what it waits for.")
+            continue
+        current[(rel, fn, call)] += 1
+        where[(rel, fn, call)].append(line)
+    base = read_tsv(WAITS_BASELINE)
+    new = current - base
+    gone = base - current
+    if update:
+        write_tsv(WAITS_BASELINE, WAITS_HEADER, base & current)
+        say(f"waits: the baseline lost {sum(gone.values())} sleeps that are gone; it never gains any.")
+        gone = collections.Counter()
+    if new:
+        rows = []
+        for key in sorted(new):
+            for line in where[key][-new[key]:]:
+                rows.append(f"  {key[0]}:{line}  in {key[1]}\n      {key[2]}")
+        problems.append(
+            f"{sum(new.values())} sleeps of a second or more in tests that say no `{WAIT}`:\n"
+            + "\n".join(rows)
+            + f"""
+
+A test that sleeps for a fixed time hopes the thing is done by then: on CI's four slow CPUs it
+is often not. Wait for the condition itself, with a deadline long enough for CI:
+    wait.until("the session to be stopped", 60_000, {{ => stopped(s) }})?
+(pkg/wait; add `Dep {{ name: "wait", caps: [.Clock] }}` to the package's test_deps). If the
+sleep is the point (an idle time that must pass, a load that must run for a while) or nothing
+marks the moment, say why at the place:
+    sleep_ms(3_000) {WAIT} the idle stop counts three seconds of no output; there is no event for it"""
+        )
+    if gone:
+        rows = "\n".join("  " + "  ".join(k) for k in sorted(gone.elements()))
+        problems.append(f"{sum(gone.values())} sleeps in {WAITS_BASELINE.relative_to(ROOT)} are gone. Take them out of it:\n  {ME} waits --update\n{rows}")
+    if problems:
+        raise Gate("waits:\n" + "\n\n".join(problems))
+    say(f"waits: no new long sleep without a reason; {sum(base.values())} left in the baseline, {marked} with `{WAIT}`.")
+
+
+# --- workflow ---------------------------------------------------------------------------------
+
+
+def workflow_jobs(text):
+    """The jobs of a workflow, in order, with the `needs` and `if` of each, read from its layout:
+    jobs are the keys indented by two spaces under `jobs:`."""
+    jobs = {}
+    in_jobs = False
+    current = None
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if re.match(r"^jobs:\s*$", line):
+            in_jobs = True
+            continue
+        if not in_jobs:
+            continue
+        if re.match(r"^\S", line):
+            in_jobs = False
+            continue
+        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        if m:
+            current = m.group(1)
+            jobs[current] = {"needs": None, "if": None, "name": None}
+            continue
+        if current is None:
+            continue
+        m = re.match(r"^    needs:\s*\[([^\]]*)\]\s*$", line)
+        if m:
+            jobs[current]["needs"] = [n.strip() for n in m.group(1).split(",") if n.strip()]
+            continue
+        if re.match(r"^    needs:\s*$", line):
+            needs = []
+            j = i + 1
+            while j < len(lines) and re.match(r"^      - ", lines[j]):
+                needs.append(lines[j].strip()[2:].strip())
+                j += 1
+            jobs[current]["needs"] = needs
+            continue
+        m = re.match(r"^    if:\s*(.+?)\s*$", line)
+        if m:
+            jobs[current]["if"] = m.group(1)
+        m = re.match(r"^    name:\s*(.+?)\s*$", line)
+        if m:
+            jobs[current]["name"] = m.group(1)
+    return jobs
+
+
+def workflow(text=None):
+    text = WORKFLOW.read_text(encoding="utf-8") if text is None else text
+    jobs = workflow_jobs(text)
+    check = jobs.get("check")
+    problems = []
+    if check is None or check["name"] != "Check":
+        problems.append("there is no job `check` named `Check`, the one job a merge waits for.")
+    else:
+        want = sorted(j for j in jobs if j != "check")
+        have = sorted(check["needs"] or [])
+        if want != have:
+            missing = sorted(set(want) - set(have))
+            extra = sorted(set(have) - set(want))
+            problems.append(
+                "the Check job must need every other job, so that a merge waits for all of them.\n"
+                + (f"  add to its needs: {', '.join(missing)}\n" if missing else "")
+                + (f"  take out of its needs: {', '.join(extra)}\n" if extra else "")
+            )
+        if check["if"] != "always()":
+            problems.append("the Check job must run `if: always()`: a job it needs that failed or was skipped must turn it red, not skip it.")
+        if "toJSON(needs)" not in text:
+            problems.append("the Check job must read `toJSON(needs)` and fail unless each result is success.")
+    if problems:
+        raise Gate("workflow:\n" + "\n".join(problems))
+    say(f"workflow: Check needs all {len(jobs) - 1} other jobs.")
+
+
+def needs_ok(needs_json):
+    """What the Check job decides from `toJSON(needs)`: every job it needs succeeded."""
+    needs = json.loads(needs_json)
+    if not needs:
+        raise Gate("Check: it needs no job, so it proves nothing.")
+    bad = []
+    for job, v in sorted(needs.items()):
+        result = v.get("result")
+        say(f"  {job}: {result}")
+        if result != "success":
+            bad.append(f"{job} ({result})")
+    if bad:
+        raise Gate("Check: not every job succeeded: " + ", ".join(bad) + ". A skipped or cancelled job proves nothing either.")
+    say(f"Check: all {len(needs)} jobs succeeded.")
+
+
+# --- suites -----------------------------------------------------------------------------------
+
+
+def suites():
+    data = json.loads(SUITES.read_text(encoding="utf-8"))
+    for name, s in data.items():
+        if not re.match(r"^[a-z0-9-]+$", name) or not isinstance(s.get("args"), list) or not s.get("why"):
+            raise Gate(f"{SUITES.relative_to(ROOT)}: suite {name!r} needs a lower-case name, `args` and `why`.")
+    return data
+
+
+def list_path(name):
+    return LISTS / f"{name}.txt"
+
+
+def committed_list(name):
+    p = list_path(name)
+    if not p.exists():
+        return None
+    return [l for l in p.read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")]
+
+
+def selected(name, args):
+    """The names `blood test --list` selects for a suite: what it would run."""
+    r = subprocess.run(["blood", *blood_flags(), "--json", "test", "--list", *args], cwd=ROOT, capture_output=True, text=True)
+    try:
+        data = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        raise Gate(f"suite {name}: `blood --json test --list {' '.join(args)}` gave no JSON (exit {r.returncode}):\n{r.stdout[-2000:]}{r.stderr[-2000:]}")
+    if data.get("refusals") or data.get("refused"):
+        raise Gate(f"suite {name}: blood refused part of it: {json.dumps(data.get('refusals'))[:2000]}")
+    return sorted(c["name"] for c in data.get("choices", []))
+
+
+def lists(names=None, update=False):
+    all_suites = suites()
+    problems = []
+    LISTS.mkdir(exist_ok=True)
+    for name in names or sorted(all_suites):
+        if name not in all_suites:
+            raise Gate(f"no suite {name!r} in {SUITES.relative_to(ROOT)}")
+        got = selected(name, all_suites[name]["args"])
+        if not got:
+            problems.append(f"suite {name} selects no test at all: its args are wrong, or its tests are gone.")
+            continue
+        if update:
+            list_path(name).write_text(
+                f"# The tests suite `{name}` runs: {all_suites[name]['why']}\n# Written by `gates.py lists --update {name}`; read by `gates.py run {name}`.\n"
+                + "\n".join(got) + "\n",
+                encoding="utf-8",
+            )
+            continue
+        want = committed_list(name)
+        if want is None:
+            problems.append(f"suite {name} has no list: run `{ME} lists --update {name}` and commit {list_path(name).relative_to(ROOT)}.")
+            continue
+        problems.extend(list_diff(name, want, got, "selects"))
+    for p in sorted(LISTS.glob("*.txt")):
+        if p.stem not in all_suites:
+            problems.append(f"{p.relative_to(ROOT)} is the list of no suite: remove it.")
+    if problems:
+        raise Gate("lists:\n" + "\n".join(problems))
+    say(f"lists: {'wrote' if update else 'every suite selects what its list says, for'} {len(names or all_suites)} suites.")
+
+
+def list_diff(name, want, got, verb):
+    out = []
+    missing = sorted(set(want) - set(got))
+    extra = sorted(set(got) - set(want))
+    path = list_path(name).relative_to(ROOT)
+    if missing:
+        out.append(
+            f"suite {name} no longer {verb} {len(missing)} tests on its list ({path}):\n"
+            + "\n".join(f"    {t}" for t in missing)
+            + "\n  A test that vanished proves nothing. If you renamed, retagged or removed it on purpose,"
+            f"\n  run `{ME} lists --update {name}` and say so in the PR; if not, find out why it is not selected."
+        )
+    if extra:
+        out.append(
+            f"suite {name} {verb} {len(extra)} tests its list ({path}) does not name:\n"
+            + "\n".join(f"    {t}" for t in extra)
+            + f"\n  A new test is good: run `{ME} lists --update {name}` and commit the list. If it should not"
+            "\n  run here, give it the tag that keeps it out (see tooling/gates/suites.json)."
+        )
+    return out
+
+
+def run(name, label=None, timeout=None):
+    all_suites = suites()
+    if name not in all_suites:
+        raise Gate(f"no suite {name!r} in {SUITES.relative_to(ROOT)}")
+    s = all_suites[name]
+    label = label or name
+    want = committed_list(name)
+    if want is None:
+        raise Gate(f"suite {name} has no list: run `{ME} lists --update {name}` and commit it.")
+    out_dir = ROOT / "out"
+    out_dir.mkdir(exist_ok=True)
+    json_path = out_dir / f"{label}.json"
+    cmd = ["blood", *blood_flags(), "--json", "test", "--show-output", *s["args"]]
+    env = dict(os.environ, BLOOD_NO_VERDICT_CACHE="1")
+    say(f"suite {label}: {' '.join(cmd)}")
+    say(f"  {len(want)} tests on its list; their results come at the end, from blood's JSON.")
+    started = time.monotonic()
+    with open(json_path, "w", encoding="utf-8") as out, open(out_dir / f"{label}.stderr", "w", encoding="utf-8") as err:
+        p = subprocess.Popen(cmd, cwd=ROOT, stdout=out, stderr=err, env=env, start_new_session=True)
+        try:
+            code = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGINT)
+            try:
+                p.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+            raise Gate(
+                f"suite {label}: blood was ended after {timeout} s, which is the step's limit. Its JSON comes only at the"
+                f" end, so which test was still running is not known here: run `blood test --show-output {' '.join(s['args'])}`"
+                " to see it, or raise the limit if the suite only grew."
+            )
+    secs = time.monotonic() - started
+    stderr_tail = (out_dir / f"{label}.stderr").read_text(encoding="utf-8", errors="replace")[-4000:]
+    try:
+        data = json.loads(json_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        raise Gate(f"suite {label}: blood gave no JSON (exit {code}) after {secs:.0f} s:\n{stderr_tail}")
+    report = judge(name, label, data, want)
+    say(report)
+    say(f"  {secs:.0f} s; the JSON is {json_path.relative_to(ROOT)}.")
+
+
+def judge(name, label, data, want):
+    """What a suite's JSON says, against its committed list: every test on it ran, ran here and
+    passed, and nothing else ran. Raises Gate with all that is wrong."""
+    problems = []
+    choices = data.get("choices") or []
+    for key in ("exclusions", "refusals"):
+        if data.get(key):
+            problems.append(f"blood's {key}: {json.dumps(data[key])[:3000]}")
+    for key in ("skipped", "refused", "omitted", "cached", "failed"):
+        if data.get(key):
+            problems.append(f"{data[key]} tests {key}.")
+    ran = []
+    for c in choices:
+        n = c.get("name", "?")
+        o = c.get("observation") or {}
+        text = (o.get("stdout") or "") + (o.get("stderr") or "")
+        if c.get("refusal"):
+            problems.append(f"refused: {n}\n    {c['refusal'][:2000]}")
+            continue
+        if c.get("cached"):
+            problems.append(f"cached, not run: {n} (a cached verdict may be that of a run that proved nothing)")
+            continue
+        if o.get("stop") != "Complete":
+            what = "failed" if o.get("stop") == "Failed" else f"did not complete ({o.get('stop')})"
+            problems.append(
+                f"{what}: {n}\n" + indent((o.get("detail") or "")[:3000]) + indent(text[-3000:])
+                + f"\n    rerun: {o.get('rerun') or 'blood test ' + repr(n)}"
+            )
+            continue
+        if "SKIPPED" in text:
+            line = next((l for l in text.splitlines() if "SKIPPED" in l), "")
+            problems.append(f"skipped itself, which proves nothing: {n}\n    {line.strip()[:300]}")
+            continue
+        ran.append(n)
+    if not data.get("ok") or data.get("exit_code") not in (0, None):
+        if not problems:
+            problems.append(f"blood says ok={data.get('ok')} exit_code={data.get('exit_code')}.")
+    got = sorted(c.get("name", "?") for c in choices)
+    if len(set(got)) != len(got):
+        dup = [n for n, k in collections.Counter(got).items() if k > 1]
+        problems.append(f"ran more than once: {dup}")
+    problems.extend(list_diff(name, want, got, "ran"))
+    if problems:
+        raise Gate(f"suite {label}:\n" + "\n".join(problems))
+    return f"suite {label}: all {len(ran)} tests on its list ran here and passed; none skipped, refused, cached, missing or unexpected."
+
+
+def indent(text):
+    return "\n".join("    " + l for l in text.splitlines())
+
+
+def static():
+    failed = []
+    for step in (lint, purity, waits, workflow, lists):
+        try:
+            step()
+        except Gate as g:
+            failed.append(str(g))
+    if failed:
+        raise Gate("\n\n".join(failed))
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="gates.py", description="The gates CI keeps mistakes out with.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("static")
+    p = sub.add_parser("lint")
+    p.add_argument("--update", action="store_true")
+    p.add_argument("--from", dest="from_file")
+    sub.add_parser("purity")
+    p = sub.add_parser("waits")
+    p.add_argument("--update", action="store_true")
+    sub.add_parser("workflow")
+    p = sub.add_parser("needs")
+    p.add_argument("needs_json", nargs="?")
+    p = sub.add_parser("lists")
+    p.add_argument("--update", action="store_true")
+    p.add_argument("suite", nargs="*")
+    p = sub.add_parser("run")
+    p.add_argument("suite")
+    p.add_argument("--label")
+    p.add_argument("--timeout", type=int)
+    p = sub.add_parser("judge", help="check a suite's saved JSON against its list")
+    p.add_argument("suite")
+    p.add_argument("json_file")
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "static":
+            static()
+        elif a.cmd == "lint":
+            lint(a.from_file, a.update)
+        elif a.cmd == "purity":
+            purity()
+        elif a.cmd == "waits":
+            waits(a.update)
+        elif a.cmd == "workflow":
+            workflow()
+        elif a.cmd == "needs":
+            needs_ok(a.needs_json if a.needs_json is not None else os.environ.get("NEEDS", ""))
+        elif a.cmd == "lists":
+            lists(a.suite, a.update)
+        elif a.cmd == "run":
+            run(a.suite, a.label, a.timeout)
+        elif a.cmd == "judge":
+            want = committed_list(a.suite)
+            if want is None:
+                raise Gate(f"suite {a.suite} has no list")
+            say(judge(a.suite, a.suite, json.loads(Path(a.json_file).read_text(encoding="utf-8")), want))
+    except Gate as g:
+        say(f"\n{g}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

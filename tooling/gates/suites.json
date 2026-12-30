@@ -1,0 +1,102 @@
+{
+  "plain": {
+    "why": "every test that needs nothing but Blood: what the tags below leave",
+    "args": ["--skip-tag", "db", "--skip-tag", "docker", "--skip-tag", "vm", "--skip-tag", "marrow", "--skip-tag", "git", "--skip-tag", "capture-bin", "--skip-tag", "guest-bin", "--skip-tag", "s3", "--skip-tag", "saves", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "bin", "--skip-tag", "egress"]
+  },
+  "cli-bin": {
+    "why": "the built CLI against stand-in servers",
+    "args": ["--tag", "bin"]
+  },
+  "db": {
+    "why": "the server on Postgres, with a node and Docker workspaces",
+    "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure"]
+  },
+  "docker": {
+    "why": "mend-node alone, and mend server, in Docker",
+    "args": ["--tag", "docker", "--skip-tag", "net"]
+  },
+  "docker-net": {
+    "why": "a Docker workspace's network",
+    "args": ["--tag", "docker", "--tag", "net"]
+  },
+  "s3": {
+    "why": "the object store's client against a real S3 gateway",
+    "args": ["pkg/objstore", "--tag", "s3"]
+  },
+  "saves": {
+    "why": "saves leaving a workspace",
+    "args": ["--tag", "saves"]
+  },
+  "saves-leaving": {
+    "why": "saves leaving a workspace, on another store or runtime",
+    "args": ["--tag", "saves", "-k", "leaves its workspace"]
+  },
+  "saves-vm": {
+    "why": "saves leaving a microVM, and kills at random moments",
+    "args": ["--tag", "saves", "-k", "leaves its workspace", "-k", "killed at random moments"]
+  },
+  "resume": {
+    "why": "work resuming on another node",
+    "args": ["--tag", "resume"]
+  },
+  "resume-dies": {
+    "why": "work resuming after its machine dies, on another store or runtime",
+    "args": ["--tag", "resume", "-k", "machine dies"]
+  },
+  "resume-vm": {
+    "why": "work resuming on another node in microVMs",
+    "args": ["--tag", "resume", "-k", "machine dies", "-k", "stop that said saved", "-k", "cut off"]
+  },
+  "removal": {
+    "why": "a workspace going once its work is saved",
+    "args": ["--tag", "removal"]
+  },
+  "removal-vm": {
+    "why": "a workspace going once its work is saved, in microVMs",
+    "args": ["--tag", "removal", "-k", "a stopped session", "-k", "frozen, killed", "-k", "save cannot reach"]
+  },
+  "retention": {
+    "why": "what is kept, and for how long",
+    "args": ["--tag", "retention"]
+  },
+  "recover": {
+    "why": "going on after a lost pack",
+    "args": ["--tag", "recover"]
+  },
+  "landing": {
+    "why": "checkpoints, diffs and landing",
+    "args": ["--tag", "landing", "--skip-tag", "measure"]
+  },
+  "tls": {
+    "why": "TLS 1.1 refused, against OpenSSL's s_server",
+    "args": ["pkg/ossl", "pkg/egress", "pkg/objstore", "--tag", "tls"]
+  },
+  "egress-clients": {
+    "why": "the OpenSSL binding, the egress core and the object store's client",
+    "args": ["pkg/ossl", "pkg/egress", "pkg/objstore", "--skip-tag", "s3", "--skip-tag", "egress"]
+  },
+  "egress": {
+    "why": "the built mend-egress end to end",
+    "args": ["--tag", "egress"]
+  },
+  "git": {
+    "why": "the capture format against real repositories",
+    "args": ["--tag", "git"]
+  },
+  "capture-bin": {
+    "why": "the built mend-capture",
+    "args": ["--tag", "capture-bin"]
+  },
+  "guest-bin": {
+    "why": "the built guest saving a workspace and bringing it back",
+    "args": ["--tag", "guest-bin"]
+  },
+  "vm": {
+    "why": "the node and the server on microVMs",
+    "args": ["--tag", "vm"]
+  },
+  "vm-join": {
+    "why": "the server's join tests with a node on microVMs",
+    "args": ["--tag", "db", "apps/mend-server/src/join_tests.blood"]
+  }
+}

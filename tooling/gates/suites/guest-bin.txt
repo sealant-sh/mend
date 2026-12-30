@@ -1,0 +1,20 @@
+# The tests suite `guest-bin` runs: the built guest saving a workspace and bringing it back
+# Written by `gates.py lists --update guest-bin`; read by `gates.py run guest-bin`.
+guest.a chain whose watches run out is walked, and its changes are saved within its longest wait
+guest.a directory of thousands of directories is watched with few descriptors, made before the guest or after
+guest.a directory the guest cannot read is carried by an automatic save and named by a final one
+guest.a full disk and a read-only one are said, and the saves before stay whole
+guest.a million small files are saved and come back
+guest.a process named to look stopped is stopped by a final save, and nothing starts while it holds
+guest.a queue file that cannot be read keeps every capture it named: nothing is swept while it is so
+guest.a repository moved away and made again is watched again
+guest.a restore killed at every moment goes on when the guest starts again, and nothing runs before it ends
+guest.a restore that failed is asked again with other heads and restores those, and a chain without a head starts again
+guest.a tree deeper than a save may hold is said, earlier saves stay whole, and saving goes on once it is gone
+guest.a write through a name outside the chain, which no watch sees, is saved by the walk
+guest.directories swapped for links while a save reads as root bring nothing from outside into it, and a restore writes nothing outside
+guest.files, a commit, a stash and a session come back in a new workspace, with and without a final save
+guest.the guest killed at every moment of a save loses nothing saved, and its next save is right
+guest.the guest ships through its node: the oldest goes first, answers take it off, a refusal and a damaged pack are rebuilt, and the store keeps only what is queued
+guest.the guest sleeps while its saves wait for a worker, and a Restore answers the saves it overtook
+guest.writers that never stop are saved within the cadence, each save restores, and the final one is exact

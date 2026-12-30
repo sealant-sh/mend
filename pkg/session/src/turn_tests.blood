@@ -250,22 +250,25 @@ impl verify.Model<World, Act> for TurnModel {
 }
 
 test "no crash, stale runner or lost reply settles a turn twice or repeats a prompt" {
-    let _ = verify.spec<TurnModel, World, Act>(TurnModel { max_epoch: 3 }).explore(.{ name: "turn" })
+    verify.spec<TurnModel, World, Act>(TurnModel { max_epoch: 3 }).try_explore(.{ name: "turn" }).verdict.assert_proved()
 }
 
-test "the model catches a node that writes again after a write it cannot be sure of" {
-    let bad = verify.spec<TurnModel, World, Act>(TurnModel { max_epoch: 3, redeliver_uncertain: true })
-    bad.try_explore(.{ name: "turn" }).verdict.assert_violated()
+/// A planted bug, explored with every check on: it must break the invariant it was planted for,
+/// and that one first, or it is caught for another reason than the one its test names.
+priv fn turn_breaks(mutant: str, m: TurnModel, what: str) -> verify.BreakVerdict {
+    let p = verify.spec<TurnModel, World, Act>(m).try_explore(.{ name: "turn" }).verdict
+    verify.breaks(mutant, p, .{ op: .Some("state"), kind: .Some(.Custom(what.clone())) })
 }
 
-test "the model catches a stop that a queued turn loses" {
-    let bad = verify.spec<TurnModel, World, Act>(TurnModel { max_epoch: 3, lose_queued_stop: true })
-    bad.try_explore(.{ name: "turn" }).verdict.assert_violated()
-}
-
-test "the model catches a node that forgets a turn it was given" {
-    let bad = verify.spec<TurnModel, World, Act>(TurnModel { max_epoch: 3, forget: true })
-    bad.try_explore(.{ name: "turn" }).verdict.assert_violated()
+test "the model catches each planted bug by the invariant it breaks" {
+    verify.assert_all_break([
+        // A node that writes a turn again after a write it cannot be sure of.
+        turn_breaks("redeliver_uncertain", TurnModel { max_epoch: 3, redeliver_uncertain: true }, "prompt delivered twice"),
+        // A stop that a queued turn loses.
+        turn_breaks("lose_queued_stop", TurnModel { max_epoch: 3, lose_queued_stop: true }, "stopped prompt sent"),
+        // A node that forgets a turn it was given.
+        turn_breaks("forget", TurnModel { max_epoch: 3, forget: true }, "prompt delivered twice"),
+    ])
 }
 
 test "a stopped queued turn settles at once and a stopped running one waits for the node" {

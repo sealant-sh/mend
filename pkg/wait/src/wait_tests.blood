@@ -1,0 +1,53 @@
+namespace wait
+
+test "the pause doubles from the first to the longest, and never passes the deadline" {
+    assert pause_ms(1, 10_000) == FIRST_PAUSE_MS
+    assert pause_ms(2, 10_000) == FIRST_PAUSE_MS * 2
+    assert pause_ms(100, 10_000) == LONGEST_PAUSE_MS
+    assert pause_ms(100, 3) == 3
+    assert pause_ms(1, 0) == 0
+}
+
+test "a condition already true is seen at the first look, without a pause" {
+    provide { std.sys.Host } {
+        let looks: u64 = 0
+        until("nothing", 30_000, { => looks += 1; true }) catch {
+            TimedOut { .. } => assert false,
+        }
+        assert looks == 1
+    }
+}
+
+test "a condition that comes true later is seen soon after" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("wait")?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = std.path.join(dir.path(), "ready")
+        let looks: u64 = 0
+        until_ok<std.sys.IoError>("the file", 30_000, { =>
+            looks += 1
+            // Made at the third look, as another process would.
+            if looks == 3 { std.sys.write_text(path, "yes")? }
+            std.sys.Fs.exists(path)?
+        })?
+        assert looks == 3
+        let got = value<Vec<u8>, std.sys.IoError>("the text", 30_000, { => if std.sys.Fs.exists(path)? { .Some(std.sys.Fs.read(path)?) } else { .None } })?
+        assert got == std.bytes.of_str("yes")
+    }
+}
+
+test "a condition that never comes true fails at the deadline, saying what it waited for" {
+    provide { std.sys.Host } {
+        let start = std.sys.Clock.now()
+        let r = try until("a word that never comes", 200, { => false })
+        let ms = (std.sys.Clock.now() - start) / 1_000_000
+        let .Err(t) = r else {
+            assert false
+            return
+        }
+        // However slow the machine, it looked at once and again at the deadline, and not before it.
+        assert t.what == "a word that never comes" && t.looks >= 2
+        assert ms >= 200 && t.after_ms >= 200
+        assert t.text().contains("a word that never comes")
+    }
+}

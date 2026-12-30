@@ -100,6 +100,11 @@ rules describe `main` and do not apply here.
   saves are sealed with (X25519, HKDF, HMAC-SHA-256, AES-256-GCM). On NixOS, source
   `tooling/env-openssl.sh` before building anything that links it. `pkg/egress/node`: how a node
   runs one proxy for each workspace.
+- `pkg/wait`: waiting in a test for a condition, with a deadline, in place of a fixed sleep.
+- `tooling/gates`: the gates CI runs beside the tests (`gates.py`, proved by `test_gates.py`): the
+  lint baseline, pure packages, long sleeps, the `Check` job, and each suite's list of tests
+  (`suites.json`, `suites/`). `docs/blood-gates.md` says what each is for and what to do when it
+  fails.
 
 Marrow, our own microVM monitor, is a separate repo, `../marrow` (`sealant-sh/marrow`). Mend starts
 its program through a `Vmm` layer, as it does with Cloud Hypervisor, when `MEND_NODE_MARROW` names it.
@@ -118,21 +123,30 @@ Before a commit, run these and see each pass:
 blood check
 blood lint
 blood test
+python3 -I tooling/gates/test_gates.py
+python3 -I tooling/gates/gates.py static
 ```
 
-- Give every package a `caps` list. A pure package has `caps: []`, and only an app provides
-  `std.sys.Host`.
+A new test goes on its suite's list (`gates.py lists --update`). A dropped failure that is meant says
+why with `// discard:`, and a sleep of a second or more in a test says why with `// wait:`.
+`docs/blood-gates.md` has the rest.
+
+- Give every package a `caps` list. A pure package has `caps: []`: no C, and no `std.sys` service in
+  a `needs` row (`gates.py purity`; the exceptions are in `tooling/gates/purity-allowed.tsv`). Only
+  an app provides `std.sys.Host`.
 - A test that needs Postgres is tagged `db`, one that needs Docker `docker`, and one that needs the
   private `marrow` program `marrow`, which no CI job runs. The end-to-end suites are tagged by their
   step too (`saves`, `resume`, `removal`, `retention`, `recover`), each run by a CI job of its own. A skipped test has
-  proved nothing: say so, and make CI fail on it.
-- Tests wait for a condition with a generous deadline, never for a fixed short time.
+  proved nothing: say so, and make CI fail on it. `gates.py run` does, for every suite in CI.
+- Tests wait for a condition with a generous deadline (`pkg/wait`), never for a fixed short time.
 - Output from an agent, a repository or a diff may be any bytes. Never turn a decoding failure into
   an empty result.
 - C and raw pointers stay inside the package that needs them. Everything else calls a `service`.
 - A state machine with more than one writer is one pure transition function plus a `verify` model of
-  it. The model also has a planted bug that it must catch.
+  it. The model also has a planted bug that it must catch by name (`verify.breaks`), with every
+  check on, and a space explored whole asserts `assert_proved()`.
 - Blood's own crypto and TLS are unaudited. Put TLS in front with a reverse proxy, and use OpenSSL
   through `crypto.openssl` for real secrets.
 
-Changes land by PR into `blood`, squash-merged once `checks` passes.
+Changes land by PR into `blood`, squash-merged once `Check` passes: the one job that
+needs every other job in `.github/workflows/blood.yml`.

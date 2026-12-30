@@ -40,7 +40,7 @@ which of them hold here, and what is left out. A thread that builds a piece read
 
 ## The pieces
 
-### 4.1 Three that can be built side by side
+### 4.1 Three that can be built side by side, then two across them
 
 **a. People, organizations and access.** `pkg/access`: one pure function answers who may do what to
 which thing, and every route asks it. Accounts with a password (scrypt, from OpenSSL: Ubuntu 24.04's has no Argon2id) and a browser
@@ -63,18 +63,70 @@ endpoints. Requests the agent makes of the person (approve, answer) reach the CL
 `mend claude "…"` works like `mend codex "…"`, resumes on another machine with its conversation, and
 a login refreshed in the middle of a turn interrupts nothing.
 
+**d. What an operator can see.** `pkg/telemetry` on `std.Log`, `log`, `metrics` and `otel`: records
+with the same fields in every program, one trace from the CLI to the guest and back, metrics for
+Prometheus, errors to Sentry, and secrets in `std.Redacted`. What leaves the machine is checked
+against a list of fields that may leave. It goes out over `pkg/ossl` through one bounded queue that
+no turn waits for. A strict `blood-lint.json`. Two PRs: new code and the small programs first, then
+the server and the node once a, b and c are merged. *Ends with:* a prompt is followed from the CLI
+to the guest in one trace, and a collector or Sentry that is dead, slow or frozen changes no turn.
+
+**e. Gates, then correctness of the public API.** Two PRs. The first is gates in CI
+(`docs/blood-gates.md`): a lint baseline that fails on a new `silent_try_discard`, `unused_needs` or
+`unused_fails`; what each suite ran, read from `blood --json test` against a committed list; one job,
+`Check`, that needs every other; pure packages checked for C and host services; models that name the
+invariant each planted bug breaks; and waits for a condition, with a reason for each long sleep. The
+second, once a, b and c are merged, takes each fault below and shows it failing first:
+
+- A request asked again does nothing twice. A prompt, an interrupt, a stop, a new session and a
+  landing carry an operation id from the client, kept with a fingerprint of the request, in the
+  transaction that did it. The same id and request gives the first answer again, "nothing to do"
+  included, so a repeated interrupt never ends the next turn. The same id with another request is
+  refused. The CLI makes one for each command and keeps it for its own retries. With a model.
+- A stop is one transaction: `ask_save` and `request_stop` are two today, and a prompt fits between
+  them.
+- `GetSession` reads the session, its turns and the cursor to follow from in one snapshot.
+- Events have types: each kind its own shape in `pkg/api`. A client that meets a kind it does not
+  know goes on; one it knows and cannot read stops, without moving its cursor first. Saves,
+  checkpoints, landings and workspaces changing are events, written in the transaction that changed
+  them. A read is bounded in bytes as well as rows.
+- Every route asks `pkg/access`, checked by a test that lists the routes, if a has not done it.
+- Each `silent_try_discard` in the server and the node is fixed where it hides a lost fact, and the
+  rest are marked with their reason. One is the node's `noop_ask`, which says "the server hears it is
+  gone" when the write that makes it true failed.
+- The guest's spawn report, read in a blocking read, measured with a slow directory and many spawns,
+  and given a deadline if it stalls the guest's loop.
+- `verify.Sut` where a model's rules are written again in SQL: `pkg/store`'s removal and retention
+  against `LedgerModel` and `GuardModel`, on Postgres.
+- `AGENTS.md` as an index of what to read for which area.
+
+*Ends with:* each fault above has a test that failed before its fix, and CI fails on a new discard,
+a long sleep without a reason, a test that did not run, or a job that did not succeed.
+
+### Then Blood 0.0.28
+
+A PR of its own once 4.1 is merged, before 4.2: `blood guide upgrading`, `blood rewrite --to 0.0.28`,
+`blood pkg update`, the version and both sums in `tooling/install-blood.sh`, and every suite run on
+it with nothing skipped. `blood-web` and `switchblade` are already on it.
+
 ### 4.2 Then three more
 
 **a. Web console.** The API document is generated from `pkg/api`, and the console's client from that.
 Sign in, projects, sessions, the conversation with its requests, the change, checkpoints and landing,
 machines, people, settings and the operator's logs. It uses the Sheet kit of `packages/ui` and the
-redesign agreed for today's web app. Terminals over WebSocket come with it. *Ends with:* a person who
+redesign agreed for today's web app. Terminals over WebSocket come with it. The session list is read
+from summaries, apart from a session's content. Content and diffs load when they are wanted. Each
+terminal viewer has a bounded buffer, and one that fell behind gets a fresh picture of the screen
+instead of what it missed. *Ends with:* a person who
 has never seen the CLI is invited, connects a login, runs a session and lands it.
 
 **b. Git logins, secrets and policy.** A person's GitHub or GitLab token, sealed, and added to Git
 requests by the proxy, so it never enters a workspace. Private clones, `mend land` and `mend export`
-to a URL, and pull requests on GitHub. A project's environment and secrets. Its network policy, from
-the server instead of a node's flags. *Ends with:* a session on a private GitHub repository lands as
+to a URL, and pull requests on GitHub. A pull request is found or made by its repository, head and
+base, so a retry finds the same one, and a merge names the head it expects. A project's environment
+and secrets. Its network policy, from the server instead of a node's flags. Tools given to agents:
+finding a tool is apart from being allowed to call it, and each call asks `pkg/access` with a
+revocable token bound to the organization, the session and what it may do. *Ends with:* a session on a private GitHub repository lands as
 a pull request, and a search of the workspace finds no token.
 
 **c. Projects with several repositories.** ADR 0032's rules on the capture chains of Phase 3: one
@@ -101,6 +153,11 @@ he uses today's Mend for each day.
 - Phase 3's lessons are in the briefs: freeze machines as well as killing them; list the states in
   between; say whose fact each number is; never take an error for an answer; no shared thread waits
   on one workspace; bound memory, disk and time.
+- Every kind of job says how it recovers: safe to repeat, ask the destination, ask the machine that
+  had it, or end with its process. A lease that ran out never proves the work did not happen. A
+  timer that fires keeps what it will send, and an id the receiver knows it by, before it sends.
+- Each PR passes `Check` (`docs/blood-gates.md`): no new discard without a reason, no long sleep
+  without one, every test on its suite's list run and passed.
 - Migrations are numbered here, so that threads do not meet: 7 is access, 8 machines, 9 agents and
   logins, 10 Git logins and policy, 11 several repositories, 12 standbys.
 - `people` is the account and `projects.organization_id` the tenant, both access's. A machine has an

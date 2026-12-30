@@ -1,0 +1,3 @@
+# The tests suite `resume-dies` runs: work resuming after its machine dies, on another store or runtime
+# Written by `gates.py lists --update resume-dies`; read by `gates.py run resume-dies`.
+mend.server.a session resumes on another node after its machine dies without a final save

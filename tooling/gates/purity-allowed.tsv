@@ -1,0 +1,8 @@
+# Packages with `caps: []` that may still hold C, or need a service of the host, and why.
+# Package, what (c, or host:Service for a std.sys service in a needs row), and why, tab-separated.
+# A row that is no longer needed fails the gate, so this list only shrinks unless a person adds to it.
+czstd	c	zstd 1.5.7, vendored C: its Sys service is the only way to it, provided by the apps that need it.
+capture.disk	c	Reads and writes a directory with openat-style calls in its own C, so no name is followed twice; the guest and mend-capture provide its Sys.
+linux	c	The host's Linux calls (namespaces, nft, pidfds): the only C on the host side, as AGENTS.md says.
+capture.check	host:Clock	To be fixed: the check's time budget reads the clock. It should take a deadline, or a clock service of its own, from the server.
+guesthost	host:Clock	To be fixed: its reads from a guest's socket have deadlines it reads from the clock. It should get caps: [.Clock], or a clock service the node provides.

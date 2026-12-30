@@ -1,0 +1,3 @@
+# The tests suite `tls` runs: TLS 1.1 refused, against OpenSSL's s_server
+# Written by `gates.py lists --update tls`; read by `gates.py run tls`.
+objstore.over TLS: a store that speaks only TLS 1.1 is refused, saying so

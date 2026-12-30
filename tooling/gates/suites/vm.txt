@@ -1,0 +1,20 @@
+# The tests suite `vm` runs: the node and the server on microVMs
+# Written by `gates.py lists --update vm`; read by `gates.py run vm`.
+node.vm: Restricted access lets only its hosts through, and curl, git, Python and Node trust the workspace CA
+node.vm: a data disk that cannot be mounted is reported and left as it is, never formatted again
+node.vm: a microVM reaches the internet through its proxy alone, and nothing of the host, its LAN or another workspace
+node.vm: a monitor killed at random moments of writes leaves every synced file whole, and the next boot replays the journal
+node.vm: a node killed mid-output loses and repeats no line, and finds the same microVM
+node.vm: a node killed while its microVM boots makes no second one, and the next node gives it its settings
+node.vm: a workspace's files, commit, stash and session come back in a new microVM, with and without a final save
+node.vm: no KVM, too little memory or another Cloud Hypervisor is a plain error that says what to do
+node.vm: the agent, and root in the machine, cannot reach the guest; nor the agent another user's login
+node.vm: the diff keeps a file that is not UTF-8, byte for byte
+node.vm: the node, the proxy and the runner killed in any combination mid-download lose no line, never fall open, and leave nothing after rm
+node.vm: twenty microVMs started at once each have their network, and leave nothing once removed
+runner.a monitor that floods its console keeps neither the control socket from answering nor the console from its bound
+runner.a runner killed after the monitor's starter is ready and before its record leaves no monitor
+runner.an nft that refuses the rules keeps the monitor from starting, with nft's own words
+runner.the monitor's file tree is its own paths: no socket, home or system file of the host is in it
+runner.the runner reads the monitor's status back and refuses one whose bounding set is left
+runtime.vm.an image keeps owners, modes, set-user-ID bits, links, devices and capabilities, without root

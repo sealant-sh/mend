@@ -1,0 +1,5 @@
+# The tests suite `s3` runs: the object store's client against a real S3 gateway
+# Written by `gates.py lists --update s3`; read by `gates.py run s3`.
+objstore.the S3 store refuses an expired URL and one for another object
+objstore.the S3 store says a small object it does not have is missing, not that it is out of reach
+objstore.the S3 store: presigned puts are write-once, reads come back through the key, and nothing else opens them

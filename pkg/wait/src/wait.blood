@@ -1,0 +1,91 @@
+namespace wait
+
+// Waiting for a condition in a test, instead of for a fixed time. A test that sleeps for a second
+// hopes the thing it waits for is done by then: on CI's four slow CPUs it often is not, and on a
+// fast machine it wastes the second. `until` asks at once, then again and again, sooner at first,
+// and gives up only at a deadline long enough for the slowest machine. A sleep of a second or more
+// that is still needed (nothing marks the moment it waits for) says why with `// wait:`, and
+// `tooling/gates/gates.py waits` checks that it does.
+
+/// The first pause between two looks, and the longest one.
+pub const FIRST_PAUSE_MS: u64 = 5
+pub const LONGEST_PAUSE_MS: u64 = 250
+
+/// A wait that ran out: what it waited for, how long it waited and how many times it looked.
+@derive(Show)
+pub struct TimedOut {
+    pub what: str
+    pub after_ms: u64
+    pub looks: u64
+}
+
+/// What `TimedOut` says, for a test's failure message.
+pub fn TimedOut.text(t: TimedOut) -> str { "waited ${t.after_ms} ms for ${t.what}, looking ${t.looks} times" }
+
+/// The pause after `looks` looks: doubling from `FIRST_PAUSE_MS` to `LONGEST_PAUSE_MS`, and never
+/// past the deadline, `left_ms` away.
+pub fn pause_ms(looks: u64, left_ms: u64) -> u64 {
+    let p = FIRST_PAUSE_MS
+    let i: u64 = 1
+    while i < looks && p < LONGEST_PAUSE_MS {
+        p = p * 2
+        i += 1
+    }
+    std.num.min(std.num.min(p, LONGEST_PAUSE_MS), left_ms)
+}
+
+/// Sleeps the pause after `looks` looks, with `left_ns` to the deadline.
+priv fn rest(looks: u64, left_ns: u64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(pause_ms(looks, left_ns / 1_000_000 + 1).to_i64()))
+}
+
+/// Waits for `ready` to say yes, for at most `within_ms`: it asks at once, then after each pause
+/// of `pause_ms`. It fails `TimedOut` if `ready` never said yes, after a last look at the deadline.
+/// Give it a deadline long enough for CI, not one close to how long the thing takes.
+pub fn until(what: str, within_ms: u64, ready: () -> bool) needs { std.sys.Clock } fails { TimedOut } {
+    let start = std.sys.Clock.now()
+    let deadline = start + within_ms * 1_000_000
+    let looks: u64 = 0
+    loop {
+        looks += 1
+        if ready() { return }
+        let now = std.sys.Clock.now()
+        if now >= deadline {
+            fail TimedOut { what: what.clone(), after_ms: (now - start) / 1_000_000, looks }
+        }
+        rest(looks, deadline - now)
+    }
+}
+
+/// `until` for a condition that can fail: a failure ends the wait and is passed on, never taken
+/// for a no. Name `E` at the call (`wait.until_ok<std.sys.IoError>(..)`) when a `catch` follows.
+pub fn until_ok<E>(what: str, within_ms: u64, ready: () -> bool fails E) needs { std.sys.Clock } fails { TimedOut, E } {
+    let start = std.sys.Clock.now()
+    let deadline = start + within_ms * 1_000_000
+    let looks: u64 = 0
+    loop {
+        looks += 1
+        if ready()? { return }
+        let now = std.sys.Clock.now()
+        if now >= deadline {
+            fail TimedOut { what: what.clone(), after_ms: (now - start) / 1_000_000, looks }
+        }
+        rest(looks, deadline - now)
+    }
+}
+
+/// `until_ok` for a value: waits for `get` to give one, and returns it.
+pub fn value<T, E>(what: str, within_ms: u64, get: () -> Option<T> fails E) -> T needs { std.sys.Clock } fails { TimedOut, E } {
+    let start = std.sys.Clock.now()
+    let deadline = start + within_ms * 1_000_000
+    let looks: u64 = 0
+    loop {
+        looks += 1
+        if get()? is .Some(v) { return v }
+        let now = std.sys.Clock.now()
+        if now >= deadline {
+            fail TimedOut { what: what.clone(), after_ms: (now - start) / 1_000_000, looks }
+        }
+        rest(looks, deadline - now)
+    }
+}

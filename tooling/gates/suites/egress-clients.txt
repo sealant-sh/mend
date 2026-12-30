@@ -1,0 +1,87 @@
+# The tests suite `egress-clients` runs: the OpenSSL binding, the egress core and the object store's client
+# Written by `gates.py lists --update egress-clients`; read by `gates.py run egress-clients`.
+egress.a ClientHello cut into small records reads the same, and every prefix wants more
+egress.a ClientHello gives its server name, normalized
+egress.a PROXY v2 header round-trips for IPv4 and IPv6 and leaves the rest
+egress.a bad signature, version, command or family is refused
+egress.a chunked body split at every byte relays the same
+egress.a head is found by a scan that resumes where it stopped
+egress.a plain request parses and re-encodes as it came
+egress.a policy re-sent at the revocation's revision cannot bring back what it revoked
+egress.a query the resolver builds parses as a client query
+egress.a reply round-trips through the resolver's reader and is truncated when too big
+egress.a request reads the same to the check and to the upstream
+egress.a revision never goes back, and a heartbeat must name one the proxy holds
+egress.a revoked host closes its connections in every mode
+egress.a secret is added only on its methods and paths, and only on canonical paths
+egress.a secret needs the CA, one header line, a header that carries no framing, and named hosts
+egress.absolute http targets split into an authority and an origin-form rest
+egress.addresses print in their short form and parse back
+egress.an IPv4-mapped address is judged as the IPv4 address it carries
+egress.chunked bodies relay verbatim and stop at their end
+egress.cidrs parse, mask and normalize
+egress.compression pointers go backwards only and a loop is refused
+egress.every address in a forwarded reply is found, and address hints refuse it
+egress.every refused range is refused, with its reason
+egress.every shape two parsers could read two ways is refused
+egress.exactly one plain Host is required
+egress.hosts normalize, and numeric and wildcard forms are not hosts
+egress.no address in a refused range is allowed in any written form
+egress.no bytes after a valid request line make the parser trap
+egress.no bytes make the ClientHello reader trap
+egress.no bytes make the DNS readers trap
+egress.no bytes make the PROXY v2 reader trap
+egress.no bytes make the head parsers trap
+egress.no load, revocation, heartbeat or lapse leaves a revoked or lease-less secret in use
+egress.node.Restricted access lists its hosts, a path makes the proxy see requests, and Standard lists none
+egress.node.a reply from the admin socket is read whole by its Content-Length
+egress.only origin-form targets without fragments are origin form
+egress.only strict literals are addresses
+egress.paths with dot segments, escapes or parameters are not canonical
+egress.public addresses beside the refused ranges are allowed
+egress.queries with a dotted label, two questions or a response bit are refused
+egress.refusals never quote a secret's value
+egress.responses parse, frame and lose an echoed secret
+egress.restricted rules default to port 443 and name exact hosts
+egress.rules with methods or paths are intercepted under Restricted access
+egress.the bytes a hello still needs are known from its record headers
+egress.the host's own addresses and configured ranges are refused, test-open ranges open
+egress.the lease never runs past 120 seconds
+egress.the lease running out closes brokered and restricted connections, not standard ones
+egress.the model catches a lease timer that does not close connections
+egress.the model catches a reload that forgets the tombstones
+egress.the model catches a revision that goes back
+egress.the property catches a judge that does not normalize first
+egress.the written forms of an IPv4 address parse to an address
+egress.tombstones in the document win over its grants
+egress.two names, two name extensions, an address or a bad name is refused
+egress.websocket upgrades and keep-alive are read from the tokens
+objstore.URLs: https by name, literals, ports, and what is refused
+objstore.a SigV4 presigned URL matches AWS's own example
+objstore.a bucket's settings are checked at start, naming the one to change
+objstore.a disk token names one object, opens only under its secret, and expires
+objstore.a head is read one way or refused
+objstore.a head or a body past its bound, a coding it does not read and a redirect are refused, naming what came
+objstore.a hosts file names a host, in its order, and comments are not names
+objstore.a kept connection the store closed is not used, and a request lost on one is sent again only when repeating it is harmless
+objstore.a store that stops half way through a put or an answer, or answers slowly, is given up on in time
+objstore.a virtual-host URL for AWS's own example bucket carries AWS's own signature
+objstore.chunks are read as they come, a byte at a time or all at once, and refused when wrong
+objstore.each of a name's addresses is tried in turn, past one that does not answer, IPv6 among them
+objstore.names are asked of the name servers, again when one does not answer, and given up on in time
+objstore.over TLS: a good certificate works, the name goes in SNI and Host, and the connection is used again
+objstore.over TLS: a server that speaks plain HTTP, or stops half way through the handshake, is refused in time
+objstore.over TLS: a store that speaks only TLS 1.1 is refused, saying so
+objstore.over TLS: an expired certificate, one for another name, one from an unknown CA and a self-signed one are refused, saying what to do
+objstore.plain HTTP only to this machine or a private network
+objstore.plain HTTP to a public address is refused before anything is sent, and says to use https
+objstore.resolv.conf names at most three servers, and 127.0.0.1 when it names none
+objstore.the disk store: a token puts one object once, private to the server, and reads come back through the key
+objstore.unix seconds of a wall time
+ossl.a CA must be a CA and own its key
+ossl.a client refuses a wrong host, an unknown CA and an expired leaf
+ossl.a host name too long for a common name still gets a leaf
+ossl.a minted leaf verifies, names its host, and carries bytes both ways
+ossl.gcm seals, opens, and refuses any change
+ossl.hmac-sha256 and hkdf match RFC 4231 and RFC 5869
+ossl.x25519 matches RFC 7748 and refuses a low-order key

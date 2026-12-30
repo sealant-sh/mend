@@ -1,0 +1,17 @@
+# The tests suite `egress` runs: the built mend-egress end to end
+# Written by `gates.py lists --update egress`; read by `gates.py run egress`.
+egress.node.four at once on one workspace start one proxy, and none takes the one still starting for one that is ending
+proxy.200 connections at once, half of them silent, and none holds up another
+proxy.a WebSocket works through plain HTTP and through a CONNECT tunnel
+proxy.a brokered secret goes only into its header on its host, and its echo comes back out
+proxy.a name whose answer changes between the check and the connect is refused at the connect
+proxy.a revocation closes a download in the middle before it is acknowledged
+proxy.a server that speaks first is heard through a CONNECT tunnel
+proxy.a workspace that takes every connection cannot keep the node from revoking
+proxy.restricted access: listed hosts, ports, methods and paths only; DNS only for listed names
+proxy.standard access: public names pass, every refused range does not, whatever names it
+proxy.the admin socket is the owner's alone and refuses what it cannot read
+proxy.the explicit proxy on a Unix socket gets the same policy, and a socket left by a dead proxy is replaced
+proxy.transparent TLS: a brokered name is ended and rewritten, another passes through, by SNI
+proxy.transparent listeners route by the PROXY v2 destination and refuse a bad one
+proxy.without a heartbeat for the lease, secrets and restricted access stop; standard goes on

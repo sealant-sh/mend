@@ -1,0 +1,27 @@
+# The tests suite `git` runs: the capture format against real repositories
+# Written by `gates.py lists --update git`; read by `gates.py run git`.
+capture.disk.a tree changed all the time while it is captured always restores, and is exact once the writers stop
+capture.disk.repositories in a merge, a rebase, a cherry-pick and a bisect, with stashes, submodules, worktrees, LFS, reftable, SHA-256, shallow and grafted, come back the same to git
+gitdata.a config reads as git config --list reads it
+gitdata.a pack the server writes is taken by git index-pack --strict
+gitdata.a tree is git mktree's, sorted as git sorts it
+gitdata.an index of every version reads as git ls-files says, flags and stages included
+gitdata.ignore patterns match as git check-ignore matches them, at random
+gitdata.loose objects read as git cat-file says, and one that lies is refused
+gitdata.object ids are git's, in SHA-1 and SHA-256 repositories
+gitdata.packs git writes pass the check in any pieces; cut, flipped or lying ones do not
+gitdata.ref names are what git check-ref-format takes, at random
+gitrepo.a .git with hooks, filters, fsmonitor, includes and alternates runs nothing and reads nothing outside
+gitrepo.a landing fetched into a repository on this machine moves its branch only forward, and only a mend/ branch
+gitrepo.a landing written into a person's repository keeps the server's own umask; the server's repository stays its own
+gitrepo.a loose object that lies is left out and said, a tree a thousand deep derives, a pattern made to be slow matches at once
+gitrepo.a push to a URL is refused in words without a login, and goes fast-forward only to a git server of its own with one
+gitrepo.a run is ended at its own deadline
+gitrepo.a run that says more than its bound is stopped as it says it, not after
+gitrepo.a submodule whose .git points outside is the index's gitlink, never read
+gitrepo.a symlinked .git, a .git file that points out, and refs that name paths are refused
+gitrepo.every repository state the capture suite makes derives the tree git add -A stages, and nothing of it runs
+gitrepo.names git's fsck refuses refuse the checkpoint, naming the path; a file past the bound too
+gitrepo.packs that lie or inflate without end are refused before git sees them, in bounded time
+gitrepo.random repositories derive the tree git add -A stages, with the seed to make each again
+gitrepo.the checkpoint after a one-file change reads only that file's directories, and is git's

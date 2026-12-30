@@ -1,0 +1,4 @@
+# The tests suite `cli-bin` runs: the built CLI against stand-in servers
+# Written by `gates.py lists --update cli-bin`; read by `gates.py run cli-bin`.
+mend.a reply full of control sequences reaches a pipe as it was sent
+mend.the key is never sent on to where a redirect points
