@@ -1,0 +1,182 @@
+namespace store
+
+// A grant is decided twice: by the route, and again in the transaction that has its effect. These
+// take a grant, change what it rested on, and use it.
+
+/// Ada, owner of her organization, and Carol, a member of it with a session in a project of hers.
+priv fn two_people() -> (str, str, str, str) needs { sql.Db } fails { sql.Error } {
+    let ada = create_person("Ada", key_of(1), "")?.id
+    let g = grant_signed(ada, .Invite, "")? ?? fail sql.Error.NotFound
+    let _ = create_invitation(g, .Member, 7, "", key_of(2))? ?? fail sql.Error.NotFound
+    let .Joined { person: carol, org, .. } = accept_invitation_new(key_of(2), "Carol", "carol", "$$scrypt$$test", .Some(key_of(3)), "laptop")? else { fail sql.Error.NotFound }
+    let pid = p_create_project(carol, "web", ["/tmp/repo"])?.id
+    let sid = (p_create_session(carol, pid, "")? ?? fail sql.Error.NotFound).id
+    (ada, carol, org, sid)
+}
+
+@tag("db")
+test "a grant taken before its person was removed does nothing after" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("a grant taken before its person was removed does nothing after") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, org, sid) = two_people()?
+                // Carol's grants, each asked as a route would ask, through her key.
+                let .Some(a) = actor_for_key(key_of(3))? else { fail sql.Error.NotFound }
+                let steer = ask(a, .Steer, sid)?.ok() ?? fail sql.Error.NotFound
+                let stop = ask(a, .StopSession, sid)?.ok() ?? fail sql.Error.NotFound
+                let land = ask(a, .Land, sid)?.ok() ?? fail sql.Error.NotFound
+                let discard_g = ask(a, .Discard, sid)?.ok() ?? fail sql.Error.NotFound
+                let delete_g = ask(a, .DeleteSession, sid)?.ok() ?? fail sql.Error.NotFound
+                let make = ask(a, .CreateProject, "")?.ok() ?? fail sql.Error.NotFound
+                let leave = ask(a, .Leave, "")?.ok() ?? fail sql.Error.NotFound
+                // Ada removes her.
+                let .Some(ga) = grant_as(ada, .RemoveMember, carol)? else { fail sql.Error.NotFound }
+                let .Removed { credentials, disabled, .. } = remove_member(ga)? else { fail sql.Error.NotFound }
+                assert disabled && credentials.len() == 1
+                assert actor_for_key(key_of(3))? is .None
+                // Every grant she held is refused now, and changed nothing.
+                assert queue_prompt(steer, sid, "after")? is .None
+                assert request_stop(steer, sid)? is .None
+                assert ask_save(stop, sid)? is .None
+                assert start_landing(land, sid, "mend/x", false, 1_700_000_000, 0)? == Started.Gone
+                assert discard(discard_g, sid, "00000000-0000-4000-8000-000000000000", "x")? == Discarded.NotFound
+                assert delete_session(delete_g, sid, "x")? == Deleted.NotFound
+                assert create_project(make, "late", [], false)? is .None
+                assert remove_member(leave)? == Removal.NotFound
+                let turns = sql"SELECT count(*)::bigint FROM turns WHERE session_id = $sid::uuid".scalar<i64>()?
+                assert turns == 0
+                // A job asking for her finds no one: a landing she asked for lands nothing.
+                assert actor_in(carol, org)? is .None
+                // Her session is saved and stopped, by the server, never discarded.
+                let stopped = stop_sessions_without_access(10)?
+                assert stopped.len() == 1 && stopped[0].session == sid
+                assert sql"SELECT save_state FROM sessions WHERE id = $sid::uuid".scalar<str>()? == "stopping"
+                assert stop_sessions_without_access(10)?.is_empty()
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a key revoked, or a sign-in ended, after its grant was taken does nothing after" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("a key revoked, or a sign-in ended, after its grant was taken does nothing after") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (_, carol, org, sid) = two_people()?
+                let .Some(a) = actor_for_key(key_of(3))? else { fail sql.Error.NotFound }
+                let steer = ask(a, .Steer, sid)?.ok() ?? fail sql.Error.NotFound
+                sql"UPDATE access_keys SET revoked_at = now() WHERE key_sha256 = ${key_of(3)}".exec()?
+                assert queue_prompt(steer, sid, "after the revoke")? is .None
+                // A browser sign-in, ended by a password change after its grant was taken.
+                let .Some(_) = start_web_session(carol, org, key_of(9))? else { fail sql.Error.NotFound }
+                let .Some(b) = actor_for_web(key_of(9))? else { fail sql.Error.NotFound }
+                let by_web = ask(b, .Steer, sid)?.ok() ?? fail sql.Error.NotFound
+                let ended = set_password(carol, "$$scrypt$$other", "", carol, "test")?
+                assert ended.len() == 1
+                assert queue_prompt(by_web, sid, "after the password change")? is .None
+                assert actor_for_web(key_of(9))? is .None
+                let turns = sql"SELECT count(*)::bigint FROM turns WHERE session_id = $sid::uuid".scalar<i64>()?
+                assert turns == 0
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "the last owner stays, and leaving one's only organization is refused" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("the last owner stays, and leaving one's only organization is refused") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, _, _) = two_people()?
+                let .Some(g) = grant_signed(ada, .ChangeRole, ada)? else { fail sql.Error.NotFound }
+                assert change_role(g, .Member)? == RoleChange.LastOwner
+                let .Some(l) = grant_as(ada, .Leave, "")? else { fail sql.Error.NotFound }
+                assert remove_member(l)? == Removal.LastOwner
+                let .Some(cl) = grant_as(carol, .Leave, "")? else { fail sql.Error.NotFound }
+                assert remove_member(cl)? == Removal.OnlyOrganization
+                let audits = sql"SELECT count(*)::bigint FROM audit_events WHERE action IN ('member.role_changed', 'member.left', 'member.removed')".scalar<i64>()?
+                assert audits == 0
+                // With a second owner, the first may step down.
+                let .Some(up) = grant_signed(ada, .ChangeRole, carol)? else { fail sql.Error.NotFound }
+                assert change_role(up, .Owner)? == RoleChange.Done
+                let .Some(down) = grant_signed(ada, .ChangeRole, ada)? else { fail sql.Error.NotFound }
+                assert change_role(down, .Member)? == RoleChange.Done
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "an organization's limit holds when sessions are started at once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("an organization's limit holds when sessions are started at once") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pc = sql.pg.PoolConfig.from_pg(config)
+        pc.max_size = 8
+        let pool = sql.pg.Pool.open(pc)?
+        let checked = try {
+            let (ada, pid) = provide { sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let ada = create_person("Ada", key_of(1), "")?.id
+                let org = sql"SELECT organization_id::text FROM memberships WHERE person_id = $ada::uuid".scalar<str>()?
+                sql"UPDATE organizations SET max_open_sessions = 3 WHERE id = $org::uuid".exec()?
+                (ada.clone(), p_create_project(ada, "web", ["/tmp/repo"])?.id)
+            }
+            let made = scope {
+                let tasks: Vec<std.tasks.Task<bool, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<bool, std.tasks.NoError>>()
+                for _ in 0u8..8 {
+                    tasks.push_linear(fork { provide { sql.pg.Pooled(pool) } { (try p_create_session(ada, pid, "")).ok().map({ move o => o.is_some() }) ?? false } })
+                }
+                let ok: u64 = 0
+                Vec.drain_with(move tasks) { move t => if std.tasks.Task.join_ok(move t) { ok += 1 } }
+                ok
+            }
+            assert made == 3
+            provide { sql.pg.Pooled(pool) } { assert session_room(pid)? == .Some((3, 3)) }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}

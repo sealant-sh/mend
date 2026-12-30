@@ -164,6 +164,20 @@ pub fn stop_open_turn(tx: sql.Tx, session_id: str) -> Option<StopResult> needs {
     }
 }
 
+/// Settles every turn of session `session_id` still queued as interrupted, with `why`, in `tx`,
+/// which holds the session's row: none of them was sent.
+pub fn settle_queued(tx: sql.Tx, session_id: str, why: str) needs { sql.Db } fails { sql.Error } {
+    let select = turn_select()
+    for row in tx.query_as<TurnRow>(sql"${sql.frag(select)} WHERE t.session_id = $session_id::uuid AND t.phase = 'queued' ORDER BY t.ordinal FOR UPDATE")? {
+        let id = row.id.clone()
+        let t = row.state()?
+        let .Some(next) = t.request_stop() else { continue }
+        if !(next.phase is .Settled { .. }) { continue }
+        write_turn(tx, id, next)?
+        let _ = append_event(tx, session_id, id, "turn.settled", settled_data(id, .Interrupted, why))?
+    }
+}
+
 /// One change the engine makes to a turn it runs.
 @derive(Eq, Show)
 pub enum TurnStep {

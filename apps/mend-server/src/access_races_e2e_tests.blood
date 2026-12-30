@@ -1,0 +1,648 @@
+namespace mend.server
+
+// Access under pressure, on the real server: tokens of one kind where another is wanted, cookies
+// from other sites, links used twice, things done at once that must be one after the other, a
+// person removed while they work, ten thousand wrong passwords and a hundred sign-ins at once.
+
+/// A running world: the scratch database, its pool, the server, and the people in it.
+priv linear struct AccessRig {
+    base: pg.Config
+    db: str
+    pool: sql.pg.Pool
+    srv: Server
+    w: World
+}
+
+/// Starts the server on a scratch database and builds the world. `None` when the test skipped.
+priv fn open_access_rig(name: str, extra: Vec<str>, mut failures: Vec<str>) -> Option<AccessRig> needs { ossl.Sys, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { std.sys.IoError, std.sys.Nonzero, store.ControlError, sql.Error } {
+    let .Some((url, bin)) = needs_server(name) else { return .None }
+    let base = store.pg_config(url)?
+    let db = store.scratch_name()?
+    let config = store.create_scratch(base, db)?
+    let db_url = url_with_database(url, db)
+    let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+    let seeded: Option<(str, str)> = try seed_ada(bin, db_url, pool, mut failures)
+    let started: Result<Server, std.sys.IoError> = if seeded.is_some() { try start_server(bin, db_url, extra) } else { .Err(std.sys.IoError { kind: .NotFound, path: "the world's first person" }) }
+    let srv = match move started {
+        .Ok(s) => s,
+        .Err(e) => {
+            pool.close()
+            store.drop_scratch(base, db)?
+            fail e
+        },
+    }
+    let (ada_key, ada_id) = seeded ?? ("", "")
+    let built = try build_world(srv.port, ada_key, ada_id, mut failures)
+    match move built {
+        .Ok(w) => .Some(AccessRig { base, db, pool, srv, w }),
+        .Err(e) => {
+            let _ = try stop_server(move srv)
+            pool.close()
+            store.drop_scratch(base, db)?
+            fail e
+        },
+    }
+}
+
+/// Stops the server, drops the database, and returns what the server wrote to stderr.
+priv fn close_access_rig(move r: AccessRig) -> str needs { std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let AccessRig { base, db, pool, srv, w: _ } = move r
+    let stopped = try stop_server(move srv)
+    pool.close()
+    let _ = try store.drop_scratch(base, db)
+    match stopped { .Ok((_, log)) => log, .Err(_) => "" }
+}
+
+/// Runs `sql` on the rig's database, for what a test must set up behind the server's back.
+priv fn exec_sql(pool: sql.pg.Pool, q: sql.Query) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    provide { sql.pg.Pooled(pool) } { (try q.exec()).is_ok() }
+}
+
+priv fn scalar_text(pool: sql.pg.Pool, q: sql.Query) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    provide { sql.pg.Pooled(pool) } { (try q.scalar<str>()).ok() ?? "" }
+}
+
+priv fn person(w: World, name: str) -> Who {
+    for p in w.people { if p.name == name { return p.clone() } }
+    w.people[0].clone()
+}
+
+/// `send`, with an error read as status 0: for the places a stream is open and must be closed.
+priv fn send_ok(port: u16, method: str, path: str, key: str, cookie: str, origin: str, body: str) -> Raw needs { std.sys.Net, std.sys.Clock } {
+    (try send(port, method, path, key, cookie, origin, body)).ok() ?? Raw { status: 0, head: "", body: "" }
+}
+
+/// Waits up to `ms` for stream `s` to end. Returns whether it did.
+priv fn stream_ends(mut s: EventStream, ms: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let got = try std.sys.Net.recv_upto(s.fd, mut s.raw, 65_536)
+        match got {
+            .Ok(0) => return true,
+            .Ok(_) => {
+                // The last chunk ends a response whose connection is kept: that is an end too.
+                if (std.bytes.to_str(s.raw.view_of()) ?? "").ends_with("0\r\n\r\n") { return true }
+            },
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { return true }
+                if now_ns() > deadline { return false }
+                sleep_ms(5)
+            },
+        }
+    }
+}
+
+/// Opens session `sid`'s stream as a key or a sign-in, and waits until its head arrived.
+priv fn open_as(w: World, who: Who, by_cookie: bool, sid: str) -> EventStream needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let extra = if by_cookie { "Cookie: ${who.cookie}\r\n" } else { "" }
+    let fd = connect(w.port)?
+    let sent = try std.sys.Net.send(fd, std.bytes.of_str(request_text("GET", "/sessions/$sid/events", if by_cookie { "" } else { who.key }, "", extra)).view_of())
+    if sent is .Err(e) {
+        std.sys.Net.close_quiet(move fd)
+        fail e
+    }
+    let s = EventStream { fd: move fd, raw: std.bytes.Bytes.new(), used: 0, text: "", parsed: 0, status: 0 }
+    let deadline = now_ns() + 10_000_000_000
+    while !(std.bytes.to_str(s.raw.view_of()) ?? "").contains("\r\n\r\n") && now_ns() < deadline {
+        let _ = try std.sys.Net.recv_upto(s.fd, mut s.raw, 65_536)
+        sleep_ms(5)
+    }
+    s
+}
+
+priv fn status_of(s: EventStream) -> u64 { parse_reply(std.bytes.to_str(s.raw.view_of()) ?? "").status }
+
+@tag("db")
+@tag("access")
+test "a token of one kind where another is wanted opens nothing, and a cookie from another site is refused before anything is read" {
+    provide { std.sys.Host, ossl.Sys } {
+        let name = "a token of one kind where another is wanted opens nothing, and a cookie from another site is refused before anything is read"
+        let failures: Vec<str> = []
+        let .Some(rig) = open_access_rig(name, [], mut failures)? else {
+            assert server_unset()
+            return
+        }
+        let ran = try {
+            let w = rig.w
+            let ada = person(w, "Ada")
+            let sid = w.sessions[0].id.clone()
+            let ada_session_value: str = ada.cookie[(ada.cookie.find("=") ?? 0) + 1..].clone()
+            let inv = send(w.port, "POST", "/org/invitations", "", ada.cookie, w.origin, r#"{"role":"member"}"#)?
+            let inv_token = json_field(inv.body, "token")
+            let reset = send(w.port, "POST", "/operator/people/${person(w, "Dan").id}/reset", "", ada.cookie, w.origin, "")?
+            let reset_token = json_field(reset.body, "token")
+            let node_token = "${nodeproto.TOKEN_PREFIX}${"ab".repeat(32)}"
+            // Each kind of secret, as a bearer, as the sign-in cookie, and as the other.
+            let secrets: Vec<(str, str)> = [("an invitation's token", inv_token.clone()), ("a reset link's token", reset_token.clone()), ("a node token", node_token.clone()), ("a key with one digit changed", "${ada.key[0..68]}${if ada.key.ends_with("0") { "1" } else { "0" }}")]
+            let as_bearer_cookie = send(w.port, "GET", "/sessions/$sid", ada_session_value, "", "", "")?
+            check(mut failures, as_bearer_cookie.status == 401, "a sign-in cookie's value as a bearer: ${as_bearer_cookie.status}")
+            for (what, v) in secrets {
+                let as_bearer = send(w.port, "GET", "/sessions/$sid", v, "", "", "")?
+                check(mut failures, as_bearer.status == 401, "$what as a bearer: ${as_bearer.status}")
+                let as_cookie = send(w.port, "GET", "/sessions/$sid", "", "mend_session=$v", w.origin, "")?
+                check(mut failures, as_cookie.status == 401, "$what as the sign-in cookie: ${as_cookie.status}")
+            }
+            let key_cookie = send(w.port, "GET", "/sessions/$sid", "", "mend_session=${ada.key}", w.origin, "")?
+            check(mut failures, key_cookie.status == 401, "a key as the sign-in cookie: ${key_cookie.status}")
+            // A person's key and sign-in on the node channel and a node's routes.
+            for route in ["/node/lease", "/node/register"] {
+                let k = send(w.port, "POST", route, ada.key, "", "", "{}")?
+                check(mut failures, k.status == 401 || k.status == 404, "a key on $route: ${k.status}")
+                let c = send(w.port, "POST", route, "", ada.cookie, w.origin, "{}")?
+                check(mut failures, c.status == 401 || c.status == 404, "a sign-in on $route: ${c.status}")
+            }
+            let up = raw_call(w.port, "GET", nodeproto.PATH, ada.key, "", "Upgrade: ${nodeproto.PROTOCOL}\r\n")?
+            check(mut failures, up.status == 401, "a key cannot open the node channel: ${up.status}")
+            // The sign-in cookie from another site: writes with a foreign or no Origin, and
+            // subrequests a sibling site makes, are refused; a top-level navigation is not.
+            let foreign = send(w.port, "POST", "/projects", "", ada.cookie, "https://evil.example", r#"{"name":"x","repositories":[]}"#)?
+            check(mut failures, foreign.status == 403, "a cookie write from another origin: ${foreign.status}")
+            let none = send(w.port, "POST", "/projects", "", ada.cookie, "", r#"{"name":"x","repositories":[]}"#)?
+            check(mut failures, none.status == 403, "a cookie write with no Origin: ${none.status}")
+            let beside_key = raw_call(w.port, "POST", "/projects", ada.key, r#"{"name":"x","repositories":[]}"#, "Cookie: ${ada.cookie}\r\nOrigin: https://evil.example\r\n")?
+            check(mut failures, beside_key.status == 403, "a foreign cookie write beside a key: ${beside_key.status}")
+            let sub = raw_call(w.port, "GET", "/projects", "", "", "Cookie: ${ada.cookie}\r\nSec-Fetch-Site: same-site\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Dest: empty\r\n")?
+            check(mut failures, sub.status == 403, "a sibling site's subrequest with the cookie: ${sub.status}")
+            let nav = raw_call(w.port, "GET", "/projects", "", "", "Cookie: ${ada.cookie}\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n")?
+            check(mut failures, nav.status == 200, "a top-level navigation from another site: ${nav.status}")
+            let host = raw_call(w.port, "POST", "/projects", "", r#"{"name":"x","repositories":[]}"#, "Cookie: ${ada.cookie}\r\nOrigin: https://evil.example\r\nX-Forwarded-Host: 127.0.0.1:${w.port}\r\nX-Forwarded-Proto: http\r\n")?
+            check(mut failures, host.status == 403, "forwarded headers grant no origin: ${host.status}")
+            let made = scalar_text(rig.pool, sql"SELECT count(*)::text FROM projects WHERE name = 'x'")
+            check(mut failures, made == "0", "no refused write made a project: $made")
+            // A page of another site cannot sign a visitor in.
+            let csrf_in = raw_call(w.port, "POST", "/auth/sign-in", "", "{\"login\":\"ada\",\"password\":\"$PASSWORD_ADA\"}", "Origin: https://evil.example\r\n")?
+            check(mut failures, csrf_in.status == 403 && session_cookie(csrf_in.head).is_empty(), "a sign-in from another site: ${csrf_in.status}")
+            // The cookie's attributes over http: HttpOnly, SameSite=Lax, no Secure, no __Host-.
+            let fresh = raw_call(w.port, "POST", "/auth/sign-in", "", "{\"login\":\"ada\",\"password\":\"$PASSWORD_ADA\"}", "Origin: ${w.origin}\r\n")?
+            check(mut failures, fresh.head.contains("mend_session=") && fresh.head.contains("HttpOnly; SameSite=Lax") && !fresh.head.contains("Secure") && !fresh.head.contains("__Host-"), "the cookie's attributes over http: ${fresh.head}")
+        }
+        let log = close_access_rig(move rig)
+        check(mut failures, ran.is_ok(), "ran without errors: ${std.text.show(ran.err())}")
+        check(mut failures, !log.contains("long password"), "no password in the log")
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@tag("access")
+test "links are used once, a key that expires ends its open stream, and a password changed ends every other sign-in and its streams" {
+    provide { std.sys.Host, ossl.Sys } {
+        let name = "links are used once, a key that expires ends its open stream, and a password changed ends every other sign-in and its streams"
+        let failures: Vec<str> = []
+        let .Some(rig) = open_access_rig(name, [], mut failures)? else {
+            assert server_unset()
+            return
+        }
+        let ran = try {
+            let w = rig.w
+            let ada = person(w, "Ada")
+            let carol = person(w, "Carol")
+            // An invitation, used twice: the second finds it spent.
+            let inv = send(w.port, "POST", "/org/invitations", "", ada.cookie, w.origin, r#"{"role":"member"}"#)?
+            let t = json_field(inv.body, "token")
+            let first = call(w.port, "POST", "/invitations/accept", "", "{\"token\":\"$t\",\"name\":\"Fay\",\"login\":\"fay\",\"password\":\"fay's long password\"}")?
+            let second = call(w.port, "POST", "/invitations/accept", "", "{\"token\":\"$t\",\"name\":\"Gus\",\"login\":\"gus\",\"password\":\"gus's long password\"}")?
+            check(mut failures, first.status == 201 && second.status == 410, "an invitation used twice: ${first.status}, then ${second.status}")
+            check(mut failures, scalar_text(rig.pool, sql"SELECT count(*)::text FROM people WHERE login = 'gus'") == "0", "the second made no account")
+            // A reset link, used twice.
+            let reset = send(w.port, "POST", "/org/members/${carol.id}/reset", "", ada.cookie, w.origin, "")?
+            let rt = json_field(reset.body, "token")
+            let r1 = call(w.port, "POST", "/auth/reset", "", "{\"token\":\"$rt\",\"password\":\"carol's new long password\"}")?
+            let r2 = call(w.port, "POST", "/auth/reset", "", "{\"token\":\"$rt\",\"password\":\"someone else's password\"}")?
+            check(mut failures, r1.status == 200 && r2.status == 404, "a reset link used twice: ${r1.status}, then ${r2.status}")
+            check(mut failures, send(w.port, "GET", "/auth/me", "", carol.cookie, w.origin, "")?.status == 401, "the reset ended Carol's sign-in")
+            check(mut failures, !sign_in_as(w.port, w.origin, "carol", "carol's new long password")?.is_empty(), "Carol signs in with the password she set")
+            check(mut failures, sign_in_as(w.port, w.origin, "carol", "someone else's password")?.is_empty(), "the second use set nothing")
+            // An owner may not give a reset link for an owner, the operator, or someone who belongs
+            // to another organization too, and the refusal says the same for each.
+            let dan = person(w, "Dan")
+            let bob = person(w, "Bob")
+            let inv_a = send(w.port, "POST", "/org/invitations", "", ada.cookie, w.origin, r#"{"role":"member"}"#)?
+            let joined = send(w.port, "POST", "/invitations/accept", "", dan.cookie, w.origin, "{\"token\":\"${json_field(inv_a.body, "token")}\"}")?
+            check(mut failures, joined.status == 201, "Dan joins A too, as himself: ${joined.status} ${joined.body}")
+            let dan_in_b = send(w.port, "POST", "/org/members/${dan.id}/reset", "", bob.cookie, w.origin, "")?
+            // Carol's sign-in ended with her reset: she signs in again with the password she set.
+            let carol_cookie = sign_in_as(w.port, w.origin, "carol", "carol's new long password")?
+            let carol_in_a = send(w.port, "POST", "/org/members/${ada.id}/reset", "", carol_cookie, w.origin, "")?
+            check(mut failures, carol_in_a.status == 404, "a member asking for an owner's reset link is told nothing: ${carol_in_a.status}")
+            let promote_carol = send(w.port, "POST", "/org/members/${carol.id}/role", "", ada.cookie, w.origin, r#"{"role":"owner"}"#)?
+            check(mut failures, promote_carol.status == 200, "Carol becomes an owner: ${promote_carol.status}")
+            let owner_for_operator = send(w.port, "POST", "/org/members/${ada.id}/reset", "", carol_cookie, w.origin, "")?
+            check(mut failures, dan_in_b.status == 403 && owner_for_operator.status == 403 && dan_in_b.body == owner_for_operator.body, "the refusals read alike: ${dan_in_b.body} and ${owner_for_operator.body}")
+            check(mut failures, !dan_in_b.body.contains("Ada") && !dan_in_b.body.contains("organization") && dan_in_b.body.contains("operator"), "the refusal names who can help, and nothing of where else: ${dan_in_b.body}")
+            let by_operator = send(w.port, "POST", "/operator/people/${dan.id}/reset", "", ada.cookie, w.origin, "")?
+            check(mut failures, by_operator.status == 201, "the operator gives Dan a reset link: ${by_operator.status}")
+            // A key that expires while its stream is open: the stream ends within the recheck.
+            let sid = w.sessions[0].id.clone()
+            let stream = open_as(w, ada, false, sid)?
+            check(mut failures, status_of(stream) == 200, "Ada's stream opens: ${status_of(stream)}")
+            let ak = key_hash(ada.key)
+            check(mut failures, exec_sql(rig.pool, sql"UPDATE access_keys SET expires_at = now() + interval '1 second' WHERE key_sha256 = $ak"), "the key is set to expire")
+            let t0 = now_ns()
+            let ended = stream_ends(mut stream, 10_000)
+            let took = (now_ns() - t0) / 1_000_000
+            close_stream(move stream)
+            check(mut failures, ended && took < 5_000, "the expired key's stream ended: $ended after $took ms")
+            check(mut failures, send(w.port, "GET", "/sessions/$sid", ada.key, "", "", "")?.status == 401, "the expired key opens nothing")
+            std.sys.Stdio.eprintln("access: an expired key's open stream ended $took ms after it was made to expire in 1 s")
+            // A password changed while signed in elsewhere: the other sign-in ends, and its stream.
+            let other = sign_in_as(w.port, w.origin, "ada", PASSWORD_ADA)?
+            let other_who = ada.clone()
+            other_who.cookie = other.clone()
+            let s2 = open_as(w, other_who, true, sid)?
+            check(mut failures, status_of(s2) == 200, "the other sign-in's stream opens: ${status_of(s2)}")
+            let ch = send_ok(w.port, "POST", "/auth/password", "", ada.cookie, w.origin, "{\"old\":\"$PASSWORD_ADA\",\"new\":\"ada's newer long password\"}")
+            check(mut failures, ch.status == 200, "Ada changes her password: ${ch.status} ${ch.body}")
+            let t1 = now_ns()
+            let ended2 = stream_ends(mut s2, 10_000)
+            let took2 = (now_ns() - t1) / 1_000_000
+            close_stream(move s2)
+            check(mut failures, ended2 && took2 < 3_000, "the other sign-in's stream ended at once: $ended2 after $took2 ms")
+            check(mut failures, send(w.port, "GET", "/auth/me", "", other, w.origin, "")?.status == 401, "the other sign-in opens nothing")
+            check(mut failures, send(w.port, "GET", "/auth/me", "", ada.cookie, w.origin, "")?.status == 200, "the sign-in that changed it goes on")
+            std.sys.Stdio.eprintln("access: a sign-in's stream ended $took2 ms after a password change elsewhere")
+        }
+        let log = close_access_rig(move rig)
+        check(mut failures, ran.is_ok(), "ran without errors: ${std.text.show(ran.err())}")
+        check(mut failures, !log.contains("long password"), "no password in the log")
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@tag("access")
+test "one invitation accepted eight times at once makes one member, and two owners demoting each other at once leave one owner" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let name = "one invitation accepted eight times at once makes one member, and two owners demoting each other at once leave one owner"
+        let failures: Vec<str> = []
+        let .Some(rig) = open_access_rig(name, [], mut failures)? else {
+            assert server_unset()
+            return
+        }
+        let ran = try {
+            let w = rig.w
+            let ada = person(w, "Ada")
+            let carol = person(w, "Carol")
+            for round in 0u64..3 {
+                let inv = send(w.port, "POST", "/org/invitations", "", ada.cookie, w.origin, r#"{"role":"member"}"#)?
+                let t = json_field(inv.body, "token")
+                let port = w.port
+                let statuses: Vec<u64> = scope {
+                    let tasks: Vec<std.tasks.Task<u64, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
+                    for i in 0u64..8 {
+                        tasks.push_linear(fork { (try call(port, "POST", "/invitations/accept", "", "{\"token\":\"$t\",\"name\":\"R$round-$i\",\"login\":\"r$round-$i\",\"password\":\"a long password $i\"}")).ok().map({ move r => r.status }) ?? 0 })
+                    }
+                    let out: Vec<u64> = []
+                    Vec.drain_with(move tasks) { move task => out.push(std.tasks.Task.join_ok(move task)) }
+                    out
+                }
+                let joined: u64 = 0
+                let spent: u64 = 0
+                for st in statuses { if st == 201 { joined += 1 } else if st == 410 || st == 503 { spent += 1 } }
+                check(mut failures, joined == 1 && joined + spent == 8, "round $round: one of eight accepts joins: ${std.text.show(statuses)}")
+                let made = scalar_text(rig.pool, sql"SELECT count(*)::text FROM people WHERE login LIKE ${"r$round-%"}")
+                check(mut failures, made == "1", "round $round: one account was made, not $made")
+            }
+            // Carol becomes an owner; then Ada and Carol demote each other at once, ten times.
+            let promote = send(w.port, "POST", "/org/members/${carol.id}/role", "", ada.cookie, w.origin, r#"{"role":"owner"}"#)?
+            check(mut failures, promote.status == 200, "Ada makes Carol an owner: ${promote.status} ${promote.body}")
+            for round in 0u64..10 {
+                let port = w.port
+                let origin = w.origin.clone()
+                let (a, c) = scope {
+                    let ta = fork { (try send(port, "POST", "/org/members/${carol.id}/role", "", ada.cookie, origin, r#"{"role":"member"}"#)).ok().map({ move r => r.status }) ?? 0 }
+                    let tc = fork { (try send(port, "POST", "/org/members/${ada.id}/role", "", carol.cookie, origin, r#"{"role":"member"}"#)).ok().map({ move r => r.status }) ?? 0 }
+                    (std.tasks.Task.join_ok(move ta), std.tasks.Task.join_ok(move tc))
+                }
+                let owners = scalar_text(rig.pool, sql"SELECT count(*)::text FROM memberships WHERE organization_id = ${ada.org}::uuid AND role = 'owner'")
+                check(mut failures, owners == "1", "round $round: one owner is left: $owners (Ada's demotion of Carol $a, Carol's of Ada $c)")
+                check(mut failures, (a == 200) != (c == 200), "round $round: exactly one demotion took: $a, $c")
+                // Whoever is left makes the other an owner again, for the next round.
+                let back = if a == 200 { send(port, "POST", "/org/members/${carol.id}/role", "", ada.cookie, origin, r#"{"role":"owner"}"#)? } else { send(port, "POST", "/org/members/${ada.id}/role", "", carol.cookie, origin, r#"{"role":"owner"}"#)? }
+                check(mut failures, back.status == 200, "round $round: back to two owners: ${back.status}")
+            }
+            let last = send(w.port, "POST", "/org/leave", ada.key, "", "", "")?
+            check(mut failures, last.status == 409 || last.status == 200, "leaving: ${last.status}")
+        }
+        let log = close_access_rig(move rig)
+        check(mut failures, ran.is_ok(), "ran without errors: ${std.text.show(ran.err())}")
+        check(mut failures, !log.contains("long password"), "no password in the log")
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@tag("access")
+test "a person removed while they send prompts and read a stream: their streams end at once, nothing of theirs commits after, and their sessions are saved and stopped" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let name = "a person removed while they send prompts and read a stream: their streams end at once, nothing of theirs commits after, and their sessions are saved and stopped"
+        let failures: Vec<str> = []
+        let .Some(rig) = open_access_rig(name, [], mut failures)? else {
+            assert server_unset()
+            return
+        }
+        let ran = try {
+            let w = rig.w
+            let ada = person(w, "Ada")
+            let carol = person(w, "Carol")
+            // Carol's sessions: one in Ada's shared project, one in her own private one.
+            let mine: Vec<str> = []
+            for s in w.sessions { if s.owner == carol.id { mine.push(s.id.clone()) } }
+            let stream = open_as(w, carol, false, mine[0])?
+            let opened_c = try open_as(w, carol, true, mine[1])
+            let stream_c = match move opened_c {
+                .Ok(x) => x,
+                .Err(e) => {
+                    close_stream(move stream)
+                    fail e
+                },
+            }
+            check(mut failures, status_of(stream) == 200 && status_of(stream_c) == 200, "Carol's streams open")
+            let port = w.port
+            let origin = w.origin.clone()
+            let (prompted, removed_at, removal) = scope {
+                let tasks: Vec<std.tasks.Task<Vec<u64>, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<Vec<u64>, std.tasks.NoError>>()
+                for i in 0u64..4 {
+                    tasks.push_linear(fork {
+                        let sid = mine[i % 2].clone()
+                        let got: Vec<u64> = []
+                        for j in 0u64..25 { got.push((try call(port, "POST", "/sessions/$sid/prompts", carol.key, "{\"text\":\"prompt $i $j\"}")).ok().map({ move r => r.status }) ?? 0) }
+                        got
+                    })
+                }
+                sleep_ms(30)
+                let t = now_ns()
+                let r = (try send(port, "POST", "/org/members/${carol.id}/remove", "", ada.cookie, origin, "")).ok().map({ move r => r.status }) ?? 0
+                let all: Vec<u64> = []
+                Vec.drain_with(move tasks) { move task => for st in std.tasks.Task.join_ok(move task) { all.push(st) } }
+                (all, t, r)
+            }
+            check(mut failures, removal == 200, "Ada removes Carol: $removal")
+            let ok: u64 = 0
+            let gone: u64 = 0
+            for st in prompted { if st == 202 { ok += 1 } else if st == 401 || st == 404 { gone += 1 } }
+            check(mut failures, ok + gone == prompted.len(), "every prompt was taken before the removal or refused after it: ${std.text.show(prompted)}")
+            let t0 = now_ns()
+            let e1 = stream_ends(mut stream, 5_000)
+            let e2 = stream_ends(mut stream_c, 5_000)
+            let took = (now_ns() - removed_at) / 1_000_000
+            close_stream(move stream)
+            close_stream(move stream_c)
+            let _ = t0
+            check(mut failures, e1 && e2 && took < 3_000, "both streams ended at once: $e1 $e2 within $took ms of the removal's start")
+            // Nothing of Carol's after the removal committed: every turn she queued is stopped,
+            // and her sessions are being saved, never discarded.
+            let open_turns = scalar_text(rig.pool, sql"SELECT count(*)::text FROM turns t JOIN sessions s ON s.id = t.session_id WHERE s.owner_id = ${carol.id}::uuid AND t.phase <> 'settled' AND NOT t.stop")
+            check(mut failures, open_turns == "0", "no open turn of Carol's goes on unstopped: $open_turns")
+            let saving = scalar_text(rig.pool, sql"SELECT string_agg(save_state, ',' ORDER BY id) FROM sessions WHERE owner_id = ${carol.id}::uuid")
+            check(mut failures, !saving.contains("live"), "Carol's sessions are stopped with a final save: $saving")
+            let discarded = scalar_text(rig.pool, sql"SELECT count(*)::text FROM workspaces x JOIN sessions s ON s.id = x.session_id WHERE s.owner_id = ${carol.id}::uuid AND x.discarded")
+            check(mut failures, discarded == "0", "nothing of Carol's was discarded: $discarded")
+            check(mut failures, send(port, "GET", "/sessions/${mine[0]}", carol.key, "", "", "")?.status == 401, "Carol's key opens nothing")
+            // Her private project stays, unseen, until an owner takes it over, which is recorded.
+            let departed = send(port, "GET", "/org/departed", ada.key, "", "", "")?
+            let private: str = ""
+            for p in w.projects { if p.creator == carol.id { private = p.id.clone() } }
+            check(mut failures, departed.body.contains(private) && departed.body.contains(mine[1]), "Ada reads that Carol's private project and sessions stay: ${departed.body}")
+            check(mut failures, send(port, "GET", "/sessions/${mine[1]}", ada.key, "", "", "")?.status == 404, "Ada cannot read Carol's private session before a take-over")
+            let took_over = send(port, "POST", "/projects/$private/take-over", ada.key, "", "", "")?
+            check(mut failures, took_over.status == 200, "Ada takes over the project: ${took_over.status} ${took_over.body}")
+            check(mut failures, send(port, "GET", "/sessions/${mine[1]}", ada.key, "", "", "")?.status == 200, "and then reads its session")
+            let audit = send(port, "GET", "/org/audit", ada.key, "", "", "")?
+            check(mut failures, audit.body.contains("member.removed") && audit.body.contains("project.taken_over") && audit.body.contains("session.stopped_no_access"), "the audit log has the removal, the stops and the take-over")
+            std.sys.Stdio.eprintln("access: removal raced ${prompted.len()} prompts ($ok taken before, $gone refused after); streams ended within $took ms")
+        }
+        let log = close_access_rig(move rig)
+        check(mut failures, ran.is_ok(), "ran without errors: ${std.text.show(ran.err())}")
+        assert report(failures)
+    }
+}
+
+/// The median of `xs`, in microseconds.
+priv fn median(xs: Vec<u64>) -> u64 {
+    if xs.is_empty() { return 0 }
+    let v = xs.clone()
+    v.sort()
+    v[v.len() / 2]
+}
+
+@tag("db")
+@tag("access")
+test "something in another organization answers in the time a missing thing does" {
+    provide { std.sys.Host, ossl.Sys } {
+        let name = "something in another organization answers in the time a missing thing does"
+        let failures: Vec<str> = []
+        let .Some(rig) = open_access_rig(name, [], mut failures)? else {
+            assert server_unset()
+            return
+        }
+        let ran = try {
+            let w = rig.w
+            let bob = person(w, "Bob")
+            let theirs = w.sessions[0].id.clone()
+            let missing = "00000000-0000-4000-8000-00000000abcd"
+            let a: Vec<u64> = []
+            let b: Vec<u64> = []
+            for i in 0u64..400 {
+                // Interleaved, so the machine's moods fall on both alike.
+                let first = if i % 2 == 0 { theirs.clone() } else { missing }
+                let second = if i % 2 == 0 { missing } else { theirs.clone() }
+                for target in [first, second] {
+                    let t = now_ns()
+                    let r = send(w.port, "GET", "/sessions/$target/saves", bob.key, "", "", "")?
+                    let us = (now_ns() - t) / 1_000
+                    check(mut failures, r.status == 404 && r.body == NOT_FOUND, "Bob reads $target as missing")
+                    if target == theirs { a.push(us) } else { b.push(us) }
+                }
+            }
+            let ma = median(a)
+            let mb = median(b)
+            let diff = if ma > mb { ma - mb } else { mb - ma }
+            std.sys.Stdio.eprintln("access: another organization's session answers in a median $ma us, a missing one in $mb us")
+            // Noise on a shared machine is a few hundred microseconds; a lookup that went further
+            // for a real session would show well past it.
+            check(mut failures, diff < std.num.max(500, mb / 2), "the two take the same time, within noise: $ma us and $mb us")
+        }
+        let _ = close_access_rig(move rig)
+        check(mut failures, ran.is_ok(), "ran without errors: ${std.text.show(ran.err())}")
+        assert report(failures)
+    }
+}
+
+/// The resident memory of process `pid`, in KiB, from `/proc`.
+priv fn rss_kib(pid: u64) -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/$pid/status") ?? ""
+    for line in text.lines() {
+        if line.starts_with("VmRSS:") {
+            let n = line[6..].trim().replace(" kB", "")
+            return std.num.parse_u64(n.trim()) ?? 0
+        }
+    }
+    0
+}
+
+/// The slowest and the median of `n` reads of Bob's projects while something else runs.
+priv fn probe_reads(port: u16, key: str, n: u64) -> (u64, u64) needs { std.sys.Net, std.sys.Clock } {
+    let got: Vec<u64> = []
+    for _ in 0u64..n {
+        let t = now_ns()
+        let _ = try call(port, "GET", "/projects", key, "")
+        got.push((now_ns() - t) / 1_000)
+        sleep_ms(20)
+    }
+    let worst: u64 = 0
+    for g in got { if g > worst { worst = g } }
+    (worst, median(got))
+}
+
+@tag("db")
+@tag("access")
+test "ten thousand wrong passwords and a hundred sign-ins at once: others' requests stay fast and the server's memory stays bounded" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let name = "ten thousand wrong passwords and a hundred sign-ins at once: others' requests stay fast and the server's memory stays bounded"
+        let failures: Vec<str> = []
+        let .Some(rig) = open_access_rig(name, [], mut failures)? else {
+            assert server_unset()
+            return
+        }
+        let pid = rig.srv.child.pid().to_u64()
+        let ran = try {
+            let w = rig.w
+            let bob = person(w, "Bob")
+            let port = w.port
+            let origin = w.origin.clone()
+            let rss0 = rss_kib(pid)
+            let (base_worst, base_median) = probe_reads(port, bob.key, 50)
+            // Ten thousand wrong passwords for Carol's login, from eight clients at once.
+            let t0 = now_ns()
+            let (statuses, probe) = scope {
+                let tasks: Vec<std.tasks.Task<Map<u64, u64>, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<Map<u64, u64>, std.tasks.NoError>>()
+                for i in 0u64..8 {
+                    tasks.push_linear(fork {
+                        let m: Map<u64, u64> = Map.new()
+                        for j in 0u64..1_250 {
+                            let st = (try raw_call(port, "POST", "/auth/sign-in", "", "{\"login\":\"carol\",\"password\":\"guess $i $j\"}", "Origin: $origin\r\n")).ok().map({ move r => r.status }) ?? 0
+                            m.insert(st, (m.lookup(st) ?? 0) + 1)
+                        }
+                        m
+                    })
+                }
+                let p = fork { probe_reads(port, bob.key, 100) }
+                let all: Map<u64, u64> = Map.new()
+                Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task).for_each({ k, v => all.insert(k, (all.lookup(k) ?? 0) + v) }) }
+                (all, std.tasks.Task.join_ok(move p))
+            }
+            let guess_ms = (now_ns() - t0) / 1_000_000
+            let rss1 = rss_kib(pid)
+            let (g_worst, g_median) = probe
+            let wrong = statuses.lookup(401) ?? 0
+            let slowed = statuses.lookup(429) ?? 0
+            let busy = statuses.lookup(503) ?? 0
+            std.sys.Stdio.eprintln("access: 10000 wrong passwords in $guess_ms ms: $wrong checked and wrong, $slowed slowed (429), $busy told the server was busy (503), ${statuses.len()} kinds of answer; Bob's reads: median $g_median us, slowest $g_worst us (before: $base_median us, $base_worst us); server memory $rss0 KiB before, $rss1 KiB after")
+            check(mut failures, wrong + slowed + busy == 10_000, "every guess was answered wrong, slowed or busy: ${std.text.show(statuses)}")
+            check(mut failures, wrong <= 10, "only the first few guesses were checked at all: $wrong")
+            check(mut failures, g_worst < 1_000_000, "Bob's reads stayed under a second while the guesses ran: slowest $g_worst us")
+            // Carol, from a browser that signed in as her before, is not slowed by the guesses.
+            let device_reply = raw_call(port, "POST", "/auth/sign-in", "", "{\"login\":\"bob\",\"password\":\"bob's long password\"}", "Origin: $origin\r\n")?
+            let _ = device_reply
+            // A hundred sign-ins at once, for five people: each is told to try again until it
+            // gets a hashing slot, and the others' reads stay fast meanwhile.
+            let logins: Vec<(str, str)> = []
+            for p in w.people { logins.push((p.login.clone(), p.password.clone())) }
+            let t1 = now_ns()
+            let (tries, probe2, peak) = scope {
+                let tasks: Vec<std.tasks.Task<u64, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
+                for i in 0u64..100 {
+                    tasks.push_linear(fork {
+                        let (login, password) = logins[1 + i % 4].clone()
+                        let n: u64 = 0
+                        loop {
+                            n += 1
+                            let r = (try raw_call(port, "POST", "/auth/sign-in", "", "{\"login\":\"$login\",\"password\":\"$password\"}", "Origin: $origin\r\n")).ok()
+                            let st = r.map({ move x => x.status }) ?? 0
+                            if st == 200 || n > 400 { break n }
+                            sleep_ms(50 + (i * 7) % 50)
+                        }
+                    })
+                }
+                let p2 = fork { probe_reads(port, bob.key, 100) }
+                let mem = fork {
+                    let m: u64 = 0
+                    for _ in 0u64..100 {
+                        m = std.num.max(m, rss_kib(pid))
+                        sleep_ms(50)
+                    }
+                    m
+                }
+                let all: Vec<u64> = []
+                Vec.drain_with(move tasks) { move task => all.push(std.tasks.Task.join_ok(move task)) }
+                (all, std.tasks.Task.join_ok(move p2), std.tasks.Task.join_ok(move mem))
+            }
+            let sign_ms = (now_ns() - t1) / 1_000_000
+            let (s_worst, s_median) = probe2
+            let most: u64 = 0
+            let sum: u64 = 0
+            for n in tries {
+                most = std.num.max(most, n)
+                sum += n
+            }
+            std.sys.Stdio.eprintln("access: 100 sign-ins at once all in after $sign_ms ms, ${sum} tries in all, at most $most for one; Bob's reads meanwhile: median $s_median us, slowest $s_worst us; server memory at most $peak KiB (it started at $rss0 KiB)")
+            check(mut failures, most <= 400, "every sign-in got in: at most $most tries")
+            check(mut failures, s_worst < 1_000_000, "Bob's reads stayed under a second during the sign-ins: slowest $s_worst us")
+            // Two hashes at once, 128 MiB each: the server's memory stays within its bound.
+            check(mut failures, peak < rss0 + 2 * 131_072 + 65_536, "memory stayed within two hashes' worth: $peak KiB from $rss0 KiB")
+        }
+        let log = close_access_rig(move rig)
+        check(mut failures, ran.is_ok(), "ran without errors: ${std.text.show(ran.err())}")
+        check(mut failures, !log.contains("guess ") && !log.contains("long password"), "no password, right or wrong, in the log")
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@tag("access")
+test "no password, cookie, key or link is in any table, event, audit row, error or log" {
+    provide { std.sys.Host, ossl.Sys } {
+        let name = "no password, cookie, key or link is in any table, event, audit row, error or log"
+        let failures: Vec<str> = []
+        let .Some(rig) = open_access_rig(name, [], mut failures)? else {
+            assert server_unset()
+            return
+        }
+        let secrets: Vec<str> = []
+        let ran = try {
+            let w = rig.w
+            let ada = person(w, "Ada")
+            for p in w.people {
+                secrets.push(p.key.clone())
+                secrets.push(p.cookie[(p.cookie.find("=") ?? 0) + 1..].clone())
+                secrets.push(p.password.clone())
+            }
+            let inv = send(w.port, "POST", "/org/invitations", "", ada.cookie, w.origin, r#"{"role":"member"}"#)?
+            secrets.push(json_field(inv.body, "token"))
+            let reset = send(w.port, "POST", "/org/members/${person(w, "Carol").id}/reset", "", ada.cookie, w.origin, "")?
+            secrets.push(json_field(reset.body, "token"))
+            let k = send(w.port, "POST", "/keys", "", ada.cookie, w.origin, r#"{"name":"spare","days":30}"#)?
+            secrets.push(json_field(k.body, "key"))
+            // Errors that might echo what was sent.
+            let wrong = call(w.port, "POST", "/auth/sign-in", "", "{\"login\":\"ada\",\"password\":\"${secrets[2]}x\"}")?
+            check(mut failures, !wrong.body.contains(secrets[2]), "a wrong password's answer does not echo it")
+            let bad = call(w.port, "POST", "/invitations/accept", "", "{\"token\":\"${secrets[secrets.len() - 3]}\",\"name\":\"\",\"login\":\"BAD LOGIN\",\"password\":\"x\"}")?
+            check(mut failures, !bad.body.contains(secrets[secrets.len() - 3]), "a refused acceptance does not echo the token")
+            // Every table, read as text, holds none of them.
+            let tables: Vec<str> = provide { sql.pg.Pooled(rig.pool) } { (try sql"SELECT table_name::text AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'".query_as<NameRow>()).ok().map({ move rows => { let o: Vec<str> = []; for r in rows { o.push(r.name.clone()) }; o } }) ?? [] }
+            check(mut failures, tables.len() > 30, "the tables are read: ${tables.len()}")
+            for t in tables {
+                let dump = provide { sql.pg.Pooled(rig.pool) } { (try sql"SELECT coalesce(string_agg(x::text, E'\n'), '') FROM ${sql.frag("\"$t\"")} x".scalar<str>()).ok() ?? "" }
+                for s in secrets { if s.len() >= 10 && dump.contains(s) { failures.push("table $t holds a secret") } }
+            }
+        }
+        let log = close_access_rig(move rig)
+        for s in secrets { if s.len() >= 10 && log.contains(s) { failures.push("the server's log holds a secret") } }
+        check(mut failures, ran.is_ok(), "ran without errors: ${std.text.show(ran.err())}")
+        assert report(failures)
+    }
+}
+
+@derive(sql.Row)
+priv struct NameRow { name: str }

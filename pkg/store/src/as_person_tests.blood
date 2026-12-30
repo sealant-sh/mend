@@ -98,3 +98,10 @@ priv fn p_start_landing(id: str, person: str, branch: str, named: bool, when: i6
     let .Some(g) = grant_as(person, .Land, id)? else { return Started.Gone }
     start_landing(g, id, branch, named, when, mark_n)?
 }
+
+/// A grant as `person`'s own sign-in, for what an access key may not do (invite, change a role).
+priv fn grant_signed(person: str, act: access.Action, subject: str) -> Option<access.Grant> needs { sql.Db } fails { sql.Error } {
+    let .Some(a) = actor_of_person(person)? else { return .None }
+    a.via = access.Via.Browser
+    ask(a, act, subject)?.ok()
+}

@@ -1,0 +1,424 @@
+namespace mend.server
+
+// Two organizations on one server, two people in each, and a stranger in a third, made the way
+// people make them: the operator's first account, invitations, sign-ins. Each test runs the real
+// mend-server (MEND_SERVER_BIN) on a scratch database of MEND_TEST_DATABASE_URL, and asserts only
+// after the server is stopped and the database dropped.
+
+priv const PASSWORD_ADA: str = "ada's long password"
+
+/// One person of the world: who, where, and how they sign requests.
+@derive(Eq, Show)
+priv struct Who {
+    name: str
+    id: str
+    org: str
+    role: access.Role
+    operator: bool
+    key: str
+    /// `mend_session=…`, for the `Cookie` header.
+    cookie: str
+    login: str
+    password: str
+}
+
+/// A project or a session of the world, with the facts `access` decides by.
+@derive(Eq, Show)
+priv struct Thing {
+    id: str
+    org: str
+    creator: str
+    shared: bool
+    owner: str
+}
+
+priv struct World {
+    port: u16
+    origin: str
+    people: Vec<Who>
+    projects: Vec<Thing>
+    sessions: Vec<Thing>
+    orgs: Vec<str>
+}
+
+priv struct Raw {
+    status: u64
+    head: str
+    body: str
+}
+
+/// One request, with a key, a sign-in cookie (and the origin it must name), or neither.
+priv fn send(port: u16, method: str, path: str, key: str, cookie: str, origin: str, body: str) -> Raw needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let extra = if cookie.is_empty() { "" } else if origin.is_empty() { "Cookie: $cookie\r\n" } else { "Cookie: $cookie\r\nOrigin: $origin\r\n" }
+    raw_call(port, method, path, key, body, extra)?
+}
+
+priv fn raw_call(port: u16, method: str, path: str, key: str, body: str, extra: str) -> Raw needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = connect(port)?
+    let raw = std.bytes.Bytes.new()
+    let done = try {
+        std.sys.Net.send(fd, std.bytes.of_str(request_text(method, path, key, body, extra)).view_of())?
+        let deadline = now_ns() + 30_000_000_000
+        while recv_some(fd, mut raw, deadline)? > 0 {}
+    }
+    std.sys.Net.close_quiet(move fd)
+    done?
+    let text = std.bytes.to_str(raw.view_of()) ?? ""
+    let r = parse_reply(text)
+    let split = text.find("\r\n\r\n") ?? text.len()
+    Raw { status: r.status, head: text[0..split].clone(), body: r.body }
+}
+
+/// The sign-in cookie a reply set, as `name=value`.
+priv fn session_cookie(head: str) -> str {
+    for line in head.split("\r\n") {
+        let l = line.trim()
+        if !l.lower().starts_with("set-cookie:") { continue }
+        let v: str = l[11..].trim()
+        let pair: str = match try v.find(";") { .Ok(at) => v[0..at].clone(), .Err(_) => v.clone() }
+        if pair.starts_with("mend_session=") || pair.starts_with("__Host-mend_session=") { return pair }
+    }
+    ""
+}
+
+priv fn sign_in_as(port: u16, origin: str, login: str, password: str) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let r = raw_call(port, "POST", "/auth/sign-in", "", "{\"login\":\"$login\",\"password\":\"$password\"}", "Origin: $origin\r\n")?
+    session_cookie(r.head)
+}
+
+/// Sets `person`'s login and password in the database, as `mend-server set-password` does.
+priv fn set_password_of(pool: sql.pg.Pool, person: str, login: str, password: str) -> bool needs { ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let .Some(h) = hash_password(std.Redacted.new(password.clone())) else { return false }
+    provide { sql.pg.Pooled(pool) } {
+        let done = try {
+            if !store.set_login(person, login)? { fail sql.Error.Constraint }
+            let _ = store.set_password(person, h, "", "", "test")?
+        }
+        done.is_ok()
+    }
+}
+
+/// Accepts an invitation as a new account, with a key for it; returns the person, the
+/// organization and the key.
+priv fn accept_new(port: u16, token: str, name: str, login: str, password: str) -> (str, str, str) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let r = call(port, "POST", "/invitations/accept", "", "{\"token\":\"$token\",\"name\":\"$name\",\"login\":\"$login\",\"password\":\"$password\",\"key_name\":\"test\"}")?
+    (json_field(r.body, "person"), json_field(r.body, "organization"), json_field(r.body, "key"))
+}
+
+/// The install's first person, Ada, made before the server starts: the operator, with a key and
+/// a password. Returns her key and id.
+priv fn seed_ada(bin: str, db_url: str, pool: sql.pg.Pool, mut failures: Vec<str>) -> (str, str) needs { ossl.Sys, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { std.sys.IoError, std.sys.Nonzero } {
+    let ada_key = create_person_key(bin, db_url, "Ada")?
+    let found: Option<access.Actor> = provide { sql.pg.Pooled(pool) } { (try store.actor_for_key(key_hash(ada_key))).ok() ?? .None }
+    let ada_id = found.map({ move a => a.person }) ?? ""
+    check(mut failures, set_password_of(pool, ada_id, "ada", PASSWORD_ADA), "Ada's password is set")
+    (ada_key, ada_id)
+}
+
+/// Builds the world on the server at `port`: Ada (the operator, owner of A) and Carol (member of
+/// A); Bob (owner of B) and Dan (member of B); Eve, alone in C. Projects shared and private in A
+/// and B, and sessions in them, Carol's among them in Ada's shared project.
+priv fn build_world(port: u16, ada_key: str, ada_id: str, mut failures: Vec<str>) -> World needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let origin = "http://127.0.0.1:$port"
+    let ada_cookie = sign_in_as(port, origin, "ada", PASSWORD_ADA)?
+    check(mut failures, !ada_cookie.is_empty(), "Ada signs in")
+    let me = send(port, "GET", "/auth/me", ada_key, "", "", "")?
+    let org_a = json_field(me.body, "organization")
+    // Carol joins A; the operator makes B and C, whose first owners join; Bob invites Dan.
+    let inv = send(port, "POST", "/org/invitations", "", ada_cookie, origin, r#"{"role":"member"}"#)?
+    let (carol, _, carol_key) = accept_new(port, json_field(inv.body, "token"), "Carol", "carol", "carol's long password")?
+    let b = send(port, "POST", "/operator/organizations", "", ada_cookie, origin, r#"{"name":"Bee"}"#)?
+    let (bob, org_b, bob_key) = accept_new(port, json_field(b.body, "token"), "Bob", "bob", "bob's long password")?
+    let c = send(port, "POST", "/operator/organizations", "", ada_cookie, origin, r#"{"name":"Sea"}"#)?
+    let (eve, org_c, eve_key) = accept_new(port, json_field(c.body, "token"), "Eve", "eve", "eve's long password")?
+    let bob_cookie = sign_in_as(port, origin, "bob", "bob's long password")?
+    let inv_b = send(port, "POST", "/org/invitations", "", bob_cookie, origin, r#"{"role":"member"}"#)?
+    let (dan, _, dan_key) = accept_new(port, json_field(inv_b.body, "token"), "Dan", "dan", "dan's long password")?
+    let people: Vec<Who> = [
+        Who { name: "Ada", id: ada_id.clone(), org: org_a.clone(), role: .Owner, operator: true, key: ada_key.clone(), cookie: ada_cookie.clone(), login: "ada", password: PASSWORD_ADA },
+        Who { name: "Carol", id: carol.clone(), org: org_a.clone(), role: .Member, operator: false, key: carol_key.clone(), cookie: sign_in_as(port, origin, "carol", "carol's long password")?, login: "carol", password: "carol's long password" },
+        Who { name: "Bob", id: bob.clone(), org: org_b.clone(), role: .Owner, operator: false, key: bob_key.clone(), cookie: bob_cookie.clone(), login: "bob", password: "bob's long password" },
+        Who { name: "Dan", id: dan.clone(), org: org_b.clone(), role: .Member, operator: false, key: dan_key.clone(), cookie: sign_in_as(port, origin, "dan", "dan's long password")?, login: "dan", password: "dan's long password" },
+        Who { name: "Eve", id: eve.clone(), org: org_c.clone(), role: .Owner, operator: false, key: eve_key.clone(), cookie: sign_in_as(port, origin, "eve", "eve's long password")?, login: "eve", password: "eve's long password" },
+    ]
+    for p in people { check(mut failures, api.is_access_key(p.key) && !p.cookie.is_empty() && api.is_uuid(p.id) && api.is_uuid(p.org), "${p.name} has a key and a sign-in: ${std.text.show(p.name)}") }
+    let projects: Vec<Thing> = []
+    let sessions: Vec<Thing> = []
+    // (whose project, shared, the people who start a session in it)
+    let plan: Vec<(u64, bool, Vec<u64>)> = [(0, true, [0, 1]), (0, false, [0]), (1, false, [1]), (2, true, [2, 3]), (3, false, [3])]
+    for (who, shared, starters) in plan {
+        let p = people[who].clone()
+        let made = call(port, "POST", "/projects", p.key, "{\"name\":\"p${projects.len()}\",\"repositories\":[\"https://example.com/r.git\"],\"shared\":$shared}")?
+        let pid = json_field(made.body, "id")
+        check(mut failures, made.status == 201, "${p.name} makes a project: ${made.status} ${made.body}")
+        projects.push(Thing { id: pid.clone(), org: p.org.clone(), creator: p.id.clone(), shared, owner: p.id.clone() })
+        for s in starters {
+            let q = people[s].clone()
+            let sess = call(port, "POST", "/sessions", q.key, "{\"project_id\":\"$pid\"}")?
+            check(mut failures, sess.status == 201, "${q.name} starts a session in ${p.name}'s project: ${sess.status} ${sess.body}")
+            sessions.push(Thing { id: json_field(sess.body, "id"), org: p.org.clone(), creator: p.id.clone(), shared, owner: q.id.clone() })
+        }
+    }
+    World { port, origin, people, projects, sessions, orgs: [org_a, org_b, org_c] }
+}
+
+/// What the database holds that a refusal must not change: counts of every table, and the
+/// columns any effect would move.
+priv fn snapshot(pool: sql.pg.Pool) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    provide { sql.pg.Pooled(pool) } {
+        let got = try {
+            let counts = sql"SELECT string_agg(t, ',' ORDER BY t) FROM (SELECT table_name || '=' || (xpath('/row/n/text()', query_to_xml('SELECT count(*) AS n FROM ' || quote_ident(table_name), false, true, '')))[1]::text AS t FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name NOT IN ('sign_in_failures', 'schema_migrations')) x".scalar<str>()?
+            let moved = sql"SELECT md5(coalesce((SELECT string_agg(id::text || save_state || save_ask || last_seq || coalesce(deleted_at::text, '') || owner_id::text, ',' ORDER BY id) FROM sessions), '') || coalesce((SELECT string_agg(id::text || phase || stop::text, ',' ORDER BY id) FROM turns), '') || coalesce((SELECT string_agg(organization_id::text || person_id::text || role, ',' ORDER BY organization_id, person_id) FROM memberships), '') || coalesce((SELECT string_agg(id::text || coalesce(revoked_at::text, '') || coalesce(expires_at::text, ''), ',' ORDER BY id) FROM access_keys), '') || coalesce((SELECT string_agg(id::text || owner_id::text || shared::text, ',' ORDER BY id) FROM projects), '') || coalesce((SELECT string_agg(id::text || coalesce(accepted_at::text, '') || coalesce(revoked_at::text, ''), ',' ORDER BY id) FROM invitations), '') || coalesce((SELECT string_agg(id::text || coalesce(ended_at::text, '') || organization_id::text, ',' ORDER BY id) FROM web_sessions), '') || coalesce((SELECT string_agg(id::text || coalesce(disabled_at::text, '') || coalesce(password_hash, '') || operator::text, ',' ORDER BY id) FROM people), '') || coalesce((SELECT string_agg(id::text || coalesce(max_open_sessions::text, ''), ',' ORDER BY id) FROM organizations), ''))".scalar<str>()?
+            "$counts|$moved"
+        }
+        got.ok() ?? "unreadable"
+    }
+}
+
+/// `who` as `access` sees them, signed as `via`.
+priv fn actor_of_who(w: Who, via: access.Via) -> access.Actor {
+    access.Actor { person: w.id.clone(), org: w.org.clone(), role: w.role, operator: w.operator, via }
+}
+
+/// One request of the walk, with what it asks of.
+priv struct Probe {
+    route: api.Route
+    method: str
+    path: str
+    body: str
+    /// The facts of what it is for, for each asker's decision; `None` for the routes no one is
+    /// asked about.
+    target: Option<access.Target>
+}
+
+priv fn target_member(w: World, asker: Who, person: str) -> access.Target {
+    for p in w.people {
+        if p.id == person && p.org == asker.org {
+            let elsewhere = false
+            return access.Target.Member { org: p.org.clone(), person: p.id.clone(), role: p.role, elsewhere, operator: p.operator }
+        }
+    }
+    access.Target.Member { org: "", person: "", role: .Member, elsewhere: false }
+}
+
+priv fn walk_body(r: api.Route, w: World, asker: Who) -> str {
+    match r {
+        .SendPrompt => r#"{"text":"hi"}"#,
+        .Export => r#"{"workspace":"s-x"}"#,
+        .Discard | .DeleteSession | .Land => "{}",
+        .Recover => r#"{"chain":"repo","choice":"without"}"#,
+        .CreateProject => r#"{"name":"walk","repositories":["https://example.com/w.git"]}"#,
+        .ChangeRole => r#"{"role":"member"}"#,
+        .ShareProject => r#"{"shared":true}"#,
+        .CreateKey => r#"{"name":"walk","days":1}"#,
+        .CreateInvitation => r#"{"role":"member"}"#,
+        .OperatorCreateOrg => r#"{"name":"walk"}"#,
+        .OperatorLimit => r#"{"max_open_sessions":3}"#,
+        .SwitchOrg => "{\"organization\":\"${w.orgs[if asker.org == w.orgs[0] { 1 } else { 0 }]}\"}",
+        .ChangePassword => r#"{"old":"not the password","new":"a new long password"}"#,
+        _ => "",
+    }
+}
+
+/// Every request of the walk that `asker` makes: each route, for each thing it can name.
+priv fn probes(w: World, asker: Who) -> Vec<Probe> {
+    let out: Vec<Probe> = []
+    for r in api.Route.all() {
+        let method = r.method()
+        let body = walk_body(r, w, asker)
+        let subject = match route_access(r) { .Asks { subject, .. } => subject, _ => Subject.Caller }
+        match walk_action(r) {
+            .None => if r == api.Route.Health { out.push(Probe { route: r, method, path: r.pattern(), body, target: .None }) },
+            .Some(action) => {
+                match action.kind() {
+                    .Session => for s in w.sessions {
+                        out.push(Probe { route: r, method: method.clone(), path: r.path_for(s.id), body: body.clone(), target: .Some(access.Target.Session { org: s.org.clone(), creator: s.creator.clone(), shared: s.shared, owner: s.owner.clone() }) })
+                    },
+                    .Project => for p in w.projects {
+                        let creator_member = true
+                        let t = access.Target.Project { org: p.org.clone(), creator: p.creator.clone(), shared: p.shared, creator_member }
+                        if subject == Subject.Body {
+                            out.push(Probe { route: r, method: method.clone(), path: r.pattern(), body: "{\"project_id\":\"${p.id}\"}", target: .Some(t) })
+                        } else {
+                            out.push(Probe { route: r, method: method.clone(), path: r.path_for(p.id), body: body.clone(), target: .Some(t) })
+                        }
+                    },
+                    .Member => {
+                        if subject == Subject.Path {
+                            for p in w.people { out.push(Probe { route: r, method: method.clone(), path: r.path_for(p.id), body: body.clone(), target: .Some(target_member(w, asker, p.id)) }) }
+                        } else {
+                            out.push(Probe { route: r, method: method.clone(), path: r.pattern(), body: body.clone(), target: .Some(target_member(w, asker, asker.id)) })
+                        }
+                    },
+                    .Org => {
+                        let path = if r.pattern().contains("{id}") { r.path_for("00000000-0000-4000-8000-000000000000") } else { r.pattern() }
+                        out.push(Probe { route: r, method: method.clone(), path, body: body.clone(), target: .Some(access.Target.Org { org: asker.org.clone() }) })
+                    },
+                    .Own => {
+                        let path = if r.pattern().contains("{id}") { r.path_for("00000000-0000-4000-8000-000000000000") } else { r.pattern() }
+                        out.push(Probe { route: r, method: method.clone(), path, body: body.clone(), target: .Some(access.Target.Own { person: asker.id.clone() }) })
+                    },
+                    .Server => {
+                        let path = if r.pattern().contains("{id}") { r.path_for(w.orgs[1]) } else { r.pattern() }
+                        out.push(Probe { route: r, method: method.clone(), path, body: body.clone(), target: .Some(access.Target.Server) })
+                    },
+                    .Machine => (),
+                }
+            },
+        }
+    }
+    out
+}
+
+
+/// What each route asks, written here a second time and apart from `route_access`, so a route
+/// mapped to the wrong action there is caught here. `None`: it asks no one.
+priv fn walk_action(r: api.Route) -> Option<access.Action> {
+    match r {
+        .Health | .SignIn | .UseReset | .LookInvitation | .AcceptInvitation | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm => .None,
+        .ListProjects => .Some(.ListProjects),
+        .CreateProject => .Some(.CreateProject),
+        .ListSessions => .Some(.ListSessions),
+        .CreateSession => .Some(.CreateSession),
+        .GetSession => .Some(.ReadSession),
+        .SendPrompt => .Some(.Steer),
+        .Interrupt => .Some(.Steer),
+        .Events => .Some(.ReadSession),
+        .Diff => .Some(.ReadSession),
+        .StopSession => .Some(.StopSession),
+        .Saves => .Some(.ReadSession),
+        .Export => .Some(.Export),
+        .Discard => .Some(.Discard),
+        .DeleteSession => .Some(.DeleteSession),
+        .Recover => .Some(.Recover),
+        .ProjectStore => .Some(.ReadProject),
+        .Checkpoints => .Some(.ReadSession),
+        .Land => .Some(.Land),
+        .Landings => .Some(.ReadSession),
+        .SignOut => .Some(.SignOut),
+        .Me => .Some(.ReadOrg),
+        .SwitchOrg => .Some(.SwitchOrg),
+        .ChangePassword => .Some(.ChangePassword),
+        .GetOrg => .Some(.ReadOrg),
+        .CreateInvitation => .Some(.Invite),
+        .ListInvitations => .Some(.ListInvites),
+        .RevokeInvitation => .Some(.RevokeInvite),
+        .ChangeRole => .Some(.ChangeRole),
+        .RemoveMember => .Some(.RemoveMember),
+        .Leave => .Some(.Leave),
+        .ResetLink => .Some(.ResetLink),
+        .Audit => .Some(.ReadAudit),
+        .Departed => .Some(.ListOrphans),
+        .ShareProject => .Some(.ShareProject),
+        .TakeOver => .Some(.TakeOver),
+        .ListKeys => .Some(.ListKeys),
+        .CreateKey => .Some(.CreateKey),
+        .RevokeKey => .Some(.RevokeKey),
+        .OperatorOrgs | .OperatorPeople => .Some(.OperatorRead),
+        .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable => .Some(.OperatorWrite),
+    }
+}
+
+test "every route asks what the walk's own table says it asks" {
+    for r in api.Route.all() { assert route_action(r) == walk_action(r) }
+}
+
+priv const NOT_FOUND: str = r#"{"error":"not_found","message":"no such resource"}"#
+
+@tag("db")
+@tag("access")
+test "every route, as each of five people by key and by sign-in and as no one: a refusal answers as missing, or 403 for what they see, and changes nothing" {
+    provide { std.sys.Host, ossl.Sys } {
+        let name = "every route, as each of five people by key and by sign-in and as no one: a refusal answers as missing, or 403 for what they see, and changes nothing"
+        let .Some((url, bin)) = needs_server(name) else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let failures: Vec<str> = []
+        let seeded: Option<(str, str)> = try seed_ada(bin, db_url, pool, mut failures)
+        let started: Result<Server, std.sys.IoError> = if seeded.is_some() { try start_server(bin, db_url, []) } else { .Err(std.sys.IoError { kind: .NotFound, path: "the world's first person" }) }
+        let srv = match move started {
+            .Ok(s) => s,
+            .Err(e) => {
+                pool.close()
+                store.drop_scratch(base, db)?
+                fail e
+            },
+        }
+        let (ada_key, ada_id) = seeded ?? ("", "")
+        let counts: Map<str, u64> = Map.new()
+        let ran = try {
+            let w = build_world(srv.port, ada_key, ada_id, mut failures)?
+            let before = snapshot(pool)
+            // The refusals, all of them, before anything is allowed to change.
+            for who in w.people {
+                for via in [access.Via.Key, access.Via.Browser] {
+                    let a = actor_of_who(who, via)
+                    for p in probes(w, who) {
+                        let .Some(t) = p.target else { continue }
+                        let .Some(act) = walk_action(p.route) else { continue }
+                        let want = access.decide(a, act, t)
+                        if want == access.Verdict.Allow { continue }
+                        let r = if via == access.Via.Key { send(w.port, p.method, p.path, who.key, "", "", p.body)? } else { send(w.port, p.method, p.path, "", who.cookie, w.origin, p.body)? }
+                        let label = "${p.method} ${p.path} as ${who.name} by ${std.text.show(via)}"
+                        if want == access.Verdict.Hidden {
+                            check(mut failures, r.status == 404 && r.body == NOT_FOUND, "$label answers as missing: ${r.status} ${r.body}")
+                            counts.insert("hidden", (counts.lookup("hidden") ?? 0) + 1)
+                        } else {
+                            check(mut failures, r.status == 403, "$label is refused: ${r.status} ${r.body}")
+                            counts.insert("refused", (counts.lookup("refused") ?? 0) + 1)
+                        }
+                    }
+                }
+            }
+            // No one at all: every route that asks is 401, and says nothing more.
+            for p in probes(w, w.people[4]) {
+                if p.target is .None { continue }
+                let r = send(w.port, p.method, p.path, "", "", "", p.body)?
+                check(mut failures, r.status == 401, "${p.method} ${p.path} with no login: ${r.status} ${r.body}")
+                counts.insert("nobody", (counts.lookup("nobody") ?? 0) + 1)
+            }
+            let after = snapshot(pool)
+            check(mut failures, before == after, "the refusals changed nothing: before $before, after $after")
+            // What each may read, they read: every GET that `access` allows answers, as neither
+            // missing nor refused.
+            for who in w.people {
+                let a = actor_of_who(who, .Key)
+                for p in probes(w, who) {
+                    let .Some(t) = p.target else { continue }
+                    let .Some(act) = walk_action(p.route) else { continue }
+                    if p.method != "GET" || p.route == api.Route.Events || access.decide(a, act, t) != access.Verdict.Allow { continue }
+                    let r = send(w.port, p.method, p.path, who.key, "", "", "")?
+                    check(mut failures, r.status != 401 && r.status != 403 && r.status != 404, "${p.method} ${p.path} as ${who.name} answers: ${r.status} ${r.body}")
+                    counts.insert("allowed reads", (counts.lookup("allowed reads") ?? 0) + 1)
+                }
+            }
+            // Lists hold only what each sees.
+            for who in w.people {
+                let ps = send(w.port, "GET", "/projects", who.key, "", "", "")?
+                for p in w.projects {
+                    let sees = p.org == who.org && (p.shared || p.creator == who.id)
+                    check(mut failures, ps.body.contains(p.id) == sees, "${who.name} lists project ${p.id}: ${sees}")
+                }
+                let ss = send(w.port, "GET", "/sessions", who.key, "", "", "")?
+                for s in w.sessions {
+                    let sees = s.org == who.org && (s.shared || s.creator == who.id || s.owner == who.id)
+                    check(mut failures, ss.body.contains(s.id) == sees, "${who.name} lists session ${s.id}: ${sees}")
+                }
+            }
+        }
+        std.sys.Stdio.eprintln("access walk: ${counts.lookup("hidden") ?? 0} hidden, ${counts.lookup("refused") ?? 0} refused, ${counts.lookup("nobody") ?? 0} with no login, ${counts.lookup("allowed reads") ?? 0} allowed reads")
+        let stopped = try stop_server(move srv)
+        pool.close()
+        let log = match stopped { .Ok((_, l)) => l, .Err(_) => "" }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran.err())}")
+        check(mut failures, !log.contains("long password") && !log.contains("mend_session="), "the server's log holds no password and no cookie")
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}

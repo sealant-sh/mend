@@ -93,10 +93,12 @@ pub fn target_of(a: access.Actor, act: access.Action, subject: str) -> access.Ta
             }
         },
         .Member => {
-            if !is_uuid_text(subject) { return access.Target.Member { org: "", person: "", role: access.Role.Member, elsewhere: false } }
+            // No one named: oneself, as `Leave` asks.
+            let who = if subject.is_empty() { a.person.clone() } else { subject.clone() }
+            if !is_uuid_text(who) { return access.Target.Member { org: "", person: "", role: access.Role.Member, elsewhere: false } }
             let org = a.org.clone()
-            match sql"SELECT m.role, EXISTS (SELECT 1 FROM memberships o WHERE o.person_id = m.person_id AND o.organization_id <> m.organization_id) AS elsewhere, p.operator FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = $org::uuid AND m.person_id = $subject::uuid".query_opt<MemberFacts>()? {
-                .Some(f) => access.Target.Member { org, person: subject.clone(), role: role_of(f.role), elsewhere: f.elsewhere, operator: f.operator },
+            match sql"SELECT m.role, EXISTS (SELECT 1 FROM memberships o WHERE o.person_id = m.person_id AND o.organization_id <> m.organization_id) AS elsewhere, p.operator FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = $org::uuid AND m.person_id = $who::uuid".query_opt<MemberFacts>()? {
+                .Some(f) => access.Target.Member { org, person: who.clone(), role: role_of(f.role), elsewhere: f.elsewhere, operator: f.operator },
                 .None => access.Target.Member { org: "", person: "", role: access.Role.Member, elsewhere: false },
             }
         },
@@ -182,10 +184,11 @@ priv fn target_in(tx: sql.Tx, a: access.Actor, act: access.Action, subject: str)
             }
         },
         .Member => {
-            if !is_uuid_text(subject) { return access.Target.Member { org: "", person: "", role: access.Role.Member, elsewhere: false } }
+            let who = if subject.is_empty() { a.person.clone() } else { subject.clone() }
+            if !is_uuid_text(who) { return access.Target.Member { org: "", person: "", role: access.Role.Member, elsewhere: false } }
             let org = a.org.clone()
-            match tx.query_opt<MemberFacts>(sql"SELECT m.role, EXISTS (SELECT 1 FROM memberships o WHERE o.person_id = m.person_id AND o.organization_id <> m.organization_id) AS elsewhere, p.operator FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = $org::uuid AND m.person_id = $subject::uuid")? {
-                .Some(f) => access.Target.Member { org, person: subject.clone(), role: role_of(f.role), elsewhere: f.elsewhere, operator: f.operator },
+            match tx.query_opt<MemberFacts>(sql"SELECT m.role, EXISTS (SELECT 1 FROM memberships o WHERE o.person_id = m.person_id AND o.organization_id <> m.organization_id) AS elsewhere, p.operator FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = $org::uuid AND m.person_id = $who::uuid")? {
+                .Some(f) => access.Target.Member { org, person: who.clone(), role: role_of(f.role), elsewhere: f.elsewhere, operator: f.operator },
                 .None => access.Target.Member { org: "", person: "", role: access.Role.Member, elsewhere: false },
             }
         },
