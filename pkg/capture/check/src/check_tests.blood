@@ -259,3 +259,37 @@ test "objects that are not their keys' and kinds that are swapped are refused" {
     }
 }
 
+
+@timeout(ms: 120_000)
+test "review: a capture whose known directory needs a pack its manifest leaves out is not good" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys } {
+        let d = scratch()?
+        let checked: Option<()> = try {
+            capture.disk.make_store("$d/store")?
+            provide { capture.disk.DiskStore("$d/store") } {
+                let k = Kit { b: capture.format.PackBuilder.new(), packs: [] }
+                // The chunk in a pack of its own, then the directory that needs it, then the root.
+                let c = k.object(.Chunk, std.bytes.of_str("work").view_of())?
+                k.flush()?
+                let sub_dir = k.dir([file("f", c, 4)])?
+                let root1 = k.dir([sub("a", sub_dir)])?
+                let id1 = k.manifest(root1)?
+                let v1 = check(id1, Known {}, Budget {})
+                let .Good { packs, dirs } = v1 else { fail capture.format.StoreError.Short }
+                let known = Known {}
+                for (p, _, _) in packs { let _ = known.packs.insert(p) }
+                for (kk, n) in dirs { known.dirs.insert(kk, n) }
+                // The next capture names the same directory and not the chunk's pack.
+                let _ = k.packs.remove(0)?
+                let root2 = k.dir([sub("a", sub_dir), sub("b", sub_dir)])?
+                let id2 = k.manifest(root2)?
+                let restored = try capture.disk.restore("$d/out", id2, capture.disk.RestoreOptions {})
+                let v2 = check(id2, known, Budget {})
+                let _ = dbg("restores: ${restored.is_ok()}, the server says good: ${v2 is .Good { .. }}")
+                assert restored.is_ok() == (v2 is .Good { .. })
+            }
+        }
+        done(d)
+        assert checked.is_some()
+    }
+}

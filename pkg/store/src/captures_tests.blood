@@ -378,3 +378,40 @@ test "a stop is saved by its own final captures, wherever a rebuild puts them, a
         checked?
     }
 }
+
+@tag("db")
+test "review: a stop asked again while its first final save ships is still saved once it all lands" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("a stop asked again") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, sid, w) = a_session()?
+                let _ = take_lease(w, "n1/a", false)?
+                let heads: Vec<HeadJson> = [
+                    HeadJson { chain: "bulk", id: hex(k(10).view_of()), n: 1, kind: "final" },
+                    HeadJson { chain: "repo", id: hex(k(2).view_of()), n: 1, kind: "final" },
+                ]
+                let ask = ask_save(ada, sid)? ?? fail sql.Error.NotFound
+                assert report_save(sid, ask, "saving", "", heads.clone())? == "saving"
+                let small = Register { worktree: w.clone(), chain: "repo", epoch: 1, id: k(2), n: 1, parent: [], kind: "final" }
+                assert register(small, true, "")?.answer == .Taken
+                // The build directories still upload, and the person asks once more. The guest is
+                // still frozen and answers the same heads.
+                let again = ask_save(ada, sid)? ?? fail sql.Error.NotFound
+                assert report_save(sid, again, "saving", "", heads.clone())? == "saving"
+                let big = Register { worktree: w.clone(), chain: "bulk", epoch: 1, id: k(10), n: 1, parent: [], kind: "final" }
+                assert register(big, true, "")?.answer == .Taken
+                let now = (save_of(ada, sid)? ?? fail sql.Error.NotFound).state
+                let _ = dbg("both final captures are registered and the save is: $now")
+                assert now == "saved"
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
