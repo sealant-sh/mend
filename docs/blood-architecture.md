@@ -1,6 +1,6 @@
 # Mend in Blood: architecture and migration plan
 
-Status: proposed, with Phases 1 and 2 done. Ticket: SLNT-1792. Written 29 December 2026 from an
+Status: proposed, with Phases 1 to 3 done. Ticket: SLNT-1792. Written 29 December 2026 from an
 inventory of sealantd `259578ed`, sealant `22222060` and Mend `bb38dddb`.
 
 ## What we are building
@@ -276,14 +276,15 @@ as for a microVM, with the same `--access`. What that leaves:
 What Phase 2 leaves for later: the server's policy model and the secrets it brokers, a Git login
 through the proxy, and a jail for the proxy itself.
 
-**Phase 3. Work survives the machine.** Capture, restore, seals, the removal ledger, resume on a new
+**Phase 3. Work survives the machine. Done.** Capture, restore, seals, the removal ledger, resume on a new
 workspace, checkpoints and landing. This is the riskiest phase. It ports the models first and is
 tested by killing processes at every step. `docs/blood-capture.md` is its design: what is
 kept, the path of a change, the one format, leases, removal, landing, the rules carried over and the
 order to build it. Its two state machines are `pkg/capture` and `pkg/removal`.
 
 **Phase 4. A cloud for more than one person.** Web console, organizations and access, paired nodes,
-Claude Code, login refresh, hot standbys, macOS, SSH.
+Claude Code, login refresh, hot standbys, macOS, SSH. `docs/blood-phase4.md` is its plan: what holds
+from today's Mend, what is left out, the pieces and their order.
 
 **Cut-over.** The owner decides when. `main` moves to `ts-legacy`, `blood` becomes `main`, and the
 sealant and sealantd repos are archived. Existing installs start fresh.

@@ -194,11 +194,19 @@ priv fn proxy_log(r: Net, id: str) -> str needs { std.sys.Fs } {
 
 /// Removes `id` and checks that nothing of it is left: no process, no namespace, no socket, no
 /// file.
-priv fn removed_clean(r: Net, id: str, ns: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Broke } {
+priv fn removed_clean(r: Net, id: str, ns: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, Broke } {
     let out = node_run(r, ["rm", "--discard-unsaved", id.clone()])?
     want(ok_out(out), "rm $id: ${out.stderr}")?
     want(left_running(r, id)?.is_empty(), "nothing of $id runs after rm: ${left_running(r, id)?}")?
-    want(in_namespace(ns)?.is_empty(), "no process is in $id's namespace $ns")?
+    // A process that is ending has let its command line go, so the look above misses it, and is
+    // still in its namespace for a moment: only one that stays was left behind.
+    let inside = in_namespace(ns)?
+    for _ in 0u64..50 {
+        if inside.is_empty() { break }
+        std.sys.Clock.sleep(std.time.millis(100))
+        inside = in_namespace(ns)?
+    }
+    want(inside.is_empty(), "no process is left in $id's namespace $ns, and there is $inside")?
     want(!(std.sys.Fs.exists("${r.state}/vm/workspaces/$id") ?? true), "no file of $id is left")?
     want(!(std.sys.Fs.exists("${r.state}/vm/run/${runtime.socket_name(id)}") ?? true), "no socket of $id is left")?
 }

@@ -10,7 +10,7 @@ namespace node
 
 priv const SKIP_MARROW: str = "needs MEND_NODE_MARROW, the microVM kit, MEND_NODE_NET_TEST_IMAGE, unshare, nsenter, nft, openssl and python3"
 
-priv fn one_life(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn one_life(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed, Broke } {
     let repo = std.r#test.TempDir.with_prefix("mend-net-repo")?
     defer std.r#test.TempDir.close(move repo)?
     make_repo(repo.path())?

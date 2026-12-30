@@ -476,6 +476,11 @@ test "deleting a session: its owner alone, on the code of what they were shown, 
                 checkpoint_made(w, 2, Made { algo: "sha1", commit: "c".repeat(40), tree: "t".repeat(40), head: "", branch: "refs/heads/main", foreign_count: 0, foreign_paths: "", notes: "" })?
                 let .Started(pushed) = start_landing(sid, ada, "mend/x", false, 1_700_000_000, 2)? else { fail sql.Error.Decode }
                 let _ = sql"UPDATE landings SET state = 'pushed', commit_id = ${"c".repeat(40)}, done_at = now() WHERE id = ${pushed.id}::uuid".exec()?
+                // Saves that land while the person reads leave the code as it is: a workspace that is
+                // written to saves every few seconds, and what a delete loses is the same.
+                let asked = delete_preview(ada, sid)? ?? fail sql.Error.NotFound
+                assert register(named(w, "repo", 1, 4, 3, 3, "auto", [1]), true, "")?.answer == .Taken
+                assert (delete_preview(ada, sid)? ?? fail sql.Error.NotFound).code == asked.code
                 assert delete_session(bob.id, sid, shown.code)? == Deleted.NotFound
                 assert delete_session(ada, sid, "000000")? == Deleted.Changed
                 // A turn running: not now.

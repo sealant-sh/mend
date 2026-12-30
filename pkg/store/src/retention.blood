@@ -568,8 +568,11 @@ pub struct DeletePreview {
 @derive(sql.Row, Eq, Show)
 priv struct DeleteFacts { turns: i64, last_seq: i64, open: bool, landing: bool, captures: i64 }
 
+/// The code a delete is confirmed with: it changes when the session's record, turns or workspaces
+/// do. A save that lands does not change it: all of them go, one more is nothing more lost, and a
+/// workspace that is written to saves every few seconds, so its owner could never confirm.
 priv fn delete_code(id: str, f: DeleteFacts, ws: [WsRow]) -> str {
-    let text = "$id/${f.last_seq}/${f.captures}/${f.turns}"
+    let text = "$id/${f.last_seq}/${f.turns}"
     for w in ws { text.push("/${w.id}:${w.version}:${w.removal}") }
     let sum = std.crypto.sha256(std.bytes.of_str(text).view_of())
     let head: Vec<u8> = []
