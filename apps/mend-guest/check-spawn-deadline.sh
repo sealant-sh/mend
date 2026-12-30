@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# The guest's one loop never waits more than its spawn deadline (2 s) for a child to reach exec.
-# The built guest serves under strace, which holds every child it forks for 8 s before its
+# The guest's one loop never waits more than its spawn deadline (8 s) for a child to reach exec.
+# The built guest serves under strace, which holds every child it forks for 15 s before its
 # execve; the selftest then starts processes through it. Each start must fail as not reaching
 # exec (ETIMEDOUT), and no turn of the loop, as the guest's own `guest.loop` records say, may take
-# 3 s or more. Without the deadline a turn took 24 s and every other caller waited.
+# 9 s or more. Without the deadline every turn waited out each held child and every other caller
+# waited with it.
 # usage: check-spawn-deadline.sh GUEST   (needs strace and python3)
 set -euo pipefail
 guest=$(realpath "$1")
@@ -17,7 +18,7 @@ cleanup() {
 trap cleanup EXIT
 sock="$w/g.sock"
 # The first execve of each traced process is let through: the guest's own, at start.
-strace -f -qq -o /dev/null -e trace=execve -e inject=execve:delay_enter=8000000:when=2+ \
+strace -f -qq -o /dev/null -e trace=execve -e inject=execve:delay_enter=15000000:when=2+ \
   "$guest" serve --socket "$sock" --state "$w/state" > "$w/guest.log" 2>&1 &
 spid=$!
 for _ in $(seq 100); do [ -S "$sock" ] && break; sleep 0.1; done
@@ -35,6 +36,6 @@ for line in open(sys.argv[1]):
     if r.get("target") == "guest.loop":
         worst = max(worst, int(r.get("fields", {}).get("duration_ms", 0)))
 print(f"the longest turn of the guest's loop while starts were held: {worst} ms")
-if worst >= 3000:
+if worst >= 9000:
     sys.exit("a start held the guest's loop past its deadline")
 EOF

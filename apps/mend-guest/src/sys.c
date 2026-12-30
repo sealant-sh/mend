@@ -34,8 +34,11 @@
 #endif
 
 // Where a spawn failed: the order of guestproto.Stage.
-// How long a start waits for its child to reach exec.
-#define SPAWN_REPORT_MS 2000
+// How long a start waits for its child to reach exec. Long enough for a cold or busy disk to load
+// a large program, since a start that fails refuses its turn for good; and under the 10 s a
+// caller of the guest gives a call (`guesthost.CALL_MS`), so a held child can never stop the
+// loop for good and every other caller still gets its answer. It must stay under CALL_MS.
+#define SPAWN_REPORT_MS 8000
 
 enum { STAGE_PIPES, STAGE_TERMINAL, STAGE_FORK, STAGE_SESSION, STAGE_GROUPS, STAGE_IDENTITY,
        STAGE_DIRECTORY, STAGE_EXEC };
