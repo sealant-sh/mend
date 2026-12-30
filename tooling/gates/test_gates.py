@@ -250,6 +250,33 @@ def run_json(choices, **top):
     return d
 
 
+class Bounds(Tree):
+    SRC = '''namespace a.b
+
+@tag("vm")
+@timeout(ms: 1_800_000)
+test "slow" {
+}
+
+test "plain" {
+}
+
+@timeout(ms: 5_000)
+@tag("x")
+test "quick" {
+}
+'''
+
+    def test_each_tests_own_limit_is_read_by_its_name(self):
+        self.put("apps/a/src/a_tests.blood", self.SRC)
+        self.assertEqual(gates.own_limits(), {"a.b.slow": 1_800_000, "a.b.plain": gates.DEFAULT_TEST_MS, "a.b.quick": 5_000})
+
+    def test_only_a_limit_longer_than_the_bound_is_lowered(self):
+        self.put("apps/a/src/a_tests.blood", self.SRC)
+        self.assertEqual(gates.capped(["a.b.slow", "a.b.plain", "a.b.quick"], 900), ["--timeout", "a.b.slow=900"])
+        self.assertEqual(gates.capped(["a.b.slow", "a.b.plain", "a.b.quick"], 10), ["--timeout", "a.b.slow=10", "--timeout", "a.b.plain=10"])
+
+
 class Judge(Tree):
     def test_a_clean_run_of_exactly_its_list_passes(self):
         gates.judge("s", "s", run_json([choice("a.one"), choice("a.two")]), ["a.one", "a.two"])

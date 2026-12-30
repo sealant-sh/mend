@@ -14,7 +14,7 @@ priv linear struct AccessRig {
 }
 
 /// Starts the server on a scratch database and builds the world. `None` when the test skipped.
-priv fn open_access_rig(name: str, extra: Vec<str>, mut failures: Vec<str>) -> Option<AccessRig> needs { ossl.Sys, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { std.sys.IoError, std.sys.Nonzero, store.ControlError, sql.Error } {
+priv fn open_access_rig(name: str, extra: Vec<str>, mut failures: Vec<str>) -> Option<AccessRig> needs { ossl.Sys, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { std.sys.IoError, store.ControlError, sql.Error } {
     let .Some((url, bin)) = needs_server(name) else { return .None }
     let base = store.pg_config(url)?
     let db = store.scratch_name()?

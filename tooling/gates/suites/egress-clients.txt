@@ -84,4 +84,5 @@ ossl.a host name too long for a common name still gets a leaf
 ossl.a minted leaf verifies, names its host, and carries bytes both ways
 ossl.gcm seals, opens, and refuses any change
 ossl.hmac-sha256 and hkdf match RFC 4231 and RFC 5869
+ossl.scrypt matches RFC 7914, and a cost past its memory bound is refused
 ossl.x25519 matches RFC 7748 and refuses a low-order key

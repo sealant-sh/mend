@@ -76,13 +76,36 @@ skipped itself: give the step the variable it names, or give the test the tag th
 that suite.
 
 Its JSON comes only at the end, so a suite's step prints nothing until it is done. `out/LABEL.json`
-holds what blood said, and `out/LABEL.stderr` what it printed. When a step's `--timeout` ends a run,
-the test still running is not known from the JSON. Run the suite by hand with `--show-output` to see
-it.
+holds what blood said, and `out/LABEL.stderr` what it printed. A suite's `show` pattern prints
+matching lines of its tests' output, such as the numbers `access` measures.
+
+**A test that hangs is named by blood, not by the step's limit.** Blood 0.0.26 prints nothing when it
+is ended from outside, with `--json` or without: SIGTERM ends it at once, and after SIGINT it goes on
+until its tests end. A planted hanging test showed both. Blood does end a test that runs past its own
+limit (its `@timeout`, or 30 s), and names it with how to rerun it. A plain `--timeout SEC` does not
+shorten a test's own `@timeout`; `--timeout 'NAME=SEC'` does. So the slow steps run
+`gates.py run SUITE --test-timeout SEC`, which hands blood `NAME=SEC` for each test on the list
+whose own limit is longer. The old steps' `timeout 900 blood ...` could only kill blood without a
+word, since some tests there allow themselves an hour. `--timeout SEC` stays as a backstop for the
+whole run (SIGTERM, then SIGKILL), and says that it cannot name the test. GitHub's limit for the job
+is the last one.
 
 The plain run in `checks` used to include 18 tests that print `SKIPPED` and pass, because it lacked
 the built CLI and `mend-egress`: the tags `bin` and `egress` now keep them out of it. Each of them
 runs in the step that has its program.
+
+## A flake that was a bug
+
+The `git` suite's push test failed now and then at `fsck --strict` on the person's repository after
+a landing. With git 2.56 (2.56.0 here, 2.56.1 on CI), a fetch starts
+`git maintenance run --auto --detach`, seen in `GIT_TRACE2_EVENT`. After a few landings
+that process repacks the repository with `repack -d --geometric=2 --write-midx`, and later with a
+cruft repack, and it outlives `push`. It deletes packs under whatever the person's git, or the
+test's fsck, is reading. Every run of the server's git now sets `maintenance.auto=false` and
+`gc.auto=0` (`pkg/gitrepo/src/git.blood`). The test "landings leave the person's repository as git
+left it" lands six times and finds no multi-pack-index, cruft pack or bitmap. It failed before the
+fix. The node's `export` fetches into the person's repository by its own `git` command
+(`apps/mend-node/src/export.blood`) and needs the same two settings.
 
 ## Pure packages are pure
 

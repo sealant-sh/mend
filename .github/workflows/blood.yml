@@ -777,10 +777,10 @@ jobs:
           MEND_VM_CRASH_ROUNDS: "12"
         run: |
           set -e
-          python3 -I tooling/gates/gates.py run vm --timeout 900
-          python3 -I tooling/gates/gates.py run vm-join --timeout 900
+          python3 -I tooling/gates/gates.py run vm --test-timeout 900
+          python3 -I tooling/gates/gates.py run vm-join --test-timeout 900
           # Saves leaving a microVM, a stop, and kills at random moments.
-          MEND_SAVES_KILL_ROUNDS=3 python3 -I tooling/gates/gates.py run saves-vm --timeout 1500
+          MEND_SAVES_KILL_ROUNDS=3 python3 -I tooling/gates/gates.py run saves-vm --test-timeout 1500
       # The same network from a node run as root: the monitor is root without a capability, with
       # kvm's group alone, and nothing is left after rm.
       - name: A node run as root
@@ -909,8 +909,8 @@ jobs:
           MEND_NODE_MKE2FS: ${{ runner.temp }}/vm/e2fsprogs/mke2fs
         run: |
           set -e
-          MEND_NODE_TEST_RUNTIME=vm python3 -I tooling/gates/gates.py run resume-vm --timeout 2400
-          MEND_NODE_TEST_RUNTIME=docker MEND_NODE_TEST_RUNTIME_B=vm python3 -I tooling/gates/gates.py run resume-dies --label resume-docker-vm --timeout 1200
+          MEND_NODE_TEST_RUNTIME=vm python3 -I tooling/gates/gates.py run resume-vm --test-timeout 2400
+          MEND_NODE_TEST_RUNTIME=docker MEND_NODE_TEST_RUNTIME_B=vm python3 -I tooling/gates/gates.py run resume-dies --label resume-docker-vm --test-timeout 1200
 
   # A workspace goes once its work is saved, in microVMs. A skipped test fails it.
   removal-vm:
@@ -1006,7 +1006,7 @@ jobs:
           MEND_NODE_KERNEL: ${{ runner.temp }}/vm/kernel/vmlinux
           MEND_NODE_CLOUD_HYPERVISOR: ${{ runner.temp }}/vm/cloud-hypervisor
           MEND_NODE_MKE2FS: ${{ runner.temp }}/vm/e2fsprogs/mke2fs
-        run: MEND_NODE_TEST_RUNTIME=vm python3 -I tooling/gates/gates.py run removal-vm --timeout 2700
+        run: MEND_NODE_TEST_RUNTIME=vm python3 -I tooling/gates/gates.py run removal-vm --test-timeout 2700
 
   # The one job a merge waits for: it needs every other job, and fails unless each succeeded. A job
   # that was skipped or cancelled proves nothing, so it fails this too. `gates.py workflow` checks

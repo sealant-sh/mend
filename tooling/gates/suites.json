@@ -9,7 +9,7 @@
   },
   "db": {
     "why": "the server on Postgres, with a node and Docker workspaces",
-    "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure"]
+    "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "access"]
   },
   "docker": {
     "why": "mend-node alone, and mend server, in Docker",
@@ -66,6 +66,11 @@
   "landing": {
     "why": "checkpoints, diffs and landing",
     "args": ["--tag", "landing", "--skip-tag", "measure"]
+  },
+  "access": {
+    "why": "people, organizations and access on the real server",
+    "args": ["--tag", "access", "--timeout", "900"],
+    "show": "^access"
   },
   "tls": {
     "why": "TLS 1.1 refused, against OpenSSL's s_server",

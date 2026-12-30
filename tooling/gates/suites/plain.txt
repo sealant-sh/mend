@@ -1,5 +1,11 @@
 # The tests suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+access.a grant is for the action, the person and the organization it was checked for
+access.an action asked of a target of another kind is hidden, whoever asks
+access.an owner stops a session they cannot read, and reads nothing of it
+access.every action follows the table, for every combination of the facts
+access.no one is anyone: an empty person or organization is hidden from everything
+access.the operator reads no organization's content: only the operator's actions
 agent.codex.EOF during an acknowledged turn reports uncertainty and disables all writes
 agent.codex.EOF rejects truncated JSON and pending requests without acknowledging them
 agent.codex.ID exhaustion and ignored notification saturation never overflow
@@ -298,6 +304,7 @@ mend.server.an access key is 32 random bytes in hex and only its SHA-256 is kept
 mend.server.an agent that committed beside the last landing is joined with it, never rewritten
 mend.server.an unborn HEAD commits the tree on nothing
 mend.server.events render as SSE frames with the sequence number as their id
+mend.server.every route asks what the walk's own table says it asks
 mend.server.health says the server's version and the node that is connected
 mend.server.the agent's own commit is pushed as it is when it holds the whole change
 mend.server.the command line is read strictly
@@ -351,6 +358,7 @@ ossl.a host name too long for a common name still gets a leaf
 ossl.a minted leaf verifies, names its host, and carries bytes both ways
 ossl.gcm seals, opens, and refuses any change
 ossl.hmac-sha256 and hkdf match RFC 4231 and RFC 5869
+ossl.scrypt matches RFC 7914, and a cost past its memory bound is refused
 ossl.x25519 matches RFC 7748 and refuses a low-order key
 proxy.an interface list that does not parse is not read as no addresses
 proxy.connections are capped by the open-file limit

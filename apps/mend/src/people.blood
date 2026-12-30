@@ -183,7 +183,10 @@ priv fn password_endpoint(mut io: Io, at: Endpoint, a: Args, mut secrets: Secret
 
 priv fn sign_out(mut io: Io, at: Endpoint) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } {
     if at.cookie.expose().is_empty() { return }
-    let _ = try call(mut io, at, .Post, api.Route.SignOut.pattern(), "")
+    // A sign-out that does not go through leaves the sign-in open until it expires: say so.
+    let ended = try call(mut io, at, .Post, api.Route.SignOut.pattern(), "")
+    let ok = match ended { .Ok(r) => r.status >= 200 && r.status < 300, .Err(_) => false }
+    if !ok { std.sys.Stdio.eprintln("mend: the sign-in this command made could not be ended; it ends when it expires") }
 }
 
 /// Whether `r` says an access key may not do this.
@@ -230,7 +233,7 @@ priv fn link_token(s: str) -> Option<str> {
 }
 
 /// Runs an access command, `words` as typed.
-pub fn access_command(words: Vec<str>, at: Option<Endpoint>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } {
+pub fn access_command(words: Vec<str>, at: Option<Endpoint>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } {
     let opened = try Io.open()
     let .Ok(io) = opened else {
         say("could not watch for Ctrl-C on this system.")
@@ -244,7 +247,7 @@ pub fn access_command(words: Vec<str>, at: Option<Endpoint>) -> u8 needs { std.s
     }
 }
 
-priv fn access_in(mut io: Io, words: Vec<str>, saved: Option<Endpoint>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Done } {
+priv fn access_in(mut io: Io, words: Vec<str>, saved: Option<Endpoint>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Done } {
     let first = words.get_cloned(0) ?? ""
     let second = words.get_cloned(1) ?? ""
     let subs: Vec<str> = ["add", "revoke", "role", "remove", "reset", "share", "take-over", "orgs", "people", "org", "disable"]
@@ -280,7 +283,7 @@ priv fn report_trouble(t: Trouble, s: Server) -> u8 needs { std.sys.Stdio } {
     report(t, s)
 }
 
-priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut secrets: Secrets, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
+priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut secrets: Secrets, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
     match first {
         "whoami" => {
             let r = call(mut io, at, .Get, api.Route.Me.pattern(), "")?
@@ -488,10 +491,6 @@ priv fn operator(mut io: Io, at: Endpoint, sub: str, a: Args, mut secrets: Secre
     // The operator's commands never go by key (ADR 0023): straight to a password sign-in.
     let signed = password_endpoint(mut io, at, a, mut secrets)?
     let got = operator_signed(mut io, signed, sub, a, json) catch {
-        Done { code } => {
-            sign_out(mut io, signed)
-            fail done(code)
-        },
         t => {
             sign_out(mut io, signed)
             fail t
@@ -501,7 +500,7 @@ priv fn operator(mut io: Io, at: Endpoint, sub: str, a: Args, mut secrets: Secre
     got
 }
 
-priv fn operator_signed(mut io: Io, at: Endpoint, sub: str, a: Args, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+priv fn operator_signed(mut io: Io, at: Endpoint, sub: str, a: Args, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
     if sub == "orgs" {
         let r = call(mut io, at, .Get, api.Route.OperatorOrgs.pattern(), "")?
         let l = expect<api.OperatorOrgList>(r, 200)?

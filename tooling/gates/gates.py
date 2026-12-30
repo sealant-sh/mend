@@ -500,8 +500,8 @@ def needs_ok(needs_json):
 def suites():
     data = json.loads(SUITES.read_text(encoding="utf-8"))
     for name, s in data.items():
-        if not re.match(r"^[a-z0-9-]+$", name) or not isinstance(s.get("args"), list) or not s.get("why"):
-            raise Gate(f"{SUITES.relative_to(ROOT)}: suite {name!r} needs a lower-case name, `args` and `why`.")
+        if not re.match(r"^[a-z0-9-]+$", name) or not isinstance(s.get("args"), list) or not s.get("why") or not set(s) <= {"why", "args", "show"}:
+            raise Gate(f"{SUITES.relative_to(ROOT)}: suite {name!r} needs a lower-case name, `args` and `why`, and may have `show`, a pattern for lines of its tests' output to print.")
     return data
 
 
@@ -517,12 +517,24 @@ def committed_list(name):
 
 
 def selected(name, args):
-    """The names `blood test --list` selects for a suite: what it would run."""
-    r = subprocess.run(["blood", *blood_flags(), "--json", "test", "--list", *args], cwd=ROOT, capture_output=True, text=True)
+    """The names `blood test --list` selects for a suite: what it would run. `--timeout` changes how
+    a test runs, not which, and `--list` refuses it."""
+    pick = []
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+        elif a == "--timeout":
+            skip = True
+        elif not a.startswith("--timeout="):
+            pick.append(a)
+    r = subprocess.run(["blood", *blood_flags(), "--json", "test", "--list", *pick], cwd=ROOT, capture_output=True, text=True)
     try:
         data = json.loads(r.stdout)
     except json.JSONDecodeError:
         raise Gate(f"suite {name}: `blood --json test --list {' '.join(args)}` gave no JSON (exit {r.returncode}):\n{r.stdout[-2000:]}{r.stderr[-2000:]}")
+    if data.get("ok") is False or "choices" not in data:
+        raise Gate(f"suite {name}: `blood --json test --list {' '.join(pick)}` refused it: {json.dumps(data)[:2000]}")
     if data.get("refusals") or data.get("refused"):
         raise Gate(f"suite {name}: blood refused part of it: {json.dumps(data.get('refusals'))[:2000]}")
     return sorted(c["name"] for c in data.get("choices", []))
@@ -581,7 +593,48 @@ def list_diff(name, want, got, verb):
     return out
 
 
-def run(name, label=None, timeout=None):
+# Blood's limit for a test with no `@timeout` of its own, and `blood test`'s default.
+DEFAULT_TEST_MS = 30_000
+TIMEOUT_RE = re.compile(r"@timeout\(\s*ms:\s*([0-9_]+)\s*\)")
+TEST_RE = re.compile(r'^\s*test\s+"((?:[^"\\]|\\.)*)"')
+NAMESPACE_RE = re.compile(r"^namespace\s+([A-Za-z0-9_.]+)")
+
+
+def own_limits():
+    """Each test's own limit, in ms, by the name blood gives it: `namespace.title`, from the
+    `@timeout` above its `test` line."""
+    out = {}
+    for rel in blood_files("*_tests.blood"):
+        ns = ""
+        pending = None
+        for line in source_lines(rel):
+            m = NAMESPACE_RE.match(line)
+            if m and not ns:
+                ns = m.group(1)
+            m = TIMEOUT_RE.search(line)
+            if m and line.lstrip().startswith("@"):
+                pending = int(m.group(1).replace("_", ""))
+            m = TEST_RE.match(line)
+            if m:
+                out[f"{ns}.{m.group(1)}"] = pending if pending is not None else DEFAULT_TEST_MS
+                pending = None
+            elif pending is not None and not line.lstrip().startswith("@") and line.strip():
+                pending = None
+    return out
+
+
+def capped(want, test_timeout):
+    """`--timeout NAME=SEC` for each test whose own limit is longer than `test_timeout` seconds:
+    blood ends such a test at that time and names it, where the step's own limit could not."""
+    limits = own_limits()
+    args = []
+    for n in want:
+        if limits.get(n, DEFAULT_TEST_MS) > test_timeout * 1000:
+            args += ["--timeout", f"{n}={test_timeout}"]
+    return args
+
+
+def run(name, label=None, timeout=None, test_timeout=None):
     all_suites = suites()
     if name not in all_suites:
         raise Gate(f"no suite {name!r} in {SUITES.relative_to(ROOT)}")
@@ -594,8 +647,10 @@ def run(name, label=None, timeout=None):
     out_dir.mkdir(exist_ok=True)
     json_path = out_dir / f"{label}.json"
     cmd = ["blood", *blood_flags(), "--json", "test", "--show-output", *s["args"]]
+    caps = capped(want, test_timeout) if test_timeout else []
     env = dict(os.environ, BLOOD_NO_VERDICT_CACHE="1")
-    say(f"suite {label}: {' '.join(cmd)}")
+    say(f"suite {label}: {' '.join(cmd)}" + (f" (and {len(caps) // 2} tests held to {test_timeout} s each)" if caps else ""))
+    cmd += caps
     say(f"  {len(want)} tests on its list; their results come at the end, from blood's JSON.")
     started = time.monotonic()
     with open(json_path, "w", encoding="utf-8") as out, open(out_dir / f"{label}.stderr", "w", encoding="utf-8") as err:
@@ -603,16 +658,17 @@ def run(name, label=None, timeout=None):
         try:
             code = p.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(p.pid, signal.SIGINT)
+            # blood goes on after SIGINT until its tests end; SIGTERM ends it at once, saying nothing.
+            os.killpg(p.pid, signal.SIGTERM)
             try:
                 p.wait(timeout=60)
             except subprocess.TimeoutExpired:
                 os.killpg(p.pid, signal.SIGKILL)
                 p.wait()
             raise Gate(
-                f"suite {label}: blood was ended after {timeout} s, which is the step's limit. Its JSON comes only at the"
-                f" end, so which test was still running is not known here: run `blood test --show-output {' '.join(s['args'])}`"
-                " to see it, or raise the limit if the suite only grew."
+                f"suite {label}: blood was ended after {timeout} s, the step's limit for the whole run. blood says"
+                " nothing when it is ended, so which test was running is not known here. Give the step"
+                " `--test-timeout SEC` below its limit: blood then ends a test that runs longer itself, and names it."
             )
     secs = time.monotonic() - started
     stderr_tail = (out_dir / f"{label}.stderr").read_text(encoding="utf-8", errors="replace")[-4000:]
@@ -622,6 +678,14 @@ def run(name, label=None, timeout=None):
         raise Gate(f"suite {label}: blood gave no JSON (exit {code}) after {secs:.0f} s:\n{stderr_tail}")
     report = judge(name, label, data, want)
     say(report)
+    # What a suite asks to show of its tests' output, such as the numbers they measured.
+    if s.get("show"):
+        show = re.compile(s["show"])
+        for c in data.get("choices") or []:
+            o = c.get("observation") or {}
+            for line in ((o.get("stdout") or "") + (o.get("stderr") or "")).splitlines():
+                if show.search(line):
+                    say(f"  {line}")
     say(f"  {secs:.0f} s; the JSON is {json_path.relative_to(ROOT)}.")
 
 
@@ -706,7 +770,8 @@ def main(argv):
     p = sub.add_parser("run")
     p.add_argument("suite")
     p.add_argument("--label")
-    p.add_argument("--timeout", type=int)
+    p.add_argument("--timeout", type=int, help="the whole run's limit, in seconds; a backstop that cannot name a test")
+    p.add_argument("--test-timeout", type=int, help="no test runs longer than this, in seconds; blood names one that does")
     p = sub.add_parser("judge", help="check a suite's saved JSON against its list")
     p.add_argument("suite")
     p.add_argument("json_file")
@@ -727,7 +792,7 @@ def main(argv):
         elif a.cmd == "lists":
             lists(a.suite, a.update)
         elif a.cmd == "run":
-            run(a.suite, a.label, a.timeout)
+            run(a.suite, a.label, a.timeout, a.test_timeout)
         elif a.cmd == "judge":
             want = committed_list(a.suite)
             if want is None:

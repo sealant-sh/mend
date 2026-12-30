@@ -21,6 +21,7 @@ gitrepo.a run that says more than its bound is stopped as it says it, not after
 gitrepo.a submodule whose .git points outside is the index's gitlink, never read
 gitrepo.a symlinked .git, a .git file that points out, and refs that name paths are refused
 gitrepo.every repository state the capture suite makes derives the tree git add -A stages, and nothing of it runs
+gitrepo.landings leave the person's repository as git left it: nothing repacks it, nothing is left running
 gitrepo.names git's fsck refuses refuse the checkpoint, naming the path; a file past the bound too
 gitrepo.packs that lie or inflate without end are refused before git sees them, in bounded time
 gitrepo.random repositories derive the tree git add -A stages, with the seed to make each again
