@@ -718,120 +718,140 @@ test "two asks: no late, repeated or reordered status or ask lets unsaved work b
     r.verdict.assert_proved()
 }
 
+@timeout(ms: 120_000)
 test "the model catches a status older than the newest recorded, taken anyway" {
     let m = asks()
     m.takes_old_status = true
     caught(m, "unsaved work removed")
 }
 
+@timeout(ms: 120_000)
 test "the model catches a node that delivers a late ask" {
     let m = asks()
     m.node_delivers_late = true
     caught(m, "unsaved work removed")
 }
 
+@timeout(ms: 120_000)
 test "the model catches an issue that skips the evidence check (broken-issue-skips-evidence)" {
     let m = removers()
     m.issue_skips_evidence = true
     caught(m, "sent on stale evidence")
 }
 
+@timeout(ms: 120_000)
 test "the model catches an authorization on a read the evidence moved past (broken-reissue-on-stale-decision)" {
     let m = removers()
     m.authorize_on_stale_read = true
     caught(m, "sent on stale evidence")
 }
 
+@timeout(ms: 120_000)
 test "the model catches an ask opened while a removal is issued with its hold lapsed (broken-observe-while-issued)" {
     let m = removers()
     m.ask_while_issued = true
     caught(m, "asked before removal")
 }
 
+@timeout(ms: 120_000)
 test "the model catches a takeover that sends a second request while the first is unknown (broken-release-over-unknown)" {
     let m = removers()
     m.reissue_over_unknown = true
     caught(m, "removed while not issued")
 }
 
+@timeout(ms: 120_000)
 test "the model catches a release without the node's answer (broken-release-before-bound)" {
     let m = removers()
     m.release_without_node = true
     caught(m, "removed while not issued")
 }
 
+@timeout(ms: 120_000)
 test "the model catches a node that acts on a request it said it refused (assumption-send-outlives-bound)" {
     let m = removers()
     m.node_acts_after_refusing = true
     caught(m, "removed while not issued")
 }
 
+@timeout(ms: 120_000)
 test "the model catches a removal recorded on an unknown outcome (broken-complete-on-unknown)" {
     let m = removers()
     m.complete_on_unknown = true
     caught(m, "removed but present")
 }
 
+@timeout(ms: 120_000)
 test "the model catches an authorization over a removed workspace (broken-authorize-over-deleted)" {
     let m = removers()
     m.authorize_over_removed = true
     caught(m, "removal undone")
 }
 
+@timeout(ms: 120_000)
 test "the model catches an ask of a removed workspace (broken-observe-deleted)" {
     let m = removers()
     m.ask_removed = true
     caught(m, "asked of a removed workspace")
 }
 
+@timeout(ms: 120_000)
 test "the model catches an authorization while an ask is open (broken-authorize-over-recovery)" {
     let m = removers()
     m.authorize_over_ask = true
     caught(m, "authorized while asked")
 }
 
+@timeout(ms: 120_000)
 test "the model catches a missing workspace relabelling a stopped one (broken-label-unranked)" {
     let m = removers()
     m.gone_overwrites = true
     caught(m, "label weakened")
 }
 
+@timeout(ms: 120_000)
 test "the model catches a label read from the last status over a removal (broken-save-unranked)" {
     let m = removers()
     m.label_prefers_status = true
     caught(m, "label weakened")
 }
 
+@timeout(ms: 120_000)
 test "the model catches a removal as missing without the node's word (broken-missing-without-gone-runtime)" {
     let m = removers()
     m.gone_without_node_word = true
     caught(m, "removed label on a present workspace")
 }
 
+@timeout(ms: 120_000)
 test "the model catches a keep decision that writes its label (finding-label-weakened)" {
     let m = removers()
     m.keep_writes_label = true
     caught(m, "label weakened")
 }
 
+@timeout(ms: 120_000)
 test "the model catches a decision to remove unsaved work" {
     let m = removers()
     m.remove_unsaved = true
     caught(m, "unsaved work removed")
 }
 
+@timeout(ms: 120_000)
 test "the model catches a status that closes asks it does not cover" {
     let m = asks()
     m.record_closes_uncovered = true
     caught(m, "unsaved work removed")
 }
 
+@timeout(ms: 120_000)
 test "the model catches a fence that closes the asks of a workspace nobody discarded" {
     let m = asks()
     m.fence_undiscarded = true
     caught(m, "unsaved work removed")
 }
 
+@timeout(ms: 120_000)
 test "the model catches asks closed by a fence the node has not made" {
     let m = asks()
     m.fence_without_node = true
@@ -850,6 +870,7 @@ test "a fence closes a discarded workspace's asks up to it, and nothing else" {
     assert all.authorize(all.version) is .Granted { .. }
 }
 
+@timeout(ms: 120_000)
 test "the model catches an ask taken after the owner discarded" {
     let m = asks()
     m.ask_after_discard = true
