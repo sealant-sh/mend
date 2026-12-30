@@ -19,6 +19,8 @@ cat > "$GIT_CONFIG_GLOBAL" <<EOF
 	allow = always
 [gc]
 	auto = 0
+[maintenance]
+	auto = false
 [advice]
 	detachedHead = false
 [commit]

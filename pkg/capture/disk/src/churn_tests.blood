@@ -17,7 +17,7 @@ test "a tree changed all the time while it is captured always restores, and is e
         let s = "$d/scratch"
         let _ = sh("""
             mkdir -p '$root' '$s/home'
-            printf '[user]\\n\\tname = T\\n\\temail = t@example.invalid\\n[init]\\n\\tdefaultBranch = main\\n[gc]\\n\\tauto = 0\\n' > '$s/gitconfig'
+            printf '[user]\\n\\tname = T\\n\\temail = t@example.invalid\\n[init]\\n\\tdefaultBranch = main\\n[gc]\\n\\tauto = 0\\n[maintenance]\\n\\tauto = false\\n' > '$s/gitconfig'
             export HOME='$s/home' GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL='$s/gitconfig'
             git init -q '$root/repo'
             for i in $$(seq 30); do printf '%s\\n' $$i > '$root/repo/f'$$i; done
