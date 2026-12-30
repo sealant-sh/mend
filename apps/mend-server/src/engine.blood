@@ -30,6 +30,8 @@ pub const READ_BUDGET: u64 = 4_194_304
 pub const MAX_UNSENT: u64 = 67_108_864
 /// How often the engine looks for stops and exports to tell the nodes.
 pub const STOPS_MS: u64 = 500
+/// How often an ask whose purpose passed, and that is still open, is told to its node again.
+pub const NOOPS_AGAIN_MS: u64 = 60_000
 /// A channel that says no hello in this long is closed.
 pub const HELLO_MS: u64 = 10_000
 /// A tick that comes this long after the one before says this server stood still.
@@ -90,6 +92,9 @@ priv struct Engine {
     active: Map<str, Active>
     links: Vec<Link>
     next_stops_ms: u64
+    /// When every open ask whose purpose passed is told again: a guest that did not answer the
+    /// first time may now.
+    next_noops_ms: u64 = 0
     /// When this server last heard each node, in its own life, and since when it has listened: it
     /// started then, or stood still until then.
     seen: Map<str, u64>
@@ -519,6 +524,10 @@ priv fn tend(mut e: Engine) needs { sql.Db, Hub, std.sys.Stdio, std.sys.Clock } 
         }
         // Asks whose purpose passed (a turn settled, a stop taken over, an export answered): a
         // no-op with the number, so the guest's next status closes them.
+        if now_ms() >= e.next_noops_ms {
+            e.next_noops_ms = now_ms() + NOOPS_AGAIN_MS
+            for l in mut e.links { l.noops = Map.new() }
+        }
         for d in move store.dead_asks()? {
             let .Some(i) = link_of(e, d.node_id) else { continue }
             let key = "${d.session_id}/${d.inc}"
@@ -674,7 +683,18 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
         }
         if now >= next_tokens {
             let tokens = provide { sql.pg.Pooled(pool) } { try store.node_tokens() }
-            if tokens is .Ok(list) { Hub.set_node_tokens(list) }
+            if tokens is .Ok(list) {
+                // A node revoked or forgotten while its channel is open: it is given nothing more.
+                let k: u64 = 0
+                while k < e.links.len() {
+                    if !list.any({ t => t.1 == e.links[k].node }) {
+                        drop_link(mut e, k, "its token was revoked")
+                        continue
+                    }
+                    k += 1
+                }
+                Hub.set_node_tokens(list)
+            }
             next_tokens = now + TOKEN_REFRESH_MS
         }
         accept(mut e)

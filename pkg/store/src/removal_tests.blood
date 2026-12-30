@@ -234,6 +234,37 @@ test "a discard is the owner's alone, on what was shown, audited, its asks fence
 priv struct KindRow { kind: str }
 
 @tag("db")
+test "a discard says what this workspace loses, not what the session's other one saved since" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("removal discard words") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, sid, w) = held_session("n1")?
+                let add = "INSERT INTO captures (worktree_id, chain, n, id, kind, epoch, registered_at) VALUES"
+                let _ = sql"${sql.frag(add)} ($w::uuid, 'repo', 1, decode(repeat('01', 32), 'hex'), 'auto', 1, now() - interval '3 hours')".exec()?
+                // Another machine took the session over and has just saved.
+                let _ = sql"UPDATE sessions SET node_id = 'n2' WHERE id = $sid::uuid".exec()?
+                assert open_ask(sid, "n2", "turn", "t2")? is .Opened { .. }
+                let _ = sql"UPDATE workspaces SET epoch = 2 WHERE session_id = $sid::uuid AND node_id = 'n2'".exec()?
+                let _ = sql"${sql.frag(add)} ($w::uuid, 'repo', 2, decode(repeat('02', 32), 'hex'), 'auto', 2, now())".exec()?
+                let p = discard_preview(ada, sid, "", "n1")? ?? fail sql.Error.NotFound
+                assert p.lost.contains("180 min ago")
+                // The audit keeps what the person was told, though the session has two workspaces.
+                assert discard(ada, sid, p.id, p.code)? is .Done { .. }
+                assert row_of(sid, "n1")?.discard_lost == p.lost
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
 test "a node forgotten by the server's owner: what it held reads gone, its token opens nothing, and its sessions may move" {
     provide { std.sys.Host } {
         let .Some(url) = test_database_url("removal forget") else {

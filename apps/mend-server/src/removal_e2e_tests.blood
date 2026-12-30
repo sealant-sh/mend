@@ -557,3 +557,44 @@ test "mend-server forget-node says what is lost, changes nothing without --yes, 
         assert report(failures)
     }
 }
+
+/// A node forgotten while it is connected: a machine given up on that answers after all.
+priv fn forgotten_live(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, [], [], mut failures) else { return node_unset() }
+    let made_b: Option<NodeB> = try node_b(s.r)
+    let .Some(b) = made_b else {
+        end_saving(s, srv, node, ["node B could not be made"])
+        return false
+    }
+    let nb: Option<Bg> = .None
+    let ran: Option<()> = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+        check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered")
+        let holder = holder_of(s.r, s.sid).0
+        let id = holder.split("/").get_cloned(0) ?? ""
+        let (gone, said) = server_says(s.r.kit.server, s.r.db_url, ["forget-node", "--node", id, "--yes"])
+        check(mut failures, gone == 0, "node A is forgotten: $said")
+        check(mut failures, wait_said(s.server_log, "its token was revoked", 1, 20_000), "its open channel is closed")
+        nb = .Some(bg_node_b(s.r, b, s.port)?)
+        let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+        let seen = try read_until_settled(s.port, s.r.key, s.sid, t, 60_000)
+        let (text, outcome) = match seen { .Ok(v) => turn_text(v.view_of(), t), .Err(_) => ("", "never settled") }
+        check(mut failures, outcome == "completed" && text.contains("history: first"), "the session goes on on node B: $outcome $text")
+        check(mut failures, leftovers(s.r, rig_path(s.r, "state"), s.sid, "").contains("container") || s.r.kit.runtime == "vm", "node A removed nothing by itself")
+    }
+    check(mut failures, ran.is_some(), "ran without errors")
+    if nb is .Some(x) { kill_bg(x) }
+    end_b(s.r, b)
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("removal")
+@timeout(ms: 900_000)
+test "a node forgotten while it is connected gets nothing more, and its session goes on elsewhere" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert forgotten_live("a node forgotten while it is connected gets nothing more")
+    }
+}

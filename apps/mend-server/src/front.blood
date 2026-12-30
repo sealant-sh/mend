@@ -307,6 +307,11 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             if draft.workspace.len() > 63 || draft.node.len() > 64 || draft.confirm.len() > 16 { return error_reply(400, "invalid", "a workspace, a node and a code") }
             // The owner's alone: anyone else's session answers as a missing one.
             let .Some(p) = store.discard_preview(person, id, draft.workspace, draft.node)? else {
+                if draft.node.is_empty() && store.get_session(person, id)? is .Some(_) {
+                    let on: Vec<str> = []
+                    for w in move store.workspaces_of(id)? { if w.removal != "removed" { on.push(w.node_id.clone()) } }
+                    if on.len() > 1 { return error_reply(409, "ambiguous", "the session has a workspace on more than one machine; name the machine with --node: ${std.text.join(on, " or ")} (mend saves says what each holds)") }
+                }
                 return error_reply(404, "not_found", "the session has no such workspace that is not removed; mend saves lists them")
             }
             let label = store.label_name(p.label)

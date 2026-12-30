@@ -373,7 +373,7 @@ jobs:
           blood --frozen test --tag removal --show-output 2>&1 | tee out/removal-tests.txt
           if grep -q 'SKIPPED' out/removal-tests.txt; then echo "a removal test was skipped, which proves nothing" >&2; exit 1; fi
           grep -q ' skipped=0 refused=0' out/removal-tests.txt || { echo "a removal test was skipped or refused" >&2; exit 1; }
-          grep -q 'executed=6 ' out/removal-tests.txt || { echo "not every removal test ran" >&2; exit 1; }
+          grep -q 'executed=7 ' out/removal-tests.txt || { echo "not every removal test ran" >&2; exit 1; }
 
   # mend-egress: its OpenSSL binding, the pure policy core, and the built proxy end to end
   # against the stand-in internet in apps/mend-egress/testdata. A skipped test fails it.

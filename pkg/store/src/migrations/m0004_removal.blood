@@ -68,7 +68,4 @@ CREATE INDEX workspace_asks_ref ON workspace_asks (workspace_id, ref);
 
 -- A node the server's owner forgot: its token opens nothing again, and what it held is gone.
 ALTER TABLE nodes ADD COLUMN forgotten_at timestamptz;
-
--- A final save that failed is asked again on its own, from 10 s doubling to 5 min.
-ALTER TABLE sessions ADD COLUMN save_retry_at timestamptz, ADD COLUMN save_retries integer NOT NULL DEFAULT 0;
 "#

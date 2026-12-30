@@ -158,7 +158,9 @@ is lost (`every change in it after its last registered save, 3 min ago; 3 captur
 no chain has. Commits, branches and stashes made in it since then are lost too; the session's saves
 and its branch stay.`) and a code: six hex digits of the row and its version. On a terminal `mend
 discard` asks the person to type `discard`; without one it prints the lost words and the code and
-changes nothing, and `--confirm CODE` discards. The code changes when the workspace's evidence
+changes nothing, and `--confirm CODE` discards. What is lost is counted from the last save registered under this workspace's lease or an earlier
+one, never from what another workspace saved after it took the session over. A session with a
+workspace on two machines needs `--node`, and the refusal names them. The code changes when the workspace's evidence
 does, so an old code, or a script that never read the answer, discards nothing. A workspace that
 runs a turn of the session is not discarded: stop it first. The discard is recorded on the row and
 on the session's record with who, when and what they were told (`workspace.discarded`).
@@ -185,7 +187,7 @@ rank `gone` below `stopped` below `discarded`, and a removed one never changes.
 discarded, or not saved with how much only it holds, and changes nothing. With `--yes` it forgets
 it: its token opens nothing again, every workspace it held is removed as `gone` on the owner's word
 (`forgotten`), with their asks and their stale records, their worktrees' leases are let go, and
-their sessions may move at once. A forgotten node that comes back is refused on every request, so
+their sessions may move at once. A forgotten node that is connected has its channel closed within a second or two. One that comes back is refused on every request, so
 it is asked for nothing and removes nothing by itself (it never removes without a request).
 
 ## `mend-node rm` by hand

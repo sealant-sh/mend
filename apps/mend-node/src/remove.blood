@@ -147,9 +147,16 @@ priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.
     let locked = try lock_workspace(dir)
     let .Ok(lock) = locked else { return }
     // The guest's word, now: closed to every new process when its work is saved.
-    let running = match try runtime.Runtime.inspect(ws) {
+    let looked = try runtime.Runtime.inspect(ws)
+    let running = match looked {
         .Ok(.Some(w)) => w.state == .Running,
-        _ => false,
+        .Ok(.None) => false,
+        // Not known to be stopped: it may run, and hold work done since it said saved.
+        .Err(e) => {
+            std.sys.Fs.close_quiet(move lock)
+            say("workspace $ws: cannot see whether it runs: ${show_runtime(e)}; its removal waits")
+            return
+        },
     }
     let kept_why: str = ""
     if running {

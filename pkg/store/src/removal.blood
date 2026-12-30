@@ -413,7 +413,23 @@ pub fn discard_code(w: WsRow) -> str {
     std.text.to_hex(head)
 }
 
-/// What discarding `w` would lose.
+/// How long ago work this workspace holds was last registered: by it, or by the one before it
+/// that it came back from. Never by another that took the session over since, whose saves have
+/// nothing of this one's work. -1 while none of it holds the session's code.
+priv fn saved_before(w: WsRow) -> i64 needs { sql.Db } fails { sql.Error } {
+    let sid = w.session_id.clone()
+    let epoch = w.epoch
+    sql"SELECT CASE WHEN bool_or(c.chain = 'repo') THEN min(extract(epoch FROM now() - c.registered_at))::bigint ELSE -1 END FROM captures c JOIN worktrees t ON t.id = c.worktree_id WHERE t.session_id = $sid::uuid AND c.epoch <= $epoch".scalar<i64>()?
+}
+
+/// What discarding `w` would lose, as its owner reads it.
+priv fn lost_of(w: WsRow) -> str needs { sql.Db } fails { sql.Error } {
+    let sid = w.session_id.clone()
+    let n = w.node_id.clone()
+    let unsaved = sql"SELECT coalesce(max(unsaved), 0)::bigint FROM stale_workspaces WHERE session_id = $sid::uuid AND node_id = $n".scalar<i64>()?
+    lost_words(w, unsaved, saved_before(w)?)
+}
+
 priv fn lost_words(w: WsRow, unsaved: i64, since: i64) -> str {
     if w.saved && !w.row().asked() { return "nothing: its work is saved, and its saves stay" }
     let stale = if unsaved > 0 { "; $unsaved captures of its work that no chain has" } else { "" }
@@ -429,10 +445,7 @@ pub fn discard_preview(owner: str, id: str, workspace: str, node: str) -> Option
     let rows = sql"${sql.frag(select)} WHERE session_id = $id::uuid AND removal <> 'removed' AND (name = $workspace OR $workspace = '') AND (node_id = $node OR $node = '') ORDER BY created_at".query_as<WsRow>()?
     if rows.len() != 1 { return .None }
     let w = rows[0].clone()
-    let n = w.node_id.clone()
-    let unsaved = sql"SELECT coalesce(max(unsaved), 0)::bigint FROM stale_workspaces WHERE session_id = $id::uuid AND node_id = $n".scalar<i64>()?
-    let since = last_saved_secs(id)?
-    .Some(DiscardPreview { id: w.id.clone(), node: w.node_id.clone(), workspace: w.name.clone(), label: removal.label(w.row()), lost: lost_words(w, unsaved, since), code: discard_code(w) })
+    .Some(DiscardPreview { id: w.id.clone(), node: w.node_id.clone(), workspace: w.name.clone(), label: removal.label(w.row()), lost: lost_of(w)?, code: discard_code(w) })
 }
 
 /// What a discard came to.
@@ -449,8 +462,8 @@ pub enum Discarded {
 /// The owner discards workspace row `ws` of session `id`, confirming `code`. Audited: who, when,
 /// and what they were told is lost. Nothing is asked of it afterwards.
 pub fn discard(owner: str, id: str, ws: str, code: str) -> Discarded needs { sql.Db } fails { sql.Error } {
-    let .Some(preview) = sql"SELECT name FROM workspaces WHERE id = $ws::uuid AND session_id = $id::uuid".scalar_opt<str>()? else { return Discarded.NotFound }
-    let shown = discard_preview(owner, id, preview, "")?
+    let .Some(shown) = workspace_row(ws)? else { return Discarded.NotFound }
+    let lost = lost_of(shown)?
     sql.tx({ mut tx =>
         let .Some(placed) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $id::uuid AND owner_id = $owner::uuid FOR UPDATE")? else { return Discarded.NotFound }
         let select = ws_select()
@@ -461,7 +474,6 @@ pub fn discard(owner: str, id: str, ws: str, code: str) -> Discarded needs { sql
         if busy && placed == w.node_id { return Discarded.Busy }
         let r = w.row()
         let next = r.discard()
-        let lost = if shown is .Some(p) { p.lost.clone() } else { "" }
         if next != r {
             let wid = w.id.clone()
             write_ws(tx, wid, r, next)?
