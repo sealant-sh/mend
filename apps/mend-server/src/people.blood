@@ -207,7 +207,7 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
             let d = match move read_body<api.KeyDraft>(req) { .Ok(d) => d, .Err(r) => return r }
             if d.name.trim().is_empty() || d.name.len() > 200 { return error_reply(400, "invalid", "name the key: what it is for") }
             if d.days > store.KEY_MAX_DAYS.to_u64() { return error_reply(400, "invalid", "a key lasts at most ${store.KEY_MAX_DAYS} days, or 0 for never") }
-            let key = new_access_key() catch { _ => return error_reply(503, "unavailable", "no randomness") }
+            let key = new_access_key() catch { std.os.Errno { .. } => return error_reply(503, "unavailable", "no randomness") }
             let .Some(k) = store.create_key(g, key_hash(key), d.name.trim(), d.days.to_i64())? else { return not_found() }
             let shown = key_view(k)
             shown.key = key.clone()
@@ -369,7 +369,7 @@ priv fn answer_secret(route: api.Route, req: http.Request) -> http.Outcome needs
             let d = match move read_body<api.AcceptDraft>(req) { .Ok(d) => d, .Err(r) => return r }
             if !is_secret(d.token) { return not_found() }
             if d.key_name.len() > 200 { return error_reply(400, "invalid", "a key's name has at most 200 bytes") }
-            let key = if d.key_name.trim().is_empty() { "" } else { new_access_key() catch { _ => return error_reply(503, "unavailable", "no randomness") } }
+            let key = if d.key_name.trim().is_empty() { "" } else { new_access_key() catch { std.os.Errno { .. } => return error_reply(503, "unavailable", "no randomness") } }
             let key_hash_of: Option<Vec<u8>> = if key.is_empty() { .None } else { .Some(key_hash(key)) }
             let got = if d.login.is_empty() {
                 // As whoever is signed in: no second account.

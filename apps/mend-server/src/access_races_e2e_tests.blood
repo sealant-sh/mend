@@ -306,9 +306,9 @@ test "one invitation accepted eight times at once makes one member, and two owne
             // Carol becomes an owner; then Ada and Carol demote each other at once, ten times.
             let promote = send(w.port, "POST", "/org/members/${carol.id}/role", "", ada.cookie, w.origin, r#"{"role":"owner"}"#)?
             check(mut failures, promote.status == 200, "Ada makes Carol an owner: ${promote.status} ${promote.body}")
+            let port = w.port
+            let origin = w.origin.clone()
             for round in 0u64..10 {
-                let port = w.port
-                let origin = w.origin.clone()
                 let (a, c) = scope {
                     let ta = fork { (try send(port, "POST", "/org/members/${carol.id}/role", "", ada.cookie, origin, r#"{"role":"member"}"#)).ok().map({ move r => r.status }) ?? 0 }
                     let tc = fork { (try send(port, "POST", "/org/members/${ada.id}/role", "", carol.cookie, origin, r#"{"role":"member"}"#)).ok().map({ move r => r.status }) ?? 0 }
@@ -414,6 +414,7 @@ test "a person removed while they send prompts and read a stream: their streams 
         }
         let log = close_access_rig(move rig)
         check(mut failures, ran.is_ok(), "ran without errors: ${std.text.show(ran.err())}")
+        check(mut failures, !log.contains("long password"), "no password in the log")
         assert report(failures)
     }
 }
