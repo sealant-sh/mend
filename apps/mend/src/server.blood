@@ -462,6 +462,17 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
     let plan = Plan { server_bin: progs.server.clone(), node_bin: progs.node.clone(), guest: progs.guest.clone(), server_port: inst.server_port, runtime: inst.runtime.clone(), image: inst.image.clone(), codex_login: inst.codex_login.clone() }
     let keeper = running_keeper(root)
     if !fresh && all_up(root, inst, plan) {
+        // A start killed once everything ran, and before it saved the login, left this to do.
+        let dir = config_dir() catch { p => fail stuck(p.message) }
+        let saved = try load_login(dir)
+        let missing = if saved is .Err(p) { p.missing } else { false }
+        if missing {
+            let key = (read_private(secret_path(root, "access-key"))? ?? "").trim()
+            if api.is_access_key(key) {
+                note("Mend is already running at $url_now. This machine's ${login_here(root, inst.server_port, key)?}")
+                return
+            }
+        }
         note("Mend is already running at $url_now; nothing changed. mend server status shows each part.")
         return
     }

@@ -247,6 +247,12 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
             let again = start_site(s)?
             check(mut failures, again.code == 0 && again.err.contains("already running") && again.err.contains("nothing changed"), "a second start changes nothing and says so: $again")
             check(mut failures, load_keeper_state(s.state) == before, "the second start left the keeper and its parts as they were")
+            // As a start killed once everything ran, and before it saved the login, leaves it.
+            std.sys.Fs.remove(std.path.join(s.dir, "cfg/$LOGIN_FILE"))?
+            let finished = start_site(s)?
+            check(mut failures, finished.code == 0 && finished.err.contains("already running") && finished.err.contains("mend is logged in to it"), "a start that finds all running and no login logs in: $finished")
+            check(mut failures, load_keeper_state(s.state) == before, "and leaves the keeper and its parts as they were")
+            check_one_set(s, mut failures, "after the login was saved again")?
             let status = mend_run(s, ["server", "status"], 60_000)?
             for part in ["postgres  running, answers", "server    running, answers", "node      running, connected", "PostgreSQL 18", "mend-server 0.1.0-blood", "mend-node 0.1.0-blood", "logs"] {
                 check(mut failures, status.err.contains(part), "status shows $part: ${status.err}")
