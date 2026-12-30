@@ -78,7 +78,7 @@ priv fn fetch_one(reach: Reach, f: nodeproto.Fetch) -> Got needs { ossl.Sys, std
     let full = if f.url.starts_with("/") { "${reach.server}${f.url}" } else { f.url.clone() }
     let .Some(u) = (try objstore.parse_url(full)).ok() else { return .Failed { why: "a URL this node cannot reach: $full" } }
     // A URL of the store's own, not the server's: checked against the store's CA when it has one.
-    if !f.url.starts_with("/") { u.dial.ca_file = reach.store_ca_file.clone() }
+    if !f.url.starts_with("/") { u.dial.ca_file = reach.store_ca_file.clone() } else { u = server_url(reach.server, reach.server_ca_file, reach.server_hosts_file, f.url) catch { Broke { why, .. } => return .Failed { why } } }
     u.dial.reuse = reach.store_reuse
     let sealed = capture.vault.sealed_size(f.size)
     // Two minutes, and a second more for each 4 MB: a stalled store is given up on. The server's

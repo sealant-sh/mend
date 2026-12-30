@@ -216,7 +216,7 @@ test "a login connected again or removed reaches idle workspaces at once, also a
             // The server starts again, and forgets nothing the node holds: removing reaches both.
             kill_bg(srv)
             srv = refreshing_server(r, port, server_log, 1, provider, data, [])?
-            check(mut failures, wait_said(node_log, "connected to the server", 2, 60_000), "the node is back")
+            check(mut failures, wait_said(node_log, "connected to http://", 2, 60_000), "the node is back")
             check(mut failures, call(port, "POST", "/logins/codex/remove", r.key, "")?.status == 200, "the subscription is removed")
             check(mut failures, call(port, "POST", "/logins/claude/remove", r.key, "")?.status == 200, "and the token")
             let blanked = until_ms(60_000, { => (try in_workspace(r, csid, "agent", "wc -c < ~/.codex/auth.json")).ok() is .Some(o) && o.stdout.trim() == "0" })

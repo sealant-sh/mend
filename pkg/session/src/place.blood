@@ -28,6 +28,9 @@ pub struct Seen {
     pub ended: bool = false
     /// Sessions it runs now: a new or moved session goes to the node with the fewest.
     pub load: u64 = 0
+    /// Whether it may run the session at all (`fit`). Only a machine that fits takes a session
+    /// anew; one the session is on keeps it while what stops it is only room.
+    pub fit: Fit = .Fits
 }
 
 /// Where the session goes.
@@ -42,16 +45,19 @@ pub enum Place {
     Wait { left_ms: u64 }
     /// No node can take it now.
     Nowhere
+    /// Its node is connected and may not run it any more (drained, or not the session's): its
+    /// workspace there is saved and removed first, and then it moves.
+    Leaving
 }
 
 /// No node yet.
 pub const NO_NODE: u64 = std.u64.MAX
 
-/// The connected node with the fewest sessions, `skip` aside, the lowest index on a tie.
+/// The connected node that fits with the fewest sessions, `skip` aside, the lowest index on a tie.
 priv fn least(nodes: [Seen], skip: u64) -> Option<u64> {
     let best: Option<u64> = .None
     for i in 0..nodes.len() {
-        if i == skip || !nodes[i].connected { continue }
+        if i == skip || !nodes[i].connected || nodes[i].fit != Fit.Fits { continue }
         best = match best {
             .None => .Some(i),
             .Some(b) => if nodes[i].load < nodes[b].load { .Some(i) } else { .Some(b) },
@@ -66,13 +72,16 @@ pub fn place(current: u64, nodes: [Seen]) -> Place {
         return match least(nodes, NO_NODE) { .Some(i) => .To(i), .None => .Nowhere }
     }
     let here = nodes[current]
-    if here.connected && !here.ended { return .Stay }
-    if !here.ended && here.away_ms < LEASE_MS { return .Wait { left_ms: LEASE_MS - here.away_ms } }
+    let allowed = here.fit.is_room()
+    if !here.ended {
+        if here.connected { return if allowed { .Stay } else { .Leaving } }
+        if here.away_ms < LEASE_MS { return .Wait { left_ms: LEASE_MS - here.away_ms } }
+    }
     // Ended, or away past the lease. The node itself may take it again, as a new workspace, when
-    // it is the one connected: it restores from the server like any other.
+    // it is the one connected and may run it: it restores from the server like any other.
     match least(nodes, current) {
         .Some(i) => .To(i),
-        .None => if here.connected { .To(current) } else { .Nowhere },
+        .None => if here.connected && allowed { .To(current) } else { .Nowhere },
     }
 }
 

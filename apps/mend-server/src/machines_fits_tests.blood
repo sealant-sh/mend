@@ -1,0 +1,47 @@
+namespace mend.server
+
+// What a session's readers are told of the machines that could take it. A person's own machine
+// is named, with its numbers, to that person alone: a colleague who reads a shared session, and
+// the session's record that every reader reads, learn only that one of its owner's machines is
+// there and, in plain words, why it cannot take the session.
+
+priv fn own_laptop(fit: session.Fit, why: str, here: bool) -> SeenFit {
+    SeenFit { id: "n-carol", name: "carols-laptop", connected: true, why: why.clone(), here, shown: true, owner: "carol", fit }
+}
+
+priv fn org_box() -> SeenFit {
+    SeenFit { id: "n-box", name: "box", connected: true, why: "it runs 4 sessions, its limit", here: false, shown: true, owner: "", fit: session.Fit.Full }
+}
+
+priv fn bobs() -> SeenFit {
+    SeenFit { id: "n-bob", name: "bobs-laptop", connected: true, why: "it is another person's", here: false, shown: false, owner: "bob", fit: session.Fit.NotYours }
+}
+
+test "a session's own machines are named to its owner alone; a colleague and the record get no name and no numbers" {
+    let low = own_laptop(session.Fit.LowMemory, "it has 900 MiB free, under its limit of 2048 MiB", false)
+    let fits: Vec<SeenFit> = [low.clone(), org_box(), bobs()]
+    let carol = fits_said(fits, "carol")
+    assert carol.contains("carols-laptop: it has 900 MiB free")
+    assert carol.contains("box: it runs 4 sessions")
+    assert !carol.contains("bobs-laptop")
+    // Ada, an owner reading Carol's shared session, and the record ("") alike.
+    for viewer in ["ada", ""] {
+        let said = fits_said(fits, viewer)
+        assert !said.contains("carols-laptop") && !said.contains("900") && !said.contains("2048")
+        assert said.contains("one of its owner's own machines: it is short of memory")
+        assert said.contains("box: it runs 4 sessions, its limit")
+        assert !said.contains("bobs-laptop") && said.contains("1 other machine is another person's")
+    }
+    // Running there: the owner reads where; anyone else, that it is one of the owner's.
+    let there: Vec<SeenFit> = [own_laptop(session.Fit.Fits, "", true), org_box()]
+    assert fits_said(there, "carol") == "it runs on carols-laptop"
+    assert fits_said(there, "ada") == "it runs on one of its owner's own machines"
+    assert fits_said(there, "") == "it runs on one of its owner's own machines"
+    // Free to take it: counted for others, named for the owner.
+    let free: Vec<SeenFit> = [own_laptop(session.Fit.Fits, "", false)]
+    assert fits_said(free, "carol") == "it can run on carols-laptop"
+    assert fits_said(free, "ada") == "it can run on one of its owner's own machines"
+    // The list the route returns: the person's own and the organization's, by the person asking.
+    assert low.named_for("carol") && !low.named_for("ada") && !low.named_for("")
+    assert org_box().named_for("ada") && org_box().named_for("")
+}

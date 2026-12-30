@@ -1,0 +1,157 @@
+namespace session
+
+// One person's session is never placed on another person's machine, nor on another
+// organization's, whatever is full, away, drained or ended: every combination of two machines,
+// and of three with fewer kinds, each machine and the session's current one in every state. A
+// planted placer that takes any connected machine when none fits must be caught.
+
+priv const OWNERS: [str; 3] = ["", "me", "you"]
+priv const ORGS: [str; 2] = ["o1", "o2"]
+
+/// The machine and what the server knows of it, from a number that names one combination.
+priv fn combo(k: u64, with_org: bool) -> (Machine, Seen) {
+    let x = k
+    let owner = OWNERS[x % 3].clone()
+    x = x / 3
+    let org = if with_org { ORGS[x % 2].clone() } else { "o1" }
+    if with_org { x = x / 2 }
+    let drained = x % 2 == 1
+    x = x / 2
+    let full = x % 2 == 1
+    x = x / 2
+    let state = x % 3
+    x = x / 3
+    let ended = x % 2 == 1
+    let m = Machine { organization: org, owner, drained, platform: "linux/x86_64", max_sessions: 1, load: if full { 1 } else { 0 } }
+    let seen = Seen {
+        connected: state == 0,
+        away_ms: if state == 1 { 5_000 } else if state == 2 { LEASE_MS + 1 } else { 0 },
+        ended,
+        load: m.load,
+    }
+    (m, seen)
+}
+
+priv fn combos(with_org: bool) -> u64 { if with_org { 3 * 2 * 2 * 2 * 3 * 2 } else { 3 * 2 * 2 * 3 * 2 } }
+
+priv fn may_run(m: Machine, n: Need) -> bool {
+    m.organization == n.organization && (m.owner.is_empty() || m.owner == n.owner)
+}
+
+/// What a placer that ignores fit when nothing fits would do: the planted bug.
+priv fn place_any(current: u64, nodes: [Seen]) -> Place {
+    let got = place(current, nodes)
+    if !(got is .Nowhere) { return got }
+    for i in 0..nodes.len() { if nodes[i].connected { return .To(i) } }
+    got
+}
+
+/// Counts the placements, over every combination of `n` machines, that put the session on a
+/// machine that may not run it, or keep it on one.
+priv fn wrong_places(n: u64, with_org: bool, planted: bool) -> u64 {
+    let need = Need { organization: "o1", owner: "me" }
+    let per = combos(with_org)
+    let total: u64 = 1
+    for _ in 0..n { total *= per }
+    let wrong: u64 = 0
+    for k in 0..total {
+        let ms: Vec<Machine> = []
+        let seen: Vec<Seen> = []
+        let x = k
+        for _ in 0..n {
+            let (m, s) = combo(x % per, with_org)
+            x = x / per
+            let f = fit(m, need)
+            let shown = s
+            shown.fit = f
+            ms.push(m)
+            seen.push(shown)
+        }
+        for current in 0..n + 1 {
+            let cur = if current == n { NO_NODE } else { current }
+            let got = if planted { place_any(cur, seen.view_of()) } else { place(cur, seen.view_of()) }
+            match got {
+                .To(j) => if !may_run(ms[j], need) || ms[j].drained || (j != cur && fit(ms[j], need) != Fit.Fits) { wrong += 1 },
+                .Stay => if !may_run(ms[cur], need) || ms[cur].drained { wrong += 1 },
+                _ => {},
+            }
+        }
+    }
+    wrong
+}
+
+@timeout(ms: 300_000)
+test "a session is never placed on, nor kept on, a machine that is not for it: every combination of two machines" {
+    assert wrong_places(2, true, false) == 0
+}
+
+@timeout(ms: 300_000)
+test "the same with three machines of one organization" {
+    assert wrong_places(3, false, false) == 0
+}
+
+@timeout(ms: 300_000)
+test "the table catches a placer that takes any connected machine when none fits" {
+    assert wrong_places(2, true, true) > 0
+}
+
+test "fit says the first reason, and who it is for comes first" {
+    let need = Need { organization: "o1", owner: "me" }
+    let base = Machine { organization: "o1", platform: "linux/x86_64" }
+    assert fit(base, need) == Fit.Fits
+    assert fit(Machine { organization: "o2", owner: "you", drained: true, platform: "linux/x86_64" }, need) == Fit.OtherOrganization
+    assert fit(Machine { organization: "o1", owner: "you", drained: true, max_sessions: 1, load: 1, platform: "linux/x86_64" }, need) == Fit.NotYours
+    assert fit(Machine { organization: "o1", owner: "me", platform: "linux/x86_64" }, need) == Fit.Fits
+    assert fit(Machine { organization: "o1", platform: "darwin/arm64" }, need) == Fit.Platform
+    assert fit(Machine { organization: "o1", platform: "" }, need) == Fit.Platform
+    assert fit(Machine { organization: "o1", platform: "linux/x86_64", drained: true, max_sessions: 1, load: 1 }, need) == Fit.Drained
+    assert fit(Machine { organization: "o1", platform: "linux/x86_64", max_sessions: 2, load: 2 }, need) == Fit.Full
+    assert fit(Machine { organization: "o1", platform: "linux/x86_64", max_sessions: 0, load: 900 }, need) == Fit.Fits
+    // Not knowing is not room.
+    assert fit(Machine { organization: "o1", platform: "linux/x86_64", min_memory_mib: 512 }, need) == Fit.Unreported
+    assert fit(Machine { organization: "o1", platform: "linux/x86_64", min_memory_mib: 512, reported: true, free_memory_mib: 100, free_disk_mib: 9 }, need) == Fit.LowMemory
+    assert fit(Machine { organization: "o1", platform: "linux/x86_64", min_disk_mib: 512, reported: true, free_memory_mib: 9_000, free_disk_mib: 9 }, need) == Fit.LowDisk
+    assert fit(Machine { organization: "o1", platform: "linux/x86_64", min_disk_mib: 512, min_memory_mib: 512, reported: true, free_memory_mib: 9_000, free_disk_mib: 9_000 }, need) == Fit.Fits
+    assert Fit.NotYours.words(base) == "it is another person's machine"
+    assert Fit.Full.words(Machine { load: 4 }) == "it runs 4 sessions, its limit"
+}
+
+test "placement with fits: a full or drained machine takes nothing new, and one that is not for the session never keeps it" {
+    let up = Seen { connected: true }
+    let full = Seen { connected: true, fit: .Full }
+    let drained = Seen { connected: true, fit: .Drained }
+    let theirs = Seen { connected: true, fit: .NotYours }
+    assert place(NO_NODE, [full, up]) == Place.To(1)
+    assert place(NO_NODE, [full, drained, theirs]) == Place.Nowhere
+    // Room does not move a session that is there.
+    assert place(0, [full, up]) == Place.Stay
+    // A drained machine keeps the session until its workspace there is saved and gone.
+    assert place(0, [drained, up]) == Place.Leaving
+    assert place(0, [Seen { connected: true, fit: .Drained, ended: true }, up]) == Place.To(1)
+    assert place(0, [Seen { connected: true, fit: .Drained, ended: true }, full]) == Place.Nowhere
+    assert place(0, [theirs, up]) == Place.Leaving
+    // Its own machine, ended and full of itself, takes it again rather than none.
+    assert place(0, [Seen { connected: true, fit: .Full, ended: true }, theirs]) == Place.To(0)
+    // Away within the lease: it waits, drained or not.
+    assert place(0, [Seen { connected: false, away_ms: 1_000, fit: .Drained }, up]) == Place.Wait { left_ms: LEASE_MS - 1_000 }
+}
+
+@tag("measure")
+test "measured: placement of a thousand sessions over a hundred machines" {
+    let ms: Vec<Machine> = []
+    for i in 0u64..100 {
+        let owner = if i % 4 == 0 { "p${i % 10}" } else { "" }
+        ms.push(Machine { organization: "o1", owner, platform: "linux/x86_64", max_sessions: 16, load: i % 17, min_memory_mib: 512, reported: true, free_memory_mib: 1_000 + i, free_disk_mib: 50_000 })
+    }
+    let start = std.perf.now_ns()
+    let moved: u64 = 0
+    for s in 0u64..1_000 {
+        let need = Need { organization: "o1", owner: "p${s % 10}" }
+        let seen: Vec<Seen> = []
+        for m in ms { seen.push(Seen { connected: true, load: m.load, fit: fit(m, need) }) }
+        if place(if s % 3 == 0 { NO_NODE } else { s % 100 }, seen.view_of()) is .To(_) { moved += 1 }
+    }
+    let ns = std.perf.now_ns() - start
+    provide { std.sys.Host } { std.sys.Stdio.eprintln("placement: 1000 sessions x 100 machines in ${ns / 1_000} us, $moved placed anew") }
+    assert ns < 2_000_000_000
+}

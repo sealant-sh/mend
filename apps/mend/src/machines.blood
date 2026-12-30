@@ -1,0 +1,192 @@
+namespace mend
+
+// Machines of one's own. `mend node ...` runs on the machine itself and hands over to mend-node,
+// which speaks TLS to a server elsewhere; `mend nodes ...` asks the server one is signed in to.
+
+/// `mend node pair|install|uninstall|rotate-token ...`: mend-node, with this terminal.
+pub fn node_passthrough(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let .Some(program) = node_program() else {
+        say("cannot find mend-node. Put it next to mend or on PATH, or set MEND_NODE_PROGRAM to where it is.")
+        return 1
+    }
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    c.stdout = .Inherit
+    c.stderr = .Inherit
+    match try std.sys.Process.run_status(c) {
+        .Ok(o) => match o.status {
+            .Code { code } => code,
+            _ => 1,
+        },
+        .Err(e) => {
+            say("could not run $program: ${std.text.show(e.kind)}")
+            1
+        },
+    }
+}
+
+priv fn mib_text(n: i64) -> str {
+    if n < 0 { return "?" }
+    if n >= 10_240 { "${n / 1_024} GiB" } else { "$n MiB" }
+}
+
+priv fn ago(secs: i64) -> str {
+    if secs < 0 { return "never" }
+    if secs < 90 { return "$secs s ago" }
+    if secs < 5_400 { return "${secs / 60} min ago" }
+    if secs < 172_800 { return "${secs / 3_600} h ago" }
+    "${secs / 86_400} days ago"
+}
+
+/// One line per machine: what it is, whose, where and when it was last heard, what it runs, how
+/// full it is. Each fact the machine said of itself says when it said it.
+pub fn machine_lines(ms: Vec<api.Machine>, server_version: str) -> str {
+    if ms.is_empty() { return "no machines: pair one with mend node pair on it\n" }
+    let out = std.bytes.Bytes.new()
+    for m in ms {
+        let whose = if m.whose == "person" { "${clean_text(m.owner)}'s" } else { "the organization's" }
+        let heard = if m.state == "connected" { "connected${if m.addr.is_empty() { "" } else { " from ${clean_text(m.addr)}" }}" } else if m.seen_secs < 0 { "never heard" } else { "last heard ${ago(m.seen_secs)}${if m.addr.is_empty() { "" } else { " from ${clean_text(m.addr)}" }}" }
+        let limit = if m.max_sessions > 0 { m.max_sessions } else { m.slots }
+        let runs = "runs ${m.running} of ${if limit > 0 { "$limit" } else { "any number of" }} sessions (${m.sessions} placed)"
+        let room = if m.reported_secs < 0 { "has not said what it has free" } else { "said ${ago(m.reported_secs)} it has ${mib_text(m.free_memory_mib)} memory and ${mib_text(m.free_disk_mib)} disk free" }
+        let limits: Vec<str> = []
+        if m.min_memory_mib > 0 { limits.push("needs ${mib_text(m.min_memory_mib)} memory free") }
+        if m.min_disk_mib > 0 { limits.push("needs ${mib_text(m.min_disk_mib)} disk free") }
+        out.push_str("${clean_text(m.name)} (${m.id[0..8].clone()}), $whose: ${m.state}; $heard\n")
+        out.push_str("    $runs; $room${if limits.is_empty() { "" } else { "; ${std.text.join(limits, ", ")}" }}\n")
+        let ver = if m.version.is_empty() { "" } else { "mend-node ${clean_text(m.version)}${if m.version != server_version { " (the server is $server_version)" } else { "" }}" }
+        let plat = if m.platform.is_empty() { "" } else { clean_text(m.platform) }
+        let parts: Vec<str> = []
+        if !plat.is_empty() { parts.push(plat) }
+        if !ver.is_empty() { parts.push(ver) }
+        if !parts.is_empty() { out.push_str("    ${std.text.join(parts, ", ")}\n") }
+        if !m.version_problem.is_empty() { out.push_str("    cannot connect: ${clean_text(m.version_problem)}\n") }
+    }
+    out.to_str() ?? ""
+}
+
+/// The machine `wanted` names among those the person sees: its id, its first characters, or its
+/// name.
+priv fn find_machine(mut io: Io, at: Endpoint, wanted: str) -> api.Machine needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let all = call_json<api.MachineList>(mut io, at, .Get, api.Route.ListMachines.pattern(), "", 200)?
+    let hits: Vec<api.Machine> = []
+    for m in all.machines { if m.id == wanted || (wanted.len() >= 4 && m.id.starts_with(wanted)) || m.name == wanted { hits.push(m.clone()) } }
+    if hits.len() == 1 { return hits[0].clone() }
+    if hits.is_empty() { say("no machine you can see is called or numbered ${clean_text(wanted)}: mend nodes lists them.") } else { say("${clean_text(wanted)} names ${hits.len()} machines: give more of its id.") }
+    fail done(1)
+}
+
+/// `mend nodes [--json]`.
+pub fn nodes_list(mut io: Io, at: Endpoint, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    let all = call_json<api.MachineList>(mut io, at, .Get, api.Route.ListMachines.pattern(), "", 200)?
+    if json { out_text("${std.json.encode(all)}\n") } else { out_text(machine_lines(all.machines, all.server_version)) }
+    0
+}
+
+/// A refusal the server explains: its message, said as it is.
+priv fn said_refusal(move t: Trouble) -> u8 needs { std.sys.Stdio } fails { Trouble } {
+    match t {
+        .Status { status, message, .. } => {
+            if status == 404 || status == 429 || status == 403 || status == 409 || status == 400 {
+                say(clean_text(message))
+                return 1
+            }
+            fail t.clone()
+        },
+        _ => fail t,
+    }
+}
+
+/// `mend nodes approve CODE`: opens the approval page, where a person signed in with their
+/// password pairs the machine. A key cannot: a machine paired gets the code and logins of what
+/// runs on it from then on, and would outlive a stolen key.
+pub fn nodes_approve(at: Endpoint, code: str) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env } {
+    let .Some(c) = api.normal_code(code) else {
+        say("a code is eight letters and digits as the machine shows it, like BCDF-GHJK.")
+        return 2
+    }
+    let url = "${at.server.url}/approve?code=$c"
+    say("pair the machine on the approval page, signed in with your password: $url")
+    say("check that the machine shows $c. Whoever has the machine can read what runs on it.")
+    open_browser(url)
+    0
+}
+
+/// `mend nodes rename|drain|undrain|limit|remove|forget MACHINE ...`.
+pub fn nodes_change(mut io: Io, at: Endpoint, wanted: str, change: api.MachineChange, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let m = find_machine(mut io, at, wanted)?
+    let path = if change.action == "remove" { api.Route.EvictMachine.path_for(m.id) } else { api.Route.ChangeMachine.path_for(m.id) }
+    let first = try call_json<api.MachineChanged>(mut io, at, .Post, path, std.json.encode(change), 200)
+    let got = match first {
+        .Ok(g) => g,
+        .Err(t) => return said_refusal(t)?,
+    }
+    if change.action == "forget" && change.confirm.is_empty() {
+        let lost = if got.lost.is_empty() { "nothing it holds is lost" } else { "lost: ${std.text.join(got.lost.map { l => clean_text(l) }, "; ")}" }
+        if json || !std.sys.Stdio.is_tty(0) {
+            if json { out_text("${std.json.encode(got)}\n") } else { out_text("forgetting ${clean_text(m.name)}: $lost\nnothing was forgotten: run mend nodes forget ${m.id[0..8].clone()} --confirm ${got.code}\n") }
+            return 5
+        }
+        out_text("forgetting ${clean_text(m.name)}, a machine that will not come back: $lost\n")
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str("Type forget to forget it, or anything else to keep it: ").view_of()) // discard: unshown, the answer read next is not "forget", and the machine is kept
+        if typed_line() != "forget" {
+            say("nothing was forgotten.")
+            return 5
+        }
+        let again = change
+        again.confirm = got.code.clone()
+        let done = try call_json<api.MachineChanged>(mut io, at, .Post, path, std.json.encode(again), 200)
+        let d = match done {
+            .Ok(d) => d,
+            .Err(t) => return said_refusal(t)?,
+        }
+        out_text("${clean_text(m.name)}: ${clean_text(d.said)}\n")
+        return 0
+    }
+    if json { out_text("${std.json.encode(got)}\n") } else { out_text("${clean_text(got.machine.name)}: ${clean_text(got.said)}\n") }
+    0
+}
+
+/// `--memory 4G`, `--disk 500M`, or MiB without a unit: -1 when not given.
+pub fn mib_of(text: str) -> Option<i64> {
+    if text.is_empty() { return .Some(-1) }
+    let t = std.text.ascii_lower_str(text.trim())
+    let (digits, times): (str, i64) = if t.ends_with("g") || t.ends_with("gib") || t.ends_with("gb") {
+        (t.replace("gib", "").replace("gb", "").replace("g", ""), 1_024)
+    } else if t.ends_with("m") || t.ends_with("mib") || t.ends_with("mb") {
+        (t.replace("mib", "").replace("mb", "").replace("m", ""), 1)
+    } else { (t, 1) }
+    let n = (try std.num.parse_u64(digits)).ok() ?? return .None
+    if n > 1 << 30 { return .None }
+    .Some(n.to_i64() * times)
+}
+
+/// `mend session machines SESSION`: which machines could take it, and why the others cannot.
+pub fn session_machines(mut io: Io, at: Endpoint, session: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (s, _) = find_session(mut io, at, session)?
+    let got = call_json<api.SessionMachines>(mut io, at, .Get, api.Route.SessionMachines.path_for(s.id), "", 200)?
+    if json {
+        out_text("${std.json.encode(got)}\n")
+        return 0
+    }
+    out_text("${clean_text(got.said)}\n")
+    for m in got.machines {
+        let said = if m.here && m.why_not.is_empty() { "runs it" } else if m.here { "ran it, and cannot now: ${clean_text(m.why_not)}" } else if m.why_not.is_empty() { "can take it" } else { clean_text(m.why_not) }
+        out_text("    ${clean_text(m.name)}: $said\n")
+    }
+    0
+}
+
+test "sizes, in MiB" {
+    assert mib_of("") == .Some(-1)
+    assert mib_of("4G") == .Some(4_096) && mib_of("512m") == .Some(512) && mib_of("2048") == .Some(2_048) && mib_of("1GiB") == .Some(1_024)
+    assert mib_of("lots") is .None && mib_of("-1") is .None
+}
+
+test "a machine's line says whose it is, when it was heard, and when it said what it has" {
+    let m = api.Machine { id: "0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b", name: "laptop", whose: "person", owner: "Ada", state: "away", seen_secs: 7_200, addr: "198.51.100.7", version: "0.0.9", platform: "linux/x86_64", slots: 4, running: 1, sessions: 2, reported_secs: 7_300, free_memory_mib: 3_000, free_disk_mib: 40_000 }
+    let t = machine_lines([m], "0.1.0-blood")
+    assert t.contains("laptop (0b9f2d6e), Ada's: away; last heard 2 h ago from 198.51.100.7")
+    assert t.contains("runs 1 of 4 sessions (2 placed); said 2 h ago it has 3000 MiB memory and 39 GiB disk free")
+    assert t.contains("mend-node 0.0.9 (the server is 0.1.0-blood)")
+}

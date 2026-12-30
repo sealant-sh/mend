@@ -222,7 +222,7 @@ pub struct Due {
 }
 
 pub fn removals_due(grace_secs: i64, limit: i64) -> Vec<Due> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT x.id::text AS id, x.version FROM workspaces x LEFT JOIN worktrees w ON w.session_id = x.session_id JOIN sessions s ON s.id = x.session_id WHERE x.removal IN ('none', 'authorized') AND NOT x.forgotten AND (x.removal = 'none' OR x.hold_until IS NULL OR x.hold_until <= now()) AND x.ask0 = 0 AND x.ask1 = 0 AND x.ask2 = 0 AND x.ask3 = 0 AND (x.refused_at IS NULL OR x.refused_at <= now() - interval '60 seconds') AND (x.discarded OR (x.saved AND (x.evidence_at <= now() - make_interval(secs => $grace_secs) OR (x.epoch > 0 AND coalesce(w.holder, '') <> x.node_id || '/' || x.name)))) AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_id = x.session_id AND s.node_id = x.node_id AND (t.phase IN ('sending', 'running') OR (t.phase = 'queued' AND NOT x.discarded))) ORDER BY x.evidence_at LIMIT $limit".query_as<Due>()?
+    sql"SELECT x.id::text AS id, x.version FROM workspaces x LEFT JOIN worktrees w ON w.session_id = x.session_id JOIN sessions s ON s.id = x.session_id WHERE x.removal IN ('none', 'authorized') AND NOT x.forgotten AND (x.removal = 'none' OR x.hold_until IS NULL OR x.hold_until <= now()) AND x.ask0 = 0 AND x.ask1 = 0 AND x.ask2 = 0 AND x.ask3 = 0 AND (x.refused_at IS NULL OR x.refused_at <= now() - interval '60 seconds') AND (x.discarded OR (x.saved AND (x.evidence_at <= now() - make_interval(secs => CASE WHEN EXISTS (SELECT 1 FROM nodes n WHERE n.id::text = x.node_id AND n.drained_at IS NOT NULL) THEN 0 ELSE $grace_secs END) OR (x.epoch > 0 AND coalesce(w.holder, '') <> x.node_id || '/' || x.name)))) AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_id = x.session_id AND s.node_id = x.node_id AND (t.phase IN ('sending', 'running') OR (t.phase = 'queued' AND NOT x.discarded))) ORDER BY x.evidence_at LIMIT $limit".query_as<Due>()?
 }
 
 /// Discarded workspaces with asks open that their node has not been asked to fence: each is asked
@@ -379,16 +379,19 @@ pub fn workspace_row(id: str) -> Option<WsRow> needs { sql.Db } fails { sql.Erro
 pub struct NotThere {
     pub blocked: Vec<str>
     pub ended: Vec<str>
+    /// The nodes that keep a workspace of the session not yet removed.
+    pub present: Vec<str> = []
 }
 
 @derive(sql.Row, Eq, Show)
-priv struct EndRow { node_id: str, blocked: bool, ended: bool }
+priv struct EndRow { node_id: str, blocked: bool, ended: bool, present: bool }
 
 pub fn not_there(id: str) -> NotThere needs { sql.Db } fails { sql.Error } {
     let out = NotThere { blocked: [], ended: [] }
-    for r in move sql"SELECT x.node_id, bool_or(x.removal <> 'removed' AND (x.discarded OR x.removal = 'issued' OR (x.epoch > 0 AND coalesce(w.holder, '') <> x.node_id || '/' || x.name))) AS blocked, bool_and(x.removal = 'removed' OR x.discarded OR x.removal = 'issued') AS ended FROM workspaces x LEFT JOIN worktrees w ON w.session_id = x.session_id WHERE x.session_id = $id::uuid GROUP BY x.node_id".query_as<EndRow>()? {
+    for r in move sql"SELECT x.node_id, bool_or(x.removal <> 'removed' AND (x.discarded OR x.removal = 'issued' OR (x.epoch > 0 AND coalesce(w.holder, '') <> x.node_id || '/' || x.name))) AS blocked, bool_and(x.removal = 'removed' OR x.discarded OR x.removal = 'issued') AS ended, bool_or(x.removal <> 'removed') AS present FROM workspaces x LEFT JOIN worktrees w ON w.session_id = x.session_id WHERE x.session_id = $id::uuid GROUP BY x.node_id".query_as<EndRow>()? {
         if r.blocked { out.blocked.push(r.node_id.clone()) }
         if r.ended { out.ended.push(r.node_id.clone()) }
+        if r.present { out.present.push(r.node_id.clone()) }
     }
     out
 }

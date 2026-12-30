@@ -1,0 +1,309 @@
+namespace mend.server
+
+// What goes wrong between a machine and its server: certificates that do not verify, and a
+// network on the way that freezes, forgets idle connections, closes busy ones, moves the server,
+// or a machine that sleeps for an hour. Each fault is played by `tooling/fault-proxy.py` or by
+// signals, never by closing politely: a link that stalls closes nothing.
+
+/// A repository whose stand-in Codex replies with `words` words, `delay` s apart.
+priv fn slow_repo(l: Lab, words: u64, delay: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let repo = rig_path(l.r, "repo")
+    std.sys.Fs.make_dir_all(repo)?
+    make_repo(repo, "normal", words)?
+    std.sys.Fs.write(std.path.join(repo, "codex-delay"), std.bytes.of_str("$delay\n"))?
+    let _ = sh_run("cd '$repo' && git add -A && git commit -qm delay")?
+    repo
+}
+
+/// The access log's lines that name `path`.
+priv fn requests_for(l: Lab, path: str) -> u64 needs { std.sys.Fs } { count_of(std.sys.Fs.read_text(l.access_log) ?? "", path) }
+
+/// Serves machine `m` until its log says `marker` after what it said before, or 40 s pass.
+/// Returns what it said meanwhile.
+priv fn serve_until(l: Lab, m: Machine, marker: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let before = (std.sys.Fs.read_text(m.log) ?? "").len()
+    let started = try start_bg(as_machine(l, m, [l.r.kit.node.clone(), "serve", "--image", l.r.kit.image.clone()]), machine_env(l, m), m.log)
+    let .Ok(p) = started else { return "" }
+    let deadline = now_ns() + 40_000_000_000
+    loop {
+        let text = std.sys.Fs.read_text(m.log) ?? ""
+        let said: str = if text.len() > before { text[before..].clone() } else { "" }
+        if said.contains(marker) || now_ns() > deadline {
+            kill_bg(p)
+            return said
+        }
+        sleep_ms(200)
+    }
+}
+
+priv fn certificates(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let .Some((kit, lk)) = needs_lab(name, false) else { return lab_unset(false) }
+    let .Some(l) = start_lab(kit, lk) else { return false }
+    let failures: Vec<str> = []
+    let m = machine(l, "laptop", false)
+    let ran = try {
+        if !pair_as(l, m, l.cookie, "mine", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair" } }
+        check(mut failures, serve_until(l, m, "connected to").contains("over TLS"), "with the right certificate the machine connects over TLS")
+        issue_cert(l.r.dir, "good", "expired", "mend.test", -1)?
+        issue_cert(l.r.dir, "good", "othername", "other.test", 3)?
+        make_cert(l.r.dir, "stranger", "mend.test", 3)?
+        // The operator replaces the server's CA: what the old one signed is no longer shown, and
+        // a machine that trusts only the old one refuses the new.
+        make_cert(l.r.dir, "renewed", "mend.test", 3)?
+        let cases: Vec<(str, str)> = [
+            ("expired", "has expired"),
+            ("othername", "is for another name"),
+            ("stranger", "is not signed by a CA among the roots in ${l.ca}"),
+            ("renewed", "is not signed by a CA among the roots in ${l.ca}"),
+        ]
+        for (cert, words) in cases {
+            kill_bg(l.caddy)
+            let _ = try std.sys.Fs.write(l.access_log, [])
+            l.caddy = start_caddy(l, cert)?
+            let said = serve_until(l, m, words)
+            check(mut failures, said.contains("cannot reach the server over TLS: ") && said.contains(words), "a $cert certificate is refused in words: $said")
+            check(mut failures, !said.contains("connected to"), "with a $cert certificate the machine does not connect")
+            // Nothing of the request, and so of the token, reached Caddy: the handshake failed
+            // before the request was sent.
+            check(mut failures, requests_for(l, nodeproto.PATH) == 0 && requests_for(l, "/node/") == 0, "with a $cert certificate nothing was asked of the server: ${std.sys.Fs.read_text(l.access_log) ?? ""}")
+            // And pairing is refused the same way, before a byte of it is sent.
+            let fresh = machine(l, "fresh-$cert", false)
+            let (p, code) = start_pair(l, fresh, [])?
+            kill_bg(p)
+            let pair_said = std.sys.Fs.read_text(std.path.join(fresh.dir, "pair.log")) ?? ""
+            check(mut failures, code.is_empty() && pair_said.contains(words), "mend-node pair refuses a $cert certificate: $pair_said")
+            check(mut failures, requests_for(l, "/pair/") == 0, "with a $cert certificate no pairing was asked")
+        }
+        // Given the new CA, the machine connects again with the token it has.
+        let renewed = m.clone()
+        renewed.env = ["MEND_NODE_SERVER_CA_FILE=${rig_path(l.r, "renewed-ca.pem")}"]
+        check(mut failures, serve_until(l, renewed, "connected to").contains("connected to"), "the machine given the new CA connects again")
+    }
+    if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    end_lab(l, [m], failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("machines")
+@timeout(ms: 900_000)
+test "a certificate expired, for another name, from an unknown CA or from a CA replaced is refused in words, and nothing is asked of the server" {
+    provide { std.sys.Host, ossl.Sys } {
+        assert certificates("a certificate expired, for another name, from an unknown CA or from a CA replaced is refused in words, and nothing is asked of the server")
+    }
+}
+
+/// The lab, Ada's machine reaching Caddy through fault proxy `f` on `host:port`, and a session
+/// on a repository whose replies take `words` words `delay` s apart.
+priv struct Faulty {
+    l: Lab
+    m: Machine
+    f: Fault
+    sid: str
+}
+
+priv fn faulty(name: str, words: u64, delay: str, host: str, mut failures: Vec<str>) -> Option<Faulty> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let .Some((kit, lk)) = needs_lab(name, false) else { return .None }
+    let .Some(l) = start_lab(kit, lk) else { return .None }
+    let made: Option<Faulty> = try {
+        let port = spare_port()
+        let f = fault_proxy(l, "proxy", host, port, "${l.tls_port}")?
+        let m = machine(l, "laptop", false)
+        let hosts = std.path.join(m.dir, "hosts")
+        std.sys.Fs.write(hosts, std.bytes.of_str("127.0.0.1 localhost\n$host mend.test\n"))?
+        m.env = ["MEND_NODE_TEST_HOSTS_FILE=$hosts"]
+        m.url = "https://mend.test:$port"
+        if !pair_as(l, m, l.cookie, "mine", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair" } }
+        m = serve_machine(l, m, [])?
+        let repo = slow_repo(l, words, delay)?
+        let sid = session_on(l.port, l.r.key, repo, mut failures)?
+        Faulty { l, m, f, sid }
+    }
+    if made.is_none() { failures.push("the lab with a fault proxy did not start") }
+    made
+}
+
+priv fn end_faulty(x: Faulty, failures: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    kill_bg(x.f.proc)
+    end_lab(x.l, [x.m.clone()], failures)
+}
+
+/// Runs turn `text` and checks it settled completed, whole, and reached Codex once.
+priv fn turn_once(x: Faulty, turn: str, text: str, words: u64, ms: u64, mut failures: Vec<str>) needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let seen = read_until_settled(x.l.port, x.l.r.key, x.sid, turn, ms)?
+    let (got, outcome) = turn_text(seen.view_of(), turn)
+    check(mut failures, outcome == "completed" && got == reply_to(text, words), "turn $text completed whole: $outcome, ${got.len()} bytes of ${reply_to(text, words).len()}")
+    let starts = starts_of(codex_lines(x.l, x.m, x.sid), text)
+    check(mut failures, starts == 1, "turn $text reached Codex once, not $starts times")
+}
+
+priv fn frozen(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some(x) = faulty(name, 150, "0.1", "127.0.0.1", mut failures) else { return lab_unset(false) && failures.is_empty() }
+    let ran = try {
+        for dir in ["freeze-up", "freeze-down", "freeze-up\nfreeze-down"] {
+            let shown = dir.replace("\n", " and ")
+            let before = connects(x.m)
+            let text = "frozen ${shown.replace(" ", "-")}"
+            let t = prompt(x.l.port, x.l.r.key, x.sid, text, mut failures)?
+            check(mut failures, wait_running(x.l, x.sid, t, 60_000), "turn $text began")
+            // Frozen while the reply streams on the channel and the turn's end saves and marks
+            // over requests: neither side hears the other, and nothing closes.
+            play(x.f, dir)
+            sleep_ms(25_000) // wait: the freeze must last past the 15 s silence each side counts; it is the fault itself
+            play(x.f, "")
+            turn_once(x, t, text, 150, 180_000, mut failures)?
+            // With only the way down frozen the reply still reached the server, so the turn may
+            // settle before the machine's new connection, held by the freeze, finishes its handshake.
+            let by = now_ns() + 60_000_000_000
+            while connects(x.m) <= before && now_ns() < by { sleep_ms(250) }
+            check(mut failures, connects(x.m) > before, "frozen $shown, the machine took the channel for dead and connected again")
+        }
+        // The turn's checkpoints were registered, through the freezes, by requests sent again.
+        let (_, cps, _) = cli(x.l, ["checkpoints", x.sid[0..8].clone()])
+        check(mut failures, cps.contains("turn 3"), "every turn's checkpoint was made through the freezes: $cps")
+    }
+    if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    end_faulty(x, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("machines")
+@timeout(ms: 1_200_000)
+test "the connection frozen, not cut, each way and both, while a reply streams and saves ship: the turn completes once and whole" {
+    provide { std.sys.Host, ossl.Sys } {
+        assert frozen("the connection frozen, not cut, each way and both, while a reply streams and saves ship: the turn completes once and whole")
+    }
+}
+
+priv fn closing_proxies(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some(x) = faulty(name, 120, "0.1", "127.0.0.1", mut failures) else { return lab_unset(false) && failures.is_empty() }
+    let ran = try {
+        // A proxy that forgets connections idle for 30 s: the channel's beats keep it, and a
+        // kept request connection is never 30 s old.
+        play(x.f, "idle-close=30")
+        let t0 = prompt(x.l.port, x.l.r.key, x.sid, "first", mut failures)?
+        turn_once(x, t0, "first", 120, 120_000, mut failures)?
+        let before = connects(x.m)
+        sleep_ms(70_000) // wait: the proxy must close idle connections twice over with no reconnect; nothing marks an absence
+        let t1 = prompt(x.l.port, x.l.r.key, x.sid, "after-idle", mut failures)?
+        turn_once(x, t1, "after-idle", 120, 120_000, mut failures)?
+        check(mut failures, connects(x.m) == before, "the channel stayed through 70 s behind a proxy that closes idle connections: ${connects(x.m) - before} new ones")
+        // A proxy that closes every connection every 5 s, busy or not, while a reply streams.
+        play(x.f, "close-every=5")
+        let t2 = prompt(x.l.port, x.l.r.key, x.sid, "cut-up", mut failures)?
+        turn_once(x, t2, "cut-up", 120, 180_000, mut failures)?
+        check(mut failures, connects(x.m) >= before + 2, "the machine connected again after each close: ${connects(x.m) - before}")
+        play(x.f, "")
+    }
+    if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    end_faulty(x, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("machines")
+@timeout(ms: 1_200_000)
+test "behind a proxy that closes idle connections every 30 s the channel stays, and one that closes busy ones every 5 s loses no turn" {
+    provide { std.sys.Host, ossl.Sys } {
+        assert closing_proxies("behind a proxy that closes idle connections every 30 s the channel stays, and one that closes busy ones every 5 s loses no turn")
+    }
+}
+
+priv fn moved_address(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some(x) = faulty(name, 60, "0.05", "127.0.0.2", mut failures) else { return lab_unset(false) && failures.is_empty() }
+    let ran = try {
+        let t0 = prompt(x.l.port, x.l.r.key, x.sid, "before", mut failures)?
+        turn_once(x, t0, "before", 60, 120_000, mut failures)?
+        // The server moves to 127.0.0.3: its old address goes silent, the name now says the new.
+        let port = std.num.parse_u64(x.m.url.split(":").get_cloned(2) ?? "") ?? 0
+        let f2 = fault_proxy(x.l, "proxy-new", "127.0.0.3", port.to_u16(), "${x.l.tls_port}")?
+        play(x.f, "freeze-up\nfreeze-down")
+        std.sys.Fs.write(std.path.join(x.m.dir, "hosts"), std.bytes.of_str("127.0.0.1 localhost\n127.0.0.3 mend.test\n"))?
+        let before = conns(f2)
+        let t1 = prompt(x.l.port, x.l.r.key, x.sid, "after", mut failures)?
+        turn_once(x, t1, "after", 60, 180_000, mut failures)?
+        check(mut failures, conns(f2) > before, "the machine found the server at its new address")
+        kill_bg(f2.proc)
+    }
+    if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    end_faulty(x, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("machines")
+@timeout(ms: 900_000)
+test "the server's address changes while its old one goes silent: the machine finds it again and the next turn runs" {
+    provide { std.sys.Host, ossl.Sys } {
+        assert moved_address("the server's address changes while its old one goes silent: the machine finds it again and the next turn runs")
+    }
+}
+
+priv fn asleep(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let faketime = std.sys.Env.var("MEND_TEST_FAKETIME") ?? ""
+    if faketime.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" moves a machine's clock with libfaketime; set MEND_TEST_FAKETIME to libfaketime.so.1")
+        return false
+    }
+    let .Some((kit, lk)) = needs_lab(name, false) else { return lab_unset(false) }
+    let .Some(l) = start_lab(kit, lk) else { return false }
+    let failures: Vec<str> = []
+    let a = machine(l, "laptop", false)
+    let b = machine(l, "box", false)
+    let ran = try {
+        // The laptop's clock is libfaketime's, which it rereads every second from this file.
+        let clock = std.path.join(a.dir, "clock")
+        std.sys.Fs.write(clock, std.bytes.of_str("+0\n"))?
+        a.env = ["LD_PRELOAD=$faketime", "FAKETIME_TIMESTAMP_FILE=$clock", "FAKETIME_CACHE_DURATION=1", "FAKETIME_DONT_RESET=1"]
+        if !pair_as(l, a, l.cookie, "mine", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair" } }
+        a = serve_machine(l, a, [])?
+        let repo = slow_repo(l, 20, "0.01")?
+        let sid = session_on(l.port, l.r.key, repo, mut failures)?
+        let t0 = prompt(l.port, l.r.key, sid, "one", mut failures)?
+        let s0 = read_until_settled(l.port, l.r.key, sid, t0, 120_000)?
+        check(mut failures, turn_text(s0.view_of(), t0).1 == "completed", "the first turn ran on the laptop")
+        check(mut failures, wait_chains(l.port, l.r.key, sid, 3, 120_000), "its saves are registered")
+        if !pair_as(l, b, l.cookie, "organization", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair box" } }
+        b = serve_machine(l, b, [])?
+        // The laptop sleeps: its program and its workspace stop where they are, and nothing closes.
+        let ws = sh_out("'${l.r.kit.docker}' ps --quiet --filter label=sh.mend.owner=${(std.sys.Fs.read_text(std.path.join(a.state, "node-id")) ?? "").trim()}")
+        let _ = sh_run("'${l.r.kit.docker}' pause $ws >/dev/null 2>&1; kill -STOP ${a.proc.pid}")?
+        // The server takes its silence for absence after 15 s (a prompt sent before then goes to
+        // the laptop, and settles as interrupted when the session moves: never sent twice).
+        let gone_deadline = now_ns() + 60_000_000_000
+        while json_field(machine_json(l, "laptop"), "state") == "connected" && now_ns() < gone_deadline { sleep_ms(500) }
+        check(mut failures, json_field(machine_json(l, "laptop"), "state") == "away", "the server takes the silent laptop for away: ${machine_json(l, "laptop")}")
+        let t1 = prompt(l.port, l.r.key, sid, "recall", mut failures)?
+        let s1 = read_until_settled(l.port, l.r.key, sid, t1, 240_000)?
+        let (text1, outcome1) = turn_text(s1.view_of(), t1)
+        check(mut failures, outcome1 == "completed" && text1.contains("history: one"), "while the laptop sleeps the session goes on on the other machine with its conversation: $outcome1 $text1")
+        // It wakes an hour later by its own clock.
+        std.sys.Fs.write(clock, std.bytes.of_str("+3600\n"))?
+        let before = connects(a)
+        let _ = sh_run("kill -CONT ${a.proc.pid}; '${l.r.kit.docker}' unpause $ws >/dev/null 2>&1")?
+        check(mut failures, wait_said(a.log, "connected to ", before + 1, 120_000), "the laptop, awake, connects again")
+        let t2 = prompt(l.port, l.r.key, sid, "after-wake", mut failures)?
+        let s2 = read_until_settled(l.port, l.r.key, sid, t2, 120_000)?
+        check(mut failures, turn_text(s2.view_of(), t2).1 == "completed", "the session's next turn runs, on the other machine")
+        check(mut failures, starts_of(codex_lines(l, a, sid), "recall") == 0 && starts_of(codex_lines(l, a, sid), "after-wake") == 0, "the laptop's agent was given none of the turns after it slept")
+        check(mut failures, starts_of(codex_lines(l, b, sid), "recall") == 1, "the other machine's agent was given the turn once")
+        let (_, m, _) = cli(l, ["session", "machines", sid[0..8].clone()])
+        check(mut failures, m.contains("it runs on box"), "the session runs on the other machine: $m")
+    }
+    if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    end_lab(l, [a, b], failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("machines")
+@timeout(ms: 1_200_000)
+test "a laptop asleep past the lease, its program and workspace stopped, wakes an hour later by its clock: its session went on elsewhere once, and it takes nothing more of it" {
+    provide { std.sys.Host, ossl.Sys } {
+        assert asleep("a laptop asleep past the lease, its program and workspace stopped, wakes an hour later by its clock: its session went on elsewhere once, and it takes nothing more of it")
+    }
+}

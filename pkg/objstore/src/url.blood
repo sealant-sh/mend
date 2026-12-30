@@ -25,6 +25,12 @@ pub struct Dial {
     pub quiet_ms: u64 = 30_000
     /// The longest one address is given to accept the connection before the next is tried.
     pub connect_ms: u64 = 3_000
+    /// What the far end is, for the words of a refusal: `store` or `server`.
+    pub what: str = "store"
+    /// Where its own CA is named, for the words of a refusal.
+    pub ca_hint: str = "MEND_S3_CA_FILE"
+    /// Plain HTTP only to this machine, not to a private network too.
+    pub plain_loopback: bool = false
 }
 
 /// Where the machine's roots are kept: Debian, Ubuntu and NixOS, Fedora and RHEL, Alpine,

@@ -176,8 +176,9 @@ pub fn export_branch_ok(b: str) -> bool {
 /// entries, a body out of range, or positions that do not rise by one.
 pub fn ToServer.problem(m: ToServer) -> Option<str> {
     match m {
-        .Hello { node, sessions, .. } => {
+        .Hello { node, sessions, program, platform, .. } => {
             if !id_ok(node) { return .Some("node") }
+            if program.len() > MAX_LABEL || platform.len() > MAX_LABEL { return .Some("label") }
             if sessions.len() > MAX_ENTRIES { return .Some("sessions") }
             for s in sessions { if !is_uuid(s.session) { return .Some("session") } }
             .None
@@ -195,14 +196,15 @@ pub fn ToServer.problem(m: ToServer) -> Option<str> {
             .None
         },
         .Know { session, turn, .. } => if is_uuid(session) && is_uuid(turn) { .None } else { .Some("id") },
-        .Beat => .None,
+        .Beat | .Room { .. } => .None,
     }
 }
 
 /// What is wrong with a message from the server, if anything.
 pub fn ToNode.problem(m: ToNode) -> Option<str> {
     match m {
-        .Welcome { .. } | .Beat => .None,
+        .Welcome { server, name, .. } => if server.len() > MAX_LABEL || name.len() > 200 { .Some("welcome") } else { .None },
+        .Beat => .None,
         .Run { session, turn, prompt, repo, thread, agent, .. } => {
             if !is_uuid(session) || !is_uuid(turn) { return .Some("id") }
             if agent != "codex" && agent != "claude" { return .Some("agent") }

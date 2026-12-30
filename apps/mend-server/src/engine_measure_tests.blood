@@ -1,0 +1,119 @@
+namespace mend.server
+
+// The engine's own tick, measured against Postgres: a hundred machines connected, a quarter of
+// them one person's each, and a thousand sessions of ten people, each with a prompt waiting.
+// The channels are the engine's own structures with no socket behind them: what a tick costs is
+// its queries and its placement, not the network.
+
+priv fn hash_of(i: u64) -> Vec<u8> {
+    let h = Vec.filled<u8>(32, 7)
+    h[0] = (i % 256).to_u8()
+    h[1] = (i / 256).to_u8()
+    h
+}
+
+@tag("db")
+@tag("measure")
+@timeout(ms: 900_000)
+test "measured: the engine's tick with a hundred machines and a thousand sessions waiting" {
+    provide { std.sys.Host, ossl.Sys, Hub.Memory } {
+        let .Some(url) = store.test_database_url("engine measure") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+              let inner = try {
+                let _ = store.migrate()?
+                let people: Vec<str> = []
+                for i in 0u64..10 { let made = store.create_person("p$i", hash_of(1_000 + i), "test")?
+                    people.push(made.id.clone()) }
+                let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Set.new() }
+                for i in 0u64..100 {
+                    let n = store.create_node("m$i", hash_of(i))?
+                    let owner = if i % 4 == 0 { people[(i / 4) % 10].clone() } else { "" }
+                    let nid = n.id.clone()
+                    let _ = sql"UPDATE nodes SET platform = 'linux/x86_64', slots = 32 WHERE id::text = $nid".exec()?
+                    if !owner.is_empty() { let _ = sql"UPDATE nodes SET owner_id = $owner::uuid WHERE id::text = $nid".exec()? }
+                    let l = new_link(-1, n.id, "", now_ms())
+                    l.hello = true
+                    l.name = "m$i"
+                    e.links.push(l)
+                }
+                for m in store.engine_machines()? { e.machines.insert(m.id.clone(), m.clone()) }
+                let projects: Vec<str> = []
+                for p in people {
+                    let g = store.grant_as(p, access.Action.CreateProject, "")? ?? fail sql.Error.NotFound
+                    let pr = store.create_project(g, "web", ["/r"], false)? ?? fail sql.Error.NotFound
+                    projects.push(pr.id.clone())
+                }
+                let t0 = std.perf.now_ns()
+                for s in 0u64..1_000 {
+                    let owner = people[s % 10].clone()
+                    let gp = store.grant_as(owner, access.Action.CreateSession, projects[s % 10])? ?? fail sql.Error.NotFound
+                    let .Some(row) = store.create_session(gp, projects[s % 10], "")? else { continue }
+                    let gs = store.grant_as(owner, access.Action.Steer, row.id)? ?? fail sql.Error.NotFound
+                    let _ = store.queue_prompt(gs, row.id, "go")?
+                }
+                let made_ms = (std.perf.now_ns() - t0) / 1_000_000
+                let ticks: u64 = 0
+                let worst: u64 = 0
+                let all: u64 = 0
+                let start = std.perf.now_ns()
+                while ticks < 400 && !store.ready_turns(1)?.is_empty() {
+                    let a = std.perf.now_ns()
+                    tend(mut e)?
+                    let d = std.perf.now_ns() - a
+                    all += d
+                    if d > worst { worst = d }
+                    ticks += 1
+                }
+                let placed_ms = (std.perf.now_ns() - start) / 1_000_000
+                let left = store.ready_turns(2_000)?.len()
+                // With every turn given: the steady tick, which every 20 ms of the engine's life runs.
+                let steady: u64 = 0
+                let steady_worst: u64 = 0
+                for _ in 0u64..50 {
+                    let a = std.perf.now_ns()
+                    tend(mut e)?
+                    let d = std.perf.now_ns() - a
+                    steady += d
+                    if d > steady_worst { steady_worst = d }
+                }
+                // And what the engine reloads every second: tokens, machines, finished removals.
+                let r0 = std.perf.now_ns()
+                for _ in 0u64..20 {
+                    let _ = store.finish_removals(3_600)?
+                    let _ = store.engine_machines()?
+                    let _ = store.node_tokens()?
+                }
+                let reload_us = (std.perf.now_ns() - r0) / 20_000
+                // Placement alone, for every one of the thousand, over the hundred machines.
+                let p0 = std.perf.now_ns()
+                for s in 0u64..1_000 {
+                    let need = session.Need { owner: people[s % 10].clone() }
+                    let seen: Vec<session.Seen> = []
+                    for l in e.links {
+                        let m = e.machines.lookup(l.node) ?? store.EngineMachine { id: "", name: "", organization_id: "", owner_id: "", drained: false, max_sessions: 0, min_memory_mib: 0, min_disk_mib: 0, platform: "", slots: 0, free_memory_mib: .None, free_disk_mib: .None }
+                        seen.push(session.Seen { connected: true, load: 10, fit: session.fit(m.machine(10), need) })
+                    }
+                    let _ = session.place(session.NO_NODE, seen.view_of())
+                }
+                let place_us = (std.perf.now_ns() - p0) / 1_000
+                std.sys.Stdio.eprintln("engine with 100 machines and 1000 sessions: made in $made_ms ms; every prompt given in $ticks ticks, $placed_ms ms (a tick ${all / std.num.max(ticks, 1) / 1_000_000} ms on average, ${worst / 1_000_000} ms at worst), $left left; then a tick with 1000 turns given ${steady / 50 / 1_000_000} ms on average, ${steady_worst / 1_000_000} ms at worst; the reload of tokens and machines $reload_us us; placement alone of all 1000 $place_us us")
+                assert left == 0
+                assert steady_worst < 2_000_000_000
+              }
+              if inner is .Err(e) { std.sys.Stdio.eprintln("the measurement broke: ${std.text.show(e)}") }
+              inner?
+            }
+        }
+        pool.close()
+        store.drop_scratch(base, db)?
+        checked?
+    }
+}

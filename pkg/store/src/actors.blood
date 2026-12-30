@@ -102,8 +102,16 @@ pub fn target_of(a: access.Actor, act: access.Action, subject: str) -> access.Ta
                 .None => access.Target.Member { org: "", person: "", role: access.Role.Member, elsewhere: false },
             }
         },
-        // Machines are 4.1b's: until their table is here, there is none to name.
-        .Machine => access.Target.Machine { org: "", owner: "" },
+        .Machine => {
+            // A machine to be paired: the person's own, or with `organization` the organization's.
+            if subject.is_empty() { return access.Target.Machine { org: a.org.clone(), owner: a.person.clone() } }
+            if subject == "organization" { return access.Target.Machine { org: a.org.clone(), owner: "" } }
+            if !is_uuid_text(subject) { return access.Target.Machine { org: "", owner: "" } }
+            match sql"SELECT coalesce(organization_id::text, '') AS org, coalesce(owner_id::text, '') AS owner FROM nodes WHERE id = $subject::uuid AND revoked_at IS NULL".query_opt<MachineFacts>()? {
+                .Some(f) => access.Target.Machine { org: f.org, owner: f.owner },
+                .None => access.Target.Machine { org: "", owner: "" },
+            }
+        },
     }
 }
 
@@ -195,9 +203,20 @@ priv fn target_in(tx: sql.Tx, a: access.Actor, act: access.Action, subject: str)
         .Server => access.Target.Server,
         .Own => access.Target.Own { person: if subject.is_empty() { a.person.clone() } else { subject.clone() } },
         .Org => access.Target.Org { org: if subject.is_empty() { a.org.clone() } else { subject.clone() } },
-        .Machine => access.Target.Machine { org: "", owner: "" },
+        .Machine => {
+            if subject.is_empty() { return access.Target.Machine { org: a.org.clone(), owner: a.person.clone() } }
+            if subject == "organization" { return access.Target.Machine { org: a.org.clone(), owner: "" } }
+            if !is_uuid_text(subject) { return access.Target.Machine { org: "", owner: "" } }
+            match tx.query_opt<MachineFacts>(sql"SELECT coalesce(organization_id::text, '') AS org, coalesce(owner_id::text, '') AS owner FROM nodes WHERE id = $subject::uuid AND revoked_at IS NULL FOR SHARE")? {
+                .Some(f) => access.Target.Machine { org: f.org, owner: f.owner },
+                .None => access.Target.Machine { org: "", owner: "" },
+            }
+        },
     }
 }
+
+@derive(sql.Row)
+priv struct MachineFacts { org: str, owner: str }
 
 /// Who `who` is now, read again from their credential: `None` when it no longer acts as anyone,
 /// or acts as someone else. A job's actor, with no credential, is their membership.

@@ -1,11 +1,21 @@
 namespace nodeproto
 
 /// The message version. Server and node refuse each other's messages when it differs.
-pub const VERSION: u8 = 7
+pub const VERSION: u8 = 8
 
 /// The path a node opens its channel on, and the protocol it asks to switch to there.
 pub const PATH: str = "/node/channel"
 pub const PROTOCOL: str = "mend-node"
+/// Headers of the upgrade: the node's message version and its program's version. The server
+/// answers a version it does not speak with 426 and words that say which side to upgrade, before
+/// any message, so neither has to read the other's.
+pub const VERSION_HEADER: str = "Mend-Node-Protocol"
+pub const PROGRAM_HEADER: str = "Mend-Node-Version"
+pub const SERVER_HEADER: str = "Mend-Server-Version"
+/// How often a node says how much memory and disk it has free.
+pub const ROOM_MS: u64 = 30_000
+/// The longest program version or platform a node gives.
+pub const MAX_LABEL: u64 = 64
 
 /// The prefix of every node token. A person's access key has another shape, so neither can stand
 /// in for the other even before the database is asked.
@@ -117,8 +127,12 @@ pub struct Mark {
 /// From a node to the server.
 @derive(bind.Pack, Eq, Show)
 pub enum ToServer {
-    /// The first message on a channel: who the node is and how far each of its logs goes.
-    Hello { version: u8, node: str, sessions: Vec<Mark> }
+    /// The first message on a channel: who the node is and how far each of its logs goes, its
+    /// program's version, its platform (`linux/x86_64`) and how many sessions it runs at once.
+    Hello { version: u8, node: str, sessions: Vec<Mark>, program: str, platform: str, slots: u64 }
+    /// What the machine has free for new sessions, in MiB: its memory available, and its disk
+    /// where workspaces are kept. Its own word, sent every `ROOM_MS`.
+    Room { memory_mib: u64, disk_mib: u64 }
     /// Entries of a session's log, in order, from just after what the server acknowledged.
     Entries { session: str, entries: Vec<Entry> }
     /// The answer to `Ask`.
@@ -130,8 +144,8 @@ pub enum ToServer {
 /// From the server to a node.
 @derive(bind.Pack, Eq, Show)
 pub enum ToNode {
-    /// The server accepted the node's hello.
-    Welcome { version: u8 }
+    /// The server accepted the node's hello: its program's version, and the machine's name there.
+    Welcome { version: u8, server: str, name: str }
     /// Run this turn. A node that already has a turn by this id does nothing more. `thread` is the
     /// agent's id for the conversation, "" before it has one: a node that has no record of the
     /// session resumes it from there. `inc` is the incarnation of the session's workspace on this

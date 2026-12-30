@@ -89,6 +89,11 @@ test "a Claude session of several turns: tools, a question its owner answers thr
         let srv = bg_server(r, port, server_log, 0)?
         let node = bg_node(r, port, node_log)?
         let bob = create_person_key(kit.server, r.db_url, "Bob")?
+        // Bob is in an organization of his own, and a session runs only on its organization's
+        // machines: he has one, node B (`docs/blood-machines.md`).
+        let b = node_b(r)?
+        check(mut failures, db_run(r, "UPDATE nodes SET organization_id = (SELECT m.organization_id FROM memberships m JOIN people p ON p.id = m.person_id WHERE p.name = 'Bob' LIMIT 1) WHERE name = 'second'"), "node B is Bob's organization's")
+        let node_b_proc = bg_node_b(r, b, port)?
         let ran = try {
             // Ada's own login, and her session.
             connect_test_login(port, r.key, "claude")?
@@ -140,7 +145,9 @@ test "a Claude session of several turns: tools, a question its owner answers thr
             check(mut failures, outcome3 == "completed" && text3.contains("you chose declined"), "unanswered, it was declined and the turn went on: $outcome3 $text3")
             let by_server = of_turn(s3.view_of(), t3, "turn.answer")
             check(mut failures, by_server.len() == 1 && by_server[0].data.contains("\"by\": \"server\"") && by_server[0].data.contains("nobody answered"), "the record says the server declined it: $by_server")
-            // Bob has no login: his turn waits for his own, never runs on Ada's.
+            // Bob has no login: his turn waits for his own, never runs on Ada's. His machine is
+            // there first, so the wait is for the login alone.
+            check(mut failures, wait_said(b.log, "connected to ", 1, 60_000), "node B, Bob's organization's, is connected")
             let bsid = claude_session(port, bob, repo, mut failures)?
             let bt = prompt(port, bob, bsid, "on whose login", mut failures)?
             let bseen: Vec<Seen> = []
@@ -153,13 +160,16 @@ test "a Claude session of several turns: tools, a question its owner answers thr
             check(mut failures, turn_text(bs.view_of(), bt).1 == "completed", "with his own login it runs: ${turn_text(bs.view_of(), bt)}")
             // Where the logins are: in the proxy alone. The workspaces hold placeholders.
             for (who, s) in [("Ada", sid), ("Bob", bsid)] {
+                let on_b = who == "Bob"
                 // The tokens are spelt with a class in the pattern, so the search never finds itself.
                 let pattern = "-e 'sk-ant-oat01-made-up-for-tes[t]s-0000' -e 'sk-ant-oat01-made-up-for-bo[b]-1111'"
-                let disk = in_workspace(r, s, "root", "grep -rlE $pattern /home /workspace /tmp /root /etc /run /var 2>/dev/null; echo checked")?
+                let disk_script = "grep -rlE $pattern /home /workspace /tmp /root /etc /run /var 2>/dev/null; echo checked"
+                let disk = if on_b { in_workspace_b(r, b, s, "root", disk_script)? } else { in_workspace(r, s, "root", disk_script)? }
                 check(mut failures, disk.stdout.trim() == "checked", "$who's workspace disk holds no login: ${disk.stdout}")
                 // A process's variables are readable by its own user alone: one that cannot be read
                 // is said, never taken for one without the login.
-                let procs = in_workspace(r, s, "agent", "n=0; for p in /proc/[0-9]*; do [ -O $$p ] || continue; e=$$(tr '\\0' '\\n' < $$p/environ 2>/dev/null) || { echo \"unreadable $$p\"; continue; }; n=$$((n+1)); printf '%s\\n' \"$$e\" | grep -qE $pattern && echo \"login in $$p\"; grep -qE $pattern $$p/cmdline 2>/dev/null && echo \"login in $$p/cmdline\"; grep -q 'fake-clau[d]e' $$p/cmdline 2>/dev/null && printf '%s\\n' \"$$e\" | grep '^CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-mend-' | sed 's/^/placeholder /'; done; echo \"read $$n\"")?
+                let procs_script = "n=0; for p in /proc/[0-9]*; do [ -O $$p ] || continue; e=$$(tr '\\0' '\\n' < $$p/environ 2>/dev/null) || { echo \"unreadable $$p\"; continue; }; n=$$((n+1)); printf '%s\\n' \"$$e\" | grep -qE $pattern && echo \"login in $$p\"; grep -qE $pattern $$p/cmdline 2>/dev/null && echo \"login in $$p/cmdline\"; grep -q 'fake-clau[d]e' $$p/cmdline 2>/dev/null && printf '%s\\n' \"$$e\" | grep '^CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-mend-' | sed 's/^/placeholder /'; done; echo \"read $$n\""
+                let procs = if on_b { in_workspace_b(r, b, s, "agent", procs_script)? } else { in_workspace(r, s, "agent", procs_script)? }
                 let lines = procs.stdout.lines()
                 let leaked = lines.filter { l => !l.starts_with("placeholder ") && !l.starts_with("read ") && !l.is_empty() }
                 let placeholders: Set<str> = Set.new()
@@ -167,7 +177,7 @@ test "a Claude session of several turns: tools, a question its owner answers thr
                 check(mut failures, leaked.is_empty(), "$who's processes hold no login, and every one could be read: ${procs.stdout}")
                 check(mut failures, placeholders.len() == 1, "$who's agent has one placeholder, and it is Mend's: ${procs.stdout}")
             }
-            let state = try sh_run("grep -rlF -e '$ADA_TOKEN' -e '$BOB_TOKEN' ${quote(rig_path(r, "state"))} ${quote(server_log)} ${quote(node_log)} 2>/dev/null; true")
+            let state = try sh_run("grep -rlF -e '$ADA_TOKEN' -e '$BOB_TOKEN' ${quote(rig_path(r, "state"))} ${quote(b.state)} ${quote(server_log)} ${quote(node_log)} ${quote(b.log)} 2>/dev/null; true")
             check(mut failures, state is .Ok(o) && o.stdout.trim().is_empty(), "no log and nothing of the node's state holds a login: ${std.text.show(state)}")
             for t in [ADA_TOKEN, BOB_TOKEN] {
                 let n = db_holds(r, t)
@@ -175,11 +185,13 @@ test "a Claude session of several turns: tools, a question its owner answers thr
             }
         }
         kill_bg(node)
+        kill_bg(node_b_proc)
         kill_bg(srv)
         check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         if !failures.is_empty() {
-            std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}\nserver said:\n${std.sys.Fs.read_text(server_log) ?? ""}")
+            std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}\nnode B said:\n${std.sys.Fs.read_text(b.log) ?? ""}\nserver said:\n${std.sys.Fs.read_text(server_log) ?? ""}")
         }
+        end_b(r, b)
         end_rig(r)
         assert report(failures)
     }

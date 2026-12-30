@@ -2,5 +2,6 @@ Package {
     name: "session"
     version: "0.1.0"
     caps: []
+    test_caps: [.Stdio]
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

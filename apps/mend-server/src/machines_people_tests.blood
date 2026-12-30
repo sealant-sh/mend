@@ -1,0 +1,447 @@
+namespace mend.server
+
+// Pairing over the server's own routes, a token replaced while a turn runs, a machine removed
+// while it is connected, and whose machine runs which session: through Caddy, with the built CLI.
+
+/// `curl` to the lab's Caddy, trusting its CA: the status, then the body.
+priv fn curl_lab(l: Lab, args: str) -> str needs { std.sys.Process } {
+    // A connection that never reached Caddy (000) is tried again; any answer is the answer.
+    for _ in 0u64..3 {
+        let out = sh_out("curl --http1.1 -s -m 20 --cacert '${l.ca}' --resolve mend.test:${l.tls_port}:127.0.0.1 -w '\\n%{http_code}' $args")
+        if !out.ends_with("000") { return out }
+        sleep_ms(500)
+    }
+    sh_out("curl --http1.1 -s -m 20 --cacert '${l.ca}' --resolve mend.test:${l.tls_port}:127.0.0.1 -w '\\n%{http_code}' $args")
+}
+
+/// A new person's first key.
+priv fn person_key(l: Lab, name: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    create_person_key(l.r.kit.server, l.r.db_url, name) catch {
+        std.sys.Nonzero { .. } => fail std.sys.IoError { kind: .Other { code: 0 }, path: "create-person" },
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+    }
+}
+
+priv fn http_status_of(out: str) -> str { out.lines().get_cloned(out.lines().len().saturating_sub(1)) ?? "" }
+
+/// A machine asks to be paired, as `mend-node pair` does: its code, its approval's id and its poll
+/// secret, and the answer's status.
+priv fn start_pairing_raw(l: Lab, name: str) -> (str, str, str, str) needs { std.sys.Process } {
+    let poll = sh_out("head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n'")
+    let key = sh_out("head -c 32 /dev/urandom | sha256sum | cut -c1-64")
+    let out = curl_lab(l, "-X POST -H 'Content-Type: application/json' -d '{\"machine\":\"$name\",\"key_sha256\":\"$key\",\"poll\":\"$poll\",\"kind\":\"machine\",\"platform\":\"linux/x86_64\",\"version\":\"0.1.0-blood\"}' https://mend.test:${l.tls_port}/auth/approvals")
+    (json_field(out, "code"), json_field(out, "id"), poll, http_status_of(out))
+}
+
+priv fn poll_raw(l: Lab, id: str, poll: str) -> str needs { std.sys.Process } {
+    json_field(curl_lab(l, "-X POST -H 'Content-Type: application/json' -d '{\"poll\":\"$poll\"}' https://mend.test:${l.tls_port}/auth/approvals/$id/poll"), "state")
+}
+
+priv fn pairing_routes(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let .Some((kit, lk)) = needs_lab(name, false) else { return lab_unset(false) }
+    let .Some(l) = start_lab(kit, lk) else { return false }
+    let failures: Vec<str> = []
+    let ran = try {
+        // A code used twice: the second approval finds nothing waiting.
+        let (code, id, poll, st) = start_pairing_raw(l, "one")
+        check(mut failures, st == "201" && api.normal_code(code) == .Some(code.clone()), "a pairing starts: $st $code")
+        check(mut failures, poll_raw(l, id, poll) == "waiting", "before the approval the machine waits")
+        let first = approve_page(l, l.cookie, code, "mine")
+        let second = approve_page(l, l.cookie, code, "organization")
+        check(mut failures, first.contains("<h1>Paired</h1>") && second.contains("Nothing to approve"), "a code approves once: $first / $second")
+        check(mut failures, poll_raw(l, id, poll) == "approved", "the machine reads that it is paired")
+        // By an access key, the page refuses: a machine paired outlives a stolen key.
+        let (code_k, _, _, _) = start_pairing_raw(l, "by-key")
+        let by_key = try raw_call(l.port, "POST", "/approve", l.r.key, "do=approve&code=$code_k&as=mine", "Origin: ${l.origin}\r\n")
+        let said_key: str = match by_key { .Ok(x) => x.body.clone(), .Err(_) => "" }
+        check(mut failures, !said_key.contains("<h1>Paired</h1>"), "an access key pairs nothing: $said_key")
+        // Two approvals at once, by two people signed in: one pairs, the other finds nothing.
+        let bob = person_key(l, "Bob")?
+        let bob_cookie = password_cookie(l, bob, "bob", "bob long password 2026")?
+        check(mut failures, !bob_cookie.is_empty(), "Bob signs in")
+        for round in 0u64..5 {
+            let (code2, _, _, _) = start_pairing_raw(l, "race$round")
+            let both = sh_out("(curl -s -o /dev/null -w 'a%{http_code}' -X POST -H 'Cookie: ${l.cookie}' -H 'Origin: ${l.origin}' -d 'do=approve&code=$code2&as=mine' http://127.0.0.1:${l.port}/approve; echo) & (curl -s -o /dev/null -w 'b%{http_code}' -X POST -H 'Cookie: $bob_cookie' -H 'Origin: ${l.origin}' -d 'do=approve&code=$code2&as=mine' http://127.0.0.1:${l.port}/approve; echo) & wait")
+            check(mut failures, count_of(both, "200") == 1 && count_of(both, "404") == 1, "round $round: one of two approvals at once won: $both")
+        }
+        let nodes = db_num(l.r, "SELECT count(*)::bigint FROM nodes WHERE name LIKE 'race%'")
+        check(mut failures, nodes == 5, "five races, five machines: $nodes")
+        // Guessed at full speed: past ten codes that name nothing, even the right one is refused.
+        let (real, _, _, _) = start_pairing_raw(l, "guessed")
+        let refused_at: u64 = 0
+        for i in 0u64..40 {
+            let guess = "${["BCDF", "GHJK", "LMNP", "QRST"][i % 4]}-${["VWXZ", "2345", "6789", "BBBB"][(i / 4) % 4]}"
+            if guess == real { continue }
+            if approve_page(l, bob_cookie, guess, "mine").starts_with("429") {
+                refused_at = i
+                break
+            }
+        }
+        check(mut failures, refused_at > 0 && refused_at <= store.MISSES_PER_PERSON.to_u64() + 1, "guesses are refused after ${store.MISSES_PER_PERSON}: at $refused_at")
+        check(mut failures, approve_page(l, bob_cookie, real, "mine").starts_with("429"), "the right code is refused once the guesses are spent")
+        check(mut failures, approve_page(l, l.cookie, real, "mine").contains("<h1>Paired</h1>"), "another person is not held by them")
+        // A flood from one address meets the rate limit before Postgres is asked.
+        let codes: Vec<str> = []
+        for i in 0u64..60 {
+            let (_, _, _, st2) = start_pairing_raw(l, "flood$i")
+            codes.push(st2)
+        }
+        check(mut failures, codes.contains("429") && codes.contains("201"), "a flood of machines asking from one address is refused after its burst: ${std.text.join(codes, " ")}")
+    }
+    if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    end_lab(l, [], failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("machines")
+@timeout(ms: 600_000)
+test "a code works once and by no access key, two approvals at once make one machine, guesses at full speed stop at the limit, and a flood is bounded" {
+    provide { std.sys.Host, ossl.Sys } {
+        assert pairing_routes("a code works once and by no access key, two approvals at once make one machine, guesses at full speed stop at the limit, and a flood is bounded")
+    }
+}
+
+priv fn token_and_removal(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let .Some((kit, lk)) = needs_lab(name, false) else { return lab_unset(false) }
+    // The leave time is well past CI's slowest save and removal, so the connected machine is
+    // emptied before it could be cut off; the one asleep is cut off at it.
+    let .Some(l) = start_lab_leaving(kit, lk, 150) else { return false }
+    let failures: Vec<str> = []
+    let m = machine(l, "laptop", false)
+    let sleeper = machine(l, "sleeper", false)
+    let ran = try {
+        if !pair_as(l, m, l.cookie, "mine", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair" } }
+        m = serve_machine(l, m, [])?
+        let repo = rig_path(l.r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 200)?
+        std.sys.Fs.write(std.path.join(repo, "codex-delay"), std.bytes.of_str("0.05\n"))?
+        let _ = sh_run("cd '$repo' && git add -A && git commit -qm delay")?
+        let sid = session_on(l.port, l.r.key, repo, mut failures)?
+        let old = std.sys.Fs.read_text(std.path.join(m.state, "token")) ?? ""
+        let t = prompt(l.port, l.r.key, sid, "long", mut failures)?
+        check(mut failures, wait_running(l, sid, t, 60_000), "the turn runs")
+        // The token is replaced while the turn runs.
+        let rot = std.sys.command(l.r.kit.node)
+        rot.args = ["rotate-token"]
+        rot.env = .Some(machine_env(l, m))
+        let rotated = std.sys.Process.run_status(rot)?
+        check(mut failures, rotated.status == (std.sys.Exit.Code { code: 0 }) && rotated.stdout.contains("replaced"), "rotate-token: ${rotated.stdout} ${rotated.stderr}")
+        let seen = read_until_settled(l.port, l.r.key, sid, t, 120_000)?
+        let (text, outcome) = turn_text(seen.view_of(), t)
+        check(mut failures, outcome == "completed" && text == reply_to("long", 200), "the turn ran through the token's replacement whole: $outcome")
+        check(mut failures, starts_of(codex_lines(l, m, sid), "long") == 1, "and reached Codex once")
+        let old_file = lab_path(l, "old-token")
+        std.sys.Fs.write(old_file, std.bytes.of_str(old))?
+        let (st, _) = as_node(l.port, old_file, "/node/removals", "{}")
+        check(mut failures, st == 401, "the old token opens nothing now: $st")
+        let t2 = prompt(l.port, l.r.key, sid, "after", mut failures)?
+        let seen2 = read_until_settled(l.port, l.r.key, sid, t2, 120_000)?
+        check(mut failures, turn_text(seen2.view_of(), t2).1 == "completed", "the next turn runs on the new token")
+        // Removed while connected: its session is saved and stopped, its workspace removed, its
+        // token revoked, and its channel closed; it says why.
+        let (rc, ro, re) = cli(l, ["nodes", "remove", "laptop"])
+        check(mut failures, rc == 0 && ro.contains("drained"), "remove: $rc $ro $re")
+        check(mut failures, wait_said(m.log, "the server does not know this machine's token", 1, 120_000), "the removed machine is refused, and says so")
+        check(mut failures, gave_login_back(m, sid, 1_000), "it gave back the session's login while its channel was open, before it was cut off")
+        check(mut failures, sh_out("'${l.r.kit.docker}' ps -aq --filter label=sh.mend.owner=${(std.sys.Fs.read_text(std.path.join(m.state, "node-id")) ?? "").trim()}").is_empty(), "its workspace was removed first")
+        check(mut failures, (std.sys.Fs.read_text(l.server_log) ?? "").contains("(nothing of it is left)"), "the server cut it off because nothing of it was left, not at its leave time")
+        let (_, list, _) = cli(l, ["nodes"])
+        check(mut failures, !list.contains("laptop"), "mend nodes no longer lists it: $list")
+        let (st2, _) = as_node(l.port, std.path.join(m.state, "token"), "/node/removals", "{}")
+        check(mut failures, st2 == 401, "its requests are refused: $st2")
+        // A machine asleep when it is removed: cut off after the lab's leave time whatever is
+        // left, its work kept on it, and refused when it wakes.
+        if !pair_as(l, sleeper, l.cookie, "mine", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair sleeper" } }
+        sleeper = serve_machine(l, sleeper, [])?
+        let t3 = prompt(l.port, l.r.key, sid, "on-sleeper", mut failures)?
+        let seen3 = read_until_settled(l.port, l.r.key, sid, t3, 180_000)?
+        check(mut failures, turn_text(seen3.view_of(), t3).1 == "completed", "the session went on on the second machine")
+        let owner = (std.sys.Fs.read_text(std.path.join(sleeper.state, "node-id")) ?? "").trim()
+        let ws = sh_out("'${l.r.kit.docker}' ps -q --filter label=sh.mend.owner=$owner")
+        let _ = sh_run("'${l.r.kit.docker}' pause $ws >/dev/null 2>&1; kill -STOP ${sleeper.proc.pid}")?
+        let (sc, so, se) = cli(l, ["nodes", "remove", "sleeper"])
+        check(mut failures, sc == 0, "remove the sleeping machine: $so $se")
+        let deadline = now_ns() + 420_000_000_000
+        while machine_id(l, "sleeper") != "" && now_ns() < deadline { sleep_ms(1_000) } // wait: polls the list until the leave time cuts the machine off, with a deadline
+        check(mut failures, machine_id(l, "sleeper") == "", "the sleeping machine is cut off after the leave time")
+        let _ = sh_run("kill -CONT ${sleeper.proc.pid}; '${l.r.kit.docker}' unpause $ws >/dev/null 2>&1")?
+        check(mut failures, wait_said(sleeper.log, "the server does not know this machine's token", 1, 120_000), "awake, it is refused")
+        check(mut failures, !sh_out("'${l.r.kit.docker}' ps -aq --filter label=sh.mend.owner=$owner").is_empty(), "and its workspace, with what it did not save, stays on it")
+    }
+    if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    end_lab(l, [m, sleeper], failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("machines")
+@timeout(ms: 1_200_000)
+test "a token replaced while a turn runs loses nothing and the old one opens nothing; a machine removed while connected is saved, emptied and refused; one asleep is cut off after the leave time" {
+    provide { std.sys.Host, ossl.Sys } {
+        assert token_and_removal("a token replaced while a turn runs loses nothing and the old one opens nothing; a machine removed while connected is saved, emptied and refused; one asleep is cut off after the leave time")
+    }
+}
+
+priv fn whose_machine(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let .Some((kit, lk)) = needs_lab(name, false) else { return lab_unset(false) }
+    let .Some(l) = start_lab(kit, lk) else { return false }
+    let failures: Vec<str> = []
+    let carols = machine(l, "carols-laptop", false)
+    let bobs = machine(l, "bobs-laptop", false)
+    let shared = machine(l, "shared", false)
+    let ran = try {
+        // Carol joins Ada's organization; Bob is in an organization of his own.
+        let inv = send(l.port, "POST", "/org/invitations", "", l.cookie, l.origin, r#"{"role":"member"}"#)?
+        let (_, _, carol_key) = accept_new(l.port, json_field(inv.body, "token"), "Carol", "carol", "carol long password 2026")?
+        let carol_cookie = sign_in_as(l.port, l.origin, "carol", "carol long password 2026")?
+        check(mut failures, !carol_key.is_empty() && !carol_cookie.is_empty(), "Carol joins and signs in")
+        let bob = person_key(l, "Bob")?
+        let bob_cookie = password_cookie(l, bob, "bob", "bob long password 2026")?
+        if !pair_as(l, carols, carol_cookie, "mine", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair Carol's" } }
+        carols = serve_machine(l, carols, [])?
+        if !pair_as(l, bobs, bob_cookie, "mine", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair Bob's" } }
+        bobs = serve_machine(l, bobs, [])?
+        let repo = rig_path(l.r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 10)?
+        let sid = session_on(l.port, l.r.key, repo, mut failures)?
+        let t = prompt(l.port, l.r.key, sid, "ada's", mut failures)?
+        let said_by = now_ns() + 60_000_000_000
+        let why = ""
+        while !why.contains("no machine can run it") && now_ns() < said_by {
+            why = cli(l, ["session", "machines", sid[0..8].clone()]).1
+            if !why.contains("no machine can run it") { sleep_ms(250) }
+        }
+        check(mut failures, why.contains("no machine can run it") && !why.contains("bobs-laptop") && !why.contains("carols-laptop") && why.contains("other machines are other people's"), "Ada's session waits, and names no machine of another's: $why")
+        // What each sees: Ada, an owner, sees Carol's machine is there, and nothing of it; Carol
+        // sees hers; Bob sees his; none sees another organization's.
+        let (_, ada_list, _) = cli(l, ["nodes", "--json"])
+        check(mut failures, ada_list.contains("carols-laptop") && ada_list.contains("\"limited\":true") && !ada_list.contains("bobs-laptop"), "Ada sees Carol's machine as an owner does, and not Bob's: $ada_list")
+        let carol_cfg = lab_path(l, "cfg-carol")
+        check(mut failures, lab_sign_in(l, carol_cfg, carol_key), "Carol logs the CLI in")
+        let (_, carol_list, _) = cli_as(l, carol_cfg, ["nodes"])
+        check(mut failures, carol_list.contains("carols-laptop") && !carol_list.contains("bobs-laptop"), "Carol sees her own: $carol_list")
+        let (dc, _, de) = cli(l, ["nodes", "drain", "carols-laptop"])
+        check(mut failures, dc != 0 && de.contains("no such"), "Ada cannot drain Carol's machine: $dc $de")
+        // Carol's and Bob's machines ask the server about Ada's session: they get nothing of it.
+        for m in [carols.clone(), bobs.clone()] {
+            let bt = std.path.join(m.state, "token")
+            let asks: Vec<(str, str)> = [
+                ("/node/lease", "{\"session\":\"$sid\",\"workspace\":\"s-${sid.replace("-", "")}\"}"),
+                ("/node/lease", "{\"session\":\"$sid\",\"workspace\":\"s-${sid.replace("-", "")}\",\"peek\":true}"),
+                ("/node/restore", "{\"session\":\"$sid\",\"workspace\":\"s-${sid.replace("-", "")}\",\"chain\":\"repo\",\"have\":[]}"),
+                ("/node/save", "{\"session\":\"$sid\",\"ask\":1,\"state\":\"not_saved\",\"why\":\"mine\",\"heads\":[]}"),
+                ("/node/restored", "{\"session\":\"$sid\",\"state\":\"failed\",\"why\":\"x\",\"chains\":[]}"),
+                ("/node/status", "{\"session\":\"$sid\",\"workspace\":\"s-${sid.replace("-", "")}\",\"inc\":1,\"saved\":true,\"taken\":0,\"seq\":1}"),
+                ("/node/stale", "{\"session\":\"$sid\",\"workspace\":\"s-${sid.replace("-", "")}\",\"epoch\":0,\"unsaved\":1}"),
+            ]
+            for (path, body) in asks {
+                let (code, said) = as_node(l.port, bt, path, body)
+                let gave = said.contains("recipient") || said.contains("\"heads\"") || said.contains("\"objects\"") || said.contains("url")
+                check(mut failures, (code == 404 || code == 409 || code == 400 || said.contains("elsewhere") || said.contains("holds")) && !gave, "${m.name} gets nothing of Ada's session from $path: $code $said")
+            }
+        }
+        // The organization's machine takes it; neither of the others ran any of it.
+        if !pair_as(l, shared, l.cookie, "organization", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair shared" } }
+        shared = serve_machine(l, shared, [])?
+        let seen = read_until_settled(l.port, l.r.key, sid, t, 120_000)?
+        check(mut failures, turn_text(seen.view_of(), t).1 == "completed", "Ada's turn ran on the organization's machine")
+        check(mut failures, codex_lines(l, bobs, sid).is_empty() && codex_lines(l, carols, sid).is_empty(), "no other person's machine ran Ada's session")
+        // The organization's machine away past the lease changes nothing of that.
+        kill_bg(shared.proc)
+        shared.proc = Bg { pid: 0 }
+        let t2 = prompt(l.port, l.r.key, sid, "while-shared-is-away", mut failures)?
+        sleep_ms(40_000) // wait: the organization's machine must stay away past the 30 s lease; the absence is the case
+        check(mut failures, codex_lines(l, bobs, sid).is_empty() && codex_lines(l, carols, sid).is_empty(), "with the organization's machine away past the lease, no other person's machine runs Ada's")
+        shared = serve_machine(l, shared, [])?
+        let seen2 = read_until_settled(l.port, l.r.key, sid, t2, 180_000)?
+        check(mut failures, turn_text(seen2.view_of(), t2).1 == "completed", "Ada's turn waited for a machine of hers or the organization's")
+        // An owner removes a member's machine from the organization.
+        let (rc, ro, re) = cli(l, ["nodes", "remove", "carols-laptop"])
+        check(mut failures, rc == 0 && ro.contains("drained"), "Ada removes Carol's machine: $rc $ro $re")
+        check(mut failures, wait_said(carols.log, "the server does not know this machine's token", 1, 120_000), "Carol's machine is cut off once it is empty")
+    }
+    if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    end_lab(l, [carols, bobs, shared], failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("machines")
+@timeout(ms: 1_200_000)
+test "one person's session never runs on another's machine, and that machine gets nothing of it, whatever is full or away" {
+    provide { std.sys.Host, ossl.Sys } {
+        assert whose_machine("one person's session never runs on another's machine, and that machine gets nothing of it, whatever is full or away")
+    }
+}
+
+/// The owner's leave time in this lab, standing for the hour a removed member's machine is given.
+const OWNER_LEAVE_SECS: u64 = 60
+
+priv fn save_of(l: Lab, sid: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    db_text(l.r, "SELECT save_state FROM sessions WHERE id = '$sid'::uuid")
+}
+
+priv fn owner_left(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let faketime = std.sys.Env.var("MEND_TEST_FAKETIME") ?? ""
+    if faketime.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" moves a machine's clock with libfaketime; set MEND_TEST_FAKETIME to libfaketime.so.1")
+        return false
+    }
+    let .Some((kit, lk)) = needs_lab(name, false) else { return lab_unset(false) }
+    let .Some(l) = start_lab_leaving(kit, lk, OWNER_LEAVE_SECS) else { return false }
+    let failures: Vec<str> = []
+    let a = machine(l, "carols-a", false)
+    let b = machine(l, "carols-b", false)
+    let ran = try {
+        let inv = send(l.port, "POST", "/org/invitations", "", l.cookie, l.origin, r#"{"role":"member"}"#)?
+        let (carol, _, carol_key) = accept_new(l.port, json_field(inv.body, "token"), "Carol", "carol", "carol long password 2026")?
+        let carol_cookie = sign_in_as(l.port, l.origin, "carol", "carol long password 2026")?
+        check(mut failures, !carol.is_empty() && !carol_key.is_empty() && !carol_cookie.is_empty(), "Carol joins Ada's organization and signs in")
+        let carol_cfg = lab_path(l, "cfg-carol")
+        check(mut failures, lab_sign_in(l, carol_cfg, carol_key), "Carol logs the CLI in")
+        let repo = rig_path(l.r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 200)?
+        std.sys.Fs.write(std.path.join(repo, "codex-delay"), std.bytes.of_str("0.3\n"))?
+        let _ = sh_run("cd '$repo' && git add -A && git commit -qm delay")?
+        // Session one on laptop A, limited to one session at once; session two, started while
+        // session one's turn runs, on laptop B, whose clock is libfaketime's, reread every second.
+        if !pair_as(l, a, carol_cookie, "mine", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair A" } }
+        a = serve_machine(l, a, [])?
+        let (lc, lo, le) = cli_as(l, carol_cfg, ["nodes", "limit", "carols-a", "--sessions", "1"])
+        check(mut failures, lc == 0, "Carol limits laptop A to one session at once: $lo $le")
+        // Session one's project is shared with the organization, so Ada reads it.
+        connect_test_login(l.port, carol_key, test_agent())?
+        let p1 = call(l.port, "POST", "/projects", carol_key, "{\"name\":\"shared\",\"repositories\":[${std.json.encode(repo)}],\"shared\":true}")?
+        check(mut failures, p1.status == 201, "Carol makes a shared project: ${p1.status} ${p1.body}")
+        let made1 = call(l.port, "POST", "/sessions", carol_key, "{\"project_id\":\"${json_field(p1.body, "id")}\",\"agent\":\"${test_agent()}\"}")?
+        let s1 = json_field(made1.body, "id")
+        let t1 = prompt(l.port, carol_key, s1, "on-a", mut failures)?
+        check(mut failures, wait_running_as(l, carol_key, s1, t1, 60_000), "session one's turn runs")
+        let clock = std.path.join(b.dir, "clock")
+        std.sys.Fs.write(clock, std.bytes.of_str("+0\n"))?
+        b.env = ["LD_PRELOAD=$faketime", "FAKETIME_TIMESTAMP_FILE=$clock", "FAKETIME_CACHE_DURATION=1", "FAKETIME_DONT_RESET=1"]
+        if !pair_as(l, b, carol_cookie, "mine", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair B" } }
+        b = serve_machine(l, b, [])?
+        let s2 = session_on(l.port, carol_key, repo, mut failures)?
+        let t2 = prompt(l.port, carol_key, s2, "on-b", mut failures)?
+        let seen2 = read_until_settled(l.port, carol_key, s2, t2, 240_000)?
+        check(mut failures, turn_text(seen2.view_of(), t2).1 == "completed" && starts_of(codex_lines(l, b, s2), "on-b") == 1, "Carol's second session runs on laptop B, A being full")
+        let seen1 = read_until_settled(l.port, carol_key, s1, t1, 240_000)?
+        check(mut failures, turn_text(seen1.view_of(), t1).1 == "completed" && starts_of(codex_lines(l, a, s1), "on-a") == 1, "Carol's first session runs on laptop A")
+        // Ada, a colleague who reads Carol's shared session, is told it runs on one of Carol's own
+        // machines, and nothing of them.
+        let seen_by_ada = call(l.port, "GET", "/sessions/$s1/machines", l.r.key, "")?
+        check(mut failures, seen_by_ada.status == 200 && seen_by_ada.body.contains("one of its owner's own machines") && !seen_by_ada.body.contains("carols-a") && !seen_by_ada.body.contains("carols-b"), "Ada reads where Carol's session runs, and no name of Carol's machines: ${seen_by_ada.status} ${seen_by_ada.body}")
+        let seen_by_carol = call(l.port, "GET", "/sessions/$s1/machines", carol_key, "")?
+        check(mut failures, seen_by_carol.body.contains("carols-a"), "Carol reads hers by name: ${seen_by_carol.body}")
+        // Work on B that is never saved: written after its last save, while it sleeps it stays there.
+        let _ = exec_in(l, b, s2, "echo unsaved > /workspace/repo/late.txt")
+        // Both laptops sleep, and Ada removes Carol from the organization.
+        let ws_a = sh_out("'${l.r.kit.docker}' ps -q --filter label=sh.mend.owner=${(std.sys.Fs.read_text(std.path.join(a.state, "node-id")) ?? "").trim()}")
+        let ws_b = sh_out("'${l.r.kit.docker}' ps -q --filter label=sh.mend.owner=${(std.sys.Fs.read_text(std.path.join(b.state, "node-id")) ?? "").trim()}")
+        check(mut failures, !ws_a.is_empty() && !ws_b.is_empty(), "each laptop holds its session's workspace")
+        let _ = sh_run("'${l.r.kit.docker}' pause $ws_a $ws_b >/dev/null 2>&1; kill -STOP ${a.proc.pid} ${b.proc.pid}")?
+        let removed_at = now_ns()
+        let rm = send(l.port, "POST", "/org/members/$carol/remove", "", l.cookie, l.origin, "{}")?
+        check(mut failures, rm.status == 200, "Ada removes Carol: ${rm.status} ${rm.body}")
+        check(mut failures, save_of(l, s1) == "stopping" && save_of(l, s2) == "stopping", "Carol's sessions are asked to save and stop: ${save_of(l, s1)} ${save_of(l, s2)}")
+        // Laptop A wakes within the leave time (the hour, here $OWNER_LEAVE_SECS s): it connects, saves
+        // its session and stops it, runs nothing more, and is cut off once the time is up.
+        sleep_ms(20_000) // wait: laptop A sleeps a while within the leave time; the sleep is the case
+        let before_a = connects(a)
+        let _ = sh_run("kill -CONT ${a.proc.pid}; '${l.r.kit.docker}' unpause $ws_a >/dev/null 2>&1")?
+        check(mut failures, wait_said(a.log, "connected to ", before_a + 1, 60_000), "laptop A, awake within the leave time, connects again")
+        let saved_by = now_ns() + 120_000_000_000
+        while save_of(l, s1) != "saved" && now_ns() < saved_by { sleep_ms(500) }
+        check(mut failures, save_of(l, s1) == "saved", "and makes its session's last save: ${save_of(l, s1)}")
+        check(mut failures, gave_login_back(a, s1, 60_000), "and gives back Carol's login, told over its channel before it is cut off")
+        check(mut failures, wait_said(a.log, "the server does not know this machine's token", 1, 180_000), "then laptop A is cut off once the leave time is up")
+        check(mut failures, (now_ns() - removed_at) / 1_000_000_000 >= OWNER_LEAVE_SECS, "and not before it")
+        // Laptop B wakes after the leave time, its clock two days on: refused, its work left on it.
+        while (now_ns() - removed_at) / 1_000_000_000 < OWNER_LEAVE_SECS + 5 { sleep_ms(1_000) } // wait: the leave time must pass while laptop B sleeps; it is the point
+        std.sys.Fs.write(clock, std.bytes.of_str("+172800\n"))?
+        let _ = sh_run("kill -CONT ${b.proc.pid}; '${l.r.kit.docker}' unpause $ws_b >/dev/null 2>&1")?
+        check(mut failures, wait_said(b.log, "the server does not know this machine's token", 1, 120_000), "laptop B, waking two days later, is refused")
+        check(mut failures, connects(b) == 1, "and never connects again: ${connects(b)} connections")
+        // Never connected again, it was never told: what it holds of her login stays on it, as its
+        // unsaved work does. The pairing words say whoever has the machine can read it.
+        check(mut failures, !(std.sys.Fs.read_text(b.log) ?? "").contains("the login was withdrawn"), "laptop B was never told to give back her login")
+        check(mut failures, save_of(l, s2) != "saved", "its session's last save was never made there: ${save_of(l, s2)}")
+        check(mut failures, sh_out("'${l.r.kit.docker}' exec $ws_b cat /workspace/repo/late.txt") == "unsaved", "and what it did not save stays on it")
+        // Laptop A's workspace is gone with its last save; B's stays, with its agent's log.
+        let on_b = starts_of(codex_lines(l, b, s2), "on-b")
+        check(mut failures, on_b == 1, "laptop B ran its turn once: $on_b times")
+    }
+    if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    end_lab(l, [a, b], failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("machines")
+@timeout(ms: 1_200_000)
+test "a member's own laptops asleep when they leave: one woken within the hour saves and is cut off at its end, one woken two days later is refused with its work left on it" {
+    provide { std.sys.Host, ossl.Sys } {
+        assert owner_left("a member's own laptops asleep when they leave: one woken within the hour saves and is cut off at its end, one woken two days later is refused with its work left on it")
+    }
+}
+
+priv fn versions(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let .Some((kit, lk)) = needs_lab(name, false) else { return lab_unset(false) }
+    let .Some(l) = start_lab(kit, lk) else { return false }
+    let failures: Vec<str> = []
+    let m = machine(l, "laptop", false)
+    let ran = try {
+        if !pair_as(l, m, l.cookie, "mine", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair" } }
+        let token = (std.sys.Fs.read_text(std.path.join(m.state, "token")) ?? "").trim()
+        for (proto, program, words) in [("6", "0.0.9", "older than the server's"), ("", "", "an older mend-node"), ("99", "9.0.0", "newer than the server's")] {
+            let hdr = if proto.is_empty() { "" } else { "-H 'Mend-Node-Protocol: $proto' -H 'Mend-Node-Version: $program'" }
+            let out = curl_lab(l, "-H 'Connection: Upgrade' -H 'Upgrade: mend-node' -H 'Authorization: Bearer $token' $hdr https://mend.test:${l.tls_port}${nodeproto.PATH}")
+            check(mut failures, http_status_of(out) == "426" && out.contains(words), "a machine of protocol '$proto' is told what to upgrade: $out")
+        }
+        let j = machine_json(l, "laptop")
+        check(mut failures, json_field(j, "version_problem").contains("newer than the server's"), "mend nodes says why it cannot connect: $j")
+        m = serve_machine(l, m, [])?
+        check(mut failures, wait_machine(l, "laptop", "connected", 30_000) && json_field(machine_json(l, "laptop"), "version_problem").is_empty(), "the same version connects, and the problem is gone")
+        // A `rotate-token` stopped once it kept the new token, before it said so: the machine,
+        // started again, opens its channel with the new one, and the old one opens nothing then.
+        let token_file = std.path.join(m.state, "token")
+        let old_file = lab_path(l, "old-token-v")
+        std.sys.Fs.write(old_file, std.bytes.of_str((std.sys.Fs.read_text(token_file) ?? "").trim()))?
+        let fresh = "${nodeproto.TOKEN_PREFIX}${sh_out("head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n'")}"
+        let fresh_hash = sh_out("printf %s '$fresh' | sha256sum | cut -c1-64")
+        let (rs, rb) = as_node(l.port, old_file, nodeproto.TOKEN_PATH, "{\"token_sha256\":\"$fresh_hash\"}")
+        check(mut failures, rs == 200 && rb.contains("replaced") && nodeproto.is_token(fresh), "the token is replaced, and nothing confirms it: $rs $rb")
+        kill_bg(m.proc)
+        m.proc = Bg { pid: 0 }
+        std.sys.Fs.write(token_file, std.bytes.of_str(fresh))?
+        let _ = sh_run("chmod 600 '$token_file'")?
+        m = serve_machine(l, m, [])?
+        check(mut failures, wait_machine(l, "laptop", "connected", 30_000), "started again, it connects with the new token")
+        let by = now_ns() + 20_000_000_000
+        let old_status: u16 = 0
+        loop {
+            old_status = as_node(l.port, old_file, "/node/removals", "{}").0
+            if old_status == 401 || now_ns() > by { break }
+            sleep_ms(250)
+        }
+        check(mut failures, old_status == 401, "and the old token opens nothing, though nothing confirmed the new one: $old_status")
+        check(mut failures, as_node(l.port, token_file, "/node/removals", "{}").0 == 200, "the new one opens")
+    }
+    if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    end_lab(l, [m], failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("machines")
+@timeout(ms: 600_000)
+test "a machine of another version is told before any message which side to upgrade, and mend nodes says so; a token replaced and never confirmed ends once the new one is shown" {
+    provide { std.sys.Host, ossl.Sys } {
+        assert versions("a machine of another version is told before any message which side to upgrade, and mend nodes says so; a token replaced and never confirmed ends once the new one is shown")
+    }
+}

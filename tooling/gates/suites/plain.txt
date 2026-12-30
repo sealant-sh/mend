@@ -60,6 +60,7 @@ api.a project draft reads from JSON with its repositories optional
 api.a uuid is checked by shape
 api.drafts are refused with a reason
 api.every route has its own id and comes back from it
+api.pairing codes: as shown, forgiving case and the dash, refusing look-alikes
 capture.a mark nothing needs ages as an auto does, and is its hour's newest like one
 capture.a rebuild takes the refused capture's place and folds in the ones after it
 capture.a snap folds into the newest capture unless it is the oldest or a mark, and waits for a repair
@@ -283,6 +284,7 @@ guestproto.the encoding of a call is pinned
 guestproto.the network a guest is given comes back as it went, and one it cannot use is refused
 guestproto.truncated and padded messages are refused
 linux.a keeper is gone only once it has written how its program ended
+linux.a private file is 0600 whatever the umask, replaces what was there, and refuses a link
 linux.a private socket is private from the start, and a directory another thread makes meanwhile is its own
 linux.a program that never stops writing cannot fill the host's disk, and its last words are kept
 linux.a socket takes a connection from the moment its file is there
@@ -292,6 +294,7 @@ mend.a body that is not chunked encoding is refused
 mend.a chunked body is decoded however its bytes arrive
 mend.a dropped stream resumes after the last event seen, and prints nothing twice
 mend.a log stays under twice its limit, keeps everything written last, and is for its owner alone
+mend.a machine's line says whose it is, when it was heard, and when it said what it has
 mend.a part is recognised only by this install's own secret files
 mend.a part that keeps ending waits longer each time, up to half a minute
 mend.a process is known by its start time, read from after its name
@@ -318,6 +321,7 @@ mend.reconnecting waits longer each time and gives up after the deadline
 mend.server.a database URL gets another database name
 mend.server.a landing's name is a short lowercase one
 mend.server.a session whose work is the commit it started from has nothing to land
+mend.server.a session's own machines are named to its owner alone; a colleague and the record get no name and no numbers
 mend.server.a stream is fed from its cursor, once, and a fill that read before a change keeps it behind
 mend.server.after a landing, an agent that committed on it goes on from its head
 mend.server.after a landing, with the agent's head in it and the tree the same, nothing is new
@@ -335,6 +339,7 @@ mend.server.the hub holds at most MAX_STREAMS streams and keeps idle ones alive
 mend.server.the listen address is an IPv4 literal and a port, and nothing else
 mend.server.what the agent left uncommitted is committed on its commits
 mend.short ids are eight characters unless another id shares them
+mend.sizes, in MiB
 mend.text keeps every character while the sequences around it go, however it is cut
 mend.the property catches a filter that starts afresh at each event
 mend.the text property also catches a filter that starts afresh at each event
@@ -342,12 +347,14 @@ mend.wrong usage is refused with a plain reason
 node.a new conversation id is a version 4 UUID
 node.a new state directory is for its owner alone
 node.a prompt sent as its session gives its slot back is never lost, whatever the timing
+node.a unit runs serve with each word quoted as systemd reads it
 node.a workspace with no lease is left as it is, and a lease's writers each change their own part
 node.contract gate, ended before acknowledged: the turn starts and ends once, in that order
 node.contract gate, joined again in the middle: the same output and inputs ask for the same writes
 node.contract: a question is opened by both agents and answered once, in each one's words
 node.contract: a turn is started, streamed and ended the same way by both agents
 node.contract: an answer that cannot be read, or the end of the output, is unknown and never a refusal
+node.lingering is said as it is, and not knowing is not a no
 node.records survive encoding, and a torn last record is left out
 node.request keys name the process that asked and the agent's own id, and nothing else
 node.the node's ledger admits incarnations and asks in rising order, and none after a removal
@@ -442,17 +449,22 @@ runtime.vm.the longest workspace id still fits a socket under the longest socket
 session.a node gives a turn to the agent at most once and ends what it cannot be sure of
 session.a repeated answer is the first, and an answer for another process changes nothing
 session.a runner that lost the lease cannot write
+session.a session is never placed on, nor kept on, a machine that is not for it: every combination of two machines
 session.a session moves only off a node that ended or stayed away the whole lease, and never waits past it
 session.a stopped queued turn settles at once and a stopped running one waits for the node
 session.a turn caught while it was sent keeps its phase, and the node's answer decides
 session.an answer reaches only the process that asked it, once, and one that cannot is said to have missed it
+session.fit says the first reason, and who it is for comes first
 session.no crash, stale runner or lost reply settles a turn twice or repeats a prompt
+session.placement with fits: a full or drained machine takes nothing new, and one that is not for the session never keeps it
 session.placement, step by step
 session.the model catches a move on a lapse
 session.the model catches a node that knows a request by the agent's number alone
 session.the model catches a server that counts its own downtime as the node's
 session.the model catches a session that waits for a word that never comes
 session.the model catches each planted bug by the invariant it breaks
+session.the same with three machines of one organization
+session.the table catches a placer that takes any connected machine when none fits
 store.a database URL that asks for TLS is refused and others never use it
 telemetry.a code leaves only when it is one of the program's own words
 telemetry.a key not on the list never leaves, whatever its value

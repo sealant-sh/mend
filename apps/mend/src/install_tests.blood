@@ -1,0 +1,87 @@
+namespace mend
+
+// `mend node install` and `mend server start --boot`, for real: in a container whose PID 1 is
+// systemd (`tooling/systemd-image`), with two users, one lingering and one not, and restarted as
+// a machine reboots. The built CLI and node (MEND_CLI_BIN, MEND_NODE_TEST_BIN) are mounted in;
+// on NixOS the store they link against is mounted with them. Without Docker or the programs it
+// says SKIPPED and proves nothing.
+
+priv fn sd_sh(script: str) -> (bool, str) needs { std.sys.Process } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", script.clone()]
+    c.timeout_ns = 900_000_000_000
+    match try std.sys.Process.run_status(c) {
+        .Ok(o) => (o.status == (std.sys.Exit.Code { code: 0 }), "${o.stdout}${o.stderr}".trim()),
+        .Err(e) => (false, std.text.show(e.kind)),
+    }
+}
+
+priv fn sd_check(mut failures: Vec<str>, ok: bool, what: str) { if !ok { failures.push(what.clone()) } }
+
+/// `script` as `user` in container `name`, with that user's systemd reachable.
+priv fn as_user(name: str, user: str, uid: u64, script: str) -> (bool, str) needs { std.sys.Process } {
+    sd_sh("docker exec -u $user -e HOME=/home/$user -e USER=$user -e XDG_RUNTIME_DIR=/run/user/$uid -e MEND_NODE_PROGRAM=/opt/mend/mend-node -e PATH=/opt/mend:/usr/bin:/bin $name sh -c '${script.replace("'", "'\\''")}'")
+}
+
+priv fn wait_booted(name: str) -> bool needs { std.sys.Process } {
+    sd_sh("for i in $$(seq 1 120); do s=$$(docker exec $name systemctl is-system-running 2>/dev/null); case \"$$s\" in running|degraded) exit 0;; esac; sleep 0.5; done; exit 1").0
+}
+
+@tag("docker")
+@tag("systemd")
+@timeout(ms: 1_200_000)
+test "mend node install and mend server start --boot run as a user's own services, come back after a reboot when the user lingers, and say what lingering changes" {
+    provide { std.sys.Host } {
+        let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+        let node = std.sys.Env.var("MEND_NODE_TEST_BIN") ?? ""
+        let docker_ok = sd_sh("docker version --format '{{.Server.Version}}'").0
+        if cli.is_empty() || node.is_empty() || !docker_ok {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): the systemd test needs MEND_CLI_BIN, MEND_NODE_TEST_BIN and Docker")
+            assert cli.is_empty() || node.is_empty()
+            return
+        }
+        let failures: Vec<str> = []
+        let root = sd_sh("git rev-parse --show-toplevel").1
+        let image = "mend-systemd-test:${std.sys.Process.pid()}"
+        let name = "mend-systemd-${std.sys.Process.pid()}"
+        let built = sd_sh("docker build -q -t $image '$root/tooling/systemd-image'")
+        sd_check(mut failures, built.0, "the image builds: ${built.1}")
+        let nix = if sd_sh("test -d /nix/store").0 { "-v /nix/store:/nix/store:ro" } else { "" }
+        let started = sd_sh("docker run -d --name $name --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock $nix -v '$cli':/opt/mend/mend:ro -v '$node':/opt/mend/mend-node:ro $image")
+        sd_check(mut failures, started.0 && wait_booted(name), "systemd boots in the container: ${started.1}")
+        let setup = "for u in ada bob; do printf '{\"auth_mode\":\"apikey\",\"OPENAI_API_KEY\":\"not-a-secret\"}' > /home/$$u/auth.json; echo mendnode_$$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n') > /home/$$u/token; chmod 600 /home/$$u/token; chown $$u: /home/$$u/auth.json /home/$$u/token; done; loginctl enable-linger ada"
+        sd_check(mut failures, sd_sh("docker exec $name sh -c '${setup.replace("'", "'\\''")}'").0, "the users' files are made, and ada lingers")
+        sd_sh("for i in $$(seq 1 60); do docker exec $name test -S /run/user/1000/bus && exit 0; sleep 0.5; done; exit 1")
+        let serve = "-- --server http://127.0.0.1:9 --token-file $$HOME/token"
+        // ada lingers: the service starts now and at boot.
+        let (ok, said) = as_user(name, "ada", 1000, "mend node install $serve")
+        sd_check(mut failures, ok && said.contains("started it") && said.contains("this user lingers, so the service starts at boot"), "install as a lingering user: $said")
+        let unit = as_user(name, "ada", 1000, "cat ~/.config/systemd/user/mend-node.service; stat -c %a ~/.config/systemd/user/mend-node.service").1
+        sd_check(mut failures, unit.contains("ExecStart=\"/opt/mend/mend-node\" \"serve\"") && unit.contains("Restart=always") && unit.ends_with("600"), "the unit runs serve and is the user's alone: $unit")
+        sd_check(mut failures, as_user(name, "ada", 1000, "sleep 2; systemctl --user is-active mend-node").1 == "active", "the node's service runs")
+        let (_, boot) = as_user(name, "ada", 1000, "mend server start --boot; systemctl --user is-enabled mend-server")
+        sd_check(mut failures, boot.contains("enabled") && boot.contains("this user lingers, so the server starts at boot"), "mend server start --boot enables a service of the user's own: $boot")
+        // bob neither lingers nor is logged in: there is no user systemd for him, and he is told.
+        let (bok, bsaid) = as_user(name, "bob", 1001, "mend node install $serve")
+        sd_check(mut failures, !bok && bsaid.contains("Is there a user systemd here (a login session, or lingering)?"), "install with no user systemd says why: $bsaid")
+        // bob logs in (his user manager starts): installed, and told it stops at his last logout.
+        let _ = sd_sh("docker exec -d $name su - bob -c 'sleep 3600'; for i in $$(seq 1 60); do docker exec $name test -S /run/user/1001/bus && exit 0; sleep 0.5; done; exit 1")
+        let (bok2, bsaid2) = as_user(name, "bob", 1001, "mend node install $serve")
+        sd_check(mut failures, bok2 && bsaid2.contains("this user does not linger") && bsaid2.contains("loginctl enable-linger"), "install while logged in, not lingering: $bsaid2")
+        // A reboot.
+        let rebooted = sd_sh("docker restart $name >/dev/null").0 && wait_booted(name)
+        sd_check(mut failures, rebooted, "the container reboots")
+        sd_sh("for i in $$(seq 1 60); do docker exec $name test -S /run/user/1000/bus && exit 0; sleep 0.5; done; exit 1")
+        let after = as_user(name, "ada", 1000, "for i in $$(seq 1 40); do [ \"$$(systemctl --user is-active mend-node)\" = active ] && break; sleep 0.5; done; systemctl --user is-active mend-node; journalctl --user -b -u mend-node --no-pager | grep -c 'serving http://127.0.0.1:9'").1
+        sd_check(mut failures, after.starts_with("active") && !after.ends_with("\n0"), "after the reboot ada's node runs again, with no login: $after")
+        let server_after = as_user(name, "ada", 1000, "journalctl --user -b -u mend-server --no-pager | grep -c 'mend server start\\|mend:'").1
+        sd_check(mut failures, server_after != "0", "after the reboot ada's server service ran again (it fails without Docker here, and says so): $server_after")
+        let bob_after = sd_sh("docker exec $name systemctl is-active user@1001.service").1
+        sd_check(mut failures, bob_after != "active", "after the reboot bob, who does not linger, has no services until he logs in: $bob_after")
+        let (uok, usaid) = as_user(name, "ada", 1000, "mend node uninstall; test ! -e ~/.config/systemd/user/mend-node.service && echo gone")
+        sd_check(mut failures, uok && usaid.contains("gone") && usaid.contains("workspaces and their work are kept"), "uninstall removes the unit: $usaid")
+        let _ = sd_sh("docker rm -f $name >/dev/null 2>&1; docker image rm $image >/dev/null 2>&1")
+        for f in failures { std.sys.Stdio.eprintln("check failed: $f") }
+        assert failures.is_empty()
+    }
+}

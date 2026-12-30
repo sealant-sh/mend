@@ -1,0 +1,337 @@
+namespace store
+
+priv fn person(name: str, k: u8) -> str needs { sql.Db } fails { sql.Error } { create_person(name, key_of(k), "test")?.id }
+
+/// `person` acting in the organization they joined first, signed in with their password.
+priv fn signed_in(person: str) -> access.Actor needs { sql.Db } fails { sql.Error } {
+    let a = actor_of_person(person)? ?? fail sql.Error.NotFound
+    let b = a.clone()
+    b.via = access.Via.Browser
+    b
+}
+
+/// `person` joins `org` as `role`.
+priv fn join(person: str, org: str, role: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO memberships (organization_id, person_id, role) VALUES ($org::uuid, $person::uuid, $role)".exec()?
+}
+
+/// `person` acting in `org`, with their role there, signed in.
+priv fn in_org(person: str, org: str) -> access.Actor needs { sql.Db } fails { sql.Error } {
+    let a = actor_in(person, org)? ?? fail sql.Error.NotFound
+    let b = a.clone()
+    b.via = access.Via.Browser
+    b
+}
+
+priv fn grant(a: access.Actor, act: access.Action, subject: str) -> access.Grant needs { sql.Db } fails { sql.Error } {
+    ask(a, act, subject)?.ok() ?? fail sql.Error.NotFound
+}
+
+priv fn code_of(code: u8) -> str { "BCDF-GH${["JK", "LM", "NP", "QR", "ST", "VW", "XZ", "23"][(code % 8).to_u64()]}" }
+
+priv fn ask_machine(code: u8, poll: u8, token: u8) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    start_machine_approval(code_of(code), key_of(poll), key_of(token), "laptop", "linux/x86_64", "0.1.0-blood", "198.51.100.7")?
+}
+
+@tag("db")
+test "pairing: a code approved once makes one machine with the machine's own token, and nothing of it works again" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("pairing once") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let ada = person("Ada", 1)?
+                let a = signed_in(ada)?
+                let id = ask_machine(0, 11, 12)? ?? fail sql.Error.NotFound
+                assert poll_approval(id, key_of(11))? == .Some("waiting")
+                let look = machine_ask(code_of(0))? ?? fail sql.Error.NotFound
+                assert look.name == "laptop" && look.platform == "linux/x86_64" && look.addr == "198.51.100.7" && look.left_secs > 500
+                let g = grant(a, access.Action.PairMachine, "")?
+                let .Some((state, node)) = decide_machine_approval(g, code_of(0), true, "")? else { fail sql.Error.NotFound }
+                assert state == "approved" && node_for_token(key_of(12))? == .Some(node.clone())
+                // A second decision with the same code finds nothing waiting, and makes nothing.
+                assert decide_machine_approval(grant(a, access.Action.PairMachine, "organization")?, code_of(0), true, "other")? is .None
+                assert poll_approval(id, key_of(11))? == .Some("approved")
+                assert node_tokens()?.len() == 1
+                let m = granted_machine(grant(a, access.Action.ManageMachine, node)?)? ?? fail sql.Error.NotFound
+                assert m.owner_id == ada && m.owner_name == "Ada" && m.platform == "linux/x86_64"
+                // By an access key, pairing is refused: a machine paired outlives a stolen key.
+                let by_key = actor_of_person(ada)? ?? fail sql.Error.NotFound
+                assert ask(by_key, access.Action.PairMachine, "")?.err() == .Some(access.Verdict.Refused)
+                // Denied: nothing is made.
+                let _ = ask_machine(1, 21, 22)?
+                assert decide_machine_approval(g, code_of(1), false, "")? == .Some(("denied", ""))
+                assert node_for_token(key_of(22))? is .None
+                // Expired: nothing is decided.
+                let _ = ask_machine(2, 31, 32)?
+                let c2 = code_of(2)
+                let _ = sql"UPDATE approvals SET expires_at = now() - interval '1 second' WHERE code = $c2".exec()?
+                assert decide_machine_approval(g, code_of(2), true, "")? is .None
+                assert node_for_token(key_of(32))? is .None
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "pairing: a person's guesses at full speed stop at the limit, and everyone's together" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("pairing guesses") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let eve = person("Eve", 1)?
+                let ada = person("Ada", 2)?
+                let tried: u64 = 0
+                while guess_wait(eve)? == 0 && tried < 200 {
+                    note_miss(eve)?
+                    tried += 1
+                }
+                assert tried == MISSES_PER_PERSON.to_u64()
+                assert guess_wait(eve)? > 0 && guess_wait(ada)? == 0
+                for k in 0u8..6 {
+                    let p = person("p$k", 50 + k)?
+                    for _ in 0u8..10 { note_miss(p)? }
+                }
+                assert guess_wait(ada)? > 0
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+/// One of two people approving the same code at once.
+priv fn approver(pool: sql.pg.Pool, g: access.Grant, k: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let r = provide { sql.pg.Pooled(pool) } { try decide_machine_approval(g, code_of(0), true, "by$k") }
+    let said = match r {
+        .Ok(.Some((state, _))) => state,
+        .Ok(.None) => "missing",
+        .Err(e) => std.text.show(e),
+    }
+    // The test's own record of what each said: kept whatever the load, or said why not.
+    for attempt in 0u64..20 {
+        let kept = provide { sql.pg.Pooled(pool) } { try sql"INSERT INTO approvals_said (said) VALUES ($said)".exec() }
+        match kept {
+            .Ok(_) => return,
+            .Err(e) => if attempt == 19 { std.sys.Stdio.eprintln("could not record an approval: ${std.text.show(e)}") },
+        }
+    }
+}
+
+@timeout(ms: 120_000)
+@tag("db")
+test "pairing: two approvals of one code at once make one machine, the approver's" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("pairing race") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 8)?
+        let checked = try {
+            let (ga, gb) = provide { sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let _ = sql"CREATE TABLE approvals_said (said text)".exec()?
+                let ada = person("Ada", 1)?
+                let bob = person("Bob", 2)?
+                (grant(signed_in(ada)?, access.Action.PairMachine, "")?, grant(signed_in(bob)?, access.Action.PairMachine, "")?)
+            }
+            for round in 0u8..20 {
+                provide { sql.pg.Pooled(pool) } {
+                    let _ = sql"DELETE FROM approvals_said".exec()?
+                    // Last round's code, approved, is spent: freed for this round's machine.
+                    let _ = sql"DELETE FROM approvals WHERE node_id IS NULL".exec()?
+                    let _ = sql"UPDATE approvals SET code = upper(left(md5(random()::text), 4)) || '-0000' WHERE node_id IS NOT NULL".exec()?
+                    assert ask_machine(0, 100 + round, 150 + round)?.is_some()
+                }
+                let jobs: Vec<u64> = [0, 1]
+                std.tasks.par_for(jobs) { k => approver(pool, if k == 0 { ga.clone() } else { gb.clone() }, k) }
+                provide { sql.pg.Pooled(pool) } {
+                    let approved = sql"SELECT count(*)::bigint FROM approvals_said WHERE said = 'approved'".scalar<i64>()?
+                    let missing = sql"SELECT count(*)::bigint FROM approvals_said WHERE said = 'missing'".scalar<i64>()?
+                    if approved != 1 || missing != 1 { std.sys.Stdio.eprintln("round $round: $approved approved, $missing missing") }
+                    assert approved == 1 && missing == 1
+                    let hash = key_of(150 + round)
+                    let owner = sql"SELECT owner_id::text FROM nodes WHERE token_sha256 = $hash".scalar<str>()?
+                    let by = sql"SELECT a.person_id::text FROM approvals a JOIN nodes n ON n.id = a.node_id WHERE n.token_sha256 = $hash".scalar<str>()?
+                    assert owner == by
+                }
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+/// The names `a` sees in `ListMachines`, each with whether it is shown in part.
+priv fn seen_by(a: access.Actor) -> Vec<(str, bool)> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<(str, bool)> = []
+    for m in visible_machines(grant(a, access.Action.ListMachines, "")?)? { out.push((m.name.clone(), m.limited)) }
+    out
+}
+
+@tag("db")
+test "machines: who sees which, and who manages which: the organization's, one's own, another member's as an owner sees it, and as a member does not" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("machines seen") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let ada = person("Ada", 1)?
+                let carol = person("Carol", 2)?
+                let dan = person("Dan", 3)?
+                let eve = person("Eve", 4)?
+                let org_a = signed_in(ada)?.org
+                join(carol, org_a, "member")?
+                join(dan, org_a, "member")?
+                let a = signed_in(ada)?
+                let c = in_org(carol, org_a)?
+                let d = in_org(dan, org_a)?
+                let e = signed_in(eve)?
+                // The organization's machine, Ada's own, Carol's own; Eve's own in her own organization.
+                let shared = create_node("server", key_of(40))?
+                let _ = ask_machine(1, 61, 71)?
+                let _ = decide_machine_approval(grant(a, access.Action.PairMachine, "")?, code_of(1), true, "ada's")?
+                let _ = ask_machine(2, 62, 72)?
+                let _ = decide_machine_approval(grant(c, access.Action.PairMachine, "")?, code_of(2), true, "carol's")?
+                let _ = ask_machine(3, 63, 73)?
+                let _ = decide_machine_approval(grant(e, access.Action.PairMachine, "")?, code_of(3), true, "eve's")?
+                // As seen by each: an owner, a member with a machine, a member with none, a stranger.
+                let want_a: Vec<(str, bool)> = [("server", false), ("ada's", false), ("carol's", true)]
+                let want_c: Vec<(str, bool)> = [("server", false), ("carol's", false)]
+                let want_d: Vec<(str, bool)> = [("server", false)]
+                let want_e: Vec<(str, bool)> = [("eve's", false)]
+                for (who, want) in [(a.clone(), want_a), (c.clone(), want_c), (d.clone(), want_d), (e.clone(), want_e)] {
+                    let got = seen_by(who)?
+                    if got != want { std.sys.Stdio.eprintln("${who.person} sees ${std.text.show(got)}, not ${std.text.show(want)}") }
+                    assert got == want
+                }
+                let carols = node_for_token(key_of(72))? ?? fail sql.Error.NotFound
+                let adas = node_for_token(key_of(71))? ?? fail sql.Error.NotFound
+                // Managing: one's own; the organization's for an owner; another member's own for
+                // no one but its person, though an owner may remove it.
+                assert ask(c, access.Action.ManageMachine, carols)?.is_ok()
+                assert ask(a, access.Action.ManageMachine, carols)?.err() == .Some(access.Verdict.Hidden)
+                assert ask(a, access.Action.EvictMachine, carols)?.is_ok()
+                assert ask(c, access.Action.ManageMachine, shared.id)?.err() == .Some(access.Verdict.Refused)
+                assert ask(a, access.Action.ManageMachine, shared.id)?.is_ok()
+                assert ask(c, access.Action.ManageMachine, adas)?.err() == .Some(access.Verdict.Hidden)
+                assert ask(e, access.Action.EvictMachine, shared.id)?.err() == .Some(access.Verdict.Hidden)
+                assert ask(d, access.Action.PairMachine, "organization")?.is_err()
+                let g = grant(a, access.Action.ManageMachine, shared.id)?
+                assert rename_machine(g, "the server")? && drain_machine(g, true)?
+                assert limit_machine(g, .Some(3), .None, .Some(2048))?
+                let m = granted_machine(g)? ?? fail sql.Error.NotFound
+                assert m.name == "the server" && m.drained && m.max_sessions == 3 && m.min_disk_mib == 2048 && m.min_memory_mib == 0
+                // Each is audited, by whom.
+                let ada_id = a.person.clone()
+                let sid = shared.id.clone()
+                for act in ["machine.renamed", "machine.drained", "machine.limited"] {
+                    assert sql"SELECT count(*) FROM audit_events WHERE action = $act AND subject = $sid AND actor_id = $ada_id::uuid".scalar<i64>()? == 1
+                }
+                // Forgetting takes the grant to manage it, under its locks, and is audited: an
+                // owner's grant to remove a member's machine forgets nothing.
+                assert forget_machine(grant(a, access.Action.EvictMachine, carols)?, 0)? is .None
+                assert node_for_token(key_of(72))? == .Some(carols.clone())
+                assert forget_machine(grant(a, access.Action.ManageMachine, adas)?, 0)? == .Some(0)
+                assert node_for_token(key_of(71))? is .None
+                assert sql"SELECT count(*) FROM audit_events WHERE action = 'machine.forgotten' AND subject = $adas AND actor_id = $ada_id::uuid".scalar<i64>()? == 1
+                assert sql"SELECT count(*) FROM audit_events WHERE action = 'machine.forgotten'".scalar<i64>()? == 1
+                // An owner removes a member's machine: drained, and revoked once empty.
+                assert remove_machine(grant(a, access.Action.EvictMachine, carols)?)?
+                let done = finish_removals(3_600)?
+                assert done.len() == 1 && done[0].node_id == carols && done[0].empty && done[0].why() == "nothing of it is left"
+                assert node_for_token(key_of(72))? is .None
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "machines: a token is replaced without losing the machine, and one whose owner left is drained and cut off after the hour" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("machines tokens") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let ada = person("Ada", 1)?
+                let carol = person("Carol", 2)?
+                let org_a = signed_in(ada)?.org
+                join(carol, org_a, "member")?
+                let c = in_org(carol, org_a)?
+                let _ = ask_machine(0, 11, 12)?
+                let _ = decide_machine_approval(grant(c, access.Action.PairMachine, "")?, code_of(0), true, "carol's")?
+                let m = node_for_token(key_of(12))? ?? fail sql.Error.NotFound
+                // Replaced: the old one opens until the new one is shown, and the channel takes both.
+                assert replace_token(m, key_of(12), key_of(13))?
+                assert node_for_token(key_of(12))? == .Some(m.clone())
+                let both = node_tokens()?
+                assert both.any({ t => t.0 == key_of(12) && t.1 == m }) && both.any({ t => t.0 == key_of(13) && t.1 == m })
+                // Replaced again before it was shown: the one shown stays, the unshown one goes.
+                assert replace_token(m, key_of(12), key_of(14))?
+                let again = node_tokens()?
+                assert again.any({ t => t.0 == key_of(12) }) && again.any({ t => t.0 == key_of(14) }) && !again.any({ t => t.0 == key_of(13) })
+                assert !replace_token(m, key_of(99), key_of(15))?
+                // The new one shown at any request ends the old one, though nothing confirmed it: a
+                // `rotate-token` stopped after it kept the new token leaves no old one working.
+                assert node_for_token(key_of(14))? == .Some(m.clone())
+                assert node_for_token(key_of(12))? is .None && !node_tokens()?.any({ t => t.0 == key_of(12) })
+                assert !confirm_token(m, key_of(14))?
+                assert node_for_token(key_of(14))? == .Some(m.clone())
+                // Carol leaves: her machine is drained, keeps its token for the hour, then loses it.
+                let _ = sql"DELETE FROM memberships WHERE person_id = $carol::uuid AND organization_id = $org_a::uuid".exec()?
+                assert note_owners_left()? == [m.clone()]
+                assert note_owners_left()?.is_empty()
+                assert engine_machines()?.any({ x => x.id == m && x.drained })
+                assert node_for_token(key_of(14))? == .Some(m.clone())
+                assert cut_off_left(3_600)?.is_empty()
+                // A member again before the hour passed: kept.
+                join(carol, org_a, "member")?
+                let _ = note_owners_left()?
+                assert node_for_token(key_of(14))? == .Some(m.clone()) && !engine_machines()?.any({ x => x.id == m && x.drained })
+                // Removed by an owner: the hour starts in the removal's own transaction, before
+                // the engine looks; past it, revoked by the one clock, audited.
+                let _ = remove_member(grant(signed_in(ada)?, access.Action.RemoveMember, carol)?)?
+                assert sql"SELECT count(*) FROM nodes WHERE id::text = $m AND owner_left_at IS NOT NULL".scalar<i64>()? == 1
+                assert note_owners_left()?.is_empty()
+                let _ = sql"UPDATE nodes SET owner_left_at = now() - interval '2 hours' WHERE id::text = $m".exec()?
+                assert cut_off_left(3_600)? == [m.clone()]
+                assert node_for_token(key_of(14))? is .None
+                assert !node_tokens()?.any({ t => t.1 == m })
+                assert cut_off_left(3_600)?.is_empty()
+                assert sql"SELECT count(*) FROM audit_events WHERE action = 'machine.cut_off' AND subject = $m".scalar<i64>()? == 1
+                // A member again after that: the machine stays cut off.
+                join(carol, org_a, "member")?
+                let _ = note_owners_left()?
+                assert node_for_token(key_of(14))? is .None
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}

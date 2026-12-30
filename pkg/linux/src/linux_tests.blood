@@ -144,3 +144,24 @@ test "a socket takes a connection from the moment its file is there" {
         assert left?.len() == 3_000
     }
 }
+
+test "a private file is 0600 whatever the umask, replaces what was there, and refuses a link" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("mend-private")?
+        let p = std.path.join(dir.path(), "token")
+        assert write_private(p, std.bytes.of_str("one").view_of()) == 0
+        assert file_mode(p) == 0o600
+        assert (std.sys.Fs.read_text(p) ?? "") == "one"
+        assert write_private(p, std.bytes.of_str("two").view_of()) == 0
+        assert (std.sys.Fs.read_text(p) ?? "") == "two" && file_mode(p) == 0o600
+        // A link planted where the temporary file goes is not followed.
+        let ln = std.sys.command("ln")
+        ln.args = ["-s", "/etc/passwd", "$p.tmp"]
+        let _: Option<std.sys.Output> = try std.sys.Process.run(ln)
+        assert write_private(p, std.bytes.of_str("three").view_of()) == 0
+        assert (std.sys.Fs.read_text(p) ?? "") == "three"
+        assert disk_free(dir.path()).unwrap_or(0) > 0
+        assert machine_arch() == "x86_64" || machine_arch() == "aarch64"
+        dir.close()?
+    }
+}

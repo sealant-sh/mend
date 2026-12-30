@@ -1,0 +1,111 @@
+namespace mend.server
+
+// Measured: a laptop with a network of its own, reaching the server through Caddy, with and
+// without 80 ms more of round trip and 1% of its packets lost (`tc netem` on its side of the
+// link, so the delay and the loss are on what it sends: its requests, its saves' uploads, and
+// the acknowledgements of what it is sent). Each case is a new session: its start to the first
+// word of its reply, a second turn to its first word and to its end, and a save of
+// MEND_TEST_SAVE_MIB (2048 by default) MiB of random bytes from its making to its registration.
+
+priv fn exec_in(l: Lab, m: Machine, sid: str, script: str) -> str needs { std.sys.Env, std.sys.Process } {
+    let c = std.sys.command(l.r.kit.node)
+    c.args = ["exec", "s-${sid.replace("-", "")}", "--user", "agent", "--", "sh", "-c", script.clone()]
+    c.env = .Some(machine_env(l, m))
+    c.timeout_ns = 3_600_000_000_000
+    match try std.sys.Process.run_status(c) { .Ok(o) => "${o.stdout}${o.stderr}", .Err(e) => std.text.show(e.kind) }
+}
+
+/// Milliseconds from now until the first word of turn `turn`, then until it settles.
+priv fn turn_times(l: Lab, sid: str, turn: str, from_ns: u64) -> (u64, u64) needs { std.sys.Net, std.sys.Clock } {
+    let first: u64 = 0
+    let deadline = now_ns() + 600_000_000_000
+    loop {
+        let seen: Vec<Seen> = []
+        let _ = try read_stream(l.port, l.r.key, sid, .None, mut seen, 1_000, { s => s.any({ e => e.kind == "turn.text" && e.data.contains(turn) }) })
+        if first == 0 && seen.any({ e => e.kind == "turn.text" && e.data.contains(turn) }) { first = (now_ns() - from_ns) / 1_000_000 }
+        if turn_text(seen.view_of(), turn).1 != "" { return (first, (now_ns() - from_ns) / 1_000_000) }
+        if now_ns() > deadline { return (first, 0) }
+    }
+}
+
+priv fn measure_link(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let .Some((kit, lk)) = needs_lab(name, true) else { return lab_unset(true) }
+    let .Some(l) = start_lab(kit, lk) else { return false }
+    let failures: Vec<str> = []
+    let mib = std.num.parse_u64(std.sys.Env.var("MEND_TEST_SAVE_MIB") ?? "") ?? 2_048
+    let laptop = machine(l, "laptop", true)
+    let lines: Vec<str> = []
+    let ran = try {
+        if !pair_as(l, laptop, l.cookie, "mine", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair" } }
+        laptop = serve_machine(l, laptop, [])?
+        let repo = rig_path(l.r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 50)?
+        for (shown, netem) in [("no delay or loss", ""), ("80 ms more round trip and 1% loss", "delay 80ms loss 1%")] {
+            if !netem.is_empty() {
+                let said = in_machine_ns(laptop, "tc qdisc add dev tap0 root netem $netem && echo set")
+                check(mut failures, said.contains("set"), "netem is set: $said")
+            }
+            let ping = in_machine_ns(laptop, "ping -c 5 -q 10.0.2.2 | tail -1")
+            let s0 = now_ns()
+            let sid = session_on(l.port, l.r.key, repo, mut failures)?
+            let t1 = prompt(l.port, l.r.key, sid, "start", mut failures)?
+            let (start_first, start_end) = turn_times(l, sid, t1, s0)
+            let s1 = now_ns()
+            let t2 = prompt(l.port, l.r.key, sid, "again", mut failures)?
+            let (turn_first, turn_end) = turn_times(l, sid, t2, s1)
+            // Saved: the server's store holds the bytes (random, so packed as they are, and sealed a
+            // little larger), and a capture that names them is registered.
+            let store_dir = std.path.join(l.r.dir, "store")
+            let before_bytes = std.num.parse_u64(sh_out("du -sb '$store_dir' | cut -f1")) ?? 0
+            let s2 = now_ns()
+            let _ = exec_in(l, laptop, sid, "head -c ${mib}M /dev/urandom > /workspace/repo/big.bin && sync")
+            let made_ms = (now_ns() - s2) / 1_000_000
+            // Over the lossy link one TCP connection carries about 220 KB/s (Mathis), so 2 GiB would
+            // take hours: there the rate over ten minutes is measured instead, and must be at least
+            // half of that bound.
+            let lossy = !netem.is_empty()
+            let deadline = now_ns() + if lossy { 600_000_000_000 } else { 1_800_000_000_000 }
+            let want = mib * 1_048_576
+            let have = 0u64
+            loop {
+                have = (std.num.parse_u64(sh_out("du -sb '$store_dir' | cut -f1")) ?? 0).saturating_sub(before_bytes)
+                if have >= want || now_ns() > deadline { break }
+                sleep_ms(1_000) // wait: polls the store's size until it holds the save or the measured time is up; no event says bytes arrived
+            }
+            let stored_ms = (now_ns() - s2) / 1_000_000
+            let kib_s = have * 1_000 / 1_024 / std.num.max(stored_ms, 1)
+            if lossy && have < want {
+                lines.push("$shown (ping ${ping.trim()}): session start to first word $start_first ms, to its end $start_end ms; a second turn to first word $turn_first ms, to its end $turn_end ms; $mib MiB written in $made_ms ms, ${have / 1_048_576} MiB of it in the store after ${stored_ms / 1_000} s ($kib_s KiB/s)")
+                check(mut failures, kib_s >= 107, "$shown: the save went on at $kib_s KiB/s, under half of what TCP carries there")
+                let _ = exec_in(l, laptop, sid, "rm -f /workspace/repo/big.bin")
+                let _ = in_machine_ns(laptop, "tc qdisc del dev tap0 root")
+                continue
+            }
+            // The capture that names them is registered after its packs are in: the repo chain's
+            // head moves once more.
+            let head_then = repo_head(l.r, sid)
+            let named_by = now_ns() + 300_000_000_000
+            while repo_head(l.r, sid) == head_then && now_ns() < named_by { sleep_ms(500) }
+            let named = repo_head(l.r, sid) > head_then
+            let saved_ms = (now_ns() - s2) / 1_000_000
+            let shipped = (std.num.parse_u64(sh_out("du -sb '$store_dir' | cut -f1")) ?? 0).saturating_sub(before_bytes) >= want
+            lines.push("$shown (ping ${ping.trim()}): session start to first word $start_first ms, to its end $start_end ms; a second turn to first word $turn_first ms, to its end $turn_end ms; $mib MiB written in $made_ms ms, ${if shipped { "in the store" } else { "NOT in the store" }} ${stored_ms / 1_000} s after it was begun ($kib_s KiB/s), and ${if named { "a capture naming it registered at ${saved_ms / 1_000} s" } else { "no capture registered after it" }}")
+            check(mut failures, shipped && named, "$shown: the save was registered")
+            let _ = exec_in(l, laptop, sid, "rm -f /workspace/repo/big.bin")
+            if !netem.is_empty() { let _ = in_machine_ns(laptop, "tc qdisc del dev tap0 root") }
+        }
+    }
+    if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    for x in lines { std.sys.Stdio.eprintln("measured: $x") }
+    end_lab(l, [laptop], failures)
+    report(failures)
+}
+
+@tag("measure")
+@timeout(ms: 14_400_000)
+test "measured: a laptop's session start, turn and a large save, with and without 80 ms and 1% loss to its server" {
+    provide { std.sys.Host, ossl.Sys } {
+        assert measure_link("measured: a laptop's session start, turn and a large save, with and without 80 ms and 1% loss to its server")
+    }
+}

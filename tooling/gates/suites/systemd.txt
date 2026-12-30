@@ -1,0 +1,3 @@
+# The tests suite `systemd` runs: mend node install and mend server start --boot under systemd in a container, through a reboot
+# Written by `gates.py lists --update systemd`; read by `gates.py run systemd`.
+mend.mend node install and mend server start --boot run as a user's own services, come back after a reboot when the user lingers, and say what lingering changes
