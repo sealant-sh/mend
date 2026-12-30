@@ -42,9 +42,9 @@ priv fn age(w: str, secs: i64) needs { sql.Db } fails { sql.Error } {
 }
 
 /// One whole retention pass, as the server runs it, with the store answering every delete.
-priv fn pass(with_needs: bool) -> u64 needs { sql.Db } fails { sql.Error } {
+priv fn pass() -> u64 needs { sql.Db } fails { sql.Error } {
     let dropped: u64 = 0
-    for w in move retain_due(1_000)? { dropped += retain_worktree(w, with_needs)?.dropped }
+    for w in move retain_due(1_000)? { dropped += retain_worktree(w)?.dropped }
     for p in move candidate_projects(100)? { let _ = doom_candidates(p, 1_000)? }
     for t in move trash_due(1_000)? { if !t.again { trash_done(t)? } }
     dropped
@@ -142,10 +142,10 @@ test "retention keeps today's rule, deletes only what no capture of any session 
                 // Another session of the project shares pack 2.
                 assert register(named(w2, "repo", 1, 50, 1, 0, "auto", [2]), true, "")?.answer == .Taken
                 // Nothing goes within a day.
-                assert pass(false)? == 0
+                assert pass()? == 0
                 // Eight days on: 1 and 3 go; the mark and the head stay.
                 age(w, 8 * 86_400)?
-                assert pass(false)? == 2
+                assert pass()? == 2
                 assert kept_ns(w, "repo")? == [2, 4]
                 assert state_of(p, 1)? == .Gone { gen: 0 }
                 assert state_of(p, 2)? == .Live { gen: 0 }
@@ -157,25 +157,31 @@ test "retention keeps today's rule, deletes only what no capture of any session 
                 // dropped captures went too.
                 assert sql"SELECT count(*)::bigint FROM store_trash WHERE again".scalar<i64>()? == 4
                 // A pass again changes nothing.
-                assert pass(false)? == 0
-                // A capture the checkpoint thread needs stays whatever its age; the table is the
-                // checkpoint thread's, made here as its migration makes it.
-                let _ = sql"CREATE TABLE IF NOT EXISTS capture_needs (worktree_id uuid NOT NULL, chain text NOT NULL, n bigint NOT NULL, why text NOT NULL, PRIMARY KEY (worktree_id, chain, n, why))".exec()?
+                assert pass()? == 0
+                // The mark stayed because its checkpoint is not made: the register wrote its need.
+                assert sql"SELECT count(*)::bigint FROM capture_needs WHERE worktree_id = $w::uuid AND n = 2 AND why = 'checkpoint'".scalar<i64>()? == 1
+                // A capture named only in `capture_needs` stays whatever its age.
                 assert register(named(w, "repo", 1, 5, 5, 4, "auto", [5]), true, "")?.answer == .Taken
                 assert register(named(w, "repo", 1, 6, 6, 5, "auto", [5]), true, "")?.answer == .Taken
-                let _ = sql"INSERT INTO capture_needs VALUES ($w::uuid, 'repo', 5, 'diff-base')".exec()?
+                let _ = sql"INSERT INTO capture_needs VALUES ($w::uuid, 'repo', 5, 'checkpoint')".exec()?
                 age(w, 8 * 86_400)?
-                assert pass(true)? == 1
+                assert pass()? == 1
                 assert kept_ns(w, "repo")? == [2, 5, 6]
                 // And a restore under way: its capture is kept until its URLs lapse.
                 assert pin_capture(w, "repo", 5, 900)?
-                let _ = sql"DELETE FROM capture_needs".exec()?
+                let _ = sql"DELETE FROM capture_needs WHERE n = 5".exec()?
                 let _ = sql"UPDATE worktrees SET retain_at = now()".exec()?
-                assert pass(true)? == 0
+                assert pass()? == 0
                 let _ = sql"UPDATE capture_pins SET until = now() - interval '1 second'".exec()?
                 let _ = sql"UPDATE worktrees SET retain_at = now()".exec()?
-                assert pass(true)? == 1
+                assert pass()? == 1
                 assert kept_ns(w, "repo")? == [2, 6]
+                // Its checkpoint made, the need goes, and the eight-day-old mark goes at the next
+                // pass, as an auto capture would.
+                let _ = sql"DELETE FROM capture_needs WHERE n = 2".exec()?
+                let _ = sql"UPDATE worktrees SET retain_at = now()".exec()?
+                assert pass()? == 1
+                assert kept_ns(w, "repo")? == [6]
                 // A pin of a capture that is gone is refused: the restore says so.
                 assert !pin_capture(w, "repo", 5, 900)?
                 assert broken_spans()? == 0
@@ -209,14 +215,19 @@ test "a doom that comes between a register's check and its commit sends the regi
                 // row. Then retention drops capture 1 and dooms pack 1.
                 assert pack_state(p, pk(1))?.plan() == capture.Plan.Skip
                 age(w, 8 * 86_400)?
-                let _ = pass(false)?
+                let _ = pass()?
                 // The commit reads the pack again under the guard: not now.
-                let got = register(named(w2, "repo", 1, 50, 1, 0, "auto", [1]), true, "")?
+                let got = register(named(w2, "repo", 1, 50, 1, 0, "mark", [1]), true, "")?
                 assert !got.again.is_empty() && kept_ns(w2, "repo")? == []
+                // A mark sent back writes no checkpoint and keeps nothing: only the commit does.
+                assert sql"SELECT count(*)::bigint FROM checkpoints WHERE worktree_id = $w2::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM capture_needs WHERE worktree_id = $w2::uuid".scalar<i64>()? == 0
                 // The plan puts it anew as generation 1, and the check finds it good there.
                 assert pack_state(p, pk(1))?.plan() == capture.Plan.Put { gen: 1 }
                 assert add_pack(p, pk(1), 1_000, [], 1)? is .Some(_)
-                assert register(named(w2, "repo", 1, 50, 1, 0, "auto", [1]), true, "")?.again == ""
+                assert register(named(w2, "repo", 1, 50, 1, 0, "mark", [1]), true, "")?.again == ""
+                assert sql"SELECT count(*)::bigint FROM checkpoints WHERE worktree_id = $w2::uuid".scalar<i64>()? == 1
+                assert sql"SELECT count(*)::bigint FROM capture_needs WHERE worktree_id = $w2::uuid AND n = 1".scalar<i64>()? == 1
                 // A delete of generation 0 that lands late, and the one a day later, name a
                 // generation nothing names: the trash still holds it, and only it.
                 let left = sql"SELECT gen::bigint FROM store_trash WHERE key = ${pk(1)} AND again".scalar<i64>()?
@@ -263,7 +274,7 @@ priv fn racer(pool: sql.pg.Pool, w: str, k: u64, rounds: u64) needs { std.sys.Ne
                     let _ = sql"UPDATE captures SET registered_at = now() - interval '9 days'".exec()?
                     let _ = sql"UPDATE worktrees SET retain_at = now()".exec()?
                     // Old captures go, and with them the spans; the head stays, so its pack does.
-                    let _ = pass(false)?
+                    let _ = pass()?
                 }
                 if broken_spans()? > 0 {
                     let _ = sql"INSERT INTO race_failed VALUES ('a span names a pack that is not live')".exec()?
@@ -457,7 +468,12 @@ test "deleting a session: its owner alone, on the code of what they were shown, 
                 let bob = create_person("Bob", key_of(2), "")?
                 assert delete_preview(bob.id, sid)? is .None
                 let .Some(shown) = delete_preview(ada, sid)? else { fail sql.Error.NotFound }
-                assert shown.lost.contains("1 saves") && shown.lost.contains("stay")
+                assert shown.lost.contains("1 saves") && shown.lost.contains("stay") && shown.lost.contains("checkpoints and diffs")
+                // A mark: a checkpoint, made, and a landing of it that pushed.
+                assert register(named(w, "repo", 1, 3, 2, 1, "mark", [1]), true, "")?.answer == .Taken
+                checkpoint_made(w, 2, Made { algo: "sha1", commit: "c".repeat(40), tree: "t".repeat(40), head: "", branch: "refs/heads/main", foreign_count: 0, foreign_paths: "", notes: "" })?
+                let .Started(pushed) = start_landing(sid, ada, "mend/x", false, 1_700_000_000, 2)? else { fail sql.Error.Decode }
+                let _ = sql"UPDATE landings SET state = 'pushed', commit_id = ${"c".repeat(40)}, done_at = now() WHERE id = ${pushed.id}::uuid".exec()?
                 assert delete_session(bob.id, sid, shown.code)? == Deleted.NotFound
                 assert delete_session(ada, sid, "000000")? == Deleted.Changed
                 // A turn running: not now.
@@ -467,30 +483,41 @@ test "deleting a session: its owner alone, on the code of what they were shown, 
                 let busy = delete_preview(ada, sid)? ?? fail sql.Error.NotFound
                 assert delete_session(ada, sid, busy.code)? == Deleted.Busy { why: DELETE_BUSY }
                 let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed' WHERE id = $tid::uuid".exec()?
+                // A landing under way: not now either, and the words say why.
+                let .Started(l) = start_landing(sid, ada, "mend/y", true, 1_700_000_000, 0)? else { fail sql.Error.Decode }
+                let landing = delete_preview(ada, sid)? ?? fail sql.Error.NotFound
+                assert landing.busy == DELETE_LANDING
+                assert delete_session(ada, sid, landing.code)? == Deleted.Busy { why: DELETE_LANDING }
+                assert landing_step(l.id, "marking", "failed", "the test ends it", 0, 0, "", false)?
                 // The code changed with the turn: the old one deletes nothing.
                 assert delete_session(ada, sid, shown.code)? == Deleted.Changed
                 let now = delete_preview(ada, sid)? ?? fail sql.Error.NotFound
                 assert delete_session(ada, sid, now.code)? == Deleted.Done
                 assert get_session(ada, sid)? is .None && queue_prompt(ada, sid, "no")? is .None
+                // Nor is it landed any more.
+                assert start_landing(sid, ada, "mend/z", true, 1_700_000_000, 0)? is .Gone
                 // Its workspace, still there until its node removes it, registers nothing more.
                 assert register(named(w, "repo", 1, 2, 2, 1, "auto", [1]), true, "")?.answer == .LeaseLost
                 // Its workspace is discarded on the ledger, not removed around it.
                 let ws = row_of(sid, "n1")?
                 assert ws.discarded && ws.removal != "removed"
                 // Retention keeps nothing of it; the pack it shares stays.
-                let _ = pass(false)?
+                let _ = pass()?
                 assert kept_ns(w, "repo")? == []
                 assert pack_state(p, pk(1))? == .Gone { gen: 0 }
                 assert pack_state(p, pk(2))? == .Live { gen: 0 }
                 // Nothing more goes until its workspace is removed.
-                assert purge_due(10)?.is_empty() && !purge_session(sid, false)?
+                assert purge_due(10)?.is_empty() && !purge_session(sid)?
                 let _ = sql"UPDATE workspaces SET removal = 'removed', basis = 'discarded' WHERE session_id = $sid::uuid".exec()?
                 assert purge_due(10)? == [sid.clone()]
-                assert purge_session(sid, false)?
+                assert purge_session(sid)?
                 assert sql"SELECT count(*)::bigint FROM worktrees WHERE session_id = $sid::uuid".scalar<i64>()? == 0
                 assert sql"SELECT count(*)::bigint FROM turns WHERE session_id = $sid::uuid".scalar<i64>()? == 0
                 assert sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid".scalar<i64>()? == 0
                 assert sql"SELECT count(*)::bigint FROM workspaces WHERE session_id = $sid::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM landings WHERE session_id = $sid::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM checkpoints WHERE worktree_id = $w::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM capture_needs WHERE worktree_id = $w::uuid".scalar<i64>()? == 0
                 let d = deleting_of(ada, sid)? ?? fail sql.Error.NotFound
                 assert d.purged && d.lost == now.lost
                 // The other session goes on.
@@ -565,7 +592,7 @@ test "random histories of sessions sharing packs: every kept capture still names
                         let hours = (rnext(mut seed) % 60).to_i64()
                         let _ = sql"UPDATE captures SET registered_at = registered_at - make_interval(hours => $hours::int)".exec()?
                         let _ = sql"UPDATE worktrees SET retain_at = now()".exec()?
-                        let _ = pass(false)?
+                        let _ = pass()?
                         // Every kept capture names exactly what it was registered with, all live.
                         assert broken_spans()? == 0
                         for w in ws {
@@ -622,7 +649,7 @@ test "another project's pack of the same key is never doomed, trashed or counted
                 let _ = sql"INSERT INTO capture_packs (project_id, key, size, objects) VALUES (${other.id}::uuid, ${pk(77)}, 1, 0)".exec()?
                 assert !register(named(w, "repo", 1, 3, 3, 2, "auto", [2, 77]), true, "")?.again.is_empty()
                 age(w, 8 * 86_400)?
-                let _ = pass(false)?
+                let _ = pass()?
                 assert state_of(p, 1)? == .Gone { gen: 0 }
                 assert pack_state(other.id, pk(1))? == .Live { gen: 0 } && pack_state(other.id, pk(77))? == .Live { gen: 0 }
                 let others = sql"SELECT count(*)::bigint FROM store_trash WHERE project_id = ${other.id}::uuid".scalar<i64>()?

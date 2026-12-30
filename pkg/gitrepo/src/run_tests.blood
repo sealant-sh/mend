@@ -1,0 +1,84 @@
+namespace gitrepo
+
+// How the server's git runs: its output cut at the bound while it runs, its deadline its own,
+// which failures refuse a checkpoint, and whose umask a write into a person's repository keeps.
+
+priv fn ms_since(t0: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - t0) / 1_000_000 }
+
+@tag("git")
+@timeout(ms: 120_000)
+test "a run that says more than its bound is stopped as it says it, not after" {
+    provide { std.sys.Host } {
+        let d = scratch("bound")?
+        // A git that says `y` for ever: unbounded, it would fill the disk.
+        let _ = sh("printf '#!/bin/sh\\nexec yes\\n' > '$d/loud' && chmod +x '$d/loud'")?
+        let g = Git { program: "$d/loud", path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", scratch: d.clone(), timeout_ms: 60_000 }
+        let t0 = std.sys.Clock.now()
+        let r = run(g, d, ["say"], "", 1_048_576, [])
+        let took = ms_since(t0)
+        let left = sh("ls '$d' | grep -v '^loud$$' | wc -l")?.trim()
+        done(d)
+        assert r.code == -2 && r.err.contains("more than 1048576 bytes")
+        assert took < 20_000
+        assert left == "0"
+    }
+}
+
+@tag("git")
+@timeout(ms: 120_000)
+test "a run is ended at its own deadline" {
+    provide { std.sys.Host } {
+        let d = scratch("deadline")?
+        let _ = sh("printf '#!/bin/sh\\nexec sleep 301.25\\n' > '$d/slow' && chmod +x '$d/slow'")?
+        let g = Git { program: "$d/slow", path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", scratch: d.clone(), timeout_ms: 1_000 }
+        let t0 = std.sys.Clock.now()
+        let r = run(g, d, ["x"], "", 4_096, [])
+        let took = ms_since(t0)
+        let still = sh("pgrep -f '[s]leep 301.25' | wc -l")?.trim()
+        done(d)
+        assert r.code == -1 && r.why() == "git did not finish in time"
+        assert took < 15_000
+        assert still == "0"
+    }
+}
+
+test "only what git says of the objects refuses a checkpoint; the machine's own failures are tried again" {
+    let full = index_err(Ran { code: 128, err: "fatal: unable to create temporary file: No space left on device\nfatal: index-pack failed" })
+    let memory = index_err(Ran { code: 128, err: "fatal: Out of memory, malloc failed (tried to allocate 1048576 bytes)" })
+    let perm = index_err(Ran { code: 128, err: "error: unable to open objects/pack/tmp_pack_x: Permission denied" })
+    let late = index_err(Ran { code: -1, err: "" })
+    let other = index_err(Ran { code: 128, err: "fatal: early EOF" })
+    let bad = index_err(Ran { code: 128, err: "error: object 3b18e512dba79e4c8300dd08aeb37f8e728b8dad: badTree: broken tree\nfatal: fsck error in packed object" })
+    let missing = index_err(Ran { code: 128, err: "fatal: did not receive expected object 3b18e512dba79e4c8300dd08aeb37f8e728b8dad" })
+    assert !full.refused && !memory.refused && !perm.refused && !late.refused && !other.refused
+    assert bad.refused && missing.refused
+    assert full.why.contains("No space left")
+}
+
+@tag("git")
+@timeout(ms: 300_000)
+test "a landing written into a person's repository keeps the server's own umask; the server's repository stays its own" {
+    provide { std.sys.Host, Logins.None } {
+        let d = scratch("umask")?
+        let g = Git { path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", scratch: d.clone(), timeout_ms: 60_000 }
+        let mask = sh("umask")?.trim()
+        let _ = sh("git init -q -b main '$d/project' && cd '$d/project' && printf a > a && git add a && git -c user.name=t -c user.email=t@t commit -qm a")?
+        let main = read_ref(g, "$d/project", "refs/heads/main")
+        let _ = init(g, "$d/server.git", .Sha1)
+        let _ = sh("git -C '$d/server.git' fetch -q --no-write-fetch-head '$d/project' main:refs/mend/base/s")?
+        let tree = sh("printf 'landed\\n' > '$d/f' && git -C '$d/server.git' hash-object -w '$d/f' >/dev/null && printf '100644 blob %s\\tf\\n' $$(git -C '$d/server.git' hash-object '$d/f') | git -C '$d/server.git' mktree")?.trim()
+        let c = sh("cd '$d/server.git' && GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@a GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@a git commit-tree $tree -p $main -m landed")?.trim()
+        let _ = update_ref(g, "$d/server.git", "refs/mend/landed/s/1", c, "")
+        let _ = sh("touch '$d/marker' && sleep 1.1")?
+        let pushed = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x")
+        // What git wrote into the project: readable to its group and others, as the umask says.
+        let unreadable = sh("cd '$d/project/.git/objects' && find . -type f -newer '$d/marker' ! -perm -0044 | wc -l")?.trim()
+        let written = sh("cd '$d/project/.git/objects' && find . -type f -newer '$d/marker' | wc -l")?.trim()
+        let open_server = sh("find '$d/server.git' -type f -perm /0077 | wc -l")?.trim()
+        done(d)
+        assert mask == "0022"
+        assert pushed == Pushed.Pushed
+        assert written != "0" && unreadable == "0"
+        assert open_server == "0"
+    }
+}

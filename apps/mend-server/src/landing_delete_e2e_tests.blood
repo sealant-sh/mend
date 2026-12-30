@@ -1,0 +1,180 @@
+namespace mend.server
+
+// Checkpoints and landings meet retention and deletion, end to end: the real server with a store,
+// a real node, Docker workspaces and the scripted Codex. What the server's repositories hold is
+// asked of real git in them, and what is left of a deleted session of the database.
+
+/// Where the rig's server keeps its own repositories: beside a store on disk, or with S3 beside
+/// the store's key file.
+priv fn server_repos(s: Saving) -> str needs { std.sys.Env } {
+    if std.sys.Env.var("MEND_SERVER_REPOS") is .Some(r) { return r }
+    if s.store == "s3" { rig_path(s.r, "repos") } else { "${s.store}/git" }
+}
+
+/// How many refs under `refs/mend/` of the server's repository `repo` name `owner`.
+priv fn refs_naming(repo: str, owner: str) -> i64 needs { std.sys.Process } {
+    let got = try sh_run("[ -d '$repo' ] || { echo 0; exit 0; }; GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C '$repo' for-each-ref --format='%(refname)' refs/mend/ | grep -c -- '$owner' || true")
+    match got { .Ok(o) => std.num.parse_i64(o.stdout.trim()) ?? -1, .Err(_) => -1 }
+}
+
+priv fn commits_to(repo: str, rev: str) -> str needs { std.sys.Process } {
+    git_in(repo, "rev-list --count $rev")
+}
+
+/// The server with `more` in its environment, and `srv` ended first.
+priv fn restart_with(mut s: Saving, srv: Bg, env: Vec<str>, more: [str]) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    kill_bg(srv)
+    s.server_env = env.clone()
+    for m in more { s.server_env.push(m.clone()) }
+    bg_server_env(s)?
+}
+
+/// Deletes session `sid` through the API: its preview, then its code. Returns the preview's words.
+priv fn delete_by_api(s: Saving, sid: str, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let shown = call(s.port, "POST", "/sessions/$sid/delete", s.r.key, "{\"confirm\":\"\"}")?
+    let code = json_field(shown.body, "code")
+    check(mut failures, shown.status == 200 && code.len() == 6, "the deletion's preview gives a code: ${shown.status} ${shown.body}")
+    let done = call(s.port, "POST", "/sessions/$sid/delete", s.r.key, "{\"confirm\":\"$code\"}")?
+    check(mut failures, done.status == 200 && done.body.contains("deleting"), "with its code the session is deleted: ${done.status} ${done.body}")
+    shown.body
+}
+
+priv fn purged(s: Saving, sid: str, ms: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if db_num(s.r, "SELECT count(*)::bigint FROM sessions WHERE id = '$sid'::uuid AND purged_at IS NOT NULL") == 1 { return true }
+        if now_ns() > deadline { return false }
+        sleep_ms(250)
+    }
+}
+
+priv fn wait_refs(repo: str, owner: str, want: i64, ms: u64) -> bool needs { std.sys.Process, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if refs_naming(repo, owner) == want { return true }
+        if now_ns() > deadline { return false }
+        sleep_ms(250)
+    }
+}
+
+/// Two sessions of one project, one of them a shallow clone, each checkpointed and landed; packs
+/// put again under a new generation; then each session deleted, its refs and rows gone whichever
+/// of the sweep and the purge comes first, with the server killed between them.
+priv fn landing_and_deleting(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let env = landing_env(600)
+    env.push("MEND_SERVER_TEST_MARK_WAIT_SECS=15")
+    env.push("MEND_SERVER_RETENTION_TICK_MS=250")
+    let .Some((s, srv0, node)) = saving(name, env, [], mut failures) else { return node_unset() }
+    let srv = srv0
+    let project = rig_path(s.r, "repo")
+    let ran = try {
+        let pid = db_text(s.r, "SELECT project_id::text FROM sessions WHERE id = '${s.sid}'::uuid")
+        let repos = server_repos(s)
+        let shared = "$repos/$pid.git"
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let made = in_workspace(s.r, s.sid, "agent", AGENT_WORK)?
+        check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the agent's work is made: ${made.stderr}")
+        let first = land_now(s, "")?
+        if landing_of(first) is .Some(l) {
+            let done = wait_landing(s, l.id, 180_000)
+            check(mut failures, done is .Some(d) && d.state == "pushed", "the first session lands: ${std.text.show(done)}")
+        }
+        let wt = db_text(s.r, "SELECT id::text FROM worktrees WHERE session_id = '${s.sid}'::uuid")
+        // The other session of the project, which becomes a shallow clone at the commit both
+        // started from: from then on its checkpoints are in a repository of its own, whose
+        // `shallow` file cuts no other session's history.
+        let made_twin = call(s.port, "POST", "/sessions", s.r.key, "{\"project_id\":\"$pid\"}")?
+        let twin = s.clone()
+        twin.sid = json_field(made_twin.body, "id")
+        check(mut failures, turn(twin, "twin", mut failures)? == "completed", "the other session's first turn completed")
+        let shallowed = in_workspace(twin.r, twin.sid, "agent", "set -e; cd /workspace/repo; git rev-parse HEAD > .git/shallow; printf 'twin\\n' > twin.txt; git rev-list --count HEAD")?
+        check(mut failures, shallowed.stdout.trim() == "1", "the other session's repository is shallow: ${shallowed.stdout}${shallowed.stderr}")
+        check(mut failures, turn(twin, "twin again", mut failures)? == "completed", "the other session's second turn completed")
+        let tland = land_now(twin, "twin-shallow")?
+        if landing_of(tland) is .Some(l) {
+            let done = wait_landing(twin, l.id, 180_000)
+            check(mut failures, done is .Some(d) && d.state == "pushed", "the shallow session lands: ${std.text.show(done)}")
+        }
+        let own = "$repos/$pid-s-${twin.sid}.git"
+        check(mut failures, std.sys.Fs.exists("$own/shallow") ?? false, "the shallow session's checkpoints are in its own repository, $own, with its shallow file")
+        check(mut failures, !(std.sys.Fs.exists("$shared/shallow") ?? true), "and the project's has none")
+        check(mut failures, git_in(project, "show refs/heads/mend/twin-shallow:twin.txt") == "twin", "the shallow session's landing has its work")
+        // Packs put again: each pack of the project is now generation 1, under its new name.
+        if s.store != "s3" {
+            let moved = sh_run("set -e; cd '${s.store}/projects/$pid/packs'; n=0; for f in *; do case \"$$f\" in *.g*) continue;; esac; mv -- \"$$f\" \"$$f.g1\"; n=$$((n+1)); done; echo $$n")?
+            let bumped = db_run(s.r, "UPDATE capture_packs SET gen = 1 WHERE project_id = '$pid'::uuid AND state = 'live'")
+            check(mut failures, moved.status == (std.sys.Exit.Code { code: 0 }) && bumped && (std.num.parse_u64(moved.stdout.trim()) ?? 0) > 0, "the project's packs are generation 1: ${moved.stdout}${moved.stderr}")
+        } else {
+            failures.push("this test renames packs in a store on disk; run it without MEND_TEST_SAVES_STORE=s3")
+        }
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'after the new generation\\n' >> a.txt")?
+        let second = land_now(s, "")?
+        if landing_of(second) is .Some(l) {
+            let done = wait_landing(s, l.id, 180_000)
+            check(mut failures, done is .Some(d) && d.state == "pushed", "a checkpoint of a capture naming generation-1 packs is made, and lands: ${std.text.show(done)}")
+        }
+        // The first session's history in the project's repository is whole: the checkpoint's
+        // commit is on the workspace's HEAD and all its history.
+        let ws_count = std.num.parse_u64(in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && git rev-list --count HEAD")?.stdout.trim()) ?? 0
+        let newest = wait_checkpoint(s, 0, 60_000)
+        let n = match newest { .Some(c) => c.n, .None => 0 }
+        let server_count = std.num.parse_u64(commits_to(shared, "refs/mend/checkpoints/$wt/$n")) ?? 0
+        check(mut failures, ws_count > 1 && server_count == ws_count + 1, "the shallow session cut nothing of the other's history: $server_count commits to its checkpoint, $ws_count to its HEAD")
+        check(mut failures, server_repos_fsck(s) == "2", "git fsck --strict finds both of the server's repositories whole: ${server_repos_fsck(s)}")
+        // A landing under way: the session is busy, as with a turn running.
+        let _ = try std.sys.Process.kill(node.pid, 19)
+        let held = land_now(s, "held")?
+        let busy = call(s.port, "POST", "/sessions/${s.sid}/delete", s.r.key, "{\"confirm\":\"\"}")?
+        check(mut failures, busy.body.contains("a landing of it is under way"), "while a landing is under way the session cannot be deleted: ${busy.body}")
+        check(mut failures, busy.body.contains("landed or exported to the project's repository are yours and stay"), "the words say landed branches stay: ${busy.body}")
+        if landing_of(held) is .Some(l) {
+            let done = wait_landing(s, l.id, 240_000)
+            check(mut failures, done is .Some(d) && d.state == "failed", "with its machine frozen the landing ends: ${std.text.show(done)}")
+        }
+        // Deleted with its machine frozen: its workspace cannot go yet, so nothing is purged, and
+        // the sweep comes first. The server is killed and comes back sweeping often.
+        let _ = delete_by_api(s, s.sid, mut failures)?
+        check(mut failures, refs_naming(shared, s.sid) + refs_naming(shared, wt) > 0, "the deleted session's refs are there before a sweep")
+        srv = restart_with(mut s, srv, env, ["MEND_SERVER_TEST_SWEEP_MS=500"])?
+        check(mut failures, wait_refs(shared, s.sid, 0, 60_000) && wait_refs(shared, wt, 0, 60_000), "the sweep removes the deleted session's refs before its purge")
+        check(mut failures, db_num(s.r, "SELECT count(*)::bigint FROM sessions WHERE id = '${s.sid}'::uuid AND purged_at IS NULL") == 1, "while it is not purged yet")
+        let _ = try std.sys.Process.kill(node.pid, 18)
+        check(mut failures, purged(s, s.sid, 300_000), "once its workspace is gone the session is purged")
+        for (t, col, v) in [("landings", "session_id", s.sid.clone()), ("turns", "session_id", s.sid.clone()), ("worktrees", "session_id", s.sid.clone()), ("checkpoints", "worktree_id", wt.clone()), ("capture_needs", "worktree_id", wt.clone())] {
+            check(mut failures, db_num(s.r, "SELECT count(*)::bigint FROM $t WHERE $col = '$v'::uuid") == 0, "no row of it is left in $t")
+        }
+        check(mut failures, git_in(project, "rev-parse --verify --quiet refs/heads/mend/s-${s.sid[0..8]}").len() == 40, "its landed branch stays in the project's repository")
+        // The purge first: a sweep only every hour (the first 30 s after a start), the shallow
+        // session deleted and purged, the server killed before any sweep; started again, the
+        // sweep finds the repository of a session whose rows are gone.
+        srv = restart_with(mut s, srv, env, ["MEND_SERVER_TEST_SWEEP_MS=3600000"])?
+        let started = now_ns()
+        let _ = delete_by_api(twin, twin.sid, mut failures)?
+        let first_purge = purged(twin, twin.sid, 25_000)
+        let in_time = (now_ns() - started) / 1_000_000 < 28_000
+        kill_bg(srv)
+        check(mut failures, first_purge && in_time, "the shallow session is purged before the first sweep")
+        check(mut failures, std.sys.Fs.exists(own) ?? false, "and its repository is still there when the server dies")
+        srv = restart_with(mut s, srv, env, ["MEND_SERVER_TEST_SWEEP_MS=500"])?
+        let deadline = now_ns() + 60_000_000_000
+        while (std.sys.Fs.exists(own) ?? false) && now_ns() < deadline { sleep_ms(250) }
+        check(mut failures, !(std.sys.Fs.exists(own) ?? true), "started again, the sweep removes the repository of the purged session")
+        check(mut failures, db_num(s.r, "SELECT count(*)::bigint FROM landings WHERE session_id = '${twin.sid}'::uuid") == 0, "and no landing row of it is left")
+        check(mut failures, git_in(project, "show refs/heads/mend/twin-shallow:twin.txt") == "twin", "its landed branch stays")
+        check(mut failures, git_ok(project, "fsck --strict --no-dangling --no-progress"), "git fsck --strict finds the project's repository whole")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    let _ = try std.sys.Process.kill(node.pid, 18)
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("landing")
+@timeout(ms: 1_800_000)
+test "a shallow session has a repository of its own, a pack of a new generation is read, and a deleted session leaves no ref and no row whichever of the sweep and the purge comes first" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert landing_and_deleting("landing and deleting")
+    }
+}

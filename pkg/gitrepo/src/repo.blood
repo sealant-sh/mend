@@ -1,0 +1,126 @@
+namespace gitrepo
+
+// `capture.git.Repo` over a repository of the server's, through its own git.
+
+priv struct Open {
+    file: str = ""
+}
+
+/// A run that failed: tried again later, whatever it was. Only what git says of the objects
+/// themselves refuses a checkpoint (`index_err`).
+priv fn err(r: Ran, what: str) -> capture.git.RepoError {
+    capture.git.RepoError { why: "$what: ${r.why()}", refused: false }
+}
+
+/// The first line of git's words that says `what`, in any case.
+priv fn line_with(err: str, what: str) -> str {
+    for l in err.lines() {
+        if l.lower().contains(what) { return if l.len() > 600 { l[0..l.floor_char_boundary(600)].clone() } else { l.trim() } }
+    }
+    err.trim()
+}
+
+/// What `index-pack --strict --fsck-objects` said: a refusal when it found an object bad or one
+/// missing, and nothing of the machine's own (no space, no memory, no permission, a file it could
+/// not make) is in its words; anything else is tried again.
+pub fn index_err(r: Ran) -> capture.git.RepoError {
+    let words = r.err.lower()
+    let machine = ["no space left", "disk quota", "cannot allocate", "out of memory", "permission denied", "read-only file system", "unable to create", "unable to write", "too many open files", "input/output error", "interrupted", "killed", "cannot run git"]
+    for m in machine { if words.contains(m) { return capture.git.RepoError { why: "git index-pack: ${line_with(r.err, m)}", refused: false } } }
+    let objects = ["fsck error", "error in object", "bad object", "invalid object", "corrupt", "did not receive expected object", "broken link", "missing blob", "missing tree", "missing commit", "malformed", "bad tree", "bad commit", "bad tag", "object mismatch"]
+    let bad = r.code > 0
+    if bad { for o in objects { if words.contains(o) { return capture.git.RepoError { why: "git index-pack: ${line_with(r.err, o)}", refused: true } } } }
+    capture.git.RepoError { why: "git index-pack: ${r.why()}", refused: false }
+}
+
+pub layer capture.git.Repo.Git(g: Git, dir: str): capture.git.Repo needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    let st: std.sync.Shared<std.sync.Mutex<Open>> = std.sync.Shared.new_mutex<Open>(Open {})
+
+    fn has(oids: Vec<Vec<u8>>) -> Vec<bool> fails { capture.git.RepoError } {
+        if oids.is_empty() { return [] }
+        let text = std.bytes.Bytes.new()
+        for o in oids {
+            text.push_str(gitdata.hex(o.view_of()))
+            text.push_byte('\n')
+        }
+        let input = input_file(g, text.view_of()) catch { e => fail capture.git.RepoError { why: "cannot write a file for git: ${std.text.show(e.kind)}" } }
+        let r = run(g, dir, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], input, 1_073_741_824, [])
+        let _ = try std.sys.Fs.remove(input)
+        if !r.ok() { fail err(r, "git cat-file") }
+        let out: Vec<bool> = []
+        for l in std.text.from_utf8_lossy(r.out.view_of()).lines() { out.push(!l.ends_with(" missing")) }
+        if out.len() != oids.len() { fail capture.git.RepoError { why: "git cat-file answered ${out.len()} of ${oids.len()}" } }
+        out
+    }
+
+    fn blob(oid: Vec<u8>, max: u64) -> Option<Vec<u8>> fails { capture.git.RepoError } {
+        let r = run(g, dir, ["cat-file", "blob", gitdata.hex(oid.view_of())], "", max, [])
+        if r.code == -2 { return .None }
+        if !r.ok() { return .None }
+        .Some(r.out.clone())
+    }
+
+    fn begin() fails { capture.git.RepoError } {
+        let p = input_file(g, []) catch { e => fail capture.git.RepoError { why: "cannot write a file for git: ${std.text.show(e.kind)}" } }
+        std.sync.Shared.with_mutex(st, { mut o =>
+            if !o.file.is_empty() { let _ = try std.sys.Fs.remove(o.file) }
+            o.file = p
+        })
+    }
+
+    fn write(bytes: Vec<u8>) fails { capture.git.RepoError } {
+        let p = std.sync.Shared.with_mutex(st, { mut o => o.file.clone() })
+        if p.is_empty() { fail capture.git.RepoError { why: "a pack written before it began" } }
+        let fd = std.sys.Fs.open(p, .Append) catch { e => fail capture.git.RepoError { why: "cannot write the pack for git: ${std.text.show(e.kind)}" } }
+        let w = try std.sys.Fs.write_all(fd, bytes.view_of())
+        let _ = try std.sys.Fs.close(fd)
+        if w is .Err(e) { fail capture.git.RepoError { why: "cannot write the pack for git: ${std.text.show(e.kind)}" } }
+    }
+
+    fn end() fails { capture.git.RepoError } {
+        let p = std.sync.Shared.with_mutex(st, { mut o =>
+            let f = o.file.clone()
+            o.file = ""
+            f
+        })
+        if p.is_empty() { fail capture.git.RepoError { why: "a pack ended before it began" } }
+        let r = run(g, dir, ["index-pack", "--strict", "--fsck-objects", "--stdin"], p, 65_536, [])
+        let _ = try std.sys.Fs.remove(p)
+        if !r.ok() { fail index_err(r) }
+    }
+
+    fn abort() {
+        let p = std.sync.Shared.with_mutex(st, { mut o =>
+            let f = o.file.clone()
+            o.file = ""
+            f
+        })
+        if !p.is_empty() { let _ = try std.sys.Fs.remove(p) }
+    }
+
+    fn connected(oid: Vec<u8>) -> bool fails { capture.git.RepoError } {
+        // What earlier checkpoints reach was found whole when they were made.
+        let r = run(g, dir, ["rev-list", "--objects", "--quiet", gitdata.hex(oid.view_of()), "--not", "--glob=refs/mend/*"], "", 65_536, [])
+        if r.code == -1 { fail err(r, "git rev-list") }
+        r.ok()
+    }
+
+    fn shallow(oids: Vec<Vec<u8>>) fails { capture.git.RepoError } {
+        let path = std.path.join(dir, "shallow")
+        let had = (try std.sys.Fs.read_text(path)).ok() ?? ""
+        let lines: Vec<str> = []
+        for l in had.lines() { if !l.trim().is_empty() { lines.push(l.trim()) } }
+        let changed = false
+        for o in oids {
+            let h = gitdata.hex(o.view_of())
+            if !lines.contains(h) {
+                lines.push(h)
+                changed = true
+            }
+        }
+        if !changed { return }
+        lines.sort()
+        let text = std.text.join(lines, "\n")
+        std.sys.Fs.write_atomic(path, std.bytes.of_str("$text\n").view_of()) catch { e => fail capture.git.RepoError { why: "cannot write the shallow file: ${std.text.show(e.kind)}" } }
+    }
+}

@@ -1,0 +1,178 @@
+namespace gitdata
+
+// Names git refuses: in a tree (git's fsck, which `index-pack --strict` runs), and as refs
+// (`git check-ref-format`). Ported from git's `path.c` and `refs.c`, byte for byte where it
+// matters: a checkpoint holding a name fsck refuses is refused before any git sees it.
+
+priv fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// The byte at `i`, or 0 past the end, as git's C reads a NUL-terminated name.
+priv fn at(s: [u8], i: u64) -> u8 { if i < s.len() { s[i] } else { 0 } }
+
+/// git's `is_ntfs_dotgit`: `.git` or `git~1`, followed only by spaces and dots, up to the end or
+/// a `/` or `\`.
+pub fn is_ntfs_dotgit(name: [u8]) -> bool {
+    let i: u64 = 0
+    let c = at(name, i)
+    i += 1
+    if c == '.' {
+        if lower(at(name, i)) != 'g' || lower(at(name, i + 1)) != 'i' || lower(at(name, i + 2)) != 't' { return false }
+        i += 3
+    } else if lower(c) == 'g' {
+        if lower(at(name, i)) != 'i' || lower(at(name, i + 1)) != 't' || at(name, i + 2) != '~' || at(name, i + 3) != '1' { return false }
+        i += 4
+    } else {
+        return false
+    }
+    loop {
+        let d = at(name, i)
+        i += 1
+        if d == 0 || d == '/' || d == '\\' { return true }
+        if d != '.' && d != ' ' { return false }
+    }
+}
+
+/// git's `is_ntfs_dot_generic`, for `.gitmodules` and its short names.
+priv fn is_ntfs_dot_generic(name: [u8], dotgit: str, shortname: str) -> bool {
+    let len = dotgit.len()
+    let rest: u64 = 0
+    let matched = false
+    if at(name, 0) == '.' {
+        let same = true
+        for k in 0..len { if lower(at(name, 1 + k)) != dotgit.byte(k) { same = false } }
+        if same { rest = len + 1
+            matched = true }
+    }
+    if !matched {
+        let same6 = true
+        for k in 0u64..6 { if lower(at(name, k)) != dotgit.byte(k) { same6 = false } }
+        if same6 && at(name, 6) == '~' && at(name, 7) >= '1' && at(name, 7) <= '4' {
+            rest = 8
+            matched = true
+        }
+    }
+    if !matched {
+        let saw_tilde = false
+        let i: u64 = 0
+        while i < 8 {
+            let c = at(name, i)
+            if c == 0 { return false }
+            if saw_tilde {
+                if c < '0' || c > '9' { return false }
+            } else if c == '~' {
+                i += 1
+                let d = at(name, i)
+                if d < '1' || d > '9' { return false }
+                saw_tilde = true
+            } else if i >= 6 {
+                return false
+            } else if c & 0x80 != 0 {
+                return false
+            } else if lower(c) != shortname.byte(i) {
+                return false
+            }
+            i += 1
+        }
+        rest = 8
+    }
+    loop {
+        let c = at(name, rest)
+        rest += 1
+        if c == 0 || c == ':' { return true }
+        if c != ' ' && c != '.' { return false }
+    }
+}
+
+pub fn is_ntfs_dotgitmodules(name: [u8]) -> bool { is_ntfs_dot_generic(name, "gitmodules", "gi7eba") }
+
+/// One UTF-8 character of `s` at `i`: its code point and length, or `None` for bytes that are not
+/// UTF-8 (which cannot spell `.git` then, as git's `next_hfs_char` returns 0 for them).
+priv fn utf8_at(s: [u8], i: u64) -> Option<(u32, u64)> {
+    if i >= s.len() { return .None }
+    let b0 = s[i].to_u32()
+    let n: u64 = if b0 < 0x80 { 1 } else if b0 & 0xe0 == 0xc0 { 2 } else if b0 & 0xf0 == 0xe0 { 3 } else if b0 & 0xf8 == 0xf0 { 4 } else { return .None }
+    if i + n > s.len() { return .None }
+    let cp: u32 = if n == 1 { b0 } else if n == 2 { b0 & 0x1f } else if n == 3 { b0 & 0x0f } else { b0 & 0x07 }
+    for k in 1..n {
+        let c = s[i + k].to_u32()
+        if c & 0xc0 != 0x80 { return .None }
+        cp = (cp << 6) | (c & 0x3f)
+    }
+    .Some((cp, n))
+}
+
+priv fn hfs_ignorable(cp: u32) -> bool {
+    (cp >= 0x200c && cp <= 0x200f) || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x206a && cp <= 0x206f) || cp == 0xfeff
+}
+
+/// git's `is_hfs_dot_generic`: `.` then `needle`, case folded, ignorable code points skipped,
+/// then the end or a `/`.
+priv fn is_hfs_dot(name: [u8], needle: str) -> bool {
+    let chars: Vec<u32> = []
+    let i: u64 = 0
+    while i < name.len() && chars.len() <= needle.len() + 1 {
+        let .Some((cp, n)) = utf8_at(name, i) else { return false }
+        i += n
+        if hfs_ignorable(cp) { continue }
+        if cp == 47 { break }
+        chars.push(cp)
+    }
+    if chars.len() != needle.len() + 1 { return false }
+    if chars[0] != 46 { return false }
+    for k in 0..needle.len() {
+        let c = chars[k + 1]
+        if c > 127 { return false }
+        if lower(c.to_u8()) != needle.byte(k) { return false }
+    }
+    true
+}
+
+pub fn is_hfs_dotgit(name: [u8]) -> bool { is_hfs_dot(name, "git") }
+pub fn is_hfs_dotgitmodules(name: [u8]) -> bool { is_hfs_dot(name, "gitmodules") }
+
+/// Why fsck refuses `name` as a tree entry's name, or `None`. A symlink named `.gitmodules` in any
+/// spelling is refused too (`gitmodulesSymlink`).
+pub fn tree_name_refused(name: [u8], symlink: bool) -> Option<str> {
+    if name.is_empty() { return .Some("an empty name") }
+    for b in name {
+        if b == '/' { return .Some("a name holding /") }
+        if b == 0 { return .Some("a name holding NUL") }
+    }
+    if name.len() == 1 && name[0] == '.' { return .Some("a name that is .") }
+    if name.len() == 2 && name[0] == '.' && name[1] == '.' { return .Some("a name that is ..") }
+    let dotgit = name.len() == 4 && name[0] == '.' && lower(name[1]) == 'g' && lower(name[2]) == 'i' && lower(name[3]) == 't'
+    if dotgit || is_ntfs_dotgit(name) || is_hfs_dotgit(name) { return .Some("a name git reads as .git") }
+    if symlink && (is_ntfs_dotgitmodules(name) || is_hfs_dotgitmodules(name)) { return .Some("a symlink named .gitmodules") }
+    .None
+}
+
+/// Whether `name` is a ref name `git check-ref-format` takes, as a full name (`refs/...`, or one
+/// level such as `HEAD` when `one_level`).
+pub fn ref_name_ok(name: [u8], one_level: bool) -> bool {
+    if name.is_empty() || name.len() > 4_096 { return false }
+    if name.len() == 1 && name[0] == '@' { return false }
+    if name[0] == '/' || name[name.len() - 1] == '/' || name[name.len() - 1] == '.' { return false }
+    let slashes: u64 = 0
+    let start: u64 = 0
+    for i in 0..name.len() {
+        let c = name[i]
+        if c < 0x20 || c == 0x7f || c == ' ' || c == '~' || c == '^' || c == ':' || c == '?' || c == '*' || c == '[' || c == '\\' { return false }
+        if c == '.' && i + 1 < name.len() && name[i + 1] == '.' { return false }
+        if c == '@' && i + 1 < name.len() && name[i + 1] == '{' { return false }
+        if c == '/' {
+            slashes += 1
+            if !component_ok(name[start..i]) { return false }
+            start = i + 1
+        }
+    }
+    if !component_ok(name[start..name.len()]) { return false }
+    slashes > 0 || one_level
+}
+
+priv fn component_ok(c: [u8]) -> bool {
+    if c.is_empty() { return false }
+    if c[0] == '.' { return false }
+    let n = c.len()
+    if n >= 5 && std.bytes.eq(c[n - 5..n], b".lock") { return false }
+    true
+}

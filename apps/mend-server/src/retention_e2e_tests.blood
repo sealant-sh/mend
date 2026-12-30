@@ -47,6 +47,18 @@ priv fn db_text(r: Rig, q: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys
     got ?? ""
 }
 
+/// Waits until every settled turn of session `sid` that names a checkpoint has its capture
+/// registered, and the last one names one.
+priv fn marks_registered(r: Rig, sid: str, ms: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let missing = db_num(r, "SELECT count(*)::bigint FROM turns t WHERE t.session_id = '$sid'::uuid AND t.phase = 'settled' AND (t.checkpoint_n = 0 AND t.checkpoint_why = '' OR NOT EXISTS (SELECT 1 FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = t.session_id AND c.chain = 'repo' AND c.n = t.checkpoint_n) AND t.checkpoint_n > 0)")
+        if missing == 0 { return true }
+        if now_ns() > deadline { return false }
+        sleep_ms(250)
+    }
+}
+
 /// The repository chain's head of session `sid`, 0 before it has one.
 priv fn repo_head(r: Rig, sid: str) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let n = db_num(r, "SELECT coalesce((SELECT max(c.n) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = '$sid'::uuid AND c.chain = 'repo'), 0)::bigint")
@@ -595,6 +607,8 @@ priv fn deleted(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Pol
             let old = code_in(shown.stdout)
             let stale = sh_run("$at session delete ${s.sid} --confirm $old")?
             check(mut failures, stale.status != (std.sys.Exit.Code { code: 0 }) && stale.stderr.contains("changed"), "an old code deletes nothing: ${stale.stdout}${stale.stderr}")
+            // The turn's end saved a mark: what deleting loses is shown once it is registered.
+            check(mut failures, marks_registered(s.r, s.sid, 120_000), "the turn's mark is registered")
             let again = sh_run("$at session delete ${s.sid} --json")?
             let fresh = json_field(again.stdout, "code")
             let done = sh_run("$at session delete ${s.sid} --confirm $fresh")?

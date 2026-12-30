@@ -10,8 +10,9 @@ priv fn every_to_server() -> Vec<ToServer> {
             Entry { pos: 3, turn: T, body: .Taken },
             Entry { pos: 4, turn: T, body: .Text { text: "λ 👋" } },
             Entry { pos: 5, turn: T, body: .Ended { outcome: .Interrupted, reason: "stopped" } },
-            Entry { pos: 6, turn: T, body: .Change { part: 0, data: [0, 0xe9, 10], last: true, size: 3 } },
-            Entry { pos: 7, turn: T, body: .Thread { id: "019b-thread" } },
+            Entry { pos: 6, turn: T, body: .Checkpoint { n: 7, why: "" } },
+            Entry { pos: 7, turn: T, body: .Base { commit: "0123456789abcdef0123456789abcdef01234567" } },
+            Entry { pos: 8, turn: T, body: .Thread { id: "019b-thread" } },
         ] },
         .Know { session: S, turn: T, known: false },
         .Beat,
@@ -30,6 +31,7 @@ priv fn every_to_node() -> Vec<ToNode> {
         .Stop { session: S, ask: 4, inc: 2, wask: 5 },
         .Export { session: S, ask: 2, branch: "mend/export/0b9f2d6e-1", inc: 1, wask: 3 },
         .Noop { session: S, inc: 2, ask: 9 },
+        .Mark { session: S, ask: 3 },
         .Beat,
     ]
 }
@@ -73,10 +75,18 @@ test "ids, sizes and positions are checked" {
     assert gap.problem() == .Some("positions")
     assert ToServer.Entries { session: S, entries: [] }.problem() == .Some("entries")
     assert ToServer.Entries { session: S, entries: [Entry { pos: 0, turn: T, body: .Taken }] }.problem() == .Some("positions")
-    let part = Vec.filled<u8>(MAX_CHANGE_PART + 1, 0)
-    assert Body.Change { part: 0, data: part, last: true, size: 1 }.problem() == .Some("change part")
-    assert Body.Change { part: 0, data: [], last: true, size: MAX_CHANGE + 1 }.problem() is .None
-    assert Body.Change { part: 1, data: [], last: true, size: MAX_CHANGE + 1 }.problem() == .Some("change size")
+    let long: str = ""
+    for _ in 0u64..(MAX_REASON + 1) { long.push("x") }
+    assert Body.Checkpoint { n: 0, why: long }.problem() == .Some("checkpoint")
+    assert Body.Base { commit: "01234567890123456789012345678901234567890123456789012345678901234" }.problem() == .Some("base")
+    // Only what git names a commit by: 40 or 64 lowercase hex digits, or none.
+    for bad in ["--output=/tmp/x", "HEAD", "0123456789012345678901234567890123456789^", "0123456789ABCDEF0123456789abcdef01234567", "012345678901234567890123456789012345678", "-0123456789012345678901234567890123456789"] {
+        assert Body.Base { commit: bad.clone() }.problem() == .Some("base")
+    }
+    for good in ["", "0123456789abcdef0123456789abcdef01234567", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] {
+        assert Body.Base { commit: good.clone() }.problem() is .None
+    }
+    assert ToNode.Mark { session: "not-a-uuid", ask: 1 }.problem() == .Some("session")
     assert ToServer.Hello { version: VERSION, node: "Bad Name", sessions: [] }.problem() == .Some("node")
     assert Body.Thread { id: "" }.problem() == .Some("thread")
     for bad in ["main", "mend/export/", "mend/export/a..b", "mend/export/A", "mend/export/a/b", "mend/export/x.", "refs/heads/mend/export/a"] {

@@ -1,0 +1,117 @@
+namespace gitrepo
+
+// Putting a landed commit on a branch of the project's repository: fast-forward only, never
+// forced, and only to the branch named. A repository that is a path on the server's machine
+// fetches the commit from the server's repository itself (`git fetch`, which refuses to move a
+// branch anywhere but forward without `+`, and never runs a hook here). A repository reached by
+// URL is pushed to, with a Git login `Logins` gives; until Mend brokers them (Phase 4) it gives
+// none, and the push says so.
+
+@derive(Eq, Show)
+pub enum Pushed {
+    /// The branch is at the commit now, whether it moved or already was.
+    Pushed
+    /// The branch has commits the landing does not: git would not move it forward.
+    Diverged { why: str }
+    /// Refused for good, in a person's words.
+    Refused { why: str }
+    /// It could not be done now: the repository was out of reach, git failed.
+    Failed { why: str }
+}
+
+/// A Git login for a URL: what the push's git is run with.
+@derive(Eq, Show)
+pub struct Login {
+    pub env: Vec<str> = []
+    pub config: Vec<str> = []
+}
+
+pub service Logins {
+    /// The login to push to `url` with, or why there is none.
+    fn for_url(url: str) -> Result<Login, str>
+}
+
+/// No logins: every push to a URL is refused, saying why.
+pub layer Logins.None: Logins {
+    fn for_url(url: str) -> Result<Login, str> {
+        .Err("pushing to $url needs a Git login, which Mend does not broker yet (Phase 4). The commit is on refs/mend/landed in the server's repository; land into a project whose repository is a path on the server's machine, or push it from there yourself")
+    }
+}
+
+/// Logins that need nothing: for a test's own git server, which takes any push.
+pub layer Logins.Open: Logins {
+    fn for_url(url: str) -> Result<Login, str> { .Ok(Login {}) }
+}
+
+/// Whether `repo` is reached by URL rather than a path on this machine.
+pub fn is_url(repo: str) -> bool { repo.contains("://") || repo.starts_with("git@") || (repo.contains(":") && !repo.starts_with("/")) }
+
+priv fn diverged(text: str) -> bool { text.contains("non-fast-forward") || text.contains("fetch first") || text.contains("[rejected]") }
+
+/// Puts `refname` of the server's repository at `server` on `branch` (`mend/...`) of `target`.
+pub fn push(g: Git, target: str, server: str, refname: str, branch: str) -> Pushed needs { Logins, std.sys.Process, std.sys.Fs, std.sys.Random } {
+    if !branch.starts_with("mend/") || !gitdata.ref_name_ok(std.bytes.of_str("refs/heads/$branch").view_of(), false) { return .Refused { why: "$branch is not a branch a landing goes to" } }
+    let commit = read_ref(g, server, refname)
+    if commit.is_empty() { return .Failed { why: "the landed commit is not in the server's repository" } }
+    if is_url(target) {
+        let login = match Logins.for_url(target) {
+            .Ok(l) => l,
+            .Err(why) => return .Refused { why },
+        }
+        let args: Vec<str> = []
+        for c in login.config {
+            args.push("-c")
+            args.push(c.clone())
+        }
+        for a in ["push", "--porcelain", "--no-verify", "--no-follow-tags", "--", target.clone(), "$refname:refs/heads/$branch"] { args.push(a.clone()) }
+        let r = run(g, server, args.view_of(), "", 1_048_576, login.env.view_of())
+        let out = std.text.from_utf8_lossy(r.out.view_of())
+        if r.ok() { return .Pushed }
+        if diverged(out) || diverged(r.err) { return .Diverged { why: last_line(r.err, out) } }
+        return .Failed { why: "git push to $target: ${r.why()}" }
+    }
+    // A path: the project's own repository takes the commit from the server's, with its objects
+    // checked, and no hook of either run.
+    let ok = (try std.sys.Fs.exists(target)).ok() ?? false
+    if !ok { return .Refused { why: "the project's repository $target is not on this machine" } }
+    // What git writes there is the project's, made as the server process makes files: a
+    // repository shared by a group stays readable to the group.
+    let theirs = g
+    theirs.private = false
+    let r = run(theirs, target, ["-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-progress", "--", server.clone(), "$refname:refs/heads/$branch"], "", 1_048_576, [])
+    if r.ok() {
+        let at = read_ref(g, target, "refs/heads/$branch")
+        if at == commit { return .Pushed }
+        return .Failed { why: "$branch in $target is at '$at' after the fetch, not $commit" }
+    }
+    if diverged(r.err) { return .Diverged { why: r.why() } }
+    .Failed { why: "git fetch into $target: ${r.why()}" }
+}
+
+priv fn last_line(err: str, out: str) -> str {
+    let lines = out.lines()
+    for l in lines { if l.starts_with("!") { return l.trim() } }
+    let e = err.trim()
+    if e.is_empty() { "the branch has commits this landing does not" } else { e.lines()[e.lines().len() - 1].clone() }
+}
+
+/// The commit `refs/heads/<branch>` of `target` is at, "" when it has none or cannot be asked.
+pub fn branch_at(g: Git, target: str, branch: str) -> str needs { Logins, std.sys.Process, std.sys.Fs, std.sys.Random } {
+    if is_url(target) {
+        let login = match Logins.for_url(target) { .Ok(l) => l, .Err(_) => return "" }
+        let r = run(g, "/", ["ls-remote", "--", target.clone(), "refs/heads/$branch"], "", 65_536, login.env.view_of())
+        if !r.ok() { return "" }
+        let t = std.text.from_utf8_lossy(r.out.view_of())
+        let parts = t.trim().split("\t")
+        return if parts.is_empty() { "" } else { parts[0].clone() }
+    }
+    read_ref(g, target, "refs/heads/$branch")
+}
+
+/// The branch `target`'s HEAD names, without `refs/heads/`, "" when it cannot be read.
+pub fn default_branch(g: Git, target: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    if is_url(target) { return "" }
+    let r = run(g, target, ["symbolic-ref", "-q", "HEAD"], "", 4_096, [])
+    if !r.ok() { return "" }
+    std.text.from_utf8_lossy(r.out.view_of()).trim().replace("refs/heads/", "")
+}

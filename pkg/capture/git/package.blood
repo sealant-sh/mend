@@ -1,0 +1,18 @@
+Package {
+    name: "capture.git"
+    version: "0.1.0"
+    // A checkpoint's commit from a capture, as data: the capture's objects come through
+    // `Objects`, the server's repository through `Repo`. Nothing of the workspace runs.
+    caps: []
+    deps: [
+        Dep { name: "capture.format", caps: [] }
+        Dep { name: "gitdata", caps: [] }
+    ]
+    ffi: Ffi {}
+    test_caps: [.Fs, .Env, .Stdio, .Process, .Clock, .Scheduler]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+        Dep { name: "capture.disk", caps: [], allow_ffi: true }
+        Dep { name: "czstd", caps: [], allow_ffi: true }
+    ]
+}

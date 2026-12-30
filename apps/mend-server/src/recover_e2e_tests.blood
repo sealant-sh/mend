@@ -7,11 +7,129 @@ namespace mend.server
 // the CLI, as a person types it, how to go on. What the second workspace then holds is compared
 // with what the first held by `find` and `sha256sum`.
 
-/// A chunk pack of `chain` first named by capture `first` and still named by the head: losing it
-/// loses file contents and no directory.
+/// A chunk pack of `chain` first named by capture `first` and still named by the head, and named by
+/// no other chain: losing it loses file contents of that chain alone, and no directory. (A pack of
+/// one small chunk whose bytes are in two chains has one key, and is both chains'.)
 priv fn chunk_pack(r: Rig, sid: str, chain: str, first: u64) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let at = if first == 0 { "" } else { "AND s.first_n = $first" }
-    db_text(r, "SELECT coalesce((SELECT encode(p.key, 'hex') FROM capture_spans s JOIN capture_packs p ON p.id = s.pack JOIN worktrees w ON w.id = s.worktree_id WHERE w.session_id = '$sid'::uuid AND s.chain = '$chain' $at AND s.last_n IS NULL AND NOT EXISTS (SELECT 1 FROM capture_objects o WHERE o.pack = p.id AND o.kind <> 0) ORDER BY s.first_n DESC LIMIT 1), '')")
+    db_text(r, "SELECT coalesce((SELECT encode(p.key, 'hex') FROM capture_spans s JOIN capture_packs p ON p.id = s.pack JOIN worktrees w ON w.id = s.worktree_id WHERE w.session_id = '$sid'::uuid AND s.chain = '$chain' $at AND s.last_n IS NULL AND NOT EXISTS (SELECT 1 FROM capture_objects o WHERE o.pack = p.id AND o.kind <> 0) AND NOT EXISTS (SELECT 1 FROM capture_spans x WHERE x.pack = p.id AND x.chain <> '$chain') ORDER BY s.first_n DESC LIMIT 1), '')")
+}
+
+/// The `home` chain's head of session `sid`, 0 before it has one.
+priv fn home_head(r: Rig, sid: str) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let n = db_num(r, "SELECT coalesce((SELECT max(c.n) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = '$sid'::uuid AND c.chain = 'home'), 0)::bigint")
+    if n < 0 { 0 } else { n.to_u64() }
+}
+
+/// Waits until a `home` capture past `past` is registered. Returns its place, `past` when none came.
+priv fn wait_home_past(r: Rig, sid: str, past: u64, ms: u64) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let n = home_head(r, sid)
+        if n > past { return n }
+        if now_ns() > deadline { return past }
+        sleep_ms(250)
+    }
+}
+
+/// A chunk pack the heads of both `home` and `repo` still name, or "".
+priv fn shared_pack(r: Rig, sid: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    db_text(r, "SELECT coalesce((SELECT encode(p.key, 'hex') FROM capture_packs p WHERE NOT EXISTS (SELECT 1 FROM capture_objects o WHERE o.pack = p.id AND o.kind <> 0) AND (SELECT count(DISTINCT s.chain) FROM capture_spans s JOIN worktrees w ON w.id = s.worktree_id WHERE s.pack = p.id AND w.session_id = '$sid'::uuid AND s.last_n IS NULL AND s.chain IN ('home', 'repo')) = 2 LIMIT 1), '')")
+}
+
+/// The newest whole capture `mend saves` offers for `chain`, 0 when it offers none.
+priv fn earlier_of(s: Saving, chain: str) -> u64 needs { std.sys.Net, std.sys.Clock } {
+    let v: Option<api.Saves> = try std.json.decode<api.Saves>(saves_body(s.port, s.r.key, s.sid))
+    let e = (v ?? api.Saves { state: "", label: "" }).recover.find { x => x.chain == chain }
+    match e { .Some(x) => (x.earlier.get_cloned(0) ?? api.ChainSaved { chain: "", n: 0, kind: "", secs: 0 }).n, .None => 0 }
+}
+
+/// One pack both the conversation and the repository name, lost: `mend saves` lists both chains,
+/// the next prompt does not run until the owner has chosen for each, and then it does, on node B,
+/// with each chain as chosen.
+priv fn shared_lost(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, ["MEND_SERVER_RETENTION_TICK_MS=250", "PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], [], mut failures) else { return node_unset() }
+    let made_b: Option<NodeB> = try node_b(s.r)
+    let .Some(b) = made_b else {
+        end_saving(s, srv, node, ["node B could not be made"])
+        return false
+    }
+    let nb: Option<Bg> = .None
+    let ran = try {
+        if s.store == "s3" {
+            failures.push("this test loses a pack from a disk store")
+            fail std.sys.IoError { kind: .Other { code: 22 }, path: "s3" }
+        }
+        // The history `lost_pack` makes: in it one pack of a single small chunk is named by both
+        // the conversation's head and the repository's (the same bytes are in both, so the pack
+        // has one key), every run.
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+        let past = next_capture(s, 0, 120_000)
+        for script in ["head -c 300000 /dev/urandom > old.bin", "printf 'mid\n' > mid.txt", "head -c 300000 /dev/urandom > new.bin"] {
+            let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && $script")?
+            past = next_capture(s, past, 120_000)
+        }
+        check(mut failures, turn(s, "second", mut failures)? == "completed", "a second turn completed on node A")
+        let before = in_workspace(s.r, s.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone()
+        let stopped = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+        check(mut failures, stopped.status == 202, "the stop is taken")
+        let (saved, sb) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
+        check(mut failures, saved, "the stop says saved: $sb")
+        let pack = shared_pack(s.r, s.sid)
+        check(mut failures, pack.len() == 64, "a chunk pack both chains' heads name: $pack")
+        let pid = db_text(s.r, "SELECT project_id::text FROM sessions WHERE id = '${s.sid}'::uuid")
+        let path = "${s.store}/projects/$pid/packs/$pack"
+        let _ = sh_run("rm -f '$path'")?
+        kill_machine_a(s.r, node, s.sid)
+        nb = .Some(bg_node_b(s.r, b, s.port)?)
+        let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+        let (_, outcome) = settled_text(s, t)
+        check(mut failures, outcome != "completed", "no agent runs on half a tree: the turn did not complete ($outcome)")
+        let (failed, fb) = wait_saves(s.port, s.r.key, s.sid, "restore", "failed", 120_000)
+        check(mut failures, failed, "the restore says it failed: $fb")
+        let at = cli_at(s.r, s.port, mut failures)?
+        if !at.is_empty() {
+            // Both chains are listed, each with how to go on.
+            let deadline = now_ns() + 60_000_000_000
+            let shown = sh_run("$at saves ${s.sid}")?
+            while !(shown.stdout.contains("mend recover <session> home") && shown.stdout.contains("mend recover <session> repo")) && now_ns() < deadline {
+                sleep_ms(500)
+                shown = sh_run("$at saves ${s.sid}")?
+            }
+            check(mut failures, shown.stdout.contains("mend recover <session> home") && shown.stdout.contains("mend recover <session> repo"), "`mend saves` lists both chains the lost pack is in: ${shown.stdout}")
+            // The conversation first, from its capture before.
+            let hn = earlier_of(s, "home")
+            check(mut failures, hn > 0, "an earlier whole capture of the conversation is offered")
+            let hp = sh_run("$at recover ${s.sid} home --earlier $hn")?
+            let hc = sh_run("$at recover ${s.sid} home --earlier $hn --confirm ${code_in(hp.stdout)}")?
+            check(mut failures, hc.status == (std.sys.Exit.Code { code: 0 }), "the conversation's choice is made: ${hc.stdout}${hc.stderr}")
+            // With only one chosen, the next prompt still does not run.
+            let t1 = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+            let (_, o1) = settled_text(s, t1)
+            check(mut failures, o1 != "completed", "with the repository not chosen for, no agent runs: $o1")
+            let codex = try in_workspace_b(s.r, b, s.sid, "root", "test -e /tmp/fake-codex.in && echo started || echo none")
+            let started = match codex { .Ok(o) => o.stdout.trim(), .Err(_) => "none" }
+            check(mut failures, started != "started", "Codex never started on node B before both choices: $started")
+            // Then the repository, without the files that need the lost pack.
+            let rp = sh_run("$at recover ${s.sid} repo --without")?
+            check(mut failures, rp.stdout.contains("--confirm"), "the repository's choice says what it loses first: ${rp.stdout}${rp.stderr}")
+            let rc = sh_run("$at recover ${s.sid} repo --without --confirm ${code_in(rp.stdout)}")?
+            check(mut failures, rc.status == (std.sys.Exit.Code { code: 0 }), "the repository's choice is made: ${rc.stdout}${rc.stderr}")
+        }
+        let t2 = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+        let (text, o2) = settled_text(s, t2)
+        check(mut failures, o2 == "completed", "once both are chosen the next turn completes on node B: $o2 $text")
+        let on_b = in_workspace_b(s.r, b, s.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone()
+        let gone = missing_lines(before, on_b)
+        check(mut failures, gone.len() <= 1, "node B has everything node A had but the file whose bytes were in the lost pack; missing:\n${std.text.join(gone, "\n")}")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    if nb is .Some(x) { kill_bg(x) }
+    if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(b.log) ?? ""}") }
+    end_b(s.r, b)
+    end_saving(s, srv, node, failures)
+    report(failures)
 }
 
 /// Lines of `before` that `after` lacks, each one that names none of `named`.
@@ -30,7 +148,8 @@ priv fn lost_beyond(before: str, after: str, named: Vec<str>) -> Vec<str> {
 /// why; the owner chooses by the CLI; node B then restores what the choice says.
 priv fn lost_pack(name: str, case: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
     let failures: Vec<str> = []
-    let .Some((s, srv, node)) = saving(name, ["MEND_SERVER_RETENTION_TICK_MS=250"], [], mut failures) else { return node_unset() }
+    // Its git from PATH: the checkpoint after the choice is made, and checked.
+    let .Some((s, srv, node)) = saving(name, ["MEND_SERVER_RETENTION_TICK_MS=250", "PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], [], mut failures) else { return node_unset() }
     let made_b: Option<NodeB> = try node_b(s.r)
     let .Some(b) = made_b else {
         end_saving(s, srv, node, ["node B could not be made"])
@@ -56,15 +175,26 @@ priv fn lost_pack(name: str, case: str) -> bool needs { std.sys.Net, std.sys.Dns
             n_of.insert(what.clone(), n)
             listed.insert(n, in_workspace(s.r, s.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone())
         }
+        // For the home case, bytes the conversation's chain alone holds, saved after its first
+        // capture: what the store loses there is its own, and an earlier whole capture is left.
+        let home_first: u64 = 0
+        if case == "home" {
+            let h0 = home_head(s.r, s.sid)
+            let _ = in_workspace(s.r, s.sid, "agent", "mkdir -p \"$$HOME/.codex\" && head -c 200000 /dev/urandom > \"$$HOME/.codex/only-home.bin\"")?
+            home_first = wait_home_past(s.r, s.sid, h0, 120_000)
+            check(mut failures, home_first > h0, "the conversation's chain saved the file only it holds")
+        }
         check(mut failures, turn(s, "second", mut failures)? == "completed", "a second turn completed on node A")
         let before = in_workspace(s.r, s.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone()
+        let base = db_text(s.r, "SELECT base_commit FROM sessions WHERE id = '${s.sid}'::uuid")
+        check(mut failures, base.len() == 40, "node A said the commit the session started from: $base")
         let stopped = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
         check(mut failures, stopped.status == 202, "the stop is taken")
         let (saved, sb) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
         check(mut failures, saved, "the stop says saved: $sb")
         // The pack the store loses.
         let chain = if case == "home" { "home" } else { "repo" }
-        let first = if case == "head" { n_of.lookup("new") ?? 0 } else if case == "older" { n_of.lookup("old") ?? 0 } else { 0 }
+        let first = if case == "head" { n_of.lookup("new") ?? 0 } else if case == "older" { n_of.lookup("old") ?? 0 } else { home_first }
         let pack = chunk_pack(s.r, s.sid, chain, first)
         check(mut failures, pack.len() == 64, "a chunk pack of $chain the head names, first named by capture $first: $pack")
         let pid = db_text(s.r, "SELECT project_id::text FROM sessions WHERE id = '${s.sid}'::uuid")
@@ -109,6 +239,21 @@ priv fn lost_pack(name: str, case: str) -> bool needs { std.sys.Net, std.sys.Dns
         let (text, o2) = settled_text(s, t2)
         check(mut failures, o2 == "completed", "the turn after the choice completed on node B: $o2 $text")
         let on_b = in_workspace_b(s.r, b, s.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone()
+        // The turn's checkpoint on node B, made after the capture the server wrote for the
+        // choice: git's own tree of what node B holds, and its diff still against the commit the
+        // session started from on node A.
+        if case != "home" {
+            let cp = wait_turn_checkpoint(s, t2, 180_000)
+            let truth = in_workspace_b(s.r, b, s.sid, "agent", GIT_TREE)?.stdout.trim()
+            check(mut failures, cp is .Some(c) && c.state == "made" && c.tree == truth, "the checkpoint after the choice is git's tree on node B, $truth: ${std.text.show(cp)}")
+            let listed_cps = checkpoints_body(s)
+            check(mut failures, listed_cps.contains("\"base\":\"$base\""), "and the session's base is still node A's first commit $base: $listed_cps")
+            let d = call(s.port, "GET", "/sessions/${s.sid}/diff", s.r.key, "")?
+            let has_new = d.body.contains("b/new.bin")
+            let has_mid = d.body.contains("b/mid.txt")
+            if case == "head" { check(mut failures, d.status == 200 && !has_new && has_mid, "the diff is against the base: it has mid.txt, and not the file the lost pack held: ${d.status} ${d.body.len()} bytes") }
+            else { check(mut failures, d.status == 200 && !has_new && !has_mid, "the diff is against the base, of the earlier capture: neither mid.txt nor new.bin: ${d.status} ${d.body.len()} bytes") }
+        }
         if case == "head" {
             let beyond = lost_beyond(before, on_b, ["new.bin"])
             check(mut failures, beyond.is_empty() && !on_b.contains("new.bin"), "node B has everything node A had but the file that needed the lost pack; also missing:\n${std.text.join(beyond, "\n")}")
@@ -155,5 +300,29 @@ test "a pack lost in an older capture the head still names: on a second machine,
 test "a pack lost in the home chain: on a second machine, the conversation goes on from an earlier capture of it" {
     provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert lost_pack("a pack lost in the home chain: on a second machine, the conversation goes on from an earlier capture of it", "home")
+    }
+}
+
+/// Waits until the checkpoint of turn `turn` is made or refused. Returns it.
+priv fn wait_turn_checkpoint(s: Saving, turn: str, ms: u64) -> Option<api.Checkpoint> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let v: Option<api.CheckpointList> = try std.json.decode<api.CheckpointList>(checkpoints_body(s))
+        if v is .Some(l) {
+            if (l.checkpoints.find { x => x.turn_id == turn }) is .Some(c) {
+                if c.state != "making" { return .Some(c) }
+            }
+        }
+        if now_ns() > deadline { return .None }
+        sleep_ms(250)
+    }
+}
+
+@tag("db")
+@tag("recover")
+@timeout(ms: 1_800_000)
+test "a pack both the conversation and the repository name, lost: both are listed, and the next prompt waits for a choice for each" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert shared_lost("a pack both the conversation and the repository name, lost: both are listed, and the next prompt waits for a choice for each")
     }
 }

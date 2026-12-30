@@ -36,11 +36,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
     provide { Sys, capture.disk.Sys, czstd.Sys, std.tasks.PoolTasks } {
         if command == "save" {
             let rest: Vec<str> = []
-            for a in args { if a != "--final" { rest.push(a.clone()) } }
+            for a in args { if a != "--final" && a != "--mark" { rest.push(a.clone()) } }
             let final_save = args.contains("--final")
+            let mark = args.contains("--mark")
             if flags_known(rest, ["--state", "--chain", "--run", "--stop"]) {
                 let stop = std.num.parse_u64(flag(rest, "--stop") ?? "0") ?? 0
-                if flag(rest, "--state") is .Some(st) && flag(rest, "--chain") is .Some(ch) { return run_save(st, ch, final_save, stop, flag(rest, "--run") ?? "") }
+                if flag(rest, "--state") is .Some(st) && flag(rest, "--chain") is .Some(ch) { return run_save(st, ch, final_save, stop, flag(rest, "--run") ?? "", mark) }
             }
         }
         if command == "keep" && flags_known(args, ["--socket", "--repo", "--home", "--user", "--worktree", "--epoch"]) {

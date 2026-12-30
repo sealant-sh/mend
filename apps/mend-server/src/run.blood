@@ -283,7 +283,26 @@ priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std
     // For tests, URLs that expire sooner.
     let secs = std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_URL_SECONDS") ?? "") ?? objstore.URL_SECONDS
     let slow = std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_SLOW_CHECK_MS") ?? "") ?? 0
-    .Ok(.Some(Keeping { objects: objstore.Objects { backend, token_secret: secret, url_seconds: secs }, master, slow_check_ms: slow }))
+    // The server's own repositories: where --repos (or MEND_SERVER_REPOS) says; else beside a
+    // store on disk, or, with S3, beside the store's key file, which is the server's own too. A
+    // server that keeps saves always makes checkpoints.
+    let from_env = std.sys.Env.var("MEND_SERVER_REPOS") ?? ""
+    let repos_dir = if !o.repos.is_empty() { o.repos.clone() } else if !from_env.is_empty() { from_env } else if o.store != "s3" { std.path.join(o.store, "git") } else { std.path.join(std.path.parent(o.store_key_file) ?? ".", "repos") }
+    if o.repos.is_empty() && o.store == "s3" { std.sys.Stdio.eprintln("mend-server: the server's git repositories, for checkpoints, diffs and landings, are in $repos_dir; --repos DIR puts them elsewhere") }
+    // The workspaces' code, unsealed: for the server's user alone, as the store is.
+    if !(std.sys.Fs.exists(repos_dir) ?? false) {
+        let top = try std.sys.Fs.create_dir_mode(repos_dir, 0o700)
+        if top.is_err() { return .Err("cannot make $repos_dir, where the server keeps its git repositories for checkpoints, diffs and landings: make it, or name another with --repos DIR") }
+    }
+    let tmp = std.path.join(repos_dir, "tmp")
+    if !(std.sys.Fs.exists(tmp) ?? false) {
+        let made = try std.sys.Fs.create_dir_mode(tmp, 0o700)
+        if made.is_err() { return .Err("cannot make $tmp") }
+    }
+    // Checkpoints run the server's git: MEND_SERVER_GIT names it, or it is found on PATH.
+    let path = std.sys.Env.var("PATH") ?? ""
+    let repos = Repos { dir: repos_dir.clone(), git: gitrepo.Git { program: std.sys.Env.var("MEND_SERVER_GIT") ?? "git", path: if path.is_empty() { "/usr/local/bin:/usr/bin:/bin" } else { path }, scratch: std.path.join(repos_dir, "tmp") } }
+    .Ok(.Some(Keeping { objects: objstore.Objects { backend, token_secret: secret, url_seconds: secs }, master, slow_check_ms: slow, repos: .Some(repos) }))
 }
 
 /// Runs the server: migrations, the engine lease, recovery, then the API, the feeder and the
@@ -460,6 +479,19 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
             let tick = retention_tick_ms()
             let pause = retention_pause_ms()
             let t_retention = fork { run_retention(pool, handle, keep.clone(), idle, tick, pause) }
+            // Checkpoints and landings, each on a thread of its own: a large first checkpoint never
+            // holds up a turn, a register or a landing's push.
+            let cfg = LandCfg {
+                open_logins: !(std.sys.Env.var("MEND_SERVER_TEST_OPEN_LOGINS") ?? "").is_empty(),
+                die_at: std.sys.Env.var("MEND_SERVER_TEST_LANDING_DIE") ?? "",
+                mark_wait: (std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_MARK_WAIT_SECS") ?? "") ?? MARK_WAIT_SECS.to_u64()).to_i64(),
+            }
+            // The tests sweep often, to see refs of deleted sessions go whichever comes first.
+            let sweep_ms = std.num.max(1, std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_SWEEP_MS") ?? "") ?? REPO_SWEEP_MS)
+            let t_checkpointer = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, sweep_ms) } }
+            let t_checkpointer2 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, 0) } }
+            let t_checkpointer3 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, 0) } }
+            let t_lander = fork { if keep is .Some(k) && k.repos is .Some(r) { run_lander(pool, handle, k, r, cfg) } }
             let store_secret: Vec<u8> = match keep.clone() { .Some(k) => k.objects.token_secret.clone(), .None => [] }
             let served = run_front(move srv, wpool, signals, store_secret)
             handle.shutdown()
@@ -467,6 +499,10 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
             std.tasks.Task.join_ok(move t_feeder)
             std.tasks.Task.join_ok(move t_remover)
             std.tasks.Task.join_ok(move t_retention)
+            std.tasks.Task.join_ok(move t_checkpointer)
+            std.tasks.Task.join_ok(move t_checkpointer2)
+            std.tasks.Task.join_ok(move t_checkpointer3)
+            std.tasks.Task.join_ok(move t_lander)
             wpool.close()
             std.tasks.Task.join_ok(move t_workers)
             if served { engine_code } else { 1 }

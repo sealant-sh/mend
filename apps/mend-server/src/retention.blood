@@ -123,11 +123,10 @@ priv fn deleter(pool: sql.pg.Pool, k: Keeping, rows: Vec<store.TrashRow>, lane: 
 /// store but everything else is done.
 pub fn retention_once(pool: sql.pg.Pool, keep: Option<Keeping>, idle_secs: i64, pause_ms: u64) -> Looked needs { Hub, std.tasks.Tasks, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { sql.Error } {
     let out = Looked {}
-    let with_needs = provide { sql.pg.Pooled(pool) } { store.needs_table()? }
     // 1. Worktrees due.
     let due = provide { sql.pg.Pooled(pool) } { store.retain_due(64)? }
     for w in due {
-        let r = provide { sql.pg.Pooled(pool) } { store.retain_worktree(w, with_needs)? }
+        let r = provide { sql.pg.Pooled(pool) } { store.retain_worktree(w)? }
         out.dropped += r.dropped
     }
     if out.dropped > 0 { step_done("dropped", pause_ms) }
@@ -173,7 +172,7 @@ pub fn retention_once(pool: sql.pg.Pool, keep: Option<Keeping>, idle_secs: i64, 
     // 6. Deleted sessions.
     let gone = provide { sql.pg.Pooled(pool) } { store.purge_due(32)? }
     for sid in gone {
-        if provide { sql.pg.Pooled(pool) } { store.purge_session(sid, with_needs)? } {
+        if provide { sql.pg.Pooled(pool) } { store.purge_session(sid)? } {
             out.purged += 1
             Hub.changed(sid)
         }

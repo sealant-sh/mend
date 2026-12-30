@@ -1,0 +1,123 @@
+namespace gitdata
+
+// Object ids, object types and hashing, for SHA-1 and SHA-256 repositories. Everything in this
+// package reads a repository as bytes, within stated bounds, and never trusts what it reads.
+
+/// What a malformed or hostile input is refused for, and where.
+@derive(Eq, Show)
+pub struct Bad {
+    pub why: str
+    pub at: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Algo { Sha1, Sha256 }
+
+/// Bytes in an object id.
+pub fn Algo.len(a: Algo) -> u64 { match a { .Sha1 => 20, .Sha256 => 32 } }
+
+/// The `extensions.objectFormat` name.
+pub fn Algo.name(a: Algo) -> str { match a { .Sha1 => "sha1", .Sha256 => "sha256" } }
+
+@derive(Copy, Eq, Show)
+pub enum ObjType { Commit, Tree, Blob, Tag }
+
+pub fn ObjType.name(t: ObjType) -> str {
+    match t { .Commit => "commit", .Tree => "tree", .Blob => "blob", .Tag => "tag" }
+}
+
+/// The type's number in a pack.
+pub fn ObjType.code(t: ObjType) -> u8 {
+    match t { .Commit => 1, .Tree => 2, .Blob => 3, .Tag => 4 }
+}
+
+pub fn type_of_name(n: [u8]) -> Option<ObjType> {
+    if std.bytes.eq(n, b"commit") { return .Some(.Commit) }
+    if std.bytes.eq(n, b"tree") { return .Some(.Tree) }
+    if std.bytes.eq(n, b"blob") { return .Some(.Blob) }
+    if std.bytes.eq(n, b"tag") { return .Some(.Tag) }
+    .None
+}
+
+pub fn type_of_code(c: u64) -> Option<ObjType> {
+    match c { 1 => .Some(.Commit), 2 => .Some(.Tree), 3 => .Some(.Blob), 4 => .Some(.Tag), _ => .None }
+}
+
+/// A running hash of either algorithm.
+pub struct Hasher {
+    priv algo: Algo
+    priv s1: std.crypto.Sha1 = std.crypto.Sha1.new()
+    priv s2: std.crypto.Sha256 = std.crypto.Sha256.new()
+}
+
+pub fn Hasher.new(algo: Algo) -> Hasher { Hasher { algo } }
+
+pub fn Hasher.update(mut h: Hasher, data: [u8]) {
+    match h.algo {
+        .Sha1 => h.s1.update(data),
+        .Sha256 => h.s2.update(data),
+    }
+}
+
+pub fn Hasher.finish(mut h: Hasher) -> Vec<u8> {
+    match h.algo {
+        .Sha1 => h.s1.finish().to_vec(),
+        .Sha256 => h.s2.finish().to_vec(),
+    }
+}
+
+/// The header git hashes before an object's bytes: `<type> <size>\0`.
+pub fn object_header(t: ObjType, size: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str(t.name())
+    out.push_byte(' ')
+    out.push_u64(size)
+    out.push_byte(0)
+    out.into_vec()
+}
+
+/// The id git gives an object of type `t` holding `data`.
+pub fn object_id(algo: Algo, t: ObjType, data: [u8]) -> Vec<u8> {
+    let h = Hasher.new(algo)
+    h.update(object_header(t, data.len()).view_of())
+    h.update(data)
+    h.finish()
+}
+
+priv const HEX: str = "0123456789abcdef"
+
+/// Lowercase hex of any bytes.
+pub fn hex(b: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(b.len() * 2)
+    for v in b {
+        out.push_byte(HEX.byte((v >> 4).to_u64()))
+        out.push_byte(HEX.byte((v & 15).to_u64()))
+    }
+    out.to_str() ?? ""
+}
+
+priv fn nibble(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+/// An object id from exactly its hex, either case, as git's `get_oid_hex` takes it.
+pub fn parse_hex(s: [u8], algo: Algo) -> Option<Vec<u8>> {
+    let n = algo.len()
+    if s.len() != n * 2 { return .None }
+    let out: Vec<u8> = Vec.with_capacity(n)
+    for i in 0..n {
+        let .Some(hi) = nibble(s[2 * i]) else { return .None }
+        let .Some(lo) = nibble(s[2 * i + 1]) else { return .None }
+        out.push((hi << 4) | lo)
+    }
+    .Some(out)
+}
+
+/// Whether every byte of `oid` is zero: git's null id, which names no object.
+pub fn is_null(oid: [u8]) -> bool {
+    for b in oid { if b != 0 { return false } }
+    true
+}

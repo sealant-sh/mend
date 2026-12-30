@@ -25,5 +25,8 @@ Package {
         Dep { name: "objstore", caps: [.Clock, .Fs, .Net, .Random], allow_ffi: true }
         Dep { name: "ossl", caps: [.Random], allow_ffi: true }
         Dep { name: "czstd", caps: [], allow_ffi: true }
+        Dep { name: "gitdata", caps: [] }
+        Dep { name: "capture.git", caps: [] }
+        Dep { name: "gitrepo", caps: [.Process, .Fs, .Clock, .Random], allow_ffi: true }
     ]
 }

@@ -1,0 +1,436 @@
+namespace capture.git
+
+// The workspace's git directory, read out of a capture as data: its config, `HEAD` and refs, its
+// index, `info/exclude` and `info/attributes`, `shallow`, and its objects, which go into the
+// server's repository through `git index-pack --strict` and nothing else.
+
+/// What a checkpoint needs of the workspace's repository.
+pub struct Facts {
+    pub algo: gitdata.Algo = .Sha1
+    pub config: gitdata.Config = gitdata.Config {}
+    /// `HEAD`'s commit, empty when it is unborn.
+    pub head: Vec<u8> = []
+    /// The branch `HEAD` names (`refs/heads/main`), empty when it is detached.
+    pub branch: Vec<u8> = []
+    pub index: gitdata.Index = gitdata.Index {}
+    /// The index file's mtime: an entry changed in the same instant is read again (racy git).
+    pub index_sec: i64 = 0
+    pub index_nsec: u32 = 0
+    pub exclude: Option<gitdata.PatternList> = .None
+    pub attributes: Option<gitdata.AttrFile> = .None
+    pub shallow: Vec<Vec<u8>> = []
+    pub filemode: bool = true
+    pub autocrlf: gitdata.AutoCrlf = .No
+    pub eol_crlf: bool = false
+    /// Filter drivers whose `clean` or `process` the config defines.
+    pub filters: Vec<Vec<u8>> = []
+    /// Said to a person: what the server did not follow.
+    pub notes: Vec<str> = []
+}
+
+priv fn bad(what: str, b: gitdata.Bad) -> Failure { Failure.Refused { why: "$what: ${b.why}" } }
+
+/// The object format of the repository at the top of `root`, from its config alone: which of the
+/// server's repositories its objects go into. Whatever is wrong with the rest is the derive's to
+/// say.
+pub fn object_format(root: capture.format.Key) -> gitdata.Algo needs { Objects } fails { Failure } {
+    let top = read_dir(root)?
+    let .Some(g) = find_entry(top.view_of(), b".git") else { return .Sha1 }
+    if g.kind != .Dir { return .Sha1 }
+    let .Some(gkey) = g.tree() else { return .Sha1 }
+    let entries = read_dir(gkey)?
+    let .Some(c) = find_entry(entries.view_of(), b"config") else { return .Sha1 }
+    let bytes = read_file(c, b".git/config", gitdata.CONFIG_MAX)?
+    let cfg = gitdata.parse_config(bytes.view_of()) catch { gitdata.Bad { .. } => return .Sha1 }
+    if cfg.word("extensions.objectformat") == "sha256" { .Sha256 } else { .Sha1 }
+}
+
+/// Whether the repository at the top of `root` is a shallow clone: a `shallow` file with something
+/// in it.
+pub fn is_shallow(root: capture.format.Key) -> bool needs { Objects } fails { Failure } {
+    let top = read_dir(root)?
+    let .Some(g) = find_entry(top.view_of(), b".git") else { return false }
+    if g.kind != .Dir { return false }
+    let .Some(gkey) = g.tree() else { return false }
+    let entries = read_dir(gkey)?
+    let .Some(s) = find_entry(entries.view_of(), b"shallow") else { return false }
+    s.kind == .File && s.size > 0
+}
+
+/// The `.git` of the repository at the top of `root`, as data.
+pub fn read_gitdir(root: capture.format.Key, top: [capture.format.Entry]) -> (capture.format.Entry, Facts) needs { Objects } fails { Failure } {
+    let .Some(g) = find_entry(top, b".git") else { fail Failure.Refused { why: "the workspace's repository has no .git" } }
+    if g.kind == .Symlink { fail Failure.Refused { why: "the workspace's .git is a symlink: the server follows none" } }
+    if g.kind == .File { fail Failure.Refused { why: "the workspace's .git is a file that points elsewhere: the server reads only what is in the repository" } }
+    let .Some(gkey) = g.tree() else { fail Failure.Refused { why: "the workspace's .git was not read" } }
+    let f = Facts {}
+    if g.flags & capture.format.TORN != 0 { f.notes.push("the repository's .git was changing while it was saved: its last whole read is used") }
+    let entries = read_dir(gkey)?
+    // The config: only what decides what `git add -A` stages, and the object format.
+    if find_entry(entries.view_of(), b"config") is .Some(c) {
+        let bytes = read_file(c, b".git/config", gitdata.CONFIG_MAX)?
+        f.config = gitdata.parse_config(bytes.view_of()) catch { e => fail bad("the repository's config", e) }
+    }
+    let cfg = f.config
+    let fmt = cfg.word("extensions.objectformat")
+    f.algo = if fmt == "sha256" { .Sha256 } else if fmt == "" || fmt == "sha1" { .Sha1 } else { fail Failure.Refused { why: "the repository's objects are in format '$fmt'" } }
+    let refs = cfg.word("extensions.refstorage")
+    if refs == "reftable" { fail Failure.Refused { why: "the repository keeps its refs in a reftable, which checkpoints cannot read yet" } }
+    if cfg.bool("core.bare", false) catch { e => fail bad("the repository's config", e) } { fail Failure.Refused { why: "the workspace's repository is bare" } }
+    if cfg.bool("core.ignorecase", false) catch { e => fail bad("the repository's config", e) } { fail Failure.Refused { why: "the repository has core.ignorecase set, which checkpoints do not follow" } }
+    f.filemode = cfg.bool("core.filemode", true) catch { e => fail bad("the repository's config", e) }
+    let ac = cfg.word("core.autocrlf")
+    f.autocrlf = if ac == "input" { .Input } else if ac.is_empty() { .No } else if cfg.bool("core.autocrlf", false) catch { e => fail bad("the repository's config", e) } { .Yes } else { .No }
+    f.eol_crlf = cfg.word("core.eol") == "crlf"
+    for e in cfg.entries {
+        let k = e.key.view_of()
+        if k.len() > 13 && std.bytes.starts_with(k, b"filter.") && e.value.is_some() {
+            let tail_clean = std.bytes.eq(k[k.len() - 6..k.len()], b".clean")
+            let tail_process = k.len() > 15 && std.bytes.eq(k[k.len() - 8..k.len()], b".process")
+            let drop: u64 = if tail_clean { 6 } else if tail_process { 8 } else { 0 }
+            if drop > 0 {
+                let d = k[7..k.len() - drop].to_vec()
+                if !f.filters.contains(d) { f.filters.push(d) }
+            }
+        }
+        if std.bytes.eq(k, b"include.path") || std.bytes.starts_with(k, b"includeif.") { if !f.notes.contains("the repository's config includes another file, which the server does not read") { f.notes.push("the repository's config includes another file, which the server does not read") } }
+    }
+    // HEAD and the branch it names.
+    let (head, branch) = resolve_head(root, b".git", f.algo, true)?
+    f.head = head
+    f.branch = branch
+    // The index: none is an empty one.
+    if find_entry(entries.view_of(), b"index") is .Some(ie) {
+        let bytes = read_file(ie, b".git/index", gitdata.INDEX_MAX)?
+        f.index = gitdata.parse_index(bytes.view_of(), f.algo) catch { e => fail bad("the repository's index", e) }
+        f.index_sec = ie.sec
+        f.index_nsec = ie.nsec
+    }
+    if find_entry(entries.view_of(), b"info") is .Some(info) && info.kind == .Dir {
+        if info.tree() is .Some(ik) {
+            let ies = read_dir(ik)?
+            if find_entry(ies.view_of(), b"exclude") is .Some(x) && x.kind == .File && readable(x) {
+                let bytes = read_file(x, b".git/info/exclude", gitdata.PATTERN_FILE_MAX)?
+                f.exclude = .Some(gitdata.parse_ignore(bytes.view_of(), []) catch { e => fail bad(".git/info/exclude", e) })
+            }
+            if find_entry(ies.view_of(), b"attributes") is .Some(x) && x.kind == .File && readable(x) {
+                let bytes = read_file(x, b".git/info/attributes", gitdata.PATTERN_FILE_MAX)?
+                f.attributes = .Some(gitdata.parse_attrs(bytes.view_of(), [], true) catch { e => fail bad(".git/info/attributes", e) })
+            }
+        }
+    }
+    if find_entry(entries.view_of(), b"shallow") is .Some(s) && s.kind == .File {
+        let bytes = read_file(s, b".git/shallow", gitdata.SHALLOW_MAX * 65)?
+        f.shallow = gitdata.parse_shallow(bytes.view_of(), f.algo) catch { e => fail bad("the repository's shallow file", e) }
+    }
+    (g, f)
+}
+
+/// The commit `HEAD` of the git directory at `gitdir` names, and the branch it names through, as
+/// git resolves them: loose refs, then `packed-refs`, through `commondir` for a linked worktree.
+/// With `strict`, a `HEAD` git could not read refuses the checkpoint; without, it is `([], [])`.
+pub fn resolve_head(root: capture.format.Key, gitdir: [u8], algo: gitdata.Algo, strict: bool) -> (Vec<u8>, Vec<u8>) needs { Objects } fails { Failure } {
+    let read = try head_of(root, gitdir, algo)
+    match read {
+        .Ok(r) => r,
+        .Err(.Refused { why }) => if strict { fail Failure.Refused { why } } else { ([], []) },
+        .Err(e) => fail e,
+    }
+}
+
+priv fn head_of(root: capture.format.Key, gitdir: [u8], algo: gitdata.Algo) -> (Vec<u8>, Vec<u8>) needs { Objects } fails { Failure } {
+    let .Some(h) = lookup(root, join(gitdir, b"HEAD").view_of())? else { fail Failure.Refused { why: "${shown(gitdir)} has no HEAD" } }
+    let bytes = read_file(h, join(gitdir, b"HEAD").view_of(), gitdata.REF_FILE_MAX)?
+    let v = gitdata.parse_ref_file(bytes.view_of(), algo) catch { e => fail bad("${shown(gitdir)}/HEAD", e) }
+    // A linked worktree keeps its refs in the common directory.
+    let common = gitdir.to_vec()
+    if lookup(root, join(gitdir, b"commondir").view_of())? is .Some(cd) && cd.kind == .File {
+        let text = read_file(cd, join(gitdir, b"commondir").view_of(), gitdata.REF_FILE_MAX)?
+        let end = text.len()
+        while end > 0 && (text[end - 1] == '\n' || text[end - 1] == '\r') { end -= 1 }
+        let rel = text.view_of()[0..end]
+        if rel.len() > 0 && rel[0] == '/' { fail Failure.Refused { why: "${shown(gitdir)} names a common directory outside the repository" } }
+        let .Some(c) = normalize(join(gitdir, rel).view_of()) else { fail Failure.Refused { why: "${shown(gitdir)} names a common directory outside the repository" } }
+        common = c
+    }
+    let cur = v
+    let branch: Vec<u8> = []
+    for _ in 0..gitdata.SYMREF_DEPTH + 1 {
+        match cur {
+            .Oid(o) => return (o, branch),
+            .Sym(name) => {
+                if branch.is_empty() { branch = name.clone() }
+                if !gitdata.ref_name_ok(name.view_of(), false) { fail Failure.Refused { why: "HEAD names '${shown(name.view_of())}', which is not a ref git takes" } }
+                // Per-worktree refs are the worktree's, the rest the common directory's.
+                let base = if std.bytes.starts_with(name.view_of(), b"refs/bisect/") || std.bytes.starts_with(name.view_of(), b"refs/worktree/") { gitdir.to_vec() } else { common.clone() }
+                let path = join(base.view_of(), name.view_of())
+                if lookup(root, path.view_of())? is .Some(r) && r.kind == .File {
+                    let rb = read_file(r, path.view_of(), gitdata.REF_FILE_MAX)?
+                    cur = gitdata.parse_ref_file(rb.view_of(), algo) catch { e => fail bad(shown(path.view_of()), e) }
+                    continue
+                }
+                let pp = join(common.view_of(), b"packed-refs")
+                if lookup(root, pp.view_of())? is .Some(p) && p.kind == .File {
+                    let pb = read_file(p, pp.view_of(), gitdata.PACKED_MAX)?
+                    let packed = gitdata.parse_packed_refs(pb.view_of(), algo) catch { e => fail bad("packed-refs", e) }
+                    for r in packed { if std.bytes.eq(r.name.view_of(), name.view_of()) { return (r.oid.clone(), branch) } }
+                }
+                // Unborn: a branch with no commit yet.
+                return ([], branch)
+            },
+        }
+    }
+    fail Failure.Refused { why: "HEAD goes through more than ${gitdata.SYMREF_DEPTH} symbolic refs" }
+}
+
+/// What a derive read and wrote.
+@derive(Copy, Eq, Show)
+pub struct Stats {
+    pub dirs_read: u64 = 0
+    pub dirs_cached: u64 = 0
+    pub files_hashed: u64 = 0
+    pub files_cached: u64 = 0
+    pub files_clean: u64 = 0
+    pub bytes_read: u64 = 0
+    pub packs_imported: u64 = 0
+    pub packs_known: u64 = 0
+    pub loose_imported: u64 = 0
+    pub objects_written: u64 = 0
+}
+
+priv fn hex_name(n: [u8], len: u64) -> bool {
+    if n.len() != len { return false }
+    for c in n { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false } }
+    true
+}
+
+/// The key a pack file or loose-object directory is known by: what its bytes are.
+priv fn identity(tag: str, e: capture.format.Entry) -> Vec<u8> {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(tag).view_of())
+    let n = std.bytes.Bytes.new()
+    n.push_u64_le(e.size)
+    h.update(n.view_of())
+    if e.child is .Some(k) { h.update(k.b[0..32]) }
+    if e.list is .Some(k) { h.update(k.b[0..32]) }
+    for x in e.extents {
+        let m = std.bytes.Bytes.new()
+        m.push_u64_le(x.offset)
+        m.push_u64_le(x.len)
+        h.update(m.view_of())
+        h.update(x.key.b[0..32])
+    }
+    h.finish().to_vec()
+}
+
+priv const PIECE_CHUNKS: u64 = 16
+
+/// Puts every object of the workspace's repository the server does not have yet into its own:
+/// packs oldest first, each checked as it streams (`gitdata.PackCheck`) and then given to
+/// `index-pack --strict`; a pack whose objects need another's is tried again after it. Loose
+/// objects are read, checked by their ids, and packed.
+pub fn import_objects(git: capture.format.Entry, algo: gitdata.Algo, mut st: Stats, mut notes: Vec<str>) needs { Objects, Repo, Cache } fails { Failure } {
+    let .Some(gkey) = git.tree() else { return }
+    let ges = read_dir(gkey)?
+    let .Some(objs) = find_entry(ges.view_of(), b"objects") else { return }
+    let .Some(okey) = objs.tree() else { return }
+    let oes = read_dir(okey)?
+    if find_entry(oes.view_of(), b"info") is .Some(info) && info.tree() is .Some(ik) {
+        let ies = read_dir(ik)?
+        if find_entry(ies.view_of(), b"alternates") is .Some(_) { notes.push("the repository borrows objects from elsewhere (alternates), which the server does not follow") }
+    }
+    // Packs, oldest first.
+    let packs: Vec<capture.format.Entry> = []
+    if find_entry(oes.view_of(), b"pack") is .Some(pd) && pd.tree() is .Some(pk) {
+        for e in read_dir(pk)? {
+            let n = e.name.view_of()
+            if e.kind == .File && n.len() > 5 && std.bytes.eq(n[n.len() - 5..n.len()], b".pack") && std.bytes.starts_with(n, b"pack-") { packs.push(e.clone()) }
+            if e.kind == .File && n.len() > 9 && std.bytes.eq(n[n.len() - 9..n.len()], b".promisor") && !notes.contains("the repository is a partial clone: objects it never fetched are not in it") { notes.push("the repository is a partial clone: objects it never fetched are not in it") }
+        }
+    }
+    packs.sort_by { a, b => if a.sec != b.sec { a.sec.cmp(b.sec) } else if a.nsec != b.nsec { a.nsec.cmp(b.nsec) } else if capture.format.name_before(a.name.view_of(), b.name.view_of()) { Ordering.Less } else { Ordering.Greater } }
+    let ids: Vec<Vec<u8>> = []
+    for p in packs { ids.push(identity("pack", p)) }
+    let known = Cache.imported(ids.clone())
+    let todo: Vec<u64> = []
+    for i in 0..packs.len() {
+        if i < known.len() && known[i] { st.packs_known += 1 } else { todo.push(i) }
+    }
+    let round: u64 = 0
+    while !todo.is_empty() {
+        let failed: Vec<u64> = []
+        let why = ""
+        for i in todo {
+            let r = try import_pack(packs[i], algo, mut st)
+            match r {
+                .Ok(_) => {
+                    Cache.put_imported([ids[i].clone()])
+                    st.packs_imported += 1
+                },
+                .Err(.Refused { why: w }) => {
+                    failed.push(i)
+                    why = w
+                },
+                .Err(e) => fail e,
+            }
+        }
+        if failed.is_empty() { break }
+        round += 1
+        if failed.len() == todo.len() || round >= 4 {
+            fail Failure.Refused { why: "a pack of the repository (${shown(packs[failed[0]].name.view_of())}) is not one git takes: $why" }
+        }
+        todo = failed
+    }
+    // Loose objects: of every fan-out directory not imported before, in one pack, blobs first,
+    // then trees, commits and tags, since a tree names blobs of any directory.
+    let hexlen = algo.len() * 2 - 2
+    let objects: Vec<(gitdata.ObjType, Vec<u8>)> = []
+    let size: u64 = 0
+    let skipped: u64 = 0
+    let dirs: Vec<Vec<u8>> = []
+    let files: Vec<(capture.format.Entry, Vec<u8>)> = []
+    let fans: Vec<capture.format.Entry> = []
+    let fan_ids: Vec<Vec<u8>> = []
+    for fan in oes {
+        if fan.kind != .Dir || !hex_name(fan.name.view_of(), 2) || fan.tree().is_none() { continue }
+        fans.push(fan.clone())
+        fan_ids.push(identity("loose", fan))
+    }
+    let known_fans = if fan_ids.is_empty() { [] } else { Cache.imported(fan_ids.clone()) }
+    let todo_fans: Vec<capture.format.Entry> = []
+    let fan_keys: Vec<capture.format.Key> = []
+    for i in 0..fans.len() {
+        if i < known_fans.len() && known_fans[i] { continue }
+        dirs.push(fan_ids[i].clone())
+        fan_keys.push(fans[i].tree() ?? capture.format.Key { b: [0; 32] })
+        todo_fans.push(fans[i].clone())
+    }
+    // Every fan-out directory's listing in one ask.
+    let listings = read_dirs(fan_keys)?
+    for fi in 0..todo_fans.len() {
+        let fan = todo_fans[fi]
+        for e in listings[fi] {
+            if e.kind != .File || !hex_name(e.name.view_of(), hexlen) || !readable(e) { continue }
+            let whole = fan.name.clone()
+            for c in e.name { whole.push(c) }
+            let .Some(oid) = gitdata.parse_hex(whole.view_of(), algo) else { continue }
+            if e.size > gitdata.OBJECT_MAX + 1_048_576 { fail Failure.Refused { why: "a loose object of ${e.size} bytes, past the bound" } }
+            files.push((e.clone(), oid))
+        }
+    }
+    // Their bytes, many at a time: one ask of the store per batch, which it answers from whole
+    // packs, never one request a file.
+    let at: u64 = 0
+    while at < files.len() {
+        let end = at
+        let bytes: u64 = 0
+        while end < files.len() && end - at < 4_096 && (end == at || bytes + files[end].0.size <= 67_108_864) {
+            bytes += files[end].0.size
+            end += 1
+        }
+        let lists: Vec<Vec<capture.format.Extent>> = []
+        let keys: Vec<capture.format.Key> = []
+        for i in at..end {
+            let xs = extents_of(files[i].0)?
+            for x in xs { keys.push(x.key) }
+            lists.push(xs)
+        }
+        let chunks = if keys.is_empty() { [] } else { Objects.fetch(keys, .Chunk) catch { d => fail damaged(d) } }
+        let ck: u64 = 0
+        for i in at..end {
+            let xs = lists[i - at]
+            if ck + xs.len() > chunks.len() { fail Failure.Again { why: "the store gave back fewer chunks than asked for" } }
+            let file = fill(files[i].0.size, xs.view_of(), chunks.view_of()[ck..ck + xs.len()])?
+            ck += xs.len()
+            st.bytes_read += file.len()
+            match try gitdata.parse_loose(file.view_of(), files[i].1.view_of(), algo) {
+                .Ok(l) => {
+                    size += l.data.len()
+                    if size > LOOSE_MAX { fail Failure.Refused { why: "the repository has more than $LOOSE_MAX bytes of loose objects: git gc in the session packs them" } }
+                    objects.push((l.kind, l.data))
+                },
+                // A loose object torn by a crash, or one that lies: left out. What needs it is
+                // found missing below, and said so.
+                .Err(_) => skipped += 1,
+            }
+        }
+        at = end
+    }
+    objects.sort_by { a, b => type_rank(a.0).cmp(type_rank(b.0)) }
+    st.loose_imported += objects.len()
+    write_objects(algo, objects)?
+    if skipped > 0 { notes.push("$skipped loose objects of the repository could not be read and were left out") }
+    if !dirs.is_empty() { Cache.put_imported(dirs) }
+}
+
+priv fn type_rank(t: gitdata.ObjType) -> u64 { match t { .Blob => 0, .Tree => 1, .Commit => 2, .Tag => 3 } }
+
+/// The most bytes of loose objects one checkpoint takes in.
+pub const LOOSE_MAX: u64 = 536_870_912
+
+priv fn import_pack(p: capture.format.Entry, algo: gitdata.Algo, mut st: Stats) needs { Objects, Repo } fails { Failure } {
+    if !readable(p) { fail Failure.Refused { why: "it could not be read when the workspace saved it" } }
+    let xs = extents_of(p)?
+    let pc = gitdata.PackCheck.new(algo)
+    Repo.begin() catch { e => fail repo_failed(e) }
+    let r = try stream_pack(p.size, xs, mut pc, mut st)
+    if r is .Err(f) {
+        Repo.abort()
+        fail f
+    }
+    let done = try pc.finish()
+    if done is .Err(b) {
+        Repo.abort()
+        fail Failure.Refused { why: b.why.clone() }
+    }
+    Repo.end() catch { e => fail repo_failed(e) }
+}
+
+priv fn stream_pack(size: u64, xs: Vec<capture.format.Extent>, mut pc: gitdata.PackCheck, mut st: Stats) needs { Objects, Repo } fails { Failure } {
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < xs.len() {
+        let end = std.num.min(i + PIECE_CHUNKS, xs.len())
+        let keys: Vec<capture.format.Key> = []
+        for k in i..end { keys.push(xs[k].key) }
+        let chunks = Objects.fetch(keys, .Chunk) catch { d => fail damaged(d) }
+        if chunks.len() != end - i { fail Failure.Again { why: "the store gave back fewer chunks than asked for" } }
+        for k in i..end {
+            let x = xs[k]
+            if x.offset > at {
+                let zeros: Vec<u8> = Vec.filled(x.offset - at, 0)
+                pc.feed(zeros.view_of()) catch { b => fail Failure.Refused { why: b.why.clone() } }
+                Repo.write(zeros) catch { e => fail repo_failed(e) }
+            }
+            let c = chunks[k - i]
+            if c.len() != x.len { fail Failure.Again { why: "a chunk that is not the size its file says" } }
+            pc.feed(c.view_of()) catch { b => fail Failure.Refused { why: b.why.clone() } }
+            st.bytes_read += c.len()
+            Repo.write(c.clone()) catch { e => fail repo_failed(e) }
+            at = x.offset + x.len
+        }
+        i = end
+    }
+    if size > at {
+        let zeros: Vec<u8> = Vec.filled(size - at, 0)
+        pc.feed(zeros.view_of()) catch { b => fail Failure.Refused { why: b.why.clone() } }
+        Repo.write(zeros) catch { e => fail repo_failed(e) }
+    }
+}
+
+/// Writes whole objects into the server's repository as one pack of its own.
+pub fn write_objects(algo: gitdata.Algo, objects: Vec<(gitdata.ObjType, Vec<u8>)>) needs { Repo } fails { Failure } {
+    if objects.is_empty() { return }
+    Repo.begin() catch { e => fail repo_failed(e) }
+    let (w, head) = gitdata.PackWriter.begin(algo, objects.len())
+    let r = try {
+        Repo.write(head)?
+        for (t, data) in objects { Repo.write(w.add(t, data.view_of()))? }
+        Repo.write(w.finish())?
+    }
+    if r is .Err(e) {
+        Repo.abort()
+        fail repo_failed(e)
+    }
+    Repo.end() catch { e => fail repo_failed(e) }
+}

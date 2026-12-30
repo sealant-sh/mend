@@ -1,0 +1,211 @@
+namespace gitdata
+
+// A repository's `config`, read as data the way git's `config.c` reads one file. `include` and
+// `includeIf` are never followed: what they name is outside the repository, and the server reads
+// nothing outside the capture. A file git would refuse is refused.
+
+pub const CONFIG_MAX: u64 = 1_048_576
+pub const CONFIG_ENTRIES_MAX: u64 = 100_000
+
+@derive(Eq, Show)
+pub struct ConfigEntry {
+    /// `section.name` or `section.subsection.name`: the section and name lowercased, the
+    /// subsection as written.
+    pub key: Vec<u8>
+    /// `None` for a name with no `=`, which reads as true.
+    pub value: Option<Vec<u8>>
+}
+
+pub struct Config {
+    pub entries: Vec<ConfigEntry> = []
+}
+
+priv struct Src {
+    at: u64 = 0
+    eof: bool = false
+}
+
+/// The next character, `\r\n` read as `\n`, and the end read as `\n` once with `eof` set.
+priv fn Src.next(mut s: Src, data: [u8]) -> u8 {
+    if s.at >= data.len() {
+        s.eof = true
+        return '\n'
+    }
+    let c = data[s.at]
+    s.at += 1
+    if c == '\r' && s.at < data.len() && data[s.at] == '\n' {
+        s.at += 1
+        return '\n'
+    }
+    c
+}
+
+priv fn cspace(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11 || c == 12 }
+priv fn alpha(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+priv fn keychar(c: u8) -> bool { alpha(c) || (c >= '0' && c <= '9') || c == '-' }
+priv fn low(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+pub fn parse_config(data: [u8]) -> Config fails { Bad } {
+    if data.len() > CONFIG_MAX { fail Bad { why: "a config of more than $CONFIG_MAX bytes" } }
+    let s = Src {}
+    if data.len() >= 3 && data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf { s.at = 3 }
+    let cfg = Config {}
+    let section: Vec<u8> = []
+    let comment = false
+    loop {
+        let c = s.next(data)
+        if c == '\n' {
+            if s.eof { break }
+            comment = false
+            continue
+        }
+        if comment || cspace(c) { continue }
+        if c == '#' || c == ';' {
+            comment = true
+            continue
+        }
+        if c == '[' {
+            section = base_var(mut s, data)?
+            continue
+        }
+        if !alpha(c) { fail Bad { why: "a config line git cannot read", at: s.at } }
+        if section.is_empty() { fail Bad { why: "a config name outside any section", at: s.at } }
+        let name: Vec<u8> = [low(c)]
+        let d = s.next(data)
+        while keychar(d) {
+            name.push(low(d))
+            d = s.next(data)
+        }
+        while d == ' ' || d == '\t' { d = s.next(data) }
+        let key = section.clone()
+        key.push('.')
+        for b in name { key.push(b) }
+        if d == '\n' {
+            if cfg.entries.len() >= CONFIG_ENTRIES_MAX { fail Bad { why: "a config of more than $CONFIG_ENTRIES_MAX entries" } }
+            cfg.entries.push(ConfigEntry { key, value: .None })
+            if s.eof { break }
+            continue
+        }
+        if d != '=' { fail Bad { why: "a config line git cannot read", at: s.at } }
+        let value = parse_value(mut s, data)?
+        if cfg.entries.len() >= CONFIG_ENTRIES_MAX { fail Bad { why: "a config of more than $CONFIG_ENTRIES_MAX entries" } }
+        cfg.entries.push(ConfigEntry { key, value: .Some(value) })
+        if s.eof { break }
+    }
+    cfg
+}
+
+priv fn base_var(mut s: Src, data: [u8]) -> Vec<u8> fails { Bad } {
+    let name: Vec<u8> = []
+    loop {
+        let c = s.next(data)
+        if s.eof { fail Bad { why: "a config section that does not end", at: s.at } }
+        if c == ']' {
+            if name.is_empty() { fail Bad { why: "a config section with no name", at: s.at } }
+            return name
+        }
+        if cspace(c) {
+            // `[section "subsection"]`.
+            let d = c
+            loop {
+                if d == '\n' { fail Bad { why: "a config section that does not end", at: s.at } }
+                d = s.next(data)
+                if !cspace(d) { break }
+            }
+            if d != '"' { fail Bad { why: "a config section git cannot read", at: s.at } }
+            name.push('.')
+            loop {
+                let e = s.next(data)
+                if e == '\n' { fail Bad { why: "a config section that does not end", at: s.at } }
+                if e == '"' { break }
+                if e == '\\' {
+                    let f = s.next(data)
+                    if f == '\n' { fail Bad { why: "a config section that does not end", at: s.at } }
+                    name.push(f)
+                } else {
+                    name.push(e)
+                }
+            }
+            if s.next(data) != ']' { fail Bad { why: "a config section git cannot read", at: s.at } }
+            return name
+        }
+        if !keychar(c) && c != '.' { fail Bad { why: "a config section git cannot read", at: s.at } }
+        name.push(low(c))
+    }
+}
+
+priv fn parse_value(mut s: Src, data: [u8]) -> Vec<u8> fails { Bad } {
+    let v: Vec<u8> = []
+    let quote = false
+    let comment = false
+    let trim: u64 = 0
+    loop {
+        let c = s.next(data)
+        if c == '\n' {
+            if quote { fail Bad { why: "a config value whose quote does not end", at: s.at } }
+            if trim > 0 { v.truncate(trim) }
+            return v
+        }
+        if comment { continue }
+        if cspace(c) && !quote {
+            if trim == 0 { trim = v.len() }
+            if !v.is_empty() { v.push(c) }
+            continue
+        }
+        if !quote && (c == ';' || c == '#') {
+            comment = true
+            continue
+        }
+        trim = 0
+        if c == '\\' {
+            let d = s.next(data)
+            let out: u8 = match d {
+                '\n' => continue,
+                't' => '\t',
+                'b' => 8,
+                'n' => '\n',
+                '\\' => '\\',
+                '"' => '"',
+                _ => fail Bad { why: "a config value with an escape git refuses", at: s.at },
+            }
+            v.push(out)
+            continue
+        }
+        if c == '"' {
+            quote = !quote
+            continue
+        }
+        v.push(c)
+    }
+}
+
+/// The last value of `key` (lowercase `section.name`, or with its subsection as written).
+pub fn Config.get(c: Config, key: str) -> Option<Option<Vec<u8>>> {
+    let k = std.bytes.of_str(key)
+    let found: Option<Option<Vec<u8>>> = .None
+    for e in c.entries {
+        if std.bytes.eq(e.key.view_of(), k.view_of()) { found = .Some(e.value.clone()) }
+    }
+    found
+}
+
+/// Whether `key` is set at all.
+pub fn Config.has(c: Config, key: str) -> bool { c.get(key).is_some() }
+
+/// `key` as git reads a boolean, `default` when unset. A value git would not take as a boolean
+/// fails, as git dies on one.
+pub fn Config.bool(c: Config, key: str, default: bool) -> bool fails { Bad } {
+    let .Some(v) = c.get(key) else { return default }
+    let .Some(bytes) = v else { return true }
+    let t = std.text.from_utf8_lossy(bytes.view_of()).lower()
+    if t == "true" || t == "yes" || t == "on" || t == "1" { return true }
+    if t == "false" || t == "no" || t == "off" || t == "0" || t == "" { return false }
+    fail Bad { why: "config $key is not a boolean" }
+}
+
+/// `key` as text, lowercased, or "" when unset or set with no value.
+pub fn Config.word(c: Config, key: str) -> str {
+    let .Some(v) = c.get(key) else { return "" }
+    let .Some(bytes) = v else { return "" }
+    std.text.from_utf8_lossy(bytes.view_of()).lower()
+}

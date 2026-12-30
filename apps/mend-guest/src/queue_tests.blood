@@ -10,7 +10,7 @@ priv fn qkey(i: u64) -> capture.format.Key {
 
 /// Plans a save and commits it at once, as one with nothing in between.
 priv fn qsave(mut cq: ChainQueue, i: u64, final_save: bool) -> bool {
-    let .Some(p) = cq.plan(final_save, if final_save { 1 } else { 0 }) else { return false }
+    let .Some(p) = cq.plan(final_save, if final_save { 1 } else { 0 }, false) else { return false }
     cq.commit(p, qkey(i), final_save)
 }
 
@@ -36,7 +36,7 @@ test "a fold planned before the oldest was taken is dropped, never folded into w
     assert qsave(mut cq, 1, false)
     assert qsave(mut cq, 2, false)
     // A worker plans to fold into entry 2 while entry 1 ships.
-    let plan = cq.plan(false, 0) ?? Plan { rebuild: false, n: 0, parent: "", mark: false, count: 0, base: "" }
+    let plan = cq.plan(false, 0, false) ?? Plan { rebuild: false, n: 0, parent: "", mark: false, count: 0, base: "" }
     assert plan.n == 2
     // Entry 1 is taken, so entry 2 is now the oldest, and may be on its way.
     assert cq.answer(qkey(1), .Taken)
@@ -44,7 +44,7 @@ test "a fold planned before the oldest was taken is dropped, never folded into w
     assert !cq.commit(plan, qkey(3), false)
     assert cq.head() == .Some(HeadText { chain: "", id: qkey(2).hex(), n: 2 })
     // An append planned before an answer still lands where it was planned.
-    let append = cq.plan(false, 0) ?? plan
+    let append = cq.plan(false, 0, false) ?? plan
     assert cq.answer(qkey(2), .Held)
     assert cq.commit(append, qkey(4), false)
     assert cq.head() == .Some(HeadText { chain: "", id: qkey(4).hex(), n: 3 })
@@ -58,7 +58,7 @@ test "a refusal is rebuilt at its place with what came after it, as another capt
     assert cq.answer(qkey(1), .Missing)
     // Nothing ships and nothing snaps before the rebuild.
     assert cq.claim().is_none()
-    let p = cq.plan(false, 0) ?? Plan { rebuild: false, n: 0, parent: "", mark: false, count: 0, base: "" }
+    let p = cq.plan(false, 0, false) ?? Plan { rebuild: false, n: 0, parent: "", mark: false, count: 0, base: "" }
     assert p.rebuild && p.n == 1 && p.parent == "" && p.count == 1 && p.mark
     // It folds the final save in: it is one, for that save's stop.
     assert p.fin && p.stop == 1
@@ -67,7 +67,7 @@ test "a refusal is rebuilt at its place with what came after it, as another capt
     assert cq.claim().map { move e => e.mark } == .Some(true)
     // Refused again: the next rebuild counts on.
     assert cq.answer(qkey(9), .Missing)
-    let p2 = cq.plan(false, 0) ?? p
+    let p2 = cq.plan(false, 0, false) ?? p
     assert p2.count == 2 && p2.fin && p2.stop == 1
     // A late copy of the first refusal changes nothing.
     assert !cq.answer(qkey(1), .Missing)

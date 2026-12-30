@@ -79,12 +79,14 @@ priv struct Link {
     /// The stop of each session this channel was told, by its number, and the exports.
     stops: Map<str, i64>
     exports: Map<str, i64>
+    /// The landing marks sent, by session: the landing's number.
+    marks: Map<str, i64>
     /// The no-op of each workspace's ask this channel was told, by session.
     noops: Map<str, i64>
 }
 
 priv fn new_link(raw: i32, node: str, now: u64) -> Link {
-    Link { raw, dec: wire.Decoder.new(nodeproto.MAX_FRAME), out: std.bytes.Bytes.new(), sent: 0, hello: false, node: node.clone(), name: "", opened_ms: now, heard_ms: now, said_ms: now, replaced: false, stops: Map.new(), exports: Map.new(), noops: Map.new() }
+    Link { raw, dec: wire.Decoder.new(nodeproto.MAX_FRAME), out: std.bytes.Bytes.new(), sent: 0, hello: false, node: node.clone(), name: "", opened_ms: now, heard_ms: now, said_ms: now, replaced: false, stops: Map.new(), exports: Map.new(), noops: Map.new(), marks: Map.new() }
 }
 
 /// The engine's view of the turns it runs and of the nodes. Only the engine thread touches it.
@@ -521,6 +523,15 @@ priv fn tend(mut e: Engine) needs { sql.Db, Hub, std.sys.Stdio, std.sys.Clock } 
             let .Opened { inc, ask: wask, .. } = store.open_ask(x.session_id, x.node_id, "export", "export:${x.ask}")? else { continue }
             tell(mut e, i, .Export { session: x.session_id.clone(), ask: x.ask.to_u64(), branch: x.branch.clone(), inc, wask })
             e.links[i].exports.insert(x.session_id.clone(), x.ask)
+        }
+        // A landing's mark, asked of the node its session runs on: the workspace saves its
+        // repository now, and the node says which capture that is.
+        for m in move store.marks_due()? {
+            let .Some(i) = link_of(e, m.node_id) else { continue }
+            if e.links[i].marks.lookup(m.session_id) == .Some(m.seq) { continue }
+            tell(mut e, i, .Mark { session: m.session_id.clone(), ask: m.seq.to_u64() })
+            e.links[i].marks.insert(m.session_id.clone(), m.seq)
+            store.landing_mark_asked(m.id)?
         }
         // Asks whose purpose passed (a turn settled, a stop taken over, an export answered): a
         // no-op with the number, so the guest's next status closes them.

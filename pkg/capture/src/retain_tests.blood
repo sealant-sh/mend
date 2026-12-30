@@ -58,7 +58,7 @@ test "an hour's newest is chosen among all its captures, so it stays the newest 
     assert kept_ns(held, hour + 2 + HOURLY_SECS, []) == [9]
 }
 
-test "marks, finals, each chain's head and what is needed are kept whatever their age" {
+test "finals, each chain's head and what is needed are kept whatever their age" {
     let now = T0 + 100 * 86_400
     let held = [
         Held { chain: "repo", n: 1, kind: .Mark, at: T0 },
@@ -68,20 +68,38 @@ test "marks, finals, each chain's head and what is needed are kept whatever thei
         auto("home", 1, T0),
         auto("bulk-linux-x86_64", 7, T0),
     ]
-    assert kept_ns(held, now, []) == [1, 2, 4, 1, 7]
-    assert kept_ns(held, now, [Place { chain: "repo", n: 3 }]) == [1, 2, 3, 4, 1, 7]
+    // The mark is needed by nothing: 100 days old, it goes as an auto would.
+    assert kept_ns(held, now, []) == [2, 4, 1, 7]
+    assert kept_ns(held, now, [Place { chain: "repo", n: 3 }]) == [2, 3, 4, 1, 7]
+    // A mark its checkpoint still needs is kept, whatever its age.
+    assert kept_ns(held, now, [Place { chain: "repo", n: 1 }]) == [1, 2, 4, 1, 7]
     // A need of another chain's n keeps nothing here.
-    assert kept_ns(held, now, [Place { chain: "home", n: 3 }]) == [1, 2, 4, 1, 7]
+    assert kept_ns(held, now, [Place { chain: "home", n: 3 }]) == [2, 4, 1, 7]
+}
+
+test "a mark nothing needs ages as an auto does, and is its hour's newest like one" {
+    let hour = (T0 / HOUR_SECS + 1) * HOUR_SECS
+    let held = [auto("repo", 1, hour), Held { chain: "repo", n: 2, kind: .Mark, at: hour + 10 }, auto("repo", 3, hour + 2 * HOUR_SECS)]
+    // Under 24 hours: all kept.
+    assert kept_ns(held, hour + 100, []) == [1, 2, 3]
+    // At 24 hours the mark is its hour's newest, and the auto before it is thinned.
+    assert kept_ns(held, hour + 10 + ALL_SECS, []) == [2, 3]
+    // At 7 days the mark goes.
+    assert kept_ns(held, hour + 10 + HOURLY_SECS, []) == [3]
+    // Needed, it stays, and says nothing about when it goes.
+    let r = retain([held[1].clone(), held[2].clone()], hour + 10 + HOURLY_SECS, [Place { chain: "repo", n: 2 }])
+    assert r.keep == [true, true] && r.next == std.i64.MAX
 }
 
 test "says when its answer next changes on age alone" {
-    let held = [auto("repo", 1, T0), auto("repo", 2, T0 + 10), Held { chain: "repo", n: 3, kind: .Mark, at: T0 + 20 }]
-    // 1 is not its hour's newest: it goes at 24 hours. 2 is, and goes at 7 days.
+    let held = [auto("repo", 1, T0), auto("repo", 2, T0 + 10), Held { chain: "repo", n: 3, kind: .Final, at: T0 + 20 }]
+    // 1 is not its hour's newest: it goes at 24 hours. 2 is (a final save is no hour's), and goes
+    // at 7 days.
     let r = retain(held, T0 + 100, [])
     assert r.keep == [true, true, true] && r.next == T0 + ALL_SECS
     let later = retain(held, T0 + ALL_SECS, [])
     assert later.keep == [false, true, true] && later.next == T0 + 10 + HOURLY_SECS
-    // Nothing kept goes on its age: the head and a mark.
+    // Nothing kept goes on its age: the head alone.
     assert retain([held[2].clone()], T0, []).next == std.i64.MAX
 }
 
@@ -113,7 +131,7 @@ test "the answer does not depend on the order the captures come in" {
 /// The rule written out slowly, one capture at a time.
 priv fn slow_keep(held: [Held], i: u64, now: i64) -> bool {
     let h = held[i].clone()
-    if h.kind != Kind.Auto { return true }
+    if h.kind == Kind.Final { return true }
     let head = true
     for o in held { if o.chain == h.chain && o.n > h.n { head = false } }
     if head { return true }
@@ -121,7 +139,7 @@ priv fn slow_keep(held: [Held], i: u64, now: i64) -> bool {
     if age < ALL_SECS { return true }
     if age >= HOURLY_SECS { return false }
     for o in held {
-        if o.kind == Kind.Auto && o.chain == h.chain && o.n > h.n && hour_of(o.at) == hour_of(h.at) { return false }
+        if o.kind != Kind.Final && o.chain == h.chain && o.n > h.n && hour_of(o.at) == hour_of(h.at) { return false }
     }
     true
 }

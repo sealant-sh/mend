@@ -253,6 +253,9 @@ pub fn register(r: Register, objects_ok: bool, why: str) -> Registered needs { s
                 let _ = tx.exec(sql"UPDATE worktrees SET retain_at = coalesce(retain_at, now() + interval '1 day') WHERE id = $w::uuid")?
                 let _ = tx.exec(sql"DELETE FROM capture_uploads WHERE project_id = (SELECT project_id FROM worktrees WHERE id = $w::uuid) AND space = 'manifests' AND key = $id")?
                 let _ = tx.exec(sql"UPDATE worktrees SET trouble = '' WHERE id = $w::uuid AND trouble <> ''")?
+                // A mark or a final save of the repository is a checkpoint: its row and what it
+                // needs kept, in this transaction, so none is ever registered without them.
+                if r.chain == "repo" && (r.kind == "mark" || r.kind == "final") { add_checkpoint(tx, w, n)? }
                 let saved = settle_save(tx, row.session_id, next.view_of())?
                 Registered { answer, saved }
             },
@@ -381,7 +384,9 @@ pub fn find_objects(project: str, keys: Vec<Vec<u8>>, packs: Vec<i64>) -> Vec<Ob
     let ps: Vec<str> = []
     for p in packs { ps.push("$p") }
     let pl = std.text.join(ps, ",")
-    sql"SELECT key, pack, kind::bigint AS kind, off, len, size FROM capture_objects WHERE project_id = $project::uuid AND key IN (SELECT decode(x, 'hex') FROM unnest(string_to_array($list, ',')) AS x) AND pack = ANY (string_to_array($pl, ',')::bigint[])".query_as<ObjectRow>()?
+    // By the primary key, each key looked up: `pack + 0` keeps the planner off the index on
+    // `pack`, which would read every object of the packs named for each ask.
+    sql"SELECT o.key, o.pack, o.kind::bigint AS kind, o.off, o.len, o.size FROM (SELECT DISTINCT x FROM unnest(string_to_array($list, ',')) AS x) AS d CROSS JOIN LATERAL (SELECT * FROM capture_objects c WHERE c.project_id = $project::uuid AND c.key = decode(d.x, 'hex') AND c.pack + 0 = ANY (string_to_array($pl, ',')::bigint[])) AS o".query_as<ObjectRow>()?
 }
 
 /// A directory a check walked whole: its entries, and the packs its tree was found in, by number

@@ -55,10 +55,14 @@ priv struct Job {
     asked: bool = false
     /// For a final save: the highest ask taken when it began.
     taken: u64 = 0
+    /// A checkpoint: the repository saved as a mark.
+    mark: bool = false
 }
 
 priv struct Asked {
     final_save: bool
+    /// A checkpoint: the repository's save is a mark, read after the ask.
+    mark: bool = false
     /// The person's stop a final save is for.
     stop: u64 = 0
     waiters: Vec<Waiter>
@@ -316,6 +320,7 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
             }
         }
         let args: Vec<str> = ["save", "--state", sv.state.clone(), "--chain", "all"]
+        if a.mark { args.push("--mark") }
         if a.final_save {
             args.push("--final")
             args.push("--stop")
@@ -335,7 +340,7 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
             c.pending = false
             c.snapped = now
         }
-        sv.jobs.push(Job { pid, run, chain: "all", final_save: a.final_save, small: true, waiters: a.waiters.clone(), asked: true, taken: sv.ev.taken })
+        sv.jobs.push(Job { pid, run, chain: "all", final_save: a.final_save, small: true, waiters: a.waiters.clone(), asked: true, taken: sv.ev.taken, mark: a.mark })
         return
     }
     for i in 0..sv.chains.len() {
@@ -519,7 +524,7 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
             slog("a save of ${c.def.name} is dropped: $committed")
             c.dirty(now)
             c.retry_at = 0
-            if job.final_save && failure.is_none() { failure = .Some(.NotSaved { why: .Failed, detail: "a save of ${c.def.name} raced the shipper; ask again", paths: [], count: 0 }) }
+            if (job.final_save || job.mark) && failure.is_none() { failure = .Some(.NotSaved { why: .Failed, detail: "a save of ${c.def.name} raced the shipper; ask again", paths: [], count: 0 }) }
         } else if fine {
             let r = res ?? ResultFile { ok: false, chain: "" }
             c.snapped = now
@@ -680,7 +685,7 @@ pub fn Saver.handle(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u6
             sv.begin(now)
             .Some(.Done)
         },
-        .Save { final_save, stop } => {
+        .Save { final_save, stop, mark } => {
             if sv.restoring { return .Some(failed(.Restoring)) }
             if sv.keep.is_none() { return .Some(failed(.NoKeep)) }
             if final_save && sv.is_frozen {
@@ -688,18 +693,21 @@ pub fn Saver.handle(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u6
                 if sv.final_reply is .Some(r) && r is .Saved { .. } { return .Some(r.clone()) }
             }
             for a in mut sv.asked {
-                if a.final_save == final_save {
+                if a.final_save == final_save && a.mark == mark {
                     a.waiters.push(Waiter { client, id })
                     return .None
                 }
             }
-            for j in mut sv.jobs {
-                if j.asked && j.final_save == final_save {
-                    j.waiters.push(Waiter { client, id })
-                    return .None
+            // A mark is read after it was asked: one already reading may have begun before.
+            if !mark {
+                for j in mut sv.jobs {
+                    if j.asked && j.final_save == final_save && !j.mark {
+                        j.waiters.push(Waiter { client, id })
+                        return .None
+                    }
                 }
             }
-            sv.asked.push(Asked { final_save, stop, waiters: [Waiter { client, id }] })
+            sv.asked.push(Asked { final_save, stop, mark, waiters: [Waiter { client, id }] })
             .None
         },
         .Take { ask, work } => {

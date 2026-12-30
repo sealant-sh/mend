@@ -1,0 +1,323 @@
+namespace gitrepo
+
+// A checkpoint's tree against what real git stages: each repository is captured as a workspace's
+// would be, derived through `capture.git` into a repository of the server's, and the tree compared
+// with `git add -A && git write-tree` run by real git on a copy of its `.git` and the same work
+// tree. Needs git on PATH.
+
+priv fn sh(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("bash")
+    c.args = ["-c", "set -eu\nexport GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null HOME=/nonexistent GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t\ntrap 'echo \"failed ($$?): $$BASH_COMMAND\" >&2' ERR\n$script"]
+    let out = std.sys.Process.run(c) catch {
+        std.sys.Nonzero { output } => {
+            let _ = dbg(output.stderr.clone())
+            fail std.sys.Nonzero { output }
+        }
+        e => fail e
+    }
+    out.stdout
+}
+
+priv fn sh_ok(script: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("bash")
+    c.args = ["-c", "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null HOME=/nonexistent\n$script"]
+    let st = try std.sys.Process.run_status(c)
+    match st { .Ok(o) => o.status == .Code { code: 0 }, .Err(_) => false }
+}
+
+priv fn scratch(name: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    sh("mktemp -d \"$${TMPDIR:-/tmp}/mend-derive-$name.XXXXXX\"")?.trim()
+}
+
+priv fn done(dir: str) needs { std.sys.Process } {
+    let _ = sh_ok("chmod -R u+rwx '$dir' 2>/dev/null; rm -rf '$dir'")
+}
+
+/// What the derive asked of the capture's store.
+priv struct Asked { calls: u64 = 0, keys: u64 = 0, dirs: u64 = 0 }
+
+/// A capture's objects from a store on disk, through the catalog of its packs.
+priv layer capture.git.Objects.Disk(store: str, cat: view capture.format.Catalog, asked: view std.sync.Shared<std.sync.Mutex<Asked>>): capture.git.Objects needs { capture.disk.Sys, czstd.Sys } {
+    fn fetch(keys: Vec<capture.format.Key>, kind: capture.format.ObjectKind) -> Vec<Vec<u8>> fails { capture.format.Damaged } {
+        std.sync.Shared.with_mutex(asked, { mut a =>
+            a.calls += 1
+            a.keys += keys.len()
+            if kind == .Dir { a.dirs += keys.len() }
+        })
+        let out: Vec<Vec<u8>> = []
+        provide { capture.disk.DiskStore(store) } {
+            for k in keys { out.push(cat.fetch(k, kind)?) }
+        }
+        out
+    }
+}
+
+priv fn git_of() -> Git needs { std.sys.Env } {
+    Git { path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", scratch: std.sys.Env.var("TMPDIR") ?? "/tmp" }
+}
+
+/// One capture of `root` into the store at `store`, continuing `prev` when there is one.
+priv fn snap(root: str, store: str, move prev: Option<capture.disk.Snap>) -> capture.disk.Snap needs { capture.disk.Sys, czstd.Sys, std.tasks.Tasks } fails { capture.disk.CaptureError, capture.disk.Errno } {
+    capture.disk.make_store(store)?
+    provide { capture.disk.DiskStore(store) } {
+        match prev {
+            .Some(p) => capture.disk.capture(root, p.index.clone(), .Some(p.manifest.clone()), capture.disk.Options { base: .Some(p.id), n: p.manifest.n + 1 })?,
+            .None => capture.disk.capture(root, capture.disk.Index.empty(), .None, capture.disk.Options { n: 1 })?,
+        }
+    }
+}
+
+/// The checkpoint of capture `id` into the server's repository at `server`.
+priv fn derive_one(store: str, id: capture.format.Key, server: str, algo: gitdata.Algo, asked: view std.sync.Shared<std.sync.Mutex<Asked>>) -> capture.git.Derived needs { capture.disk.Sys, czstd.Sys, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Env, capture.git.Cache } fails { capture.git.Failure } {
+    let g = git_of()
+    let made = init(g, server, algo)
+    if !made.ok() { fail capture.git.Failure.Again { why: made.why() } }
+    let m = provide { capture.disk.DiskStore(store) } { capture.format.load_manifest(id) catch { d => fail capture.git.Failure.Again { why: std.text.show(d) } } }
+    let cat = capture.format.Catalog {}
+    provide { capture.disk.DiskStore(store) } {
+        for p in m.packs { cat.add_pack(p) catch { d => fail capture.git.Failure.Again { why: std.text.show(d) } } }
+    }
+    provide { capture.git.Objects.Disk(store, cat, asked), capture.git.Repo.Git(g, server) } {
+        capture.git.derive(capture.git.Request { root: m.root, when: 1_700_000_000, message: "mend checkpoint ${m.n}" })?
+    }
+}
+
+/// What real git stages of the work tree at `ws`: `git add -A` and `git write-tree` with a copy
+/// of its `.git`, run on the same files. `None` when git itself refuses.
+priv fn truth(ws: str, scratch_dir: str) -> Option<str> needs { std.sys.Process } {
+    let t = "$scratch_dir/truth-git"
+    let out: Option<str> = try sh("rm -rf '$t' && cp -a '$ws/.git' '$t' && git --git-dir='$t' --work-tree='$ws' -c core.hooksPath=/dev/null -c protocol.file.allow=always add -A >/dev/null 2>&1 && git --git-dir='$t' write-tree")
+    let _ = sh_ok("rm -rf '$t'")
+    out.map { move o => o.trim() }
+}
+
+priv fn head_of_ws(ws: str) -> str needs { std.sys.Process } {
+    (try sh("git -C '$ws' rev-parse -q --verify HEAD || true")).ok() ?? "".trim()
+}
+
+priv fn algo_of_ws(ws: str) -> gitdata.Algo needs { std.sys.Process } {
+    let f = (try sh("git -C '$ws' rev-parse --show-object-format")).ok() ?? "sha1"
+    if f.trim() == "sha256" { .Sha256 } else { .Sha1 }
+}
+
+/// The capture suite's test data directory.
+priv fn testdata() -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    sh("for d in pkg/capture/disk/testdata ../capture/disk/testdata ../../pkg/capture/disk/testdata; do if [ -f \"$$d/git-states.sh\" ]; then cd \"$$d\" && pwd && exit 0; fi; done; echo 'no testdata' >&2; exit 1")?.trim()
+}
+
+@tag("git")
+@timeout(ms: 900_000)
+test "every repository state the capture suite makes derives the tree git add -A stages, and nothing of it runs" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, std.tasks.PoolTasks, capture.git.Cache.Memory } {
+        let d = scratch("states")?
+        let t = testdata()?
+        let root = "$d/root"
+        let s = "$d/scratch"
+        let _ = sh("sh '$t/git-states.sh' '$root' '$s' >/dev/null 2>&1")?
+        let _ = sh("rm -f '$s/filter-ran' '$s/hook-ran'")?
+        let asked = std.sync.Shared.new_mutex<Asked>(Asked {})
+        defer std.sync.Shared.release_mutex(move asked)
+        let lines: Vec<str> = []
+        let good = true
+        // Where git itself cannot say, or the server refuses on purpose: why.
+        let refusals = [("reftable", "reftable"), ("sha256-reftable", "reftable"), ("linked/wt", "a file that points elsewhere"), ("nest", "no commit checked out"), ("nest/child.git", "has no .git"), ("nest/borrow.git", "has no .git")]
+        let names = ["plain", "merging", "rebasing", "picking", "bisecting", "super", "linked/main", "linked/wt", "lfs", "reftable", "sha256", "sha256-reftable", "shallow", "grafted", "nest", "nest/vendor/x", "nest/child.git", "nest/borrow.git"]
+        let results: Vec<Result<capture.git.Derived, capture.git.Failure>> = []
+        for r in names {
+            let ws = "$root/$r"
+            let store = "$d/store-${r.replace("/", "-")}"
+            let algo = algo_of_ws(ws)
+            let sn = snap(ws, store, move .None)?
+            results.push(try derive_one(store, sn.id, "$d/server-${algo.name()}.git", algo, asked))
+        }
+        // Before real git runs on them below, which runs their filters.
+        let ran = sh("ls -a '$s'")?
+        for i in 0..names.len() {
+            let r = names[i]
+            let ws = "$root/$r"
+            let want_refusal = ""
+            for (name, why) in refusals { if name == r { want_refusal = why.clone() } }
+            match results[i] {
+                .Ok(dv) => {
+                    let tree = gitdata.hex(dv.tree.view_of())
+                    let want = truth(ws, d) ?? "(git refused)"
+                    let head = head_of_ws(ws).trim()
+                    let ok = want_refusal.is_empty() && tree == want && gitdata.hex(dv.head.view_of()) == head
+                    lines.push("$r: tree $tree, git $want, head ${gitdata.hex(dv.head.view_of())} (git $head), foreign ${dv.foreign_count}, notes ${std.text.join(dv.notes, "; ")}${if ok { "" } else { "  <-- WRONG" }}")
+                    if !ok { good = false }
+                },
+                .Err(.Refused { why }) => {
+                    let ok = !want_refusal.is_empty() && why.contains(want_refusal)
+                    lines.push("$r: refused: $why${if ok { "" } else { "  <-- WRONG" }}")
+                    if !ok { good = false }
+                },
+                .Err(.Again { why }) => {
+                    lines.push("$r: again: $why  <-- WRONG")
+                    good = false
+                },
+            }
+        }
+        let fsck1 = sh_ok("git -C '$d/server-sha1.git' fsck --strict --no-dangling --no-progress")
+        let fsck2 = sh_ok("git -C '$d/server-sha256.git' fsck --strict --no-dangling --no-progress")
+        std.sys.Stdio.eprintln(std.text.join(lines, "\n"))
+        done(d)
+        assert good
+        assert !ran.contains("filter-ran") && !ran.contains("hook-ran")
+        assert fsck1 && fsck2
+    }
+}
+
+// Random repositories: files, directories, symlinks and modes; odd names; .gitignore and
+// .gitattributes at several depths; commits, staged and unstaged changes, deletions, files ignored
+// and tracked anyway, assume-unchanged and skip-worktree, intent to add; an embedded repository;
+// core.autocrlf and core.filemode; SHA-256, unborn and shallow ones. Every file is dated in the
+// past before the index is written, so the stat check is taken where git takes it; the changes
+// after it change sizes, as an edit does.
+
+priv const NAMES: [str; 14] = ["a", "b c", "x.txt", "y.crlf", "z.bin", "w.auto", "v.id", "notes.log", "keep.log", "-dash", "#hash", "trail ", "\u{fc}", "u.lfs"]
+priv const DIRS: [str; 7] = ["", "d", "d/e", "build", "f g", "d/build", "deep/er/est"]
+priv const IGNORES: [str; 12] = ["*.log", "build/", "!keep.log", "/x.txt", "d/**/z.bin", "*~", "\\#hash", "e/", "f g/*", "-dash", "**/est", "*.lfs"]
+priv const ATTRS: [str; 9] = ["*.txt text", "*.crlf eol=crlf", "*.bin binary", "*.auto text=auto", "*.id ident", "* text=auto", "*.lfs filter=lfs", "d/** -text", "*.txt crlf=input"]
+
+priv fn content(mut tape: std.Tape) -> str {
+    match tape.pick(6) {
+        0 => "line one\nline two\n",
+        1 => "dos\r\nline\r\n",
+        2 => "bin\\000ary\\001\\002",
+        3 => "",
+        4 => "x $$Id: old $$ y\n",
+        _ => "mixed\r\nlone\rcr\n",
+    }
+}
+
+priv fn path_of(mut tape: std.Tape) -> str {
+    let dir = DIRS[tape.pick(DIRS.len())]
+    let name = NAMES[tape.pick(NAMES.len())]
+    if dir.is_empty() { name.clone() } else { "$dir/$name" }
+}
+
+priv fn write_cmd(p: str, c: str) -> str { "mkdir -p \"$$(dirname -- '$p')\" && rm -rf -- '$p' && printf -- '$c' > '$p'" }
+
+/// A script that makes a random repository at `$W`.
+priv fn random_repo(mut tape: std.Tape) -> str {
+    let s: Vec<str> = []
+    let init = match tape.pick(8) { 0 => "git init -q --object-format=sha256 \"$$W\"", _ => "git init -q \"$$W\"" }
+    s.push(init)
+    s.push("cd \"$$W\"")
+    match tape.pick(4) { 0 => s.push("git config core.autocrlf true"), 1 => s.push("git config core.autocrlf input"), _ => {} }
+    if tape.pick(4) == 0 { s.push("git config core.filemode false") }
+    let unborn = tape.pick(10) == 0
+    for _ in 0..2 + tape.pick(10) { s.push(write_cmd(path_of(mut tape), content(mut tape))) }
+    for _ in 0..tape.pick(3) {
+        let lines: Vec<str> = []
+        for _ in 0..1 + tape.pick(4) { lines.push(IGNORES[tape.pick(IGNORES.len())].clone()) }
+        let dir = ["", "d", "deep/er"][tape.pick(3)]
+        let p = if dir.is_empty() { ".gitignore" } else { "$dir/.gitignore" }
+        s.push(write_cmd(p, std.text.join(lines, "\\n")))
+    }
+    if tape.bool() {
+        let lines: Vec<str> = []
+        for _ in 0..1 + tape.pick(3) { lines.push(ATTRS[tape.pick(ATTRS.len())].clone()) }
+        s.push(write_cmd(".gitattributes", std.text.join(lines, "\\n")))
+    }
+    if tape.pick(3) == 0 { s.push("mkdir -p d && ln -sfn ../x.txt d/link && ln -sfn nowhere dangling") }
+    if tape.pick(3) == 0 { s.push("printf exec > tool.sh && chmod +x tool.sh") }
+    if tape.pick(4) == 0 { s.push("printf odd > \"$$(printf 'n\\001\\377')\"") }
+    // Everything so far is old: the index written next records it so.
+    s.push("find . -path ./.git -prune -o -exec touch -h -d '2001-01-01 00:00:00' {} +")
+    if !unborn {
+        s.push("git add -A; { git add -f build 2>/dev/null || true; }; git commit -qm one --allow-empty")
+        // After the commit: changes that change sizes.
+        for _ in 0..tape.pick(5) {
+            match tape.pick(6) {
+                0 => s.push("rm -rf -- '${path_of(mut tape)}'"),
+                1 => s.push("printf 'grown and grown\\n' >> '${NAMES[tape.pick(NAMES.len())]}' 2>/dev/null || true"),
+                2 => s.push(write_cmd(path_of(mut tape), content(mut tape))),
+                3 => s.push("git add -A >/dev/null 2>&1 || true"),
+                4 => s.push("f=$$(git ls-files -z | head -z -n1 | tr -d '\\000'); [ -z \"$$f\" ] || git update-index --assume-unchanged -- \"$$f\"; [ -z \"$$f\" ] || printf 'changed after\\n' >> \"$$f\""),
+                _ => s.push("f=$$(git ls-files -z | tail -z -n1 | tr -d '\\000'); [ -z \"$$f\" ] || git update-index --skip-worktree -- \"$$f\"; [ -z \"$$f\" ] || rm -f -- \"$$f\""),
+            }
+        }
+        if tape.pick(4) == 0 { s.push("printf new > ita.txt && git add -N ita.txt") }
+        if tape.pick(5) == 0 { s.push("mkdir -p sub && git -C sub init -q && printf s > sub/s && git -C sub add s && git -C sub commit -qm s") }
+    } else {
+        if tape.bool() { s.push("git add -A >/dev/null 2>&1 || true") }
+    }
+    std.text.join(s, "\n")
+}
+
+@tag("git")
+@timeout(ms: 1_200_000)
+test "random repositories derive the tree git add -A stages, with the seed to make each again" (seed: u64, mut tape: std.Tape) {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, std.tasks.PoolTasks, capture.git.Cache.Memory } {
+        let d = scratch("random")?
+        let asked = std.sync.Shared.new_mutex<Asked>(Asked {})
+        defer std.sync.Shared.release_mutex(move asked)
+        let bad: Vec<str> = []
+        for k in 0u64..4 {
+            let ws = "$d/ws$k"
+            let script = random_repo(mut tape)
+            let _ = sh("W='$ws'\n$script")?
+            let algo = algo_of_ws(ws)
+            let sn = snap(ws, "$d/store$k", move .None)?
+            let want = truth(ws, d)
+            let got = try derive_one("$d/store$k", sn.id, "$d/server-${algo.name()}.git", algo, asked)
+            match got {
+                .Ok(dv) => {
+                    let tree = gitdata.hex(dv.tree.view_of())
+                    let ok = want is .Some(w) && w == tree && gitdata.hex(dv.head.view_of()) == head_of_ws(ws).trim()
+                    if !ok { bad.push("seed $seed repo $k: tree $tree, git ${want ?? "refused"}\n--- script\n$script\n--- git status\n${(try sh("cd '$ws' && git status --porcelain --ignored -uall")).ok() ?? ""}") }
+                },
+                .Err(f) => {
+                    // Only what git itself refuses may be refused.
+                    if want.is_some() { bad.push("seed $seed repo $k: ${std.text.show(f)}, while git stages ${want ?? ""}\n--- script\n$script") }
+                },
+            }
+        }
+        let fsck = sh_ok("for r in '$d'/server-*.git; do git -C \"$$r\" fsck --strict --no-dangling --no-progress || exit 1; done")
+        if !bad.is_empty() { std.sys.Stdio.eprintln(std.text.join(bad, "\n\n")) }
+        done(d)
+        assert bad.is_empty()
+        assert fsck
+    }
+}
+
+@tag("git")
+@timeout(ms: 600_000)
+test "the checkpoint after a one-file change reads only that file's directories, and is git's" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, std.tasks.PoolTasks, capture.git.Cache.Memory } {
+        let d = scratch("again")?
+        let ws = "$d/ws"
+        let _ = sh("git init -q '$ws' && cd '$ws' && for a in 1 2 3 4 5 6 7 8; do for b in 1 2 3 4 5 6 7 8; do mkdir -p d$$a/e$$b; for c in 1 2 3 4 5; do printf \"$$a $$b $$c\\n\" > d$$a/e$$b/f$$c; done; done; done && printf 'ignored\\n' > .gitignore && find . -path ./.git -prune -o -exec touch -h -d '2001-01-01' {} + && git add -A && git commit -qm one")?
+        let asked = std.sync.Shared.new_mutex<Asked>(Asked {})
+        defer std.sync.Shared.release_mutex(move asked)
+        let one = snap(ws, "$d/store", move .None)?
+        let first = derive_one("$d/store", one.id, "$d/server.git", .Sha1, asked) catch { f => {
+            std.sys.Stdio.eprintln("first: ${std.text.show(f)}")
+            fail f
+        } }
+        let a1 = std.sync.Shared.with_mutex(asked, { mut a =>
+            let r = (a.calls, a.dirs)
+            a.calls = 0
+            a.dirs = 0
+            r
+        })
+        let _ = sh("printf 'changed and longer\\n' > '$ws/d3/e5/f2'")?
+        let two = snap(ws, "$d/store", move .Some(one))?
+        let second = derive_one("$d/store", two.id, "$d/server.git", .Sha1, asked) catch { f => {
+            std.sys.Stdio.eprintln("second: ${std.text.show(f)}")
+            fail f
+        } }
+        let a2 = std.sync.Shared.with_mutex(asked, { mut a => (a.calls, a.dirs) })
+        let want = truth(ws, d) ?? ""
+        std.sys.Stdio.eprintln("first: ${std.text.show(first.stats)} asked $a1; second: ${std.text.show(second.stats)} asked $a2")
+        done(d)
+        assert gitdata.hex(second.tree.view_of()) == want
+        assert first.tree != second.tree
+        // The root, .git and its index and objects, d3 and d3/e5: not the other 63 directories.
+        assert second.stats.dirs_read <= 8
+        assert second.stats.dirs_cached >= 7
+        assert second.stats.files_hashed <= 1
+        assert a2.1 < 30
+    }
+}

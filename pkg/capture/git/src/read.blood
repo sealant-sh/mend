@@ -1,0 +1,165 @@
+namespace capture.git
+
+// Reading a capture's tree: directories, files and paths, through `Objects`.
+
+@derive(Eq, Show)
+pub enum Failure {
+    /// The capture holds what the server will not take as a checkpoint: for good, in a person's
+    /// words.
+    Refused { why: str }
+    /// The store or the server's repository failed: it may pass.
+    Again { why: str }
+}
+
+priv fn refused(why: str) -> Failure { Failure.Refused { why: why.clone() } }
+
+priv fn damaged(d: capture.format.Damaged) -> Failure {
+    Failure.Again { why: "the store gave back what is not the capture's (${std.text.show(d.problem)})" }
+}
+
+priv fn repo_failed(e: RepoError) -> Failure {
+    if e.refused { Failure.Refused { why: e.why.clone() } } else { Failure.Again { why: e.why.clone() } }
+}
+
+/// A path as a person reads it, non-UTF-8 bytes shown as git quotes them.
+pub fn shown(path: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in path {
+        if c >= 0x20 && c < 0x7f && c != '\\' { out.push_byte(c) } else {
+            out.push_byte('\\')
+            out.push_byte('0' + (c >> 6))
+            out.push_byte('0' + ((c >> 3) & 7))
+            out.push_byte('0' + (c & 7))
+        }
+    }
+    out.to_str() ?? "?"
+}
+
+pub fn join(dir: [u8], name: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(dir.len() + name.len() + 1)
+    for b in dir { out.push(b) }
+    if !dir.is_empty() { out.push('/') }
+    for b in name { out.push(b) }
+    out
+}
+
+/// A directory object's entries.
+pub fn read_dir(key: capture.format.Key) -> Vec<capture.format.Entry> needs { Objects } fails { Failure } {
+    let got = Objects.fetch([key], .Dir) catch { d => fail damaged(d) }
+    if got.len() != 1 { fail Failure.Again { why: "the store gave back no directory" } }
+    capture.format.decode_dir(got[0].view_of()) catch { m => fail Failure.Again { why: "a directory of the capture that does not decode (${std.text.show(m.why)})" } }
+}
+
+/// Several directory objects' entries, in one ask.
+pub fn read_dirs(keys: Vec<capture.format.Key>) -> Vec<Vec<capture.format.Entry>> needs { Objects } fails { Failure } {
+    if keys.is_empty() { return [] }
+    let n = keys.len()
+    let got = Objects.fetch(keys, .Dir) catch { d => fail damaged(d) }
+    if got.len() != n { fail Failure.Again { why: "the store gave back fewer directories than asked for" } }
+    let out: Vec<Vec<capture.format.Entry>> = Vec.with_capacity(n)
+    for g in got {
+        out.push(capture.format.decode_dir(g.view_of()) catch { m => fail Failure.Again { why: "a directory of the capture that does not decode (${std.text.show(m.why)})" } })
+    }
+    out
+}
+
+/// A file's extents: in its entry, or in its chunk list.
+pub fn extents_of(e: capture.format.Entry) -> Vec<capture.format.Extent> needs { Objects } fails { Failure } {
+    let .Some(list) = e.list else { return e.extents.clone() }
+    let got = Objects.fetch([list], .List) catch { d => fail damaged(d) }
+    if got.len() != 1 { fail Failure.Again { why: "the store gave back no chunk list" } }
+    let xs = capture.format.decode_list(got[0].view_of()) catch { m => fail Failure.Again { why: "a chunk list that does not decode (${std.text.show(m.why)})" } }
+    if !capture.format.check_extents(xs.view_of(), e.size) { fail Failure.Again { why: "a chunk list that does not fit its file" } }
+    xs
+}
+
+/// Whether a file of the capture holds content to read: not one that could not be read when it
+/// was saved.
+pub fn readable(e: capture.format.Entry) -> bool { e.flags & (capture.format.ABSENT | capture.format.UNREAD) == 0 }
+
+/// A whole file's bytes, holes as zeros, at most `max` of them.
+pub fn read_file(e: capture.format.Entry, path: [u8], max: u64) -> Vec<u8> needs { Objects } fails { Failure } {
+    if e.kind != .File { fail refused("${shown(path)} is not a file") }
+    if !readable(e) { fail refused("${shown(path)} could not be read when the workspace saved it") }
+    if e.size > max { fail refused("${shown(path)} is ${e.size} bytes, past the $max a checkpoint reads of it") }
+    let xs = extents_of(e)?
+    let keys: Vec<capture.format.Key> = []
+    for x in xs { keys.push(x.key) }
+    let chunks = if keys.is_empty() { [] } else { Objects.fetch(keys, .Chunk) catch { d => fail damaged(d) } }
+    if chunks.len() != xs.len() { fail Failure.Again { why: "the store gave back fewer chunks than asked for" } }
+    fill(e.size, xs.view_of(), chunks.view_of())?
+}
+
+/// A file's bytes from its extents and their chunks.
+pub fn fill(size: u64, xs: [capture.format.Extent], chunks: [Vec<u8>]) -> Vec<u8> fails { Failure } {
+    let out = std.bytes.Bytes.zeroed(size)
+    for i in 0..xs.len() {
+        let x = xs[i]
+        let c = chunks[i]
+        if c.len() != x.len || x.offset + x.len > size { fail Failure.Again { why: "a chunk that is not the size its file says" } }
+        let dst = out.slice_mut(x.offset, x.offset + x.len)
+        for k in 0..c.len() { dst[k] = c[k] }
+    }
+    out.into_vec()
+}
+
+/// The entry at `path` (names joined by `/`) from the directory `root`, never through a symlink.
+pub fn lookup(root: capture.format.Key, path: [u8]) -> Option<capture.format.Entry> needs { Objects } fails { Failure } {
+    let dir = root
+    let start: u64 = 0
+    let parts: Vec<Vec<u8>> = []
+    for i in 0..path.len() + 1 {
+        if i == path.len() || path[i] == '/' {
+            if i > start { parts.push(path[start..i].to_vec()) }
+            start = i + 1
+        }
+    }
+    if parts.is_empty() { return .None }
+    for k in 0..parts.len() {
+        let entries = read_dir(dir)?
+        let .Some(e) = find_entry(entries.view_of(), parts[k].view_of()) else { return .None }
+        if k + 1 == parts.len() { return .Some(e) }
+        if e.kind != .Dir { return .None }
+        let .Some(child) = e.tree() else { return .None }
+        dir = child
+    }
+    .None
+}
+
+/// The entry named `name`, by a search of the sorted entries.
+pub fn find_entry(entries: [capture.format.Entry], name: [u8]) -> Option<capture.format.Entry> {
+    let lo: u64 = 0
+    let hi = entries.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let n = entries[mid].name.view_of()
+        if std.bytes.eq(n, name) { return .Some(entries[mid].clone()) }
+        if capture.format.name_before(n, name) { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+/// `path` with `.` and `..` taken out, or `None` when it climbs out of the top.
+pub fn normalize(path: [u8]) -> Option<Vec<u8>> {
+    let parts: Vec<Vec<u8>> = []
+    let start: u64 = 0
+    for i in 0..path.len() + 1 {
+        if i == path.len() || path[i] == '/' {
+            let p = path[start..i]
+            start = i + 1
+            if p.is_empty() || (p.len() == 1 && p[0] == '.') { continue }
+            if p.len() == 2 && p[0] == '.' && p[1] == '.' {
+                if parts.is_empty() { return .None }
+                parts.truncate(parts.len() - 1)
+                continue
+            }
+            parts.push(p.to_vec())
+        }
+    }
+    let out: Vec<u8> = []
+    for k in 0..parts.len() {
+        if k > 0 { out.push('/') }
+        for b in parts[k] { out.push(b) }
+    }
+    .Some(out)
+}

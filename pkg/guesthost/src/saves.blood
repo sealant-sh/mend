@@ -13,7 +13,17 @@ pub fn Conn.keep<S: ?Discard + Stream>(mut c: Conn<S>, k: guestproto.Keep) needs
 /// Saves every chain now, waiting up to `ms`: the head of each. A final save stops every process
 /// first, and they stay stopped until `thaw` or a shutdown.
 pub fn Conn.save<S: ?Discard + Stream>(mut c: Conn<S>, final_save: bool, stop: u64, ms: u64) -> Vec<guestproto.Head> needs { std.sys.Clock } fails { Error } {
-    match c.call_within(.Save { final_save, stop }, ms)? {
+    match c.call_within(.Save { final_save, stop, mark: false }, ms)? {
+        .Saved { heads } => heads,
+        .Failed { error } => fail Error.Refused { error },
+        other => fail Error.Unexpected { reply: std.text.show(other) },
+    }
+}
+
+/// Saves the repository now as a mark, a checkpoint, read after this was asked: the head of
+/// each chain then.
+pub fn Conn.mark<S: ?Discard + Stream>(mut c: Conn<S>, ms: u64) -> Vec<guestproto.Head> needs { std.sys.Clock } fails { Error } {
+    match c.call_within(.Save { final_save: false, stop: 0, mark: true }, ms)? {
         .Saved { heads } => heads,
         .Failed { error } => fail Error.Refused { error },
         other => fail Error.Unexpected { reply: std.text.show(other) },

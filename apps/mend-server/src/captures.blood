@@ -18,6 +18,8 @@ namespace mend.server
 pub struct Keeping {
     pub objects: objstore.Objects
     pub master: Vec<u8>
+    /// The server's own repositories, for checkpoints and landing.
+    pub repos: Option<Repos> = .None
     /// For tests: how long each build chain's check waits before it starts.
     pub slow_check_ms: u64 = 0
 }
@@ -45,6 +47,7 @@ pub const STATUS_ROUTE: u32 = 111
 pub const REMOVALS_ROUTE: u32 = 112
 pub const REMOVED_ROUTE: u32 = 113
 pub const FENCED_ROUTE: u32 = 114
+pub const MARKED_ROUTE: u32 = 115
 
 /// The node routes and their bodies' bounds.
 pub fn capture_routes() -> Vec<(http.Method, str, u32, u64)> {
@@ -63,10 +66,11 @@ pub fn capture_routes() -> Vec<(http.Method, str, u32, u64)> {
         (.Post, "/node/removals", REMOVALS_ROUTE, 65_536),
         (.Post, "/node/removed", REMOVED_ROUTE, 65_536),
         (.Post, "/node/fenced", FENCED_ROUTE, 65_536),
+        (.Post, "/node/marked", MARKED_ROUTE, 65_536),
     ]
 }
 
-pub fn is_capture_route(id: u32) -> bool { id >= LEASE_ROUTE && id <= FENCED_ROUTE }
+pub fn is_capture_route(id: u32) -> bool { id >= LEASE_ROUTE && id <= MARKED_ROUTE }
 
 priv fn node_reply<T: std.Json>(status: u16, value: T) -> http.Outcome { .Reply(http.Response.json(status, value)) }
 
@@ -337,6 +341,15 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             if !api.is_uuid(word.session) || word.inc == 0 { return refuse(400, "invalid", "a session and an incarnation") }
             let changed = store.report_fenced(word.session, node, word.inc.to_i64(), word.upto)?
             if changed { Hub.changed(word.session) }
+            node_reply(200, nodeproto.SaveState { state: if changed { "noted" } else { "known" } })
+        },
+        MARKED_ROUTE => {
+            let .Some(word) = body_of<nodeproto.MarkedWord>(req) else { return refuse(400, "invalid", "a marked body") }
+            if !api.is_uuid(word.session) || word.ask == 0 { return refuse(400, "invalid", "a session and an ask") }
+            let why = if word.why.len() > 1_000 { word.why[0..word.why.floor_char_boundary(1_000)].clone() } else { word.why.clone() }
+            let changed = store.landing_marked(word.session, node, word.ask.to_i64(), std.num.min(word.n, std.i64.MAX.to_u64()).to_i64(), why)?
+            if changed { Hub.changed(word.session) }
+            Hub.kick()
             node_reply(200, nodeproto.SaveState { state: if changed { "noted" } else { "known" } })
         },
         _ => refuse(404, "not_found", "no such resource"),

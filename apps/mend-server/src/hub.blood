@@ -47,6 +47,10 @@ priv struct HubState {
     idle: i64 = 86_400
     /// Projects whose capture a register is checking now, and whether of a build chain.
     checking: Vec<(str, bool)>
+    /// Projects a checkpoint is being derived for now: one each.
+    deriving: Set<str> = Set.new()
+    /// Diffs being made now.
+    diffs: u64 = 0
     /// For tests: what the disk store does to its next puts (`MEND_SERVER_TEST_STORE_FAULTS`),
     /// and to its next reads (`get:` faults).
     faults: Vec<str>
@@ -129,6 +133,13 @@ pub shareable service Hub {
     /// with `verify_end`.
     fn verify_begin(project: str, bulk: bool, slots: u64, per_project: u64) -> bool
     fn verify_end(project: str, bulk: bool)
+    /// A checkpoint of `project` may be derived: none of the project's is, and fewer than `slots`
+    /// are in all. Pair with `derive_end`.
+    fn derive_begin(project: str, slots: u64) -> bool
+    fn derive_end(project: str)
+    /// A diff may be made: fewer than `slots` are. Pair with `diff_end`.
+    fn diff_begin(slots: u64) -> bool
+    fn diff_end()
     /// For tests: the faults the disk store plays, one put each, in order.
     fn set_faults(list: Vec<str>)
     /// The fault for the next put, or "".
@@ -303,6 +314,30 @@ pub layer mend.server.Hub.Memory: Hub {
             s.checking.push((project.clone(), bulk))
             true
         })
+    }
+
+    fn derive_begin(project: str, slots: u64) -> bool {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.deriving.len() >= slots || s.deriving.contains(project) { return false }
+            let _ = s.deriving.insert(project.clone())
+            true
+        })
+    }
+
+    fn diff_begin(slots: u64) -> bool {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.diffs >= slots { return false }
+            s.diffs += 1
+            true
+        })
+    }
+
+    fn diff_end() {
+        std.sync.Shared.with_mutex(st, { mut s => if s.diffs > 0 { s.diffs -= 1 } })
+    }
+
+    fn derive_end(project: str) {
+        std.sync.Shared.with_mutex(st, { mut s => let _ = s.deriving.remove(project) })
     }
 
     fn verify_end(project: str, bulk: bool) {

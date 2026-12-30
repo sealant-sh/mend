@@ -1,0 +1,182 @@
+namespace gitdata
+
+// Loose objects as data, trees and commits as bytes.
+
+/// The largest object read or written: a blob of more than this refuses its checkpoint, as
+/// GitHub refuses a file of more than 100 MB.
+pub const OBJECT_MAX: u64 = 104_857_600
+/// The most entries in one tree.
+pub const TREE_ENTRIES_MAX: u64 = 1_000_000
+
+priv fn zlib_options(max: u64) -> std.compress.deflate.Options {
+    std.compress.deflate.Options { max_out: max, max_blocks: 4_000_000 }
+}
+
+/// Inflates a zlib stream at the start of `data` to at most `max` bytes: the bytes, and how much
+/// of `data` the stream took. A stream that does not end within `data`, or holds more than `max`,
+/// fails.
+pub fn inflate(data: [u8], max: u64) -> (Vec<u8>, u64) fails { Bad } {
+    let out: Vec<u8> = []
+    let got = try std.compress.deflate.inflate_zlib_consumed_into(data, zlib_options(max), mut out)
+    match got {
+        .Ok(r) => (out, r.consumed),
+        .Err(e) => fail Bad { why: "a zlib stream git could not read (${std.text.show(e)})" },
+    }
+}
+
+/// Whether inflating failed only because `data` ends before the stream does.
+pub fn inflate_short(data: [u8], max: u64) -> bool {
+    let out: Vec<u8> = []
+    let got = try std.compress.deflate.inflate_zlib_consumed_into(data, zlib_options(max), mut out)
+    match got {
+        .Err(.Truncated) => true,
+        _ => false,
+    }
+}
+
+pub fn deflate(data: [u8]) -> Vec<u8> { std.compress.deflate.deflate_zlib_level(data, 1) }
+
+@derive(Eq, Show)
+pub struct Loose {
+    pub kind: ObjType
+    pub data: Vec<u8>
+}
+
+/// A loose object's file, checked as git checks it: a zlib stream with nothing after it, holding
+/// `<type> <size>\0` and exactly that many bytes, whose id is `oid`.
+pub fn parse_loose(file: [u8], oid: [u8], algo: Algo) -> Loose fails { Bad } {
+    let (raw, used) = inflate(file, OBJECT_MAX + 64)?
+    if used != file.len() { fail Bad { why: "a loose object with bytes after its stream" } }
+    let sp = std.bytes.find_byte(raw.view_of(), 0, std.num.min(raw.len(), 16), ' ')
+    let nul = std.bytes.find_byte(raw.view_of(), 0, std.num.min(raw.len(), 64), 0)
+    if sp >= nul || nul >= raw.len() { fail Bad { why: "a loose object with no header" } }
+    let .Some(kind) = type_of_name(raw.view_of()[0..sp]) else { fail Bad { why: "a loose object of a type git does not have" } }
+    let digits = raw.view_of()[sp + 1..nul]
+    if digits.is_empty() || digits.len() > 20 { fail Bad { why: "a loose object whose size is not a number" } }
+    let size: u64 = 0
+    for d in digits {
+        if d < '0' || d > '9' { fail Bad { why: "a loose object whose size is not a number" } }
+        size = size * 10 + (d - '0').to_u64()
+        if size > OBJECT_MAX { fail Bad { why: "a loose object of more than $OBJECT_MAX bytes" } }
+    }
+    if raw.len() - nul - 1 != size { fail Bad { why: "a loose object whose size is not what it holds" } }
+    let h = Hasher.new(algo)
+    h.update(raw.view_of())
+    if !std.bytes.eq(h.finish().view_of(), oid) { fail Bad { why: "a loose object that is not its id's" } }
+    let data = raw.view_of()[nul + 1..raw.len()].to_vec()
+    Loose { kind, data }
+}
+
+pub const MODE_FILE: u32 = 0o100644
+pub const MODE_EXEC: u32 = 0o100755
+pub const MODE_LINK: u32 = 0o120000
+pub const MODE_GITLINK: u32 = 0o160000
+pub const MODE_TREE: u32 = 0o40000
+
+@derive(Eq, Show)
+pub struct TreeEntry {
+    pub mode: u32
+    pub name: Vec<u8>
+    pub oid: Vec<u8>
+}
+
+/// Whether `a` sorts before `b` in a tree: by name, a tree's name compared as if it ended in `/`.
+pub fn tree_before(a: TreeEntry, b: TreeEntry) -> bool {
+    let n = std.num.min(a.name.len(), b.name.len())
+    for i in 0..n {
+        if a.name[i] != b.name[i] { return a.name[i] < b.name[i] }
+    }
+    let ca: u8 = if a.name.len() > n { a.name[n] } else if a.mode == MODE_TREE { '/' } else { 0 }
+    let cb: u8 = if b.name.len() > n { b.name[n] } else if b.mode == MODE_TREE { '/' } else { 0 }
+    ca < cb
+}
+
+priv fn mode_text(m: u32) -> str {
+    match m { 0o100644 => "100644", 0o100755 => "100755", 0o120000 => "120000", 0o160000 => "160000", _ => "40000" }
+}
+
+/// A tree's bytes from its entries, which it sorts. Two entries of one name fail.
+pub fn encode_tree(move entries: Vec<TreeEntry>) -> Vec<u8> fails { Bad } {
+    if entries.len() > TREE_ENTRIES_MAX { fail Bad { why: "a directory of more than $TREE_ENTRIES_MAX entries" } }
+    entries.sort_by { a, b => if tree_before(a, b) { Ordering.Less } else if tree_before(b, a) { Ordering.Greater } else { Ordering.Equal } }
+    let out = std.bytes.Bytes.new()
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if i > 0 && std.bytes.eq(entries[i - 1].name.view_of(), e.name.view_of()) { fail Bad { why: "two entries named alike in one directory" } }
+        out.push_str(mode_text(e.mode))
+        out.push_byte(' ')
+        out.push_bytes(e.name.view_of())
+        out.push_byte(0)
+        out.push_bytes(e.oid.view_of())
+    }
+    out.into_vec()
+}
+
+/// A person as a commit names them. git's fsck refuses `<`, `>` and newlines in a name or an
+/// email, so those are dropped.
+@derive(Eq, Show)
+pub struct Signature {
+    pub name: str
+    pub email: str
+    pub secs: i64
+    /// `+0000`.
+    pub tz: str = "+0000"
+}
+
+priv fn clean(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c != '<' && c != '>' && c != '\n' && c != 0 { out.push_byte(c) }
+    }
+    (out.to_str() ?? "").trim()
+}
+
+priv fn push_sig(mut out: std.bytes.Bytes, who: str, s: Signature) {
+    out.push_str(who)
+    out.push_byte(' ')
+    let name = clean(s.name)
+    out.push_str(if name.is_empty() { "Mend" } else { name })
+    out.push_str(" <")
+    out.push_str(clean(s.email))
+    out.push_str("> ")
+    out.push_i64(s.secs)
+    out.push_byte(' ')
+    out.push_str(s.tz)
+    out.push_byte('\n')
+}
+
+/// A commit's bytes.
+pub fn encode_commit(tree: [u8], parents: [Vec<u8>], author: Signature, committer: Signature, message: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("tree ")
+    out.push_str(hex(tree))
+    out.push_byte('\n')
+    for p in parents {
+        out.push_str("parent ")
+        out.push_str(hex(p.view_of()))
+        out.push_byte('\n')
+    }
+    push_sig(mut out, "author", author)
+    push_sig(mut out, "committer", committer)
+    out.push_byte('\n')
+    out.push_str(message)
+    if !message.ends_with("\n") { out.push_byte('\n') }
+    out.into_vec()
+}
+
+/// The tree and parents of a commit's bytes.
+pub fn commit_tree_parents(data: [u8], algo: Algo) -> (Vec<u8>, Vec<Vec<u8>>) fails { Bad } {
+    let n = algo.len() * 2
+    if data.len() < 5 + n + 1 || !std.bytes.eq(data[0..5], b"tree ") || data[5 + n] != '\n' { fail Bad { why: "a commit that does not start with its tree" } }
+    let .Some(tree) = parse_hex(data[5..5 + n], algo) else { fail Bad { why: "a commit whose tree is not an id" } }
+    let parents: Vec<Vec<u8>> = []
+    let at = 6 + n
+    while at + 7 + n + 1 <= data.len() && std.bytes.eq(data[at..at + 7], b"parent ") {
+        let .Some(p) = parse_hex(data[at + 7..at + 7 + n], algo) else { fail Bad { why: "a commit whose parent is not an id" } }
+        if data[at + 7 + n] != '\n' { fail Bad { why: "a commit whose parent line does not end" } }
+        parents.push(p)
+        at += 8 + n
+    }
+    (tree, parents)
+}

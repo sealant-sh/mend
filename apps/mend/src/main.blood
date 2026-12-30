@@ -141,10 +141,12 @@ priv fn with_login(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.F
             .Export { session, workspace, json, wait } => export(mut io, at, session, workspace, json, wait)?,
             .Sessions { json } => sessions(mut io, at, json)?,
             .Discard { session, workspace, node, confirm, json } => discard(mut io, at, session, workspace, node, confirm, json)?,
-            .Diff { session } => diff(mut io, at, session)?,
             .SessionDelete { session, confirm, json } => session_delete(mut io, at, session, confirm, json)?,
             .Recover { session, chain, choice, n, confirm, json } => recover(mut io, at, session, chain, choice, n, confirm, json)?,
             .ProjectStore { project, json } => project_store(mut io, at, project, json)?,
+            .Diff { session, turn } => diff(mut io, at, session, turn)?,
+            .Checkpoints { session, json } => checkpoints(mut io, at, session, json)?,
+            .Land { session, name, json, wait } => land(mut io, at, session, name, json, wait)?,
             _ => 2u8,
         }
     } catch {
@@ -572,21 +574,104 @@ priv fn saves(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { s
 }
 
 /// `mend diff`.
-priv fn diff(mut io: Io, at: Endpoint, wanted: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+priv fn diff(mut io: Io, at: Endpoint, wanted: str, turn: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
-    let (status, bytes) = call_raw(mut io, at, .Get, api.Route.Diff.path_for(session.id), "")?
+    let path = if turn.is_empty() { api.Route.Diff.path_for(session.id) } else { "${api.Route.Diff.path_for(session.id)}?turn=$turn" }
+    let (status, bytes) = call_raw(mut io, at, .Get, path, "")?
+    // A turn that just ended has its checkpoint on the way: it is waited for, not refused.
+    let deadline = now_ms() + DIFF_WAIT_MS
+    let told = false
+    while status == 503 && std.text.from_utf8_lossy(bytes.view_of()).contains("\"making\"") && now_ms() < deadline {
+        if !told {
+            say("waiting for the checkpoint of session $short to be made")
+            told = true
+        }
+        io.sleep(1_000)?
+        let (s2, b2) = call_raw(mut io, at, .Get, path, "")?
+        status = s2
+        bytes = b2
+    }
     if status == 200 {
-        // As the agent's repository holds it, so `mend diff | git apply` works.
+        // As git writes it, so `mend diff | git apply` works.
         std.sys.Stdio.write_out(bytes.view_of()) ?? ()
-        if bytes.is_empty() { say("session $short changed nothing.") }
+        if bytes.is_empty() { say(if turn.is_empty() { "session $short has changed nothing since the commit it started from." } else { "turn $turn of session $short changed nothing." }) }
+        if turn.is_empty() {
+            // Whose and when: the newest checkpoint made, and one that is not yet.
+            let list = (try call_json<api.CheckpointList>(mut io, at, .Get, api.Route.Checkpoints.path_for(session.id), "", 200)).ok()
+            if list is .Some(l) && l.checkpoints.len() > 0 {
+                let newest = l.checkpoints[l.checkpoints.len() - 1]
+                if newest.state != "made" { say("checkpoint ${newest.n} is ${if newest.state == "refused" { "refused (${clean_text(newest.why)})" } else { "still being made" }}: this is the change as of the one before it") }
+            }
+        }
         return 0
     }
-    let r = Reply { status, body: std.text.from_utf8_lossy(bytes.view_of()) }
-    if trouble_of(r) is .Status { code, .. } && code == "no_change" {
-        say("session $short has no change yet: it is known once a turn ends.")
-        return 1
+    fail trouble_of(Reply { status, body: std.text.from_utf8_lossy(bytes.view_of()) })
+}
+
+/// How long `mend diff` waits for a checkpoint on its way.
+priv const DIFF_WAIT_MS: u64 = 120_000
+
+/// `mend checkpoints`.
+priv fn checkpoints(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    let l = call_json<api.CheckpointList>(mut io, at, .Get, api.Route.Checkpoints.path_for(session.id), "", 200)?
+    if json {
+        for c in l.checkpoints { out_text("${std.json.encode(c)}\n") }
+        return 0
     }
-    fail trouble_of(r)
+    if l.checkpoints.is_empty() {
+        say("session $short has no checkpoint yet: the end of its first turn makes one.")
+        return 0
+    }
+    if !l.base.is_empty() { out_text("started from ${l.base[0..std.num.min(12, l.base.len())]}\n") }
+    for c in l.checkpoints {
+        let what = match c.made_by { "turn" => "turn ${c.turn}", "final" => "final save", _ => "landing" }
+        let state = match c.state {
+            "made" => c.commit[0..std.num.min(12, c.commit.len())].clone(),
+            "refused" => "refused: ${clean_text(c.why)}",
+            _ => if c.why.is_empty() { "being made" } else { "being made (last try: ${clean_text(c.why)})" },
+        }
+        let on = if c.head.is_empty() { "on no commit" } else if c.branch.starts_with("refs/heads/") { "on ${clean_text(c.branch.replace("refs/heads/", ""))} ${c.head[0..std.num.min(8, c.head.len())]}" } else { "on detached ${c.head[0..std.num.min(8, c.head.len())]}" }
+        let extra = if c.foreign_count > 0 { " · ${c.foreign_count} files not run through their own filter" } else { "" }
+        out_text("${c.n}\t$what\t$state\t$on$extra\n")
+    }
+    0
+}
+
+/// How long `mend land` follows a landing before it says it goes on without it.
+priv const LAND_WAIT_MS: u64 = 600_000
+
+/// `mend land`.
+priv fn land(mut io: Io, at: Endpoint, wanted: str, name: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    let body = std.json.encode(api.LandDraft { name: name.clone() })
+    io.hold = true
+    let started = call_json<api.Landing>(mut io, at, .Post, api.Route.Land.path_for(session.id), body, 202)?
+    io.hold = false
+    if !json { say("landing session $short to ${clean_text(started.branch)} of ${clean_text(started.repository)}") }
+    if !wait {
+        if json { out_text("${std.json.encode(started)}\n") }
+        return 0
+    }
+    let said = ""
+    let deadline = now_ms() + LAND_WAIT_MS
+    loop {
+        let list = call_json<api.LandingList>(mut io, at, .Get, api.Route.Landings.path_for(session.id), "", 200)?
+        let .Some(l) = list.landings.find { x => x.id == started.id } else { fail Trouble.Status { status: 404, code: "not_found", message: "the landing is no longer there" } }
+        if l.words != said && !json {
+            say(clean_text(l.words))
+            said = l.words.clone()
+        }
+        if l.state == "pushed" || l.state == "nothing" || l.state == "refused" || l.state == "failed" {
+            if json { out_text("${std.json.encode(l)}\n") }
+            return if l.state == "pushed" { 0 } else { 1 }
+        }
+        if now_ms() >= deadline {
+            say("the landing goes on; mend land $short --no-wait, or its record, says how it ends")
+            return 4
+        }
+        io.sleep(1_000)?
+    }
 }
 
 @derive(std.Json)

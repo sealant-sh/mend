@@ -1,0 +1,295 @@
+namespace mend.server
+
+// Landing, as Mend's ADR 0007 says, for one repository and without pull requests: the session's
+// owner alone lands it; it takes a checkpoint made after it was asked (a mark the workspace saves
+// now, or the final save of a stopped session: unknown is never caught up); what the session left
+// uncommitted is committed as its owner on the agent's commits, kept under
+// `refs/mend/landed/<session>/<n>`; and that is put fast-forward only on `mend/<name>` of the
+// project's repository, never on the session's own branch, never forced.
+//
+// A landing is a row that moves from state to state, each step safe to do again: the commit is
+// the same commit when made again (its time is fixed when the landing is asked), its ref is a
+// compare-and-set, and a push of a commit the branch already has finds it there. A server killed
+// at any step goes on from that step. One landing of a session at a time.
+
+/// How long a landing waits for the workspace's mark before it says it did not come.
+pub const MARK_WAIT_SECS: i64 = 120
+/// How long it waits for a machine to ask the mark of at all.
+pub const NODE_WAIT_SECS: i64 = 60
+/// How often the lander looks.
+pub const LANDER_TICK_MS: u64 = 300
+
+/// How the lander runs. For tests: `open_logins` pushes to a URL with no login (a git server of
+/// the test's own), `die_at` ends the server at that step (`committed`: after the landed ref and
+/// before the push; `pushed`: after the push and before its record), and `mark_wait` shortens the
+/// wait for a mark.
+pub struct LandCfg {
+    pub open_logins: bool = false
+    pub die_at: str = ""
+    pub mark_wait: i64 = MARK_WAIT_SECS
+}
+
+priv fn die_here(cfg: LandCfg, point: str) needs { std.sys.Stdio, std.sys.Process } {
+    if cfg.die_at == point {
+        std.sys.Stdio.eprintln("mend-server: the test asks the server to die at '$point'")
+        std.sys.Process.exit(9)
+    }
+}
+
+/// Whether `name` may follow `mend/`: as ADR 0007 has it, a short lowercase name.
+pub fn landing_name_ok(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (i > 0 && (c == '.' || c == '_' || c == '-'))
+        if !ok { return false }
+    }
+    if name.ends_with(".") || name.ends_with(".lock") || name.contains("..") { return false }
+    true
+}
+
+/// What a person reads of a landing.
+pub fn landing_view(l: store.LandingRow, repo: str) -> api.Landing {
+    let words = match l.state {
+        "marking" => "waiting for the workspace to save its work",
+        "deriving" => "making checkpoint ${l.checkpoint_n} into a commit",
+        "committing" => "committing what the session left uncommitted",
+        "pushing" => "putting ${short(l.commit_id)} on ${l.branch}",
+        "pushed" => if l.mend_commit { "pushed · ${l.branch} · ${short(l.commit_id)} · Mend's commit, for the work left uncommitted" } else { "pushed · ${l.branch} · ${short(l.commit_id)} · the agent's own commit" },
+        "nothing" => "nothing new · ${l.why}",
+        "refused" => "not landed · ${l.why}",
+        _ => "landing failed · ${l.why} · land again to try again",
+    }
+    api.Landing {
+        id: l.id.clone(), branch: l.branch.clone(), state: l.state.clone(), words, why: l.why.clone(), checkpoint: if l.checkpoint_n > 0 { l.checkpoint_n.to_u64() } else { 0 },
+        commit: l.commit_id.clone(), mend_commit: l.mend_commit, repository: repo.clone(), asked_at: l.asked_at.clone(), done_at: l.done_at.clone(),
+    }
+}
+
+priv fn short(c: str) -> str { if c.len() > 12 { c[0..12].clone() } else { c.clone() } }
+
+/// `POST /sessions/{id}/land` and `GET /sessions/{id}/landings`.
+pub fn answer_landing(route: api.Route, req: http.Request, person: str, c: store.ChangeOf, k: Keeping, r: Repos) -> http.Outcome needs { sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+    if route == api.Route.Landings {
+        let out: Vec<api.Landing> = []
+        for l in store.landings_of(c.id)? { out.push(landing_view(l, c.repo)) }
+        return json_reply(200, api.LandingList { landings: out })
+    }
+    let draft = match move read_body<api.LandDraft>(req) {
+        .Ok(d) => d,
+        .Err(refusal) => return refusal,
+    }
+    if c.repo.is_empty() { return error_reply(409, "no_repository", "the project has no repository to land into") }
+    if c.worktree_id.is_empty() { return error_reply(409, "no_change", "the session has no change: nothing of it was ever saved") }
+    let name = draft.name.trim()
+    let branch = if name.is_empty() {
+        // Where the last landing went, unless the person named it: a named one is a one-off.
+        let last = store.landings_of(c.id)?.find { l => l.state == "pushed" && !l.named }
+        match last { .Some(l) => l.branch.clone(), .None => "mend/s-${c.id[0..8]}" }
+    } else {
+        let bare = if name.starts_with("mend/") { name[5..name.len()].clone() } else { name.clone() }
+        if !landing_name_ok(bare) { return error_reply(400, "invalid", "'$name' is not a name a landing takes: a short lowercase name like fix-auth, of letters, digits, '.', '_' and '-'") }
+        "mend/$bare"
+    }
+    // Never the project's default branch, nor the session's own.
+    let default = gitrepo.default_branch(r.git, c.repo)
+    if !default.is_empty() && default == branch { return error_reply(409, "branch", "$branch is the project's default branch: name another with --as") }
+    if store.newest_checkpoint(c.id, true)? is .Some(cp) && cp.branch == "refs/heads/$branch" { return error_reply(409, "branch", "$branch is the session's own branch: name another with --as") }
+    // A turn that runs changes the work while it is landed.
+    if c.busy { return error_reply(409, "running", "a turn of the session is running: land once it ends") }
+    // A stopped session whose final save landed is caught up as it is: that save is what lands.
+    // So is one no workspace holds any more (removed once saved, or its unsaved work discarded,
+    // or only a recovery the server wrote): nothing anywhere is newer than its head.
+    let (n, kind) = store.repo_head(c.worktree_id)?
+    let held = store.holds_workspace(c.id)?
+    let mark_n: i64 = if n > 0 && ((c.save_state == "saved" && kind == "final") || !held) { n } else { 0 }
+    match store.start_landing(c.id, person, branch, !name.is_empty(), std.sys.Clock.wall().ns / 1_000_000_000, mark_n)? {
+        .Gone => not_found(),
+        .Busy(l) => error_reply(409, "busy", "another landing of the session is under way, to ${l.branch} (${landing_view(l, c.repo).words}); it ends on its own"),
+        .Started(l) => {
+            Hub.changed(c.id)
+            Hub.kick()
+            json_reply(202, landing_view(l, c.repo))
+        },
+    }
+}
+
+/// Moves landing `l` on as far as it can now.
+pub fn step_landing(k: Keeping, r: Repos, cfg: LandCfg, l: store.LandingRow) needs { sql.Db, Hub, gitrepo.Logins, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    let .Some(c) = store.change_by_id(l.session_id)? else { return }
+    let next = match l.state {
+        "marking" => {
+            if l.mark_secs < 0 && l.age_secs > NODE_WAIT_SECS {
+                let _ = store.landing_step(l.id, "marking", "failed", "the session's machine is not connected, and its workspace there may hold work its last save does not: nothing landed. Land again once the machine answers; once the workspace is gone (removed, discarded, or its machine written off), a landing takes the last save as it is", 0, 0, "", false)?
+            } else if l.mark_secs > cfg.mark_wait {
+                let _ = store.landing_step(l.id, "marking", "failed", "the workspace did not say what it saved within ${cfg.mark_wait} s: nothing landed; land again once it answers", 0, 0, "", false)?
+            }
+            return
+        },
+        "deriving" => {
+            let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return }
+            if cp.state == "refused" {
+                let _ = store.landing_step(l.id, "deriving", "refused", "its checkpoint could not be made: ${cp.why}", l.mark_n, l.checkpoint_n, "", false)?
+                return
+            }
+            if cp.state != "made" {
+                if cp.why.len() > 0 && l.age_secs > 600 {
+                    let _ = store.landing_step(l.id, "deriving", "failed", "its checkpoint is still not made: ${cp.why}", l.mark_n, l.checkpoint_n, "", false)?
+                }
+                return
+            }
+            if !store.landing_step(l.id, "deriving", "committing", "", l.mark_n, l.checkpoint_n, "", false)? { return }
+            "committing"
+        },
+        s => s,
+    }
+    if next == "committing" {
+        let fresh = store.landing(l.id)? ?? return
+        commit_landing(r, cfg, c, fresh)?
+    }
+    let now = store.landing(l.id)? ?? return
+    if now.state == "pushing" { push_landing(r, cfg, c, now)? }
+}
+
+priv fn tree_of(g: gitrepo.Git, dir: str, commit: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    let t = gitrepo.run(g, dir, ["rev-parse", "--verify", "--quiet", "--end-of-options", "$commit^{tree}"], "", 4_096, [])
+    if !t.ok() { return "" }
+    std.text.from_utf8_lossy(t.out.view_of()).trim()
+}
+
+priv fn is_ancestor(g: gitrepo.Git, dir: str, a: str, b: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    gitrepo.run(g, dir, ["merge-base", "--is-ancestor", a.clone(), b.clone()], "", 4_096, []).ok()
+}
+
+/// What a landing pushes, from the checkpoint's tree T, the agent's head H and what the last
+/// landing to that branch pushed L (ADR 0007's `planLanding`).
+pub enum Plan {
+    /// Push this commit as it is: the agent's own.
+    Push(str)
+    /// Commit T on these parents, as the owner, and push that.
+    Commit(Vec<str>)
+    Nothing(str)
+}
+
+pub fn plan_landing(t: str, h: str, l: str, tree_h: str, tree_l: str, h_in_l: bool, l_in_h: bool, base: str, tree_base: str) -> Plan {
+    if l.is_empty() || (l_in_h && !h_in_l) {
+        if h.is_empty() { return if t == tree_base && base.is_empty() { Plan.Nothing("the session's work is empty") } else { Plan.Commit([]) } }
+        if tree_h == t {
+            if h == base { return Plan.Nothing("the session has no change: its work is the commit it started from") }
+            return Plan.Push(h.clone())
+        }
+        return Plan.Commit([h.clone()])
+    }
+    if h == l || h_in_l {
+        if tree_l == t { return Plan.Nothing("nothing new since the last landing to this branch") }
+        return Plan.Commit([l.clone()])
+    }
+    Plan.Commit([l.clone(), h.clone()])
+}
+
+priv fn commit_landing(r: Repos, cfg: LandCfg, c: store.ChangeOf, l: store.LandingRow) needs { sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+    let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return }
+    if cp.foreign_count > 0 {
+        let paths = std.text.join(lines_of(cp.foreign_paths), ", ")
+        let _ = store.landing_step(l.id, "committing", "refused", "${cp.foreign_count} files need the workspace's own clean filter or encoding, which the server does not run: $paths. Commit them in the session (git add runs the filter there), then land again", l.mark_n, l.checkpoint_n, "", false)?
+        Hub.changed(l.session_id)
+        return
+    }
+    let dir = repo_of_checkpoint(r, c.project_id, cp)
+    let g = r.git
+    let last = store.last_pushed(l.session_id, l.branch)?
+    // What the last landing pushed is in the server's repository: its ref is kept there.
+    let tree_l = if last.is_empty() { "" } else { tree_of(g, dir, last) }
+    if !last.is_empty() && tree_l.is_empty() {
+        let _ = fail_commit(l, "the commit the last landing to ${l.branch} pushed is not in the server's repository")?
+        return
+    }
+    let h = cp.head_id.clone()
+    let tree_h = if h.is_empty() { "" } else { tree_of(g, dir, h) }
+    let base = c.base_commit.clone()
+    let tree_base = if base.is_empty() { "" } else { tree_of(g, dir, base) }
+    let h_in_l = !last.is_empty() && !h.is_empty() && is_ancestor(g, dir, h, last)
+    let l_in_h = !last.is_empty() && !h.is_empty() && is_ancestor(g, dir, last, h)
+    let (commit, mine) = match plan_landing(cp.tree_id, h, last, tree_h, tree_l, h_in_l, l_in_h, base, tree_base) {
+        .Nothing(why) => {
+            let _ = store.landing_step(l.id, "committing", "nothing", why, l.mark_n, l.checkpoint_n, last, false)?
+            Hub.changed(l.session_id)
+            return
+        },
+        .Push(h2) => (h2, false),
+        .Commit(parents) => {
+            let msg = "Work of Mend session ${l.session_id[0..8]}\n\nWhat the session left uncommitted at checkpoint ${l.checkpoint_n}, landed by Mend as the session's owner.\n\nMend-Session: ${l.session_id}\n"
+            let file = gitrepo.input_file(g, std.bytes.of_str(msg).view_of()) catch { e => {
+                let _ = fail_commit(l, "cannot write the commit's message: ${std.text.show(e.kind)}")?
+                return
+            } }
+            let args: Vec<str> = ["commit-tree", cp.tree_id.clone()]
+            for p in parents {
+                args.push("-p")
+                args.push(p.clone())
+            }
+            args.push("-F")
+            args.push(file.clone())
+            let who = if c.owner_name.trim().is_empty() { "Mend user" } else { c.owner_name.trim() }
+            let email = "${c.owner_id}@users.mend.invalid"
+            let date = "@${l.when_secs} +0000"
+            let made = gitrepo.run(g, dir, args.view_of(), "", 4_096, ["GIT_AUTHOR_NAME=$who", "GIT_AUTHOR_EMAIL=$email", "GIT_AUTHOR_DATE=$date", "GIT_COMMITTER_NAME=$who", "GIT_COMMITTER_EMAIL=$email", "GIT_COMMITTER_DATE=$date"])
+            let _ = try std.sys.Fs.remove(file)
+            if !made.ok() {
+                let _ = fail_commit(l, "the server's git could not write the commit: ${made.why()}")?
+                return
+            }
+            (std.text.from_utf8_lossy(made.out.view_of()).trim(), true)
+        },
+    }
+    let refname = "refs/mend/landed/${l.session_id}/${l.seq}"
+    let at = gitrepo.read_ref(g, dir, refname)
+    if at != commit {
+        let u = gitrepo.update_ref(g, dir, refname, commit, at)
+        if !u.ok() {
+            let _ = fail_commit(l, "${refname} moved while landing: another landing ran at once (${u.why()})")?
+            return
+        }
+    }
+    die_here(cfg, "committed")
+    let _ = store.landing_step(l.id, "committing", "pushing", "", l.mark_n, l.checkpoint_n, commit, mine)?
+}
+
+priv fn fail_commit(l: store.LandingRow, why: str) -> bool needs { sql.Db } fails { sql.Error } {
+    store.landing_step(l.id, "committing", "failed", why, l.mark_n, l.checkpoint_n, "", false)?
+}
+
+priv fn push_landing(r: Repos, cfg: LandCfg, c: store.ChangeOf, l: store.LandingRow) needs { sql.Db, Hub, gitrepo.Logins, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+    let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return }
+    let dir = repo_of_checkpoint(r, c.project_id, cp)
+    let refname = "refs/mend/landed/${l.session_id}/${l.seq}"
+    let (to, why) = match gitrepo.push(r.git, c.repo, dir, refname, l.branch) {
+        .Pushed => ("pushed", ""),
+        .Diverged { why } => ("refused", "${l.branch} in the project's repository has commits this landing does not have, and is never forced: land under another name (mend land ${l.session_id[0..8]} --as NAME). git: $why"),
+        .Refused { why } => ("refused", why.clone()),
+        .Failed { why } => ("failed", why.clone()),
+    }
+    die_here(cfg, "pushed")
+    let _ = store.landing_step(l.id, "pushing", to, why, l.mark_n, l.checkpoint_n, l.commit_id, l.mend_commit)?
+    std.sys.Stdio.eprintln("mend-server: landing ${l.id} of session ${l.session_id}: $to ${l.branch} ${l.commit_id} $why")
+    Hub.changed(l.session_id)
+}
+
+/// One look: every landing under way, moved on.
+pub fn lander_once(k: Keeping, r: Repos, cfg: LandCfg) needs { sql.Db, Hub, gitrepo.Logins, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    for l in store.open_landings()? { step_landing(k, r, cfg, l)? }
+}
+
+pub fn run_lander(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping, r: Repos, cfg: LandCfg) needs { Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    loop {
+        if handle.is_done() || handle.is_stopping() { return }
+        // For tests, a git server of their own that takes any push (MEND_SERVER_TEST_OPEN_LOGINS).
+        let ran = if cfg.open_logins {
+            provide { sql.pg.Pooled(pool), gitrepo.Logins.Open } { try lander_once(k, r, cfg) }
+        } else {
+            provide { sql.pg.Pooled(pool), gitrepo.Logins.None } { try lander_once(k, r, cfg) }
+        }
+        if ran is .Err(e) { std.sys.Stdio.eprintln("mend-server: the lander failed: database error ${std.text.show(e)}") }
+        sleep_ms(LANDER_TICK_MS)
+    }
+}

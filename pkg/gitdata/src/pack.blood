@@ -1,0 +1,261 @@
+namespace gitdata
+
+// Pack files. `PackCheck` reads a workspace's pack as it streams in, before any git sees it: every
+// object's stream is inflated to exactly its declared size and no further, every delta's result
+// is within the object bound, an offset delta's base is an earlier object of the same pack, and
+// the trailer is the hash of all before it. Only a pack that passes goes to `git index-pack
+// --strict`, which then reads nothing it was not shown. `PackWriter` writes the server's own.
+
+/// The most objects in one pack, and all objects' inflated bytes together.
+pub const PACK_OBJECTS_MAX: u64 = 4_000_000
+pub const PACK_INFLATED_MAX: u64 = 17_179_869_184
+/// The longest chain of offset deltas.
+pub const DELTA_DEPTH_MAX: u64 = 4_096
+
+@derive(Copy, Eq, Show)
+pub struct PackSummary {
+    pub objects: u64
+    pub inflated: u64
+    pub deltas: u64
+    pub depth: u64
+}
+
+pub struct PackCheck {
+    priv algo: Algo
+    priv h: Hasher
+    /// Bytes not yet read are `buf[pos..]`, from absolute offset `base`.
+    priv buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv pos: u64 = 0
+    priv base: u64 = 0
+    priv count: u64 = 0
+    priv seen: u64 = 0
+    priv header: bool = false
+    /// Each object's offset, in order, and its depth as an offset delta.
+    priv offsets: Vec<u64> = []
+    priv depths: Vec<u16> = []
+    priv sum: PackSummary = PackSummary { objects: 0, inflated: 0, deltas: 0, depth: 0 }
+    /// How many bytes were buffered when the object at the start last needed more.
+    priv waited: u64 = 0
+    priv trailer: Vec<u8> = []
+}
+
+pub fn PackCheck.new(algo: Algo) -> PackCheck { PackCheck { algo, h: Hasher.new(algo) } }
+
+priv fn be32at(d: [u8], i: u64) -> u64 {
+    (d[i].to_u64() << 24) | (d[i + 1].to_u64() << 16) | (d[i + 2].to_u64() << 8) | d[i + 3].to_u64()
+}
+
+/// Takes the next bytes of the pack, and checks every object they complete.
+pub fn PackCheck.feed(mut pc: PackCheck, data: [u8]) fails { Bad } {
+    // What was read goes once a feed, so a large piece of many small objects is moved once.
+    if pc.pos > 0 {
+        let rest = pc.buf.len() - pc.pos
+        pc.buf.copy_within(0, pc.pos, rest)
+        pc.buf.truncate(rest)
+        pc.pos = 0
+    }
+    pc.buf.push_bytes(data)
+    pc.step(false)?
+}
+
+/// The pack ended: whatever is left must be its trailer.
+pub fn PackCheck.finish(mut pc: PackCheck) -> PackSummary fails { Bad } {
+    pc.step(true)?
+    if !pc.header || pc.seen < pc.count { fail Bad { why: "a pack that ends before its last object", at: pc.base } }
+    let hl = pc.algo.len()
+    let left = pc.buf.len() - pc.pos
+    if left != hl { fail Bad { why: "a pack with $left bytes after its last object, not its trailer", at: pc.base } }
+    let want = pc.h.finish()
+    if !std.bytes.eq(want.view_of(), pc.buf.view_range(pc.pos, pc.buf.len())) { fail Bad { why: "a pack whose trailer is not the hash of its bytes", at: pc.base } }
+    pc.sum.objects = pc.seen
+    pc.sum
+}
+
+priv fn PackCheck.take(mut pc: PackCheck, n: u64) {
+    pc.h.update(pc.buf.view_range(pc.pos, pc.pos + n))
+    pc.pos += n
+    pc.base += n
+    pc.waited = 0
+}
+
+priv fn PackCheck.step(mut pc: PackCheck, last: bool) fails { Bad } {
+    if !pc.header {
+        if pc.buf.len() - pc.pos < 12 {
+            if last { fail Bad { why: "a pack too short to be one" } }
+            return
+        }
+        let h = pc.buf.view_range(pc.pos, pc.pos + 12)
+        if !std.bytes.eq(h[0..4], b"PACK") { fail Bad { why: "a pack without its signature" } }
+        let v = be32at(h, 4)
+        if v != 2 && v != 3 { fail Bad { why: "a pack of version $v" } }
+        pc.count = be32at(h, 8)
+        if pc.count > PACK_OBJECTS_MAX { fail Bad { why: "a pack of more than $PACK_OBJECTS_MAX objects" } }
+        pc.header = true
+        pc.take(12)
+    }
+    while pc.seen < pc.count {
+        let start = pc.base
+        let d = pc.buf.view_range(pc.pos, pc.buf.len())
+        // The type and size.
+        if d.is_empty() { return }
+        let i: u64 = 0
+        let c = d[0]
+        let kind = ((c >> 4) & 7).to_u64()
+        let size = (c & 15).to_u64()
+        let shift: u64 = 4
+        i = 1
+        let more = c & 128 != 0
+        while more {
+            if i >= d.len() {
+                if last { fail Bad { why: "a pack that ends inside an object's header", at: start } }
+                return
+            }
+            let e = d[i]
+            i += 1
+            if shift > 57 { fail Bad { why: "a pack object whose size does not fit", at: start } }
+            size = size | ((e & 127).to_u64() << shift)
+            shift += 7
+            more = e & 128 != 0
+        }
+        if size > OBJECT_MAX { fail Bad { why: "a pack object of more than $OBJECT_MAX bytes", at: start } }
+        let depth: u64 = 0
+        if kind == 6 {
+            // An offset delta: its base is that far back, at an object's start.
+            if i >= d.len() {
+                if last { fail Bad { why: "a pack that ends inside an object's header", at: start } }
+                return
+            }
+            let e = d[i]
+            i += 1
+            let off = (e & 127).to_u64()
+            let more2 = e & 128 != 0
+            while more2 {
+                if i >= d.len() {
+                    if last { fail Bad { why: "a pack that ends inside an object's header", at: start } }
+                    return
+                }
+                if off > (1u64 << 50) { fail Bad { why: "a delta whose base offset does not fit", at: start } }
+                let f = d[i]
+                i += 1
+                off = ((off + 1) << 7) + (f & 127).to_u64()
+                more2 = f & 128 != 0
+            }
+            if off == 0 || off > start { fail Bad { why: "a delta whose base is not before it", at: start } }
+            let base_at = start - off
+            let .Some(k) = find_offset(pc.offsets.view_of(), base_at) else { fail Bad { why: "a delta whose base is not an object of the pack", at: start } }
+            depth = pc.depths[k].to_u64() + 1
+            if depth > DELTA_DEPTH_MAX { fail Bad { why: "a chain of more than $DELTA_DEPTH_MAX deltas", at: start } }
+        } else if kind == 7 {
+            let hl = pc.algo.len()
+            if i + hl > d.len() {
+                if last { fail Bad { why: "a pack that ends inside an object's header", at: start } }
+                return
+            }
+            i += hl
+        } else if kind < 1 || kind > 4 {
+            fail Bad { why: "a pack object of type $kind", at: start }
+        }
+        // The stream: never past what a deflated object of this size can take.
+        let room = d.len() - i
+        // A stream that needed more is tried again once twice as much is here, so a large object
+        // that comes in many pieces is inflated a few times, not once a piece.
+        if !last && pc.waited > 0 && d.len() < pc.waited * 2 { return }
+        let body = d[i..d.len()]
+        let short = inflate_short(body, size)
+        if short {
+            if last { fail Bad { why: "a pack that ends inside an object's stream", at: start } }
+            // zlib never takes more than this for `size` bytes, stored blocks and all.
+            if room > size + size / 8 + 1_048_576 { fail Bad { why: "an object stream longer than any deflate of its size", at: start } }
+            pc.waited = d.len()
+            return
+        }
+        let (bytes, used) = inflate(body, size)?
+        if bytes.len() != size { fail Bad { why: "a pack object that holds other than its declared size", at: start } }
+        if kind == 6 || kind == 7 {
+            // A delta: its base's size, then its result's.
+            let (_, at1) = delta_size(bytes.view_of(), 0)?
+            let (result, _) = delta_size(bytes.view_of(), at1)?
+            if result > OBJECT_MAX { fail Bad { why: "a delta whose result is more than $OBJECT_MAX bytes", at: start } }
+            pc.sum.deltas += 1
+            pc.sum.inflated += result
+        } else {
+            pc.sum.inflated += size
+        }
+        if pc.sum.inflated > PACK_INFLATED_MAX { fail Bad { why: "a pack whose objects inflate past $PACK_INFLATED_MAX bytes", at: start } }
+        pc.sum.depth = std.num.max(pc.sum.depth, depth)
+        pc.offsets.push(start)
+        pc.depths.push(depth.to_u16())
+        pc.seen += 1
+        pc.take(i + used)
+    }
+}
+
+priv fn find_offset(offs: [u64], at: u64) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = offs.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if offs[mid] == at { return .Some(mid) }
+        if offs[mid] < at { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+/// A delta's size header at `at`: the size and where the next byte is.
+priv fn delta_size(d: [u8], from: u64) -> (u64, u64) fails { Bad } {
+    let size: u64 = 0
+    let shift: u64 = 0
+    let i = from
+    loop {
+        if i >= d.len() { fail Bad { why: "a delta that ends inside its header" } }
+        let c = d[i]
+        i += 1
+        if shift > 57 { fail Bad { why: "a delta whose size does not fit" } }
+        size = size | ((c & 127).to_u64() << shift)
+        shift += 7
+        if c & 128 == 0 { break }
+    }
+    (size, i)
+}
+
+/// The server's own packs: whole objects, no deltas, each deflated. The caller writes `begin`,
+/// each `add`, then `finish`, in order, wherever the pack goes.
+pub struct PackWriter {
+    priv algo: Algo
+    priv h: Hasher
+    priv left: u64
+}
+
+pub fn PackWriter.begin(algo: Algo, count: u64) -> (PackWriter, Vec<u8>) {
+    let w = PackWriter { algo, h: Hasher.new(algo), left: count }
+    let out = std.bytes.Bytes.new()
+    out.push_str("PACK")
+    out.push_u32_be(2)
+    out.push_u32_be(count.to_u32())
+    let bytes = out.into_vec()
+    w.h.update(bytes.view_of())
+    (w, bytes)
+}
+
+/// The bytes of one object in the pack.
+pub fn PackWriter.add(mut w: PackWriter, kind: ObjType, data: [u8]) -> Vec<u8> {
+    w.left -= 1
+    let out = std.bytes.Bytes.new()
+    let size = data.len()
+    let c: u8 = (kind.code() << 4) | (size & 15).to_u8()
+    let rest = size >> 4
+    if rest > 0 { c = c | 128 }
+    out.push_byte(c)
+    while rest > 0 {
+        let e = (rest & 127).to_u8()
+        rest = rest >> 7
+        out.push_byte(if rest > 0 { e | 128 } else { e })
+    }
+    out.push_bytes(deflate(data).view_of())
+    let bytes = out.into_vec()
+    w.h.update(bytes.view_of())
+    bytes
+}
+
+/// The trailer. Every object `begin` counted must have been added.
+pub fn PackWriter.finish(mut w: PackWriter) -> Vec<u8> { w.h.finish() }

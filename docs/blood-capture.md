@@ -2,7 +2,8 @@
 
 Status: accepted, 29 December 2026; steps 1 to 5 built (`docs/blood-capture-step3.md` is step 3,
 `docs/blood-capture-step4.md` step 4, `docs/blood-capture-step5.md` step 5), and step 6's retention
-(`docs/blood-capture-step6-retention.md`).
+(`docs/blood-capture-step6-retention.md`) and its checkpoints and landing
+(`docs/blood-capture-step6-landing.md`).
 Ticket SLNT-1792. It ports the rules of today's capture (sealantd
 `259578ed`, 28,000 lines), its receiver, removal ledger and landing (sealant `22222060`, Mend
 `bb38dddb`), and drops most of the mechanism. `pkg/capture` and `pkg/removal` hold its two state
@@ -255,8 +256,10 @@ inflates and checks them. Its git runs with no system or global config and no ho
 
 A checkpoint is a `mark` capture. The server derives a commit from it on a hidden ref
 (`refs/mend/checkpoints/<worktree>/<n>`). Its tree is what `git add -A` would stage. No checkout is
-involved: the server writes each file's blob with `git hash-object -w --no-filters` from the store,
-builds each directory with `git mktree`, and refuses a name that is empty, `.`, `..`, holds `/` or
+involved. (Changed when it was built: rather than `git hash-object` for each file and `git mktree`
+for each directory, which is a process each, the server computes every blob, tree and commit itself
+and gives them to `git index-pack --strict` as a pack of its own; see
+`docs/blood-capture-step6-landing.md`.) It refuses a name that is empty, `.`, `..`, holds `/` or
 NUL, or is `.git` in any of the spellings git's fsck refuses. Which untracked files `git add -A` skips
 comes from a pure gitignore matcher, reading the capture's `.gitignore` files and
 `.git/info/exclude` as data. The commit's parent is the repository's `HEAD` at the time. Landing works as Mend's ADR 0007 says. It takes a checkpoint once captures have
@@ -354,7 +357,8 @@ lifetimes, the old-writer trigger, the drain and recovery claims, and the remova
 5. **Removal.** `pkg/removal` in the server, the node's answers, labels in the API and CLI, discard.
    Workspaces go away once saved, and only then. Built: `docs/blood-capture-step5.md`.
 6. **Checkpoints and landing**, then retention. Retention, the idle stop, deleting a session and
-   going on after a lost pack: built, `docs/blood-capture-step6-retention.md`.
+   going on after a lost pack: built, `docs/blood-capture-step6-retention.md`. Checkpoints, diffs
+   and landing: built, `docs/blood-capture-step6-landing.md`.
 
 ## Questions for Yiannis
 
@@ -364,6 +368,9 @@ lifetimes, the old-writer trigger, the drain and recovery claims, and the remova
 2. Should a stale writer's work be offered as a branch, or only kept and discarded? I recommend the
    branch, as today: it is the only copy of that work.
 3. Keep today's retention (every `auto` capture for 24 h, then one an hour for 7 days, marks and
-   finals for the session's life)? I recommend keeping it. Built as that (step 6).
+   finals for the session's life)? I recommend keeping it. Built as that (step 6), but for marks:
+   with a mark at every turn's end, keeping each for the session's life kept a capture per turn for
+   ever. A mark is kept until its checkpoint is made (the server's commit then holds what it held)
+   and then ages as an `auto` does; finals and heads stay for the session's life.
 
 The orchestrator puts these to Yiannis. Until he answers, the design assumes each recommendation.

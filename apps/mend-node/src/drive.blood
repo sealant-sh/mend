@@ -126,28 +126,13 @@ priv fn finish(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync
     let .Some(i) = find(s.st, turn) else { return }
     let t = s.st.turns[i].state()
     if t.ended() { return }
-    let change = try diff(mut c, s.cfg.user, base)
-    match move change {
-        .Ok(bytes) => {
-            let size = bytes.len()
-            if size > nodeproto.MAX_CHANGE {
-                log_entry(mut s, up, turn, .Change { part: 0, data: [], last: true, size }, NO_SRC)?
-            } else {
-                let at: u64 = 0
-                let part: u32 = 0
-                loop {
-                    let end = std.num.min(at + nodeproto.MAX_CHANGE_PART, size)
-                    let piece = std.bytes.Bytes.with_capacity(end - at)
-                    piece.push_bytes(bytes.view_range(at, end))
-                    log_entry(mut s, up, turn, .Change { part, data: piece.into_vec(), last: end >= size, size }, NO_SRC)?
-                    part += 1
-                    at = end
-                    if at >= size { break }
-                }
-            }
-        },
-        .Err(b) => say("session ${s.st.session}: no change after turn $turn: ${b.why}"),
-    }
+    // The turn's checkpoint: the repository saved as a mark now that the turn has ended, which
+    // the server makes a commit of; its diffs come from there. The commit the code started from
+    // goes first: the server keeps the first it hears.
+    if !base.is_empty() { log_entry(mut s, up, turn, .Base { commit: base.clone() }, NO_SRC)? }
+    let (n, why) = mark_now(mut c)
+    if n == 0 { say("session ${s.st.session}: no checkpoint after turn $turn: $why") }
+    log_entry(mut s, up, turn, .Checkpoint { n, why }, NO_SRC)?
     let ended = t.finish(outcome) ?? session.NodeTurn { held: .Ended { outcome } }
     turn_to(mut s, up, i, ended, reason)?
 }
@@ -414,7 +399,7 @@ priv fn lose_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sy
 
 /// Drives the session's Codex until it has been idle for `Serve.idle_ms`, or the session left.
 /// Returns false when the link closed.
-priv fn drive(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+priv fn drive(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { Broke } {
     if s.st.doomed { lose_run(mut s, mut c, up, "its process was left in a state that cannot be known", true)? }
     loop {
         if !has_work(s) { return true }
@@ -457,10 +442,16 @@ priv fn drive(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, base: str, in
 }
 
 /// Reads Codex's output and gives it inputs until the session is idle long enough.
-priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke, Lost } {
+priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { Broke, Lost } {
     let idle_since = now_ms()
     loop {
         if !take_msgs(mut s, inbox, up)? { return false }
+        // A landing's mark, while Codex is up between turns: on the connection the slot has. A
+        // turn that runs is not one: the server lands only between turns.
+        if !s.marks.is_empty() && !has_work(s) {
+            let ask = s.marks.remove(0) ?? 0
+            if ask > 0 { mark_live(s, mut c, ask) }
+        }
         if has_work(s) {
             idle_since = now_ms()
         } else if now_ms() > idle_since + s.cfg.idle_ms {

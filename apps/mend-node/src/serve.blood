@@ -360,6 +360,7 @@ priv fn on_server(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMs
         .Moved { session } => route(mut d, inboxes, session, .Moved),
         .Export { session, ask, branch, inc, wask } => route(mut d, inboxes, session, .Export { ask, branch, inc, wask }),
         .Noop { session, inc, ask } => route(mut d, inboxes, session, .Noop { inc, ask }),
+        .Mark { session, ask } => route(mut d, inboxes, session, .Mark { ask }),
         .Interrupt { session, turn } => route(mut d, inboxes, session, .Interrupt { turn }),
         .Stop { session, ask, inc, wask } => route(mut d, inboxes, session, .Stop { ask, inc, wask }),
         .Ask { session, turn } => {
@@ -404,7 +405,8 @@ priv fn send_entries(mut c: Chan, mut d: Desk) {
                 if bytes >= nodeproto.BATCH_BYTES || batch.len() >= nodeproto.MAX_ENTRIES { break }
                 let size: u64 = match e.body {
                     .Text { text } => text.len(),
-                    .Change { data, .. } => data.len(),
+                    .Checkpoint { why, .. } => why.len(),
+                    .Base { commit } => commit.len(),
                     .Ended { reason, .. } => reason.len(),
                     .Taken => 0,
                     .Thread { id } => id.len(),

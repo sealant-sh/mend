@@ -1,0 +1,792 @@
+namespace capture.git
+
+// A checkpoint's commit from a capture of the workspace's repository: its tree is what `git add
+// -A` would stage there, against the workspace's own index, and its parent the commit `HEAD`
+// names. No checkout and no git of the workspace's: the work tree is the capture's directory
+// objects, merged with the index entry by entry.
+//
+// - A tracked file whose mode, mtime (to the nanosecond) and size are the index's, and which was
+//   not changed in the instant the index was written (racy git), is the index's blob, as git's
+//   stat check finds it. git also compares ctime and inode, which a capture does not keep: a file
+//   whose bytes changed with its size and mtime put back is taken as unchanged.
+// - `assume-unchanged` and `skip-worktree` entries are the index's, as `git add -A` leaves them.
+// - Any other file is read, converted as git's `convert_to_git` would (line endings, `ident`),
+//   and hashed. A clean filter or a working-tree encoding is not run: the file is taken as it is,
+//   and named in `Derived.foreign`.
+// - Untracked files are added unless `.gitignore`, `info/exclude` or a parent directory excludes
+//   them; a directory that holds a repository is a gitlink at its `HEAD`; empty directories are
+//   nothing.
+//
+// Each directory's tree is kept in `Cache` by a key that names everything it depends on, so a
+// checkpoint after a one-file change reads the directories on that file's path and no others.
+
+@derive(Eq, Show)
+pub struct Request {
+    pub root: capture.format.Key
+    /// The commit's time, in seconds: the same request makes the same commit.
+    pub when: i64
+    pub message: str
+}
+
+@derive(Eq, Show)
+pub struct Derived {
+    pub algo: gitdata.Algo
+    /// The checkpoint's commit, its tree, and its parent (empty for an unborn `HEAD`).
+    pub commit: Vec<u8>
+    pub tree: Vec<u8>
+    pub head: Vec<u8>
+    /// The branch `HEAD` names, empty when detached.
+    pub branch: Vec<u8>
+    /// Paths a clean filter or a working-tree encoding would have changed (at most 100), and how
+    /// many there were.
+    pub foreign: Vec<str>
+    pub foreign_count: u64
+    pub notes: Vec<str>
+    pub stats: Stats
+}
+
+/// The most bytes of new file content one derive reads.
+pub const CONTENT_MAX: u64 = 8_589_934_592
+/// The most entries in the work tree, counted as the capture does.
+pub const ENTRIES_MAX: u64 = 8_000_000
+/// How many bytes of files are read and hashed at once.
+priv const BATCH_BYTES: u64 = 67_108_864
+
+/// A linked list of pattern files, deepest first, shared between directories.
+priv struct IgnNode {
+    list: gitdata.PatternList
+    parent: u64
+    hash: Vec<u8>
+}
+
+priv struct AttrNode {
+    file: gitdata.AttrFile
+    parent: u64
+    hash: Vec<u8>
+}
+
+priv const NONE: u64 = 0xffff_ffff_ffff_ffff
+
+/// A file of the tree whose blob is known, or to be found by job `job`.
+priv struct Leaf {
+    name: Vec<u8>
+    mode: u32
+    oid: Vec<u8> = []
+    job: u64 = NONE
+}
+
+priv struct Node {
+    parent: u64
+    name: Vec<u8>
+    path: Vec<u8>
+    leaves: Vec<Leaf> = []
+    /// Trees known whole: from the cache, or of a directory only the index has.
+    known: Vec<Leaf> = []
+    /// Whether its tree depends only on what its key names.
+    pure: bool = true
+    key: Vec<u8> = []
+    oid: Vec<u8> = []
+    empty: bool = false
+}
+
+/// A file to read and hash.
+priv struct Job {
+    path: Vec<u8>
+    entry: capture.format.Entry
+    conv: gitdata.Conversion
+    /// The index's blob for the path, for `auto` line endings.
+    index_oid: Vec<u8>
+    key: Vec<u8>
+    oid: Vec<u8> = []
+}
+
+/// A directory to walk.
+priv struct Work {
+    node: u64
+    entries: Vec<capture.format.Entry>
+    /// The index entries under it: `[lo, hi)`.
+    lo: u64
+    hi: u64
+    ign: u64
+    attr: u64
+    /// Inside a directory `.gitignore` excludes: only tracked files count.
+    tracked_only: bool
+}
+
+/// A name of a directory's index entries: the entry itself, and the range of those under it.
+priv struct Comp {
+    name: Vec<u8>
+    direct: u64 = NONE
+    conflict: bool = false
+    lo: u64 = 0
+    hi: u64 = 0
+}
+
+priv struct Walk {
+    root: capture.format.Key
+    facts: Facts
+    ign: Vec<IgnNode> = []
+    attr: Vec<AttrNode> = []
+    macros: Vec<gitdata.Macro> = []
+    nodes: Vec<Node> = []
+    jobs: Vec<Job> = []
+    work: Vec<Work> = []
+    stats: Stats = Stats {}
+    notes: Vec<str> = []
+    foreign: Vec<str> = []
+    foreign_count: u64 = 0
+    budget: gitdata.Budget = gitdata.Budget { left: 200_000_000 }
+    config_hash: Vec<u8> = []
+    entries: u64 = 0
+}
+
+priv fn sha(parts: [[u8]]) -> Vec<u8> {
+    let h = std.crypto.Sha256.new()
+    for p in parts {
+        let n = std.bytes.Bytes.new()
+        n.push_u64_le(p.len())
+        h.update(n.view_of())
+        h.update(p)
+    }
+    h.finish().to_vec()
+}
+
+priv fn u64_bytes(v: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(v)
+    b.into_vec()
+}
+
+/// The checkpoint of the capture whose root is `req.root`.
+pub fn derive(req: Request) -> Derived needs { Objects, Repo, Cache } fails { Failure } {
+    let top = read_dir(req.root)?
+    let (git, facts) = read_gitdir(req.root, top.view_of())?
+    let algo = facts.algo
+    let w = Walk { root: req.root, facts }
+    w.stats.dirs_read += 1
+    for n in w.facts.notes { w.notes.push(n.clone()) }
+    // The workspace's objects first: the index's blobs and HEAD's history must be in the
+    // server's repository before anything names them.
+    // A shallow clone's commits whose parents it lacks are the repository's to know first, or
+    // git takes those parents for missing.
+    if !w.facts.shallow.is_empty() { Repo.shallow(w.facts.shallow.clone()) catch { e => fail repo_failed(e) } }
+    import_objects(git, algo, mut w.stats, mut w.notes)?
+    if !w.facts.head.is_empty() {
+        let has = Repo.has([w.facts.head.clone()]) catch { e => fail repo_failed(e) }
+        if has.is_empty() || !has[0] { fail Failure.Refused { why: "HEAD names commit ${gitdata.hex(w.facts.head.view_of())}, which is not in the repository's objects" } }
+        let whole = Repo.connected(w.facts.head.clone()) catch { e => fail repo_failed(e) }
+        if !whole { fail Failure.Refused { why: "the history of HEAD is not all in the repository's objects (a partial clone, alternates, or objects git lost)" } }
+    }
+    // What decides how every file converts, for the cache's keys.
+    let cfg = std.bytes.Bytes.new()
+    cfg.push_str("v1 ${algo.name()} ${w.facts.filemode} ${std.text.show(w.facts.autocrlf)} ${w.facts.eol_crlf}")
+    for f in w.facts.filters {
+        cfg.push_byte(0)
+        cfg.push_bytes(f.view_of())
+    }
+    w.config_hash = sha([cfg.view_of()])
+    // info/exclude and info/attributes are the base of every directory's.
+    let ign_base = NONE
+    if w.facts.exclude is .Some(x) {
+        w.ign.push(IgnNode { list: x.clone(), parent: NONE, hash: sha([b"exclude", list_id(x).view_of()]) })
+        ign_base = 0
+    }
+    let attr_base = NONE
+    if w.facts.attributes is .Some(a) {
+        w.attr.push(AttrNode { file: a.clone(), parent: NONE, hash: sha([b"attributes", attr_id(a).view_of()]) })
+        attr_base = 0
+        for m in a.macros { w.macros.push(m.clone()) }
+    }
+    w.nodes.push(Node { parent: NONE, name: [], path: [], pure: false })
+    let count = w.facts.index.entries.len()
+    w.work.push(Work { node: 0, entries: top, lo: 0, hi: count, ign: ign_base, attr: attr_base, tracked_only: false })
+    while w.work.len() > 0 {
+        let item = w.work.pop() ?? break
+        walk_dir(mut w, move item)?
+    }
+    hash_jobs(mut w, algo)?
+    let tree = build_trees(mut w, algo)?
+    // The commit: on HEAD, as Mend.
+    let who = gitdata.Signature { name: "Mend", email: "mend@localhost", secs: req.when }
+    let parents: Vec<Vec<u8>> = []
+    if !w.facts.head.is_empty() { parents.push(w.facts.head.clone()) }
+    let commit = gitdata.encode_commit(tree.view_of(), parents.view_of(), who, who, req.message)
+    let oid = gitdata.object_id(algo, .Commit, commit.view_of())
+    let have = Repo.has([oid.clone()]) catch { e => fail repo_failed(e) }
+    if have.is_empty() || !have[0] {
+        write_objects(algo, [(gitdata.ObjType.Commit, commit)])?
+        w.stats.objects_written += 1
+    }
+    Derived {
+        algo, commit: oid, tree, head: w.facts.head.clone(), branch: w.facts.branch.clone(),
+        foreign: w.foreign.clone(), foreign_count: w.foreign_count, notes: w.notes.clone(), stats: w.stats,
+    }
+}
+
+/// What a pattern file's patterns are, for a cache key.
+priv fn list_id(l: gitdata.PatternList) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(l.base.view_of())
+    for p in l.patterns {
+        b.push_byte(0)
+        b.push_bytes(p.text.view_of())
+        b.push_byte(if p.negative { 'n' } else { 'p' })
+        b.push_byte(if p.mustbedir { 'd' } else { 'f' })
+    }
+    sha([b.view_of()])
+}
+
+priv fn attr_id(a: gitdata.AttrFile) -> Vec<u8> { sha([std.bytes.of_str(std.text.show(a)).view_of()]) }
+
+priv fn excluded(w: Walk, top: u64, path: [u8], is_dir: bool, mut bud: gitdata.Budget) -> bool {
+    let at = top
+    while at != NONE {
+        let n = w.ign[at]
+        if gitdata.match_list(n.list, path, is_dir, mut bud) is .Some(x) { return x }
+        if bud.spent { return false }
+        at = n.parent
+    }
+    false
+}
+
+priv fn conversion_of(w: Walk, top: u64, path: [u8], mut bud: gitdata.Budget) -> gitdata.Conversion {
+    let files: Vec<gitdata.AttrFile> = []
+    let at = top
+    while at != NONE {
+        files.push(w.attr[at].file.clone())
+        at = w.attr[at].parent
+    }
+    let a = gitdata.checkin_attrs(files.view_of(), w.macros.view_of(), path, mut bud)
+    gitdata.conversion(a, w.facts.autocrlf, w.facts.eol_crlf, w.facts.filters.view_of())
+}
+
+/// The index entries of the directory with prefix `pre` in `[lo, hi)`, by name.
+priv fn comps_of(ix: [gitdata.IndexEntry], pre: [u8], lo: u64, hi: u64) -> Vec<Comp> {
+    let out: Vec<Comp> = []
+    let i = lo
+    while i < hi {
+        let p = ix[i].path.view_of()
+        let rel = p[pre.len()..p.len()]
+        let slash = std.bytes.find_byte(rel, 0, rel.len(), '/')
+        if slash == rel.len() {
+            let c = Comp { name: rel.to_vec() }
+            let j = i
+            while j < hi && std.bytes.eq(ix[j].path.view_of(), p) {
+                if ix[j].stage == 0 { c.direct = j } else { c.conflict = true }
+                if c.direct == NONE && ix[j].stage > 0 { c.direct = j }
+                j += 1
+            }
+            out.push(c)
+            i = j
+        } else {
+            let name = rel[0..slash]
+            let prefix_len = pre.len() + slash + 1
+            let j = i + 1
+            while j < hi {
+                let q = ix[j].path.view_of()
+                if q.len() <= prefix_len || !std.bytes.eq(q[0..prefix_len], p[0..prefix_len]) { break }
+                j += 1
+            }
+            out.push(Comp { name: name.to_vec(), lo: i, hi: j })
+            i = j
+        }
+    }
+    // By name, as the work tree's entries are; an entry and a range of one name sit together.
+    out.sort_by { a, b => if capture.format.name_before(a.name.view_of(), b.name.view_of()) { Ordering.Less } else if capture.format.name_before(b.name.view_of(), a.name.view_of()) { Ordering.Greater } else { Ordering.Equal } }
+    out
+}
+
+priv fn mode_of_stat(e: capture.format.Entry, ie: Option<gitdata.IndexEntry>, filemode: bool) -> u32 {
+    if e.kind == .Symlink { return gitdata.MODE_LINK }
+    if !filemode {
+        if ie is .Some(x) && (x.mode == gitdata.MODE_FILE || x.mode == gitdata.MODE_EXEC) { return x.mode }
+        return gitdata.MODE_FILE
+    }
+    if e.mode & 0o100 != 0 { gitdata.MODE_EXEC } else { gitdata.MODE_FILE }
+}
+
+/// git's stat check, as far as a capture can make it.
+priv fn stat_clean(w: Walk, ie: gitdata.IndexEntry, e: capture.format.Entry) -> bool {
+    if ie.stage != 0 || ie.intent_to_add { return false }
+    let regular = ie.mode == gitdata.MODE_FILE || ie.mode == gitdata.MODE_EXEC
+    if e.kind == .Symlink && ie.mode != gitdata.MODE_LINK { return false }
+    if e.kind == .File && !regular { return false }
+    if e.kind == .File && w.facts.filemode && ((e.mode & 0o100 != 0) != (ie.mode == gitdata.MODE_EXEC)) { return false }
+    if e.sec < 0 || e.sec.to_u64() != ie.mtime_sec.to_u64() || e.nsec != ie.mtime_nsec { return false }
+    if (e.size & 0xffff_ffff) != ie.size.to_u64() { return false }
+    // Racy: written in the same instant as the index or after it.
+    let isec = w.facts.index_sec
+    if isec != 0 {
+        let ms = ie.mtime_sec.to_i64()
+        if isec < ms || (isec == ms && w.facts.index_nsec <= ie.mtime_nsec) { return false }
+    }
+    readable(e)
+}
+
+priv fn keep_flag(ie: gitdata.IndexEntry) -> bool { ie.stage == 0 && (ie.valid || ie.skip_worktree) }
+
+/// A digest of index entries `[lo, hi)`: everything of them a directory's tree depends on.
+priv fn range_digest(w: Walk, lo: u64, hi: u64) -> (Vec<u8>, bool) {
+    let h = std.crypto.Sha256.new()
+    let gitlink = false
+    let ix = w.facts.index.entries.view_of()
+    for i in lo..hi {
+        let e = ix[i]
+        if e.mode == gitdata.MODE_GITLINK { gitlink = true }
+        let b = std.bytes.Bytes.new()
+        b.push_u64_le(e.path.len())
+        b.push_bytes(e.path.view_of())
+        b.push_u32_le(e.mode)
+        b.push_bytes(e.oid.view_of())
+        b.push_byte(e.stage)
+        b.push_u32_le(e.mtime_sec)
+        b.push_u32_le(e.mtime_nsec)
+        b.push_u32_le(e.size)
+        let flags: u8 = (if e.valid { 1 } else { 0 }) | (if e.skip_worktree { 2 } else { 0 }) | (if e.intent_to_add { 4 } else { 0 })
+        b.push_byte(flags)
+        let isec = w.facts.index_sec
+        let ms = e.mtime_sec.to_i64()
+        let racy = isec != 0 && (isec < ms || (isec == ms && w.facts.index_nsec <= e.mtime_nsec))
+        b.push_byte(if racy { 1 } else { 0 })
+        h.update(b.view_of())
+    }
+    (h.finish().to_vec(), gitlink)
+}
+
+priv fn mark_impure(mut w: Walk, node: u64) {
+    let at = node
+    while at != NONE {
+        w.nodes[at].pure = false
+        at = w.nodes[at].parent
+    }
+}
+
+/// A child directory waiting for the cache or the store.
+priv struct Pending {
+    entry: capture.format.Entry
+    comp: u64
+    key: Vec<u8>
+    tracked_only: bool
+}
+
+priv fn walk_dir(mut w: Walk, move item: Work) needs { Objects, Repo, Cache } fails { Failure } {
+    let node = item.node
+    let path = w.nodes[node].path.clone()
+    let pre_slash: Vec<u8> = path.clone()
+    if !path.is_empty() { pre_slash.push('/') }
+    w.entries += item.entries.len()
+    if w.entries > ENTRIES_MAX { fail Failure.Refused { why: "the work tree has more than $ENTRIES_MAX entries" } }
+    // This directory's own patterns.
+    let ign = item.ign
+    let attr = item.attr
+    if !item.tracked_only {
+        if find_entry(item.entries.view_of(), b".gitignore") is .Some(g) && g.kind == .File && readable(g) {
+            let p = join(path.view_of(), b".gitignore")
+            let bytes = read_file(g, p.view_of(), gitdata.PATTERN_FILE_MAX)?
+            let list = gitdata.parse_ignore(bytes.view_of(), path.view_of()) catch { e => fail Failure.Refused { why: "${shown(p.view_of())}: ${e.why}" } }
+            let parent_hash = if ign == NONE { [] } else { w.ign[ign].hash.clone() }
+            let hash = sha([parent_hash.view_of(), list_id(list).view_of()])
+            w.ign.push(IgnNode { list, parent: ign, hash })
+            ign = w.ign.len() - 1
+        }
+    }
+    if find_entry(item.entries.view_of(), b".gitattributes") is .Some(g) && g.kind == .File && readable(g) {
+        let p = join(path.view_of(), b".gitattributes")
+        let bytes = read_file(g, p.view_of(), gitdata.PATTERN_FILE_MAX)?
+        let f = gitdata.parse_attrs(bytes.view_of(), path.view_of(), path.is_empty()) catch { e => fail Failure.Refused { why: "${shown(p.view_of())}: ${e.why}" } }
+        // Macros count from the top file; info/attributes' come later and win.
+        if path.is_empty() {
+            let mine = f.macros.clone()
+            for m in w.macros { mine.push(m.clone()) }
+            w.macros = mine
+        }
+        let parent_hash = if attr == NONE { [] } else { w.attr[attr].hash.clone() }
+        let hash = sha([parent_hash.view_of(), attr_id(f).view_of()])
+        // Deeper files have precedence: they come first in the chain.
+        w.attr.push(AttrNode { file: f, parent: attr, hash })
+        attr = w.attr.len() - 1
+    }
+    let comps = comps_of(w.facts.index.entries.view_of(), pre_slash.view_of(), item.lo, item.hi)
+    let seen: Vec<bool> = Vec.filled(comps.len(), false)
+    let pending: Vec<Pending> = []
+    let ci: u64 = 0
+    for e in item.entries {
+        let name = e.name.view_of()
+        // The repository's own directory.
+        if path.is_empty() && std.bytes.eq(name, b".git") { continue }
+        let full = join(path.view_of(), name)
+        // The index entries of this name: comps are sorted as the entries are.
+        while ci < comps.len() && capture.format.name_before(comps[ci].name.view_of(), name) { ci += 1 }
+        let direct = NONE
+        let range: u64 = NONE
+        let k = ci
+        while k < comps.len() && std.bytes.eq(comps[k].name.view_of(), name) {
+            seen[k] = true
+            if comps[k].direct != NONE { direct = k } else { range = k }
+            k += 1
+        }
+        let ie: Option<gitdata.IndexEntry> = if direct != NONE { .Some(w.facts.index.entries[comps[direct].direct].clone()) } else { .None }
+        match e.kind {
+            .File | .Symlink => {
+                if ie is .Some(x) && keep_flag(x) {
+                    w.nodes[node].leaves.push(Leaf { name: name.to_vec(), mode: x.mode, oid: x.oid.clone() })
+                    continue
+                }
+                if ie is .Some(x) && x.mode != gitdata.MODE_GITLINK && stat_clean(w, x, e) {
+                    w.stats.files_clean += 1
+                    w.nodes[node].leaves.push(Leaf { name: name.to_vec(), mode: mode_of_stat(e, ie, w.facts.filemode), oid: x.oid.clone() })
+                    continue
+                }
+                let tracked = ie.is_some()
+                if !tracked {
+                    if item.tracked_only { continue }
+                    let bud = gitdata.Budget { left: w.budget.left }
+                    let ex = excluded(w, ign, full.view_of(), false, mut bud)
+                    if bud.spent { fail Failure.Refused { why: "a .gitignore pattern takes too long to match ${shown(full.view_of())}" } }
+                    w.budget.left = bud.left
+                    if ex { continue }
+                }
+                if !readable(e) { fail Failure.Refused { why: "${shown(full.view_of())} could not be read when the workspace saved it" } }
+                let mode = mode_of_stat(e, ie, w.facts.filemode)
+                if e.kind == .Symlink {
+                    // A symlink's blob is its target, written like a file's.
+                    w.nodes[node].leaves.push(Leaf { name: name.to_vec(), mode, job: w.jobs.len() })
+                    w.jobs.push(Job { path: full.clone(), entry: e.clone(), conv: gitdata.Conversion { crlf: .Binary, ident: false }, index_oid: [], key: [] })
+                    continue
+                }
+                if e.size > gitdata.OBJECT_MAX { fail Failure.Refused { why: "${shown(full.view_of())} is ${e.size} bytes, past the ${gitdata.OBJECT_MAX} a checkpoint takes of one file" } }
+                let bud = gitdata.Budget { left: w.budget.left }
+                let conv = conversion_of(w, attr, full.view_of(), mut bud)
+                if bud.spent { fail Failure.Refused { why: "a .gitattributes pattern takes too long to match ${shown(full.view_of())}" } }
+                w.budget.left = bud.left
+                let index_oid: Vec<u8> = if ie is .Some(x) { x.oid.clone() } else { [] }
+                w.nodes[node].leaves.push(Leaf { name: name.to_vec(), mode, job: w.jobs.len() })
+                w.jobs.push(Job { path: full.clone(), entry: e.clone(), conv, index_oid, key: [] })
+            },
+            .Dir => {
+                if ie is .Some(x) && x.mode == gitdata.MODE_GITLINK {
+                    // A submodule: the commit its HEAD names, or the index's when it has none.
+                    let oid = gitlink_of(w.root, full.view_of(), e, w.facts.algo)? ?? x.oid.clone()
+                    w.nodes[node].leaves.push(Leaf { name: name.to_vec(), mode: gitdata.MODE_GITLINK, oid })
+                    mark_impure(mut w, node)
+                    continue
+                }
+                let has_range = range != NONE
+                let bud = gitdata.Budget { left: w.budget.left }
+                let ex = !item.tracked_only && excluded(w, ign, full.view_of(), true, mut bud)
+                if bud.spent { fail Failure.Refused { why: "a .gitignore pattern takes too long to match ${shown(full.view_of())}" } }
+                w.budget.left = bud.left
+                if (ex || item.tracked_only) && !has_range { continue }
+                let lo = if has_range { comps[range].lo } else { 0 }
+                let hi = if has_range { comps[range].hi } else { 0 }
+                let (digest, gitlink) = range_digest(w, lo, hi)
+                let .Some(child) = e.tree() else { fail Failure.Refused { why: "${shown(full.view_of())} could not be read when the workspace saved it" } }
+                let ign_hash = if ign == NONE { [] } else { w.ign[ign].hash.clone() }
+                let attr_hash = if attr == NONE { [] } else { w.attr[attr].hash.clone() }
+                let macros = sha([std.bytes.of_str(std.text.show(w.macros)).view_of()])
+                let to = ex || item.tracked_only
+                let key = if gitlink { [] } else { sha([b"dir", w.config_hash.view_of(), child.b[0..32], full.view_of(), ign_hash.view_of(), attr_hash.view_of(), macros.view_of(), digest.view_of(), if to { b"t" } else { b"a" }]) }
+                pending.push(Pending { entry: e.clone(), comp: range, key, tracked_only: to })
+            },
+        }
+    }
+    // Index entries with nothing of that name in the work tree: gone, unless git leaves them.
+    for k in 0..comps.len() {
+        if seen[k] { continue }
+        let c = comps[k]
+        if c.direct != NONE {
+            let x = w.facts.index.entries[c.direct].clone()
+            if keep_flag(x) { w.nodes[node].leaves.push(Leaf { name: c.name.clone(), mode: x.mode, oid: x.oid.clone() }) }
+        } else {
+            index_only(mut w, node, c.name.view_of(), c.lo, c.hi)?
+        }
+    }
+    // The child directories: from the cache, or read in one ask.
+    let keys: Vec<Vec<u8>> = []
+    for p in pending { if !p.key.is_empty() { keys.push(p.key.clone()) } }
+    let cached = if keys.is_empty() { [] } else { Cache.trees(keys) }
+    let ci2: u64 = 0
+    let to_read: Vec<Pending> = []
+    for p in move pending {
+        if !p.key.is_empty() {
+            let hit: Option<Vec<u8>> = if ci2 < cached.len() { cached[ci2].clone() } else { .None }
+            ci2 += 1
+            if hit is .Some(oid) {
+                w.stats.dirs_cached += 1
+                if !oid.is_empty() { w.nodes[node].known.push(Leaf { name: p.entry.name.clone(), mode: gitdata.MODE_TREE, oid }) }
+                continue
+            }
+        }
+        to_read.push(p)
+    }
+    let dkeys: Vec<capture.format.Key> = []
+    for p in to_read { dkeys.push(p.entry.tree() ?? capture.format.Key { b: [0; 32] }) }
+    let listings = read_dirs(dkeys)?
+    w.stats.dirs_read += listings.len()
+    for i in 0..to_read.len() {
+        let p = to_read[i]
+        let name = p.entry.name.view_of()
+        let full = join(path.view_of(), name)
+        let listing = listings[i]
+        if find_entry(listing.view_of(), b".git") is .Some(g) {
+            // A repository of its own inside the work tree, which the index does not track:
+            // `git add -A` adds it as a gitlink at its HEAD.
+            if p.comp != NONE { fail Failure.Refused { why: "${shown(full.view_of())} holds a repository of its own and files the project tracks" } }
+            let .Some(oid) = embedded_head(w.root, full.view_of(), g, w.facts.algo)? else { fail Failure.Refused { why: "${shown(full.view_of())} is a repository with no commit checked out, which git add -A refuses" } }
+            w.nodes[node].leaves.push(Leaf { name: name.to_vec(), mode: gitdata.MODE_GITLINK, oid })
+            if g.kind != .Dir { mark_impure(mut w, node) }
+            continue
+        }
+        let child = w.nodes.len()
+        w.nodes.push(Node { parent: node, name: name.to_vec(), path: full, key: p.key.clone(), pure: !p.key.is_empty() })
+        if p.key.is_empty() { mark_impure(mut w, child) }
+        let lo: u64 = if p.comp != NONE { comps[p.comp].lo } else { 0 }
+        let hi: u64 = if p.comp != NONE { comps[p.comp].hi } else { 0 }
+        w.work.push(Work { node: child, entries: listing.clone(), lo, hi, ign, attr, tracked_only: p.tracked_only })
+    }
+}
+
+/// Entries of `[lo, hi)` under a directory the work tree no longer has, which git leaves in the
+/// index: `assume-unchanged` and `skip-worktree` ones.
+priv fn index_only(mut w: Walk, node: u64, name: [u8], lo: u64, hi: u64) fails { Failure } {
+    // The directories made here, by their parent and name: nothing else of the walk is under a
+    // directory the work tree does not have.
+    let made: Map<Vec<u8>, u64> = Map.new()
+    for i in lo..hi {
+        let x = w.facts.index.entries[i].clone()
+        if !keep_flag(x) { continue }
+        // Its path below this node's.
+        let base = w.nodes[node].path.len() + (if w.nodes[node].path.is_empty() { 0 } else { 1 })
+        let rel = x.path.view_of()[base..x.path.len()]
+        let at = node
+        let start: u64 = 0
+        for k in 0..rel.len() {
+            if rel[k] == '/' {
+                let part = rel[start..k]
+                let key = join(std.bytes.of_str("$at").view_of(), part)
+                let found = made.lookup(key) ?? NONE
+                if found == NONE {
+                    let p = join(w.nodes[at].path.view_of(), part)
+                    w.nodes.push(Node { parent: at, name: part.to_vec(), path: p, pure: false })
+                    found = w.nodes.len() - 1
+                    made.insert(key, found)
+                }
+                at = found
+                start = k + 1
+            }
+        }
+        w.nodes[at].leaves.push(Leaf { name: rel[start..rel.len()].to_vec(), mode: x.mode, oid: x.oid.clone() })
+    }
+    let _ = name
+}
+
+/// The commit a submodule's checkout is at, through its `.git` (a directory, or a file that names
+/// one inside the repository), or `None` when it has none.
+priv fn gitlink_of(root: capture.format.Key, path: [u8], dir: capture.format.Entry, algo: gitdata.Algo) -> Option<Vec<u8>> needs { Objects } fails { Failure } {
+    let .Some(k) = dir.tree() else { return .None }
+    let listing = read_dir(k)?
+    let .Some(g) = find_entry(listing.view_of(), b".git") else { return .None }
+    embedded_head(root, path, g, algo)?
+}
+
+priv fn embedded_head(root: capture.format.Key, path: [u8], g: capture.format.Entry, algo: gitdata.Algo) -> Option<Vec<u8>> needs { Objects } fails { Failure } {
+    let gitdir: Vec<u8> = match g.kind {
+        .Dir => join(path, b".git"),
+        .File => {
+            let bytes = read_file(g, join(path, b".git").view_of(), gitdata.REF_FILE_MAX)?
+            let named = gitdata.parse_gitfile(bytes.view_of()) catch { gitdata.Bad { .. } => return .None }
+            // A path inside this repository only: `/workspace/repo/...` or relative to the
+            // submodule's directory.
+            let rel: Vec<u8> = if named.len() > 0 && named[0] == '/' {
+                let top = b"/workspace/repo/"
+                if !std.bytes.starts_with(named.view_of(), top) { return .None }
+                named.view_of()[top.len()..named.len()].to_vec()
+            } else {
+                join(path, named.view_of())
+            }
+            normalize(rel.view_of()) ?? return .None
+        },
+        .Symlink => return .None,
+    }
+    let (oid, _) = resolve_head(root, gitdir.view_of(), algo, false)?
+    if oid.is_empty() { .None } else { .Some(oid) }
+}
+
+/// The key a file's blob is known by in the cache: its bytes as the capture names them, and how it
+/// converts.
+priv fn content_key(algo: gitdata.Algo, j: Job) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("blob ${algo.name()} ${std.text.show(j.conv.crlf)} ${j.conv.ident} ")
+    b.push_u64_le(j.entry.size)
+    if j.entry.kind == .Symlink {
+        b.push_str("link ")
+        b.push_bytes(j.entry.target.view_of())
+    }
+    if j.entry.list is .Some(k) { b.push_bytes(k.b[0..32]) }
+    for x in j.entry.extents {
+        b.push_u64_le(x.offset)
+        b.push_u64_le(x.len)
+        b.push_bytes(x.key.b[0..32])
+    }
+    // `auto` that looks at the index's blob depends on it too.
+    b.push_bytes(j.index_oid.view_of())
+    sha([b.view_of()])
+}
+
+/// Finds every job's blob: from the cache, or read, converted, hashed, and written into the
+/// server's repository when it does not have it.
+priv fn hash_jobs(mut w: Walk, algo: gitdata.Algo) needs { Objects, Repo, Cache } fails { Failure } {
+    let keys: Vec<Vec<u8>> = []
+    let want: Vec<u64> = []
+    for i in 0..w.jobs.len() {
+        if !w.jobs[i].oid.is_empty() { continue }
+        let k = content_key(algo, w.jobs[i])
+        w.jobs[i].key = k.clone()
+        keys.push(k)
+        want.push(i)
+    }
+    let hits = if keys.is_empty() { [] } else { Cache.blobs(keys) }
+    let misses: Vec<u64> = []
+    for n in 0..want.len() {
+        let i = want[n]
+        if n < hits.len() && hits[n] is .Some(oid) {
+            w.jobs[i].oid = oid.clone()
+            w.stats.files_cached += 1
+        } else {
+            misses.push(i)
+        }
+    }
+    let total: u64 = 0
+    let at: u64 = 0
+    while at < misses.len() {
+        // A batch of files up to BATCH_BYTES, read in one ask.
+        let end = at
+        let bytes: u64 = 0
+        while end < misses.len() && (end == at || bytes + w.jobs[misses[end]].entry.size <= BATCH_BYTES) {
+            bytes += w.jobs[misses[end]].entry.size
+            end += 1
+        }
+        total += bytes
+        if total > CONTENT_MAX { fail Failure.Refused { why: "the checkpoint would read more than $CONTENT_MAX bytes of new files" } }
+        let lists: Vec<Vec<capture.format.Extent>> = []
+        let chunk_keys: Vec<capture.format.Key> = []
+        for n in at..end {
+            let e = w.jobs[misses[n]].entry
+            let xs: Vec<capture.format.Extent> = if e.kind == .Symlink { [] } else { extents_of(e)? }
+            for x in xs { chunk_keys.push(x.key) }
+            lists.push(xs)
+        }
+        let chunks = if chunk_keys.is_empty() { [] } else { Objects.fetch(chunk_keys, .Chunk) catch { d => fail damaged(d) } }
+        let ck: u64 = 0
+        let objects: Vec<(gitdata.ObjType, Vec<u8>)> = []
+        let oids: Vec<Vec<u8>> = []
+        let seen: Set<Vec<u8>> = Set.new()
+        let put: Vec<(Vec<u8>, Vec<u8>)> = []
+        for n in at..end {
+            let i = misses[n]
+            let xs = lists[n - at]
+            if ck + xs.len() > chunks.len() { fail Failure.Again { why: "the store gave back fewer chunks than asked for" } }
+            let raw = if w.jobs[i].entry.kind == .Symlink { w.jobs[i].entry.target.clone() } else { fill(w.jobs[i].entry.size, xs.view_of(), chunks.view_of()[ck..ck + xs.len()])? }
+            ck += xs.len()
+            w.stats.bytes_read += raw.len()
+            let conv = w.jobs[i].conv
+            if !conv.foreign.is_empty() {
+                w.foreign_count += 1
+                if w.foreign.len() < 100 { w.foreign.push("${shown(w.jobs[i].path.view_of())} (${conv.foreign})") }
+            }
+            let index_crlf = if gitdata.needs_index_blob(conv, raw.view_of()) && !w.jobs[i].index_oid.is_empty() {
+                let blob = Repo.blob(w.jobs[i].index_oid.clone(), gitdata.OBJECT_MAX) catch { e => fail repo_failed(e) }
+                if blob is .Some(bb) { gitdata.crlf_text(bb.view_of()) } else { false }
+            } else { false }
+            let data = gitdata.to_git(conv, raw.view_of(), index_crlf)
+            let oid = gitdata.object_id(algo, .Blob, data.view_of())
+            w.jobs[i].oid = oid.clone()
+            w.stats.files_hashed += 1
+            put.push((w.jobs[i].key.clone(), oid.clone()))
+            if seen.insert(oid.clone()) {
+                oids.push(oid)
+                objects.push((gitdata.ObjType.Blob, data))
+            }
+        }
+        // Only what the repository lacks is written.
+        let have = Repo.has(oids.clone()) catch { e => fail repo_failed(e) }
+        let fresh: Vec<(gitdata.ObjType, Vec<u8>)> = []
+        let k: u64 = 0
+        for o in move objects {
+            if k >= have.len() || !have[k] { fresh.push(o) }
+            k += 1
+        }
+        w.stats.objects_written += fresh.len()
+        write_objects(algo, fresh)?
+        Cache.put_blobs(put)
+        at = end
+    }
+    // Every job's blob into its leaf.
+    for nd in mut w.nodes {
+        for l in mut nd.leaves {
+            if l.job != NONE {
+                l.oid = w.jobs[l.job].oid.clone()
+                l.job = NONE
+            }
+        }
+    }
+}
+
+/// Every directory's tree, deepest first, each written when the repository lacks it; the root's.
+priv fn build_trees(mut w: Walk, algo: gitdata.Algo) -> Vec<u8> needs { Repo, Cache } fails { Failure } {
+    let objects: Vec<(gitdata.ObjType, Vec<u8>)> = []
+    let oids: Vec<Vec<u8>> = []
+    let seen: Set<Vec<u8>> = Set.new()
+    let put: Vec<(Vec<u8>, Vec<u8>)> = []
+    // Children come after their parents in `nodes`: from the end, each child is done before its
+    // parent needs it.
+    let i = w.nodes.len()
+    while i > 0 {
+        i -= 1
+        let entries: Vec<gitdata.TreeEntry> = []
+        for l in w.nodes[i].leaves {
+            if let_refused(l) is .Some(why) { fail Failure.Refused { why: "${shown(join(w.nodes[i].path.view_of(), l.name.view_of()).view_of())}: $why" } }
+            entries.push(gitdata.TreeEntry { mode: l.mode, name: l.name.clone(), oid: l.oid.clone() })
+        }
+        for l in w.nodes[i].known {
+            if gitdata.tree_name_refused(l.name.view_of(), false) is .Some(why) { fail Failure.Refused { why: "${shown(join(w.nodes[i].path.view_of(), l.name.view_of()).view_of())}: $why" } }
+            entries.push(gitdata.TreeEntry { mode: gitdata.MODE_TREE, name: l.name.clone(), oid: l.oid.clone() })
+        }
+        if entries.is_empty() {
+            w.nodes[i].empty = true
+            if w.nodes[i].pure && !w.nodes[i].key.is_empty() { put.push((w.nodes[i].key.clone(), [])) }
+            continue
+        }
+        let bytes = gitdata.encode_tree(entries) catch { e => fail Failure.Refused { why: "${shown(w.nodes[i].path.view_of())}: ${e.why}" } }
+        let oid = gitdata.object_id(algo, .Tree, bytes.view_of())
+        w.nodes[i].oid = oid.clone()
+        if w.nodes[i].pure && !w.nodes[i].key.is_empty() { put.push((w.nodes[i].key.clone(), oid.clone())) }
+        if seen.insert(oid.clone()) {
+            oids.push(oid)
+            objects.push((gitdata.ObjType.Tree, bytes))
+        }
+        let p = w.nodes[i].parent
+        if p != NONE {
+            let name = w.nodes[i].name.clone()
+            w.nodes[p].known.push(Leaf { name, mode: gitdata.MODE_TREE, oid: w.nodes[i].oid.clone() })
+        }
+    }
+    let root = if w.nodes[0].empty { gitdata.object_id(algo, .Tree, []) } else { w.nodes[0].oid.clone() }
+    if w.nodes[0].empty && seen.insert(root.clone()) {
+        oids.push(root.clone())
+        objects.push((gitdata.ObjType.Tree, []))
+    }
+    let have = Repo.has(oids.clone()) catch { e => fail repo_failed(e) }
+    let fresh: Vec<(gitdata.ObjType, Vec<u8>)> = []
+    let k: u64 = 0
+    for o in move objects {
+        if k >= have.len() || !have[k] { fresh.push(o) }
+        k += 1
+    }
+    w.stats.objects_written += fresh.len()
+    write_objects(algo, fresh)?
+    Cache.put_trees(put)
+    root
+}
+
+priv fn let_refused(l: Leaf) -> Option<str> { gitdata.tree_name_refused(l.name.view_of(), l.mode == gitdata.MODE_LINK) }

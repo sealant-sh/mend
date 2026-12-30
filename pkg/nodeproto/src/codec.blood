@@ -94,17 +94,26 @@ priv fn id_ok(s: str) -> bool {
     true
 }
 
+/// A commit as git names it: 40 or 64 lowercase hexadecimal digits, or "" for none (an unborn
+/// `HEAD`). Anything else would reach git as an argument.
+pub fn commit_ok(c: str) -> bool {
+    if c.is_empty() { return true }
+    if c.len() != 40 && c.len() != 64 { return false }
+    for i in 0..c.len() {
+        let b = c.byte(i)
+        if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
+    }
+    true
+}
+
 /// What is wrong with a body, if anything.
 pub fn Body.problem(b: Body) -> Option<str> {
     match b {
         .Taken => .None,
         .Text { text } => if text.len() > MAX_TEXT { .Some("text") } else { .None },
         .Ended { reason, .. } => if reason.len() > MAX_REASON { .Some("reason") } else { .None },
-        .Change { part, data, last, size } => {
-            if data.len() > MAX_CHANGE_PART { return .Some("change part") }
-            if size > MAX_CHANGE && (part != 0 || !data.is_empty() || !last) { return .Some("change size") }
-            .None
-        },
+        .Checkpoint { why, .. } => if why.len() > MAX_REASON { .Some("checkpoint") } else { .None },
+        .Base { commit } => if commit_ok(commit) { .None } else { .Some("base") },
         .Thread { id } => if id.is_empty() || id.len() > MAX_REASON { .Some("thread") } else { .None },
     }
 }
@@ -161,7 +170,7 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
         },
         .Export { session, branch, .. } => if is_uuid(session) && export_branch_ok(branch) { .None } else { .Some("export") },
         .Interrupt { session, turn } | .Ask { session, turn } => if is_uuid(session) && is_uuid(turn) { .None } else { .Some("id") },
-        .Ack { session, .. } | .Stop { session, .. } | .Moved { session } | .Noop { session, .. } => if is_uuid(session) { .None } else { .Some("session") },
+        .Ack { session, .. } | .Stop { session, .. } | .Moved { session } | .Noop { session, .. } | .Mark { session, .. } => if is_uuid(session) { .None } else { .Some("session") },
     }
 }
 
@@ -169,6 +178,6 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
 pub fn ToNode.session(m: ToNode) -> str {
     match m {
         .Welcome { .. } | .Beat => "",
-        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } => session.clone(),
+        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } | .Mark { session, .. } => session.clone(),
     }
 }

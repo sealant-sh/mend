@@ -1,0 +1,186 @@
+namespace gitdata
+
+// What `git add` does to a file's bytes before it hashes them (`convert_to_git`): a clean filter,
+// a working-tree encoding, line endings and `ident`. Line endings and `ident` are done here as
+// git's `convert.c` does them. A clean filter is a command of the workspace's, and a
+// working-tree encoding needs iconv: neither runs on the server, and `Conversion.foreign` says
+// which one a file would have needed.
+
+/// The settings of `core` that decide line endings.
+@derive(Copy, Eq, Show)
+pub enum AutoCrlf { No, Yes, Input }
+
+@derive(Copy, Eq, Show)
+pub enum CrlfAction { Undefined, Binary, Text, TextInput, TextCrlf, Auto, AutoCrlf, AutoInput }
+
+@derive(Eq, Show)
+pub struct Conversion {
+    pub crlf: CrlfAction
+    pub ident: bool
+    /// What git would run or need that the server does not: `filter <driver>` or
+    /// `working-tree-encoding <name>`. "" for none.
+    pub foreign: str = ""
+}
+
+priv fn crlf_of(v: AttrValue) -> CrlfAction {
+    match v {
+        .True => .Text,
+        .False => .Binary,
+        .Unset => .Undefined,
+        .Value(s) => {
+            if std.bytes.eq(s.view_of(), b"input") { .TextInput } else if std.bytes.eq(s.view_of(), b"auto") { .Auto } else { .Undefined }
+        },
+    }
+}
+
+/// How git converts a path with attributes `a` on checkin (`convert_attrs`). `filters` names the
+/// filter drivers whose `clean` or `process` the config defines.
+pub fn conversion(a: Checkin, auto: AutoCrlf, eol_crlf: bool, filters: [Vec<u8>]) -> Conversion {
+    let action = crlf_of(a.text)
+    if action == .Undefined { action = crlf_of(a.crlf) }
+    if action != .Binary {
+        let eol: u8 = match a.eol {
+            .Value(s) => if std.bytes.eq(s.view_of(), b"lf") { 1 } else if std.bytes.eq(s.view_of(), b"crlf") { 2 } else { 0 },
+            _ => 0,
+        }
+        if action == .Auto && eol == 1 { action = .AutoInput }
+        else if action == .Auto && eol == 2 { action = .AutoCrlf }
+        else if eol == 1 { action = .TextInput }
+        else if eol == 2 { action = .TextCrlf }
+    }
+    if action == .Text {
+        let crlf_eol = auto == .Yes || (auto != .Input && eol_crlf)
+        action = if crlf_eol { .TextCrlf } else { .TextInput }
+    }
+    if action == .Undefined {
+        action = match auto { .No => .Binary, .Yes => .AutoCrlf, .Input => .AutoInput }
+    }
+    let foreign = ""
+    if a.filter is .Value(d) {
+        for f in filters { if std.bytes.eq(f.view_of(), d.view_of()) { foreign = "filter ${std.text.from_utf8_lossy(d.view_of())}" } }
+    }
+    if a.encoding is .Value(e) {
+        // UTF-8 is no conversion; anything else needs iconv.
+        let name = std.text.from_utf8_lossy(e.view_of()).lower()
+        if name != "utf-8" && name != "utf8" && foreign.is_empty() { foreign = "working-tree-encoding $name" }
+    }
+    Conversion { crlf: action, ident: a.ident == AttrValue.True, foreign }
+}
+
+/// git's `gather_stats`.
+pub struct TextStats {
+    pub nul: u64 = 0
+    pub lonecr: u64 = 0
+    pub lonelf: u64 = 0
+    pub crlf: u64 = 0
+    pub printable: u64 = 0
+    pub nonprintable: u64 = 0
+}
+
+pub fn text_stats(buf: [u8]) -> TextStats {
+    let s = TextStats {}
+    let i: u64 = 0
+    let n = buf.len()
+    while i < n {
+        let c = buf[i]
+        if c == '\r' {
+            if i + 1 < n && buf[i + 1] == '\n' {
+                s.crlf += 1
+                i += 1
+            } else {
+                s.lonecr += 1
+            }
+        } else if c == '\n' {
+            s.lonelf += 1
+        } else if c == 127 {
+            s.nonprintable += 1
+        } else if c < 32 {
+            if c == 8 || c == '\t' || c == 27 || c == 12 {
+                s.printable += 1
+            } else {
+                if c == 0 { s.nul += 1 }
+                s.nonprintable += 1
+            }
+        } else {
+            s.printable += 1
+        }
+        i += 1
+    }
+    // An EOF character at the end is not counted as nonprintable.
+    if n >= 1 && buf[n - 1] == 26 && s.nonprintable > 0 { s.nonprintable -= 1 }
+    s
+}
+
+/// git's `convert_is_binary`.
+pub fn is_binary(s: TextStats) -> bool { s.lonecr > 0 || s.nul > 0 || (s.printable >> 7) < s.nonprintable }
+
+/// Whether a blob git has in the index for a path counts as CRLF text (`has_crlf_in_index`):
+/// then `auto` leaves the file's CRLFs alone.
+pub fn crlf_text(blob: [u8]) -> bool {
+    if std.bytes.find_byte(blob, 0, blob.len(), '\r') == blob.len() { return false }
+    let s = text_stats(blob)
+    !is_binary(s) && s.crlf > 0
+}
+
+/// Whether line endings of a file converted by `c` depend on the index's blob for it (`auto`
+/// with CRLFs in it), which the caller then reads and passes as `index_crlf`.
+pub fn needs_index_blob(c: Conversion, data: [u8]) -> bool {
+    let auto = c.crlf == .Auto || c.crlf == .AutoCrlf || c.crlf == .AutoInput
+    auto && std.bytes.find_byte(data, 0, data.len(), '\r') < data.len()
+}
+
+/// The bytes `git add` hashes for `data` converted by `c` (after any filter, which is not run
+/// here). `index_crlf`: what `crlf_text` says of the index's blob for the path.
+pub fn to_git(c: Conversion, data: [u8], index_crlf: bool) -> Vec<u8> {
+    let out = crlf_to_git(c.crlf, data, index_crlf)
+    if c.ident { return ident_to_git(out.view_of()) }
+    out
+}
+
+priv fn crlf_to_git(action: CrlfAction, data: [u8], index_crlf: bool) -> Vec<u8> {
+    if action == .Binary || action == .Undefined || data.is_empty() { return data.to_vec() }
+    let s = text_stats(data)
+    let convert = s.crlf > 0
+    let auto = action == .Auto || action == .AutoCrlf || action == .AutoInput
+    if auto {
+        if is_binary(s) { return data.to_vec() }
+        if index_crlf { convert = false }
+    }
+    if !convert { return data.to_vec() }
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    let n = data.len()
+    if auto {
+        // A file `auto` takes as text has no lone CR: every CR goes.
+        for b in data { if b != '\r' { out.push(b) } }
+    } else {
+        for i in 0..n {
+            let b = data[i]
+            if !(b == '\r' && i + 1 < n && data[i + 1] == '\n') { out.push(b) }
+        }
+    }
+    out
+}
+
+/// git's `ident_to_git`: each `$Id: ... $` on one line becomes `$Id$`.
+pub fn ident_to_git(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    let i: u64 = 0
+    let n = data.len()
+    loop {
+        let d = std.bytes.find_byte(data, i, n, '$')
+        if d == n { break }
+        for k in i..d + 1 { out.push(data[k]) }
+        i = d + 1
+        if n - i > 3 && data[i] == 'I' && data[i + 1] == 'd' && data[i + 2] == ':' {
+            let e = std.bytes.find_byte(data, i + 3, n, '$')
+            if e == n { break }
+            if std.bytes.find_byte(data, i + 3, e, '\n') < e { continue }
+            out.push('I')
+            out.push('d')
+            out.push('$')
+            i = e + 1
+        }
+    }
+    for k in i..n { out.push(data[k]) }
+    out
+}

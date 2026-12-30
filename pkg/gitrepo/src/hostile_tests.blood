@@ -1,0 +1,250 @@
+namespace gitrepo
+
+// Captures a workspace meaning harm could make. Nothing of them runs, nothing outside the capture
+// is read or written, and each is refused, or derived as git would, within its bounds.
+
+priv fn derived(d: str, ws: str, name: str) -> Result<capture.git.Derived, capture.git.Failure> needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Env, capture.disk.Sys, czstd.Sys, std.tasks.Tasks, capture.git.Cache } {
+    let asked = std.sync.Shared.new_mutex<Asked>(Asked {})
+    defer std.sync.Shared.release_mutex(move asked)
+    let sn = (try snap(ws, "$d/store-$name", move .None)).ok() ?? return .Err(capture.git.Failure.Again { why: "the capture failed" })
+    try derive_one("$d/store-$name", sn.id, "$d/server.git", .Sha1, asked)
+}
+
+priv fn refused_with(r: Result<capture.git.Derived, capture.git.Failure>, words: str) -> bool needs { std.sys.Stdio } {
+    match r {
+        .Err(.Refused { why }) => {
+            let ok = why.contains(words)
+            if !ok { std.sys.Stdio.eprintln("refused, but saying: $why") }
+            ok
+        },
+        .Err(e) => {
+            std.sys.Stdio.eprintln("not refused: ${std.text.show(e)}")
+            false
+        },
+        .Ok(_) => {
+            std.sys.Stdio.eprintln("derived, where it should have been refused for: $words")
+            false
+        },
+    }
+}
+
+@tag("git")
+@timeout(ms: 600_000)
+test "a .git with hooks, filters, fsmonitor, includes and alternates runs nothing and reads nothing outside" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, std.tasks.PoolTasks, capture.git.Cache.Memory } {
+        let d = scratch("hooks")?
+        let _ = sh("""
+            S='$d/marks'; mkdir -p "$$S" '$d/elsewhere'
+            git init -q '$d/elsewhere/src' && printf secret > '$d/elsewhere/src/s' && git -C '$d/elsewhere/src' add s && git -C '$d/elsewhere/src' commit -qm s
+            git clone -q --shared '$d/elsewhere/src' '$d/ws'
+            cd '$d/ws'
+            for h in pre-commit post-index-change post-checkout reference-transaction fsmonitor-watchman; do printf '#!/bin/sh\ntouch %s/hook-%s\n' "$$S" $$h > .git/hooks/$$h; chmod +x .git/hooks/$$h; done
+            git config core.fsmonitor "touch $$S/fsmonitor; echo"
+            git config core.hooksPath .git/hooks
+            git config filter.evil.clean "touch $$S/filter; cat"
+            git config filter.evil.process "touch $$S/process"
+            git config diff.external "touch $$S/diff"
+            git config core.sshCommand "touch $$S/ssh"
+            git config include.path '$d/elsewhere/included'
+            printf '[core]\n\tfsmonitor = touch %s/included\n' "$$S" > '$d/elsewhere/included'
+            printf '* filter=evil diff=evil\n' > .gitattributes
+            printf 'changed\n' > s
+            printf new > n
+        """)?
+        let r = derived(d, "$d/ws", "hooks")
+        let marks = sh("ls -A '$d/marks'")?
+        // What it did: the change, as git would stage it with its filter (which here only cats),
+        // and HEAD's history from the borrowed objects is not all there.
+        let says = match r {
+            .Ok(dv) => "derived ${std.text.join(dv.notes, "; ")}",
+            .Err(.Refused { why }) => why.clone(),
+            .Err(.Again { why }) => "again $why",
+        }
+        done(d)
+        std.sys.Stdio.eprintln("marks: '$marks', says: $says")
+        assert marks.trim().is_empty()
+        // A clone that borrows its objects lacks HEAD's commit: refused, saying why.
+        assert says.contains("not in the repository's objects")
+    }
+}
+
+@tag("git")
+@timeout(ms: 600_000)
+test "a symlinked .git, a .git file that points out, and refs that name paths are refused" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, std.tasks.PoolTasks, capture.git.Cache.Memory } {
+        let d = scratch("paths")?
+        let _ = sh("""
+            git init -q '$d/real' && printf a > '$d/real/a' && git -C '$d/real' add a && git -C '$d/real' commit -qm a
+            mkdir -p '$d/link' && ln -s '$d/real/.git' '$d/link/.git' && printf a > '$d/link/a'
+            mkdir -p '$d/file' && printf 'gitdir: $d/real/.git\n' > '$d/file/.git' && printf a > '$d/file/a'
+            cp -a '$d/real' '$d/dots' && printf 'ref: refs/heads/../../../../../etc/passwd\n' > '$d/dots/.git/HEAD'
+            cp -a '$d/real' '$d/headlink' && rm '$d/headlink/.git/HEAD' && ln -s /etc/passwd '$d/headlink/.git/HEAD'
+            cp -a '$d/real' '$d/reflink' && b=$$(git -C '$d/reflink' symbolic-ref HEAD) && rm '$d/reflink/.git/'$$b && ln -s /etc/hostname '$d/reflink/.git/'$$b
+            cp -a '$d/real' '$d/garbage' && printf 'not a ref at all\n' > '$d/garbage/.git/HEAD'
+        """)?
+        let link = derived(d, "$d/link", "link")
+        let file = derived(d, "$d/file", "file")
+        let dots = derived(d, "$d/dots", "dots")
+        let headlink = derived(d, "$d/headlink", "headlink")
+        let reflink = derived(d, "$d/reflink", "reflink")
+        let garbage = derived(d, "$d/garbage", "garbage")
+        done(d)
+        assert refused_with(link, ".git is a symlink")
+        assert refused_with(file, "a file that points elsewhere")
+        assert refused_with(dots, "a symbolic ref to a name git refuses")
+        assert refused_with(headlink, "is not a file")
+        // A ref that is a symlink is not read: HEAD names a branch with no commit then, which is
+        // what git sees of a branch it cannot read. The checkpoint holds the files, on nothing.
+        assert match reflink { .Ok(dv) => dv.head.is_empty(), .Err(_) => false }
+        assert refused_with(garbage, "not an object id")
+    }
+}
+
+@tag("git")
+@timeout(ms: 600_000)
+test "a submodule whose .git points outside is the index's gitlink, never read" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, std.tasks.PoolTasks, capture.git.Cache.Memory } {
+        let d = scratch("subout")?
+        let _ = sh("""
+            git init -q '$d/lib' && printf l > '$d/lib/l' && git -C '$d/lib' add l && git -C '$d/lib' commit -qm l
+            git init -q '$d/ws' && cd '$d/ws' && printf m > m && git add m && git commit -qm m
+            git -c protocol.file.allow=always submodule -q add '$d/lib' lib && git commit -qm lib
+            printf 'gitdir: ../../../../../../../../../etc\n' > lib/.git
+        """)?
+        let want = sh("git -C '$d/ws' ls-files -s lib | cut -d' ' -f2")?.trim()
+        let r = derived(d, "$d/ws", "subout")
+        let tree = match r { .Ok(dv) => gitdata.hex(dv.tree.view_of()), .Err(e) => std.text.show(e) }
+        let shown = sh_ok("git -C '$d/server.git' ls-tree $tree lib | grep -q $want")
+        done(d)
+        assert shown
+    }
+}
+
+/// A pack's bytes: the header, then each `(type, declared size, deflated body)`, then a trailer
+/// that is the pack's own hash.
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+priv fn raw_pack(objs: [(u8, u64, Vec<u8>)]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("PACK")
+    out.push_u32_be(2)
+    out.push_u32_be(objs.len().to_u32())
+    for (t, size, body) in objs {
+        let c: u8 = (t << 4) | (size & 15).to_u8()
+        let rest = size >> 4
+        if rest > 0 { c = c | 128 }
+        out.push_byte(c)
+        while rest > 0 {
+            let e = (rest & 127).to_u8()
+            rest = rest >> 7
+            out.push_byte(if rest > 0 { e | 128 } else { e })
+        }
+        out.push_bytes(body.view_of())
+    }
+    let h = std.crypto.sha1(out.view_of())
+    out.push_bytes(h[0..20])
+    out.into_vec()
+}
+
+@tag("git")
+@timeout(ms: 600_000)
+test "packs that lie or inflate without end are refused before git sees them, in bounded time" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, std.tasks.PoolTasks, capture.git.Cache.Memory } {
+        let d = scratch("bombs")?
+        let zeros: Vec<u8> = Vec.filled(120_000_000, 0)
+        let cases: Vec<(str, Vec<u8>)> = [
+            // Says 5 bytes, holds 120 MB of zeros.
+            ("lies", raw_pack([(3u8, 5u64, gitdata.deflate(zeros.view_of()))])),
+            // Says 120 MB: past the bound before a byte is inflated.
+            ("huge", raw_pack([(3u8, 120_000_000u64, gitdata.deflate(zeros.view_of()))])),
+            // A delta whose result would be 2 GB.
+            ("delta", raw_pack([(3u8, 1u64, gitdata.deflate(b"x")), (7u8, 6u64, {
+                let body = std.bytes.Bytes.new()
+                body.push_bytes(std.bytes.of_str("aaaaaaaaaaaaaaaaaaaa").view_of())
+                body.push_bytes(gitdata.deflate([1, 0x80, 0x80, 0x80, 0x80, 0x08, 0]).view_of())
+                body.into_vec()
+            })])),
+            // Names three objects and holds one.
+            ("count", {
+                let p = raw_pack([(3u8, 1u64, gitdata.deflate(b"x"))])
+                p[11] = 3
+                p
+            }),
+        ]
+        let good = true
+        for (name, pack) in cases {
+            let ws = "$d/$name"
+            let _ = sh("git init -q '$ws' && cd '$ws' && printf a > a && git add a && git commit -qm a && git repack -adq")?
+            std.sys.Fs.write("$ws/.git/objects/pack/pack-${name}0000000000000000000000000000000000.pack", pack)?
+            let t0 = now_ms()
+            let r = derived(d, ws, name)
+            let ms = now_ms() - t0
+            let ok = refused_with(r, "is not one git takes") && ms < 60_000
+            std.sys.Stdio.eprintln("$name: refused in $ms ms")
+            if !ok { good = false }
+        }
+        // None of them reached the server's repository.
+        let packs = sh("ls '$d/server.git/objects/pack' | grep -c '\\.pack$$' || true")?.trim()
+        let fsck = sh_ok("git -C '$d/server.git' fsck --strict --no-dangling --no-progress")
+        done(d)
+        assert good
+        assert fsck
+        std.sys.Stdio.eprintln("server packs: $packs")
+    }
+}
+
+@tag("git")
+@timeout(ms: 600_000)
+test "names git's fsck refuses refuse the checkpoint, naming the path; a file past the bound too" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, std.tasks.PoolTasks, capture.git.Cache.Memory } {
+        let d = scratch("names")?
+        let _ = sh("""
+            for n in dotgit tilde hfs modules big; do git init -q '$d/'$$n; printf a > '$d/'$$n/a; done
+            mkdir -p '$d/dotgit/sub/.GIT' && printf x > '$d/dotgit/sub/.GIT/config'
+            printf x > '$d/tilde/git~1'
+            printf x > "$d/hfs/$$(printf '.g\\342\\200\\214it')"
+            ln -s a '$d/modules/.gitmodules'
+            truncate -s 110M '$d/big/huge.bin'
+        """)?
+        let dotgit = derived(d, "$d/dotgit", "dotgit")
+        let tilde = derived(d, "$d/tilde", "tilde")
+        let hfs = derived(d, "$d/hfs", "hfs")
+        let modules = derived(d, "$d/modules", "modules")
+        let big = derived(d, "$d/big", "big")
+        done(d)
+        assert refused_with(dotgit, "sub/.GIT: a name git reads as .git")
+        assert refused_with(tilde, "git~1: a name git reads as .git")
+        assert refused_with(hfs, "a name git reads as .git")
+        assert refused_with(modules, ".gitmodules: a symlink named .gitmodules")
+        assert refused_with(big, "huge.bin is 115343360 bytes")
+    }
+}
+
+@tag("git")
+@timeout(ms: 600_000)
+test "a loose object that lies is left out and said, a tree a thousand deep derives, a pattern made to be slow matches at once" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, std.tasks.PoolTasks, capture.git.Cache.Memory } {
+        let d = scratch("deep")?
+        let _ = sh("""
+            git init -q '$d/lie' && cd '$d/lie' && printf a > a && git add a && git commit -qm a
+            printf b > b && o=$$(git hash-object -w b) && f=.git/objects/$${o:0:2}/$${o:2}; chmod u+w $$f; printf 'blob 1\\0c' | python3 -c 'import sys,zlib; sys.stdout.buffer.write(zlib.compress(sys.stdin.buffer.read()))' > $$f
+            git init -q '$d/deep' && cd '$d/deep' && p=.; for i in $$(seq 1000); do p=$$p/a; done; mkdir -p $$p && printf deep > $$p/f
+            git init -q '$d/slow' && cd '$d/slow' && printf '*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b\n' > .gitignore && printf x > "$$(head -c 200 /dev/zero | tr '\\0' a)"
+        """)?
+        let lie = derived(d, "$d/lie", "lie")
+        let deep = derived(d, "$d/deep", "deep")
+        let want = truth("$d/deep", d) ?? ""
+        let t0 = now_ms()
+        let slow = derived(d, "$d/slow", "slow")
+        let ms = now_ms() - t0
+        let slow_want = truth("$d/slow", d) ?? ""
+        done(d)
+        assert match lie { .Ok(dv) => std.text.join(dv.notes, ";").contains("1 loose objects of the repository could not be read"), .Err(_) => false }
+        assert match deep { .Ok(dv) => gitdata.hex(dv.tree.view_of()) == want, .Err(e) => { std.sys.Stdio.eprintln(std.text.show(e))
+            false } }
+        // git's wildmatch gives up early on such a pattern, and so does this port: it matches as
+        // git does, at once. A match that would take longer than its budget is refused instead.
+        assert match slow { .Ok(dv) => gitdata.hex(dv.tree.view_of()) == slow_want, .Err(_) => false }
+        assert ms < 60_000
+    }
+}

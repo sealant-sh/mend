@@ -165,14 +165,8 @@ pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>) 
                     let t = without_nul(id)
                     let _ = tx.exec(sql"UPDATE sessions SET agent_thread = $t WHERE id = $session_id::uuid AND agent_thread <> $t")?
                 },
-                .Change { part, data, last, size } => {
-                    let total = if size > std.i64.MAX.to_u64() { std.i64.MAX } else { size.to_i64() }
-                    if part == 0 {
-                        let _ = tx.exec(sql"UPDATE sessions SET change = $data, change_size = $total, change_complete = $last, change_turn = $turn_id::uuid WHERE id = $session_id::uuid")?
-                    } else {
-                        let _ = tx.exec(sql"UPDATE sessions SET change = coalesce(change, ''::bytea) || $data, change_complete = $last WHERE id = $session_id::uuid AND change_turn = $turn_id::uuid")?
-                    }
-                },
+                .Checkpoint { n, why } => note_turn_checkpoint(tx, session_id, turn_id, n, without_nul(why))?,
+                .Base { commit } => note_base(tx, session_id, commit)?,
             }
         }
         let at = pos.to_i64()
@@ -210,15 +204,4 @@ pub fn clear_waiting(session_id: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE sessions SET waiting = false WHERE id = $session_id::uuid AND waiting".exec()?
 }
 
-@derive(sql.Row, Eq, Show)
-pub struct ChangeRow {
-    pub change: Option<Vec<u8>>
-    pub change_size: i64
-    pub change_complete: bool
-    pub change_turn: Option<str>
-}
 
-/// The latest change of session `session_id` if `owner` has the session.
-pub fn session_change(owner: str, session_id: str) -> Option<ChangeRow> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT change, change_size, change_complete, change_turn::text AS change_turn FROM sessions WHERE id = $session_id::uuid AND owner_id = $owner::uuid".query_opt<ChangeRow>()?
-}

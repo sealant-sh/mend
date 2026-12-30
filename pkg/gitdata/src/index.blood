@@ -1,0 +1,155 @@
+namespace gitdata
+
+// The index (`.git/index`), versions 2 to 4, as git's `read-cache.c` reads it. Optional
+// extensions (an uppercase first letter) are skipped; a required one git understands and this
+// does not (a split index, `link`; a sparse index, `sdir`) refuses it, rather than reading an
+// index that is only half here.
+
+pub const INDEX_MAX: u64 = 268_435_456
+pub const INDEX_ENTRIES_MAX: u64 = 8_000_000
+pub const PATH_MAX: u64 = 4_096
+
+@derive(Eq, Show)
+pub struct IndexEntry {
+    pub path: Vec<u8>
+    pub mode: u32
+    pub oid: Vec<u8>
+    /// 0, or 1 to 3 in a merge with conflicts.
+    pub stage: u8 = 0
+    pub ctime_sec: u32 = 0
+    pub ctime_nsec: u32 = 0
+    pub mtime_sec: u32 = 0
+    pub mtime_nsec: u32 = 0
+    pub dev: u32 = 0
+    pub ino: u32 = 0
+    pub uid: u32 = 0
+    pub gid: u32 = 0
+    /// The file's size, truncated to 32 bits as git keeps it.
+    pub size: u32 = 0
+    /// `assume-unchanged`.
+    pub valid: bool = false
+    pub skip_worktree: bool = false
+    pub intent_to_add: bool = false
+}
+
+pub struct Index {
+    pub version: u32 = 2
+    /// Sorted by path, then stage.
+    pub entries: Vec<IndexEntry> = []
+}
+
+priv fn be32(d: [u8], i: u64) -> u32 {
+    (d[i].to_u32() << 24) | (d[i + 1].to_u32() << 16) | (d[i + 2].to_u32() << 8) | d[i + 3].to_u32()
+}
+
+priv fn be16(d: [u8], i: u64) -> u32 { (d[i].to_u32() << 8) | d[i + 1].to_u32() }
+
+/// Whether `a` sorts before `b` as git orders index entries: by path bytes, then stage.
+pub fn index_before(a: IndexEntry, b: IndexEntry) -> bool {
+    let n = std.num.min(a.path.len(), b.path.len())
+    for i in 0..n {
+        if a.path[i] != b.path[i] { return a.path[i] < b.path[i] }
+    }
+    if a.path.len() != b.path.len() { return a.path.len() < b.path.len() }
+    a.stage < b.stage
+}
+
+pub fn parse_index(data: [u8], algo: Algo) -> Index fails { Bad } {
+    if data.len() > INDEX_MAX { fail Bad { why: "an index of more than $INDEX_MAX bytes" } }
+    let hl = algo.len()
+    if data.len() < 12 + hl { fail Bad { why: "an index too short to be one" } }
+    if !std.bytes.eq(data[0..4], b"DIRC") { fail Bad { why: "an index without its signature" } }
+    let version = be32(data, 4)
+    if version < 2 || version > 4 { fail Bad { why: "an index of version $version" } }
+    let count = be32(data, 8).to_u64()
+    if count > INDEX_ENTRIES_MAX { fail Bad { why: "an index of more than $INDEX_ENTRIES_MAX entries" } }
+    let body_end = data.len() - hl
+    // The trailer: the hash of all before it, or zeros under `index.skipHash`.
+    let trailer = data[body_end..data.len()]
+    if !is_null(trailer) {
+        let h = Hasher.new(algo)
+        h.update(data[0..body_end])
+        if !std.bytes.eq(h.finish().view_of(), trailer) { fail Bad { why: "an index whose checksum is wrong" } }
+    }
+    let ix = Index { version }
+    let fixed = 40 + hl + 2
+    let at: u64 = 12
+    let prev: Vec<u8> = []
+    for k in 0..count {
+        if at + fixed > body_end { fail Bad { why: "an index that ends inside entry $k", at } }
+        let flags = be16(data, at + 40 + hl)
+        let extended = flags & 0x4000 != 0
+        if extended && version < 3 { fail Bad { why: "an extended entry in an index of version 2", at } }
+        let p = at + fixed
+        let xflags: u32 = 0
+        if extended {
+            if p + 2 > body_end { fail Bad { why: "an index that ends inside entry $k", at } }
+            xflags = be16(data, p)
+            p += 2
+        }
+        let path: Vec<u8> = []
+        if version == 4 {
+            // How many bytes of the previous path to drop, then the rest of this one.
+            if p >= body_end { fail Bad { why: "an index that ends inside entry $k", at } }
+            let strip: u64 = 0
+            let c = data[p]
+            p += 1
+            strip = (c & 127).to_u64()
+            let more = c & 128 != 0
+            while more {
+                if p >= body_end || strip > PATH_MAX { fail Bad { why: "an index with a prefix past its path", at } }
+                strip += 1
+                let d = data[p]
+                p += 1
+                strip = (strip << 7) + (d & 127).to_u64()
+                more = d & 128 != 0
+            }
+            if strip > prev.len() { fail Bad { why: "an index with a prefix past its path", at } }
+            let end = std.bytes.find_byte(data, p, body_end, 0)
+            if end == body_end { fail Bad { why: "an index path that does not end", at } }
+            for i in 0..prev.len() - strip { path.push(prev[i]) }
+            for i in p..end { path.push(data[i]) }
+            p = end + 1
+        } else {
+            let end = std.bytes.find_byte(data, p, body_end, 0)
+            if end == body_end { fail Bad { why: "an index path that does not end", at } }
+            path = data[p..end].to_vec()
+            // Padded with 1 to 8 NULs to a multiple of 8 from the entry's start.
+            let len = (p - at) + path.len()
+            let padded = (len + 8) & (std.u64.MAX - 7)
+            if at + padded > body_end { fail Bad { why: "an index that ends inside entry $k", at } }
+            p = at + padded
+        }
+        if path.is_empty() || path.len() > PATH_MAX { fail Bad { why: "an index path of ${path.len()} bytes", at } }
+        let named = (flags & 0x0fff).to_u64()
+        if named < 0x0fff && named != path.len() { fail Bad { why: "an index entry whose name length is wrong", at } }
+        let e = IndexEntry {
+            path: path.clone(), mode: be32(data, at + 24), oid: data[at + 40..at + 40 + hl].to_vec(), stage: ((flags >> 12) & 3).to_u8(),
+            ctime_sec: be32(data, at), ctime_nsec: be32(data, at + 4), mtime_sec: be32(data, at + 8), mtime_nsec: be32(data, at + 12),
+            dev: be32(data, at + 16), ino: be32(data, at + 20), uid: be32(data, at + 28), gid: be32(data, at + 32), size: be32(data, at + 36),
+            valid: flags & 0x8000 != 0, skip_worktree: xflags & 0x4000 != 0, intent_to_add: xflags & 0x2000 != 0,
+        }
+        let mt = e.mode & 0o170000
+        if mt != 0o100000 && mt != 0o120000 && mt != 0o160000 { fail Bad { why: "an index entry of mode ${e.mode}, which a sparse index or a damaged one has", at } }
+        if !ix.entries.is_empty() {
+            let last = ix.entries.len() - 1
+            if !index_before(ix.entries[last], e) { fail Bad { why: "an index whose entries are out of order", at } }
+        }
+        prev = path
+        ix.entries.push(e)
+        at = p
+    }
+    // Extensions, up to the trailer.
+    while at < body_end {
+        if at + 8 > body_end { fail Bad { why: "an index extension that does not fit", at } }
+        let sig = data[at..at + 4]
+        let size = be32(data, at + 4).to_u64()
+        if at + 8 + size > body_end { fail Bad { why: "an index extension that does not fit", at } }
+        if sig[0] < 'A' || sig[0] > 'Z' {
+            let name = std.text.from_utf8_lossy(sig)
+            fail Bad { why: "an index with the required extension '$name' (a split or sparse index), which checkpoints cannot read", at }
+        }
+        at += 8 + size
+    }
+    ix
+}

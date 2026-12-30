@@ -1,0 +1,111 @@
+namespace store
+
+/// Checkpoints and landing: the commit the server derives from a capture of a worktree's `repo`
+/// chain, what of a capture a checkpoint still needs, each turn's checkpoint, the commit a session
+/// started from, what earlier derives found, and the landings.
+pub const M0005_CHECKPOINTS: str = r#"
+-- One checkpoint: capture `n` of the worktree's `repo` chain, and the commit derived from it on
+-- `refs/mend/checkpoints/<worktree>/<n>` in the project's repository on the server. `due` and
+-- `again` are to derive (`again` after a failure that may pass, from `next_at`); `made` has its
+-- commit; `refused` is for good, with why.
+CREATE TABLE checkpoints (
+    worktree_id uuid NOT NULL REFERENCES worktrees (id) ON DELETE CASCADE,
+    n bigint NOT NULL CHECK (n > 0),
+    state text NOT NULL DEFAULT 'due' CHECK (state IN ('due', 'again', 'made', 'refused')),
+    why text NOT NULL DEFAULT '' CHECK (length(why) <= 2000),
+    tries integer NOT NULL DEFAULT 0 CHECK (tries >= 0),
+    next_at timestamptz NOT NULL DEFAULT now(),
+    algo text NOT NULL DEFAULT '' CHECK (algo IN ('', 'sha1', 'sha256')),
+    commit_id text NOT NULL DEFAULT '' CHECK (length(commit_id) <= 64),
+    tree_id text NOT NULL DEFAULT '' CHECK (length(tree_id) <= 64),
+    -- The workspace's HEAD then, '' when unborn; and the branch it named, '' when detached.
+    head_id text NOT NULL DEFAULT '' CHECK (length(head_id) <= 64),
+    branch text NOT NULL DEFAULT '' CHECK (length(branch) <= 4096),
+    -- Files a clean filter or a working-tree encoding would have changed, which the server does
+    -- not run: how many, and the first of them.
+    foreign_count bigint NOT NULL DEFAULT 0 CHECK (foreign_count >= 0),
+    foreign_paths text NOT NULL DEFAULT '' CHECK (length(foreign_paths) <= 20000),
+    notes text NOT NULL DEFAULT '' CHECK (length(notes) <= 4000),
+    -- The server's repository it is in, under its repositories' directory: the project's
+    -- (`<project>.git`), or the session's own for a shallow clone (`<project>-s-<session>.git`),
+    -- whose `shallow` file would cut every other session's history.
+    repo text NOT NULL DEFAULT '' CHECK (length(repo) <= 200),
+    made_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (worktree_id, n),
+    CHECK ((state = 'made') = (commit_id <> ''))
+);
+CREATE INDEX checkpoints_due ON checkpoints (next_at) WHERE state IN ('due', 'again');
+
+-- Every capture something here reads and retention must keep: a checkpoint not derived yet
+-- (`checkpoint`). Written in a transaction that holds the worktree's row and found the capture
+-- there, before any of its objects is read; gone once the checkpoint is made or refused.
+CREATE TABLE capture_needs (
+    worktree_id uuid NOT NULL REFERENCES worktrees (id) ON DELETE CASCADE,
+    chain text NOT NULL CHECK (length(chain) BETWEEN 1 AND 255),
+    n bigint NOT NULL CHECK (n > 0),
+    why text NOT NULL CHECK (why IN ('checkpoint')),
+    PRIMARY KEY (worktree_id, chain, n, why)
+);
+
+-- A turn's checkpoint, as its node said: the `repo` capture saved when it ended, 0 for none,
+-- with why.
+ALTER TABLE turns
+    ADD COLUMN checkpoint_n bigint NOT NULL DEFAULT 0 CHECK (checkpoint_n >= 0),
+    ADD COLUMN checkpoint_why text NOT NULL DEFAULT '' CHECK (length(checkpoint_why) <= 4096);
+
+-- The commit the session's code started from, as its first workspace said: every diff of the
+-- session is against it, on whatever machine it runs. The diff the node held whole after each
+-- turn goes.
+ALTER TABLE sessions
+    ADD COLUMN base_commit text NOT NULL DEFAULT '' CHECK (length(base_commit) <= 64),
+    DROP COLUMN change,
+    DROP COLUMN change_size,
+    DROP COLUMN change_complete,
+    DROP COLUMN change_turn;
+
+-- What earlier derives of a project found: `tree` a directory's tree, `blob` a file's blob, by
+-- keys that name all they depend on; `imported` a pack or loose-object directory of a
+-- workspace's repository already in the server's. Only a cache: one that forgets is slower.
+CREATE TABLE checkpoint_cache (
+    project_id uuid NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+    kind text NOT NULL CHECK (kind IN ('tree', 'blob', 'imported')),
+    key bytea NOT NULL CHECK (length(key) = 32),
+    value bytea NOT NULL CHECK (length(value) <= 32),
+    used_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (project_id, kind, key)
+);
+
+-- A landing: the session's checkpoint made after it was asked, committed with what was left
+-- uncommitted as the session's owner, pushed fast-forward to `branch` (`mend/<name>`) of the
+-- project's repository. `seq` numbers the mark it asks for.
+CREATE TABLE landings (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    seq bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
+    session_id uuid NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    by_id uuid NOT NULL REFERENCES people (id),
+    branch text NOT NULL CHECK (length(branch) BETWEEN 6 AND 80),
+    -- Named by the person (`--as`): a one-off, which never becomes where the next landing goes.
+    named boolean NOT NULL DEFAULT false,
+    -- `marking`: waits for the workspace's mark (`mark_n`) or its final save; `deriving`: waits
+    -- for that checkpoint; `committing`, `pushing`; then `pushed`, `nothing` (nothing new since the
+    -- last landing to that branch), `refused` (for good, with why) or `failed` (may pass: asking
+    -- again tries again).
+    state text NOT NULL DEFAULT 'marking' CHECK (state IN ('marking', 'deriving', 'committing', 'pushing', 'pushed', 'nothing', 'refused', 'failed')),
+    why text NOT NULL DEFAULT '' CHECK (length(why) <= 4000),
+    mark_n bigint NOT NULL DEFAULT 0 CHECK (mark_n >= 0),
+    mark_asked_at timestamptz,
+    checkpoint_n bigint NOT NULL DEFAULT 0 CHECK (checkpoint_n >= 0),
+    -- The commit pushed, and whether Mend wrote it for work left uncommitted.
+    commit_id text NOT NULL DEFAULT '' CHECK (length(commit_id) <= 64),
+    mend_commit boolean NOT NULL DEFAULT false,
+    -- The commit's time, fixed when asked, so a landing done again makes the same commit.
+    when_secs bigint NOT NULL,
+    asked_at timestamptz NOT NULL DEFAULT now(),
+    done_at timestamptz
+);
+-- One landing of a session at a time.
+CREATE UNIQUE INDEX landings_one ON landings (session_id) WHERE state IN ('marking', 'deriving', 'committing', 'pushing');
+CREATE INDEX landings_open ON landings (asked_at) WHERE state IN ('marking', 'deriving', 'committing', 'pushing');
+CREATE INDEX landings_session ON landings (session_id, asked_at);
+"#

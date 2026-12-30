@@ -1,0 +1,104 @@
+namespace capture.git
+
+// What a derive needs from outside: the capture's objects, the server's own repository, and
+// what earlier derives of the project found.
+
+pub service Objects {
+    /// The bytes of each of `keys`, which are of `kind`, in order, each checked against its key.
+    /// The keys may repeat; a provider reads each pack they are in as few times as it can.
+    fn fetch(keys: Vec<capture.format.Key>, kind: capture.format.ObjectKind) -> Vec<Vec<u8>> fails { capture.format.Damaged }
+}
+
+@derive(Eq, Show)
+pub struct RepoError {
+    pub why: str
+    /// git refused what it was given (a pack `index-pack --strict` would not take): refused for
+    /// good. Otherwise it may pass.
+    pub refused: bool = false
+}
+
+/// The server's repository for the project: its own, with no system or global config and no
+/// hooks. Nothing the workspace wrote is ever its config.
+pub service Repo {
+    /// Which of `oids` it holds.
+    fn has(oids: Vec<Vec<u8>>) -> Vec<bool> fails { RepoError }
+    /// A blob's bytes, `None` when it has none of that id or it is past `max`.
+    fn blob(oid: Vec<u8>, max: u64) -> Option<Vec<u8>> fails { RepoError }
+    /// A pack starts: what `write` gives goes to `git index-pack --strict`.
+    fn begin() fails { RepoError }
+    fn write(bytes: Vec<u8>) fails { RepoError }
+    /// The pack is whole: git takes it, or refuses it.
+    fn end() fails { RepoError }
+    /// The pack is given up: nothing of it stays.
+    fn abort()
+    /// Whether every object `oid` reaches is in it.
+    fn connected(oid: Vec<u8>) -> bool fails { RepoError }
+    /// Commits whose parents it does not have (a shallow clone's): kept in its `shallow` file.
+    fn shallow(oids: Vec<Vec<u8>>) fails { RepoError }
+}
+
+/// What earlier derives found, by keys that name everything the answer depends on. A cache that
+/// forgets is only slower.
+pub service Cache {
+    /// For each key, the tree of a directory derived before (empty for one with nothing to stage).
+    fn trees(keys: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>>
+    fn put_trees(items: Vec<(Vec<u8>, Vec<u8>)>)
+    /// For each key, a file's blob.
+    fn blobs(keys: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>>
+    fn put_blobs(items: Vec<(Vec<u8>, Vec<u8>)>)
+    /// Which packs and loose-object directories of a workspace's repository are in the server's.
+    fn imported(keys: Vec<Vec<u8>>) -> Vec<bool>
+    fn put_imported(keys: Vec<Vec<u8>>)
+}
+
+/// A cache that knows nothing: each derive reads everything.
+pub layer Cache.Nothing: Cache {
+    fn trees(keys: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>> { Vec.filled(keys.len(), .None) }
+    fn put_trees(items: Vec<(Vec<u8>, Vec<u8>)>) {}
+    fn blobs(keys: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>> { Vec.filled(keys.len(), .None) }
+    fn put_blobs(items: Vec<(Vec<u8>, Vec<u8>)>) {}
+    fn imported(keys: Vec<Vec<u8>>) -> Vec<bool> { Vec.filled(keys.len(), false) }
+    fn put_imported(keys: Vec<Vec<u8>>) {}
+}
+
+priv struct Memo {
+    trees: Map<Vec<u8>, Vec<u8>> = Map.new()
+    blobs: Map<Vec<u8>, Vec<u8>> = Map.new()
+    imported: Set<Vec<u8>> = Set.new()
+}
+
+/// A cache in memory, for tests and for derives by hand.
+pub layer Cache.Memory: Cache {
+    let st: std.sync.Shared<std.sync.Mutex<Memo>> = std.sync.Shared.new_mutex<Memo>(Memo {})
+
+    fn trees(keys: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>> {
+        std.sync.Shared.with_mutex(st, { mut m =>
+            let out: Vec<Option<Vec<u8>>> = []
+            for k in keys { out.push(m.trees.get_cloned(k)) }
+            out
+        })
+    }
+    fn put_trees(items: Vec<(Vec<u8>, Vec<u8>)>) {
+        std.sync.Shared.with_mutex(st, { mut m => for (k, v) in items { m.trees.insert(k.clone(), v.clone()) } })
+    }
+    fn blobs(keys: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>> {
+        std.sync.Shared.with_mutex(st, { mut m =>
+            let out: Vec<Option<Vec<u8>>> = []
+            for k in keys { out.push(m.blobs.get_cloned(k)) }
+            out
+        })
+    }
+    fn put_blobs(items: Vec<(Vec<u8>, Vec<u8>)>) {
+        std.sync.Shared.with_mutex(st, { mut m => for (k, v) in items { m.blobs.insert(k.clone(), v.clone()) } })
+    }
+    fn imported(keys: Vec<Vec<u8>>) -> Vec<bool> {
+        std.sync.Shared.with_mutex(st, { mut m =>
+            let out: Vec<bool> = []
+            for k in keys { out.push(m.imported.contains(k)) }
+            out
+        })
+    }
+    fn put_imported(keys: Vec<Vec<u8>>) {
+        std.sync.Shared.with_mutex(st, { mut m => for k in keys { let _ = m.imported.insert(k.clone()) } })
+    }
+}
