@@ -116,11 +116,13 @@ priv fn passed_env(extra: Vec<str>, node: bool) -> Vec<str> needs { std.sys.Env 
 priv fn server_part(root: str, plan: Plan) -> Part needs { std.sys.Env } {
     // Saves are kept beside the install, sealed under a master key of its own.
     let argv: Vec<str> = [plan.server_bin.clone(), "--listen", "127.0.0.1:${plan.server_port}", "--database-url-file", secret_path(root, "database-url"), "--store", std.path.join(root, "saves"), "--store-key-file", secret_path(root, "store-key")]
+    if plan.replay_agents { argv.push("--replay-agents") }
     Part { name: "server", argv, env: passed_env([], false), state: PartState {}, next_ms: 0, up_ms: 0, failing: 0 }
 }
 
 priv fn node_part(root: str, plan: Plan) -> Part needs { std.sys.Env } {
-    let argv: Vec<str> = [plan.node_bin.clone(), "serve", "--server", "http://127.0.0.1:${plan.server_port}", "--token-file", secret_path(root, "node-token"), "--codex-login", plan.codex_login.clone(), "--image", plan.image.clone()]
+    let argv: Vec<str> = [plan.node_bin.clone(), "serve", "--server", "http://127.0.0.1:${plan.server_port}", "--token-file", secret_path(root, "node-token"), "--image", plan.image.clone()]
+    if plan.replay_agents { argv.push("--replay-agents") }
     let env = passed_env(["MEND_NODE_STATE=${node_state(root)}", "MEND_GUEST=${plan.guest}", "MEND_NODE_RUNTIME=${plan.runtime}"], true)
     Part { name: "node", argv, env, state: PartState {}, next_ms: 0, up_ms: 0, failing: 0 }
 }

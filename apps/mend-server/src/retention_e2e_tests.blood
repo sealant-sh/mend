@@ -662,3 +662,53 @@ test "deleting a session by the CLI: what is lost said first, a code that change
         assert deleted("deleting a session by the CLI: what is lost said first, a code that changes with the session, its workspace gone by the ledger, its own saves gone and the other session's whole")
     }
 }
+
+/// A session whose turn waits on its person is never stopped as idle, however long ago anything
+/// was asked of it; when the request's day ends, the server declines it, the turn settles, and
+/// from then the idle stop counts as for any session (docs/blood-agents.md, "The deadline").
+priv fn idle_waits_on_person(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, retaining_env(3, ["MEND_SERVER_IDLE_STOP_SECS=86400"]), [], mut failures) else { return node_unset() }
+    let ran = try {
+        // A Claude session, whose replay agent asks a question and waits on it.
+        connect_test_login(s.port, s.r.key, "claude")?
+        let ksid = claude_session(s.port, s.r.key, rig_path(s.r, "repo"), mut failures)?
+        let first = prompt(s.port, s.r.key, ksid, "first", mut failures)?
+        let s0 = read_until_settled(s.port, s.r.key, ksid, first, 300_000)?
+        check(mut failures, turn_text(s0.view_of(), first).1 == "completed", "the first turn completed")
+        let t = prompt(s.port, s.r.key, ksid, "ask and wait", mut failures)?
+        let q = wait_request(s.port, s.r.key, ksid, t, 120_000)
+        check(mut failures, !q.is_empty(), "the question waits on its person")
+        // More than a day with nothing asked, by the idle clock: the turn has not settled, so the
+        // session is not stopped. Sixty ticks of the retention thread, and none stops it.
+        check(mut failures, db_run(s.r, "UPDATE sessions SET active_at = now() - interval '25 hours' WHERE id = '$ksid'::uuid"), "the idle clock moved on a day")
+        sleep_ms(15_000) // wait: nothing marks a stop that does not happen; sixty ticks of the retention thread pass in this time
+        check(mut failures, idle_events(s.r, ksid) == 0, "a session waiting on its person is never stopped as idle: ${idle_events(s.r, ksid)}")
+        let open = call(s.port, "GET", "/sessions/$ksid", s.r.key, "")?
+        check(mut failures, open.body.contains("\"state\":\"open\"") && open.body.contains("\"phase\":\"running\""), "its question still waits, its turn running: ${open.body}")
+        // The request's day ends: the server declines it, and the turn goes on and settles.
+        check(mut failures, db_run(s.r, "UPDATE agent_requests SET deadline = now() - interval '1 second' WHERE session_id = '$ksid'::uuid AND state = 'open'"), "the request's day ended")
+        let s1 = read_until_settled(s.port, s.r.key, ksid, t, 300_000)?
+        let (text, outcome) = turn_text(s1.view_of(), t)
+        check(mut failures, outcome == "completed" && text.contains("you chose declined"), "declined by the server, the turn went on: $outcome $text")
+        let by_server = of_turn(s1.view_of(), t, "turn.answer")
+        check(mut failures, by_server.len() == 1 && by_server[0].data.contains("\"by\": \"server\""), "the record says the server declined it: $by_server")
+        // The idle clock starts when the turn settles: still not idle, then a day later stopped.
+        check(mut failures, db_num(s.r, "SELECT count(*)::bigint FROM sessions WHERE id = '$ksid'::uuid AND active_at > now() - interval '1 hour'") == 1, "its idle time started again when the turn settled")
+        check(mut failures, db_run(s.r, "UPDATE sessions SET active_at = now() - interval '25 hours' WHERE id = '$ksid'::uuid"), "a day passed after it settled")
+        let (saved, b) = wait_saves(s.port, s.r.key, ksid, "state", "saved", 300_000)
+        check(mut failures, saved && idle_events(s.r, ksid) == 1, "a day after its turn settled, it stopped for being idle, once: $b")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("retention")
+@timeout(ms: 1_800_000)
+test "a session waiting on its person is never stopped as idle; when the day's wait ends, the server declines, the turn settles, and a day later it stops" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert idle_waits_on_person("a session waiting on its person is never stopped as idle; when the day's wait ends, the server declines, the turn settles, and a day later it stops")
+    }
+}

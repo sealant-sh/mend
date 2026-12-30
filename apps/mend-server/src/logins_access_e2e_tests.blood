@@ -1,0 +1,237 @@
+namespace mend.server
+
+// Access and logins together (docs/blood-agents.md, "Who may use a login"): a member of Ada's
+// organization runs a Codex session on her subscription (a copy in the workspace) and a Claude
+// session on her token (a placeholder the workspace's proxy replaces), with a question waiting on
+// her. Ada, the organization's owner, cannot answer it. Ada removes her: at once the copy is
+// blanked, the proxy holds her secret no more, both agents stop, her question is answered by no
+// one, and the refresher refreshes her login no more, while it still refreshes Ada's.
+
+/// The proxy's revision for session `sid`'s workspace, from its admin socket: -1 when it cannot be
+/// read.
+priv fn proxy_revision(r: Rig, sid: str) -> i64 needs { std.sys.Process, std.sys.Env } {
+    let ws = "s-${sid.replace("-", "")}"
+    let runtime_dir = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    let script = "n=$$(printf %s '$ws' | sha256sum | cut -c1-12); for d in ${quote(rig_path(r, "state"))} ${quote(runtime_dir)} /tmp; do [ -d \"$$d\" ] || continue; p=$$(find \"$$d\" -type s -path \"*/$$n/e\" 2>/dev/null | head -n 1); [ -n \"$$p\" ] && { curl -s --max-time 5 --unix-socket \"$$p\" http://proxy/v1/health | sed -n 's/.*\"revision\": *\\([0-9]*\\).*/\\1/p'; exit 0; }; done; exit 1"
+    let got = try sh_run(script)
+    let .Ok(o) = got else { return -1 }
+    (try std.num.parse_i64(o.stdout.trim())).ok() ?? -1
+}
+
+/// Session `sid`'s record on the node: its `state.json`, "" when there is none.
+priv fn node_state_of(r: Rig, sid: str) -> str needs { std.sys.Process } {
+    let got = try sh_run("f=$$(find ${quote(rig_path(r, "state"))} -path '*/sessions/$sid/state.json' 2>/dev/null | head -n 1); [ -n \"$$f\" ] && cat \"$$f\"")
+    match got { .Ok(o) => o.stdout, .Err(_) => "" }
+}
+
+@tag("db")
+@tag("agents")
+@timeout(ms: 1_800_000)
+test "a member removed from the organization: her logins stop at once, the copy in the workspace, the proxy's secret and the refresher, and her question is answered by no one" {
+    provide { std.sys.Host, ossl.Sys } {
+        let name = "a member removed from the organization: her logins stop at once, the copy in the workspace, the proxy's secret and the refresher, and her question is answered by no one"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let data = login_testdata()?
+        let pdir = rig_path(r, "provider")
+        std.sys.Fs.make_dir_all(pdir)?
+        std.sys.Fs.write(std.path.join(pdir, "mode"), std.bytes.of_str("ok\n"))?
+        // The provider takes Ada's refresh token; Carol's it would refuse, and log either way.
+        std.sys.Fs.write(std.path.join(pdir, "live"), std.bytes.of_str("rt-ada-1\n"))?
+        let provider_bg = start_bg(["python3", "-I", std.path.join(data, "provider.py"), pdir.clone()], ["PATH=${std.sys.Env.var("PATH") ?? ""}"], rig_path(r, "provider.log"))?
+        let _ = until_ms(20_000, { => (std.sys.Fs.exists(std.path.join(pdir, "port")) ?? false) })
+        let provider = "http://127.0.0.1:${(std.sys.Fs.read_text(std.path.join(pdir, "port")) ?? "").trim()}"
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 30)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = refreshing_server(r, port, server_log, 0, provider, data, [])?
+        let node = bg_node(r, port, node_log)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let ran = try {
+            let origin = "http://127.0.0.1:$port"
+            let found: Option<access.Actor> = provide { sql.pg.Pooled(pool) } { (try store.actor_for_key(key_hash(r.key))).ok() ?? .None }
+            let ada = found.map({ move a => a.person }) ?? ""
+            check(mut failures, set_password_of(pool, ada, "ada", PASSWORD_ADA), "Ada's password is set")
+            let ada_cookie = sign_in_as(port, origin, "ada", PASSWORD_ADA)?
+            check(mut failures, !ada_cookie.is_empty(), "Ada signs in")
+            let inv = send(port, "POST", "/org/invitations", "", ada_cookie, origin, r#"{"role":"member"}"#)?
+            let (carol, _, carol_key) = accept_new(port, json_field(inv.body, "token"), "Carol", "carol", "carol's long password")?
+            check(mut failures, api.is_uuid(carol) && api.is_access_key(carol_key), "Carol joins Ada's organization: ${inv.status} ${inv.body}")
+            // Ada's own subscription, to see the refresher still works for those who stay.
+            let ada_sub = call(port, "POST", "/logins", r.key, "{\"agent\":\"codex\",\"kind\":\"subscription\",\"secret\":${std.json.encode(made_up_codex_login(objstore.unix_now() + 7_200, "rt-ada-1"))}}")?
+            check(mut failures, ada_sub.status == 201, "Ada's subscription is connected: ${ada_sub.status} ${ada_sub.body}")
+            // Carol's two logins, by her own key.
+            let csub = call(port, "POST", "/logins", carol_key, "{\"agent\":\"codex\",\"kind\":\"subscription\",\"secret\":${std.json.encode(made_up_codex_login(objstore.unix_now() + 7_200, "rt-carol-1"))}}")?
+            check(mut failures, csub.status == 201, "Carol connects her subscription with her key: ${csub.status} ${csub.body}")
+            let ctok = call(port, "POST", "/logins", carol_key, "{\"agent\":\"claude\",\"kind\":\"token\",\"secret\":\"sk-ant-oat01-made-up-for-carol-2222\"}")?
+            check(mut failures, ctok.status == 201, "and her Claude token: ${ctok.status} ${ctok.body}")
+            // Ada's shared project; Carol's sessions in it.
+            let p = call(port, "POST", "/projects", r.key, "{\"name\":\"web\",\"repositories\":[${std.json.encode(repo)}],\"shared\":true}")?
+            let pid = json_field(p.body, "id")
+            let cs = call(port, "POST", "/sessions", carol_key, "{\"project_id\":\"$pid\",\"agent\":\"codex\"}")?
+            let csid = json_field(cs.body, "id")
+            let ks = call(port, "POST", "/sessions", carol_key, "{\"project_id\":\"$pid\",\"agent\":\"claude\"}")?
+            let ksid = json_field(ks.body, "id")
+            check(mut failures, cs.status == 201 && ks.status == 201, "Carol starts a Codex and a Claude session: ${cs.status} ${ks.status}")
+            // A long Codex turn, running on her copy; a Claude question waiting on her. The first
+            // Codex turn makes the workspace, whose replay agent then makes its next turn long.
+            let warm = prompt(port, carol_key, csid, "warm", mut failures)?
+            let wseen = read_until_settled(port, carol_key, csid, warm, 300_000)?
+            check(mut failures, turn_text(wseen.view_of(), warm).1 == "completed", "her first Codex turn ran on her copy")
+            let slow = in_workspace(r, csid, "root", "printf '3000\\n' > /workspace/repo/codex-words && printf '0.05\\n' > /workspace/repo/codex-delay && echo set")?
+            check(mut failures, slow.stdout.trim() == "set", "the next Codex turn is made long: ${slow.stdout}${slow.stderr}")
+            let ct = prompt(port, carol_key, csid, "long", mut failures)?
+            let copied = until_ms(120_000, { => (try in_workspace(r, csid, "agent", "grep -c mend-copy-cannot-refresh ~/.codex/auth.json")).ok() is .Some(o) && o.stdout.trim() == "1" })
+            check(mut failures, copied, "her Codex workspace holds her copy")
+            let kt = prompt(port, carol_key, ksid, "please ask", mut failures)?
+            let q = wait_request(port, carol_key, ksid, kt, 120_000)
+            check(mut failures, !q.is_empty(), "her question waits on her")
+            let rev0 = proxy_revision(r, ksid)
+            check(mut failures, rev0 > 0, "her Claude workspace's proxy holds her token, at revision $rev0")
+            check(mut failures, node_state_of(r, ksid).contains("\"brokered\":true"), "and the node says so")
+            // Only the session's owner answers. Ada owns the organization and sees the session, so
+            // she is refused with 403, as access refuses what one sees.
+            let by_ada = call(port, "POST", "/sessions/$ksid/answer", r.key, answer_body(q, "red"))?
+            check(mut failures, by_ada.status == 403, "the organization's owner cannot answer a member's question: ${by_ada.status} ${by_ada.body}")
+            let by_ada_cookie = send(port, "POST", "/sessions/$ksid/answer", "", ada_cookie, origin, answer_body(q, "red"))?
+            check(mut failures, by_ada_cookie.status == 403, "nor signed in: ${by_ada_cookie.status} ${by_ada_cookie.body}")
+            // Ada removes Carol.
+            let removed = send(port, "POST", "/org/members/$carol/remove", "", ada_cookie, origin, "{}")?
+            check(mut failures, removed.status == 200, "Ada removes Carol: ${removed.status} ${removed.body}")
+            check(mut failures, db_num(r, "SELECT count(*)::bigint FROM people WHERE id = '$carol'::uuid AND disabled_at IS NULL") == 1, "removal leaves her account, not disabled")
+            // At once: the copy blanked, the proxy's secret gone, both agents stopped.
+            let blanked = until_ms(30_000, { => (try in_workspace(r, csid, "agent", "wc -c < ~/.codex/auth.json")).ok() is .Some(o) && o.stdout.trim() == "0" })
+            check(mut failures, blanked, "the copy in her Codex workspace is blanked")
+            let unbrokered = until_ms(30_000, { => proxy_revision(r, ksid) > rev0 && node_state_of(r, ksid).contains("\"brokered\":false") })
+            check(mut failures, unbrokered, "her Claude workspace's proxy holds her token no more: revision ${proxy_revision(r, ksid)} after $rev0")
+            let cseen = read_until_settled(port, r.key, csid, ct, 120_000)?
+            let (_, coutcome) = turn_text(cseen.view_of(), ct)
+            check(mut failures, coutcome != "completed" && coutcome != "", "her Codex turn did not go on without her: $coutcome")
+            let kseen = read_until_settled(port, r.key, ksid, kt, 120_000)?
+            let (_, koutcome) = turn_text(kseen.view_of(), kt)
+            check(mut failures, koutcome != "completed" && koutcome != "", "nor her Claude turn: $koutcome")
+            for sid in [csid.clone(), ksid.clone()] {
+                let procs = try in_workspace(r, sid, "root", "for p in /proc/[0-9]*; do grep -qE 'fake-(code[x]|claud[e])' $$p/cmdline 2>/dev/null && echo \"agent $$p\"; done; echo checked")
+                check(mut failures, procs is .Ok(o) && o.stdout.trim() == "checked", "no agent runs on her login in $sid: ${std.text.show(procs)}")
+            }
+            // Her question is answered by no one: her key, of no organization now, is refused.
+            let by_carol = call(port, "POST", "/sessions/$ksid/answer", carol_key, answer_body(q, "blue"))?
+            check(mut failures, by_carol.status == 401, "she cannot answer it now: ${by_carol.status} ${by_carol.body}")
+            check(mut failures, db_num(r, "SELECT count(*)::bigint FROM agent_requests WHERE session_id = '$ksid'::uuid AND answered_by IS NOT NULL") == 0, "no person's answer was taken")
+            // A new turn of hers waits, and never runs on anyone's login.
+            let again = call(port, "POST", "/sessions/$csid/prompts", carol_key, "{\"text\":\"again\"}")?
+            check(mut failures, again.status == 401, "she cannot prompt it either: ${again.status}")
+            // The refresher: hers first in line, Ada's after it. Ada's refreshes; Carol's is never tried.
+            check(mut failures, db_run(r, "UPDATE agent_logins SET next_refresh_at = now() - interval '1 minute' WHERE owner_id = '$carol'::uuid AND agent = 'codex'"), "her refresh made due first")
+            check(mut failures, db_run(r, "UPDATE agent_logins SET next_refresh_at = now() WHERE owner_id = '$ada'::uuid AND agent = 'codex'"), "Ada's after it")
+            let adas = until_ms(60_000, { => provider_live(pdir) == "rt-made-up-2" })
+            check(mut failures, adas, "Ada's login was refreshed: ${provider_said(pdir)}")
+            check(mut failures, !provider_said(pdir).contains("rt-carol-1"), "Carol's never reached the provider: ${provider_said(pdir)}")
+            check(mut failures, db_num(r, "SELECT count(*)::bigint FROM agent_logins WHERE owner_id = '$carol'::uuid AND refreshed_at IS NULL AND refresh_holder IS NULL") == 2, "nor was it claimed")
+        }
+        pool.close()
+        kill_bg(node)
+        kill_bg(srv)
+        kill_bg(provider_bg)
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}\nserver said:\n${std.sys.Fs.read_text(server_log) ?? ""}")
+        }
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+/// A Codex subscription to connect: made up, its access token lapsing at `exp`.
+priv fn sub_body(exp: i64, rt: str) -> str {
+    "{\"agent\":\"codex\",\"kind\":\"subscription\",\"secret\":${std.json.encode(made_up_codex_login(exp, rt))}}"
+}
+
+/// What session `sid`'s workspace holds as the Codex login, "" when it cannot be read.
+priv fn copy_in(r: Rig, sid: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    match (try in_workspace(r, sid, "agent", "cat ~/.codex/auth.json")).ok() { .Some(o) => o.stdout, .None => "" }
+}
+
+@tag("db")
+@tag("agents")
+@timeout(ms: 1_800_000)
+test "a login connected again or removed reaches idle workspaces at once, also after the server starts again" {
+    provide { std.sys.Host, ossl.Sys } {
+        let name = "a login connected again or removed reaches idle workspaces at once, also after the server starts again"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let data = login_testdata()?
+        let pdir = rig_path(r, "provider")
+        std.sys.Fs.make_dir_all(pdir)?
+        std.sys.Fs.write(std.path.join(pdir, "mode"), std.bytes.of_str("ok\n"))?
+        let provider_bg = start_bg(["python3", "-I", std.path.join(data, "provider.py"), pdir.clone()], ["PATH=${std.sys.Env.var("PATH") ?? ""}"], rig_path(r, "provider.log"))?
+        let _ = until_ms(20_000, { => (std.sys.Fs.exists(std.path.join(pdir, "port")) ?? false) })
+        let provider = "http://127.0.0.1:${(std.sys.Fs.read_text(std.path.join(pdir, "port")) ?? "").trim()}"
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 30)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = refreshing_server(r, port, server_log, 0, provider, data, [])?
+        let node = bg_node(r, port, node_log)?
+        let ran = try {
+            let now = objstore.unix_now()
+            check(mut failures, call(port, "POST", "/logins", r.key, sub_body(now + 7_200, "rt-one"))?.status == 201, "a subscription is connected")
+            check(mut failures, call(port, "POST", "/logins", r.key, "{\"agent\":\"claude\",\"kind\":\"token\",\"secret\":\"sk-ant-oat01-made-up-for-tests-0000\"}")?.status == 201, "and a Claude token")
+            let p = call(port, "POST", "/projects", r.key, "{\"name\":\"web\",\"repositories\":[${std.json.encode(repo)}]}")?
+            let pid = json_field(p.body, "id")
+            let csid = json_field(call(port, "POST", "/sessions", r.key, "{\"project_id\":\"$pid\",\"agent\":\"codex\"}")?.body, "id")
+            let ksid = json_field(call(port, "POST", "/sessions", r.key, "{\"project_id\":\"$pid\",\"agent\":\"claude\"}")?.body, "id")
+            // A turn in each, and then nothing runs: both workspaces are idle, holding the login.
+            for sid in [csid.clone(), ksid.clone()] {
+                let t = prompt(port, r.key, sid, "first", mut failures)?
+                let seen = read_until_settled(port, r.key, sid, t, 300_000)?
+                check(mut failures, turn_text(seen.view_of(), t).1 == "completed", "the first turn of $sid completed")
+            }
+            let copy1 = copy_in(r, csid)
+            check(mut failures, copy1.contains("mend-copy-cannot-refresh"), "the Codex workspace holds the copy")
+            let rev1 = proxy_revision(r, ksid)
+            check(mut failures, rev1 > 0, "the Claude workspace's proxy holds the token, at revision $rev1")
+            // Connected again: each idle workspace has the new one at once.
+            check(mut failures, call(port, "POST", "/logins", r.key, sub_body(now + 9_000, "rt-two"))?.status == 201, "a second subscription replaces the first")
+            check(mut failures, call(port, "POST", "/logins", r.key, "{\"agent\":\"claude\",\"kind\":\"token\",\"secret\":\"sk-ant-oat01-made-up-for-tests-1111\"}")?.status == 201, "and a second token the first")
+            let replaced = until_ms(60_000, { => let c = copy_in(r, csid)
+                c.contains("mend-copy-cannot-refresh") && c != copy1 })
+            check(mut failures, replaced, "the idle Codex workspace holds the new copy")
+            let rev2_ok = until_ms(60_000, { => proxy_revision(r, ksid) > rev1 })
+            let rev2 = proxy_revision(r, ksid)
+            check(mut failures, rev2_ok, "the idle Claude workspace's proxy holds the new token: revision $rev2 after $rev1")
+            // The server starts again, and forgets nothing the node holds: removing reaches both.
+            kill_bg(srv)
+            srv = refreshing_server(r, port, server_log, 1, provider, data, [])?
+            check(mut failures, wait_said(node_log, "connected to the server", 2, 60_000), "the node is back")
+            check(mut failures, call(port, "POST", "/logins/codex/remove", r.key, "")?.status == 200, "the subscription is removed")
+            check(mut failures, call(port, "POST", "/logins/claude/remove", r.key, "")?.status == 200, "and the token")
+            let blanked = until_ms(60_000, { => (try in_workspace(r, csid, "agent", "wc -c < ~/.codex/auth.json")).ok() is .Some(o) && o.stdout.trim() == "0" })
+            check(mut failures, blanked, "the idle Codex workspace's copy is blanked after the restart")
+            let unbrokered = until_ms(60_000, { => proxy_revision(r, ksid) > rev2 && node_state_of(r, ksid).contains("\"brokered\":false") })
+            check(mut failures, unbrokered, "the idle Claude workspace's proxy holds no token after the restart: revision ${proxy_revision(r, ksid)} after $rev2")
+        }
+        kill_bg(node)
+        kill_bg(srv)
+        kill_bg(provider_bg)
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}\nserver said:\n${std.sys.Fs.read_text(server_log) ?? ""}")
+        }
+        end_rig(r)
+        assert report(failures)
+    }
+}

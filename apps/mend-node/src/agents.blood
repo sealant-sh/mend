@@ -1,0 +1,217 @@
+namespace node
+
+// The agents this node drives, behind one face: Codex (`agent.codex`) and Claude Code
+// (`agent.claude`). Everything the node does with an agent's process goes through `Adapter`; what
+// is true of one agent alone (its protocol, its words, its flags) stays in its own package.
+
+/// Codex's own settings in the workspace. The workspace is the sandbox, so Codex adds none of its
+/// own and asks for no approvals unless the session asks for them.
+priv const CODEX_CONFIG: str = """
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+"""
+
+priv const CODEX_CONFIG_ASKS: str = """
+approval_policy = "on-request"
+sandbox_mode = "danger-full-access"
+
+"""
+
+/// The settings each agent's home gets, as (path under the home, content). Never a login.
+pub fn agent_settings(which: str, approvals: bool) -> Vec<(str, str)> {
+    if which == "claude" { return [] }
+    [(".codex/config.toml", if approvals { CODEX_CONFIG_ASKS } else { CODEX_CONFIG })]
+}
+
+/// The words of a command from `$name`, or `fallback`.
+priv fn words_of(name: str, fallback: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let words: Vec<str> = []
+    for w in (std.sys.Env.var(name) ?? "").split(" ") {
+        if !w.is_empty() { words.push(w.clone()) }
+    }
+    if words.is_empty() { fallback } else { words }
+}
+
+/// The app-server command: `codex app-server`, or the words of `$MEND_NODE_CODEX`, which tests
+/// set to a scripted stand-in.
+pub fn app_server() -> Vec<str> needs { std.sys.Env } { words_of("MEND_NODE_CODEX", ["codex", "app-server"]) }
+
+/// Claude Code's program: `claude`, or the words of `$MEND_NODE_CLAUDE`.
+pub fn claude_program() -> Vec<str> needs { std.sys.Env } { words_of("MEND_NODE_CLAUDE", ["claude"]) }
+
+/// The agent a session runs: "" in records from before there was a choice is Codex.
+pub fn agent_of(st: SessionState) -> str { if st.agent.is_empty() { "codex" } else { st.agent.clone() } }
+
+/// The agent's name as a person reads it.
+pub fn agent_name(which: str) -> str { if which == "claude" { "Claude" } else { "Codex" } }
+
+/// A new conversation id for Claude: a random version 4 UUID.
+pub fn new_conversation() -> str needs { std.sys.Random } fails { Broke } {
+    let h = random_hex(16)?
+    let v = "4${h[13..16]}"
+    let variant = "89ab".byte((h.byte(16) % 4).to_u64())
+    let b = std.bytes.Bytes.new()
+    b.push_str(h[0..8])
+    b.push_byte('-')
+    b.push_str(h[8..12])
+    b.push_byte('-')
+    b.push_str(v)
+    b.push_byte('-')
+    b.push_byte(variant)
+    b.push_str(h[17..20])
+    b.push_byte('-')
+    b.push_str(h[20..32])
+    b.to_str() ?? h
+}
+
+/// The command that runs the session's agent: for Claude it names the conversation, new or
+/// resumed, and whether it asks before it acts.
+pub fn agent_argv(cfg: Serve, which: str, conversation: str, resume: bool, approvals: bool, home: str) -> Vec<str> {
+    if cfg.replay {
+        let script: Vec<str> = ["bash", "$home/${replay_path(which)}"]
+        if which == "claude" { return agent.claude.argv(script, conversation, resume, approvals) }
+        return script
+    }
+    if which == "claude" { return agent.claude.argv(cfg.claude, conversation, resume, approvals) }
+    cfg.codex.clone()
+}
+
+/// Where a replay agent is written in the agent's home.
+pub fn replay_path(which: str) -> str { ".mend-replay/$which.sh" }
+
+/// The replay agent for `which`: a script, NOT a real agent.
+pub fn replay_script(which: str) -> str { if which == "claude" { agent.replay.CLAUDE } else { agent.replay.CODEX } }
+
+/// One agent's protocol state. Both are made, and only the session's agent's is used: a payload
+/// of an enum cannot be changed in place.
+pub struct Adapter {
+    pub claude_on: bool
+    codex: agent.codex.State
+    claude: agent.claude.State
+}
+
+/// What an adapter said: events in order, and bytes to write to the agent.
+pub struct Said {
+    pub events: Vec<agent.Event>
+    pub bytes: Vec<u8>
+}
+
+/// A request the adapter refused, and why, in a person's words.
+@derive(Eq, Show)
+pub struct Refused { pub why: str }
+
+priv fn codex_refused(e: agent.codex.Error) -> Refused { Refused { why: std.text.show(e) } }
+priv fn claude_refused(e: agent.claude.Error) -> Refused { Refused { why: std.text.show(e) } }
+
+pub fn Adapter.new(which: str, key: std.crypto.SipKey) -> Adapter {
+    Adapter { claude_on: which == "claude", codex: agent.codex.State.new(key), claude: agent.claude.State.new(key) }
+}
+
+/// Opens the conversation: a new one, or `thread` again. Claude's conversation always has its id,
+/// chosen before its process starts.
+pub fn Adapter.open(mut a: Adapter, thread: str, cwd: str) -> Vec<u8> fails { Refused } {
+    if a.claude_on {
+        let r = try a.claude.open(thread)
+        return match move r { .Ok(req) => req.bytes, .Err(e) => fail claude_refused(e) }
+    }
+    let r = if thread.is_empty() { try a.codex.start_thread(cwd) } else { try a.codex.resume_thread(thread, cwd) }
+    match move r { .Ok(req) => req.bytes, .Err(e) => fail codex_refused(e) }
+}
+
+/// Starts our turn `turn` with `text`: the request's id and its bytes.
+pub fn Adapter.start_turn(mut a: Adapter, text: str, turn: str) -> (u64, Vec<u8>) fails { Refused } {
+    if a.claude_on {
+        let r = try a.claude.start_turn(text, turn)
+        return match move r { .Ok(req) => (req.id, req.bytes), .Err(e) => fail claude_refused(e) }
+    }
+    let r = try a.codex.start_turn(text)
+    match move r { .Ok(req) => (req.id, req.bytes), .Err(e) => fail codex_refused(e) }
+}
+
+/// Asks the agent to stop its turn `theirs`.
+pub fn Adapter.interrupt(mut a: Adapter, theirs: str) -> Vec<u8> fails { Refused } {
+    if a.claude_on {
+        let r = try a.claude.interrupt(theirs)
+        return match move r { .Ok(req) => req.bytes, .Err(e) => fail claude_refused(e) }
+    }
+    let r = try a.codex.interrupt(theirs)
+    match move r { .Ok(req) => req.bytes, .Err(e) => fail codex_refused(e) }
+}
+
+pub fn Adapter.answer(mut a: Adapter, id: agent.RequestId, answer: agent.Answer) -> Vec<u8> fails { Refused } {
+    if a.claude_on {
+        let r = try a.claude.answer(id, answer)
+        return match move r { .Ok(b) => b, .Err(e) => fail claude_refused(e) }
+    }
+    let r = try a.codex.answer(id, answer)
+    match move r { .Ok(b) => b, .Err(e) => fail codex_refused(e) }
+}
+
+pub fn Adapter.feed(mut a: Adapter, bytes: [u8]) -> Said {
+    if a.claude_on {
+        let out = a.claude.feed(bytes)
+        return Said { events: out.events, bytes: std.bytes.Bytes.into_vec(move out.bytes) }
+    }
+    let out = a.codex.feed(bytes)
+    Said { events: out.events, bytes: std.bytes.Bytes.into_vec(move out.bytes) }
+}
+
+/// Mend's own name for an agent's request: the process that asked (the session's count of its
+/// processes), and the agent's own id. An agent numbers its requests afresh in each process, so
+/// the process is part of the name: an answer never reaches a later process that asked another
+/// request under the same number.
+pub fn request_key(run: u32, id: agent.RequestId) -> str {
+    match id { .Number { value } => "$run/n:$value", .Text { value } => "$run/s:$value" }
+}
+
+/// The process a request key names, and the agent's own id for it.
+pub fn request_id(key: str) -> Option<(u32, agent.RequestId)> {
+    let .Ok(slash) = try key.find("/") else { return .None }
+    let run = (try std.num.parse_u64(key[0..slash])).ok() ?? return .None
+    if run > std.u32.MAX.to_u64() { return .None }
+    let rest: str = key[slash + 1..key.len()].clone()
+    if rest.starts_with("s:") { return .Some((run.to_u32(), .Text { value: rest[2..rest.len()].clone() })) }
+    if rest.starts_with("n:") {
+        let n = (try std.num.parse_i64(rest[2..rest.len()])).ok() ?? return .None
+        return .Some((run.to_u32(), .Number { value: n }))
+    }
+    .None
+}
+
+/// The answer a person gave, as the agent takes it.
+pub fn person_answer(decision: str, keys: Vec<str>, values: Vec<str>) -> agent.Answer {
+    let d: agent.Decision = match decision {
+        "accept" => .Accept,
+        "accept_for_session" => .AcceptForSession,
+        "cancel" => .Cancel,
+        "decline" => .Decline,
+        _ => {
+            let pairs: Vec<(str, str)> = []
+            for i in 0..keys.len() { pairs.push((keys[i].clone(), values.get_cloned(i) ?? "")) }
+            return .Reply { answers: pairs }
+        },
+    }
+    .Decide { decision: d }
+}
+
+test "request keys name the process that asked and the agent's own id, and nothing else" {
+    assert request_id(request_key(3, .Number { value: 7 })) == .Some((3u32, agent.RequestId.Number { value: 7 }))
+    assert request_id(request_key(4, .Text { value: "a/b:c" })) == .Some((4u32, agent.RequestId.Text { value: "a/b:c" }))
+    // The same number from two processes is two requests.
+    assert request_key(1, .Number { value: 0 }) != request_key(2, .Number { value: 0 })
+    assert request_id("n:1") == .None
+    assert request_id("x/n:1") == .None
+    assert request_id("1/n:seven") == .None
+}
+
+test "a new conversation id is a version 4 UUID" {
+    provide { std.sys.Host } {
+        for _ in 0..20 {
+            let id = new_conversation()?
+            assert nodeproto.is_uuid(id)
+            assert id.byte(14) == '4'
+            assert "89ab".contains(id[19..20])
+        }
+    }
+}

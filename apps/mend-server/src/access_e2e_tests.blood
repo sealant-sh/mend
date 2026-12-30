@@ -314,6 +314,10 @@ priv fn walk_action(r: api.Route) -> Option<access.Action> {
         .ListKeys => .Some(.ListKeys),
         .CreateKey => .Some(.CreateKey),
         .RevokeKey => .Some(.RevokeKey),
+        .AnswerRequest => .Some(.AnswerRequest),
+        .ListLogins => .Some(.ListLogins),
+        .ConnectLogin => .Some(.ConnectLogin),
+        .RemoveLogin => .Some(.RemoveLogin),
         .OperatorOrgs | .OperatorPeople => .Some(.OperatorRead),
         .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable => .Some(.OperatorWrite),
     }

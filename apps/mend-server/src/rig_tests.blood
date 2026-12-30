@@ -9,102 +9,21 @@ namespace mend.server
 
 pub const NODE_BIN_ENV: str = "MEND_NODE_TEST_BIN"
 
-/// Stands in for `codex app-server`: it answers the adapter's requests, streams a reply to each
-/// turn a word at a time, appends the prompt to `changes.txt`, and keeps every line it was sent in
-/// /tmp/fake-codex.in. `codex-mode` in the repository says `normal`, or `silent`, which never
-/// answers a turn; `codex-words` says how many words a reply has. Like Codex, it keeps each
-/// thread's conversation in the agent's home (`~/.codex/sessions/fake-<thread>.txt`), and a
-/// resume of a thread whose conversation is not there fails, never starting a new one. The prompt
-/// `recall` is answered `history: ` and every earlier prompt of the thread.
-pub const FAKE_CODEX: str = """
-#!/bin/bash
-# A stand-in for `codex app-server`: it answers the adapter's requests, streams a reply to each
-# turn a word at a time, changes a file, and keeps every line it was sent in /tmp/fake-codex.in.
-# /workspace/repo/codex-mode says how: `normal`, or `silent`, which never answers a turn;
-# codex-words and codex-delay say how many words a reply has and the pause before each.
-log=/tmp/fake-codex.in
-hist="$$HOME/.codex/sessions"
-mkdir -p "$$hist"
-mode=$$(cat /workspace/repo/codex-mode 2>/dev/null || echo normal)
-words=$$(cat /workspace/repo/codex-words 2>/dev/null || echo 100)
-delay=$$(cat /workspace/repo/codex-delay 2>/dev/null || echo 0.01)
-thread=""
-n=0
-pid=""
-stream() {
-  local t=$$1 u=$$2 x=$$3
-  # Read for each turn, so a test can make one turn long.
-  words=$$(cat /workspace/repo/codex-words 2>/dev/null || echo 100)
-  delay=$$(cat /workspace/repo/codex-delay 2>/dev/null || echo 0.01)
-  echo '{"method":"turn/started","params":{"threadId":"'"$$t"'","turn":{"id":"'"$$u"'"}}}'
-  echo '{"method":"item/started","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","item":{"type":"agentMessage","id":"m'"$$u"'","text":""}}}'
-  local d='{"method":"item/agentMessage/delta","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","itemId":"m'"$$u"'","delta":'
-  local i=0
-  # Some pieces come several to one write, as Codex's do, so one output record holds them all.
-  printf '%s\\n%s\\n%s\\n' "$$d\\"reply to $$x:\\"}}" "$$d\\" w0\\"}}" "$$d\\" w1\\"}}"
-  i=2
-  while [ $$i -lt "$$words" ]; do
-    if [ $$((i % 7)) -eq 0 ] && [ $$((i + 1)) -lt "$$words" ]; then
-      printf '%s\\n%s\\n' "$$d\\" w$$i\\"}}" "$$d\\" w$$((i+1))\\"}}"
-      i=$$((i+2))
-    else
-      echo "$$d\\" w$$i\\"}}"
-      i=$$((i+1))
-    fi
-    sleep "$$delay"
-  done
-  echo "$$x" >> /workspace/repo/changes.txt
-  echo '{"method":"item/completed","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","item":{"type":"agentMessage","id":"m'"$$u"'","text":"done"}}}'
-  echo '{"method":"turn/completed","params":{"threadId":"'"$$t"'","turn":{"id":"'"$$u"'","status":"completed"}}}'
-  # Codex keeps reporting for a moment after a turn ends, while the node takes the change.
-  local k=0
-  while [ $$k -lt 20 ]; do
-    echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"'"$$t"'"}}'
-    k=$$((k+1))
-    sleep 0.01
-  done
+
+
+/// The agent the node suites run: `codex`, or `claude` with `MEND_TEST_AGENT=claude`. Every
+/// suite runs the same scenarios on either.
+pub fn test_agent() -> str needs { std.sys.Env } {
+    let a = std.sys.Env.var("MEND_TEST_AGENT") ?? ""
+    if a == "claude" { "claude" } else { "codex" }
 }
-while IFS= read -r l; do
-  printf '%s\\n' "$$l" >> $$log
-  id=$$(printf '%s' "$$l" | sed -n 's/^{"id":\\([0-9]*\\),.*/\\1/p')
-  case "$$l" in
-    *'"method":"initialize"'*) echo '{"id":'"$$id"',"result":{}}' ;;
-    *'"method":"thread/start"'*)
-      thread="thread-$$$$-$$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \\n')"
-      : > "$$hist/fake-$$thread.txt"
-      echo '{"id":'"$$id"',"result":{"thread":{"id":"'"$$thread"'"}}}' ;;
-    *'"method":"thread/resume"'*)
-      want=$$(printf '%s' "$$l" | sed -n 's/.*"threadId":"\\([^"]*\\)".*/\\1/p')
-      # As Codex: a thread whose conversation is not in the home does not resume.
-      if [ -f "$$hist/fake-$$want.txt" ]; then
-        thread="$$want"; echo '{"id":'"$$id"',"result":{"thread":{"id":"'"$$thread"'"}}}'
-      else
-        echo '{"id":'"$$id"',"error":{"code":-32600,"message":"no rollout found for thread id '"$$want"'"}}'
-      fi ;;
-    *'"method":"turn/start"'*)
-      n=$$((n+1)); u="u$$$$-$$n"
-      text=$$(printf '%s' "$$l" | sed -n 's/.*"text":"\\([^"]*\\)".*/\\1/p')
-      [ "$$mode" = silent ] && continue
-      if [ "$$text" = recall ]; then
-        earlier=$$(tr '\\n' ' ' < "$$hist/fake-$$thread.txt" | sed 's/ $$//')
-        echo "$$text" >> "$$hist/fake-$$thread.txt"
-        echo '{"id":'"$$id"',"result":{"turn":{"id":"'"$$u"'"}}}'
-        echo '{"method":"turn/started","params":{"threadId":"'"$$thread"'","turn":{"id":"'"$$u"'"}}}'
-        echo '{"method":"item/completed","params":{"threadId":"'"$$thread"'","turnId":"'"$$u"'","item":{"type":"agentMessage","id":"m'"$$u"'","text":"history: '"$$earlier"'"}}}'
-        echo '{"method":"turn/completed","params":{"threadId":"'"$$thread"'","turn":{"id":"'"$$u"'","status":"completed"}}}'
-        continue
-      fi
-      echo "$$text" >> "$$hist/fake-$$thread.txt"
-      echo '{"id":'"$$id"',"result":{"turn":{"id":"'"$$u"'"}}}'
-      stream "$$thread" "$$u" "$$text" &
-      pid=$$! ;;
-    *'"method":"turn/interrupt"'*)
-      [ -n "$$pid" ] && kill "$$pid" 2>/dev/null
-      echo '{"id":'"$$id"',"result":{}}'
-      echo '{"method":"turn/completed","params":{"threadId":"'"$$thread"'","turn":{"id":"u'"$$$$-$$n"'","status":"interrupted"}}}' ;;
-  esac
-done
-"""
+
+/// Connects a made-up login for `agent` for the person with `key`: a Codex API key, or a Claude
+/// setup token. It is never a secret anyone issued.
+pub fn connect_test_login(port: u16, key: str, agent: str) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let body = if agent == "claude" { "{\"agent\":\"claude\",\"kind\":\"token\",\"secret\":\"sk-ant-oat01-made-up-for-tests-0000\"}" } else { "{\"agent\":\"codex\",\"kind\":\"api_key\",\"secret\":\"sk-made-up-for-tests-0000\"}" }
+    let _ = call(port, "POST", "/logins", key, body)?
+}
 
 /// What a node test needs: the server, the node, the guest, the image and the docker program.
 /// With `MEND_NODE_TEST_RUNTIME=vm` the node runs its workspaces as microVMs, and also needs
@@ -179,7 +98,8 @@ priv fn node_unset() -> bool needs { std.sys.Env } {
 
 /// A git repository with the stand-in, in `dir`.
 priv fn make_repo(dir: str, mode: str, words: u64) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write(std.path.join(dir, "fake-codex.sh"), std.bytes.of_str(FAKE_CODEX))?
+    std.sys.Fs.write(std.path.join(dir, "fake-codex.sh"), std.bytes.of_str(agent.replay.CODEX))?
+    std.sys.Fs.write(std.path.join(dir, "fake-claude.sh"), std.bytes.of_str(agent.replay.CLAUDE))?
     std.sys.Fs.write(std.path.join(dir, "codex-mode"), std.bytes.of_str("$mode\n"))?
     std.sys.Fs.write(std.path.join(dir, "codex-words"), std.bytes.of_str("$words\n"))?
     let out = sh_run("set -e; cd '$dir'; git init -q -b main; git config user.email t@example.com; git config user.name t; printf 'hello\\n' > a.txt; git add -A; git commit -qm init")?
@@ -211,8 +131,6 @@ priv fn new_rig(kit: Kit) -> Rig needs { std.sys.Net, std.sys.Dns, std.sys.Poll,
     cmd.args = ["create-node", "--name", "test", "--database-url", db_url.clone()]
     let token = std.sys.Process.run(cmd)?.stdout.trim()
     std.sys.Fs.write(std.path.join(dir, "token"), std.bytes.of_str("$token\n"))?
-    // A login made from an API key: nothing to refresh and no expiry, and no secret.
-    std.sys.Fs.write(std.path.join(dir, "auth.json"), std.bytes.of_str(r#"{"auth_mode":"apikey","OPENAI_API_KEY":"not-a-secret"}"#))?
     Rig { kit: kit.clone(), db, db_url, key, dir }
 }
 
@@ -253,7 +171,7 @@ priv fn end_rig(r: Rig) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.
 
 /// The environment the rig's node runs with: its state, guest, runtime and stand-in Codex.
 priv fn node_env(r: Rig) -> Vec<str> needs { std.sys.Env } {
-    let env: Vec<str> = ["MEND_NODE_STATE=${rig_path(r, "state")}", "MEND_GUEST=${r.kit.guest}", "MEND_NODE_DOCKER=${r.kit.docker}", "MEND_NODE_CODEX=bash /workspace/repo/fake-codex.sh", "MEND_NODE_RUNTIME=${r.kit.runtime}"]
+    let env: Vec<str> = ["MEND_NODE_STATE=${rig_path(r, "state")}", "MEND_GUEST=${r.kit.guest}", "MEND_NODE_DOCKER=${r.kit.docker}", "MEND_NODE_CODEX=bash /workspace/repo/fake-codex.sh", "MEND_NODE_CLAUDE=bash /workspace/repo/fake-claude.sh", "MEND_NODE_RUNTIME=${r.kit.runtime}"]
     for name in ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "TMPDIR", "XDG_RUNTIME_DIR", "MEND_NODE_EGRESS"] {
         if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
     }
@@ -268,7 +186,7 @@ priv fn node_env(r: Rig) -> Vec<str> needs { std.sys.Env } {
 
 priv fn node_command(r: Rig, port: u16) -> std.sys.Command needs { std.sys.Env } {
     let c = std.sys.command(r.kit.node)
-    c.args = ["serve", "--server", "http://127.0.0.1:$port", "--token-file", rig_path(r, "token"), "--codex-login", rig_path(r, "auth.json"), "--image", r.kit.image.clone()]
+    c.args = ["serve", "--server", "http://127.0.0.1:$port", "--token-file", rig_path(r, "token"), "--image", r.kit.image.clone()]
     c.env = .Some(node_env(r))
     c
 }
@@ -305,11 +223,14 @@ priv fn start_server_on(bin: str, url: str, port: u16) -> Server needs { std.sys
 }
 
 /// A project on `repo` and a session in it. Returns the session id.
-priv fn session_on(port: u16, key: str, repo: str, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+priv fn session_on(port: u16, key: str, repo: str, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    // The person's own login for the agent under test: no session runs without one.
+    let agent = test_agent()
+    connect_test_login(port, key, agent)?
     let p = call(port, "POST", "/projects", key, "{\"name\":\"web\",\"repositories\":[${std.json.encode(repo)}]}")?
     check(mut failures, p.status == 201, "project created: ${p.status} ${p.body}")
     let pid = json_field(p.body, "id")
-    let s = call(port, "POST", "/sessions", key, "{\"project_id\":\"$pid\"}")?
+    let s = call(port, "POST", "/sessions", key, "{\"project_id\":\"$pid\",\"agent\":\"$agent\"}")?
     check(mut failures, s.status == 201, "session created: ${s.status} ${s.body}")
     json_field(s.body, "id")
 }
@@ -366,17 +287,19 @@ priv fn sent_to_codex(r: Rig, sid: str) -> Vec<str> needs { std.sys.Env, std.sys
     }
 }
 
-/// How many `turn/start` requests carried `text` as their prompt.
+/// How many turn starts carried `text` as their prompt: Codex's `turn/start` requests, or
+/// Claude's user messages.
 priv fn starts_of(lines: Vec<str>, text: str) -> u64 {
     let n: u64 = 0
     let marker = "\"text\":${std.json.encode(text)}"
-    for l in lines { if l.contains("\"turn/start\"") && l.contains(marker) { n += 1 } }
+    for l in lines { if (l.contains("\"turn/start\"") || l.contains("\"type\":\"user\"")) && l.contains(marker) { n += 1 } }
     n
 }
 
-/// How many Codex processes the session's workspace started: each one says `initialize` first.
+/// How many agent processes the session's workspace started: each one is asked to `initialize`
+/// first, Codex as a method, Claude as a control request.
 priv fn codex_starts(r: Rig, sid: str) -> u64 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
     let n: u64 = 0
-    for l in sent_to_codex(r, sid) { if l.contains("\"method\":\"initialize\"") { n += 1 } }
+    for l in sent_to_codex(r, sid) { if l.contains("\"method\":\"initialize\"") || l.contains("\"subtype\":\"initialize\"") { n += 1 } }
     n
 }

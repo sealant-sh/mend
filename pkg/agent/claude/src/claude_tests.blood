@@ -1,0 +1,304 @@
+namespace agent.claude
+
+priv fn key() -> std.crypto.SipKey { std.crypto.SipKey.from_bytes([7; 16]) }
+
+priv fn opened(session: str) -> State needs { std.r#test.Asserts } fails { Error, std.Malformed } {
+    let s = State.new(key())
+    let req = s.open(session)?
+    assert std.bytes.to_str(req.bytes)? == "{\"type\":\"control_request\",\"request_id\":\"mend-1\",\"request\":{\"subtype\":\"initialize\"}}\n"
+    s
+}
+
+/// The text of the user message a recorded `isReplay` echo names, and its uuid.
+priv fn echoed(line: str) -> Option<(str, str)> {
+    let doc = (try std.json.Doc.parse_bytes(std.bytes.of_str(line).view_of())).ok() ?? return .None
+    let root = doc.root()
+    let .Some(r) = root.get("isReplay") else { return .None }
+    if r.as_bool() != .Some(true) { return .None }
+    let uuid = (root.get("uuid") ?? return .None).as_str() ?? return .None
+    let msg = root.get("message") ?? return .None
+    let content = msg.get("content") ?? return .None
+    let it = content.elems()
+    let .Some(first) = it.next(content) else { return .None }
+    let t = (first.get("text") ?? return .None).as_str() ?? return .None
+    .Some((t, uuid))
+}
+
+/// Feeds a recorded transcript line by line, starting each turn just before Claude's echo of it,
+/// as the node does. Returns every event and every byte the adapter wrote.
+priv fn replay(mut s: State, transcript: str) -> (Vec<agent.Event>, str) fails { Error } {
+    let events: Vec<agent.Event> = []
+    let wrote = std.bytes.Bytes.new()
+    for line in transcript.lines() {
+        if line.is_empty() { continue }
+        if echoed(line) is .Some((t, uuid)) {
+            let req = s.start_turn(t, uuid)?
+            wrote.push_bytes(req.bytes)
+        }
+        let out = s.feed(std.bytes.of_str("$line\n").view_of())
+        wrote.push_bytes(out.bytes.view_of())
+        events.append_move(move out.events)
+    }
+    (events, wrote.to_str() ?? "")
+}
+
+priv fn ended(events: Vec<agent.Event>) -> Vec<(str, agent.Outcome)> {
+    let out: Vec<(str, agent.Outcome)> = []
+    for e in events { if e is .TurnEnded { turn_id, outcome, .. } { out.push((turn_id.clone(), outcome.clone())) } }
+    out
+}
+
+priv fn finished(events: Vec<agent.Event>, kind: agent.ItemKind) -> Vec<agent.Item> {
+    let out: Vec<agent.Item> = []
+    for e in events { if e is .ItemFinished { item, .. } && item.kind == kind { out.push(item.clone()) } }
+    out
+}
+
+priv const T1: str = "00000000-0000-4000-8000-000000000001"
+priv const T2: str = "00000000-0000-4000-8000-000000000002"
+priv const T3: str = "00000000-0000-4000-8000-000000000003"
+
+test "argv runs stream-json with the session's own id, and resumes by it" {
+    let fresh = argv(["claude"], "sid-1", false, false)
+    assert fresh.contains("--replay-user-messages") && fresh.contains("--session-id") && fresh.contains("bypassPermissions")
+    let again = argv(["claude"], "sid-1", true, true)
+    assert again.contains("--resume") && !again.contains("--session-id") && again.contains("default")
+}
+
+test "a recorded session of three turns: tools, a question and a file, each ended once" {
+    let s = opened("7f595725-bcb1-4d75-aa8c-f886ba53c4de")?
+    let events: Vec<agent.Event> = []
+    let wrote = std.bytes.Bytes.new()
+    for line in recorded_tools().lines() {
+        if line.is_empty() { continue }
+        if echoed(line) is .Some((t, uuid)) { wrote.push_bytes(s.start_turn(t, uuid)?.bytes) }
+        let out = s.feed(std.bytes.of_str("$line\n").view_of())
+        for e in out.events {
+            // Answer the question the way the recorder did.
+            if e is .RequestOpened { id, ask: .Question, questions, .. } {
+                assert questions.len() == 1
+                assert questions.get_view(0) is .Some(agent.Question { text: "Which colour?", .. })
+                assert questions[0].options == ["red", "blue"]
+                let bytes = s.answer(id, .Reply { answers: [("Which colour?", "blue")] })?
+                let text = std.bytes.to_str(bytes)?
+                assert text.contains("\"answers\":{\"Which colour?\":\"blue\"}")
+                assert text.contains("\"behavior\":\"allow\"")
+            }
+            events.push(e.clone())
+        }
+    }
+    assert events.get_view(0) is .Some(.SessionReady { thread_id: "7f595725-bcb1-4d75-aa8c-f886ba53c4de" })
+    assert ended(events) == [(T1, agent.Outcome.Completed), (T2, agent.Outcome.Completed), (T3, agent.Outcome.Completed)]
+    let commands = finished(events, .Command)
+    assert commands.len() == 1
+    assert commands[0].text == "hello-from-tool"
+    assert commands[0].title == "echo hello-from-tool"
+    assert !commands[0].failed
+    let reasoning = finished(events, .Reasoning)
+    assert reasoning.len() == 1 && reasoning[0].text == "The person wants a command run."
+    let files = finished(events, .FileChange)
+    assert files.len() == 1 && files[0].title == "/workspace/repo/notes.txt"
+    assert finished(events, .Message).len() == 6
+    let usages: u64 = 0
+    for e in events { if e is .UsageUpdated { usage, .. } && usage.output > 0 { usages += 1 } }
+    assert usages == 3
+    assert s.pending_requests() == 0
+    assert s.ignored_messages() == 0
+    // What it wrote matches what the recorder sent, turn by turn.
+    let sent = recorded_tools_sent()
+    for uuid in [T1, T2, T3] { assert sent.contains(uuid) && wrote.to_str()?.contains("\"uuid\":\"$uuid\"") }
+}
+
+test "a recorded approval names the file, and accepting it allows the input unchanged" {
+    let s = opened("76f847e0-3023-4720-9b12-356226843664")?
+    let asked: Vec<agent.Event> = []
+    for line in recorded_ask().lines() {
+        if line.is_empty() { continue }
+        if echoed(line) is .Some((t, uuid)) { let _ = s.start_turn(t, uuid)? }
+        let out = s.feed(std.bytes.of_str("$line\n").view_of())
+        for e in out.events {
+            if e is .RequestOpened { id, ask, .. } {
+                asked.push(e.clone())
+                let bytes = if ask == agent.Ask.Question { s.answer(id, .Reply { answers: [("Which colour?", "blue")] })? } else { s.answer(id, .Decide { decision: .Accept })? }
+                let text = std.bytes.to_str(bytes)?
+                if ask == agent.Ask.Approval { assert text.contains("\"updatedInput\":{\"file_path\":\"/workspace/repo/notes.txt\",\"content\":\"one line\\n\"}") }
+            }
+        }
+    }
+    assert asked.len() == 2
+    assert asked.get_view(1) is .Some(.RequestOpened { ask: .Approval, kind: .FileChange, title: "/workspace/repo/notes.txt", .. })
+}
+
+test "a recorded interrupt ends the turn interrupted, and the next turn completes" {
+    let s = opened("94ba1e19-5f64-4e6c-aa78-67a5f2e9843a")?
+    let events: Vec<agent.Event> = []
+    let interrupted = false
+    for line in recorded_interrupt().lines() {
+        if line.is_empty() { continue }
+        if echoed(line) is .Some((t, uuid)) { let _ = s.start_turn(t, uuid)? }
+        // The recorder asked for the stop after the first piece of the reply.
+        if !interrupted && line.contains("\"content_block_delta\"") {
+            let req = s.interrupt("00000000-0000-4000-8000-000000000011")?
+            assert std.bytes.to_str(req.bytes)?.contains("\"subtype\":\"interrupt\"")
+            interrupted = true
+        }
+        let out = s.feed(std.bytes.of_str("$line\n").view_of())
+        events.append_move(move out.events)
+    }
+    assert ended(events) == [("00000000-0000-4000-8000-000000000011", agent.Outcome.Interrupted), ("00000000-0000-4000-8000-000000000012", agent.Outcome.Completed)]
+}
+
+test "a resume of a conversation the home does not hold fails the open, and is never ready" {
+    let s = opened("11111111-2222-4333-8444-555555555555")?
+    let out = s.feed(std.bytes.of_str("${recorded_resume_missing()}\n").view_of())
+    assert out.events.len() == 1
+    assert out.events.get_view(0) is .Some(.ProtocolError { request_id: .Some(1), .. })
+    assert (try s.start_turn("hello", T1)).err() == .Some(Error.NotReady)
+}
+
+test "a recorded resume opens the same conversation and runs its next turn" {
+    let s = opened("7f595725-bcb1-4d75-aa8c-f886ba53c4de")?
+    let (events, _) = replay(mut s, recorded_resume())?
+    assert events.get_view(0) is .Some(.SessionReady { .. })
+    assert ended(events) == [("00000000-0000-4000-8000-000000000021", agent.Outcome.Completed)]
+}
+
+test "a recorded transcript fed one byte at a time gives the same events" {
+    let whole = opened("7f595725-bcb1-4d75-aa8c-f886ba53c4de")?
+    let (expected, _) = replay(mut whole, recorded_resume())?
+    let s = opened("7f595725-bcb1-4d75-aa8c-f886ba53c4de")?
+    let events: Vec<agent.Event> = []
+    for line in recorded_resume().lines() {
+        if line.is_empty() { continue }
+        if echoed(line) is .Some((t, uuid)) { let _ = s.start_turn(t, uuid)? }
+        let data = std.bytes.of_str("$line\n")
+        for i in 0..data.len() {
+            let out = s.feed(data.view_of()[i..i + 1])
+            events.append_move(move out.events)
+        }
+    }
+    assert events == expected
+    assert s.buffered_bytes() == 0
+}
+
+priv fn small() -> str {
+    """
+    {"type":"user","message":{"role":"user","content":[{"type":"text","text":"héllo 👋"}]},"session_id":"s","parent_tool_use_id":null,"uuid":"u1","isReplay":true}
+    {"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}},"session_id":"s"}
+    {"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"session_id":"s"}
+    {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"λ 👋 done"}},"session_id":"s"}
+    {"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"λ 👋 done"}]},"session_id":"s"}
+    {"type":"result","subtype":"success","is_error":false,"result":"λ 👋 done","user_message_uuid":"u1","usage":{"input_tokens":5,"output_tokens":7}}
+    """
+}
+
+priv fn ready() -> State needs { std.r#test.Asserts } fails { Error, std.Malformed } {
+    let s = opened("s")?
+    let out = s.feed(std.bytes.of_str("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"mend-1\",\"response\":{}}}\n").view_of())
+    assert out.events == [agent.Event.SessionReady { thread_id: "s" }]
+    s
+}
+
+test "a small Unicode transcript split at every byte position has identical events" {
+    let data = std.bytes.of_str("${small()}\n")
+    let whole = ready()?
+    let _ = whole.start_turn("héllo 👋", "u1")?
+    let expected = whole.feed(data)
+    assert ended(expected.events) == [("u1", agent.Outcome.Completed)]
+    assert expected.events.get_view(2) is .Some(.ItemTextDelta { text: "λ 👋 done", .. })
+    for cut in 0..=data.len() {
+        let s = ready()?
+        let _ = s.start_turn("héllo 👋", "u1")?
+        let left = s.feed(data.view_of()[0..cut])
+        let right = s.feed(data.view_of()[cut..data.len()])
+        left.events.append_move(move right.events)
+        assert left.events == expected.events
+        assert s.buffered_bytes() == 0
+    }
+}
+
+test "a result before the echo starts and ends the turn; repeats and other turns' results change nothing" {
+    let s = ready()?
+    let req = s.start_turn("hi", "u1")?
+    let out = s.feed(std.bytes.of_str("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"user_message_uuid\":\"u1\"}\n").view_of())
+    let rid = req.id
+    assert out.events.get_view(0) == .Some(agent.Event.TurnStarted { request_id: rid, turn_id: "u1" })
+    assert ended(out.events) == [("u1", agent.Outcome.Completed)]
+    let again = s.feed(std.bytes.of_str("{\"type\":\"result\",\"subtype\":\"success\",\"user_message_uuid\":\"u1\"}\n{\"type\":\"user\",\"uuid\":\"u1\",\"isReplay\":true,\"message\":{\"content\":[]}}\n").view_of())
+    assert again.events.is_empty()
+    let _ = s.start_turn("next", "u2")?
+    let other = s.feed(std.bytes.of_str("{\"type\":\"result\",\"subtype\":\"success\",\"user_message_uuid\":\"u9\"}\n").view_of())
+    assert other.events.is_empty()
+    assert (try s.start_turn("third", "u3")).err() == .Some(Error.Busy)
+}
+
+test "an unknown message is counted, an unknown block is kept as Other, a hostile line errs and parsing goes on" {
+    let s = ready()?
+    let _ = s.start_turn("hi", "u1")?
+    let out = s.feed(std.bytes.of_str("{\"type\":\"brand_new\"}\nnot json\n[1,2]\n{\"type\":\"assistant\",\"message\":{\"id\":\"m\",\"content\":[{\"type\":\"hologram\",\"x\":1}]}}\n{\"type\":\"result\",\"subtype\":\"success\",\"user_message_uuid\":\"u1\"}\n").view_of())
+    assert s.ignored_messages() == 1
+    assert out.events.get_view(0) is .Some(.ProtocolError { request_id: .None, .. })
+    assert out.events.get_view(1) is .Some(.ProtocolError { request_id: .None, .. })
+    // Items may come before Claude's own word that it took the turn: they name the turn sent.
+    assert out.events.get_view(2) is .Some(.ItemFinished { item: agent.Item { kind: .Other, agent_type: "hologram", .. }, .. })
+    assert out.events.get_view(3) is .Some(.TurnStarted { .. })
+    assert ended(out.events) == [("u1", agent.Outcome.Completed)]
+}
+
+test "a refused login is said by its status, an error by its words" {
+    let s = ready()?
+    let _ = s.start_turn("hi", "u1")?
+    let out = s.feed(std.bytes.of_str("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":401,\"result\":\"Invalid API key\",\"user_message_uuid\":\"u1\"}\n").view_of())
+    assert ended(out.events) == [("u1", agent.Outcome.Failed { reason: "Invalid API key", login: true })]
+    let _ = s.start_turn("again", "u2")?
+    let other = s.feed(std.bytes.of_str("{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"is_error\":true,\"errors\":[\"too many\"],\"user_message_uuid\":\"u2\"}\n").view_of())
+    assert ended(other.events) == [("u2", agent.Outcome.Failed { reason: "too many", login: false })]
+    // A 403 may be a model the account may not use, not the login: the turn fails, the login stays.
+    let _ = s.start_turn("model", "u3")?
+    let forbidden = s.feed(std.bytes.of_str("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":403,\"result\":\"Forbidden\",\"user_message_uuid\":\"u3\"}\n").view_of())
+    assert ended(forbidden.events) == [("u3", agent.Outcome.Failed { reason: "Forbidden", login: false })]
+}
+
+test "an overlong line is dropped through its newline, with memory bounded, and the next is read" {
+    let s = State.new(key(), 1024)
+    let _ = s.open("s")?
+    let big = std.bytes.Bytes.new()
+    for _ in 0..50 { for _ in 0..1024 { big.push_byte('x') } }
+    let out = s.feed(big.view_of())
+    assert out.events.len() == 1
+    assert s.buffered_bytes() == 0
+    let rest = s.feed(std.bytes.of_str("\n{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"mend-1\"}}\n").view_of())
+    assert rest.events == [agent.Event.SessionReady { thread_id: "s" }]
+}
+
+test "a request with no turn is denied at once; other control requests are refused" {
+    let s = ready()?
+    let out = s.feed(std.bytes.of_str("{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{}}}\n{\"type\":\"control_request\",\"request_id\":\"r2\",\"request\":{\"subtype\":\"mcp_message\"}}\n").view_of())
+    let text = out.bytes.to_str() ?? ""
+    assert text.contains("\"request_id\":\"r1\"") && text.contains("deny")
+    assert text.contains("\"request_id\":\"r2\"") && text.contains("\"subtype\":\"error\"")
+    assert s.pending_requests() == 0
+    assert (try s.answer(.Text { value: "r1" }, .Decide { decision: .Accept })).err() == .Some(Error.UnknownApproval)
+}
+
+test "questions declined or answered for a session, and input without fields, give well-formed answers" {
+    let s = ready()?
+    let _ = s.start_turn("hi", "u1")?
+    let _ = s.feed(std.bytes.of_str("{\"type\":\"control_request\",\"request_id\":\"q\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"AskUserQuestion\",\"input\":{}}}\n{\"type\":\"control_request\",\"request_id\":\"a\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"ls\"}}}\n").view_of())
+    let q = std.bytes.to_str(s.answer(.Text { value: "q" }, .Reply { answers: [("x \"y\"", "z")] })?)?
+    let doc = std.json.Doc.parse_bytes(std.bytes.of_str(q).view_of()) catch { _ => { assert false
+        return
+    } }
+    let _ = doc
+    assert q.contains("\"updatedInput\":{\"answers\":{\"x \\\"y\\\"\":\"z\"}}")
+    let a = std.bytes.to_str(s.answer(.Text { value: "a" }, .Decide { decision: .AcceptForSession })?)?
+    assert a.contains("\"destination\":\"session\"") && a.contains("\"toolName\":\"Bash\"")
+}
+
+test "EOF names what is left unknown, and nothing is taken after it" {
+    let s = ready()?
+    let req = s.start_turn("hi", "u1")?
+    let out = s.finish()
+    assert out.events == [agent.Event.ProtocolError { request_id: .Some(req.id), reason: "EOF before Claude took the turn; delivery unconfirmed" }]
+    assert (try s.start_turn("hi", "u2")).err() == .Some(Error.Closed)
+}

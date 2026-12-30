@@ -7,13 +7,14 @@ namespace mend.server
 
 /// Kills every stand-in Codex process in the session's workspace, as a crash of Codex would.
 priv fn kill_codex(r: Rig, sid: str) -> bool needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs } {
-    let script = "for p in /proc/[0-9]*; do grep -q fake-codex[.]sh \"$$p/cmdline\" 2>/dev/null && kill -9 \"$${p#/proc/}\"; done; true"
+    let script = "for p in /proc/[0-9]*; do grep -qE 'fake-(codex|claude)[.]sh' \"$$p/cmdline\" 2>/dev/null && kill -9 \"$${p#/proc/}\"; done; true"
     let out = try in_workspace(r, sid, "root", script)
     out is .Ok(o) && o.status == (std.sys.Exit.Code { code: 0 })
 }
 
-/// The `"threadId":"..."` of a line.
-priv fn thread_of(line: str) -> str { json_field(line, "threadId") }
+/// The conversation a line sent to the agent names: Codex's `"threadId"`, Claude's
+/// `"session_id"`.
+priv fn thread_of(line: str) -> str { if line.contains("\"threadId\"") { json_field(line, "threadId") } else { json_field(line, "session_id") } }
 
 @tag("db")
 @timeout(ms: 900_000)
@@ -71,8 +72,9 @@ test "a prompt waits for a machine, runs on the node, and the next one reaches t
             let threads: Vec<str> = []
             let resumed = false
             for l in lines {
-                if l.contains("\"turn/start\"") { threads.push(thread_of(l)) }
-                if l.contains("\"thread/resume\"") { resumed = true }
+                if l.contains("\"turn/start\"") || l.contains("\"type\":\"user\"") { threads.push(thread_of(l)) }
+                // Codex by a request, Claude by its command line.
+                if l.contains("\"thread/resume\"") || (l.starts_with("argv:") && l.contains("--resume")) { resumed = true }
             }
             check(mut failures, threads.len() == 2 && threads[0] == threads[1] && !threads[0].is_empty(), "both turns went to one thread: $threads")
             check(mut failures, resumed, "the new process resumed the thread by id: $lines")
@@ -96,7 +98,9 @@ test "a prompt waits for a machine, runs on the node, and the next one reaches t
         let said_node = std.sys.Fs.read_text(node_log) ?? ""
         let said_server = std.sys.Fs.read_text(server_log) ?? ""
         check(mut failures, node.is_ok() && rest.is_ok(), "ran without I/O errors: ${std.text.show(rest)}")
-        check(mut failures, !said_node.contains("not-a-secret") && !said_server.contains("not-a-secret"), "the login never reached a log")
+        for secret in ["sk-made-up-for-tests-0000", "sk-ant-oat01-made-up-for-tests-0000"] {
+            check(mut failures, !said_node.contains(secret) && !said_server.contains(secret), "the login never reached a log")
+        }
         check(mut failures, !said_server.contains(r.key), "the key never reached the server's log")
         if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n$said_node\nserver said:\n$said_server") }
         end_rig(r)
@@ -218,6 +222,12 @@ priv fn start_bg(argv: Vec<str>, env: Vec<str>, log: str) -> Bg needs { std.sys.
     let line = "exec env -i"
     for e in env { line.push(" ${quote(e)}") }
     for a in argv { line.push(" ${quote(a)}") }
+    // A server keeps people's logins only with a master key: one beside its log, the same across
+    // its restarts, unless it names its own.
+    let first = argv.get_cloned(0) ?? ""
+    if first.ends_with("mend-server") && argv.contains("--listen") && !argv.contains("--store-key-file") {
+        line.push(" --store-key-file ${quote(std.path.join(std.path.parent(log) ?? "/tmp", "logins.key"))}")
+    }
     let out = sh_run("($line </dev/null >/dev/null 2>>${quote(log)} & echo $$!)")?
     let pid = std.num.parse_u64(out.stdout.trim()) ?? 0
     if pid == 0 { fail std.sys.IoError { kind: .Other { code: 0 }, path: "start ${argv.get_cloned(0) ?? ""}" } }

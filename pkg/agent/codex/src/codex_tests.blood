@@ -55,7 +55,7 @@ test "normal transcript produces one acknowledgement, streamed text and a comple
 test "command approval transcript preserves the JSON RPC id and is answered once" {
     let s = waiting()?
     let out = replay(mut s, approval_fixture())
-    assert out.events.get_view(2) is .Some(.ApprovalRequested { id: .Text { value: "approval-1" }, kind: .Command, .. })
+    assert out.events.get_view(2) is .Some(.RequestOpened { id: .Text { value: "approval-1" }, kind: .Command, .. })
     let id = agent.RequestId.Text { value: "approval-1" }
     let bytes = s.answer_approval(id, .Accept)?
     assert std.bytes.to_str(bytes)? == "{\"id\":\"approval-1\",\"result\":{\"decision\":\"accept\"}}\n"
@@ -78,7 +78,7 @@ test "interrupt transcript ends only on turn completion, not the interrupt reply
 test "failed transcript keeps Codex's reason" {
     let s = waiting()?
     let out = replay(mut s, failed_fixture())
-    assert out.events.get_view(1) is .Some(.TurnEnded { request_id: 3, outcome: .Failed { reason: "model unavailable" }, .. })
+    assert out.events.get_view(1) is .Some(.TurnEnded { request_id: 3, outcome: .Failed { reason: "model unavailable", login: false }, .. })
 }
 
 test "resume transcript opens the requested thread without replaying historical turns" {
@@ -97,7 +97,7 @@ test "reasoning, file change and tool call transcript retains complete item data
     assert out.events.get_view(0) is .Some(.ItemStarted { item: agent.Item { kind: .Reasoning, .. }, .. })
     assert out.events.get_view(1) is .Some(.ItemTextDelta { text: "Check the file.", .. })
     assert out.events.get_view(3) is .Some(.ItemFinished { item: agent.Item { kind: .Reasoning, text: "Check the file.", .. }, .. })
-    assert out.events.get_view(5) is .Some(.ApprovalRequested { id: .Number { value: 7 }, kind: .FileChange, .. })
+    assert out.events.get_view(5) is .Some(.RequestOpened { id: .Number { value: 7 }, kind: .FileChange, .. })
     assert out.events.get_view(6) is .Some(.ItemFinished { item: agent.Item { kind: .FileChange, .. }, .. })
     assert out.events.get_view(8) is .Some(.ItemFinished { item: agent.Item { kind: .ToolCall, .. }, .. })
     let bytes = s.answer_approval(.Number { value: 7 }, .AcceptForSession)?
@@ -136,7 +136,8 @@ test "another turn's notifications cannot acknowledge or settle an outgoing star
     assert out.events.is_empty()
     assert s.pending_requests() == 1
     let rejected = feed_text(mut s, "{\"id\":3,\"error\":{\"code\":-32600,\"message\":\"busy\"}}\n")
-    assert rejected.events == [agent.Event.ProtocolError { request_id: .Some(3), reason: "busy" }]
+    // Codex's own no to the start is a refusal, never an unknown.
+    assert rejected.events == [agent.Event.TurnRefused { request_id: 3, reason: "busy" }]
     assert s.start_turn("retry as new request")?.id == 4
 }
 
@@ -353,4 +354,55 @@ test "a recorded Codex exchange yields the prompt, the streamed reply and a comp
     assert prompts == 1
     assert replies == ["hello from codex"]
     assert ended == [agent.Event.TurnEnded { request_id: start_id, turn_id: "id-2", outcome: .Completed }]
+}
+
+test "an item no version knows is kept as Other with its type, never dropped" {
+    let s = running()?
+    let out = replay(mut s, "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\",\"item\":{\"type\":\"holoDeck\",\"id\":\"h1\",\"depth\":3}}}")
+    assert out.events.len() == 1
+    assert out.events.get_view(0) is .Some(.ItemFinished { item: agent.Item { kind: .Other, agent_type: "holoDeck", id: "h1", .. }, .. })
+    assert s.ignored_notifications() == 0
+}
+
+test "plans, usage, command titles and failed changes are typed" {
+    let s = running()?
+    let out = replay(mut s, """
+    {"method":"turn/plan/updated","params":{"threadId":"thread-1","turnId":"turn-1","explanation":"Two steps.","plan":[{"step":"read","status":"completed"},{"step":"write","status":"inProgress"}]}}
+    {"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","turnId":"turn-1","tokenUsage":{"last":{"cachedInputTokens":0,"inputTokens":1,"outputTokens":1,"reasoningOutputTokens":0,"totalTokens":2},"total":{"cachedInputTokens":40,"cacheWriteInputTokens":2,"inputTokens":100,"outputTokens":20,"reasoningOutputTokens":5,"totalTokens":120}}}}
+    {"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"commandExecution","id":"c1","command":"ls -la","commandActions":[],"cwd":"/w","status":"failed","aggregatedOutput":"no such"}}}
+    {"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"fileChange","id":"f1","status":"completed","changes":[{"path":"a.txt","kind":{"type":"add"},"diff":"+x"},{"path":"b.txt","kind":{"type":"update"},"diff":"+y"}]}}}
+    """)
+    assert out.events.get_view(0) is .Some(.ItemFinished { item: agent.Item { kind: .Plan, text: "Two steps.\n[x] read\n[~] write", .. }, .. })
+    assert out.events.get_view(1) == .Some(agent.Event.UsageUpdated { turn_id: "turn-1", usage: agent.Usage { input: 100, output: 20, cached: 42, reasoning: 5 } })
+    assert out.events.get_view(2) is .Some(.ItemFinished { item: agent.Item { kind: .Command, title: "ls -la", failed: true, text: "no such", .. }, .. })
+    assert out.events.get_view(3) is .Some(.ItemFinished { item: agent.Item { kind: .FileChange, title: "a.txt, b.txt", failed: false, .. }, .. })
+}
+
+test "a question is opened with its questions and answered by their ids" {
+    let s = running()?
+    let out = replay(mut s, "{\"id\":9,\"method\":\"item/tool/requestUserInput\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\",\"itemId\":\"i1\",\"isBlocking\":true,\"questions\":[{\"id\":\"q1\",\"header\":\"Colour\",\"question\":\"Which?\",\"options\":[{\"label\":\"red\",\"description\":\"\"},{\"label\":\"blue\",\"description\":\"\"}]}]}}")
+    assert out.events.len() == 1
+    let .Some(.RequestOpened { ask, questions, .. }) = out.events.get_view(0) else { assert false
+        return
+    }
+    assert ask == agent.Ask.Question
+    assert questions == [agent.Question { id: "q1", header: "Colour", text: "Which?", options: ["red", "blue"] }]
+    let bytes = s.answer(.Number { value: 9 }, .Reply { answers: [("q1", "blue")] })?
+    assert std.bytes.to_str(bytes)? == "{\"id\":9,\"result\":{\"answers\":{\"q1\":{\"answers\":[\"blue\"]}}}}\n"
+}
+
+test "a refused login is told by Codex's error kind, not its words" {
+    let s = waiting()?
+    let _ = replay(mut s, accepted_fixture())
+    let out = replay(mut s, "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn-1\",\"status\":\"failed\",\"error\":{\"message\":\"401 Unauthorized\",\"codexErrorInfo\":{\"responseStreamConnectionFailed\":{\"httpStatusCode\":401}}}}}}")
+    assert out.events.get_view(0) is .Some(.TurnEnded { outcome: .Failed { login: true, .. }, .. })
+    let s2 = waiting()?
+    let _ = replay(mut s2, accepted_fixture())
+    let words = replay(mut s2, "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn-1\",\"status\":\"failed\",\"error\":{\"message\":\"unauthorized login refused 401\",\"codexErrorInfo\":\"serverOverloaded\"}}}}")
+    assert words.events.get_view(0) is .Some(.TurnEnded { outcome: .Failed { login: false, .. }, .. })
+    // A 403 may be a model the account may not use, not the login: the turn fails, the login stays.
+    let s3 = waiting()?
+    let _ = replay(mut s3, accepted_fixture())
+    let forbidden = replay(mut s3, "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn-1\",\"status\":\"failed\",\"error\":{\"message\":\"403 Forbidden\",\"codexErrorInfo\":{\"responseStreamConnectionFailed\":{\"httpStatusCode\":403}}}}}}")
+    assert forbidden.events.get_view(0) is .Some(.TurnEnded { outcome: .Failed { login: false, .. }, .. })
 }

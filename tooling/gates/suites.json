@@ -9,7 +9,7 @@
   },
   "db": {
     "why": "the server on Postgres, with a node and Docker workspaces",
-    "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "access"]
+    "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "access", "--skip-tag", "agents"]
   },
   "docker": {
     "why": "mend-node alone, and mend server, in Docker",
@@ -38,6 +38,18 @@
   "resume": {
     "why": "work resuming on another node",
     "args": ["--tag", "resume"]
+  },
+  "agents": {
+    "why": "Claude Code and Codex through the whole of Mend, the one refresher, and a member's logins withdrawn",
+    "args": ["--tag", "agents", "--skip-tag", "measure"]
+  },
+  "agents-crash": {
+    "why": "the random kills, run with MEND_TEST_AGENT=claude",
+    "args": ["--tag", "db", "-k", "killed at random moments"]
+  },
+  "agents-join": {
+    "why": "the first join test, run with MEND_TEST_AGENT=claude",
+    "args": ["--tag", "db", "-k", "a prompt waits for a machine"]
   },
   "resume-dies": {
     "why": "work resuming after its machine dies, on another store or runtime",

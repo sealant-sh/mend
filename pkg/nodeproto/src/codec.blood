@@ -115,6 +115,48 @@ pub fn Body.problem(b: Body) -> Option<str> {
         .Checkpoint { why, .. } => if why.len() > MAX_REASON { .Some("checkpoint") } else { .None },
         .Base { commit } => if commit_ok(commit) { .None } else { .Some("base") },
         .Thread { id } => if id.is_empty() || id.len() > MAX_REASON { .Some("thread") } else { .None },
+        .Item { id, kind, status, agent_type, title, text, data, .. } => {
+            if id.is_empty() || id.len() > MAX_REASON || kind.len() > 64 || agent_type.len() > MAX_REASON || title.len() > MAX_REASON { return .Some("item") }
+            if status != "started" && status != "finished" { return .Some("item") }
+            if text.len() > MAX_ITEM_TEXT || data.len() > MAX_ITEM_DATA { return .Some("item") }
+            .None
+        },
+        .Usage { .. } => .None,
+        .Request { id, ask, kind, title, reason, questions, data } => {
+            if id.is_empty() || id.len() > MAX_REASON || kind.len() > 64 || title.len() > MAX_REASON || reason.len() > MAX_REASON { return .Some("request") }
+            if ask != "approval" && ask != "question" { return .Some("request") }
+            if questions.len() > MAX_QUESTIONS || data.len() > MAX_ITEM_DATA { return .Some("request") }
+            for q in questions {
+                if q.id.len() > MAX_REASON || q.header.len() > MAX_REASON || q.text.len() > MAX_REASON || q.options.len() > MAX_QUESTIONS { return .Some("request") }
+                for o in q.options { if o.len() > MAX_REASON { return .Some("request") } }
+            }
+            .None
+        },
+        .Answered { id, why, .. } => if id.is_empty() || id.len() > MAX_REASON || why.len() > MAX_REASON { .Some("answered") } else { .None },
+        .LoginRefused { why, .. } => if why.len() > MAX_REASON { .Some("login") } else { .None },
+    }
+}
+
+/// About how many bytes body `b` takes in a frame, for batching.
+pub fn Body.size(b: Body) -> u64 {
+    match b {
+        .Text { text } => text.len(),
+        .Checkpoint { why, .. } => why.len(),
+        .Base { commit } => commit.len(),
+        .Ended { reason, .. } => reason.len(),
+        .Taken | .Usage { .. } => 0,
+        .Thread { id } => id.len(),
+        .Item { id, kind, agent_type, title, text, data, .. } => id.len() + kind.len() + agent_type.len() + title.len() + text.len() + data.len(),
+        .Request { id, kind, title, reason, questions, data, .. } => {
+            let n = id.len() + kind.len() + title.len() + reason.len() + data.len()
+            for q in questions {
+                n += q.id.len() + q.header.len() + q.text.len() + 16
+                for o in q.options { n += o.len() + 8 }
+            }
+            n
+        },
+        .Answered { id, why, .. } => id.len() + why.len(),
+        .LoginRefused { why, .. } => why.len(),
     }
 }
 
@@ -161,8 +203,9 @@ pub fn ToServer.problem(m: ToServer) -> Option<str> {
 pub fn ToNode.problem(m: ToNode) -> Option<str> {
     match m {
         .Welcome { .. } | .Beat => .None,
-        .Run { session, turn, prompt, repo, thread, .. } => {
+        .Run { session, turn, prompt, repo, thread, agent, .. } => {
             if !is_uuid(session) || !is_uuid(turn) { return .Some("id") }
+            if agent != "codex" && agent != "claude" { return .Some("agent") }
             if prompt.is_empty() || prompt.len() > MAX_PROMPT { return .Some("prompt") }
             if repo.is_empty() || repo.len() > MAX_REPO { return .Some("repo") }
             if thread.len() > MAX_REASON { return .Some("thread") }
@@ -171,6 +214,25 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
         .Export { session, branch, .. } => if is_uuid(session) && export_branch_ok(branch) { .None } else { .Some("export") },
         .Interrupt { session, turn } | .Ask { session, turn } => if is_uuid(session) && is_uuid(turn) { .None } else { .Some("id") },
         .Ack { session, .. } | .Stop { session, .. } | .Moved { session } | .Noop { session, .. } | .Mark { session, .. } => if is_uuid(session) { .None } else { .Some("session") },
+        .Answer { session, request, decision, answers } => {
+            if !is_uuid(session) || request.is_empty() || request.len() > MAX_REASON { return .Some("answer") }
+            if decision != "" && decision != "accept" && decision != "accept_for_session" && decision != "decline" && decision != "cancel" { return .Some("answer") }
+            if answers.len() > MAX_QUESTIONS { return .Some("answer") }
+            for a in answers { if a.key.len() > MAX_REASON || a.value.len() > MAX_REASON { return .Some("answer") } }
+            .None
+        },
+        .Login { session, agent, files, env, args, brokered, refused, .. } => {
+            if !is_uuid(session) || (agent != "codex" && agent != "claude") { return .Some("login") }
+            if files.len() > MAX_LOGIN_PARTS || env.len() > MAX_LOGIN_PARTS || brokered.len() > MAX_LOGIN_PARTS || args.len() > 4 * MAX_LOGIN_PARTS || refused.len() > MAX_REASON { return .Some("login") }
+            for a in args { if a.len() > MAX_REASON { return .Some("login") } }
+            for f in files {
+                // A path under the home, never out of it.
+                if f.path.is_empty() || f.path.starts_with("/") || f.path.contains("..") || f.path.len() > 256 || f.data.len() > MAX_LOGIN_FILE { return .Some("login") }
+            }
+            for v in env { if v.key.is_empty() || v.key.len() > 128 || v.key.contains("=") || v.value.len() > MAX_LOGIN_FILE { return .Some("login") } }
+            for b in brokered { if b.placeholder.len() < 16 || b.headers.is_empty() || b.hosts.is_empty() { return .Some("login") } }
+            .None
+        },
     }
 }
 
@@ -178,6 +240,6 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
 pub fn ToNode.session(m: ToNode) -> str {
     match m {
         .Welcome { .. } | .Beat => "",
-        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } | .Mark { session, .. } => session.clone(),
+        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } | .Mark { session, .. } | .Answer { session, .. } | .Login { session, .. } => session.clone(),
     }
 }

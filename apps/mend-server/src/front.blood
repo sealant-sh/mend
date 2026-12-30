@@ -133,10 +133,10 @@ pub layer mend.server.Front(store_secret: Vec<u8>): http.Exchange needs { Hub, s
 
 /// The API routes that need the database, run on the worker pool. Each request provides its own
 /// `sql.Db` over the shared pool, because `sql.Db` itself cannot cross threads.
-pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>): http.WorkerHandler needs { Hub, ossl.Sys, czstd.Sys, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Option<LoginKey>): http.WorkerHandler needs { Hub, ossl.Sys, czstd.Sys, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         provide { sql.pg.Pooled(pool) } {
-            let answered = if is_capture_route(meta.route_id) { try answer_capture(meta, req, keep.clone()) } else if meta.route_id == api.Route.Recover.id() { try answer_recover(req, keep.clone()) } else if is_change_route(meta.route_id) { try answer_change_route(meta, req, keep.clone()) } else { try answer(meta, req) }
+            let answered = if is_capture_route(meta.route_id) { try answer_capture(meta, req, keep.clone()) } else if meta.route_id == api.Route.Recover.id() { try answer_recover(req, keep.clone()) } else if is_change_route(meta.route_id) { try answer_change_route(meta, req, keep.clone()) } else if is_login_route(meta.route_id) { try answer_logins(meta, req, logins.clone()) } else { try answer(meta, req) }
             match answered {
                 .Ok(o) => o,
                 .Err(e) => {
@@ -151,6 +151,66 @@ pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>): http.Worker
         }
     }
 }
+
+/// The routes of a person's logins: they seal and open them.
+priv fn is_login_route(id: u32) -> bool {
+    id == api.Route.ListLogins.id() || id == api.Route.ConnectLogin.id() || id == api.Route.RemoveLogin.id()
+}
+
+/// `GET /logins`, `POST /logins` and `POST /logins/{agent}/remove`: the caller's own logins.
+/// Connecting one with an access key is allowed: it is the person's own, and `mend login`'s key
+/// is how the CLI acts for them (docs/blood-agents.md).
+priv fn answer_logins(meta: http.RequestMeta, req: http.Request, logins: Option<LoginKey>) -> http.Outcome needs { sql.Db, Hub, ossl.Sys, std.sys.Clock } fails { sql.Error } {
+    let .Some(route) = api.Route.from_id(meta.route_id) else { return not_found() }
+    let actor = match move person_of(req, route.method())? { .Ok(a) => a, .Err(r) => return r }
+    let .Some(act) = route_action(route) else { return not_found() }
+    let g = match move gate(actor, act, "")? {
+        .Ok(g) => g,
+        .Err(refused) => return refused,
+    }
+    let person = g.person()
+    match route {
+        .ListLogins => {
+            let out: Vec<api.LoginView> = []
+            for r in move store.logins_of(g)? { out.push(login_view(r)) }
+            json_reply(200, api.LoginList { logins: out })
+        },
+        .ConnectLogin => {
+            let .Some(k) = logins else { return error_reply(503, "no_logins", "this server keeps no logins: start it with --store-key-file, whose master key seals them") }
+            let draft = match move read_body<api.LoginDraft>(req) {
+                .Ok(d) => d,
+                .Err(refusal) => return refusal,
+            }
+            if draft.agent == "codex" && draft.kind == "subscription" && !k.no_refresh.is_empty() { return error_reply(400, "cannot_refresh", k.no_refresh) }
+            let id = store.new_login_id()?
+            let made = try login_draft(k, person, draft, id, wall_s())
+            let d = match move made {
+                .Ok(x) => x,
+                .Err(e) => return error_reply(400, "invalid", e.why),
+            }
+            let .Some(row) = store.put_login(g, d)? else { return not_found() }
+            // Every turn waiting for it goes on; every workspace running one of the person's
+            // sessions is given the new one.
+            Hub.kick()
+            json_reply(201, login_view(row))
+        },
+        .RemoveLogin => {
+            let agent = req.param(0) ?? ""
+            if agent != "codex" && agent != "claude" { return not_found() }
+            if !store.remove_login(g, agent)? { return not_found() }
+            Hub.kick()
+            json_reply(200, api.LoginList { logins: [] })
+        },
+        _ => not_found(),
+    }
+}
+
+/// Seconds since 1970 by the wall clock: a token's expiry is said in them.
+pub fn wall_s() -> u64 needs { std.sys.Clock } { let n = objstore.unix_now()
+    if n < 0 { 0 } else { n.to_u64() } }
+
+/// Now, in UTC, as RFC 3339.
+pub fn wall_text() -> str needs { std.sys.Clock } { std.time.format_rfc3339(std.sys.Clock.wall()) }
 
 /// The routes of checkpoints, diffs and landings: they run the server's git.
 priv fn is_change_route(id: u32) -> bool {
@@ -193,7 +253,12 @@ pub fn project_of(move r: store.ProjectRow) -> api.Project {
 }
 
 pub fn session_of(move r: store.SessionRow) -> api.Session {
-    api.Session { id: r.id, project_id: r.project_id, title: r.title, last_seq: seq_of(r.last_seq), created_at: r.created_at, state: r.state }
+    api.Session { id: r.id, project_id: r.project_id, title: r.title, last_seq: seq_of(r.last_seq), created_at: r.created_at, state: r.state, agent: r.agent, approvals: r.approvals }
+}
+
+pub fn request_of(r: store.RequestRow) -> api.AgentRequest {
+    let questions = std.json.decode<Vec<api.Question>>(r.questions) ?? []
+    api.AgentRequest { id: r.id.clone(), turn_id: r.turn_id.clone(), ask: r.ask.clone(), kind: r.kind.clone(), title: r.title.clone(), reason: r.reason.clone(), questions, state: r.state.clone(), deadline: r.deadline.clone() }
 }
 
 pub fn turn_of(move r: store.TurnRow) -> api.Turn {
@@ -268,7 +333,7 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             if repos != 1 {
                 return error_reply(400, "invalid", "a session needs a project with exactly one repository for now, and this project has $repos")
             }
-            let .Some(made) = store.create_session(g, draft.project_id, draft.title)? else { return not_found() }
+            let .Some(made) = store.create_session(g, draft.project_id, draft.title, draft.agent, draft.approvals)? else { return not_found() }
             json_reply(201, session_of(move made))
         },
         .GetSession => {
@@ -276,7 +341,31 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             let .Some(s) = store.get_session(g, id)? else { return not_found() }
             let turns: Vec<api.Turn> = []
             for t in move store.session_turns(id)? { turns.push(turn_of(move t)) }
-            json_reply(200, api.SessionDetail { session: session_of(move s), turns })
+            let requests: Vec<api.AgentRequest> = []
+            for r in move store.live_requests(id)? { requests.push(request_of(r)) }
+            json_reply(200, api.SessionDetail { session: session_of(move s), turns, requests })
+        },
+        .AnswerRequest => {
+            let draft = match move read_body<api.AnswerDraft>(req) {
+                .Ok(d) => d,
+                .Err(refusal) => return refusal,
+            }
+            let problem = draft.problem()
+            if !problem.is_empty() { return error_reply(400, "invalid", problem) }
+            let answers: Vec<store.AnswerDoc> = []
+            for a in draft.answers { answers.push(store.AnswerDoc { question: a.question.clone(), answer: a.answer.clone() }) }
+            // The session's owner alone (`decide`): the gate refused anyone else, 403 to one who
+            // sees the session, 404 to anyone else.
+            let .Some(g) = g else { return not_found() }
+            match store.answer_request(g, id, draft.request, draft.decision, answers, "owner")? {
+                .Taken => {
+                    Hub.changed(id)
+                    Hub.kick()
+                    json_reply(200, api.AnswerResult { state: "answered" })
+                },
+                .NotFound => error_reply(404, "not_found", "the session has no such request"),
+                .Gone { state, why } => error_reply(409, "not_waiting", if why.is_empty() { "the request no longer waits for an answer: it is $state" } else { "the request no longer waits for an answer: it is $state ($why)" }),
+            }
         },
         .SendPrompt => {
             let draft = match move read_body<api.PromptDraft>(req) {

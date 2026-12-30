@@ -39,10 +39,14 @@ pub struct Project {
 @derive(std.Json, Eq, Show)
 pub struct ProjectList { pub projects: Vec<Project> }
 
+/// `agent` is `codex` or `claude`. With `approvals` the agent asks the person before it acts;
+/// without, the workspace is the sandbox, and only its questions reach the person.
 @derive(std.Json, Eq, Show)
 pub struct SessionDraft {
     pub project_id: str
     pub title: str = ""
+    pub agent: str = "codex"
+    pub approvals: bool = false
 }
 
 @derive(std.Json, Eq, Show)
@@ -58,6 +62,8 @@ pub struct Session {
     pub state: str = "idle"
     /// What its newest workspace's work is, as `Workspace.label` says: empty before it has one.
     @std.Json(omit_empty) pub workspace: str = ""
+    pub agent: str = "codex"
+    pub approvals: bool = false
 }
 
 @derive(std.Json, Eq, Show)
@@ -84,6 +90,9 @@ pub struct Turn {
 pub struct SessionDetail {
     pub session: Session
     pub turns: Vec<Turn>
+    /// What its agent asks of the person and has not had answered, or whose answer has not
+    /// reached it yet.
+    pub requests: Vec<AgentRequest> = []
 }
 
 @derive(std.Json, Eq, Show)
@@ -99,14 +108,45 @@ pub struct PromptDraft { pub text: str }
 /// - `turn.settled`: `turn_id`, `outcome`, and `reason` when the server or the node settled it
 /// - `session.waiting`: `turn_id` of the prompt that waits, and `reason`: no machine is connected,
 ///   so the prompt stays queued until one is
+/// - `turn.item`: `turn_id`, `item`: a typed item of the turn (`EventItem`)
+/// - `turn.usage`: `turn_id`, `usage`: the turn's tokens so far
+/// - `turn.request`: `turn_id`, `request`: the agent waits for the person (`AgentRequest`)
+/// - `turn.answer`: `turn_id`, `request_id`, `decision`, `answers`, `by` (`owner` or `server`,
+///   with `reason`): the answer was taken
+/// - `turn.answered`: `turn_id`, `request_id`, `delivered`, `reason`: it reached the agent, or not
+/// - `turn.request_closed`: `turn_id`, `request_id`, `reason`: its turn ended unanswered
+/// - `login.refused`: `turn_id`, `agent`, `reason`: the provider refused the owner's login
+///
+/// A kind this version does not know is shown as such, never dropped.
 @derive(std.Json, Eq, Show)
 pub struct EventData {
-    pub turn_id: str
+    pub turn_id: str = ""
     pub ordinal: Option<u64>
     pub prompt: Option<str>
     pub text: Option<str>
     pub outcome: Option<str>
     pub reason: Option<str>
+    pub item: Option<EventItem> = .None
+    pub usage: Option<Usage> = .None
+    pub request: Option<EventRequest> = .None
+    pub request_id: Option<str> = .None
+    pub decision: Option<str> = .None
+    pub answers: Option<Vec<AnswerPair>> = .None
+    pub by: Option<str> = .None
+    pub delivered: Option<bool> = .None
+    pub agent: Option<str> = .None
+}
+
+/// A request as `turn.request` says it.
+@derive(std.Json, Eq, Show)
+pub struct EventRequest {
+    pub id: str
+    pub ask: str
+    pub kind: str
+    pub title: str
+    pub reason: str = ""
+    pub questions: Vec<Question> = []
+    pub deadline: str = ""
 }
 
 /// What `POST /sessions/{id}/interrupt` did. `result` is `idle` when no turn was open,
@@ -376,3 +416,115 @@ pub struct Landing {
 
 @derive(std.Json, Eq, Show)
 pub struct LandingList { pub landings: Vec<Landing> }
+
+/// One question an agent asks, and the answers it offers. `id` is what an answer names.
+@derive(std.Json, Eq, Show)
+pub struct Question {
+    pub id: str
+    @std.Json(omit_empty) pub header: str = ""
+    pub text: str
+    pub options: Vec<str> = []
+}
+
+/// What an agent asks of the person during a turn. `ask` is `approval` (may it do this?) or
+/// `question`; `kind` is what it is about, as an item's. `state` is `open` until someone answers,
+/// `answered` until the answer reaches the agent, then `delivered` or `missed`; `closed` when its
+/// turn ended unanswered. Nobody answering by `deadline` (UTC) has the server decline it.
+@derive(std.Json, Eq, Show)
+pub struct AgentRequest {
+    pub id: str
+    pub turn_id: str
+    pub ask: str
+    pub kind: str
+    pub title: str
+    @std.Json(omit_empty) pub reason: str = ""
+    pub questions: Vec<Question> = []
+    pub state: str
+    pub deadline: str
+}
+
+/// One answer to a question, by the question's `id`.
+@derive(std.Json, Eq, Show)
+pub struct AnswerPair {
+    pub question: str
+    pub answer: str
+}
+
+/// `POST /sessions/{id}/answer`: the session owner's answer to request `request`. An approval
+/// takes `decision`: `accept`, `accept_for_session`, `decline` or `cancel`. Questions take
+/// `answers`.
+@derive(std.Json, Eq, Show)
+pub struct AnswerDraft {
+    pub request: str
+    @std.Json(omit_empty) pub decision: str = ""
+    pub answers: Vec<AnswerPair> = []
+}
+
+/// What answering did: `answered` when it was taken. A request that no longer waits answers
+/// 409 with what became of it.
+@derive(std.Json, Eq, Show)
+pub struct AnswerResult {
+    pub state: str
+}
+
+/// `POST /logins`: connect a login of the caller's own. `agent` is `codex` or `claude`; `kind`
+/// is `subscription` (Codex's ChatGPT login, `secret` being its `auth.json`), `token` (Claude's
+/// setup token) or `api_key`. A key may name an `endpoint`: an absolute http or https URL with a
+/// host and nothing after its path. The secret is never shown again.
+/// Shows a secret as nothing of it.
+pub fn hidden(_x: str, mut s: str) { s.push("<redacted>") }
+
+@derive(std.Json, Eq, Show)
+pub struct LoginDraft {
+    pub agent: str
+    pub kind: str
+    @std.Show(show: hidden) pub secret: str
+    @std.Json(omit_empty) pub endpoint: str = ""
+}
+
+/// A login as its person sees it, never its secret. `state` is `ok` or `refused`, with the
+/// provider's words in `why`. `expires_at` (UTC) is when the copies' access token lapses, for a
+/// subscription; the server refreshes it before then. `refresh_error` is the last refresh's
+/// failure, when it is still being tried.
+@derive(std.Json, Eq, Show)
+pub struct LoginView {
+    pub agent: str
+    pub kind: str
+    @std.Json(omit_empty) pub hint: str = ""
+    @std.Json(omit_empty) pub endpoint_host: str = ""
+    pub state: str
+    @std.Json(omit_empty) pub why: str = ""
+    @std.Json(omit_empty) pub expires_at: str = ""
+    @std.Json(omit_empty) pub refreshed_at: str = ""
+    @std.Json(omit_empty) pub refresh_error: str = ""
+    pub connected_at: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct LoginList { pub logins: Vec<LoginView> }
+
+/// An item of a turn on its record (`turn.item`): `kind` is `message`, `reasoning`, `command`,
+/// `file_change`, `tool_call`, `plan`, or `other` for one no version of Mend knows, which keeps the
+/// agent's own name for it in `agent_type`. `status` is `started` or `finished`. `cut` says `text`
+/// or `detail` (the agent's own JSON for it) was cut to fit.
+@derive(std.Json, Eq, Show)
+pub struct EventItem {
+    pub id: str
+    pub kind: str
+    pub status: str
+    @std.Json(omit_empty) pub agent_type: str = ""
+    @std.Json(omit_empty) pub title: str = ""
+    @std.Json(omit_empty) pub text: str = ""
+    pub failed: bool = false
+    pub cut: bool = false
+    @std.Json(omit_empty) pub detail: str = ""
+}
+
+/// Tokens a turn used, as its agent counts them.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Usage {
+    pub input: u64 = 0
+    pub output: u64 = 0
+    pub cached: u64 = 0
+    pub reasoning: u64 = 0
+}

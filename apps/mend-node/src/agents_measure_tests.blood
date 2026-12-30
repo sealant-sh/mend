@@ -1,0 +1,81 @@
+namespace node
+
+// Measured: what a long conversation costs the node. A node that starts again feeds the agent's
+// output since its process started back through a new adapter (`resume` in drive.blood), so a
+// process that has said a million tokens is read again whole. This feeds each adapter the output
+// of turns that hold a million tokens of reply between them (about 4 MiB of words, in pieces of a
+// few words each, as both agents stream), and says the time and the most the adapter buffered.
+
+priv fn words_of_reply(n: u64) -> str {
+    let s: str = ""
+    for i in 0..n { s.push(" w$i") }
+    s
+}
+
+/// One turn's output in `which`'s protocol: `pieces` deltas of `piece`, then the end.
+priv fn turn_output(which: str, turn: u64, pieces: u64, piece: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if which == "claude" {
+        let uuid = "00000000-0000-4000-8000-${std.text.to_hex([0u8, 0, 0, 0, (turn >> 8).to_u8(), (turn & 255).to_u8()])}"
+        out.push_str("{\"type\":\"user\",\"uuid\":\"$uuid\",\"isReplay\":true,\"message\":{\"content\":[]}}\n")
+        out.push_str("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"m$turn\"}}}\n")
+        out.push_str("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}}\n")
+        for _ in 0..pieces { out.push_str("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"$piece\"}}}\n") }
+        out.push_str("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"user_message_uuid\":\"$uuid\"}\n")
+    } else {
+        let id = 3 + turn
+        out.push_str("{\"id\":$id,\"result\":{\"turn\":{\"id\":\"u$turn\"}}}\n")
+        out.push_str("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"u$turn\",\"item\":{\"type\":\"agentMessage\",\"id\":\"m$turn\",\"text\":\"\"}}}\n")
+        for _ in 0..pieces { out.push_str("{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"u$turn\",\"itemId\":\"m$turn\",\"delta\":\"$piece\"}}\n") }
+        out.push_str("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"u$turn\",\"status\":\"completed\"}}}\n")
+    }
+    out
+}
+
+priv fn uuid_of(turn: u64) -> str { "00000000-0000-4000-8000-${std.text.to_hex([0u8, 0, 0, 0, (turn >> 8).to_u8(), (turn & 255).to_u8()])}" }
+
+/// Feeds `turns` turns of `pieces` pieces each through a fresh adapter, as a node's replay does.
+/// Returns the bytes fed, the events, and the largest line buffer seen.
+priv fn replay_measure(which: str, turns: u64, pieces: u64, piece: str) -> (u64, u64, u64) fails { Refused } {
+    let a = Adapter.new(which, std.crypto.SipKey.from_bytes([5; 16]))
+    let _ = a.open(if which == "claude" { "s-1" } else { "" }, "/workspace/repo")?
+    let ready = if which == "claude" { "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"mend-1\",\"response\":{}}}\n" } else { "{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\"}}}\n" }
+    let _ = a.feed(std.bytes.of_str(ready).view_of())
+    let fed: u64 = 0
+    let events: u64 = 0
+    let most: u64 = 0
+    for t in 0..turns {
+        let _ = a.start_turn("p$t", uuid_of(t))?
+        let out = turn_output(which, t, pieces, piece)
+        // Fed as a guest delivers it: in records of up to 64 KiB.
+        let at: u64 = 0
+        while at < out.len() {
+            let end = std.num.min(out.len(), at + 65_536)
+            let said = a.feed(out.view_of()[at..end])
+            events += said.events.len()
+            let b = if a.claude_on { a.claude.buffered_bytes() } else { a.codex.buffered_bytes() }
+            if b > most { most = b }
+            at = end
+        }
+        fed += out.len()
+    }
+    (fed, events, most)
+}
+
+@tag("measure")
+@timeout(ms: 600_000)
+test "measured: a million tokens of conversation read again through each adapter, in bounded memory" {
+    provide { std.sys.Host } {
+        // A token is about four bytes of English: a million tokens of reply is 4 MiB of words,
+        // here 100 turns of 10,000 pieces of " w1234".
+        let piece = " w1234"
+        for which in ["codex", "claude"] {
+            let t0 = std.sys.Clock.now()
+            let (fed, events, most) = replay_measure(which, 100, 10_000, piece)?
+            let ms = (std.sys.Clock.now() - t0) / 1_000_000
+            std.sys.Stdio.eprintln("measured ($which): ${100 * 10_000 * piece.len() / 4} tokens of reply, ${fed / 1_048_576} MiB of output read again in $ms ms (${fed / 1_048_576 * 1000 / std.num.max(ms, 1)} MiB/s), $events events, at most $most bytes buffered")
+            assert most < 4_096
+            assert events >= 100 * 10_000
+        }
+    }
+}

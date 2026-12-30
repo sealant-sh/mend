@@ -219,9 +219,23 @@ pub enum Seen {
     Running
     Text { text: str }
     Stopping
-    /// No machine is connected, so the prompt waits for one. Said once per turn.
+    /// The prompt waits: for a machine, or for a login. Said once per turn.
     Waiting { reason: str }
     Settled { outcome: str, reason: str }
+    /// What the agent did besides its reply: a command, a change, a tool, a plan, reasoning, or
+    /// an item no version of mend knows.
+    Item { item: api.EventItem }
+    Usage { usage: api.Usage }
+    /// The agent waits for the person.
+    Request { request: api.EventRequest }
+    /// An answer was taken: by the owner, or by the server when nobody answered in time.
+    Answer { by: str, decision: str, reason: str }
+    /// The answer reached the agent, or could not.
+    Answered { delivered: bool, reason: str }
+    RequestClosed { reason: str }
+    LoginRefused { reason: str }
+    /// An event this version of mend does not know, shown as such.
+    Unknown { kind: str }
 }
 
 /// Following one turn of a session across reconnects. `last_seq` is the last event seen, sent as
@@ -235,6 +249,8 @@ pub struct Follow {
     pub outcome: Option<str> = .None
     /// The turn's wait for a machine was already reported.
     pub waited: bool = false
+    /// The turn's tokens, as its agent last counted them.
+    pub usage: Option<api.Usage> = .None
 }
 
 /// Takes one event. Each sequence number counts once, however often the server sends it.
@@ -242,7 +258,13 @@ pub fn Follow.take(mut f: Follow, e: SseEvent) -> Seen {
     let .Some(seq) = e.id else { return .Other }
     if seq <= f.last_seq { return .Old }
     f.last_seq = seq
-    let .Ok(data) = try std.json.decode<api.EventData>(e.data) else { return .Other }
+    let .Ok(data) = try std.json.decode<api.EventData>(e.data) else { return .Unknown { kind: e.kind.clone() } }
+    // A wait of the whole session (for a login, say) is the followed turn's too.
+    if data.turn_id.is_empty() && e.kind == "session.waiting" {
+        if f.waited { return .Other }
+        f.waited = true
+        return .Waiting { reason: data.reason ?? "the prompt waits" }
+    }
     if data.turn_id != f.turn_id { return .Other }
     match e.kind {
         "turn.running" => .Running,
@@ -258,7 +280,15 @@ pub fn Follow.take(mut f: Follow, e: SseEvent) -> Seen {
             f.outcome = .Some(outcome.clone())
             .Settled { outcome, reason: data.reason ?? "" }
         },
-        _ => .Other,
+        "turn.item" => match data.item { .Some(i) => .Item { item: i }, .None => .Unknown { kind: e.kind.clone() } },
+        "turn.usage" => match data.usage { .Some(u) => .Usage { usage: u }, .None => .Other },
+        "turn.request" => match data.request { .Some(r) => .Request { request: r }, .None => .Unknown { kind: e.kind.clone() } },
+        "turn.answer" => .Answer { by: data.by ?? "owner", decision: data.decision ?? "", reason: data.reason ?? "" },
+        "turn.answered" => .Answered { delivered: data.delivered ?? false, reason: data.reason ?? "" },
+        "turn.request_closed" => .RequestClosed { reason: data.reason ?? "" },
+        "login.refused" => .LoginRefused { reason: data.reason ?? "" },
+        "turn.queued" => .Other,
+        _ => .Unknown { kind: e.kind.clone() },
     }
 }
 

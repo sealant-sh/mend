@@ -5,7 +5,7 @@ pub const VERSION: str = "0.1.0-blood"
 const USAGE: str = """
 usage: mend-node [--runtime docker|vm] COMMAND ...
        mend-node run --image IMAGE --repo URL|PATH [--name NAME] [--user USER] -- COMMAND...
-       mend-node serve --server http://127.0.0.1:PORT --token-file FILE --codex-login FILE [--image IMAGE] [--user USER] [--max-sessions N]
+       mend-node serve --server http://127.0.0.1:PORT --token-file FILE [--image IMAGE] [--user USER] [--max-sessions N] [--replay-agents]
        mend-node diff NAME
        mend-node ls
        mend-node exec NAME [--user USER] -- COMMAND...
@@ -25,8 +25,11 @@ $$MEND_NODE_DOCKER the docker program, and $$MEND_NODE_IMAGE the image sessions 
 
 serve runs the sessions a mend-server gives this node. It opens the channel itself, over plain
 HTTP to this machine only, and reconnects when it drops. --token-file holds the token
-`mend-server create-node` printed. --codex-login is a Codex auth.json: each workspace gets a copy
-that cannot refresh it. --max-sessions is how many sessions run at once (32); others wait in line.
+`mend-server create-node` printed. The agents' logins come from the server, for each session
+its owner's, and never touch this machine's disk: see docs/blood-agents.md. --max-sessions is how
+many sessions run at once (32); others wait in line. $$MEND_NODE_CODEX and $$MEND_NODE_CLAUDE name
+the agents' programs in the workspace (`codex app-server`, `claude`). --replay-agents runs replay
+agents in their place, which are not real agents: they reach no provider and need no login.
 
 """
 
@@ -164,17 +167,16 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { runtime.Ru
                 cmd_run(ctx, w, p.words)?
             },
             "serve" => {
-                let p = parse(rest, ["--server", "--token-file", "--codex-login", "--image", "--user", "--max-sessions", "--access", "--allow"], [])
+                let p = parse(rest, ["--server", "--token-file", "--image", "--user", "--max-sessions", "--access", "--allow"], ["--replay-agents"])
                 let server = flag(p, "--server", "")
                 let token = flag(p, "--token-file", "")
-                let login = flag(p, "--codex-login", "")
-                if p.bad.is_some() || server.is_empty() || token.is_empty() || login.is_empty() || !p.words.is_empty() { return usage() }
+                if p.bad.is_some() || server.is_empty() || token.is_empty() || !p.words.is_empty() { return usage() }
                 let image = flag(p, "--image", std.sys.Env.var("MEND_NODE_IMAGE") ?? "mend-base:dev")
                 let max = std.num.parse_u64(flag(p, "--max-sessions", "32")) ?? 0
                 if max == 0 || max > MAX_SLOTS { fail broke("--max-sessions takes a number from 1 to $MAX_SLOTS") }
                 let hold = std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_HOLD_TURN_WRITE_MS") ?? "0") ?? 0
                 let idle = std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_IDLE_MS") ?? "") ?? IDLE_MS
-                let cfg = Serve { ctx: ctx.clone(), image, user: flag(p, "--user", "agent"), login, codex: app_server(), hold_turn_write_ms: hold, idle_ms: idle, max_sessions: max, access: access_flags(p)? }
+                let cfg = Serve { ctx: ctx.clone(), image, user: flag(p, "--user", "agent"), codex: app_server(), claude: claude_program(), replay: p.switches.contains("--replay-agents"), hold_turn_write_ms: hold, idle_ms: idle, max_sessions: max, access: access_flags(p)? }
                 cmd_serve(cfg, server, token)?
             },
             "diff" => if rest.len() == 1 { cmd_diff(ctx, rest[0])? } else { usage() },

@@ -1,0 +1,569 @@
+namespace agent.claude
+
+// Claude Code's stream-json protocol, as Claude Code 2.1.358 speaks it (`claude --print
+// --input-format stream-json --output-format stream-json`), checked against transcripts of the
+// real program recorded against a stand-in API. Pure: the caller owns the process, its pipes,
+// persistence and time.
+//
+// A turn is one user message whose `uuid` is the caller's turn id. Claude echoes it back
+// (`--replay-user-messages`, `isReplay`) when it takes it, and its `result` names it again
+// (`user_message_uuid`): only those two move the turn. Requests come as `control_request`
+// `can_use_tool`, the conversation is opened with an `initialize` control request, which Claude
+// answers only once it has loaded the conversation `--resume` names.
+
+/// One finished item can hold a whole command's output, so a line may be large.
+pub const MAX_LINE: u64 = 67108864
+priv const MAX_PENDING: u64 = 128
+/// The tool calls of one turn whose result has not come yet.
+priv const MAX_TOOLS: u64 = 4096
+
+@derive(Copy, Eq, Show)
+pub enum Error { Busy, NotReady, WrongTurn, UnknownApproval, Limit, IdExhausted, Closed }
+
+pub struct Request { pub id: u64, pub bytes: Vec<u8> }
+pub struct Output { pub events: Vec<agent.Event> = [], pub bytes: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+/// The program's words, before the agent's command: how Mend runs Claude Code. `session` is the
+/// conversation's id, which Mend chooses for a new one, and `resume` says it exists already.
+/// `ask` lets Claude ask the person before it acts; without it the workspace is the sandbox, and
+/// only questions reach the person.
+pub fn argv(program: Vec<str>, session: str, resume: bool, ask: bool) -> Vec<str> {
+    let words = program.clone()
+    for w in ["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
+              "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"] {
+        words.push(w.clone())
+    }
+    words.push(if resume { "--resume" } else { "--session-id" })
+    words.push(session.clone())
+    words.push("--permission-mode")
+    words.push(if ask { "default" } else { "bypassPermissions" })
+    words
+}
+
+/// Only an echo or a result naming the turn's uuid moves it.
+@derive(Eq, Hash, Show)
+priv enum Dispatch { Idle, Waiting { request_id: u64, uuid: str }, Running { request_id: u64, uuid: str } }
+
+priv struct Pending { ask: agent.Ask, tool: str, input: str }
+
+pub struct State {
+    priv line: std.bytes.Bytes
+    priv max_line: u64
+    priv dropping: bool
+    priv closed: bool
+    priv next_id: u64
+    priv session: str
+    /// The `initialize` request, until Claude answers it.
+    priv opening: Option<u64>
+    priv ready: bool
+    priv turn: Dispatch
+    priv stopping: bool
+    priv requests: std.SecureMap<str, Pending>
+    /// Tool calls waiting for their result: their id, kind and title.
+    priv tools: std.SecureMap<str, (agent.ItemKind, str)>
+    /// The message being streamed and the item id of each of its blocks, by index.
+    priv message: str
+    priv blocks: std.SecureMap<u64, str>
+    /// How many blocks of each message an `assistant` line has given.
+    priv cursors: std.SecureMap<str, u64>
+    priv ignored: u64
+}
+
+pub fn State.new(key: std.crypto.SipKey, max_line: u64 = MAX_LINE) -> State {
+    State {
+        line: std.bytes.Bytes.new(), max_line, dropping: false, closed: false, next_id: 1, session: "",
+        opening: .None, ready: false, turn: .Idle, stopping: false, requests: std.SecureMap.with_key(key),
+        tools: std.SecureMap.with_key(key), message: "", blocks: std.SecureMap.with_key(key),
+        cursors: std.SecureMap.with_key(key), ignored: 0,
+    }
+}
+
+pub fn State.ignored_messages(s: State) -> u64 { s.ignored }
+pub fn State.buffered_bytes(s: State) -> u64 { s.line.len() }
+pub fn State.pending_requests(s: State) -> u64 { s.requests.len() }
+
+priv fn next(mut s: State) -> u64 fails { Error } {
+    if s.closed { fail .Closed }
+    if s.next_id >= 9007199254740991 { fail .IdExhausted }
+    let id = s.next_id
+    s.next_id += 1
+    id
+}
+
+/// Opens conversation `session`: the `initialize` request, whose answer says Claude loaded it.
+pub fn State.open(mut s: State, session: str) -> Request fails { Error } {
+    if s.closed { fail .Closed }
+    if s.ready || s.opening.is_some() { fail .Busy }
+    let id = next(mut s)?
+    s.session = session.clone()
+    s.opening = .Some(id)
+    Request { id, bytes: std.bytes.of_str("{\"type\":\"control_request\",\"request_id\":\"mend-$id\",\"request\":{\"subtype\":\"initialize\"}}\n") }
+}
+
+/// Sends turn `uuid`: Claude's user message with that uuid. Only one turn at a time.
+pub fn State.start_turn(mut s: State, text: str, uuid: str) -> Request fails { Error } {
+    if s.closed { fail .Closed }
+    if !s.ready { fail .NotReady }
+    if s.turn != Dispatch.Idle { fail .Busy }
+    let id = next(mut s)?
+    s.turn = .Waiting { request_id: id, uuid: uuid.clone() }
+    s.stopping = false
+    let line = "{\"type\":\"user\",\"session_id\":${std.json.encode(s.session)},\"parent_tool_use_id\":null,\"uuid\":${std.json.encode(uuid)},\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]}}\n"
+    Request { id, bytes: std.bytes.of_str(line) }
+}
+
+/// Asks Claude to stop turn `uuid`. Its result still ends it.
+pub fn State.interrupt(mut s: State, uuid: str) -> Request fails { Error } {
+    if s.closed { fail .Closed }
+    let mine = match s.turn {
+        .Waiting { uuid: u, .. } | .Running { uuid: u, .. } => u == uuid,
+        .Idle => false,
+    }
+    if !mine { fail .WrongTurn }
+    let id = next(mut s)?
+    s.stopping = true
+    Request { id, bytes: std.bytes.of_str("{\"type\":\"control_request\",\"request_id\":\"mend-$id\",\"request\":{\"subtype\":\"interrupt\"}}\n") }
+}
+
+priv fn control_response(id: str, response: str) -> Vec<u8> {
+    std.bytes.of_str("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${std.json.encode(id)},\"response\":$response}}\n")
+}
+
+/// The input object `input` with `answers` added.
+priv fn with_answers(input: str, answers: Vec<(str, str)>) -> str {
+    let body = std.bytes.Bytes.new()
+    body.push_str("{")
+    let first = true
+    for (q, a) in answers {
+        if !first { body.push_byte(',') }
+        first = false
+        body.push_str("${std.json.encode(q)}:${std.json.encode(a)}")
+    }
+    body.push_str("}")
+    let map = body.to_str() ?? "{}"
+    let t = input.trim()
+    if !t.starts_with("{") || !t.ends_with("}") { return "{\"answers\":$map}" }
+    let inner = t[1..t.len() - 1].trim()
+    if inner.is_empty() { "{\"answers\":$map}" } else { "{$inner,\"answers\":$map}" }
+}
+
+/// Answers request `id`.
+pub fn State.answer(mut s: State, id: agent.RequestId, answer: agent.Answer) -> Vec<u8> fails { Error } {
+    if s.closed { fail .Closed }
+    let .Text { value: key } = id else { fail .UnknownApproval }
+    let .Some(p) = s.requests.remove(key) else { fail .UnknownApproval }
+    let response = match answer {
+        .Decide { decision } => match decision {
+            .Accept => "{\"behavior\":\"allow\",\"updatedInput\":${p.input}}",
+            .AcceptForSession => "{\"behavior\":\"allow\",\"updatedInput\":${p.input},\"updatedPermissions\":[{\"type\":\"addRules\",\"rules\":[{\"toolName\":${std.json.encode(p.tool)}}],\"behavior\":\"allow\",\"destination\":\"session\"}]}",
+            .Decline => "{\"behavior\":\"deny\",\"message\":\"The person declined.\"}",
+            .Cancel => "{\"behavior\":\"deny\",\"message\":\"The person cancelled the turn.\",\"interrupt\":true}",
+        },
+        .Reply { answers } => if p.ask == agent.Ask.Question {
+            "{\"behavior\":\"allow\",\"updatedInput\":${with_answers(p.input, answers)}}"
+        } else {
+            "{\"behavior\":\"allow\",\"updatedInput\":${p.input}}"
+        },
+    }
+    control_response(key, response)
+}
+
+/// The answer an agent gets when nobody answers in time.
+pub fn State.answer_approval(mut s: State, id: agent.RequestId, decision: agent.Decision) -> Vec<u8> fails { Error } {
+    s.answer(id, .Decide { decision })?
+}
+
+priv struct Bad { reason: str }
+priv fn field(n: std.json.DocNode, key: str) -> std.json.DocNode fails { Bad } {
+    let .Some(v) = n.get(key) else { fail Bad { reason: "missing $key" } }
+    v
+}
+priv fn text(n: std.json.DocNode, key: str) -> str fails { Bad } {
+    let .Some(v) = field(n, key)?.as_str() else { fail Bad { reason: "$key must be a string" } }
+    v
+}
+priv fn optional_text(n: std.json.DocNode, key: str) -> str {
+    let .Some(v) = n.get(key) else { return "" }
+    v.as_str() ?? ""
+}
+priv fn object(n: std.json.DocNode) fails { Bad } {
+    if !n.is_object() { fail Bad { reason: "expected an object" } }
+}
+priv fn count(n: std.json.DocNode, key: str) -> u64 {
+    let .Some(v) = n.get(key) else { return 0 }
+    v.as_u64() ?? 0
+}
+priv fn protocol(mut out: Output, id: Option<u64>, reason: str) {
+    out.events.push(.ProtocolError { request_id: id, reason: reason.clone() })
+}
+priv fn count_ignored(mut s: State) {
+    if s.ignored < std.u64.MAX { s.ignored += 1 }
+}
+
+/// Buffers at most `max_line` bytes; overlong records are discarded through their next newline.
+pub fn State.feed(mut s: State, bytes: [u8]) -> Output {
+    let out = Output {}
+    if s.closed {
+        protocol(mut out, .None, "output after EOF")
+        return out
+    }
+    for byte in bytes {
+        if byte == '\n' {
+            if !s.dropping && !s.line.is_empty() {
+                let line = std.mem.take(mut s.line)
+                receive(mut s, line.view_of(), mut out)
+            }
+            s.line.clear()
+            s.dropping = false
+        } else if !s.dropping {
+            if s.line.len() == s.max_line {
+                s.line.clear()
+                s.dropping = true
+                protocol(mut out, .None, "line too long")
+            } else { s.line.push_byte(byte) }
+        }
+    }
+    out
+}
+
+/// Call once on stdout EOF. A turn sent and not ended has an unknown end; it is never sent again.
+pub fn State.finish(mut s: State) -> Output {
+    let out = Output {}
+    if s.closed { return out }
+    if !s.line.is_empty() { protocol(mut out, .None, "truncated line at EOF") }
+    if s.opening is .Some(id) { protocol(mut out, .Some(id), "EOF before Claude opened the conversation") }
+    match s.turn {
+        .Waiting { request_id, .. } => protocol(mut out, .Some(request_id), "EOF before Claude took the turn; delivery unconfirmed"),
+        .Running { request_id, .. } => protocol(mut out, .Some(request_id), "EOF during turn; completion unknown"),
+        .Idle => {},
+    }
+    s.requests.clear()
+    s.tools.clear()
+    s.blocks.clear()
+    s.cursors.clear()
+    s.line.clear()
+    s.closed = true
+    out
+}
+
+priv fn receive(mut s: State, bytes: [u8], mut out: Output) {
+    let doc = try std.json.Doc.parse_bytes(bytes)
+    match move doc {
+        .Err(_) => protocol(mut out, .None, "malformed JSON"),
+        .Ok(doc) => {
+            handle(mut s, doc.root(), mut out) catch { Bad { reason } => protocol(mut out, .None, reason) }
+        },
+    }
+}
+
+/// The turn's uuid, while one is sent or running.
+priv fn current(s: State) -> str {
+    match s.turn { .Waiting { uuid, .. } | .Running { uuid, .. } => uuid.clone(), .Idle => "" }
+}
+
+/// Claude took turn `uuid`.
+priv fn took(mut s: State, uuid: str, mut out: Output) {
+    if s.turn is .Waiting { request_id, uuid: expected } && expected == uuid {
+        s.turn = .Running { request_id, uuid: uuid.clone() }
+        out.events.push(.TurnStarted { request_id, turn_id: uuid.clone() })
+    }
+}
+
+priv fn handle(mut s: State, n: std.json.DocNode, mut out: Output) fails { Bad } {
+    object(n)?
+    let kind = optional_text(n, "type")
+    match kind {
+        "control_response" => control_reply(mut s, field(n, "response")?, mut out)?,
+        "control_request" => control_request(mut s, n, mut out)?,
+        "user" => user(mut s, n, mut out)?,
+        "assistant" => assistant(mut s, n, mut out)?,
+        "stream_event" => stream_event(mut s, field(n, "event")?, mut out)?,
+        "result" => result(mut s, n, mut out),
+        "command_lifecycle" => {
+            if optional_text(n, "state") == "started" { took(mut s, optional_text(n, "command_uuid"), mut out) }
+        },
+        // What Claude says of itself, which changes nothing here.
+        "system" | "rate_limit_event" | "keep_alive" => (),
+        _ => count_ignored(mut s),
+    }
+}
+
+priv fn control_reply(mut s: State, r: std.json.DocNode, mut out: Output) fails { Bad } {
+    object(r)?
+    let id = optional_text(r, "request_id")
+    let .Some(open) = s.opening else { return }
+    if id != "mend-$open" { return }
+    s.opening = .None
+    if optional_text(r, "subtype") == "success" {
+        s.ready = true
+        out.events.push(.SessionReady { thread_id: s.session.clone() })
+    } else {
+        let why = optional_text(r, "error")
+        protocol(mut out, .Some(open), if why.is_empty() { "Claude refused to open the conversation" } else { why })
+    }
+}
+
+/// What a tool is, by its name.
+priv fn tool_kind(name: str) -> agent.ItemKind {
+    match name {
+        "Bash" | "BashOutput" | "KillShell" | "Shell" => .Command,
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => .FileChange,
+        "TodoWrite" | "ExitPlanMode" => .Plan,
+        _ => .ToolCall,
+    }
+}
+
+/// One line about a tool call, from its input.
+priv fn tool_title(name: str, input: std.json.DocNode) -> str {
+    if !input.is_object() { return name.clone() }
+    match name {
+        "Bash" => optional_text(input, "command"),
+        "Write" | "Edit" | "MultiEdit" | "Read" => optional_text(input, "file_path"),
+        "NotebookEdit" => optional_text(input, "notebook_path"),
+        "Grep" | "Glob" => "$name ${optional_text(input, "pattern")}",
+        "WebFetch" => "$name ${optional_text(input, "url")}",
+        "WebSearch" => "$name ${optional_text(input, "query")}",
+        _ => name.clone(),
+    }
+}
+
+/// A plan's words, from TodoWrite's list or ExitPlanMode's text.
+priv fn plan_text(input: std.json.DocNode) -> str {
+    if !input.is_object() { return "" }
+    let plan = optional_text(input, "plan")
+    if !plan.is_empty() { return plan }
+    let .Some(todos) = input.get("todos") else { return "" }
+    if !todos.is_array() { return "" }
+    let lines: Vec<str> = []
+    let it = todos.elems()
+    while it.next(todos) is .Some(t) {
+        if !t.is_object() { continue }
+        let mark = match optional_text(t, "status") { "completed" => "[x]", "in_progress" => "[~]", _ => "[ ]" }
+        lines.push("$mark ${optional_text(t, "content")}")
+    }
+    std.text.join(lines, "\n")
+}
+
+/// The words of a tool result: a string, or the text of its blocks.
+priv fn result_text(c: std.json.DocNode) -> str {
+    if c.as_str() is .Some(t) { return t }
+    if !c.is_array() { return "" }
+    let parts: Vec<str> = []
+    let it = c.elems()
+    while it.next(c) is .Some(b) {
+        if b.is_object() && optional_text(b, "type") == "text" { parts.push(optional_text(b, "text")) }
+    }
+    std.text.join(parts, "\n")
+}
+
+priv fn user(mut s: State, n: std.json.DocNode, mut out: Output) fails { Bad } {
+    if n.get("isReplay") is .Some(r) && r.as_bool() == .Some(true) {
+        took(mut s, optional_text(n, "uuid"), mut out)
+        return
+    }
+    let turn = current(s)
+    if turn.is_empty() { return }
+    let msg = field(n, "message")?
+    let .Some(content) = msg.get("content") else { return }
+    if !content.is_array() { return }
+    let it = content.elems()
+    while it.next(content) is .Some(b) {
+        if !b.is_object() || optional_text(b, "type") != "tool_result" { continue }
+        let id = text(b, "tool_use_id")?
+        let (kind, title) = s.tools.remove(id) ?? (agent.ItemKind.ToolCall, "")
+        let words = if b.get("content") is .Some(c) { result_text(c) } else { "" }
+        // A command's own streams, when Claude gives them beside the result.
+        if kind == agent.ItemKind.Command && n.get("tool_use_result") is .Some(r) && r.is_object() {
+            let so = optional_text(r, "stdout")
+            let se = optional_text(r, "stderr")
+            if !so.is_empty() || !se.is_empty() { words = if so.is_empty() || se.is_empty() || so.ends_with("\n") { "$so$se" } else { "$so\n$se" } }
+        }
+        let failed = b.get("is_error") is .Some(e) && e.as_bool() == .Some(true)
+        out.events.push(.ItemFinished { turn_id: turn.clone(), item: agent.Item {
+            id, kind, agent_type: "tool_result", title, text: words, failed, data: b.encode(),
+        } })
+    }
+}
+
+/// The item id of block `index` of message `message`.
+priv fn block_id(message: str, index: u64) -> str { "$message:$index" }
+
+priv fn assistant(mut s: State, n: std.json.DocNode, mut out: Output) fails { Bad } {
+    let turn = current(s)
+    if turn.is_empty() { return }
+    let msg = field(n, "message")?
+    object(msg)?
+    let mid = optional_text(msg, "id")
+    let .Some(content) = msg.get("content") else { return }
+    if !content.is_array() { return }
+    let it = content.elems()
+    while it.next(content) is .Some(b) {
+        if !b.is_object() { continue }
+        let index = s.cursors.get_cloned(mid) ?? 0
+        if s.cursors.len() >= MAX_TOOLS && !s.cursors.contains(mid) { s.cursors.clear() }
+        s.cursors.insert(mid.clone(), index + 1)
+        let btype = optional_text(b, "type")
+        match btype {
+            "text" => out.events.push(.ItemFinished { turn_id: turn.clone(), item: agent.Item {
+                id: block_id(mid, index), kind: .Message, agent_type: "text", text: optional_text(b, "text"), data: b.encode(),
+            } }),
+            "thinking" | "redacted_thinking" => out.events.push(.ItemFinished { turn_id: turn.clone(), item: agent.Item {
+                id: block_id(mid, index), kind: .Reasoning, agent_type: btype, text: optional_text(b, "thinking"), data: b.encode(),
+            } }),
+            "tool_use" | "server_tool_use" => {
+                let id = text(b, "id")?
+                let name = optional_text(b, "name")
+                let input = b.get("input")
+                let kind = tool_kind(name)
+                let title = if input is .Some(i) { tool_title(name, i) } else { name.clone() }
+                let words = if kind == agent.ItemKind.Plan && input is .Some(i) { plan_text(i) } else { "" }
+                if s.tools.len() < MAX_TOOLS { s.tools.insert(id.clone(), (kind, title.clone())) }
+                out.events.push(.ItemStarted { turn_id: turn.clone(), item: agent.Item {
+                    id, kind, agent_type: "tool_use:$name", title, text: words, data: b.encode(),
+                } })
+            },
+            _ => out.events.push(.ItemFinished { turn_id: turn.clone(), item: agent.Item {
+                id: block_id(mid, index), kind: .Other, agent_type: btype, text: "", data: b.encode(),
+            } }),
+        }
+    }
+}
+
+priv fn stream_event(mut s: State, e: std.json.DocNode, mut out: Output) fails { Bad } {
+    object(e)?
+    let turn = current(s)
+    if turn.is_empty() { return }
+    match optional_text(e, "type") {
+        "message_start" => {
+            s.message = text(field(e, "message")?, "id")?
+            s.blocks.clear()
+        },
+        "content_block_start" => {
+            let index = count(e, "index")
+            let b = field(e, "content_block")?
+            object(b)?
+            let btype = optional_text(b, "type")
+            let kind: agent.ItemKind = match btype { "text" => agent.ItemKind.Message, "thinking" => .Reasoning, _ => .Other }
+            // Tool calls start whole, with their input, in the `assistant` line.
+            if kind == agent.ItemKind.Other { return }
+            let id = block_id(s.message, index)
+            if s.blocks.len() < MAX_TOOLS { s.blocks.insert(index, id.clone()) }
+            out.events.push(.ItemStarted { turn_id: turn.clone(), item: agent.Item { id, kind, agent_type: btype, text: "", data: b.encode() } })
+        },
+        "content_block_delta" => {
+            let index = count(e, "index")
+            let .Some(id) = s.blocks.get_cloned(index) else { return }
+            let d = field(e, "delta")?
+            object(d)?
+            let words = match optional_text(d, "type") {
+                "text_delta" => optional_text(d, "text"),
+                "thinking_delta" => optional_text(d, "thinking"),
+                _ => "",
+            }
+            if !words.is_empty() { out.events.push(.ItemTextDelta { turn_id: turn.clone(), item_id: id, text: words }) }
+        },
+        _ => (),
+    }
+}
+
+priv fn usage_of(n: std.json.DocNode) -> agent.Usage {
+    let .Some(u) = n.get("usage") else { return agent.Usage {} }
+    if !u.is_object() { return agent.Usage {} }
+    let reasoning: u64 = if u.get("output_tokens_details") is .Some(d) && d.is_object() { count(d, "thinking_tokens") } else { 0 }
+    agent.Usage { input: count(u, "input_tokens"), output: count(u, "output_tokens"), cached: count(u, "cache_read_input_tokens") + count(u, "cache_creation_input_tokens"), reasoning }
+}
+
+priv fn result(mut s: State, n: std.json.DocNode, mut out: Output) {
+    // A result before the conversation opened: Claude could not load it, and exits.
+    if s.opening is .Some(open) {
+        s.opening = .None
+        let why = first_error(n)
+        protocol(mut out, .Some(open), if why.is_empty() { "Claude could not open the conversation" } else { "Claude could not open the conversation: $why" })
+        return
+    }
+    let named = optional_text(n, "user_message_uuid")
+    let uuid = current(s)
+    // A result of a turn Claude opened on its own, or of an earlier one: it ends nothing of ours.
+    if uuid.is_empty() || (!named.is_empty() && named != uuid) {
+        count_ignored(mut s)
+        return
+    }
+    took(mut s, uuid, mut out)
+    let .Running { request_id, .. } = s.turn else { return }
+    out.events.push(.UsageUpdated { turn_id: uuid.clone(), usage: usage_of(n) })
+    let subtype = optional_text(n, "subtype")
+    let reason = optional_text(n, "terminal_reason")
+    let is_error = n.get("is_error") is .Some(e) && e.as_bool() == .Some(true)
+    let outcome: agent.Outcome = if reason == "aborted_streaming" || reason == "aborted_tools" || (s.stopping && subtype != "success") {
+        .Interrupted
+    } else if subtype == "success" && !is_error {
+        .Completed
+    } else {
+        let status = count(n, "api_error_status")
+        let why = optional_text(n, "result")
+        .Failed { reason: if why.is_empty() { first_error(n) } else { why }, login: status == 401 }
+    }
+    s.turn = .Idle
+    s.stopping = false
+    s.requests.clear()
+    s.tools.clear()
+    s.cursors.clear()
+    out.events.push(.TurnEnded { request_id, turn_id: uuid, outcome })
+}
+
+priv fn first_error(n: std.json.DocNode) -> str {
+    if n.get("errors") is .Some(es) && es.is_array() {
+        let it = es.elems()
+        while it.next(es) is .Some(e) { if e.as_str() is .Some(t) { return t } }
+    }
+    let r = optional_text(n, "result")
+    if !r.is_empty() { return r }
+    optional_text(n, "subtype")
+}
+
+priv fn questions(input: std.json.DocNode) -> Vec<agent.Question> {
+    let out: Vec<agent.Question> = []
+    if !input.is_object() { return out }
+    let .Some(qs) = input.get("questions") else { return out }
+    if !qs.is_array() { return out }
+    let it = qs.elems()
+    while it.next(qs) is .Some(q) {
+        if !q.is_object() { continue }
+        let options: Vec<str> = []
+        if q.get("options") is .Some(opts) && opts.is_array() {
+            let oi = opts.elems()
+            while oi.next(opts) is .Some(o) { if o.is_object() { options.push(optional_text(o, "label")) } }
+        }
+        let words = optional_text(q, "question")
+        // Claude takes each answer by the question's own words.
+        out.push(agent.Question { id: words.clone(), header: optional_text(q, "header"), text: words, options })
+    }
+    out
+}
+
+priv fn control_request(mut s: State, n: std.json.DocNode, mut out: Output) fails { Bad } {
+    let id = text(n, "request_id")?
+    let r = field(n, "request")?
+    object(r)?
+    if optional_text(r, "subtype") != "can_use_tool" {
+        out.bytes.push_str("{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":${std.json.encode(id)},\"error\":\"Mend does not support this request\"}}\n")
+        fail Bad { reason: "unsupported control request" }
+    }
+    let tool = optional_text(r, "tool_name")
+    let input = field(r, "input")?
+    let ask: agent.Ask = if tool == "AskUserQuestion" { agent.Ask.Question } else { .Approval }
+    let turn = current(s)
+    if turn.is_empty() {
+        out.bytes.push_bytes(control_response(id, "{\"behavior\":\"deny\",\"message\":\"No turn is running.\"}"))
+        fail Bad { reason: "a request with no turn" }
+    }
+    if s.requests.contains(id) { fail Bad { reason: "duplicate request id" } }
+    if s.requests.len() >= MAX_PENDING { fail Bad { reason: "too many requests" } }
+    s.requests.insert(id.clone(), Pending { ask, tool: tool.clone(), input: input.encode() })
+    let kind = if ask == agent.Ask.Question { agent.ItemKind.ToolCall } else { tool_kind(tool) }
+    out.events.push(.RequestOpened {
+        id: .Text { value: id }, turn_id: turn, item_id: optional_text(r, "tool_use_id"), kind, ask,
+        title: if ask == agent.Ask.Question { "questions" } else { tool_title(tool, input) },
+        reason: optional_text(r, "description"), questions: questions(input), data: r.encode(),
+    })
+}

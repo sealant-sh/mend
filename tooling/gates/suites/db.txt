@@ -39,6 +39,7 @@ store.a stop is saved by its own final captures, wherever a rebuild puts them, a
 store.a stop's save is saved only once every head the final save named is on its chain
 store.a takeover racing registers and their copies: nothing lands under the old epoch after the heads it read
 store.a turn steps through its lease and a restart keeps a turn that was being sent
+store.a turn the server settles closes its requests, open and answered, and no answer waits behind ones whose turn is gone
 store.an empty install's first person is the operator and owns an organization of their own, and the next is neither
 store.an install from before organizations gets one, with every person an owner and the first the operator
 store.an organization's limit holds when sessions are started at once

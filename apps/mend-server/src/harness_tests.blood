@@ -46,6 +46,14 @@ priv fn server_command(bin: str, url: str, extra: Vec<str>) -> std.sys.Command {
     let cmd = std.sys.command(bin)
     let args: Vec<str> = ["--listen", "127.0.0.1:0", "--database-url", url.clone()]
     for a in extra { args.push(a.clone()) }
+    // People's logins need a master key: one for each database, the same across restarts.
+    if !extra.contains("--store-key-file") {
+        let digest = std.crypto.sha256(std.bytes.of_str(url).view_of())
+        let hex: Vec<u8> = []
+        for b in digest { hex.push(b) }
+        args.push("--store-key-file")
+        args.push("/tmp/mend-test-logins-${std.text.to_hex(hex)}.key")
+    }
     cmd.args = args
     cmd
 }

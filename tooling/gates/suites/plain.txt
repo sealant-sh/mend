@@ -6,13 +6,31 @@ access.an owner stops a session they cannot read, and reads nothing of it
 access.every action follows the table, for every combination of the facts
 access.no one is anyone: an empty person or organization is hidden from everything
 access.the operator reads no organization's content: only the operator's actions
+agent.claude.EOF names what is left unknown, and nothing is taken after it
+agent.claude.a recorded approval names the file, and accepting it allows the input unchanged
+agent.claude.a recorded interrupt ends the turn interrupted, and the next turn completes
+agent.claude.a recorded resume opens the same conversation and runs its next turn
+agent.claude.a recorded session of three turns: tools, a question and a file, each ended once
+agent.claude.a recorded transcript fed one byte at a time gives the same events
+agent.claude.a refused login is said by its status, an error by its words
+agent.claude.a request with no turn is denied at once; other control requests are refused
+agent.claude.a result before the echo starts and ends the turn; repeats and other turns' results change nothing
+agent.claude.a resume of a conversation the home does not hold fails the open, and is never ready
+agent.claude.a small Unicode transcript split at every byte position has identical events
+agent.claude.an overlong line is dropped through its newline, with memory bounded, and the next is read
+agent.claude.an unknown message is counted, an unknown block is kept as Other, a hostile line errs and parsing goes on
+agent.claude.argv runs stream-json with the session's own id, and resumes by it
+agent.claude.questions declined or answered for a session, and input without fields, give well-formed answers
 agent.codex.EOF during an acknowledged turn reports uncertainty and disables all writes
 agent.codex.EOF rejects truncated JSON and pending requests without acknowledging them
 agent.codex.ID exhaustion and ignored notification saturation never overflow
 agent.codex.a line exactly at the limit is accepted
 agent.codex.a malformed start reply reports its own request and does not invent an acknowledgement
+agent.codex.a question is opened with its questions and answered by their ids
 agent.codex.a recorded Codex exchange yields the prompt, the streamed reply and a completion
+agent.codex.a refused login is told by Codex's error kind, not its words
 agent.codex.an early completion waits for the matching request reply
+agent.codex.an item no version knows is kept as Other with its type, never dropped
 agent.codex.another turn's notifications cannot acknowledge or settle an outgoing start
 agent.codex.approval and early completion maps refuse additional untrusted keys at the bound
 agent.codex.arbitrary and truncated bytes never trap and keep the line buffer bounded
@@ -28,6 +46,7 @@ agent.codex.normal transcript produces one acknowledgement, streamed text and a 
 agent.codex.normal transcript split at every byte position, including inside UTF8, has identical events
 agent.codex.overlong lines discard through newline and the next valid line still parses
 agent.codex.pending request limits are typed failures and recover after their replies
+agent.codex.plans, usage, command titles and failed changes are typed
 agent.codex.reasoning, file change and tool call transcript retains complete item data
 agent.codex.resume transcript opens the requested thread without replaying historical turns
 agent.codex.same numeric and string approval IDs stay distinct and duplicates are rejected
@@ -281,12 +300,14 @@ mend.a project name and a session title come from what was typed
 mend.a response head gives its status, length and framing
 mend.a sequence split between two pieces is still removed
 mend.a session is named by its id or the start of exactly one
+mend.a wait of the whole session, for a login, is the followed turn's wait
 mend.an error answer becomes trouble with its message
 mend.an unended sequence gives up after MAX_SEQUENCE characters and drops what it held
 mend.bytes that are not UTF-8 become one replacement character each
 mend.escape sequences, controls and carriage returns are removed
 mend.every command reads its flags and operands
 mend.following a turn shows each event once, and only that turn's
+mend.items, usage, requests and answers of the followed turn are seen, and a kind no version knows is shown
 mend.mend server refuses what it cannot use, saying why
 mend.mend server's commands read their flags
 mend.only plain http to this machine is taken as a server
@@ -318,19 +339,24 @@ mend.text keeps every character while the sequences around it go, however it is 
 mend.the property catches a filter that starts afresh at each event
 mend.the text property also catches a filter that starts afresh at each event
 mend.wrong usage is refused with a plain reason
-node.a login copy cannot refresh and keeps everything else
-node.a login that expires within ten minutes is refused without saying any of it
+node.a new conversation id is a version 4 UUID
 node.a new state directory is for its owner alone
 node.a prompt sent as its session gives its slot back is never lost, whatever the timing
 node.a workspace with no lease is left as it is, and a lease's writers each change their own part
-node.an API key login has nothing to refresh and no expiry
+node.contract gate, ended before acknowledged: the turn starts and ends once, in that order
+node.contract gate, joined again in the middle: the same output and inputs ask for the same writes
+node.contract: a question is opened by both agents and answered once, in each one's words
+node.contract: a turn is started, streamed and ended the same way by both agents
+node.contract: an answer that cannot be read, or the end of the output, is unknown and never a refusal
 node.records survive encoding, and a torn last record is left out
+node.request keys name the process that asked and the agent's own id, and nothing else
 node.the node's ledger admits incarnations and asks in rising order, and none after a removal
 node.with every slot taken a session waits in line with its messages, and a failed one goes back
 nodeproto.a node token and an access key cannot be mistaken for each other
 nodeproto.a truncated, extended or other-version message is refused, never half read
 nodeproto.every message survives encoding and passes its own checks
 nodeproto.ids, sizes and positions are checked
+nodeproto.logins never place a file out of the home, and answers name a known decision
 objstore.URLs: https by name, literals, ports, and what is refused
 objstore.a SigV4 presigned URL matches AWS's own example
 objstore.a bucket's settings are checked at start, naming the one to change
@@ -414,13 +440,16 @@ runtime.vm.only Cloud Hypervisor's OK opens a stream, and a guest's words reach 
 runtime.vm.only a sha256 digest names an image file
 runtime.vm.the longest workspace id still fits a socket under the longest socket directory
 session.a node gives a turn to the agent at most once and ends what it cannot be sure of
+session.a repeated answer is the first, and an answer for another process changes nothing
 session.a runner that lost the lease cannot write
 session.a session moves only off a node that ended or stayed away the whole lease, and never waits past it
 session.a stopped queued turn settles at once and a stopped running one waits for the node
 session.a turn caught while it was sent keeps its phase, and the node's answer decides
+session.an answer reaches only the process that asked it, once, and one that cannot is said to have missed it
 session.no crash, stale runner or lost reply settles a turn twice or repeats a prompt
 session.placement, step by step
 session.the model catches a move on a lapse
+session.the model catches a node that knows a request by the agent's number alone
 session.the model catches a server that counts its own downtime as the node's
 session.the model catches a session that waits for a word that never comes
 session.the model catches each planted bug by the invariant it breaks

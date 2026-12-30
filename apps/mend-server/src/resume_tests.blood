@@ -50,7 +50,7 @@ priv fn env_b(r: Rig, b: NodeB) -> Vec<str> needs { std.sys.Env } {
 }
 
 priv fn bg_node_b(r: Rig, b: NodeB, port: u16) -> Bg needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
-    start_bg([r.kit.node.clone(), "serve", "--server", "http://127.0.0.1:$port", "--token-file", b.token.clone(), "--codex-login", rig_path(r, "auth.json"), "--image", r.kit.image.clone()], env_b(r, b), b.log)?
+    start_bg([r.kit.node.clone(), "serve", "--server", "http://127.0.0.1:$port", "--token-file", b.token.clone(), "--image", r.kit.image.clone()], env_b(r, b), b.log)?
 }
 
 /// Runs `script` in session `sid`'s workspace on node B.
@@ -92,7 +92,7 @@ priv fn kill_machine_a(r: Rig, node: Bg, sid: str) needs { std.sys.Env, std.sys.
 /// What git and `find` and `sha256sum` say of a workspace's repository and of the agent's
 /// conversation in its home: every name with its mode, size and mtime, every file's hash, every
 /// ref and stash, and the status. git runs with no optional locks, so it changes nothing.
-pub const RESUME_LISTING: str = "cd /workspace/repo && export GIT_OPTIONAL_LOCKS=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' && { LC_ALL=C find . -mindepth 1 -type d -printf '%p d %m %T@\\n'; LC_ALL=C find . -mindepth 1 ! -type d -printf '%p %y %m %s %T@ %l\\n'; } | LC_ALL=C sort && LC_ALL=C find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum && echo '--- refs' && git for-each-ref --format='%(refname) %(objectname)' && echo '--- stash' && git stash list --format='%H %gs' && echo '--- status' && git status --porcelain=v1 --untracked-files=all --ignored && echo '--- home' && cd /home/agent/.codex/sessions && LC_ALL=C find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum"
+pub const RESUME_LISTING: str = "cd /workspace/repo && export GIT_OPTIONAL_LOCKS=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' && { LC_ALL=C find . -mindepth 1 -type d -printf '%p d %m %T@\\n'; LC_ALL=C find . -mindepth 1 ! -type d -printf '%p %y %m %s %T@ %l\\n'; } | LC_ALL=C sort && LC_ALL=C find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum && echo '--- refs' && git for-each-ref --format='%(refname) %(objectname)' && echo '--- stash' && git stash list --format='%H %gs' && echo '--- status' && git status --porcelain=v1 --untracked-files=all --ignored && echo '--- home' && cd /home/agent && LC_ALL=C find .codex/sessions .claude/projects -type f -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 -r sha256sum"
 
 /// Lines of `before` that `after` lacks, but for the file the stand-in Codex writes on each turn,
 /// its conversation (it says more after the resume), and the directories git adds an object to
@@ -214,7 +214,7 @@ priv fn resume_after_death(name: str, stop_first: bool) -> bool needs { std.sys.
         std.sys.Fs.make_dir_all(out)?
         let why = restore_registered(s.r, s.sid, s.store, out, rig_path(s.r, "master.key"))
         check(mut failures, why.is_empty(), "the registered heads restore: $why")
-        let here = sh_run(RESUME_LISTING.replace("cd /workspace/repo", "cd '$out'").replace(" && echo '--- home' && cd /home/agent/.codex/sessions && LC_ALL=C find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum", ""))?
+        let here = sh_run(RESUME_LISTING.replace("cd /workspace/repo", "cd '$out'").replace(" && echo '--- home' && cd /home/agent && LC_ALL=C find .codex/sessions .claude/projects -type f -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 -r sha256sum", ""))?
         let unregistered = missing_lines(before.stdout, here.stdout)
         check(mut failures, unregistered.is_empty(), "what the server registered is what node A had; missing:\n${std.text.join(unregistered, "\n")}")
         let (holder_a, epoch_a) = holder_of(s.r, s.sid)
@@ -253,11 +253,17 @@ priv fn resume_after_death(name: str, stop_first: bool) -> bool needs { std.sys.
         let gone = missing_lines(before.stdout, after.stdout)
         let extra = missing_lines(after.stdout, before.stdout)
         check(mut failures, gone.is_empty(), "git, find and sha256sum say node B has what node A had; missing:\n${std.text.join(gone, "\n")}\nand node B has besides:\n${std.text.join(extra, "\n")}")
-        // The login is the new workspace's own, and Codex resumed the thread and started none.
-        let login = in_workspace_b(s.r, b, s.sid, "root", "test -s /home/agent/.codex/auth.json && echo ok")?
-        check(mut failures, login.stdout.trim() == "ok", "the new workspace has a login of its own")
-        let codex = in_workspace_b(s.r, b, s.sid, "root", "grep -c '\"thread/resume\"' /tmp/fake-codex.in; grep -c '\"thread/start\"' /tmp/fake-codex.in || true")?
-        check(mut failures, codex.stdout.starts_with("1\n0"), "Codex resumed the thread and started none: ${codex.stdout}")
+        // The login is the new workspace's own, and the agent resumed its conversation and started
+        // none: Codex by its thread, Claude by its session id.
+        if test_agent() == "claude" {
+            let resumed = in_workspace_b(s.r, b, s.sid, "root", "for p in /proc/[0-9]*; do tr '\\0' ' ' < $$p/cmdline 2>/dev/null; echo; done | grep -c 'fake-clau[d]e.sh --print.*--resume' || true")?
+            check(mut failures, resumed.stdout.trim() == "1", "Claude resumed its conversation by its id: ${resumed.stdout}")
+        } else {
+            let login = in_workspace_b(s.r, b, s.sid, "root", "test -s /home/agent/.codex/auth.json && echo ok")?
+            check(mut failures, login.stdout.trim() == "ok", "the new workspace has a login of its own")
+            let codex = in_workspace_b(s.r, b, s.sid, "root", "grep -c '\"thread/resume\"' /tmp/fake-codex.in; grep -c '\"thread/start\"' /tmp/fake-codex.in || true")?
+            check(mut failures, codex.stdout.starts_with("1\n0"), "Codex resumed the thread and started none: ${codex.stdout}")
+        }
         std.sys.Stdio.eprintln("resumed on node B in $resumed_ms ms (the lease's 30 s of it)")
         // The session works on, on node B.
         let _ = in_workspace_b(s.r, b, s.sid, "agent", "cd /workspace/repo && printf '10\n' > codex-words && printf '0.01\n' > codex-delay")?
@@ -424,7 +430,8 @@ test "a node cut off while its agent writes loses the session, ships nothing whe
             // Nothing of node A landed after the takeover, and its agent is paused, not ended.
             sleep_ms(10_000)
             check(mut failures, captures_under(r, s.sid, epoch_a) == landed_a, "node A registered nothing after the takeover")
-            let paused = in_workspace(r, s.sid, "root", "for p in /proc/[0-9]*; do grep -q fake-codex $$p/cmdline 2>/dev/null && grep '^State' $$p/status; done; true")?
+            // Either agent's process, by a pattern that cannot match this shell's own words.
+            let paused = in_workspace(r, s.sid, "root", "for p in /proc/[0-9]*; do grep -qE 'fake-(codex|claude)[.]sh' $$p/cmdline 2>/dev/null && grep '^State' $$p/status; done; true")?
             check(mut failures, paused.stdout.contains("T (stopped)") && !paused.stdout.contains("R (running)"), "node A's agent is paused: ${paused.stdout}")
             let kept = in_workspace(r, s.sid, "root", "cat /workspace/repo/still.txt")?
             check(mut failures, kept.stdout.contains("still writing"), "node A's disk is kept")
@@ -710,7 +717,7 @@ priv fn measure_resume(name: str, large: bool) -> bool needs { std.sys.Net, std.
         let shape = in_workspace(s.r, s.sid, "root", "cd /workspace/repo && du -sm --apparent-size . | cut -f1 && find . -type d | wc -l && find . -type f | wc -l")?.stdout.trim().lines()
         kill_machine_a(s.r, node, s.sid)
         let c0 = requests(count_file)
-        nb = .Some(start_bg([s.r.kit.node.clone(), "serve", "--server", "http://127.0.0.1:$b_port", "--token-file", b.token.clone(), "--codex-login", rig_path(s.r, "auth.json"), "--image", s.r.kit.image.clone()], env_b(s.r, b), b.log)?)
+        nb = .Some(start_bg([s.r.kit.node.clone(), "serve", "--server", "http://127.0.0.1:$b_port", "--token-file", b.token.clone(), "--image", s.r.kit.image.clone()], env_b(s.r, b), b.log)?)
         let t0 = now_ns()
         let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
         let (text, outcome) = settled_text(s, t)

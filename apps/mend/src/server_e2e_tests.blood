@@ -69,7 +69,7 @@ priv fn new_site(kit: SiteKit, extra: Vec<str>) -> Site needs { std.sys.Env, std
 }
 
 priv fn start_args(s: Site) -> Vec<str> {
-    ["server", "start", "--codex-login", std.path.join(s.dir, "auth.json"), "--image", s.kit.image.clone()]
+    ["server", "start", "--image", s.kit.image.clone()]
 }
 
 /// Runs mend with `args` and waits up to `ms` for it.
@@ -240,7 +240,7 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
         let rng = seed_of_now()
         let own_port = 20_000 + next_random(mut rng) % 20_000
         let ran = try {
-            let first = mend_run(s, ["server", "start", "--port", "$own_port", "--codex-login", std.path.join(s.dir, "auth.json"), "--image", kit.image.clone()], 400_000)?
+            let first = mend_run(s, ["server", "start", "--port", "$own_port", "--image", kit.image.clone()], 400_000)?
             check(mut failures, first.code == 0 && first.err.contains("Mend is running at http://127.0.0.1:$own_port") && first.err.contains("mend project add"), "start from nothing: $first")
             check_one_set(s, mut failures, "after the first start")?
             let before = load_keeper_state(s.state)
@@ -260,6 +260,10 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
             let repo = make_web_repo(s.dir, 300, "0.02")?
             let added = mend_run(s, ["project", "add", repo.clone()], 60_000)?
             check(mut failures, added.code == 0, "project add: $added")
+            // The start said, once, how to give the server a login; a made-up key is connected.
+            check(mut failures, first.err.contains("mend connect codex") && first.err.contains("mend connect claude") && first.err.contains("a login the server keeps"), "the first start says how to connect a login (\"never reads them\" only where this machine has a login of its own): $first")
+            let connected = finish_cli(spawn_cli(s.kit.cli, s.env, ["connect", "codex", "--api-key"], "sk-made-up-for-tests-0000\n")?, 60_000)?
+            check(mut failures, connected.code == 0, "connect: $connected")
             let one = mend_run(s, ["codex", "first"], 300_000)?
             check(mut failures, one.code == 0 && one.out == stand_in_reply("first", 300), "the first session's reply, whole and once: $one")
             let short = started_id(one.err)
@@ -467,9 +471,11 @@ test "each missing requirement is said in one plain message, and nothing is left
         let failures: Vec<str> = []
         let ran = try {
             let args = start_args(s)
-            let missing_login: Vec<str> = ["server", "start", "--codex-login", std.path.join(s.dir, "no-such-auth.json"), "--image", kit.image.clone()]
-            refused_start(s, missing_login, "there is no Codex login at", mut failures)?
-            let missing_image: Vec<str> = ["server", "start", "--codex-login", std.path.join(s.dir, "auth.json"), "--image", "mend-no-such-image:never"]
+            // The node's login file is gone: logins come from the server.
+            let old_flag: Vec<str> = ["server", "start", "--codex-login", std.path.join(s.dir, "auth.json"), "--image", kit.image.clone()]
+            let r_old = mend_run(s, old_flag, 60_000)?
+            check(mut failures, r_old.code == 2 && r_old.err.contains("does not take --codex-login"), "the old login flag is refused: $r_old")
+            let missing_image: Vec<str> = ["server", "start", "--image", "mend-no-such-image:never"]
             refused_start(s, missing_image, "the workspace image mend-no-such-image:never is not here", mut failures)?
             // Docker that is not there, and Docker that does not answer.
             let no_docker = new_site(kit, ["MEND_DOCKER=${std.path.join(s.dir, "no-docker")}"])?
@@ -493,7 +499,7 @@ test "each missing requirement is said in one plain message, and nothing is left
             let _ = end_site(no_egress)
             // A node that cannot run: the start says what it said, and stops what it started.
             let bad_runtime = new_site(kit, ["MEND_NODE_KERNEL=${std.path.join(s.dir, "no-kernel")}"])?
-            let vm_args: Vec<str> = ["server", "start", "--runtime", "vm", "--codex-login", std.path.join(s.dir, "auth.json"), "--image", kit.image.clone()]
+            let vm_args: Vec<str> = ["server", "start", "--runtime", "vm", "--image", kit.image.clone()]
             let r = mend_run(bad_runtime, vm_args, 300_000)?
             check(mut failures, r.code == 1 && r.err.contains("mend-node stopped as it started"), "a node that cannot start is reported: $r")
             check(mut failures, keepers_of(bad_runtime.state).is_empty() && find_parts(bad_runtime.state).is_empty(), "the failed start stopped what it started")
@@ -550,7 +556,7 @@ test "a taken port is refused when asked for, and otherwise another is chosen an
             let held = try pump_until(mut holder, 30_000, { out, _ => out.contains("held") })
             check(mut failures, held is .Ok(true), "the ports are held: ${err_of(holder)}")
             let inner = try {
-                let asked = mend_run(s, ["server", "start", "--port", "${i1.server_port}", "--codex-login", std.path.join(s.dir, "auth.json"), "--image", kit.image.clone()], 300_000)?
+                let asked = mend_run(s, ["server", "start", "--port", "${i1.server_port}", "--image", kit.image.clone()], 300_000)?
                 check(mut failures, asked.code == 1 && asked.err.contains("port ${i1.server_port} on 127.0.0.1 is in use by another program"), "a taken --port is refused: $asked")
                 check(mut failures, keepers_of(s.state).is_empty() && find_parts(s.state).is_empty(), "the refused start left no process")
                 let moved = start_site(s)?

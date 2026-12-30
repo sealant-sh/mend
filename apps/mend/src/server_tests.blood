@@ -3,9 +3,11 @@ namespace mend
 // The pure parts of `mend server`, and its files, without Docker.
 
 test "mend server's commands read their flags" {
-    assert parse_args(["server", "start"])? == Cmd.ServerStart { runtime: "", image: "", codex_login: "", port: 0 }
-    assert parse_args(["server", "start", "--runtime", "vm", "--image=x:1", "--codex-login", "/a/auth.json", "--port", "9000"])?
-        == Cmd.ServerStart { runtime: "vm", image: "x:1", codex_login: "/a/auth.json", port: 9000 }
+    assert parse_args(["server", "start"])? == Cmd.ServerStart { runtime: "", image: "", port: 0 }
+    assert parse_args(["server", "start", "--runtime", "vm", "--image=x:1", "--port", "9000"])?
+        == Cmd.ServerStart { runtime: "vm", image: "x:1", port: 9000 }
+    // The node's login file is gone: logins come from the server.
+    assert (try parse_args(["server", "start", "--codex-login", "/a/auth.json"])).is_err()
     assert parse_args(["server", "stop"])? == Cmd.ServerStop
     assert parse_args(["server", "status"])? == Cmd.ServerStatus
     assert parse_args(["server", "logs"])? == Cmd.ServerLogs { part: "server", follow: false }

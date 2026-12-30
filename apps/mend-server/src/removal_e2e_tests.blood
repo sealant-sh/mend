@@ -7,6 +7,17 @@ namespace mend.server
 /// A server whose saved workspaces go after `secs` seconds.
 priv fn removing_env(secs: u64) -> Vec<str> { ["MEND_SERVER_REMOVE_SAVED_AFTER_SECS=$secs"] }
 
+/// Whether the session's agent in its workspace resumed its conversation and started none, with
+/// what was seen: Codex by the requests it was sent, Claude Code by its `--resume`.
+priv fn agent_resumed(r: Rig, sid: str) -> (bool, str) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if test_agent() == "claude" {
+        let o = in_workspace(r, sid, "root", "for p in /proc/[0-9]*; do tr '\\0' ' ' < $$p/cmdline 2>/dev/null; echo; done | grep -c 'fake-clau[d]e.sh --print.*--resume' || true")?
+        return (o.stdout.trim() == "1", "Claude Code processes with --resume: ${o.stdout.trim()}")
+    }
+    let o = in_workspace(r, sid, "root", "grep -c '\"thread/resume\"' /tmp/fake-codex.in; grep -c '\"thread/start\"' /tmp/fake-codex.in || true")?
+    (o.stdout.starts_with("1\n0"), "Codex's thread/resume and thread/start: ${o.stdout}")
+}
+
 priv fn ws_of(sid: str) -> str { "s-${sid.replace("-", "")}" }
 
 /// The volumes a Docker workspace's container mounts, by name.
@@ -109,8 +120,8 @@ priv fn removed_after_stop(name: str) -> bool needs { std.sys.Net, std.sys.Dns, 
         let after = in_workspace(s.r, s.sid, "root", RESUME_LISTING)?
         let missing = missing_lines(before.stdout, after.stdout)
         check(mut failures, missing.is_empty(), "git, find and sha256sum say the new workspace has every file the old one had at the stop; missing:\n${std.text.join(missing, "\n")}")
-        let codex = in_workspace(s.r, s.sid, "root", "grep -c '\"thread/resume\"' /tmp/fake-codex.in; grep -c '\"thread/start\"' /tmp/fake-codex.in || true")?
-        check(mut failures, codex.stdout.starts_with("1\n0"), "Codex resumed the thread and started none: ${codex.stdout}")
+        let (resumed, said) = agent_resumed(s.r, s.sid)?
+        check(mut failures, resumed, "the agent resumed its conversation and started none: $said")
         let (second, b2) = wait_label(s, 2, "kept", 60_000)
         check(mut failures, second && b2.contains("\"label\":\"stopped\""), "the first workspace reads stopped and the next one kept: $b2")
     }
@@ -197,8 +208,8 @@ priv fn removal_killed(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.
         // The prompt that waited runs in a new workspace restored from the final save.
         let (text, outcome) = settled_text(s, t)
         check(mut failures, outcome == "completed" && text.contains("history: first"), "the prompt that raced the removal goes on with the conversation: $outcome $text")
-        let codex = in_workspace(s.r, s.sid, "root", "grep -c '\"thread/resume\"' /tmp/fake-codex.in; grep -c '\"thread/start\"' /tmp/fake-codex.in || true")?
-        check(mut failures, codex.stdout.starts_with("1\n0"), "in a new workspace: Codex resumed the thread and started none: ${codex.stdout}")
+        let (resumed, said) = agent_resumed(s.r, s.sid)?
+        check(mut failures, resumed, "in a new workspace: the agent resumed its conversation and started none: $said")
         let after = in_workspace(s.r, s.sid, "root", RESUME_LISTING)?
         let missing = missing_lines(before.stdout, after.stdout)
         check(mut failures, missing.is_empty(), "the new workspace has every file; missing:\n${std.text.join(missing, "\n")}")

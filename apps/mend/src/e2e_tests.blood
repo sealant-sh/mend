@@ -66,6 +66,14 @@ priv fn start_server(bin: str, url: str, port: u16, extra: Vec<str>) -> Srv need
         let cmd = std.sys.command(bin)
         let args: Vec<str> = ["--listen", "127.0.0.1:$port", "--database-url", url.clone()]
         for a in extra { args.push(a.clone()) }
+        // People's logins need a master key: one for each database, the same across restarts.
+        if !extra.contains("--store-key-file") {
+            let digest = std.crypto.sha256(std.bytes.of_str(url).view_of())
+            let hex: Vec<u8> = []
+            for b in digest { hex.push(b) }
+            args.push("--store-key-file")
+            args.push("/tmp/mend-test-logins-${std.text.to_hex(hex)}.key")
+        }
         cmd.args = args
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true })?
         let log = std.bytes.Bytes.new()
@@ -313,6 +321,9 @@ priv fn log_in(cli: str, env: Vec<str>, port: u16, key: str, repo: str, mut fail
     check(mut failures, login.code == 0, "login worked: $login")
     let added = run_cli(cli, env, ["project", "add", repo.clone()], "")?
     check(mut failures, added.code == 0 && added.err.contains("added project web"), "project add worked: $added")
+    // A made-up key, piped in as a person would: their sessions run on it.
+    let connected = run_cli(cli, env, ["connect", "codex", "--api-key"], "sk-made-up-for-tests-0000\n")?
+    check(mut failures, connected.code == 0 && connected.err.contains("connected your Codex API key ····0000"), "connect worked: $connected")
 }
 
 priv fn kill_quiet(move s: Srv) needs { std.sys.Process } { let _ = try end_server(move s, 9) }
@@ -368,7 +379,7 @@ test "a person logs in, adds a project, sends prompts and lists sessions, and er
                 .Ok(r) => r,
                 .Err(_) => Ran { code: 255, out: "", err: "" },
             }
-            check(mut failures, listed_waiting.out.contains("waiting for a machine"), "sessions shows the session waiting: $listed_waiting")
+            check(mut failures, listed_waiting.out.contains("waiting"), "sessions shows the session waiting: $listed_waiting")
             node_pid = start_node_bg(kit, w.root, port) ?? 0
             check(mut failures, node_pid != 0, "the node started")
             // The reply goes to stdout, the rest to stderr.

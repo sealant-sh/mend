@@ -16,6 +16,11 @@ The database URL comes from `--database-url`, the first line of `--database-url-
 With `--key-file` or `--token-file`, the key or token comes from that file instead, nothing is
 printed, and one already recorded is left as it is, so the command can be run again.
 
+People's Codex subscriptions are refreshed by this server alone, by running Codex: `codex
+app-server` from its PATH, or the words of `MEND_SERVER_CODEX`. A server with neither says so as
+it starts and refuses to connect a subscription, which would lapse within days; it takes API keys
+and Claude logins all the same. Install Codex where the server runs, or name it.
+
 Each of them applies new migrations first. A database with a migration this server does not know
 was made by a newer Mend, and is refused.
 

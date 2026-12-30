@@ -13,7 +13,9 @@ Pure stdin/stdout adapter for Codex app-server's JSON-RPC v2 API, checked agains
    acknowledges precisely that request. Only one start can be pending or active at a time.
 5. Use `steer(turn_id, text)` or `interrupt(turn_id)` for the acknowledged active turn. Interrupt's
    empty reply is not a terminal event; wait for `TurnEnded`.
-6. Answer `ApprovalRequested` using its exact string or numeric ID and `answer_approval`.
+6. Answer `RequestOpened` (an approval, or `item/tool/requestUserInput`'s questions) using its
+   exact string or numeric ID and `answer`. Codex's own error reply to a start is `TurnRefused`;
+   a reply that cannot be read is a `ProtocolError`, whose outcome is unknown.
 7. Call `finish` on stdout EOF. It reports incomplete records, outstanding requests and an active
    turn with unknown completion. Subsequent writes fail with `Closed`.
 
@@ -22,8 +24,8 @@ chunk boundaries, including inside UTF-8. A record is limited to 64 MiB by defau
 excluding the newline, because one finished item can hold a whole command's output.
 An overlong record produces one error and is discarded through the next newline; parsing then
 continues. Pending requests, approvals and completions arriving before their reply are each
-limited to 128. Unknown notifications and item types are ignored and counted with a saturating
-counter. Unsupported server requests get JSON-RPC `-32601` and a protocol error. Required fields
+limited to 128. Unknown notifications are ignored and counted with a saturating counter; an item type no
+version knows is kept as `other` with its type, never dropped. Unsupported server requests get JSON-RPC `-32601` and a protocol error. Required fields
 used by the adapter are validated; optional protocol fields it does not use are left uninterpreted.
 
 Turn lifecycle events describe **acknowledged client starts**. A `turn/started` notification never

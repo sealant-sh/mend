@@ -92,8 +92,20 @@ pub fn write_private(path: str, text: str) needs { std.sys.Fs } fails { Error } 
     if w.is_err() { fail err("cannot write $path") }
 }
 
+/// A secret the proxy adds for the workspace: `value` in place of `placeholder`, in `headers`, on
+/// requests to `hosts` on port 443. It has no `Show`: its value is never printed.
+pub struct Secret {
+    pub placeholder: str
+    pub value: str
+    pub headers: Vec<str>
+    pub hosts: Vec<str>
+}
+
 /// The policy for `access`, with the workspace's CA.
-pub fn policy(access: Access, cert: str, key: str) -> str {
+pub fn policy(access: Access, cert: str, key: str) -> str { policy_with(access, cert, key, [], REVISION) }
+
+/// The policy for `access` with `secrets`, at `revision`.
+pub fn policy_with(access: Access, cert: str, key: str, secrets: Vec<Secret>, revision: u64) -> str {
     let allow: Vec<egress.RuleDoc> = []
     for h in access.hosts {
         let slash: Option<u64> = try h.find("/")
@@ -102,10 +114,19 @@ pub fn policy(access: Access, cert: str, key: str) -> str {
             .None => allow.push(egress.RuleDoc { host: h.clone(), ports: [80, 443] }),
         }
     }
+    let docs: Vec<egress.SecretDoc> = []
+    let n: u64 = 0
+    for s in secrets {
+        n += 1
+        docs.push(egress.SecretDoc { id: "login-$n", placeholder: s.placeholder.clone(), value: s.value.clone(), headers: s.headers.clone(), hosts: s.hosts.clone() })
+        // A restricted workspace reaches the provider for its login all the same.
+        if access.restricted { for h in s.hosts { allow.push(egress.RuleDoc { host: h.clone(), ports: [443] }) } }
+    }
     let doc = egress.PolicyDoc {
         mode: if access.restricted { "restricted" } else { "standard" }
-        revision: REVISION
+        revision
         allow
+        secrets: docs
         ca: egress.CaDoc { cert: cert.clone(), key: key.clone() }
     }
     std.json.encode(doc)
@@ -305,10 +326,23 @@ priv fn ensure_locked(cfg: Config, p: Place, access: Access) -> Health needs { l
     health(p) ?? fail err("the proxy stopped answering")
 }
 
+/// Gives the proxy `secrets` at `revision`, unless it holds that revision already. A proxy that
+/// started again holds none, and is given them again.
+pub fn broker(p: Place, access: Access, secrets: Vec<Secret>, revision: u64) needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Error } {
+    let .Some(h) = health(p) else { fail err("the proxy does not answer on ${p.admin}") }
+    if h.loaded && h.revision >= revision { return }
+    let cert = std.sys.Fs.read_text(file(p, "ca.pem")) catch { _ => fail err("no CA in ${p.dir}") }
+    let key = std.sys.Fs.read_text(file(p, "ca.key")) catch { _ => fail err("no CA key in ${p.dir}") }
+    let r = call(p.admin, "PUT", "/v1/policy", policy_with(access, cert, key, secrets, revision), 10_000)?
+    if r.status != 200 { fail err("the proxy refused its policy: HTTP ${r.status}") }
+}
+
 /// Renews the lease of the proxy's policy: without one for two minutes, Restricted access and
 /// brokered secrets stop. Standard access goes on.
 pub fn heartbeat(p: Place) needs { linux.Sys, std.sys.Clock } fails { Error } {
-    let r = call(p.admin, "POST", "/v1/heartbeat", "{\"revision\": $REVISION}", 5_000)?
+    // At the revision the proxy holds: one with brokered secrets is past the first.
+    let revision = match health(p) { .Some(h) => if h.revision > REVISION { h.revision } else { REVISION }, .None => REVISION }
+    let r = call(p.admin, "POST", "/v1/heartbeat", "{\"revision\": $revision}", 5_000)?
     if r.status != 200 { fail err("the proxy refused the heartbeat: HTTP ${r.status}") }
 }
 

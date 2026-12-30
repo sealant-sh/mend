@@ -1,0 +1,63 @@
+namespace session
+
+// What an agent asks of the person, as the node holds it (docs/blood-agents.md, "Requests"). A
+// request belongs to the agent process that asked it: an agent numbers its own requests, and a
+// later process may use the same number for another, so an answer is given only to the process
+// that asked, and once. The answer is on disk before it is given. One that comes again is the
+// first: nothing changes. A process that ends first takes the request with it, and the answer is
+// said to have missed it.
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Asked {
+    /// It waits for the person.
+    Open
+    /// The answer is on disk, and not yet given to the process that asked.
+    Answered
+    /// The answer reached the agent (`delivered`), or never can.
+    Done { delivered: bool }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct NodeRequest {
+    pub asked: Asked = .Open
+    /// The process that asked, by the session's count of its processes.
+    pub run: u32
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum RequestEvent {
+    /// The person's answer came, and is on disk.
+    Answer
+    /// The answer was written to process `run`.
+    Given { run: u32 }
+    /// Process `run` ended, or the turn that asked did.
+    Gone { run: u32 }
+}
+
+/// What request `r` becomes after `e`, or `None` when `e` changes nothing: an answer that comes
+/// again, an answer for another process, a process that is not the one that asked.
+pub fn NodeRequest.apply(r: NodeRequest, e: RequestEvent) -> Option<NodeRequest> {
+    let next = r
+    match e {
+        .Answer => {
+            if r.asked != Asked.Open { return .None }
+            next.asked = .Answered
+        },
+        .Given { run } => {
+            if r.asked != Asked.Answered || run != r.run { return .None }
+            next.asked = .Done { delivered: true }
+        },
+        .Gone { run } => {
+            if run != r.run || r.asked is .Done { .. } { return .None }
+            next.asked = .Done { delivered: false }
+        },
+    }
+    .Some(next)
+}
+
+/// Whether the answer may be written to process `run` now.
+pub fn NodeRequest.may_give(r: NodeRequest, run: u32) -> bool { r.asked == Asked.Answered && r.run == run }
+
+pub fn Asked.name(a: Asked) -> str {
+    match a { .Open => "open", .Answered => "answered", .Done { .. } => "done" }
+}

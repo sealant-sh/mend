@@ -1,0 +1,62 @@
+namespace store
+
+// An agent's requests on Postgres. Tagged `db`: they need MEND_TEST_DATABASE_URL.
+
+priv fn asked(turn: str, pos: u64, id: str) -> nodeproto.Entry {
+    nodeproto.Entry { pos, turn: turn.clone(), body: .Request { id: id.clone(), ask: "question", kind: "", title: "Which colour?", reason: "", questions: [], data: "" } }
+}
+
+priv fn p_answer(person: str, sid: str, id: str) -> Answering needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .AnswerRequest, sid)? else { return .NotFound }
+    answer_request(g, sid, id, "accept", [], "owner")?
+}
+
+priv fn states_of(sid: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id || '=' || state AS id FROM agent_requests WHERE session_id = $sid::uuid ORDER BY id".query_as<IdRow>()?
+    let out: Vec<str> = []
+    for r in rows { out.push(r.id.clone()) }
+    out
+}
+
+@tag("db")
+test "a turn the server settles closes its requests, open and answered, and no answer waits behind ones whose turn is gone" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("requests") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                // A turn on n1 asks two questions; its owner answers one.
+                let t1 = sending_turn(ada, sid, "one")?
+                let e1: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 1, turn: t1.clone(), body: .Taken }, asked(t1, 2, "1/n:a"), asked(t1, 3, "1/n:b")]
+                let _ = apply_entries(sid, "n1", e1)? ?? fail sql.Error.NotFound
+                assert p_answer(ada, sid, "1/n:a")? == Answering.Taken
+                assert states_of(sid)? == ["1/n:a=answered", "1/n:b=open"]
+                // n1 never comes back: the server settles the turn on its way to n2.
+                assert move_session(sid, "n1", "n2", "the machine was lost")? == .Some([t1.clone()])
+                // Neither waits any more: nothing shows as waiting, and no answer is due to anyone.
+                assert states_of(sid)? == ["1/n:a=closed", "1/n:b=closed"]
+                assert live_requests(sid)?.is_empty()
+                assert answers_due()?.is_empty()
+                let closed = sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'turn.request_closed'".scalar<i64>()?
+                assert closed == 2
+                // Rows left answered on settled turns, more than a batch of them, as an earlier
+                // server left them: a fresh answer on a running turn still reaches its node.
+                let _ = sql"INSERT INTO agent_requests (session_id, id, turn_id, node_id, ask, kind, title, reason, state, deadline, answered_at) SELECT $sid::uuid, 'old/' || g, $t1::uuid, 'n1', 'question', '', 'Old?', '', 'answered', now() + interval '1 day', now() - interval '1 hour' FROM generate_series(1, 300) g".exec()?
+                let t2 = sending_turn(ada, sid, "two")?
+                let e2: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 1, turn: t2.clone(), body: .Taken }, asked(t2, 2, "2/n:c")]
+                let _ = apply_entries(sid, "n2", e2)? ?? fail sql.Error.NotFound
+                assert p_answer(ada, sid, "2/n:c")? == Answering.Taken
+                let due = answers_due()?
+                assert due.len() == 1 && due[0].id == "2/n:c"
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}

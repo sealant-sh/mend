@@ -1,0 +1,207 @@
+namespace store
+
+// A person's logins, in `agent_logins`: one for each agent, sealed by the server before it
+// reaches here (`sealed`), so nothing in this package ever holds a secret in the clear. A login
+// belongs to its person, follows them into every organization, and is only ever used for their own
+// sessions.
+//
+// Only a subscription refreshes. The refresher claims a login (`claim_refresh`), works in a
+// directory of its own that outlives a crash, and keeps what the provider gave it
+// (`refreshed`) before anything else: a version from one sequence, so every copy and every proxy
+// can tell the newest. A claim lapses after its lease, so a server that died mid-refresh holds
+// nothing; the next one finds the directory and keeps what it holds first.
+
+@derive(sql.Row, Eq, Show)
+pub struct LoginRow {
+    pub id: str
+    pub owner_id: str
+    pub agent: str
+    pub kind: str
+    pub sealed: Vec<u8>
+    pub version: i64
+    pub hint: str
+    pub endpoint_host: str
+    pub state: str
+    pub why: str
+    /// When the copies' access token lapses, "" when it does not (a key, a setup token).
+    pub expires_at: str
+    pub refreshed_at: str
+    pub refresh_error: str
+    pub refresh_failures: i64
+    pub next_refresh_at: str
+    pub updated_at: str
+}
+
+priv fn login_select() -> str {
+    let exp = iso("l.expires_at")
+    let rf = iso("l.refreshed_at")
+    let nr = iso("l.next_refresh_at")
+    let up = iso("l.updated_at")
+    "SELECT l.id::text AS id, l.owner_id::text AS owner_id, l.agent, l.kind, l.sealed, l.version, l.hint, l.endpoint_host, l.state, l.why, coalesce($exp, '') AS expires_at, coalesce($rf, '') AS refreshed_at, l.refresh_error, l.refresh_failures::bigint AS refresh_failures, coalesce($nr, '') AS next_refresh_at, $up AS updated_at FROM agent_logins l"
+}
+
+/// A new login id, chosen before sealing: the seal binds it.
+pub fn new_login_id() -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT gen_random_uuid()::text".scalar<str>()?
+}
+
+/// What a person connects: their login for `agent`, already sealed under `id`.
+pub struct LoginDraft {
+    pub id: str
+    pub owner: str
+    pub agent: str
+    pub kind: str
+    pub sealed: Vec<u8>
+    pub hint: str
+    pub endpoint_host: str
+    /// Seconds from now until a subscription's access token lapses; 0 when it does not.
+    pub expires_in_s: i64 = 0
+    /// Seconds from now until the refresher first looks at it.
+    pub refresh_in_s: i64 = 0
+}
+
+/// Connects a login for `g`'s person (`ConnectLogin`): it replaces their login for that agent,
+/// whatever its state. Returns it; `None` when the grant no longer stands.
+pub fn put_login(g: access.Grant, d: LoginDraft) -> Option<LoginRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ConnectLogin || g.person() != d.owner { return .None }
+    sql.tx({ mut tx =>
+        // The person's row first, then theirs: one connect at a time for each person.
+        let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM people WHERE id = ${d.owner}::uuid FOR UPDATE")?
+        if !hold(tx, g)? { return .None }
+        let _ = tx.exec(sql"DELETE FROM agent_logins WHERE owner_id = ${d.owner}::uuid AND agent = ${d.agent}")?
+        let exp = d.expires_in_s
+        let due = d.refresh_in_s
+        let sub = d.kind == "subscription"
+        let _ = tx.exec(sql"INSERT INTO agent_logins (id, owner_id, agent, kind, sealed, version, hint, endpoint_host, expires_at, next_refresh_at) VALUES (${d.id}::uuid, ${d.owner}::uuid, ${d.agent}, ${d.kind}, ${d.sealed}, nextval('agent_login_versions'), ${d.hint}, ${d.endpoint_host}, CASE WHEN $exp > 0 THEN now() + make_interval(secs => $exp) END, CASE WHEN $sub THEN now() + make_interval(secs => $due) END)")?
+        let select = login_select()
+        .Some(tx.query_one<LoginRow>(sql"${sql.frag(select)} WHERE l.id = ${d.id}::uuid")?)
+    })?
+}
+
+/// `g`'s person's logins (`ListLogins`).
+pub fn logins_of(g: access.Grant) -> Vec<LoginRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ListLogins { return [] }
+    let owner = g.person()
+    let select = login_select()
+    sql"${sql.frag(select)} WHERE l.owner_id = $owner::uuid ORDER BY l.agent".query_as<LoginRow>()?
+}
+
+/// The login session `session_id` runs on: its owner's for its agent, while the owner is a member
+/// of the organization of the session's project and their account is not disabled. A member who
+/// was removed lends their logins to nothing from that moment.
+pub fn login_for_session(session_id: str) -> Option<LoginRow> needs { sql.Db } fails { sql.Error } {
+    let select = login_select()
+    sql"${sql.frag(select)} JOIN sessions s ON s.owner_id = l.owner_id AND s.agent = l.agent JOIN projects q ON q.id = s.project_id JOIN memberships m ON m.organization_id = q.organization_id AND m.person_id = s.owner_id JOIN people p ON p.id = s.owner_id AND p.disabled_at IS NULL WHERE s.id = $session_id::uuid".query_opt<LoginRow>()?
+}
+
+/// A new login version, from the one sequence: a withdrawal said at it is above every version a
+/// workspace was given before.
+pub fn next_login_version() -> u64 needs { sql.Db } fails { sql.Error } {
+    let v = sql"SELECT nextval('agent_login_versions')".scalar<i64>()?
+    if v < 0 { 0 } else { v.to_u64() }
+}
+
+/// The agent session `id` runs.
+pub fn session_agent(id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT agent FROM sessions WHERE id = $id::uuid".scalar_opt<str>()?
+}
+
+@derive(sql.Row)
+pub struct SessionLoginKey {
+    pub id: str
+    pub version: i64
+    pub state: str
+}
+
+/// Of `ids`, the sessions with a login to run on now (as `login_for_session` finds it), with its
+/// version and state. A session missing has none: its owner removed it, or may lend none.
+pub fn session_login_keys(ids: Vec<str>) -> Vec<SessionLoginKey> needs { sql.Db } fails { sql.Error } {
+    if ids.is_empty() { return [] }
+    sql"SELECT s.id::text AS id, l.version, l.state FROM sessions s JOIN agent_logins l ON l.owner_id = s.owner_id AND l.agent = s.agent JOIN projects q ON q.id = s.project_id JOIN memberships m ON m.organization_id = q.organization_id AND m.person_id = s.owner_id JOIN people p ON p.id = s.owner_id AND p.disabled_at IS NULL WHERE s.id::text IN ${sql.list(ids)}".query_as<SessionLoginKey>()?
+}
+
+pub fn login_of(owner: str, agent: str) -> Option<LoginRow> needs { sql.Db } fails { sql.Error } {
+    let select = login_select()
+    sql"${sql.frag(select)} WHERE l.owner_id = $owner::uuid AND l.agent = $agent".query_opt<LoginRow>()?
+}
+
+/// Removes `g`'s person's login for `agent` (`RemoveLogin`). Returns whether there was one. A
+/// refresh in flight finds it gone and keeps nothing.
+pub fn remove_login(g: access.Grant, agent: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.RemoveLogin { return false }
+    let owner = g.person()
+    sql.tx({ mut tx =>
+        if !hold(tx, g)? { return false }
+        let n = tx.exec(sql"DELETE FROM agent_logins WHERE owner_id = $owner::uuid AND agent = $agent")?
+        n > 0
+    })?
+}
+
+/// A subscription whose refresh is due and that nobody refreshes now, claimed by `holder` for
+/// `lease_s` seconds. One at a time: the claim is the row's, across every server.
+pub fn claim_refresh(holder: str, lease_s: i64) -> Option<LoginRow> needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        // Only a login whose person still belongs somewhere: one removed from every organization,
+        // or disabled, is refreshed no more.
+        let .Some(id) = tx.scalar_opt<str>(sql"SELECT l.id::text FROM agent_logins l JOIN people p ON p.id = l.owner_id WHERE l.kind = 'subscription' AND l.state = 'ok' AND l.next_refresh_at <= now() AND (l.refresh_holder IS NULL OR l.refresh_until < now()) AND p.disabled_at IS NULL AND EXISTS (SELECT 1 FROM memberships m WHERE m.person_id = l.owner_id) ORDER BY l.next_refresh_at LIMIT 1 FOR UPDATE OF l SKIP LOCKED")? else { return .None }
+        let _ = tx.exec(sql"UPDATE agent_logins SET refresh_holder = $holder, refresh_until = now() + make_interval(secs => $lease_s) WHERE id = $id::uuid")?
+        let select = login_select()
+        .Some(tx.query_one<LoginRow>(sql"${sql.frag(select)} WHERE l.id = $id::uuid")?)
+    })?
+}
+
+/// Claims login `id` for `holder` now, due or not: for a test, or a person asking for a refresh.
+pub fn claim_login(id: str, holder: str, lease_s: i64) -> Option<LoginRow> needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM agent_logins WHERE id = $id::uuid AND kind = 'subscription' AND (refresh_holder IS NULL OR refresh_until < now()) FOR UPDATE")? else { return .None }
+        let _ = tx.exec(sql"UPDATE agent_logins SET refresh_holder = $holder, refresh_until = now() + make_interval(secs => $lease_s) WHERE id = $id::uuid")?
+        let select = login_select()
+        .Some(tx.query_one<LoginRow>(sql"${sql.frag(select)} WHERE l.id = $id::uuid")?)
+    })?
+}
+
+/// Keeps what a refresh gave: `sealed`, with a new version, while `holder` still holds it, or
+/// with no claim at all when a later server keeps what an earlier one's refresh left behind.
+/// Returns the new version, or `None` when the login is gone or its owner connected another.
+pub fn refreshed(id: str, holder: str, sealed: Vec<u8>, expires_in_s: i64, next_in_s: i64) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE agent_logins SET sealed = $sealed, version = nextval('agent_login_versions'), expires_at = CASE WHEN $expires_in_s > 0 THEN now() + make_interval(secs => $expires_in_s) ELSE expires_at END, next_refresh_at = now() + make_interval(secs => $next_in_s), refreshed_at = now(), refresh_failures = 0, refresh_error = '', state = 'ok', why = '', updated_at = now(), refresh_holder = CASE WHEN refresh_holder = $holder THEN NULL ELSE refresh_holder END, refresh_until = CASE WHEN refresh_holder = $holder THEN NULL ELSE refresh_until END WHERE id = $id::uuid RETURNING version".scalar_opt<i64>()?
+}
+
+/// The refresh could not be made: tried again after `again_s`, and the error kept. A refusal by
+/// the provider (`refused`) makes the login unusable, with its words, until its person connects it
+/// again.
+pub fn refresh_failed(id: str, holder: str, error: str, refused: bool, again_s: i64) needs { sql.Db } fails { sql.Error } {
+    let e = without_nul(error)
+    let _ = sql"UPDATE agent_logins SET refresh_failures = refresh_failures + 1, refresh_error = $e, next_refresh_at = now() + make_interval(secs => $again_s), state = CASE WHEN $refused THEN 'refused' ELSE state END, why = CASE WHEN $refused THEN $e ELSE why END, updated_at = now(), refresh_holder = NULL, refresh_until = NULL WHERE id = $id::uuid AND refresh_holder = $holder".exec()?
+}
+
+/// Lets go of a claim with nothing changed.
+/// Whether login `id` is still kept: one removed or connected again since is not.
+pub fn login_exists(id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return false }
+    sql"SELECT id::text FROM agent_logins WHERE id = $id::uuid".scalar_opt<str>()? is .Some(_)
+}
+
+pub fn release_refresh(id: str, holder: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE agent_logins SET refresh_holder = NULL, refresh_until = NULL WHERE id = $id::uuid AND refresh_holder = $holder".exec()?
+}
+
+/// Whether `holder` still holds the claim on login `id`.
+pub fn holds_refresh(id: str, holder: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let n = sql"SELECT count(*)::bigint FROM agent_logins WHERE id = $id::uuid AND refresh_holder = $holder AND refresh_until > now()".scalar<i64>()?
+    n > 0
+}
+
+/// Every login's version, for the engine to see which changed since it told the nodes.
+@derive(sql.Row, Eq, Show)
+pub struct LoginVersion {
+    pub owner_id: str
+    pub agent: str
+    pub version: i64
+    pub state: str
+}
+
+pub fn login_versions(owners: Vec<str>) -> Vec<LoginVersion> needs { sql.Db } fails { sql.Error } {
+    if owners.is_empty() { return [] }
+    sql"SELECT owner_id::text AS owner_id, agent, version, state FROM agent_logins WHERE owner_id::text IN ${sql.list(owners)}".query_as<LoginVersion>()?
+}

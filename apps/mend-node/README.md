@@ -4,7 +4,7 @@ Starts workspaces on this machine and runs agents in them for a `mend-server`.
 
 ```sh
 mend-node [--runtime docker|vm] COMMAND ...
-mend-node serve --server http://127.0.0.1:PORT --token-file FILE --codex-login FILE [--image IMAGE] [--user USER] [--max-sessions N] [--access ... --allow ...]
+mend-node serve --server http://127.0.0.1:PORT --token-file FILE [--image IMAGE] [--user USER] [--max-sessions N] [--access ... --allow ...] [--replay-agents]
 mend-node run --image IMAGE --repo URL|PATH [--name NAME] [--user USER] [--access standard|restricted --allow HOST[/PATH],...] -- COMMAND...
 mend-node diff NAME
 mend-node exec NAME [--user USER] -- COMMAND...
@@ -78,19 +78,28 @@ workspace or a Codex that never answers holds up no other session.
   the write knows it cannot tell whether Codex has it, ends the turn as interrupted, and never
   writes it again. The rules are `session.NodeTurn`, and `pkg/session`'s model explores them
   with the server's.
-- **Codex resumes mid-turn.** A restarted node feeds Codex's output from its delivery log to a new
-  adapter, with every input (a turn's start, a stop) given again at the point of the output it
-  was first given at. The adapter then asks for the same writes; those taken already are not
+- **Either agent, one face.** A session runs Codex (`codex app-server`) or Claude Code
+  (`claude --print` in stream-json), driven through `Adapter` (`agents.blood`); what is true of
+  one agent alone is in `pkg/agent/codex` or `pkg/agent/claude`. `$MEND_NODE_CODEX` and
+  `$MEND_NODE_CLAUDE` name their programs; `--replay-agents` runs `pkg/agent/replay`'s scripts in
+  their place, which are not real agents. See `docs/blood-agents.md`.
+- **The agent resumes mid-turn.** A restarted node feeds the agent's output from its delivery log
+  to a new adapter, with every input (a turn's start, a stop, an answer) given again at the point
+  of the output it was first given at. The adapter then asks for the same writes; those taken already are not
   sent again, and entries already logged are not logged again.
-- **The second prompt goes to the same thread.** When the app-server is gone, the next one
-  resumes the thread by id.
+- **The second prompt goes to the same conversation.** When the agent's process is gone, the next
+  one resumes it by id: Codex's thread, Claude's session id (chosen by the node before Claude
+  starts, and told to the server once a turn of it began).
+- **Requests wait for the person.** An approval or a question is logged, kept in `state.json`
+  under Mend's own id (the process that asked and the agent's id), and answered only to that
+  process, once (`session.NodeRequest`).
 - **The change** goes into the log after each turn, as `git diff` bytes in 512 KiB parts, up
   to 16 MiB; a larger one is reported by its size.
-- **The Codex login is a copy that cannot refresh.** `--codex-login` is read before each turn;
-  the workspace gets `tokens.refresh_token` replaced by a placeholder, so it can never rotate the
-  login and sign its owner out. A copy is written again when the file changed. A login whose
-  access token expires within ten minutes refuses the turn with a message to sign in again. No
-  part of it is ever logged.
+- **Logins come from the server**, the session owner's own, for the one node the session runs on
+  (`ToNode.Login`), held in memory only: files written into the agent's home (a Codex
+  subscription's copy, which cannot refresh), variables the agent starts with (placeholders), and
+  secrets the workspace's proxy puts in place of the placeholders (`Runtime.broker`). A turn waits
+  for one. No part of one is ever logged.
 
 | Variable | Default |
 | :--- | :--- |
@@ -140,8 +149,9 @@ on. `mend-node saves NAME` shows each chain's queue.
   chunk that was between the append and the write to standard output when the node died.
 - **A launch is idempotent** by workspace id: see `pkg/runtime`.
 - **Each run's process has a new name**, saved before it is started.
-- **The login is a file**, written over the guest channel to `~/.codex/auth.json`, mode 0600,
-  as the agent's user. It is never in arguments, environment, labels, image layers or logs.
+- **A login's file** is written over the guest channel into the agent's home, mode 0600, as the
+  agent's user; its secrets the proxy holds. Neither is in arguments, labels, image layers or
+  logs, and the home's save leaves the files out (`capture.disk`'s `HOME_NEVER`).
 - **Code goes in with `git clone` in the workspace**, as the agent's user. A path on this machine
   goes in as a `git bundle` of its branches, streamed in pieces. Uncommitted changes there are not
   in it. The change comes out as `git diff` against the commit it started from, with new files,

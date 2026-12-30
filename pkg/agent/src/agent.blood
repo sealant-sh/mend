@@ -1,26 +1,90 @@
 namespace agent
 
+// What every agent says, in one vocabulary. Each agent's own package (`agent.codex`,
+// `agent.claude`) turns its protocol into these events and these items, and nothing that is true
+// of one agent alone lives here.
+
 @derive(Eq, Show)
 pub enum RequestId { Number { value: i64 }, Text { value: str } }
 
-/// `Prompt` is the person's own text, echoed back by the agent.
+/// What an item is, as a person reads it. `Other` is an item no version of Mend knows: it is kept,
+/// with the agent's own name for it in `Item.agent_type`, and shown as such.
 @derive(Copy, Eq, Show)
-pub enum ItemKind { Prompt, Message, Reasoning, Command, FileChange, ToolCall }
+pub enum ItemKind { Prompt, Message, Reasoning, Command, FileChange, ToolCall, Plan, Other }
+
+pub fn ItemKind.name(k: ItemKind) -> str {
+    match k {
+        .Prompt => "prompt",
+        .Message => "message",
+        .Reasoning => "reasoning",
+        .Command => "command",
+        .FileChange => "file_change",
+        .ToolCall => "tool_call",
+        .Plan => "plan",
+        .Other => "other",
+    }
+}
 
 @derive(Eq, Show)
 pub struct Item {
     pub id: str
     pub kind: ItemKind
+    /// The agent's own name for the item: `commandExecution`, `tool_use:Bash`, `webSearch`.
+    pub agent_type: str = ""
+    /// One line about it: the command, the tool, the files a change touches.
+    pub title: str = ""
+    /// Its words: a message, reasoning, a command's output, a tool's result, a plan's steps.
     pub text: str
+    /// The tool or command failed, as the agent says.
+    pub failed: bool = false
     /// Original JSON item, preserving command, patch and tool details without interpreting them.
     pub data: str
 }
 
+/// Tokens a turn used, as the agent counts them. 0 is "not said".
+@derive(Copy, Eq, Show)
+pub struct Usage {
+    pub input: u64 = 0
+    pub output: u64 = 0
+    /// Input read from, or written to, the provider's cache.
+    pub cached: u64 = 0
+    pub reasoning: u64 = 0
+}
+
 @derive(Eq, Show)
-pub enum Outcome { Completed, Interrupted, Failed { reason: str } }
+pub enum Outcome {
+    Completed
+    Interrupted
+    /// `login` says the provider refused the login the agent used, by its structured answer (a 401
+    /// or 403, Codex's `unauthorized`), never by the words of a message.
+    Failed { reason: str, login: bool }
+}
 
 @derive(Copy, Eq, Show)
 pub enum Decision { Accept, AcceptForSession, Decline, Cancel }
+
+/// What the agent asks of the person: to let it do something, or to answer questions.
+@derive(Copy, Eq, Show)
+pub enum Ask { Approval, Question }
+
+pub fn Ask.name(a: Ask) -> str { match a { .Approval => "approval", .Question => "question" } }
+
+@derive(Eq, Show)
+pub struct Question {
+    /// The agent's key for the answer: Codex's question id, or Claude's question text.
+    pub id: str
+    pub header: str = ""
+    pub text: str
+    pub options: Vec<str> = []
+}
+
+/// The person's answer to one request.
+@derive(Eq, Show)
+pub enum Answer {
+    Decide { decision: Decision }
+    /// One answer for each question, by its `Question.id`.
+    Reply { answers: Vec<(str, str)> }
+}
 
 @derive(Eq, Show)
 pub enum Event {
@@ -30,8 +94,22 @@ pub enum Event {
     ItemStarted { turn_id: str, item: Item }
     ItemTextDelta { turn_id: str, item_id: str, text: str }
     ItemFinished { turn_id: str, item: Item }
-    ApprovalRequested { id: RequestId, turn_id: str, item_id: str, kind: ItemKind, reason: str, data: str }
+    /// The agent waits for the person. `kind` is what the request is about.
+    RequestOpened { id: RequestId, turn_id: str, item_id: str, kind: ItemKind, ask: Ask, title: str, reason: str, questions: Vec<Question>, data: str }
+    /// The turn's usage so far: the latest replaces the earlier ones.
+    UsageUpdated { turn_id: str, usage: Usage }
     TurnEnded { request_id: u64, turn_id: str, outcome: Outcome }
-    /// A request id, when present, names the outgoing operation that failed.
+    /// The agent said no to the start of a turn, in an answer it gave to that request: it has
+    /// the prompt and will not run it. Never what an answer that could not be read means.
+    TurnRefused { request_id: u64, reason: str }
+    /// What could not be read, or did not come: a malformed answer, the end of the output. A
+    /// request id, when present, names the outgoing operation whose outcome is now unknown.
     ProtocolError { request_id: Option<u64>, reason: str }
+}
+
+/// What a person's words cut to a size the record keeps: at most `max` bytes, at a character
+/// boundary, and whether anything was cut.
+pub fn clip(s: str, max: u64) -> (str, bool) {
+    if s.len() <= max { return (s.clone(), false) }
+    (s[0..s.floor_char_boundary(max)].clone(), true)
 }

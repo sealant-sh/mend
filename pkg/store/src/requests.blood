@@ -1,0 +1,178 @@
+namespace store
+
+// What an agent asks of the person, in `agent_requests`. A request is opened by the node's log
+// entry, answered by the session's owner, given to the node by the engine until the node says
+// the agent has it (or cannot), and closed when its turn ends unanswered. One nobody answers by
+// its deadline is declined by the server, in the person's stead, and said so. Every step is on
+// the session's record, in the same transaction as the row.
+
+/// How long a request waits for the person before the server declines it: a day, as long as the
+/// idle stop gives a session, unless `MEND_SERVER_REQUEST_WAIT_S` says otherwise. A session whose
+/// turn waits on its person is never stopped as idle: its turn has not settled.
+pub const REQUEST_WAIT_S: i64 = 86_400
+
+@derive(sql.Row, Eq, Show)
+pub struct RequestRow {
+    pub session_id: str
+    pub id: str
+    pub turn_id: str
+    pub node_id: str
+    pub ask: str
+    pub kind: str
+    pub title: str
+    pub reason: str
+    /// JSON: `[{"id", "header", "text", "options"}]`.
+    pub questions: str
+    pub state: str
+    pub decision: str
+    /// JSON: `[{"question", "answer"}]`.
+    pub answers: str
+    pub why: str
+    pub deadline: str
+}
+
+priv fn request_select() -> str {
+    let deadline = iso("r.deadline")
+    "SELECT r.session_id::text AS session_id, r.id, r.turn_id::text AS turn_id, r.node_id, r.ask, r.kind, r.title, r.reason, r.questions::text AS questions, r.state, r.decision, r.answers::text AS answers, r.why, $deadline AS deadline FROM agent_requests r"
+}
+
+/// One question as the record keeps it.
+@derive(std.Json, Eq, Show)
+pub struct QuestionDoc {
+    pub id: str
+    pub header: str = ""
+    pub text: str
+    pub options: Vec<str> = []
+}
+
+/// One answer as the record keeps it.
+@derive(std.Json, Eq, Show)
+pub struct AnswerDoc {
+    pub question: str
+    pub answer: str
+}
+
+priv fn questions_json(qs: Vec<nodeproto.Question>) -> str {
+    let docs: Vec<QuestionDoc> = []
+    for q in qs {
+        let options: Vec<str> = []
+        for o in q.options { options.push(without_nul(o)) }
+        docs.push(QuestionDoc { id: without_nul(q.id), header: without_nul(q.header), text: without_nul(q.text), options })
+    }
+    std.json.encode(docs)
+}
+
+/// The node logged request `id` of turn `turn_id`: kept, and said on the record, once.
+pub fn open_request(tx: sql.Tx, session_id: str, turn_id: str, node: str, id: str, ask: str, kind: str, title: str, reason: str, questions: Vec<nodeproto.Question>, data: str, wait_s: i64) needs { sql.Db } fails { sql.Error } {
+    let rid = without_nul(id)
+    let t = without_nul(title)
+    let why = without_nul(reason)
+    let k = without_nul(kind)
+    let q = questions_json(questions)
+    let d = without_nul(data)
+    let made = tx.scalar_opt<str>(sql"INSERT INTO agent_requests (session_id, id, turn_id, node_id, ask, kind, title, reason, questions, data, state, deadline) VALUES ($session_id::uuid, $rid, $turn_id::uuid, $node, $ask, $k, $t, $why, $q::jsonb, $d, 'open', now() + make_interval(secs => $wait_s)) ON CONFLICT (session_id, id) DO NOTHING RETURNING id")?
+    if made.is_none() { return }
+    let deadline = tx.scalar<str>(sql"SELECT to_char(deadline AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM agent_requests WHERE session_id = $session_id::uuid AND id = $rid")?
+    let _ = append_event(tx, session_id, turn_id, "turn.request", sql"jsonb_build_object('turn_id', $turn_id::text, 'request', jsonb_build_object('id', $rid::text, 'ask', $ask::text, 'kind', $k::text, 'title', $t::text, 'reason', $why::text, 'questions', $q::jsonb, 'deadline', $deadline::text))")?
+}
+
+/// The node said whether the answer to request `id` reached the agent.
+pub fn note_answered(tx: sql.Tx, session_id: str, turn_id: str, id: str, delivered: bool, why: str) needs { sql.Db } fails { sql.Error } {
+    let rid = without_nul(id)
+    let words = without_nul(why)
+    let state = if delivered { "delivered" } else { "missed" }
+    let moved = tx.scalar_opt<str>(sql"UPDATE agent_requests SET state = $state, why = CASE WHEN $words = '' THEN why ELSE $words END, closed_at = now() WHERE session_id = $session_id::uuid AND id = $rid AND state = 'answered' RETURNING id")?
+    if moved.is_none() { return }
+    let _ = append_event(tx, session_id, turn_id, "turn.answered", sql"jsonb_build_object('turn_id', $turn_id::text, 'request_id', $rid::text, 'delivered', $delivered, 'reason', $words::text)")?
+}
+
+@derive(sql.Row)
+priv struct ClosedRow { session_id: str, id: str, why: str }
+
+/// Turn `turn_id` settled, however it did (the node's word, a move, a stop): its requests that
+/// still wait are closed, and said so. One nobody answered waits no more; an answer that had not
+/// reached the agent never will, so it is not given to any node.
+pub fn close_turn_requests(tx: sql.Tx, turn_id: str) needs { sql.Db } fails { sql.Error } {
+    let open_why = "the turn ended before anyone answered"
+    let answered_why = "the turn ended before the answer reached the agent"
+    let closed = tx.query_as<ClosedRow>(sql"UPDATE agent_requests SET state = 'closed', why = CASE WHEN state = 'answered' THEN $answered_why ELSE $open_why END, closed_at = now() WHERE turn_id = $turn_id::uuid AND state IN ('open', 'answered') RETURNING session_id::text AS session_id, id, why")?
+    for c in closed {
+        let rid = c.id.clone()
+        let why = c.why.clone()
+        let _ = append_event(tx, c.session_id, turn_id, "turn.request_closed", sql"jsonb_build_object('turn_id', $turn_id::text, 'request_id', $rid::text, 'reason', $why::text)")?
+    }
+}
+
+/// What answering a request came to.
+@derive(Eq, Show)
+pub enum Answering {
+    /// Kept; the engine gives it to the node.
+    Taken
+    /// No such request in a session of this person's.
+    NotFound
+    /// It no longer waits: `state` says what became of it.
+    Gone { state: str, why: str }
+}
+
+/// `g`'s person answers request `id` of session `session_id` (`AnswerRequest`, which `decide`
+/// allows the session's owner alone): `decision`, or `answers` to its questions. Only an open
+/// request takes an answer, once.
+pub fn answer_request(g: access.Grant, session_id: str, id: str, decision: str, answers: Vec<AnswerDoc>, by: str) -> Answering needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.AnswerRequest || g.subject() != session_id { return .NotFound }
+    let owner = g.person()
+    sql.tx({ mut tx =>
+        let mine = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid AND owner_id = $owner::uuid AND deleted_at IS NULL FOR UPDATE")?
+        if mine.is_none() { return .NotFound }
+        if !hold(tx, g)? { return .NotFound }
+        let select = request_select()
+        let .Some(r) = tx.query_opt<RequestRow>(sql"${sql.frag(select)} WHERE r.session_id = $session_id::uuid AND r.id = $id FOR UPDATE")? else { return .NotFound }
+        if r.state != "open" { return .Gone { state: r.state.clone(), why: r.why.clone() } }
+        let clean: Vec<AnswerDoc> = []
+        for a in answers { clean.push(AnswerDoc { question: without_nul(a.question), answer: without_nul(a.answer) }) }
+        let a = std.json.encode(clean)
+        let d = without_nul(decision)
+        let _ = tx.exec(sql"UPDATE agent_requests SET state = 'answered', decision = $d, answers = $a::jsonb, answered_by = $owner::uuid, answered_at = now() WHERE session_id = $session_id::uuid AND id = $id")?
+        let turn = r.turn_id.clone()
+        let _ = append_event(tx, session_id, turn, "turn.answer", sql"jsonb_build_object('turn_id', $turn::text, 'request_id', $id::text, 'decision', $d::text, 'answers', $a::jsonb, 'by', $by::text)")?
+        // A person's answer is something asked of the session.
+        touch(tx, session_id)?
+        .Taken
+    })?
+}
+
+/// The requests of session `session_id` that wait for an answer, or for it to reach the agent.
+pub fn live_requests(session_id: str) -> Vec<RequestRow> needs { sql.Db } fails { sql.Error } {
+    let select = request_select()
+    sql"${sql.frag(select)} WHERE r.session_id = $session_id::uuid AND r.state IN ('open', 'answered') ORDER BY r.opened_at, r.id".query_as<RequestRow>()?
+}
+
+/// Answers to give to nodes: each answered request of a turn still running, with the node its
+/// session runs on now. One of a settled turn is never given (`close_turn_requests` closes it).
+pub fn answers_due() -> Vec<RequestRow> needs { sql.Db } fails { sql.Error } {
+    let deadline = iso("r.deadline")
+    sql"SELECT r.session_id::text AS session_id, r.id, r.turn_id::text AS turn_id, s.node_id, r.ask, r.kind, r.title, r.reason, r.questions::text AS questions, r.state, r.decision, r.answers::text AS answers, r.why, $deadline AS deadline FROM agent_requests r JOIN sessions s ON s.id = r.session_id JOIN turns t ON t.id = r.turn_id WHERE r.state = 'answered' AND t.phase <> 'settled' ORDER BY r.answered_at LIMIT 256".query_as<RequestRow>()?
+}
+
+/// Requests nobody answered by their deadline: declined by the server, and said so. Returns the
+/// sessions whose record changed.
+pub fn expire_requests() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let due = sql"SELECT DISTINCT session_id::text AS id FROM agent_requests WHERE state = 'open' AND deadline < now() LIMIT 64".query_as<IdRow>()?
+    let changed: Vec<str> = []
+    for s in due {
+        let sid = s.id.clone()
+        sql.tx({ mut tx =>
+            let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
+            let rows = tx.query_as<RequestRow>(sql"${sql.frag(request_select())} WHERE r.session_id = $sid::uuid AND r.state = 'open' AND r.deadline < now() FOR UPDATE")?
+            for r in rows {
+                let why = "nobody answered by ${r.deadline}, so the server declined it"
+                let rid = r.id.clone()
+                let turn = r.turn_id.clone()
+                let decision = "decline"
+                let _ = tx.exec(sql"UPDATE agent_requests SET state = 'answered', decision = $decision, why = $why, answered_at = now() WHERE session_id = $sid::uuid AND id = $rid")?
+                let _ = append_event(tx, sid, turn, "turn.answer", sql"jsonb_build_object('turn_id', $turn::text, 'request_id', $rid::text, 'decision', $decision::text, 'answers', '[]'::jsonb, 'by', 'server', 'reason', $why::text)")?
+            }
+        })?
+        changed.push(sid)
+    }
+    changed
+}
