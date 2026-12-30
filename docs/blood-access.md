@@ -253,7 +253,8 @@ no one leaves their only organization, with no audit row; an organization's limi
 sessions started at once. `store_tests.blood`: an install from before organizations gets one; eight
 people made at once make one operator.
 
-The `access` suite, on the real server (7 tests, CI job `access`):
+The `access` suite, on the real server (8 tests, CI job `access`), looped three times on 4 CPUs
+(`taskset -c 0-3`) besides:
 
 - **The walk**: every route, as Ada (the operator, owner of A), Carol (member of A), Bob (owner of
   B), Dan (member of B) and Eve (a stranger, alone in C), each by key and by browser sign-in, against
@@ -288,18 +289,24 @@ The `access` suite, on the real server (7 tests, CI job `access`):
 
 ### Numbers
 
-On this machine (16 CPUs; CI has 4 slower ones), with the server's four API workers:
+On this machine, with the server's four API workers; the second column has the server, the tests
+and their clients all on 4 CPUs (`taskset -c 0-3`), three runs. CI's CPUs are slower again.
 
-| What | Here |
-| :--- | :--- |
-| One scrypt hash, N = 2^17 | 153 ms alone, 177 ms each with four at once |
-| 10,000 wrong passwords, eight clients | 2.8 s: 8 hashed and wrong, 8,539 slowed (429), 1,453 told busy (503) |
-| Another person's reads meanwhile | median 2.08 ms, slowest 4.1 ms (before: 2.12 ms, 2.27 ms) |
-| The server's memory | 14.8 MB before, 15.9 MB after |
-| 100 correct sign-ins at once | all in after 8.7 s, 5,678 tries, at most 133 for one |
-| Another person's reads meanwhile | median 2.08 ms, slowest 8.1 ms |
-| The server's memory | at most 278 MB: two hashes' 256 MiB above the 14.8 MB it started at |
-| A refusal against a missing thing | medians 2,037 and 2,035 µs |
+| What | 16 CPUs | 4 CPUs |
+| :--- | :--- | :--- |
+| One scrypt hash, N = 2^17 | 153 ms alone, 177 ms each with four at once | |
+| 10,000 wrong passwords, eight clients | 2.8 s: 8 hashed and wrong, 8,539 slowed (429), 1,453 told busy (503) | 2.9 s: 8 hashed, 8,454 to 8,534 slowed, 1,458 to 1,538 busy |
+| Another person's reads meanwhile | median 2.08 ms, slowest 4.1 ms (before: 2.12, 2.27) | median 2.04 ms, slowest 6.1 to 10.4 ms |
+| The server's memory | 14.8 MB before, 15.9 MB after | 14.7 MB before, 15.7 to 16.6 MB after |
+| 100 correct sign-ins at once | all in after 8.7 s, 5,678 tries, at most 133 for one | all in after 8.8 to 9.2 s, at most 167 tries for one |
+| Another person's reads meanwhile | median 2.08 ms, slowest 8.1 ms | median 2.05 ms, slowest 21 to 36 ms |
+| The server's memory | at most 278 MB: two hashes' 256 MiB above the 14.8 MB it started at | at most 279 MB |
+| A refusal against a missing thing | medians 2,037 and 2,035 µs | medians 2,044 and 2,042; 2,028 and 2,027; 2,040 and 2,041 µs |
+| An expired key's stream ends | 0.28 s after it expired | 0.17 to 0.9 s |
+| A removed person's streams end | within 69 ms of the removal's start | within 64 to 75 ms |
+
+The hundred sign-ins take nine seconds because two hash at a time, by design: each hash is 128 MiB
+and about 160 ms here. The others are told to try again in a second, and hold no worker meanwhile.
 
 ## Left for later, and not covered
 

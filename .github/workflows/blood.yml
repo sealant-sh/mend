@@ -596,7 +596,7 @@ jobs:
           blood --frozen test --tag access --show-output --timeout 900 2>&1 | tee out/access-tests.txt
           if grep -q 'SKIPPED' out/access-tests.txt; then echo "an access test was skipped, which proves nothing" >&2; exit 1; fi
           grep -q ' skipped=0 refused=0' out/access-tests.txt || { echo "an access test was skipped or refused" >&2; exit 1; }
-          grep -q 'executed=7 ' out/access-tests.txt || { echo "not every access test ran" >&2; exit 1; }
+          grep -q 'executed=8 ' out/access-tests.txt || { echo "not every access test ran" >&2; exit 1; }
           grep -E '^access' out/access-tests.txt || true
   # mend-egress: its OpenSSL binding, the pure policy core, and the built proxy end to end
   # against the stand-in internet in apps/mend-egress/testdata. A skipped test fails it.
