@@ -1,0 +1,71 @@
+namespace store
+
+/// The removal ledger: one row for each workspace a node has of a session, in each of its
+/// incarnations, every change one function of `pkg/removal`; the asks open on it and what they
+/// are for; and the nodes their owner forgot.
+pub const M0004_REMOVAL: str = r#"
+-- One workspace of a session on one node: `name` is its id there (`s-` and the session's hex),
+-- and `inc` counts the workspaces of that name the node has had, so a removed one is never taken
+-- for the next. The fields from `version` to `next_token` are `removal.Row`'s; `hold_until` is
+-- its hold. `epoch` is the worktree lease's epoch this workspace took, 0 while it took none.
+CREATE TABLE workspaces (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id uuid NOT NULL REFERENCES sessions (id),
+    node_id text NOT NULL CHECK (length(node_id) BETWEEN 1 AND 64),
+    name text NOT NULL CHECK (length(name) BETWEEN 1 AND 63),
+    inc bigint NOT NULL CHECK (inc > 0),
+    version bigint NOT NULL DEFAULT 0 CHECK (version BETWEEN 0 AND 4294967295),
+    saved boolean NOT NULL DEFAULT false,
+    discarded boolean NOT NULL DEFAULT false,
+    ask0 bigint NOT NULL DEFAULT 0 CHECK (ask0 BETWEEN 0 AND 4294967295),
+    ask1 bigint NOT NULL DEFAULT 0 CHECK (ask1 BETWEEN 0 AND 4294967295),
+    ask2 bigint NOT NULL DEFAULT 0 CHECK (ask2 BETWEEN 0 AND 4294967295),
+    ask3 bigint NOT NULL DEFAULT 0 CHECK (ask3 BETWEEN 0 AND 4294967295),
+    last_ask bigint NOT NULL DEFAULT 0 CHECK (last_ask BETWEEN 0 AND 4294967295),
+    taken bigint NOT NULL DEFAULT 0 CHECK (taken BETWEEN 0 AND 4294967295),
+    seq bigint NOT NULL DEFAULT 0 CHECK (seq BETWEEN 0 AND 4294967295),
+    removal text NOT NULL DEFAULT 'none' CHECK (removal IN ('none', 'authorized', 'issued', 'removed')),
+    token bigint NOT NULL DEFAULT 0 CHECK (token BETWEEN 0 AND 4294967295),
+    auth_version bigint NOT NULL DEFAULT 0 CHECK (auth_version BETWEEN 0 AND 4294967295),
+    basis text NOT NULL DEFAULT '' CHECK (basis IN ('', 'saved', 'discarded', 'missing')),
+    hold_until timestamptz,
+    next_token bigint NOT NULL DEFAULT 1 CHECK (next_token BETWEEN 1 AND 4294967295),
+    epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
+    -- For a discarded workspace: the ask its node is asked to fence up to, 0 for none.
+    fence_upto bigint NOT NULL DEFAULT 0 CHECK (fence_upto >= 0),
+    -- When the evidence last moved: a saved workspace goes once it has stood a while.
+    evidence_at timestamptz NOT NULL DEFAULT now(),
+    -- Why the node last kept it when asked to remove it, for the person.
+    kept_why text NOT NULL DEFAULT '' CHECK (length(kept_why) <= 1000),
+    -- When the node last refused a removal of it: the remover asks again only a minute later.
+    refused_at timestamptz,
+    -- The owner's discard: who, when, and what they were told would be lost.
+    discarded_by uuid REFERENCES people (id),
+    discarded_at timestamptz,
+    discard_lost text NOT NULL DEFAULT '' CHECK (length(discard_lost) <= 2000),
+    -- Its node was forgotten by the server's owner: removed as gone without the node's word.
+    forgotten boolean NOT NULL DEFAULT false,
+    removed_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (session_id, node_id, inc),
+    CHECK ((removal = 'removed') = (basis <> ''))
+);
+-- At most one workspace of a session on a node is not removed.
+CREATE UNIQUE INDEX workspaces_live ON workspaces (session_id, node_id) WHERE removal <> 'removed';
+CREATE INDEX workspaces_node ON workspaces (node_id) WHERE removal <> 'removed';
+
+-- Each ask open on a workspace's row, and what it is for: `turn` (`ref` the turn), `stop`
+-- (`stop:<save ask>`), `export` (`export:<export ask>`). Gone once a status or a fence closes it.
+CREATE TABLE workspace_asks (
+    workspace_id uuid NOT NULL REFERENCES workspaces (id),
+    ask bigint NOT NULL CHECK (ask > 0),
+    kind text NOT NULL CHECK (kind IN ('turn', 'stop', 'export')),
+    ref text NOT NULL CHECK (length(ref) <= 100),
+    opened_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace_id, ask)
+);
+CREATE INDEX workspace_asks_ref ON workspace_asks (workspace_id, ref);
+
+-- A node the server's owner forgot: its token opens nothing again, and what it held is gone.
+ALTER TABLE nodes ADD COLUMN forgotten_at timestamptz;
+"#

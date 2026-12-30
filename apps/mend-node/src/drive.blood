@@ -365,6 +365,8 @@ priv fn advance(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>,
                 return
             },
         }
+        // Its ask first: one a later ask overtook, or that the workspace refuses, never runs.
+        if !turn_may_run(mut s, mut c, up, i)? { return }
         put_login(mut s, mut c, copy.view_of())?
         let .Some(next) = t.begin() else { return }
         let r2 = s.st.turns[i].clone()

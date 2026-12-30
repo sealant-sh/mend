@@ -7,7 +7,8 @@ explores the functions with `verify`, the way sealant's
 `docs/formal/capture-removal/CaptureRemovalLedger.tla` explores today's ledger.
 
 The promise: a workspace is removed only on its final save, confirmed, current, with nothing asked
-of it since, or on its owner's discard.
+of it since, or on its owner's discard. `pkg/store/src/removal.blood` holds the row to Postgres,
+and `docs/blood-capture-step5.md` says how the server, the node and the guest use it.
 
 ## What changed from today's ledger
 
@@ -40,8 +41,11 @@ may vanish by itself. The node acts on requests or refuses them, at any later st
 
 | Row | Removers | Asks | Tokens | Statuses | Discards, vanishings | Distinct states | Time |
 | :--- | ---: | ---: | ---: | ---: | :--- | ---: | ---: |
-| two removers | 2 | 1 | 3 | 3 | one each | 1,775,493 | 11 to 14 s |
-| two asks | 1 | 2 | 2 | 3 | one each | 1,900,494 | 11 to 15 s |
+| two removers | 2 | 1 | 3 | 3 | one each | 6,751,076 | 20 to 30 s |
+| two asks | 1 | 2 | 2 | 3 | one each | 7,340,992 | 20 to 30 s |
+
+Both rows also have the fence of a discarded workspace's asks (step 5): the server's request, the
+node's fence and its answer, each a step of its own, so the answer may come late or never.
 
 Times are on a 32-thread desktop, alone and with the rest of the suite. Versions compare only for
 equality and each new one is above all before it, so the model renumbers them by their order after
@@ -79,6 +83,7 @@ keeps its status count on disk. Nothing is assumed of order, loss or repetition.
 | `TerminalLabelMeansRemoved` | `removed label on a present workspace` |
 | `TypeOK` | Blood's types |
 | new | `unsaved work removed`: the node never removes a workspace with work no save confirmed, unless its owner discarded it and nothing was asked of it after |
+| new | `asked past a fence`: the guest never takes an ask a fence closed on the row |
 
 ## Planted bugs
 
@@ -106,6 +111,8 @@ smallest bound at which it is caught, in the row named.
 | new | `ask_after_discard` | asks | `unsaved work removed` | 1, 1 |
 | new | `takes_old_status`: a status older than the newest recorded is taken | asks | `unsaved work removed` | 1, 2 |
 | new | `node_delivers_late`: an ask at or below the node's highest reaches the guest | asks | `unsaved work removed` | 1, 1 |
+| new | `fence_undiscarded`: a fence closes the asks of a workspace nobody discarded | asks | `unsaved work removed` | 1, 1 |
+| new | `fence_without_node`: the asks close on the server's fence request, before the node fenced | asks | `asked past a fence` | 1, 0 |
 
 `finding-label-weakened` is a finding today (SLNT-1012), fixed here by construction: no writer stores
 a label. The passing TLA+ cases (`ledger`, `ledger-recovery`, `label-fixes` and their deep variants)
@@ -136,5 +143,7 @@ each row explores in full with the other side at one.
   registered and the agent stopped. This model takes that as given.
 - Liveness: a workspace whose guest never answers again keeps an ask open and is kept, which is safe.
   How the owner gets it removed then is product.
-- A node that never comes back. Its removal stays issued, which is safe.
+- A node that never comes back. Its removal stays issued, which is safe, until the server's owner
+  forgets the node (`mend-server forget-node`), which removes its workspaces as gone on the owner's
+  word instead of the node's: outside the model, said plainly before it is done.
 - Export of a stale writer's queue as a branch.

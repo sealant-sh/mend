@@ -18,6 +18,8 @@ pub enum Cmd {
     /// `mend export <session> <workspace>`: a stale workspace's work as a branch.
     Export { session: str, workspace: str, json: bool, wait: bool = true }
     Sessions { json: bool }
+    /// `mend discard <session> [<workspace>] [--node ID] [--confirm CODE]`.
+    Discard { session: str, workspace: str, node: str, confirm: str, json: bool }
     Diff { session: str }
     /// `mend server start`. Empty fields were not given, so what the install remembers is used.
     ServerStart { runtime: str, image: str, codex_login: str, port: u16 }
@@ -271,6 +273,12 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             if w.operands.len() != 2 { fail usage("export needs a session and the stale workspace to export, as `mend saves` names it.", topic) }
             .Export { session: w.operands[0].clone(), workspace: w.operands[1].clone(), json: w.json, wait: !w.switches.contains("--no-wait") }
         },
+        "discard" => {
+            let w = words(args, 1, topic, ["--json", "--node", "--confirm"])?
+            if w.help { return .Help { topic } }
+            if w.operands.is_empty() || w.operands.len() > 2 { fail usage("discard needs a session, and the workspace when it has more than one (`mend saves` names them).", topic) }
+            .Discard { session: w.operands[0].clone(), workspace: w.operands.get_cloned(1) ?? "", node: w.values.lookup("--node") ?? "", confirm: w.values.lookup("--confirm") ?? "", json: w.json }
+        },
         "sessions" => {
             let w = words(args, 1, topic, ["--json"])?
             if w.help { return .Help { topic } }
@@ -422,10 +430,25 @@ pub fn help_for(topic: str) -> Option<str> {
             refs are not in it; the workspace keeps them. Waits for the export unless --no-wait.
 
             """,
+        "discard" => """
+            Usage: mend discard <session> [<workspace>] [--node ID] [--confirm CODE] [--json]
+
+            Discards the work a workspace of the session holds that is not saved, and removes
+            the workspace: a stale one, or one whose save failed. It first says what is lost (every
+            change since its last registered save, and work only it holds) and asks you to type
+            discard. Without a terminal it changes nothing: it prints what is lost and a code, and
+            `--confirm CODE` discards. The code changes when the workspace's work does, so an old
+            one discards nothing. The session's saves and its branch stay, and its next prompt
+            goes on from them. Only the session's owner can discard; it is recorded with who and
+            when, and nothing is asked of the workspace after it.
+
+            """,
         "sessions" => """
             Usage: mend sessions [--json]
 
-            Lists your sessions, oldest first. With --json, prints one JSON object per line.
+            Lists your sessions, oldest first, with what their newest workspace's work is:
+            kept, saving, saved, removing, or once removed stopped, discarded or gone. With
+            --json, prints one JSON object per line.
 
             """,
         "diff" => """

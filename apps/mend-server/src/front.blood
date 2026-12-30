@@ -199,7 +199,7 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
     }
     // A session route's id: anything that is not a UUID cannot name a session.
     let id = req.param(0) ?? ""
-    let needs_id = route == api.Route.GetSession || route == api.Route.SendPrompt || route == api.Route.Interrupt || route == api.Route.Events || route == api.Route.Diff || route == api.Route.StopSession || route == api.Route.Saves || route == api.Route.Export
+    let needs_id = route == api.Route.GetSession || route == api.Route.SendPrompt || route == api.Route.Interrupt || route == api.Route.Events || route == api.Route.Diff || route == api.Route.StopSession || route == api.Route.Saves || route == api.Route.Export || route == api.Route.Discard
     if needs_id && !api.is_uuid(id) { return not_found() }
     match route {
         .Health => json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node() }),
@@ -220,7 +220,14 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
         },
         .ListSessions => {
             let out: Vec<api.Session> = []
-            for s in move store.list_sessions(person)? { out.push(session_of(move s)) }
+            let labels: Map<str, str> = Map.new()
+            for l in move store.session_labels(person)? { labels.insert(l.session_id.clone(), store.label_name(removal.label(l.row()))) }
+            for s in move store.list_sessions(person)? {
+                let label = labels.lookup(s.id) ?? ""
+                let shown = session_of(move s)
+                shown.workspace = label
+                out.push(shown)
+            }
             json_reply(200, api.SessionList { sessions: out })
         },
         .CreateSession => {
@@ -292,6 +299,36 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             Hub.kick()
             json_reply(202, api.ExportStarted { workspace: draft.workspace.clone(), branch })
         },
+        .Discard => {
+            let draft = match move read_body<api.DiscardDraft>(req) {
+                .Ok(d) => d,
+                .Err(refusal) => return refusal,
+            }
+            if draft.workspace.len() > 63 || draft.node.len() > 64 || draft.confirm.len() > 16 { return error_reply(400, "invalid", "a workspace, a node and a code") }
+            // The owner's alone: anyone else's session answers as a missing one.
+            let .Some(p) = store.discard_preview(person, id, draft.workspace, draft.node)? else {
+                if draft.node.is_empty() && store.get_session(person, id)? is .Some(_) {
+                    let on: Vec<str> = []
+                    for w in move store.workspaces_of(id)? { if w.removal != "removed" { on.push(w.node_id.clone()) } }
+                    if on.len() > 1 { return error_reply(409, "ambiguous", "the session has a workspace on more than one machine; name the machine with --node: ${std.text.join(on, " or ")} (mend saves says what each holds)") }
+                }
+                return error_reply(404, "not_found", "the session has no such workspace that is not removed; mend saves lists them")
+            }
+            let label = store.label_name(p.label)
+            if draft.confirm.is_empty() {
+                return json_reply(200, api.DiscardAnswer { result: "preview", node: p.node.clone(), workspace: p.workspace.clone(), label, lost: p.lost.clone(), code: p.code.clone() })
+            }
+            match store.discard(person, id, p.id, draft.confirm)? {
+                .Done { label: l } => {
+                    Hub.changed(id)
+                    Hub.kick()
+                    json_reply(200, api.DiscardAnswer { result: "discarded", node: p.node.clone(), workspace: p.workspace.clone(), label: store.label_name(l), lost: p.lost.clone() })
+                },
+                .Changed => error_reply(409, "changed", "the workspace changed since you were told what a discard loses; look again"),
+                .Busy => error_reply(409, "busy", "a turn of the session runs in that workspace; stop the session first (mend stop)"),
+                .NotFound => not_found(),
+            }
+        },
         .Diff => {
             let .Some(c) = store.session_change(person, id)? else { return not_found() }
             if c.change_turn is .None { return error_reply(404, "no_change", "no turn of this session has reported its change yet") }
@@ -322,7 +359,7 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
 }
 
 /// What a person reads about session `id`'s saves, when they have it.
-priv fn saves_now(person: str, id: str) -> Option<api.Saves> needs { sql.Db } fails { sql.Error } {
+priv fn saves_now(person: str, id: str) -> Option<api.Saves> needs { sql.Db, Hub } fails { sql.Error } {
     let .Some(s) = store.save_of(person, id)? else { return .None }
     let w = store.worktree_of_session(id)?
     let rows = if w is .Some(wt) { store.capture_times(wt.id)? } else { [] }
@@ -330,6 +367,9 @@ priv fn saves_now(person: str, id: str) -> Option<api.Saves> needs { sql.Db } fa
     let r = store.restore_of(id)?
     out.restore = r.state.clone()
     out.restore_why = r.why.clone()
-    for st in store.stale_of(id)? { out.stale.push(stale_of(st)) }
+    let stale = store.stale_of(id)?
+    for st in stale { out.stale.push(stale_of(st)) }
+    let grace = Hub.grace()
+    for w in move store.workspaces_of(id)? { out.workspaces.push(workspace_view(w, s, stale.view_of(), grace)) }
     .Some(out)
 }

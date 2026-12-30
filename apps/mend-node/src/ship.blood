@@ -29,6 +29,8 @@ pub struct Reach {
     pub store_ca_file: str = ""
     /// For measurements (MEND_TEST_STORE_NO_REUSE): a new connection for every put to the store.
     pub store_reuse: bool = true
+    /// For tests: see `remove_hold_file`.
+    pub remove_hold_file: str = ""
 }
 
 priv fn token_of(r: Reach) -> str needs { std.sys.Fs } {
@@ -579,6 +581,11 @@ pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<Lan
     for _ in 0..lanes.len() { given.push(("", false)) }
     let trouble: Map<str, (str, u64)> = Map.new()
     let said: Set<str> = Set.new()
+    // When each frozen workspace's status is asked for next.
+    let next_status: Map<str, u64> = Map.new()
+    // Until when a workspace whose guest did not answer is left alone: this thread serves them all,
+    // and one silent guest must not hold up the others' saves.
+    let silent: Map<str, u64> = Map.new()
     loop {
         let got = stop.recv_timeout(1_000_000_000)
         match move got {
@@ -626,6 +633,20 @@ pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<Lan
                     say("workspace ${e.name}: another workspace took its worktree; $unsaved captures of it no chain has stay on its disk")
                 }
             }
+            // The guest's word on its work, for the removal ledger: after every ask it took, and
+            // while a stop holds it still, until the server says it is saved.
+            if load_ledger(root, e.name) is .Some(lg) {
+                let now = now_ms()
+                let due = lg.status_due || (lease.frozen && !lg.saved_told && now >= (next_status.lookup(e.name) ?? 0))
+                if lg.inc > 0 && lg.inc > lg.dead && due && now >= (silent.lookup(e.name) ?? 0) {
+                    next_status.insert(e.name.clone(), now + STATUS_POLL_MS)
+                    if report_status(reach, root, e.name, lease.session, lg.inc) {
+                        let _ = silent.remove(e.name)
+                    } else {
+                        silent.insert(e.name.clone(), now_ms() + STATUS_SILENT_MS)
+                    }
+                }
+            }
             // A server that keeps no saves gives no key to seal to: nothing of it ships.
             if lease.fenced || lease.recipient.is_empty() { continue }
             for bulk in [false, true] {
@@ -637,4 +658,32 @@ pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<Lan
             }
         }
     }
+}
+
+/// How often a stopped workspace's status is asked for until the server says it is saved.
+pub const STATUS_POLL_MS: u64 = 3_000
+
+/// How long a workspace whose guest did not answer for its status is left alone.
+pub const STATUS_SILENT_MS: u64 = 30_000
+
+/// Asks workspace `ws`'s guest for a status, counted on its disk, and passes it to the server.
+/// Returns whether the guest answered.
+priv fn report_status(reach: Reach, root: str, ws: str, session: str, inc: u64) -> bool needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let opened = try connect(ws, 2_000)
+    let .Ok(c) = opened else { return false }
+    let conn = c
+    let got = try conn.status()
+    hang_up(conn)
+    let .Ok(st) = got else { return false }
+    let word = nodeproto.StatusWord { session: session.clone(), workspace: ws.clone(), inc, saved: st.saved, taken: st.taken, seq: st.seq, why: st.why.clone() }
+    let said = try post_json<nodeproto.StatusWord, nodeproto.StatusAnswer>(reach, "/node/status", word, 30_000)
+    match said {
+        .Ok(a) => {
+            let saved = a.label == "saved" || a.label == "removing" || a.label == "stopped"
+            let _ = try ledger_apply(root, ws, .StatusTold { saved })
+        },
+        // The server has no such workspace of this node: nothing more is said of it.
+        .Err(a) => if a.status == 404 { let _ = try ledger_apply(root, ws, .StatusTold { saved: false }) },
+    }
+    true
 }

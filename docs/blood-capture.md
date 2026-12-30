@@ -1,7 +1,7 @@
 # Work survives the machine: the design of Phase 3
 
-Status: accepted, 29 December 2026; steps 1 to 4 built (`docs/blood-capture-step3.md` is step 3,
-`docs/blood-capture-step4.md` step 4).
+Status: accepted, 29 December 2026; steps 1 to 5 built (`docs/blood-capture-step3.md` is step 3,
+`docs/blood-capture-step4.md` step 4, `docs/blood-capture-step5.md` step 5).
 Ticket SLNT-1792. It ports the rules of today's capture (sealantd
 `259578ed`, 28,000 lines), its receiver, removal ledger and landing (sealant `22222060`, Mend
 `bb38dddb`), and drops most of the mechanism. `pkg/capture` and `pkg/removal` hold its two state
@@ -217,25 +217,32 @@ of it since, or on its owner's discard.
   the status that save carried. A status may arrive late, twice, or after a newer one. Each carries
   the guest's own count of its statuses, kept on its disk, and one at or below the newest recorded
   changes nothing.
-- An ask is anything that may change the work: a resume, a recovery boot, a flush. The ledger numbers
-  asks up without a limit, opens each before it is sent, and keeps at most four open at once. The node
-  delivers asks in rising order and refuses one at or below the highest it delivered. A status names
-  the highest ask its guest had taken, and closes the asks up to it: each reached the guest before
-  that status, or never will. For an ask whose asker died, the server sends a no-op with its number,
-  and whichever copy arrives first is the one the guest takes.
-- A remover authorizes on the version it read, and issues right before sending, again on that version
-  with no ask open. Once issued, nothing is asked of the workspace until the node answers, whatever
-  happens to the remover.
-- A removal is never given up on a timer. A remover that stopped is replaced by one that asks the node
-  what became of the request. The node removed it, refused it, or never had it and now refuses it for
-  good, so the question may even arrive before the request. Today's 19.5-minute bound (SLNT-1010) goes
-  with the timer.
+- An ask is anything that may change the work: a turn (and the thaw and resume it brings), a stop, an
+  export. There are no recovery boots (step 4). The ledger numbers asks up without a limit, opens
+  each before it is sent, and keeps at most four open at once. The node delivers asks in rising order
+  and refuses one below the highest it delivered; the guest takes each before anything acts on it, and
+  refuses one at or below the highest it took. A status names the highest ask its guest had taken, and
+  closes the asks up to it: each reached the guest before that status, or never will. For an ask whose
+  purpose passed (its turn settled, its stop replaced, its export answered), the server sends a no-op
+  with its number, and whichever copy arrives first is the one the guest takes.
+- A remover authorizes on the version it read, and issues right before the node may fetch it, again on
+  that version with no ask open. Once issued, nothing is asked of the workspace until the node answers,
+  whatever happens to the remover.
+- A removal is never given up on a timer. The node fetches what is issued (step 5 found this simpler
+  than sending it and asking after it: the request is the row, so it is never lost, and the settle
+  question is not needed). The node removed it, refused it, or has nothing of it and never will, and
+  keeps its answer before it gives it. Today's 19.5-minute bound (SLNT-1010) goes with the timer.
+- A discarded workspace's asks are closed by its node's fence: it delivers none at or below the row's
+  last ask from then on (`Row.fence`, step 5). Without it a workspace whose guest never answers again
+  could not be discarded.
 - The label is computed from the row, never stored. Removed labels rank `gone` below `stopped` below
   `discarded`, and a removed row stays removed, so no late writer can weaken one (SLNT-968, 978, 1012).
 
-What the owner can choose when the last save is not confirmed: wait (retries back off from 10 s to
-5 min), retry now, discard (audited, and the workspace takes no asks after it), or, for a stale writer,
-export its queue as a branch. Nothing is removed on age.
+What the owner can choose when the last save is not confirmed: wait (shipping retries back off from
+1 s to a minute, step 3), retry now (a stop asked again), discard (the owner's alone, confirmed on what
+they were shown, audited, and the workspace takes no asks after it), or, for a stale writer, export its
+work as a branch. Nothing unsaved is removed on age. A saved workspace goes ten minutes after its
+evidence last moved, or at once when another workspace took its worktree (step 5).
 
 ## Checkpoints and landing
 
@@ -296,6 +303,9 @@ branch and never force-pushes. Multi-repo landing goes one repository after anot
 | Every request needs current evidence | sealant review 10 #4 | `Row.issue`, model `issue_skips_evidence` |
 | An issued removal stays exclusive whatever its hold | sealant review 8 #7 | `Row.open`, model `ask_while_issued` |
 | Only a definitive refusal releases | sealant review 9 #5 | `Row.release` on the node's answer, model `release_without_node` |
+| A discard covers what was there, never what is asked after | SLNT-978, #613 | `Row.fence` on the node's word; models `fence_undiscarded`, `fence_without_node` |
+| The owner alone discards, on what they were shown | sealant `stop-discard`, Mend `discard-unsaved` | `store.discard` with the code of the row's version |
+| Session, worktree, workspace: always locked in that order | new (step 3's register took the worktree first) | `pkg/store`, and a race of every writer |
 | Release waits for every unknown request | review 11 #3 | One request at a time; model `reissue_over_unknown` |
 | Released only after `removalFenceMs` | SLNT-1010 | No timer: the node's answer. Model `node_acts_after_refusing` |
 | Deleted means gone, and is final | ledger invariants | `Row.complete`, models `complete_on_unknown`, `authorize_over_removed` |
@@ -340,7 +350,7 @@ lifetimes, the old-writer trigger, the drain and recovery claims, and the remova
 4. **Resume on another node.** Lease take, restore, the agent's session files, the stale writer's
    pause and `Export as branch`. In both runtimes. Built: `docs/blood-capture-step4.md`.
 5. **Removal.** `pkg/removal` in the server, the node's answers, labels in the API and CLI, discard.
-   Workspaces go away once saved, and only then.
+   Workspaces go away once saved, and only then. Built: `docs/blood-capture-step5.md`.
 6. **Checkpoints and landing**, then retention.
 
 ## Questions for Yiannis

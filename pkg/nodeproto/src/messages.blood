@@ -1,7 +1,7 @@
 namespace nodeproto
 
 /// The message version. Server and node refuse each other's messages when it differs.
-pub const VERSION: u8 = 4
+pub const VERSION: u8 = 5
 
 /// The path a node opens its channel on, and the protocol it asks to switch to there.
 pub const PATH: str = "/node/channel"
@@ -93,8 +93,10 @@ pub enum ToNode {
     Welcome { version: u8 }
     /// Run this turn. A node that already has a turn by this id does nothing more. `thread` is the
     /// agent's id for the conversation, "" before it has one: a node that has no record of the
-    /// session resumes it from there.
-    Run { session: str, turn: str, prompt: str, repo: str, thread: str }
+    /// session resumes it from there. `inc` is the incarnation of the session's workspace on this
+    /// node the server's removal ledger knows, and `ask` the turn's ask on its row: the guest
+    /// takes it before the turn changes anything.
+    Run { session: str, turn: str, prompt: str, repo: str, thread: str, inc: u64, ask: u64 }
     /// Stop this turn. A node that never had it records it as stopped, so it never runs it.
     Interrupt { session: str, turn: str }
     /// The server has every entry of the session's log up to `upto`.
@@ -103,13 +105,16 @@ pub enum ToNode {
     Ask { session: str, turn: str }
     /// A person stopped the session: make a final save, ship it, and say so with
     /// `POST /node/save` under this `ask`. A later `Run` lets the workspace go on.
-    Stop { session: str, ask: u64 }
+    Stop { session: str, ask: u64, inc: u64, wask: u64 }
     /// The session runs on another node now. This node's workspace of it is a stale writer: it
     /// ships nothing, its agent is paused, and its queue and disk are kept.
     Moved { session: str }
     /// Export what the stale workspace of the session holds as branch `branch` of the project's
     /// repository, and say how it went with `POST /node/export` under `ask`.
-    Export { session: str, ask: u64, branch: str }
+    Export { session: str, ask: u64, branch: str, inc: u64, wask: u64 }
+    /// Ask `ask` of the workspace's row in its incarnation `inc` will be sent no more: take it as
+    /// a no-op, unless the guest took it or a later one, so its next status closes it.
+    Noop { session: str, inc: u64, ask: u64 }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }

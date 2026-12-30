@@ -88,8 +88,8 @@ priv fn open_net(k: Kit, image: str, nft: str) -> Net needs { std.sys.Process, s
 /// Ends every process of the rig and removes its directory: first the workspaces a failed test
 /// left, through the node, then whatever of them still runs, by the pids that hold their files.
 priv fn close_net(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
-    for e in std.sys.Fs.list("${r.state}/vm/workspaces") ?? [] { let _ = try node_run(r, ["rm", e.name.clone()]) }
-    for e in std.sys.Fs.list("${r.state}/docker/workspaces") ?? [] { let _ = try node_run(r, ["rm", e.name.clone()]) }
+    for e in std.sys.Fs.list("${r.state}/vm/workspaces") ?? [] { let _ = try node_run(r, ["rm", "--discard-unsaved", e.name.clone()]) }
+    for e in std.sys.Fs.list("${r.state}/docker/workspaces") ?? [] { let _ = try node_run(r, ["rm", "--discard-unsaved", e.name.clone()]) }
     // Containers of this rig's own owner that no node got to remove.
     let _ = try sh("o=$$(cat '${r.state}/node-id' 2>/dev/null) && [ -n \"$$o\" ] && '${r.k.docker}' ps -aq --filter label=sh.mend.owner=$$o | xargs -r '${r.k.docker}' rm --force > /dev/null; true")
     let _ = try sh("p=$$(pgrep -f '${r.state}/' | grep -v $$$$); [ -z \"$$p\" ] || kill -9 $$p; true")
@@ -195,7 +195,7 @@ priv fn proxy_log(r: Net, id: str) -> str needs { std.sys.Fs } {
 /// Removes `id` and checks that nothing of it is left: no process, no namespace, no socket, no
 /// file.
 priv fn removed_clean(r: Net, id: str, ns: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Broke } {
-    let out = node_run(r, ["rm", id.clone()])?
+    let out = node_run(r, ["rm", "--discard-unsaved", id.clone()])?
     want(ok_out(out), "rm $id: ${out.stderr}")?
     want(left_running(r, id)?.is_empty(), "nothing of $id runs after rm: ${left_running(r, id)?}")?
     want(in_namespace(ns)?.is_empty(), "no process is in $id's namespace $ns")?
@@ -597,7 +597,7 @@ priv fn twenty(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys
     for i in 0..n { same("many-$i's network", outs[i], "hello\n403|0")? }
     std.sys.Stdio.eprintln("$n workspaces started, each with its network, in $secs s")
     for i in 0..n {
-        let out = node_run(r, ["rm", "many-$i"])?
+        let out = node_run(r, ["rm", "--discard-unsaved", "many-$i"])?
         want(ok_out(out), "rm many-$i: ${out.stderr}")?
     }
     want(left_running(r, "")?.is_empty(), "nothing runs after rm: ${left_running(r, "")?}")?

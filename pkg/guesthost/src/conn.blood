@@ -291,3 +291,37 @@ pub fn Conn.write_input<S: ?Discard + Stream>(mut c: Conn<S>, name: str, data: [
         }
     }
 }
+
+/// What the guest says of its work now: see `guestproto.Reply.Status`.
+@derive(Eq, Show)
+pub struct WorkStatus {
+    pub saved: bool
+    pub taken: u64
+    pub seq: u64
+    pub why: str
+    pub closed: bool
+}
+
+priv fn work_status(r: guestproto.Reply) -> WorkStatus fails { Error } {
+    match r {
+        .Status { saved, taken, seq, why, closed } => WorkStatus { saved, taken, seq, why: why.clone(), closed },
+        .Failed { error } => fail Error.Refused { error: error.clone() },
+        other => fail Error.Unexpected { reply: std.text.show(other) },
+    }
+}
+
+/// The guest takes ask `ask` before anything acts on it: fails `Refused { Superseded }` for one
+/// at or below the highest it took.
+pub fn Conn.take<S: ?Discard + Stream>(mut c: Conn<S>, ask: u64, work: bool) needs { std.sys.Clock } fails { Error } {
+    c.done(.Take { ask, work })?
+}
+
+/// A status of the guest's work, counted on its disk.
+pub fn Conn.status<S: ?Discard + Stream>(mut c: Conn<S>) -> WorkStatus needs { std.sys.Clock } fails { Error } {
+    work_status(c.call(.Status)?)?
+}
+
+/// Closes the workspace for its removal: see `guestproto.Request.Close`.
+pub fn Conn.close_for_removal<S: ?Discard + Stream>(mut c: Conn<S>, require_saved: bool) -> WorkStatus needs { std.sys.Clock } fails { Error } {
+    work_status(c.call(.Close { require_saved })?)?
+}

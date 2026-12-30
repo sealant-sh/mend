@@ -53,6 +53,8 @@ priv struct Job {
     waiters: Vec<Waiter> = []
     /// Asked for by a request, not by the cadence.
     asked: bool = false
+    /// For a final save: the highest ask taken when it began.
+    taken: u64 = 0
 }
 
 priv struct Asked {
@@ -98,6 +100,12 @@ pub struct Saver {
     priv shippers: Vec<Shipper> = []
     /// A sweep of the store is due once no worker runs.
     priv sweep_due: bool = true
+    /// What it has said of its work, as its disk keeps it; `ev_lost` when the file is there and
+    /// cannot be read: then it takes no ask and says nothing is saved.
+    priv ev: EvidenceFile = EvidenceFile {}
+    priv ev_lost: bool = false
+    /// The workspace is about to be removed: nothing starts or goes on.
+    priv closed: bool = false
 }
 
 priv fn slog(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-guest: $line") }
@@ -116,7 +124,15 @@ pub fn open_saver(state: str) -> Saver needs { Sys, capture.disk.Sys, std.sys.Fs
     let dir = capture_dir(state)
     if !make_private(dir) {
         slog("cannot make $dir: saving is off")
+        sv.ev_lost = true
         return sv
+    }
+    match read_evidence(state) {
+        .Some(e) => sv.ev = e,
+        .None => {
+            slog("${evidence_path(state)} cannot be read: no ask is taken and nothing is said saved")
+            sv.ev_lost = true
+        },
     }
     // Only root may enter it, whatever made it before.
     let _ = Sys.chmod(cpath(dir).view_of(), 0o700)
@@ -319,7 +335,7 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
             c.pending = false
             c.snapped = now
         }
-        sv.jobs.push(Job { pid, run, chain: "all", final_save: a.final_save, small: true, waiters: a.waiters.clone(), asked: true })
+        sv.jobs.push(Job { pid, run, chain: "all", final_save: a.final_save, small: true, waiters: a.waiters.clone(), asked: true, taken: sv.ev.taken })
         return
     }
     for i in 0..sv.chains.len() {
@@ -545,7 +561,15 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
         .Some(e) => .Failed { error: e },
         .None => .Saved { heads },
     }
-    if job.final_save { sv.final_reply = .Some(reply.clone()) }
+    if job.final_save {
+        sv.final_reply = .Some(reply.clone())
+        // A final save that worked covers every ask taken before it began.
+        if reply is .Saved { .. } && job.taken > sv.ev.sealed {
+            let next = sv.ev
+            next.sealed = job.taken
+            if write_evidence(sv.state, next) == 0 { sv.ev = next } else { slog("the evidence file cannot be written") }
+        }
+    }
     for w in job.waiters { reply_to(mut clients, w, reply) }
     sv.sweep_due = true
     sv.answer_shippers(mut clients, now, false)
@@ -570,6 +594,42 @@ pub fn Saver.restoring(sv: Saver) -> bool { sv.restoring }
 pub fn Saver.frozen(sv: Saver) -> bool { sv.is_frozen }
 
 pub fn Saver.note_started(mut sv: Saver) { sv.started = true }
+
+/// The workspace is being removed: nothing more starts, is written or goes on.
+pub fn Saver.closed(sv: Saver) -> bool { sv.closed }
+
+/// Whether the work is saved now, and what keeps it from saved.
+pub fn Saver.saved_now(sv: Saver, running: u64) -> (bool, str) {
+    if sv.ev_lost { return (false, "the evidence file cannot be read") }
+    if sv.restoring { return (false, "a restore is under way") }
+    let .Some(_) = sv.keep else { return (false, "nothing is kept") }
+    if sv.chains.is_empty() { return (false, "no chain") }
+    if sv.ev.work > sv.ev.sealed { return (false, "an ask was taken after the last final save") }
+    if !sv.is_frozen && (sv.started || running > 0) { return (false, "processes run") }
+    if !sv.jobs.is_empty() || !sv.asked.is_empty() { return (false, "a save is under way") }
+    for c in sv.chains {
+        if c.queue_lost { return (false, "${c.def.name}: its queue cannot be read") }
+        if c.fenced { return (false, "${c.def.name}: another workspace took over") }
+        if c.queue.q.repair != 0 { return (false, "${c.def.name}: a refused capture waits to be rebuilt") }
+        if !c.queue.q.entries.is_empty() { return (false, "${c.def.name}: ${c.queue.q.entries.len()} captures not registered") }
+        let last = c.queue.q.last.id
+        let fin = if c.queue.keys.get_view(last) is .Some(k) { k.final_save } else { false }
+        if last == 0 || !fin { return (false, "${c.def.name}: its last registered capture is not a final save") }
+    }
+    (true, "")
+}
+
+/// A status, counted on the disk before it is given.
+priv fn Saver.status(mut sv: Saver, running: u64) -> guestproto.Reply needs { capture.disk.Sys } {
+    let (saved, why) = sv.saved_now(running)
+    if sv.ev_lost { return failed(.System { errno: 5 }) }
+    let next = sv.ev
+    next.seq += 1
+    let e = write_evidence(sv.state, next)
+    if e != 0 { return failed(.System { errno: e.to_i32() }) }
+    sv.ev = next
+    .Status { saved, taken: sv.ev.taken, seq: sv.ev.seq, why, closed: sv.closed }
+}
 
 pub fn Saver.worker_pids(sv: Saver) -> Vec<i32> {
     let out: Vec<i32> = []
@@ -642,7 +702,31 @@ pub fn Saver.handle(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u6
             sv.asked.push(Asked { final_save, stop, waiters: [Waiter { client, id }] })
             .None
         },
+        .Take { ask, work } => {
+            if sv.closed { return .Some(failed(.Closed)) }
+            if sv.ev_lost { return .Some(failed(.System { errno: 5 })) }
+            // The same ask again, of the same kind, is the same take: a node that stopped before
+            // it heard the answer asks again.
+            if ask == sv.ev.taken && work == sv.ev.taken_work { return .Some(.Done) }
+            if ask <= sv.ev.taken { return .Some(failed(.Superseded)) }
+            let next = sv.ev
+            next.taken = ask
+            next.taken_work = work
+            if work { next.work = ask }
+            let e = write_evidence(sv.state, next)
+            if e != 0 { return .Some(failed(.System { errno: e.to_i32() })) }
+            sv.ev = next
+            .Some(.Done)
+        },
+        .Status => .Some(sv.status(running)),
+        .Close { require_saved } => {
+            let (saved, _) = sv.saved_now(running)
+            if require_saved && !saved { return .Some(sv.status(running)) }
+            sv.closed = true
+            .Some(sv.status(running))
+        },
         .Thaw => {
+            if sv.closed { return .Some(failed(.Closed)) }
             // Not while a final save reads: it would read a disk being written.
             let saving = sv.asked.find { a => a.final_save } is .Some(_) || sv.jobs.find { j => j.final_save } is .Some(_)
             if saving { return .Some(failed(.Busy)) }

@@ -41,6 +41,10 @@ pub const RESTORED_ROUTE: u32 = 107
 pub const STALE_ROUTE: u32 = 108
 pub const EXPORT_ROUTE: u32 = 109
 pub const STORE_GET_ROUTE: u32 = 110
+pub const STATUS_ROUTE: u32 = 111
+pub const REMOVALS_ROUTE: u32 = 112
+pub const REMOVED_ROUTE: u32 = 113
+pub const FENCED_ROUTE: u32 = 114
 
 /// The node routes and their bodies' bounds.
 pub fn capture_routes() -> Vec<(http.Method, str, u32, u64)> {
@@ -55,10 +59,14 @@ pub fn capture_routes() -> Vec<(http.Method, str, u32, u64)> {
         (.Post, "/node/stale", STALE_ROUTE, 65_536),
         (.Post, "/node/export", EXPORT_ROUTE, 65_536),
         (.Get, "/store/{token}", STORE_GET_ROUTE, 0),
+        (.Post, "/node/status", STATUS_ROUTE, 65_536),
+        (.Post, "/node/removals", REMOVALS_ROUTE, 65_536),
+        (.Post, "/node/removed", REMOVED_ROUTE, 65_536),
+        (.Post, "/node/fenced", FENCED_ROUTE, 65_536),
     ]
 }
 
-pub fn is_capture_route(id: u32) -> bool { id >= LEASE_ROUTE && id <= STORE_GET_ROUTE }
+pub fn is_capture_route(id: u32) -> bool { id >= LEASE_ROUTE && id <= FENCED_ROUTE }
 
 priv fn node_reply<T: std.Json>(status: u16, value: T) -> http.Outcome { .Reply(http.Response.json(status, value)) }
 
@@ -264,6 +272,37 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             let said = store.report_export(word.session, node, word.workspace, word.ask.to_i64(), word.state, word.commit, word.why)?
             if said { Hub.changed(word.session) }
             node_reply(200, nodeproto.SaveState { state: if said { word.state.clone() } else { "stale" } })
+        },
+        STATUS_ROUTE => {
+            let .Some(word) = body_of<nodeproto.StatusWord>(req) else { return refuse(400, "invalid", "a status body") }
+            if !api.is_uuid(word.session) || word.workspace != store.workspace_name(word.session) || word.inc == 0 { return refuse(400, "invalid", "a session, its workspace and an incarnation") }
+            let st = store.StatusIn { session: word.session.clone(), node: node.clone(), inc: word.inc.to_i64(), saved: word.saved, taken: word.taken, seq: word.seq }
+            // A node answers for its own workspaces alone.
+            let .Some(l) = store.record_status(st)? else { return refuse(404, "not_found", "this node has no such workspace") }
+            Hub.changed(word.session)
+            node_reply(200, nodeproto.StatusAnswer { label: store.label_name(l) })
+        },
+        REMOVALS_ROUTE => node_reply(200, store.removals_for(node)?),
+        REMOVED_ROUTE => {
+            let .Some(word) = body_of<nodeproto.RemovedWord>(req) else { return refuse(400, "invalid", "a removed body") }
+            if !api.is_uuid(word.session) || word.workspace != store.workspace_name(word.session) || word.inc == 0 { return refuse(400, "invalid", "a session, its workspace and an incarnation") }
+            let outcome: store.Outcome = match word.outcome {
+                "acted" => .Acted,
+                "refused" => .Refused { why: word.why.clone() },
+                "gone" => .Gone,
+                _ => return refuse(400, "invalid", "an outcome"),
+            }
+            let changed = store.report_removed(word.session, node, word.inc.to_i64(), word.token, outcome)?
+            if changed { Hub.changed(word.session) }
+            Hub.kick()
+            node_reply(200, nodeproto.SaveState { state: if changed { "noted" } else { "known" } })
+        },
+        FENCED_ROUTE => {
+            let .Some(word) = body_of<nodeproto.FencedWord>(req) else { return refuse(400, "invalid", "a fenced body") }
+            if !api.is_uuid(word.session) || word.inc == 0 { return refuse(400, "invalid", "a session and an incarnation") }
+            let changed = store.report_fenced(word.session, node, word.inc.to_i64(), word.upto)?
+            if changed { Hub.changed(word.session) }
+            node_reply(200, nodeproto.SaveState { state: if changed { "noted" } else { "known" } })
         },
         _ => refuse(404, "not_found", "no such resource"),
     }
@@ -482,3 +521,35 @@ pub fn stale_of(r: store.StaleRow) -> api.StaleWorkspace {
 
 /// How long a stop waits for the workspace's word before a person reads that it did not answer.
 pub const STOP_ANSWER_SECS: i64 = 60
+
+/// A workspace of a session as a person reads it, from the removal ledger's row alone, beside the
+/// session's save and its stale records.
+pub fn workspace_view(w: store.WsRow, save: store.SaveRow, stale: [store.StaleRow], grace: i64) -> api.Workspace {
+    let l = removal.label(w.row())
+    let is_stale = false
+    for s in stale { if s.node_id == w.node_id && s.workspace == w.name { is_stale = true } }
+    let words = match l {
+        .Gone => if w.forgotten { "gone · its machine was forgotten; work after its last registered save is lost" } else { "gone · it was lost on its own; work after its last registered save is lost" },
+        .Stopped => "stopped · its work is saved, and the next prompt brings it back",
+        .Discarded => "discarded · ${w.discard_lost}",
+        .Removing => if w.discarded { "discarded · being removed" } else { "saved · being removed; the next prompt brings it back from the saves" },
+        .Saved => {
+            let left = grace - w.evidence_secs
+            if left > 0 { "saved · removed in ${(left + 59) / 60} min unless the session goes on" } else { "saved · removed soon" }
+        },
+        .Saving => if w.discarded { "discarded · waits for its machine's word before it goes" } else if is_stale { "not saved · another workspace took over · workspace kept" } else { "saving · workspace kept until its machine says how it went" },
+        .Kept => {
+            let why = if is_stale { "another workspace took over" } else if !w.kept_why.is_empty() { w.kept_why.clone() } else if save.state == "not_saved" { save.why.clone() } else { "" }
+            if w.discarded { "discarded · waits for its machine's word before it goes" } else if why.is_empty() { "saving as it goes · workspace kept" } else { "not saved · $why · workspace kept" }
+        },
+    }
+    let can: Vec<str> = []
+    if l.rank() == 0 && !w.discarded {
+        can.push("discard")
+        if is_stale { can.push("export") }
+    }
+    api.Workspace {
+        node: w.node_id.clone(), workspace: w.name.clone(), inc: w.inc.to_u64(), label: store.label_name(l), words, can,
+        discarded_by: w.discarded_by.clone(), discarded_secs: w.discarded_secs, removed_secs: w.removed_secs,
+    }
+}

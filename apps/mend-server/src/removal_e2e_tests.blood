@@ -1,0 +1,600 @@
+namespace mend.server
+
+// A workspace goes once its work is saved: the real server with a store, a real node, workspaces
+// in Docker (or microVMs with MEND_NODE_TEST_RUNTIME=vm) and the scripted Codex. What is left on
+// the machine is asked of docker, ps and find, never of this code's records.
+
+/// A server whose saved workspaces go after `secs` seconds.
+priv fn removing_env(secs: u64) -> Vec<str> { ["MEND_SERVER_REMOVE_SAVED_AFTER_SECS=$secs"] }
+
+priv fn ws_of(sid: str) -> str { "s-${sid.replace("-", "")}" }
+
+/// The volumes a Docker workspace's container mounts, by name.
+priv fn volumes_of(r: Rig, sid: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if r.kit.runtime == "vm" { return "" }
+    let got = try sh_run("'${r.kit.docker}' inspect -f '{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}} {{end}}{{end}}' 'mend-${node_owner(r)}-${ws_of(sid)}' 2>/dev/null")
+    match got { .Ok(o) => o.stdout.trim(), .Err(_) => "" }
+}
+
+/// Everything of session `sid`'s workspace left on this machine: containers, the volumes it had,
+/// processes (its proxy, its runner and monitor), and files under the node's state and its
+/// sockets, by its name or its socket's. The node's ledger file of it (`ledger/<name>.json`), its
+/// answer to removals, is the one thing left by design, and is not counted.
+priv fn leftovers(r: Rig, state: str, sid: str, volumes: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let ws = ws_of(sid)
+    let owner = (std.sys.Fs.read_text(std.path.join(state, "node-id")) ?? "").trim()
+    let script = "ws='$ws'; sn=$$(printf %s \"$$ws\" | sha256sum | cut -c1-12); "
+    script.push("c=$$('${r.kit.docker}' ps --all --quiet --filter label=sh.mend.owner=$owner --filter label=sh.mend.workspace=$$ws); [ -z \"$$c\" ] || echo \"container $$c\"; ")
+    script.push("for v in $volumes; do '${r.kit.docker}' volume inspect \"$$v\" >/dev/null 2>&1 && echo \"volume $$v\"; done; ")
+    // Only this node's: another node of the rig has a workspace of the same name.
+    script.push("ps -eo pid,args | grep -F '$state/' | grep -F -e \"$$sn\" -e \"$$ws\" | grep -v -e grep -e sha256sum -e \"ws=\" | sed 's/^/process /'; ")
+    script.push("socks=''; for b in '$state/docker' '$state/vm'; do h=$$(printf %s \"$$b\" | sha256sum | cut -c1-12); [ -n \"$$XDG_RUNTIME_DIR\" ] && [ -d \"$$XDG_RUNTIME_DIR/mend-node-$$h\" ] && socks=\"$$socks $$XDG_RUNTIME_DIR/mend-node-$$h\"; done; ")
+    script.push("find '$state' $$socks \\( -name \"*$$ws*\" -o -name \"*$$sn*\" -o -name '$sid' \\) ! -path '*/ledger/*' 2>/dev/null | sed 's/^/file /'; true")
+    let got = try sh_run(script)
+    match got { .Ok(o) => o.stdout.trim(), .Err(e) => "cannot look: ${std.text.show(e.kind)}" }
+}
+
+/// What names this incarnation of session `sid`'s workspace alone, so its end can be told apart
+/// from the next one's start under the same name: its container (or monitor) and its proxy's pids.
+priv fn identity_of(r: Rig, state: str, sid: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let ws = ws_of(sid)
+    let owner = (std.sys.Fs.read_text(std.path.join(state, "node-id")) ?? "").trim()
+    let script = "ws='$ws'; sn=$$(printf %s \"$$ws\" | sha256sum | cut -c1-12); "
+    script.push("'${r.kit.docker}' ps --all --quiet --no-trunc --filter label=sh.mend.owner=$owner --filter label=sh.mend.workspace=$$ws | sed 's/^/container /'; ")
+    script.push("ps -eo pid,args | grep -F '$state/' | grep -F -e \"$$sn\" | grep -v -e grep -e sha256sum -e \"ws=\" | awk '{print \"pid \" $$1}'; true")
+    let got = try sh_run(script)
+    match got { .Ok(o) => o.stdout.trim(), .Err(_) => "" }
+}
+
+/// Which of `identity`'s container, volumes and processes are still there.
+priv fn still_there(r: Rig, identity: str, volumes: str) -> str needs { std.sys.Process } {
+    let script = ""
+    for l in identity.lines() {
+        let w = l.split(" ")
+        if w.len() != 2 { continue }
+        if w[0] == "container" { script.push("'${r.kit.docker}' inspect '${w[1]}' >/dev/null 2>&1 && echo 'container ${w[1]}'; ") }
+        if w[0] == "pid" { script.push("kill -0 ${w[1]} 2>/dev/null && echo 'process ${w[1]}'; ") }
+    }
+    for v in volumes.split(" ") { if !v.is_empty() { script.push("'${r.kit.docker}' volume inspect '$v' >/dev/null 2>&1 && echo 'volume $v'; ") } }
+    script.push("true")
+    let got = try sh_run(script)
+    match got { .Ok(o) => o.stdout.trim(), .Err(e) => "cannot look: ${std.text.show(e.kind)}" }
+}
+
+/// Waits until the saves of `sid` list a workspace of incarnation `inc` labelled `label`.
+priv fn wait_label(s: Saving, inc: u64, label: str, ms: u64) -> (bool, str) needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let body = saves_body(s.port, s.r.key, s.sid)
+        let v: Option<api.Saves> = try std.json.decode<api.Saves>(body)
+        if v is .Some(sv) {
+            for w in sv.workspaces { if w.inc == inc && w.label == label { return (true, body) } }
+        }
+        if now_ns() > deadline { return (false, body) }
+        sleep_ms(250)
+    }
+}
+
+/// The session stopped with work only the stop saves, read saved, its workspace removed with
+/// nothing of it left, and the next prompt going on from the saves with the same files and
+/// conversation.
+priv fn removed_after_stop(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, removing_env(6), [], mut failures) else { return node_unset() }
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let made = in_workspace(s.r, s.sid, "agent", WORK)?
+        check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the work is made: ${made.stderr}")
+        check(mut failures, turn(s, "second", mut failures)? == "completed", "a second turn completed")
+        // Work only the stop saves: written a moment before it, well inside the 2 s quiet time.
+        let late = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'late\\n' > late.txt && printf 'more\\n' >> two.txt")?
+        check(mut failures, late.status == (std.sys.Exit.Code { code: 0 }), "the late work is made")
+        let before = in_workspace(s.r, s.sid, "root", RESUME_LISTING)?
+        check(mut failures, before.stdout.contains("late.txt"), "the listing has the late work")
+        let stopped = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+        check(mut failures, stopped.status == 202, "the stop is taken")
+        let (saved, body) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
+        check(mut failures, saved, "the stop says saved: $body")
+        let (said_saved, b0) = wait_label(s, 1, "saved", 60_000)
+        check(mut failures, said_saved && b0.contains("removed in"), "the workspace reads saved, and when it goes: $b0")
+        let vols = volumes_of(s.r, s.sid)
+        let (gone, b1) = wait_label(s, 1, "stopped", 120_000)
+        check(mut failures, gone, "the workspace is removed, and reads stopped: $b1")
+        let left = leftovers(s.r, rig_path(s.r, "state"), s.sid, vols)
+        check(mut failures, left.is_empty(), "the machine holds nothing of the workspace:\n$left")
+        // The next prompt makes the next workspace from the saves.
+        let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+        let (text, outcome) = settled_text(s, t)
+        check(mut failures, outcome == "completed" && text.contains("history: first second"), "the next prompt goes on with the conversation: $outcome $text")
+        let after = in_workspace(s.r, s.sid, "root", RESUME_LISTING)?
+        let missing = missing_lines(before.stdout, after.stdout)
+        check(mut failures, missing.is_empty(), "git, find and sha256sum say the new workspace has every file the old one had at the stop; missing:\n${std.text.join(missing, "\n")}")
+        let codex = in_workspace(s.r, s.sid, "root", "grep -c '\"thread/resume\"' /tmp/fake-codex.in; grep -c '\"thread/start\"' /tmp/fake-codex.in || true")?
+        check(mut failures, codex.stdout.starts_with("1\n0"), "Codex resumed the thread and started none: ${codex.stdout}")
+        let (second, b2) = wait_label(s, 2, "kept", 60_000)
+        check(mut failures, second && b2.contains("\"label\":\"stopped\""), "the first workspace reads stopped and the next one kept: $b2")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("removal")
+@timeout(ms: 1_800_000)
+test "a stopped session's workspace goes once saved, leaves nothing on the machine, and the next prompt goes on from the saves" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert removed_after_stop("a stopped session's workspace goes once saved, leaves nothing on the machine, and the next prompt goes on from the saves")
+    }
+}
+
+/// The node's pid, as `start_bg` gave it.
+priv fn pid_of(b: Bg) -> u64 { b.pid }
+
+/// How many times the server's record of session `sid` says its workspace `inc` was removed.
+priv fn removed_events(r: Rig, sid: str) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let got: Option<i64> = try {
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let n = provide { sql.pg.Pooled(pool) } { try sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'workspace.removed'".scalar<i64>() }
+        pool.close()
+        n?
+    }
+    got ?? -1
+}
+
+/// A removal held at `before` and `after` while the node is frozen, then killed, and the server
+/// killed with it issued; a prompt sent while it is held. It finishes once, with one answer,
+/// leaves nothing, and the prompt goes on in a new workspace from the final save.
+priv fn removal_killed(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let hold_path = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/hold-${now_ns()}"
+    let .Some((s, srv0, node0)) = saving(name, removing_env(3), ["MEND_NODE_TEST_REMOVE_HOLD_FILE=$hold_path"], mut failures) else { return node_unset() }
+    let srv = srv0
+    let node = node0
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let made = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'kept\\n' > kept.txt")?
+        check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the work is made")
+        let before = in_workspace(s.r, s.sid, "root", RESUME_LISTING)?
+        std.sys.Fs.write(hold_path, std.bytes.of_str("before"))?
+        let _ = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+        let (saved, body) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
+        check(mut failures, saved, "the stop says saved: $body")
+        let vols = volumes_of(s.r, s.sid)
+        let identity = identity_of(s.r, rig_path(s.r, "state"), s.sid)
+        check(mut failures, identity.contains("container ") || s.r.kit.runtime == "vm", "the workspace's container is known: $identity")
+        check(mut failures, identity.contains("pid "), "the workspace's processes are known: $identity")
+        check(mut failures, wait_said(s.node_log, "its removal holds before", 1, 120_000), "the removal reaches the node and holds before it acts")
+        // A prompt now waits: nothing is asked of a workspace being removed.
+        let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+        // Frozen, the node answers nothing, and closes nothing: the removal stays issued.
+        let _ = sh_run("kill -STOP ${pid_of(node)}")?
+        sleep_ms(20_000)
+        let (removing, b1) = wait_label(s, 1, "removing", 5_000)
+        check(mut failures, removing, "a frozen node's removal stays removing: $b1")
+        let _ = sh_run("kill -CONT ${pid_of(node)}")?
+        // Killed before it kept anything, and started again: it closes and asks the guest again.
+        kill_bg(node)
+        node = bg_node_with(s.r, s.port, s.node_log, [], s.node_env.clone())?
+        check(mut failures, wait_said(s.node_log, "its removal holds before", 2, 120_000), "the node, back, holds before it acts again")
+        std.sys.Fs.write(hold_path, std.bytes.of_str("after"))?
+        check(mut failures, wait_said(s.node_log, "its removal holds after", 1, 60_000), "the node keeps `acting` and holds before the runtime is asked")
+        // Killed with `acting` kept, the server killed too: both back, it is finished.
+        kill_bg(node)
+        kill_bg(srv)
+        srv = bg_server_env(s)?
+        node = bg_node_with(s.r, s.port, s.node_log, [], s.node_env.clone())?
+        check(mut failures, wait_said(s.node_log, "its removal holds after", 2, 120_000), "the node, back, finishes what it began")
+        let _ = try std.sys.Fs.remove(hold_path)
+        let (gone, b2) = wait_label(s, 1, "stopped", 120_000)
+        check(mut failures, gone, "the workspace is removed, and reads stopped: $b2")
+        // The prompt that waited makes the next workspace under the same name at once: the old
+        // one is told apart by its container, volumes and processes.
+        let left = still_there(s.r, identity, vols)
+        check(mut failures, left.is_empty(), "nothing of the removed workspace is left:\n$left")
+        check(mut failures, count_of(std.sys.Fs.read_text(s.node_log) ?? "", "removed (incarnation 1,") == 1, "the node removed it once")
+        check(mut failures, removed_events(s.r, s.sid) == 1, "the server recorded one removal")
+        // The prompt that waited runs in a new workspace restored from the final save.
+        let (text, outcome) = settled_text(s, t)
+        check(mut failures, outcome == "completed" && text.contains("history: first"), "the prompt that raced the removal goes on with the conversation: $outcome $text")
+        let codex = in_workspace(s.r, s.sid, "root", "grep -c '\"thread/resume\"' /tmp/fake-codex.in; grep -c '\"thread/start\"' /tmp/fake-codex.in || true")?
+        check(mut failures, codex.stdout.starts_with("1\n0"), "in a new workspace: Codex resumed the thread and started none: ${codex.stdout}")
+        let after = in_workspace(s.r, s.sid, "root", RESUME_LISTING)?
+        let missing = missing_lines(before.stdout, after.stdout)
+        check(mut failures, missing.is_empty(), "the new workspace has every file; missing:\n${std.text.join(missing, "\n")}")
+    }
+    let _ = try std.sys.Fs.remove(hold_path)
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("removal")
+@timeout(ms: 1_800_000)
+test "a removal whose node is frozen, killed before and after it acts, and whose server is killed, finishes once and leaves nothing, and a prompt that raced it goes on from the final save" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert removal_killed("a removal whose node is frozen, killed before and after it acts, and whose server is killed")
+    }
+}
+
+/// A prompt within the grace goes on in the same workspace, which then stays.
+priv fn prompt_in_grace(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, removing_env(20), [], mut failures) else { return node_unset() }
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'here\\n' > here.txt")?
+        let _ = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+        let (saved, body) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
+        check(mut failures, saved, "the stop says saved: $body")
+        let (ws_saved, _) = wait_label(s, 1, "saved", 60_000)
+        check(mut failures, ws_saved, "the workspace reads saved")
+        check(mut failures, turn(s, "soon after", mut failures)? == "completed", "a prompt soon after the stop completes")
+        // Past the grace, the workspace is the same one, and stays: nothing was restored.
+        sleep_ms(30_000)
+        let body2 = saves_body(s.port, s.r.key, s.sid)
+        check(mut failures, !body2.contains("\"inc\":2") && !body2.contains("\"label\":\"stopped\""), "the workspace was not removed: $body2")
+        let same = in_workspace(s.r, s.sid, "root", "test -f /workspace/repo/here.txt && grep -c '\"thread/resume\"' /tmp/fake-codex.in || true")?
+        check(mut failures, same.stdout.trim() == "0", "the same workspace, its Codex never resumed: ${same.stdout}")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("removal")
+@timeout(ms: 1_800_000)
+test "a prompt soon after a stop goes on in the same workspace, which stays" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert prompt_in_grace("a prompt soon after a stop goes on in the same workspace, which stays")
+    }
+}
+
+/// A store out of reach: the stop is not saved and the workspace is kept whatever the time; the
+/// person reads why; another person cannot discard it; its owner does, through the CLI, with the
+/// code it shows, and it goes.
+priv fn store_away(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+    if cli.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the built CLI; set MEND_CLI_BIN")
+        return false
+    }
+    let .Some((s, srv, node)) = saving(name, removing_env(2), [], mut failures) else { return node_unset() }
+    let srv2: Option<Bg> = .None
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered once")
+        // The store goes away: every put is refused from now on.
+        kill_bg(srv)
+        s.server_env = ["MEND_SERVER_REMOVE_SAVED_AFTER_SECS=2", "MEND_SERVER_TEST_STORE_FAULTS=refuse*100000"]
+        srv2 = .Some(bg_server_env(s)?)
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'unsaved\\n' > unsaved.txt")?
+        let _ = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+        let (kept, body) = wait_saves(s.port, s.r.key, s.sid, "state", "not_saved", 300_000)
+        check(mut failures, kept && body.contains("workspace kept"), "the stop is not saved, and the workspace kept: $body")
+        sleep_ms(15_000)
+        let (still, b1) = wait_label(s, 1, "kept", 5_000)
+        check(mut failures, still && b1.contains("not saved"), "long past the grace it is kept, saying why: $b1")
+        check(mut failures, leftovers(s.r, rig_path(s.r, "state"), s.sid, "").contains("container") || s.r.kit.runtime == "vm", "its container is there")
+        // Another person reads no such session, and discards nothing.
+        let bob = create_person_key(s.r.kit.server, s.r.db_url, "Bob") ?? ""
+        let theirs = call(s.port, "POST", "/sessions/${s.sid}/discard", bob, "{}")?
+        check(mut failures, theirs.status == 404, "another person cannot discard: ${theirs.status} ${theirs.body}")
+        // The owner, by the CLI with no terminal: told what is lost and a code, nothing discarded.
+        let at = "env MEND_CONFIG_DIR='${rig_path(s.r, "cli")}' '$cli'"
+        let login = sh_run("printf '%s\\n' '${s.r.key}' | $at login http://127.0.0.1:${s.port}")?
+        check(mut failures, login.status == (std.sys.Exit.Code { code: 0 }), "the CLI logs in")
+        let shown = sh_run("$at saves ${s.sid}")?
+        check(mut failures, shown.stdout.contains("not saved") && shown.stdout.contains("mend discard"), "`mend saves` says it is not saved and what can be done: ${shown.stdout}")
+        let asked = sh_run("$at discard ${s.sid} </dev/null")?
+        check(mut failures, asked.status == (std.sys.Exit.Code { code: 5 }) && asked.stdout.contains("loses every change") && asked.stdout.contains("--confirm "), "`mend discard` without a terminal discards nothing and gives the code: ${asked.stdout}${asked.stderr}")
+        let code = (asked.stdout.split("--confirm ").get_cloned(1) ?? "").split(" ").get_cloned(0) ?? ""
+        let wrong = sh_run("$at discard ${s.sid} --confirm 000000 </dev/null")?
+        check(mut failures, wrong.status != (std.sys.Exit.Code { code: 0 }), "a wrong code discards nothing: ${wrong.stdout}${wrong.stderr}")
+        let vols = volumes_of(s.r, s.sid)
+        let done = sh_run("$at discard ${s.sid} --confirm ${code.trim()} </dev/null")?
+        check(mut failures, done.status == (std.sys.Exit.Code { code: 0 }) && done.stdout.contains("discarded"), "`mend discard --confirm` discards: ${done.stdout}${done.stderr}")
+        let (gone, b2) = wait_label(s, 1, "discarded", 120_000)
+        check(mut failures, gone && b2.contains("discarded_by"), "the workspace is removed, and reads discarded, with who: $b2")
+        check(mut failures, leftovers(s.r, rig_path(s.r, "state"), s.sid, vols).is_empty(), "the machine holds nothing of it")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    if srv2 is .Some(x) { kill_bg(x) }
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("removal")
+@timeout(ms: 1_800_000)
+test "a workspace whose save cannot reach the store is kept, says why, and goes only on its owner's discard" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert store_away("a workspace whose save cannot reach the store is kept, says why, and goes only on its owner's discard")
+    }
+}
+
+/// A saved workspace whose guest stops answering when the remover comes: the node keeps it, says
+/// why, and removes it once the guest answers again.
+priv fn guest_silent(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    if (std.sys.Env.var("MEND_NODE_TEST_RUNTIME") ?? "") == "vm" {
+        std.sys.Stdio.eprintln("\"$name\" pauses a container: Docker only")
+        return true
+    }
+    let .Some((s, srv, node)) = saving(name, removing_env(8), [], mut failures) else { return node_unset() }
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let _ = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+        let (saved, body) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
+        check(mut failures, saved, "the stop says saved: $body")
+        let (ws_saved, _) = wait_label(s, 1, "saved", 60_000)
+        check(mut failures, ws_saved, "the workspace reads saved")
+        let c = "mend-${node_owner(s.r)}-${ws_of(s.sid)}"
+        let _ = sh_run("'${s.r.kit.docker}' pause '$c'")?
+        check(mut failures, wait_said(s.node_log, "kept: no answer from the workspace", 1, 120_000), "the node keeps a workspace whose guest does not answer")
+        let (kept, b1) = wait_label(s, 1, "saved", 5_000)
+        check(mut failures, kept && b1.contains("saved"), "it reads saved, and is not removed: $b1")
+        let there = sh_run("'${s.r.kit.docker}' inspect -f '{{.State.Status}}' '$c'")?
+        check(mut failures, there.stdout.trim() == "paused", "its container is there")
+        let _ = sh_run("'${s.r.kit.docker}' unpause '$c'")?
+        let (gone, b2) = wait_label(s, 1, "stopped", 180_000)
+        check(mut failures, gone, "once the guest answers, it goes: $b2")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("removal")
+@timeout(ms: 1_800_000)
+test "a saved workspace whose guest does not answer is kept until it does" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert guest_silent("a saved workspace whose guest does not answer is kept until it does")
+    }
+}
+
+/// A server that keeps no saves: a stop says so, and the workspace is never removed.
+priv fn no_saves(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let .Some(kit) = needs_node(name) else { return node_unset() }
+    let failures: Vec<str> = []
+    let made: Option<(Rig, str, u16)> = try {
+        let r = new_rig(kit)?
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 10)?
+        let port = free_port(r)?
+        (r, repo, port)
+    }
+    let .Some((r, repo, port)) = made else { return false }
+    let log = rig_path(r, "server.log")
+    let node_log = rig_path(r, "node.log")
+    let srv: Option<Bg> = .None
+    let node: Option<Bg> = .None
+    let ran = try {
+        srv = .Some(start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], ["MEND_SERVER_REMOVE_SAVED_AFTER_SECS=2"], log)?)
+        check(mut failures, wait_said(log, "listening on http://127.0.0.1:$port", 1, 30_000), "the server listens")
+        node = .Some(bg_node(r, port, node_log)?)
+        let sid = session_on(port, r.key, repo, mut failures)?
+        let t = prompt(port, r.key, sid, "first", mut failures)?
+        let seen = read_until_settled(port, r.key, sid, t, 300_000)?
+        check(mut failures, turn_text(seen.view_of(), t).1 == "completed", "the turn completed")
+        let _ = call(port, "POST", "/sessions/$sid/stop", r.key, "")?
+        let (kept, body) = wait_saves(port, r.key, sid, "state", "not_saved", 120_000)
+        check(mut failures, kept && body.contains("this server keeps no saves"), "a stop says the server keeps no saves: $body")
+        sleep_ms(15_000)
+        let body2 = saves_body(port, r.key, sid)
+        check(mut failures, body2.contains("\"label\":\"kept\"") && !body2.contains("\"label\":\"stopped\""), "long past the grace, the workspace is kept: $body2")
+        let there = in_workspace(r, sid, "root", "true")?
+        check(mut failures, there.status == (std.sys.Exit.Code { code: 0 }) || r.kit.runtime == "vm", "the workspace is there")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    if node is .Some(n) { kill_bg(n) }
+    if srv is .Some(x) { kill_bg(x) }
+    if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}\nserver said:\n${std.sys.Fs.read_text(log) ?? ""}") }
+    end_rig(r)
+    report(failures)
+}
+
+@tag("db")
+@tag("removal")
+@timeout(ms: 1_800_000)
+test "a server that keeps no saves never removes a workspace" {
+    provide { std.sys.Host } {
+        assert no_saves("a server that keeps no saves never removes a workspace")
+    }
+}
+
+/// Sorted times as `n turns: median M, p95 P, max X ms`.
+priv fn spread(v: Vec<u64>) -> str {
+    if v.is_empty() { return "no turns" }
+    "${v.len()} turns: median ${v[v.len() / 2]}, p95 ${v[std.num.min(v.len() - 1, v.len() * 95 / 100)]}, max ${v[v.len() - 1]} ms"
+}
+
+/// Milliseconds from a prompt to its turn settled.
+priv fn turn_ms(port: u16, key: str, sid: str, text: str, mut failures: Vec<str>) -> u64 needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let t0 = now_ns()
+    let t = prompt(port, key, sid, text, mut failures)?
+    let seen = read_until_settled(port, key, sid, t, 300_000)?
+    check(mut failures, turn_text(seen.view_of(), t).1 == "completed", "the turn $text completed")
+    (now_ns() - t0) / 1_000_000
+}
+
+/// `MEND_REMOVAL_COUNT` (100) sessions, each with a turn and a stop, removed at once, while
+/// another session's turns go on: each turn's time before and during the removals.
+priv fn hundred(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let count: u64 = std.num.parse_u64(std.sys.Env.var("MEND_REMOVAL_COUNT") ?? "100") ?? 100
+    let failures: Vec<str> = []
+    let .Some((s, srv, node0)) = saving(name, removing_env(5), [], mut failures) else { return node_unset() }
+    // Enough slots for every session at once.
+    kill_bg(node0)
+    let started = try bg_node_with(s.r, s.port, s.node_log, ["--max-sessions", "128"], s.node_env.clone())
+    let .Ok(n) = started else {
+        end_saving(s, srv, node0, ["the node did not start again"])
+        return false
+    }
+    let ran = try {
+        let repo = rig_path(s.r, "repo")
+        let sids: Vec<str> = []
+        for i in 0u64..count { sids.push(session_on(s.port, s.r.key, repo, mut failures)?) }
+        let turns: Vec<(str, str)> = []
+        for sid in sids { turns.push((sid.clone(), prompt(s.port, s.r.key, sid, "make", mut failures)?)) }
+        for (sid, t) in turns {
+            let seen = read_until_settled(s.port, s.r.key, sid, t, 900_000)?
+            check(mut failures, turn_text(seen.view_of(), t).1 == "completed", "session $sid's turn completed")
+        }
+        // The running session, measured alone.
+        let alone: Vec<u64> = []
+        for i in 0u64..5 { alone.push(turn_ms(s.port, s.r.key, s.sid, "alone $i", mut failures)?) }
+        for sid in sids { let _ = call(s.port, "POST", "/sessions/$sid/stop", s.r.key, "")? }
+        let t_stop = now_ns()
+        // While the hundred final saves are made and shipped: until every one reads saved.
+        let saving: Vec<u64> = []
+        let deadline = now_ns() + 1_800_000_000_000
+        loop {
+            saving.push(turn_ms(s.port, s.r.key, s.sid, "while saving", mut failures)?)
+            let all = true
+            for sid in sids { if json_field(saves_body(s.port, s.r.key, sid), "state") != "saved" { all = false } }
+            if all || now_ns() > deadline { break }
+        }
+        let saved_ms = (now_ns() - t_stop) / 1_000_000
+        // Then while they are removed: until only the running session's workspace is left.
+        let t_rm = now_ns()
+        let removing: Vec<u64> = []
+        let removed_ms: u64 = 0
+        loop {
+            removing.push(turn_ms(s.port, s.r.key, s.sid, "while removing", mut failures)?)
+            let left = sh_run("'${s.r.kit.docker}' ps --all --quiet --filter label=sh.mend.owner=${node_owner(s.r)} | wc -l")?
+            if (std.num.parse_u64(left.stdout.trim()) ?? 999) <= 1 {
+                removed_ms = (now_ns() - t_rm) / 1_000_000
+                break
+            }
+            if now_ns() > deadline { break }
+        }
+        check(mut failures, removed_ms > 0, "every stopped session's workspace was removed")
+        alone.sort()
+        saving.sort()
+        removing.sort()
+        std.sys.Stdio.eprintln("$count sessions: saved $saved_ms ms after their stops, then removed in $removed_ms ms (the 5 s grace in it)")
+        std.sys.Stdio.eprintln("a turn of the running session, alone: ${spread(alone)}")
+        std.sys.Stdio.eprintln("while the $count final saves are made and ship: ${spread(saving)}")
+        std.sys.Stdio.eprintln("while the $count workspaces are removed: ${spread(removing)}")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, n, failures)
+    report(failures)
+}
+
+@tag("measure")
+@timeout(ms: 3_600_000)
+test "measured: a hundred workspaces removed at once hold up no turn of a running session" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert hundred("measured: a hundred workspaces removed at once hold up no turn of a running session")
+    }
+}
+
+/// Runs the built server with `args` on database `url`: its exit code and what it printed.
+priv fn server_says(bin: str, url: str, args: Vec<str>) -> (u8, str) needs { std.sys.Process } {
+    let cmd = std.sys.command(bin)
+    let all = args.clone()
+    all.push("--database-url")
+    all.push(url.clone())
+    cmd.args = all
+    let got = try std.sys.Process.run_status(cmd)
+    match got {
+        .Ok(o) => (if o.status == (std.sys.Exit.Code { code: 0 }) { 0u8 } else if o.status == (std.sys.Exit.Code { code: 3 }) { 3u8 } else { 1u8 }, "${o.stdout}${o.stderr}"),
+        .Err(_) => (255, ""),
+    }
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct NodeState { id: str, revoked: bool, forgotten: bool }
+
+/// Each node of database `url`: its id, and whether it is revoked and forgotten.
+priv fn nodes_of(url: str) -> Vec<NodeState> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let got: Option<Vec<NodeState>> = try {
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(url)?))?
+        let rows = provide { sql.pg.Pooled(pool) } { try sql"SELECT id::text AS id, revoked_at IS NOT NULL AS revoked, forgotten_at IS NOT NULL AS forgotten FROM nodes".query_as<NodeState>() }
+        pool.close()
+        rows?
+    }
+    got ?? []
+}
+
+@tag("db")
+@timeout(ms: 300_000)
+test "mend-server forget-node says what is lost, changes nothing without --yes, and with it the node's token opens nothing" {
+    provide { std.sys.Host } {
+        let name = "mend-server forget-node"
+        let .Some((url, bin)) = needs_server(name) else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let _ = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let failures: Vec<str> = []
+        let (made, said0) = server_says(bin, db_url, ["create-node", "--name", "far"])
+        check(mut failures, made == 0 && said0.contains("mendnode_"), "a node is made: $said0")
+        let nodes = nodes_of(db_url)
+        check(mut failures, nodes.len() == 1 && !nodes[0].revoked, "one node, not revoked: ${std.text.show(nodes)}")
+        let node = if nodes.len() == 1 { nodes[0].id.clone() } else { "" }
+        let (bad, said_bad) = server_says(bin, db_url, ["forget-node", "--node", "not-a-node"])
+        check(mut failures, bad != 0 && bad != 3, "a node that is not an id is refused: $said_bad")
+        let (asked, said) = server_says(bin, db_url, ["forget-node", "--node", node.clone()])
+        check(mut failures, asked == 3 && said.contains("cannot be undone") && said.contains("nothing was changed") && said.contains("--yes"), "without --yes it says what is lost and changes nothing: $said")
+        let still = nodes_of(db_url)
+        check(mut failures, still.len() == 1 && !still[0].revoked && !still[0].forgotten, "nothing changed: ${std.text.show(still)}")
+        let (gone, said2) = server_says(bin, db_url, ["forget-node", "--node", node.clone(), "--yes"])
+        check(mut failures, gone == 0 && said2.contains("forgot node far"), "with --yes it forgets the node: $said2")
+        let after = nodes_of(db_url)
+        check(mut failures, after.len() == 1 && after[0].revoked && after[0].forgotten, "its token is revoked and the node forgotten: ${std.text.show(after)}")
+        let _ = try store.drop_scratch(base, db)
+        assert report(failures)
+    }
+}
+
+/// A node forgotten while it is connected: a machine given up on that answers after all.
+priv fn forgotten_live(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, [], [], mut failures) else { return node_unset() }
+    let made_b: Option<NodeB> = try node_b(s.r)
+    let .Some(b) = made_b else {
+        end_saving(s, srv, node, ["node B could not be made"])
+        return false
+    }
+    let nb: Option<Bg> = .None
+    let ran: Option<()> = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+        check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered")
+        let holder = holder_of(s.r, s.sid).0
+        let id = holder.split("/").get_cloned(0) ?? ""
+        let (gone, said) = server_says(s.r.kit.server, s.r.db_url, ["forget-node", "--node", id, "--yes"])
+        check(mut failures, gone == 0, "node A is forgotten: $said")
+        check(mut failures, wait_said(s.server_log, "its token was revoked", 1, 20_000), "its open channel is closed")
+        nb = .Some(bg_node_b(s.r, b, s.port)?)
+        let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+        let seen = try read_until_settled(s.port, s.r.key, s.sid, t, 60_000)
+        let (text, outcome) = match seen { .Ok(v) => turn_text(v.view_of(), t), .Err(_) => ("", "never settled") }
+        check(mut failures, outcome == "completed" && text.contains("history: first"), "the session goes on on node B: $outcome $text")
+        check(mut failures, leftovers(s.r, rig_path(s.r, "state"), s.sid, "").contains("container") || s.r.kit.runtime == "vm", "node A removed nothing by itself")
+    }
+    check(mut failures, ran.is_some(), "ran without errors")
+    if nb is .Some(x) { kill_bg(x) }
+    end_b(s.r, b)
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("removal")
+@timeout(ms: 900_000)
+test "a node forgotten while it is connected gets nothing more, and its session goes on elsewhere" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert forgotten_live("a node forgotten while it is connected gets nothing more")
+    }
+}

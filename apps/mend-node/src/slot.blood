@@ -30,15 +30,18 @@ priv const UNCERTAIN_WRITE: str = "the node stopped while it was writing to Code
 pub enum SlotMsg {
     /// Serve `session`. `gen` numbers the assignment, and the slot names it in what it says.
     Assign { session: str, gen: u64 }
-    Run { turn: str, prompt: str, repo: str, thread: str }
+    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0 }
     Interrupt { turn: str }
     Ask { turn: str }
-    /// A person stopped the session: a final save, under the server's stop `ask`.
-    Stop { ask: u64 }
+    /// A person stopped the session: a final save, under the server's stop `ask`, which is ask
+    /// `wask` of incarnation `inc` of its workspace here (0 when the server knows none).
+    Stop { ask: u64, inc: u64 = 0, wask: u64 = 0 }
     /// The session runs on another node now.
     Moved
     /// Export the stale workspace's work as `branch`, under the server's `ask`.
-    Export { ask: u64, branch: str }
+    Export { ask: u64, branch: str, inc: u64 = 0, wask: u64 = 0 }
+    /// Ask `ask` of incarnation `inc` will be sent no more: deliver it as a no-op.
+    Noop { inc: u64, ask: u64 }
     /// The session leaves the slot: the link takes it back.
     Leave
 }
@@ -56,6 +59,9 @@ pub enum Up {
     Failed { slot: u64, gen: u64, session: str, seen: u64, why: str }
     /// The slot's thread ended: the link closed.
     Released { slot: u64 }
+    /// From the remover: the session's workspace here is being removed. Its books go, and its
+    /// directory, on the channel's thread; the answer comes on the remover's own channel.
+    Forget { session: str }
 }
 
 /// What every slot is told.
@@ -94,8 +100,14 @@ priv struct Slot {
     gen: u64
     /// A stop the server asked for that this slot has not made a final save for: 0 when none.
     stop_ask: u64 = 0
-    /// Exports the server asked for and this slot has not made.
-    exports: Vec<(u64, str)> = []
+    /// Exports the server asked for and this slot has not made, with their asks.
+    exports: Vec<(u64, str, u64)> = []
+    /// The stop's ask of the workspace, and no-ops to deliver.
+    stop_wask: u64 = 0
+    noops: Vec<(u64, u64)> = []
+    /// The highest ask delivered to the guest, in this slot, since its last final save: a turn
+    /// whose ask is not above it needs no delivery of its own.
+    delivered: u64 = 0
     /// When a workspace that was not here was asked for, until its agent is ready: 0 otherwise.
     asked_ms: u64 = 0
 }
@@ -218,7 +230,7 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             s.left = true
             return
         },
-        .Run { turn, prompt, repo, thread } => {
+        .Run { turn, prompt, repo, thread, inc, ask } => {
             // The server gives this node a turn: the session runs here again.
             if s.st.moved {
                 s.st.moved = false
@@ -231,11 +243,20 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
                 save(s)?
             }
             if find(s.st, turn) is .Some(_) { return }
+            // The workspace the server's ledger names: this node's, or a new one once the one here
+            // is removed. One removed here, or older than the one here, is never made again.
+            let admitted = inc == 0 || ledger_apply(s.cfg.ctx.root, s.st.workspace, .Adopt { inc })?.0
             std.sys.Fs.write_atomic(prompt_path(s.dir, turn), std.bytes.of_str(prompt).view_of()) catch { e => fail io("write", e) }
             log_entry(mut s, up, turn, .Taken, NO_SRC)?
-            s.st.turns.push(TurnRec { turn: turn.clone(), held: "taken", outcome: "", stop: false, reason: "", codex: "" })
+            s.st.turns.push(TurnRec { turn: turn.clone(), held: "taken", outcome: "", stop: false, reason: "", codex: "", ask })
             if s.st.repo.is_empty() { s.st.repo = repo.clone() }
+            if admitted && inc > 0 { s.st.inc = inc }
             save(s)?
+            if !admitted {
+                let i = s.st.turns.len() - 1
+                let t = s.st.turns[i].state()
+                turn_to(mut s, up, i, t.refuse() ?? t, "this machine still holds an older workspace of the session, or removed this one; the turn is not run here")?
+            }
         },
         .Interrupt { turn } => {
             if find(s.st, turn) is .None {
@@ -251,9 +272,10 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
         .Ask { turn } => {
             let _ = up.send(.Know { session: s.st.session.clone(), turn: turn.clone(), known: find(s.st, turn) is .Some(_) })
         },
-        .Stop { ask } => {
+        .Stop { ask, inc, wask } => {
             // Recorded first: the final save is made next, also after this node starts again.
             s.stop_ask = ask
+            s.stop_wask = if inc == s.st.inc { wask } else { 0 }
         },
         .Moved => {
             if !s.st.moved {
@@ -261,8 +283,12 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
                 save(s)?
             }
         },
-        .Export { ask, branch } => {
-            if !s.exports.contains((ask, branch.clone())) { s.exports.push((ask, branch.clone())) }
+        .Export { ask, branch, inc, wask } => {
+            let w = if inc == s.st.inc { wask } else { 0 }
+            if !s.exports.contains((ask, branch.clone(), w)) { s.exports.push((ask, branch.clone(), w)) }
+        },
+        .Noop { inc, ask } => {
+            if !s.noops.contains((inc, ask)) { s.noops.push((inc, ask)) }
         },
     }
 }
@@ -312,8 +338,15 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
             continue
         }
         if !s.exports.is_empty() {
-            let (ask, branch) = s.exports.remove(0) ?? (0, "")
-            if ask > 0 { export_stale(s.cfg, s.st.session, s.st.workspace, s.st.paused, ask, branch) }
+            let (ask, branch, wask) = s.exports.remove(0) ?? (0, "", 0)
+            if ask > 0 {
+                export_stale(s.cfg, s.st.session, s.st.workspace, s.st.paused, ask, branch, s.st.inc, wask)
+            }
+            continue
+        }
+        if !s.noops.is_empty() {
+            let (inc, ask) = s.noops.remove(0) ?? (0, 0)
+            noop_ask(s.cfg.ctx.root, s.st.session, s.st.workspace, inc, ask)
             continue
         }
         // A session that runs elsewhere now, or whose workspace here lost its worktree: nothing
@@ -361,6 +394,11 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
             fail_waiting(mut s, up, "the node was not told which repository the session holds")?
             continue
         }
+        // A workspace being removed, or removed, is never started again: its turns end here.
+        if being_removed(s.cfg.ctx.root, s.st.workspace, s.st.inc) {
+            fail_waiting(mut s, up, "its workspace on this machine is being removed; the next prompt comes back from the saves")?
+            continue
+        }
         let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: s.cfg.access.clone() }
         let fresh = load_workspace(workspace_dir(s.cfg.ctx.root, s.st.workspace)) ?? .None
         if fresh is .None { s.asked_ms = now_ms() }
@@ -372,8 +410,17 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
             },
             .Ok((rec, c)) => {
                 let conn = c
+                // Every turn's ask, taken by the guest before anything of it runs: a turn whose ask
+                // a later one overtook, or that the workspace refuses, is not run.
+                let took = try deliver_turns(mut s, mut conn, up)
+                if took is .Err(b) {
+                    hang_up(conn)
+                    say("session ${s.st.session}: ${b.why}")
+                    fail_waiting(mut s, up, b.why)?
+                    continue
+                }
                 // A final save stopped every process: a new turn is the person working on.
-                thaw_if_frozen(s.cfg.ctx, s.st.workspace, mut conn)
+                if s.delivered > 0 || !waits_on_ask(s) { thaw_if_frozen(s.cfg.ctx, s.st.workspace, mut conn) }
                 let ran = try drive(mut s, mut conn, rec.base, inbox, up)
                 hang_up(conn)
                 idle_since = now_ms()
@@ -590,7 +637,11 @@ pub fn not_saved_words(why: guestproto.SaveFault, detail: str, count: u64) -> st
 /// says `saved` once every chain's final capture is registered.
 priv fn final_save(mut s: Slot) needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     let ask = s.stop_ask
+    let wask = s.stop_wask
     s.stop_ask = 0
+    s.stop_wask = 0
+    // After a final save, a turn takes an ask of its own before it runs.
+    s.delivered = 0
     let dir = workspace_dir(s.cfg.ctx.root, s.st.workspace)
     let .Some(lease) = load_lease(dir) else {
         // Never given a workspace: nothing to save.
@@ -603,6 +654,19 @@ priv fn final_save(mut s: Slot) needs { runtime.Runtime, ossl.Sys, std.sys.Proce
     let why = ""
     let heads: Vec<nodeproto.ChainHead> = []
     let frozen = false
+    // The stop is an ask: the guest takes it whatever the save comes to, so its next status closes
+    // it. A later ask taken already covers it.
+    if wask > 0 && (lease.recipient.is_empty() || lease.fenced) {
+        let reached = try connect(s.st.workspace, 20_000)
+        match move reached {
+            .Ok(c) => {
+                let conn = c
+                let _ = deliver_ask(s.cfg.ctx.root, s.st.workspace, s.st.inc, wask, true, mut conn)
+                hang_up(conn)
+            },
+            .Err(_) => {},
+        }
+    }
     if lease.recipient.is_empty() {
         why = "this server keeps no saves"
     } else if lease.fenced {
@@ -614,6 +678,7 @@ priv fn final_save(mut s: Slot) needs { runtime.Runtime, ossl.Sys, std.sys.Proce
             .Err(_) => why = "no answer from the workspace",
             .Ok(c) => {
                 let conn = c
+                if wask > 0 { let _ = deliver_ask(s.cfg.ctx.root, s.st.workspace, s.st.inc, wask, true, mut conn) }
                 let got = try conn.save(true, ask, RESTORE_MS)
                 hang_up(conn)
                 match got {
@@ -637,4 +702,86 @@ priv fn final_save(mut s: Slot) needs { runtime.Runtime, ossl.Sys, std.sys.Proce
     }
     let saved = try change_lease(dir, .Stop { ask, state, why, heads, frozen })
     if saved is .Err(b) { say("session ${s.st.session}: ${b.why}") }
+}
+
+/// A no-op for ask `ask` of incarnation `inc`: delivered to the guest, so its next status closes
+/// it. For an incarnation this node has no workspace of, its word is that it has nothing of it and
+/// never will: recorded, so it is never made, and said by the remover.
+priv fn noop_ask(root: str, session: str, workspace: str, inc: u64, ask: u64) needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let .Some(l) = load_ledger(root, workspace) else { return }
+    // Anything of it here (its records, or a container or microVM the runtime has): not gone.
+    let here = present(root, workspace)
+    if (!here && inc >= l.inc) || inc <= l.dead {
+        if inc > l.dead {
+            if l.inc < inc { let _ = try ledger_apply(root, workspace, .Adopt { inc }) }
+            let _ = try ledger_apply(root, workspace, .Record { rec: RemovalRec { inc, token: 0, outcome: "gone", session: session.clone() } })
+            say("session $session: its workspace $inc was never made here; the server hears it is gone")
+        }
+        return
+    }
+    if inc != l.inc { return }
+    let opened = try connect(workspace, 10_000)
+    let .Ok(c) = opened else { return }
+    let conn = c
+    let d = deliver_ask(root, workspace, inc, ask, false, mut conn)
+    hang_up(conn)
+    if d is .Refused { .. } {
+        // Covered already by a later ask the guest took: its next status says so.
+        let _ = try ledger_apply(root, workspace, .StatusDue)
+    }
+}
+
+/// Whether a turn waits for its ask to be delivered.
+priv fn waits_on_ask(s: Slot) -> bool {
+    for r in s.st.turns { if r.held == "taken" && r.ask > s.delivered { return true } }
+    false
+}
+
+/// Delivers the asks of every turn not given to Codex yet, in rising order. A turn whose ask is
+/// refused ends here, not run. Fails when the guest cannot be asked.
+priv fn deliver_turns(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>) needs { std.sys.Fs, std.sys.Clock } fails { Broke } {
+    let order: Vec<(u64, u64)> = []
+    for i in 0..s.st.turns.len() {
+        let r = s.st.turns[i]
+        if r.held == "taken" && r.ask > s.delivered { order.push((r.ask, i)) }
+    }
+    order.sort()
+    for (ask, i) in order {
+        match deliver_ask(s.cfg.ctx.root, s.st.workspace, s.st.inc, ask, true, mut c) {
+            .Taken => s.delivered = ask,
+            .Refused { why } => {
+                let t = s.st.turns[i].state()
+                turn_to(mut s, up, i, t.refuse() ?? t, "not run: $why")?
+            },
+            .Failed { why } => fail broke("the workspace's guest did not take the turn: $why"),
+        }
+    }
+}
+
+/// Delivers turn `i`'s ask before Codex gets it, when the slot has not delivered one at or above
+/// it since its last final save. Returns whether the turn may go to Codex.
+pub fn turn_may_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, i: u64) -> bool needs { std.sys.Fs, std.sys.Clock } fails { Broke } {
+    let ask = s.st.turns[i].ask
+    if ask == 0 || ask <= s.delivered { return true }
+    match deliver_ask(s.cfg.ctx.root, s.st.workspace, s.st.inc, ask, true, mut c) {
+        .Taken => {
+            s.delivered = ask
+            true
+        },
+        .Refused { why } => {
+            let t = s.st.turns[i].state()
+            turn_to(mut s, up, i, t.refuse() ?? t, "not run: $why")?
+            false
+        },
+        .Failed { why } => fail broke("the workspace's guest did not take the turn: $why"),
+    }
+}
+
+/// Whether incarnation `inc` of workspace `ws` is removed here, or its removal began.
+pub fn being_removed(root: str, ws: str, inc: u64) -> bool needs { std.sys.Fs } {
+    if inc == 0 { return false }
+    let .Some(l) = load_ledger(root, ws) else { return true }
+    if inc <= l.dead { return true }
+    for r in l.records { if r.inc == inc && r.outcome == "acting" { return true } }
+    false
 }

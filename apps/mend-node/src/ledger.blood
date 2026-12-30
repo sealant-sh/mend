@@ -1,0 +1,210 @@
+namespace node
+
+// What this node keeps of the server's removal ledger for each workspace name, under
+// `<state>/ledger/<workspace>.json`, beside the workspace and never inside it, so it outlives the
+// workspace's removal: the incarnation it has, the highest ask it delivered to its guest, the
+// fence of a discarded one, the highest incarnation removed or found gone (none of those is ever
+// made or asked again), and its answer to every removal request, kept before it is given. Every
+// writer (slots, the ship manager, the remover) changes it under its lock.
+
+/// One answer to a removal request: `acting` (begun: it is finished whatever happens),
+/// `acted`, `refused`, or `gone`. `told`: the server heard it.
+@derive(std.Json, Eq, Show)
+pub struct RemovalRec {
+    pub inc: u64
+    pub token: u64
+    pub outcome: str
+    pub why: str = ""
+    pub told: bool = false
+    pub session: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NodeLedger {
+    /// The incarnation this node has, 0 before one.
+    pub inc: u64 = 0
+    /// The highest ask of it delivered, and the fence: none at or below either is delivered again.
+    pub high: u64 = 0
+    /// The fence, and the incarnation it is of: it holds also for one not made here yet.
+    pub fenced: u64 = 0
+    pub fence_inc: u64 = 0
+    /// The highest incarnation removed here, or found gone.
+    pub dead: u64 = 0
+    /// A status is owed to the server: an ask was taken since the last one it heard.
+    pub status_due: bool = false
+    /// The server last said this incarnation is saved (or going): no more statuses until an ask.
+    pub saved_told: bool = false
+    pub records: Vec<RemovalRec> = []
+}
+
+pub fn ledger_dir(root: str) -> str { std.path.join(root, "ledger") }
+
+priv fn ledger_path(root: str, ws: str) -> str { std.path.join(ledger_dir(root), "$ws.json") }
+
+/// The ledger file of `ws`: a default one when there is none, `None` when it is there and cannot
+/// be read, which is never taken for none.
+pub fn load_ledger(root: str, ws: str) -> Option<NodeLedger> needs { std.sys.Fs } {
+    let path = ledger_path(root, ws)
+    if !(std.sys.Fs.exists(path) ?? true) { return .Some(NodeLedger {}) }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(t) = text else { return .None }
+    let l: Option<NodeLedger> = try std.json.decode<NodeLedger>(t)
+    l
+}
+
+/// What a change to the ledger is, for writers that need a value carried in.
+@derive(Eq, Show)
+pub enum LedgerChange {
+    /// Incarnation `inc` is this node's from now on, when it may be.
+    Adopt { inc: u64 }
+    /// Ask `ask` of `inc` is about to be delivered.
+    Deliver { inc: u64, ask: u64 }
+    Fence { inc: u64, upto: u64 }
+    Record { rec: RemovalRec }
+    Told { inc: u64, token: u64 }
+    StatusTold { saved: bool }
+    StatusDue
+}
+
+/// Applies `c` to the ledger of `ws`, and says whether it was admitted: an incarnation removed
+/// or gone, or older than the one here, is not; nor an ask at or below the highest delivered or
+/// the fence.
+pub fn ledger_apply(root: str, ws: str, c: LedgerChange) -> (bool, NodeLedger) needs { std.sys.Fs } fails { Broke } {
+    std.sys.Fs.make_dir_all(ledger_dir(root)) catch { e => fail io("make", e) }
+    let lock = std.sys.Fs.lock_path(std.path.join(ledger_dir(root), "$ws.lock")) catch { e => fail io("lock", e) }
+    let done: Result<(bool, NodeLedger), Broke> = try {
+        let .Some(l) = load_ledger(root, ws) else { fail broke("${ledger_path(root, ws)} cannot be read") }
+        let (ok, next) = ledger_step(l, c)
+        if next != l {
+            std.sys.Fs.write_atomic(ledger_path(root, ws), std.bytes.of_str(std.json.encode(next)).view_of()) catch { e => fail io("write", e) }
+        }
+        (ok, next)
+    }
+    std.sys.Fs.Lock.release(move lock)
+    done?
+}
+
+/// The ledger's one transition, pure.
+pub fn ledger_step(l: NodeLedger, c: LedgerChange) -> (bool, NodeLedger) {
+    let n = l.clone()
+    match c {
+        .Adopt { inc } => {
+            if inc == 0 || inc <= l.dead { return (false, l.clone()) }
+            if inc == l.inc { return (true, l.clone()) }
+            // A newer one only once the one here is removed or gone.
+            if l.inc != 0 && inc > l.inc && l.dead < l.inc { return (false, l.clone()) }
+            if inc < l.inc { return (false, l.clone()) }
+            n.inc = inc
+            n.high = 0
+            n.status_due = false
+            n.saved_told = false
+            (true, n)
+        },
+        .Deliver { inc, ask } => {
+            if inc != l.inc || inc <= l.dead || ask == 0 || ask < l.high || (inc == l.fence_inc && ask <= l.fenced) { return (false, l.clone()) }
+            n.high = ask
+            n.status_due = true
+            n.saved_told = false
+            (true, n)
+        },
+        .Fence { inc, upto } => {
+            // An older incarnation's asks are refused already; a newer one's fence holds once it
+            // is made.
+            if inc < l.fence_inc { return (true, l.clone()) }
+            if inc > l.fence_inc {
+                n.fence_inc = inc
+                n.fenced = upto
+            } else if upto > n.fenced {
+                n.fenced = upto
+            }
+            (true, n)
+        },
+        .Record { rec } => {
+            let kept: Vec<RemovalRec> = []
+            for r in l.records { if r.token != rec.token || r.inc != rec.inc { kept.push(r.clone()) } }
+            kept.push(rec.clone())
+            n.records = kept
+            if (rec.outcome == "acted" || rec.outcome == "gone") && rec.inc > n.dead { n.dead = rec.inc }
+            (true, n)
+        },
+        .Told { inc, token } => {
+            // Once the server heard an answer it never asks again: the record goes, and the
+            // incarnation stays dead.
+            n.records.retain { r => !(r.inc == inc && r.token == token && r.outcome != "acting") }
+            (true, n)
+        },
+        .StatusTold { saved } => {
+            n.status_due = false
+            if saved { n.saved_told = true }
+            (true, n)
+        },
+        .StatusDue => {
+            n.status_due = true
+            (true, n)
+        },
+    }
+}
+
+/// The answer already kept for removal `token` of `inc`, if any.
+pub fn NodeLedger.answer(l: NodeLedger, inc: u64, token: u64) -> Option<RemovalRec> {
+    for r in l.records { if r.inc == inc && r.token == token { return .Some(r.clone()) } }
+    .None
+}
+
+/// What delivering an ask came to.
+@derive(Eq, Show)
+pub enum Delivered {
+    /// The guest took it.
+    Taken
+    /// It is late, a second copy, fenced, or of an incarnation that is not this one: nothing
+    /// acts on it.
+    Refused { why: str }
+    /// The guest could not be asked.
+    Failed { why: str }
+}
+
+/// Delivers ask `ask` of incarnation `inc` of workspace `ws` to its guest on `c`, in rising order:
+/// the node keeps it as delivered before it is sent, and refuses one at or below the highest it
+/// delivered. `work`: it may change the workspace's work (a turn, a stop, an export).
+pub fn deliver_ask(root: str, ws: str, inc: u64, ask: u64, work: bool, mut c: guesthost.Conn<runtime.Channel>) -> Delivered needs { std.sys.Fs, std.sys.Clock } {
+    let applied = try ledger_apply(root, ws, .Deliver { inc, ask })
+    let (ok, l) = match move applied {
+        .Ok(x) => x,
+        .Err(b) => return .Failed { why: b.why },
+    }
+    if !ok {
+        let why = if inc <= l.dead { "that workspace of the session was removed here" } else if inc != l.inc { "it is for another workspace of the session" } else if ask <= l.fenced { "the workspace was discarded" } else { "a later ask reached the workspace first" }
+        return .Refused { why }
+    }
+    let took = try c.take(ask, work)
+    match took {
+        .Ok(()) => .Taken,
+        .Err(.Refused { error: .Superseded }) => .Refused { why: "a later ask reached the workspace first" },
+        .Err(.Refused { error: .Closed }) => .Refused { why: "the workspace is being removed" },
+        .Err(e) => .Failed { why: show_error(e) },
+    }
+}
+
+test "the node's ledger admits incarnations and asks in rising order, and none after a removal" {
+    let l = NodeLedger {}
+    let (ok, a) = ledger_step(l, .Adopt { inc: 1 })
+    assert ok && a.inc == 1
+    let (d1, b) = ledger_step(a, .Deliver { inc: 1, ask: 2 })
+    assert d1 && b.high == 2 && b.status_due
+    // The same ask again is delivered again (a guest takes the same ask of the same kind once),
+    // and an older one is refused.
+    assert ledger_step(b, .Deliver { inc: 1, ask: 2 }).0
+    assert !ledger_step(b, .Deliver { inc: 1, ask: 1 }).0
+    assert !ledger_step(b, .Deliver { inc: 2, ask: 3 }).0
+    // A newer incarnation waits for the one here to go.
+    assert !ledger_step(b, .Adopt { inc: 2 }).0
+    let (_, f) = ledger_step(b, .Fence { inc: 1, upto: 5 })
+    assert !ledger_step(f, .Deliver { inc: 1, ask: 5 }).0 && ledger_step(f, .Deliver { inc: 1, ask: 6 }).0
+    let (_, gone) = ledger_step(f, .Record { rec: RemovalRec { inc: 1, token: 3, outcome: "acted" } })
+    assert gone.dead == 1 && gone.answer(1, 3) is .Some(_)
+    assert !ledger_step(gone, .Deliver { inc: 1, ask: 9 }).0 && !ledger_step(gone, .Adopt { inc: 1 }).0
+    let (ok2, next) = ledger_step(gone, .Adopt { inc: 2 })
+    assert ok2 && next.inc == 2 && next.high == 0
+    let (_, told) = ledger_step(next, .Told { inc: 1, token: 3 })
+    assert told.answer(1, 3) is .None && told.dead == 1
+}

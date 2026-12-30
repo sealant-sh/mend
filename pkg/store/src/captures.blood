@@ -201,6 +201,11 @@ pub fn precheck(r: Register) -> capture.Answer needs { sql.Db } fails { sql.Erro
 pub fn register(r: Register, objects_ok: bool, why: str) -> Registered needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
         let w = r.worktree.clone()
+        // The session's row before the worktree's, as every writer takes them (`removal.blood`).
+        let .Some(sid) = tx.scalar_opt<str>(sql"SELECT session_id::text FROM worktrees WHERE id = $w::uuid")? else {
+            return Registered { answer: .LeaseLost }
+        }
+        let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
         let .Some(row) = tx.query_opt<LockRow>(sql"SELECT epoch, heads::text AS heads, session_id::text AS session_id FROM worktrees WHERE id = $w::uuid FOR UPDATE")? else {
             return Registered { answer: .LeaseLost }
         }
@@ -497,9 +502,9 @@ priv fn settle_save(tx: sql.Tx, session_id: str, chain_heads: [HeadJson]) -> boo
 /// state the session's save is in after it.
 pub fn report_save(id: str, ask: i64, state: str, why: str, heads: Vec<HeadJson>) -> str needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
-        // The worktree's row first, as a register takes them, so the two never wait on each other.
-        let wt = tx.scalar_opt<str>(sql"SELECT heads::text FROM worktrees WHERE session_id = $id::uuid FOR UPDATE")?
+        // The session's row first, then the worktree's, as every writer takes them.
         let .Some(cur) = tx.query_opt<SaveRow>(sql"SELECT save_state AS state, save_why AS why, save_ask AS ask, save_heads::text AS heads, 0::bigint AS asked_secs, 0::bigint AS reported_secs FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return "" }
+        let wt = tx.scalar_opt<str>(sql"SELECT heads::text FROM worktrees WHERE session_id = $id::uuid FOR UPDATE")?
         if ask != cur.ask || cur.state == "live" || cur.state == "saved" { return cur.state }
         if state == "empty" {
             // The session never had a workspace: there is nothing to save.
