@@ -562,8 +562,11 @@ test "ten thousand wrong passwords and a hundred sign-ins at once: others' reque
             let logins: Vec<(str, str)> = []
             for p in w.people { logins.push((p.login.clone(), p.password.clone())) }
             let t1 = now_ns()
+            // Two hashes at a time: a hundred take about 9 s on a fast machine and 25 s on CI's. The
+            // deadline is far past both, so it says whether someone never gets in, not how fast.
+            let give_up = t1 + 180_000_000_000
             let (tries, probe2, peak) = scope {
-                let tasks: Vec<std.tasks.Task<u64, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
+                let tasks: Vec<std.tasks.Task<(bool, u64), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(bool, u64), std.tasks.NoError>>()
                 for i in 0u64..100 {
                     tasks.push_linear(fork {
                         let (login, password) = logins[1 + i % 4].clone()
@@ -572,7 +575,7 @@ test "ten thousand wrong passwords and a hundred sign-ins at once: others' reque
                             n += 1
                             let r = (try raw_call(port, "POST", "/auth/sign-in", "", "{\"login\":\"$login\",\"password\":\"$password\"}", "Origin: $origin\r\n")).ok()
                             let st = r.map({ move x => x.status }) ?? 0
-                            if st == 200 || n > 400 { break n }
+                            if st == 200 || now_ns() > give_up { break (st == 200, n) }
                             sleep_ms(50 + (i * 7) % 50)
                         }
                     })
@@ -586,7 +589,7 @@ test "ten thousand wrong passwords and a hundred sign-ins at once: others' reque
                     }
                     m
                 }
-                let all: Vec<u64> = []
+                let all: Vec<(bool, u64)> = []
                 Vec.drain_with(move tasks) { move task => all.push(std.tasks.Task.join_ok(move task)) }
                 (all, std.tasks.Task.join_ok(move p2), std.tasks.Task.join_ok(move mem))
             }
@@ -594,12 +597,14 @@ test "ten thousand wrong passwords and a hundred sign-ins at once: others' reque
             let (s_worst, s_median) = probe2
             let most: u64 = 0
             let sum: u64 = 0
-            for n in tries {
+            let shut_out: u64 = 0
+            for (got_in, n) in tries {
+                if !got_in { shut_out += 1 }
                 most = std.num.max(most, n)
                 sum += n
             }
             std.sys.Stdio.eprintln("access: 100 sign-ins at once all in after $sign_ms ms, ${sum} tries in all, at most $most for one; Bob's reads meanwhile: median $s_median us, slowest $s_worst us; server memory at most $peak KiB (it started at $rss0 KiB)")
-            check(mut failures, most <= 400, "every sign-in got in: at most $most tries")
+            check(mut failures, tries.len() == 100 && shut_out == 0, "every sign-in got in: $shut_out of ${tries.len()} had not after 180 s")
             check(mut failures, s_worst < 1_000_000, "Bob's reads stayed under a second during the sign-ins: slowest $s_worst us")
             // Two hashes at once, 128 MiB each: the server's memory stays within its bound.
             check(mut failures, peak < rss0 + 2 * 131_072 + 65_536, "memory stayed within two hashes' worth: $peak KiB from $rss0 KiB")
