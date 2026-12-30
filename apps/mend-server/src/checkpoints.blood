@@ -76,19 +76,28 @@ priv layer capture.git.Objects.Server(reader: objstore.SealedReader, project: st
         let db_ns = std.sys.Clock.now() - t_db
         std.sync.Shared.with_mutex(st, { mut c => c.db_ns += db_ns })
         let at: Map<capture.format.Key, store.ObjectRow> = Map.new()
-        let per_pack: Map<i64, u64> = Map.new()
+        let per_pack: Map<i64, Vec<capture.format.Key>> = Map.new()
         for r in move rows {
             let .Some(k) = capture.format.Key.from_bytes(r.key.view_of()) else { continue }
             if at.contains(k) { continue }
-            per_pack.insert(r.pack, (per_pack.get_cloned(r.pack) ?? 0) + 1)
+            let of = per_pack.remove(r.pack) ?? []
+            of.push(k)
+            per_pack.insert(r.pack, of)
             at.insert(k, r)
         }
-        // The packs read whole for this ask, each taken once: from the two kept, or the store.
-        let whole: Map<i64, Vec<u8>> = Map.new()
-        for (pack, count) in per_pack.entries() {
-            if count < 8 { continue }
+        // A pack many of whose objects are asked for is read whole, once, and only the frames asked
+        // for are kept of it: an ask whose objects are in hundreds of packs holds one at a time.
+        let frames: Map<capture.format.Key, Vec<u8>> = Map.new()
+        for (pack, of) in per_pack.entries() {
+            if of.len() < 8 { continue }
             let .Some(pk) = pack_keys.get_cloned(pack) else { continue }
-            whole.insert(pack, pack_of(st, reader, pk)?)
+            let data = pack_of(st, reader, pk)?
+            for k in of {
+                let .Some(r) = at.get_view(k) else { continue }
+                let (off, len) = (r.off.to_u64(), r.len.to_u64())
+                if off + len > data.len() { fail capture.format.Damaged { problem: .Malformed(.Truncated), pack: .Some(pk) } }
+                frames.insert(k, data.view_of()[off..off + len].to_vec())
+            }
         }
         let out: Vec<Vec<u8>> = Vec.with_capacity(keys.len())
         let done: Map<capture.format.Key, u64> = Map.new()
@@ -101,13 +110,9 @@ priv layer capture.git.Objects.Server(reader: objstore.SealedReader, project: st
             let .Some(r) = at.get_view(k) else { fail capture.format.Damaged { problem: .NotListed, object: .Some(k) } }
             let row = r
             let .Some(pk) = pack_keys.get_cloned(row.pack) else { fail capture.format.Damaged { problem: .NotListed, object: .Some(k) } }
-            let (off, len) = (row.off.to_u64(), row.len.to_u64())
-            let frame = match whole.get_view(row.pack) {
-                .Some(data) => {
-                    if off + len > data.len() { fail capture.format.Damaged { problem: .Malformed(.Truncated), pack: .Some(pk) } }
-                    data[off..off + len].to_vec()
-                },
-                .None => range_of(st, reader, pk, off, len)?,
+            let frame = match frames.remove(k) {
+                .Some(f) => f,
+                .None => range_of(st, reader, pk, row.off.to_u64(), row.len.to_u64())?,
             }
             let size = czstd.declared(frame.view_of(), capture.format.object_max(kind)) catch { e => fail capture.format.Damaged { problem: .Frame(e), pack: .Some(pk), object: .Some(k) } }
             if size != row.size.to_u64() { fail capture.format.Damaged { problem: .Frame(.WrongSize), pack: .Some(pk), object: .Some(k) } }
@@ -330,7 +335,12 @@ pub fn checkpointer_once(k: Keeping, r: Repos) -> u64 needs { sql.Db, Hub, ossl.
 /// Removes the refs of worktrees and sessions that are gone, in every repository of the server's,
 /// and lets git pack what is loose. A ref whose row went first, or a server that stopped between
 /// the two, is found here the next time.
-pub fn sweep_repos(r: Repos) needs { sql.Db, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+///
+/// A repository is swept with its project's derive slot held. A derive takes what its cache or git
+/// says is there as there, and `gc` prunes what no ref names after two weeks: at once, a new
+/// checkpoint could name an object being pruned. One whose project is deriving waits for the next
+/// sweep.
+pub fn sweep_repos(r: Repos) needs { sql.Db, Hub, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
     let listed = (try std.sys.Fs.list(r.dir)).ok() ?? []
     for e in listed {
         if !e.name.ends_with(".git") { continue }
@@ -338,34 +348,41 @@ pub fn sweep_repos(r: Repos) needs { sql.Db, std.sys.Fs, std.sys.Process, std.sy
         let base = e.name.replace("-sha256.git", "").replace(".git", "")
         if base.len() < 36 { continue }
         let project = base[0..36].clone()
-        if !api.is_uuid(project) { continue }
-        let sessions = store.sessions_of_project(project)?
-        // A session's own repository goes whole with its session.
-        if base.len() > 36 {
-            let own = base[36..].clone()
-            if !own.starts_with("-s-") || !api.is_uuid(own[3..].clone()) { continue }
-            if !sessions.contains(own[3..].clone()) {
-                let gone = try std.sys.Fs.remove_tree(dir)
-                if gone.is_ok() { say("removed $dir, the repository of a session that is gone") }
-            }
-            continue
-        }
-        let worktrees = store.worktrees_of_project(project)?
-        let removed: u64 = 0
-        for (name, oid) in gitrepo.list_refs(r.git, dir, "refs/mend/") {
-            let parts = name.split("/")
-            if parts.len() < 4 { continue }
-            let owner = parts[3].clone()
-            let gone = if parts[2] == "checkpoints" { !worktrees.contains(owner) } else { !sessions.contains(owner) }
-            if gone {
-                let d = gitrepo.run(r.git, dir, ["update-ref", "-d", name.clone(), oid.clone()], "", 4_096, [])
-                if d.ok() { removed += 1 }
-            }
-        }
-        if removed > 0 { say("removed $removed refs of gone sessions in $dir") }
-        let gc = gitrepo.run(r.git, dir, ["-c", "gc.auto=6700", "-c", "gc.autoPackLimit=50", "gc", "--auto", "--quiet"], "", 65_536, [])
-        if !gc.ok() { say("git gc in $dir: ${gc.why()}") }
+        if !api.is_uuid(project) || !Hub.derive_begin(project, CHECKPOINT_WORKERS) { continue }
+        let swept = try sweep_repo(r, dir, project, base)
+        Hub.derive_end(project)
+        swept?
     }
+}
+
+/// Sweeps one repository, `dir`, named `base`, of `project`.
+priv fn sweep_repo(r: Repos, dir: str, project: str, base: str) needs { sql.Db, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+    let sessions = store.sessions_of_project(project)?
+    // A session's own repository goes whole with its session.
+    if base.len() > 36 {
+        let own = base[36..].clone()
+        if !own.starts_with("-s-") || !api.is_uuid(own[3..].clone()) { return }
+        if !sessions.contains(own[3..].clone()) {
+            let gone = try std.sys.Fs.remove_tree(dir)
+            if gone.is_ok() { say("removed $dir, the repository of a session that is gone") }
+        }
+        return
+    }
+    let worktrees = store.worktrees_of_project(project)?
+    let removed: u64 = 0
+    for (name, oid) in gitrepo.list_refs(r.git, dir, "refs/mend/") {
+        let parts = name.split("/")
+        if parts.len() < 4 { continue }
+        let owner = parts[3].clone()
+        let gone = if parts[2] == "checkpoints" { !worktrees.contains(owner) } else { !sessions.contains(owner) }
+        if gone {
+            let d = gitrepo.run(r.git, dir, ["update-ref", "-d", name.clone(), oid.clone()], "", 4_096, [])
+            if d.ok() { removed += 1 }
+        }
+    }
+    if removed > 0 { say("removed $removed refs of gone sessions in $dir") }
+    let gc = gitrepo.run(r.git, dir, ["-c", "gc.auto=6700", "-c", "gc.autoPackLimit=50", "-c", "gc.autoDetach=false", "gc", "--auto", "--quiet"], "", 65_536, [])
+    if !gc.ok() { say("git gc in $dir: ${gc.why()}") }
 }
 
 /// One of the checkpointer's `CHECKPOINT_WORKERS` threads; the one given `every` > 0 also sweeps
