@@ -1,12 +1,12 @@
 # People, organizations and access
 
-Status: in progress, Phase 4.1a, 30 December 2026. Ticket SLNT-1792. The plan is
+Status: built, Phase 4.1a, 30 December 2026. Ticket SLNT-1792. The plan is
 `docs/blood-phase4.md`; the decisions it keeps are today's ADRs 0003, 0004 and 0023
 (`origin/main:docs/adr`).
 
 Several people, in organizations that do not trust each other, share one server. This document says
-who may do what, how a request proves who it is, and what each test shows. It grows with each PR of
-the piece.
+who may do what, how a request proves who it is, what ends when access ends, and what each test
+shows, with its numbers.
 
 ## The rule
 
@@ -60,6 +60,39 @@ someone in the same organization; anything in another organization is hidden fro
 A project is seen by its creator, and by every member when it is shared. Projects are private when
 made unless their creator shares them.
 
+Who sees an organization's machines, and what of another member's own, is 4.1b's to fill in: the
+table has its actions (`ListMachines`, `PairMachine`, `ManageMachine`, `EvictMachine`), and until a
+machine table exists no machine is found, so none is shown.
+
+### Where the question is asked
+
+- **Routes.** `apps/mend-server/src/gate.blood`'s `route_access` names what each route asks, with
+  no default arm: a route added to `api.Route` does not compile until someone decides. The walk test
+  (below) has a second table of its own, written apart, and a test checks the two agree.
+- **The store.** Every function that acts for a person takes the `access.Grant` for its action and
+  its subject, and does nothing with a grant for anything else. A write calls `store.hold` after
+  taking its subject's lock: it reads the person's membership, their account and their key or
+  sign-in again, locked for share, and decides again with the facts read now. A removal, a revoke, a
+  sign-out or a role change that commits first wins; one that comes after waits for the write.
+- **Streams.** An event stream remembers who opened it. Removing a person, revoking a key, signing
+  out, a password change and switching organizations end their streams at once. Once a second the
+  feeder checks every stream's credential and access again, which ends streams of a key that
+  expired, a project made private, or a change made by another server process.
+- **Jobs.** The lander asks again, as the person who asked for the landing, before each step: a
+  person removed, or no longer the session's owner, lands nothing. The retention thread stops, with a
+  final save, every open session whose owner lost access, so a server stopped between a removal and
+  its stops makes them when it comes back.
+- **Commands.** The CLI uses the API only. `mend-server set-password` and `mend server password`
+  rest on access to the server's database, and say so.
+
+### Locks
+
+The organization's row, then a member's row (through `hold`), then whatever else the change
+touches; a session's row first when the change is a session's. A removal deletes the membership,
+revokes the organization's keys and ends its sign-ins in one transaction that takes no session's
+row, and stops the sessions after, each in its own: a prompt that holds its session's row waits for
+no organization, and no two writers wait on each other.
+
 What differs from today, and why:
 
 - **An owner's reset link.** Today an owner may reset any member who is not an owner or the operator.
@@ -67,7 +100,222 @@ What differs from today, and why:
   owner here may reset only a member who is in no other organization. The operator may reset anyone.
 - **A key and the operator.** As ADR 0023: a key never acts as the operator, never manages
   credentials, and never changes who owns an organization. The answer is 403, so the person knows to
-  sign in.
+  sign in. The CLI signs in with the password for just that command.
+- **A refused reset link** reads the same for every reason (the person is an owner, the operator, or
+  in another organization too), and names who can help: the operator.
+
+## Accounts and sign-in
+
+- **Passwords** are hashed with scrypt from OpenSSL (`pkg/ossl`: `EVP_PBE_scrypt`, with a memory
+  bound), N = 2^17, r = 8, p = 1: OWASP's first choice, 128 MiB each. The plan named Argon2id; it
+  needs OpenSSL 3.2, and Ubuntu 24.04, where most people will install, has 3.0. Each hash is kept as
+  `$scrypt$ln=17,r=8,p=1$<salt>$<hash>`: a sign-in whose hash has other settings is hashed again,
+  so the algorithm can change later without anyone noticing. A login that does not exist costs one
+  hash too, against a hash no password has, so it takes as long as a wrong password.
+- **At most two hashes run at once**, on the server's four API workers: 256 MiB at most, and two
+  workers always free for everyone else. A sign-in that finds both slots busy is answered 503 with
+  `Retry-After: 1` at once, and holds no worker while it waits. The CLI tries again.
+- **A browser's sign-in** is 32 random bytes in a cookie; only their SHA-256 is kept. The cookie is
+  `HttpOnly`, `SameSite=Lax`, `Path=/` and host-only; over https it is `Secure` and named
+  `__Host-mend_session`, over http `mend_session` (a browser refuses a `__Host-` cookie that is not
+  `Secure`). It lasts 7 days from its last use and 30 at most, and ends at sign-out, at a password
+  change (every other sign-in of the account), at a reset (all of them), and when its person is
+  removed from the organization it acts in or disabled.
+- **Each sign-in or key acts in one organization.** A sign-in starts where the account's last one
+  acted, or where it joined first; `POST /auth/switch` moves it, and ends its streams. A key acts in
+  the organization it was made in, always.
+- **The first account** of a new install is made by `mend-server create-person` (which `mend
+  server start` runs): it is the operator and the owner of an organization of its own. Everyone
+  after joins by invitation.
+
+### Where a request may come from
+
+`--origin` (or `MEND_ORIGIN`) says where browsers reach the server; without it, the address it
+listens on (and `localhost` for loopback). Nothing is taken from `Host` or a proxy's headers. A
+request that carries the sign-in cookie is refused, before anything is read, when it writes without
+an `Origin` of the server's, or when the browser says it came from a sibling or another site
+(`Sec-Fetch-Site`) and it is not a top-level `GET` navigation (ADR 0004). This holds beside a key
+too. A sign-in, a reset and accepting an invitation, which need no cookie, are refused from a page of
+another site as well, so no site can sign a visitor in as someone else.
+
+### Slowing repeated failures
+
+The server's HTTP layer gives a handler no peer address, and behind Caddy every peer would be
+Caddy, so failures are not counted by address. They are counted in the database
+(`sign_in_failures`):
+
+- for a login, from every browser that never signed in as it;
+- for one browser, once it signed in as that login: on success the server gives it a device cookie,
+  a nonce and its HMAC under a secret of the server's (`server_secrets`), which no one else can
+  make.
+
+The first five failures cost nothing. After them, each must wait twice as long as the last, up to
+15 minutes; a count with no failure for a day starts again. An attempt that has to wait is refused
+at once with 429 and spends nothing, so knocking does not push the wait further out, and runs no
+hash. A success clears the count.
+
+What a guesser can still do: keep a login's count for new browsers full, so its person, signing in
+from a browser they never used, waits up to 15 minutes between tries for as long as the guessing
+goes on. A browser they used before is never slowed by it, and a reset link (from an owner or the
+operator) signs them in on a new browser and gives it its own count. The guesser gets at most five
+tries, then one every 15 minutes, for each login.
+
+`ratelimit`'s `KeyedLimiter` was read and passed over: it lives in one process's memory, and when its
+`max_keys` cap is full it refuses new keys, so a flood of made-up logins would either refuse
+everyone's sign-in or slow no one's. The database's counts survive a restart and cannot be crowded
+out.
+
+## Organizations
+
+- **Invitations** are single-use links, `<origin>/join#<token>`: 32 random bytes, only their
+  SHA-256 kept, 7 days by default and 30 at most, revocable. Accepting locks the invitation's row,
+  so of two at once one joins and the other finds it spent. A new account gives a name, a login and
+  a password, and may ask for a key for its machine in the same request (`mend join`); someone
+  signed in joins as themselves, and an invitation as owner promotes a member.
+- **Roles** change under the organization's row lock: of two owners demoting each other at once,
+  the second is refused, and the last owner stays.
+- **Leaving and removal.** The last owner cannot leave or be removed, and no one leaves their only
+  organization: an owner removes them. A removal, in one transaction: the membership goes, the
+  person's keys for the organization are revoked (joining again revives none), and their sign-ins
+  acting in it end; from their last organization, the account is disabled. Then, at once: their
+  streams end, and their sessions are saved and stopped by Phase 3's stop (`ask_save` and the
+  turn's stop), never discarded; prompts of theirs still queued settle as interrupted. Being
+  removed and having one's work saved are two facts: `GET /org/departed` (`mend departed`) says, for
+  the owners, each session of people who left and whether it is saved yet, with the machines still
+  holding a workspace of it.
+- **Their private projects** stay, unseen. An owner finds them by id (`mend departed` lists them)
+  and takes one over (`mend project take-over`), which the audit log records.
+- **Reset links**: one-time, 24 hours, only the newest works; using one ends every sign-in of the
+  account. See the table for who may give one.
+
+## Projects
+
+Each belongs to one organization. Its creator chooses private (the default) or shared when making
+it; after that an owner who sees it may change it. A project stays shared while someone other than
+its creator has a session in it, since making it private would hide their own work from them.
+Everyone who sees a project reads its sessions, their changes and records; only a session's owner
+sends turns, stops it, lands, exports, discards or deletes it; an organization's owner may also stop
+any session of the organization, and is told only that it stops.
+
+## Access keys and machines
+
+A key has a name, an organization and an expiry (1 to 365 days, or never); it is shown once and
+only its SHA-256 is kept. `mend keys` lists them; `mend keys add` and `mend keys revoke` sign in with
+the password. A revoked or expired key's open streams end within a second.
+
+`mend login <url>` opens the browser at `<url>/approve?code=XXXX-XXXX`. The CLI makes the key itself
+and sends only its SHA-256, the hash of a secret it asks after the approval with, and the machine's
+name. The page, plain HTML with no script, asks the person to sign in if they have to, says which
+machine asks and what approving gives it, and asks them to check the code. Approving makes the key
+theirs in the organization their sign-in acts in; the key never crosses the page. A code waits 10
+minutes, and at most 1,000 wait at once. The page carries a `kind`, so 4.1b's pairing of a machine
+uses it too, with its own words: whoever has the machine reads the code and logins of what runs
+there. `mend login --key-stdin`, or standard input that is not a terminal, still takes a key.
+
+## The operator
+
+`mend operator` (always with the password: never by key) lists organizations with their counts,
+and accounts; makes an organization with its first owner's invitation; invites another owner; sets
+how many sessions an organization may have open at once (exact under a race: counted under the
+organization's row lock); issues a reset link for any account, recorded in each of its
+organizations' logs; and disables an account, whose streams end and sessions are saved and stopped.
+None of these reads what an organization holds.
+
+## The audit log
+
+`audit_events`: every change of access, with who, when, what and of what, in the organization's log
+(`GET /org/audit`, `mend audit`) for its owners, and the operator's own acts with no organization.
+Its rows hold names and ids, never a password, a cookie, a key or a link's secret. Actions:
+`organization.created`, `organization.limit_set`, `invitation.created`, `invitation.revoked`,
+`invitation.accepted`, `member.added`, `member.role_changed`, `member.removed`, `member.left`,
+`member.password_reset_issued`, `recovery.password_reset_issued`, `account.password_changed`,
+`account.disabled`, `access_key.created`, `access_key.revoked`, `project.visibility_changed`,
+`project.taken_over` and `session.stopped_no_access`.
+
+## Secrets in memory
+
+Every password, cookie, key, reset link and invitation token is held in `std.Redacted` from where it
+is read (a request's body, a cookie, a file, a terminal) to where it is used (hashed, compared, or
+written once to the one answer that shows it), so no `Show`, `dbg` or JSON of a value carrying one
+prints it. The API's drafts hold theirs redacted; the CLI writes its request bodies from structs of
+its own (`*Wire`) at the one place each secret leaves it.
+
+## What the tests show
+
+`pkg/access/src/access_tests.blood` (6 tests): `decide` against the table, for every combination of
+the facts (8,192) and every action; actions asked of the wrong kind of target are hidden; the
+operator reads no organization's content. With a bug planted (anyone who sees a session may steer
+it), 3 fail; with another (a key may remove an owner), 1 fails.
+
+`pkg/store/src/orgs_tests.blood` (4, `db`): grants taken before a removal, a revoke or a password
+change do nothing after (with `hold` made to always agree, 2 of them fail); the last owner stays and
+no one leaves their only organization, with no audit row; an organization's limit holds with eight
+sessions started at once. `store_tests.blood`: an install from before organizations gets one; eight
+people made at once make one operator.
+
+The `access` suite, on the real server (7 tests, CI job `access`):
+
+- **The walk**: every route, as Ada (the operator, owner of A), Carol (member of A), Bob (owner of
+  B), Dan (member of B) and Eve (a stranger, alone in C), each by key and by browser sign-in, against
+  every session, project and person; and with no login at all. 1,008 refusals answer exactly as a
+  missing thing does, 141 are refused with 403, 157 get 401 with no login, and 91 reads are allowed.
+  A snapshot of the database (every table's rows, and the columns any effect would move) is the
+  same before and after all the refusals: no row, event, turn or message to a node. With a route
+  planted to ask the wrong action, both the walk and its table test fail.
+- **Tokens out of place**: an invitation's token, a reset link's, a sign-in cookie's value, a node
+  token and a key with a digit changed, each as a bearer and as the cookie; a key as the cookie; a
+  person's key and sign-in on the node's routes and channel: all 401. Cookie writes from another
+  origin, with none, beside a key, through forwarded headers, and a sibling site's subrequest: 403,
+  and no project made; a top-level navigation from another site reads. A sign-in from another site
+  is refused and sets no cookie.
+- **Links used once**: a second acceptance of an invitation is told it is spent and makes no
+  account; a reset link's second use sets nothing, and the first ended every sign-in.
+- **Ends**: a key that expires while its stream is open ends it within the recheck (about 0.3 s
+  after it expired, here); a password changed in one sign-in ends another at once, and its stream.
+- **Races**: one invitation accepted eight times at once, three rounds: one account each time. Two
+  owners demoting each other at once, ten rounds: exactly one demotion takes, one owner is left.
+  A person removed while four clients send her prompts on two sessions and two streams read them:
+  each prompt is taken before the removal or refused after it, the streams end within 70 ms, no turn
+  of hers goes on unstopped, her sessions are stopping with a final save and nothing is discarded;
+  her private project stays unseen until Ada takes it over, recorded with the removal and the stops.
+  The race test failed first: her queued prompts stayed queued, and now settle as interrupted.
+- **Time**: Bob reads Ada's session and a missing one, 400 times each, interleaved: medians of 2,037
+  and 2,035 µs here.
+- **Load**: ten thousand wrong passwords for one login from eight clients at once, and a hundred
+  correct sign-ins at once (numbers below).
+- **Secrets**: after sign-ins, invitations, a reset and a key, no table read as text, no error and no
+  line of the server's log holds any password, cookie, key or token used.
+
+### Numbers
+
+On this machine (16 CPUs; CI has 4 slower ones), with the server's four API workers:
+
+| What | Here |
+| :--- | :--- |
+| One scrypt hash, N = 2^17 | 153 ms alone, 177 ms each with four at once |
+| 10,000 wrong passwords, eight clients | 2.8 s: 8 hashed and wrong, 8,539 slowed (429), 1,453 told busy (503) |
+| Another person's reads meanwhile | median 2.08 ms, slowest 4.1 ms (before: 2.12 ms, 2.27 ms) |
+| The server's memory | 14.8 MB before, 15.9 MB after |
+| 100 correct sign-ins at once | all in after 8.7 s, 5,678 tries, at most 133 for one |
+| Another person's reads meanwhile | median 2.08 ms, slowest 8.1 ms |
+| The server's memory | at most 278 MB: two hashes' 256 MiB above the 14.8 MB it started at |
+| A refusal against a missing thing | medians 2,037 and 2,035 µs |
+
+## Left for later, and not covered
+
+- **The web console** (4.2a), shared control, email, sign-up without an invitation, sign-in with
+  GitHub or a company, budgets, people making organizations, renaming them, and deleting a project,
+  an account or an organization (4.4).
+- **Per-address budgets**: none, for the reason above.
+- **A machine's channel**, and requests with a node's token, ending when its organization or its
+  owner loses access: 4.1b's, on this table (`EvictMachine`, and a machine whose owner is gone).
+- **Landing a removed person's session**: the lander refuses each step for them (`may_still_land`);
+  the test shows the person can no longer be acted for (`actor_in` is gone), not a landing stopped
+  between its push's start and end, which is one git push.
+- The tests ran on Docker workspaces' paths only where Phase 3's suites already run them; the
+  `access` suite runs with no node, so "no message to a node" is shown by no turn, ask or workspace
+  row changing.
+
 
 ## Scenarios
 

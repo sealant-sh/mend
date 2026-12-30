@@ -158,7 +158,14 @@ priv fn password_endpoint(mut io: Io, at: Endpoint, a: Args, mut secrets: Secret
     let password = next_secret(mut secrets, "Password for $login: ")?
     // The one place the password is written out: the body of the sign-in request itself.
     let body = std.json.encode(SignInWire { login: login.clone(), password: password.expose().to_owned() })
-    let (status, text, cookie) = sign_in_call(mut io, Endpoint { server: at.server.clone(), key: "" }, body)?
+    // The server works out a few passwords at a time and says 503 to more: try again for a while.
+    let tries: u64 = 0
+    let (status, text, cookie) = loop {
+        let got = sign_in_call(mut io, Endpoint { server: at.server.clone(), key: "" }, body)?
+        tries += 1
+        if got.0 != 503 || tries >= 60 { break got }
+        io.sleep(500)?
+    }
     if status == 401 {
         say("wrong login or password.")
         fail done(3)
