@@ -26,7 +26,12 @@ pub enum Cmd {
     Recover { session: str, chain: str, choice: str, n: u64, confirm: str, json: bool }
     /// `mend project store <project>`: what its saves cost in the store.
     ProjectStore { project: str, json: bool }
-    Diff { session: str }
+    /// `mend diff <session> [--turn N]`.
+    Diff { session: str, turn: str = "" }
+    /// `mend checkpoints <session> [--json]`.
+    Checkpoints { session: str, json: bool }
+    /// `mend land <session> [--as NAME] [--json] [--no-wait]`.
+    Land { session: str, name: str, json: bool, wait: bool = true }
     /// `mend server start`. Empty fields were not given, so what the install remembers is used.
     ServerStart { runtime: str, image: str, codex_login: str, port: u16 }
     ServerStop
@@ -322,9 +327,22 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             .Sessions { json: w.json }
         },
         "diff" => {
-            let w = words(args, 1, topic, [])?
+            let w = words(args, 1, topic, ["--turn"])?
             if w.help { return .Help { topic } }
-            .Diff { session: one(w, topic, "a session")? }
+            let turn = w.values.lookup("--turn") ?? ""
+            let parsed: Option<u64> = try std.num.parse_u64(turn)
+            if !turn.is_empty() && parsed.is_none() { fail usage("--turn takes a turn's number, not $turn.", topic) }
+            .Diff { session: one(w, topic, "a session")?, turn }
+        },
+        "checkpoints" => {
+            let w = words(args, 1, topic, ["--json"])?
+            if w.help { return .Help { topic } }
+            .Checkpoints { session: one(w, topic, "a session")?, json: w.json }
+        },
+        "land" => {
+            let w = words(args, 1, topic, ["--as", "--json", "--no-wait"])?
+            if w.help { return .Help { topic } }
+            .Land { session: one(w, topic, "a session")?, name: w.values.lookup("--as") ?? "", json: w.json, wait: !w.switches.contains("--no-wait") }
         },
         _ => fail usage("there is no command called $topic.", ""),
     }
@@ -354,10 +372,12 @@ pub const MAIN_HELP: str = """
       mend sessions [--json]
       mend saves <session> [--json]
       mend export <session> <workspace> [--json] [--no-wait]
-      mend diff <session>
       mend session delete <session> [--confirm CODE]
       mend recover <session> <chain> (--earlier N | --without) [--confirm CODE]
       mend project store <project> [--json]
+      mend diff <session> [--turn <n>]
+      mend checkpoints <session> [--json]
+      mend land <session> [--as <name>] [--json] [--no-wait]
       mend server start | stop | status | logs
       mend --help, mend <command> --help, mend --version
 
@@ -522,10 +542,33 @@ pub fn help_for(topic: str) -> Option<str> {
 
             """,
         "diff" => """
-            Usage: mend diff <session>
+            Usage: mend diff <session> [--turn <n>]
 
-            Prints the change the agent made in the session, as git diff shows it, against the
-            commit it started from. It is the change as of the session's latest turn.
+            Prints the session's change, as git diff shows it, against the commit it started
+            from: the change as of its newest checkpoint. With --turn, the change turn n made,
+            from the checkpoint before it to its own. It comes from the server's checkpoints, so
+            it works once the workspace is gone and after the session moved to another machine.
+
+            """,
+        "checkpoints" => """
+            Usage: mend checkpoints <session> [--json]
+
+            Lists the session's checkpoints, oldest first: a commit the server makes of the
+            workspace's repository at the end of each turn, and for each landing. Each is what
+            git add -A would stage there, on the commit HEAD was at. Files whose own clean
+            filter the server does not run are named.
+
+            """,
+        "land" => """
+            Usage: mend land <session> [--as <name>] [--json] [--no-wait]
+
+            Lands the session's change as the branch mend/<name> of the project's repository:
+            what the agent committed, and what it left uncommitted committed as you. The
+            workspace saves its work first, so nothing it holds is left behind. The branch only
+            ever moves forward, never by force, and the session's own branch is never touched.
+            Without --as, it lands where the last landing went, or to mend/s-<the session's
+            first eight hex digits>. Only the session's owner lands it. A turn that is running
+            is let finish first: land once it ends.
 
             """,
         "server" | "server start" | "server stop" | "server status" | "server logs" => return .Some(SERVER_HELP),

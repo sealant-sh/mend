@@ -425,7 +425,10 @@ priv fn with_own_guest() -> bool needs { Sys, std.sys.Stdio, std.sys.Fs } {
     let mark = now()
     let stopped = try {
         let c = Conn.open(socket)?
-        let sleeper = begin(mut c, spec("sleeper", ["sleep", "100"], .Pipes, .Current))?
+        // It ignores the TERM of its stop, so the guest waits out the grace and is still there to
+        // refuse a start.
+        let sleeper = begin(mut c, spec("sleeper", ["sh", "-c", "trap '' TERM; echo ready; exec sleep 100"], .Pipes, .Current))?
+        let _ = Sys.sleep_ms(100)
         expect_done(c.call(.Shutdown { grace_ms: 500 })?, "shutdown")?
         let refused = c.call(.Start { start: spec("late", ["true"], .Pipes, .Current) })?
         if refused != (guestproto.Reply.Failed { error: .ShuttingDown }) { fail broke("start while stopping: ${std.text.show(refused)}") }

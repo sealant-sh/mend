@@ -51,7 +51,7 @@ jobs:
       - run: blood pkg fetch
       - run: blood --frozen check
       - run: blood --frozen lint
-      - run: blood --frozen test --skip-tag db --skip-tag docker --skip-tag vm --skip-tag marrow --skip-tag git --skip-tag capture-bin --skip-tag guest-bin --skip-tag s3 --skip-tag saves --skip-tag measure
+      - run: blood --frozen test --skip-tag db --skip-tag docker --skip-tag vm --skip-tag marrow --skip-tag git --skip-tag capture-bin --skip-tag guest-bin --skip-tag s3 --skip-tag saves --skip-tag landing --skip-tag measure
       - name: Build and run the CLI and the server
         run: |
           mkdir -p out
@@ -101,7 +101,7 @@ jobs:
           MEND_CRASH_ROUNDS: "20"
         run: |
           set -o pipefail
-          blood --frozen test --tag db --skip-tag saves --skip-tag resume --skip-tag removal --skip-tag retention --skip-tag recover --skip-tag measure --show-output 2>&1 | tee out/db-tests.txt
+          blood --frozen test --tag db --skip-tag saves --skip-tag resume --skip-tag removal --skip-tag retention --skip-tag recover --skip-tag landing --skip-tag measure --show-output 2>&1 | tee out/db-tests.txt
           if grep -q 'SKIPPED' out/db-tests.txt; then
             echo "a database or node test was skipped, which proves nothing" >&2
             exit 1
@@ -436,8 +436,8 @@ jobs:
           grep -q 'executed=5 ' out/retention-tests.txt || { echo "not every retention test ran" >&2; exit 1; }
 
   # Going on after a lost pack, end to end on two nodes: a pack lost in the head, in an older
-  # capture the head still names, and in the home chain; each choice made by the CLI, without a
-  # terminal, and restored on the second machine. A skipped test fails it.
+  # capture the head still names, in the home chain, and one both chains name; each choice made by
+  # the CLI, without a terminal, and restored on the second machine. A skipped test fails it.
   recover:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -490,8 +490,65 @@ jobs:
           blood --frozen test --tag recover --show-output 2>&1 | tee out/recover-tests.txt
           if grep -q 'SKIPPED' out/recover-tests.txt; then echo "a recover test was skipped, which proves nothing" >&2; exit 1; fi
           grep -q ' skipped=0 refused=0' out/recover-tests.txt || { echo "a recover test was skipped or refused" >&2; exit 1; }
-          grep -q 'executed=3 ' out/recover-tests.txt || { echo "not every recover test ran" >&2; exit 1; }
+          grep -q 'executed=4 ' out/recover-tests.txt || { echo "not every recover test ran" >&2; exit 1; }
 
+
+  # Checkpoints and landing: the real server, a node, Docker workspaces and the scripted Codex;
+  # each checkpoint against real git, landings into the project's repository and a git server of
+  # the test's own, the server killed at each step of a landing. A skipped test fails it.
+  landing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: mend
+          POSTGRES_PASSWORD: mend-ci
+          POSTGRES_DB: mend
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mend"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      BLOOD_CC: clang-18
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Blood, musl and OpenSSL 3 headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends musl-dev libssl-dev
+          ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - name: Build the CLI, the server, the node, its proxy, the static guest and the base image
+        run: |
+          mkdir -p out
+          blood --frozen build mend.main -o out/mend
+          blood --frozen build mend.server.main -o out/mend-server
+          blood --frozen build node.main -o out/mend-node
+          blood --frozen build proxy.main -o out/mend-egress
+          blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
+          docker build -t mend-base:ci images/base
+      - name: Checkpoints, diffs and landing
+        shell: bash
+        env:
+          MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
+          MEND_CLI_BIN: ${{ github.workspace }}/out/mend
+          MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
+          MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
+          MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
+          MEND_NODE_TEST_IMAGE: mend-base:ci
+        run: |
+          set -o pipefail
+          blood --frozen test --tag landing --skip-tag measure --show-output 2>&1 | tee out/landing-tests.txt
+          if grep -q 'SKIPPED' out/landing-tests.txt; then echo "a landing test was skipped, which proves nothing" >&2; exit 1; fi
+          grep -q ' skipped=0 refused=0' out/landing-tests.txt || { echo "a landing test was skipped or refused" >&2; exit 1; }
+          grep -q 'executed=3 ' out/landing-tests.txt || { echo "not every landing test ran" >&2; exit 1; }
   # mend-egress: its OpenSSL binding, the pure policy core, and the built proxy end to end
   # against the stand-in internet in apps/mend-egress/testdata. A skipped test fails it.
   egress:
@@ -588,6 +645,8 @@ jobs:
           grep -q ' skipped=0 refused=0' capture-bin.log || { echo "a mend-capture test was skipped or refused" >&2; exit 1; }
       - name: Fuzz the format's decoders
         run: blood --frozen test pkg/capture/format -k fuzz --fuzz 60s
+      - name: Fuzz the git parsers checkpoints read a capture with
+        run: blood --frozen test pkg/gitdata -k fuzz --fuzz 60s
       - name: The static build captures and restores
         run: |
           blood --frozen build mendcap.main --target x86_64-linux-musl -o out/mend-capture-static

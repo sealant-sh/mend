@@ -261,3 +261,13 @@ pub struct FencedWord {
     pub inc: u64
     pub upto: u64
 }
+
+/// `POST /node/marked`: the capture a landing's mark is, or why none could be made.
+@derive(std.Json, Eq, Show)
+pub struct MarkedWord {
+    pub session: str
+    pub ask: u64
+    /// The `repo` chain's capture, 0 when none.
+    pub n: u64 = 0
+    pub why: str = ""
+}

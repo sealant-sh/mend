@@ -133,10 +133,10 @@ pub layer mend.server.Front(store_secret: Vec<u8>): http.Exchange needs { Hub, s
 
 /// The API routes that need the database, run on the worker pool. Each request provides its own
 /// `sql.Db` over the shared pool, because `sql.Db` itself cannot cross threads.
-pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>): http.WorkerHandler needs { Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>): http.WorkerHandler needs { Hub, ossl.Sys, czstd.Sys, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         provide { sql.pg.Pooled(pool) } {
-            let answered = if is_capture_route(meta.route_id) { try answer_capture(meta, req, keep.clone()) } else if meta.route_id == api.Route.Recover.id() { try answer_recover(req, keep.clone()) } else { try answer(meta, req) }
+            let answered = if is_capture_route(meta.route_id) { try answer_capture(meta, req, keep.clone()) } else if meta.route_id == api.Route.Recover.id() { try answer_recover(req, keep.clone()) } else if is_change_route(meta.route_id) { try answer_change_route(meta, req, keep.clone()) } else { try answer(meta, req) }
             match answered {
                 .Ok(o) => o,
                 .Err(e) => {
@@ -150,6 +150,19 @@ pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>): http.Worker
             }
         }
     }
+}
+
+/// The routes of checkpoints, diffs and landings: they run the server's git.
+priv fn is_change_route(id: u32) -> bool {
+    id == api.Route.Diff.id() || id == api.Route.Checkpoints.id() || id == api.Route.Land.id() || id == api.Route.Landings.id()
+}
+
+priv fn answer_change_route(meta: http.RequestMeta, req: http.Request, keep: Option<Keeping>) -> http.Outcome needs { sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+    let .Some(route) = api.Route.from_id(meta.route_id) else { return not_found() }
+    let .Some(person) = caller(req)? else { return error_reply(401, "unauthorized", "send Authorization: Bearer <access key>") }
+    let id = req.param(0) ?? ""
+    if !api.is_uuid(id) { return not_found() }
+    answer_change(route, req, person, id, keep)?
 }
 
 /// The person whose key the request carries, or `None`.
@@ -199,7 +212,7 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
     }
     // A session route's id: anything that is not a UUID cannot name a session.
     let id = req.param(0) ?? ""
-    let needs_id = route == api.Route.GetSession || route == api.Route.SendPrompt || route == api.Route.Interrupt || route == api.Route.Events || route == api.Route.Diff || route == api.Route.StopSession || route == api.Route.Saves || route == api.Route.Export || route == api.Route.Discard || route == api.Route.DeleteSession || route == api.Route.ProjectStore
+    let needs_id = route == api.Route.GetSession || route == api.Route.SendPrompt || route == api.Route.Interrupt || route == api.Route.Events || route == api.Route.Diff || route == api.Route.StopSession || route == api.Route.Saves || route == api.Route.Export || route == api.Route.Discard || route == api.Route.DeleteSession || route == api.Route.ProjectStore || route == api.Route.Checkpoints || route == api.Route.Land || route == api.Route.Landings
     if needs_id && !api.is_uuid(id) { return not_found() }
     match route {
         .Health => json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node() }),
@@ -362,15 +375,6 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             json_reply(200, api.StoreBytes { bytes: z.bytes, captures: z.captures, packs: z.packs, deleting: z.deleting })
         },
         .Recover => not_found(),
-        .Diff => {
-            let .Some(c) = store.session_change(person, id)? else { return not_found() }
-            if c.change_turn is .None { return error_reply(404, "no_change", "no turn of this session has reported its change yet") }
-            if c.change_size > nodeproto.MAX_CHANGE.to_i64() {
-                return error_reply(413, "too_large", "the change is ${c.change_size} bytes, more than the ${nodeproto.MAX_CHANGE} the server keeps")
-            }
-            if !c.change_complete { return error_reply(503, "unavailable", "the change is still arriving; try again") }
-            .Reply(http.Response.bytes(200, c.change ?? []).with_content_type("text/x-diff"))
-        },
         .Events => {
             let after: i64 = match req.header("Last-Event-ID") {
                 .None => 0,
@@ -388,6 +392,7 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             }
             .Pull { head: stream_head() ?? http.ResponseHead.new(200), flight: http.FlightId.new(flight) }
         },
+        .Diff | .Checkpoints | .Land | .Landings => not_found(),
     }
 }
 

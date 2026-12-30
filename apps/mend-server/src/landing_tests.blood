@@ -1,0 +1,51 @@
+namespace mend.server
+
+// The landing's plan, ADR 0007's `planLanding`: what is pushed, from the checkpoint's tree T, the
+// agent's head H and what the last landing to the branch pushed L.
+
+priv fn plan_of(t: str, h: str, l: str, tree_h: str, tree_l: str, h_in_l: bool, l_in_h: bool) -> str {
+    match plan_landing(t, h, l, tree_h, tree_l, h_in_l, l_in_h, "B", "TB") {
+        .Push(c) => "push $c",
+        .Commit(ps) => "commit on ${std.text.join(ps, ",")}",
+        .Nothing(why) => "nothing: $why",
+    }
+}
+
+test "the agent's own commit is pushed as it is when it holds the whole change" {
+    assert plan_of("T", "H", "", "T", "", false, false) == "push H"
+}
+
+test "what the agent left uncommitted is committed on its commits" {
+    assert plan_of("T", "H", "", "TH", "", false, false) == "commit on H"
+}
+
+test "a session whose work is the commit it started from has nothing to land" {
+    assert plan_landing("TB", "B", "", "TB", "", false, false, "B", "TB") is .Nothing(_)
+}
+
+test "after a landing, with the agent's head in it and the tree the same, nothing is new" {
+    assert plan_of("TL", "H", "L", "TH", "TL", true, false).starts_with("nothing: nothing new")
+    assert plan_of("TL", "L", "L", "TL", "TL", true, true).starts_with("nothing: nothing new")
+}
+
+test "after a landing, work only in the work tree is committed on the last landing, so it fast-forwards" {
+    assert plan_of("T2", "H", "L", "TH", "TL", true, false) == "commit on L"
+}
+
+test "after a landing, an agent that committed on it goes on from its head" {
+    assert plan_of("TH", "H", "L", "TH", "TL", false, true) == "push H"
+    assert plan_of("T", "H", "L", "TH", "TL", false, true) == "commit on H"
+}
+
+test "an agent that committed beside the last landing is joined with it, never rewritten" {
+    assert plan_of("T", "H", "L", "TH", "TL", false, false) == "commit on L,H"
+}
+
+test "an unborn HEAD commits the tree on nothing" {
+    assert plan_of("T", "", "", "", "", false, false) == "commit on "
+}
+
+test "a landing's name is a short lowercase one" {
+    for good in ["fix-auth", "a", "v1.2", "x_y", "0day"] { assert landing_name_ok(good) }
+    for bad in ["", "Fix", "-x", ".x", "a..b", "a.", "a.lock", "a/b", "a b", "ü", "x".repeat(65)] { assert !landing_name_ok(bad) }
+}

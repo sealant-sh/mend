@@ -385,7 +385,7 @@ over 40 ms round trips four objects at a time, is 2.8 s. A first version fetched
 object's memory, and a large restore peaked at 4 GiB. Four fetchers of its own, fed one object at a
 time with at most 128 MiB out, keep the node at 144 MiB.
 
-Found while measuring, not changed here: the node's diff after a turn (`code.diff`, step 1) holds
+Found while measuring, and gone with checkpoints (step 6): the node's diff after a turn (`code.diff`, step 1) held
 the whole `git diff` in memory, so a repository that does not ignore a large `node_modules` makes
 the node take gigabytes for it after every turn.
 
@@ -410,8 +410,9 @@ the node take gigabytes for it after every turn.
 - After a restore that failed on a lost pack, the person can read what is lost and wait or retry;
   restoring an earlier capture, or everything but the files that need the lost pack, is step 6's
   (`docs/blood-capture-step6-retention.md`, `mend recover`).
-- The diff a session shows after it moved is against the commit the new workspace restored, not
-  the one the session started from.
+- The diff a session shows after it moved was against the commit the new workspace restored, not
+  the one the session started from. Fixed by checkpoints (`docs/blood-capture-step6-landing.md`):
+  diffs come from the server's commits, against the commit the first workspace started from.
 - Discarding a stale workspace, and removing anything, is step 5's.
 - `docs/blood-capture.md` says the workspace's git runs with `gc.auto=0`; step 6 sets it, with
   `maintenance.auto=false`, when the code is brought in.

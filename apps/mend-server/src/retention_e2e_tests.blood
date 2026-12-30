@@ -47,6 +47,18 @@ priv fn db_text(r: Rig, q: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys
     got ?? ""
 }
 
+/// Waits until every settled turn of session `sid` that names a checkpoint has its capture
+/// registered, and the last one names one.
+priv fn marks_registered(r: Rig, sid: str, ms: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let missing = db_num(r, "SELECT count(*)::bigint FROM turns t WHERE t.session_id = '$sid'::uuid AND t.phase = 'settled' AND (t.checkpoint_n = 0 AND t.checkpoint_why = '' OR NOT EXISTS (SELECT 1 FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = t.session_id AND c.chain = 'repo' AND c.n = t.checkpoint_n) AND t.checkpoint_n > 0)")
+        if missing == 0 { return true }
+        if now_ns() > deadline { return false }
+        sleep_ms(250)
+    }
+}
+
 /// The repository chain's head of session `sid`, 0 before it has one.
 priv fn repo_head(r: Rig, sid: str) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let n = db_num(r, "SELECT coalesce((SELECT max(c.n) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = '$sid'::uuid AND c.chain = 'repo'), 0)::bigint")
@@ -343,6 +355,13 @@ test "every kept capture restores whole after retention runs again and again ove
     }
 }
 
+/// How many lines of `log` say `what`.
+priv fn lines_with(log: str, what: str) -> u64 {
+    let n: u64 = 0
+    for l in log.lines() { if l.contains(what) { n += 1 } }
+    n
+}
+
 /// The server's pid, once it listens again after `restart`.
 priv fn restart(s: Saving, srv: Bg) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     kill_bg(srv)
@@ -395,6 +414,9 @@ priv fn killed_retention(name: str) -> bool needs { std.sys.Net, std.sys.Dns, st
             listed.insert(past, in_workspace(s.r, s.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone())
             let _ = db_run(s.r, "UPDATE worktrees SET retain_at = now() WHERE session_id = '${s.sid}'::uuid")
         }
+        // A refused delete waits a minute on its row. The server's words for it come at the end of a
+        // look, which a kill may cut off, so either one says it.
+        let waiting = db_num(s.r, "SELECT count(*)::bigint FROM store_trash WHERE tries > 0")
         // The store's faults are played again by every start: wait for the deletions to settle.
         check(mut failures, retention_settled(s.r, s.sid, 300_000), "retention settled after its kills")
         let holes = store_holes(s.r, s.store)
@@ -402,7 +424,7 @@ priv fn killed_retention(name: str) -> bool needs { std.sys.Net, std.sys.Dns, st
         let restored = kept_restore(s, listed, mut failures, "after the kills")
         check(mut failures, restored >= 1, "the kept captures were restored")
         let log = std.sys.Fs.read_text(s.server_log) ?? ""
-        check(mut failures, log.contains("refused)"), "the server said deletes were refused")
+        check(mut failures, waiting > 0 || lines_with(log, " refused)") > lines_with(log, "(0 refused)"), "deletes were refused, and tried again later: $waiting waited")
         let left = db_num(s.r, "SELECT count(*)::bigint FROM capture_packs WHERE state = 'gone'")
         check(mut failures, left > 0, "packs were deleted: $left")
         // Deleted twice over: every second delete is waiting its day.
@@ -595,6 +617,8 @@ priv fn deleted(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Pol
             let old = code_in(shown.stdout)
             let stale = sh_run("$at session delete ${s.sid} --confirm $old")?
             check(mut failures, stale.status != (std.sys.Exit.Code { code: 0 }) && stale.stderr.contains("changed"), "an old code deletes nothing: ${stale.stdout}${stale.stderr}")
+            // The turn's end saved a mark: what deleting loses is shown once it is registered.
+            check(mut failures, marks_registered(s.r, s.sid, 120_000), "the turn's mark is registered")
             let again = sh_run("$at session delete ${s.sid} --json")?
             let fresh = json_field(again.stdout, "code")
             let done = sh_run("$at session delete ${s.sid} --confirm $fresh")?

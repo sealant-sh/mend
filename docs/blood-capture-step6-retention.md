@@ -10,8 +10,9 @@ Before this step, saves piled up in the store for good, a session nobody stopped
 workspace for good, and a lost pack left a session with no way on. Now:
 
 - **Retention** (`capture.retain`, `pkg/capture/src/retain.blood`): every `auto` capture for 24
-  hours, then the newest of each UTC hour for 7 days; every `mark` and `final`, each chain's head,
-  and every capture something else reads, for the session's life.
+  hours, then the newest of each UTC hour for 7 days; every `final`, each chain's head, and every
+  capture something else reads, for the session's life. A `mark` is kept while its checkpoint
+  needs it, and then ages as an `auto` does (changed when checkpoints joined, below).
 - **Deleting what nothing needs**, behind a guard that registers and deletions meet on
   (`capture.PackState`, `pkg/store/src/retention.blood`), with a model that explores them.
 - **Deleting a session** (`mend session delete`), its workspaces by the removal ledger.
@@ -41,14 +42,11 @@ workspace for good, and a lost pack left a session with no way on. Now:
 capture of a session still kept; a chain's head is its highest `n` there. `needed` is what
 something else reads: the restores under way (`capture_pins`) and the checkpoint thread's
 `capture_needs (worktree_id, chain, n, why)`, which names every capture a checkpoint, landing or
-diff base reads (migration 5, theirs). Both are read under the worktree's row lock, in the same
-transaction that decides and drops, and the checkpoint thread writes its rows under that lock too
-after checking the capture is there, so a need that arrives between a decision and its drop is
-never missed. Until migration 5 is in, retention reads `capture_needs` only when the table is there
-and every `mark` is kept for the session's life anyway; whichever PR merges second joins the two
-with a test that a capture named only in `capture_needs` survives. The orchestrator agreed the shape
-with both threads; a `needed_by_checkpoints` helper was dropped as it would only return its
-argument.
+diff base reads (migration 5, `docs/blood-capture-step6-landing.md`). Both are read under the
+worktree's row lock, in the same transaction that decides and drops, and the checkpoint thread
+writes its rows under that lock too after checking the capture is there, so a need that arrives
+between a decision and its drop is never missed. `retention_tests.blood` shows a capture named only
+in `capture_needs` surviving a pass, and going at the next one after its row goes.
 
 Today's rule, kept as it is (`thinningPlan` in Mend's `capture-retention.ts`):
 
@@ -56,8 +54,12 @@ Today's rule, kept as it is (`thinningPlan` in Mend's `capture-retention.ts`):
 - From 24 hours, the newest `auto` capture of each fixed UTC hour (by `n`) is kept until 7 days old.
   The newest is chosen among all of the hour's captures, young or old, so a capture that is its
   hour's newest stays so as it ages: a capture's answer changes at most twice.
-- Exactly 7 days old is dropped. `mark` and `final` captures, each chain's head and what is needed
-  are never dropped on their age. Today's `turn` and `suspend` kinds have no counterpart here.
+- Exactly 7 days old is dropped. `final` captures, each chain's head and what is needed are never
+  dropped on their age. A `mark` is what a turn's end or a landing saved for a checkpoint: while
+  its checkpoint is not made, `capture_needs` keeps it; once it is, the server's commit holds what
+  it held, and it ages as an `auto` does, the newest of its hour among the `auto` and `mark`
+  captures. Before checkpoints, marks were kept for the session's life; with one after every turn,
+  that kept a capture an hour for ever. Today's `turn` and `suspend` kinds have no counterpart here.
 - `next` is when the answer can next change with nothing new registered: the worktree's
   `retain_at`, indexed, so a look reads only the worktrees due and never a table whole.
 
@@ -378,6 +380,14 @@ never starts; `mend saves` says how to go on; `mend recover` without a terminal 
 session's row and its record. Then node B restores: everything but `new.bin`; exactly the capture
 before `old.bin`; or the repository whole with the conversation from the earlier capture of the home
 chain (its history without the later turn).
+
+A pack is the project's, by its bytes, so two chains can name one: a pack of a single small chunk
+whose bytes are in both the conversation and a file of the repository has one key. Once marks came
+at every turn's end, the history above made such a pack every run, and the pack the home case lost
+was it. Each of those three cases now loses a pack only its own chain names, and a fourth loses the
+shared one: `mend saves` lists both chains, the next prompt does not run with only the
+conversation chosen for (Codex never starts), and once the repository is chosen for too it runs on
+node B.
 
 ## Measured
 

@@ -1,0 +1,466 @@
+namespace gitdata
+
+// Each parser against what real git says of the same bytes, and the hostile and random inputs
+// they must refuse without trapping. Needs git on PATH.
+
+priv fn sh(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("bash")
+    c.args = ["-c", "set -eu\nexport GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t\ntrap 'echo \"failed ($$?): $$BASH_COMMAND\" >&2' ERR\n$script"]
+    let out = std.sys.Process.run(c) catch {
+        std.sys.Nonzero { output } => {
+            let _ = dbg(output.stderr.clone())
+            fail std.sys.Nonzero { output }
+        }
+        e => fail e
+    }
+    out.stdout
+}
+
+priv fn sh_ok(script: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("bash")
+    c.args = ["-c", "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null\n$script"]
+    let st = try std.sys.Process.run_status(c)
+    match st { .Ok(o) => o.status == .Code { code: 0 }, .Err(_) => false }
+}
+
+priv fn scratch(name: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    sh("mktemp -d \"$${TMPDIR:-/tmp}/mend-gitdata-$name.XXXXXX\"")?.trim()
+}
+
+priv fn done(dir: str) needs { std.sys.Process } {
+    let _ = sh_ok("chmod -R u+rwx '$dir' 2>/dev/null; rm -rf '$dir'")
+}
+
+priv fn b(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+@tag("git")
+test "object ids are git's, in SHA-1 and SHA-256 repositories" (_seed: u64, mut tape: std.Tape) {
+    provide { std.sys.Host } {
+        let d = scratch("ids")?
+        let _ = sh("git init -q '$d/one' && git init -q --object-format=sha256 '$d/two'")?
+        let good = true
+        for _ in 0u64..8 {
+            let data = tape.bytes(3_000)
+            std.sys.Fs.write("$d/blob", data.clone())?
+            let one = sh("git -C '$d/one' hash-object '$d/blob'")?.trim()
+            let two = sh("git -C '$d/two' hash-object '$d/blob'")?.trim()
+            if hex(object_id(.Sha1, .Blob, data.view_of()).view_of()) != one { good = false }
+            if hex(object_id(.Sha256, .Blob, data.view_of()).view_of()) != two { good = false }
+        }
+        done(d)
+        assert good
+    }
+}
+
+@tag("git")
+test "a tree is git mktree's, sorted as git sorts it" {
+    provide { std.sys.Host } {
+        let d = scratch("tree")?
+        let _ = sh("git init -q '$d/r' && cd '$d/r' && printf a > a && printf b > b.c && git hash-object -w a b.c >/dev/null")?
+        let a = sh("git -C '$d/r' hash-object '$d/r/a'")?.trim()
+        let bc = sh("git -C '$d/r' hash-object '$d/r/b.c'")?.trim()
+        let sub = sh("cd '$d/r' && printf '100644 blob $a\\tx\\n' | git mktree")?.trim()
+        // `b` the tree sorts after `b.c` the file, as `b/` against `b.`.
+        let want = sh("cd '$d/r' && printf '100644 blob $a\\ta\\n100755 blob $bc\\tb.c\\n040000 tree $sub\\tb\\n120000 blob $a\\tl\\n160000 commit 1111111111111111111111111111111111111111\\tm\\n' | git mktree --missing")?.trim()
+        let sub_bytes = encode_tree([TreeEntry { mode: MODE_FILE, name: b("x"), oid: id_of(a) }])?
+        let entries: Vec<TreeEntry> = [
+            TreeEntry { mode: MODE_GITLINK, name: b("m"), oid: id_of("1111111111111111111111111111111111111111") },
+            TreeEntry { mode: MODE_TREE, name: b("b"), oid: object_id(.Sha1, .Tree, sub_bytes.view_of()) },
+            TreeEntry { mode: MODE_LINK, name: b("l"), oid: id_of(a) },
+            TreeEntry { mode: MODE_EXEC, name: b("b.c"), oid: id_of(bc) },
+            TreeEntry { mode: MODE_FILE, name: b("a"), oid: id_of(a) },
+        ]
+        let bytes = encode_tree(entries)?
+        let got = hex(object_id(.Sha1, .Tree, bytes.view_of()).view_of())
+        let twice = try encode_tree([TreeEntry { mode: MODE_FILE, name: b("a"), oid: id_of(a) }, TreeEntry { mode: MODE_FILE, name: b("a"), oid: id_of(a) }])
+        done(d)
+        assert got == want
+        assert twice.is_err()
+    }
+}
+
+@tag("git")
+test "an index of every version reads as git ls-files says, flags and stages included" {
+    provide { std.sys.Host } {
+        let d = scratch("index")?
+        let script = r#"
+            mk() {
+                git init -q ${2:-} "$1"; cd "$1"
+                mkdir -p a/b; printf 1 > a/b/c; printf 2 > 'sp ace'; printf 3 > "$(printf 'n\001l')"; ln -s a/b/c link
+                long=$(head -c 200 /dev/zero | tr '\0' x); mkdir -p "deep/$long/$long"; printf 4 > "deep/$long/$long/f"
+                git add -A; git commit -qm one
+                printf 5 > new; git add -N new
+                git update-index --assume-unchanged 'sp ace'; git update-index --skip-worktree a/b/c
+                git checkout -q -b side; printf side > conflict; git add conflict; git commit -qm side
+                git checkout -q -; printf main > conflict; git add conflict; git commit -qm main
+                git merge -q side >/dev/null 2>&1 || true
+                cd - >/dev/null
+            }
+            mk "$D/v2"; mk "$D/v3"; mk "$D/v4"; mk "$D/s256" --object-format=sha256
+            git -C "$D/v2" update-index --index-version 2 2>/dev/null || true
+            git -C "$D/v4" update-index --index-version 4
+            git -C "$D/s256" update-index --index-version 4
+        "#
+        let _ = sh("D='$d'\n$script")?
+        let good = true
+        for (name, algo) in [("v2", Algo.Sha1), ("v3", Algo.Sha1), ("v4", Algo.Sha1), ("s256", Algo.Sha256)] {
+            let data = std.sys.Fs.read("$d/$name/.git/index")?
+            let ix = parse_index(data.view_of(), algo)?
+            let want = sh("cd '$d/$name' && git ls-files -s -z | tr '\\0' '\\n'")?
+            let lines: Vec<str> = []
+            for e in ix.entries { lines.push("${octal(e.mode)} ${hex(e.oid.view_of())} ${e.stage}\t${std.text.from_utf8_lossy(e.path.view_of())}") }
+            let mine = std.text.join(lines, "\n")
+            if mine.trim() != want.trim() {
+                std.sys.Stdio.eprintln("index $name:\n--- mine\n$mine\n--- git\n$want")
+                good = false
+            }
+            let flags: u64 = 0
+            for e in ix.entries {
+                if e.valid { flags = flags | 1 }
+                if e.skip_worktree { flags = flags | 2 }
+                if e.intent_to_add { flags = flags | 4 }
+            }
+            if flags != 7 { good = false }
+            // Every byte changed in turn is refused or read, never a trap.
+            for k in 0u64..64 {
+                let bad = data.clone()
+                let at = (k * 7919) % bad.len()
+                bad[at] = bad[at] ^ 0x5a
+                let _ = try parse_index(bad.view_of(), algo)
+            }
+        }
+        done(d)
+        assert good
+    }
+}
+
+priv fn id_of(s: str) -> Vec<u8> { parse_hex(std.bytes.of_str(s).view_of(), .Sha1) ?? [] }
+
+priv fn octal(m: u32) -> str {
+    let out = std.bytes.Bytes.new()
+    let digits: Vec<u8> = []
+    let v = m
+    if v == 0 { return "0" }
+    while v > 0 {
+        digits.push('0' + (v & 7).to_u8())
+        v = v >> 3
+    }
+    let k = digits.len()
+    while k > 0 {
+        k -= 1
+        out.push_byte(digits[k])
+    }
+    out.to_str() ?? ""
+}
+
+@tag("git")
+test "packs git writes pass the check in any pieces; cut, flipped or lying ones do not" (_seed: u64, mut tape: std.Tape) {
+    provide { std.sys.Host } {
+        let d = scratch("pack")?
+        let _ = sh("git init -q '$d/r' && cd '$d/r' && for i in 1 2 3 4 5 6; do seq 1 $$((i * 4000)) > f; head -c 70000 /dev/urandom > r$$i; git add -A; git commit -qm $$i; done && git repack -adq --depth=10 && git count-objects -v | grep in-pack | cut -d' ' -f2 > '$d/count' && cp .git/objects/pack/*.pack '$d/p.pack'")?
+        let count = std.num.parse_u64(std.sys.Fs.read_text("$d/count")?.trim())?
+        let pack = std.sys.Fs.read("$d/p.pack")?
+        let piece_ok = true
+        for _ in 0u64..4 {
+            let pc = PackCheck.new(.Sha1)
+            let at: u64 = 0
+            while at < pack.len() {
+                let n = std.num.min(1 + tape.pick(9_000), pack.len() - at)
+                pc.feed(pack.view_of()[at..at + n]) catch { e => {
+                    std.sys.Stdio.eprintln("refused at piece $at: ${e.why} at ${e.at}")
+                    fail e
+                } }
+                at += n
+            }
+            let s = pc.finish() catch { e => {
+                std.sys.Stdio.eprintln("refused at its end: ${e.why} at ${e.at}")
+                fail e
+            } }
+            if s.objects != count || s.deltas == 0 { piece_ok = false }
+        }
+        let refused = 0u64
+        let tries = 0u64
+        for k in 0u64..40 {
+            let bad = pack.clone()
+            if k < 20 {
+                bad.truncate(1 + (k * 104_729) % (pack.len() - 1))
+            } else {
+                let at = 12 + (k * 104_729) % (pack.len() - 12)
+                bad[at] = bad[at] ^ 0x10
+            }
+            tries += 1
+            let pc = PackCheck.new(.Sha1)
+            let r = try { pc.feed(bad.view_of())?
+                pc.finish()? }
+            if r.is_err() { refused += 1 }
+        }
+        // A pack that names more objects than it holds.
+        let lying = pack.clone()
+        lying[11] = lying[11] + 1
+        let pc2 = PackCheck.new(.Sha1)
+        let lie = try { pc2.feed(lying.view_of())?
+            pc2.finish()? }
+        done(d)
+        assert piece_ok
+        assert refused == tries
+        assert lie.is_err()
+    }
+}
+
+@tag("git")
+test "a pack the server writes is taken by git index-pack --strict" {
+    provide { std.sys.Host } {
+        let d = scratch("write")?
+        let _ = sh("git init -q --bare '$d/r.git' && git init -q --bare --object-format=sha256 '$d/s.git'")?
+        let good = true
+        for (repo, algo) in [("r.git", Algo.Sha1), ("s.git", Algo.Sha256)] {
+            let blob = b("hello\n")
+            let boid = object_id(algo, .Blob, blob.view_of())
+            let tree = encode_tree([TreeEntry { mode: MODE_FILE, name: b("hi"), oid: boid.clone() }])?
+            let toid = object_id(algo, .Tree, tree.view_of())
+            let who = Signature { name: "A <x>", email: "a@x", secs: 1_700_000_000 }
+            let commit = encode_commit(toid.view_of(), [], who, who, "one")
+            let coid = object_id(algo, .Commit, commit.view_of())
+            let (w, head) = PackWriter.begin(algo, 3)
+            let out = std.bytes.Bytes.new()
+            out.push_bytes(head.view_of())
+            out.push_bytes(w.add(.Blob, blob.view_of()).view_of())
+            out.push_bytes(w.add(.Tree, tree.view_of()).view_of())
+            out.push_bytes(w.add(.Commit, commit.view_of()).view_of())
+            out.push_bytes(w.finish().view_of())
+            std.sys.Fs.write("$d/new.pack", out.into_vec())?
+            let ok = sh_ok("git -C '$d/$repo' index-pack --strict --fsck-objects --stdin < '$d/new.pack' >/dev/null && git -C '$d/$repo' update-ref refs/heads/main ${hex(coid.view_of())} && git -C '$d/$repo' fsck --strict --no-dangling")
+            let shown = sh("git -C '$d/$repo' log -1 --format='%an|%ae|%s' main")?.trim()
+            if !ok || shown != "A x|a@x|one" { good = false }
+            let back = commit_tree_parents(commit.view_of(), algo)?
+            if back.0 != toid || !back.1.is_empty() { good = false }
+        }
+        done(d)
+        assert good
+    }
+}
+
+@tag("git")
+test "loose objects read as git cat-file says, and one that lies is refused" {
+    provide { std.sys.Host } {
+        let d = scratch("loose")?
+        let oid = sh("git init -q '$d/r' && cd '$d/r' && printf 'some bytes' | git hash-object -w --stdin")?.trim()
+        let path = "$d/r/.git/objects/${oid[0..2]}/${oid[2..40]}"
+        let file = std.sys.Fs.read(path)?
+        let id = parse_hex(std.bytes.of_str(oid).view_of(), .Sha1) ?? []
+        let l = parse_loose(file.view_of(), id.view_of(), .Sha1)?
+        let other = id.clone()
+        other[0] = other[0] ^ 1
+        let wrong = try parse_loose(file.view_of(), other.view_of(), .Sha1)
+        let extra = file.clone()
+        extra.push(0)
+        let trailing = try parse_loose(extra.view_of(), id.view_of(), .Sha1)
+        // A header that says more than it holds, deflated as git would.
+        let lie = deflate(b("blob 99\0short").view_of())
+        let short = try parse_loose(lie.view_of(), object_id(.Sha1, .Blob, b("short").view_of()).view_of(), .Sha1)
+        done(d)
+        assert l.kind == ObjType.Blob && l.data == b("some bytes")
+        assert wrong.is_err() && trailing.is_err() && short.is_err()
+    }
+}
+
+@tag("git")
+test "a config reads as git config --list reads it" {
+    provide { std.sys.Host } {
+        let d = scratch("config")?
+        let text = "# c\n[core]\n\trepositoryformatversion = 0\n\tfilemode = false ; why\n\tautocrlf=input\n[remote \"or\\\"ig in\"]\n\turl = \"a b\" c\\\n d  \n[Filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n\trequired\n[a.B]\n\tx = \"q;#\\t\\n\"\n[extensions]\n\tobjectFormat = sha256\n"
+        std.sys.Fs.write("$d/config", b(text))?
+        let want = sh("git config --file '$d/config' --list -z | tr '\\0' '\\n'")?
+        let cfg = parse_config(b(text).view_of())?
+        let lines: Vec<str> = []
+        for e in cfg.entries {
+            let k = std.text.from_utf8_lossy(e.key.view_of())
+            match e.value {
+                .Some(v) => lines.push("$k\n${std.text.from_utf8_lossy(v.view_of())}"),
+                .None => lines.push(k),
+            }
+        }
+        let mine = std.text.join(lines, "\n")
+        let filemode = cfg.bool("core.filemode", true)?
+        let format = cfg.word("extensions.objectformat")
+        let bad = try parse_config(b("[core\nx=1\n").view_of())
+        let bad2 = try parse_config(b("[core]\nx=\"open\n").view_of())
+        let bad3 = try parse_config(b("[core]\nx=\\q\n").view_of())
+        done(d)
+        if mine.trim() != want.trim() { std.sys.Stdio.eprintln("--- mine\n$mine\n--- git\n$want") }
+        assert mine.trim() == want.trim()
+        assert !filemode && format == "sha256"
+        assert bad.is_err() && bad2.is_err() && bad3.is_err()
+    }
+}
+
+/// As git asks it: each leading directory first, as a directory; one excluded excludes all under
+/// it, whatever a later pattern says.
+priv fn excluded_with_parents(rules: PatternList, path: [u8]) -> bool {
+    for i in 0..path.len() {
+        if path[i] == '/' {
+            let bud = Budget {}
+            if match_list(rules, path[0..i], true, mut bud) == .Some(true) { return true }
+        }
+    }
+    let bud = Budget {}
+    match_list(rules, path, false, mut bud) ?? false
+}
+
+priv const PIECES: [str; 16] = ["a", "b", "*", "?", "**", "/", "[ab]", "[!a]", "[[:alpha:]]", "\\*", ".", "x", "!", " ", "\\ ", "c*"]
+priv const NAMES: [str; 8] = ["a", "b", "ab", "x", "a.b", "*", "ba", "c"]
+
+priv fn draw_pattern(mut tape: std.Tape) -> str {
+    let s = std.bytes.Bytes.new()
+    let n = 1 + tape.pick(5)
+    for _ in 0..n { s.push_str(PIECES[tape.pick(PIECES.len())]) }
+    if tape.pick(5) == 0 { s.push_byte('/') }
+    s.to_str() ?? "a"
+}
+
+priv fn draw_path(mut tape: std.Tape) -> str {
+    let parts: Vec<str> = []
+    let n = 1 + tape.pick(3)
+    for _ in 0..n { parts.push(NAMES[tape.pick(NAMES.len())].clone()) }
+    std.text.join(parts, "/")
+}
+
+@tag("git")
+test "ignore patterns match as git check-ignore matches them, at random" (_seed: u64, mut tape: std.Tape) {
+    provide { std.sys.Host } {
+        let d = scratch("ignore")?
+        let _ = sh("git init -q '$d/r'")?
+        let good = true
+        for _ in 0u64..6 {
+            let pats: Vec<str> = []
+            for _ in 0..1 + tape.pick(4) { pats.push(draw_pattern(mut tape)) }
+            let text = std.text.join(pats, "\n")
+            std.sys.Fs.write("$d/r/.gitignore", b("$text\n"))?
+            let paths: Vec<str> = []
+            for _ in 0u64..12 { paths.push(draw_path(mut tape)) }
+            // Each path asked as a file, alone: check-ignore --no-index matches what it is told,
+            // without asking whether a parent is excluded.
+            let list = std.text.join(paths, "\n")
+            std.sys.Fs.write("$d/paths", b("$list\n"))?
+            let said = sh("cd '$d/r' && git check-ignore --no-index --stdin -v -n < '$d/paths' || true")?
+            let rules = parse_ignore(b("$text\n").view_of(), [])?
+            let lines = said.lines()
+            for i in 0..paths.len() {
+                let line = if i < lines.len() { lines[i].clone() } else { "" }
+                // `::\t<path>` when nothing matched; a negation is reported as a match too.
+                let git_ex = !line.starts_with("::") && !line.contains(":!")
+                let mine = excluded_with_parents(rules, b(paths[i]).view_of())
+                if mine != git_ex {
+                    std.sys.Stdio.eprintln("patterns:\n$text\npath ${paths[i]}: git says '$line', mine $mine")
+                    good = false
+                }
+            }
+        }
+        done(d)
+        assert good
+    }
+}
+
+test "names fsck refuses, in every spelling git checks" {
+    let refused = [".git", ".GIT", ".Git", "git~1", "GIT~1", ".git.", ".git ", ".git. . ", "..", ".", "", "a/b", ".g\u{200c}it", "\u{feff}.git", ".gi\u{200d}t"]
+    let taken = ["git", ".gitx", "a.git", ".gi", "git~2", ".git~1", ".gitignore", "..a", "...", ".g\u{200c}itx"]
+    let all_refused = true
+    for n in refused { if tree_name_refused(b(n).view_of(), false).is_none() { all_refused = false } }
+    let all_taken = true
+    for n in taken { if tree_name_refused(b(n).view_of(), false) is .Some(_) { all_taken = false } }
+    assert all_refused
+    assert all_taken
+    assert tree_name_refused(b(".gitmodules").view_of(), true).is_some()
+    assert tree_name_refused(b("GITMOD~1").view_of(), true).is_some()
+    assert tree_name_refused(b(".gitmodules").view_of(), false).is_none()
+}
+
+@tag("git")
+test "ref names are what git check-ref-format takes, at random" (_seed: u64, mut tape: std.Tape) {
+    provide { std.sys.Host } {
+        let parts = ["refs", "heads", "a", ".x", "x.lock", "..", "@", "@{", "b c", "~", "^", ":", "?", "*", "[", "\\", "", "x.", "mend", "ü"]
+        let good = true
+        for _ in 0u64..30 {
+            let s = std.bytes.Bytes.new()
+            let n = 1 + tape.pick(4)
+            for k in 0..n {
+                if k > 0 { s.push_byte('/') }
+                s.push_str(parts[tape.pick(parts.len())])
+            }
+            let name = s.to_str() ?? ""
+            let git = sh_ok("git check-ref-format '$name'")
+            if ref_name_ok(b(name).view_of(), false) != git {
+                std.sys.Stdio.eprintln("ref '$name': git $git")
+                good = false
+            }
+        }
+        assert good
+    }
+}
+
+test "fuzz: no bytes make a ref, config, index, ignore, attributes, loose or pack parser trap" (_seed: u64, mut tape: std.Tape) {
+    for _ in 0u64..16 {
+        let data = tape.bytes(600)
+        let _ = try parse_ref_file(data.view_of(), .Sha1)
+        let _ = try parse_packed_refs(data.view_of(), .Sha1)
+        let _ = try parse_gitfile(data.view_of())
+        let _ = try parse_shallow(data.view_of(), .Sha256)
+        let _ = try parse_config(data.view_of())
+        let _ = try parse_index(data.view_of(), .Sha1)
+        let ig = try parse_ignore(data.view_of(), b("a").view_of())
+        if ig is .Ok(l) {
+            let bud = Budget { left: 20_000 }
+            let _ = match_list(l, data.view_of(), false, mut bud)
+        }
+        let at = try parse_attrs(data.view_of(), [], true)
+        if at is .Ok(f) {
+            let bud = Budget { left: 20_000 }
+            let _ = checkin_attrs([f], [], b("x/y").view_of(), mut bud)
+        }
+        let _ = try parse_loose(data.view_of(), [0; 20], .Sha1)
+        let pc = PackCheck.new(.Sha1)
+        let _ = try { pc.feed(data.view_of())?
+            pc.finish()? }
+        let p = PackCheck.new(.Sha1)
+        let head = b("PACK\0\0\0\x02\0\0\0\x03")
+        for x in data { head.push(x) }
+        let _ = try { p.feed(head.view_of())?
+            p.finish()? }
+        let s = text_stats(data.view_of())
+        let _ = is_binary(s)
+        let _ = ident_to_git(data.view_of())
+        let _ = to_git(Conversion { crlf: .Auto, ident: true }, data.view_of(), false)
+    }
+}
+
+test "a pattern made to take exponential time is cut off by its budget" {
+    let p = parse_pattern(b("*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b").view_of())
+    let text = b("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    let bud = Budget { left: 100_000 }
+    let hit = match_basename(p, text.view_of(), mut bud)
+    assert !hit
+    assert bud.spent || bud.left > 0
+}
+
+test "line endings convert as git's convert.c converts them" {
+    let a = Checkin { text: .True }
+    let c = conversion(a, .No, false, [])
+    assert c.crlf == CrlfAction.TextInput
+    assert to_git(c, b("a\r\nb\r\nc\rd").view_of(), false) == b("a\nb\nc\rd")
+    let auto = conversion(Checkin { text: .Value(b("auto")) }, .No, false, [])
+    assert auto.crlf == CrlfAction.Auto
+    assert to_git(auto, b("a\r\nb\r\n").view_of(), false) == b("a\nb\n")
+    // Text that has a lone CR is binary to `auto`.
+    assert to_git(auto, b("a\r\nb\rc").view_of(), false) == b("a\r\nb\rc")
+    // The index's blob had CRLFs: `auto` leaves them.
+    assert to_git(auto, b("a\r\nb\r\n").view_of(), true) == b("a\r\nb\r\n")
+    assert conversion(Checkin {}, .Yes, false, []).crlf == CrlfAction.AutoCrlf
+    assert conversion(Checkin {}, .No, false, []).crlf == CrlfAction.Binary
+    assert conversion(Checkin { text: .False }, .Yes, false, []).crlf == CrlfAction.Binary
+    assert conversion(Checkin { eol: .Value(b("crlf")) }, .No, false, []).crlf == CrlfAction.TextCrlf
+    assert ident_to_git(b(r"x $Id: abc $ y $Id$ $Id: a").view_of()) == b(r"x $Id$ y $Id$ $Id: a")
+    assert ident_to_git(b("x $$Id: a\nb$$").view_of()) == b("x $$Id: a\nb$$")
+    let lfs = conversion(Checkin { filter: .Value(b("lfs")) }, .No, false, [b("lfs")])
+    assert lfs.foreign == "filter lfs"
+    assert conversion(Checkin { filter: .Value(b("lfs")) }, .No, false, []).foreign == ""
+}

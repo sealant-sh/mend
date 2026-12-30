@@ -182,7 +182,9 @@ priv fn holder_of(r: Rig, sid: str) -> (str, i64) needs { std.sys.Net, std.sys.D
 /// a stop first, and the session on node B: what B restores is what A had.
 priv fn resume_after_death(name: str, stop_first: bool) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
     let failures: Vec<str> = []
-    let .Some((s, srv, node)) = saving(name, [], [], mut failures) else { return node_unset() }
+    // The server's git for checkpoints, from PATH.
+    let .Some((s, srv, node)) = saving(name, ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], [], mut failures) else { return node_unset() }
+    let base = git_in(rig_path(s.r, "repo"), "rev-parse refs/heads/main")
     let made_b: Option<NodeB> = try node_b(s.r)
     let .Some(b) = made_b else {
         end_saving(s, srv, node, ["node B could not be made"])
@@ -260,6 +262,22 @@ priv fn resume_after_death(name: str, stop_first: bool) -> bool needs { std.sys.
         // The session works on, on node B.
         let _ = in_workspace_b(s.r, b, s.sid, "agent", "cd /workspace/repo && printf '10\n' > codex-words && printf '0.01\n' > codex-delay")?
         check(mut failures, turn(s, "third", mut failures)? == "completed", "a turn after the move completes on node B")
+        // Its checkpoints go on, and its diff is against the commit it started from on node A,
+        // not the one node B restored: the work node A made is in it.
+        let third = wait_checkpoint(s, 0, 180_000)
+        let truth = in_workspace_b(s.r, b, s.sid, "agent", GIT_TREE)?.stdout.trim()
+        check(mut failures, third is .Some(c) && c.state == "made" && c.tree == truth, "node B's turn makes a checkpoint, git's tree $truth: ${std.text.show(third)}")
+        let listed: Option<api.CheckpointList> = try std.json.decode<api.CheckpointList>(checkpoints_body(s))
+        check(mut failures, listed is .Some(l) && l.base == base, "the session's base is the commit it started from on node A, $base: ${checkpoints_body(s)}")
+        let whole = call(s.port, "GET", "/sessions/${s.sid}/diff", s.r.key, "")?
+        check(mut failures, whole.status == 200 && whole.body.contains("changes.txt") && whole.body.contains("+third"), "the session's diff after the move holds node A's turns and node B's: ${whole.status}")
+        let landed = land_now(s, "after-move")?
+        if landing_of(landed) is .Some(l) {
+            let done = wait_landing(s, l.id, 240_000)
+            check(mut failures, done is .Some(d) && d.state == "pushed", "a landing after the move lands: ${std.text.show(done)}")
+            check(mut failures, git_in(rig_path(s.r, "repo"), "show refs/heads/mend/after-move:changes.txt").contains("third"), "with node B's work in it")
+        }
+        check(mut failures, git_in(rig_path(s.r, "repo"), "rev-parse refs/heads/main") == base, "the session's branch never moved")
     }
     check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
     if nb is .Some(x) { kill_bg(x) }

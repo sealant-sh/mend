@@ -13,7 +13,8 @@ pub enum Route {
     SendPrompt
     Interrupt
     Events
-    /// The session's change after its latest turn, as `git diff` bytes.
+    /// The session's change, as `git diff` bytes, from the server's checkpoints: against the
+    /// commit it started from, or with `?turn=N` the change turn N made.
     Diff
     /// Stop the session with a final save of its workspace. Asked again, it tries again.
     StopSession
@@ -32,16 +33,22 @@ pub enum Route {
     Recover
     /// What a project's saves cost in the store.
     ProjectStore
+    /// The session's checkpoints: a commit for each turn's end, and for each landing.
+    Checkpoints
+    /// The owner lands the session's change as a branch of the project's repository.
+    Land
+    /// The session's landings, newest first.
+    Landings
 }
 
 pub fn Route.all() -> Vec<Route> {
-    [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore]
+    [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore, .Checkpoints, .Land, .Landings]
 }
 
 /// `GET` or `POST`.
 pub fn Route.method(r: Route) -> str {
     match r {
-        .CreateProject | .CreateSession | .SendPrompt | .Interrupt | .StopSession | .Export | .Discard | .DeleteSession | .Recover => "POST",
+        .CreateProject | .CreateSession | .SendPrompt | .Interrupt | .StopSession | .Export | .Discard | .DeleteSession | .Recover | .Land => "POST",
         _ => "GET",
     }
 }
@@ -64,6 +71,9 @@ pub fn Route.pattern(r: Route) -> str {
         .DeleteSession => "/sessions/{id}/delete",
         .Recover => "/sessions/{id}/recover",
         .ProjectStore => "/projects/{id}/store",
+        .Checkpoints => "/sessions/{id}/checkpoints",
+        .Land => "/sessions/{id}/land",
+        .Landings => "/sessions/{id}/landings",
     }
 }
 
@@ -87,6 +97,9 @@ pub fn Route.id(r: Route) -> u32 {
         .DeleteSession => 15,
         .Recover => 16,
         .ProjectStore => 17,
+        .Checkpoints => 18,
+        .Land => 19,
+        .Landings => 20,
     }
 }
 

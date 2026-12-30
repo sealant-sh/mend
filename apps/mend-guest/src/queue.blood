@@ -162,8 +162,8 @@ pub struct Plan {
 }
 
 /// The plan of the next save of `cq`: a rebuild when one is due, else a snap.
-pub fn ChainQueue.plan(cq: ChainQueue, final_save: bool, stop: u64) -> Option<Plan> {
-    let mark = final_save
+pub fn ChainQueue.plan(cq: ChainQueue, final_save: bool, stop: u64, checkpoint: bool) -> Option<Plan> {
+    let mark = final_save || checkpoint
     if cq.q.repair != 0 {
         let .Some(r) = cq.q.rebuild(std.u64.MAX) else { return .None }
         let count: u64 = 0

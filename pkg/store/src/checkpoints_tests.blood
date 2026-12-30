@@ -1,0 +1,150 @@
+namespace store
+
+// Checkpoints, what they need of captures, and landings, on Postgres. Tagged `db`.
+
+priv fn mark_reg(w: str, epoch: u32, id: u64, n: u64, parent: u64, kind: str) -> Register {
+    Register { worktree: w.clone(), chain: "repo", epoch, id: k(id), n, parent: if parent == 0 { [] } else { k(parent) }, kind: kind.clone() }
+}
+
+@tag("db")
+test "a mark or final save of the repository is a checkpoint from its register, needed until it is made, and only then" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("checkpoint rows") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, sid, w) = a_session()?
+                let _ = take_lease(w, "n1/a", false)?
+                // An automatic save is no checkpoint; a mark is, and so is a final save; another
+                // chain's mark is not.
+                assert register(mark_reg(w, 1, 1, 1, 0, "auto"), true, "")?.answer == .Taken
+                assert register(mark_reg(w, 1, 2, 2, 1, "mark"), true, "")?.answer == .Taken
+                let home = Register { worktree: w.clone(), chain: "home", epoch: 1, id: k(9), n: 1, parent: [], kind: "mark" }
+                assert register(home, true, "")?.answer == .Taken
+                assert capture_keeps(w)? == [("repo", 2)]
+                let due = due_checkpoints(10)?
+                assert due.len() == 1 && due[0].n == 2 && due[0].id == k(2)
+                // A failure that may pass waits; one for good lets the capture go.
+                checkpoint_failed(w, 2, false, "the store was away")?
+                assert due_checkpoints(10)?.is_empty()
+                assert capture_keeps(w)? == [("repo", 2)]
+                let made = Made { algo: "sha1", commit: "c".repeat(40), tree: "t".repeat(40), head: "", branch: "refs/heads/main", foreign_count: 0, foreign_paths: "", notes: "" }
+                checkpoint_made(w, 2, made)?
+                assert capture_keeps(w)?.is_empty()
+                let list = checkpoints_of(ada, sid)? ?? []
+                assert list.len() == 1 && list[0].state == "made" && list[0].kind == "mark"
+                // A final save, then a refusal for good.
+                assert register(mark_reg(w, 1, 3, 3, 2, "final"), true, "")?.answer == .Taken
+                assert capture_keeps(w)? == [("repo", 3)]
+                checkpoint_failed(w, 3, true, "a name git's fsck refuses")?
+                assert capture_keeps(w)?.is_empty()
+                // Someone else reads none of it.
+                let bob = create_person("Bob", key_of(2), "")?
+                assert checkpoints_of(bob.id, sid)? is .None
+                assert change_of(bob.id, sid)? is .None
+                // A turn's checkpoint of a capture registered and gone since is refused at once.
+                let _ = sql"DELETE FROM captures WHERE worktree_id = $w::uuid AND n = 1".exec()?
+                sql.tx({ mut tx => add_checkpoint(tx, w, 1)? })?
+                assert checkpoint_of(sid, 1)?.map { move c => c.state } == .Some("refused")
+                assert capture_keeps(w)?.is_empty()
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "one landing of a session at a time, its mark heard only from the session's node, and each step taken once" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("landing rows") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, sid, w) = a_session()?
+                let _ = sql"UPDATE sessions SET node_id = 'n1' WHERE id = $sid::uuid".exec()?
+                let _ = sql"UPDATE sessions SET active_at = now() - interval '2 days' WHERE id = $sid::uuid".exec()?
+                let first = start_landing(sid, ada, "mend/x", false, 1_700_000_000, 0)?
+                // Asked by a person: its idle time starts again.
+                assert sql"SELECT active_at > now() - interval '1 minute' FROM sessions WHERE id = $sid::uuid".scalar<bool>()?
+                let _ = sql"UPDATE sessions SET active_at = now() - interval '2 days' WHERE id = $sid::uuid".exec()?
+                let .Started(l) = first else { fail sql.Error.Decode }
+                assert l.state == "marking" && l.seq > 0
+                assert start_landing(sid, ada, "mend/y", true, 1_700_000_000, 0)? is .Busy(_)
+                assert marks_due()?.len() == 1
+                // Another node's word changes nothing; the session's node's moves it on.
+                assert !landing_marked(sid, "n2", l.seq, 5, "")?
+                assert landing_marked(sid, "n1", l.seq, 5, "")?
+                assert !landing_marked(sid, "n1", l.seq, 6, "")?
+                let now = landing(l.id)? ?? fail sql.Error.NotFound
+                assert now.state == "deriving" && now.checkpoint_n == 5
+                assert capture_keeps(w)? == [("repo", 5)]
+                // A step from a state it is not in is not taken, so two lookers move it once.
+                assert landing_step(l.id, "deriving", "committing", "", 5, 5, "", false)?
+                assert !landing_step(l.id, "deriving", "committing", "", 5, 5, "", false)?
+                assert landing_step(l.id, "committing", "pushing", "", 5, 5, "c".repeat(40), true)?
+                assert landing_step(l.id, "pushing", "pushed", "", 5, 5, "c".repeat(40), true)?
+                assert last_pushed(sid, "mend/x")? == "c".repeat(40)
+                assert last_pushed(sid, "mend/y")? == ""
+                // The node's mark, the checkpoint and the landing's steps asked nothing of the
+                // session: its idle time stands.
+                checkpoint_made(w, 5, Made { algo: "sha1", commit: "c".repeat(40), tree: "t".repeat(40), head: "", branch: "", foreign_count: 0, foreign_paths: "", notes: "" })?
+                assert sql"SELECT active_at < now() - interval '1 day' FROM sessions WHERE id = $sid::uuid".scalar<bool>()?
+                // Done, the next may start; a mark with no capture fails it, saying why.
+                let .Started(l2) = start_landing(sid, ada, "mend/x", false, 1_700_000_001, 0)? else { fail sql.Error.Decode }
+                assert landing_marked(sid, "n1", l2.seq, 0, "the workspace is being removed")?
+                let failed = landing(l2.id)? ?? fail sql.Error.NotFound
+                assert failed.state == "failed" && failed.why == "the workspace is being removed"
+                assert landings_of(sid)?.len() == 2
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "the derive cache keeps many rows in a few statements, an empty value and a key given twice among them" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("checkpoint cache") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (_, sid, _) = a_session()?
+                let p = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                let items: Vec<(Vec<u8>, Vec<u8>)> = []
+                let keys: Vec<Vec<u8>> = []
+                for i in 0..10_000u64 {
+                    let key = std.crypto.sha256(std.bytes.of_str("key $i").view_of()).to_vec()
+                    let value = if i == 7 { [] } else { std.bytes.of_str("v$i") }
+                    items.push((key.clone(), value))
+                    keys.push(key)
+                }
+                // The same key again, later: the later value is kept.
+                items.push((keys[3].clone(), std.bytes.of_str("later")))
+                cache_put(p, "blob", items)?
+                let got = cache_get(p, "blob", keys.clone())?
+                assert got.len() == 10_000
+                assert got[0] == .Some(std.bytes.of_str("v0")) && got[9_999] == .Some(std.bytes.of_str("v9999"))
+                assert got[7] == .Some([]) && got[3] == .Some(std.bytes.of_str("later"))
+                // One empty value alone.
+                cache_put(p, "tree", [(keys[0].clone(), [])])?
+                assert cache_get(p, "tree", [keys[0].clone()])? == [.Some([])]
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}

@@ -1,7 +1,7 @@
 namespace nodeproto
 
 /// The message version. Server and node refuse each other's messages when it differs.
-pub const VERSION: u8 = 5
+pub const VERSION: u8 = 6
 
 /// The path a node opens its channel on, and the protocol it asks to switch to there.
 pub const PATH: str = "/node/channel"
@@ -21,10 +21,6 @@ pub const MAX_REPO: u64 = 4_096
 pub const MAX_TEXT: u64 = 1_048_576
 /// The longest reason a turn ended with.
 pub const MAX_REASON: u64 = 4_096
-/// The most bytes of a change in one entry. A larger change comes in several, in order.
-pub const MAX_CHANGE_PART: u64 = 524_288
-/// The largest change a node sends. A larger one is reported by its size alone.
-pub const MAX_CHANGE: u64 = 16_777_216
 /// A node stops adding entries to one frame once it holds this many bytes of them.
 pub const BATCH_BYTES: u64 = 1_048_576
 /// The most entries in one frame, and the most sessions in one hello.
@@ -49,10 +45,12 @@ pub enum Body {
     Text { text: str }
     /// The turn ended. Nothing about it follows except its change.
     Ended { outcome: Outcome, reason: str }
-    /// Part of the session's change after the turn, as `git diff` bytes. Part 0 starts it, and
-    /// `last` ends it. `size` is the whole change's size; a change over `MAX_CHANGE` comes as one
-    /// empty last part that only says how large it is.
-    Change { part: u32, data: Vec<u8>, last: bool, size: u64 }
+    /// The checkpoint of the turn: the workspace saved its repository as a mark when the turn
+    /// ended, and `n` is that capture's place on the `repo` chain (the chain's head, when nothing
+    /// changed since it). 0 when no save could be made, and `why` says why. Comes before `Ended`.
+    Checkpoint { n: u64, why: str }
+    /// The commit the session's code started from, once, when the code first went in.
+    Base { commit: str }
     /// The agent's own id for the conversation (Codex's thread), so a workspace on another node
     /// resumes it.
     Thread { id: str }
@@ -115,6 +113,9 @@ pub enum ToNode {
     /// Ask `ask` of the workspace's row in its incarnation `inc` will be sent no more: take it as
     /// a no-op, unless the guest took it or a later one, so its next status closes it.
     Noop { session: str, inc: u64, ask: u64 }
+    /// A landing asks for a checkpoint now: save the repository as a mark and say which capture
+    /// it is with `POST /node/marked` under `ask`.
+    Mark { session: str, ask: u64 }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }

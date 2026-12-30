@@ -8,7 +8,7 @@ pub const DATABASE_ENV: str = "MEND_DATABASE_URL"
 pub const USAGE: str = """
     usage:
       mend-server [--listen ADDR:PORT] [--database-url URL | --database-url-file FILE]
-                  [--store DIR|s3 --store-key-file FILE]
+                  [--store DIR|s3 --store-key-file FILE] [--repos DIR]
       mend-server create-person --name NAME [--key-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server create-node --name NAME [--token-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server forget-node --node ID [--yes] [--database-url URL | --database-url-file FILE]
@@ -64,6 +64,10 @@ pub struct Options {
     pub store: str = ""
     /// The server's master key, which seals each project's key: made 0600 when missing.
     pub store_key_file: str = ""
+    /// Where the server keeps its own repositories, for checkpoints and landing: this, else
+    /// MEND_SERVER_REPOS, else `<store>/git` for a store on disk, or `repos` beside the store's
+    /// key file with S3.
+    pub repos: str = ""
 }
 
 /// `a.b.c.d:port` as an IPv4 address in host byte order and a port. Only an IPv4 literal is
@@ -151,6 +155,8 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             o.store = value.to_owned()
         } else if flag == "--store-key-file" && o.command is .Serve {
             o.store_key_file = value.to_owned()
+        } else if flag == "--repos" && o.command is .Serve {
+            o.repos = value.to_owned()
         } else if flag == "--key-file" && o.command is .CreatePerson { .. } {
             o.secret_file = value.to_owned()
         } else if flag == "--token-file" && o.command is .CreateNode { .. } {

@@ -4,9 +4,10 @@ namespace capture
 // Two pure parts, which the server holds to Postgres (`pkg/store/src/retention.blood`):
 //
 // - `retain`: which registered captures a session keeps. Every `auto` capture for 24 hours, then
-//   the newest of each UTC hour for 7 days; every `mark` and `final`, each chain's head, and every
-//   capture something else still reads (a checkpoint, a landing, a diff's base, a restore under
-//   way), for the session's life.
+//   the newest of each UTC hour for 7 days; every `final`, each chain's head, and every capture
+//   something else still reads (a checkpoint not yet made, a landing, a diff's base, a restore
+//   under way), for the session's life. A `mark` is kept while something reads it, and after that
+//   ages as an `auto` does: once its checkpoint is made, the server's commit holds what it held.
 // - `PackState`: one pack of a project in the store, as the server's row says it is. Packs are
 //   shared between the captures, chains and sessions of a project, so a pack goes only once no
 //   kept capture names it, and never while a register may still take it as stored. The steps of
@@ -56,11 +57,12 @@ pub struct Retained {
 /// still kept; each chain's head is its highest `n` there. `needed` names captures something else
 /// reads, which are kept whatever their age.
 ///
-/// An `auto` capture younger than 24 hours is kept. From 24 hours old, only the newest `auto`
-/// capture of its UTC hour (by registration time, the newest by `n`) is kept, until it is 7 days
-/// old; an hour's newest is chosen among all of that hour's `auto` captures, young or old, so a
+/// An `auto` or `mark` capture younger than 24 hours is kept. From 24 hours old, only the newest
+/// `auto` or `mark` capture of its UTC hour (by registration time, the newest by `n`) is kept,
+/// until it is 7 days old; an hour's newest is chosen among all of that hour's, young or old, so a
 /// capture that is the hour's newest stays so as it ages. Exactly 24 hours old is thinned, and
-/// exactly 7 days old is dropped. `mark` and `final` captures are never dropped on their age.
+/// exactly 7 days old is dropped. `final` captures are never dropped on their age, and a `mark`
+/// is not while `needed` names it.
 pub fn retain(held: [Held], now: i64, needed: [Place]) -> Retained {
     let heads: Map<str, u64> = Map.new()
     for h in held {
@@ -70,7 +72,7 @@ pub fn retain(held: [Held], now: i64, needed: [Place]) -> Retained {
     // The newest auto capture of each (chain, hour).
     let newest: Map<str, u64> = Map.new()
     for h in held {
-        if h.kind != Kind.Auto { continue }
+        if h.kind == Kind.Final { continue }
         let key = "${h.chain}\n${hour_of(h.at)}"
         let top = newest.lookup(key) ?? 0
         if h.n > top { newest.insert(key, h.n) }
@@ -82,7 +84,7 @@ pub fn retain(held: [Held], now: i64, needed: [Place]) -> Retained {
     for h in held {
         let age = if now > h.at { now - h.at } else { 0 }
         let head = (heads.lookup(h.chain) ?? 0) == h.n
-        let sure = h.kind != Kind.Auto || head || want.contains("${h.chain}\n${h.n}")
+        let sure = h.kind == Kind.Final || head || want.contains("${h.chain}\n${h.n}")
         let winner = (newest.lookup("${h.chain}\n${hour_of(h.at)}") ?? 0) == h.n
         let kept = sure || age < ALL_SECS || (winner && age < HOURLY_SECS)
         keep.push(kept)

@@ -1,0 +1,246 @@
+namespace gitdata
+
+// `.gitattributes` and `info/attributes`, as git's `attr.c` reads them, for what a checkin
+// converts: `text`, `crlf`, `eol`, `filter`, `ident` and `working-tree-encoding`, through macros
+// (`binary` among them).
+
+pub const ATTR_LINE_MAX: u64 = 2_048
+
+@derive(Eq, Show)
+pub enum AttrValue {
+    Unset
+    True
+    False
+    Value(Vec<u8>)
+}
+
+@derive(Eq, Show)
+pub struct AttrState {
+    pub name: Vec<u8>
+    pub value: AttrValue
+}
+
+@derive(Eq, Show)
+pub struct AttrLine {
+    pub pattern: Pattern
+    pub states: Vec<AttrState>
+}
+
+@derive(Eq, Show)
+pub struct Macro {
+    pub name: Vec<u8>
+    pub states: Vec<AttrState>
+}
+
+/// The lines of one attributes file, and the directory it is in.
+@derive(Eq, Show)
+pub struct AttrFile {
+    pub base: Vec<u8> = []
+    pub lines: Vec<AttrLine> = []
+    pub macros: Vec<Macro> = []
+}
+
+priv fn blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+priv fn attr_name_ok(n: [u8]) -> bool {
+    if n.is_empty() || n[0] == '-' { return false }
+    for c in n {
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+        if !ok { return false }
+    }
+    true
+}
+
+/// git's `unquote_c_style`: the pattern of a line that starts with `"`, and where its states
+/// start, or `None` when it is not a whole quoted string (then it is read unquoted).
+priv fn unquote(line: [u8], from: u64) -> Option<(Vec<u8>, u64)> {
+    let out: Vec<u8> = []
+    let i = from + 1
+    while i < line.len() {
+        let c = line[i]
+        if c == '"' { return .Some((out, i + 1)) }
+        if c == '\\' {
+            i += 1
+            if i >= line.len() { return .None }
+            let d = line[i]
+            let v: u8 = match d {
+                'a' => 7, 'b' => 8, 'f' => 12, 'n' => '\n', 'r' => '\r', 't' => '\t', 'v' => 11,
+                '\\' => '\\', '"' => '"',
+                _ => {
+                    if d >= '0' && d <= '3' && i + 2 < line.len() {
+                        let a = line[i + 1]
+                        let b2 = line[i + 2]
+                        if a < '0' || a > '7' || b2 < '0' || b2 > '7' { return .None }
+                        i += 2
+                        ((d - '0') << 6) | ((a - '0') << 3) | (b2 - '0')
+                    } else {
+                        return .None
+                    }
+                },
+            }
+            out.push(v)
+            i += 1
+            continue
+        }
+        out.push(c)
+        i += 1
+    }
+    .None
+}
+
+priv fn parse_states(line: [u8], from: u64) -> Option<Vec<AttrState>> {
+    let out: Vec<AttrState> = []
+    let i = from
+    while i < line.len() && blank(line[i]) { i += 1 }
+    while i < line.len() {
+        let ep = i
+        while ep < line.len() && !blank(line[ep]) { ep += 1 }
+        let tok = line[i..ep]
+        let eq = std.bytes.find_byte(tok, 0, tok.len(), '=')
+        let name_end = eq
+        let value: AttrValue = .True
+        let start: u64 = 0
+        if tok.len() > 0 && (tok[0] == '-' || tok[0] == '!') {
+            value = if tok[0] == '-' { .False } else { .Unset }
+            start = 1
+            // A `-` or `!` with a value is an invalid name.
+        } else if eq < tok.len() {
+            value = .Value(tok[eq + 1..tok.len()].to_vec())
+        }
+        let name = tok[start..name_end]
+        if !attr_name_ok(name) { return .None }
+        out.push(AttrState { name: name.to_vec(), value })
+        i = ep
+        while i < line.len() && blank(line[i]) { i += 1 }
+    }
+    .Some(out)
+}
+
+/// The lines of an attributes file in directory `base`. Macros (`[attr]name ...`) count only where
+/// git allows them: the top `.gitattributes` and `info/attributes` (`macros_ok`). A line git would
+/// drop with a warning is dropped.
+pub fn parse_attrs(data: [u8], base: [u8], macros_ok: bool) -> AttrFile fails { Bad } {
+    if data.len() > PATTERN_FILE_MAX { fail Bad { why: "an attributes file of more than $PATTERN_FILE_MAX bytes" } }
+    let f = AttrFile { base: base.to_vec() }
+    let i: u64 = 0
+    if data.len() >= 3 && data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf { i = 3 }
+    while i < data.len() {
+        let end = std.bytes.find_byte(data, i, data.len(), '\n')
+        let line0 = data[i..end]
+        i = end + 1
+        let nul = std.bytes.find_byte(line0, 0, line0.len(), 0)
+        let line = line0[0..nul]
+        let cp: u64 = 0
+        while cp < line.len() && blank(line[cp]) { cp += 1 }
+        if cp >= line.len() || line[cp] == '#' { continue }
+        if line.len() >= ATTR_LINE_MAX { continue }
+        let (name, states_at) = match unquote(line, cp) {
+            .Some(q) if line[cp] == '"' => q,
+            _ => {
+                let e = cp
+                while e < line.len() && !blank(line[e]) { e += 1 }
+                (line[cp..e].to_vec(), e)
+            },
+        }
+        if name.len() > 6 && std.bytes.starts_with(name.view_of(), b"[attr]") {
+            if !macros_ok { continue }
+            let m = name.view_of()[6..name.len()]
+            if !attr_name_ok(m) { continue }
+            let .Some(states) = parse_states(line, states_at) else { continue }
+            f.macros.push(Macro { name: m.to_vec(), states })
+            continue
+        }
+        let .Some(states) = parse_states(line, states_at) else { continue }
+        let pattern = parse_pattern(name.view_of())
+        if pattern.negative { continue }
+        if f.lines.len() >= PATTERNS_MAX { fail Bad { why: "an attributes file of more than $PATTERNS_MAX lines" } }
+        f.lines.push(AttrLine { pattern, states })
+    }
+    f
+}
+
+/// What a checkin of one path converts by.
+@derive(Eq, Show)
+pub struct Checkin {
+    pub text: AttrValue = .Unset
+    pub crlf: AttrValue = .Unset
+    pub eol: AttrValue = .Unset
+    pub filter: AttrValue = .Unset
+    pub ident: AttrValue = .Unset
+    pub encoding: AttrValue = .Unset
+}
+
+priv const WANTED: [str; 6] = ["text", "crlf", "eol", "filter", "ident", "working-tree-encoding"]
+
+priv fn set_one(mut c: Checkin, mut done: Vec<bool>, name: [u8], v: AttrValue) -> bool {
+    for k in 0u64..6 {
+        if !done[k] && std.bytes.eq(name, std.bytes.of_str(WANTED[k]).view_of()) {
+            done[k] = true
+            match k {
+                0 => c.text = v.clone(),
+                1 => c.crlf = v.clone(),
+                2 => c.eol = v.clone(),
+                3 => c.filter = v.clone(),
+                4 => c.ident = v.clone(),
+                _ => c.encoding = v.clone(),
+            }
+            return true
+        }
+    }
+    false
+}
+
+priv fn find_macro(macros: [Macro], name: [u8]) -> Option<u64> {
+    let k = macros.len()
+    while k > 0 {
+        k -= 1
+        if std.bytes.eq(macros[k].name.view_of(), name) { return .Some(k) }
+    }
+    .None
+}
+
+/// Fills what `states` set, last first, expanding a macro set true into what it sets, as
+/// `fill_one` does; `seen` names every attribute already decided.
+priv fn fill(mut c: Checkin, mut done: Vec<bool>, mut seen: Vec<Vec<u8>>, states: [AttrState], macros: [Macro], depth: u64) {
+    let k = states.len()
+    while k > 0 {
+        k -= 1
+        let s = states[k]
+        if seen.contains(s.name) { continue }
+        seen.push(s.name.clone())
+        let _ = set_one(mut c, mut done, s.name.view_of(), s.value.clone())
+        if s.value == AttrValue.True && depth < 16 {
+            if find_macro(macros, s.name.view_of()) is .Some(m) { fill(mut c, mut done, mut seen, macros[m].states.view_of(), macros, depth + 1) }
+        }
+    }
+}
+
+/// The attributes of file `path`, from `files` taken highest precedence first (`info/attributes`,
+/// then the deepest `.gitattributes`, up to the top one), with `macros` from the top file and
+/// `info/attributes`, and git's built-in `binary` macro.
+pub fn checkin_attrs(files: [AttrFile], macros: [Macro], path: [u8], mut b: Budget) -> Checkin {
+    let c = Checkin {}
+    let done: Vec<bool> = [false, false, false, false, false, false]
+    let seen: Vec<Vec<u8>> = []
+    let all: Vec<Macro> = [Macro { name: std.bytes.of_str("binary"), states: [
+        AttrState { name: std.bytes.of_str("diff"), value: .False },
+        AttrState { name: std.bytes.of_str("merge"), value: .False },
+        AttrState { name: std.bytes.of_str("text"), value: .False },
+    ] }]
+    for m in macros { all.push(m.clone()) }
+    let slash = path.len()
+    for i in 0..path.len() { if path[i] == '/' { slash = i } }
+    let basename = if slash == path.len() { path } else { path[slash + 1..path.len()] }
+    for f in files {
+        let k = f.lines.len()
+        while k > 0 {
+            k -= 1
+            let l = f.lines[k]
+            if l.pattern.mustbedir { continue }
+            let hit = if l.pattern.nodir { match_basename(l.pattern, basename, mut b) } else { match_pathname(l.pattern, path, f.base.view_of(), mut b) }
+            if b.spent { return c }
+            if hit { fill(mut c, mut done, mut seen, l.states.view_of(), all.view_of(), 0) }
+        }
+    }
+    c
+}

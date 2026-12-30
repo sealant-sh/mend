@@ -1,0 +1,113 @@
+namespace gitdata
+
+// Refs as files: a loose ref or `HEAD`, `packed-refs`, a `.git` file that names a git directory,
+// and the `shallow` list. Each as git's files backend reads it, refused whole when it is not.
+
+/// The most bytes of a loose ref, `HEAD` or a `.git` file.
+pub const REF_FILE_MAX: u64 = 4_096
+/// The most bytes of `packed-refs`, and the most refs in it.
+pub const PACKED_MAX: u64 = 134_217_728
+pub const PACKED_REFS_MAX: u64 = 4_000_000
+/// The most commits a `shallow` file lists.
+pub const SHALLOW_MAX: u64 = 1_000_000
+/// How many symbolic refs are followed from `HEAD` before it is refused, as git's
+/// `SYMREF_MAXDEPTH`.
+pub const SYMREF_DEPTH: u64 = 5
+
+@derive(Eq, Show)
+pub enum RefValue {
+    Oid(Vec<u8>)
+    /// A symbolic ref: the full name it points to.
+    Sym(Vec<u8>)
+}
+
+priv fn space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11 || c == 12 }
+
+/// A loose ref's or `HEAD`'s bytes, as `parse_loose_ref_contents` reads them.
+pub fn parse_ref_file(data: [u8], algo: Algo) -> RefValue fails { Bad } {
+    if data.len() > REF_FILE_MAX { fail Bad { why: "a ref file of more than $REF_FILE_MAX bytes" } }
+    if data.len() >= 4 && std.bytes.eq(data[0..4], b"ref:") {
+        let i: u64 = 4
+        while i < data.len() && space(data[i]) { i += 1 }
+        let start = i
+        while i < data.len() && !space(data[i]) { i += 1 }
+        let target = data[start..i].to_vec()
+        while i < data.len() {
+            if !space(data[i]) { fail Bad { why: "a symbolic ref with more after its target", at: i } }
+            i += 1
+        }
+        if !ref_name_ok(target.view_of(), true) { fail Bad { why: "a symbolic ref to a name git refuses" } }
+        return .Sym(target)
+    }
+    let n = algo.len() * 2
+    if data.len() < n { fail Bad { why: "a ref that is not an object id" } }
+    let .Some(oid) = parse_hex(data[0..n], algo) else { fail Bad { why: "a ref that is not an object id" } }
+    if data.len() > n && !space(data[n]) { fail Bad { why: "a ref with more after its object id", at: n } }
+    .Oid(oid)
+}
+
+@derive(Eq, Show)
+pub struct PackedRef {
+    pub name: Vec<u8>
+    pub oid: Vec<u8>
+}
+
+/// `packed-refs`: each `<oid> <name>`, with the `^<oid>` lines that peel a tag skipped. Any other
+/// line is refused, as git refuses it.
+pub fn parse_packed_refs(data: [u8], algo: Algo) -> Vec<PackedRef> fails { Bad } {
+    if data.len() > PACKED_MAX { fail Bad { why: "packed-refs of more than $PACKED_MAX bytes" } }
+    let out: Vec<PackedRef> = []
+    let n = algo.len() * 2
+    let i: u64 = 0
+    let first = true
+    while i < data.len() {
+        let end = std.bytes.find_byte(data, i, data.len(), '\n')
+        if end == data.len() { fail Bad { why: "packed-refs whose last line has no end", at: i } }
+        let line = data[i..end]
+        if first && line.len() > 0 && line[0] == '#' {
+            // The header: `# pack-refs with: <traits>`.
+            if !std.bytes.starts_with(line, b"# pack-refs with:") { fail Bad { why: "packed-refs with a header git does not write", at: i } }
+        } else if line.len() > 0 && line[0] == '^' {
+            if out.is_empty() || line.len() != n + 1 || parse_hex(line[1..n + 1], algo).is_none() { fail Bad { why: "packed-refs with a peeled line that peels nothing", at: i } }
+        } else {
+            if line.len() < n + 2 || line[n] != ' ' { fail Bad { why: "a line of packed-refs that is not an id and a name", at: i } }
+            let .Some(oid) = parse_hex(line[0..n], algo) else { fail Bad { why: "a line of packed-refs that is not an id and a name", at: i } }
+            let name = line[n + 1..line.len()].to_vec()
+            if !ref_name_ok(name.view_of(), false) { fail Bad { why: "packed-refs naming a ref git refuses", at: i } }
+            if out.len() >= PACKED_REFS_MAX { fail Bad { why: "packed-refs of more than $PACKED_REFS_MAX refs" } }
+            out.push(PackedRef { name, oid })
+        }
+        first = false
+        i = end + 1
+    }
+    out
+}
+
+/// The path a `.git` file names (`gitdir: <path>`), as `read_gitfile_gently` reads it: trailing
+/// whitespace dropped.
+pub fn parse_gitfile(data: [u8]) -> Vec<u8> fails { Bad } {
+    if data.len() > REF_FILE_MAX { fail Bad { why: "a .git file of more than $REF_FILE_MAX bytes" } }
+    if !std.bytes.starts_with(data, b"gitdir: ") { fail Bad { why: "a .git file that names no git directory" } }
+    let end = data.len()
+    while end > 8 && space(data[end - 1]) { end -= 1 }
+    if end == 8 { fail Bad { why: "a .git file that names no git directory" } }
+    let path = data[8..end].to_vec()
+    for b in path { if b == 0 { fail Bad { why: "a .git file holding NUL" } } }
+    path
+}
+
+/// The commits a `shallow` file lists, one id a line.
+pub fn parse_shallow(data: [u8], algo: Algo) -> Vec<Vec<u8>> fails { Bad } {
+    let n = algo.len() * 2
+    if data.len() > SHALLOW_MAX * (n + 1) { fail Bad { why: "a shallow file past its bound" } }
+    let out: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    while i < data.len() {
+        let end = std.bytes.find_byte(data, i, data.len(), '\n')
+        if end - i != n { fail Bad { why: "a line of shallow that is not an object id", at: i } }
+        let .Some(oid) = parse_hex(data[i..end], algo) else { fail Bad { why: "a line of shallow that is not an object id", at: i } }
+        out.push(oid)
+        i = end + 1
+    }
+    out
+}

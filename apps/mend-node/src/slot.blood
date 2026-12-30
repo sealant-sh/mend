@@ -42,6 +42,8 @@ pub enum SlotMsg {
     Export { ask: u64, branch: str, inc: u64 = 0, wask: u64 = 0 }
     /// Ask `ask` of incarnation `inc` will be sent no more: deliver it as a no-op.
     Noop { inc: u64, ask: u64 }
+    /// A landing asks for a checkpoint now, under the server's `ask`.
+    Mark { ask: u64 }
     /// The session leaves the slot: the link takes it back.
     Leave
 }
@@ -105,6 +107,8 @@ priv struct Slot {
     /// The stop's ask of the workspace, and no-ops to deliver.
     stop_wask: u64 = 0
     noops: Vec<(u64, u64)> = []
+    /// Landings' marks to make: their asks.
+    marks: Vec<u64> = []
     /// The highest ask delivered to the guest, in this slot, since its last final save: a turn
     /// whose ask is not above it needs no delivery of its own.
     delivered: u64 = 0
@@ -290,6 +294,9 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
         .Noop { inc, ask } => {
             if !s.noops.contains((inc, ask)) { s.noops.push((inc, ask)) }
         },
+        .Mark { ask } => {
+            if !s.marks.contains(ask) { s.marks.push(ask) }
+        },
     }
 }
 
@@ -347,6 +354,11 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         if !s.noops.is_empty() {
             let (inc, ask) = s.noops.remove(0) ?? (0, 0)
             noop_ask(s.cfg.ctx.root, s.st.session, s.st.workspace, inc, ask)
+            continue
+        }
+        if !s.marks.is_empty() {
+            let ask = s.marks.remove(0) ?? 0
+            if ask > 0 { mark_for_landing(s, ask) }
             continue
         }
         // A session that runs elsewhere now, or whose workspace here lost its worktree: nothing
@@ -702,6 +714,71 @@ priv fn final_save(mut s: Slot) needs { runtime.Runtime, ossl.Sys, std.sys.Proce
     }
     let saved = try change_lease(dir, .Stop { ask, state, why, heads, frozen })
     if saved is .Err(b) { say("session ${s.st.session}: ${b.why}") }
+}
+
+/// A landing's checkpoint: the repository saved as a mark now, and the server told which capture
+/// it is. A workspace that is stopped, gone or not this node's says why instead.
+priv fn mark_for_landing(s: Slot, ask: u64) needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    let dir = workspace_dir(s.cfg.ctx.root, s.st.workspace)
+    let word = nodeproto.MarkedWord { session: s.st.session.clone(), ask }
+    match load_lease(dir) {
+        .None => word.why = "this machine has no workspace of the session",
+        .Some(l) => {
+            if l.recipient.is_empty() { word.why = "this server keeps no saves" }
+            else if l.fenced || s.st.moved { word.why = "another workspace took over" }
+            else {
+                let opened = try connect(s.st.workspace, 20_000)
+                match move opened {
+                    .Err(_) => word.why = "no answer from the workspace",
+                    .Ok(c) => {
+                        let conn = c
+                        let (n, why) = mark_now(mut conn)
+                        hang_up(conn)
+                        word.n = n
+                        word.why = why
+                    },
+                }
+            }
+        },
+    }
+    say("session ${s.st.session}: landing mark $ask: capture ${word.n}${if word.why.is_empty() { "" } else { " (${word.why})" }}")
+    let _ = try post_json<nodeproto.MarkedWord, nodeproto.SaveState>(s.cfg.reach, "/node/marked", word, 30_000)
+}
+
+/// A landing's mark, on the workspace's connection the slot holds while Codex is up.
+pub fn mark_live(s: Slot, mut c: guesthost.Conn<runtime.Channel>, ask: u64) needs { ossl.Sys, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    let word = nodeproto.MarkedWord { session: s.st.session.clone(), ask }
+    if s.st.moved || lease_fenced(s.cfg.ctx.root, s.st.workspace) {
+        word.why = "another workspace took over"
+    } else {
+        let (n, why) = mark_now(mut c)
+        word.n = n
+        word.why = why
+    }
+    say("session ${s.st.session}: landing mark $ask: capture ${word.n}${if word.why.is_empty() { "" } else { " (${word.why})" }}")
+    let _ = try post_json<nodeproto.MarkedWord, nodeproto.SaveState>(s.cfg.reach, "/node/marked", word, 30_000)
+}
+
+/// Saves the repository as a mark now: its capture's place on the `repo` chain, or 0 and why.
+pub fn mark_now(mut c: guesthost.Conn<runtime.Channel>) -> (u64, str) needs { std.sys.Clock } {
+    // A save the shipper raced is dropped and asked again: twice.
+    for _ in 0u64..3 {
+        let got = try c.mark(600_000)
+        match got {
+            .Ok(heads) => {
+                for h in heads { if h.chain == "repo" { return (h.n, "") } }
+                return (0, "the workspace saved no repository")
+            },
+            .Err(.Refused { error: .Frozen }) => return (0, "the workspace is stopped: its final save is what lands"),
+            .Err(.Refused { error: .NoKeep }) => return (0, "the workspace has not been told what to save"),
+            .Err(.Refused { error: .Closed }) => return (0, "the workspace is being removed"),
+            .Err(.Refused { error: .NotSaved { detail, .. } }) => {
+                if !detail.contains("raced the shipper") { return (0, "the workspace could not save: $detail") }
+            },
+            .Err(e) => return (0, "the workspace did not save: ${show_error(e)}"),
+        }
+    }
+    (0, "the workspace's saves kept racing its shipper")
 }
 
 /// A no-op for ask `ask` of incarnation `inc`: delivered to the guest, so its next status closes

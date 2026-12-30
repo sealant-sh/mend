@@ -1,0 +1,306 @@
+namespace mend.server
+
+// Checkpoints and landing end to end: the real server with a store, a real node, Docker
+// workspaces (microVMs with MEND_NODE_TEST_RUNTIME=vm) and the scripted Codex. What a checkpoint
+// holds is asked of real git in the workspace, what a landing did of real git in the project's
+// repository, never of this code's records.
+
+/// What the agent leaves in the repository: a commit, an edit after it, a new file, an ignored
+/// one, a file the project tracks though it is ignored, a symlink, an executable and a name that
+/// is not UTF-8.
+priv const AGENT_WORK: str = "set -e; cd /workspace/repo; git config user.email agent@example.com; git config user.name agent; printf 'committed\\n' > c.txt; git add c.txt; git commit -qm 'agent commit'; printf 'edited after\\n' >> a.txt; mkdir -p src; printf 'new\\n' > src/new.txt; printf 'build/\\n*.log\\n' > .gitignore; mkdir -p build; printf out > build/o; printf log > x.log; git add -f x.log; printf more >> x.log; ln -sfn src/new.txt link; printf '#!/bin/sh\\n' > tool.sh; chmod +x tool.sh; printf odd > \"$$(printf 'n\\377')\""
+
+/// What real git stages in the workspace, with a copy of its index: the tree a checkpoint must be.
+priv const GIT_TREE: str = "cd /workspace/repo && cp .git/index /tmp/truth.index && GIT_INDEX_FILE=/tmp/truth.index git add -A && GIT_INDEX_FILE=/tmp/truth.index git write-tree && rm -f /tmp/truth.index"
+
+/// The server's environment for these tests: its git from PATH, and saved workspaces gone after
+/// `secs`.
+priv fn landing_env(secs: u64) -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = ["MEND_SERVER_REMOVE_SAVED_AFTER_SECS=$secs", "PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"]
+    // With S3, where the server keeps its own repositories.
+    if std.sys.Env.var("MEND_SERVER_REPOS") is .Some(r) { env.push("MEND_SERVER_REPOS=$r") }
+    env
+}
+
+priv fn checkpoints_body(s: Saving) -> str needs { std.sys.Net, std.sys.Clock } {
+    (try call(s.port, "GET", "/sessions/${s.sid}/checkpoints", s.r.key, "")).ok().map { move r => r.body } ?? ""
+}
+
+/// Waits until checkpoint `n` (or, with 0, the newest one) is made. Returns it.
+priv fn wait_checkpoint(s: Saving, n: u64, ms: u64) -> Option<api.Checkpoint> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let v: Option<api.CheckpointList> = try std.json.decode<api.CheckpointList>(checkpoints_body(s))
+        if v is .Some(l) && !l.checkpoints.is_empty() {
+            let c = if n == 0 { l.checkpoints[l.checkpoints.len() - 1].clone() } else { l.checkpoints.find { x => x.n == n } ?? l.checkpoints[0].clone() }
+            if (n == 0 || c.n == n) && c.state != "making" { return .Some(c) }
+        }
+        if now_ns() > deadline { return .None }
+        sleep_ms(250)
+    }
+}
+
+/// Waits until landing `id` ends. Returns it.
+priv fn wait_landing(s: Saving, id: str, ms: u64) -> Option<api.Landing> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let body = (try call(s.port, "GET", "/sessions/${s.sid}/landings", s.r.key, "")).ok().map { move r => r.body } ?? ""
+        let v: Option<api.LandingList> = try std.json.decode<api.LandingList>(body)
+        if v is .Some(l) {
+            if (l.landings.find { x => x.id == id }) is .Some(x) {
+                if x.state == "pushed" || x.state == "nothing" || x.state == "refused" || x.state == "failed" { return .Some(x) }
+            }
+        }
+        if now_ns() > deadline { return .None }
+        sleep_ms(250)
+    }
+}
+
+priv fn git_in(repo: str, args: str) -> str needs { std.sys.Process } {
+    let got = try sh_run("cd '$repo' && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git $args 2>&1")
+    match got { .Ok(o) => o.stdout.trim(), .Err(e) => "cannot run git: ${std.text.show(e.kind)}" }
+}
+
+priv fn git_ok(repo: str, args: str) -> bool needs { std.sys.Process } {
+    let got = try sh_run("cd '$repo' && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git $args >/dev/null 2>&1")
+    match got { .Ok(o) => o.status == (std.sys.Exit.Code { code: 0 }), .Err(_) => false }
+}
+
+/// The server's repositories under the rig's store: each must be whole to `git fsck --strict`.
+priv fn server_repos_fsck(s: Saving) -> str needs { std.sys.Process, std.sys.Env } {
+    let at = server_repos(s)
+    let got = try sh_run("for r in '$at'/*.git; do [ -d \"$$r\" ] || continue; GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C \"$$r\" fsck --strict --no-dangling --no-progress >/dev/null 2>&1 || echo \"$$r\"; done; ls -d '$at'/*.git 2>/dev/null | wc -l")
+    match got { .Ok(o) => o.stdout.trim(), .Err(_) => "cannot look" }
+}
+
+/// A checkpoint at each turn's end is the tree real git stages there, on HEAD; the session's diff
+/// is against the commit it started from and the turn's against the checkpoint before; another
+/// person reads none of it and lands nothing; `mend land`, typed as a person types it, lands the
+/// agent's commit and the work it left uncommitted as the owner's commit on `mend/<name>`, which
+/// real git clones, while the session's branch never moves; and once the session is stopped and
+/// its workspace gone, the diff is the same, and landing again finds nothing new.
+priv fn checkpoints_and_landing(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+    if cli.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the built CLI; set MEND_CLI_BIN")
+        return false
+    }
+    let .Some((s, srv, node)) = saving(name, landing_env(5), [], mut failures) else { return node_unset() }
+    let project = rig_path(s.r, "repo")
+    let main_before = git_in(project, "rev-parse refs/heads/main")
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let first = wait_checkpoint(s, 0, 120_000)
+        check(mut failures, first is .Some(c) && c.state == "made" && c.made_by == "turn" && c.turn == 1, "the first turn's end made a checkpoint: ${checkpoints_body(s)}")
+        let base = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && git rev-parse HEAD")?.stdout.trim()
+        let made = in_workspace(s.r, s.sid, "agent", AGENT_WORK)?
+        check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the agent's work is made: ${made.stderr}")
+        check(mut failures, turn(s, "second", mut failures)? == "completed", "the second turn completed")
+        let second = wait_checkpoint(s, 0, 120_000)
+        let truth = in_workspace(s.r, s.sid, "agent", GIT_TREE)?.stdout.trim()
+        let head = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && git rev-parse HEAD")?.stdout.trim()
+        match second {
+            .Some(c) => {
+                check(mut failures, c.state == "made" && c.turn == 2, "the second turn's end made a checkpoint: ${std.text.show(c)}")
+                check(mut failures, c.tree == truth, "the checkpoint's tree ${c.tree} is what git add -A stages in the workspace, $truth")
+                check(mut failures, c.head == head, "its parent is the workspace's HEAD ($head): ${c.head}")
+                check(mut failures, c.branch == "refs/heads/main", "it names the branch HEAD is on: ${c.branch}")
+            },
+            .None => failures.push("no second checkpoint: ${checkpoints_body(s)}"),
+        }
+        // The diffs: the session's against the commit it started from, the turn's against the
+        // checkpoint before it.
+        let whole = call(s.port, "GET", "/sessions/${s.sid}/diff", s.r.key, "")?
+        check(mut failures, whole.status == 200 && whole.body.contains("+committed") && whole.body.contains("+edited after") && whole.body.contains("src/new.txt") && whole.body.contains("x.log") && !whole.body.contains("build/o"), "the session's diff holds the commit, the edit, the new and the tracked-ignored file, and not the ignored one: ${whole.status} ${whole.body}")
+        let turn2 = call(s.port, "GET", "/sessions/${s.sid}/diff?turn=2", s.r.key, "")?
+        check(mut failures, turn2.status == 200 && turn2.body.contains("+committed") && turn2.body.contains("changes.txt"), "turn 2's diff holds what it changed: ${turn2.status} ${turn2.body}")
+        let turn1 = call(s.port, "GET", "/sessions/${s.sid}/diff?turn=1", s.r.key, "")?
+        check(mut failures, turn1.status == 200 && !turn1.body.contains("+committed") && turn1.body.contains("changes.txt"), "turn 1's diff holds only what it changed: ${turn1.status} ${turn1.body}")
+        check(mut failures, !base.is_empty(), "the workspace has a HEAD")
+        // Another person reads no such session, and lands nothing.
+        let bob = create_person_key(s.r.kit.server, s.r.db_url, "Bob") ?? ""
+        let theirs = call(s.port, "GET", "/sessions/${s.sid}/checkpoints", bob, "")?
+        let their_diff = call(s.port, "GET", "/sessions/${s.sid}/diff", bob, "")?
+        let their_land = call(s.port, "POST", "/sessions/${s.sid}/land", bob, "{}")?
+        check(mut failures, theirs.status == 404 && their_diff.status == 404 && their_land.status == 404, "another person reads no checkpoint and lands nothing: ${theirs.status} ${their_diff.status} ${their_land.status}")
+        // `mend land`, as a person types it.
+        let at = "env MEND_CONFIG_DIR='${rig_path(s.r, "cli")}' '$cli'"
+        let login = sh_run("printf '%s\\n' '${s.r.key}' | $at login http://127.0.0.1:${s.port}")?
+        check(mut failures, login.status == (std.sys.Exit.Code { code: 0 }), "the CLI logs in")
+        let bad = sh_run("$at land ${s.sid} --as 'Not A Name' </dev/null")?
+        check(mut failures, bad.status != (std.sys.Exit.Code { code: 0 }) && bad.stderr.contains("not a name a landing takes"), "a name git or Mend refuses is refused in words: ${bad.stderr}")
+        let cps = sh_run("$at checkpoints ${s.sid} </dev/null")?
+        check(mut failures, cps.status == (std.sys.Exit.Code { code: 0 }) && cps.stdout.contains("turn 2") && cps.stdout.contains("on main"), "`mend checkpoints` lists them: ${cps.stdout}${cps.stderr}")
+        let landed = sh_run("$at land ${s.sid} --as feat-x </dev/null")?
+        check(mut failures, landed.status == (std.sys.Exit.Code { code: 0 }) && landed.stderr.contains("pushed · mend/feat-x"), "`mend land` lands: ${landed.stdout}${landed.stderr}")
+        let tip = git_in(project, "rev-parse refs/heads/mend/feat-x")
+        check(mut failures, tip.len() == 40, "the project's repository has mend/feat-x: $tip")
+        let parent = git_in(project, "rev-parse refs/heads/mend/feat-x^")
+        let author = git_in(project, "log -1 --format=%an refs/heads/mend/feat-x")
+        check(mut failures, parent == head, "the landed commit is on the agent's commit: parent $parent, agent $head")
+        check(mut failures, author == "Ada", "it is the owner's: $author")
+        check(mut failures, git_in(project, "rev-parse refs/heads/main") == main_before, "the session's branch never moved")
+        let cloned = sh_run("set -e; d='${rig_path(s.r, "clone")}'; GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git clone -q -b mend/feat-x '$project' \"$$d\"; cd \"$$d\"; cat c.txt a.txt src/new.txt; test -L link; test -x tool.sh; test ! -e build/o; ls")?
+        check(mut failures, cloned.status == (std.sys.Exit.Code { code: 0 }) && cloned.stdout.contains("committed") && cloned.stdout.contains("edited after") && cloned.stdout.contains("new"), "real git clones the landed branch with the work: ${cloned.stdout}${cloned.stderr}")
+        check(mut failures, git_ok(project, "fsck --strict --no-dangling --no-progress"), "git fsck --strict finds the project's repository whole")
+        // Landing again with nothing new.
+        // To the same branch: a named landing is a one-off, so a plain one would go elsewhere.
+        let again = sh_run("$at land ${s.sid} --as feat-x </dev/null")?
+        check(mut failures, again.stderr.contains("nothing new"), "landing again with nothing new says so: ${again.stdout}${again.stderr}")
+        // The workspace goes; the diff and the checkpoints stay.
+        let stopped = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+        check(mut failures, stopped.status == 202, "the stop is taken")
+        let (gone, b1) = wait_label(s, 1, "stopped", 300_000)
+        check(mut failures, gone, "the workspace is removed: $b1")
+        let after = call(s.port, "GET", "/sessions/${s.sid}/diff", s.r.key, "")?
+        // The final save is a checkpoint too; the work did not change since the second turn.
+        let _ = wait_checkpoint(s, 0, 120_000)
+        let after2 = call(s.port, "GET", "/sessions/${s.sid}/diff", s.r.key, "")?
+        check(mut failures, after2.status == 200 && after2.body == whole.body, "the diff once the workspace is gone is the one before: ${after.status} ${after2.status}")
+        let after_land = sh_run("$at land ${s.sid} --as feat-x </dev/null")?
+        check(mut failures, after_land.stderr.contains("nothing new"), "a landing once the workspace is gone takes the final save, and finds nothing new: ${after_land.stdout}${after_land.stderr}")
+        let fsck = server_repos_fsck(s)
+        check(mut failures, fsck == "1", "git fsck --strict finds the server's repository whole: $fsck")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("landing")
+@timeout(ms: 1_500_000)
+test "a checkpoint is git's tree at each turn's end, its diffs outlive the workspace, and mend land lands it as the owner" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert checkpoints_and_landing("checkpoints and landing")
+    }
+}
+
+/// Starts a landing of the session to `name` ("" for the default). Returns the status and body.
+priv fn land_now(s: Saving, name: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let body = if name.is_empty() { "{}" } else { "{\"name\":${std.json.encode(name)}}" }
+    call(s.port, "POST", "/sessions/${s.sid}/land", s.r.key, body)?
+}
+
+priv fn landing_of(r: Reply) -> Option<api.Landing> {
+    let v: Option<api.Landing> = try std.json.decode<api.Landing>(r.body)
+    v
+}
+
+/// How many landed refs the server's repository of the session's project holds.
+priv fn landed_refs(s: Saving) -> u64 needs { std.sys.Process, std.sys.Env } {
+    let got = try sh_run("for r in '${server_repos(s)}'/*.git; do GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C \"$$r\" for-each-ref 'refs/mend/landed/'; done | wc -l")
+    match got { .Ok(o) => std.num.parse_u64(o.stdout.trim()) ?? 0, .Err(_) => 0 }
+}
+
+/// Landings asked twice at once, killed at each step and asked again, onto a branch that moved,
+/// while a turn runs, just after the work changed, and while the machine is frozen: each lands
+/// once, says why when it does not, never forces, and the session's branch never moves.
+priv fn landing_faults(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let env = landing_env(600)
+    env.push("MEND_SERVER_TEST_MARK_WAIT_SECS=20")
+    let .Some((s, srv0, node)) = saving(name, env, [], mut failures) else { return node_unset() }
+    let srv = srv0
+    let project = rig_path(s.r, "repo")
+    let main_before = git_in(project, "rev-parse refs/heads/main")
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let made = in_workspace(s.r, s.sid, "agent", AGENT_WORK)?
+        check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the agent's work is made: ${made.stderr}")
+        // Two at once: one lands, the other is told one is under way.
+        let one = land_now(s, "")?
+        let two = land_now(s, "")?
+        check(mut failures, one.status == 202 && two.status == 409 && two.body.contains("another landing of the session is under way"), "a second landing at once is refused: ${one.status} ${two.status} ${two.body}")
+        let first = landing_of(one)
+        let branch = "mend/s-${s.sid[0..8]}"
+        if first is .Some(l) {
+            let done = wait_landing(s, l.id, 180_000)
+            check(mut failures, done is .Some(d) && d.state == "pushed" && d.branch == branch && d.mend_commit, "it lands to $branch, with Mend's commit for what was left uncommitted: ${std.text.show(done)}")
+        }
+        // Killed at each step, and asked again by starting again.
+        for point in ["committed", "pushed"] {
+            let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf '$point\\n' >> a.txt")?
+            kill_bg(srv)
+            s.server_env = env.clone()
+            s.server_env.push("MEND_SERVER_TEST_LANDING_DIE=$point")
+            let before_die = count_of(std.sys.Fs.read_text(s.server_log) ?? "", "the test asks the server to die at '$point'")
+            srv = bg_server_env(s)?
+            let r = land_now(s, "kill-$point")?
+            check(mut failures, r.status == 202, "the landing to kill at $point is taken: ${r.status} ${r.body}")
+            let died = wait_said(s.server_log, "the test asks the server to die at '$point'", before_die + 1, 180_000)
+            check(mut failures, died, "the server died at $point")
+            kill_bg(srv)
+            s.server_env = env.clone()
+            srv = bg_server_env(s)?
+            if landing_of(r) is .Some(l) {
+                let done = wait_landing(s, l.id, 180_000)
+                let tip = git_in(project, "rev-parse refs/heads/mend/kill-$point")
+                let pushed = done is .Some(d) && d.state == "pushed" && d.commit == tip
+                check(mut failures, pushed, "killed at $point and started again, it lands once, the branch at its commit $tip: ${std.text.show(done)}")
+                let content = git_in(project, "show refs/heads/mend/kill-$point:a.txt")
+                check(mut failures, content.contains(point), "what it lands has the work as of its asking: $content")
+            }
+        }
+        check(mut failures, landed_refs(s) == 3, "one landed ref for each landing that committed: ${landed_refs(s)}")
+        // A branch that moved: a teammate's commit on it, which the landing lacks.
+        let team = sh_run("set -e; cd '$project'; export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null; t=$$(git commit-tree -p refs/heads/$branch -m teammate refs/heads/$branch^{tree}); git update-ref refs/heads/$branch $$t; echo $$t")?
+        let teammate = team.stdout.trim()
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'after the teammate\\n' >> a.txt")?
+        let moved = land_now(s, "")?
+        if landing_of(moved) is .Some(l) {
+            let done = wait_landing(s, l.id, 180_000)
+            check(mut failures, done is .Some(d) && d.state == "refused" && d.why.contains("has commits this landing does not have") && d.why.contains("--as"), "a branch that moved refuses it, saying what to do: ${std.text.show(done)}")
+        }
+        check(mut failures, git_in(project, "rev-parse refs/heads/$branch") == teammate, "and the branch is never forced: it stays at the teammate's commit")
+        // While a turn runs.
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && echo 400 > codex-words && echo 0.05 > codex-delay")?
+        let long = prompt(s.port, s.r.key, s.sid, "long", mut failures)?
+        sleep_ms(3_000)
+        let busy = land_now(s, "busy")?
+        check(mut failures, busy.status == 409 && busy.body.contains("a turn of the session is running"), "a landing while a turn runs is refused: ${busy.status} ${busy.body}")
+        let _ = read_until_settled(s.port, s.r.key, s.sid, long, 300_000)?
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && echo 20 > codex-words && echo 0.01 > codex-delay")?
+        // Work written a moment before: well inside the guest's quiet time, so no automatic save
+        // has it. The landing's own mark does.
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'just now\\n' > late.txt")?
+        let late = land_now(s, "late")?
+        if landing_of(late) is .Some(l) {
+            let done = wait_landing(s, l.id, 180_000)
+            check(mut failures, done is .Some(d) && d.state == "pushed", "the landing just after the work lands: ${std.text.show(done)}")
+            check(mut failures, git_in(project, "show refs/heads/mend/late:late.txt") == "just now", "and it has the work of a moment before")
+        }
+        // The machine frozen: its channel goes quiet, the mark never comes, and the person reads
+        // why; thawed, a landing goes through.
+        let _ = try std.sys.Process.kill(node.pid, 19)
+        let frozen = land_now(s, "frozen")?
+        if landing_of(frozen) is .Some(l) {
+            let done = wait_landing(s, l.id, 240_000)
+            check(mut failures, done is .Some(d) && d.state == "failed" && (d.why.contains("not connected") || d.why.contains("did not say what it saved")), "a frozen machine fails the landing, saying why: ${std.text.show(done)}")
+        }
+        let _ = try std.sys.Process.kill(node.pid, 18)
+        let thawed = land_now(s, "frozen")?
+        if landing_of(thawed) is .Some(l) {
+            let done = wait_landing(s, l.id, 240_000)
+            check(mut failures, done is .Some(d) && d.state == "pushed", "thawed, it lands: ${std.text.show(done)}")
+        }
+        check(mut failures, git_in(project, "rev-parse refs/heads/main") == main_before, "the session's branch never moved")
+        check(mut failures, git_ok(project, "fsck --strict --no-dangling --no-progress"), "git fsck --strict finds the project's repository whole")
+        let fsck = server_repos_fsck(s)
+        check(mut failures, fsck == "1", "git fsck --strict finds the server's repository whole: $fsck")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    let _ = try std.sys.Process.kill(node.pid, 18)
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("landing")
+@timeout(ms: 1_800_000)
+test "a landing asked twice at once, killed at each step, onto a branch that moved, while a turn runs and while the machine is frozen lands once or says why" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert landing_faults("landing faults")
+    }
+}

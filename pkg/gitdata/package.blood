@@ -1,0 +1,8 @@
+Package {
+    name: "gitdata"
+    version: "0.1.0"
+    // A git repository read as data: no git runs, nothing is read but the bytes given.
+    caps: []
+    test_caps: [.Fs, .Process, .Env, .Stdio, .Clock]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

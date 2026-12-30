@@ -15,7 +15,8 @@ rules describe `main` and do not apply here.
 ## Layout
 
 - `apps/mend`: the CLI. Its commands use the public API only, except `mend server`, which runs
-  Postgres, the server and a node on this machine.
+  Postgres, the server and a node on this machine. `mend checkpoints`, `mend diff [--turn N]` and
+  `mend land [--as NAME]` read the server's checkpoints and land them.
 - `apps/mend-server`: the API, the engine and the event streams, on Postgres. The engine holds a
   channel for each node and places each session on one (`engine.blood`), opening an ask on the
   workspace's removal ledger row before every `Run`, `Stop` and `Export`; `restore.blood` answers
@@ -25,7 +26,12 @@ rules describe `main` and do not apply here.
   its own: which captures are kept (`capture.retain`), the doom of packs nothing names under the
   project's guard, the store's deletions, the idle stop and what is left of deleted sessions;
   `recover.blood` writes the capture a person's choice after a lost pack makes.
-  `docs/blood-capture-step6-retention.md`.
+  `docs/blood-capture-step6-retention.md`. `checkpoints.blood` makes the commit of each `mark` and
+  `final` capture of a session's repository in a repository of the server's own for each project
+  (`<repos>/<project>.git`; a shallow session's is its own), on three threads, never two of one
+  project at once, and answers diffs from those commits; `landing.blood` lands a session's change
+  as `mend/<name>` of the project's repository, a row moved step by step on another thread.
+  `docs/blood-capture-step6-landing.md`.
 - `apps/mend-node`: runs sessions on a machine and keeps their durable logs, and relays each
   workspace's saves to the store and the server (`ship.blood`), with its guest's statuses. A new
   workspace of a session that moved comes back from its registered saves (`restore.blood`); a stale
@@ -33,7 +39,9 @@ rules describe `main` and do not apply here.
   `docs/blood-capture-step4.md`. It delivers each ask to its guest in rising order and keeps what
   it knows of the removal ledger beside each workspace (`ledger.blood`); it removes a workspace only
   on a request the server issued, keeping its answer before it gives it (`remove.blood`).
-  `mend-node rm` keeps a workspace whose work is not saved unless `--discard-unsaved`.
+  `mend-node rm` keeps a workspace whose work is not saved unless `--discard-unsaved`. At each
+  turn's end, and when a landing asks, it has the guest save the repository as a mark and says
+  which capture that is: the server's checkpoint.
 - `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output,
   and saves the workspace into a store on its own disk (`saver.blood`, `saves.blood`, `watch.blood`),
   queues each save to ship (`queue.blood`), gives the node the oldest and sweeps what nothing needs
@@ -57,6 +65,13 @@ rules describe `main` and do not apply here.
   (SigV4, or the server's own tokens), each pack under a name that carries its generation, and a
   small HTTP client for it: TLS through `pkg/ossl`,
   names resolved with a deadline, kept connections (`docs/blood-store-tls.md`).
+- `pkg/gitdata`: a git repository read as bytes, pure, each parser bounded and fuzzed: refs,
+  `packed-refs`, the config, the index, `.gitignore`, `.gitattributes`, line endings, loose objects
+  and packs (`PackCheck`), the names git's fsck refuses, and the server's own trees, commits and packs.
+  `pkg/capture/git`: a checkpoint's commit from a capture, what `git add -A` stages, through its
+  `Objects`, `Repo` and `Cache` services, pure. `pkg/gitrepo`: the server's own git, with no system
+  or global config and no hooks, only on repositories of the server's, `Repo` over it, and the
+  fast-forward push behind `Logins` (none until Phase 4 brokers them).
 - `pkg/capture/format`: the one capture format (chunks, packs, directory objects, manifests),
   pure, with decoders that take hostile bytes, and the `Store` service. `pkg/capture/disk`: reading
   a directory into it and writing one back, with `openat`-style calls in its own C, a store on

@@ -53,7 +53,9 @@ test "a prompt waits for a machine, runs on the node, and the next one reaches t
             check(mut failures, text1 == reply_to("first", 40), "the first reply: $text1")
             check(mut failures, runs_from_one(s1.view_of()), "the record runs from 1 with no gap or repeat")
             let d = call(port, "GET", "/sessions/$sid/diff", r.key, "")?
-            check(mut failures, d.status == 200 && d.body.contains("+first"), "the change after the first turn: ${d.status} ${d.body}")
+            // Diffs come from the server's checkpoints, which come from saves: a server that keeps
+            // none says so, and gives no diff.
+            check(mut failures, d.status == 503 && d.body.contains("keeps no saves"), "a server with no store says it makes no checkpoints: ${d.status} ${d.body}")
             // Codex dies between the turns. The next prompt goes to a new process on the same thread.
             check(mut failures, kill_codex(r, sid), "the stand-in Codex was killed")
             sleep_ms(1_000)
@@ -63,7 +65,7 @@ test "a prompt waits for a machine, runs on the node, and the next one reaches t
             check(mut failures, outcome2 == "completed", "the second turn completed: $outcome2")
             check(mut failures, text2 == reply_to("second", 40), "the second reply: $text2")
             let d2 = call(port, "GET", "/sessions/$sid/diff", r.key, "")?
-            check(mut failures, d2.body.contains("+first") && d2.body.contains("+second"), "the change after both turns: ${d2.body}")
+            check(mut failures, d2.status == 503, "and still after both turns: ${d2.status} ${d2.body}")
             let lines = sent_to_codex(r, sid)
             check(mut failures, starts_of(lines, "first") == 1 && starts_of(lines, "second") == 1, "each prompt reached Codex once: $lines")
             let threads: Vec<str> = []

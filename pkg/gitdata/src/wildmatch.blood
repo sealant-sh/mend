@@ -1,0 +1,213 @@
+namespace gitdata
+
+// git's `wildmatch.c`, ported line by line: the glob that `.gitignore` and `.gitattributes`
+// patterns are matched with. A pattern and a text end at their first NUL, as in git's C. Each
+// match has a budget of steps, so a pattern made to take exponential time is refused instead of
+// matched (`Budget.spent`).
+
+/// `*` and `?` do not match `/`, and `**` spans directories.
+pub const WM_PATHNAME: u32 = 2
+
+priv const MATCH: i32 = 0
+priv const NOMATCH: i32 = 1
+priv const ABORT_ALL: i32 = -1
+priv const ABORT_TO_STARSTAR: i32 = -2
+
+/// Steps a match may take.
+pub struct Budget {
+    pub left: u64 = 1_000_000
+    pub spent: bool = false
+}
+
+priv fn ch(s: [u8], i: u64) -> u8 { if i < s.len() { s[i] } else { 0 } }
+
+priv fn glob_special(c: u8) -> bool { c == '*' || c == '?' || c == '[' || c == '\\' }
+
+priv fn has_slash(s: [u8], from: u64) -> bool {
+    let i = from
+    while ch(s, i) != 0 {
+        if s[i] == '/' { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+priv fn lowerc(c: u8) -> bool { c >= 'a' && c <= 'z' }
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn alnum(c: u8) -> bool { upper(c) || lowerc(c) || digit(c) }
+
+priv fn class_has(s: [u8], from: u64, len: u64, name: str, t: u8) -> Option<bool> {
+    if len != name.len() { return .None }
+    for i in 0..len { if s[from + i] != name.byte(i) { return .None } }
+    let r = match name {
+        "alnum" => alnum(t),
+        "alpha" => upper(t) || lowerc(t),
+        "blank" => t == ' ' || t == '\t',
+        "cntrl" => t < 32 || t == 127,
+        "digit" => digit(t),
+        "graph" => t > 32 && t < 127,
+        "lower" => lowerc(t),
+        "print" => t >= 32 && t < 127,
+        "punct" => t > 32 && t < 127 && !alnum(t),
+        "space" => t == ' ' || t == '\t' || t == '\n' || t == '\r',
+        "upper" => upper(t),
+        "xdigit" => digit(t) || (t >= 'a' && t <= 'f') || (t >= 'A' && t <= 'F'),
+        _ => false,
+    }
+    .Some(r)
+}
+
+priv const CLASSES: [str; 12] = ["alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit"]
+
+priv fn dowild(p: [u8], pi0: u64, text: [u8], ti0: u64, flags: u32, mut b: Budget) -> i32 {
+    let pi = pi0
+    let ti = ti0
+    let pathname = flags & WM_PATHNAME != 0
+    while ch(p, pi) != 0 {
+        if b.left == 0 {
+            b.spent = true
+            return ABORT_ALL
+        }
+        b.left -= 1
+        let p_ch = ch(p, pi)
+        let t_ch = ch(text, ti)
+        if t_ch == 0 && p_ch != '*' { return ABORT_ALL }
+        if p_ch == '\\' {
+            pi += 1
+            if t_ch != ch(p, pi) { return NOMATCH }
+        } else if p_ch == '?' {
+            if pathname && t_ch == '/' { return NOMATCH }
+        } else if p_ch == '*' {
+            let match_slash = false
+            pi += 1
+            if ch(p, pi) == '*' {
+                // prev_p is the character before the first `*`.
+                let first = pi - 1
+                while ch(p, pi + 1) == '*' { pi += 1 }
+                pi += 1
+                let before_ok = first == 0 || p[first - 1] == '/'
+                let after = ch(p, pi)
+                if before_ok && (after == 0 || after == '/' || (after == '\\' && ch(p, pi + 1) == '/')) {
+                    if after == '/' && dowild(p, pi + 1, text, ti, flags, mut b) == MATCH { return MATCH }
+                    match_slash = true
+                } else {
+                    match_slash = false
+                }
+            } else {
+                match_slash = !pathname
+            }
+            if ch(p, pi) == 0 {
+                if !match_slash && has_slash(text, ti) { return NOMATCH }
+                return MATCH
+            } else if !match_slash && ch(p, pi) == '/' {
+                // One `*` then a `/` matches the rest of this directory's name.
+                let j = ti
+                while ch(text, j) != 0 && text[j] != '/' { j += 1 }
+                if ch(text, j) == 0 { return NOMATCH }
+                ti = j
+                // The `/` is matched by the loop's step below.
+                pi += 1
+                ti += 1
+                continue
+            }
+            let tt = ti
+            loop {
+                let tc = ch(text, tt)
+                if tc == 0 { break }
+                let pc = ch(p, pi)
+                if !glob_special(pc) {
+                    // Go faster to the literal after the `*`.
+                    let k = tt
+                    while ch(text, k) != 0 && (match_slash || text[k] != '/') {
+                        if text[k] == pc { break }
+                        k += 1
+                    }
+                    if ch(text, k) != pc {
+                        return if match_slash { ABORT_ALL } else { ABORT_TO_STARSTAR }
+                    }
+                    tt = k
+                }
+                let matched = dowild(p, pi, text, tt, flags, mut b)
+                if b.spent { return ABORT_ALL }
+                if matched != NOMATCH {
+                    if !match_slash || matched != ABORT_TO_STARSTAR { return matched }
+                } else if !match_slash && ch(text, tt) == '/' {
+                    return ABORT_TO_STARSTAR
+                }
+                tt += 1
+            }
+            return ABORT_ALL
+        } else if p_ch == '[' {
+            pi += 1
+            let c = ch(p, pi)
+            if c == '^' { c = '!' }
+            let negated = c == '!'
+            if negated {
+                pi += 1
+                c = ch(p, pi)
+            }
+            let prev: u8 = 0
+            let matched = false
+            loop {
+                if c == 0 { return ABORT_ALL }
+                if c == '\\' {
+                    pi += 1
+                    c = ch(p, pi)
+                    if c == 0 { return ABORT_ALL }
+                    if t_ch == c { matched = true }
+                } else if c == '-' && prev != 0 && ch(p, pi + 1) != 0 && ch(p, pi + 1) != ']' {
+                    pi += 1
+                    c = ch(p, pi)
+                    if c == '\\' {
+                        pi += 1
+                        c = ch(p, pi)
+                        if c == 0 { return ABORT_ALL }
+                    }
+                    if t_ch <= c && t_ch >= prev { matched = true }
+                    c = 0
+                } else if c == '[' && ch(p, pi + 1) == ':' {
+                    let s = pi + 2
+                    let q = s
+                    while ch(p, q) != 0 && p[q] != ']' { q += 1 }
+                    if ch(p, q) == 0 { return ABORT_ALL }
+                    if q == s || p[q - 1] != ':' {
+                        // No `:]`: an ordinary `[` in the set.
+                        if t_ch == '[' { matched = true }
+                        c = '['
+                    } else {
+                        let len = q - s - 1
+                        let known = false
+                        for name in CLASSES {
+                            if class_has(p, s, len, name, t_ch) is .Some(r) {
+                                known = true
+                                if r { matched = true }
+                            }
+                        }
+                        if !known { return ABORT_ALL }
+                        pi = q
+                        c = 0
+                    }
+                } else if t_ch == c {
+                    matched = true
+                }
+                prev = c
+                pi += 1
+                c = ch(p, pi)
+                if c == ']' { break }
+            }
+            if matched == negated || (pathname && t_ch == '/') { return NOMATCH }
+        } else {
+            if t_ch != p_ch { return NOMATCH }
+        }
+        pi += 1
+        ti += 1
+    }
+    if ch(text, ti) != 0 { NOMATCH } else { MATCH }
+}
+
+/// Whether `text` matches the glob `pattern`. A match that spends its budget is false, and says so
+/// in `b.spent`.
+pub fn wildmatch(pattern: [u8], text: [u8], flags: u32, mut b: Budget) -> bool {
+    dowild(pattern, 0, text, 0, flags, mut b) == MATCH && !b.spent
+}

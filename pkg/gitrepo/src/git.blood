@@ -1,0 +1,149 @@
+namespace gitrepo
+
+// Running the server's git on a repository of the server's own. Every run has the same clean
+// environment: no system or global config (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL`), a home
+// with nothing in it, no prompt for a login, no hooks (`core.hooksPath=/dev/null`) and no
+// fsmonitor, and a deadline. Input comes from a file and output goes to one, so a run that says a
+// lot never fills a pipe, and bytes stay bytes.
+
+pub struct Git {
+    /// The git program.
+    pub program: str = "git"
+    /// `PATH` for git's own helpers (`git-index-pack` and the rest).
+    pub path: str = "/usr/bin:/bin"
+    /// Where runs keep their input and output for a moment.
+    pub scratch: str = "/tmp"
+    pub timeout_ms: u64 = 600_000
+    /// Files git makes are the server's user's alone (`umask 077`): true on the server's own
+    /// repositories, false on a person's, where git keeps the server process's own umask so a
+    /// repository shared by a group stays readable to it.
+    pub private: bool = true
+}
+
+@derive(Eq, Show)
+pub struct Ran {
+    /// The exit code, or -1 when it timed out or could not run.
+    pub code: i32
+    pub out: Vec<u8> = []
+    pub err: str = ""
+}
+
+pub fn Ran.ok(r: Ran) -> bool { r.code == 0 }
+
+/// git's last words, for a person: its stderr's last line that says something.
+pub fn Ran.why(r: Ran) -> str {
+    let lines = r.err.trim().lines()
+    let k = lines.len()
+    while k > 0 {
+        k -= 1
+        let l = lines[k].trim()
+        if !l.is_empty() { return if l.len() > 600 { l[0..l.floor_char_boundary(600)].clone() } else { l } }
+    }
+    if r.code == -1 { "git did not finish in time" } else { "git exited ${r.code}" }
+}
+
+priv fn random_name() -> str needs { std.sys.Random } {
+    gitdata.hex((std.sys.Random.bytes(8) ?? [0, 0, 0, 0, 0, 0, 0, 0]).view_of())
+}
+
+/// The environment of every run.
+pub fn env_of(g: Git) -> Vec<str> {
+    [
+        "PATH=${g.path}", "HOME=/nonexistent-mend-home", "XDG_CONFIG_HOME=/nonexistent-mend-home", "GIT_CONFIG_NOSYSTEM=1",
+        "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/false", "SSH_ASKPASS=/bin/false", "LC_ALL=C",
+        "GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0",
+    ]
+}
+
+/// Runs `git -C <dir> <args>`, its stdin from `input` (a file, or "" for none), keeping at most
+/// `max_out` bytes of its stdout: git is stopped once it has said more, so its output never takes
+/// more than that of the disk. `timeout -s KILL` ends git itself at the deadline. `extra_env`
+/// adds to the clean environment.
+pub fn run(g: Git, dir: str, args: [str], input: str, max_out: u64, extra_env: [str]) -> Ran needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    let out_file = std.path.join(g.scratch, "mend-git-${random_name()}.out")
+    let c = std.sys.command("bash")
+    // bash only opens the files and joins the pipe: what git runs on is its arguments, never a
+    // shell's reading of them. `head` stops reading one byte past the bound, and git ends on the
+    // broken pipe.
+    let mask = if g.private { "umask 077; " } else { "" }
+    let script = "${mask}set -o pipefail; in=$$1; out=$$2; max=$$3; secs=$$4; shift 4; [ -n \"$$in\" ] || in=/dev/null; timeout -s KILL \"$$secs\" \"$$@\" < \"$$in\" | head -c \"$$max\" > \"$$out\"; s=(\"$${PIPESTATUS[@]}\"); exit \"$${s[0]}\""
+    let secs = std.num.max(1, (g.timeout_ms + 999) / 1_000)
+    let all: Vec<str> = ["-c", script, "mend-git", input.clone(), out_file.clone(), "${max_out + 1}", "$secs", g.program.clone(), "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.file.allow=always", "-C", dir.clone()]
+    for a in args { all.push(a.clone()) }
+    c.args = all
+    let env = env_of(g)
+    for e in extra_env { env.push(e.clone()) }
+    c.env = .Some(env)
+    // A backstop: git's own deadline is `timeout`'s.
+    c.timeout_ns = (g.timeout_ms + 30_000) * 1_000_000
+    let ran = try std.sys.Process.run_status(c)
+    let r = match ran {
+        .Ok(o) => {
+            // 137: `timeout` killed git at its deadline.
+            let code: i32 = if o.timed_out { -1 } else { match o.status { .Code { code } => if code == 137 { -1 } else { code.to_i32() }, _ => -1 } }
+            // At the deadline what bash says of the ended pipe is no one's business.
+            Ran { code, err: if code == -1 { "git did not finish in time" } else { o.stderr.clone() } }
+        },
+        .Err(e) => Ran { code: -1, err: "cannot run git: ${std.text.show(e.kind)}" },
+    }
+    let size = (try std.sys.Fs.stat(out_file)).ok()
+    if size is .Some(st) {
+        if st.len <= max_out {
+            r.out = (try std.sys.Fs.read(out_file)).ok() ?? []
+        } else {
+            r.code = -2
+            r.err = "git said more than $max_out bytes"
+        }
+    }
+    let _ = try std.sys.Fs.remove(out_file)
+    r
+}
+
+/// Makes a bare repository of the server's at `dir`, if there is none: its own config, nothing
+/// else.
+pub fn init(g: Git, dir: str, algo: gitdata.Algo) -> Ran needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    if (try std.sys.Fs.exists(std.path.join(dir, "objects"))).ok() ?? false { return Ran { code: 0 } }
+    // git makes the directory, under the run's umask: the server's user's alone.
+    let parent = std.path.parent(dir) ?? "."
+    let _ = try std.sys.Fs.make_dir_all(parent)
+    let r = run(g, parent, ["init", "--quiet", "--bare", "--shared=0600", "--object-format=${algo.name()}", dir.clone()], "", 4_096, [])
+    if !r.ok() { return r }
+    for (k, v) in [("gc.auto", "0"), ("core.logAllRefUpdates", "false"), ("receive.denyNonFastForwards", "true"), ("transfer.fsckObjects", "true"), ("gc.pruneExpire", "2.weeks.ago"), ("core.bigFileThreshold", "512m")] {
+        let s = run(g, dir, ["config", k.clone(), v.clone()], "", 4_096, [])
+        if !s.ok() { return s }
+    }
+    Ran { code: 0 }
+}
+
+/// A file under the scratch directory holding `bytes`.
+pub fn input_file(g: Git, bytes: [u8]) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let p = std.path.join(g.scratch, "mend-git-${random_name()}.in")
+    std.sys.Fs.write(p, bytes.to_vec())?
+    p
+}
+
+/// Moves `refname` to `new` only if it is at `old` (empty: only if it does not exist yet).
+pub fn update_ref(g: Git, dir: str, refname: str, new: str, old: str) -> Ran needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    let zero = std.text.join(Vec.filled(new.len(), "0"), "")
+    run(g, dir, ["update-ref", "--no-deref", refname.clone(), new.clone(), if old.is_empty() { zero } else { old.clone() }], "", 4_096, [])
+}
+
+/// The commit `refname` is at, or "".
+pub fn read_ref(g: Git, dir: str, refname: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    let r = run(g, dir, ["rev-parse", "--verify", "--quiet", "--end-of-options", "$refname^{commit}"], "", 4_096, [])
+    if !r.ok() { return "" }
+    (std.text.from_utf8_slice(r.out.view_of()) ?? "").trim()
+}
+
+/// Refs under `prefix`, each `<name> <oid>`.
+pub fn list_refs(g: Git, dir: str, prefix: str) -> Vec<(str, str)> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    let r = run(g, dir, ["for-each-ref", "--format=%(refname) %(objectname)", prefix.clone()], "", 268_435_456, [])
+    let out: Vec<(str, str)> = []
+    if !r.ok() { return out }
+    let text = std.text.from_utf8_lossy(r.out.view_of())
+    for l in text.lines() {
+        let parts = l.split(" ")
+        if parts.len() == 2 { out.push((parts[0].clone(), parts[1].clone())) }
+    }
+    out
+}

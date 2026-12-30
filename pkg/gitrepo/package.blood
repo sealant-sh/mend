@@ -1,0 +1,18 @@
+Package {
+    name: "gitrepo"
+    version: "0.1.0"
+    // The server's own repositories, through its own git: no system or global config, no hooks,
+    // and never a repository a workspace wrote.
+    caps: [.Process, .Fs, .Clock, .Random]
+    deps: [
+        Dep { name: "gitdata", caps: [] }
+        Dep { name: "capture.git", caps: [] }
+    ]
+    ffi: Ffi {}
+    test_caps: [.Env, .Stdio, .Scheduler]
+    test_deps: [
+        Dep { name: "capture.format", caps: [] }
+        Dep { name: "capture.disk", caps: [], allow_ffi: true }
+        Dep { name: "czstd", caps: [], allow_ffi: true }
+    ]
+}

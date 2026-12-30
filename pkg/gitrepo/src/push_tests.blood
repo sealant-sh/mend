@@ -1,0 +1,89 @@
+namespace gitrepo
+
+// The push, against repositories and a git server of the test's own: fast-forward only, to
+// `mend/...` alone, a branch that moved never forced, a URL refused without a login, and pushed to
+// with one. Needs git on PATH, and `git daemon` for the server.
+
+/// A repository of the server's holding commit `msg` on `refs/mend/landed/s/1`, on `parent`.
+priv fn landed_in(g: Git, server: str, parent: str, msg: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.sys.Nonzero } {
+    let tree = sh("git -C '$server' hash-object -w -t tree /dev/null")?.trim()
+    let p = if parent.is_empty() { "" } else { "-p $parent" }
+    let c = sh("cd '$server' && GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@a GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@a git commit-tree $tree $p -m '$msg'")?.trim()
+    let u = update_ref(g, server, "refs/mend/landed/s/1", c, read_ref(g, server, "refs/mend/landed/s/1"))
+    if !u.ok() { fail std.sys.IoError { kind: .Other { code: 0 }, path: u.why() } }
+    c
+}
+
+priv fn git_of_env() -> Git needs { std.sys.Env } {
+    Git { path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", scratch: std.sys.Env.var("TMPDIR") ?? "/tmp", timeout_ms: 60_000 }
+}
+
+@tag("git")
+@timeout(ms: 300_000)
+test "a landing fetched into a repository on this machine moves its branch only forward, and only a mend/ branch" {
+    provide { std.sys.Host, Logins.None } {
+        let d = scratch("pushlocal")?
+        let g = git_of_env()
+        let _ = sh("git init -q -b main '$d/project' && cd '$d/project' && printf a > a && git add a && git -c user.name=t -c user.email=t@t commit -qm a")?
+        let main = read_ref(g, "$d/project", "refs/heads/main")
+        let _ = init(g, "$d/server.git", .Sha1)
+        let _ = sh("git -C '$d/server.git' fetch -q '$d/project' main:refs/mend/base/s")?
+        let one = landed_in(g, "$d/server.git", main, "one")?
+        let first = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x")
+        let again = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x")
+        let at1 = read_ref(g, "$d/project", "refs/heads/mend/x")
+        let two = landed_in(g, "$d/server.git", one, "two")?
+        let forward = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x")
+        let at2 = read_ref(g, "$d/project", "refs/heads/mend/x")
+        // A teammate's commit on it: the next landing does not have it.
+        let _ = sh("cd '$d/project' && t=$$(git -c user.name=t -c user.email=t@t commit-tree -p mend/x mend/x^{tree} -m teammate) && git update-ref refs/heads/mend/x $$t")?
+        let team = read_ref(g, "$d/project", "refs/heads/mend/x")
+        let _ = landed_in(g, "$d/server.git", two, "three")?
+        let moved = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x")
+        let at3 = read_ref(g, "$d/project", "refs/heads/mend/x")
+        let main_branch = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "main")
+        let bad_name = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/a..b")
+        let nowhere = push(g, "$d/nowhere", "$d/server.git", "refs/mend/landed/s/1", "mend/y")
+        let main_after = read_ref(g, "$d/project", "refs/heads/main")
+        let fsck = sh_ok("git -C '$d/project' fsck --strict --no-dangling")
+        done(d)
+        assert first == Pushed.Pushed && again == Pushed.Pushed && at1 == one
+        assert forward == Pushed.Pushed && at2 == two
+        assert moved is .Diverged { .. } && at3 == team
+        assert main_branch is .Refused { .. } && bad_name is .Refused { .. } && nowhere is .Refused { .. }
+        assert main_after == main && fsck
+    }
+}
+
+@tag("git")
+@timeout(ms: 300_000)
+test "a push to a URL is refused in words without a login, and goes fast-forward only to a git server of its own with one" {
+    provide { std.sys.Host } {
+        let d = scratch("pushurl")?
+        let g = git_of_env()
+        let _ = sh("mkdir -p '$d/srv' && git init -q --bare '$d/srv/p.git' && git -C '$d/srv/p.git' config receive.denyNonFastForwards true && git -C '$d/srv/p.git' config daemon.receivepack true")?
+        let port = sh("python3 -I -c 'import socket; s=socket.socket(); s.bind((\"127.0.0.1\", 0)); print(s.getsockname()[1])'")?.trim()
+        let daemon = sh("(git daemon --reuseaddr --listen=127.0.0.1 --port=$port --base-path='$d/srv' --export-all --enable=receive-pack '$d/srv' >/dev/null 2>&1 & echo $$!)")?.trim()
+        // Ended however the test ends: it is the test's own, by its pid.
+        defer end_pid(daemon)
+        let _ = sh("for i in $$(seq 100); do git ls-remote git://127.0.0.1:$port/p.git >/dev/null 2>&1 && exit 0; sleep 0.1; done; exit 1")?
+        let url = "git://127.0.0.1:$port/p.git"
+        let _ = init(g, "$d/server.git", .Sha1)
+        let one = landed_in(g, "$d/server.git", "", "one")?
+        let refused = provide { Logins.None } { push(g, url, "$d/server.git", "refs/mend/landed/s/1", "mend/x") }
+        let pushed = provide { Logins.Open } { push(g, url, "$d/server.git", "refs/mend/landed/s/1", "mend/x") }
+        let at = provide { Logins.Open } { branch_at(g, url, "mend/x") }
+        // A teammate's commit on the branch, pushed as git pushes, forward.
+        let _ = sh("d2='$d/other'; git init -q \"$$d2\" && cd \"$$d2\" && git fetch -q $url mend/x:refs/heads/t && git checkout -q t && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m teammate && git push -q $url t:refs/heads/mend/x")?
+        let team = provide { Logins.Open } { branch_at(g, url, "mend/x") }
+        let _ = landed_in(g, "$d/server.git", one, "two")?
+        let diverged = provide { Logins.Open } { push(g, url, "$d/server.git", "refs/mend/landed/s/1", "mend/x") }
+        let after = provide { Logins.Open } { branch_at(g, url, "mend/x") }
+        done(d)
+        assert match refused { .Refused { why } => why.contains("needs a Git login") && why.contains("Phase 4"), _ => false }
+        assert pushed == Pushed.Pushed && at == one
+        assert diverged is .Diverged { .. } && after == team && team != one
+    }
+}
+
+priv fn end_pid(pid: str) needs { std.sys.Process } { let _ = sh_ok("kill $pid 2>/dev/null; true") }

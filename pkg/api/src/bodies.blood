@@ -310,3 +310,66 @@ pub struct ExportStarted {
     pub workspace: str
     pub branch: str
 }
+
+/// One checkpoint: capture `n` of the session's repository, and the commit the server made of it.
+@derive(std.Json, Eq, Show)
+pub struct Checkpoint {
+    pub n: u64
+    /// `made`, `making` (its save is registered, the commit is on its way), or `refused`.
+    pub state: str
+    /// Why it is not made, in a person's words.
+    pub why: str = ""
+    pub commit: str = ""
+    pub tree: str = ""
+    /// The workspace's HEAD then ("" when it had no commit) and its branch ("" when detached).
+    pub head: str = ""
+    pub branch: str = ""
+    /// What made it: `turn` (the end of turn `turn`), `landing`, or `final` (a stop's save).
+    pub made_by: str
+    pub turn: u64 = 0
+    pub turn_id: str = ""
+    /// Files whose clean filter or working-tree encoding the server did not run.
+    pub foreign_count: u64 = 0
+    pub foreign: Vec<str> = []
+    pub notes: Vec<str> = []
+    pub made_at: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CheckpointList {
+    /// The commit the session started from, "" when no workspace said yet.
+    pub base: str
+    pub checkpoints: Vec<Checkpoint>
+}
+
+/// `POST /sessions/{id}/land`: to `mend/<name>`; with no name, the branch the last landing went
+/// to, or `mend/s-` and the session's first eight hex digits.
+@derive(std.Json, Eq, Show)
+pub struct LandDraft {
+    @std.Json(omit_empty)
+    pub name: str = ""
+}
+
+/// A landing as a person reads it.
+@derive(std.Json, Eq, Show)
+pub struct Landing {
+    pub id: str
+    pub branch: str
+    /// `marking`, `deriving`, `committing`, `pushing` while it goes on; then `pushed`,
+    /// `nothing`, `refused` or `failed`.
+    pub state: str
+    /// What it is doing, or what it came to, in a person's words.
+    pub words: str
+    pub why: str = ""
+    pub checkpoint: u64 = 0
+    pub commit: str = ""
+    /// Mend wrote `commit` for the work left uncommitted.
+    pub mend_commit: bool = false
+    /// The project's repository, as the project names it.
+    pub repository: str = ""
+    pub asked_at: str
+    pub done_at: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct LandingList { pub landings: Vec<Landing> }

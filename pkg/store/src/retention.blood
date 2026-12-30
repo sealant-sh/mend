@@ -223,11 +223,6 @@ priv fn kind_of(k: str) -> capture.Kind {
     match k { "mark" => .Mark, "final" => .Final, _ => .Auto }
 }
 
-/// Whether the checkpoint thread's table is there (migration 5).
-pub fn needs_table() -> bool needs { sql.Db } fails { sql.Error } {
-    sql"SELECT to_regclass('capture_needs') IS NOT NULL".scalar<bool>()?
-}
-
 /// Worktrees retention should look at now, oldest due first, and those of deleted sessions.
 pub fn retain_due(limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
     let rows = sql"SELECT id::text AS id FROM worktrees WHERE retain_at <= now() ORDER BY retain_at LIMIT $limit".query_as<IdRow>()?
@@ -241,7 +236,7 @@ pub fn retain_due(limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
 /// checkpoint thread needs, both read under the same lock), the rest dropped with their manifests
 /// put in the trash, and the spans no kept capture is in deleted, their packs left to the doom. A
 /// session being deleted keeps nothing.
-pub fn retain_worktree(w: str, with_needs: bool) -> RetainRun needs { sql.Db } fails { sql.Error } {
+pub fn retain_worktree(w: str) -> RetainRun needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
         let .Some(sid) = tx.scalar_opt<str>(sql"SELECT session_id::text FROM worktrees WHERE id = $w::uuid")? else { return RetainRun {} }
         let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
@@ -249,9 +244,7 @@ pub fn retain_worktree(w: str, with_needs: bool) -> RetainRun needs { sql.Db } f
         let rows = tx.query_as<HeldRow>(sql"SELECT chain, n, kind, extract(epoch FROM registered_at)::bigint AS at, id FROM captures WHERE worktree_id = $w::uuid ORDER BY chain, n")?
         let needed: Vec<capture.Place> = []
         for p in move tx.query_as<PlaceRow>(sql"SELECT chain, n FROM capture_pins WHERE worktree_id = $w::uuid AND until > now()")? { needed.push(capture.Place { chain: p.chain, n: p.n.to_u64() }) }
-        if with_needs {
-            for p in move tx.query_as<PlaceRow>(sql"SELECT chain, n FROM capture_needs WHERE worktree_id = $w::uuid")? { needed.push(capture.Place { chain: p.chain, n: p.n.to_u64() }) }
-        }
+        for p in move tx.query_as<PlaceRow>(sql"SELECT chain, n FROM capture_needs WHERE worktree_id = $w::uuid")? { needed.push(capture.Place { chain: p.chain, n: p.n.to_u64() }) }
         let held: Vec<capture.Held> = Vec.with_capacity(rows.len())
         for r in rows { held.push(capture.Held { chain: r.chain.clone(), n: r.n.to_u64(), kind: kind_of(r.kind), at: r.at }) }
         let kept = capture.retain(held.view_of(), lk.now, needed.view_of())
@@ -573,7 +566,7 @@ pub struct DeletePreview {
 }
 
 @derive(sql.Row, Eq, Show)
-priv struct DeleteFacts { turns: i64, last_seq: i64, open: bool, captures: i64 }
+priv struct DeleteFacts { turns: i64, last_seq: i64, open: bool, landing: bool, captures: i64 }
 
 priv fn delete_code(id: str, f: DeleteFacts, ws: [WsRow]) -> str {
     let text = "$id/${f.last_seq}/${f.captures}/${f.turns}"
@@ -593,7 +586,7 @@ pub fn bytes_words(b: i64) -> str {
 
 priv fn delete_words(f: DeleteFacts, size: SessionSize, ws: [WsRow]) -> str needs { sql.Db } fails { sql.Error } {
     let parts: Vec<str> = []
-    parts.push("its conversation and its ${f.turns} turns")
+    parts.push("its conversation and its ${f.turns} turns, with their checkpoints and diffs")
     parts.push("its ${size.captures} saves, ${bytes_words(size.bytes)} in the store, of which ${bytes_words(size.only)} no other session of the project shares and is freed")
     for w in ws {
         if w.removal == "removed" { continue }
@@ -604,11 +597,17 @@ priv fn delete_words(f: DeleteFacts, size: SessionSize, ws: [WsRow]) -> str need
 }
 
 priv fn delete_facts(tx: sql.Tx, id: str) -> Option<DeleteFacts> needs { sql.Db } fails { sql.Error } {
-    tx.query_opt<DeleteFacts>(sql"SELECT (SELECT count(*) FROM turns t WHERE t.session_id = s.id)::bigint AS turns, s.last_seq, EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase IN ('sending', 'running')) AS open, coalesce((SELECT count(*) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = s.id), 0)::bigint AS captures FROM sessions s WHERE s.id = $id::uuid")?
+    tx.query_opt<DeleteFacts>(sql"SELECT (SELECT count(*) FROM turns t WHERE t.session_id = s.id)::bigint AS turns, s.last_seq, EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase IN ('sending', 'running')) AS open, EXISTS (SELECT 1 FROM landings l WHERE l.session_id = s.id AND l.state IN ('marking', 'deriving', 'committing', 'pushing')) AS landing, coalesce((SELECT count(*) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = s.id), 0)::bigint AS captures FROM sessions s WHERE s.id = $id::uuid")?
 }
 
 /// Why a session cannot be deleted now.
 pub const DELETE_BUSY: str = "a turn of it is running: stop it first (mend stop)"
+/// Why a session cannot be deleted while it lands.
+pub const DELETE_LANDING: str = "a landing of it is under way: wait for it to end (mend land shows it), then delete"
+
+priv fn busy_of(f: DeleteFacts) -> str {
+    if f.open { DELETE_BUSY } else if f.landing { DELETE_LANDING } else { "" }
+}
 
 /// What deleting session `id` would lose, for `owner` alone.
 pub fn delete_preview(owner: str, id: str) -> Option<DeletePreview> needs { sql.Db } fails { sql.Error } {
@@ -617,7 +616,7 @@ pub fn delete_preview(owner: str, id: str) -> Option<DeletePreview> needs { sql.
     let size = session_size(id)?
     let facts = sql.tx({ mut tx => delete_facts(tx, id)? })?
     let .Some(f) = facts else { return .None }
-    let busy = if f.open { DELETE_BUSY } else { "" }
+    let busy = busy_of(f)
     let lost = delete_words(f, size, ws.view_of())?
     .Some(DeletePreview { lost, code: delete_code(id, f, ws.view_of()), busy })
 }
@@ -642,7 +641,7 @@ pub fn delete_session(owner: str, id: str, code: str) -> Deleted needs { sql.Db 
     sql.tx({ mut tx =>
         let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND owner_id = $owner::uuid AND deleted_at IS NULL FOR UPDATE")? else { return Deleted.NotFound }
         let .Some(f) = delete_facts(tx, id)? else { return Deleted.NotFound }
-        if f.open { return Deleted.Busy { why: DELETE_BUSY } }
+        if !busy_of(f).is_empty() { return Deleted.Busy { why: busy_of(f) } }
         let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $id::uuid FOR UPDATE")?
         let select = ws_select_text()
         let ws = tx.query_as<WsRow>(sql"${sql.frag(select)} WHERE session_id = $id::uuid ORDER BY node_id, inc DESC FOR UPDATE")?
@@ -670,10 +669,10 @@ pub fn purge_due(limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
 }
 
 /// What is left of deleted session `id` goes, in one transaction: its turns, its record, its
-/// workspaces' rows, its worktree and everything that names it, the checkpoint thread's rows of it
-/// when they are there. The session's own row stays, with who deleted it, when, and what they were
+/// workspaces' rows, its worktree and everything that names it, its checkpoints, needs and
+/// landings. The session's own row stays, with who deleted it, when, and what they were
 /// told; nothing else of it is kept.
-pub fn purge_session(id: str, with_needs: bool) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn purge_session(id: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
         let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND deleted_at IS NOT NULL AND purged_at IS NULL FOR UPDATE")? else { return false }
         let w = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $id::uuid FOR UPDATE")?
@@ -682,9 +681,8 @@ pub fn purge_session(id: str, with_needs: bool) -> bool needs { sql.Db } fails {
         if w is .Some(wt) {
             let left = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM captures WHERE worktree_id = $wt::uuid)")?
             if left { return false }
-            if with_needs { let _ = tx.exec(sql"DELETE FROM capture_needs WHERE worktree_id = $wt::uuid")? }
-            let checkpoints = tx.scalar<bool>(sql"SELECT to_regclass('checkpoints') IS NOT NULL")?
-            if checkpoints { let _ = tx.exec(sql"DELETE FROM checkpoints WHERE worktree_id = $wt::uuid")? }
+            let _ = tx.exec(sql"DELETE FROM capture_needs WHERE worktree_id = $wt::uuid")?
+            let _ = tx.exec(sql"DELETE FROM checkpoints WHERE worktree_id = $wt::uuid")?
             let _ = tx.exec(sql"DELETE FROM capture_pins WHERE worktree_id = $wt::uuid")?
             let _ = tx.exec(sql"DELETE FROM capture_spans WHERE worktree_id = $wt::uuid")?
             let _ = tx.exec(sql"DELETE FROM capture_refusals WHERE worktree_id = $wt::uuid")?
@@ -695,7 +693,11 @@ pub fn purge_session(id: str, with_needs: bool) -> bool needs { sql.Db } fails {
         let _ = tx.exec(sql"DELETE FROM stale_workspaces WHERE session_id = $id::uuid")?
         let _ = tx.exec(sql"DELETE FROM node_logs WHERE session_id = $id::uuid")?
         let _ = tx.exec(sql"DELETE FROM session_events WHERE session_id = $id::uuid")?
-        let _ = tx.exec(sql"UPDATE sessions SET change_turn = NULL, change = NULL, change_size = 0, change_complete = false, title = '', last_seq = 0 WHERE id = $id::uuid")?
+        // Its landings' rows: the branches they pushed are the project's, and stay. The server's
+        // refs of the session go at the checkpointer's next sweep, which counts a deleted
+        // session as gone, whichever of the two comes first.
+        let _ = tx.exec(sql"DELETE FROM landings WHERE session_id = $id::uuid")?
+        let _ = tx.exec(sql"UPDATE sessions SET base_commit = '', title = '', last_seq = 0 WHERE id = $id::uuid")?
         let _ = tx.exec(sql"DELETE FROM turns WHERE session_id = $id::uuid")?
         let _ = tx.exec(sql"UPDATE sessions SET purged_at = now() WHERE id = $id::uuid")?
         true

@@ -1,0 +1,78 @@
+namespace mend.server
+
+// Measured: checkpoints of a small repository, of one with 50,000 files, the one after a one-file
+// change in it, then of 50,000 new small files no commit has, and of 50,000 new directories, on the disk store or on S3 (MEND_TEST_SAVES_STORE=s3), with
+// MEND_MEASURE_COUNT_FILE the count file of a `tooling/tcp-delay.py` in front of the S3 stand-in
+// (MEND_TEST_S3_ENDPOINT names the delay). Each is timed from its turn's end to its commit, with the
+// server's own time for the derive, what it read of the store, and the server's peak memory.
+
+/// The server's line for checkpoint `n`.
+priv fn made_line(log: str, n: u64) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(log) ?? ""
+    for l in text.lines() { if l.contains("checkpoint $n of worktree") && l.contains(" ms, the store read ") { return l.clone() } }
+    ""
+}
+
+/// One turn, and the checkpoint its end makes, timed.
+priv fn measured_turn(s: Saving, text: str, count_file: str, srv: Bg, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let c0 = if count_file.is_empty() { 0 } else { requests(count_file) }
+    let outcome = turn(s, text, mut failures)?
+    check(mut failures, outcome == "completed", "turn $text completed")
+    let t0 = now_ns()
+    let made = wait_checkpoint(s, 0, 600_000)
+    let ms = (now_ns() - t0) / 1_000_000
+    let n = if made is .Some(c) { c.n } else { 0 }
+    check(mut failures, made is .Some(c) && c.state == "made", "turn $text's checkpoint is made: ${checkpoints_body(s)}")
+    let line = made_line(s.server_log, n)
+    let conns = if count_file.is_empty() { "" } else { ", ${requests(count_file) - c0} connections to the store through the delay" }
+    "turn end to commit $ms ms$conns; server peak ${peak_kib(srv.pid) / 1024} MiB; ${line.replace("mend-server: ", "")}"
+}
+
+priv fn measure_checkpoints(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, landing_env(3_600), [], mut failures) else { return node_unset() }
+    let count_file = if s.store == "s3" { std.sys.Env.var("MEND_MEASURE_COUNT_FILE") ?? "" } else { "" }
+    if s.store == "s3" { check(mut failures, !count_file.is_empty(), "the store's requests are counted (MEND_MEASURE_COUNT_FILE)") }
+    let lines: Vec<str> = []
+    let ran = try {
+        lines.push("small repository: ${measured_turn(s, "small", count_file, srv, mut failures)?}")
+        // 50,000 files in 500 directories, committed, as a large project's checkout is.
+        let made = in_workspace(s.r, s.sid, "agent", "set -e; cd /workspace/repo; mkdir -p big; for a in $$(seq 500); do mkdir -p big/d$$a; for b in $$(seq 100); do echo \"$$a $$b\" > big/d$$a/f$$b.txt; done; done; git -c user.name=t -c user.email=t@t add -A; git -c user.name=t -c user.email=t@t commit -qm big; find big -type f | wc -l")?
+        check(mut failures, made.stdout.trim() == "50000", "50,000 files are made and committed: ${made.stdout} ${made.stderr}")
+        lines.push("50,000 files, first checkpoint: ${measured_turn(s, "large", count_file, srv, mut failures)?}")
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && echo changed >> big/d250/f50.txt")?
+        lines.push("after a one-file change: ${measured_turn(s, "again", count_file, srv, mut failures)?}")
+        let tree = in_workspace(s.r, s.sid, "agent", GIT_TREE)?.stdout.trim()
+        let newest = wait_checkpoint(s, 0, 60_000)
+        check(mut failures, newest is .Some(c) && c.tree == tree, "the checkpoint is git's tree $tree: ${std.text.show(newest)}")
+        // 50,000 new small files, each its own content, in 500 directories: every one a blob to
+        // hash and write.
+        let fresh = in_workspace(s.r, s.sid, "agent", "set -e; cd /workspace/repo; for a in $$(seq 500); do mkdir -p fresh/d$$a; for b in $$(seq 100); do echo \"fresh $$a $$b\" > fresh/d$$a/f$$b.txt; done; done; find fresh -type f | wc -l")?
+        check(mut failures, fresh.stdout.trim() == "50000", "50,000 new files are made: ${fresh.stdout} ${fresh.stderr}")
+        lines.push("50,000 new small files: ${measured_turn(s, "fresh", count_file, srv, mut failures)?}")
+        let tree2 = in_workspace(s.r, s.sid, "agent", GIT_TREE)?.stdout.trim()
+        let newest2 = wait_checkpoint(s, 0, 60_000)
+        check(mut failures, newest2 is .Some(c) && c.tree == tree2, "that checkpoint is git's tree $tree2: ${std.text.show(newest2)}")
+        // 50,000 new directories, each with one file: every one a tree.
+        let dirs = in_workspace(s.r, s.sid, "agent", "set -e; cd /workspace/repo; for a in $$(seq 250); do for b in $$(seq 200); do mkdir -p wide/d$$a/e$$b; echo \"$$a/$$b\" > wide/d$$a/e$$b/f; done; done; find wide -mindepth 2 -type d | wc -l")?
+        check(mut failures, dirs.stdout.trim() == "50000", "50,000 new directories are made: ${dirs.stdout} ${dirs.stderr}")
+        lines.push("50,000 new directories: ${measured_turn(s, "wide", count_file, srv, mut failures)?}")
+        let tree3 = in_workspace(s.r, s.sid, "agent", GIT_TREE)?.stdout.trim()
+        let newest3 = wait_checkpoint(s, 0, 60_000)
+        check(mut failures, newest3 is .Some(c) && c.tree == tree3, "that checkpoint is git's tree $tree3: ${std.text.show(newest3)}")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    std.sys.Stdio.eprintln("measure checkpoints (${s.r.kit.runtime}, ${if s.store == "s3" { "s3" } else { "disk" }}):\n${std.text.join(lines, "\n")}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("landing")
+@tag("measure")
+@timeout(ms: 3_600_000)
+test "measured: checkpoints of a small repository, of 50,000 files, after a one-file change, of 50,000 new files and of 50,000 new directories" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert measure_checkpoints("measured checkpoints")
+    }
+}

@@ -46,10 +46,10 @@ test "the migrations make every table, apply once and stay recorded" {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
         let checked = try {
             provide { sql.pg.Pooled(pool) } {
-                assert migrate()? == 5
+                assert migrate()? == 6
                 assert migrate()? == 0
-                let tables = sql"SELECT count(*)::bigint FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('people', 'access_keys', 'projects', 'repositories', 'sessions', 'turns', 'session_events', 'engine_lease', 'nodes', 'worktrees', 'captures', 'capture_refusals', 'capture_packs', 'capture_objects', 'capture_dirs', 'project_keys', 'node_logs', 'stale_workspaces', 'workspaces', 'workspace_asks', 'capture_spans', 'pack_candidates', 'store_trash', 'capture_uploads', 'capture_pins')".scalar<i64>()?
-                assert tables == 25
+                let tables = sql"SELECT count(*)::bigint FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('people', 'access_keys', 'projects', 'repositories', 'sessions', 'turns', 'session_events', 'engine_lease', 'nodes', 'worktrees', 'captures', 'capture_refusals', 'capture_packs', 'capture_objects', 'capture_dirs', 'project_keys', 'node_logs', 'stale_workspaces', 'workspaces', 'workspace_asks', 'capture_spans', 'pack_candidates', 'store_trash', 'capture_uploads', 'capture_pins', 'checkpoints', 'capture_needs', 'checkpoint_cache', 'landings')".scalar<i64>()?
+                assert tables == 29
             }
         }
         pool.close()
@@ -73,7 +73,7 @@ test "a database migrated past what this program knows is refused, and an older 
             provide { sql.pg.Pooled(pool) } {
                 // An empty database is older than this program: it is migrated.
                 assert newest_applied()? == 0
-                assert (try migrate_unless_newer()).ok() == .Some(5u64)
+                assert (try migrate_unless_newer()).ok() == .Some(6u64)
                 assert newest_applied()? == newest_known()
                 assert (try migrate_unless_newer()).ok() == .Some(0u64)
                 // A newer program recorded a migration this one does not know.
@@ -222,15 +222,17 @@ test "a turn steps through its lease and a restart keeps a turn that was being s
                     nodeproto.Entry { pos: 2, turn: t1.clone(), body: .Text { text: "a\u{0}b" } },
                     nodeproto.Entry { pos: 3, turn: t1.clone(), body: .Text { text: "c" } },
                     nodeproto.Entry { pos: 4, turn: t1.clone(), body: .Ended { outcome: .Completed, reason: "" } },
-                    nodeproto.Entry { pos: 5, turn: t1.clone(), body: .Change { part: 0, data: [0x2b, 0xe9], last: false, size: 3 } },
-                    nodeproto.Entry { pos: 6, turn: t1.clone(), body: .Change { part: 1, data: [0x0a], last: true, size: 3 } },
+                    nodeproto.Entry { pos: 5, turn: t1.clone(), body: .Base { commit: "0123456789abcdef0123456789abcdef01234567" } },
+                    nodeproto.Entry { pos: 6, turn: t1.clone(), body: .Checkpoint { n: 0, why: "no save" } },
                 ]
                 assert apply_entries(s.id, "", again)? == .Some(Applied { upto: 6, skipped: 1, gap: false, settled: [t1.clone()] })
                 let ahead: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 9, turn: t1.clone(), body: .Taken }]
                 assert apply_entries(s.id, "", ahead)? == .Some(Applied { upto: 6, skipped: 0, gap: true })
-                let change = session_change(ada.id, s.id)? ?? fail sql.Error.NotFound
-                assert change.change == .Some([0x2b, 0xe9, 0x0a]) && change.change_complete && change.change_size == 3
-                assert session_change(create_person("Bob", key_of(2), "")?.id, s.id)? is .None
+                let change = change_of(ada.id, s.id)? ?? fail sql.Error.NotFound
+                assert change.base_commit == "0123456789abcdef0123456789abcdef01234567"
+                let points = turn_points(s.id)?
+                assert points.len() >= 1 && points[0].checkpoint_n == 0 && points[0].checkpoint_why == "no save"
+                assert change_of(create_person("Bob", key_of(2), "")?.id, s.id)? is .None
 
                 // The second turn runs, the node takes it and then forgets it.
                 let c2 = step_turn(second.id, 0, .Claim)? ?? fail sql.Error.NotFound
