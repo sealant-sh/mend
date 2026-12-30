@@ -111,6 +111,8 @@ pub shareable service Hub {
     fn set_faults(list: Vec<str>)
     /// The fault for the next put, or "".
     fn next_fault() -> str
+    /// Gives a fault back, for the put after this one.
+    fn keep_fault(f: str)
 }
 
 pub layer mend.server.Hub.Memory: Hub {
@@ -286,6 +288,12 @@ pub layer mend.server.Hub.Memory: Hub {
         std.sync.Shared.with_mutex(st, { mut s =>
             if s.faults.is_empty() { return "" }
             s.faults.remove(0) ?? ""
+        })
+    }
+
+    fn keep_fault(f: str) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let _ = try s.faults.insert(0, f.clone())
         })
     }
 
