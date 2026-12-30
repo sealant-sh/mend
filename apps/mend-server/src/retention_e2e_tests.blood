@@ -355,6 +355,13 @@ test "every kept capture restores whole after retention runs again and again ove
     }
 }
 
+/// How many lines of `log` say `what`.
+priv fn lines_with(log: str, what: str) -> u64 {
+    let n: u64 = 0
+    for l in log.lines() { if l.contains(what) { n += 1 } }
+    n
+}
+
 /// The server's pid, once it listens again after `restart`.
 priv fn restart(s: Saving, srv: Bg) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     kill_bg(srv)
@@ -407,6 +414,9 @@ priv fn killed_retention(name: str) -> bool needs { std.sys.Net, std.sys.Dns, st
             listed.insert(past, in_workspace(s.r, s.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone())
             let _ = db_run(s.r, "UPDATE worktrees SET retain_at = now() WHERE session_id = '${s.sid}'::uuid")
         }
+        // A refused delete waits a minute on its row. The server's words for it come at the end of a
+        // look, which a kill may cut off, so either one says it.
+        let waiting = db_num(s.r, "SELECT count(*)::bigint FROM store_trash WHERE tries > 0")
         // The store's faults are played again by every start: wait for the deletions to settle.
         check(mut failures, retention_settled(s.r, s.sid, 300_000), "retention settled after its kills")
         let holes = store_holes(s.r, s.store)
@@ -414,7 +424,7 @@ priv fn killed_retention(name: str) -> bool needs { std.sys.Net, std.sys.Dns, st
         let restored = kept_restore(s, listed, mut failures, "after the kills")
         check(mut failures, restored >= 1, "the kept captures were restored")
         let log = std.sys.Fs.read_text(s.server_log) ?? ""
-        check(mut failures, log.contains("refused)"), "the server said deletes were refused")
+        check(mut failures, waiting > 0 || lines_with(log, " refused)") > lines_with(log, "(0 refused)"), "deletes were refused, and tried again later: $waiting waited")
         let left = db_num(s.r, "SELECT count(*)::bigint FROM capture_packs WHERE state = 'gone'")
         check(mut failures, left > 0, "packs were deleted: $left")
         // Deleted twice over: every second delete is waiting its day.
