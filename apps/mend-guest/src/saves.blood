@@ -284,7 +284,6 @@ priv fn hex_digit(c: u8) -> u8 {
     0
 }
 
-priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-guest: $line") }
 
 /// What a capture's failure is to a person.
 priv fn fault_of(e: capture.disk.CaptureError) -> (str, str) {
@@ -310,9 +309,9 @@ priv fn fault_of(e: capture.disk.CaptureError) -> (str, str) {
 pub const EXIT_NO_RESULT: u8 = 75
 
 /// Writes what a run ended with; false when it cannot be written.
-priv fn write_result(state: str, r: ResultFile) -> bool needs { capture.disk.Sys, std.sys.Stdio } {
+priv fn write_result(state: str, r: ResultFile) -> bool needs { std.Log, capture.disk.Sys } {
     let e = put_file(chain_dir(state, r.chain), "result", b(std.json.encode(r)).view_of())
-    if e != 0 { say("cannot write the result of ${r.chain}: errno $e") }
+    if e != 0 { std.Log.log(.Error, "guest.saves", "cannot write the result of ${r.chain}: errno $e", [.Str(telemetry.ERROR_PLACE, "guest.saves.write_result")]) }
     e == 0
 }
 
@@ -321,7 +320,7 @@ priv fn status_of(ok: bool, written: bool) -> u8 { if !written { EXIT_NO_RESULT 
 
 /// Saves one chain: reads it into the store against its last capture and index, then writes its
 /// index and head. Returns whether it is saved.
-pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, stop: u64, slow_ms: u64, run: str, mark: bool) -> u8 needs { capture.disk.Sys, czstd.Sys, std.tasks.Tasks, std.sys.Stdio } {
+pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, stop: u64, slow_ms: u64, run: str, mark: bool) -> u8 needs { std.Log, capture.disk.Sys, czstd.Sys, std.tasks.Tasks } {
     let dir = chain_dir(state, def.name)
     let t0 = capture.disk.Sys.now_ns()
     let result = ResultFile { ok: false, chain: def.name.clone(), run: run.clone() }
@@ -374,7 +373,7 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
                     if whole.is_ok() { kept.push(pk) }
                 }
                 if kept.len() != m.packs.len() {
-                    say("${m.packs.len() - kept.len()} packs of the last save of ${def.name} are gone or damaged: what they held is read again")
+                    std.Log.log(.Warn, "guest.saves", "${m.packs.len() - kept.len()} packs of the last save of ${def.name} are gone or damaged: what they held is read again")
                     m.packs = kept
                 }
                 base = .Some(m)
@@ -382,7 +381,7 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
                     let decoded = try capture.disk.decode_index(bytes.view_of())
                     match decoded {
                         .Ok(ix) => prev = ix,
-                        .Err(m) => say("the change index of ${def.name} is damaged (${std.text.show(m.why)} at ${m.at}): reading all of it again"),
+                        .Err(m) => std.Log.log(.Warn, "guest.saves", "the change index of ${def.name} is damaged (${std.text.show(m.why)} at ${m.at}): reading all of it again"),
                     }
                 }
             }
@@ -399,7 +398,7 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
     if def.bulk {
         if get_file("${chain_dir(state, "repo")}/shared") is .Some(bytes) {
             let decoded = try capture.disk.decode_peers(bytes.view_of())
-            if decoded is .Ok(p) { peers = p } else { say("the repository's table of linked files is damaged: its links are not kept until its next save") }
+            if decoded is .Ok(p) { peers = p } else { std.Log.log(.Warn, "guest.saves", "the repository's table of linked files is damaged: its links are not kept until its next save") }
         }
     }
     let keep = read_keep(state)
@@ -455,13 +454,13 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
 }
 
 /// `mend-guest save --state DIR (--chain NAME | --all) [--final]`.
-pub fn run_save(state: str, chain: str, final_save: bool, stop: u64, run: str, mark: bool) -> u8 needs { capture.disk.Sys, czstd.Sys, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, Sys } {
+pub fn run_save(state: str, chain: str, final_save: bool, stop: u64, run: str, mark: bool) -> u8 needs { std.Log, capture.disk.Sys, czstd.Sys, std.tasks.Tasks, std.sys.Env, Sys } {
     let slow: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_GUEST_SLOW_MS") ?? "0")
     let slow_ms = slow ?? 0
     // An automatic save gives way to the workspace; a final one has the machine to itself.
     if !final_save { let _ = Sys.give_way(500) } else { let _ = Sys.give_way(300) }
     let .Some(k) = read_keep(state) else {
-        say("nothing to save: no keep in $state")
+        std.Log.log(.Info, "guest.saves", "nothing to save: no keep in $state")
         return 1
     }
     let _ = try capture.disk.make_store(store_dir(state))
@@ -477,11 +476,11 @@ pub fn run_save(state: str, chain: str, final_save: bool, stop: u64, run: str, m
 
 /// `mend-guest restore --state DIR`: the restore in `<state>/capture/restore`, every chain of it
 /// in order, each over whatever an earlier run of it left. The marker goes last.
-pub fn run_restore(state: str, run: str) -> u8 needs { capture.disk.Sys, czstd.Sys, std.sys.Stdio, std.sys.Env } {
+pub fn run_restore(state: str, run: str) -> u8 needs { std.Log, capture.disk.Sys, czstd.Sys, std.sys.Env } {
     let slow: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_GUEST_SLOW_MS") ?? "0")
     let slow_ms = slow ?? 0
     let .Some(r) = read_restore(state) else {
-        say("no restore to do in $state")
+        std.Log.log(.Info, "guest.saves", "no restore to do in $state")
         return 1
     }
     let result = ResultFile { ok: false, chain: "restore", run: run.clone() }
@@ -514,7 +513,7 @@ pub fn run_restore(state: str, run: str) -> u8 needs { capture.disk.Sys, czstd.S
                     repo_index = .Some(done.index)
                 } else {
                     let e = put_file(chain_dir(state, def.name), "index", capture.disk.encode_index(done.index).view_of())
-                    if e != 0 { say("cannot write the index of ${def.name}: errno $e") }
+                    if e != 0 { std.Log.log(.Error, "guest.saves", "cannot write the index of ${def.name}: errno $e", [.Str(telemetry.ERROR_PLACE, "guest.saves.run_restore")]) }
                 }
                 let e = write_head(state, HeadText { chain: def.name.clone(), id: h.id.clone(), n: h.n })
                 if e != 0 {
@@ -550,7 +549,7 @@ pub fn run_restore(state: str, run: str) -> u8 needs { capture.disk.Sys, czstd.S
         let dir = chain_dir(state, "repo")
         let e1 = put_file(dir, "index", capture.disk.encode_index(ix).view_of())
         let e2 = put_file(dir, "shared", capture.disk.encode_peers(shared.view_of()).view_of())
-        if e1 != 0 || e2 != 0 { say("cannot write the index of repo: errno ${std.num.max(e1, e2)}") }
+        if e1 != 0 || e2 != 0 { std.Log.log(.Error, "guest.saves", "cannot write the index of repo: errno ${std.num.max(e1, e2)}", [.Str(telemetry.ERROR_PLACE, "guest.saves.run_restore")]) }
     }
     // With no save of the repository, the host brings its code in next, and says what to keep once
     // it is there: until then an empty directory would be saved as the session's code.

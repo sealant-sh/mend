@@ -94,6 +94,12 @@ rules describe `main` and do not apply here.
   way out is the workspace's proxy, jails it, and keeps it. `pkg/runnerproto`: its plan, rules
   and jail check, pure. `pkg/linux`: the host's Linux calls, the only C on the host side.
 - `pkg/agent/codex`: Codex's app-server protocol.
+- `pkg/telemetry`: how every program starts `std.Log` (`Setup.from_env`: `MEND_LOG_FORMAT`,
+  `BLOOD_LOG`), the keys records carry, and the one list of what may leave the machine
+  (`allow.blood`: `allowed()`, a program's `Vocabulary` of codes). `pkg/telemetry/export`
+  (`telemetry.export`): logs, spans and metrics over OTLP/HTTP and errors as Sentry envelopes, off
+  until `OTEL_EXPORTER_OTLP_ENDPOINT` or `SENTRY_DSN`, through one bounded queue and a thread of
+  its own, over `pkg/ossl`. `docs/blood-telemetry.md`.
 - `pkg/vmm`: the `Vmm` service, `pkg/vmm/ch` for Cloud Hypervisor v54, and `pkg/vmm/marrow` for Marrow.
 - `apps/mend-egress` and `pkg/egress`: a workspace's only way to the network, and its pure rules.
   `pkg/ossl` is the small OpenSSL 3 binding it does TLS and certificates through, and the crypto
@@ -132,6 +138,18 @@ blood test
 - C and raw pointers stay inside the package that needs them. Everything else calls a `service`.
 - A state machine with more than one writer is one pure transition function plus a `verify` model of
   it. The model also has a planted bug that it must catch.
+- Use the standard packages, and the skill's references on them, before a helper of
+  one's own: `std.Log` with `log`'s sinks, `metrics`, `otel`'s encoders, `schedule`, `cache`,
+  `ratelimit`, `config`. Read their sources, not only their signatures.
+- Operations are records, never `eprintln`: `std.Log.log(level, target, msg, fields)` with a target
+  (`guest.saver`), the keys of `pkg/telemetry/src/fields.blood`, and for an error `error.kind` and
+  `error.place`. What a person reads from a command stays on `Stdio`. A new piece comes with its
+  records, spans, metrics and error reports from the start, and its tests assert records from
+  `log.Ring.Buffer`, not standard error. A code that may leave goes on its program's `Vocabulary`.
+- Every token, password, key, DSN and signed URL is held in `std.Redacted` from where it is read
+  (`std.Redacted` does not wipe: keys that must be wiped stay with `pkg/ossl` or
+  `std.crypto.Secret`). Nothing is added to what may leave without a change to
+  `pkg/telemetry/src/allow.blood` and its tests.
 - Blood's own crypto and TLS are unaudited. Put TLS in front with a reverse proxy, and use OpenSSL
   through `crypto.openssl` for real secrets.
 

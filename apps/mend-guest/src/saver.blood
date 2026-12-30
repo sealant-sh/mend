@@ -112,14 +112,13 @@ pub struct Saver {
     priv closed: bool = false
 }
 
-priv fn slog(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-guest: $line") }
 
 /// How often a chain that could not watch all of itself tries again.
 pub const RETRY_WATCH_MS: u64 = 600_000
 
 /// Opens the guest's saves under `state`: what it keeps, and a restore cut short, which it goes
 /// on with before anything may run.
-pub fn open_saver(state: str) -> Saver needs { Sys, capture.disk.Sys, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+pub fn open_saver(state: str) -> Saver needs { std.Log, Sys, capture.disk.Sys, std.sys.Fs, std.sys.Env } {
     let sv = Saver { state: state.clone() }
     let wm: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_GUEST_WATCH_MAX") ?? "")
     if wm is .Some(n) { sv.watch_max = n }
@@ -127,14 +126,14 @@ pub fn open_saver(state: str) -> Saver needs { Sys, capture.disk.Sys, std.sys.Fs
     if rm is .Some(n) { sv.reconcile_ms = n }
     let dir = capture_dir(state)
     if !make_private(dir) {
-        slog("cannot make $dir: saving is off")
+        std.Log.log(.Error, "guest.saver", "cannot make $dir: saving is off", [.Str(telemetry.ERROR_PLACE, "guest.saver.open_saver")])
         sv.ev_lost = true
         return sv
     }
     match read_evidence(state) {
         .Some(e) => sv.ev = e,
         .None => {
-            slog("${evidence_path(state)} cannot be read: no ask is taken and nothing is said saved")
+            std.Log.log(.Error, "guest.saver", "${evidence_path(state)} cannot be read: no ask is taken and nothing is said saved", [.Str(telemetry.ERROR_PLACE, "guest.saver.open_saver")])
             sv.ev_lost = true
         },
     }
@@ -148,7 +147,7 @@ pub fn open_saver(state: str) -> Saver needs { Sys, capture.disk.Sys, std.sys.Fs
     if read_restore(state) is .Some(r) {
         sv.restoring = true
         for h in r.heads { sv.restore_heads.push(guestproto.Head { chain: h.chain.clone(), id: unhex(h.id), n: h.n }) }
-        slog("a restore was cut short: going on with it before anything runs")
+        std.Log.log(.Warn, "guest.saver", "a restore was cut short: going on with it before anything runs")
     } else if read_keep(state) is .Some(k) {
         sv.keep = .Some(k)
     }
@@ -180,7 +179,7 @@ priv fn Saver.next_run(mut sv: Saver) -> str needs { Sys, capture.disk.Sys } {
 
 /// Starts watching every chain of what is kept, each due at once: a guest that restarted may
 /// have missed changes, and a save reads only what changed.
-pub fn Saver.begin(mut sv: Saver, now: u64) needs { Sys, capture.disk.Sys, std.sys.Stdio } {
+pub fn Saver.begin(mut sv: Saver, now: u64) needs { std.Log, Sys, capture.disk.Sys } {
     let .Some(k) = sv.keep.clone() else { return }
     for c in mut sv.chains { c.watch.close() }
     sv.chains = []
@@ -191,7 +190,7 @@ pub fn Saver.begin(mut sv: Saver, now: u64) needs { Sys, capture.disk.Sys, std.s
         let queue = match read_queue(sv.state, def.name) {
             .Some(q) => q,
             .None => {
-                slog("the queue of ${def.name} cannot be read: it is not saved, and nothing is swept, until it can")
+                std.Log.log(.Error, "guest.saver", "the queue of ${def.name} cannot be read: it is not saved, and nothing is swept, until it can", [.Str(telemetry.ERROR_PLACE, "guest.saver.begin")])
                 queue_lost = true
                 ChainQueue {}
             },
@@ -199,7 +198,7 @@ pub fn Saver.begin(mut sv: Saver, now: u64) needs { Sys, capture.disk.Sys, std.s
         let head: Option<HeadText> = if queue.head() is .Some(h) { .Some(HeadText { chain: def.name.clone(), id: h.id.clone(), n: h.n }) } else { .None }
         let c = ChainRun { def: def.clone(), watch: Watch { max: sv.watch_max }, pending: true, first: now, last: now, head, queue, queue_lost }
         let ok = c.watch.start(def)
-        if !ok { slog("cannot watch all of ${def.name} (${c.watch.count()} directories): it is walked every ${def.max_ms / 1000} s instead") }
+        if !ok { std.Log.log(.Warn, "guest.saver", "cannot watch all of ${def.name} (${c.watch.count()} directories): it is walked every ${def.max_ms / 1000} s instead") }
         sv.chains.push(c)
     }
 }
@@ -266,11 +265,11 @@ priv fn Saver.slot_busy(sv: Saver, small: bool) -> bool {
 }
 
 /// Moves saving on: a request's save once nothing else runs, and each chain when it is due.
-pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<i32>) needs { Sys, capture.disk.Sys, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<i32>) needs { std.Log, Sys, capture.disk.Sys, std.sys.Env, std.sys.Fs } {
     sv.answer_shippers(mut clients, now, true)
     if sv.jobs.is_empty() {
         let n = sv.sweep()
-        if n > 0 { slog("swept $n objects no capture needs") }
+        if n > 0 { std.Log.log(.Info, "guest.saver", "swept $n objects no capture needs") }
     }
     if sv.restoring {
         // A save still running writes the chains a restore is about to: it ends first.
@@ -289,7 +288,7 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
             c.watch.rewatch_at = 0
             let def = c.def.clone()
             let ok = c.watch.start(def)
-            if !ok { slog("cannot watch all of ${def.name} again: it is walked instead") }
+            if !ok { std.Log.log(.Warn, "guest.saver", "cannot watch all of ${def.name} again: it is walked instead") }
             c.dirty(now)
         }
     }
@@ -312,7 +311,7 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
                     sv.is_frozen = true
                 }
                 .Err(why) => {
-                    slog("a final save cannot stop every process: $why")
+                    std.Log.log(.Error, "guest.saver", "a final save cannot stop every process: $why", [.Str(telemetry.ERROR_PLACE, "guest.saver.tick")])
                     let r: guestproto.Reply = .Failed { error: .NotSaved { why: .ProcessesRemain, detail: why.clone(), paths: [], count: 0 } }
                     for w in a.waiters { reply_to(mut clients, w, r) }
                     return
@@ -481,7 +480,7 @@ priv fn exit_text(out: [i32]) -> str {
 
 /// A worker that ended: what it saved or restored, and the answers its requests wait for.
 /// False when `pid` is none of the saver's.
-pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32], now: u64) -> bool needs { Sys, capture.disk.Sys, std.sys.Stdio } {
+pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32], now: u64) -> bool needs { std.Log, Sys, capture.disk.Sys } {
     if pid == sv.restore_pid && pid > 0 {
         sv.restore_pid = 0
         let found = read_result(sv.state, "restore")
@@ -495,7 +494,7 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
             .Restored { heads: sv.restore_heads.clone() }
         } else {
             let why = if r is .Some(f) { f.detail.clone() } else if out[0] == 0 && out[1] == EXIT_NO_RESULT.to_i32() { "the guest's disk cannot be written" } else { "the restore ${exit_text(out)}" }
-            slog("a restore failed: $why")
+            std.Log.log(.Error, "guest.saver", "a restore failed: $why", [.Str(telemetry.ERROR_PLACE, "guest.saver.reaped")])
             .Failed { error: .NotRestored { detail: why } }
         }
         let ws = std.mem.replace(mut sv.restore_waiters, [])
@@ -521,7 +520,7 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
         } else { "" }
         if !committed.is_empty() {
             // The queue moved under the save: what it read is saved again at once.
-            slog("a save of ${c.def.name} is dropped: $committed")
+            std.Log.log(.Warn, "guest.saver", "a save of ${c.def.name} is dropped: $committed")
             c.dirty(now)
             c.retry_at = 0
             if (job.final_save || job.mark) && failure.is_none() { failure = .Some(.NotSaved { why: .Failed, detail: "a save of ${c.def.name} raced the shipper; ask again", paths: [], count: 0 }) }
@@ -558,7 +557,7 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
                 c.retry_at = now + c.backoff
                 c.dirty(now)
             }
-            slog("saving ${c.def.name} failed: $detail")
+            std.Log.log(.Error, "guest.saver", "saving ${c.def.name} failed: $detail", [.Str(telemetry.ERROR_PLACE, "guest.saver.reaped")])
             if failure.is_none() { failure = .Some(.NotSaved { why, detail, paths, count }) }
         }
     }
@@ -572,7 +571,7 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
         if reply is .Saved { .. } && job.taken > sv.ev.sealed {
             let next = sv.ev
             next.sealed = job.taken
-            if write_evidence(sv.state, next) == 0 { sv.ev = next } else { slog("the evidence file cannot be written") }
+            if write_evidence(sv.state, next) == 0 { sv.ev = next } else { std.Log.log(.Error, "guest.saver", "the evidence file cannot be written", [.Str(telemetry.ERROR_PLACE, "guest.saver.reaped")]) }
         }
     }
     for w in job.waiters { reply_to(mut clients, w, reply) }
@@ -581,12 +580,12 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
     true
 }
 
-priv fn Saver.start_restore(mut sv: Saver) needs { Sys, capture.disk.Sys, std.sys.Env, std.sys.Stdio } {
+priv fn Saver.start_restore(mut sv: Saver) needs { std.Log, Sys, capture.disk.Sys, std.sys.Env } {
     let run = sv.next_run()
     sv.restore_run = run.clone()
     let pid = spawn_worker(sv, ["restore", "--state", sv.state.clone()], run)
     if pid <= 0 {
-        slog("cannot start the restore: errno ${-pid}")
+        std.Log.log(.Error, "guest.saver", "cannot start the restore: errno ${-pid}", [.Str(telemetry.ERROR_PLACE, "guest.saver.start_restore")])
         sv.restore_pid = -1
         return
     }
@@ -671,7 +670,7 @@ priv fn object_key(key: [u8]) -> Option<capture.format.Key> {
 }
 
 /// Answers a request about saving, or `None` when its answer comes later.
-pub fn Saver.handle(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u64, req: guestproto.Request, now: u64, running: u64) -> Option<guestproto.Reply> needs { Sys, capture.disk.Sys, czstd.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+pub fn Saver.handle(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u64, req: guestproto.Request, now: u64, running: u64) -> Option<guestproto.Reply> needs { std.Log, Sys, capture.disk.Sys, czstd.Sys, std.sys.Fs } {
     match req {
         .Keep { keep } => {
             if sv.restoring { return .Some(failed(.Restoring)) }

@@ -57,7 +57,7 @@ test "standard access: public names pass, every refused range does not, whatever
         let tunnel = curl(r, "--cacert ${r.dir}/internet-ca.pem https://meta.test/")
         check(mut f, tunnel.connect == "403", "CONNECT to metadata refused: $tunnel")
         let log = proxy_log(r)
-        check(mut f, log.contains("host=web.test port=${r.inet.http} ip=127.0.0.2 decision=allow"), "the log names host, port, address and decision")
+        check(mut f, log.contains("\"host\":\"web.test\",\"port\":${r.inet.http},\"ip\":\"127.0.0.2\",\"decision\":\"allow\""), "the log names host, port, address and decision")
         check(mut f, !log.contains("/hello") && !log.contains("meta-data"), "the log has no paths")
         let out = finish_test(r, f)
         assert out == ""
@@ -557,6 +557,38 @@ test "the explicit proxy on a Unix socket gets the same policy, and a socket lef
         let third = sh("${quote_sh(r.bin)} serve --config ${r.dir}/config.json --admin ${r.admin}.2 2>&1; echo \"exit $$?\"").stdout
         check(mut f, third.contains("is not a socket") && third.contains("exit 1"), "a file at the path is refused: $third")
         check(mut f, (std.sys.Fs.read_text("${r.dir}/out/proxy.sock") ?? "") == "keep\n", "and left as it was")
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}
+
+@tag("egress")
+test "a proxy held up says its loop's tick was late, and how late" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("a late tick") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        check(mut f, !proxy_log(r).contains("\"target\":\"egress.loop\""), "no late tick before it is held up")
+        // Frozen for a second, as a machine under load or a debugger would hold it.
+        let _ = sh("kill -STOP ${r.proxy_pid}; sleep 1; kill -CONT ${r.proxy_pid}")
+        let said = loop (i: u64 = 0) {
+            if proxy_log(r).contains("\"target\":\"egress.loop\"") { break true }
+            if i >= 500 { break false }
+            pause_ms(10)
+            continue(i + 1)
+        }
+        check(mut f, said, "the late tick is said: ${proxy_log(r)}")
+        let log = proxy_log(r)
+        let at = log.find("\"target\":\"egress.loop\"") ?? 0
+        let line: str = log[at..].lines()[0].clone()
+        let ms_at = line.find("\"duration_ms\":") ?? 0
+        let rest: str = line[ms_at + 14..].clone()
+        let digits: str = rest.split("}")[0].split(",")[0].clone()
+        let ms = std.num.parse_u64(digits) ?? 0
+        check(mut f, ms >= 800 && ms <= 30_000, "it says how late: $line")
         let out = finish_test(r, f)
         assert out == ""
     }

@@ -1,0 +1,74 @@
+namespace telemetry
+
+// How a program starts its log. In its `main`:
+//
+//     let t = telemetry.Setup.from_env("mend-runner", VERSION)
+//     provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()) } {
+//         ...
+//     }
+//
+// The last layer meets a record first: `BLOOD_LOG` drops what it filters before anything is
+// formatted, every record that passes gets `service` and `version`, and standard error gets one
+// line for it. A server or a node adds `telemetry.export.Export` beneath `log.With`, so what goes
+// to a collector carries the same fields.
+//
+// Levels:
+// - `Error`: something failed that someone must look at: a save that could not be written, a
+//   request answered 500. It is reported to Sentry when that is set.
+// - `Warn`: something went wrong and was handled, or will be: a retry, a refused peer, a fallback.
+// - `Info`: what an operator reads to know what happened: started, listening, stopped, a turn's
+//   end, a policy loaded. A few for each request or turn, never one for each byte or file.
+// - `Debug`: what a developer needs to follow one request through.
+// - `Trace`: everything else, off unless asked for.
+
+/// How lines on standard error look.
+@derive(Copy, Eq, Show)
+pub enum Format {
+    /// `<time> <LEVEL> <target>: <message> key=value ...`, for a person at a terminal.
+    Text
+    /// One JSON object for each line, for a file, a journal or another program.
+    Json
+}
+
+/// What a program logs as, and how.
+pub struct Setup {
+    pub service: str
+    pub version: str
+    pub format: Format
+    pub filter: log.Filter.Spec
+}
+
+/// The environment variable that chooses `text` or `json`. Unset: text on a terminal, JSON
+/// lines otherwise.
+pub const FORMAT_ENV: str = "MEND_LOG_FORMAT"
+/// The environment variable that filters records: `info`, `debug,egress=info`. Unset: `info`.
+pub const FILTER_ENV: str = "BLOOD_LOG"
+
+/// The setup `service` at `version` runs with, from `MEND_LOG_FORMAT` and `BLOOD_LOG`.
+pub fn Setup.from_env(service: str, version: str) -> Setup needs { std.sys.Env, std.sys.Stdio } {
+    let format = format_of(std.sys.Env.var(FORMAT_ENV), std.sys.Stdio.is_tty(2))
+    Setup { service: service.clone(), version: version.clone(), format, filter: log.Filter.Spec.from_env(FILTER_ENV) }
+}
+
+/// The format `raw` names; when it names none, text on a terminal and JSON lines otherwise.
+pub fn format_of(raw: Option<str>, tty: bool) -> Format {
+    if raw is .Some(v) {
+        let w = v.trim()
+        if w.eq_ignore_ascii_case("json") { return .Json }
+        if w.eq_ignore_ascii_case("text") { return .Text }
+    }
+    if tty { .Text } else { .Json }
+}
+
+/// `log.Stderr`'s configuration: everything the filter above it lets through.
+pub fn Setup.stderr(s: Setup) -> log.Stderr.Config {
+    log.Stderr.Config { format: if s.format is .Json { .Json } else { .Text }, min_level: .Trace }
+}
+
+/// The fields every record carries.
+pub fn Setup.fields(s: Setup) -> Vec<log.OwnedField> {
+    [log.OwnedField.str(SERVICE, s.service), log.OwnedField.str(VERSION, s.version)]
+}
+
+/// The filter, for `log.Filter.By`.
+pub fn Setup.filter(s: Setup) -> log.Filter.Spec { s.filter.clone() }

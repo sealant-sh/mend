@@ -103,14 +103,14 @@ priv fn errno_text(r: i32) -> str {
 }
 
 /// Carries out `steps`. Returns why the first one that matters failed.
-pub fn apply(steps: Vec<Layout>) -> Option<str> needs { Sys, std.sys.Stdio } {
+pub fn apply(steps: Vec<Layout>) -> Option<str> needs { std.Log, Sys } {
     for s in steps {
         match s {
             .Mount { source, target, fstype, flags, data, what, optional } => {
                 let r = Sys.mount(cpath(source).view_of(), cpath(target).view_of(), cpath(fstype).view_of(), flags, cpath(data).view_of())
                 if r < 0 {
                     let why = "cannot mount $what ($source on $target): ${errno_text(r)}"
-                    if optional { log(why) } else { return .Some(why) }
+                    if optional { std.Log.log(.Warn, "guest.vm", why) } else { return .Some(why) }
                 }
             },
             .Dir { path, mode } => {
@@ -123,7 +123,7 @@ pub fn apply(steps: Vec<Layout>) -> Option<str> needs { Sys, std.sys.Stdio } {
             },
             .Link { target, link } => {
                 let r = Sys.symlink(cpath(target).view_of(), cpath(link).view_of())
-                if r < 0 { log("cannot link $link: ${errno_text(r)}") }
+                if r < 0 { std.Log.log(.Error, "guest.vm", "cannot link $link: ${errno_text(r)}", [.Str(telemetry.ERROR_PLACE, "guest.vm.apply")]) }
             },
             .EnterRoot { path } => {
                 let r = Sys.enter_root(cpath(path).view_of())
@@ -246,7 +246,7 @@ priv fn stop_everything() needs { Sys } {
 
 /// Syncs the data disk and remounts the root and the data disk read-only, so their journals
 /// are clean: what the power-off may rely on.
-priv fn settle_disks() -> guestproto.Report needs { Sys, std.sys.Stdio } {
+priv fn settle_disks() -> guestproto.Report needs { std.Log, Sys } {
     stop_everything()
     let synced = Sys.sync_fs(cpath(DATA_AT).view_of()) == 0
     let why: str = ""
@@ -256,76 +256,76 @@ priv fn settle_disks() -> guestproto.Report needs { Sys, std.sys.Stdio } {
         if r < 0 {
             read_only = false
             why = "cannot remount $path read-only: ${errno_text(r)}; it was synced, and its journal replays at the next boot"
-            log(why)
+            std.Log.log(.Info, "guest.vm", why)
         }
     }
     .Down { synced, read_only, why }
 }
 
 /// Never returns while the kernel lets it power off.
-priv fn power_off() -> u8 needs { Sys, std.sys.Stdio } {
+priv fn power_off() -> u8 needs { std.Log, Sys } {
     let r = Sys.power_off()
-    log("power off failed: ${errno_text(r)}")
+    std.Log.log(.Error, "guest.vm", "power off failed: ${errno_text(r)}", [.Str(telemetry.ERROR_PLACE, "guest.vm.power_off")])
     while true { let _ = Sys.sleep_ms(3_600_000) }
     1
 }
 
 /// `mend-guest vm`: the guest as PID 1 of a microVM. It ends by powering the machine off.
-pub fn vm(opts: Options) -> u8 needs { Sys, std.sys.Fs, std.sys.Stdio, std.sys.Env, capture.disk.Sys, czstd.Sys } {
+pub fn vm(options: Options) -> u8 needs { std.Log, Sys, std.sys.Fs, std.sys.Env, capture.disk.Sys, czstd.Sys } {
     if Sys.getpid() != 1 {
-        log("`vm` runs only as PID 1 of a microVM")
+        std.Log.log(.Error, "guest.vm", "`vm` runs only as PID 1 of a microVM", [.Str(telemetry.ERROR_PLACE, "guest.vm.vm")])
         return 2
     }
     let (fd, got) = read_boot()
     let boot = match move got {
         .Ok(b) => b,
         .Err(why) => {
-            log("cannot boot: $why")
+            std.Log.log(.Error, "guest.vm", "cannot boot: $why", [.Str(telemetry.ERROR_PLACE, "guest.vm.vm")])
             report(mut fd, .Failed { why: why.clone() })
             return power_off()
         },
     }
     let c = Sys.set_clock(boot.clock_ns.to_i64())
-    if c < 0 { log("cannot set the clock: ${errno_text(c)}") }
+    if c < 0 { std.Log.log(.Error, "guest.vm", "cannot set the clock: ${errno_text(c)}", [.Str(telemetry.ERROR_PLACE, "guest.vm.vm")]) }
     let _ = Sys.hostname(cpath(boot.hostname).view_of())
     if apply(layout()) is .Some(why) {
-        log("cannot boot: $why")
+        std.Log.log(.Error, "guest.vm", "cannot boot: $why", [.Str(telemetry.ERROR_PLACE, "guest.vm.vm")])
         report(mut fd, .Failed { why: why.clone() })
         return power_off()
     }
     let l = Sys.loopback_up()
-    if l < 0 { log("cannot bring up lo: ${errno_text(l)}") }
+    if l < 0 { std.Log.log(.Error, "guest.vm", "cannot bring up lo: ${errno_text(l)}", [.Str(telemetry.ERROR_PLACE, "guest.vm.vm")]) }
     // As a distribution's init sets them: no hard link to a file its user cannot write, and no
     // following another user's link in a sticky directory. A save reads every file as root, so
     // a link the agent made to /etc/shadow must never be possible.
     for knob in ["/proc/sys/fs/protected_hardlinks", "/proc/sys/fs/protected_symlinks"] {
         let r = Sys.write_existing(cpath(knob).view_of(), std.bytes.of_str("1").view_of())
-        if r < 0 { log("cannot set $knob: ${errno_text(r)}") }
+        if r < 0 { std.Log.log(.Error, "guest.vm", "cannot set $knob: ${errno_text(r)}", [.Str(telemetry.ERROR_PLACE, "guest.vm.vm")]) }
     }
     // A watch on every directory of the workspace: next.js with its node_modules has 54,000. The
     // kernel's default for a machine of 2 GB is fewer, and a chain without watches is walked
     // instead. Each watch costs the kernel about 100 bytes once made, nothing before.
     let w = Sys.write_existing(cpath("/proc/sys/fs/inotify/max_user_watches").view_of(), std.bytes.of_str("1048576").view_of())
-    if w < 0 { log("cannot raise the inotify watches: ${errno_text(w)}") }
-    let o = opts
+    if w < 0 { std.Log.log(.Error, "guest.vm", "cannot raise the inotify watches: ${errno_text(w)}", [.Str(telemetry.ERROR_PLACE, "guest.vm.vm")]) }
+    let o = options
     if !boot.net.address.is_empty() {
         match bring_up(boot.net) {
             .Ok(env) => o.extra_env = env,
             .Err(why) => {
-                log("cannot boot: $why")
+                std.Log.log(.Error, "guest.vm", "cannot boot: $why", [.Str(telemetry.ERROR_PLACE, "guest.vm.vm")])
                 report(mut fd, .Failed { why: why.clone() })
                 return power_off()
             },
         }
-        log("eth0 is ${boot.net.address}/${boot.net.prefix} through ${boot.net.gateway}")
+        std.Log.log(.Info, "guest.vm", "eth0 is ${boot.net.address}/${boot.net.prefix} through ${boot.net.gateway}")
     }
     o.stop_grace_ms = std.num.max(boot.stop_grace_ms.to_u64(), 100)
     report(mut fd, .Up)
     let code = serve_vsock(guestproto.CONTROL_PORT, VM_STATE, o, open_inputs())
-    if code != 0 { log("the daemon ended with $code") }
+    if code != 0 { std.Log.log(.Warn, "guest.vm", "the daemon ended with $code", [.Int(telemetry.EXIT_CODE, code.to_i64())]) }
     let down = settle_disks()
     match down {
-        .Down { synced, read_only, .. } => log("powering off: synced $synced, read-only $read_only"),
+        .Down { synced, read_only, .. } => std.Log.log(.Info, "guest.vm", "powering off: synced $synced, read-only $read_only"),
         _ => {},
     }
     report(mut fd, down)

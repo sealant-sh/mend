@@ -154,7 +154,7 @@ priv fn container_only_its_proxy(r: Net) needs { std.sys.Env, std.sys.Process, s
     same("DNS from any resolver, over UDP and TCP", field_of(no, "dig"), "0")?
     let plog = d_proxy_log(r, id)
     // The host's own address is private here, and refused as that before it is the host's.
-    for why in ["host=10.88.0.1 port=8098 ip=- decision=deny reason=blocked:", "host=10.88.0.9 port=8097 ip=- decision=deny reason=blocked:private", "host=169.254.169.254 port=80 ip=- decision=deny reason=blocked:cloud_metadata", "host=10.88.0.7 port=53 ip=- decision=deny reason=dns_port"] {
+    for why in ["\"host\":\"10.88.0.1\",\"port\":8098,\"ip\":\"-\",\"decision\":\"deny\",\"reason\":\"blocked:", "\"host\":\"10.88.0.9\",\"port\":8097,\"ip\":\"-\",\"decision\":\"deny\",\"reason\":\"blocked:private\"", "\"host\":\"169.254.169.254\",\"port\":80,\"ip\":\"-\",\"decision\":\"deny\",\"reason\":\"blocked:cloud_metadata\"", "\"host\":\"10.88.0.7\",\"port\":53,\"ip\":\"-\",\"decision\":\"deny\",\"reason\":\"dns_port\""] {
         want(plog.contains(why), "the proxy refused with `$why`:\n$plog")?
     }
 

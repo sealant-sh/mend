@@ -1,0 +1,418 @@
+namespace telemetry.export
+
+// The exporter against stand-ins over TLS (testdata/standin.py, a CA made here) and against the
+// OpenTelemetry Collector itself (MEND_OTELCOL_BIN). Tagged `telemetry`; CI's `telemetry` job
+// runs them and fails on a skip.
+
+priv fn st_pause_ms(ms: u64) {
+    let flag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(ms * 1_000_000)
+}
+
+priv fn st_now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+priv fn st_sh(script: str) -> std.sys.Output needs { std.sys.Process } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", script.clone()]
+    c.timeout_ns = 120_000_000_000
+    std.sys.Process.run_status(c) ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "could not run sh" }
+}
+
+priv fn st_quote(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+priv fn st_testdata() -> str needs { std.sys.Fs } {
+    for c in ["pkg/telemetry/export/testdata", "testdata", "../testdata"] {
+        if std.sys.Fs.exists("$c/standin.py") ?? false { return c.clone() }
+    }
+    "pkg/telemetry/export/testdata"
+}
+
+priv fn st_wait_file(path: str, ms: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let until = st_now_ms() + ms
+    while st_now_ms() < until {
+        let t = std.sys.Fs.read_text(path) ?? ""
+        if !t.is_empty() { return t }
+        st_pause_ms(20)
+    }
+    ""
+}
+
+/// One stand-in, in a directory of its own.
+priv struct Standin {
+    dir: str
+    pid: str
+    port: u64
+}
+
+/// A CA in `dir`, its PEM at `dir/ca.pem`.
+priv fn st_ca(dir: str) -> Option<ossl.Ca> needs { std.sys.Fs, ossl.Sys } {
+    let Ok((cert, key)) = try ossl.make_ca("telemetry-test-ca") else { return .None }
+    std.sys.write_text("$dir/ca.pem", cert) ?? ()
+    let Ok(ca) = try ossl.Ca.load(std.bytes.of_str(cert), std.bytes.of_str(key)) else { return .None }
+    .Some(ca)
+}
+
+priv fn open_standin(root: str, name: str, ca: ossl.Ca) -> Option<Standin> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ossl.Sys } {
+    let dir = "$root/$name"
+    let _ = st_sh("mkdir -p $dir")
+    let Ok((c, k)) = try ca.issue("localhost", 7) else { return .None }
+    std.sys.write_text("$dir/cert.pem", c) ?? ()
+    std.sys.write_text("$dir/key.pem", k) ?? ()
+    let td = st_sh("cd ${st_quote(st_testdata())} && pwd").stdout.trim()
+    let pid = st_sh("(python3 $td/standin.py $dir $$PPID > $dir/out 2>&1 & echo $$!)").stdout.trim()
+    let port_text = st_wait_file("$dir/port", 20_000)
+    let port = std.num.parse_u64(port_text.trim()) ?? 0
+    if port == 0 {
+        std.sys.Stdio.eprintln("the stand-in $name did not start: ${std.sys.Fs.read_text("$dir/out") ?? ""}")
+        let _ = st_sh("kill $pid")
+        return .None
+    }
+    .Some(Standin { dir, pid, port })
+}
+
+priv fn set_mode(s: Standin, mode: str) needs { std.sys.Fs } { std.sys.write_text("${s.dir}/mode", mode) ?? () }
+
+priv fn stop_standin(s: Standin) needs { std.sys.Process } {
+    let _ = st_sh("kill -CONT ${s.pid} 2>/dev/null; kill ${s.pid} 2>/dev/null; sleep 0.1; kill -9 ${s.pid} 2>/dev/null; true")
+}
+
+/// The requests `s` read: their paths, headers and bodies.
+priv fn requests(s: Standin) -> Vec<(str, str, Vec<u8>)> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<(str, str, Vec<u8>)> = []
+    let names = st_sh("ls ${s.dir}/got 2>/dev/null | grep '[.]path$' | sort").stdout
+    for n in names.lines() {
+        let base = "${s.dir}/got/${n.replace(".path", "")}"
+        out.push(((std.sys.Fs.read_text("$base.path") ?? "").clone(), (std.sys.Fs.read_text("$base.head") ?? "").clone(), std.sys.Fs.read("$base.body") ?? []))
+    }
+    out
+}
+
+priv fn rss_kib() -> u64 needs { std.sys.Fs } {
+    let t = std.sys.Fs.read_text("/proc/self/status") ?? ""
+    for l in t.lines() {
+        if l.starts_with("VmRSS:") {
+            let n: str = l.replace("VmRSS:", "").replace("kB", "").trim()
+            return std.num.parse_u64(n) ?? 0
+        }
+    }
+    0
+}
+
+priv fn st_words() -> telemetry.Vocabulary { telemetry.Vocabulary.of(["planted", "turn", "turn.step", "store.refused", "guest.saver.write", "mend-test"]) }
+
+/// What one turn of a program logs: a span and twenty records, one of them an error.
+priv fn one_turn(i: u64, s: str) needs { std.Log } {
+    let sp = std.Log.span_at(.Info, "turn", .None, "turn", [.Str(telemetry.SESSION_ID, "0b0e6b4e-8d3c-4b52-9f6a-1c2d3e4f5a6b"), .Uint(telemetry.COUNT, i)])
+    for k in 0u64..19 { std.Log.log(.Info, "turn.step", "step $k of a turn that names $s", [.Uint(telemetry.COUNT, k), .Str("prompt", s), .Str(telemetry.REASON, s)]) }
+    std.Log.log(.Error, "planted", "failed: $s", [.Str(telemetry.ERROR_KIND, "store.refused"), .Str(telemetry.ERROR_PLACE, "guest.saver.write"), .Str(telemetry.ERROR_TEXT, s)])
+    sp.end()
+}
+
+priv fn config_to(otel_port: u64, sentry_port: u64, ca: str, timeout_ms: u64) -> Config {
+    Config {
+        service: "mend-test",
+        version: "0.1.0",
+        otlp: .Some(Otlp { base: "https://localhost:$otel_port", headers: [otel.Header { name: "authorization", value: std.Redacted.new("Bearer collector-token-0001") }], ca_file: ca.clone(), timeout_ms }),
+        sentry: .Some(Sentry { url: "https://localhost:$sentry_port/api/42/envelope/", key: std.Redacted.new("sentrypublickey0001"), environment: "test", release: "0.1.0", ca_file: ca.clone(), timeout_ms }),
+        flush_ms: 50,
+        metrics_ms: 200,
+        capacity: 512,
+        codes: ["planted", "turn", "turn.step", "store.refused", "guest.saver.write"],
+    }
+}
+
+@tag("telemetry")
+@timeout(ms: 120_000)
+test "logs, spans, metrics and errors reach a collector and Sentry over TLS, and nothing planted does" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let root = st_sh("mktemp -d /tmp/mend-telemetry.XXXXXX").stdout.trim()
+        assert !root.is_empty()
+        let .Some(ca) = st_ca(root) else { assert false; return }
+        let otelc = open_standin(root, "collector", ca)
+        let sentry = open_standin(root, "sentry", ca)
+        ca.free()
+        let fails: Vec<str> = []
+        if otelc is .Some(o) && sentry is .Some(s) {
+            let c = config_to(o.port, s.port, "$root/ca.pem", 5_000)
+            let q = Queue.of(c)
+            provide { std.Log.Null, Export(q, .Info) } {
+                with_worker<()>(q, c, { =>
+                    for p in planted() { one_turn(1, p) }
+                    st_pause_ms(400)
+                })
+            }
+            let counts = q.counts()
+            q.close()
+            let got = requests(o)
+            let paths: Vec<str> = []
+            for (p, h, body) in got {
+                if !paths.contains(p) { paths.push(p.clone()) }
+                if !h.lower().contains("authorization: bearer collector-token-0001") { fails.push("the collector's header was not sent on $p") }
+                for x in planted() { if holds(body, x) { fails.push("$p holds `$x`") } }
+                if p == "/v1/traces" {
+                    let decoded = try otel.decode_export_trace_request(body)
+                    if decoded.is_err() { fails.push("a trace export does not decode") }
+                }
+            }
+            for want in ["/v1/logs", "/v1/traces", "/v1/metrics"] { if !paths.contains(want) { fails.push("nothing reached $want: ${std.text.show(paths)}") } }
+            let envs = requests(s)
+            if envs.is_empty() { fails.push("no envelope reached Sentry") }
+            for (p, h, body) in envs {
+                if p != "/api/42/envelope/" { fails.push("an envelope went to $p") }
+                if !h.contains("sentry_key=sentrypublickey0001") { fails.push("an envelope has no key") }
+                for x in planted() { if holds(body, x) { fails.push("an envelope holds `$x`") } }
+            }
+            // Each envelope read by Python's JSON: three lines, its length right, an exception.
+            let td = st_sh("cd ${st_quote(st_testdata())} && pwd").stdout.trim()
+            let check = st_sh("python3 $td/check_envelope.py ${s.dir}/got/*.body")
+            if check.status != (std.sys.Exit.Code { code: 0 }) || !check.stdout.contains("store.refused") { fails.push("an envelope is not valid: ${check.stderr}") }
+            if counts.sent_logs != planted().len() * 20 { fails.push("logs sent: ${counts.sent_logs} of ${planted().len() * 20}") }
+            if counts.sent_spans != planted().len() { fails.push("spans sent: ${counts.sent_spans}") }
+            if counts.sent_errors != planted().len() { fails.push("errors sent: ${counts.sent_errors}") }
+            if counts.dropped_logs + counts.failed_logs != 0 { fails.push("logs lost: ${std.text.show(counts)}") }
+        } else {
+            fails.push("a stand-in did not start")
+        }
+        if otelc is .Some(o) { stop_standin(o) }
+        if sentry is .Some(s) { stop_standin(s) }
+        let _ = st_sh("rm -rf ${st_quote(root)}")
+        for f in fails { std.sys.Stdio.eprintln("FAIL $f") }
+        assert fails.is_empty()
+    }
+}
+
+/// One round of `turns` turns with the exporter in `mode`; their latencies (sorted, µs) and the
+/// growth of the process's memory (KiB).
+priv struct Round {
+    mode: str
+    lat_us: Vec<u64>
+    rss_grew_kib: i64
+    counts: Counts
+}
+
+priv fn pct(v: [u64], p: u64) -> u64 { if v.len() == 0 { 0 } else { v[std.num.min(v.len() - 1, v.len() * p / 100)] } }
+
+priv fn round(mode: str, turns: u64, c: Config, o: Standin, s: Standin) -> Round needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Process, ossl.Sys, std.tasks.Tasks } {
+    let m = if mode == "dead" || mode == "frozen" || mode == "off" { "ok" } else { mode.clone() }
+    set_mode(o, m)
+    set_mode(s, m)
+    let cfg = if mode == "off" { Config { otlp: .None, sentry: .None, ..c.clone() } } else if mode == "dead" { Config { otlp: .Some(Otlp { base: "https://localhost:1", headers: [], ca_file: "", timeout_ms: 2_000 }), sentry: .Some(Sentry { url: "https://localhost:1/api/42/envelope/", key: std.Redacted.new("k"), timeout_ms: 2_000 }), ..c.clone() } } else { c.clone() }
+    if mode == "frozen" { let _ = st_sh("kill -STOP ${o.pid} ${s.pid}") }
+    let q = Queue.of(cfg)
+    let lat: Vec<u64> = []
+    let rss0 = rss_kib()
+    let rss1: u64 = 0
+    provide { std.Log.Null, Export(q, .Info) } {
+        with_worker<()>(q, cfg, { =>
+            for i in 0..turns {
+                let t0 = std.sys.Clock.now()
+                one_turn(i, "turn words")
+                lat.push((std.sys.Clock.now() - t0) / 1_000)
+                // A turn's records arrive over a while, not all at once.
+                if i % 50 == 0 { st_pause_ms(5) }
+            }
+            rss1 = rss_kib()
+        })
+    }
+    if mode == "frozen" { let _ = st_sh("kill -CONT ${o.pid} ${s.pid}") }
+    let counts = q.counts()
+    q.close()
+    lat.sort()
+    Round { mode: mode.clone(), lat_us: lat, rss_grew_kib: rss1.to_i64() - rss0.to_i64(), counts }
+}
+
+@tag("telemetry")
+@timeout(ms: 300_000)
+test "a dead, refusing, slow, silent or frozen collector and Sentry leave a turn's latency and memory as they were" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let root = st_sh("mktemp -d /tmp/mend-telemetry.XXXXXX").stdout.trim()
+        let .Some(ca) = st_ca(root) else { assert false; return }
+        let otelc = open_standin(root, "collector", ca)
+        let sentry = open_standin(root, "sentry", ca)
+        ca.free()
+        let fails: Vec<str> = []
+        if otelc is .Some(o) && sentry is .Some(s) {
+            let c = config_to(o.port, s.port, "$root/ca.pem", 2_000)
+            let rounds: Vec<Round> = []
+            for mode in ["off", "ok", "dead", "refuse", "slow", "hang", "frozen"] {
+                rounds.push(round(mode, 2_000, c, o, s))
+            }
+            std.sys.Stdio.eprintln("mode      p50_us  p99_us  max_us  rss_kib  queued  dropped  sent  failed  (2000 turns of a span and 20 records)")
+            let base = pct(rounds[0].lat_us, 99)
+            for r in rounds {
+                let k = r.counts
+                std.sys.Stdio.eprintln("${r.mode}\t${pct(r.lat_us, 50)}\t${pct(r.lat_us, 99)}\t${pct(r.lat_us, 100)}\t${r.rss_grew_kib}\t${k.queued_logs + k.queued_spans + k.queued_errors}\t${k.dropped_logs + k.dropped_spans + k.dropped_errors}\t${k.sent_logs + k.sent_spans + k.sent_errors}\t${k.failed_logs + k.failed_spans + k.failed_errors}")
+                // No turn waits on the network: the slowest is far below one request's timeout.
+                if pct(r.lat_us, 100) > 250_000 { fails.push("${r.mode}: a turn took ${pct(r.lat_us, 100)} us") }
+                if pct(r.lat_us, 99) > base * 20 + 5_000 { fails.push("${r.mode}: p99 ${pct(r.lat_us, 99)} us against ${base} us with export off") }
+                // The queue is the bound: 512 records of at most a few KiB each.
+                if r.rss_grew_kib > 65_536 { fails.push("${r.mode}: memory grew ${r.rss_grew_kib} KiB") }
+            }
+            let off = rounds[0].counts
+            if off != (Counts {}) { fails.push("off: the queue counted something: ${std.text.show(off)}") }
+            let ok = rounds[1].counts
+            if ok.sent_logs == 0 || ok.sent_spans == 0 || ok.sent_errors == 0 { fails.push("ok: nothing was sent: ${std.text.show(ok)}") }
+            for i in 2..rounds.len() {
+                let k = rounds[i].counts
+                if rounds[i].mode == "slow" {
+                    if k.sent_logs == 0 { fails.push("slow: nothing was taken in time: ${std.text.show(k)}") }
+                    continue
+                }
+                if k.sent_logs + k.sent_spans != 0 { fails.push("${rounds[i].mode}: records were taken: ${std.text.show(k)}") }
+                if k.failed_requests == 0 { fails.push("${rounds[i].mode}: no request failed") }
+                if k.queued_logs + k.dropped_logs != 2_000 * 20 { fails.push("${rounds[i].mode}: records unaccounted for: ${std.text.show(k)}") }
+            }
+        } else {
+            fails.push("a stand-in did not start")
+        }
+        if otelc is .Some(o) { stop_standin(o) }
+        if sentry is .Some(s) { stop_standin(s) }
+        let _ = st_sh("rm -rf ${st_quote(root)}")
+        for f in fails { std.sys.Stdio.eprintln("FAIL $f") }
+        assert fails.is_empty()
+    }
+}
+
+/// A free port on 127.0.0.1, by asking the kernel for one.
+priv fn free_port() -> u64 needs { std.sys.Process } {
+    std.num.parse_u64(st_sh("python3 -c 'import socket; s=socket.socket(); s.bind((\"127.0.0.1\", 0)); print(s.getsockname()[1])'").stdout.trim()) ?? 0
+}
+
+@tag("telemetry")
+@timeout(ms: 180_000)
+test "the OpenTelemetry Collector takes every signal over TLS, and the count of what a flood dropped reaches it" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let bin = std.sys.Env.var("MEND_OTELCOL_BIN") ?? ""
+        // A missing collector fails the test: a skip would prove nothing.
+        assert !bin.is_empty()
+        let root = st_sh("mktemp -d /tmp/mend-telemetry.XXXXXX").stdout.trim()
+        let .Some(ca) = st_ca(root) else { assert false; return }
+        let Ok((c, k)) = try ca.issue("localhost", 7) else { assert false; return }
+        ca.free()
+        std.sys.write_text("$root/cert.pem", c) ?? ()
+        std.sys.write_text("$root/key.pem", k) ?? ()
+        let port = free_port()
+        let yaml = std.text.join([
+            "receivers:",
+            "  otlp:",
+            "    protocols:",
+            "      http:",
+            "        endpoint: 127.0.0.1:$port",
+            "        tls:",
+            "          cert_file: $root/cert.pem",
+            "          key_file: $root/key.pem",
+            "exporters:",
+            "  file:",
+            "    path: $root/out.json",
+            "    flush_interval: 100ms",
+            "service:",
+            "  telemetry:",
+            "    metrics:",
+            "      level: none",
+            "  pipelines:",
+            "    logs: {receivers: [otlp], exporters: [file]}",
+            "    traces: {receivers: [otlp], exporters: [file]}",
+            "    metrics: {receivers: [otlp], exporters: [file]}",
+            "",
+        ], "\n")
+        std.sys.write_text("$root/otelcol.yaml", yaml) ?? ()
+        let pid = st_sh("(${st_quote(bin)} --config $root/otelcol.yaml > $root/otelcol.log 2>&1 & echo $$!)").stdout.trim()
+        let fails: Vec<str> = []
+        // Ready once it takes a connection.
+        let up = st_now_ms() + 30_000
+        let ready = loop {
+            if st_sh("python3 -c 'import socket; socket.create_connection((\"127.0.0.1\", $port), 1)' 2>/dev/null").status == (std.sys.Exit.Code { code: 0 }) { break true }
+            if st_now_ms() > up { break false }
+            st_pause_ms(100)
+        }
+        if !ready { fails.push("the collector did not start: ${std.sys.Fs.read_text("$root/otelcol.log") ?? ""}") }
+        let cfg = Config {
+            service: "mend-test",
+            version: "0.1.0",
+            otlp: .Some(Otlp { base: "https://localhost:$port", headers: [], ca_file: "$root/ca.pem", timeout_ms: 5_000 }),
+            flush_ms: 50,
+            metrics_ms: 200,
+            capacity: 64,
+            codes: ["planted", "turn", "turn.step", "store.refused", "guest.saver.write", "flood"],
+        }
+        let q = Queue.of(cfg)
+        if ready {
+            provide { std.Log.Null, Export(q, .Info) } {
+                with_worker<()>(q, cfg, { =>
+                    one_turn(1, "planted words")
+                    st_pause_ms(300)
+                    for i in 0u64..50_000 { std.Log.log(.Info, "flood", "a flood", [.Uint(telemetry.COUNT, i)]) }
+                    st_pause_ms(500)
+                })
+            }
+        }
+        let counts = q.counts()
+        q.close()
+        let _ = st_sh("kill $pid 2>/dev/null; sleep 0.5; kill -9 $pid 2>/dev/null; true")
+        let out = std.sys.Fs.read_text("$root/out.json") ?? ""
+        if ready {
+            if counts.failed_requests != 0 { fails.push("the collector refused a request (${q_last(counts)}): ${std.sys.Fs.read_text("$root/otelcol.log") ?? ""}") }
+            if counts.dropped_logs == 0 { fails.push("the flood dropped nothing: ${std.text.show(counts)}") }
+            for want in ["\"resourceSpans\"", "\"resourceLogs\"", "\"resourceMetrics\"", "\"name\":\"turn\"", "\"stringValue\":\"mend-test\"", "\"name\":\"mend.telemetry.dropped\"", "\"stringValue\":\"store.refused\""] {
+                if !out.contains(want) { fails.push("the collector's file has no $want") }
+            }
+            if out.contains("planted words") { fails.push("a planted word reached the collector") }
+            // Each line is JSON, and the last count of dropped logs it holds is the flood's.
+            let td = st_sh("cd ${st_quote(st_testdata())} && pwd").stdout.trim()
+            let last = st_sh("python3 $td/last_dropped.py $root/out.json").stdout.trim()
+            if last != "${counts.dropped_logs}" { fails.push("the collector's last dropped count is `$last`, the exporter's ${counts.dropped_logs}") }
+        }
+        let _ = st_sh("rm -rf ${st_quote(root)}")
+        for f in fails { std.sys.Stdio.eprintln("FAIL $f") }
+        assert fails.is_empty()
+    }
+}
+
+priv fn q_last(c: Counts) -> str { "${c.failed_requests} failed" }
+
+@tag("telemetry")
+@timeout(ms: 60_000)
+test "a failing export makes no new export, and logs nothing" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let cfg = Config {
+            service: "mend-test",
+            version: "0.1.0",
+            otlp: .Some(Otlp { base: "https://localhost:1", headers: [], ca_file: "", timeout_ms: 1_000 }),
+            sentry: .Some(Sentry { url: "https://localhost:1/api/1/envelope/", key: std.Redacted.new("k"), timeout_ms: 1_000 }),
+            flush_ms: 20,
+            metrics_ms: 50,
+        }
+        let q = Queue.of(cfg)
+        let ring = log.Ring.Buffer.new(64)
+        provide { std.Log.Null, log.Ring(ring), Export(q, .Trace) } {
+            with_worker<()>(q, cfg, { =>
+                std.Log.log(.Error, "planted", "one error, once")
+                st_pause_ms(2_500)
+            })
+        }
+        let c = q.counts()
+        q.close()
+        let seen = ring.snapshot()
+        ring.close()
+        // The one error went in as a log and an error; the failures that followed added nothing.
+        assert c.queued_logs == 1
+        assert c.queued_errors == 1
+        assert c.queued_spans == 0
+        assert c.failed_requests >= 2
+        assert seen.len() == 1
+    }
+}
+
+@tag("telemetry")
+test "promtool reads the exporter's counts as valid Prometheus text" {
+    provide { std.sys.Host } {
+        let bin = std.sys.Env.var("MEND_PROMTOOL_BIN") ?? ""
+        assert !bin.is_empty()
+        let root = st_sh("mktemp -d /tmp/mend-telemetry.XXXXXX").stdout.trim()
+        std.sys.write_text("$root/metrics.txt", prometheus_counts(Counts { queued_logs: 3, dropped_logs: 2, sent_errors: 1 })) ?? ()
+        let r = st_sh("${st_quote(bin)} check metrics < $root/metrics.txt")
+        let _ = st_sh("rm -rf ${st_quote(root)}")
+        if r.status != (std.sys.Exit.Code { code: 0 }) { std.sys.Stdio.eprintln("promtool: ${r.stdout}${r.stderr}") }
+        assert r.status == (std.sys.Exit.Code { code: 0 })
+    }
+}
