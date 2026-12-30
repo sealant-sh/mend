@@ -268,11 +268,17 @@ priv fn store_holes(r: Rig, where: str) -> str needs { std.sys.Net, std.sys.Dns,
     if missing.is_empty() { "" } else { "the store lacks ${missing.len()} packs a kept capture names: ${missing[0]}" }
 }
 
+/// The seed a test draws from: `MEND_TEST_SEED` when it is set, to run a failure again, else `fresh`.
+priv fn test_seed(fresh: u64) -> u64 needs { std.sys.Env } {
+    let .Some(v) = std.sys.Env.var("MEND_TEST_SEED") else { return fresh }
+    std.num.parse_u64(v.trim()) ?? fresh
+}
+
 priv fn kept_whole(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, retaining_env(3_600, []), [], mut failures) else { return node_unset() }
-    let seed: u64 = 0x2026_1230_1617 ^ now_ns()
-    std.sys.Stdio.eprintln("kept captures restore whole: seed $seed")
+    let seed = test_seed(0x2026_1230_1617 ^ now_ns())
+    std.sys.Stdio.eprintln("kept captures restore whole: seed $seed (MEND_TEST_SEED=$seed runs it again)")
     let ran = try {
         check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
         let gc = in_workspace(s.r, s.sid, "agent", "git -C /workspace/repo config gc.auto; git -C /workspace/repo config maintenance.auto")?
@@ -315,7 +321,10 @@ priv fn kept_whole(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.
             // Now and then the clock moves on, by up to half a day for each place on the chain,
             // and retention runs while the next edits save.
             if (seed >> (k % 16)) % 3 == 0 || k == rounds - 1 {
-                let hours = (seed >> (k * 5 % 48)) % 60
+                // The last move is past `capture.ALL_SECS`, whatever came before it, so captures are
+                // old enough to drop: moves of 3 h and 7 h alone dropped nothing.
+                let drawn = (seed >> (k * 5 % 48)) % 60
+                let hours = if k == rounds - 1 { std.num.max(drawn, (capture.ALL_SECS / capture.HOUR_SECS).to_u64() + 1) } else { drawn }
                 let mins = 5 + (seed >> (k * 3 % 40)) % 40
                 check(mut failures, age_history(s.r, s.sid, hours, mins) && age_history(s.r, twin.sid, hours, mins), "the clock moved by $hours h and $mins min a place")
                 check(mut failures, retention_settled(s.r, s.sid, 120_000), "retention settled after edit $k")

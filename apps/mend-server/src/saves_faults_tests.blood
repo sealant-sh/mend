@@ -215,7 +215,8 @@ test "the server, the node, the guest and the database killed at random moments 
         let s = s0
         let srv = srv0
         let node = node0
-        let seed = now_ns()
+        let seed = test_seed(now_ns())
+        std.sys.Stdio.eprintln("kill rounds: seed $seed (MEND_TEST_SEED=$seed runs them again)")
         let kinds: Vec<str> = []
         let ran = try {
             check(mut failures, turn(s, "start", mut failures)? == "completed", "the first turn completed")
