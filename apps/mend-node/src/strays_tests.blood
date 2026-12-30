@@ -13,6 +13,8 @@ priv struct StopGuest {
     refusal: guestproto.Error
     running: Vec<str>
     stops: Vec<str>
+    /// Exited processes whose records it keeps until they are removed.
+    exited: Vec<str> = []
 }
 
 impl guesthost.Stream for StopGuest {
@@ -25,6 +27,7 @@ impl guesthost.Stream for StopGuest {
                     g.stops.push(name.clone())
                     if name == g.refuse { .Failed { error: g.refusal.clone() } } else if g.running.contains(name) { .Done } else { .Failed { error: .UnknownProcess } }
                 },
+                .Remove { name } => if g.running.contains(name) { .Failed { error: .Running } } else if g.exited.contains(name) { .Done } else { .Failed { error: .UnknownProcess } },
                 _ => .Done,
             }
             wire.put(mut g.out, guestproto.encode_event(.Reply { id: call.id, reply }).view_of(), guesthost.FRAME_MAX) catch { _ => fail guesthost.Closed { why: "frame" } }
@@ -66,4 +69,26 @@ test "a guest that no longer has the process, or has it stopped already, counts 
         assert stop_agent(mut exited, "codex-9-aa")
         let _ = guesthost.Conn.into_stream(move exited)
     }
+}
+
+test "an ended agent's record is removed at the next start once it exited, and kept while it still ends" {
+    provide { std.sys.Host } {
+        // codex-1 exited; codex-2 is still ending; codex-3 the guest no longer has.
+        let c = guesthost.Conn.open(StopGuest { inbox: wire.Decoder.new(guesthost.FRAME_MAX), out: std.bytes.Bytes.new(), refuse: "", refusal: .TooMany, running: ["codex-2-bb"], stops: [], exited: ["codex-1-aa"] })
+        assert remove_ended(mut c, ["codex-1-aa", "codex-2-bb", "codex-3-cc"]) == ["codex-2-bb"]
+        let _ = guesthost.Conn.into_stream(move c)
+    }
+}
+
+test "the agents a session remembers survive a node restart, and records from before them still read" {
+    let st = SessionState { session: "s", workspace: "w", repo: "r", thread: "", run: "", run_no: 3, started: false, opened_with: "", writes: 0, writing: false, inputs: [], doomed: false, turns: [], login_hash: "" }
+    st.ended = ["codex-2-bb"]
+    st.strays = ["codex-1-aa"]
+    let back = std.json.decode<SessionState>(std.json.encode(st))?
+    assert back.ended == ["codex-2-bb"] && back.strays == ["codex-1-aa"]
+    // A record written before these fields reads with neither.
+    let old = std.json.encode(SessionState { session: "s", workspace: "w", repo: "r", thread: "", run: "", run_no: 3, started: false, opened_with: "", writes: 0, writing: false, inputs: [], doomed: false, turns: [], login_hash: "" })
+    assert !old.contains("ended") && !old.contains("strays")
+    let read = std.json.decode<SessionState>(old)?
+    assert read.ended.is_empty() && read.strays.is_empty()
 }
