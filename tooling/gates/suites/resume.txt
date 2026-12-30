@@ -1,0 +1,9 @@
+# The tests suite `resume` runs: work resuming on another node
+# Written by `gates.py lists --update resume`; read by `gates.py run resume`.
+mend.server.a machine that falls silent with its connections open loses the session, and stands down when it is back
+mend.server.a node cut off while its agent writes loses the session, ships nothing when it is back, and its work becomes a branch
+mend.server.a restore the store cannot give says why, takes nothing and runs no agent, and goes on once the store is whole
+mend.server.a session resumes on another node after a stop that said saved
+mend.server.a session resumes on another node after its machine dies without a final save
+mend.server.a session whose code was never saved starts again from its repository, with its conversation
+mend.server.a takeover killed on the new node and on the server, and the old node back after it: one take, no agent on half a tree, and the session goes on

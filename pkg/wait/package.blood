@@ -1,0 +1,7 @@
+Package {
+    name: "wait"
+    version: "0.1.0"
+    // It reads the clock and sleeps between looks, and nothing else.
+    caps: [.Clock]
+    test_caps: [.Fs, .Env]
+}

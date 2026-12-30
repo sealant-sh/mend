@@ -228,25 +228,29 @@ impl verify.Model<PlaceWorld, PlaceAct> for PlaceModel {
 
 @timeout(ms: 300_000)
 test "a session moves only off a node that ended or stayed away the whole lease, and never waits past it" {
-    let _ = verify.spec<PlaceModel, PlaceWorld, PlaceAct>(PlaceModel {}).explore(.{ name: "place" })
+    verify.spec<PlaceModel, PlaceWorld, PlaceAct>(PlaceModel {}).try_explore(.{ name: "place" }).verdict.assert_proved()
+}
+
+/// A planted bug, explored with every check on: it must break the invariant it was planted for,
+/// and that one first.
+priv fn place_caught(mutant: str, m: PlaceModel, what: str) needs { std.test.Asserts } {
+    let p = verify.spec<PlaceModel, PlaceWorld, PlaceAct>(m).try_explore(.{ name: "place" }).verdict
+    verify.breaks(mutant, p, .{ op: .Some("state"), kind: .Some(.Custom(what.clone())) }).assert_caught()
 }
 
 @timeout(ms: 300_000)
 test "the model catches a server that counts its own downtime as the node's" {
-    let bad = verify.spec<PlaceModel, PlaceWorld, PlaceAct>(PlaceModel { ignore_start: true })
-    bad.try_explore(.{ name: "place" }).verdict.assert_violated()
+    place_caught("ignore_start", PlaceModel { ignore_start: true }, "moved on a lapse")
 }
 
 @timeout(ms: 300_000)
 test "the model catches a move on a lapse" {
-    let bad = verify.spec<PlaceModel, PlaceWorld, PlaceAct>(PlaceModel { move_on_lapse: true })
-    bad.try_explore(.{ name: "place" }).verdict.assert_violated()
+    place_caught("move_on_lapse", PlaceModel { move_on_lapse: true }, "moved on a lapse")
 }
 
 @timeout(ms: 300_000)
 test "the model catches a session that waits for a word that never comes" {
-    let bad = verify.spec<PlaceModel, PlaceWorld, PlaceAct>(PlaceModel { only_on_word: true })
-    bad.try_explore(.{ name: "place" }).verdict.assert_violated()
+    place_caught("only_on_word", PlaceModel { only_on_word: true }, "stuck")
 }
 
 test "placement, step by step" {

@@ -1,0 +1,11 @@
+# The tests suite `saves` runs: saves leaving a workspace
+# Written by `gates.py lists --update saves`; read by `gates.py run saves`.
+mend.server.a build chain's slow check holds up no edit, of its workspace or of another of its project
+mend.server.a pack in the guest's own store that is not its key's is never stored, and the capture is rebuilt from the disk
+mend.server.a session's work leaves its workspace, a stop says saved, and what the server registered restores whole
+mend.server.a stop whose node or server goes away before its answer still ends saved, and the next turn lets the workspace go on
+mend.server.a store that refuses, fills, fails half way, loses what it kept, keeps what is not its key's or is slow, and URLs that expire: the work still ships and restores
+mend.server.an upload begun and never ended leaves nothing in the store, and a URL puts only its own object
+mend.server.the server away while the work goes on: the guest keeps saving, its queue stays small, and everything ships when it is back
+mend.server.the server, the node, the guest and the database killed at random moments while saves ship: what is registered restores, and nothing written is lost
+mend.server.two workspaces on one worktree: only the one with the lease registers, and the other's work stays on its disk

@@ -1,0 +1,16 @@
+# The tests suite `docker` runs: mend-node alone, and mend server, in Docker
+# Written by `gates.py lists --update docker`; read by `gates.py run docker`.
+mend.Postgres cut short while it first makes its database: the next start makes it again, and one that was made is kept
+mend.a container with the install's name that it did not make is refused and left alone
+mend.a database a newer Mend made is refused plainly, and nothing is left started
+mend.a taken port is refused when asked for, and otherwise another is chosen and remembered
+mend.each missing requirement is said in one plain message, and nothing is left started
+mend.mend server from nothing: a session runs to its diff, a stop in the middle of the next loses nothing, and no secret shows
+mend.mend server start killed at random moments, then started again: one healthy set, no orphan, no lost password
+mend.two installs side by side do not touch each other, nor an unrelated container or process
+mend.two starts at once end in one healthy set
+node.a node killed before it learns its container exists makes no second one
+node.a node killed mid-output loses and repeats no line
+node.a workspace's files, commit, stash and session come back in a new one, with and without a final save
+node.the agent cannot reach the guest, another user's login or Docker
+node.the diff keeps a file that is not UTF-8, byte for byte

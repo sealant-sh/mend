@@ -1,0 +1,4 @@
+# The tests suite `capture-bin` runs: the built mend-capture
+# Written by `gates.py lists --update capture-bin`; read by `gates.py run capture-bin`.
+mendcap.a capture is restored and checked within a small, bounded amount of memory
+mendcap.a restore killed at any moment, then run again, ends right

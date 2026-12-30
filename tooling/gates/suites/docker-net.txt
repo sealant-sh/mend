@@ -1,0 +1,7 @@
+# The tests suite `docker-net` runs: a Docker workspace's network
+# Written by `gates.py lists --update docker-net`; read by `gates.py run docker-net`.
+node.docker: Restricted access lets only its hosts through, and curl, git, Python and Node trust the workspace CA
+node.docker: a container reaches the internet through its proxy alone, and nothing of the host, its LAN or another workspace
+node.docker: a workspace made before keeps Docker's network until it is made again, and the node says so once
+node.docker: a workspace that takes every connection, or churns them, stops neither the guest's control channel nor a revocation
+node.docker: the node, the proxy, its keeper and the forwarder killed in any combination mid-download lose no line, never fall open, and leave nothing after rm

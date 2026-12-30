@@ -1,0 +1,5 @@
+# The tests suite `landing` runs: checkpoints, diffs and landing
+# Written by `gates.py lists --update landing`; read by `gates.py run landing`.
+mend.server.a checkpoint is git's tree at each turn's end, its diffs outlive the workspace, and mend land lands it as the owner
+mend.server.a landing asked twice at once, killed at each step, onto a branch that moved, while a turn runs and while the machine is frozen lands once or says why
+mend.server.a shallow session has a repository of its own, a pack of a new generation is read, and a deleted session leaves no ref and no row whichever of the sweep and the purge comes first

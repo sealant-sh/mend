@@ -556,17 +556,19 @@ priv fn explored(m: QueueModel) -> verify.Explored<World, Act, verify.Exact<Queu
     verify.spec<QueueModel, World, Act>(m.clone()).try_explore(.{ name: "queue" })
 }
 
-/// The planted bug is found by the check named `what` alone, as a TLA+ row names the invariant
-/// it must break.
-priv fn caught(m: QueueModel, what: str) needs { std.test.Asserts } {
+/// The planted bug `mutant`, explored with every check on, breaks the check named `what`, and that
+/// one first, as a TLA+ row names the invariant it must break. A bug another check finds first is
+/// caught for another reason than the one its test names.
+priv fn caught(m: QueueModel, mutant: str, what: str) needs { std.test.Asserts } {
+    let p = explored(m).verdict
+    verify.breaks(mutant, p, .{ op: .Some("state"), kind: .Some(.Custom(what.clone())) }).assert_caught()
+}
+
+/// The check named `what`, alone, also catches `mutant`: for a bug another check finds first.
+priv fn caught_alone(m: QueueModel, mutant: str, what: str) needs { std.test.Asserts } {
     let one = m.clone()
     one.only = what.clone()
-    let p = explored(one).verdict
-    if p is .Violated { id, .. } {
-        assert id.text().contains(what)
-    } else {
-        p.assert_violated()
-    }
+    caught(one, mutant, what)
 }
 
 @timeout(ms: 300_000)
@@ -586,37 +588,41 @@ test "two workspaces: a takeover at any step loses nothing and the old one never
 test "the model catches a snap folded into the oldest after a restart (before SLNT-1009)" {
     let m = alone()
     m.fold_oldest_after_restart = true
-    caught(m, "wrong parent")
+    // With every check on, the chain breaks first; the wrong parent it was planted for comes later.
+    caught(m, "fold_oldest_after_restart", "queue leaves the chain")
+    caught_alone(m, "fold_oldest_after_restart", "wrong parent")
 }
 
 test "the model catches a repair in two writes" {
     let m = alone()
     m.repair_in_two_writes = true
-    caught(m, "queue leaves the chain")
+    caught(m, "repair_in_two_writes", "queue leaves the chain")
 }
 
 test "the model catches a server with no compare-and-set" {
     let m = alone()
     m.no_cas = true
-    caught(m, "shipped twice")
+    caught(m, "no_cas", "shipped twice")
 }
 
 test "the model catches an ack before the answer" {
     let m = alone()
     m.ack_before_register = true
-    caught(m, "acked before registered")
+    caught(m, "ack_before_register", "acked before registered")
 }
 
 test "the model catches a snap folded into the capture in flight" {
     let m = alone()
     m.fold_in_flight = true
-    caught(m, "claimed capture superseded")
+    caught(m, "fold_in_flight", "claimed capture superseded")
 }
 
 test "the model catches a server that forgets a refusal, which needs two registers in flight" {
     let m = alone()
     m.forget_refusal = true
-    caught(m, "wrong parent")
+    // With every check on, the chain breaks first; the wrong parent it was planted for comes later.
+    caught(m, "forget_refusal", "queue leaves the chain")
+    caught_alone(m, "forget_refusal", "wrong parent")
     let one = alone()
     one.forget_refusal = true
     one.max_wire = 1
@@ -626,37 +632,37 @@ test "the model catches a server that forgets a refusal, which needs two registe
 test "the model catches a server that takes a stale epoch" {
     let m = taken()
     m.register_ignores_epoch = true
-    caught(m, "stale epoch registered")
+    caught(m, "register_ignores_epoch", "stale epoch registered")
 }
 
 test "the model catches a restore that reads the head before taking the lease" {
     let m = taken()
     m.restore_before_take = true
-    caught(m, "queue leaves the chain")
+    caught(m, "restore_before_take", "queue leaves the chain")
 }
 
 test "the model catches a workspace that drops its queue when its lease is lost" {
     let m = taken()
     m.drop_on_lease_lost = true
-    caught(m, "work lost")
+    caught(m, "drop_on_lease_lost", "work lost")
 }
 
 test "the model catches a final save with no last snap" {
     let m = alone()
     m.seal_without_snap = true
-    caught(m, "sealed with work unsaved")
+    caught(m, "seal_without_snap", "sealed with work unsaved")
 }
 
 test "the model catches a final save that leaves the agent running" {
     let m = alone()
     m.seal_without_freeze = true
-    caught(m, "sealed with work unsaved")
+    caught(m, "seal_without_freeze", "sealed with work unsaved")
 }
 
 test "the model catches a snap that continues the oldest capture, which needs three snaps" {
     let m = alone()
     m.next_from_oldest = true
-    caught(m, "queue leaves the chain")
+    caught(m, "next_from_oldest", "queue leaves the chain")
     let shallow = alone()
     shallow.next_from_oldest = true
     shallow.max_snaps = 2

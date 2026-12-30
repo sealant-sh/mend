@@ -1,0 +1,64 @@
+# The tests suite `db` runs: the server on Postgres, with a node and Docker workspaces
+# Written by `gates.py lists --update db`; read by `gates.py run db`.
+mend.Ctrl-C detaches and leaves the agent working; while a prompt is being sent it waits, and a second Ctrl-C exits at once
+mend.a person logs in, adds a project, sends prompts and lists sessions, and errors say what to do
+mend.a server killed in the middle of a reply and restarted: the turn goes on, and the CLI resumes and prints each piece once
+mend.a server that stays away: the CLI gives up after its deadline with a clear message and exits 3
+mend.server.a person's key cannot open the node channel, and a node token gets 401 on the API
+mend.server.a prompt waits for a machine, runs on the node, and the next one reaches the same Codex thread
+mend.server.a put to the disk store is refused on its head, before its body, unless its token, its length and its framing are right
+mend.server.a reply survives the database refusing the first write of each kind
+mend.server.a second server on the same database refuses to start while the first holds the lease
+mend.server.a server started while a dead one's lease is still being freed waits for it
+mend.server.a server whose lease connection dies stops at once
+mend.server.a stream that reconnects while events commit gets each one once, in order
+mend.server.another person's key gets 404 on every session route, the same as a missing session
+mend.server.health answers at once while API requests wait on a locked table
+mend.server.mend-server forget-node says what is lost, changes nothing without --yes, and with it the node's token opens nothing
+mend.server.the server, the node or both killed at random moments of a turn: every reply once, every prompt once, every turn settled
+mend.server.two sessions at once: one whose agent never answers does not hold up the other
+mend.server.with two slots, five sessions all run; a third waits for a free slot; an idle session comes back to the same Codex
+store.a capture registered a day after its upload keeps its manifest, whenever the deletes of that upload come
+store.a database migrated past what this program knows is refused, and an older one is migrated
+store.a delete the store refuses is tried again later, and the trash says why
+store.a discard is the owner's alone, on what was shown, audited, its asks fenced, and nothing asked after
+store.a discard says what this workspace loses, not what the session's other one saved since
+store.a doom that comes between a register's check and its commit sends the register back to its plan, and the pack comes back as its next generation
+store.a grant taken before its person was removed does nothing after
+store.a key revoked, or a sign-in ended, after its grant was taken does nothing after
+store.a mark or final save of the repository is a checkpoint from its register, needed until it is made, and only then
+store.a move settles what the old node may have, the lease goes only to the node the session is on, and each node's log counts alone
+store.a node forgotten by the server's owner: what it held reads gone, its token opens nothing, and its sessions may move
+store.a register is the chain's compare-and-set: taken, held on a repeat, wrong parent, and a refusal is final
+store.a register that fails half way changes nothing, and its retry lands
+store.a register writes only the spans that changed, and commits only on live packs read under the guard
+store.a reset link stops working once its maker could no longer give it, or the password changed
+store.a session goes back to the node that still holds its worktree when the node it moved to never took it
+store.a stop asked again while its first final save ships is saved once every chain lands
+store.a stop is saved by its own final captures, wherever a rebuild puts them, and never by an earlier stop's
+store.a stop's save is saved only once every head the final save named is on its chain
+store.a takeover racing registers and their copies: nothing lands under the old epoch after the heads it read
+store.a turn steps through its lease and a restart keeps a turn that was being sent
+store.an empty install's first person is the operator and owns an organization of their own, and the next is neither
+store.an install from before organizations gets one, with every person an owner and the first the operator
+store.an organization's limit holds when sessions are started at once
+store.an upload whose register never came goes after a day, as a doomed pack, and a register after it puts it anew
+store.another project's pack of the same key is never doomed, trashed or counted, whatever a capture of this one names
+store.asks open before they are sent, a status closes what it covers, and a saved workspace goes once, on current evidence
+store.checked packs, walked directories and project keys are kept by project
+store.deleting a session: its owner alone, on the code of what they were shown, its workspaces discarded on the ledger, and nothing of it left once they are removed
+store.events appended at once from many tasks get every sequence number once
+store.never removed: unsaved, an ask open, a refused removal, and a workspace that lost its worktree goes at once once saved
+store.one landing of a session at a time, its mark heard only from the session's node, and each step taken once
+store.one server holds the engine lease and a closed connection frees it
+store.random histories of sessions sharing packs: every kept capture still names only live packs after each pass
+store.registers of two sessions and two retention passes at once never leave a kept capture naming a pack that is not live
+store.registers, takeovers, moves, reports, asks, statuses and removals of one session never wait on each other for good
+store.retention keeps today's rule, deletes only what no capture of any session names, and each generation once
+store.someone else's project, session and turns read as missing
+store.someone removed from their last organization joins again with the account they had
+store.the derive cache keeps many rows in a few statements, an empty value and a key given twice among them
+store.the idle stop: due after its time with nothing asked, stops as a person's stop, and a prompt as it begins is never lost
+store.the last owner stays, and leaving one's only organization is refused
+store.the lease: the first holder takes it, keeps its epoch, and another takes it only by force with the heads
+store.the migrations make every table, apply once and stay recorded

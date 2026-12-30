@@ -1,0 +1,167 @@
+# The gates
+
+Status: 30 December 2026, piece 4.1e of `docs/blood-phase4.md`. Ticket SLNT-1792.
+
+CI runs a set of gates beside the tests, each in `tooling/gates/gates.py`. Each one is shown failing
+on planted cases in `tooling/gates/test_gates.py` and passing without them, since a check that
+cannot fail proves nothing. Each says what it found by file, function and text, and what to do.
+Run them all before a commit:
+
+```sh
+python3 -I tooling/gates/test_gates.py
+python3 -I tooling/gates/gates.py static
+```
+
+`static` runs every gate below except running a suite. The whole of it takes seconds.
+
+## One job a merge waits for: `Check`
+
+`Check` needs every other job in `.github/workflows/blood.yml`, and fails unless each succeeded. A
+job that was skipped or cancelled fails it too. `gates.py workflow` fails if a job is missing from
+its `needs`, so a new job is added there in the same PR. The repository's settings on GitHub decide
+which job a merge waits for; they are changed by the owner, not by a PR.
+
+## Lint findings that hide a lost fact
+
+`blood lint` reports advice and exits 0, so it cannot fail CI on its own. `gates.py lint` reads
+`blood --json lint` and fails on a new `silent_try_discard`, `unused_needs` or `unused_fails`.
+
+- `tooling/gates/lint-baseline.tsv` holds those that were there when the gate began: 166, of which
+  124 `silent_try_discard`. A row is the rule, the file, the function and the code, so moving a line
+  changes nothing. The same code twice in one function is two rows.
+- The file only shrinks. A finding that is gone fails the gate until its row goes too:
+  `gates.py lint --update` takes out the gone ones and never adds one.
+- A discard that is meant says why at its place, at the end of the line or in the comment right
+  above it:
+
+  ```blood
+  let _ = try std.sys.Fs.remove(tmp) // discard: a leftover is removed at the next start
+  ```
+
+  The gate reads that. A marker with nothing after it fails, and so does one with no discard under
+  it. The reason says what makes losing the failure safe. If it is not true, it is worse than no
+  reason.
+- The other rules (style advice such as `needless_clone`) are not gated here. 4.1d's
+  `blood-lint.json` decides which of them are errors.
+
+**When it fails in your PR.** A new `silent_try_discard`: pass the failure on with `?`, act on it in a
+`catch`, or log it. If nothing is lost when it fails, mark it with `// discard:` and the reason. A new
+`unused_needs` or `unused_fails`: take the service or failure out of the row. If you only moved or
+renamed code, its old row shows as gone and the new one as new: mark the new one, then run
+`gates.py lint --update`.
+
+## What the tests ran
+
+Every `blood test` in CI goes through `gates.py run SUITE`. It runs
+`blood --json test --show-output` with the suite's arguments from `tooling/gates/suites.json`, sets
+`BLOOD_NO_VERDICT_CACHE=1`, and reads the JSON, not lines of text. The step fails on:
+
+- a test that failed or did not complete, with its message and how to rerun it;
+- a test excluded or skipped (`@skip`), refused, omitted or cached, since a cached verdict may come
+  from a run that proved nothing;
+- a test that skipped itself, which Mend's tests do by printing `SKIPPED` when a variable they need
+  is not set, and then passing;
+- a test on the suite's list (`tooling/gates/suites/SUITE.txt`) that did not run, or one that ran
+  and is not on it.
+
+The lists replace the hand-kept counts (`executed=5`). A count turned CI red when a test was added
+and nobody changed it. A name says which test vanished. `gates.py lists`, run by `static`, compares
+every list with what `blood test --list` selects, in a fraction of a second, so a list that is out of
+date fails in the `gates` job long before its suite runs.
+
+**When it fails in your PR.** A new test: run `gates.py lists --update SUITE` (or with no suite, for
+all) and commit the lists. A test that vanished: if you renamed, retagged or removed it on purpose,
+update the list and say so in the PR. If not, find out why it is no longer selected. A test that
+skipped itself: give the step the variable it names, or give the test the tag that keeps it out of
+that suite.
+
+Its JSON comes only at the end, so a suite's step prints nothing until it is done. `out/LABEL.json`
+holds what blood said, and `out/LABEL.stderr` what it printed. A suite's `show` pattern prints
+matching lines of its tests' output, such as the numbers `access` measures.
+
+**A test that hangs is named by blood, not by the step's limit.** Blood 0.0.26 prints nothing when it
+is ended from outside, with `--json` or without: SIGTERM ends it at once, and after SIGINT it goes on
+until its tests end. A planted hanging test showed both. Blood does end a test that runs past its own
+limit (its `@timeout`, or 30 s), and names it with how to rerun it. A plain `--timeout SEC` does not
+shorten a test's own `@timeout`; `--timeout 'NAME=SEC'` does. So the slow steps run
+`gates.py run SUITE --test-timeout SEC`, which hands blood `NAME=SEC` for each test on the list
+whose own limit is longer. The old steps' `timeout 900 blood ...` could only kill blood without a
+word, since some tests there allow themselves an hour. `--timeout SEC` stays as a backstop for the
+whole run (SIGTERM, then SIGKILL), and says that it cannot name the test. GitHub's limit for the job
+is the last one.
+
+The plain run in `checks` used to include 18 tests that print `SKIPPED` and pass, because it lacked
+the built CLI and `mend-egress`: the tags `bin` and `egress` now keep them out of it. Each of them
+runs in the step that has its program.
+
+## A flake that was a bug
+
+The `git` suite's push test failed now and then at `fsck --strict` on the person's repository after
+a landing. With git 2.56 (2.56.0 here, 2.56.1 on CI), a fetch starts
+`git maintenance run --auto --detach`, seen in `GIT_TRACE2_EVENT`. After a few landings
+that process repacks the repository with `repack -d --geometric=2 --write-midx`, and later with a
+cruft repack, and it outlives `push`. It deletes packs under whatever the person's git, or the
+test's fsck, is reading. Every run of the server's git now sets `maintenance.auto=false` and
+`gc.auto=0` (`pkg/gitrepo/src/git.blood`). The test "landings leave the person's repository as git
+left it" lands six times and finds no multi-pack-index, cruft pack or bitmap. It failed before the
+fix. The node's `export` fetches into the person's repository by its own `git` command
+(`apps/mend-node/src/export.blood`) and needs the same two settings.
+
+## Pure packages are pure
+
+`caps: []` keeps a package from asking for the host, but the compiler accepts an `extern service` in
+it, and a `std.sys.*` service in a `needs` row that its caller provides. `gates.py purity` reads
+every `package.blood` and the package's own sources, not its tests, and fails when a package with
+`caps: []` has C (`c_sources` or an `extern service`), names a `std.sys` service in a `needs` row,
+or depends with `allow_ffi` on a package that is not allowed C. `tooling/gates/purity-allowed.tsv`
+lists the exceptions and why: `czstd`, `capture.disk` and `linux` hold C, as AGENTS.md says.
+`capture.check` and `guesthost` read the clock and are to be fixed, by a deadline or a clock service
+of their own. A row that is no longer needed fails the gate.
+
+## Waits in tests
+
+A test that sleeps a fixed time hopes the thing is done by then. On CI's four slow CPUs it often is
+not, and on a fast machine the time is wasted. `pkg/wait` waits for a condition instead:
+`wait.until`, `wait.until_ok` (for a condition that can fail, whose failure ends the wait) and
+`wait.value`. Each asks at once, then after pauses doubling from 5 to 250 ms, until a deadline that
+should be generous.
+
+`gates.py waits` finds every literal sleep of a second or more in a test file (`sleep_ms(N)`,
+`Sys.sleep_ms(N)`, `std.sys.Clock.sleep(std.time.millis(N))` or `seconds(N)`), and fails on a new one
+without `// wait:` and the reason no event marks the moment. `tooling/gates/waits-baseline.tsv` holds
+the 46 that were there, by file, test and call, and only shrinks. A sleep that is the point, such
+as an idle time that must pass, says so:
+
+```blood
+sleep_ms(3_000) // wait: the idle stop counts three seconds of no output; there is no event for it
+```
+
+## Models that prove more
+
+The `verify` models of `pkg/session`, `pkg/capture` and `pkg/removal` now name what they prove:
+
+- A space explored whole asserts `verify.Proof.assert_proved()`. That is not `assert_ok()`, which
+  takes random trials as well.
+- Each planted bug is checked with `verify.breaks`, naming the invariant it must break, and with
+  every check on, so it must break that one first. Before, the turn and placement models took any
+  violation (`assert_violated()`). The queue, guard and removal models checked one invariant with
+  the others switched off (`only`), so another invariant could never be seen to fire first.
+- With every check on, four planted bugs are caught first by an invariant other than the one their
+  test named:
+
+  | Planted bug | Named | Caught first by |
+  | :--- | :--- | :--- |
+  | `fold_oldest_after_restart` (queue) | wrong parent | queue leaves the chain |
+  | `forget_refusal` (queue) | wrong parent | queue leaves the chain |
+  | `node_delivers_late` (removal) | unsaved work removed | asked past a fence |
+  | `gone_without_node_word` (removal) | removed label on a present workspace | removed but present |
+
+  Their tests now name the one that fires first, and also check, with `only`, that the one they
+  were planted for catches them on its own.
+
+`verify.Sut` drives real code through a model's actions and compares states. Each of these models
+already steps the real pure functions (`Turn.apply`, `NodeTurn`, `place`, `Queue`, `Chain.register`,
+`PackState`, `Row.authorize` and the rest), so a `Sut` would only restate the same calls. It earns its
+place where a model's rules are written again in other code: `pkg/store`'s removal and retention SQL
+against `LedgerModel` and `GuardModel`, on Postgres. That is outside this piece's files. It is in
+the plan under PR 2.

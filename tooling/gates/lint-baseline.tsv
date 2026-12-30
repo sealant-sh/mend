@@ -1,0 +1,163 @@
+# The silent_try_discard, unused_needs and unused_fails findings `blood lint` had when the gate began.
+# Rule, file, function and the code, tab-separated, so moving a line does not change it.
+# This file only shrinks: fix or mark a new finding at its place. `gates.py lint --update` drops gone ones.
+silent_try_discard	apps/mend-capture/src/main.blood	mendcap.say	try std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of())
+silent_try_discard	apps/mend-egress/src/main.blood	proxy.serve	try std.sys.Fs.remove(admin_path)
+silent_try_discard	apps/mend-egress/src/main.blood	proxy.serve	try std.sys.Fs.remove(admin_path)
+silent_try_discard	apps/mend-egress/src/main.blood	proxy.serve	try std.sys.Poll.register_fd(mut p.poller, sfd, std.sys.Token { raw: 9 }, std.sys.Interest.of(.Readable))
+silent_try_discard	apps/mend-egress/src/main.blood	proxy.serve	try std.sys.Signals.close(move signals)
+silent_try_discard	apps/mend-egress/src/main.blood	proxy.usage	try std.sys.Stdio.write_err_bytes(std.bytes.of_str(USAGE).view_of())
+silent_try_discard	apps/mend-egress/src/net.blood	proxy.net_shutdown_write	try std.sys.Net.shutdown_write(fd)
+silent_try_discard	apps/mend-egress/src/proxy.blood	proxy.free_side	try std.sys.Poll.deregister(mut p.poller, s.fd)
+silent_try_discard	apps/mend-egress/src/proxy.blood	proxy.send_udp	try std.sys.Net.send_to(fd, peer, bytes)
+silent_try_discard	apps/mend-egress/src/proxy.blood	proxy.step	try std.sys.Poll.deregister(mut p.poller, old.fd)
+silent_try_discard	apps/mend-egress/src/proxy.blood	proxy.watch_side	try std.sys.Poll.deregister(mut p.poller, s.fd)
+silent_try_discard	apps/mend-egress/src/resolver.blood	proxy.Resolver.on_readable	try r.asking.remove(at)
+silent_try_discard	apps/mend-egress/src/resolver.blood	proxy.Resolver.tick	try r.asking.remove(i)
+silent_try_discard	apps/mend-egress/src/resolver.blood	proxy.send_query	try std.sys.Net.send_to(fd, r.upstream, q.view_of())
+silent_try_discard	apps/mend-guest/src/net.blood	guest.trust_ca	try put_text("/etc/profile.d/mend-ca.sh", profile)
+silent_try_discard	apps/mend-guest/src/saves.blood	guest.run_save	try capture.disk.make_store(store_dir(state))
+silent_try_discard	apps/mend-node/src/commands.blood	node.cmd_diff	try std.sys.Stdio.write_out(change.view_of())
+silent_try_discard	apps/mend-node/src/commands.blood	node.cmd_exec	try std.sys.Stdio.write_err_bytes(r.err.view_of())
+silent_try_discard	apps/mend-node/src/commands.blood	node.cmd_exec	try std.sys.Stdio.write_out(r.out.view_of())
+silent_try_discard	apps/mend-node/src/commands.blood	node.cmd_ls	try std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())
+silent_try_discard	apps/mend-node/src/commands.blood	node.cmd_rm	try ledger_apply(ctx.root, id, .Record { rec: RemovalRec { inc: l.inc, token: 0, outcome: "gone", session } })
+silent_try_discard	apps/mend-node/src/commands.blood	node.cmd_save	try std.sys.Stdio.write_out(std.bytes.of_str("${h.chain} ${h.n} ${std.text.to_hex(h.id)}\n").view_of())
+silent_try_discard	apps/mend-node/src/commands.blood	node.cmd_saves	try std.sys.Stdio.write_out(out.view_of())
+silent_try_discard	apps/mend-node/src/commands.blood	node.drive_run	try c.done(.Remove { name: rec.name })
+silent_try_discard	apps/mend-node/src/commands.blood	node.follow_output	try std.sys.Stdio.write_err_bytes(data.view_of())
+silent_try_discard	apps/mend-node/src/commands.blood	node.follow_output	try std.sys.Stdio.write_out(data.view_of())
+silent_try_discard	apps/mend-node/src/commands.blood	node.say_open_network	try std.sys.write_text(said, "")
+silent_try_discard	apps/mend-node/src/drive.blood	node.lose_run	try c.done(.Stop { name: s.st.run.clone(), grace_ms: 2_000 })
+silent_try_discard	apps/mend-node/src/export.blood	node.export_in	try c.thaw()
+silent_try_discard	apps/mend-node/src/export.blood	node.export_stale	try post_json<nodeproto.ExportWord, nodeproto.SaveState>(cfg.reach, "/node/export", word, 30_000)
+silent_try_discard	apps/mend-node/src/export.blood	node.export_to_branch	try c.done(.Signal { name: paused.clone(), signal: .Stop })
+silent_try_discard	apps/mend-node/src/export.blood	node.export_to_branch	try std.sys.Fs.remove(tmp)
+silent_try_discard	apps/mend-node/src/main.blood	node.main	try std.sys.Stdio.write_out(std.bytes.of_str("mend-node $VERSION\n").view_of())
+silent_try_discard	apps/mend-node/src/main.blood	node.usage	try std.sys.Stdio.write_err_bytes(std.bytes.of_str(USAGE).view_of())
+silent_try_discard	apps/mend-node/src/remove.blood	node.fence_one	try post_json<nodeproto.FencedWord, nodeproto.SaveState>(reach, "/node/fenced", word, 30_000)
+silent_try_discard	apps/mend-node/src/remove.blood	node.tell_removed	try ledger_apply(root, ws, .Told { inc: rec.inc, token: rec.token })
+silent_try_discard	apps/mend-node/src/restore.blood	node.say_restore	try post_json<nodeproto.RestoredWord, nodeproto.SaveState>(reach, "/node/restored", word, 30_000)
+silent_try_discard	apps/mend-node/src/serve.blood	node.take_up	try std.sys.Fs.remove_tree(session_dir(d.root, session))
+silent_try_discard	apps/mend-node/src/session.blood	node.exec	try c.done(.Remove { name })
+silent_try_discard	apps/mend-node/src/ship.blood	node.lane_ship	try change_lease(dir, .Fenced)
+silent_try_discard	apps/mend-node/src/ship.blood	node.put_object	try std.sys.Fs.remove(reach.put_delay_file)
+silent_try_discard	apps/mend-node/src/ship.blood	node.report_status	try ledger_apply(root, ws, .StatusTold { saved })
+silent_try_discard	apps/mend-node/src/ship.blood	node.report_status	try ledger_apply(root, ws, .StatusTold { saved: false })
+silent_try_discard	apps/mend-node/src/ship.blood	node.run_ship_manager	try change_lease(dir, .StaleTold)
+silent_try_discard	apps/mend-node/src/ship.blood	node.run_ship_manager	try change_lease(dir, .Told { ask: lease.stop_ask })
+silent_try_discard	apps/mend-node/src/ship.blood	node.run_ship_manager	try post_json<nodeproto.SaveWord, nodeproto.SaveState>(reach, "/node/save", word, 30_000)
+silent_try_discard	apps/mend-node/src/slot.blood	node.mark_for_landing	try post_json<nodeproto.MarkedWord, nodeproto.SaveState>(s.cfg.reach, "/node/marked", word, 30_000)
+silent_try_discard	apps/mend-node/src/slot.blood	node.mark_live	try post_json<nodeproto.MarkedWord, nodeproto.SaveState>(s.cfg.reach, "/node/marked", word, 30_000)
+silent_try_discard	apps/mend-node/src/slot.blood	node.noop_ask	try ledger_apply(root, workspace, .Adopt { inc })
+silent_try_discard	apps/mend-node/src/slot.blood	node.noop_ask	try ledger_apply(root, workspace, .Record { rec: RemovalRec { inc, token: 0, outcome: "gone", session: session.clone() } })
+silent_try_discard	apps/mend-node/src/slot.blood	node.noop_ask	try ledger_apply(root, workspace, .StatusDue)
+silent_try_discard	apps/mend-node/src/slot.blood	node.prepare	try std.sys.Fs.remove(std.path.join(workspace_dir(cfg.ctx.root, workspace), "workspace.json"))
+silent_try_discard	apps/mend-node/src/slot.blood	node.thaw_if_frozen	try change_lease(dir, .Thawed)
+silent_try_discard	apps/mend-node/src/state.blood	node.lock_workspace	try std.sys.Fs.close(fd)
+silent_try_discard	apps/mend-runner/src/main.blood	runner.keep_locked	try std.sys.Fs.remove(p.control)
+silent_try_discard	apps/mend-runner/src/main.blood	runner.keep_locked	try std.sys.Fs.remove(p.exit_file)
+silent_try_discard	apps/mend-runner/src/main.blood	runner.shut	try std.sys.Fs.remove(k.plan.control)
+silent_try_discard	apps/mend-runner/src/main.blood	runner.write_exit	try std.sys.Fs.write_atomic(p.exit_file, std.bytes.of_str("$line\n").view_of())
+silent_try_discard	apps/mend-server/src/checkpoints.blood	capture.git.Cache.Db	try store.cache_put(project, "blob", items)
+silent_try_discard	apps/mend-server/src/checkpoints.blood	capture.git.Cache.Db	try store.cache_put(project, "imported", items)
+silent_try_discard	apps/mend-server/src/checkpoints.blood	capture.git.Cache.Db	try store.cache_put(project, "tree", items)
+silent_try_discard	apps/mend-server/src/checkpoints.blood	mend.server.pack_of	try c.data.remove(0)
+silent_try_discard	apps/mend-server/src/checkpoints.blood	mend.server.pack_of	try c.keys.remove(0)
+silent_try_discard	apps/mend-server/src/checkpoints.blood	mend.server.run_checkpointer	try std.sys.Fs.make_dir_all(r.git.scratch)
+silent_try_discard	apps/mend-server/src/hub.blood	mend.server.Hub.Memory	try s.checking.remove(i)
+silent_try_discard	apps/mend-server/src/hub.blood	mend.server.Hub.Memory	try s.faults.insert(0, f.clone())
+silent_try_discard	apps/mend-server/src/hub.blood	mend.server.Hub.Memory	try s.upgrades.remove(0)
+silent_try_discard	apps/mend-server/src/hub.blood	mend.server.Hub.Memory	try s.upgrades.remove(i)
+silent_try_discard	apps/mend-server/src/landing.blood	mend.server.commit_landing	try std.sys.Fs.remove(file)
+silent_try_discard	apps/mend-server/src/run.blood	mend.server.forget_node_command	try std.sys.Stdio.write_out(out.view_of())
+silent_try_discard	apps/mend-server/src/run.blood	mend.server.forget_node_command	try std.sys.Stdio.write_out(std.bytes.of_str("$lead\n").view_of())
+silent_try_discard	apps/mend-server/src/run.blood	mend.server.forget_node_command	try std.sys.Stdio.write_out(std.bytes.of_str("nothing was changed: $unsaved of those hold work that is not saved; run again with --yes to forget it\n").view_of(
+silent_try_discard	apps/mend-server/src/run.blood	mend.server.store_command	try std.sys.Stdio.write_out(out.view_of())
+silent_try_discard	apps/mend/src/main.blood	mend.discard	try std.sys.Stdio.write_out(std.bytes.of_str("Type discard to lose it, or anything else to keep it: ").view_of())
+silent_try_discard	apps/mend/src/main.blood	mend.recover	try std.sys.Stdio.write_out(std.bytes.of_str("Type recover to go on this way, or anything else to wait: ").view_of())
+silent_try_discard	apps/mend/src/main.blood	mend.session_delete	try std.sys.Stdio.write_out(std.bytes.of_str("Type delete to lose it, or anything else to keep it: ").view_of())
+silent_try_discard	pkg/egress/node/src/node.blood	egress.node.ca_cert	try std.sys.Fs.remove(cert)
+silent_try_discard	pkg/egress/node/src/node.blood	egress.node.ca_cert	try std.sys.Fs.remove(key)
+silent_try_discard	pkg/egress/node/src/node.blood	egress.node.ensure_locked	try std.sys.Fs.remove(file(p, "egress.exit"))
+silent_try_discard	pkg/egress/node/src/node.blood	egress.node.write_private	try std.sys.Fs.remove(path)
+silent_try_discard	pkg/gitrepo/src/git.blood	gitrepo.init	try std.sys.Fs.make_dir_all(parent)
+silent_try_discard	pkg/gitrepo/src/git.blood	gitrepo.run	try std.sys.Fs.remove(out_file)
+silent_try_discard	pkg/gitrepo/src/repo.blood	capture.git.Repo.Git	try std.sys.Fs.close(fd)
+silent_try_discard	pkg/gitrepo/src/repo.blood	capture.git.Repo.Git	try std.sys.Fs.remove(input)
+silent_try_discard	pkg/gitrepo/src/repo.blood	capture.git.Repo.Git	try std.sys.Fs.remove(o.file)
+silent_try_discard	pkg/gitrepo/src/repo.blood	capture.git.Repo.Git	try std.sys.Fs.remove(p)
+silent_try_discard	pkg/gitrepo/src/repo.blood	capture.git.Repo.Git	try std.sys.Fs.remove(p)
+silent_try_discard	pkg/objstore/src/http.blood	objstore.Exchange.abort	try std.sys.Poll.close(mut p)
+silent_try_discard	pkg/objstore/src/http.blood	objstore.connect_one	try std.sys.Poll.close(mut p)
+silent_try_discard	pkg/objstore/src/http.blood	objstore.release	try std.sys.Poll.close(mut p)
+silent_try_discard	pkg/objstore/src/http.blood	objstore.release	try std.sys.Poll.deregister(mut p, raw)
+silent_try_discard	pkg/objstore/src/objects.blood	objstore.Objects.disk_put	try std.sys.Fs.remove(tmp)
+silent_try_discard	pkg/objstore/src/objects.blood	objstore.Objects.disk_put	try std.sys.Fs.remove(tmp)
+silent_try_discard	pkg/objstore/src/objects.blood	objstore.Objects.disk_put	try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder))
+silent_try_discard	pkg/objstore/src/resolve.blood	objstore.ask_on	try std.sys.Net.send(f, q.view_of())
+silent_try_discard	pkg/objstore/src/resolve.blood	objstore.ask_on	try std.sys.Poll.close(mut p)
+silent_try_discard	pkg/objstore/src/resolve.blood	objstore.read_small	try std.sys.Fs.read_at(fd, 0, FILE_MAX, mut into)
+silent_try_discard	pkg/objstore/src/resolve.blood	objstore.wait_answers	try std.sys.Poll.wait(mut p, mut events, .Some((until_ms - now) * 1_000_000))
+silent_try_discard	pkg/runtime/docker/src/docker.blood	runtime.docker.Runtime.Docker	try keep_proxy(config, id)
+silent_try_discard	pkg/runtime/docker/src/docker.blood	runtime.docker.remove_network	try std.sys.Fs.remove_tree(socket_dir(cfg, id))
+silent_try_discard	pkg/runtime/src/channel.blood	runtime.Channel.close	try child.wait_within(1_000_000_000)
+silent_try_discard	pkg/runtime/src/channel.blood	runtime.Channel.errors	try c.child.read_stderr_within(mut err, 0)
+silent_try_discard	pkg/runtime/vm/src/disks.blood	runtime.vm.build_boot	try std.sys.Fs.remove(tmp)
+silent_try_discard	pkg/runtime/vm/src/disks.blood	runtime.vm.build_boot	try std.sys.Fs.remove_tree(tree)
+silent_try_discard	pkg/runtime/vm/src/disks.blood	runtime.vm.build_boot	try std.sys.Fs.remove_tree(tree)
+silent_try_discard	pkg/runtime/vm/src/disks.blood	runtime.vm.build_image	try run(cfg.docker, ["rm", "--force", container.clone()], 60_000)
+silent_try_discard	pkg/runtime/vm/src/disks.blood	runtime.vm.build_image	try std.sys.Fs.remove(tar)
+silent_try_discard	pkg/runtime/vm/src/disks.blood	runtime.vm.build_image	try std.sys.Fs.remove(tar)
+silent_try_discard	pkg/runtime/vm/src/disks.blood	runtime.vm.build_image	try std.sys.Fs.remove(tmp)
+silent_try_discard	pkg/runtime/vm/src/disks.blood	runtime.vm.build_image	try std.sys.Fs.remove(tmp)
+silent_try_discard	pkg/runtime/vm/src/disks.blood	runtime.vm.build_image	try std.sys.Fs.write_atomic(std.path.join(dir, "$key.json"), std.bytes.of_str(std.json.encode(rec)).view_of())
+silent_try_discard	pkg/runtime/vm/src/disks.blood	runtime.vm.data_disk	try std.sys.Fs.remove(tmp)
+silent_try_discard	pkg/runtime/vm/src/vm.blood	runtime.vm.Runtime.Vm	try keep_network(config, rec)
+silent_try_discard	pkg/runtime/vm/src/vm.blood	runtime.vm.Runtime.Vm	try std.sys.Fs.remove_tree(socket_dir(config, id))
+silent_try_discard	pkg/runtime/vm/src/vm.blood	runtime.vm.boot	try append_text(m.console, "\n-- mend: starting ${rec.id}\n")
+silent_try_discard	pkg/runtime/vm/src/vm.blood	runtime.vm.boot	try egress.node.stop(place)
+silent_try_discard	pkg/runtime/vm/src/vm.blood	runtime.vm.boot	try vmm.Vmm.kill(h, m)
+silent_try_discard	pkg/runtime/vm/src/vm.blood	runtime.vm.fresh_sockets	try std.sys.Fs.remove_tree(dir)
+silent_try_discard	pkg/runtime/vm/src/vm.blood	runtime.vm.reach	try vmm.Vmm.kill(handle(mon), m)
+silent_try_discard	pkg/runtime/vm/src/vm.blood	runtime.vm.unlisten	try std.sys.Fs.remove(boot_path(cfg, id))
+silent_try_discard	pkg/vmm/ch/src/run.blood	vmm.ch.start_jailed	try std.sys.Fs.remove(machine.exit_file)
+silent_try_discard	pkg/vmm/ch/src/run.blood	vmm.ch.start_jailed	try std.sys.Fs.remove(machine.handle_file)
+silent_try_discard	pkg/vmm/ch/src/run.blood	vmm.ch.write_private	try std.sys.Fs.remove(path)
+unused_fails	apps/mend-node/src/docker_tests.blood	node.diff_keeps_bytes	priv fn diff_keeps_bytes
+unused_fails	apps/mend-node/src/docker_tests.blood	node.saved_across	priv fn saved_across
+unused_fails	apps/mend-node/src/vm_crash_tests.blood	node.crash_rounds	priv fn crash_rounds
+unused_fails	apps/mend-node/src/vm_net_tests.blood	node.restricted_trusts_ca	priv fn restricted_trusts_ca
+unused_fails	apps/mend-node/src/vm_net_tests.blood	node.twenty	priv fn twenty
+unused_fails	apps/mend-server/src/rig_tests.blood	mend.server.read_until_settled	priv fn read_until_settled
+unused_fails	pkg/capture/git/src/derive.blood	capture.git.index_only	priv fn index_only
+unused_fails	pkg/store/src/captures_tests.blood	store.scratch_pool	priv fn scratch_pool
+unused_needs	apps/mend-node/src/commands.blood	node.cmd_thaw	pub fn cmd_thaw
+unused_needs	apps/mend-node/src/docker_net_tests.blood	node.container_only_its_proxy	priv fn container_only_its_proxy
+unused_needs	apps/mend-node/src/docker_net_tests.blood	node.container_only_its_proxy	priv fn container_only_its_proxy
+unused_needs	apps/mend-node/src/docker_net_tests.blood	node.container_restricted	priv fn container_restricted
+unused_needs	apps/mend-node/src/docker_net_tests.blood	node.container_restricted	priv fn container_restricted
+unused_needs	apps/mend-node/src/docker_net_tests.blood	node.d_flooded	priv fn d_flooded
+unused_needs	apps/mend-node/src/docker_net_tests.blood	node.d_killed_round	priv fn d_killed_round
+unused_needs	apps/mend-node/src/docker_net_tests.blood	node.d_made_before	priv fn d_made_before
+unused_needs	apps/mend-node/src/docker_net_tests.blood	node.d_made_before	priv fn d_made_before
+unused_needs	apps/mend-node/src/docker_tests.blood	node.diff_keeps_bytes	priv fn diff_keeps_bytes
+unused_needs	apps/mend-node/src/docker_tests.blood	node.killed_mid_output	priv fn killed_mid_output
+unused_needs	apps/mend-node/src/drive.blood	node.finish	priv fn finish
+unused_needs	apps/mend-node/src/serve.blood	node.on_server	priv fn on_server
+unused_needs	apps/mend-node/src/serve.blood	node.tend_loop	priv fn tend_loop
+unused_needs	apps/mend-node/src/vm_net_tests.blood	node.in_ws	priv fn in_ws
+unused_needs	apps/mend-node/src/vm_net_tests.blood	node.killed_round	priv fn killed_round
+unused_needs	apps/mend-node/src/vm_net_tests.blood	node.reaches_only_its_proxy	priv fn reaches_only_its_proxy
+unused_needs	apps/mend-node/src/vm_net_tests.blood	node.restricted_trusts_ca	priv fn restricted_trusts_ca
+unused_needs	apps/mend-node/src/vm_net_tests.blood	node.twenty	priv fn twenty
+unused_needs	apps/mend-server/src/engine.blood	mend.server.drop_link	priv fn drop_link
+unused_needs	apps/mend-server/src/engine.blood	mend.server.on_message	priv fn on_message
+unused_needs	apps/mend-server/src/join_tests.blood	mend.server.kill_codex	priv fn kill_codex
+unused_needs	apps/mend-server/src/landing.blood	mend.server.step_landing	pub fn step_landing
+unused_needs	apps/mend-server/src/retention_e2e_tests.blood	mend.server.cli_at	priv fn cli_at
+unused_needs	apps/mend-server/src/retention_e2e_tests.blood	mend.server.store_holes	priv fn store_holes
+unused_needs	apps/mend-server/src/rig_tests.blood	mend.server.sent_to_codex	priv fn sent_to_codex
+unused_needs	apps/mend-server/src/saves_e2e_tests.blood	mend.server.cli_saves	priv fn cli_saves
+unused_needs	pkg/capture/git/src/derive.blood	capture.git.walk_dir	priv fn walk_dir
+unused_needs	pkg/runtime/vm/src/vm.blood	runtime.vm.keep_network	priv fn keep_network

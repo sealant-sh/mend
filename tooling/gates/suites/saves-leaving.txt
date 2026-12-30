@@ -1,0 +1,3 @@
+# The tests suite `saves-leaving` runs: saves leaving a workspace, on another store or runtime
+# Written by `gates.py lists --update saves-leaving`; read by `gates.py run saves-leaving`.
+mend.server.a session's work leaves its workspace, a stop says saved, and what the server registered restores whole

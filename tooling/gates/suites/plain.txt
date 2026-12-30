@@ -1,0 +1,474 @@
+# The tests suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+access.a grant is for the action, the person and the organization it was checked for
+access.an action asked of a target of another kind is hidden, whoever asks
+access.an owner stops a session they cannot read, and reads nothing of it
+access.every action follows the table, for every combination of the facts
+access.no one is anyone: an empty person or organization is hidden from everything
+access.the operator reads no organization's content: only the operator's actions
+agent.codex.EOF during an acknowledged turn reports uncertainty and disables all writes
+agent.codex.EOF rejects truncated JSON and pending requests without acknowledging them
+agent.codex.ID exhaustion and ignored notification saturation never overflow
+agent.codex.a line exactly at the limit is accepted
+agent.codex.a malformed start reply reports its own request and does not invent an acknowledgement
+agent.codex.a recorded Codex exchange yields the prompt, the streamed reply and a completion
+agent.codex.an early completion waits for the matching request reply
+agent.codex.another turn's notifications cannot acknowledge or settle an outgoing start
+agent.codex.approval and early completion maps refuse additional untrusted keys at the bound
+agent.codex.arbitrary and truncated bytes never trap and keep the line buffer bounded
+agent.codex.bad JSON, missing fields, wrong types and unknown replies are recoverable
+agent.codex.command approval transcript preserves the JSON RPC id and is answered once
+agent.codex.deep JSON and invalid UTF8 are protocol errors, not traps
+agent.codex.dispatch model catches the provisional notification binding bug
+agent.codex.every single byte can be delivered separately
+agent.codex.exhaustive dispatch model binds only its own reply and ends only its own turn
+agent.codex.failed transcript keeps Codex's reason
+agent.codex.interrupt transcript ends only on turn completion, not the interrupt reply
+agent.codex.normal transcript produces one acknowledgement, streamed text and a completion
+agent.codex.normal transcript split at every byte position, including inside UTF8, has identical events
+agent.codex.overlong lines discard through newline and the next valid line still parses
+agent.codex.pending request limits are typed failures and recover after their replies
+agent.codex.reasoning, file change and tool call transcript retains complete item data
+agent.codex.resume transcript opens the requested thread without replaying historical turns
+agent.codex.same numeric and string approval IDs stay distinct and duplicates are rejected
+agent.codex.steer uses the exact active turn precondition and replies correlate out of order
+agent.codex.terminal status and message text cannot silently default to success or empty
+agent.codex.unknown notifications are counted and unknown requests get method not found
+agent.codex.unrelated, duplicate and foreign-thread completions never end the active turn
+api.a Last-Event-ID is a plain decimal that fits in a bigint
+api.a bearer key is taken only in its exact shape
+api.a project draft reads from JSON with its repositories optional
+api.a uuid is checked by shape
+api.drafts are refused with a reason
+api.every route has its own id and comes back from it
+capture.a mark nothing needs ages as an auto does, and is its hour's newest like one
+capture.a rebuild takes the refused capture's place and folds in the ones after it
+capture.a snap folds into the newest capture unless it is the oldest or a mark, and waits for a repair
+capture.an ack removes its entry by id and remembers it; an answer for another changes nothing
+capture.an hour's newest is chosen among all its captures, so it stays the newest as it ages
+capture.check.a capture of a real tree is good, and the next check walks only what is new
+capture.check.a directory checked before is walked again when the manifest leaves out a pack its tree needs
+capture.check.a directory kept by its frame is refused when no named pack holds the directory object itself
+capture.check.a directory whose tree spans more packs than a record names is walked again from its kept frame
+capture.check.a pack missing, changed or left out of the manifest refuses the capture
+capture.check.a tree that expands without end is refused at once, not walked
+capture.check.directory objects that decompress to their bound in great numbers stop at the check's budget
+capture.check.objects that are not their keys' and kinds that are swapped are refused
+capture.disk.a change of only a mode, an mtime or an empty directory changes the root
+capture.disk.a device number that changed makes every file read again, and keeps every hard link
+capture.disk.a directory of 100,000 entries
+capture.disk.a directory of 20,000 hard links is restored in time that grows with it, and the next save reads none of it
+capture.disk.a directory that can be listed and not entered keeps its content in the next automatic save
+capture.disk.a file rewritten in place with its mtime put back is seen to change, by its ctime
+capture.disk.a file that stays unreadable is carried by every save after, and each of them restores
+capture.disk.a file whose bytes are a directory object's or a chunk list's is kept apart from it
+capture.disk.a file written all the time it is read is shipped torn, read again next time, and restores
+capture.disk.a file written within the racy window is read again next time, and trusted once it is past
+capture.disk.a final save is refused while a .git does not settle, and an automatic one carries it torn
+capture.disk.a final save refuses a file that changes each time it is read, and names it
+capture.disk.a home's chain keeps the agents' sessions and never a login or the machine's own state
+capture.disk.a manifest of another version, or one naming a pack the store does not have, is refused before anything is written
+capture.disk.a repository's two chains come back as the repository, its cross-chain hard link kept
+capture.disk.a restore cut short after any step, then run again, ends with the capture
+capture.disk.a restore into a directory that is not empty is refused unless it resumes
+capture.disk.a restore of one chain neither writes nor removes the other's names
+capture.disk.a restore over a finished one writes nothing
+capture.disk.a restore over a tree that drifted leaves exactly the capture, and never writes through a link
+capture.disk.a restore that cannot write names the path it failed on
+capture.disk.a small tree comes back as tar sees it
+capture.disk.a sparse file of 1 TB comes back with its holes, and is read only where it has data
+capture.disk.a store whose pack matches its key but whose objects do not is caught at the object, naming it
+capture.disk.a tree that names one directory over and over, or goes too deep, is refused before anything is written
+capture.disk.after a restore, the next capture reads nothing and stores nothing
+capture.disk.after both chains are restored, the repository's next capture is the one restored
+capture.disk.an automatic save of an unchanged tree writes no manifest
+capture.disk.an edit of one line in a large tree reads one file and stores little more than its chunk
+capture.disk.an unchanged tree captures to the same root, reads nothing and stores nothing
+capture.disk.each login and machine-state path of today's tables is left out, and its neighbours kept
+capture.disk.every bit flipped and every cut in a stored manifest or pack is refused before anything is written, naming it
+capture.disk.every mode bit, nanosecond times before 1970 and after 2262, and names of any bytes
+capture.disk.files of 0 and 1 bytes, at each chunk boundary, of many chunks, and over two packs
+capture.disk.hard links in a directory carried from an earlier save do not mix with those of this one
+capture.disk.hard links within a directory and across, three names on one inode, and a linked symlink
+capture.disk.hard-link members that are not one file, and names that lead out, are refused before anything is written
+capture.disk.one new hard link early in a tree of linked files stores only its directory, and a restore keeps every group's number
+capture.disk.paths far past PATH_MAX, 18 levels of 243-byte names, with a file, a link, a symlink and an empty directory at the bottom
+capture.disk.the capture's own files named like the restore's temporary names come back, and none is left
+capture.disk.the change index a capture keeps decodes to itself, so the next capture can use it
+capture.disk.the tree comparison sees a nanosecond, a mode bit, a split hard link, a target and a hole
+capture.disk.unreadable is never a deletion: an automatic capture carries the last content, a final one fails naming each path
+capture.finals, each chain's head and what is needed are kept whatever their age
+capture.format.a chunk list and a pack index decode to themselves, and nothing else is taken
+capture.format.a directory object decodes to the entries it was encoded from
+capture.format.a file of the minimum or less is one chunk, and no chunk is under the minimum but the last
+capture.format.a manifest decodes to itself, and any manifest bytes taken are its one encoding
+capture.format.a manifest of another version is refused before the rest is read
+capture.format.a pack builder never makes a pack past 64 MiB, counting the index at its largest
+capture.format.a pack trailer and index that do not add up are refused
+capture.format.a rebuilt manifest is another manifest
+capture.format.an edit near the start leaves the chunks after it as they were
+capture.format.any bytes a directory decoder takes are the one encoding of what they decode to
+capture.format.cuts are those of the fastcdc crate sealantd used
+capture.format.fuzz: no bytes make the directory, list, manifest or index decoders trap
+capture.format.fuzz: no bytes near a manifest make its decoder trap or take two encodings
+capture.format.names and links a restore could be led astray by are refused
+capture.format.second encodings of a directory are refused, each for its reason
+capture.format.the chunker's speed
+capture.format.the streaming scan reads what decode_dir reads, and refuses what it refuses
+capture.keeps every auto capture for 24 hours, the newest of each hour to 7 days, and none after
+capture.one name for every generation is caught only with two deletes on the wire: a late one
+capture.one workspace: no crash, repair or late register loses a snap, ships one twice or breaks the chain
+capture.random histories: the fast rule is the slow one
+capture.says when its answer next changes on age alone
+capture.the answer does not depend on the order the captures come in
+capture.the guard model catches a check that brings a doomed pack back
+capture.the guard model catches a doom that reads the names before it writes
+capture.the guard model catches a drop decided outside the worktree's lock
+capture.the guard model catches a drop of a capture a restore is reading
+capture.the guard model catches a register that trusts its check at commit
+capture.the guard model catches a store that gives every generation one name
+capture.the guard: no register, upload, restore or deletion, late or crashed, leaves a kept capture without a pack
+capture.the model catches a final save that leaves the agent running
+capture.the model catches a final save with no last snap
+capture.the model catches a repair in two writes
+capture.the model catches a restore that reads the head before taking the lease
+capture.the model catches a server that forgets a refusal, which needs two registers in flight
+capture.the model catches a server that takes a stale epoch
+capture.the model catches a server with no compare-and-set
+capture.the model catches a snap folded into the capture in flight
+capture.the model catches a snap folded into the oldest after a restart (before SLNT-1009)
+capture.the model catches a snap that continues the oldest capture, which needs three snaps
+capture.the model catches a workspace that drops its queue when its lease is lost
+capture.the model catches an ack before the answer
+capture.the server takes the next capture under the live epoch, and a refusal is final
+capture.two workspaces: a takeover at any step loses nothing and the old one never registers
+capture.vault.a project key opens only under its master key and its own project
+capture.vault.a sealed object holds no readable text and opens under nothing else
+capture.vault.an object comes back whole at every size around a segment
+capture.vault.an object's own data key opens it, and no other object of the project
+capture.vault.every flipped bit, a cut, a dropped or swapped segment is refused
+czstd.a frame decompressed into another size than it declares is refused
+czstd.a frame decompresses to its bytes, at every size from nothing to 4 MiB
+czstd.a frame that declares more than its caller allows is refused before memory is taken
+czstd.a skippable frame and a frame with a checksum are refused
+czstd.every bit flipped in a frame is refused or decompresses, and never traps
+czstd.two frames, a frame with bytes after it, and a cut frame are not one frame
+egress.a ClientHello cut into small records reads the same, and every prefix wants more
+egress.a ClientHello gives its server name, normalized
+egress.a PROXY v2 header round-trips for IPv4 and IPv6 and leaves the rest
+egress.a bad signature, version, command or family is refused
+egress.a chunked body split at every byte relays the same
+egress.a head is found by a scan that resumes where it stopped
+egress.a plain request parses and re-encodes as it came
+egress.a policy re-sent at the revocation's revision cannot bring back what it revoked
+egress.a query the resolver builds parses as a client query
+egress.a reply round-trips through the resolver's reader and is truncated when too big
+egress.a request reads the same to the check and to the upstream
+egress.a revision never goes back, and a heartbeat must name one the proxy holds
+egress.a revoked host closes its connections in every mode
+egress.a secret is added only on its methods and paths, and only on canonical paths
+egress.a secret needs the CA, one header line, a header that carries no framing, and named hosts
+egress.absolute http targets split into an authority and an origin-form rest
+egress.addresses print in their short form and parse back
+egress.an IPv4-mapped address is judged as the IPv4 address it carries
+egress.chunked bodies relay verbatim and stop at their end
+egress.cidrs parse, mask and normalize
+egress.compression pointers go backwards only and a loop is refused
+egress.every address in a forwarded reply is found, and address hints refuse it
+egress.every refused range is refused, with its reason
+egress.every shape two parsers could read two ways is refused
+egress.exactly one plain Host is required
+egress.hosts normalize, and numeric and wildcard forms are not hosts
+egress.no address in a refused range is allowed in any written form
+egress.no bytes after a valid request line make the parser trap
+egress.no bytes make the ClientHello reader trap
+egress.no bytes make the DNS readers trap
+egress.no bytes make the PROXY v2 reader trap
+egress.no bytes make the head parsers trap
+egress.no load, revocation, heartbeat or lapse leaves a revoked or lease-less secret in use
+egress.node.Restricted access lists its hosts, a path makes the proxy see requests, and Standard lists none
+egress.node.a reply from the admin socket is read whole by its Content-Length
+egress.only origin-form targets without fragments are origin form
+egress.only strict literals are addresses
+egress.paths with dot segments, escapes or parameters are not canonical
+egress.public addresses beside the refused ranges are allowed
+egress.queries with a dotted label, two questions or a response bit are refused
+egress.refusals never quote a secret's value
+egress.responses parse, frame and lose an echoed secret
+egress.restricted rules default to port 443 and name exact hosts
+egress.rules with methods or paths are intercepted under Restricted access
+egress.the bytes a hello still needs are known from its record headers
+egress.the host's own addresses and configured ranges are refused, test-open ranges open
+egress.the lease never runs past 120 seconds
+egress.the lease running out closes brokered and restricted connections, not standard ones
+egress.the model catches a lease timer that does not close connections
+egress.the model catches a reload that forgets the tombstones
+egress.the model catches a revision that goes back
+egress.the property catches a judge that does not normalize first
+egress.the written forms of an IPv4 address parse to an address
+egress.tombstones in the document win over its grants
+egress.two names, two name extensions, an address or a bad name is refused
+egress.websocket upgrades and keep-alive are read from the tokens
+gitdata.a pattern made to take exponential time is cut off by its budget
+gitdata.fuzz: no bytes make a ref, config, index, ignore, attributes, loose or pack parser trap
+gitdata.line endings convert as git's convert.c converts them
+gitdata.names fsck refuses, in every spelling git checks
+gitrepo.only what git says of the objects refuses a checkpoint; the machine's own failures are tried again
+guest.a container's programs are sent to the forwarder in both spellings, and one may choose another proxy
+guest.a fold planned before the oldest was taken is dropped, never folded into what ships
+guest.a full segment rotates and the one before it is retired
+guest.a power key press is found among other input events, and its release is not one
+guest.a reader that disconnects anywhere misses nothing and sees nothing twice
+guest.a refusal is rebuilt at its place with what came after it, as another capture
+guest.a save goes on the queue in the write that makes it the head, and folds only into the newest
+guest.a segment also rotates on its record count
+guest.a user gets its ids and every group it is a member of
+guest.a variable the process sets is kept, and the defaults fill in the rest
+guest.an address is written as struct in_addr holds it
+guest.an image with no roots gets a bundle that holds the CA
+guest.an unknown or malformed user is not found
+guest.lost output reads as one gap, and the exit comes last
+guest.one record larger than a segment still fits on its own
+guest.only Cloud Hypervisor's OK and a port opens a hybrid vsock stream
+guest.records are numbered from zero and read back in order
+guest.root has its primary group
+guest.the CA is added to the image's roots once, and they stay as they were
+guest.the image stays read-only, the overlay writes to the data disk, and nothing formats a disk
+guest.the model catches a host that resumes at the last sequence it saw
+guest.the model catches a reader that skips dropped output without a gap
+guest.the queue file comes back as it was written, and a damaged one is refused
+guest.the retained tail is always contiguous and ends at next
+guest.what the sweep keeps: every queued capture, its parent, and the last the server holds
+guesthost.a call gets its own reply and keeps the events that came first
+guesthost.a full queue stops the reading and drops nothing
+guesthost.a gap is counted once, and an event past it with no gap is broken
+guesthost.a large file goes in pieces, the first replacing and the rest appending
+guesthost.a reader of one process leaves every other process's events queued, in order
+guesthost.a refused request says why
+guesthost.input waits while the process's input is full
+guesthost.resuming from anywhere delivers each line once
+guesthost.the end of the stream is reported as closed
+guestproto.a boot with a hostname the guest cannot take is refused
+guestproto.a file write names what is wrong with it
+guestproto.a head names a chain plainly and an id of 32 bytes
+guestproto.a keep names two roots apart, absolute and plain, and a user
+guestproto.a start is checked before anything runs
+guestproto.another version is named, not misread
+guestproto.boot settings and reports come back as they went
+guestproto.every cut and every flipped byte of a boot is refused or read whole
+guestproto.every event survives encoding
+guestproto.every request survives encoding
+guestproto.names are short and safe as file names
+guestproto.random bytes never trap the decoder
+guestproto.the encoding of a call is pinned
+guestproto.the network a guest is given comes back as it went, and one it cannot use is refused
+guestproto.truncated and padded messages are refused
+linux.a keeper is gone only once it has written how its program ended
+linux.a private socket is private from the start, and a directory another thread makes meanwhile is its own
+linux.a program that never stops writing cannot fill the host's disk, and its last words are kept
+linux.a socket takes a connection from the moment its file is there
+mend.--help anywhere after a command asks for that command's help
+mend.SSE frames are read across pieces, with comments and line endings of every kind
+mend.a body that is not chunked encoding is refused
+mend.a chunked body is decoded however its bytes arrive
+mend.a dropped stream resumes after the last event seen, and prints nothing twice
+mend.a log stays under twice its limit, keeps everything written last, and is for its owner alone
+mend.a part is recognised only by this install's own secret files
+mend.a part that keeps ending waits longer each time, up to half a minute
+mend.a process is known by its start time, read from after its name
+mend.a project is chosen by name, by id, or because it is the only one
+mend.a project name and a session title come from what was typed
+mend.a response head gives its status, length and framing
+mend.a sequence split between two pieces is still removed
+mend.a session is named by its id or the start of exactly one
+mend.an error answer becomes trouble with its message
+mend.an unended sequence gives up after MAX_SEQUENCE characters and drops what it held
+mend.bytes that are not UTF-8 become one replacement character each
+mend.escape sequences, controls and carriage returns are removed
+mend.every command reads its flags and operands
+mend.following a turn shows each event once, and only that turn's
+mend.mend server refuses what it cannot use, saying why
+mend.mend server's commands read their flags
+mend.only plain http to this machine is taken as a server
+mend.plain text, newlines, tabs and Unicode pass through
+mend.private files are written whole with mode 0600, and a secret once made is kept
+mend.random bytes in random pieces come out safe and the same as in one piece
+mend.reconnecting waits longer each time and gives up after the deadline
+mend.server.a database URL gets another database name
+mend.server.a landing's name is a short lowercase one
+mend.server.a session whose work is the commit it started from has nothing to land
+mend.server.a stream is fed from its cursor, once, and a fill that read before a change keeps it behind
+mend.server.after a landing, an agent that committed on it goes on from its head
+mend.server.after a landing, with the agent's head in it and the tree the same, nothing is new
+mend.server.after a landing, work only in the work tree is committed on the last landing, so it fast-forwards
+mend.server.an access key is 32 random bytes in hex and only its SHA-256 is kept
+mend.server.an agent that committed beside the last landing is joined with it, never rewritten
+mend.server.an unborn HEAD commits the tree on nothing
+mend.server.events render as SSE frames with the sequence number as their id
+mend.server.every route asks what the walk's own table says it asks
+mend.server.health says the server's version and the node that is connected
+mend.server.the agent's own commit is pushed as it is when it holds the whole change
+mend.server.the command line is read strictly
+mend.server.the first line of a file, trimmed, is what a file flag gives
+mend.server.the hub holds at most MAX_STREAMS streams and keeps idle ones alive
+mend.server.the listen address is an IPv4 literal and a port, and nothing else
+mend.server.what the agent left uncommitted is committed on its commits
+mend.short ids are eight characters unless another id shares them
+mend.text keeps every character while the sequences around it go, however it is cut
+mend.the property catches a filter that starts afresh at each event
+mend.the text property also catches a filter that starts afresh at each event
+mend.wrong usage is refused with a plain reason
+node.a login copy cannot refresh and keeps everything else
+node.a login that expires within ten minutes is refused without saying any of it
+node.a new state directory is for its owner alone
+node.a prompt sent as its session gives its slot back is never lost, whatever the timing
+node.a workspace with no lease is left as it is, and a lease's writers each change their own part
+node.an API key login has nothing to refresh and no expiry
+node.records survive encoding, and a torn last record is left out
+node.the node's ledger admits incarnations and asks in rising order, and none after a removal
+node.with every slot taken a session waits in line with its messages, and a failed one goes back
+nodeproto.a node token and an access key cannot be mistaken for each other
+nodeproto.a truncated, extended or other-version message is refused, never half read
+nodeproto.every message survives encoding and passes its own checks
+nodeproto.ids, sizes and positions are checked
+objstore.URLs: https by name, literals, ports, and what is refused
+objstore.a SigV4 presigned URL matches AWS's own example
+objstore.a bucket's settings are checked at start, naming the one to change
+objstore.a disk token names one object, opens only under its secret, and expires
+objstore.a head is read one way or refused
+objstore.a head or a body past its bound, a coding it does not read and a redirect are refused, naming what came
+objstore.a hosts file names a host, in its order, and comments are not names
+objstore.a kept connection the store closed is not used, and a request lost on one is sent again only when repeating it is harmless
+objstore.a store that refuses a put from its head and closes is heard, over HTTP and TLS, and half a body is never taken as kept
+objstore.a store that stops half way through a put or an answer, or answers slowly, is given up on in time
+objstore.a virtual-host URL for AWS's own example bucket carries AWS's own signature
+objstore.chunks are read as they come, a byte at a time or all at once, and refused when wrong
+objstore.each of a name's addresses is tried in turn, past one that does not answer, IPv6 among them
+objstore.names are asked of the name servers, again when one does not answer, and given up on in time
+objstore.over TLS: a good certificate works, the name goes in SNI and Host, and the connection is used again
+objstore.over TLS: a server that speaks plain HTTP, or stops half way through the handshake, is refused in time
+objstore.over TLS: a store that speaks only TLS 1.1 is refused, saying so
+objstore.over TLS: an expired certificate, one for another name, one from an unknown CA and a self-signed one are refused, saying what to do
+objstore.plain HTTP only to this machine or a private network
+objstore.plain HTTP to a public address is refused before anything is sent, and says to use https
+objstore.resolv.conf names at most three servers, and 127.0.0.1 when it names none
+objstore.the disk store: a token puts one object once, private to the server, and reads come back through the key
+objstore.unix seconds of a wall time
+ossl.a CA must be a CA and own its key
+ossl.a client refuses a wrong host, an unknown CA and an expired leaf
+ossl.a host name too long for a common name still gets a leaf
+ossl.a minted leaf verifies, names its host, and carries bytes both ways
+ossl.gcm seals, opens, and refuses any change
+ossl.hmac-sha256 and hkdf match RFC 4231 and RFC 5869
+ossl.scrypt matches RFC 7914, and a cost past its memory bound is refused
+ossl.x25519 matches RFC 7748 and refuses a low-order key
+proxy.an interface list that does not parse is not read as no addresses
+proxy.connections are capped by the open-file limit
+proxy.the host's public IPv6 networks are refused, neighbours included
+removal.a fence closes a discarded workspace's asks up to it, and nothing else
+removal.a label comes from the row, and a removed one never weakens
+removal.a removal goes out only on the evidence it was decided on
+removal.a status closes the asks up to the one its guest took, and an older status changes nothing
+removal.an ask is refused once a removal is issued, whatever its hold, and voids one not sent
+removal.asks are numbered without limit, and at most four are open at once
+removal.the bounds reach past the deepest planted bugs: a second token, and a second status
+removal.the model catches a decision to remove unsaved work
+removal.the model catches a fence that closes the asks of a workspace nobody discarded
+removal.the model catches a keep decision that writes its label (finding-label-weakened)
+removal.the model catches a label read from the last status over a removal (broken-save-unranked)
+removal.the model catches a missing workspace relabelling a stopped one (broken-label-unranked)
+removal.the model catches a node that acts on a request it said it refused (assumption-send-outlives-bound)
+removal.the model catches a node that delivers a late ask
+removal.the model catches a release without the node's answer (broken-release-before-bound)
+removal.the model catches a removal as missing without the node's word (broken-missing-without-gone-runtime)
+removal.the model catches a removal recorded on an unknown outcome (broken-complete-on-unknown)
+removal.the model catches a status older than the newest recorded, taken anyway
+removal.the model catches a status that closes asks it does not cover
+removal.the model catches a takeover that sends a second request while the first is unknown (broken-release-over-unknown)
+removal.the model catches an ask of a removed workspace (broken-observe-deleted)
+removal.the model catches an ask opened while a removal is issued with its hold lapsed (broken-observe-while-issued)
+removal.the model catches an ask taken after the owner discarded
+removal.the model catches an authorization on a read the evidence moved past (broken-reissue-on-stale-decision)
+removal.the model catches an authorization over a removed workspace (broken-authorize-over-deleted)
+removal.the model catches an authorization while an ask is open (broken-authorize-over-recovery)
+removal.the model catches an issue that skips the evidence check (broken-issue-skips-evidence)
+removal.the model catches asks closed by a fence the node has not made
+removal.two asks: no late, repeated or reordered status or ask lets unsaved work be removed
+removal.two removers: no crash, lapse or late message removes unsaved work or a workspace the ledger does not hold
+runnerproto.a capability left in any set, no_new_privs off, another id or another group each fail
+runnerproto.a file tree with anything of the host beyond its paths is a violation
+runnerproto.a jailed monitor's status passes, in whatever order its groups come
+runnerproto.a plan goes through JSON unchanged
+runnerproto.a status that lacks a line the jail is judged by is not read
+runnerproto.a workspace's MAC is its own, unicast, locally administered and the same each time
+runnerproto.the rules let the guest out only through the proxy's listeners, from its own MAC and address
+runtime.docker.a container has no network, one directory of this machine read-only, and gains no privilege
+runtime.docker.a file goes into a container as root's, with its mode, in a tar any tar reads
+runtime.docker.only this owner's containers are read as workspaces
+runtime.docker.the sockets of an install in its usual place are beside it, whatever its user is called
+runtime.docker.workspace ids are only what a container name and label can hold
+runtime.vm.a machine boots the node's guest from a read-only boot disk, over a read-only image, with the data disk last and writable
+runtime.vm.a machine that keeps the node from user namespaces is refused with what to do
+runtime.vm.mke2fs's version and the memory available are read from what the tools print
+runtime.vm.only Cloud Hypervisor's OK opens a stream, and a guest's words reach an error cut and printable
+runtime.vm.only a sha256 digest names an image file
+runtime.vm.the longest workspace id still fits a socket under the longest socket directory
+session.a node gives a turn to the agent at most once and ends what it cannot be sure of
+session.a runner that lost the lease cannot write
+session.a session moves only off a node that ended or stayed away the whole lease, and never waits past it
+session.a stopped queued turn settles at once and a stopped running one waits for the node
+session.a turn caught while it was sent keeps its phase, and the node's answer decides
+session.no crash, stale runner or lost reply settles a turn twice or repeats a prompt
+session.placement, step by step
+session.the model catches a move on a lapse
+session.the model catches a server that counts its own downtime as the node's
+session.the model catches a session that waits for a word that never comes
+session.the model catches each planted bug by the invariant it breaks
+store.a database URL that asks for TLS is refused and others never use it
+telemetry.a code leaves only when it is one of the program's own words
+telemetry.a key not on the list never leaves, whatever its value
+telemetry.a number field takes no text, and a version no number
+telemetry.a program's records carry service and version, filtered by BLOOD_LOG
+telemetry.a trap's line names its kind and function, and no string's value
+telemetry.a word that is not code-shaped never joins a vocabulary
+telemetry.admit_all keeps at most its bound, the first of each key
+telemetry.an ending is a trap only with exit 101 and a trap's line
+telemetry.an id leaves only when it looks like one
+telemetry.every key on the list is unique and is itself a code
+telemetry.export.a DSN with a path, a port and a secret part names Sentry's envelope URL
+telemetry.export.a disabled config sends nothing and lets the body run
+telemetry.export.a flood of records holds the queue's capacity, and every one dropped is counted
+telemetry.export.a planted secret held in std.Redacted does not show in a record, a config or its error
+telemetry.export.a span's parent and trace are kept, and a remote parent is marked
+telemetry.export.an envelope is three lines: its header, the item's header with the event's length, the event
+telemetry.export.below the least level nothing is queued, but an error always is
+telemetry.export.what is queued holds no planted secret, prompt, path or name, in any encoding
+telemetry.made-up secrets of every kind are refused under every allowed key
+telemetry.the format is text on a terminal and JSON lines otherwise, unless named
+telemetry.versions fall back when they are not
+vmm.a complete machine is accepted
+vmm.a machine without a disk or with a reserved CID is refused
+vmm.a vsock socket path leaves room for the guest's port; the API socket may use all of sun_path
+vmm.ch.a keeper's status reads as an exit, and nothing else does
+vmm.ch.a monitor outlives its starter's process tree, and its keeper keeps how it ended
+vmm.ch.a monitor that is dying is waited for, and one that lives and does not answer is silent
+vmm.ch.a process's start time and state are read past a name that holds spaces and parentheses
+vmm.ch.an API reply is read whole by its Content-Length, and only HTTP is a reply
+vmm.ch.only Cloud Hypervisor's own version line is read as a version
+vmm.ch.the monitor is jailed and the base disk stays read-only
+vmm.ch.the monitor may read its kernel and base disk, change its data disk and its own sockets, and nothing else
+vmm.marrow.Marrow gets the whole machine, with its base disk read-only and nothing about its sandbox
+vmm.marrow.a machine that is more than Marrow can run is refused before anything starts
+vmm.marrow.only Marrow's own version line is read as a version
+vmm.marrow.the API is believed only from the monitor's own process, and only when it says so
+vmm.marrow.the monitor's file tree is its program, KVM and the machine's own files
+wait.a condition already true is seen at the first look, without a pause
+wait.a condition that comes true later is seen soon after
+wait.a condition that never comes true fails at the deadline, saying what it waited for
+wait.the pause doubles from the first to the longest, and never passes the deadline
+wire.a body over the limit is refused when written
+wire.a frame is a big-endian length then the body
+wire.a header naming a body over the limit is refused before the body arrives
+wire.an empty body is a frame of its own
+wire.any split of any frames decodes to the same bodies
+wire.frames split at every byte come out whole and in order

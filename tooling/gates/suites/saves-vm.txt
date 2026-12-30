@@ -1,0 +1,4 @@
+# The tests suite `saves-vm` runs: saves leaving a microVM, and kills at random moments
+# Written by `gates.py lists --update saves-vm`; read by `gates.py run saves-vm`.
+mend.server.a session's work leaves its workspace, a stop says saved, and what the server registered restores whole
+mend.server.the server, the node, the guest and the database killed at random moments while saves ship: what is registered restores, and nothing written is lost

@@ -1,0 +1,6 @@
+# The tests suite `recover` runs: going on after a lost pack
+# Written by `gates.py lists --update recover`; read by `gates.py run recover`.
+mend.server.a pack both the conversation and the repository name, lost: both are listed, and the next prompt waits for a choice for each
+mend.server.a pack lost in an older capture the head still names: on a second machine, the owner goes on from the capture before it
+mend.server.a pack lost in the head: on a second machine, the owner goes on without the files that need it, each named first
+mend.server.a pack lost in the home chain: on a second machine, the conversation goes on from an earlier capture of it

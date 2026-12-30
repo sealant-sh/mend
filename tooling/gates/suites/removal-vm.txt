@@ -1,0 +1,5 @@
+# The tests suite `removal-vm` runs: a workspace going once its work is saved, in microVMs
+# Written by `gates.py lists --update removal-vm`; read by `gates.py run removal-vm`.
+mend.server.a removal whose node is frozen, killed before and after it acts, and whose server is killed, finishes once and leaves nothing, and a prompt that raced it goes on from the final save
+mend.server.a stopped session's workspace goes once saved, leaves nothing on the machine, and the next prompt goes on from the saves
+mend.server.a workspace whose save cannot reach the store is kept, says why, and goes only on its owner's discard

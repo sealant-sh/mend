@@ -87,9 +87,7 @@ priv fn export_to_branch(ctx: Ctx, workspace: str, paused: str, ask: u64, branch
     // The bundle is the workspace's: data, checked object by object as it is taken in.
     let tmp = std.path.join(dir, "export-$ask.bundle")
     std.sys.Fs.write_atomic(tmp, bundle.view_of()) catch { e => fail io("write", e) }
-    let cmd = std.sys.command("git")
-    cmd.args = ["-C", repo.clone(), "-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "-c", "core.hooksPath=/dev/null", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", tmp.clone(), "refs/mend/export:refs/heads/$branch"]
-    let out = try std.sys.Process.run_status(cmd)
+    let out = try std.sys.Process.run_status(export_fetch(repo, tmp, branch))
     let _ = try std.sys.Fs.remove(tmp)
     let .Ok(o) = out else { fail broke("cannot run git in ${rec.repo}") }
     if o.status != (std.sys.Exit.Code { code: 0 }) { fail broke("git fetch of the export into ${rec.repo}: ${o.stderr.trim()}") }
@@ -99,6 +97,20 @@ priv fn export_to_branch(ctx: Ctx, workspace: str, paused: str, ask: u64, branch
     let at = (try std.sys.Process.run_status(tip)).ok() ?? fail broke("cannot run git in ${rec.repo}")
     if at.stdout.trim() != commit { fail broke("the branch $branch is at '${at.stdout.trim()}', and the workspace said $commit") }
     commit
+}
+
+/// The git that takes the export's bundle into the person's repository at `repo`, as `branch`: its
+/// objects checked, no hook run, and no maintenance of git's own. A fetch would otherwise start
+/// `git maintenance run --auto --detach`, which outlives it and repacks the person's repository,
+/// deleting packs under whatever their own git is reading.
+priv fn export_fetch(repo: str, bundle: str, branch: str) -> std.sys.Command {
+    let cmd = std.sys.command("git")
+    cmd.args = [
+        "-C", repo.clone(), "-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "-c", "core.hooksPath=/dev/null",
+        "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+        "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", bundle.clone(), "refs/mend/export:refs/heads/$branch",
+    ]
+    cmd
 }
 
 /// Makes the export's commit and bundle in the workspace, and reads the bundle out.

@@ -1,0 +1,45 @@
+namespace node
+
+// The export's fetch into a person's repository, on repositories of the test's own: each export
+// lands, and nothing of git's own is left to repack the repository after it. Needs git on PATH.
+
+/// Runs `script` in bash with no git config of the machine's, and gives its standard output.
+priv fn xsh(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("bash")
+    c.args = ["-c", "set -eu\nexport GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null HOME=/nonexistent GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t\n$script"]
+    std.sys.Process.run(c)?.stdout.trim()
+}
+
+/// Runs `script` as `xsh` does, and says whether it ended well: for cleaning up.
+priv fn xsh_ok(script: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("bash")
+    c.args = ["-c", script.clone()]
+    match try std.sys.Process.run_status(c) { .Ok(o) => o.status == (std.sys.Exit.Code { code: 0 }), .Err(_) => false }
+}
+
+@tag("git")
+@timeout(ms: 300_000)
+test "exports leave the person's repository as git left it: nothing repacks it, nothing is left running" {
+    provide { std.sys.Host } {
+        let d = xsh("mktemp -d \"$${TMPDIR:-/tmp}/mend-export.XXXXXX\"")?
+        defer { let _ = xsh_ok("rm -rf '$d'") }
+        let _ = xsh("git init -q -b main '$d/project' && cd '$d/project' && printf a > a && git add a && git commit -qm a && git clone -q '$d/project' '$d/ws'")?
+        // Each export is a bundle of the workspace's commit, as `export_in` makes one.
+        let landed: u64 = 0
+        let tip = ""
+        for i in 0u64..6 {
+            tip = xsh("cd '$d/ws' && printf '$i' > f$i && git add -A && git commit -qm 'export $i' && git update-ref refs/mend/export HEAD && git bundle create -q '$d/export.bundle' refs/mend/export && git rev-parse HEAD")?
+            let r = std.sys.Process.run_status(export_fetch("$d/project", "$d/export.bundle", "mend/export"))?
+            if r.status == (std.sys.Exit.Code { code: 0 }) { landed += 1 }
+        }
+        // Whatever was started, given time to finish, so what it did is on disk.
+        let _ = xsh("for i in $$(seq 300); do busy=; for p in /proc/[0-9]*; do c=$$(readlink \"$$p/cwd\" 2>/dev/null) || continue; case \"$$c\" in '$d/project'|'$d/project'/*) busy=1;; esac; done; [ -z \"$$busy\" ] && exit 0; sleep 0.1; done")?
+        let repacked = xsh("cd '$d/project/.git/objects/pack' && for f in multi-pack-index *.mtimes *.bitmap; do [ -e \"$$f\" ] && echo \"$$f\"; done; true")?
+        let at = xsh("git -C '$d/project' rev-parse refs/heads/mend/export")?
+        let fsck = xsh("git -C '$d/project' fsck --strict --no-dangling 2>&1; echo \"fsck exit $$?\"")?
+        assert landed == 6
+        assert at == tip
+        assert repacked == ""
+        assert fsck.ends_with("fsck exit 0")
+    }
+}

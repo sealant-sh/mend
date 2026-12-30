@@ -12,7 +12,7 @@ esac
 if [ -e "$dir" ]; then echo "$dir already exists" >&2; exit 1; fi
 tmp=$(mktemp -d)
 trap 'rm -f "$tmp/blood.tar.gz"; rmdir "$tmp"' EXIT
-curl -fsSL --retry 3 -o "$tmp/blood.tar.gz" \
+curl -fsSL --retry 5 --retry-all-errors -o "$tmp/blood.tar.gz" \
   "https://github.com/anomalyco/blood/releases/download/v$ver/blood-$ver-$host.tar.gz"
 echo "$sum  $tmp/blood.tar.gz" | sha256sum -c -
 mkdir -p "$dir"

@@ -14,6 +14,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The gates that need no test run: the lint baseline, pure packages, long sleeps, the Check job,
+  # and each suite's list against what it selects, each shown failing on planted cases first.
+  # docs/blood-gates.md says what each one is for and what to do when it fails.
+  gates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BLOOD_CC: clang-18
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: The gates fail on planted cases
+        run: python3 -I tooling/gates/test_gates.py
+      - name: Install Blood
+        run: |
+          ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - name: Lint, purity, waits, the workflow and the suites' lists
+        run: python3 -I tooling/gates/gates.py static
+
   # Everything, in one job: the checks and plain tests, the CLI against stand-in servers, the
   # guest daemon, then what needs Postgres or Docker: the server on its database, the server with
   # a real node running a scripted Codex in Docker workspaces (a prompt end to end, two sessions at
@@ -50,8 +71,10 @@ jobs:
       # Every later step is offline and refuses a package.lock that is out of date.
       - run: blood pkg fetch
       - run: blood --frozen check
-      - run: blood --frozen lint
-      - run: blood --frozen test --skip-tag db --skip-tag docker --skip-tag vm --skip-tag marrow --skip-tag git --skip-tag capture-bin --skip-tag guest-bin --skip-tag s3 --skip-tag saves --skip-tag landing --skip-tag measure --skip-tag telemetry
+      # What each suite runs, read from blood's JSON against tooling/gates/suites/: a test that is
+      # skipped, refused, cached, missing or not on the list fails the step.
+      - name: Every test that needs nothing but Blood
+        run: python3 -I tooling/gates/gates.py run plain
       - name: Build and run the CLI and the server
         run: |
           mkdir -p out
@@ -62,16 +85,9 @@ jobs:
       # The CLI against stand-in servers: a redirect after the key was sent, and control
       # sequences that must reach a pipe untouched. A skip fails the job here too.
       - name: CLI against stand-in servers
-        shell: bash
         env:
           MEND_CLI_BIN: ${{ github.workspace }}/out/mend
-        run: |
-          set -o pipefail
-          blood --frozen test --tag bin --show-output 2>&1 | tee cli-tests.log
-          if grep -q 'SKIPPED' cli-tests.log; then
-            echo "a CLI test was skipped, which proves nothing" >&2
-            exit 1
-          fi
+        run: python3 -I tooling/gates/gates.py run cli-bin
       # The guest daemon on its socket: pipes, a terminal, reconnects, orphans, group stops.
       - name: Run the guest daemon end to end
         run: |
@@ -99,13 +115,7 @@ jobs:
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
           MEND_NODE_TEST_IMAGE: mend-base:ci
           MEND_CRASH_ROUNDS: "20"
-        run: |
-          set -o pipefail
-          blood --frozen test --tag db --skip-tag saves --skip-tag resume --skip-tag removal --skip-tag retention --skip-tag recover --skip-tag landing --skip-tag measure --skip-tag access --show-output 2>&1 | tee out/db-tests.txt
-          if grep -q 'SKIPPED' out/db-tests.txt; then
-            echo "a database or node test was skipped, which proves nothing" >&2
-            exit 1
-          fi
+        run: python3 -I tooling/gates/gates.py run db
       # mend-node alone, and `mend server` starting Postgres, the server and a node itself, killed
       # at random moments of a start among other things.
       - name: Docker tests of mend-node and mend server
@@ -117,14 +127,7 @@ jobs:
           MEND_CLI_BIN: ${{ github.workspace }}/out/mend
           MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
           MEND_START_KILL_ROUNDS: "12"
-        run: |
-          set -o pipefail
-          blood --frozen test --tag docker --skip-tag net --show-output 2>&1 | tee out/docker-tests.txt
-          grep -q ' skipped=0 refused=0' out/docker-tests.txt || { echo "a Docker test was skipped or refused" >&2; exit 1; }
-          if grep -q 'SKIPPED' out/docker-tests.txt; then
-            echo "a Docker test was skipped, which proves nothing" >&2
-            exit 1
-          fi
+        run: python3 -I tooling/gates/gates.py run docker
 
   # A Docker workspace's network: the container's only way out is its proxy, against the stand-in
   # internet in a rig of namespaces of the test's own (as the microVM's), with the node, the
@@ -164,11 +167,7 @@ jobs:
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
           MEND_NODE_TEST_IMAGE: mend-base:ci
           MEND_NODE_NET_TEST_IMAGE: mend-nettest:ci
-        run: |
-          set -o pipefail
-          blood --frozen test --tag docker --tag net --show-output 2>&1 | tee out/docker-net-tests.txt
-          grep -q ' skipped=0 refused=0' out/docker-net-tests.txt || { echo "a Docker network test was skipped or refused" >&2; exit 1; }
-          grep -q 'executed=5 ' out/docker-net-tests.txt || { echo "not every Docker network test ran" >&2; exit 1; }
+        run: python3 -I tooling/gates/gates.py run docker-net
 
   # Saves leaving a workspace: the real server with a store on its disk and in S3 (a gateway
   # container of the job's own, over TLS with a CA made for the run, and a second one over plain
@@ -230,22 +229,14 @@ jobs:
           MEND_SAVES_KILL_ROUNDS: "4"
           MEND_SAVES_OUTAGE_MS: "60000"
         run: |
-          set -o pipefail
-          (. "$RUNNER_TEMP/s3-plain.env" && blood --frozen test pkg/objstore --tag s3 --show-output) 2>&1 | tee out/s3-plain-tests.txt
+          set -e
+          (. "$RUNNER_TEMP/s3-plain.env" && python3 -I tooling/gates/gates.py run s3 --label s3-plain)
           . "$RUNNER_TEMP/s3.env"
           grep -q '^export MEND_TEST_S3_ENDPOINT=https://' "$RUNNER_TEMP/s3.env" || { echo "the S3 stand-in is not over TLS" >&2; exit 1; }
-          blood --frozen test pkg/objstore --tag s3 --show-output 2>&1 | tee out/s3-tests.txt
-          MEND_TEST_S3_STYLE=virtual blood --frozen test pkg/objstore --tag s3 --show-output 2>&1 | tee out/s3-virtual-tests.txt
-          blood --frozen test --tag saves --show-output 2>&1 | tee out/saves-tests.txt
-          MEND_TEST_SAVES_STORE=s3 blood --frozen test --tag saves -k "leaves its workspace" --show-output 2>&1 | tee out/saves-s3-tests.txt
-          for f in out/s3-plain-tests.txt out/s3-tests.txt out/s3-virtual-tests.txt out/saves-tests.txt out/saves-s3-tests.txt; do
-            if grep -q 'SKIPPED' "$f"; then echo "a saves test was skipped, which proves nothing" >&2; exit 1; fi
-            grep -q ' skipped=0 refused=0' "$f" || { echo "a saves test was skipped or refused" >&2; exit 1; }
-          done
-          for f in out/s3-plain-tests.txt out/s3-tests.txt out/s3-virtual-tests.txt; do
-            grep -q 'executed=3 ' "$f" || { echo "not every S3 test ran in $f" >&2; exit 1; }
-          done
-          grep -q 'executed=9 ' out/saves-tests.txt || { echo "not every saves test ran" >&2; exit 1; }
+          python3 -I tooling/gates/gates.py run s3 --label s3-tls
+          MEND_TEST_S3_STYLE=virtual python3 -I tooling/gates/gates.py run s3 --label s3-virtual
+          python3 -I tooling/gates/gates.py run saves
+          MEND_TEST_SAVES_STORE=s3 python3 -I tooling/gates/gates.py run saves-leaving --label saves-s3
       - name: Remove the S3 stores
         if: always()
         run: docker rm -fv mend-ci-s3 mend-ci-s3-plain || true
@@ -303,15 +294,10 @@ jobs:
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
           MEND_NODE_TEST_IMAGE: mend-base:ci
         run: |
-          set -o pipefail
+          set -e
           . "$RUNNER_TEMP/s3.env"
-          blood --frozen test --tag resume --show-output 2>&1 | tee out/resume-tests.txt
-          MEND_TEST_SAVES_STORE=s3 blood --frozen test --tag resume -k "machine dies" --show-output 2>&1 | tee out/resume-s3-tests.txt
-          for f in out/resume-tests.txt out/resume-s3-tests.txt; do
-            if grep -q 'SKIPPED' "$f"; then echo "a resume test was skipped, which proves nothing" >&2; exit 1; fi
-            grep -q ' skipped=0 refused=0' "$f" || { echo "a resume test was skipped or refused" >&2; exit 1; }
-          done
-          grep -q 'executed=7 ' out/resume-tests.txt || { echo "not every resume test ran" >&2; exit 1; }
+          python3 -I tooling/gates/gates.py run resume
+          MEND_TEST_SAVES_STORE=s3 python3 -I tooling/gates/gates.py run resume-dies --label resume-s3
       - name: Remove the S3 store
         if: always()
         run: docker rm -fv mend-ci-s3 || true
@@ -368,12 +354,7 @@ jobs:
           MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
           MEND_NODE_TEST_IMAGE: mend-base:ci
-        run: |
-          set -o pipefail
-          blood --frozen test --tag removal --show-output 2>&1 | tee out/removal-tests.txt
-          if grep -q 'SKIPPED' out/removal-tests.txt; then echo "a removal test was skipped, which proves nothing" >&2; exit 1; fi
-          grep -q ' skipped=0 refused=0' out/removal-tests.txt || { echo "a removal test was skipped or refused" >&2; exit 1; }
-          grep -q 'executed=7 ' out/removal-tests.txt || { echo "not every removal test ran" >&2; exit 1; }
+        run: python3 -I tooling/gates/gates.py run removal
 
   # What is kept, and for how long, end to end: every kept capture restores whole after retention
   # runs again and again over sessions sharing packs, another project left alone; retention killed
@@ -428,12 +409,7 @@ jobs:
           MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
           MEND_NODE_TEST_IMAGE: mend-base:ci
-        run: |
-          set -o pipefail
-          blood --frozen test --tag retention --show-output 2>&1 | tee out/retention-tests.txt
-          if grep -q 'SKIPPED' out/retention-tests.txt; then echo "a retention test was skipped, which proves nothing" >&2; exit 1; fi
-          grep -q ' skipped=0 refused=0' out/retention-tests.txt || { echo "a retention test was skipped or refused" >&2; exit 1; }
-          grep -q 'executed=5 ' out/retention-tests.txt || { echo "not every retention test ran" >&2; exit 1; }
+        run: python3 -I tooling/gates/gates.py run retention
 
   # Going on after a lost pack, end to end on two nodes: a pack lost in the head, in an older
   # capture the head still names, in the home chain, and one both chains name; each choice made by
@@ -485,12 +461,7 @@ jobs:
           MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
           MEND_NODE_TEST_IMAGE: mend-base:ci
-        run: |
-          set -o pipefail
-          blood --frozen test --tag recover --show-output 2>&1 | tee out/recover-tests.txt
-          if grep -q 'SKIPPED' out/recover-tests.txt; then echo "a recover test was skipped, which proves nothing" >&2; exit 1; fi
-          grep -q ' skipped=0 refused=0' out/recover-tests.txt || { echo "a recover test was skipped or refused" >&2; exit 1; }
-          grep -q 'executed=4 ' out/recover-tests.txt || { echo "not every recover test ran" >&2; exit 1; }
+        run: python3 -I tooling/gates/gates.py run recover
 
 
   # Checkpoints and landing: the real server, a node, Docker workspaces and the scripted Codex;
@@ -543,12 +514,7 @@ jobs:
           MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
           MEND_NODE_TEST_IMAGE: mend-base:ci
-        run: |
-          set -o pipefail
-          blood --frozen test --tag landing --skip-tag measure --show-output 2>&1 | tee out/landing-tests.txt
-          if grep -q 'SKIPPED' out/landing-tests.txt; then echo "a landing test was skipped, which proves nothing" >&2; exit 1; fi
-          grep -q ' skipped=0 refused=0' out/landing-tests.txt || { echo "a landing test was skipped or refused" >&2; exit 1; }
-          grep -q 'executed=3 ' out/landing-tests.txt || { echo "not every landing test ran" >&2; exit 1; }
+        run: python3 -I tooling/gates/gates.py run landing
   # People, organizations and access on the real server: every route as two organizations'
   # people, a stranger and no one; tokens where they do not belong; races of invitations, roles
   # and a removal; links used twice; ten thousand wrong passwords and a hundred sign-ins at once,
@@ -591,13 +557,7 @@ jobs:
         env:
           MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
           MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
-        run: |
-          set -o pipefail
-          blood --frozen test --tag access --show-output --timeout 900 2>&1 | tee out/access-tests.txt
-          if grep -q 'SKIPPED' out/access-tests.txt; then echo "an access test was skipped, which proves nothing" >&2; exit 1; fi
-          grep -q ' skipped=0 refused=0' out/access-tests.txt || { echo "an access test was skipped or refused" >&2; exit 1; }
-          grep -q 'executed=8 ' out/access-tests.txt || { echo "not every access test ran" >&2; exit 1; }
-          grep -E '^access' out/access-tests.txt || true
+        run: python3 -I tooling/gates/gates.py run access
 
   # What leaves a program: telemetry.export against a collector and a Sentry of its own over TLS
   # (testdata/standin.py), each dead, refusing, slow, silent and frozen while turns run; the
@@ -618,10 +578,10 @@ jobs:
           ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
           cd "$RUNNER_TEMP"
-          curl -fsSLO https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.155.0/otelcol-contrib_0.155.0_linux_amd64.tar.gz
+          curl -fsSLO --retry 5 --retry-all-errors https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.155.0/otelcol-contrib_0.155.0_linux_amd64.tar.gz
           echo "229cfddeb0621d2a011bfd1c8894335479e46349b93a0cfbccbe653443a3ec95  otelcol-contrib_0.155.0_linux_amd64.tar.gz" | sha256sum -c
           mkdir otelcol && tar -xzf otelcol-contrib_0.155.0_linux_amd64.tar.gz -C otelcol otelcol-contrib
-          curl -fsSLO https://github.com/prometheus/prometheus/releases/download/v3.15.0/prometheus-3.15.0.linux-amd64.tar.gz
+          curl -fsSLO --retry 5 --retry-all-errors https://github.com/prometheus/prometheus/releases/download/v3.15.0/prometheus-3.15.0.linux-amd64.tar.gz
           echo "2a542df32eac02ee17b9d844fb2aa1de00dafa5476579ba8a3ba862e9d572ea0  prometheus-3.15.0.linux-amd64.tar.gz" | sha256sum -c
           tar -xzf prometheus-3.15.0.linux-amd64.tar.gz prometheus-3.15.0.linux-amd64/promtool
       - run: blood pkg fetch
@@ -630,12 +590,7 @@ jobs:
         env:
           MEND_OTELCOL_BIN: ${{ runner.temp }}/otelcol/otelcol-contrib
           MEND_PROMTOOL_BIN: ${{ runner.temp }}/prometheus-3.15.0.linux-amd64/promtool
-        run: |
-          set -o pipefail
-          mkdir -p out
-          blood --frozen test pkg/telemetry pkg/telemetry/export --tag telemetry --show-output 2>&1 | tee out/telemetry-tests.txt
-          grep -q ' skipped=0 refused=0' out/telemetry-tests.txt || { echo "a telemetry test was skipped or refused" >&2; exit 1; }
-          grep -q 'executed=5 ' out/telemetry-tests.txt || { echo "not every telemetry test ran" >&2; exit 1; }
+        run: python3 -I tooling/gates/gates.py run telemetry
 
   # mend-egress: its OpenSSL binding, the pure policy core, and the built proxy end to end
   # against the stand-in internet in apps/mend-egress/testdata. A skipped test fails it.
@@ -659,14 +614,10 @@ jobs:
       - name: OpenSSL binding, egress core and the object store's client
         shell: bash
         run: |
-          set -o pipefail
+          set -e
           openssl version
-          blood --frozen test pkg/ossl pkg/egress pkg/objstore --tag tls --show-output 2>&1 | tee tls-tests.log
-          blood --frozen test pkg/ossl pkg/egress pkg/objstore --skip-tag s3 2>&1 | tee client-tests.log
-          for f in tls-tests.log client-tests.log; do
-            grep -q ' skipped=0 refused=0' "$f" || { echo "a test was skipped or refused in $f" >&2; exit 1; }
-          done
-          grep -q 'executed=1 ' tls-tests.log || { echo "the TLS 1.1 test did not run" >&2; exit 1; }
+          python3 -I tooling/gates/gates.py run tls
+          python3 -I tooling/gates/gates.py run egress-clients
       - name: Build mend-egress
         run: |
           mkdir -p out
@@ -676,14 +627,7 @@ jobs:
         shell: bash
         env:
           MEND_EGRESS_BIN: ${{ github.workspace }}/out/mend-egress
-        run: |
-          set -o pipefail
-          blood --frozen test --tag egress --show-output 2>&1 | tee out/egress-tests.txt
-          if grep -q 'SKIPPED' out/egress-tests.txt; then
-            echo "an egress test was skipped, which proves nothing" >&2
-            exit 1
-          fi
-          grep -q ' skipped=0 refused=0' out/egress-tests.txt || { echo "an egress test was skipped or refused" >&2; exit 1; }
+        run: python3 -I tooling/gates/gates.py run egress
 
   # Workspaces as Cloud Hypervisor microVMs: the node's tests on the microVM runtime, the server
   # and a node with a scripted Codex in microVMs (the crash rounds among them), the monitor
@@ -718,19 +662,13 @@ jobs:
       - run: blood pkg fetch
       - name: Repositories in every state, and a tree that never stops changing
         shell: bash
-        run: |
-          set -o pipefail
-          blood --frozen test --tag git --show-output 2>&1 | tee capture-git.log
-          grep -q ' skipped=0 refused=0' capture-git.log || { echo "a git capture test was skipped or refused" >&2; exit 1; }
+        run: python3 -I tooling/gates/gates.py run git
       - name: mend-capture killed in the middle of restores, and its memory
         shell: bash
         run: |
-          set -o pipefail
           mkdir -p out
           blood --frozen build mendcap.main -o out/mend-capture
-          MEND_CAPTURE_BIN="$PWD/out/mend-capture" blood --frozen test --tag capture-bin --show-output 2>&1 | tee capture-bin.log
-          if grep -q 'SKIPPED' capture-bin.log; then echo "a mend-capture test was skipped, which proves nothing" >&2; exit 1; fi
-          grep -q ' skipped=0 refused=0' capture-bin.log || { echo "a mend-capture test was skipped or refused" >&2; exit 1; }
+          MEND_CAPTURE_BIN="$PWD/out/mend-capture" python3 -I tooling/gates/gates.py run capture-bin
       - name: Fuzz the format's decoders
         run: blood --frozen test pkg/capture/format -k fuzz --fuzz 60s
       - name: Fuzz the git parsers checkpoints read a capture with
@@ -769,12 +707,9 @@ jobs:
       - name: A workspace saves itself and comes back
         shell: bash
         run: |
-          set -o pipefail
           mkdir -p out
           blood --frozen build guest.main -o out/mend-guest
-          MEND_GUEST_BIN="$PWD/out/mend-guest" blood --frozen test --tag guest-bin --show-output 2>&1 | tee saves.log
-          if grep -q 'SKIPPED' saves.log; then echo "a save test was skipped, which proves nothing" >&2; exit 1; fi
-          grep -q ' skipped=0 refused=0' saves.log || { echo "a save test was skipped or refused" >&2; exit 1; }
+          MEND_GUEST_BIN="$PWD/out/mend-guest" python3 -I tooling/gates/gates.py run guest-bin
 
   vm:
     runs-on: ubuntu-24.04
@@ -875,17 +810,11 @@ jobs:
           MEND_CRASH_ROUNDS: "20"
           MEND_VM_CRASH_ROUNDS: "12"
         run: |
-          set -o pipefail
-          timeout 900 blood --frozen test --tag vm --show-output 2>&1 | tee out/vm-tests.txt
-          grep -q ' skipped=0 refused=0' out/vm-tests.txt || { echo "a microVM test was skipped or refused" >&2; exit 1; }
-          # Ended from outside, blood names the test that was still running.
-          timeout 900 blood --frozen test --tag db --show-output apps/mend-server/src/join_tests.blood 2>&1 | tee out/vm-db-tests.txt
+          set -e
+          python3 -I tooling/gates/gates.py run vm --test-timeout 900
+          python3 -I tooling/gates/gates.py run vm-join --test-timeout 900
           # Saves leaving a microVM, a stop, and kills at random moments.
-          MEND_SAVES_KILL_ROUNDS=3 timeout 1500 blood --frozen test --tag saves -k "leaves its workspace" -k "killed at random moments" --show-output 2>&1 | tee -a out/vm-db-tests.txt
-          if grep -q 'SKIPPED' out/vm-db-tests.txt; then
-            echo "a server test on microVMs was skipped, which proves nothing" >&2
-            exit 1
-          fi
+          MEND_SAVES_KILL_ROUNDS=3 python3 -I tooling/gates/gates.py run saves-vm --test-timeout 1500
       # The same network from a node run as root: the monitor is root without a capability, with
       # kvm's group alone, and nothing is left after rm.
       - name: A node run as root
@@ -1013,11 +942,9 @@ jobs:
           MEND_NODE_CLOUD_HYPERVISOR: ${{ runner.temp }}/vm/cloud-hypervisor
           MEND_NODE_MKE2FS: ${{ runner.temp }}/vm/e2fsprogs/mke2fs
         run: |
-          set -o pipefail
-          MEND_NODE_TEST_RUNTIME=vm timeout 2400 blood --frozen test --tag resume -k "machine dies" -k "stop that said saved" -k "cut off" --show-output 2>&1 | tee out/resume-vm-tests.txt
-          MEND_NODE_TEST_RUNTIME=docker MEND_NODE_TEST_RUNTIME_B=vm timeout 1200 blood --frozen test --tag resume -k "machine dies" --show-output 2>&1 | tee -a out/resume-vm-tests.txt
-          if grep -q 'SKIPPED' out/resume-vm-tests.txt; then echo "a resume test was skipped, which proves nothing" >&2; exit 1; fi
-          grep -c ' skipped=0 refused=0' out/resume-vm-tests.txt | grep -qx 2 || { echo "a resume test was skipped or refused" >&2; exit 1; }
+          set -e
+          MEND_NODE_TEST_RUNTIME=vm python3 -I tooling/gates/gates.py run resume-vm --test-timeout 2400
+          MEND_NODE_TEST_RUNTIME=docker MEND_NODE_TEST_RUNTIME_B=vm python3 -I tooling/gates/gates.py run resume-dies --label resume-docker-vm --test-timeout 1200
 
   # A workspace goes once its work is saved, in microVMs. A skipped test fails it.
   removal-vm:
@@ -1113,9 +1040,20 @@ jobs:
           MEND_NODE_KERNEL: ${{ runner.temp }}/vm/kernel/vmlinux
           MEND_NODE_CLOUD_HYPERVISOR: ${{ runner.temp }}/vm/cloud-hypervisor
           MEND_NODE_MKE2FS: ${{ runner.temp }}/vm/e2fsprogs/mke2fs
-        run: |
-          set -o pipefail
-          MEND_NODE_TEST_RUNTIME=vm timeout 2700 blood --frozen test --tag removal -k "a stopped session" -k "frozen, killed" -k "save cannot reach" --show-output 2>&1 | tee out/removal-vm-tests.txt
-          if grep -q 'SKIPPED' out/removal-vm-tests.txt; then echo "a removal test was skipped, which proves nothing" >&2; exit 1; fi
-          grep -q ' skipped=0 refused=0' out/removal-vm-tests.txt || { echo "a removal test was skipped or refused" >&2; exit 1; }
-          grep -q 'executed=3 ' out/removal-vm-tests.txt || { echo "not every removal test ran" >&2; exit 1; }
+        run: MEND_NODE_TEST_RUNTIME=vm python3 -I tooling/gates/gates.py run removal-vm --test-timeout 2700
+
+  # The one job a merge waits for: it needs every other job, and fails unless each succeeded. A job
+  # that was skipped or cancelled proves nothing, so it fails this too. `gates.py workflow` checks
+  # that every job is in `needs`.
+  check:
+    name: Check
+    if: always()
+    needs: [gates, checks, docker-net, shipping, resume, removal, retention, recover, landing, access, telemetry, egress, capture, saves, vm, resume-vm, removal-vm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 -I tooling/gates/gates.py needs
