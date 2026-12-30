@@ -59,14 +59,22 @@ pub fn amz_date(unix: i64) -> str {
 }
 
 /// A SigV4 presigned URL for `method` on `path` (already encoded, starting with `/`) at `host`.
-/// `extra` are more query parameters, encoded.
-pub fn sigv4_url(method: str, scheme_host: str, host: str, path: str, zone: str, access_key: str, secret_key: str, unix: i64, expires: u64) -> str needs { ossl.Sys } fails { ossl.CryptoError } {
+/// `signed` are headers besides `host` the request must carry exactly, with lowercase names in
+/// order: a request without them does not match the signature.
+pub fn sigv4_url(method: str, scheme_host: str, host: str, path: str, zone: str, access_key: str, secret_key: str, unix: i64, expires: u64, signed: Vec<(str, str)>) -> str needs { ossl.Sys } fails { ossl.CryptoError } {
     let date = amz_date(unix)
     let day: str = date[0..8].clone()
     let scope = "$day/$zone/s3/aws4_request"
     let cred = uri_encode("$access_key/$scope", false)
-    let query = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=$cred&X-Amz-Date=$date&X-Amz-Expires=$expires&X-Amz-SignedHeaders=host"
-    let canonical = "$method\n$path\n$query\nhost:$host\n\nhost\nUNSIGNED-PAYLOAD"
+    let names: Vec<str> = ["host"]
+    let lines = "host:$host\n"
+    for (n, v) in signed {
+        names.push(n.clone())
+        lines = "$lines$n:$v\n"
+    }
+    let signed_names = std.text.join(names, ";")
+    let query = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=$cred&X-Amz-Date=$date&X-Amz-Expires=$expires&X-Amz-SignedHeaders=${uri_encode(signed_names, false)}"
+    let canonical = "$method\n$path\n$query\n$lines\n$signed_names\nUNSIGNED-PAYLOAD"
     let to_sign = "AWS4-HMAC-SHA256\n$date\n$scope\n${sha256_hex(canonical)}"
     let k1 = ossl.hmac_sha256(std.bytes.of_str("AWS4$secret_key").view_of(), std.bytes.of_str(day).view_of())?
     let k2 = ossl.hmac_sha256(k1.view_of(), std.bytes.of_str(zone).view_of())?
@@ -76,11 +84,13 @@ pub fn sigv4_url(method: str, scheme_host: str, host: str, path: str, zone: str,
     "$scheme_host$path?$query&X-Amz-Signature=${hexs(sig.view_of())}"
 }
 
-/// The presigned URL of `object` in the bucket.
+/// The presigned URL of `object` in the bucket. A PUT's signs `If-None-Match: *`, so the store
+/// keeps the object written first: a put that leaves the header out is refused, not taken.
 pub fn S3.url(s: S3, method: str, object: str, unix: i64, expires: u64) -> str needs { ossl.Sys } fails { ossl.CryptoError } {
     let host: str = if s.endpoint.starts_with("http://") { s.endpoint[7..].clone() } else { s.endpoint.clone() }
     let path = "/${uri_encode(s.bucket, false)}/${uri_encode(object, true)}"
-    sigv4_url(method, s.endpoint, host, path, s.zone, s.access_key, s.secret_key, unix, expires)?
+    let signed: Vec<(str, str)> = if method == "PUT" { [("if-none-match", "*")] } else { [] }
+    sigv4_url(method, s.endpoint, host, path, s.zone, s.access_key, s.secret_key, unix, expires, signed)?
 }
 
 /// What a disk token lets its holder do: put one object of at most `max` bytes before `expires`.

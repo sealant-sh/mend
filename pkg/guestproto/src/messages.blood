@@ -106,8 +106,9 @@ pub enum Request {
     Keep { keep: Keep }
     /// Saves every chain now. A final save first stops every process of the workspace (they
     /// stay stopped until `Thaw` or `Shutdown`), then reads a disk nothing writes to; it answers
-    /// `Saved`, or fails with `NotSaved` and why.
-    Save { final_save: bool }
+    /// `Saved`, or fails with `NotSaved` and why. `stop` is the number of the person's stop a
+    /// final save is for (0 for none), which its captures carry.
+    Save { final_save: bool, stop: u64 }
     /// Lets the processes a final save stopped go on.
     Thaw
     /// What each chain has saved, and what is waiting.

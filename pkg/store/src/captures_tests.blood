@@ -84,8 +84,11 @@ test "a register is the chain's compare-and-set: taken, held on a repeat, wrong 
                 assert register(reg(w, "repo", 1, 9, 1, 0), true, "")?.answer == .WrongParent
                 assert register(reg(w, "repo", 1, 2, 2, 7), true, "")?.answer == .WrongParent
                 assert register(reg(w, "repo", 1, 2, 3, 1), true, "")?.answer == .WrongParent
+                // The person reads why nothing lands, until something does.
+                assert (worktree(w)? ?? fail sql.Error.NotFound).trouble.starts_with("repo continues")
                 // Chains are apart: home starts at 1.
                 assert register(reg(w, "home", 1, 50, 1, 0), true, "")?.answer == .Taken
+                assert (worktree(w)? ?? fail sql.Error.NotFound).trouble == ""
                 // Missing objects: refused, and for good, however the objects come back.
                 assert register(reg(w, "repo", 1, 2, 2, 1), false, "pack gone")?.answer == .Missing
                 assert was_refused(w, k(2))?
@@ -280,12 +283,12 @@ test "a stop's save is saved only once every head the final save named is on its
                 ]
                 assert register(reg(w, "repo", 1, 1, 1, 0), true, "")?.answer == .Taken
                 assert report_save(sid, ask, "saving", "", heads.clone())? == "saving"
-                let r = Register { worktree: w.clone(), chain: "repo", epoch: 1, id: k(2), n: 2, parent: k(1), kind: "final" }
+                let r = Register { worktree: w.clone(), chain: "repo", epoch: 1, id: k(2), n: 2, parent: k(1), kind: "final", stop: 1 }
                 let got = register(r, true, "")?
                 assert got.answer == .Taken && !got.saved
                 // A word on an older stop changes nothing.
                 assert report_save(sid, 0, "not_saved", "old", [])? == "saving"
-                let last = Register { worktree: w.clone(), chain: "home", epoch: 1, id: k(10), n: 1, parent: [], kind: "final" }
+                let last = Register { worktree: w.clone(), chain: "home", epoch: 1, id: k(10), n: 1, parent: [], kind: "final", stop: 1 }
                 let done = register(last, true, "")?
                 assert done.answer == .Taken && done.saved
                 let s = save_of(ada, sid)? ?? fail sql.Error.NotFound
@@ -323,17 +326,30 @@ test "checked packs, walked directories and project keys are kept by project" {
                 let (ada, _, _) = a_session()?
                 let p1 = sql"SELECT id::text FROM projects LIMIT 1".scalar<str>()?
                 let p2 = create_project(ada, "other", ["/tmp/x"])?.id
-                record_pack(p1, k(1), 10, 2)?
-                record_pack(p1, k(1), 10, 2)?
+                // A pack and where its objects are, kept once.
+                let objects: Vec<ObjectRow> = []
+                for i in 0u64..5_000 { objects.push(ObjectRow { key: k(100 + i), pack: 0, kind: (i % 3).to_i64(), off: i.to_i64() * 10, len: 10, size: 20 }) }
+                let id = add_pack(p1, k(1), 10, objects)?
+                assert add_pack(p1, k(1), 10, [])? == id
                 assert pack_checked(p1, k(1))?
                 assert !pack_checked(p2, k(1))?
-                let many: Vec<(Vec<u8>, u64)> = []
-                for i in 0u64..2_500 { many.push((k(i + 1), i)) }
-                record_dirs(p1, many.clone())?
-                record_dirs(p1, many.clone())?
-                let back = dirs_checked(p1, 10_000)?
-                assert back.len() == 2_500 && back.contains((k(7), 6))
-                assert dirs_checked(p2, 10_000)?.len() == 0
+                assert known_packs(p1, [k(1), k(2)])? == [PackId { key: k(1), id }]
+                assert known_packs(p2, [k(1)])?.is_empty()
+                let found = find_objects(p1, [k(100), k(4_999 + 100), k(99)], [id])?
+                assert found.len() == 2 && found.contains(ObjectRow { key: k(100), pack: id, kind: 0, off: 0, len: 10, size: 20 })
+                assert find_objects(p1, [k(100)], [id + 1])?.is_empty()
+                assert find_objects(p2, [k(100)], [id])?.is_empty()
+                // Directories walked, a record replaced by the newest, one past the packs a record names.
+                let many: Vec<DirFact> = []
+                for i in 0u64..2_500 { many.push(DirFact { key: k(i + 1), entries: i.to_i64(), packs: "$id", capped: false, frame: [] }) }
+                add_dirs(p1, many.clone())?
+                add_dirs(p1, many)?
+                add_dirs(p1, [DirFact { key: k(7), entries: 6, packs: "", capped: true, frame: [9, 9] }])?
+                let back = known_dirs(p1, [k(7), k(8), k(9_999)])?
+                assert back.len() == 2
+                assert back.contains(DirFact { key: k(7), entries: 6, packs: "", capped: true, frame: [9, 9] })
+                assert back.contains(DirFact { key: k(8), entries: 7, packs: "$id", capped: false, frame: [] })
+                assert known_dirs(p2, [k(8)])?.is_empty()
                 assert project_key(p1)? is .None
                 let a = put_project_key(p1, k(7), [1, 2, 3])?
                 let b = put_project_key(p1, k(8), [4])?
@@ -358,16 +374,23 @@ test "a stop is saved by its own final captures, wherever a rebuild puts them, a
             provide { sql.pg.Pooled(pool) } {
                 let (ada, sid, w) = a_session()?
                 let _ = take_lease(w, "n1/a", false)?
-                // An earlier stop's final save is the chain's head.
-                let old = Register { worktree: w.clone(), chain: "repo", epoch: 1, id: k(1), n: 1, parent: [], kind: "final" }
-                assert register(old, true, "")?.answer == .Taken
-                let _ = sql"UPDATE captures SET registered_at = now() - interval '1 minute'".exec()?
-                let ask = ask_save(ada, sid)? ?? fail sql.Error.NotFound
+                // A first stop, then a prompt: the person works on, and stops again.
+                let ask1 = ask_save(ada, sid)? ?? fail sql.Error.NotFound
+                let first: Vec<HeadJson> = [HeadJson { chain: "repo", id: hex(k(1).view_of()), n: 1, kind: "final" }]
+                assert report_save(sid, ask1, "saving", "", first)? == "saving"
+                let _ = queue_prompt(ada, sid, "more")?
+                let ask2 = ask_save(ada, sid)? ?? fail sql.Error.NotFound
                 // This stop's final save is reported at 3: an auto capture at 2 and the final at 3.
                 let heads: Vec<HeadJson> = [HeadJson { chain: "repo", id: hex(k(3).view_of()), n: 3, kind: "final" }]
-                assert report_save(sid, ask, "saving", "", heads)? == "saving"
+                assert report_save(sid, ask2, "saving", "", heads)? == "saving"
+                // The first stop's final save lands only now, after the second stop was asked: it is
+                // not this stop's.
+                let late = Register { worktree: w.clone(), chain: "repo", epoch: 1, id: k(1), n: 1, parent: [], kind: "final", stop: ask1.to_u64() }
+                let l = register(late, true, "")?
+                assert l.answer == .Taken && !l.saved
+                assert (save_of(ada, sid)? ?? fail sql.Error.NotFound).state == "saving"
                 // The server refused 2; the rebuild folds the final save in at 2, another id.
-                let rebuilt = Register { worktree: w.clone(), chain: "repo", epoch: 1, id: k(9), n: 2, parent: k(1), kind: "final" }
+                let rebuilt = Register { worktree: w.clone(), chain: "repo", epoch: 1, id: k(9), n: 2, parent: k(1), kind: "final", stop: ask2.to_u64() }
                 let got = register(rebuilt, true, "")?
                 assert got.answer == .Taken && got.saved
                 assert (save_of(ada, sid)? ?? fail sql.Error.NotFound).state == "saved"
@@ -380,7 +403,7 @@ test "a stop is saved by its own final captures, wherever a rebuild puts them, a
 }
 
 @tag("db")
-test "review: a stop asked again while its first final save ships is still saved once it all lands" {
+test "a stop asked again while its first final save ships is saved once every chain lands" {
     provide { std.sys.Host } {
         let .Some(url) = test_database_url("a stop asked again") else {
             assert database_unset()
@@ -397,17 +420,18 @@ test "review: a stop asked again while its first final save ships is still saved
                 ]
                 let ask = ask_save(ada, sid)? ?? fail sql.Error.NotFound
                 assert report_save(sid, ask, "saving", "", heads.clone())? == "saving"
-                let small = Register { worktree: w.clone(), chain: "repo", epoch: 1, id: k(2), n: 1, parent: [], kind: "final" }
+                let small = Register { worktree: w.clone(), chain: "repo", epoch: 1, id: k(2), n: 1, parent: [], kind: "final", stop: ask.to_u64() }
                 assert register(small, true, "")?.answer == .Taken
-                // The build directories still upload, and the person asks once more. The guest is
-                // still frozen and answers the same heads.
+                // The build directories still upload, and the person asks twice more. The guest is
+                // still frozen and answers the same heads, made for the first stop.
                 let again = ask_save(ada, sid)? ?? fail sql.Error.NotFound
                 assert report_save(sid, again, "saving", "", heads.clone())? == "saving"
-                let big = Register { worktree: w.clone(), chain: "bulk", epoch: 1, id: k(10), n: 1, parent: [], kind: "final" }
-                assert register(big, true, "")?.answer == .Taken
-                let now = (save_of(ada, sid)? ?? fail sql.Error.NotFound).state
-                let _ = dbg("both final captures are registered and the save is: $now")
-                assert now == "saved"
+                let third = ask_save(ada, sid)? ?? fail sql.Error.NotFound
+                assert report_save(sid, third, "saving", "", heads.clone())? == "saving"
+                let big = Register { worktree: w.clone(), chain: "bulk", epoch: 1, id: k(10), n: 1, parent: [], kind: "final", stop: ask.to_u64() }
+                let got = register(big, true, "")?
+                assert got.answer == .Taken && got.saved
+                assert (save_of(ada, sid)? ?? fail sql.Error.NotFound).state == "saved"
             }
         }
         pool.close()

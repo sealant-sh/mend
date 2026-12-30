@@ -307,9 +307,7 @@ priv fn tend(mut e: Engine) needs { sql.Db, Hub, std.sys.Stdio, std.sys.Clock } 
     if e.link.raw >= 0 && e.link.hello && now_ms() >= e.next_stops_ms {
         e.next_stops_ms = now_ms() + STOPS_MS
         for a in store.open_saves()? {
-            let st = store.save_of_session(a.session_id)?
-            let open = if st is .Some(s) { s.state == "stopping" || s.state == "saving" } else { false }
-            if !open || e.stops.lookup(a.session_id) == .Some(a.ask) { continue }
+            if e.stops.lookup(a.session_id) == .Some(a.ask) { continue }
             tell(mut e, .Stop { session: a.session_id.clone(), ask: a.ask.to_u64() })
             e.stops.insert(a.session_id.clone(), a.ask)
         }

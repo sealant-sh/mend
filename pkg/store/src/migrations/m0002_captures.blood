@@ -16,6 +16,9 @@ CREATE TABLE worktrees (
     holder text NOT NULL DEFAULT '' CHECK (length(holder) <= 300),
     -- Each chain's head: [{"chain", "id" (hex), "n", "kind"}], sorted by chain.
     heads jsonb NOT NULL DEFAULT '[]'::jsonb,
+    -- Why the holder's last register landed nowhere (a capture that continues another than the
+    -- chain's head), for the person to read; '' once one lands.
+    trouble text NOT NULL DEFAULT '' CHECK (length(trouble) <= 600),
     created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX worktrees_project ON worktrees (project_id);
@@ -29,6 +32,8 @@ CREATE TABLE captures (
     parent bytea CHECK (parent IS NULL OR length(parent) = 32),
     kind text NOT NULL CHECK (kind IN ('auto', 'mark', 'final')),
     epoch bigint NOT NULL,
+    -- For a final capture, the person's stop it was made for, as its manifest says; else 0.
+    stop bigint NOT NULL DEFAULT 0 CHECK (stop >= 0),
     registered_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (worktree_id, chain, n)
 );
@@ -43,8 +48,10 @@ CREATE TABLE capture_refusals (
     PRIMARY KEY (worktree_id, id)
 );
 
--- Packs a register read whole from the store and found to be their key's, under their project.
+-- Packs a register read whole from the store and found to be their key's, under their project,
+-- each with a number its directories' records name it by.
 CREATE TABLE capture_packs (
+    id bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
     project_id uuid NOT NULL REFERENCES projects (id),
     key bytea NOT NULL CHECK (length(key) = 32),
     size bigint NOT NULL CHECK (size >= 0),
@@ -53,12 +60,30 @@ CREATE TABLE capture_packs (
     PRIMARY KEY (project_id, key)
 );
 
--- Directory objects whose whole subtree a register walked and found in checked packs, with the
--- entries it holds, counting a directory each time it is named.
+-- Where each object of a checked pack is, kept in the same transaction as the pack: a check
+-- finds an object of a pack it does not read again here. `kind`: 0 chunk, 1 directory, 2 chunk
+-- list; `off` and `len` its frame in the pack, `size` decompressed.
+CREATE TABLE capture_objects (
+    project_id uuid NOT NULL REFERENCES projects (id),
+    key bytea NOT NULL CHECK (length(key) = 32),
+    pack bigint NOT NULL REFERENCES capture_packs (id),
+    kind smallint NOT NULL CHECK (kind IN (0, 1, 2)),
+    off bigint NOT NULL CHECK (off >= 0),
+    len bigint NOT NULL CHECK (len > 0),
+    size bigint NOT NULL CHECK (size > 0),
+    PRIMARY KEY (project_id, key, pack)
+);
+
+-- Directory objects whose whole subtree a register walked, with the entries it holds, counting a
+-- directory each time it is named, and the packs (by number) its tree was found in: a later
+-- capture that names all of them restores it without a walk. Past 64 packs, `packs` is NULL and
+-- `frame` is the directory object's frame, so walking it again reads no store.
 CREATE TABLE capture_dirs (
     project_id uuid NOT NULL REFERENCES projects (id),
     key bytea NOT NULL CHECK (length(key) = 32),
     entries bigint NOT NULL CHECK (entries >= 0),
+    packs bigint[] CHECK (packs IS NULL OR cardinality(packs) BETWEEN 1 AND 64),
+    frame bytea CHECK ((packs IS NULL) = (frame IS NOT NULL)),
     PRIMARY KEY (project_id, key)
 );
 
@@ -72,13 +97,17 @@ CREATE TABLE project_keys (
 );
 
 -- What a person's stop made of the session's save. `save_ask` numbers stops; a node's report of
--- an older one changes nothing. `save_heads` are the heads the final save made, as the node
--- reported them: the save is `saved` once every one of them is its chain's head here.
+-- an older one changes nothing. `save_first` is the first stop of this save, which later stops
+-- retry until a prompt. `save_heads` are the heads the final save made, as the node reported
+-- them: the save is `saved` once each of their chains ends in a final capture made for
+-- `save_first` or a later stop.
 ALTER TABLE sessions
     ADD COLUMN save_state text NOT NULL DEFAULT 'live' CHECK (save_state IN ('live', 'stopping', 'saving', 'saved', 'not_saved')),
     ADD COLUMN save_why text NOT NULL DEFAULT '' CHECK (length(save_why) <= 2000),
     ADD COLUMN save_ask bigint NOT NULL DEFAULT 0 CHECK (save_ask >= 0),
+    ADD COLUMN save_first bigint NOT NULL DEFAULT 0 CHECK (save_first >= 0),
     ADD COLUMN save_heads jsonb NOT NULL DEFAULT '[]'::jsonb,
     ADD COLUMN save_asked_at timestamptz,
     ADD COLUMN save_reported_at timestamptz;
+CREATE INDEX sessions_open_saves ON sessions (save_asked_at) WHERE save_state IN ('stopping', 'saving');
 "#

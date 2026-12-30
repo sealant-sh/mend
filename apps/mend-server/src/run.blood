@@ -222,7 +222,7 @@ priv fn engine_thread(pool: sql.pg.Pool, control: std.sync.Channel<store.Control
 }
 
 /// The master key in `path`: 32 random bytes in hex, made 0600 the first time.
-priv fn master_key(path: str) -> Option<Vec<u8>> needs { std.sys.Fs, ossl.Sys } {
+priv fn master_key(path: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Stdio, ossl.Sys } {
     if !(std.sys.Fs.exists(path) ?? false) {
         let key = (try ossl.random(32)).ok() ?? return .None
         let made = try {
@@ -234,6 +234,7 @@ priv fn master_key(path: str) -> Option<Vec<u8>> needs { std.sys.Fs, ossl.Sys } 
             s?
         }
         if made.is_err() { return .None }
+        std.sys.Stdio.eprintln("mend-server: made the master key $path. Every save is sealed under it, and without it none can be read again: back it up with the database, apart from the store.")
     }
     let text = (try std.sys.Fs.read_text(path)).ok() ?? return .None
     let hex = text.trim()
@@ -245,7 +246,7 @@ priv fn master_key(path: str) -> Option<Vec<u8>> needs { std.sys.Fs, ossl.Sys } 
 priv fn env_or(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
 
 /// The store `--store` names, and the master key, or why not.
-priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std.sys.Fs, std.sys.Env, ossl.Sys } {
+priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ossl.Sys } {
     if o.store.is_empty() { return .Ok(.None) }
     if o.store_key_file.is_empty() { return .Err("--store needs --store-key-file") }
     let .Some(master) = master_key(o.store_key_file) else { return .Err("cannot read or make the master key in ${o.store_key_file}: 64 hex digits") }
@@ -266,7 +267,8 @@ priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std
     }
     // For tests, URLs that expire sooner.
     let secs = std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_URL_SECONDS") ?? "") ?? objstore.URL_SECONDS
-    .Ok(.Some(Keeping { objects: objstore.Objects { backend, token_secret: secret, url_seconds: secs }, master }))
+    let slow = std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_SLOW_CHECK_MS") ?? "") ?? 0
+    .Ok(.Some(Keeping { objects: objstore.Objects { backend, token_secret: secret, url_seconds: secs }, master, slow_check_ms: slow }))
 }
 
 /// Runs the server: migrations, the engine lease, recovery, then the API, the feeder and the
@@ -358,7 +360,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
     }
     let code = provide { Hub.Memory } {
         // For tests: a disk store that misbehaves, its faults in the order given (`refuse`,
-        // `full`, `cut`, `lose`, `slowMS`, or `ok`), each `name*count`.
+        // `full`, `cut`, `lose`, `garble`, `slowMS`, or `ok`), each `name*count`.
         let faults: Vec<str> = []
         for item in (std.sys.Env.var("MEND_SERVER_TEST_STORE_FAULTS") ?? "").split(",") {
             let t = item.trim()

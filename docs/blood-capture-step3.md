@@ -34,8 +34,15 @@ the code that covers them.
   session it may run at once (64 at most); a lane whose workspace has had nothing to ship for a
   minute lets it go, so more workspaces than lanes ship in turn.
 - **The store** (`pkg/objstore`): a directory on the server, or S3 through SigV4 presigned URLs.
-  Both are written only through presigned URLs, both write once (`If-None-Match: *`, or a link that
-  fails on a taken name), and both keep objects under `projects/<project>/<packs|manifests>/<key>`.
+  Both are written only through presigned URLs, both write once, and both keep objects under
+  `projects/<project>/<packs|manifests>/<key>`. On S3 a PUT URL signs `If-None-Match: *`, so a put
+  that leaves the header out does not match the signature, and the store refuses one to a name that
+  is taken; the disk store links into place, which fails on a taken name. The S3 store must refuse
+  such a put: AWS S3 and MinIO do, and the stand-in is MinIO. Garage, tried first, takes the put
+  over the object, and cannot keep saves.
+- **Requests to the store**: a register reads its manifest and each pack no check found good, each
+  in one GET; a pack found good costs no request again. A plan asks the store with a HEAD for each
+  object not known good. Each request has its connection.
 - **Sealing** (`pkg/capture/vault`, `pkg/ossl`): see "Where encryption happens" below.
 - **The check** (`pkg/capture/check`): what the server reads before it acknowledges a capture, with
   its bounds.
@@ -75,17 +82,42 @@ project's key reads nothing (tested: another master key opens nothing).
 
 ## The server's check, and its limits
 
-`capture.check.check` reads the manifest, reads every pack it names whole once (a pack checked
-before is taken as it is), and walks the tree from the root: each directory object and chunk list is
-read, decompressed to its declared size and found to be its key's, and every chunk a file names must
-be in a pack the manifest names. A directory whose whole tree an earlier register walked is not
-walked again, but the entries it holds count. Memory and time, for one register:
+`capture.check.check` reads the manifest, reads every pack it names that no check found good before
+whole, in one GET, and finds it its key's; its index and its directory objects come from those
+bytes. Then it walks the tree from the root: each directory object and chunk list it reaches is
+decompressed to its declared size and found to be its key's, and every chunk a file names must be
+in a pack the manifest names.
 
-- 16 bytes for each chunk the capture's packs hold, and a place for each directory object and chunk
-  list: at most 8,388,608 objects, so about 130 MiB at the very most;
-- one pack index (at most 1,048,576 slots) and one directory object (64 MiB) at a time;
-- at most 500,000 directories an earlier register walked, about 50 MB; a project that has more
-  walks the rest again, which costs time and never memory;
+What earlier checks found is kept in Postgres, by project (`capture.check.Facts`, `DbFacts` in the
+server):
+
+- `capture_packs`: each pack found good, with a number, and `capture_objects`: where each of its
+  objects is, written in the same transaction as the pack. A pack found good is never read again: a
+  chunk or a directory object of one is found by its key in the packs the manifest names.
+- `capture_dirs`: each directory whose whole tree was walked, with the entries it holds and the
+  packs its tree's objects were found in. A directory walked before is not walked again when every
+  one of those packs is named by this manifest: they hold its whole tree, so this capture restores
+  it. When one is not named, it is walked again, never refused for it: what it needs is looked for in
+  the packs that are named, and only what is in none of them refuses the capture. A record names at
+  most 64 packs. Past that it keeps the directory object's frame instead, and the directory is walked
+  again each time from that frame, reading no store; those are the few near the root of a tree
+  saved over many captures, since a directory past 64 makes every one above it so.
+- Each lookup asks for the keys one directory names, at most 4,096 at once: a directory of a new
+  pack is walked without asking, its unchanged files' chunks are asked for once.
+
+Step 3's first version kept a directory walked before as good whatever packs the manifest named,
+and loaded up to 500,000 such directories for every register: a later manifest that named the same
+directory and left out a pack its tree needs was acknowledged and did not restore. The test `a
+directory checked before is walked again when the manifest leaves out a pack its tree needs`
+restores such a capture with `capture.disk.restore` and checks the server says so.
+
+Memory and time, for one register:
+
+- one new pack at a time, held whole as it is read: 64 MiB of plain bytes and its sealed bytes for a
+  moment, so 128 MiB;
+- of the new packs, 24 bytes for each chunk (16 of its key and its pack's number) and a place for
+  each directory object and chunk list: at most 8,388,608 objects; their frames are kept up to
+  128 MiB in all, past which a frame is read from the store when the walk needs it;
 - at most 2 GiB of directory objects and chunk lists decompressed in all, after which it is
   refused;
 - 8,388,608 entries in the tree counting a directory each time it is named, and 4,096 levels: one
@@ -93,8 +125,17 @@ walked again, but the entries it holds count. Memory and time, for one register:
 - 300 s of wall time, after which the node is told `again` and what was found good is kept, so the
   next try goes on from there.
 
-At most two registers check at once, and never two of one project, so a hostile workspace holds at
-most one slot. A refusal is final; a store that failed or ran out of time is `again`.
+Checks of build chains and of the rest have slots of their own: at most 4 checks of repositories
+and homes at once, 2 of one project, and at most 2 of build chains, both of which may be one
+project's. A first save of `node_modules` never holds up an edit, and two workspaces of one project
+check their build chains side by side. A register that finds no slot free is answered `busy`, which
+the node asks again after a second, as no failure. A refusal is final; a store that failed or ran
+out of time is `again`.
+
+A pack the store holds that is not its key's, though it opens under the project's key (what a node
+meaning harm could upload), refuses the capture, and the server removes it from the store, unless a
+check found it good before; the rebuild that follows uploads it again. A pack that does not open is
+`again`: that may be the store's moment, and a pack is never removed for it.
 
 Chunks are not decompressed: a pack read whole and found to be its key's holds the bytes it was
 written with. A frame that does not decode only harms the capture of the workspace that wrote it.
@@ -137,12 +178,19 @@ A final save stops every process with SIGSTOP until `Thaw`. The node records in 
 A stop asked again tries again. A save that failed with its processes stopped tries again with them
 still stopped; one that worked answers the same heads.
 
-The server says `saved` once every chain the final save named ends in a final capture at or past
-the place the node reported. Not by its id: a final capture the server refuses (an object missing,
-or one the node found not its key's) is rebuilt at its place as a final capture again, with another
-id. A frozen guest runs such a rebuild, and nothing else: it reads the same still disk. Nothing else
-can land after a final save, since every process stays stopped until a turn, and a turn makes the
-save live again.
+The server says `saved` once every chain the final save named ends in a final capture made for this
+stop or a retry of it. Each stop has a number (`save_ask`), the guest's final save is asked with it,
+and its manifests carry it (`stop`); a stop asked again before a prompt is a retry of the first
+(`save_first`), and a stop after a prompt is a new save. So a person who asks again while the build
+chain still uploads gets `saved` once it lands, and a final capture of a stop before the last prompt
+never settles a later one, however late it lands. Not by its id: a final capture the server refuses
+(an object missing, or one the node found not its key's) is rebuilt at its place as a final capture
+again, with another id, and carries the newest stop of the captures it folds in. A frozen guest runs
+such a rebuild, and nothing else: it reads the same still disk.
+
+A register answered `wrong_parent` is not shipped again at once: the lane waits as after a failure,
+and the person reads `not saving · <chain> continues a capture this server's chain does not end in`
+until a register lands.
 
 ## Scenarios from today's code
 
@@ -219,6 +267,18 @@ No longer apply:
 
 ## What is not covered yet
 
-See the PR. In short: TLS to a store goes through a proxy on this machine; a pack checked once is not
-checked again, so a store that loses an object after its register is found only by a restore (step
-4); nothing is deleted from the server's store (steps 5 and 6).
+- **TLS to S3 is required before anyone uses S3.** The server and every node speak plain HTTP to
+  the store: the objects are sealed, but the presigned URLs and the server's own reads are not, and
+  a store reached over a network others share must be reached over TLS from the server and from
+  each node. Until the client speaks TLS (through `pkg/ossl`), only a store on the same machine or a
+  private network the operator trusts may be used.
+- `PUT /store/{token}` takes up to 64 MiB of body before it looks at the token, from anyone who can
+  reach the server: the server should read the token first and refuse before the body.
+- A pack that does not open in the store is `again` for good, and its capture never lands; a pack
+  that opens and is not its key's is removed and put again (tested).
+- A pack checked once is not checked again, so a store that loses an object after its register is
+  found only by a restore (step 4).
+- Nothing is deleted from the server's store but a pack found not its key's (steps 5 and 6).
+- **Losing the master key loses every save.** `mend server start` makes it in
+  `<install>/secrets/store-key` and says so; `mend-server` says so when it makes one. Back it up
+  with the database, apart from the store.

@@ -173,6 +173,9 @@ pub fn probe_vsock(cid: u32, port: u32) -> u8 needs { Sys, std.sys.Stdio } {
 }
 
 priv fn probe_with(move opened: Result<Conn, Broke>) -> u8 needs { Sys, std.sys.Stdio } {
+    // A guest that refuses the peer may close before the request is written: the write fails,
+    // and the probe says it was refused, rather than dying of SIGPIPE.
+    let _ = Sys.ignore_pipe()
     let r = try {
         let c = match move opened {
             .Ok(c) => c,

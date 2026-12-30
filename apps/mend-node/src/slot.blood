@@ -470,7 +470,7 @@ priv fn final_save(mut s: Slot) needs { runtime.Runtime, std.sys.Process, std.sy
             .Err(_) => why = "no answer from the workspace",
             .Ok(c) => {
                 let conn = c
-                let got = try conn.save(true, RESTORE_MS)
+                let got = try conn.save(true, ask, RESTORE_MS)
                 hang_up(conn)
                 match got {
                     .Ok(hs) => {

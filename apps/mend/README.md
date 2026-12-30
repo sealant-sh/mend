@@ -34,6 +34,10 @@ says why in one message and stops whatever it had started.
   are generated once and kept in `secrets/`, mode 0600 in a 0700 directory. Postgres reads its
   password from a mounted file, and the server and node take theirs with `--database-url-file`
   and `--token-file`. No secret is in an argument, a variable, a label or a log.
+- **Saves and their key.** The server keeps workspaces' saves in `saves/`, sealed under the master
+  key in `secrets/store-key`, which `start` makes once and names when it ends. Without that file no
+  save can be read again: back it up with the database (the Postgres volume), and keep the copy
+  apart from `saves/`.
 - **Loopback only.** Postgres and the server listen on 127.0.0.1. A port another program holds is
   skipped, and the port that was chosen is remembered in `install.json`.
 - **Only its own things.** The Postgres container and volume are `mend-postgres-<install id>`,

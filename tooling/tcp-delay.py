@@ -1,36 +1,87 @@
-# TCP proxy that adds RTT ms per round trip. usage: delay.py LISTEN TARGET RTT
-import asyncio,sys
-L,T,R=int(sys.argv[1]),int(sys.argv[2]),float(sys.argv[3])/1000; n=0
-async def pump(r,w):
-    q=asyncio.Queue(); loop=asyncio.get_running_loop()
+# A TCP proxy on 127.0.0.1 that adds a round trip of RTT ms to every connection: half of it each
+# way on every piece of data, and a whole one before it connects onward, as a store far away
+# would. It counts the connections made through it, and writes the count to COUNTFILE on each
+# one when given, so a test can read how many requests went to the store.
+#
+# usage: python3 -I tooling/tcp-delay.py LISTEN_PORT TARGET_PORT RTT_MS [COUNTFILE]
+import asyncio
+import os
+import sys
+
+LISTEN, TARGET, RTT = int(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3]) / 1000
+COUNTFILE = sys.argv[4] if len(sys.argv) > 4 else ""
+count = 0
+
+
+def write_count():
+    if not COUNTFILE:
+        return
+    tmp = COUNTFILE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(f"{count}\n")
+    os.replace(tmp, COUNTFILE)
+
+
+async def pump(reader, writer):
+    """Copies reader to writer, each piece RTT/2 later than it came."""
+    queue = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+
     async def out():
         while True:
-            t,d=await q.get(); await asyncio.sleep(max(0,t-loop.time()))
-            if d is None:
-                try: w.write_eof()
-                except Exception: pass
+            due, data = await queue.get()
+            await asyncio.sleep(max(0, due - loop.time()))
+            if data is None:
+                try:
+                    writer.write_eof()
+                except Exception:
+                    pass
                 return
-            w.write(d); await w.drain()
-    o=asyncio.create_task(out())
+            writer.write(data)
+            await writer.drain()
+
+    task = asyncio.create_task(out())
     try:
         while True:
-            d=await r.read(262144)
-            await q.put((loop.time()+R/2,d or None))
-            if not d: break
-        await o
-    except Exception: o.cancel()
-async def h(r,w):
-    global n; n+=1
-    await asyncio.sleep(R)
-    r2,w2=await asyncio.open_connection('127.0.0.1',T)
-    await asyncio.gather(pump(r,w2),pump(r2,w)); 
-    for x in(w,w2):
-        try: x.close()
-        except Exception: pass
-async def count():
+            data = await reader.read(262144)
+            await queue.put((loop.time() + RTT / 2, data or None))
+            if not data:
+                break
+        await task
+    except Exception:
+        task.cancel()
+
+
+async def handle(reader, writer):
+    global count
+    count += 1
+    write_count()
+    await asyncio.sleep(RTT)
+    try:
+        r2, w2 = await asyncio.open_connection("127.0.0.1", TARGET)
+    except Exception:
+        writer.close()
+        return
+    await asyncio.gather(pump(reader, w2), pump(r2, writer))
+    for w in (writer, w2):
+        try:
+            w.close()
+        except Exception:
+            pass
+
+
+async def report():
     while True:
-        await asyncio.sleep(10); print(n,flush=True)
+        await asyncio.sleep(10)
+        print(count, flush=True)
+
+
 async def main():
-    s=await asyncio.start_server(h,'127.0.0.1',L); asyncio.create_task(count())
-    async with s: await s.serve_forever()
+    write_count()
+    server = await asyncio.start_server(handle, "127.0.0.1", LISTEN)
+    asyncio.create_task(report())
+    async with server:
+        await server.serve_forever()
+
+
 asyncio.run(main())

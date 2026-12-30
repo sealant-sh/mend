@@ -127,6 +127,55 @@ pub fn Objects.read(o: Objects, project: str, space: capture.format.Space, key: 
     }
 }
 
+/// The whole sealed object, in one request: `Unavailable` when it holds more than `max` bytes.
+pub fn Objects.get(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key, max: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { StoreFault } {
+    let name = object_name(project, space, key)
+    match o.backend {
+        .Disk { dir } => {
+            let path = disk_path(dir, name)
+            let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch { e => if e.kind is .NotFound { fail StoreFault.Missing } else { fail StoreFault.Unavailable } }
+            let len = std.sys.Fs.size(fd) ?? max + 1
+            if len > max {
+                std.sys.Fs.close_quiet(move fd)
+                fail StoreFault.Unavailable
+            }
+            let into = std.bytes.Bytes.new()
+            let at: u64 = 0
+            while at < len {
+                let n = std.sys.Fs.read_at(fd, at, len - at, mut into) ?? 0
+                if n == 0 { break }
+                at += n
+            }
+            std.sys.Fs.close_quiet(move fd)
+            if at != len { fail StoreFault.Unavailable }
+            std.bytes.Bytes.into_vec(move into)
+        },
+        .S3 { s3 } => {
+            let u = s3.url("GET", name, unix_now(), URL_SECONDS) catch { _ => fail StoreFault.Unavailable }
+            let url = parse_url(u) catch { _ => fail StoreFault.Unavailable }
+            let r = fetch("GET", url, [], [], max, 300_000) catch { _ => fail StoreFault.Unavailable }
+            if r.status == 404 { fail StoreFault.Missing }
+            if r.status != 200 { fail StoreFault.Unavailable }
+            r.body
+        },
+    }
+}
+
+/// Removes an object the server found is not its key's, so the next upload of it can land. Only a
+/// pack no check ever found good is removed: what a registered capture names never is.
+pub fn Objects.remove(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } {
+    let name = object_name(project, space, key)
+    match o.backend {
+        .Disk { dir } => (try std.sys.Fs.remove(disk_path(dir, name))).is_ok(),
+        .S3 { s3 } => {
+            let .Some(u) = (try s3.url("DELETE", name, unix_now(), URL_SECONDS)).ok() else { return false }
+            let .Some(url) = (try parse_url(u)).ok() else { return false }
+            let .Some(r) = (try fetch("DELETE", url, [], [], 65_536, 30_000)).ok() else { return false }
+            r.status == 204 || r.status == 200
+        },
+    }
+}
+
 /// What a put to the disk store did.
 @derive(Copy, Eq, Show)
 pub enum DiskPut {
@@ -240,6 +289,12 @@ pub fn SealedReader.read(r: SealedReader, space: capture.format.Space, key: capt
     out
 }
 
+/// The plain bytes of a whole object, in one read of the store.
+pub fn SealedReader.get(r: SealedReader, space: capture.format.Space, key: capture.format.Key, max: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { capture.format.StoreError } {
+    let sealed = r.objects.get(r.project, space, key, capture.vault.sealed_size(max)) catch { f => fail store_err(f) }
+    capture.vault.open(r.private.view_of(), r.public.view_of(), space, key, sealed.view_of(), max) catch { _ => fail capture.format.StoreError.Short }
+}
+
 /// The server's reads of a project's captures, as a `capture.format.Store`: what `load_manifest`,
 /// `Catalog` and `verify_pack` read through. It never writes.
 pub layer SealedStore(r: SealedReader): capture.format.Store needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } {
@@ -251,5 +306,8 @@ pub layer SealedStore(r: SealedReader): capture.format.Store needs { std.sys.Fs,
     }
     fn read(space: capture.format.Space, key: capture.format.Key, offset: u64, len: u64) -> Vec<u8> fails { capture.format.StoreError } {
         r.read(space, key, offset, len)?
+    }
+    fn get(space: capture.format.Space, key: capture.format.Key, max: u64) -> Vec<u8> fails { capture.format.StoreError } {
+        r.get(space, key, max)?
     }
 }

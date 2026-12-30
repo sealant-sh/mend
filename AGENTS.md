@@ -28,7 +28,7 @@ rules describe `main` and do not apply here.
   when a workspace may be removed, the same way. `docs/blood-capture.md` is Phase 3's design, and
   `docs/blood-capture-step3.md` what step 3 built.
 - `pkg/capture/check`: what the server reads of a capture before it acknowledges it, pure, within
-  stated bounds. `pkg/capture/vault`: sealed objects (to a project's X25519 key, AES-256-GCM in
+  stated bounds, asking what earlier checks found through its `Facts` service. `pkg/capture/vault`: sealed objects (to a project's X25519 key, AES-256-GCM in
   segments) and project keys sealed under the server's master key, through `pkg/ossl`.
 - `pkg/objstore`: the server's store, a directory or S3, written only through presigned URLs
   (SigV4, or the server's own tokens), and a small HTTP client for it.

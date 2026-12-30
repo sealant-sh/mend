@@ -48,8 +48,8 @@ test "the migrations make every table, apply once and stay recorded" {
             provide { sql.pg.Pooled(pool) } {
                 assert migrate()? == 2
                 assert migrate()? == 0
-                let tables = sql"SELECT count(*)::bigint FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('people', 'access_keys', 'projects', 'repositories', 'sessions', 'turns', 'session_events', 'engine_lease', 'nodes', 'worktrees', 'captures', 'capture_refusals', 'capture_packs', 'capture_dirs', 'project_keys')".scalar<i64>()?
-                assert tables == 15
+                let tables = sql"SELECT count(*)::bigint FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('people', 'access_keys', 'projects', 'repositories', 'sessions', 'turns', 'session_events', 'engine_lease', 'nodes', 'worktrees', 'captures', 'capture_refusals', 'capture_packs', 'capture_objects', 'capture_dirs', 'project_keys')".scalar<i64>()?
+                assert tables == 16
             }
         }
         pool.close()

@@ -19,6 +19,8 @@ pub struct Options {
     pub epoch: u64 = 0
     /// The manifest's `rebuild`: how many times this place was rebuilt after a refusal.
     pub rebuild: u64 = 0
+    /// The manifest's `stop`: the person's stop a final capture is for.
+    pub stop: u64 = 0
     /// The id of the `parent` manifest given to `capture`, when it is not `parent`: a capture that
     /// takes the place of a queued one is read against that one but continues its parent. An
     /// unchanged tree answers with this id.
@@ -974,7 +976,7 @@ pub fn capture(root: str, move prev: Index, parent: Option<capture.format.Manife
     let m = capture.format.Manifest {
         worktree: r.opts.worktree.clone(), chain: r.opts.chain.clone(), n: r.opts.n, parent: r.opts.parent,
         epoch: r.opts.epoch, kind: r.opts.kind, root: root_key, root_mode: root_stat.perm(), root_sec: root_stat.sec,
-        root_nsec: root_stat.nsec, packs: list, rebuild: r.opts.rebuild,
+        root_nsec: root_stat.nsec, packs: list, rebuild: r.opts.rebuild, stop: r.opts.stop,
     }
     let index = std.mem.replace(mut r.next, Index {})
     let shared = std.mem.replace(mut r.shared, [])

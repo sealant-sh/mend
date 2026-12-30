@@ -1,20 +1,32 @@
 namespace capture.check
 
 // What the server checks before it acknowledges a capture: that it restores. The manifest is read
-// and decoded; every pack it names is read whole and found to be its key's, once (a pack checked
-// before is taken as it is); the tree is walked from the root, and every directory object and
-// chunk list it reaches is read, decompressed to its declared size and found to be its key's,
-// and every chunk a file names is in a pack the manifest names. A directory whose whole tree an
-// earlier register walked is not walked again ("walk new sections"), but its size counts.
+// and decoded; every pack it names that no check found good before is read whole, in one read of
+// the store, and found to be its key's, and its index and directory objects come from those bytes;
+// the tree is walked from the root, and every directory object and chunk list it reaches is
+// decompressed to its declared size and found to be its key's, and every chunk a file names is in
+// a pack the manifest names.
+//
+// What earlier checks found is the server's to keep (`Facts`): the packs found good and where
+// each of their objects is, and every directory whose whole tree was walked, with the packs that
+// tree's objects were found in. A pack found good is never read again. A directory walked before
+// is not walked again when every pack its tree was found in is one this manifest names: those
+// packs hold its whole tree, so the capture restores it. When one is not named, it is walked
+// again, and what it needs is looked for in the packs that are. A directory whose tree spans more
+// than PACKS_CAP packs keeps its object's frame instead, so walking it again reads no store; those
+// are the few near the root of a tree saved over many captures.
 //
 // A capture is hostile until it is checked, so every bound is held before memory is taken:
 //
-// - a manifest of at most 16 MiB, and at most 100,000 packs of 64 MiB and 1,048,576 objects;
-// - 8,388,608 objects named in all, kept as 16 bytes of each chunk's key and a place for each
-//   directory object and chunk list;
+// - a manifest of at most 16 MiB naming at most 100,000 packs; each new pack at most 64 MiB, held
+//   whole while it is read, and its plain bytes and sealed bytes both for a moment (128 MiB);
+// - of the new packs, at most 8,388,608 objects, kept as 16 bytes of each chunk's key and its
+//   pack, and the place of each directory object and chunk list, with their frames up to
+//   FRAMES_MAX in all (past that, a frame is read from the store when it is needed);
 // - directory objects and chunk lists decompressed one at a time, and at most `Budget.bytes` of
 //   them in all (2 GiB);
 // - 8,388,608 entries in the tree, counting a directory each time it is named, and 4,096 levels;
+// - the keys asked of `Facts` at once, at most FACTS_BATCH;
 // - `Budget.ms` of wall time, after which the check stops and says to come back: what it found
 //   good so far is kept, so the next try goes on from there.
 //
@@ -30,23 +42,57 @@ pub struct Budget {
     pub ms: u64 = 300_000
 }
 
-/// What the server already knows good.
-pub struct Known {
-    /// Packs read whole and found to be their keys'.
-    pub packs: Set<capture.format.Key> = Set.new()
-    /// Directory objects whose whole tree was walked, with the entries it holds, counting each
-    /// directory each time it is named.
-    pub dirs: Map<capture.format.Key, u64> = Map.new()
+/// The most packs a walked directory's record names. Past it, the record keeps the directory's
+/// frame, and the directory is walked again each time.
+pub const PACKS_CAP: u64 = 64
+/// The frames of new packs' directory objects and chunk lists a check keeps, compressed.
+pub const FRAMES_MAX: u64 = 128 * capture.format.MIB
+/// The most keys asked of `Facts` at once.
+pub const FACTS_BATCH: u64 = 4_096
+
+/// What `Facts` could not answer: the check stops and says to come back.
+@derive(Eq, Show)
+pub struct Unsure { pub why: str }
+
+/// A directory whose whole tree a check walked.
+@derive(Eq, Show)
+pub struct Walked {
+    pub key: capture.format.Key
+    /// The entries it holds, counting each directory each time it is named.
+    pub entries: u64
+    /// The packs its tree's objects were found in, by number, sorted: `None` past PACKS_CAP.
+    pub packs: Option<Vec<i64>>
+    /// Past PACKS_CAP, the directory object's frame, as its pack holds it; else empty.
+    pub frame: Vec<u8> = []
+}
+
+/// What the server knows of one project from the checks before: facts about packs, which never
+/// change once written.
+pub service Facts {
+    /// Of `packs`, those a check found good, with their numbers.
+    fn packs(packs: Vec<capture.format.Key>) -> Vec<(capture.format.Key, i64)> fails { Unsure }
+    /// Keeps a pack found good and where each of its objects is, both or neither; its number.
+    fn add_pack(pack: capture.format.Key, size: u64, slots: Vec<capture.format.Slot>) -> i64 fails { Unsure }
+    /// Of `keys`, each one held in a pack of `packs`: that pack's number and its slot there.
+    fn objects(keys: Vec<capture.format.Key>, packs: Vec<i64>) -> Vec<(i64, capture.format.Slot)> fails { Unsure }
+    /// Of `keys`, the directories a check walked.
+    fn dirs(keys: Vec<capture.format.Key>) -> Vec<Walked> fails { Unsure }
+    /// Keeps directories walked, the newest record of each.
+    fn add_dirs(dirs: Vec<Walked>) fails { Unsure }
 }
 
 /// What a check found.
+@derive(Eq, Show)
 pub enum Verdict {
-    /// It restores. These packs were read whole now, and these directories walked.
-    Good { packs: Vec<(capture.format.Key, u64, u64)>, dirs: Vec<(capture.format.Key, u64)> }
-    /// It does not restore, or it breaks a bound: refused for good.
-    Refused { why: str }
-    /// The store failed, or the time ran out: ask again. What was found good is kept.
-    Again { why: str, packs: Vec<(capture.format.Key, u64, u64)>, dirs: Vec<(capture.format.Key, u64)> }
+    /// It restores. `read` packs were read now, and `walked` directories walked.
+    Good { read: u64, walked: u64 }
+    /// It does not restore, or it breaks a bound: refused for good. `damaged` are packs that the
+    /// store holds and that are not their keys': the server removes them, so the rebuild that
+    /// follows can upload them again.
+    Refused { why: str, damaged: Vec<capture.format.Key> = [] }
+    /// The store failed, the server could not say what it knows, or the time ran out: ask again.
+    /// What was found good is kept.
+    Again { why: str }
 }
 
 /// 16 bytes of a chunk's key: enough to tell chunks apart, since two keys that agree in them are
@@ -62,23 +108,59 @@ priv fn short(k: capture.format.Key) -> Short {
     Short { a, b }
 }
 
-priv fn has(sorted: [Short], s: Short) -> bool {
+/// A chunk of a new pack, and the pack's number.
+@derive(Copy, Eq, Ord, Show)
+priv struct Chunk { s: Short, pack: i64 }
+
+/// The pack of chunk `s` among the sorted chunks, or -1.
+priv fn chunk_pack(sorted: [Chunk], s: Short) -> i64 {
     let lo: u64 = 0
     let hi = sorted.len()
     while lo < hi {
         let mid = lo + (hi - lo) / 2
-        let m = sorted[mid]
-        if m == s { return true }
+        let m = sorted[mid].s
+        if m == s { return sorted[mid].pack }
         if m < s { lo = mid + 1 } else { hi = mid }
     }
-    false
+    -1
 }
 
-/// Every object of the packs a manifest names: chunks as `Short`s, sorted, and the place of each
-/// directory object and chunk list.
-priv struct Index {
-    chunks: Vec<Short>
-    trees: Map<capture.format.Key, capture.format.Place>
+/// A directory object or chunk list: its pack, its slot, and its frame when it is kept.
+priv struct Tree {
+    pack: i64
+    slot: capture.format.Slot
+    frame: Option<Vec<u8>>
+}
+
+/// A directory known done: walked in this check, or before with every pack of its tree named.
+@derive(Eq, Show)
+priv struct Done {
+    entries: u64
+    /// `None`: past PACKS_CAP.
+    packs: Option<Vec<i64>>
+}
+
+/// What a check holds while it walks.
+priv struct Walk {
+    /// The new packs' chunks, sorted once they are all read.
+    chunks: Vec<Chunk> = []
+    /// Directory objects and chunk lists of new packs, and those found through `Facts`.
+    trees: Map<capture.format.Key, Tree> = Map.new()
+    /// The frames of known directories past PACKS_CAP.
+    capped: Map<capture.format.Key, Vec<u8>> = Map.new()
+    /// Every pack the manifest names, by number, and back.
+    ids: Map<capture.format.Key, i64> = Map.new()
+    keys: Map<i64, capture.format.Key> = Map.new()
+    named: Set<i64> = Set.new()
+    named_list: Vec<i64> = []
+    kept: u64 = 0
+    spent: u64 = 0
+    done: Map<capture.format.Key, Done> = Map.new()
+    /// Walked directories not yet given to `Facts`.
+    out: Vec<Walked> = []
+    read: u64 = 0
+    walked: u64 = 0
+    damaged: Vec<capture.format.Key> = []
 }
 
 priv fn store_why(e: capture.format.StoreError) -> str { std.text.show(e) }
@@ -88,6 +170,8 @@ priv enum Stop {
     No { why: str }
     Later { why: str }
 }
+
+priv fn unsure(u: Unsure) -> Stop { .Later { why: "the server cannot say what it checked before: ${u.why}" } }
 
 priv fn damaged(d: capture.format.Damaged, what: str) -> Stop {
     match d.problem {
@@ -102,101 +186,274 @@ priv fn damaged(d: capture.format.Damaged, what: str) -> Stop {
 
 priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
 
-/// Reads the index of `pack` and adds its objects.
-priv fn add_pack(mut ix: Index, pack: capture.format.Key) -> u64 needs { capture.format.Store } fails { Stop } {
+/// Asks `Facts` which of `packs` are known, a batch at a time.
+priv fn known_packs(mut w: Walk, packs: [capture.format.Key]) needs { Facts } fails { Stop } {
+    let at: u64 = 0
+    while at < packs.len() {
+        let end = std.num.min(at + FACTS_BATCH, packs.len())
+        let batch: Vec<capture.format.Key> = packs[at..end].to_vec()
+        let got = Facts.packs(batch) catch { u => fail unsure(u) }
+        for (k, id) in got {
+            w.ids.insert(k, id)
+            w.keys.insert(id, k)
+        }
+        at = end
+    }
+}
+
+/// Reads new pack `pack` whole, once: checks it is its key's and its index, keeps its chunks and
+/// its trees' frames, and gives it to `Facts`.
+priv fn read_pack(mut w: Walk, pack: capture.format.Key) needs { capture.format.Store, Facts } fails { Stop } {
     let what = "pack ${pack.hex()}"
-    let total = capture.format.Store.size(.Packs, pack) catch { e => fail damaged(capture.format.Damaged { problem: .Store(e) }, what) }
-    if total > capture.format.PACK_MAX { fail Stop.No { why: "$what is past its bound" } }
-    if total < capture.format.TRAILER { fail Stop.No { why: "$what is cut short" } }
-    let tail = capture.format.Store.read(.Packs, pack, total - capture.format.TRAILER, capture.format.TRAILER) catch { e => fail damaged(capture.format.Damaged { problem: .Store(e) }, what) }
-    let (start, len) = capture.format.read_trailer(tail.view_of(), total) catch { m => fail Stop.No { why: "$what has a bad trailer: ${std.text.show(m.why)}" } }
-    let index = capture.format.Store.read(.Packs, pack, start, len) catch { e => fail damaged(capture.format.Damaged { problem: .Store(e) }, what) }
-    let slots = capture.format.decode_index(index.view_of(), start) catch { m => fail Stop.No { why: "$what has a bad index: ${std.text.show(m.why)}" } }
-    if ix.chunks.len() + ix.trees.len() + slots.len() > capture.format.CAPTURE_OBJECTS_MAX { fail Stop.No { why: "the capture names more than ${capture.format.CAPTURE_OBJECTS_MAX} objects" } }
-    let n = slots.len()
+    let bytes = capture.format.Store.get(.Packs, pack, capture.format.PACK_MAX) catch {
+        capture.format.StoreError.Missing => fail Stop.No { why: "$what is missing from the store" },
+        e => fail Stop.Later { why: "the store failed reading $what: ${store_why(e)}" },
+    }
+    let total = bytes.len()
+    if (capture.format.Key { b: std.crypto.sha256(bytes.view_of()) }) != pack {
+        w.damaged.push(pack)
+        fail Stop.No { why: "$what is damaged: it is not its key's" }
+    }
+    if total < capture.format.TRAILER {
+        w.damaged.push(pack)
+        fail Stop.No { why: "$what is cut short" }
+    }
+    let parsed = try {
+        let (start, len) = capture.format.read_trailer(bytes.view_of()[total - capture.format.TRAILER..total], total)?
+        (start, capture.format.decode_index(bytes.view_of()[start..start + len], start)?)
+    }
+    let (start, slots) = match parsed {
+        .Ok(v) => v,
+        .Err(m) => {
+            w.damaged.push(pack)
+            fail Stop.No { why: "$what has a bad index: ${std.text.show(m.why)}" }
+        },
+    }
+    if w.chunks.len() + w.trees.len() + slots.len() > capture.format.CAPTURE_OBJECTS_MAX { fail Stop.No { why: "the capture names more than ${capture.format.CAPTURE_OBJECTS_MAX} objects" } }
+    let id = Facts.add_pack(pack, total, slots.clone()) catch { u => fail unsure(u) }
+    w.ids.insert(pack, id)
+    w.keys.insert(id, pack)
+    w.read += 1
     for s in slots {
+        if s.offset + s.len > start { fail Stop.No { why: "$what has a bad index" } }
         if s.kind == capture.format.ObjectKind.Chunk {
-            ix.chunks.push(short(s.key))
-        } else if !ix.trees.contains(s.key) {
-            ix.trees.insert(s.key, capture.format.Place { pack, slot: s })
+            w.chunks.push(Chunk { s: short(s.key), pack: id })
+        } else if !w.trees.contains(s.key) {
+            let frame: Option<Vec<u8>> = if w.kept + s.len <= FRAMES_MAX {
+                w.kept += s.len
+                .Some(bytes.view_of()[s.offset..s.offset + s.len].to_vec())
+            } else { .None }
+            w.trees.insert(s.key, Tree { pack: id, slot: s, frame })
         }
     }
-    n
 }
 
-/// The bytes of a directory object or chunk list, read, decompressed and checked.
-priv fn fetch(ix: Index, key: capture.format.Key, kind: capture.format.ObjectKind, mut spent: u64, budget: Budget) -> Vec<u8> needs { capture.format.Store, czstd.Sys } fails { Stop } {
-    let what = if kind == capture.format.ObjectKind.Dir { "directory ${key.hex()}" } else { "chunk list ${key.hex()}" }
-    let .Some(place) = ix.trees.get_view(key) else {
-        if has(ix.chunks.view_of(), short(key)) { fail Stop.No { why: "$what is another kind of object" } }
-        fail Stop.No { why: "$what is in no pack the manifest names" }
+/// Finds through `Facts` where each of `keys` is in a pack the manifest names.
+priv fn find_objects(w: Walk, keys: [capture.format.Key]) -> Vec<(i64, capture.format.Slot)> needs { Facts } fails { Stop } {
+    let out: Vec<(i64, capture.format.Slot)> = []
+    let at: u64 = 0
+    while at < keys.len() {
+        let end = std.num.min(at + FACTS_BATCH, keys.len())
+        for (p, s) in objects_in(w, keys[at..end])? { if w.named.contains(p) { out.push((p, s)) } }
+        at = end
     }
-    let p = place
-    if p.slot.kind != kind { fail Stop.No { why: "$what is another kind of object" } }
-    // Bounded before anything is read or decompressed.
-    if p.slot.size > capture.format.TREE_OBJECT_MAX { fail Stop.No { why: "$what is past its bound" } }
-    if spent + p.slot.size > budget.bytes { fail Stop.No { why: "the capture's directories are past ${budget.bytes} bytes" } }
-    spent += p.slot.size
-    let frame = capture.format.Store.read(.Packs, p.pack, p.slot.offset, p.slot.len) catch { e => fail damaged(capture.format.Damaged { problem: .Store(e) }, what) }
-    let size = czstd.declared(frame.view_of(), capture.format.TREE_OBJECT_MAX) catch { _ => fail Stop.No { why: "$what is not a frame" } }
-    if size != p.slot.size { fail Stop.No { why: "$what declares another size" } }
-    let bytes = czstd.decompress(frame.view_of(), size) catch { _ => fail Stop.No { why: "$what does not decompress" } }
+    out
+}
+
+/// One batch of `find_objects`.
+priv fn objects_in(w: Walk, keys: [capture.format.Key]) -> Vec<(i64, capture.format.Slot)> needs { Facts } fails { Stop } {
+    Facts.objects(keys.to_vec(), w.named_list.clone()) catch { u => fail unsure(u) }
+}
+
+/// Learns what it can of the directories `keys` before they are walked: those walked before with
+/// every pack of their tree named are done, those past PACKS_CAP give their frame, and the rest
+/// that no new pack holds are looked for in the packs the manifest names.
+priv fn learn_dirs(mut w: Walk, keys: [capture.format.Key]) needs { Facts } fails { Stop } {
+    let ask: Vec<capture.format.Key> = []
+    for k in keys {
+        if w.done.contains(k) || w.capped.contains(k) || ask.contains(k) { continue }
+        // A directory of a new pack is walked: it is new to this workspace.
+        if w.trees.contains(k) { continue }
+        ask.push(k)
+    }
+    if ask.is_empty() { return }
+    let need: Vec<capture.format.Key> = []
+    let at: u64 = 0
+    while at < ask.len() {
+        let end = std.num.min(at + FACTS_BATCH, ask.len())
+        let got = Facts.dirs(ask[at..end].to_vec()) catch { u => fail unsure(u) }
+        for d in got {
+            match d.packs {
+                .Some(ps) => {
+                    let all = true
+                    for p in ps { if !w.named.contains(p) { all = false } }
+                    if all && !ps.is_empty() { w.done.insert(d.key, Done { entries: d.entries, packs: .Some(ps.clone()) }) }
+                },
+                .None => { if !d.frame.is_empty() { w.capped.insert(d.key, d.frame.clone()) } },
+            }
+        }
+        at = end
+    }
+    for k in ask { if !w.done.contains(k) && !w.capped.contains(k) { need.push(k) } }
+    for (p, s) in find_objects(w, need.view_of())? {
+        if !w.trees.contains(s.key) { w.trees.insert(s.key, Tree { pack: p, slot: s, frame: .None }) }
+    }
+}
+
+/// The bytes of a directory object or chunk list, decompressed and checked, and the pack it was
+/// found in (0: a known directory's kept frame).
+priv fn fetch(mut w: Walk, key: capture.format.Key, kind: capture.format.ObjectKind, budget: Budget) -> (Vec<u8>, i64, Vec<u8>) needs { capture.format.Store, czstd.Sys } fails { Stop } {
+    let what = if kind == capture.format.ObjectKind.Dir { "directory ${key.hex()}" } else { "chunk list ${key.hex()}" }
+    let kept_frame: Option<Vec<u8>> = if kind == capture.format.ObjectKind.Dir { w.capped.get_cloned(key) } else { .None }
+    let (frame, pack, size): (Vec<u8>, i64, Option<u64>) = if kept_frame is .Some(f) {
+        (f, 0, .None)
+    } else {
+        let .Some(t) = w.trees.get_view(key) else {
+            if chunk_pack(w.chunks.view_of(), short(key)) >= 0 { fail Stop.No { why: "$what is another kind of object" } }
+            fail Stop.No { why: "$what is in no pack the manifest names" }
+        }
+        if t.slot.kind != kind { fail Stop.No { why: "$what is another kind of object" } }
+        // Bounded before anything is read or decompressed.
+        if t.slot.size > capture.format.TREE_OBJECT_MAX { fail Stop.No { why: "$what is past its bound" } }
+        let f = match t.frame {
+            .Some(f) => f.clone(),
+            .None => {
+                let pk = w.keys.get_cloned(t.pack) ?? fail Stop.No { why: "$what is in no pack the manifest names" }
+                capture.format.Store.read(.Packs, pk, t.slot.offset, t.slot.len) catch { e => fail damaged(capture.format.Damaged { problem: .Store(e) }, what) }
+            },
+        }
+        (f, t.pack, .Some(t.slot.size))
+    }
+    let declared = czstd.declared(frame.view_of(), capture.format.TREE_OBJECT_MAX) catch { _ => fail Stop.No { why: "$what is not a frame" } }
+    if size is .Some(s) && declared != s { fail Stop.No { why: "$what declares another size" } }
+    if w.spent + declared > budget.bytes { fail Stop.No { why: "the capture's directories are past ${budget.bytes} bytes" } }
+    w.spent += declared
+    let bytes = czstd.decompress(frame.view_of(), declared) catch { _ => fail Stop.No { why: "$what does not decompress" } }
     if capture.format.Key.of_object(kind, bytes.view_of()) != key { fail Stop.No { why: "$what is not its key's" } }
-    bytes
+    (bytes, pack, frame)
 }
 
-priv fn chunks_ok(ix: Index, xs: [capture.format.Extent]) -> bool {
-    for x in xs { if !has(ix.chunks.view_of(), short(x.key)) { return false } }
-    true
-}
-
-/// One directory being walked: the directories it names, in order, and the entries counted so
-/// far, its own and its children's.
+/// One directory being walked: the directories it names, in order, the entries counted so far,
+/// its own and its children's, and the packs its tree was found in so far.
 priv struct Frame {
     key: capture.format.Key
     children: Vec<capture.format.Key>
     next: u64
     entries: u64
+    packs: Set<i64>
+    capped: bool
+    /// Its object's frame, kept while it may end past PACKS_CAP.
+    frame: Vec<u8>
+}
+
+priv fn Frame.add_pack(mut f: Frame, p: i64) {
+    if f.capped { return }
+    if p <= 0 {
+        f.capped = true
+        f.packs = Set.new()
+        return
+    }
+    let _ = f.packs.insert(p)
+    if f.packs.len() > PACKS_CAP {
+        f.capped = true
+        f.packs = Set.new()
+    }
+}
+
+priv fn Frame.add_done(mut f: Frame, d: Done) {
+    match d.packs {
+        .Some(ps) => { for p in ps { f.add_pack(p) } },
+        .None => f.add_pack(0),
+    }
+}
+
+/// The packs of `keys`, chunks a file names: from the new packs, else through `Facts`.
+priv fn chunk_packs(mut w: Walk, mut f: Frame, keys: [capture.format.Key], what: str) needs { Facts } fails { Stop } {
+    let ask: Vec<capture.format.Key> = []
+    for k in keys {
+        let p = chunk_pack(w.chunks.view_of(), short(k))
+        if p >= 0 { f.add_pack(p) } else if !ask.contains(k) { ask.push(k) }
+    }
+    if ask.is_empty() { return }
+    let found: Map<capture.format.Key, i64> = Map.new()
+    for (p, s) in find_objects(w, ask.view_of())? {
+        if s.kind == capture.format.ObjectKind.Chunk { found.insert(s.key, p) }
+    }
+    for k in ask {
+        let .Some(p) = found.get_cloned(k) else { fail Stop.No { why: "$what names a chunk in no pack the manifest names" } }
+        f.add_pack(p)
+    }
 }
 
 /// Reads directory `key`: checks every file's chunks, and lists the directories it names.
-priv fn open_dir(ix: Index, key: capture.format.Key, mut spent: u64, budget: Budget) -> Frame needs { capture.format.Store, czstd.Sys } fails { Stop } {
-    let bytes = fetch(ix, key, .Dir, mut spent, budget)?
+priv fn open_dir(mut w: Walk, key: capture.format.Key, budget: Budget) -> Frame needs { capture.format.Store, Facts, czstd.Sys } fails { Stop } {
+    let (bytes, pack, frame) = fetch(mut w, key, .Dir, budget)?
     let scan = capture.format.DirScan.start(bytes.view_of()) catch { m => fail Stop.No { why: "directory ${key.hex()} is malformed: ${std.text.show(m.why)}" } }
-    let f = Frame { key, children: [], next: 0, entries: scan.count() }
+    let f = Frame { key, children: [], next: 0, entries: scan.count(), packs: Set.new(), capped: false, frame }
+    f.add_pack(pack)
+    let chunks: Vec<capture.format.Key> = []
+    let lists: Vec<(capture.format.Key, u64)> = []
     loop {
         let got = scan.next(bytes.view_of()) catch { m => fail Stop.No { why: "directory ${key.hex()} is malformed: ${std.text.show(m.why)} at ${m.at}" } }
         let .Some(e) = got else { break }
         if e.flags & capture.format.ABSENT != 0 { continue }
         match e.kind {
             .File => {
-                if !chunks_ok(ix, e.extents.view_of()) { fail Stop.No { why: "a file in directory ${key.hex()} names a chunk in no pack the manifest names" } }
-                if e.list is .Some(l) {
-                    let lb = fetch(ix, l, .List, mut spent, budget)?
-                    let xs = capture.format.decode_list(lb.view_of()) catch { m => fail Stop.No { why: "chunk list ${l.hex()} is malformed: ${std.text.show(m.why)}" } }
-                    if !capture.format.check_extents(xs.view_of(), e.size) { fail Stop.No { why: "chunk list ${l.hex()} runs past its file" } }
-                    if !chunks_ok(ix, xs.view_of()) { fail Stop.No { why: "chunk list ${l.hex()} names a chunk in no pack the manifest names" } }
-                }
+                for x in e.extents { chunks.push(x.key) }
+                if e.list is .Some(l) { lists.push((l, e.size)) }
             },
             .Dir => {
                 if e.child is .Some(c) { f.children.push(c) }
-                if e.whole is .Some(w) { f.children.push(w) }
+                if e.whole is .Some(c) { f.children.push(c) }
             },
             .Symlink => {},
         }
+        if chunks.len() >= FACTS_BATCH {
+            chunk_packs(mut w, mut f, chunks.view_of(), "a file in directory ${key.hex()}")?
+            chunks = []
+        }
     }
+    chunk_packs(mut w, mut f, chunks.view_of(), "a file in directory ${key.hex()}")?
+    if !lists.is_empty() {
+        let unknown: Vec<capture.format.Key> = []
+        for (l, _) in lists { if !w.trees.contains(l) && !unknown.contains(l) { unknown.push(l) } }
+        for (p, s) in find_objects(w, unknown.view_of())? {
+            if !w.trees.contains(s.key) { w.trees.insert(s.key, Tree { pack: p, slot: s, frame: .None }) }
+        }
+        for (l, size) in lists {
+            let (lb, lpack, _) = fetch(mut w, l, .List, budget)?
+            f.add_pack(lpack)
+            let xs = capture.format.decode_list(lb.view_of()) catch { m => fail Stop.No { why: "chunk list ${l.hex()} is malformed: ${std.text.show(m.why)}" } }
+            if !capture.format.check_extents(xs.view_of(), size) { fail Stop.No { why: "chunk list ${l.hex()} runs past its file" } }
+            let ks: Vec<capture.format.Key> = []
+            for x in xs { ks.push(x.key) }
+            chunk_packs(mut w, mut f, ks.view_of(), "chunk list ${l.hex()}")?
+        }
+    }
+    learn_dirs(mut w, f.children.view_of())?
     f
 }
 
-/// Checks capture `id` against what is `known` good, within `budget`.
-pub fn check(id: capture.format.Key, known: Known, budget: Budget) -> Verdict needs { capture.format.Store, czstd.Sys, std.sys.Clock } {
-    let packs_new: Vec<(capture.format.Key, u64, u64)> = []
-    let dirs_new: Vec<(capture.format.Key, u64)> = []
-    let ran = try run(id, known, budget, mut packs_new, mut dirs_new)
+/// Gives the walked directories kept so far to `Facts`.
+priv fn flush(mut w: Walk) needs { Facts } fails { Stop } {
+    if w.out.is_empty() { return }
+    let out = std.mem.replace(mut w.out, [])
+    Facts.add_dirs(out) catch { u => fail unsure(u) }
+}
+
+/// Checks capture `id` against what the server knows of its project, within `budget`.
+pub fn check(id: capture.format.Key, budget: Budget) -> Verdict needs { capture.format.Store, Facts, czstd.Sys, std.sys.Clock } {
+    let w = Walk {}
+    let ran = try run(id, budget, mut w)
+    // What was walked whole is a fact, whatever the capture comes to.
+    let kept = try flush(mut w)
     match ran {
-        .Ok(_) => .Good { packs: packs_new, dirs: dirs_new },
-        .Err(.No { why }) => .Refused { why },
-        .Err(.Later { why }) => .Again { why, packs: packs_new, dirs: dirs_new },
+        .Ok(_) => {
+            if kept is .Err(.Later { why }) { return .Again { why } }
+            .Good { read: w.read, walked: w.walked }
+        },
+        .Err(.No { why }) => .Refused { why, damaged: w.damaged.clone() },
+        .Err(.Later { why }) => .Again { why },
     }
 }
 
@@ -204,31 +461,28 @@ pub fn check(id: capture.format.Key, known: Known, budget: Budget) -> Verdict ne
 pub fn manifest(id: capture.format.Key) -> capture.format.Manifest needs { capture.format.Store } fails { Verdict } {
     capture.format.load_manifest(id) catch { d => match damaged(d, "the manifest") {
         .No { why } => fail Verdict.Refused { why },
-        .Later { why } => fail Verdict.Again { why, packs: [], dirs: [] },
+        .Later { why } => fail Verdict.Again { why },
     } }
 }
 
-priv fn run(id: capture.format.Key, known: Known, budget: Budget, mut packs_new: Vec<(capture.format.Key, u64, u64)>, mut dirs_new: Vec<(capture.format.Key, u64)>) needs { capture.format.Store, czstd.Sys, std.sys.Clock } fails { Stop } {
+priv fn run(id: capture.format.Key, budget: Budget, mut w: Walk) needs { capture.format.Store, Facts, czstd.Sys, std.sys.Clock } fails { Stop } {
     let t0 = now_ms()
     let m = capture.format.load_manifest(id) catch { d => fail damaged(d, "the manifest") }
-    let ix = Index { chunks: [], trees: Map.new() }
+    known_packs(mut w, m.packs.view_of())?
     for p in m.packs {
         if now_ms() >= t0 + budget.ms { fail Stop.Later { why: "the check ran out of time reading packs" } }
-        if !known.packs.contains(p) {
-            capture.format.verify_pack(p) catch { d => fail damaged(d, "pack ${p.hex()}") }
-        }
-        let n = add_pack(mut ix, p)?
-        if !known.packs.contains(p) {
-            let size = capture.format.Store.size(.Packs, p) ?? 0
-            packs_new.push((p, size, n))
-        }
+        if !w.ids.contains(p) { read_pack(mut w, p)? }
     }
-    ix.chunks.sort()
-    let spent: u64 = 0
-    let walked: Map<capture.format.Key, u64> = Map.new()
+    w.chunks.sort()
+    for p in m.packs {
+        let id_ = w.ids.get_cloned(p) ?? fail Stop.Later { why: "pack ${p.hex()} has no number" }
+        if w.named.insert(id_) { w.named_list.push(id_) }
+    }
     let root = m.root
-    if known.dirs.contains(root) { return }
-    let frames: Vec<Frame> = [open_dir(ix, root, mut spent, budget)?]
+    let roots: Vec<capture.format.Key> = [root]
+    learn_dirs(mut w, roots.view_of())?
+    if w.done.contains(root) { return }
+    let frames: Vec<Frame> = [open_dir(mut w, root, budget)?]
     let on_path: Set<capture.format.Key> = Set.new()
     let _ = on_path.insert(root)
     let visited: u64 = 0
@@ -239,13 +493,14 @@ priv fn run(id: capture.format.Key, known: Known, budget: Budget, mut packs_new:
         if frames[top].next < frames[top].children.len() {
             let c = frames[top].children[frames[top].next]
             frames[top].next += 1
-            let known_size: Option<u64> = if known.dirs.get_view(c) is .Some(n) { .Some(n) } else if walked.get_view(c) is .Some(n) { .Some(n) } else { .None }
-            if known_size is .Some(n) {
-                frames[top].entries += n
+            if w.done.get_view(c) is .Some(d) {
+                let dd = d.clone()
+                frames[top].entries += dd.entries
+                frames[top].add_done(dd)
             } else {
                 if on_path.contains(c) { fail Stop.No { why: "directory ${c.hex()} names itself" } }
                 if frames.len() >= capture.format.DEPTH_MAX { fail Stop.No { why: "the tree is deeper than ${capture.format.DEPTH_MAX} levels" } }
-                let f = open_dir(ix, c, mut spent, budget)?
+                let f = open_dir(mut w, c, budget)?
                 let _ = on_path.insert(c)
                 frames.push(f)
             }
@@ -255,12 +510,80 @@ priv fn run(id: capture.format.Key, known: Known, budget: Budget, mut packs_new:
         let done = frames.pop() ?? fail Stop.No { why: "walk" }
         let _ = on_path.remove(done.key)
         if done.entries > capture.format.CAPTURE_ENTRIES_MAX { fail Stop.No { why: "the tree holds more than ${capture.format.CAPTURE_ENTRIES_MAX} entries" } }
-        walked.insert(done.key, done.entries)
-        dirs_new.push((done.key, done.entries))
+        let packs: Option<Vec<i64>> = if done.capped { .None } else {
+            let v: Vec<i64> = []
+            for p in done.packs.items_view() { v.push(p) }
+            v.sort()
+            .Some(v)
+        }
+        w.done.insert(done.key, Done { entries: done.entries, packs: packs.clone() })
+        w.walked += 1
+        w.out.push(Walked { key: done.key, entries: done.entries, packs: packs.clone(), frame: if done.capped { done.frame.clone() } else { [] } })
+        if w.out.len() >= 1_000 { flush(mut w)? }
         if frames.len() > 0 {
             let p = frames.len() - 1
             frames[p].entries += done.entries
+            frames[p].add_done(Done { entries: done.entries, packs })
             if frames[p].entries > capture.format.CAPTURE_ENTRIES_MAX { fail Stop.No { why: "the tree holds more than ${capture.format.CAPTURE_ENTRIES_MAX} entries" } }
         }
+    }
+}
+
+/// What `Facts.Memory` keeps.
+priv struct Memo {
+    packs: Map<capture.format.Key, i64> = Map.new()
+    next: i64 = 1
+    objects: Map<capture.format.Key, Vec<(i64, capture.format.Slot)>> = Map.new()
+    dirs: Map<capture.format.Key, Walked> = Map.new()
+}
+
+/// Facts kept in memory, for one project: for tests and for checking by hand.
+pub layer capture.check.Facts.Memory: Facts {
+    let st: std.sync.Shared<std.sync.Mutex<Memo>> = std.sync.Shared.new_mutex<Memo>(Memo {})
+
+    fn packs(packs: Vec<capture.format.Key>) -> Vec<(capture.format.Key, i64)> fails { Unsure } {
+        std.sync.Shared.with_mutex(st, { mut m =>
+            let out: Vec<(capture.format.Key, i64)> = []
+            for p in packs { if m.packs.get_cloned(p) is .Some(id) { out.push((p, id)) } }
+            out
+        })
+    }
+
+    fn add_pack(pack: capture.format.Key, size: u64, slots: Vec<capture.format.Slot>) -> i64 fails { Unsure } {
+        std.sync.Shared.with_mutex(st, { mut m =>
+            if m.packs.get_cloned(pack) is .Some(id) { return id }
+            let id = m.next
+            m.next += 1
+            m.packs.insert(pack, id)
+            for s in slots {
+                let had = m.objects.get_cloned(s.key) ?? []
+                had.push((id, s))
+                m.objects.insert(s.key, had)
+            }
+            id
+        })
+    }
+
+    fn objects(keys: Vec<capture.format.Key>, packs: Vec<i64>) -> Vec<(i64, capture.format.Slot)> fails { Unsure } {
+        std.sync.Shared.with_mutex(st, { mut m =>
+            let out: Vec<(i64, capture.format.Slot)> = []
+            for k in keys {
+                let .Some(xs) = m.objects.get_view(k) else { continue }
+                for (p, s) in xs { if packs.contains(p) { out.push((p, s)) } }
+            }
+            out
+        })
+    }
+
+    fn dirs(keys: Vec<capture.format.Key>) -> Vec<Walked> fails { Unsure } {
+        std.sync.Shared.with_mutex(st, { mut m =>
+            let out: Vec<Walked> = []
+            for k in keys { if m.dirs.get_cloned(k) is .Some(d) { out.push(d) } }
+            out
+        })
+    }
+
+    fn add_dirs(dirs: Vec<Walked>) fails { Unsure } {
+        std.sync.Shared.with_mutex(st, { mut m => for d in dirs { m.dirs.insert(d.key, d.clone()) } })
     }
 }

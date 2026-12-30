@@ -564,6 +564,9 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
     std.sys.Stdio.eprintln("  mend diff <session>     shows the change Codex made")
     std.sys.Stdio.eprintln("")
     std.sys.Stdio.eprintln("mend server status shows each part, and mend server stop stops them.")
+    std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln("Saves are sealed under the master key in ${secret_path(root, "store-key")}: without that file no save")
+    std.sys.Stdio.eprintln("can be read again. Back it up with the database, and keep it apart from ${std.path.join(root, "saves")}.")
 }
 
 /// `mend server stop`.

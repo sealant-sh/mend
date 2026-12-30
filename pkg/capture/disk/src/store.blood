@@ -73,4 +73,31 @@ pub layer DiskStore(root: str): capture.format.Store needs { Sys } {
         if n.to_u64() != len { fail .Short }
         out
     }
+
+    fn get(space: capture.format.Space, key: capture.format.Key, max: u64) -> Vec<u8> fails { capture.format.StoreError } {
+        let fd = Sys.open_path(bytes_of(object_path(root, space, key)).view_of(), 0)
+        if fd < 0 { fail io(-fd.to_i64()) }
+        let st: Vec<i64> = Vec.filled(13, 0i64)
+        let r = Sys.fstat(fd, mut st.items.slice_mut(0, 13))
+        if r < 0 || st[0].to_u32() & S_IFMT != S_IFREG || st[1].to_u64() > max {
+            let _ = Sys.close(fd)
+            if r < 0 { fail io(-r.to_i64()) }
+            if st[1].to_u64() > max { fail .Short }
+            fail .Io { errno: EINVAL }
+        }
+        let len = st[1].to_u64()
+        let out = Vec.filled(len, 0u8)
+        let at: u64 = 0
+        while at < len {
+            let n = Sys.pread(fd, mut out.items.slice_mut(at, len), at.to_i64())
+            if n <= 0 {
+                let _ = Sys.close(fd)
+                if n < 0 { fail io(-n) }
+                fail .Short
+            }
+            at += n.to_u64()
+        }
+        let _ = Sys.close(fd)
+        out
+    }
 }

@@ -153,7 +153,7 @@ priv fn heads_of(chains: [guestproto.Chain]) -> Vec<guestproto.Head> {
     out
 }
 
-priv fn save(r: Rig, final_save: bool) -> guestproto.Reply needs { Sys } fails { Broke } { call(r, .Save { final_save }, 600_000)? }
+priv fn save(r: Rig, final_save: bool) -> guestproto.Reply needs { Sys } fails { Broke } { call(r, .Save { final_save, stop: if final_save { 1 } else { 0 } }, 600_000)? }
 
 priv fn saved_heads(rep: guestproto.Reply) -> Vec<guestproto.Head> {
     match rep {
@@ -365,7 +365,7 @@ test "the guest killed at every moment of a save loses nothing saved, and its ne
             let _ = bash("cd '${a.repo}' && printf 'edit $k\\n' >> a.txt && printf '$k' > 'new-$k' && git rm -q --cached --ignore-unmatch 'new-${k + 99}' && git add -A >/dev/null && git commit -qm 'edit $k' && printf 'x' >> '${a.home}/.codex/sessions/2026/12/29/rollout-1.jsonl'")?
             a.up(25)?
             let c = a.conn()?
-            let _ = c.send(.Save { final_save: false })?
+            let _ = c.send(.Save { final_save: false, stop: 0 })?
             let _ = Sys.sleep_ms((100 * k).to_i32())
             a.kill()
             c.close()
@@ -949,7 +949,7 @@ test "the guest sleeps while its saves wait for a worker, and a Restore answers 
         let _ = bash("cd '${a.repo}' && for i in $$(seq 200); do printf x >> f$$i; done")?
         a.up(30)?
         let c = a.conn()?
-        let first = c.send(.Save { final_save: false })?
+        let first = c.send(.Save { final_save: false, stop: 0 })?
         let _ = Sys.sleep_ms(1_000)
         let before = guest_ticks(a)?
         let _ = Sys.sleep_ms(3_000)
@@ -1154,6 +1154,42 @@ test "the guest ships through its node: the oldest goes first, answers take it o
         assert call(a, .Shipped { chain: ch4.clone(), id: id4.clone(), answer: .LeaseLost }, 10_000)? == guestproto.Reply.Done
         let (chains, _, _) = saves(a)?
         assert chains.find { c => c.chain == ch4 && c.fenced && c.queued >= 1 } is .Some(_)
+        a.done()
+    }
+}
+
+@tag("guest-bin")
+@timeout(ms: 600_000)
+test "a queue file that cannot be read keeps every capture it named: nothing is swept while it is so" {
+    provide { std.sys.Host, Sys, capture.disk.Sys, czstd.Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.test.skip(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "lostq")?
+        make_workspace(a)?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        for i in 0u64..3 {
+            let _ = bash("printf 'edit $i\\n' >> '${a.repo}/a.txt'")?
+            let _ = save(a, false)?
+        }
+        a.down()
+        // What the repository's queue names, then the file broken.
+        let q = "${a.state}/capture/chains/repo/queue"
+        let named = bash("grep -o '\"key\":\"[0-9a-f]*\"' '$q' | cut -d'\"' -f4")?.trim()
+        assert !named.is_empty()
+        let _ = bash("printf 'not a queue' > '$q'")?
+        a.up(0)?
+        // Saves go on, and each is followed by a sweep.
+        let _ = bash("printf 'home edit\\n' >> '${a.home}/notes.txt'")?
+        let _ = save(a, false)?
+        let _ = save(a, false)?
+        for k in named.split("\n") {
+            let .Some(key) = capture.format.Key.parse(k.trim()) else { continue }
+            assert bash_ok("test -e '${capture.disk.object_path("${a.state}/capture/store", .Manifests, key)}'")
+        }
         a.done()
     }
 }

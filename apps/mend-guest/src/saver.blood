@@ -21,6 +21,9 @@ pub struct ChainRun {
     retry_at: u64 = 0
     backoff: u64 = 0
     head: Option<HeadText> = .None
+    /// Its queue's file could not be read: nothing is swept while it is so, since what the file
+    /// names is not known.
+    queue_lost: bool = false
     saved_at: u64 = 0
     saves: u64 = 0
     error: str = ""
@@ -54,6 +57,8 @@ priv struct Job {
 
 priv struct Asked {
     final_save: bool
+    /// The person's stop a final save is for.
+    stop: u64 = 0
     waiters: Vec<Waiter>
 }
 
@@ -162,15 +167,17 @@ pub fn Saver.begin(mut sv: Saver, now: u64) needs { Sys, capture.disk.Sys, std.s
     for d in chain_defs(k) {
         let def = d.clone()
         if sv.reconcile_ms > 0 { def.reconcile_ms = sv.reconcile_ms }
+        let queue_lost = false
         let queue = match read_queue(sv.state, def.name) {
             .Some(q) => q,
             .None => {
-                slog("the queue of ${def.name} cannot be read: it is not saved until it can")
+                slog("the queue of ${def.name} cannot be read: it is not saved, and nothing is swept, until it can")
+                queue_lost = true
                 ChainQueue {}
             },
         }
         let head: Option<HeadText> = if queue.head() is .Some(h) { .Some(HeadText { chain: def.name.clone(), id: h.id.clone(), n: h.n }) } else { .None }
-        let c = ChainRun { def: def.clone(), watch: Watch { max: sv.watch_max }, pending: true, first: now, last: now, head, queue }
+        let c = ChainRun { def: def.clone(), watch: Watch { max: sv.watch_max }, pending: true, first: now, last: now, head, queue, queue_lost }
         let ok = c.watch.start(def)
         if !ok { slog("cannot watch all of ${def.name} (${c.watch.count()} directories): it is walked every ${def.max_ms / 1000} s instead") }
         sv.chains.push(c)
@@ -293,7 +300,11 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
             }
         }
         let args: Vec<str> = ["save", "--state", sv.state.clone(), "--chain", "all"]
-        if a.final_save { args.push("--final") }
+        if a.final_save {
+            args.push("--final")
+            args.push("--stop")
+            args.push("${a.stop}")
+        }
         let run = sv.next_run()
         let pid = spawn_worker(sv, args, run)
         if pid <= 0 {
@@ -609,7 +620,7 @@ pub fn Saver.handle(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u6
             sv.begin(now)
             .Some(.Done)
         },
-        .Save { final_save } => {
+        .Save { final_save, stop } => {
             if sv.restoring { return .Some(failed(.Restoring)) }
             if sv.keep.is_none() { return .Some(failed(.NoKeep)) }
             if final_save && sv.is_frozen {
@@ -628,7 +639,7 @@ pub fn Saver.handle(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u6
                     return .None
                 }
             }
-            sv.asked.push(Asked { final_save, waiters: [Waiter { client, id }] })
+            sv.asked.push(Asked { final_save, stop, waiters: [Waiter { client, id }] })
             .None
         },
         .Thaw => {

@@ -30,7 +30,7 @@ priv fn every_request() -> Vec<Request> {
         .Next { bulk: true, wait_ms: 25_000 },
         .Shipped { chain: "repo", id: [7u8; 32].to_vec(), answer: .Damaged { space: .Packs, key: [3u8; 32].to_vec() } },
         .Shipped { chain: "home", id: [7u8; 32].to_vec(), answer: .Held },
-        .Save { final_save: true },
+        .Save { final_save: true, stop: 3 },
         .Thaw,
         .Saves,
         .Restore { heads: [sample_head()], keep: sample_keep() },

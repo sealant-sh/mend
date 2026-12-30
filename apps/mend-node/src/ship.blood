@@ -354,10 +354,19 @@ pub fn ship_one(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, lease: Lea
         at = end
     }
     let ask = nodeproto.RegisterAsk { session: lease.session.clone(), chain: chain.clone(), epoch: lease.epoch, id: id.hex() }
-    let reg = try post_json<nodeproto.RegisterAsk, nodeproto.RegisterAnswer>(reach, "/node/register", ask, 1_800_000)
-    let a = match move reg {
-        .Ok(a) => a,
-        .Err(a) => return .Later { why: "the register: ${a.status} ${a.why}" },
+    // A server busy checking others' captures is asked again after a second, as no failure: its
+    // checks of edits and of build chains have slots of their own, so the wait is short.
+    let busy_ms: u64 = 0
+    let a = loop {
+        let reg = try post_json<nodeproto.RegisterAsk, nodeproto.RegisterAnswer>(reach, "/node/register", ask, 1_800_000)
+        let got = match move reg {
+            .Ok(a) => a,
+            .Err(a) => return .Later { why: "the register: ${a.status} ${a.why}" },
+        }
+        if got.answer != "busy" { break got }
+        if busy_ms >= BUSY_MAX_MS { return .Later { why: "the server stayed busy checking other captures" } }
+        std.sys.Clock.sleep(std.time.millis(BUSY_WAIT_MS.to_i64()))
+        busy_ms += BUSY_WAIT_MS
     }
     let .Some(ans) = answer_of(a.answer) else { return .Later { why: "the server: ${a.answer} ${a.why}" } }
     // A capture of a megabyte or more says where its time went: the guest channel, or the rest.
@@ -371,8 +380,18 @@ pub fn ship_one(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, lease: Lea
         let _ = tell(mut c, chain, id, .LeaseLost)
         return .Fenced
     }
+    if ans is .WrongParent {
+        // The server's chain does not end where this capture continues it: shipping it again at
+        // once would get the same answer. It waits, and the person reads why.
+        let _ = tell(mut c, chain, id, .WrongParent)
+        return .Later { why: "the server's $chain does not end in the capture $n continues" }
+    }
     tell(mut c, chain, id, ans)
 }
+
+/// How long a lane waits to ask a busy server again, and for how long in all.
+pub const BUSY_WAIT_MS: u64 = 1_000
+pub const BUSY_MAX_MS: u64 = 600_000
 
 priv fn store_unhex(s: str) -> Vec<u8> {
     let out: Vec<u8> = []

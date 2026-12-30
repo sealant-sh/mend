@@ -22,6 +22,8 @@ pub service Store {
     fn size(space: Space, key: Key) -> u64 fails { StoreError }
     /// `len` bytes from `offset`, exactly.
     fn read(space: Space, key: Key, offset: u64, len: u64) -> Vec<u8> fails { StoreError }
+    /// The whole object, in one read of the store: `Short` when it holds more than `max` bytes.
+    fn get(space: Space, key: Key, max: u64) -> Vec<u8> fails { StoreError }
 }
 
 /// What is wrong with what a store returned, and where.
@@ -55,12 +57,11 @@ pub struct Damaged {
 
 /// A manifest by its id, checked against it and decoded.
 pub fn load_manifest(id: Key) -> Manifest needs { Store } fails { Damaged } {
-    let size = Store.size(.Manifests, id) catch {
+    let bytes = Store.get(.Manifests, id, MANIFEST_MAX) catch {
         StoreError.Missing => fail Damaged { problem: .Missing, manifest: .Some(id) },
+        StoreError.Short => fail Damaged { problem: .TooLarge, manifest: .Some(id) },
         e => fail Damaged { problem: .Store(e), manifest: .Some(id) },
     }
-    if size > MANIFEST_MAX { fail Damaged { problem: .TooLarge, manifest: .Some(id) } }
-    let bytes = Store.read(.Manifests, id, 0, size) catch { e => fail Damaged { problem: .Store(e), manifest: .Some(id) } }
     if Key.of(bytes.view_of()) != id { fail Damaged { problem: .NotItsKey, manifest: .Some(id) } }
     decode_manifest(bytes.view_of()) catch { m => fail Damaged { problem: .Malformed(m.why), manifest: .Some(id), at: m.at } }
 }

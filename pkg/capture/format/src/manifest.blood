@@ -43,6 +43,9 @@ pub struct Manifest {
     /// rebuild of a tree that did not change would otherwise have the refused capture's id, which
     /// the server refuses for good.
     pub rebuild: u64 = 0
+    /// For a final capture, the number of the stop it was made for (0 for none): the server counts
+    /// a stop saved only by final captures of that stop or of a retry of it.
+    pub stop: u64 = 0
 }
 
 priv fn kind_num(k: CaptureKind) -> u64 {
@@ -78,6 +81,7 @@ pub fn encode_manifest(m: Manifest) -> Vec<u8> {
     if !m.packs.is_empty() { fields += 1 }
     if !m.sealed.is_empty() { fields += 1 }
     if m.rebuild != 0 { fields += 1 }
+    if m.stop != 0 { fields += 1 }
     put_map(mut out, fields)
     put_uint(mut out, 0)
     put_uint(mut out, VERSION)
@@ -137,6 +141,10 @@ pub fn encode_manifest(m: Manifest) -> Vec<u8> {
     if m.rebuild != 0 {
         put_uint(mut out, 13)
         put_uint(mut out, m.rebuild)
+    }
+    if m.stop != 0 {
+        put_uint(mut out, 14)
+        put_uint(mut out, m.stop)
     }
     std.bytes.Bytes.into_vec(move out)
 }
@@ -220,6 +228,9 @@ pub fn decode_manifest(data: [u8]) -> Manifest fails { Malformed } {
         } else if k == 13 {
             m.rebuild = r.uint(data)?
             if m.rebuild == 0 { fail bad_at(.Default, fat) }
+        } else if k == 14 {
+            m.stop = r.uint(data)?
+            if m.stop == 0 { fail bad_at(.Default, fat) }
         } else {
             fail bad_at(.UnknownField, fat)
         }

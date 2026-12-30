@@ -22,16 +22,19 @@ was made by a newer Mend, and is refused.
 ## Saves
 
 With `--store`, the server keeps workspaces' saves (`docs/blood-capture-step3.md`): in `DIR`, or in
-the S3 bucket `MEND_S3_ENDPOINT` (`http://ADDR:PORT`; a TLS store goes through a proxy here),
+the S3 bucket `MEND_S3_ENDPOINT` (`http://ADDR:PORT`: only plain HTTP yet, so only a store on this
+machine or a private network you trust; TLS to the store is needed before any other; the store must
+refuse a put with `If-None-Match: *` to a taken name, as AWS S3 and MinIO do),
 `MEND_S3_BUCKET`, `MEND_S3_REGION`, `MEND_S3_ACCESS_KEY_ID` and `MEND_S3_SECRET_ACCESS_KEY_FILE`
 name. Objects are sealed by the node to each project's key; each project's private key is sealed
-under the master key in `--store-key-file`, made 0600 on first start. Lose that file and the saves
-cannot be read. Without `--store`, sessions run and nothing is saved off their machines.
+under the master key in `--store-key-file`, made 0600 on first start, which the server says as it
+makes it. Lose that file and no save can be read again: back it up with the database, apart from the
+store. Without `--store`, sessions run and nothing is saved off their machines.
 
 A node, under its token, takes a worktree's lease (`POST /node/lease`), asks which objects the store
 lacks and gets a presigned URL for each (`/node/plan`), and registers a capture (`/node/register`):
-the server reads it back through the project's key, checks it restores (`capture.check`, at most
-two at once and one per project), and appends it to its chain under the live epoch. `/node/save` is
+the server reads it back through the project's key, checks it restores (`capture.check`, with
+slots for build chains apart from the rest; a register with none free is answered `busy`), and appends it to its chain under the live epoch. `/node/save` is
 the node's word on a stop. For a person: `POST /sessions/{id}/stop` asks for a final save, and
 `GET /sessions/{id}/saves` says `saving as it goes`, `saving`, `saved`, or `not saved · <why> ·
 workspace kept`, with each chain's newest capture.

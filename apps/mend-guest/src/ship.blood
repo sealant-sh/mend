@@ -29,7 +29,7 @@ pub const SHIPPERS_MAX: u64 = 8
 pub fn commit_result(state: str, mut c: ChainRun, r: ResultFile, now: u64) -> str needs { capture.disk.Sys, std.sys.Stdio } {
     if r.unchanged { return "" }
     let .Some(key) = capture.format.Key.parse(r.id) else { return "its id cannot be read" }
-    let p = Plan { rebuild: r.plan_rebuild, n: r.plan_n, parent: r.plan_parent.clone(), mark: r.plan_mark, count: r.plan_count, base: "", fin: r.final_save }
+    let p = Plan { rebuild: r.plan_rebuild, n: r.plan_n, parent: r.plan_parent.clone(), mark: r.plan_mark, count: r.plan_count, base: "", fin: r.final_save, stop: r.plan_stop }
     let next = c.queue.clone()
     if !next.commit(p, key, r.final_save) { return "the queue no longer puts it at ${r.plan_n}" }
     let e = write_queue(state, c.def.name, next)
@@ -144,6 +144,12 @@ pub fn Saver.shipped(mut sv: Saver, mut clients: Vec<Client>, chain: str, key: V
 pub fn Saver.sweep(mut sv: Saver) -> u64 needs { capture.disk.Sys, std.sys.Fs, std.sys.Stdio } {
     if !sv.sweep_due || !sv.jobs.is_empty() || sv.restoring || sv.restore_pid > 0 || !sv.incoming.is_empty() || sv.keep.is_none() { return 0 }
     sv.sweep_due = false
+    for c in sv.chains {
+        if c.queue_lost {
+            slog("the queue of ${c.def.name} cannot be read: nothing is swept")
+            return 0
+        }
+    }
     let store = store_dir(sv.state)
     let manifests: Set<capture.format.Key> = Set.new()
     for c in sv.chains { for k in c.queue.live() { let _ = manifests.insert(k) } }

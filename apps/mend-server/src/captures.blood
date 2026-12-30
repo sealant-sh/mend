@@ -5,8 +5,9 @@ namespace mend.server
 // key, then registers the capture. The server checks that the capture restores before it
 // acknowledges it (`capture.check`), and appends it to its chain under the live epoch
 // (`store.register`). Everything here runs on API workers, so a long check never holds up a
-// turn, and at most VERIFY_SLOTS checks run at once, one per project, so one workspace's first
-// save of a large tree never holds up another's edit.
+// turn. Build chains' checks and the rest's have slots of their own (BULK_SLOTS, SMALL_SLOTS), so
+// a first save of a large tree never holds up an edit; a register that finds no slot free is told
+// `busy`, which the node asks again after a second, as no failure.
 //
 // Encryption is the node's: it seals each object to the project's public key as it uploads it,
 // so the store, S3 included, only ever holds ciphertext, and the node holds nothing that opens
@@ -17,12 +18,18 @@ namespace mend.server
 pub struct Keeping {
     pub objects: objstore.Objects
     pub master: Vec<u8>
+    /// For tests: how long each build chain's check waits before it starts.
+    pub slow_check_ms: u64 = 0
 }
 
-/// Checks running at once, across projects.
-pub const VERIFY_SLOTS: u64 = 2
-/// The most directories walked before that a check loads, about 50 MB of them.
-pub const KNOWN_DIRS_MAX: u64 = 500_000
+/// Checks of the repository's and the home's captures running at once, in all and of one
+/// project: an edit's check takes milliseconds, and never waits on a build chain's.
+pub const SMALL_SLOTS: u64 = 4
+pub const SMALL_PER_PROJECT: u64 = 2
+/// Checks of build chains' captures running at once, in all and of one project: a first save of
+/// node_modules may take a minute, and two workspaces of a project each have one.
+pub const BULK_SLOTS: u64 = 2
+pub const BULK_PER_PROJECT: u64 = 2
 
 pub const LEASE_ROUTE: u32 = 101
 pub const PLAN_ROUTE: u32 = 102
@@ -98,7 +105,11 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
         if fault == "full" { return refuse(507, "full", "the store is full") }
         if fault == "cut" { return refuse(500, "internal", "the store failed half way") }
         if fault == "lose" { return .Reply(http.Response.bytes(200, [])) }
-        return match k.objects.disk_put(token, req.body_bytes()) {
+        // A pack that opens under the project's key and is not its key's, as a node meaning harm
+        // could upload one.
+        let garbled: Vec<u8> = if fault == "garble" { garble(k, token)? } else { [] }
+        let body = if garbled.is_empty() { req.body_bytes() } else { garbled.view_of() }
+        return match k.objects.disk_put(token, body) {
             .Kept => .Reply(http.Response.bytes(200, [])),
             .There => .Reply(http.Response.bytes(412, [])),
             .Refused => refuse(403, "refused", "this URL does not let that be put"),
@@ -144,8 +155,10 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
                 let max = if space == .Packs { capture.format.PACK_MAX } else { capture.format.MANIFEST_MAX }
                 if o.size > max { return refuse(400, "invalid", "an object past its bound") }
                 if space == .Packs && store.pack_checked(w.project_id, key.b.to_vec())? { continue }
-                // One the store has already is not put again: its bytes are checked at register.
-                if (try k.objects.size(w.project_id, space, key)).is_ok() { continue }
+                // A pack the store has already is not put again: its bytes are checked at register.
+                // A manifest is small, and a put to its taken name is answered 412, which the node
+                // counts as put: it costs no request to the store here.
+                if space == .Packs && (try k.objects.size(w.project_id, space, key)).is_ok() { continue }
                 let .Some(url) = (try k.objects.put_url(w.project_id, space, key, capture.vault.sealed_size(o.size))).ok() else { return refuse(503, "unavailable", "the store cannot sign a URL") }
                 puts.push(nodeproto.Put { space: o.space.clone(), key: o.key.clone(), url })
             }
@@ -181,6 +194,14 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
         },
         _ => refuse(404, "not_found", "no such resource"),
     }
+}
+
+/// For the test fault `garble`: other bytes sealed as pack `token` names, or none.
+priv fn garble(k: Keeping, token: str) -> Vec<u8> needs { sql.Db, ossl.Sys, std.sys.Clock } fails { sql.Error } {
+    let .Some(g) = objstore.check_grant(k.objects.token_secret.view_of(), token, objstore.unix_now()) else { return [] }
+    if g.space != .Packs { return [] }
+    let .Some((public, _)) = project_keys(k, g.project)? else { return [] }
+    (try capture.vault.seal(public.view_of(), g.space, g.key, std.bytes.of_str("not this pack").view_of())).ok() ?? []
 }
 
 /// Workspace names as `runtime.valid_id` takes them: a-z, 0-9 and -, 1 to 63.
@@ -230,6 +251,7 @@ priv fn register_capture(k: Keeping, w: store.WorktreeRow, chain: str, epoch: u3
     r.n = m.n
     r.parent = if m.parent is .Some(p) { p.b.to_vec() } else { [] }
     r.kind = kind_name(m.kind)
+    r.stop = if m.kind == .Final { m.stop } else { 0 }
     // A manifest must say it is what the node registers it as.
     let says_it = m.chain == std.bytes.of_str(chain) && m.worktree == std.bytes.of_str(w.id) && m.epoch == epoch.to_u64() && m.n > 0
     if !says_it {
@@ -238,22 +260,33 @@ priv fn register_capture(k: Keeping, w: store.WorktreeRow, chain: str, epoch: u3
     }
     let pre = store.precheck(r)?
     if pre != capture.Answer.Taken { return nodeproto.RegisterAnswer { answer: answer_name(pre) } }
-    if !Hub.verify_begin(w.project_id, VERIFY_SLOTS) { return nodeproto.RegisterAnswer { answer: "again", why: "the server is checking other captures; ask again" } }
-    let checked = try check_and_record(reader_again(k, w)?, w.project_id, id, m.packs)
-    Hub.verify_end(w.project_id)
-    let verdict = checked?
+    let bulk = chain.starts_with("bulk-")
+    let free = if bulk { Hub.verify_begin(w.project_id, true, BULK_SLOTS, BULK_PER_PROJECT) } else { Hub.verify_begin(w.project_id, false, SMALL_SLOTS, SMALL_PER_PROJECT) }
+    if !free { return nodeproto.RegisterAnswer { answer: "busy", why: "the server is checking other captures" } }
+    // For tests, a build chain's check that takes its time.
+    if bulk && k.slow_check_ms > 0 { sleep_ms(k.slow_check_ms) }
+    let reader = reader_again(k, w)?
+    let verdict = provide { objstore.SealedStore(reader), DbFacts(w.project_id) } { capture.check.check(id, capture.check.Budget {}) }
+    Hub.verify_end(w.project_id, bulk)
     match verdict {
         .Good { .. } => {
             let got = store.register(r, true, "")?
             if got.answer == capture.Answer.Taken { log_capture("registered ${chain} ${m.n} of worktree ${w.id}") }
             nodeproto.RegisterAnswer { answer: answer_name(got.answer) }
         },
-        .Refused { why } => {
+        .Refused { why, damaged } => {
             log_capture("refused ${chain} ${m.n} of worktree ${w.id}: $why")
+            // A pack the store holds that is not its key's is removed, so the rebuild can put it
+            // again. One a check found good never is: a registered capture may name it.
+            for p in damaged {
+                if !store.pack_checked(w.project_id, p.b.to_vec())? && k.objects.remove(w.project_id, .Packs, p) {
+                    log_capture("removed pack ${p.hex()} of project ${w.project_id}: it is not its key's")
+                }
+            }
             let got = store.register(r, false, why)?
             nodeproto.RegisterAnswer { answer: answer_name(got.answer), why }
         },
-        .Again { why, .. } => nodeproto.RegisterAnswer { answer: "again", why },
+        .Again { why } => nodeproto.RegisterAnswer { answer: "again", why },
     }
 }
 
@@ -262,26 +295,70 @@ priv fn reader_again(k: Keeping, w: store.WorktreeRow) -> objstore.SealedReader 
     objstore.SealedReader { objects: k.objects.clone(), project: w.project_id.clone(), public, private }
 }
 
-/// Runs the check with what the project already knows good, and keeps what it found good.
-priv fn check_and_record(reader: objstore.SealedReader, project: str, id: capture.format.Key, packs: Vec<capture.format.Key>) -> capture.check.Verdict needs { sql.Db, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
-    let known = capture.check.Known {}
-    for p in packs { if store.pack_checked(project, p.b.to_vec())? { let _ = known.packs.insert(p) } }
-    // At most KNOWN_DIRS_MAX of them: past that a directory is walked again, which costs time and
-    // never memory.
-    for (key, n) in store.dirs_checked(project, KNOWN_DIRS_MAX)? {
-        if capture.format.Key.from_bytes(key.view_of()) is .Some(kk) { known.dirs.insert(kk, n) }
+priv fn unsure(e: sql.Error) -> capture.check.Unsure { capture.check.Unsure { why: std.text.show(e) } }
+
+priv fn kind_code(k: capture.format.ObjectKind) -> i64 { match k { .Chunk => 0, .Dir => 1, .List => 2 } }
+
+priv fn slot_of(r: store.ObjectRow) -> Option<capture.format.Slot> {
+    let key = capture.format.Key.from_bytes(r.key.view_of()) ?? return .None
+    let kind: capture.format.ObjectKind = match r.kind { 0 => .Chunk, 1 => .Dir, 2 => .List, _ => return .None }
+    if r.off < 0 || r.len <= 0 || r.size <= 0 { return .None }
+    .Some(capture.format.Slot { key, kind, size: r.size.to_u64(), offset: r.off.to_u64(), len: r.len.to_u64() })
+}
+
+priv fn keys_of(keys: Vec<capture.format.Key>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for k in keys { out.push(k.b.to_vec()) }
+    out
+}
+
+/// What the server knows of one project's captures, from the database (`capture.check.Facts`).
+priv layer DbFacts(project: str): capture.check.Facts needs { sql.Db } {
+    fn packs(packs: Vec<capture.format.Key>) -> Vec<(capture.format.Key, i64)> fails { capture.check.Unsure } {
+        let rows = store.known_packs(project, keys_of(packs)) catch { e => fail unsure(e) }
+        let out: Vec<(capture.format.Key, i64)> = []
+        for r in rows { if capture.format.Key.from_bytes(r.key.view_of()) is .Some(k) { out.push((k, r.id)) } }
+        out
     }
-    let v = provide { objstore.SealedStore(reader) } { capture.check.check(id, known, capture.check.Budget {}) }
-    let (new_packs, new_dirs): (Vec<(capture.format.Key, u64, u64)>, Vec<(capture.format.Key, u64)>) = match v {
-        .Good { packs, dirs } => (packs.clone(), dirs.clone()),
-        .Again { packs, dirs, .. } => (packs.clone(), dirs.clone()),
-        .Refused { .. } => ([], []),
+
+    fn add_pack(pack: capture.format.Key, size: u64, slots: Vec<capture.format.Slot>) -> i64 fails { capture.check.Unsure } {
+        let rows: Vec<store.ObjectRow> = Vec.with_capacity(slots.len())
+        for s in slots { rows.push(store.ObjectRow { key: s.key.b.to_vec(), pack: 0, kind: kind_code(s.kind), off: s.offset.to_i64(), len: s.len.to_i64(), size: s.size.to_i64() }) }
+        store.add_pack(project, pack.b.to_vec(), size, rows) catch { e => fail unsure(e) }
     }
-    for (p, size, objects) in new_packs { store.record_pack(project, p.b.to_vec(), size, objects)? }
-    let dirs: Vec<(Vec<u8>, u64)> = []
-    for (d, n) in new_dirs { dirs.push((d.b.to_vec(), n)) }
-    store.record_dirs(project, dirs)?
-    v
+
+    fn objects(keys: Vec<capture.format.Key>, packs: Vec<i64>) -> Vec<(i64, capture.format.Slot)> fails { capture.check.Unsure } {
+        let rows = store.find_objects(project, keys_of(keys), packs) catch { e => fail unsure(e) }
+        let out: Vec<(i64, capture.format.Slot)> = []
+        for r in rows { if slot_of(r) is .Some(s) { out.push((r.pack, s)) } }
+        out
+    }
+
+    fn dirs(keys: Vec<capture.format.Key>) -> Vec<capture.check.Walked> fails { capture.check.Unsure } {
+        let rows = store.known_dirs(project, keys_of(keys)) catch { e => fail unsure(e) }
+        let out: Vec<capture.check.Walked> = []
+        for r in rows {
+            let .Some(key) = capture.format.Key.from_bytes(r.key.view_of()) else { continue }
+            let packs: Option<Vec<i64>> = if r.capped { .None } else {
+                let v: Vec<i64> = []
+                for p in r.packs.split(" ") { let n: Option<i64> = try std.num.parse_i64(p)
+                    if n is .Some(x) { v.push(x) } }
+                .Some(v)
+            }
+            out.push(capture.check.Walked { key, entries: r.entries.to_u64(), packs, frame: r.frame.clone() })
+        }
+        out
+    }
+
+    fn add_dirs(dirs: Vec<capture.check.Walked>) fails { capture.check.Unsure } {
+        let rows: Vec<store.DirFact> = Vec.with_capacity(dirs.len())
+        for d in dirs {
+            let ps: Vec<str> = []
+            if d.packs is .Some(v) { for p in v { ps.push("$p") } }
+            rows.push(store.DirFact { key: d.key.b.to_vec(), entries: d.entries.to_i64(), packs: std.text.join(ps, " "), capped: d.packs.is_none(), frame: d.frame.clone() })
+        }
+        store.add_dirs(project, rows) catch { e => fail unsure(e) }
+    }
 }
 
 /// What a person reads about a session's saves.
@@ -298,7 +375,10 @@ pub fn saves_of(s: store.SaveRow, w: Option<store.WorktreeRow>, rows: Vec<store.
                 ("stopping", "saving", "", true)
             }
         },
-        _ => ("live", "saving as it goes", "", false),
+        _ => {
+            let trouble = if w is .Some(wt) { wt.trouble.clone() } else { "" }
+            if trouble.is_empty() { ("live", "saving as it goes", "", false) } else { ("live", "not saving · $trouble", trouble, false) }
+        },
     }
     let chains: Vec<api.ChainSaved> = []
     let last: i64 = -1

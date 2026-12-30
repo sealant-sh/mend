@@ -170,7 +170,7 @@ jobs:
           grep -q ' skipped=0 refused=0' out/docker-net-tests.txt || { echo "a Docker network test was skipped or refused" >&2; exit 1; }
           grep -q 'executed=5 ' out/docker-net-tests.txt || { echo "not every Docker network test ran" >&2; exit 1; }
 
-  # Saves leaving a workspace: the real server with a store on its disk and in S3 (a Garage
+  # Saves leaving a workspace: the real server with a store on its disk and in S3 (a MinIO
   # container of the job's own), the real node and Docker workspaces. A store that misbehaves,
   # URLs that expire, kills at random moments, the server away, another workspace taking the
   # worktree, and a stop whose node or server goes away; each restore compared by find and
@@ -234,7 +234,7 @@ jobs:
             if grep -q 'SKIPPED' "$f"; then echo "a saves test was skipped, which proves nothing" >&2; exit 1; fi
             grep -q ' skipped=0 refused=0' "$f" || { echo "a saves test was skipped or refused" >&2; exit 1; }
           done
-          grep -q 'executed=8 ' out/saves-tests.txt || { echo "not every saves test ran" >&2; exit 1; }
+          grep -q 'executed=9 ' out/saves-tests.txt || { echo "not every saves test ran" >&2; exit 1; }
       - name: Remove the S3 store
         if: always()
         run: docker rm -f mend-ci-s3 || true

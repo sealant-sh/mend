@@ -21,9 +21,13 @@ priv fn pattern(n: u64, salt: u64) -> Vec<u8> {
 }
 
 priv fn put(url: str, server: str, body: [u8]) -> u16 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    put_with(url, server, body, [("If-None-Match", "*")])
+}
+
+priv fn put_with(url: str, server: str, body: [u8], headers: Vec<(str, str)>) -> u16 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let full = if url.starts_with("/") { "$server$url" } else { url.clone() }
     let u = parse_url(full) ?? return 0
-    let r = fetch("PUT", u, [("If-None-Match", "*")], body, 65_536, 60_000) ?? return 0
+    let r = fetch("PUT", u, headers, body, 65_536, 60_000) ?? return 0
     r.status
 }
 
@@ -35,11 +39,25 @@ priv fn round_trip(objs: Objects, server: str) needs { std.sys.Fs, std.sys.Net, 
     let key = capture.format.Key.of(plain.view_of())
     let sealed = capture.vault.seal(pk.public.view_of(), .Packs, key, plain.view_of())?
     let url = objs.put_url(project, .Packs, key, sealed.len())?
+    // A put that leaves out If-None-Match: refused on S3, whose URL signs it.
+    let other_bytes = capture.vault.seal(pk.public.view_of(), .Packs, key, plain.view_of())?
+    assert other_bytes != sealed
+    if server.is_empty() {
+        // Refused with 400 or 403, or the connection ended before the body was taken: nothing is
+        // kept either way.
+        let bare = put_with(url, server, other_bytes.view_of(), [])
+        assert bare != 200
+        assert (try objs.get(project, .Packs, key, sealed.len())) == .Err(StoreFault.Missing)
+    }
     assert put(url, server, sealed.view_of()) == 200
-    // Write-once: a second put keeps the first.
-    let again = put(url, server, sealed.view_of())
-    assert again == 412 || again == 200
+    // Write-once: a second put, of other bytes, is refused, and the first stays, with the header
+    // or without it.
+    assert put(url, server, other_bytes.view_of()) == 412
+    let bare_again = put_with(url, server, other_bytes.view_of(), [])
+    assert bare_again != 200
+    assert objs.get(project, .Packs, key, sealed.len())? == sealed
     let r = SealedReader { objects: objs.clone(), project: project.clone(), public: pk.public.clone(), private: pk.private.clone() }
+    assert r.get(.Packs, key, plain.len())? == plain
     assert r.size(.Packs, key)? == plain.len()
     for (at, len) in [(0u64, 1u64), (5, 100), (capture.vault.SEGMENT - 3, 10), (capture.vault.SEGMENT, capture.vault.SEGMENT + 9), (plain.len() - 1, 1), (0, plain.len())] {
         assert r.read(.Packs, key, at, len)? == plain.slice(at, at + len)
@@ -85,7 +103,7 @@ test "the S3 store refuses an expired URL and one for another object" {
         }
         let key = capture.format.Key.of(std.bytes.of_str("expiring").view_of())
         let old = s3.url("PUT", object_name("p", .Packs, key), unix_now() - 1_000, 60)?
-        // AWS answers 403 to an expired URL, Garage 400: either refuses it.
+        // AWS answers 403 to an expired URL, others 400: either refuses it.
         let e = put(old, "", std.bytes.of_str("x").view_of())
         assert e == 403 || e == 400
         let good = s3.url("PUT", object_name("p", .Packs, key), unix_now(), 60)?

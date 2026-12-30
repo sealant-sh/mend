@@ -81,6 +81,8 @@ pub struct ResultFile {
     pub plan_parent: str = ""
     pub plan_mark: bool = false
     pub plan_count: u64 = 0
+    /// The stop a final capture is for, as the queue keeps it.
+    pub plan_stop: u64 = 0
     pub final_save: bool = false
 }
 
@@ -291,7 +293,7 @@ priv fn status_of(ok: bool, written: bool) -> u8 { if !written { EXIT_NO_RESULT 
 
 /// Saves one chain: reads it into the store against its last capture and index, then writes its
 /// index and head. Returns whether it is saved.
-pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, slow_ms: u64, run: str) -> u8 needs { capture.disk.Sys, czstd.Sys, std.tasks.Tasks, std.sys.Stdio } {
+pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, stop: u64, slow_ms: u64, run: str) -> u8 needs { capture.disk.Sys, czstd.Sys, std.tasks.Tasks, std.sys.Stdio } {
     let dir = chain_dir(state, def.name)
     let t0 = capture.disk.Sys.now_ns()
     let result = ResultFile { ok: false, chain: def.name.clone(), run: run.clone() }
@@ -311,7 +313,7 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
         let w = write_result(state, result)
         return status_of(false, w)
     }
-    let .Some(plan) = cq.plan(final_save) else {
+    let .Some(plan) = cq.plan(final_save, stop) else {
         result.fault = "Failed"
         result.detail = "the queue of ${def.name} has nowhere to put a capture"
         let w = write_result(state, result)
@@ -322,6 +324,7 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
     result.plan_parent = plan.parent.clone()
     result.plan_mark = plan.mark
     result.plan_count = plan.count
+    result.plan_stop = if plan.fin || final_save { plan.stop } else { 0 }
     result.final_save = final_save || plan.fin
     let kind: capture.format.CaptureKind = if plan.fin { .Final } else { kind }
     let n = plan.n
@@ -375,7 +378,7 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
     let opts = capture.disk.Options {
         kind: if kind == .Auto && plan.mark { .Mark } else { kind }, chain: std.bytes.of_str(def.name), n, parent: parent_id, select: def.select, peers,
         worktree: std.bytes.of_str(if keep is .Some(k) { k.worktree.clone() } else { "" }), epoch: if keep is .Some(k) { k.epoch.to_u64() } else { 0 },
-        base: base_id, rebuild: plan.count,
+        base: base_id, rebuild: plan.count, stop: if kind == .Final { plan.stop } else { 0 },
         keep_shared: def.name == "repo", skip_unchanged: kind == .Auto && !plan.rebuild, slow_ms,
         // An automatic save compresses one object at a time, beside the agent's work; a final
         // one, with every process stopped, as many as half the cores.
@@ -424,7 +427,7 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
 }
 
 /// `mend-guest save --state DIR (--chain NAME | --all) [--final]`.
-pub fn run_save(state: str, chain: str, final_save: bool, run: str) -> u8 needs { capture.disk.Sys, czstd.Sys, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, Sys } {
+pub fn run_save(state: str, chain: str, final_save: bool, stop: u64, run: str) -> u8 needs { capture.disk.Sys, czstd.Sys, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, Sys } {
     let slow: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_GUEST_SLOW_MS") ?? "0")
     let slow_ms = slow ?? 0
     // An automatic save gives way to the workspace; a final one has the machine to itself.
@@ -438,7 +441,7 @@ pub fn run_save(state: str, chain: str, final_save: bool, run: str) -> u8 needs 
     let worst: u8 = 0
     for def in chain_defs(k) {
         if chain != "all" && def.name != chain { continue }
-        worst = std.num.max(worst, save_chain(state, def, kind, slow_ms, run))
+        worst = std.num.max(worst, save_chain(state, def, kind, stop, slow_ms, run))
     }
     worst
 }
