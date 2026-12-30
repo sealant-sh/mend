@@ -609,3 +609,33 @@ test "a node forgotten while it is connected gets nothing more, and its session 
         assert forgotten_live("a node forgotten while it is connected gets nothing more")
     }
 }
+
+/// A deleted session's workspace goes as soon as its slot has nothing to do, not after the slot's
+/// idle time: here ten minutes, against a deadline of one.
+priv fn removed_before_idle(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, [], ["MEND_NODE_TEST_IDLE_MS=600000"], mut failures) else { return node_unset() }
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let started = now_ns()
+        let _ = delete_by_api(s, s.sid, mut failures)?
+        let gone = purged(s, s.sid, 60_000)
+        let secs = (now_ns() - started) / 1_000_000_000
+        std.sys.Stdio.eprintln("removed before idle: purged ${if gone { "" } else { "not " }}within ${secs} s of the delete, with a slot idle time of 600 s")
+        check(mut failures, gone, "the deleted session is purged within a minute, though its slot would keep it for ten")
+        let said = std.sys.Fs.read_text(s.node_log) ?? ""
+        check(mut failures, said.contains("workspace ${store.workspace_name(s.sid)}: removed"), "the node removed its workspace")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("removal")
+@timeout(ms: 900_000)
+test "a deleted session's workspace goes as soon as its slot has nothing to do, not after the slot's idle time" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert removed_before_idle("a deleted session's workspace goes as soon as its slot has nothing to do")
+    }
+}

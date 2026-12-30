@@ -1,0 +1,49 @@
+namespace nodeproto
+
+// Pairing a machine, as JSON over HTTP, before it has a token: access's approvals, of kind
+// `machine`. The machine makes its own token and sends only its SHA-256, with a secret it asks
+// after the approval with; the server answers with a short code and the approval page's URL for a
+// signed-in person. Once they approve, the node is made with that hash: the token never crosses
+// the network.
+
+pub const APPROVALS_PATH: str = "/auth/approvals"
+/// `POST /node/token`: a machine replaces its token, and shows the new one with `/node/token/confirm`.
+pub const TOKEN_PATH: str = "/node/token"
+pub const TOKEN_CONFIRM_PATH: str = "/node/token/confirm"
+
+@derive(std.Json, Eq, Show)
+pub struct ApprovalAsk {
+    pub machine: str
+    /// The SHA-256 of the token the machine made, in hex.
+    pub key_sha256: str
+    /// The hex of 32 random bytes: what it asks after the approval with.
+    pub poll: str
+    pub kind: str = "machine"
+    pub platform: str = ""
+    pub version: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ApprovalGiven {
+    pub id: str
+    /// For the person: `XXXX-XXXX`.
+    pub code: str
+    /// The approval page, for the person.
+    pub url: str
+    pub expires_in_secs: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ApprovalPoll { pub poll: str }
+
+@derive(std.Json, Eq, Show)
+pub struct ApprovalNow {
+    /// `waiting`, `approved`, `denied` or `expired`.
+    pub state: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TokenNew { pub token_sha256: str }
+
+@derive(std.Json, Eq, Show)
+pub struct TokenDone { pub state: str }

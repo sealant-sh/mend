@@ -61,7 +61,7 @@ pub fn people_access(r: api.Route) -> RouteAccess {
 }
 
 /// Answers a route of people and access.
-pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { sql.Db, Hub, ossl.Sys, std.sys.Random } fails { sql.Error } {
+pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { sql.Db, Hub, ossl.Sys, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     if route == api.Route.ApprovePage || route == api.Route.ApproveForm { return answer_approve_page(route, req)? }
     if people_access(route) == RouteAccess.Secret { return answer_secret(route, req)? }
     let a = match caller_of(req, route.method())? {
@@ -363,7 +363,7 @@ priv fn accepted_reply(got: store.Accepted, key: str) -> http.Outcome {
 }
 
 /// The routes whose authority is a secret they carry.
-priv fn answer_secret(route: api.Route, req: http.Request) -> http.Outcome needs { sql.Db, Hub, ossl.Sys, std.sys.Random } fails { sql.Error } {
+priv fn answer_secret(route: api.Route, req: http.Request) -> http.Outcome needs { sql.Db, Hub, ossl.Sys, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let w = Hub.web()
     // A page of another site must not sign a visitor in, set their password or make them join.
     if route != api.Route.PollApproval && route != api.Route.StartApproval && cross_site_write(req, w) { return forbidden("a request from another site is refused") }
@@ -437,8 +437,11 @@ priv fn answer_secret(route: api.Route, req: http.Request) -> http.Outcome needs
             }
             accepted_reply(got, key)
         },
-        .StartApproval => start_approval_route(req)?,
+        // Machines and terminals asking to be approved, by the address they ask from: a flood is
+        // refused before the database is asked (`Hub.pair_allowed`).
+        .StartApproval => if Hub.pair_allowed(client_addr(req), std.sys.Clock.now()) { start_approval_route(req)? } else { error_reply(429, "too_many", "too many requests to be approved from this address; try again in a few seconds") },
         .PollApproval => {
+            if !Hub.pair_allowed(client_addr(req), std.sys.Clock.now()) { return error_reply(429, "too_many", "too many requests to be approved from this address; try again in a few seconds") }
             let aid = req.param(0) ?? ""
             let d = match move read_body<api.PollDraft>(req) { .Ok(d) => d, .Err(r) => return r }
             if !api.is_uuid(aid) || !is_secret(d.poll) { return not_found() }

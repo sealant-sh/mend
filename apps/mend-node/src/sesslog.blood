@@ -225,6 +225,9 @@ pub struct SessionState {
     pub login_paths: Vec<str> = []
     /// The workspace's proxy holds a login's secrets.
     pub brokered: bool = false
+    /// Agent processes whose stop did not go through: each is stopped before the next one
+    /// starts, so two never run in one workspace, nor one on a login that was withdrawn.
+    @std.Json(omit_empty) pub strays: Vec<str> = []
 }
 
 pub fn session_dir(root: str, session: str) -> str { std.path.join(std.path.join(root, "sessions"), session) }

@@ -56,9 +56,14 @@ pub fn start_approval_route(req: http.Request) -> http.Outcome needs { sql.Db, H
     if machine.is_empty() || machine.len() > 200 { return error_reply(400, "invalid", "name the machine") }
     let .Some(key) = unhex32(d.key_sha256) else { return error_reply(400, "invalid", "key_sha256 is the hex of the key's SHA-256") }
     if !is_secret(d.poll) { return error_reply(400, "invalid", "poll is the hex of 32 random bytes") }
+    let pairing = d.kind == "machine"
+    if !pairing && !d.kind.is_empty() && d.kind != "login" { return error_reply(400, "invalid", "kind is login or machine") }
+    if pairing && (!label_ok(d.platform) || !label_ok(d.version)) { return error_reply(400, "invalid", "a platform and a version of at most 64 printable bytes") }
     for _ in 0u64..5 {
         let .Some(code) = new_code() else { return error_reply(503, "unavailable", "no randomness") }
-        if store.start_approval(code, token_hash(d.poll), key, machine)? is .Some(id) {
+        // A machine pairing: its key is the token its node will open its channel with.
+        let started = if pairing { store.start_machine_approval(code, token_hash(d.poll), key, machine, d.platform, d.version, client_addr(req))? } else { store.start_approval(code, token_hash(d.poll), key, machine)? }
+        if started is .Some(id) {
             return json_reply(201, api.ApprovalStarted { id, code: code.clone(), url: "${link_base()}/approve?code=$code", expires_in_secs: (store.APPROVAL_MINUTES * 60).to_u64() })
         }
         if store.approval_by_code(code)? is .None { break }
@@ -173,7 +178,28 @@ priv fn decide_form(a: access.Actor, ap: store.ApprovalRow, code: str, org_name:
 }
 
 priv fn gone_page(why: str) -> http.Outcome {
-    page(404, "Nothing to approve", "<h1>Nothing to approve</h1><p>${esc(why)}</p><p>Run <code>mend login</code> again for a new code.</p>")
+    page(404, "Nothing to approve", "<h1>Nothing to approve</h1><p>${esc(why)}</p><p>Run <code>mend login</code>, or <code>mend node pair</code> on the machine, again for a new code.</p>")
+}
+
+/// The form a person pairs a machine with: what it said of itself, what approving means, and
+/// whose machine it is to be.
+priv fn pair_form(a: access.Actor, ap: store.ApprovalRow, ask: store.MachineAsk, code: str, org_name: str, error: str) -> str {
+    let e = if error.is_empty() { "" } else { "<p class=\"err\">${esc(error)}</p>" }
+    let shared = if a.role == access.Role.Owner { "<label><input type=\"radio\" name=\"as\" value=\"organization\" style=\"width:auto\"> As <b>${esc(org_name)}</b>'s machine: ${esc(api.PAIRING_SHARED)}</label>" } else { "" }
+    """
+        <h1>Pair ${esc(ap.machine)}?</h1>
+        <p class="code">${esc(code)}</p>
+        <p>${esc(ap.machine)}${if ask.platform.is_empty() { "" } else { ", ${esc(ask.platform)}" }}${if ask.version.is_empty() { "" } else { ", mend-node ${esc(ask.version)}" }}, asked from ${esc(ask.addr)} ${ask.age_secs} s ago.</p>
+        <p class="warn">${esc(api.PAIRING_WORDS)}</p>
+        $e
+        <form method="post" action="/approve">
+        <input type="hidden" name="code" value="${esc(code)}">
+        <label><input type="radio" name="as" value="mine" checked style="width:auto"> As your own machine: ${esc(api.PAIRING_MINE)}</label>
+        $shared
+        <label for="name">Its name here</label><input id="name" name="name" value="${esc(ap.machine)}">
+        <button type="submit" name="do" value="approve">Pair it</button><button type="submit" name="do" value="deny">Refuse</button>
+        </form>
+        """
 }
 
 /// `GET /approve` and its forms.
@@ -182,9 +208,18 @@ pub fn answer_approve_page(route: api.Route, req: http.Request) -> http.Outcome 
     let fields = if route == api.Route.ApproveForm { form_fields(req.body_bytes()) } else { Map.new() }
     let code = if route == api.Route.ApproveForm { (fields.lookup("code") ?? "").trim().upper() } else { query_param(req, "code").trim().upper() }
     if !is_code(code) { return gone_page("That is not a code this server made.") }
-    let .Some(ap) = store.approval_by_code(code)? else { return gone_page("No machine is waiting with this code.") }
+    // A signed-in person's codes that name nothing are guesses, bounded (`store.guess_wait`): past
+    // them every code is refused, the right one too, until the window passes.
+    let who = match caller_of(req, route.method())? { .Person(x) => x.person.clone(), _ => "" }
+    if !who.is_empty() {
+        let wait = store.guess_wait(who)?
+        if wait > 0 { return page(429, "Too many codes", "<h1>Too many codes</h1><p>Too many codes that named no machine: try again in $wait s.</p>") }
+    }
+    let .Some(ap) = store.approval_by_code(code)? else {
+        if !who.is_empty() { store.note_miss(who)? }
+        return gone_page("No machine is waiting with this code.")
+    }
     if ap.state != "waiting" { return gone_page(if ap.state == "expired" { "This code expired." } else { "This code was already ${ap.state}." }) }
-    if ap.kind != "login" { return gone_page("This code is for pairing a machine, which this server does not do yet.") }
     // A form from another site is refused before anything is read or changed.
     if route == api.Route.ApproveForm && !origin_allowed(req, w) { return page(403, "Refused", "<h1>Refused</h1><p>That form came from another site.</p>") }
     let action = fields.lookup("do") ?? ""
@@ -204,6 +239,7 @@ pub fn answer_approve_page(route: api.Route, req: http.Request) -> http.Outcome 
         .CrossSite => return page(403, "Refused", "<h1>Refused</h1><p>That request came from another site.</p>"),
     }
     let org_name = store.org_name(a.org)?
+    if ap.kind == "machine" { return answer_pairing(route, a, ap, code, org_name, fields, action)? }
     if route == api.Route.ApprovePage || (action != "approve" && action != "deny") {
         return page(200, "Approve a machine", decide_form(a, ap, code, org_name, ""))
     }
@@ -215,6 +251,30 @@ pub fn answer_approve_page(route: api.Route, req: http.Request) -> http.Outcome 
     if days > store.KEY_MAX_DAYS.to_u64() { return page(400, "Approve a machine", decide_form(a, ap, code, org_name, "Choose how long the key lasts.")) }
     match store.decide_approval(g, code, action == "approve", ap.machine, days.to_i64())? {
         .Some(state) => page(200, "Done", if state == "approved" { "<h1>Approved</h1><p><b>${esc(ap.machine)}</b> is signed in to <b>${esc(org_name)}</b> as you. You can close this page.</p>" } else { "<h1>Denied</h1><p>${esc(ap.machine)} was not signed in.</p>" }),
+        .None => gone_page("This code is no longer waiting."),
+    }
+}
+
+/// The approval page for a machine pairing: its form, and its decision under `PairMachine`, which
+/// needs a person's sign-in (a machine paired outlives a stolen key: it gets the code and logins
+/// of what runs on it from then on).
+priv fn answer_pairing(route: api.Route, a: access.Actor, ap: store.ApprovalRow, code: str, org_name: str, fields: Map<str, str>, action: str) -> http.Outcome needs { sql.Db, Hub } fails { sql.Error } {
+    let ask = store.machine_ask(code)? ?? store.MachineAsk { name: ap.machine.clone(), platform: "", version: "", addr: "", age_secs: 0, left_secs: 0 }
+    if route == api.Route.ApprovePage || (action != "approve" && action != "deny") {
+        return page(200, "Pair a machine", pair_form(a, ap, ask, code, org_name, ""))
+    }
+    let shared = (fields.lookup("as") ?? "mine") == "organization"
+    let name = (fields.lookup("name") ?? "").trim()
+    if !name.is_empty() && !name_ok(name) { return page(400, "Pair a machine", pair_form(a, ap, ask, code, org_name, "A name is 1 to 200 printable bytes.")) }
+    let g = match move gate(a, access.Action.PairMachine, if shared { "organization" } else { "" })? {
+        .Ok(g) => g,
+        .Err(_) => return page(403, "Refused", if a.via == access.Via.Key { "<h1>Refused</h1><p>Sign in with your password to pair a machine: an access key cannot.</p>" } else { "<h1>Refused</h1><p>Only an owner of the organization may pair a machine for it.</p>" }),
+    }
+    match store.decide_machine_approval(g, code, action == "approve", name)? {
+        .Some((state, _)) => {
+            if state == "approved" { Hub.tokens_changed() }
+            page(200, "Done", if state == "approved" { "<h1>Paired</h1><p><b>${esc(if name.is_empty() { ap.machine.clone() } else { name })}</b> is ${if shared { "${esc(org_name)}'s machine: it runs the organization's sessions" } else { "your own machine: it runs only your sessions" }}. ${esc(api.PAIRING_WORDS_SHORT)} You can close this page.</p>" } else { "<h1>Refused</h1><p>${esc(ap.machine)} was not paired.</p>" })
+        },
         .None => gone_page("This code is no longer waiting."),
     }
 }

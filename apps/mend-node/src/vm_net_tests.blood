@@ -596,13 +596,20 @@ priv fn twenty(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys
         }
     }
     let outs: Vec<str> = []
+    let said: Vec<str> = []
     children.drain_with { move ch =>
         let o = ch.close() ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" }
         outs.push("${o.stdout.trim()}|${o.stderr.lines().filter { l => !l.starts_with("mend-node: ") }.len()}")
+        // Everything a machine said, for one whose output is wrong: the node's own words too,
+        // which the line above leaves out, and how it ended.
+        said.push("status ${std.text.show(o.status)}\nstdout:\n${o.stdout}\nstderr:\n${o.stderr}")
     }
     let secs = (std.sys.Clock.now() - started) / 1_000_000_000
     want(spawned == n, "$n nodes started")?
-    for i in 0..n { same("many-$i's network", outs[i], "hello\n403|0")? }
+    for i in 0..n {
+        if outs[i] != "hello\n403|0" { std.sys.Stdio.eprintln("many-$i said, with its node:\n${said[i]}") }
+        same("many-$i's network", outs[i], "hello\n403|0")?
+    }
     std.sys.Stdio.eprintln("$n workspaces started, each with its network, in $secs s")
     for i in 0..n {
         let out = node_run(r, ["rm", "--discard-unsaved", "many-$i"])?

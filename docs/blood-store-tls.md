@@ -160,8 +160,8 @@ over http and 2,854 ms over https, with 6 connections, and the first save 31.5 s
 - DNS over TCP, search domains, `options` in resolv.conf and NSS modules (mDNS, `myhostname`) are
   not used: a name the hosts file and the name servers do not know is not found. A truncated
   answer is a failure.
-- The server's own API and the node's channel to it are still plain HTTP to this machine (put TLS
-  in front with a reverse proxy, and reach a remote server through a tunnel), as before.
+- The server's own API is still plain HTTP on 127.0.0.1, with Caddy in front. A node reaches it
+  over TLS through this client since 4.1b (`docs/blood-machines.md`).
 - Certificate revocation (OCSP, CRLs) is not checked, as most clients do not.
 - The pool is per process, and a connection is used by one request at a time; there is no
   HTTP/2.

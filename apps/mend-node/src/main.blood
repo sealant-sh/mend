@@ -5,7 +5,11 @@ pub const VERSION: str = "0.1.0-blood"
 const USAGE: str = """
 usage: mend-node [--runtime docker|vm] COMMAND ...
        mend-node run --image IMAGE --repo URL|PATH [--name NAME] [--user USER] -- COMMAND...
-       mend-node serve --server http://127.0.0.1:PORT --token-file FILE [--image IMAGE] [--user USER] [--max-sessions N] [--replay-agents]
+       mend-node pair https://SERVER [--name NAME] [--again]
+       mend-node serve [--server URL --token-file FILE] [--image IMAGE] [--user USER] [--max-sessions N] [--replay-agents]
+       mend-node rotate-token
+       mend-node install [--unit NAME] [-- SERVE FLAGS]
+       mend-node uninstall [--unit NAME]
        mend-node diff NAME
        mend-node ls
        mend-node exec NAME [--user USER] -- COMMAND...
@@ -23,13 +27,20 @@ $$MEND_GUEST names the static mend-guest to copy in (default: mend-guest beside 
 $$MEND_NODE_DOCKER the docker program, and $$MEND_NODE_IMAGE the image sessions run in
 (mend-base:dev).
 
-serve runs the sessions a mend-server gives this node. It opens the channel itself, over plain
-HTTP to this machine only, and reconnects when it drops. --token-file holds the token
-`mend-server create-node` printed. The agents' logins come from the server, for each session
-its owner's, and never touch this machine's disk: see docs/blood-agents.md. --max-sessions is how
-many sessions run at once (32); others wait in line. $$MEND_NODE_CODEX and $$MEND_NODE_CLAUDE name
-the agents' programs in the workspace (`codex app-server`, `claude`). --replay-agents runs replay
-agents in their place, which are not real agents: they reach no provider and need no login.
+pair asks the server at URL for a code, shows it, and waits while a person signed in there
+approves it with `mend nodes approve CODE`; the machine then keeps a token of its own in its state,
+readable by its user alone. serve runs the sessions the server gives this machine. It opens the
+channel itself, over TLS to an https:// server (its certificate checked against the machine's
+roots, or the CA in $$MEND_NODE_SERVER_CA_FILE) or plain HTTP to this machine only, and reconnects
+when it drops. A paired machine needs no --server or --token-file; otherwise --token-file holds
+the token `mend-server create-node` printed. rotate-token replaces the token, keeping the machine.
+install makes serve a systemd service of this user's own, started now and after each reboot. The
+agents' logins come from the server, for each session its owner's, and never touch this machine's
+disk: see docs/blood-agents.md. Whoever has this machine can read what runs on it, those logins
+among it. --max-sessions is how many sessions run at once (32); others wait in line.
+$$MEND_NODE_CODEX and $$MEND_NODE_CLAUDE name the agents' programs in the workspace (`codex
+app-server`, `claude`). --replay-agents runs replay agents in their place, which are not real
+agents: they reach no provider and need no login.
 
 """
 
@@ -151,7 +162,7 @@ priv fn setup(name: str, rest: Vec<str>) -> Setup needs { std.sys.Env, std.sys.P
     Setup { ctx, rest: rest.clone(), docker: d, vm }
 }
 
-priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { runtime.Runtime, ossl.Sys, std.tasks.Tasks, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { runtime.Runtime, ossl.Sys, linux.Sys, std.tasks.Tasks, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
     {
         match command {
             "run" => {
@@ -168,8 +179,10 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { runtime.Ru
             },
             "serve" => {
                 let p = parse(rest, ["--server", "--token-file", "--image", "--user", "--max-sessions", "--access", "--allow"], ["--replay-agents"])
-                let server = flag(p, "--server", "")
-                let token = flag(p, "--token-file", "")
+                // A paired machine knows its server and where its token is.
+                let paired = load_paired(ctx.root)
+                let server = flag(p, "--server", match paired { .Some(x) => x.server.clone(), .None => "" })
+                let token = flag(p, "--token-file", if paired.is_some() { token_path(ctx.root) } else { "" })
                 if p.bad.is_some() || server.is_empty() || token.is_empty() || !p.words.is_empty() { return usage() }
                 let image = flag(p, "--image", std.sys.Env.var("MEND_NODE_IMAGE") ?? "mend-base:dev")
                 let max = std.num.parse_u64(flag(p, "--max-sessions", "32")) ?? 0
@@ -206,6 +219,31 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { runtime.Ru
     }
 }
 
+/// `pair`, `rotate-token`, `install` and `uninstall`.
+priv fn machine_command(command: str, rest: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, ossl.Sys, linux.Sys } fails { Broke } {
+    let root = state_root()?
+    match command {
+        "pair" => {
+            let p = parse(rest, ["--name"], ["--again"])
+            if p.bad.is_some() || p.words.len() != 1 { return usage() }
+            cmd_pair(root, p.words[0], flag(p, "--name", ""), p.switches.contains("--again"))?
+        },
+        "rotate-token" => if rest.is_empty() { cmd_rotate_token(root)? } else { usage() },
+        "install" => {
+            // Everything after `--` goes to `serve`; before it, only --unit.
+            let p = parse(rest, ["--unit"], [])
+            if p.bad.is_some() { return usage() }
+            cmd_install(flag(p, "--unit", "mend-node"), p.words)?
+        },
+        "uninstall" => {
+            let p = parse(rest, ["--unit"], [])
+            if p.bad.is_some() || !p.words.is_empty() { return usage() }
+            cmd_uninstall(flag(p, "--unit", "mend-node"))?
+        },
+        _ => usage(),
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "--version" {
@@ -221,6 +259,17 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Proc
     // A layer that calls C is provided here, in `main`, and nowhere else. Standard output and
     // error wait for room when a parent left them non-blocking (`stdwrite.Waiting`).
     provide { std.tasks.PoolTasks, linux.Sys, ossl.Sys, stdwrite.Sys, stdwrite.Waiting } {
+        // A machine's own commands: no runtime is needed.
+        if command == "pair" || command == "rotate-token" || command == "install" || command == "uninstall" {
+            let done = try machine_command(command, rest)
+            return match done {
+                .Ok(code) => code,
+                .Err(b) => {
+                    std.sys.Stdio.eprintln("mend-node: ${b.why}")
+                    1
+                },
+            }
+        }
         let said = try setup(name, rest)
         let .Ok(su) = said else {
             std.sys.Stdio.eprintln("mend-node: ${said.err().map { move b => b.why } ?? ""}")

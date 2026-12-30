@@ -1,0 +1,60 @@
+namespace store
+
+/// Machines of a person's or an organization's own: whose each node is, its limits, whether it is
+/// drained or being removed, what it last said of itself, a token it may replace, when its owner
+/// left its organization, and the approvals a machine pairs with (access's `approvals`, of kind
+/// `machine`). Number 8: number 7 is access's.
+pub const M0008_MACHINES: str = r#"
+-- Whose machine it is. An organization's runs that organization's sessions; one with an owner
+-- runs only its owner's. A machine made before this belongs to the install's first organization.
+ALTER TABLE nodes
+    ADD COLUMN organization_id uuid REFERENCES organizations (id),
+    ADD COLUMN owner_id uuid REFERENCES people (id),
+    ADD COLUMN paired_by uuid REFERENCES people (id),
+    -- Drained: it takes no new session, and what it runs is saved, stopped and goes elsewhere.
+    ADD COLUMN drained_at timestamptz,
+    -- A person asked to remove it: drained, and its token revoked once nothing of it is left, or
+    -- after the hour it has to finish.
+    ADD COLUMN removing_at timestamptz,
+    -- Its owner is no longer a member of its organization, since then: it gets no new work, has
+    -- the hour to finish its final saves, and then its token opens nothing. Cleared if they are
+    -- a member again first.
+    ADD COLUMN owner_left_at timestamptz,
+    -- The person's limits: sessions at once (0 for the machine's own), and the least free memory
+    -- and disk, in MiB, a new session needs there (0 for none).
+    ADD COLUMN max_sessions integer NOT NULL DEFAULT 0 CHECK (max_sessions BETWEEN 0 AND 256),
+    ADD COLUMN min_memory_mib bigint NOT NULL DEFAULT 0 CHECK (min_memory_mib >= 0),
+    ADD COLUMN min_disk_mib bigint NOT NULL DEFAULT 0 CHECK (min_disk_mib >= 0),
+    -- What the machine last said of itself, and when: its own words, never checked.
+    ADD COLUMN platform text NOT NULL DEFAULT '' CHECK (length(platform) <= 64),
+    ADD COLUMN version text NOT NULL DEFAULT '' CHECK (length(version) <= 64),
+    ADD COLUMN slots integer NOT NULL DEFAULT 0 CHECK (slots >= 0),
+    ADD COLUMN free_memory_mib bigint,
+    ADD COLUMN free_disk_mib bigint,
+    ADD COLUMN reported_at timestamptz,
+    -- When and from where this server last heard it.
+    ADD COLUMN last_seen_at timestamptz,
+    ADD COLUMN last_addr text NOT NULL DEFAULT '' CHECK (length(last_addr) <= 64),
+    -- A replaced token: the old one opens the channel until the machine shows it holds the new.
+    ADD COLUMN prev_token_sha256 bytea UNIQUE CHECK (length(prev_token_sha256) = 32),
+    ADD COLUMN token_replaced_at timestamptz;
+CREATE INDEX nodes_org ON nodes (organization_id);
+UPDATE nodes SET organization_id = (SELECT id FROM organizations ORDER BY created_at, id LIMIT 1) WHERE organization_id IS NULL;
+
+-- A machine pairs through access's approvals: it shows the code, a signed-in person approves it on
+-- the approval page, and the node is made then with the token hash the machine sent
+-- (`approvals.key_sha256`). What it said of itself, where it asked from, and the node made.
+ALTER TABLE approvals
+    ADD COLUMN platform text NOT NULL DEFAULT '' CHECK (length(platform) <= 64),
+    ADD COLUMN version text NOT NULL DEFAULT '' CHECK (length(version) <= 64),
+    ADD COLUMN addr text NOT NULL DEFAULT '' CHECK (length(addr) <= 64),
+    ADD COLUMN node_id uuid REFERENCES nodes (id);
+
+-- Codes a signed-in person gave that named no approval: the guesses the server allows are
+-- counted here.
+CREATE TABLE pairing_misses (
+    person_id uuid NOT NULL REFERENCES people (id),
+    at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX pairing_misses_at ON pairing_misses (at);
+"#

@@ -1,0 +1,400 @@
+namespace store
+
+// Machines of a person's or an organization's own (`m0008_machines`): pairing a new one through
+// access's approvals (kind `machine`), whose each machine is, its limits, drained and removed
+// machines, what each last said of itself, machines whose owner left, and replacing a token.
+// Who may do what is `access.decide`'s, through the grants routes get from `ask`; each write
+// holds its grant again (`hold`) in its own transaction.
+
+/// Codes that name nothing a signed-in person may give in `MISS_WINDOW_SECS`, and everyone together.
+pub const MISSES_PER_PERSON: i64 = 10
+pub const MISSES_IN_ALL: i64 = 60
+pub const MISS_WINDOW_SECS: i64 = 600
+
+/// A machine asks to be paired: it shows `code`, and sent the hash of the token it made, of the
+/// secret it asks after it with, its name, platform and version; `addr` is where it asked from.
+/// `None` when too many machines and terminals wait (access's bound), or the code is taken.
+pub fn start_machine_approval(code: str, poll_sha256: Vec<u8>, token_sha256: Vec<u8>, name: str, platform: str, version: str, addr: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let made: Result<Option<str>, sql.Error> = try {
+        sql.tx({ mut tx =>
+            let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(7002)")?
+            let _ = tx.exec(sql"DELETE FROM approvals WHERE expires_at < now() - interval '1 hour' AND node_id IS NULL")?
+            let _ = tx.exec(sql"DELETE FROM pairing_misses WHERE at < now() - interval '1 day'")?
+            let waiting = tx.scalar<i64>(sql"SELECT count(*)::bigint FROM approvals WHERE state = 'waiting' AND expires_at > now()")?
+            if waiting >= MAX_WAITING_APPROVALS { return Option<str>.None }
+            let minutes = APPROVAL_MINUTES
+            let a = if addr.len() > 64 { addr[0..64].clone() } else { addr.clone() }
+            Option<str>.Some(tx.scalar<str>(sql"INSERT INTO approvals (code, poll_sha256, key_sha256, machine, kind, platform, version, addr, expires_at) VALUES ($code, $poll_sha256, $token_sha256, $name, 'machine', $platform, $version, $a, now() + make_interval(mins => $minutes::integer)) RETURNING id::text")?)
+        })?
+    }
+    if made is .Err(sql.Error.UniqueViolation) || made is .Err(sql.Error.Constraint) { return .None }
+    made?
+}
+
+/// What the approval page shows of a machine asking to be paired.
+@derive(sql.Row, Eq, Show)
+pub struct MachineAsk {
+    pub name: str
+    pub platform: str
+    pub version: str
+    pub addr: str
+    pub age_secs: i64
+    pub left_secs: i64
+}
+
+pub fn machine_ask(code: str) -> Option<MachineAsk> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT machine AS name, platform, version, addr, extract(epoch FROM now() - created_at)::bigint AS age_secs, extract(epoch FROM expires_at - now())::bigint AS left_secs FROM approvals WHERE code = $code AND kind = 'machine'".query_opt<MachineAsk>()?
+}
+
+/// How long until person `person` may give a code again, 0 when they may now: their codes that
+/// named nothing, and everyone's, within the window.
+pub fn guess_wait(person: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(person) { return MISS_WINDOW_SECS }
+    let w = MISS_WINDOW_SECS
+    let mine = sql"SELECT count(*)::bigint FROM pairing_misses WHERE person_id = $person::uuid AND at > now() - make_interval(secs => $w::bigint)".scalar<i64>()?
+    let all = sql"SELECT count(*)::bigint FROM pairing_misses WHERE at > now() - make_interval(secs => $w::bigint)".scalar<i64>()?
+    if mine < MISSES_PER_PERSON && all < MISSES_IN_ALL { return 0 }
+    let n = if mine >= MISSES_PER_PERSON { MISSES_PER_PERSON } else { MISSES_IN_ALL }
+    let only_mine = mine >= MISSES_PER_PERSON
+    let oldest = sql"SELECT coalesce(extract(epoch FROM min(at) + make_interval(secs => $w::bigint) - now()), 1)::bigint FROM (SELECT at FROM pairing_misses WHERE ($only_mine = false OR person_id = $person::uuid) ORDER BY at DESC LIMIT $n) x".scalar<i64>()?
+    std.num.max(oldest, 1)
+}
+
+/// Person `person` gave a code that names nothing: a guess.
+pub fn note_miss(person: str) needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(person) { return }
+    let _ = sql"INSERT INTO pairing_misses (person_id) VALUES ($person::uuid)".exec()?
+}
+
+/// The person decides the machine's approval with `code`, under `g` (`PairMachine`, of the machine
+/// to be made: the person's own, or with subject `organization` the organization's). Approving
+/// makes the node, with the token hash the machine sent, `name` (or the machine's own name), once:
+/// the first decision stands. Returns `approved` or `denied` and the node, or `None`.
+pub fn decide_machine_approval(g: access.Grant, code: str, approve: bool, name: str) -> Option<(str, str)> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.PairMachine { return .None }
+    let person = g.person()
+    let org = g.org()
+    let shared = g.subject() == "organization"
+    sql.tx({ mut tx =>
+        let .Some(a) = tx.query_opt<MachineApproval>(sql"SELECT id::text AS id, key_sha256 AS key, machine, platform, version FROM approvals WHERE code = $code AND kind = 'machine' AND state = 'waiting' AND expires_at > now() FOR UPDATE")? else { return .None }
+        if !hold(tx, g)? { return .None }
+        let aid = a.id.clone()
+        if !approve {
+            let _ = tx.exec(sql"UPDATE approvals SET state = 'denied', person_id = $person::uuid, organization_id = $org::uuid, decided_at = now() WHERE id = $aid::uuid")?
+            return .Some(("denied", ""))
+        }
+        let named = if name.trim().is_empty() { a.machine.clone() } else { name.trim() }
+        let owner: Option<str> = if shared { .None } else { .Some(person.clone()) }
+        let node = tx.scalar<str>(sql"INSERT INTO nodes (name, token_sha256, organization_id, owner_id, paired_by, platform, version) VALUES ($named, ${a.key}, $org::uuid, $owner::uuid, $person::uuid, ${a.platform}, ${a.version}) RETURNING id::text")?
+        let _ = tx.exec(sql"UPDATE approvals SET state = 'approved', person_id = $person::uuid, organization_id = $org::uuid, decided_at = now(), node_id = $node::uuid WHERE id = $aid::uuid")?
+        audit(tx, org, person, "machine.paired", node, sql"jsonb_build_object('name', $named::text, 'whose', ${if shared { "organization" } else { "person" }}::text)")?
+        .Some(("approved", node))
+    })?
+}
+
+@derive(sql.Row)
+priv struct MachineApproval { id: str, key: Vec<u8>, machine: str, platform: str, version: str }
+
+// Machines as people see them.
+
+/// One machine, for `mend nodes`. Every fact the machine said of itself comes with when it said
+/// it; the server's own come with when it saw them.
+@derive(sql.Row, Eq, Show)
+pub struct MachineRow {
+    pub id: str
+    pub name: str
+    pub organization_id: str
+    pub owner_id: str
+    /// The owner's name, "" for an organization's machine.
+    pub owner_name: str
+    pub drained: bool
+    pub removing: bool
+    pub max_sessions: i64
+    pub min_memory_mib: i64
+    pub min_disk_mib: i64
+    pub platform: str
+    pub version: str
+    pub slots: i64
+    pub free_memory_mib: Option<i64>
+    pub free_disk_mib: Option<i64>
+    /// Seconds since the machine said what it has free, -1 for never.
+    pub reported_secs: i64
+    /// Seconds since this server last heard it, -1 for never.
+    pub seen_secs: i64
+    pub last_addr: str
+    /// Sessions placed on it, and of those, with a turn open.
+    pub sessions: i64
+    pub running: i64
+    pub created_secs: i64
+    /// Another member's own machine, as an owner sees it: what it is and whose, nothing of it.
+    pub limited: bool = false
+}
+
+priv fn machine_select() -> str {
+    "SELECT n.id::text AS id, n.name, coalesce(n.organization_id::text, '') AS organization_id, coalesce(n.owner_id::text, '') AS owner_id, coalesce(p.name, '') AS owner_name, n.drained_at IS NOT NULL AS drained, n.removing_at IS NOT NULL AS removing, n.max_sessions::bigint AS max_sessions, n.min_memory_mib, n.min_disk_mib, n.platform, n.version, n.slots::bigint AS slots, n.free_memory_mib, n.free_disk_mib, coalesce(extract(epoch FROM now() - n.reported_at)::bigint, -1) AS reported_secs, coalesce(extract(epoch FROM now() - n.last_seen_at)::bigint, -1) AS seen_secs, n.last_addr, (SELECT count(*) FROM sessions s WHERE s.node_id = n.id::text)::bigint AS sessions, (SELECT count(DISTINCT s.id) FROM sessions s JOIN turns t ON t.session_id = s.id WHERE s.node_id = n.id::text AND t.phase <> 'settled')::bigint AS running, extract(epoch FROM now() - n.created_at)::bigint AS created_secs, false AS limited FROM nodes n LEFT JOIN people p ON p.id = n.owner_id"
+}
+
+/// The machines `g` (`ListMachines`) shows: the organization's and the person's own, and, to an
+/// owner, that a member's own machine is there (its name, whose, and when it was last heard: the
+/// rest of it is its person's). Another organization's machine is never shown.
+pub fn visible_machines(g: access.Grant) -> Vec<MachineRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ListMachines { return [] }
+    let org = g.org()
+    let person = g.person()
+    let owner = g.actor().role == access.Role.Owner
+    let select = machine_select()
+    let rows = sql"${sql.frag(select)} WHERE n.revoked_at IS NULL AND n.organization_id = $org::uuid AND (n.owner_id IS NULL OR n.owner_id = $person::uuid OR $owner) ORDER BY n.created_at".query_as<MachineRow>()?
+    let out: Vec<MachineRow> = []
+    for r in rows {
+        if r.owner_id.is_empty() || r.owner_id == person { out.push(r.clone()) } else { out.push(MachineRow { id: r.id.clone(), name: r.name.clone(), organization_id: r.organization_id.clone(), owner_id: r.owner_id.clone(), owner_name: r.owner_name.clone(), drained: r.drained, removing: r.removing, max_sessions: 0, min_memory_mib: 0, min_disk_mib: 0, platform: "", version: "", slots: 0, free_memory_mib: .None, free_disk_mib: .None, reported_secs: -1, seen_secs: r.seen_secs, last_addr: "", sessions: 0, running: 0, created_secs: r.created_secs, limited: true }) }
+    }
+    out
+}
+
+/// The machine `g` was granted (`ManageMachine` or `EvictMachine`, its subject the machine's id).
+pub fn granted_machine(g: access.Grant) -> Option<MachineRow> needs { sql.Db } fails { sql.Error } {
+    let id = g.subject()
+    if !is_uuid_text(id) { return .None }
+    let select = machine_select()
+    sql"${sql.frag(select)} WHERE n.id = $id::uuid AND n.revoked_at IS NULL".query_opt<MachineRow>()?
+}
+
+/// Holds `g` again, with machine `id`'s row locked: it is still there and theirs to change.
+priv fn hold_machine(tx: sql.Tx, g: access.Grant) -> bool needs { sql.Db } fails { sql.Error } {
+    let id = g.subject()
+    if !is_uuid_text(id) { return false }
+    let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM nodes WHERE id = $id::uuid AND revoked_at IS NULL FOR UPDATE")? else { return false }
+    hold(tx, g)?
+}
+
+pub fn rename_machine(g: access.Grant, name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let id = g.subject()
+    sql.tx({ mut tx =>
+        if g.action() != access.Action.ManageMachine || !hold_machine(tx, g)? { return false }
+        if tx.exec(sql"UPDATE nodes SET name = $name WHERE id = $id::uuid")? != 1 { return false }
+        let person = g.person()
+        audit(tx, g.org(), person, "machine.renamed", id, sql"jsonb_build_object('name', $name::text)")?
+        true
+    })?
+}
+
+/// Drains machine `g` names, or takes it back (`on` false). A machine being removed stays drained.
+pub fn drain_machine(g: access.Grant, on: bool) -> bool needs { sql.Db } fails { sql.Error } {
+    let id = g.subject()
+    sql.tx({ mut tx =>
+        if g.action() != access.Action.ManageMachine || !hold_machine(tx, g)? { return false }
+        let n = if on {
+            tx.exec(sql"UPDATE nodes SET drained_at = coalesce(drained_at, now()) WHERE id = $id::uuid")?
+        } else {
+            tx.exec(sql"UPDATE nodes SET drained_at = NULL WHERE id = $id::uuid AND removing_at IS NULL")?
+        }
+        if n != 1 { return false }
+        audit(tx, g.org(), g.person(), if on { "machine.drained" } else { "machine.undrained" }, id, sql"jsonb_build_object()")?
+        true
+    })?
+}
+
+/// The person's limits for machine `g` names; each `None` keeps what it was.
+pub fn limit_machine(g: access.Grant, sessions: Option<i64>, memory_mib: Option<i64>, disk_mib: Option<i64>) -> bool needs { sql.Db } fails { sql.Error } {
+    let id = g.subject()
+    sql.tx({ mut tx =>
+        if g.action() != access.Action.ManageMachine || !hold_machine(tx, g)? { return false }
+        let s: i64 = sessions ?? -1
+        let mem: i64 = memory_mib ?? -1
+        let disk: i64 = disk_mib ?? -1
+        if tx.exec(sql"UPDATE nodes SET max_sessions = CASE WHEN $s < 0 THEN max_sessions ELSE $s::integer END, min_memory_mib = CASE WHEN $mem < 0 THEN min_memory_mib ELSE $mem END, min_disk_mib = CASE WHEN $disk < 0 THEN min_disk_mib ELSE $disk END WHERE id = $id::uuid")? != 1 { return false }
+        audit(tx, g.org(), g.person(), "machine.limited", id, sql"jsonb_build_object('sessions', $s::bigint, 'memory_mib', $mem::bigint, 'disk_mib', $disk::bigint)")?
+        true
+    })?
+}
+
+/// Forgets machine `g` names (`ManageMachine`): its token is revoked under the grant's locks and
+/// audited, with how many workspaces it held that the server does not have; then each of them is
+/// written off (`forget_node`). For a machine that will not come back.
+pub fn forget_machine(g: access.Grant, lost: i64) -> Option<u64> needs { sql.Db } fails { sql.Error } {
+    let id = g.subject()
+    let held = sql.tx({ mut tx =>
+        if g.action() != access.Action.ManageMachine || !hold_machine(tx, g)? { return false }
+        if tx.exec(sql"UPDATE nodes SET revoked_at = coalesce(revoked_at, now()), forgotten_at = coalesce(forgotten_at, now()) WHERE id = $id::uuid")? != 1 { return false }
+        audit(tx, g.org(), g.person(), "machine.forgotten", id, sql"jsonb_build_object('workspaces_lost', $lost::bigint)")?
+        true
+    })?
+    if !held { return .None }
+    .Some(forget_node(id)?)
+}
+
+/// Removes machine `g` names (`EvictMachine`, or `ManageMachine` for one's own and the
+/// organization's): drained now, its sessions saved, stopped and moved, its workspaces removed,
+/// and then its token revoked (`finish_removals`).
+pub fn remove_machine(g: access.Grant) -> bool needs { sql.Db } fails { sql.Error } {
+    let id = g.subject()
+    sql.tx({ mut tx =>
+        if (g.action() != access.Action.EvictMachine && g.action() != access.Action.ManageMachine) || !hold_machine(tx, g)? { return false }
+        let n = tx.exec(sql"UPDATE nodes SET removing_at = coalesce(removing_at, now()), drained_at = coalesce(drained_at, now()) WHERE id = $id::uuid")?
+        let org = g.org()
+        let person = g.person()
+        audit(tx, org, person, "machine.removed", id, sql"jsonb_build_object('by', $person::text)")?
+        n == 1
+    })?
+}
+
+/// Notes the machines whose owner is no longer a member of their organization (never on a
+/// disabled account alone), and clears it for those who are again. Returns those just noted.
+pub fn note_owners_left() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE nodes n SET owner_left_at = NULL WHERE n.owner_left_at IS NOT NULL AND n.revoked_at IS NULL AND EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = n.organization_id AND m.person_id = n.owner_id)".exec()?
+    let out: Vec<str> = []
+    for r in move sql"UPDATE nodes n SET owner_left_at = now() WHERE n.owner_id IS NOT NULL AND n.owner_left_at IS NULL AND n.revoked_at IS NULL AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = n.organization_id AND m.person_id = n.owner_id) RETURNING n.id::text AS node_id".query_as<NodeIdRow2>()? { out.push(r.node_id) }
+    out
+}
+
+/// Machines whose owner left their organization `leave_secs` ago or more, and did not come back:
+/// their tokens are revoked now, whatever they did not save left on them. Audited. Returns their ids.
+pub fn cut_off_left(leave_secs: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let out: Vec<str> = []
+        for r in move tx.query_as<LeftRow>(sql"UPDATE nodes n SET revoked_at = now() WHERE n.owner_left_at IS NOT NULL AND n.owner_left_at <= now() - make_interval(secs => $leave_secs) AND n.revoked_at IS NULL RETURNING n.id::text AS node_id, coalesce(n.organization_id::text, '') AS org, coalesce(n.owner_id::text, '') AS owner")? {
+            audit(tx, r.org, "", "machine.cut_off", r.node_id, sql"jsonb_build_object('owner', ${r.owner}::text, 'why', 'its owner left the organization')")?
+            out.push(r.node_id.clone())
+        }
+        out
+    })?
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct LeftRow { node_id: str, org: str, owner: str }
+
+/// Machines being removed that hold nothing any more: no session is placed on them and none of
+/// their workspaces is left. Their tokens are revoked now. Returns their ids.
+/// A machine being removed `leave_secs` ago is cut off whatever is left: what it did not save
+/// stays on it, as on a stale writer.
+/// Returns each with why: "nothing of it is left", or "its leave time is up" with what was left.
+pub fn finish_removals(leave_secs: i64) -> Vec<Finished> needs { sql.Db } fails { sql.Error } {
+    sql"WITH due AS (SELECT n.id, n.removing_at <= now() - make_interval(secs => $leave_secs) AS late, (SELECT count(*) FROM sessions s JOIN turns t ON t.session_id = s.id WHERE s.node_id = n.id::text AND t.phase <> 'settled')::bigint AS turns, (SELECT count(*) FROM workspaces x WHERE x.node_id = n.id::text AND x.removal <> 'removed' AND NOT x.forgotten)::bigint AS workspaces FROM nodes n WHERE n.removing_at IS NOT NULL AND n.revoked_at IS NULL FOR UPDATE OF n) UPDATE nodes n SET revoked_at = now() FROM due WHERE n.id = due.id AND (due.late OR (due.turns = 0 AND due.workspaces = 0)) RETURNING n.id::text AS node_id, (due.turns = 0 AND due.workspaces = 0) AS empty, due.turns, due.workspaces".query_as<Finished>()?
+}
+
+/// A machine whose removal finished: emptied, or cut off at its leave time with what was left.
+@derive(sql.Row, Eq, Show)
+pub struct Finished { pub node_id: str, pub empty: bool, pub turns: i64, pub workspaces: i64 }
+
+pub fn Finished.why(f: Finished) -> str { if f.empty { "nothing of it is left" } else { "its leave time is up, with ${f.turns} turns open and ${f.workspaces} workspaces not removed" } }
+
+/// A session on a drained machine, still live there: it is saved and stopped. `running`: a turn
+/// of it is with the agent, and stops too; a prompt that waits is left to go on elsewhere.
+@derive(sql.Row, Eq, Show)
+pub struct DrainAsk { pub id: str, pub owner_id: str, pub running: bool }
+
+pub fn drain_asks() -> Vec<DrainAsk> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT s.id::text AS id, s.owner_id::text AS owner_id, EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase IN ('sending', 'running')) AS running FROM sessions s JOIN nodes n ON n.id::text = s.node_id WHERE (n.drained_at IS NOT NULL OR n.owner_left_at IS NOT NULL) AND n.revoked_at IS NULL AND s.save_state = 'live' AND EXISTS (SELECT 1 FROM workspaces x WHERE x.session_id = s.id AND x.node_id = s.node_id AND x.removal <> 'removed' AND NOT x.discarded) LIMIT 64".query_as<DrainAsk>()?
+}
+
+/// The server's own stop of session `id` on a drained machine, as a person's stop does: a final
+/// save asked, the turn with the agent stopped (`running`), a prompt that waits left to go on
+/// elsewhere. Said on the session's record. Returns whether it stopped it now.
+pub fn drain_stop(id: str, running: bool) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT s.id::text FROM sessions s JOIN nodes n ON n.id::text = s.node_id WHERE s.id = $id::uuid AND s.save_state = 'live' AND (n.drained_at IS NOT NULL OR n.owner_left_at IS NOT NULL) FOR UPDATE OF s")? else { return false }
+        let _ = ask_save_in(tx, id)?
+        if running { let _ = stop_open_turn(tx, id)? }
+        let _ = append_event(tx, id, "", "session.drained", sql"jsonb_build_object('why', 'the machine it runs on is drained: its work is saved and it stops, and its next prompt goes on on another machine')")?
+        true
+    })?
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct NodeIdRow2 { node_id: str }
+
+// What the engine weighs.
+
+/// A machine as placement weighs it (`session.Machine`), with its id.
+@derive(sql.Row, Eq, Show)
+pub struct EngineMachine {
+    pub id: str
+    pub name: str
+    pub organization_id: str
+    pub owner_id: str
+    pub drained: bool
+    pub max_sessions: i64
+    pub min_memory_mib: i64
+    pub min_disk_mib: i64
+    pub platform: str
+    pub slots: i64
+    pub free_memory_mib: Option<i64>
+    pub free_disk_mib: Option<i64>
+}
+
+/// Every machine whose token is live.
+pub fn engine_machines() -> Vec<EngineMachine> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id::text AS id, name, coalesce(organization_id::text, '') AS organization_id, coalesce(owner_id::text, '') AS owner_id, (drained_at IS NOT NULL OR owner_left_at IS NOT NULL) AS drained, max_sessions::bigint AS max_sessions, min_memory_mib, min_disk_mib, platform, slots::bigint AS slots, free_memory_mib, free_disk_mib FROM nodes WHERE revoked_at IS NULL".query_as<EngineMachine>()?
+}
+
+/// The machine as `session.fit` weighs it, running `load` sessions.
+pub fn EngineMachine.machine(m: EngineMachine, load: u64) -> session.Machine {
+    let own = if m.slots > 0 { m.slots.to_u64() } else { 0 }
+    let set = if m.max_sessions > 0 { m.max_sessions.to_u64() } else { 0 }
+    let max = if own == 0 { set } else if set == 0 { own } else { std.num.min(own, set) }
+    let reported = m.free_memory_mib.is_some() && m.free_disk_mib.is_some()
+    session.Machine {
+        organization: m.organization_id.clone(), owner: m.owner_id.clone(), drained: m.drained, platform: m.platform.clone(),
+        max_sessions: max, load, min_memory_mib: std.num.max(m.min_memory_mib, 0).to_u64(), min_disk_mib: std.num.max(m.min_disk_mib, 0).to_u64(),
+        reported, free_memory_mib: std.num.max(m.free_memory_mib ?? 0, 0).to_u64(), free_disk_mib: std.num.max(m.free_disk_mib ?? 0, 0).to_u64(),
+    }
+}
+
+/// What a session needs of a machine: its owner's, in its project's organization.
+@derive(sql.Row, Eq, Show)
+pub struct SessionNeed { pub id: str, pub owner_id: str, pub organization_id: str }
+
+pub fn session_needs(ids: Vec<str>) -> Vec<SessionNeed> needs { sql.Db } fails { sql.Error } {
+    if ids.is_empty() { return [] }
+    sql"SELECT s.id::text AS id, s.owner_id::text AS owner_id, coalesce(p.organization_id::text, '') AS organization_id FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id IN ${sql.list(ids)}".query_as<SessionNeed>()?
+}
+
+pub fn SessionNeed.need(n: SessionNeed) -> session.Need { session.Need { organization: n.organization_id.clone(), owner: n.owner_id.clone() } }
+
+/// A machine said hello: its version, platform and slots, and where this server heard it from.
+pub fn note_hello(node: str, addr: str, version: str, platform: str, slots: u64) needs { sql.Db } fails { sql.Error } {
+    let a = if addr.len() > 64 { addr[0..64].clone() } else { addr.clone() }
+    let v = if version.len() > 64 { version[0..64].clone() } else { version.clone() }
+    let p = if platform.len() > 64 { platform[0..64].clone() } else { platform.clone() }
+    let s = std.num.min(slots, 4_096).to_i64()
+    let _ = sql"UPDATE nodes SET last_addr = $a, version = $v, platform = $p, slots = $s::integer, last_seen_at = now() WHERE id::text = $node".exec()?
+}
+
+/// What the machine said it has free, in MiB.
+pub fn note_room(node: str, memory_mib: u64, disk_mib: u64) needs { sql.Db } fails { sql.Error } {
+    let m = std.num.min(memory_mib, 1 << 40).to_i64()
+    let d = std.num.min(disk_mib, 1 << 40).to_i64()
+    let _ = sql"UPDATE nodes SET free_memory_mib = $m, free_disk_mib = $d, reported_at = now(), last_seen_at = now() WHERE id::text = $node".exec()?
+}
+
+/// This server heard `nodes` just now.
+pub fn note_seen(nodes: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    if nodes.is_empty() { return }
+    let _ = sql"UPDATE nodes SET last_seen_at = now() WHERE id::text IN ${sql.list(nodes)}".exec()?
+}
+
+// Replacing a machine's token.
+
+/// Machine `node`, which showed the token hashing to `shown`, gets a new one hashing to `next`.
+/// The one it showed stays good until it shows the new (`confirm_token`), so a machine that stops
+/// between the two still has a token that opens. Returns whether it was replaced.
+pub fn replace_token(node: str, shown: Vec<u8>, next: Vec<u8>) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM nodes WHERE id::text = $node AND revoked_at IS NULL AND (token_sha256 = $shown OR prev_token_sha256 = $shown) FOR UPDATE")? else { return false }
+        // The token shown is kept; any other (a new one never shown) is dropped.
+        let _ = tx.exec(sql"UPDATE nodes SET prev_token_sha256 = NULL WHERE id::text = $node")?
+        let _ = tx.exec(sql"UPDATE nodes SET prev_token_sha256 = $shown, token_sha256 = $next, token_replaced_at = now() WHERE id::text = $node")?
+        true
+    })?
+}
+
+/// Machine `node` showed its new token: the old one opens nothing again.
+pub fn confirm_token(node: str, shown: Vec<u8>) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE nodes SET prev_token_sha256 = NULL WHERE id::text = $node AND token_sha256 = $shown AND revoked_at IS NULL AND prev_token_sha256 IS NOT NULL".exec()? == 1
+}
+
+/// Whether node `node` ever ran session `id`: its log of it is here, or a workspace of it.
+pub fn ran_on(id: str, node: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if !nodeproto.is_uuid(id) { return false }
+    sql"SELECT EXISTS (SELECT 1 FROM node_logs WHERE session_id = $id::uuid AND node_id = $node) OR EXISTS (SELECT 1 FROM workspaces WHERE session_id = $id::uuid AND node_id = $node) OR EXISTS (SELECT 1 FROM sessions WHERE id = $id::uuid AND node_id = $node)".scalar<bool>()?
+}

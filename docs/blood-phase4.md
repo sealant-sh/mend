@@ -49,8 +49,9 @@ revocation; the operator's commands; an audit log. `mend login` opens the browse
 machine, and still takes a key. *Ends with:* two organizations on one server, two people in each. A
 test walks every route as each of the four and one stranger, and shows that a refusal has no effect.
 
-**b. Machines.** A node reaches a server on another machine: TLS through `tls.openssl`, with
-certificates checked. `mend node pair` prints a code that the person approves. A machine belongs to
+**b. Machines.** Built: `docs/blood-machines.md`. A node reaches a server on another machine: TLS
+through `pkg/ossl` (the object store's client; `tls.openssl` is not used), with certificates
+checked. `mend node pair` prints a code that the person approves. A machine belongs to
 an organization, which its owners add, or to one person, and then only that person's sessions run on
 it. Placement follows that, with a limit for each machine. `mend nodes` lists them with what each
 runs; draining and removing one go through Phase 3's stop and removal. *Ends with:* a laptop behind
@@ -151,7 +152,8 @@ workspace with a directory for each repository, and a checkpoint, a diff and a l
 
 What must be true before anyone outside the team is let in: an independent review of isolation and
 access; budgets for each person and organization; a jail for `mend-egress`; `mend server start` that
-survives a reboot; backup and restore of the database with the master key; an upgrade path; and
+survives a reboot (`--boot`, from 4.1b, as a user's own service: at boot when the user lingers);
+backup and restore of the database with the master key; an upgrade path; and
 deleting a project, an account and an organization.
 
 Cut-over stays the owner's call. The earliest sensible time is after 4.2, when Blood Mend does what

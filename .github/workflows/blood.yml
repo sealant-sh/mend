@@ -429,6 +429,73 @@ jobs:
           MEND_NODE_TEST_IMAGE: mend-base:ci
         run: python3 -I tooling/gates/gates.py run removal
 
+  # Machines of one's own: the server behind a real Caddy with a CA of the job's own, machines
+  # paired with `mend-node pair` and approved with the CLI, one in a network namespace of its own
+  # behind slirp4netns; certificates refused, the connection frozen each way, proxies that close
+  # connections, the server's address changing, a laptop asleep an hour by libfaketime, pairing
+  # races and guesses, a token replaced mid-turn, machines removed, whose machine runs which
+  # session, versions; then `mend node install` and `mend server start --boot` under systemd in a
+  # container, through a reboot. A skipped test fails it.
+  machines:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: mend
+          POSTGRES_PASSWORD: mend-ci
+          POSTGRES_DB: mend
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mend"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      BLOOD_CC: clang-18
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Blood, musl, OpenSSL 3 headers, Caddy, slirp4netns and libfaketime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends musl-dev libssl-dev caddy slirp4netns libfaketime iproute2
+          # The package starts a Caddy of its own on :80; the tests run their own.
+          sudo systemctl disable --now caddy || true
+          ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: blood pkg fetch
+      - name: Build the CLI, the server, the node, its proxy, the static guest and the base image
+        run: |
+          mkdir -p out
+          blood --frozen build mend.main -o out/mend
+          blood --frozen build mend.server.main -o out/mend-server
+          blood --frozen build node.main -o out/mend-node
+          blood --frozen build proxy.main -o out/mend-egress
+          blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
+          docker build -t mend-base:ci images/base
+      - name: Machines of one's own
+        shell: bash
+        env:
+          MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
+          MEND_CLI_BIN: ${{ github.workspace }}/out/mend
+          MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
+          MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
+          MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
+          MEND_NODE_EGRESS: ${{ github.workspace }}/out/mend-egress
+          MEND_NODE_TEST_IMAGE: mend-base:ci
+        run: |
+          set -o pipefail
+          export MEND_TEST_CADDY="$(command -v caddy)" MEND_TEST_SLIRP4NETNS="$(command -v slirp4netns)"
+          export MEND_TEST_FAKETIME="$(ls /usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1)"
+          python3 -I tooling/gates/gates.py run machines
+          MEND_TEST_AGENT=claude python3 -I tooling/gates/gates.py run machines --label machines-claude
+          python3 -I tooling/gates/gates.py run systemd
+
   # What is kept, and for how long, end to end: every kept capture restores whole after retention
   # runs again and again over sessions sharing packs, another project left alone; retention killed
   # at every step and frozen against a store that is slow, refuses deletes and answers for objects
@@ -1125,7 +1192,7 @@ jobs:
   check:
     name: Check
     if: always()
-    needs: [gates, checks, docker-net, shipping, resume, agents, removal, retention, recover, landing, access, telemetry, egress, capture, saves, vm, resume-vm, removal-vm]
+    needs: [gates, checks, docker-net, shipping, resume, agents, removal, machines, retention, recover, landing, access, telemetry, egress, capture, saves, vm, resume-vm, removal-vm]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

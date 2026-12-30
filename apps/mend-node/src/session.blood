@@ -97,7 +97,11 @@ pub fn exec(mut c: guesthost.Conn<runtime.Channel>, user: str, argv: Vec<str>, c
             .Repeat | .Other => {},
         }
     }
-    let _ = try c.done(.Remove { name })
+    // The process exited, but the guest keeps its record until it is removed, and records count
+    // against `guestproto.MAX_PROCESSES`: one that stays takes a place for good. A remove that does
+    // not go through is said with the command's own errors, not dropped.
+    let removed = try c.done(.Remove { name: name.clone() })
+    if removed is .Err(e) { ran.err.push_str("\nmend-node: the guest kept the record of $name, which takes one of its places: ${std.text.show(e)}\n") }
     ran
 }
 

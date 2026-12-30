@@ -23,6 +23,9 @@ priv fn make_repo_with_builds(root: str) needs { std.sys.Process } fails { std.s
     let _ = sh("""
         mkdir -p '$root' && cd '$root'
         git init -q -b main --ref-format=files . && git config user.email t@example.com && git config user.name t
+        # From git 2.56 a commit starts `git maintenance run --auto --detach`, which writes in .git
+        # while the test reads it. A workspace's repository has it off too.
+        git config maintenance.auto false && git config gc.auto 0
         mkdir -p src packages/x/src
         printf 'one\n' > src/a.txt && printf 'two\n' > packages/x/src/b.txt
         git add -A && git commit -qm one && git branch build/nested

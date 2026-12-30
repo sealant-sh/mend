@@ -39,6 +39,9 @@ priv fn find_program(env: str, name: str) -> Option<str> needs { std.sys.Env, st
     .None
 }
 
+/// Where mend-node is: MEND_NODE_PROGRAM, beside mend, or on PATH.
+pub fn node_program() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } { find_program("MEND_NODE_PROGRAM", "mend-node") }
+
 /// What `program --version` says, which also shows that it runs here.
 priv fn version_of(program: str) -> str needs { std.sys.Process } fails { Stuck } {
     let c = std.sys.command(program)
@@ -854,4 +857,100 @@ pub fn server_password(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, s
             1
         },
     }
+}
+
+/// The user's own systemd unit that runs `mend server start` at boot and `mend server stop` at
+/// shutdown. The keeper it starts belongs to the unit, so systemd stops it with the unit.
+pub fn boot_unit(program: str, args: Vec<str>, env: Vec<str>) -> str {
+    let q: Vec<str> = []
+    for a in args { q.push(unit_quote(a)) }
+    let lines: Vec<str> = ["[Unit]", "Description=Mend server, its node and its Postgres, for this user", "Wants=network-online.target", "After=network-online.target", "", "[Service]", "Type=oneshot", "RemainAfterExit=yes"]
+    for e in env { lines.push("Environment=${unit_quote(e)}") }
+    lines.push("ExecStart=${unit_quote(program)} server start ${std.text.join(q, " ")}")
+    lines.push("ExecStop=${unit_quote(program)} server stop")
+    // Docker may still be starting at boot: Postgres runs in it.
+    lines.push("Restart=on-failure")
+    lines.push("RestartSec=15")
+    lines.push("TimeoutStartSec=600")
+    lines.push("")
+    lines.push("[Install]")
+    lines.push("WantedBy=default.target")
+    "${std.text.join(lines, "\n")}\n"
+}
+
+/// `s` in double quotes, as systemd reads a word.
+pub fn unit_quote(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_byte('"')
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '\\' || c == '"' { b.push_byte('\\') }
+        if c == '$' { b.push_byte('$') }
+        if c == '%' { b.push_byte('%') }
+        b.push_byte(c)
+    }
+    b.push_byte('"')
+    b.to_str() ?? "\"\""
+}
+
+/// Whether this user's services start at boot without a login, in words.
+pub fn boot_linger_words() -> str needs { std.sys.Env, std.sys.Process } {
+    let c = std.sys.command(std.sys.Env.var("MEND_LOGINCTL") ?? "loginctl")
+    c.args = ["show-user", std.sys.Env.var("USER") ?? "", "--property=Linger", "--value"]
+    c.timeout_ns = 30_000_000_000
+    let said = match try std.sys.Process.run_status(c) {
+        .Ok(o) => if o.status == (std.sys.Exit.Code { code: 0 }) { o.stdout.trim() } else if o.stderr.contains("not logged in or lingering") { "no" } else { "" },
+        .Err(_) => "",
+    }
+    if said == "yes" { return "this user lingers, so the server starts at boot, before anyone logs in" }
+    if said == "no" { return "this user does not linger: the server starts when you log in and stops at your last logout, so after a reboot it waits for a login. To start it at boot, run `loginctl enable-linger` (it may ask for your password)" }
+    "cannot tell whether this user lingers (loginctl did not say): without it, the server starts only when you log in"
+}
+
+/// `mend server start --boot`: starts the server now, as a systemd service of this user's own
+/// (`mend-server.service`, or `MEND_SERVER_UNIT`), so it comes back after a reboot.
+pub fn server_boot(o: StartOptions) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let unit = std.sys.Env.var("MEND_SERVER_UNIT") ?? "mend-server"
+    let home = std.sys.Env.var("HOME") ?? ""
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if home.is_empty() && config.is_empty() {
+        note("HOME is not set")
+        return 1
+    }
+    let dir = std.path.join(if config.is_empty() { std.path.join(home, ".config") } else { config }, "systemd/user")
+    let program = std.sys.Process.self_path() ?? ""
+    let args: Vec<str> = []
+    if !o.runtime.is_empty() { args.push("--runtime"); args.push(o.runtime.clone()) }
+    if !o.image.is_empty() { args.push("--image"); args.push(o.image.clone()) }
+    if o.replay_agents { args.push("--replay-agents") }
+    if o.port > 0 { args.push("--port"); args.push("${o.port}") }
+    let env: Vec<str> = []
+    for name in ["PATH", "MEND_STATE_DIR", "MEND_SERVER_PROGRAM", "MEND_NODE_PROGRAM", "MEND_GUEST", "MEND_NODE_EGRESS", "MEND_NODE_CODEX", "MEND_NODE_CLAUDE", "DOCKER_HOST", "XDG_STATE_HOME", "XDG_CONFIG_HOME"] {
+        if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
+    }
+    let made = try {
+        std.sys.Fs.make_dir_all(dir)?
+        write_private_text(std.path.join(dir, "$unit.service"), boot_unit(program, args, env)) catch { s => fail std.sys.IoError { kind: .Other { code: 0 }, path: s.message } }
+    }
+    if made is .Err(e) {
+        note("cannot write the unit in $dir: ${std.text.show(e)}")
+        return 1
+    }
+    let ctl = std.sys.Env.var("MEND_SYSTEMCTL") ?? "systemctl"
+    let steps: Vec<Vec<str>> = [["--user", "daemon-reload"].to_vec(), ["--user", "enable", "--now", "$unit.service"].to_vec()]
+    for step in steps {
+        let c = std.sys.command(ctl)
+        c.args = step.clone()
+        c.stdout = .Inherit
+        c.stderr = .Inherit
+        c.timeout_ns = 900_000_000_000
+        let ok = match try std.sys.Process.run_status(c) { .Ok(r) => r.status == (std.sys.Exit.Code { code: 0 }), .Err(_) => false }
+        if !ok {
+            note("systemctl ${std.text.join(step, " ")} failed: is there a user systemd here (a login session, or lingering)? mend server logs says what the server said")
+            return 1
+        }
+    }
+    note("the server runs as $unit.service, a service of this user's own: systemctl --user status $unit")
+    note(boot_linger_words())
+    0
 }

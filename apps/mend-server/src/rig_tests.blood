@@ -131,6 +131,10 @@ priv fn new_rig(kit: Kit) -> Rig needs { std.sys.Net, std.sys.Dns, std.sys.Poll,
     cmd.args = ["create-node", "--name", "test", "--database-url", db_url.clone()]
     let token = std.sys.Process.run(cmd)?.stdout.trim()
     std.sys.Fs.write(std.path.join(dir, "token"), std.bytes.of_str("$token\n"))?
+    // A node refuses a token file others can read.
+    let ch = std.sys.command("chmod")
+    ch.args = ["600", std.path.join(dir, "token")]
+    let _ = std.sys.Process.run(ch)?
     Rig { kit: kit.clone(), db, db_url, key, dir }
 }
 

@@ -1,0 +1,245 @@
+namespace mend.server
+
+// Machines of a person's or an organization's own, on the server's side. A machine pairs through
+// access's approvals (`approve.blood`, kind `machine`): it asks `POST /auth/approvals` with the
+// hash of the token it made, a signed-in person approves it on the approval page, and the node is
+// made then (`store.decide_machine_approval`). A machine replaces its token with `/node/token`.
+// What people do with machines is `/machines` and `/sessions/{id}/machines`, each behind the
+// grant `access.decide` gives (`gate.blood`).
+
+pub const TOKEN_ROUTE: u32 = 122
+pub const TOKEN_CONFIRM_ROUTE: u32 = 123
+
+pub fn machine_node_routes() -> Vec<(http.Method, str, u32, u64)> {
+    [
+        (.Post, nodeproto.TOKEN_PATH, TOKEN_ROUTE, 4_096),
+        (.Post, nodeproto.TOKEN_CONFIRM_PATH, TOKEN_CONFIRM_ROUTE, 4_096),
+    ]
+}
+
+pub fn is_machine_node_route(id: u32) -> bool { id == TOKEN_ROUTE || id == TOKEN_CONFIRM_ROUTE }
+
+priv fn reply<T: std.Json>(status: u16, value: T) -> http.Outcome { .Reply(http.Response.json(status, value)) }
+
+priv fn no(status: u16, code: str, message: str) -> http.Outcome {
+    .Reply(http.Response.json(status, api.ErrorBody { error: code.clone(), message: message.clone() }))
+}
+
+priv fn body<T: std.Json>(req: http.Request) -> Option<T> {
+    let text = std.text.from_utf8_slice(req.body_bytes()) ?? return .None
+    let v: Option<T> = try std.json.decode<T>(text)
+    v
+}
+
+/// Where a request came from, as this server can tell: the server listens on this machine, so the
+/// last address a proxy here put in `X-Forwarded-For`, else `this machine`. Shown, never trusted.
+pub fn client_addr(req: http.Request) -> str {
+    let .Some(xff) = req.header("X-Forwarded-For") else { return "this machine" }
+    let parts = xff.split(",")
+    let last = (parts.get_cloned(parts.len().saturating_sub(1)) ?? "").trim()
+    if last.is_empty() || last.len() > 64 { return "this machine" }
+    for i in 0..last.len() {
+        let b = last.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') || b == '.' || b == ':') { return "this machine" }
+    }
+    last
+}
+
+/// A name a person gives a machine: printable, 1 to 200 bytes once trimmed.
+pub fn name_ok(s: str) -> bool {
+    let t = s.trim()
+    if t.is_empty() || t.len() > 200 { return false }
+    for i in 0..t.len() { if t.byte(i) < 0x20 || t.byte(i) == 0x7f { return false } }
+    true
+}
+
+/// A platform or a version a machine gives: printable, no spaces, at most 64 bytes.
+pub fn label_ok(s: str) -> bool {
+    if s.len() > nodeproto.MAX_LABEL { return false }
+    for i in 0..s.len() { if s.byte(i) <= 0x20 || s.byte(i) >= 0x7f { return false } }
+    true
+}
+
+/// Answers a machine that replaces its token.
+pub fn answer_machine_node(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { sql.Db, Hub } fails { sql.Error } {
+    let .Some(bearer) = node_bearer(req.header("Authorization") ?? "") else { return no(401, "unauthorized", "send Authorization: Bearer <node token>") }
+    let shown = key_hash(std.Redacted.new(bearer.clone()).expose())
+    let .Some(node) = store.node_for_token(shown)? else { return no(401, "unauthorized", "send Authorization: Bearer <node token>") }
+    if meta.route_id == TOKEN_CONFIRM_ROUTE {
+        let done = store.confirm_token(node, shown)?
+        if done { Hub.tokens_changed() }
+        return reply(200, nodeproto.TokenDone { state: if done { "confirmed" } else { "current" } })
+    }
+    let .Some(ask) = body<nodeproto.TokenNew>(req) else { return no(400, "invalid", "the new token's hash") }
+    let next = store.unhex(ask.token_sha256)
+    if next.len() != 32 || next == shown { return no(400, "invalid", "the new token's hash") }
+    if !store.replace_token(node, shown, next)? { return no(401, "unauthorized", "send Authorization: Bearer <node token>") }
+    Hub.tokens_changed()
+    reply(200, nodeproto.TokenDone { state: "replaced" })
+}
+
+/// How a person sees machine `m`.
+pub fn machine_of(m: store.MachineRow) -> api.Machine needs { Hub } {
+    let connected = Hub.links().contains(m.id)
+    let state = if m.removing { "removing" } else if m.drained { "drained" } else if connected { "connected" } else if m.seen_secs < 0 { "never" } else { "away" }
+    api.Machine {
+        id: m.id.clone(), name: m.name.clone(), whose: if m.owner_id.is_empty() { "organization" } else { "person" }, owner: m.owner_name.clone(),
+        state: if (m.removing || m.drained) && !connected { "${state}, away" } else { state }, seen_secs: if connected { 0 } else { m.seen_secs }, addr: m.last_addr.clone(), version: m.version.clone(), platform: m.platform.clone(),
+        slots: m.slots, max_sessions: m.max_sessions, min_memory_mib: m.min_memory_mib, min_disk_mib: m.min_disk_mib,
+        free_memory_mib: m.free_memory_mib ?? -1, free_disk_mib: m.free_disk_mib ?? -1, reported_secs: m.reported_secs,
+        sessions: m.sessions, running: m.running, version_problem: if m.limited { "" } else { Hub.version_problem(m.id) }, limited: m.limited,
+    }
+}
+
+/// The code that confirms forgetting machine `id`, which loses `n` workspaces: it changes when
+/// what is lost does.
+priv fn machine_forget_code(id: str, n: u64) -> str { std.enc.hex_str(key_hash("forget:$id:$n").view_of())[0..8].clone() }
+
+/// Answers a person's request about machines, under the grant its route asked for (`gate.blood`).
+pub fn answer_machines(route: api.Route, g: access.Grant, req: http.Request) -> http.Outcome needs { sql.Db, Hub } fails { sql.Error } {
+    match route {
+        .ListMachines => {
+            let out: Vec<api.Machine> = []
+            for m in move store.visible_machines(g)? { out.push(machine_of(m)) }
+            reply(200, api.MachineList { machines: out, server_version: VERSION })
+        },
+        .EvictMachine => {
+            let .Some(m) = store.granted_machine(g)? else { return no(404, "not_found", "no such resource") }
+            if !store.remove_machine(g)? { return no(404, "not_found", "no such resource") }
+            Hub.kick()
+            let now = store.granted_machine(g)? ?? m
+            reply(200, api.MachineChanged { machine: machine_of(now), said: "it is drained: each session it runs is saved, stopped and goes on elsewhere, its workspaces are removed, and then its token opens nothing; an hour from now it is cut off whatever is left, and what was not saved stays on it" })
+        },
+        .ChangeMachine => {
+            let .Some(c) = body<api.MachineChange>(req) else { return no(400, "invalid", "an action") }
+            let .Some(m) = store.granted_machine(g)? else { return no(404, "not_found", "no such resource") }
+            let id = m.id.clone()
+            let said: str = match c.action {
+                "rename" => {
+                    if !name_ok(c.name) { return no(400, "invalid", "a name of 1 to 200 printable bytes") }
+                    let _ = store.rename_machine(g, c.name.trim())?
+                    "it is called ${c.name.trim()} now"
+                },
+                "drain" => {
+                    let _ = store.drain_machine(g, true)?
+                    "it takes no new session; each it runs is saved and stopped, and goes on on another machine at its next prompt"
+                },
+                "undrain" => {
+                    if m.removing { return no(409, "removing", "it is being removed") }
+                    let _ = store.drain_machine(g, false)?
+                    "it takes sessions again"
+                },
+                "limit" => {
+                    if c.sessions > 256 || c.memory_mib > 1 << 30 || c.disk_mib > 1 << 30 { return no(400, "invalid", "a limit out of range") }
+                    let _ = store.limit_machine(g, if c.sessions >= 0 { .Some(c.sessions) } else { .None }, if c.memory_mib >= 0 { .Some(c.memory_mib) } else { .None }, if c.disk_mib >= 0 { .Some(c.disk_mib) } else { .None })?
+                    "its limits are set; a session already there stays"
+                },
+                "forget" => {
+                    let lost: Vec<str> = []
+                    for f in move store.forgets_of(id)? { lost.push("session ${f.session_id}: workspace ${f.name}${if f.saved { ", saved" } else if f.unsaved > 0 { ", ${f.unsaved} saves not on the server" } else { ", not saved" }}") }
+                    let code = machine_forget_code(id, lost.len())
+                    if c.confirm != code {
+                        return reply(200, api.MachineChanged { machine: machine_of(m), said: "forgetting it loses what it holds that the server does not; its token opens nothing again. Confirm with --confirm $code", lost, code })
+                    }
+                    let .Some(n) = store.forget_machine(g, lost.len().to_i64())? else { return no(404, "not_found", "no such resource") }
+                    Hub.tokens_changed()
+                    Hub.kick()
+                    return reply(200, api.MachineChanged { machine: machine_of(m), said: "forgotten: $n workspaces of it read gone, and its sessions go on elsewhere" })
+                },
+                _ => return no(400, "invalid", "the action is rename, drain, undrain, limit or forget; removing is its own route"),
+            }
+            let now = store.granted_machine(g)? ?? m
+            Hub.kick()
+            reply(200, api.MachineChanged { machine: machine_of(now), said })
+        },
+        .SessionMachines => {
+            let id = g.subject()
+            let fits = session_fits(id)?
+            let shown: Vec<api.MachineFit> = []
+            let me = g.person()
+            for f in fits { if f.named_for(me) { shown.push(api.MachineFit { id: f.id.clone(), name: f.name.clone(), connected: f.connected, why_not: f.why.clone(), here: f.here }) } }
+            reply(200, api.SessionMachines { machines: shown, said: fits_said(fits, me) })
+        },
+        _ => no(404, "not_found", "no such resource"),
+    }
+}
+
+/// One machine as a session sees it.
+@derive(Eq, Show)
+pub struct SeenFit {
+    pub id: str
+    pub name: str
+    pub connected: bool
+    /// "" when it can take the session.
+    pub why: str
+    pub here: bool
+    /// The session's owner may see it: the organization's, or their own.
+    pub shown: bool
+    /// Whose it is: "" for the organization's.
+    pub owner: str = ""
+    pub fit: session.Fit = session.Fit.Fits
+}
+
+/// Whether `viewer` may see machine `f` by name and with its numbers: the organization's, or
+/// their own. "" is no one: what is written in a session's record, which all its readers read.
+pub fn SeenFit.named_for(f: SeenFit, viewer: str) -> bool { f.shown && (f.owner.is_empty() || (!viewer.is_empty() && f.owner == viewer)) }
+
+/// Why machine `f` cannot take the session, without its name or numbers, for a reader who may not
+/// see the person's own machine.
+priv fn coarse(f: SeenFit) -> str {
+    if !f.connected && f.why == "it has never connected" { return "it has never connected" }
+    match f.fit {
+        .Drained => "it is drained",
+        .Full => "it is full",
+        .LowMemory => "it is short of memory",
+        .LowDisk => "it is short of disk",
+        .Platform => "it is of another platform",
+        .Unreported => "it has not said what it has free",
+        _ => if !f.connected { "it is not connected" } else { "" },
+    }
+}
+
+/// What every machine is to session `id`, from the database and the channels open now.
+pub fn session_fits(id: str) -> Vec<SeenFit> needs { sql.Db, Hub } fails { sql.Error } {
+    let .Some(need) = (store.session_needs([id.clone()])?).get_cloned(0) else { return [] }
+    let at = (store.placement(id)? ?? store.Placement { id: "", node_id: "", holder: "" }).node_id
+    let loads: Map<str, i64> = Map.new()
+    for l in move store.loads()? { loads.insert(l.node_id.clone(), l.sessions) }
+    let links = Hub.links()
+    let out: Vec<SeenFit> = []
+    for m in move store.engine_machines()? {
+        let load = std.num.max(loads.lookup(m.id) ?? 0, 0).to_u64()
+        let pm = m.machine(load)
+        let f = session.fit(pm, need.need())
+        let connected = links.contains(m.id)
+        let why = if !connected && m.platform.is_empty() { "it has never connected" } else if f != session.Fit.Fits { f.words(pm) } else if !connected { "it is not connected" } else { "" }
+        out.push(SeenFit { id: m.id.clone(), name: m.name.clone(), connected, why, here: m.id == at, shown: f != session.Fit.NotYours && f != session.Fit.OtherOrganization, owner: m.owner_id.clone(), fit: f })
+    }
+    out
+}
+
+/// In one line, for `viewer`, where a session runs or could, or why no machine can take it.
+/// Machines the session's owner may not see are counted, never named; the owner's own machines
+/// are named only to the owner ("" names none, for the session's record).
+pub fn fits_said(fits: Vec<SeenFit>, viewer: str) -> str {
+    let can: Vec<str> = []
+    let cannot: Vec<str> = []
+    let hidden: u64 = 0
+    for f in fits {
+        let named = f.named_for(viewer)
+        if f.here && f.why.is_empty() { return if named { "it runs on ${f.name}" } else { "it runs on one of its owner's own machines" } }
+        if !f.shown {
+            hidden += 1
+            continue
+        }
+        if !named {
+            if f.why.is_empty() { can.push("one of its owner's own machines") } else { cannot.push("one of its owner's own machines: ${coarse(f)}") }
+            continue
+        }
+        if f.why.is_empty() { can.push(f.name.clone()) } else { cannot.push("${f.name}: ${f.why}") }
+    }
+    if !can.is_empty() { return "it can run on ${std.text.join(can, ", ")}" }
+    let others = if hidden == 0 { "" } else if hidden == 1 { "; 1 other machine is another person's or organization's" } else { "; $hidden other machines are other people's or organizations'" }
+    if cannot.is_empty() { return "no machine can run it: none is paired for you or the organization$others; pair one with mend node pair" }
+    "no machine can run it now (${std.text.join(cannot, "; ")})$others"
+}

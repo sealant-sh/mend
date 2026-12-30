@@ -128,6 +128,10 @@ priv fn make_node(root: str, server_bin: str, db_url: str) needs { std.sys.Proce
     cmd.args = ["create-node", "--name", "test", "--database-url", db_url.clone()]
     let token = std.sys.Process.run(cmd)?.stdout.trim()
     std.sys.Fs.write(std.path.join(root, "token"), std.bytes.of_str("$token\n"))?
+    // A node refuses a token file others can read.
+    let ch = std.sys.command("chmod")
+    ch.args = ["600", std.path.join(root, "token")]
+    let _ = std.sys.Process.run(ch)?
 }
 
 priv fn quote_sh(s: str) -> str { "'${s.replace("'", "'\\''")}'" }

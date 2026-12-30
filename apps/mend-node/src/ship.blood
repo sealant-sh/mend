@@ -19,6 +19,9 @@ namespace node
 @derive(Eq, Show)
 pub struct Reach {
     pub server: str
+    /// The CA the server's certificate must chain to, when it has one of its own.
+    pub server_ca_file: str = ""
+    pub server_hosts_file: str = ""
     pub token_file: str
     /// For tests (`MEND_NODE_TEST_PUT_DELAY_MS` and `_FILE`): a put that starts this late, once
     /// for each time the test makes the file.
@@ -33,9 +36,9 @@ pub struct Reach {
     pub remove_hold_file: str = ""
 }
 
-priv fn token_of(r: Reach) -> str needs { std.sys.Fs } {
+priv fn token_of(r: Reach) -> std.Redacted<str> needs { std.sys.Fs } {
     let t: Option<str> = try std.sys.Fs.read_text(r.token_file)
-    (t ?? "").trim()
+    std.Redacted.new((t ?? "").trim())
 }
 
 /// What the node keeps of a workspace's lease, beside its record.
@@ -128,12 +131,12 @@ pub struct Answered {
 
 /// POSTs `body` as JSON to `path` on the server, with the node's token.
 pub fn post_json<T: std.Json, R: std.Json>(reach: Reach, path: str, body: T, ms: u64) -> R needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } fails { Answered } {
-    let url = objstore.parse_url("${reach.server}$path") catch { _ => fail Answered { status: 0, why: "the server's URL" } }
+    let url = server_url(reach.server, reach.server_ca_file, reach.server_hosts_file, path) catch { _ => fail Answered { status: 0, why: "the server's URL" } }
     // The server says nothing while it checks a capture, for minutes when it is large: only `ms`
     // bounds the wait. A store is never quiet that long.
     url.dial.quiet_ms = ms
     let text = std.json.encode(body)
-    let r = objstore.fetch("POST", url, [("Authorization", "Bearer ${token_of(reach)}"), ("Content-Type", "application/json")], std.bytes.of_str(text).view_of(), 1_048_576, ms) catch {
+    let r = objstore.fetch("POST", url, [("Authorization", "Bearer ${token_of(reach).expose()}"), ("Content-Type", "application/json")], std.bytes.of_str(text).view_of(), 1_048_576, ms) catch {
         e => fail Answered { status: 0, why: std.text.show(e) },
     }
     let got = std.text.from_utf8(r.body) ?? ""
@@ -184,7 +187,7 @@ priv fn put_object(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, mut tim
     let full = if url.starts_with("/") { "${reach.server}$url" } else { url.clone() }
     let .Some(u) = (try objstore.parse_url(full)).ok() else { return .Failed { why: "a URL this node cannot reach: $full" } }
     // A URL of the store's own, not the server's: checked against the store's CA when it has one.
-    if !url.starts_with("/") { u.dial.ca_file = reach.store_ca_file.clone() }
+    if !url.starts_with("/") { u.dial.ca_file = reach.store_ca_file.clone() } else { u = server_url(reach.server, reach.server_ca_file, reach.server_hosts_file, url) catch { Broke { why, .. } => return .Failed { why } } }
     u.dial.reuse = reach.store_reuse
     // For tests: an upload that starts late, so its URL has expired, once for each time the test
     // makes the file `MEND_NODE_TEST_PUT_DELAY_FILE` names.

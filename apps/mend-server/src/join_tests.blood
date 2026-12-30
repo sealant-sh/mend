@@ -549,7 +549,7 @@ test "with two slots, five sessions all run; a third waits for a free slot; an i
                 check(mut failures, outcome == "completed" && text == reply_to("idle$k", 10), "the prompt sent around the idle moment, round $k: $outcome")
             }
             check(mut failures, codex_starts(r, one) == 1, "one Codex process took every prompt of the session: ${codex_starts(r, one)}")
-            check(mut failures, wait_said(node_log, "connected to the server", 1, 1_000), "the node ran")
+            check(mut failures, wait_said(node_log, "connected to http://127.0.0.1:", 1, 1_000), "the node ran")
         }
         if node is .Ok(n) { kill_bg(n) }
         kill_bg(srv)
