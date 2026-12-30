@@ -578,10 +578,10 @@ jobs:
           ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
           cd "$RUNNER_TEMP"
-          curl -fsSLO https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.155.0/otelcol-contrib_0.155.0_linux_amd64.tar.gz
+          curl -fsSLO --retry 5 --retry-all-errors https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.155.0/otelcol-contrib_0.155.0_linux_amd64.tar.gz
           echo "229cfddeb0621d2a011bfd1c8894335479e46349b93a0cfbccbe653443a3ec95  otelcol-contrib_0.155.0_linux_amd64.tar.gz" | sha256sum -c
           mkdir otelcol && tar -xzf otelcol-contrib_0.155.0_linux_amd64.tar.gz -C otelcol otelcol-contrib
-          curl -fsSLO https://github.com/prometheus/prometheus/releases/download/v3.15.0/prometheus-3.15.0.linux-amd64.tar.gz
+          curl -fsSLO --retry 5 --retry-all-errors https://github.com/prometheus/prometheus/releases/download/v3.15.0/prometheus-3.15.0.linux-amd64.tar.gz
           echo "2a542df32eac02ee17b9d844fb2aa1de00dafa5476579ba8a3ba862e9d572ea0  prometheus-3.15.0.linux-amd64.tar.gz" | sha256sum -c
           tar -xzf prometheus-3.15.0.linux-amd64.tar.gz prometheus-3.15.0.linux-amd64/promtool
       - run: blood pkg fetch
