@@ -266,6 +266,7 @@ guestproto.truncated and padded messages are refused
 linux.a keeper is gone only once it has written how its program ended
 linux.a private socket is private from the start, and a directory another thread makes meanwhile is its own
 linux.a program that never stops writing cannot fill the host's disk, and its last words are kept
+linux.a socket takes a connection from the moment its file is there
 mend.--help anywhere after a command asks for that command's help
 mend.SSE frames are read across pieces, with comments and line endings of every kind
 mend.a body that is not chunked encoding is refused
@@ -338,6 +339,7 @@ objstore.a head is read one way or refused
 objstore.a head or a body past its bound, a coding it does not read and a redirect are refused, naming what came
 objstore.a hosts file names a host, in its order, and comments are not names
 objstore.a kept connection the store closed is not used, and a request lost on one is sent again only when repeating it is harmless
+objstore.a store that refuses a put from its head and closes is heard, over HTTP and TLS, and half a body is never taken as kept
 objstore.a store that stops half way through a put or an answer, or answers slowly, is given up on in time
 objstore.a virtual-host URL for AWS's own example bucket carries AWS's own signature
 objstore.chunks are read as they come, a byte at a time or all at once, and refused when wrong
@@ -423,6 +425,27 @@ session.the model catches a server that counts its own downtime as the node's
 session.the model catches a session that waits for a word that never comes
 session.the model catches each planted bug by the invariant it breaks
 store.a database URL that asks for TLS is refused and others never use it
+telemetry.a code leaves only when it is one of the program's own words
+telemetry.a key not on the list never leaves, whatever its value
+telemetry.a number field takes no text, and a version no number
+telemetry.a program's records carry service and version, filtered by BLOOD_LOG
+telemetry.a trap's line names its kind and function, and no string's value
+telemetry.a word that is not code-shaped never joins a vocabulary
+telemetry.admit_all keeps at most its bound, the first of each key
+telemetry.an ending is a trap only with exit 101 and a trap's line
+telemetry.an id leaves only when it looks like one
+telemetry.every key on the list is unique and is itself a code
+telemetry.export.a DSN with a path, a port and a secret part names Sentry's envelope URL
+telemetry.export.a disabled config sends nothing and lets the body run
+telemetry.export.a flood of records holds the queue's capacity, and every one dropped is counted
+telemetry.export.a planted secret held in std.Redacted does not show in a record, a config or its error
+telemetry.export.a span's parent and trace are kept, and a remote parent is marked
+telemetry.export.an envelope is three lines: its header, the item's header with the event's length, the event
+telemetry.export.below the least level nothing is queued, but an error always is
+telemetry.export.what is queued holds no planted secret, prompt, path or name, in any encoding
+telemetry.made-up secrets of every kind are refused under every allowed key
+telemetry.the format is text on a terminal and JSON lines otherwise, unless named
+telemetry.versions fall back when they are not
 vmm.a complete machine is accepted
 vmm.a machine without a disk or with a reserved CID is refused
 vmm.a vsock socket path leaves room for the guest's port; the API socket may use all of sun_path

@@ -303,7 +303,7 @@ priv fn run() -> u8 needs { std.Log, std.sys.Fs, std.sys.Stdio, std.sys.Process,
     {
         let args = std.os.args()
         if args.len() != 3 || args[1] != "--plan" || (args[0] != "keep" && args[0] != "adopt") {
-            let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(USAGE).view_of())
+            let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(USAGE).view_of()) // discard: exit status 2 still says the arguments were wrong
             return 2
         }
         let done = try {

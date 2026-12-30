@@ -57,7 +57,6 @@ silent_try_discard	apps/mend-node/src/slot.blood	node.thaw_if_frozen	try change_
 silent_try_discard	apps/mend-node/src/state.blood	node.lock_workspace	try std.sys.Fs.close(fd)
 silent_try_discard	apps/mend-runner/src/main.blood	runner.keep_locked	try std.sys.Fs.remove(p.control)
 silent_try_discard	apps/mend-runner/src/main.blood	runner.keep_locked	try std.sys.Fs.remove(p.exit_file)
-silent_try_discard	apps/mend-runner/src/main.blood	runner.main	try std.sys.Stdio.write_err_bytes(std.bytes.of_str(USAGE).view_of())
 silent_try_discard	apps/mend-runner/src/main.blood	runner.shut	try std.sys.Fs.remove(k.plan.control)
 silent_try_discard	apps/mend-runner/src/main.blood	runner.write_exit	try std.sys.Fs.write_atomic(p.exit_file, std.bytes.of_str("$line\n").view_of())
 silent_try_discard	apps/mend-server/src/checkpoints.blood	capture.git.Cache.Db	try store.cache_put(project, "blob", items)
@@ -133,8 +132,6 @@ unused_fails	apps/mend-node/src/vm_net_tests.blood	node.twenty	priv fn twenty
 unused_fails	apps/mend-server/src/rig_tests.blood	mend.server.read_until_settled	priv fn read_until_settled
 unused_fails	pkg/capture/git/src/derive.blood	capture.git.index_only	priv fn index_only
 unused_fails	pkg/store/src/captures_tests.blood	store.scratch_pool	priv fn scratch_pool
-unused_needs	apps/mend-guest/src/saver.blood	guest.Saver.handle	pub fn Saver.handle
-unused_needs	apps/mend-guest/src/ship.blood	guest.commit_result	pub fn commit_result
 unused_needs	apps/mend-node/src/commands.blood	node.cmd_thaw	pub fn cmd_thaw
 unused_needs	apps/mend-node/src/docker_net_tests.blood	node.container_only_its_proxy	priv fn container_only_its_proxy
 unused_needs	apps/mend-node/src/docker_net_tests.blood	node.container_only_its_proxy	priv fn container_only_its_proxy
@@ -154,9 +151,6 @@ unused_needs	apps/mend-node/src/vm_net_tests.blood	node.killed_round	priv fn kil
 unused_needs	apps/mend-node/src/vm_net_tests.blood	node.reaches_only_its_proxy	priv fn reaches_only_its_proxy
 unused_needs	apps/mend-node/src/vm_net_tests.blood	node.restricted_trusts_ca	priv fn restricted_trusts_ca
 unused_needs	apps/mend-node/src/vm_net_tests.blood	node.twenty	priv fn twenty
-unused_needs	apps/mend-runner/src/main.blood	runner.adopt_locked	priv fn adopt_locked
-unused_needs	apps/mend-runner/src/main.blood	runner.bring_up	priv fn bring_up
-unused_needs	apps/mend-runner/src/main.blood	runner.bring_up	priv fn bring_up
 unused_needs	apps/mend-server/src/engine.blood	mend.server.drop_link	priv fn drop_link
 unused_needs	apps/mend-server/src/engine.blood	mend.server.on_message	priv fn on_message
 unused_needs	apps/mend-server/src/join_tests.blood	mend.server.kill_codex	priv fn kill_codex

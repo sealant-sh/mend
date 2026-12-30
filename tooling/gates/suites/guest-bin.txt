@@ -4,6 +4,7 @@ guest.a chain whose watches run out is walked, and its changes are saved within 
 guest.a directory of thousands of directories is watched with few descriptors, made before the guest or after
 guest.a directory the guest cannot read is carried by an automatic save and named by a final one
 guest.a full disk and a read-only one are said, and the saves before stay whole
+guest.a guest whose log cannot be written, as on a full disk, serves and saves as before
 guest.a million small files are saved and come back
 guest.a process named to look stopped is stopped by a final save, and nothing starts while it holds
 guest.a queue file that cannot be read keeps every capture it named: nothing is swept while it is so

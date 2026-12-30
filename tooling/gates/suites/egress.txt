@@ -5,6 +5,7 @@ proxy.200 connections at once, half of them silent, and none holds up another
 proxy.a WebSocket works through plain HTTP and through a CONNECT tunnel
 proxy.a brokered secret goes only into its header on its host, and its echo comes back out
 proxy.a name whose answer changes between the check and the connect is refused at the connect
+proxy.a proxy held up says its loop's tick was late, and how late
 proxy.a revocation closes a download in the middle before it is acknowledged
 proxy.a server that speaks first is heard through a CONNECT tunnel
 proxy.a workspace that takes every connection cannot keep the node from revoking

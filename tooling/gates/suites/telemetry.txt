@@ -1,0 +1,7 @@
+# The tests suite `telemetry` runs: what leaves a program, against stand-ins, the OpenTelemetry Collector and promtool
+# Written by `gates.py lists --update telemetry`; read by `gates.py run telemetry`.
+telemetry.export.a dead, refusing, slow, silent or frozen collector and Sentry leave a turn's latency and memory as they were
+telemetry.export.a failing export makes no new export, and logs nothing
+telemetry.export.logs, spans, metrics and errors reach a collector and Sentry over TLS, and nothing planted does
+telemetry.export.promtool reads the exporter's counts as valid Prometheus text
+telemetry.export.the OpenTelemetry Collector takes every signal over TLS, and the count of what a flood dropped reaches it

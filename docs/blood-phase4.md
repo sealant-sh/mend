@@ -63,13 +63,22 @@ endpoints. Requests the agent makes of the person (approve, answer) reach the CL
 `mend claude "…"` works like `mend codex "…"`, resumes on another machine with its conversation, and
 a login refreshed in the middle of a turn interrupts nothing.
 
-**d. What an operator can see.** `pkg/telemetry` on `std.Log`, `log`, `metrics` and `otel`: records
-with the same fields in every program, one trace from the CLI to the guest and back, metrics for
-Prometheus, errors to Sentry, and secrets in `std.Redacted`. What leaves the machine is checked
-against a list of fields that may leave. It goes out over `pkg/ossl` through one bounded queue that
-no turn waits for. A strict `blood-lint.json`. Two PRs: new code and the small programs first, then
-the server and the node once a, b and c are merged. *Ends with:* a prompt is followed from the CLI
-to the guest in one trace, and a collector or Sentry that is dead, slow or frozen changes no turn.
+**d. What an operator can see** (`docs/blood-telemetry.md`). Two PRs. The first built
+`pkg/telemetry`: every program's records on `std.Log` with the same fields, as text on a terminal
+and JSON lines otherwise, filtered by `BLOOD_LOG`; `allow.blood`, the one place that decides which
+fields and codes may leave, by their shape; and how a program ended (a trap, a signal, out of
+memory). It also built `telemetry.export`: logs, spans and metrics over OTLP/HTTP when
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set, and errors to Sentry as envelopes when `SENTRY_DSN` is, so
+that Sentry groups them. Both go over `pkg/ossl`, through one queue of 2,048 that drops and counts
+what does not fit. It moved `mend-guest`, `mend-egress`, `mend-runner` and `mend-capture` to
+`std.Log`, and added `blood-lint.json`. The guest grew 90 KB and starts as fast. A dead, slow,
+silent or frozen collector or Sentry changed no turn's latency, measured against stand-ins, the
+OpenTelemetry Collector and `promtool` in CI's `telemetry` job. The second, once a, b and c are
+merged, moves the server and the node, and carries one trace from the CLI to the guest and back
+(through the API, the turn and job rows, `nodeproto`, `guestproto` and what starts a runner or a
+proxy). It adds their metrics, `/metrics`, `/healthz` and `/readyz`, and `std.Redacted` for every
+secret they hold. *Ends with:* a prompt is followed from the CLI to the guest in one trace, and a
+collector or Sentry that is dead, slow or frozen changes no turn.
 
 **e. Gates, then correctness of the public API.** Two PRs. The first is gates in CI
 (`docs/blood-gates.md`): a lint baseline that fails on a new `silent_try_discard`, `unused_needs` or

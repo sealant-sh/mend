@@ -64,6 +64,7 @@ objstore.a head is read one way or refused
 objstore.a head or a body past its bound, a coding it does not read and a redirect are refused, naming what came
 objstore.a hosts file names a host, in its order, and comments are not names
 objstore.a kept connection the store closed is not used, and a request lost on one is sent again only when repeating it is harmless
+objstore.a store that refuses a put from its head and closes is heard, over HTTP and TLS, and half a body is never taken as kept
 objstore.a store that stops half way through a put or an answer, or answers slowly, is given up on in time
 objstore.a virtual-host URL for AWS's own example bucket carries AWS's own signature
 objstore.chunks are read as they come, a byte at a time or all at once, and refused when wrong
