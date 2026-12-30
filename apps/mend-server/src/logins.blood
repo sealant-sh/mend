@@ -1,0 +1,301 @@
+namespace mend.server
+
+// A person's logins: checked when they connect one, sealed at rest, and turned into what each of
+// their sessions' workspaces is given (`placement`). See docs/blood-agents.md.
+//
+// Sealed with AES-256-GCM under a key derived from the server's master key ("mend logins 1"), with
+// the login's id, owner, agent and kind as associated data: a sealed login moved to another row,
+// person or kind does not open. Nothing here prints, logs or returns a secret but to the one
+// placement that needs it, and the API never shows one again.
+//
+// Where a login sits: wherever the agent allows it, the proxy adds it and the workspace holds a
+// placeholder (a Claude setup token, a Claude or Codex API key). A Codex subscription's workspace
+// holds a copy that cannot refresh, as today's Mend does: the doc says why.
+
+/// The key logins are sealed under. It has no `Show`.
+pub struct LoginKey {
+    pub key: Vec<u8>
+    /// Why this server cannot refresh a Codex subscription, "" when it can (`refresher_problem`):
+    /// connecting one is refused with these words, since it would stop working when it lapses.
+    pub no_refresh: str = ""
+}
+
+pub fn login_key(master: [u8]) -> Option<LoginKey> needs { ossl.Sys } {
+    if master.len() != 32 { return .None }
+    let k = (try ossl.hkdf_sha256([], master, std.bytes.of_str("mend logins 1").view_of(), 32)).ok() ?? return .None
+    .Some(LoginKey { key: k })
+}
+
+priv fn aad(id: str, owner: str, agent: str, kind: str) -> Vec<u8> {
+    std.bytes.of_str("mend login 1\u{0}$id\u{0}$owner\u{0}$agent\u{0}$kind")
+}
+
+/// Why a login cannot be sealed, opened or used, in words that hold no part of it.
+@derive(Eq, Show)
+pub struct LoginRefused { pub why: str }
+
+priv fn refused(why: str) -> LoginRefused { LoginRefused { why: why.clone() } }
+
+pub fn seal_login(k: LoginKey, id: str, owner: str, agent: str, kind: str, plain: [u8]) -> Vec<u8> needs { ossl.Sys } fails { LoginRefused } {
+    let n = ossl.random(12) catch { _ => fail refused("no randomness") }
+    let sealed = ossl.gcm_seal(k.key.view_of(), n.view_of(), aad(id, owner, agent, kind).view_of(), plain) catch { _ => fail refused("the login could not be sealed") }
+    let out = n
+    for b in sealed { out.push(b) }
+    out
+}
+
+pub fn open_login(k: LoginKey, row: store.LoginRow) -> Vec<u8> needs { ossl.Sys } fails { LoginRefused } {
+    if row.sealed.len() < 12 + 16 { fail refused("the stored login is cut short") }
+    ossl.gcm_open(k.key.view_of(), row.sealed.view_of()[0..12], aad(row.id, row.owner_id, row.agent, row.kind).view_of(), row.sealed.view_of()[12..]) catch {
+        ossl.Forged {} => fail refused("the stored login does not open under this server's master key"),
+        _ => fail refused("the stored login could not be opened"),
+    }
+}
+
+/// What a login is, as sealed. For a subscription, `value` is the whole `auth.json`, with its
+/// refresh token; for a key or a token, the key or the token. Held redacted from where it is read
+/// to where it is used: it never shows, and is written out only by `Secret.sealable`.
+pub struct Secret {
+    pub kind: str
+    pub value: std.Redacted<str>
+    pub endpoint: str = ""
+}
+
+/// The JSON a secret is sealed as.
+pub fn Secret.sealable(s: Secret) -> Vec<u8> {
+    std.bytes.of_str("{\"kind\":${std.json.encode(s.kind)},\"value\":${std.json.encode(s.value.expose())},\"endpoint\":${std.json.encode(s.endpoint)}}")
+}
+
+/// A secret again, from what was sealed.
+pub fn Secret.from_sealed(plain: [u8]) -> Secret fails { LoginRefused } {
+    let doc = std.json.Doc.parse_bytes(plain) catch { _ => fail refused("the stored login cannot be read") }
+    let root = doc.root()
+    Secret { kind: text_field(root, "kind"), value: std.Redacted.new(text_field(root, "value")), endpoint: text_field(root, "endpoint") }
+}
+
+priv fn text_field(n: std.json.DocNode, key: str) -> str {
+    if n.get(key) is .Some(v) && v.as_str() is .Some(t) { t } else { "" }
+}
+
+/// The placeholder no provider accepts that every copy of a Codex subscription holds in place of
+/// its refresh token. Codex needs the field to load the login.
+pub const COPY_REFRESH_TOKEN: str = "mend-copy-cannot-refresh"
+
+/// A copy is refused when its access token lapses within this many seconds.
+pub const LOGIN_MARGIN_S: u64 = 600
+
+/// The seconds since 1970 at which a JWT's `exp` says it expires.
+pub fn jwt_exp(token: str) -> u64 fails { LoginRefused } {
+    let parts = token.split(".")
+    if parts.len() != 3 { fail refused("its access token is not a JWT") }
+    let payload = std.enc.base64_decode_vec_with(std.bytes.of_str(parts[1]).view_of(), .UrlNoPad, .Lenient) catch { _ => fail refused("its access token cannot be read") }
+    let doc = std.json.Doc.parse_bytes(payload.view_of()) catch { _ => fail refused("its access token cannot be read") }
+    let root = doc.root()
+    let .Some(exp) = root.get("exp") else { fail refused("its access token has no expiry") }
+    let .Some(n) = exp.as_u64() else { fail refused("its access token has no expiry") }
+    n
+}
+
+/// The tokens of a Codex `auth.json`, read and checked: access token, refresh token, and when the
+/// access token lapses.
+pub struct CodexTokens {
+    pub access: std.Redacted<str>
+    pub refresh: std.Redacted<str>
+    pub exp: u64
+}
+
+pub fn codex_tokens(auth: str) -> CodexTokens fails { LoginRefused } {
+    let doc = std.json.Doc.parse_bytes(std.bytes.of_str(auth).view_of()) catch { _ => fail refused("the Codex login is not JSON") }
+    let root = doc.root()
+    if !root.is_object() { fail refused("the Codex login is not a JSON object") }
+    let .Some(tokens) = root.get("tokens") else { fail refused("the Codex login has no tokens: is it a ChatGPT login?") }
+    if !tokens.is_object() { fail refused("the Codex login has malformed tokens") }
+    let access = (tokens.get("access_token") ?? fail refused("the Codex login has no access token")).as_str() ?? fail refused("the Codex login has no access token")
+    let refresh = (tokens.get("refresh_token") ?? fail refused("the Codex login has no refresh token")).as_str() ?? fail refused("the Codex login has no refresh token")
+    if refresh.is_empty() || refresh == COPY_REFRESH_TOKEN { fail refused("the Codex login is a copy that cannot refresh: connect the login itself") }
+    let exp = jwt_exp(access)?
+    CodexTokens { access: std.Redacted.new(access), refresh: std.Redacted.new(refresh), exp }
+}
+
+/// The JSON of `n` again, with the `refresh_token` of `tokens` replaced by the placeholder and
+/// `last_refresh` set to `now`: Codex refreshes a login it thinks old.
+priv fn copy_object(n: std.json.DocNode, mut out: std.bytes.Bytes, in_tokens: bool, now: str) {
+    out.push_byte('{')
+    let first = true
+    let it = n.fields()
+    let wrote_refresh = false
+    while it.next(n) is .Some(f) {
+        let key = f.key_str()
+        let .Some(v) = n.get(key) else { continue }
+        if !in_tokens && key == "last_refresh" { continue }
+        if !first { out.push_byte(',') }
+        first = false
+        std.json.push_str_with(mut out, key, std.json.PutStrOptions {})
+        out.push_byte(':')
+        if in_tokens && key == "refresh_token" {
+            std.json.push_str_with(mut out, COPY_REFRESH_TOKEN, std.json.PutStrOptions {})
+        } else if !in_tokens && key == "tokens" && v.is_object() {
+            copy_object(v, mut out, true, now)
+        } else {
+            out.push_bytes(v.raw_bytes())
+        }
+    }
+    if !in_tokens && !wrote_refresh {
+        if !first { out.push_byte(',') }
+        out.push_str("\"last_refresh\":")
+        std.json.push_str_with(mut out, now, std.json.PutStrOptions {})
+    }
+    out.push_byte('}')
+}
+
+/// A copy of the Codex login `auth` that cannot refresh, checked to stay valid for at least
+/// `LOGIN_MARGIN_S` after `now_s`.
+pub fn codex_copy(auth: str, now_s: u64, now: str) -> str fails { LoginRefused } {
+    let t = codex_tokens(auth)?
+    if t.exp <= now_s + LOGIN_MARGIN_S { fail refused("its access token has lapsed, and the server has not been able to refresh it yet") }
+    let doc = std.json.Doc.parse_bytes(std.bytes.of_str(auth).view_of()) catch { _ => fail refused("the Codex login is not JSON") }
+    let out = std.bytes.Bytes.with_capacity(auth.len() + 64)
+    copy_object(doc.root(), mut out, false, now)
+    out.to_str() ?? fail refused("the Codex login is not text")
+}
+
+/// The last four characters of a key, for a person to tell keys apart.
+pub fn hint_of(secret: str) -> str {
+    let t = secret.trim()
+    if t.len() < 12 { return "" }
+    t[t.floor_char_boundary(t.len() - 4)..t.len()].clone()
+}
+
+/// A placeholder for session `session`'s login: the same for every version of it, so the
+/// agent's variables never change, and of no use to anyone outside the proxy.
+priv fn placeholder(k: LoginKey, session: str, agent: str, kind: str, prefix: str) -> str needs { ossl.Sys } {
+    let mac = (try ossl.hmac_sha256(k.key.view_of(), std.bytes.of_str("placeholder\u{0}$session\u{0}$agent\u{0}$kind").view_of())).ok() ?? []
+    let hex = std.text.to_hex(mac)
+    "$prefix${hex[0..std.num.min(40, hex.len())]}"
+}
+
+/// The host a key's requests go to.
+priv fn host_of(endpoint: str, default: str) -> str {
+    if endpoint.is_empty() { return default.clone() }
+    let (_, host) = api.endpoint_problem(endpoint)
+    host
+}
+
+/// What session `session`'s workspace is given of its owner's login `row`: the `nodeproto.Login`
+/// fields, or why it cannot have it.
+pub fn placement(k: LoginKey, row: store.LoginRow, session: str, now_s: u64, now: str) -> nodeproto.ToNode needs { ossl.Sys } {
+    let none: nodeproto.ToNode = .Login { session: session.clone(), agent: row.agent.clone(), version: row.version.to_u64(), files: [], env: [], args: [], brokered: [], refused: "" }
+    let who = if row.agent == "claude" { "Claude" } else { "Codex" }
+    if row.state == "refused" {
+        return .Login { session: session.clone(), agent: row.agent.clone(), version: row.version.to_u64(), files: [], env: [], args: [], brokered: [], refused: "the provider refused your $who login (${row.why}); connect it again with `mend connect ${row.agent}`" }
+    }
+    let opened = try open_login(k, row)
+    let plain = match move opened {
+        .Ok(p) => p,
+        .Err(e) => return .Login { session: session.clone(), agent: row.agent.clone(), version: row.version.to_u64(), files: [], env: [], args: [], brokered: [], refused: "your $who login cannot be used: ${e.why}; connect it again with `mend connect ${row.agent}`" },
+    }
+    let secret = Secret.from_sealed(plain.view_of()) catch { LoginRefused { why } => return .Login { session: session.clone(), agent: row.agent.clone(), version: row.version.to_u64(), files: [], env: [], args: [], brokered: [], refused: "your $who login cannot be used: $why; connect it again with `mend connect ${row.agent}`" } }
+    if secret.endpoint.starts_with("http://") {
+        return .Login { session: session.clone(), agent: row.agent.clone(), version: row.version.to_u64(), files: [], env: [], args: [], brokered: [], refused: "your $who key names an endpoint over plain http, and the workspace's proxy adds a key only over https; connect it again with an https endpoint" }
+    }
+    let v = row.version.to_u64()
+    match (row.agent, row.kind) {
+        ("codex", "subscription") => {
+            let copy = try codex_copy(secret.value.expose(), now_s, now)
+            match move copy {
+                .Ok(c) => .Login { session: session.clone(), agent: "codex", version: v, files: [nodeproto.LoginFile { path: ".codex/auth.json", data: c, mode: 384 }], env: [], args: [], brokered: [], refused: "" },
+                .Err(e) => .Login { session: session.clone(), agent: "codex", version: v, files: [], env: [], args: [], brokered: [], refused: "your Codex login cannot be used now: ${e.why}" },
+            }
+        },
+        ("codex", "api_key") => {
+            let ph = placeholder(k, session, "codex", "api_key", "sk-mend-")
+            let auth = "{\"auth_mode\":\"apikey\",\"OPENAI_API_KEY\":${std.json.encode(ph)}}"
+            let args: Vec<str> = []
+            if !secret.endpoint.is_empty() {
+                for (key, value) in [
+                    ("model_provider", "\"mend-endpoint\""),
+                    ("model_providers.mend-endpoint.name", "\"Custom endpoint\""),
+                    ("model_providers.mend-endpoint.base_url", std.json.encode(secret.endpoint)),
+                    ("model_providers.mend-endpoint.wire_api", "\"responses\""),
+                    ("model_providers.mend-endpoint.requires_openai_auth", "true"),
+                    ("features.unbounded_connection_retries", "false"),
+                    ("analytics.enabled", "false"),
+                ] {
+                    args.push("-c")
+                    args.push("$key=$value")
+                }
+            }
+            .Login { session: session.clone(), agent: "codex", version: v, files: [nodeproto.LoginFile { path: ".codex/auth.json", data: auth, mode: 384 }], env: [], args,
+                brokered: [nodeproto.Brokered { placeholder: ph, value: secret.value.expose().to_owned(), headers: ["authorization"], hosts: [host_of(secret.endpoint, "api.openai.com")] }], refused: "" }
+        },
+        ("claude", "token") => {
+            let ph = placeholder(k, session, "claude", "token", "sk-ant-oat01-mend-")
+            .Login { session: session.clone(), agent: "claude", version: v, files: [], env: [nodeproto.Pair { key: "CLAUDE_CODE_OAUTH_TOKEN", value: ph.clone() }], args: [],
+                brokered: [nodeproto.Brokered { placeholder: ph, value: secret.value.expose().to_owned(), headers: ["authorization"], hosts: ["api.anthropic.com"] }], refused: "" }
+        },
+        ("claude", "api_key") => {
+            let ph = placeholder(k, session, "claude", "api_key", "sk-ant-api03-mend-")
+            let env: Vec<nodeproto.Pair> = [nodeproto.Pair { key: "ANTHROPIC_API_KEY", value: ph.clone() }]
+            if !secret.endpoint.is_empty() {
+                env.push(nodeproto.Pair { key: "ANTHROPIC_BASE_URL", value: secret.endpoint.clone() })
+                env.push(nodeproto.Pair { key: "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", value: "1" })
+                env.push(nodeproto.Pair { key: "CLAUDE_CODE_MAX_RETRIES", value: "3" })
+            }
+            .Login { session: session.clone(), agent: "claude", version: v, files: [], env, args: [],
+                brokered: [nodeproto.Brokered { placeholder: ph, value: secret.value.expose().to_owned(), headers: ["x-api-key", "authorization"], hosts: [host_of(secret.endpoint, "api.anthropic.com")] }], refused: "" }
+        },
+        _ => none,
+    }
+}
+
+/// What a person connects, checked and sealed: the draft for the store. Never says any part of
+/// the secret.
+pub fn login_draft(k: LoginKey, owner: str, d: api.LoginDraft, id: str, now_s: u64) -> store.LoginDraft needs { ossl.Sys } fails { LoginRefused } {
+    let problem = d.problem()
+    if !problem.is_empty() { fail refused(problem) }
+    let (_, host) = api.endpoint_problem(d.endpoint)
+    let endpoint = if d.endpoint.ends_with("/") { d.endpoint[0..d.endpoint.len() - 1].clone() } else { d.endpoint.clone() }
+    let given = std.Redacted.new(d.secret.trim())
+    let expires: i64 = 0
+    let due: i64 = 0
+    let value = if d.kind == "subscription" {
+        let t = codex_tokens(given.expose())?
+        if t.exp <= now_s { fail refused("its access token has lapsed: sign in again, then connect it") }
+        expires = (t.exp - now_s).to_i64()
+        due = refresh_in(t.exp, now_s).to_i64()
+        // Only what Codex's login is: nothing else of a file that came from a laptop.
+        std.Redacted.new(narrow_codex(given.expose())?)
+    } else { given }
+    let secret = Secret { kind: d.kind.clone(), value: move value, endpoint }
+    let plain = secret.sealable()
+    let sealed = seal_login(k, id, owner, d.agent, d.kind, plain.view_of())?
+    store.LoginDraft { id: id.clone(), owner: owner.clone(), agent: d.agent.clone(), kind: d.kind.clone(), sealed, hint: if d.kind == "subscription" { "" } else { hint_of(d.secret) }, endpoint_host: host, expires_in_s: expires, refresh_in_s: due }
+}
+
+/// A Codex `auth.json` with only what Codex's login needs.
+pub fn narrow_codex(auth: str) -> str fails { LoginRefused } {
+    let doc = std.json.Doc.parse_bytes(std.bytes.of_str(auth).view_of()) catch { _ => fail refused("the Codex login is not JSON") }
+    let root = doc.root()
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null")
+    if root.get("tokens") is .Some(t) { out.push_str(",\"tokens\":${t.encode()}") }
+    if root.get("last_refresh") is .Some(l) && l.as_str() is .Some(when) {
+        out.push_str(",\"last_refresh\":")
+        std.json.push_str_with(mut out, when, std.json.PutStrOptions {})
+    }
+    out.push_str("}")
+    out.to_str() ?? fail refused("the Codex login is not text")
+}
+
+/// How long until a Codex subscription is refreshed: a day before its access token lapses, or at
+/// half its life when that is less than two days.
+pub fn refresh_in(exp: u64, now_s: u64) -> u64 {
+    if exp <= now_s { return 0 }
+    let left = exp - now_s
+    if left > 2 * 86_400 { left - 86_400 } else { left / 2 }
+}
+
+/// A login as its person sees it.
+pub fn login_view(r: store.LoginRow) -> api.LoginView {
+    api.LoginView { agent: r.agent.clone(), kind: r.kind.clone(), hint: r.hint.clone(), endpoint_host: r.endpoint_host.clone(), state: r.state.clone(), why: r.why.clone(), expires_at: r.expires_at.clone(), refreshed_at: r.refreshed_at.clone(), refresh_error: r.refresh_error.clone(), connected_at: r.updated_at.clone() }
+}

@@ -1,0 +1,200 @@
+namespace node
+
+// The contract both agents keep at the node's boundary, through `Adapter`: the same scenarios,
+// each agent speaking its own protocol, the same events out. Each scenario is strict: it says
+// what the node writes as well as what the agent says, and the hard orders have names of their
+// own (`ended before acknowledged`, `joined again in the middle`).
+
+priv fn key() -> std.crypto.SipKey { std.crypto.SipKey.from_bytes([3; 16]) }
+
+priv const TURN: str = "0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
+
+/// What one agent says in each step of the contract, in its own protocol.
+priv struct Speaker {
+    which: str
+    /// The conversation it opens and resumes.
+    thread: str
+    ready: str
+    /// It took the turn: its reply to the start, or its echo.
+    took: str
+    /// A piece of the reply, and the message whole.
+    piece: str
+    message: str
+    ended: str
+    asks: str
+    /// The answer the node writes to its question carries this.
+    answered: str
+    /// An answer to the start that cannot be read.
+    garbled: str
+}
+
+priv fn codex() -> Speaker {
+    Speaker {
+        which: "codex", thread: "",
+        ready: "{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\"}}}\n",
+        took: "{\"id\":3,\"result\":{\"turn\":{\"id\":\"u1\"}}}\n",
+        piece: "{\"method\":\"item/started\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"u1\",\"item\":{\"type\":\"agentMessage\",\"id\":\"m1\",\"text\":\"\"}}}\n{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"u1\",\"itemId\":\"m1\",\"delta\":\"hé\"}}\n",
+        message: "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"u1\",\"item\":{\"type\":\"agentMessage\",\"id\":\"m1\",\"text\":\"hé\"}}}\n",
+        ended: "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"u1\",\"status\":\"completed\"}}}\n",
+        asks: "{\"id\":\"q1\",\"method\":\"item/tool/requestUserInput\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"u1\",\"itemId\":\"i1\",\"isBlocking\":true,\"questions\":[{\"id\":\"c\",\"header\":\"\",\"question\":\"Which?\",\"options\":[{\"label\":\"blue\",\"description\":\"\"}]}]}}\n",
+        answered: "\"answers\":{\"c\":{\"answers\":[\"blue\"]}}",
+        garbled: "{\"id\":3,\"result\":{}}\n",
+    }
+}
+
+priv fn claude() -> Speaker {
+    Speaker {
+        which: "claude", thread: "s-1",
+        ready: "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"mend-1\",\"response\":{}}}\n",
+        took: "{\"type\":\"user\",\"uuid\":\"$TURN\",\"isReplay\":true,\"message\":{\"content\":[]}}\n",
+        piece: "{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"m1\"}}}\n{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}}\n{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hé\"}}}\n",
+        message: "{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"content\":[{\"type\":\"text\",\"text\":\"hé\"}]}}\n",
+        ended: "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"user_message_uuid\":\"$TURN\"}\n",
+        asks: "{\"type\":\"control_request\",\"request_id\":\"q1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"AskUserQuestion\",\"input\":{\"questions\":[{\"question\":\"Which?\",\"options\":[{\"label\":\"blue\"}]}]}}}\n",
+        answered: "\"answers\":{\"Which?\":\"blue\"}",
+        garbled: "",
+    }
+}
+
+/// An adapter opened and ready, and the bytes it wrote to open.
+priv fn opened(sp: Speaker) -> Adapter needs { std.r#test.Asserts } fails { Refused } {
+    let a = Adapter.new(sp.which, key())
+    let _ = a.open(sp.thread, "/workspace/repo")?
+    let said = a.feed(std.bytes.of_str(sp.ready).view_of())
+    assert said.events.get_view(said.events.len().saturating_sub(1)) is .Some(.SessionReady { .. })
+    a
+}
+
+priv fn kinds(events: Vec<agent.Event>) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in events {
+        out.push(match e {
+            .SessionReady { .. } => "ready",
+            .TurnStarted { .. } => "started",
+            .ItemStarted { .. } => "item started",
+            .ItemTextDelta { .. } => "delta",
+            .ItemFinished { .. } => "item finished",
+            .RequestOpened { .. } => "request",
+            .UsageUpdated { .. } => "usage",
+            .TurnEnded { .. } => "ended",
+            .TurnRefused { .. } => "refused",
+            .ProtocolError { .. } => "unknown",
+        })
+    }
+    out
+}
+
+/// A turn, as both agents run it: the same events, in the same order.
+priv fn a_turn(sp: Speaker) -> Vec<str> needs { std.r#test.Asserts } fails { Refused } {
+    let a = opened(sp)?
+    let (_, wrote) = a.start_turn("hello", TURN)?
+    assert (std.bytes.to_str(wrote.view_of()) ?? "") != ""
+    let all: Vec<agent.Event> = []
+    for part in [sp.took.clone(), sp.piece.clone(), sp.message.clone(), sp.ended.clone()] {
+        let said = a.feed(std.bytes.of_str(part).view_of())
+        all.append_move(move said.events)
+    }
+    let out = kinds(all)
+    // Their own usage report aside, both say the same.
+    out.filter { k => k != "usage" }
+}
+
+test "contract: a turn is started, streamed and ended the same way by both agents" {
+    let c = a_turn(codex())?
+    let l = a_turn(claude())?
+    assert c == ["started", "item started", "delta", "item finished", "ended"]
+    assert l == c
+}
+
+/// Gate `ended before acknowledged`: the end comes before the agent says it took the turn.
+priv fn ended_early(sp: Speaker) -> Vec<str> needs { std.r#test.Asserts } fails { Refused } {
+    let a = opened(sp)?
+    let _ = a.start_turn("hello", TURN)?
+    let all: Vec<agent.Event> = []
+    for part in [sp.ended.clone(), sp.took.clone()] {
+        let said = a.feed(std.bytes.of_str(part).view_of())
+        all.append_move(move said.events)
+    }
+    kinds(all).filter { k => k != "usage" }
+}
+
+test "contract gate, ended before acknowledged: the turn starts and ends once, in that order" {
+    assert ended_early(codex())? == ["started", "ended"]
+    assert ended_early(claude())? == ["started", "ended"]
+}
+
+/// A question, and the answer the node writes for it.
+priv fn a_question(sp: Speaker) -> str needs { std.r#test.Asserts } fails { Refused } {
+    let a = opened(sp)?
+    let _ = a.start_turn("hello", TURN)?
+    let _ = a.feed(std.bytes.of_str(sp.took).view_of())
+    let said = a.feed(std.bytes.of_str(sp.asks).view_of())
+    let .Some(.RequestOpened { id, ask, questions, .. }) = said.events.get_view(0) else {
+        assert false
+        return ""
+    }
+    assert ask == agent.Ask.Question && questions.len() == 1
+    let q = questions[0].id.clone()
+    let wrote = a.answer(id.clone(), .Reply { answers: [(q, "blue")] })?
+    // A second answer to it is refused: the first is the answer.
+    assert (try a.answer(id.clone(), .Reply { answers: [] })).is_err()
+    std.bytes.to_str(wrote.view_of()) ?? ""
+}
+
+test "contract: a question is opened by both agents and answered once, in each one's words" {
+    let sp = codex()
+    assert a_question(sp)?.contains(sp.answered)
+    let sl = claude()
+    assert a_question(sl)?.contains(sl.answered)
+}
+
+test "contract: an answer that cannot be read, or the end of the output, is unknown and never a refusal" {
+    // Codex: a reply to the start without its turn.
+    let a = opened(codex())?
+    let (id, _) = a.start_turn("hello", TURN)?
+    let said = a.feed(std.bytes.of_str(codex().garbled).view_of())
+    assert kinds(said.events) == ["unknown"]
+    assert said.events.get_view(0) == .Some(agent.Event.ProtocolError { request_id: .Some(id), reason: "missing turn" })
+    // Both: the output ends with the turn sent and not taken.
+    for sp in [codex(), claude()] {
+        let b = opened(sp)?
+        let (sent, _) = b.start_turn("hello", TURN)?
+        let ended = if sp.which == "claude" { b.claude.finish() } else { agent.claude.Output {} }
+        let codex_ended = if sp.which == "codex" { b.codex.finish() } else { agent.codex.Output {} }
+        let all: Vec<agent.Event> = ended.events
+        all.append_move(move codex_ended.events)
+        assert all.len() == 1
+        assert all.get_view(0) is .Some(.ProtocolError { request_id: .Some(x), .. }) && x == sent
+    }
+    // Only Codex says no to a start in words of its own: that, and only that, is a refusal.
+    let c = opened(codex())?
+    let _ = c.start_turn("hello", TURN)?
+    let no = c.feed(std.bytes.of_str("{\"id\":3,\"error\":{\"code\":-32600,\"message\":\"busy\"}}\n").view_of())
+    assert kinds(no.events) == ["refused"]
+}
+
+/// Gate `joined again in the middle`: a new adapter fed the same output with the same inputs asks
+/// for the same writes, as the node's replay after a restart needs.
+priv fn writes_of(sp: Speaker) -> Vec<str> fails { Refused } {
+    let a = Adapter.new(sp.which, key())
+    let out: Vec<str> = []
+    out.push(std.bytes.to_str(a.open(sp.thread, "/workspace/repo")?.view_of()) ?? "")
+    let r = a.feed(std.bytes.of_str(sp.ready).view_of())
+    out.push(std.bytes.to_str(r.bytes.view_of()) ?? "")
+    let (_, w) = a.start_turn("hello", TURN)?
+    out.push(std.bytes.to_str(w.view_of()) ?? "")
+    for part in [sp.took.clone(), sp.piece.clone(), sp.ended.clone()] {
+        let said = a.feed(std.bytes.of_str(part).view_of())
+        out.push(std.bytes.to_str(said.bytes.view_of()) ?? "")
+    }
+    out
+}
+
+test "contract gate, joined again in the middle: the same output and inputs ask for the same writes" {
+    for sp in [codex(), claude()] {
+        let first = writes_of(sp)?
+        let again = writes_of(sp)?
+        assert first == again
+        assert !first[2].is_empty()
+    }
+}

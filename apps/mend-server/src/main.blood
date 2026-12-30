@@ -71,8 +71,12 @@ pub struct Options {
     pub secret_file: str = ""
     /// Where saves are kept: a directory, or `s3` for the bucket `MEND_S3_*` names. Empty: none.
     pub store: str = ""
-    /// The server's master key, which seals each project's key: made 0600 when missing.
+    /// The server's master key, which seals each project's key and each person's logins: made
+    /// 0600 when missing.
     pub store_key_file: str = ""
+    /// The node runs replay agents (`agent.replay`), which need no login: sessions run without
+    /// one. Never a real agent.
+    pub replay_agents: bool = false
     /// Where the server keeps its own repositories, for checkpoints and landing: this, else
     /// MEND_SERVER_REPOS, else `<store>/git` for a store on disk, or `repos` beside the store's
     /// key file with S3.
@@ -151,6 +155,11 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
         }
     }
     while i < args.len() {
+        if o.command is .Serve && args[i] == "--replay-agents" {
+            o.replay_agents = true
+            i += 1
+            continue
+        }
         if o.command is .ForgetNode { node, .. } && args[i] == "--yes" {
             o.command = .ForgetNode { node: node.clone(), yes: true }
             i += 1

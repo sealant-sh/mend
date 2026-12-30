@@ -89,6 +89,8 @@ pub struct Applied {
     /// Turns the node's log moved to running, and turns it settled.
     pub running: Vec<str> = []
     pub settled: Vec<str> = []
+    /// The agents whose login the provider refused, by these entries.
+    pub refused_logins: Vec<str> = []
     /// The session runs on another node: nothing was applied, and the node is told so.
     pub elsewhere: bool = false
 }
@@ -118,7 +120,7 @@ priv fn held_turn(tx: sql.Tx, session_id: str, id: str) -> Option<session.Turn> 
 /// node that sends again after a lost acknowledgement changes nothing twice. An entry that does not
 /// follow from where its turn is, such as text after the turn settled, is kept as read and does
 /// nothing. Returns `None` when there is no such session.
-pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>) -> Option<Applied> needs { sql.Db } fails { sql.Error } {
+pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>, wait_s: i64 = REQUEST_WAIT_S) -> Option<Applied> needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
         let .Some(placed) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $session_id::uuid FOR UPDATE")? else { return .None }
         // Another node's log, or one from before the session moved: acknowledged, never applied.
@@ -132,6 +134,7 @@ pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>) 
         let skipped: u64 = 0
         let running: Vec<str> = []
         let settled: Vec<str> = []
+        let refused_logins: Vec<str> = []
         for e in entries {
             if e.pos <= pos {
                 skipped += 1
@@ -159,8 +162,45 @@ pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>) 
                     let o = node_outcome(outcome)
                     let .Some(next) = t.apply(t.epoch, .Settle { outcome: o }) else { continue }
                     write_turn(tx, turn_id, next)?
+                    // A turn that settled starts the session's idle time again: one that waited a
+                    // day on its person is not stopped as it ends.
+                    touch(tx, session_id)?
                     let _ = append_event(tx, session_id, turn_id, "turn.settled", settled_data(turn_id, o, without_nul(reason)))?
                     settled.push(turn_id.clone())
+                },
+                .Item { id, kind, status, agent_type, title, text, failed, data, cut } => {
+                    let .Some(t) = held_turn(tx, session_id, turn_id)? else { continue }
+                    if !t.held || t.phase != session.Phase.Running { continue }
+                    let i = without_nul(id)
+                    let k = without_nul(kind)
+                    let at = without_nul(agent_type)
+                    let ti = without_nul(title)
+                    let te = without_nul(text)
+                    let d = without_nul(data)
+                    let _ = append_event(tx, session_id, turn_id, "turn.item", sql"jsonb_build_object('turn_id', $turn_id::text, 'item', jsonb_build_object('id', $i::text, 'kind', $k::text, 'status', $status::text, 'agent_type', $at::text, 'title', $ti::text, 'text', $te::text, 'failed', $failed, 'cut', $cut, 'detail', $d::text))")?
+                },
+                .Usage { input, output, cached, reasoning } => {
+                    let .Some(t) = held_turn(tx, session_id, turn_id)? else { continue }
+                    if !t.held || t.phase != session.Phase.Running { continue }
+                    let (a, b, c, r) = (input.to_i64(), output.to_i64(), cached.to_i64(), reasoning.to_i64())
+                    let _ = tx.exec(sql"UPDATE turns SET usage = jsonb_build_object('input', $a::bigint, 'output', $b::bigint, 'cached', $c::bigint, 'reasoning', $r::bigint) WHERE id = $turn_id::uuid")?
+                    let _ = append_event(tx, session_id, turn_id, "turn.usage", sql"jsonb_build_object('turn_id', $turn_id::text, 'usage', jsonb_build_object('input', $a::bigint, 'output', $b::bigint, 'cached', $c::bigint, 'reasoning', $r::bigint))")?
+                },
+                .Request { id, ask, kind, title, reason, questions, data } => {
+                    let .Some(t) = held_turn(tx, session_id, turn_id)? else { continue }
+                    if !t.held || t.phase != session.Phase.Running { continue }
+                    open_request(tx, session_id, turn_id, node, id, ask, kind, title, reason, questions, data, wait_s)?
+                },
+                .Answered { id, delivered, why } => note_answered(tx, session_id, turn_id, id, delivered, why)?,
+                .LoginRefused { version, why } => {
+                    let words = without_nul(why)
+                    let v = version.to_i64()
+                    // Only the version the turn ran on: a login connected again since is not it.
+                    let marked = tx.scalar_opt<str>(sql"UPDATE agent_logins l SET state = 'refused', why = $words, updated_at = now() FROM sessions s WHERE s.id = $session_id::uuid AND l.owner_id = s.owner_id AND l.agent = s.agent AND l.version = $v AND l.state = 'ok' RETURNING l.agent")?
+                    if marked is .Some(a) {
+                        let _ = append_event(tx, session_id, turn_id, "login.refused", sql"jsonb_build_object('turn_id', $turn_id::text, 'agent', $a::text, 'reason', $words::text)")?
+                        refused_logins.push(a)
+                    }
                 },
                 .Thread { id } => {
                     let t = without_nul(id)
@@ -172,7 +212,7 @@ pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>) 
         }
         let at = pos.to_i64()
         let _ = tx.exec(sql"UPDATE node_logs SET pos = $at WHERE session_id = $session_id::uuid AND node_id = $node")?
-        .Some(Applied { upto: pos, skipped, gap: false, running, settled })
+        .Some(Applied { upto: pos, skipped, gap: false, running, settled, refused_logins })
     })?
 }
 

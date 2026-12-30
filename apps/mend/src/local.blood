@@ -51,7 +51,10 @@ pub struct Install {
     pub postgres_made: bool = false
     pub runtime: str = "docker"
     pub image: str = ""
+    /// What installs before logins came from the server kept: never used now.
     pub codex_login: str = ""
+    /// `mend server start` offered once to connect a login.
+    pub login_offered: bool = false
 }
 
 /// What the keeper runs, written by `start` before it starts the keeper.
@@ -63,7 +66,8 @@ pub struct Plan {
     pub server_port: u64
     pub runtime: str
     pub image: str
-    pub codex_login: str
+    /// Replay agents in place of the real ones: not real agents.
+    pub replay_agents: bool = false
 }
 
 /// A process, known by its pid and the moment it started, so a pid used again by another

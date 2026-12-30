@@ -45,7 +45,7 @@ pub struct State {
     priv closed: bool
     priv next_id: u64
     priv pending: std.SecureMap<u64, Pending>
-    priv approvals: std.SecureMap<str, bool>
+    priv approvals: std.SecureMap<str, agent.Ask>
     priv early_ends: std.SecureMap<str, agent.Outcome>
     priv opening: Option<Opening>
     priv thread_id: Option<str>
@@ -133,11 +133,39 @@ priv fn id_key(id: agent.RequestId) -> str {
     match id { .Number { value } => "n:$value", .Text { value } => "s:$value" }
 }
 
-pub fn State.answer_approval(mut s: State, id: agent.RequestId, decision: agent.Decision) -> Vec<u8> fails { Error } {
+/// Answers request `id`. An approval takes a decision; questions take answers by question id, and
+/// a decision to decline or cancel them answers each with nothing.
+pub fn State.answer(mut s: State, id: agent.RequestId, answer: agent.Answer) -> Vec<u8> fails { Error } {
     if s.closed { fail .Closed }
-    if s.approvals.remove(id_key(id)) is .None { fail .UnknownApproval }
-    let value = match decision { .Accept => "accept", .AcceptForSession => "acceptForSession", .Decline => "decline", .Cancel => "cancel" }
-    std.bytes.of_str("{\"id\":${id_json(id)},\"result\":{\"decision\":${std.json.encode(value)}}}\n")
+    let .Some(ask) = s.approvals.remove(id_key(id)) else { fail .UnknownApproval }
+    let result = match ask {
+        .Approval => {
+            let decision: agent.Decision = match answer { .Decide { decision } => decision, .Reply { .. } => .Accept }
+            let value = match decision { .Accept => "accept", .AcceptForSession => "acceptForSession", .Decline => "decline", .Cancel => "cancel" }
+            "{\"decision\":${std.json.encode(value)}}"
+        },
+        .Question => {
+            let body = std.bytes.Bytes.new()
+            body.push_str("{\"answers\":{")
+            if answer is .Reply { answers } {
+                let first = true
+                for (q, a) in answers {
+                    if !first { body.push_byte(',') }
+                    first = false
+                    body.push_str("${std.json.encode(q)}:{\"answers\":[${std.json.encode(a)}]}")
+                }
+            }
+            body.push_str("}}")
+            body.to_str() ?? "{\"answers\":{}}"
+        },
+    }
+    std.bytes.of_str("{\"id\":${id_json(id)},\"result\":$result}\n")
+}
+
+/// The answer an agent gets when nobody answers in time: approvals are declined, questions get
+/// no answers.
+pub fn State.answer_approval(mut s: State, id: agent.RequestId, decision: agent.Decision) -> Vec<u8> fails { Error } {
+    s.answer(id, .Decide { decision })?
 }
 
 priv struct Bad { reason: str }
@@ -254,6 +282,9 @@ priv fn apply_reply(mut s: State, n: std.json.DocNode, id: u64, pending: Pending
         if pending is .Start {
             s.turn = dispatch(s.turn, .Reject { request_id: id }) ?? s.turn
             s.early_ends.clear()
+            // Codex's own answer, and a no: it will not run this prompt.
+            out.events.push(.TurnRefused { request_id: id, reason })
+            return
         }
         protocol(mut out, .Some(id), reason)
         return
@@ -301,9 +332,32 @@ priv fn outcome(turn: std.json.DocNode) -> agent.Outcome fails { Bad } {
     match text(turn, "status")? {
         "completed" => .Completed,
         "interrupted" => .Interrupted,
-        "failed" => .Failed { reason: text(field(turn, "error")?, "message")? },
+        "failed" => {
+            let error = field(turn, "error")?
+            .Failed { reason: text(error, "message")?, login: refused_login(error) }
+        },
         _ => fail Bad { reason: "unknown terminal turn status" },
     }
+}
+
+/// Whether a turn's error says the provider refused the login: Codex's `unauthorized`, or a 401
+/// on the connection. A 403 is not: a provider answers it too for a model the account may not
+/// use, and one such prompt would stop every session on the login.
+priv fn refused_login(error: std.json.DocNode) -> bool {
+    let .Some(info) = error.get("codexErrorInfo") else { return false }
+    if info.as_str() is .Some(v) { return v == "unauthorized" }
+    if !info.is_object() { return false }
+    for key in ["httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts"] {
+        if info.get(key) is .Some(inner) && inner.get("httpStatusCode") is .Some(code) && code.as_u64() is .Some(c) {
+            return c == 401
+        }
+    }
+    false
+}
+
+priv fn count(n: std.json.DocNode, key: str) -> u64 {
+    let .Some(v) = n.get(key) else { return 0 }
+    v.as_u64() ?? 0
 }
 
 priv fn notification(mut s: State, method: str, n: std.json.DocNode, mut out: Output) fails { Bad } {
@@ -311,7 +365,8 @@ priv fn notification(mut s: State, method: str, n: std.json.DocNode, mut out: Ou
     match method {
         "turn/started" | "turn/completed" | "item/started" | "item/completed" |
         "item/agentMessage/delta" | "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" |
-        "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => (),
+        "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" |
+        "turn/plan/updated" | "thread/tokenUsage/updated" => (),
         _ => { count_ignored(mut s)
             return
         },
@@ -332,11 +387,35 @@ priv fn notification(mut s: State, method: str, n: std.json.DocNode, mut out: Ou
                 }
             } else { end_turn(mut s, id, result, mut out) }
         },
+        "turn/plan/updated" => {
+            let turn_id = text(p, "turnId")?
+            let steps = field(p, "plan")?
+            array(steps)?
+            let lines: Vec<str> = []
+            let explanation = optional_text(p, "explanation")?
+            if !explanation.is_empty() { lines.push(explanation) }
+            let it = steps.elems()
+            while it.next(steps) is .Some(step) {
+                let mark = match text(step, "status")? { "completed" => "[x]", "inProgress" => "[~]", _ => "[ ]" }
+                lines.push("$mark ${text(step, "step")?}")
+            }
+            out.events.push(.ItemFinished { turn_id: turn_id.clone(), item: agent.Item {
+                id: "plan-$turn_id", kind: .Plan, agent_type: "turn/plan/updated", title: "Plan", text: std.text.join(lines, "\n"), data: p.encode(),
+            } })
+        },
+        "thread/tokenUsage/updated" => {
+            let turn_id = text(p, "turnId")?
+            let total = field(field(p, "tokenUsage")?, "total")?
+            object(total)?
+            out.events.push(.UsageUpdated { turn_id, usage: agent.Usage {
+                input: count(total, "inputTokens"), output: count(total, "outputTokens"),
+                cached: count(total, "cachedInputTokens") + count(total, "cacheWriteInputTokens"),
+                reasoning: count(total, "reasoningOutputTokens"),
+            } })
+        },
         "item/started" | "item/completed" => {
             let turn_id = text(p, "turnId")?
-            let .Some(item) = item(field(p, "item")?)? else { count_ignored(mut s)
-                return
-            }
+            let item = item(field(p, "item")?)?
             out.events.push(if method == "item/started" { .ItemStarted { turn_id, item } } else { .ItemFinished { turn_id, item } })
         },
         _ => out.events.push(.ItemTextDelta { turn_id: text(p, "turnId")?, item_id: text(p, "itemId")?, text: text(p, "delta")? }),
@@ -371,16 +450,37 @@ priv fn message_text(n: std.json.DocNode) -> str fails { Bad } {
     result
 }
 
-priv fn item(n: std.json.DocNode) -> Option<agent.Item> fails { Bad } {
+priv fn status_failed(n: std.json.DocNode) -> bool {
+    let .Some(v) = n.get("status") else { return false }
+    let st = v.as_str() ?? ""
+    st == "failed" || st == "declined"
+}
+
+/// The paths a file change touches, one line.
+priv fn change_paths(n: std.json.DocNode) -> str {
+    let .Some(changes) = n.get("changes") else { return "" }
+    if !changes.is_array() { return "" }
+    let paths: Vec<str> = []
+    let it = changes.elems()
+    while it.next(changes) is .Some(c) {
+        if c.is_object() && c.get("path") is .Some(p) && p.as_str() is .Some(path) { paths.push(path) }
+    }
+    std.text.join(paths, ", ")
+}
+
+/// Every item Codex reports: one no version of Mend knows is `Other`, kept with its type.
+priv fn item(n: std.json.DocNode) -> agent.Item fails { Bad } {
     let id = text(n, "id")?
-    let kind: agent.ItemKind = match text(n, "type")? {
+    let agent_type = text(n, "type")?
+    let kind: agent.ItemKind = match agent_type {
         "userMessage" => agent.ItemKind.Prompt,
         "agentMessage" => .Message,
         "reasoning" => .Reasoning,
         "commandExecution" => .Command,
         "fileChange" => .FileChange,
-        "mcpToolCall" | "dynamicToolCall" | "collabAgentToolCall" => .ToolCall,
-        _ => return .None,
+        "mcpToolCall" | "dynamicToolCall" | "collabAgentToolCall" | "webSearch" => .ToolCall,
+        "plan" => .Plan,
+        _ => .Other,
     }
     let content = match kind {
         .Prompt | .Message => message_text(n)?,
@@ -389,15 +489,45 @@ priv fn item(n: std.json.DocNode) -> Option<agent.Item> fails { Bad } {
             if summary.is_empty() { reasoning_text(n, "content")? } else { summary }
         },
         .Command => optional_text(n, "aggregatedOutput")?,
+        .Plan => optional_text(n, "text")?,
         _ => "",
     }
-    .Some(agent.Item { id, kind, text: content, data: n.encode() })
+    let title = match kind {
+        .Command => if n.get("command") is .Some(c) && c.as_str() is .Some(cmd) { cmd } else { "" },
+        .FileChange => change_paths(n),
+        .ToolCall => {
+            let tool = if n.get("tool") is .Some(t) && t.as_str() is .Some(v) { v } else { "" }
+            let server = if n.get("server") is .Some(t) && t.as_str() is .Some(v) { v } else { "" }
+            if agent_type == "webSearch" { "web search: ${optional_text(n, "query")?}" } else if server.is_empty() { tool } else { "$server.$tool" }
+        },
+        .Plan => "Plan",
+        _ => "",
+    }
+    agent.Item { id, kind, agent_type, title, text: content, failed: status_failed(n), data: n.encode() }
+}
+
+priv fn questions(p: std.json.DocNode) -> Vec<agent.Question> fails { Bad } {
+    let qs = field(p, "questions")?
+    array(qs)?
+    let out: Vec<agent.Question> = []
+    let it = qs.elems()
+    while it.next(qs) is .Some(q) {
+        object(q)?
+        let options: Vec<str> = []
+        if q.get("options") is .Some(opts) && opts.is_array() {
+            let oi = opts.elems()
+            while oi.next(opts) is .Some(o) { options.push(text(o, "label")?) }
+        }
+        out.push(agent.Question { id: text(q, "id")?, header: optional_text(q, "header")?, text: text(q, "question")?, options })
+    }
+    out
 }
 
 priv fn server_request(mut s: State, method: str, id: agent.RequestId, p: std.json.DocNode, mut out: Output) fails { Bad } {
-    let kind: agent.ItemKind = match method {
-        "item/commandExecution/requestApproval" => agent.ItemKind.Command,
-        "item/fileChange/requestApproval" => .FileChange,
+    let (kind, ask): (agent.ItemKind, agent.Ask) = match method {
+        "item/commandExecution/requestApproval" => (agent.ItemKind.Command, agent.Ask.Approval),
+        "item/fileChange/requestApproval" => (.FileChange, .Approval),
+        "item/tool/requestUserInput" => (.ToolCall, .Question),
         _ => {
             out.bytes.push_str("{\"id\":${id_json(id)},\"error\":{\"code\":-32601,\"message\":\"unsupported method\"}}\n")
             fail Bad { reason: "unsupported server request" }
@@ -410,6 +540,12 @@ priv fn server_request(mut s: State, method: str, id: agent.RequestId, p: std.js
     let key = id_key(id)
     if s.approvals.contains(key) { fail Bad { reason: "duplicate approval id" } }
     if s.approvals.len() >= MAX_PENDING { fail Bad { reason: "too many approvals" } }
-    s.approvals.insert(key, true)
-    out.events.push(.ApprovalRequested { id: id.clone(), turn_id, item_id, kind, reason, data: p.encode() })
+    let qs: Vec<agent.Question> = if ask == agent.Ask.Question { questions(p)? } else { [] }
+    let title = match kind {
+        .Command => optional_text(p, "command")?,
+        .FileChange => "change files",
+        _ => "questions",
+    }
+    s.approvals.insert(key, ask)
+    out.events.push(.RequestOpened { id: id.clone(), turn_id, item_id, kind, ask, title, reason, questions: qs, data: p.encode() })
 }

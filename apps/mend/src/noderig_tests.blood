@@ -121,14 +121,13 @@ priv fn make_web_repo(root: str, words: u64, delay: str) -> str needs { std.sys.
     dir
 }
 
-/// A node of its own under `root`, with a token from `server_bin` and a login with no secret.
+/// A node of its own under `root`, with a token from `server_bin`.
 priv fn make_node(root: str, server_bin: str, db_url: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
     std.sys.Fs.make_dir_all(std.path.join(root, "state"))?
     let cmd = std.sys.command(server_bin)
     cmd.args = ["create-node", "--name", "test", "--database-url", db_url.clone()]
     let token = std.sys.Process.run(cmd)?.stdout.trim()
     std.sys.Fs.write(std.path.join(root, "token"), std.bytes.of_str("$token\n"))?
-    std.sys.Fs.write(std.path.join(root, "auth.json"), std.bytes.of_str(r#"{"auth_mode":"apikey","OPENAI_API_KEY":"not-a-secret"}"#))?
 }
 
 priv fn quote_sh(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
@@ -136,12 +135,12 @@ priv fn quote_sh(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
 /// Starts the node in the background, serving the server on `port`. Returns its pid.
 priv fn start_node_bg(k: NodeKit, root: str, port: u16) -> u64 needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let line = "exec env -i"
-    let env: Vec<str> = ["MEND_NODE_STATE=${std.path.join(root, "state")}", "MEND_GUEST=${k.guest}", "MEND_NODE_DOCKER=${k.docker}", "MEND_NODE_CODEX=bash /workspace/repo/fake-codex.sh"]
+    let env: Vec<str> = ["MEND_NODE_STATE=${std.path.join(root, "state")}", "MEND_GUEST=${k.guest}", "MEND_NODE_DOCKER=${k.docker}", "MEND_NODE_CODEX=bash /workspace/repo/fake-codex.sh", "MEND_NODE_CLAUDE=bash /workspace/repo/fake-claude.sh"]
     for name in ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "TMPDIR", "XDG_RUNTIME_DIR", "MEND_NODE_EGRESS"] {
         if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
     }
     for e in env { line.push(" ${quote_sh(e)}") }
-    let args: Vec<str> = [k.node.clone(), "serve", "--server", "http://127.0.0.1:$port", "--token-file", std.path.join(root, "token"), "--codex-login", std.path.join(root, "auth.json"), "--image", k.image.clone()]
+    let args: Vec<str> = [k.node.clone(), "serve", "--server", "http://127.0.0.1:$port", "--token-file", std.path.join(root, "token"), "--image", k.image.clone()]
     for a in args { line.push(" ${quote_sh(a)}") }
     let log = std.path.join(root, "node.log")
     let out = sh_out("($line </dev/null >/dev/null 2>>${quote_sh(log)} & echo $$!)")?

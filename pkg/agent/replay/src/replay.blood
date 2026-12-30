@@ -1,0 +1,215 @@
+namespace agent.replay
+
+// Replay agents: scripts that speak Codex's and Claude Code's protocols with no login, no
+// provider and no model. They are NOT real agents. Tests run them in every workspace suite, and
+// `mend server start --replay-agents` runs them in place of the real ones, for building a client
+// (the web console) against Mend with nothing to pay for. Each says what it plays from the
+// prompt: a reply a word at a time, `tool` for a command, `ask` for a question it waits on,
+// `recall` for the conversation so far. `/workspace/repo/codex-mode`, `codex-words` and
+// `codex-delay` shape it. Every line each was sent is in `/tmp/fake-codex.in`.
+
+/// Stands in for `codex app-server`: it answers the adapter's requests, streams a reply to each
+/// turn a word at a time, appends the prompt to `changes.txt`, and keeps every line it was sent in
+/// /tmp/fake-codex.in. `codex-mode` in the repository says `normal`, or `silent`, which never
+/// answers a turn; `codex-words` says how many words a reply has. Like Codex, it keeps each
+/// thread's conversation in the agent's home (`~/.codex/sessions/fake-<thread>.txt`), and a
+/// resume of a thread whose conversation is not there fails, never starting a new one. The prompt
+/// `recall` is answered `history: ` and every earlier prompt of the thread.
+pub const CODEX: str = """
+#!/bin/bash
+# A stand-in for `codex app-server`: it answers the adapter's requests, streams a reply to each
+# turn a word at a time, changes a file, and keeps every line it was sent in /tmp/fake-codex.in.
+# /workspace/repo/codex-mode says how: `normal`, or `silent`, which never answers a turn;
+# codex-words and codex-delay say how many words a reply has and the pause before each.
+log=/tmp/fake-codex.in
+hist="$$HOME/.codex/sessions"
+mkdir -p "$$hist"
+mode=$$(cat /workspace/repo/codex-mode 2>/dev/null || echo normal)
+words=$$(cat /workspace/repo/codex-words 2>/dev/null || echo 100)
+delay=$$(cat /workspace/repo/codex-delay 2>/dev/null || echo 0.01)
+thread=""
+n=0
+pid=""
+stream() {
+  local t=$$1 u=$$2 x=$$3
+  # Read for each turn, so a test can make one turn long.
+  words=$$(cat /workspace/repo/codex-words 2>/dev/null || echo 100)
+  delay=$$(cat /workspace/repo/codex-delay 2>/dev/null || echo 0.01)
+  echo '{"method":"turn/started","params":{"threadId":"'"$$t"'","turn":{"id":"'"$$u"'"}}}'
+  echo '{"method":"item/started","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","item":{"type":"agentMessage","id":"m'"$$u"'","text":""}}}'
+  local d='{"method":"item/agentMessage/delta","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","itemId":"m'"$$u"'","delta":'
+  local i=0
+  # Some pieces come several to one write, as Codex's do, so one output record holds them all.
+  printf '%s\\n%s\\n%s\\n' "$$d\\"reply to $$x:\\"}}" "$$d\\" w0\\"}}" "$$d\\" w1\\"}}"
+  i=2
+  while [ $$i -lt "$$words" ]; do
+    if [ $$((i % 7)) -eq 0 ] && [ $$((i + 1)) -lt "$$words" ]; then
+      printf '%s\\n%s\\n' "$$d\\" w$$i\\"}}" "$$d\\" w$$((i+1))\\"}}"
+      i=$$((i+2))
+    else
+      echo "$$d\\" w$$i\\"}}"
+      i=$$((i+1))
+    fi
+    sleep "$$delay"
+  done
+  echo "$$x" >> /workspace/repo/changes.txt
+  echo '{"method":"item/completed","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","item":{"type":"agentMessage","id":"m'"$$u"'","text":"done"}}}'
+  echo '{"method":"turn/completed","params":{"threadId":"'"$$t"'","turn":{"id":"'"$$u"'","status":"completed"}}}'
+  # Codex keeps reporting for a moment after a turn ends, while the node takes the change.
+  local k=0
+  while [ $$k -lt 20 ]; do
+    echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"'"$$t"'"}}'
+    k=$$((k+1))
+    sleep 0.01
+  done
+}
+while IFS= read -r l; do
+  printf '%s\\n' "$$l" >> $$log
+  id=$$(printf '%s' "$$l" | sed -n 's/^{"id":\\([0-9]*\\),.*/\\1/p')
+  case "$$l" in
+    *'"method":"initialize"'*) echo '{"id":'"$$id"',"result":{}}' ;;
+    *'"method":"thread/start"'*)
+      thread="thread-$$$$-$$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \\n')"
+      : > "$$hist/fake-$$thread.txt"
+      echo '{"id":'"$$id"',"result":{"thread":{"id":"'"$$thread"'"}}}' ;;
+    *'"method":"thread/resume"'*)
+      want=$$(printf '%s' "$$l" | sed -n 's/.*"threadId":"\\([^"]*\\)".*/\\1/p')
+      # As Codex: a thread whose conversation is not in the home does not resume.
+      if [ -f "$$hist/fake-$$want.txt" ]; then
+        thread="$$want"; echo '{"id":'"$$id"',"result":{"thread":{"id":"'"$$thread"'"}}}'
+      else
+        echo '{"id":'"$$id"',"error":{"code":-32600,"message":"no rollout found for thread id '"$$want"'"}}'
+      fi ;;
+    *'"method":"turn/start"'*)
+      n=$$((n+1)); u="u$$$$-$$n"
+      text=$$(printf '%s' "$$l" | sed -n 's/.*"text":"\\([^"]*\\)".*/\\1/p')
+      [ "$$mode" = silent ] && continue
+      if [ "$$text" = recall ]; then
+        earlier=$$(tr '\\n' ' ' < "$$hist/fake-$$thread.txt" | sed 's/ $$//')
+        echo "$$text" >> "$$hist/fake-$$thread.txt"
+        echo '{"id":'"$$id"',"result":{"turn":{"id":"'"$$u"'"}}}'
+        echo '{"method":"turn/started","params":{"threadId":"'"$$thread"'","turn":{"id":"'"$$u"'"}}}'
+        echo '{"method":"item/completed","params":{"threadId":"'"$$thread"'","turnId":"'"$$u"'","item":{"type":"agentMessage","id":"m'"$$u"'","text":"history: '"$$earlier"'"}}}'
+        echo '{"method":"turn/completed","params":{"threadId":"'"$$thread"'","turn":{"id":"'"$$u"'","status":"completed"}}}'
+        continue
+      fi
+      echo "$$text" >> "$$hist/fake-$$thread.txt"
+      echo '{"id":'"$$id"',"result":{"turn":{"id":"'"$$u"'"}}}'
+      stream "$$thread" "$$u" "$$text" &
+      pid=$$! ;;
+    *'"method":"turn/interrupt"'*)
+      [ -n "$$pid" ] && kill "$$pid" 2>/dev/null
+      echo '{"id":'"$$id"',"result":{}}'
+      echo '{"method":"turn/completed","params":{"threadId":"'"$$thread"'","turn":{"id":"u'"$$$$-$$n"'","status":"interrupted"}}}' ;;
+  esac
+done
+"""
+
+/// Stands in for Claude Code in stream-json, as the recordings of Claude Code 2.1.358 show it
+/// (`pkg/agent/claude`): `initialize` answered once it has the conversation `--resume` names, and
+/// refused as Claude refuses one it has not; each user message echoed; a reply streamed a word at
+/// a time; a tool call when the prompt says `tool`, a question it waits on when it says `ask`; and
+/// each turn's `result` naming its uuid. Its conversation is in the agent's home
+/// (`~/.claude/projects/-workspace-repo/<id>.jsonl`), so `recall` works after a move as Codex's.
+pub const CLAUDE: str = """
+#!/bin/bash
+# A stand-in for Claude Code in stream-json (`claude --print --input-format stream-json ...`), as
+# Claude Code 2.1.358 speaks it: it answers `initialize` once it has the conversation `--resume`
+# names (and fails as Claude does when it has not), echoes each user message with `isReplay`,
+# streams a reply a word at a time, asks a question when the prompt says `ask`, runs a command
+# when it says `tool`, stops on `interrupt`, and ends each turn with a `result` naming it.
+# Every line it was sent goes to /tmp/fake-codex.in. /workspace/repo/codex-mode, codex-words and
+# codex-delay say how, as for the Codex stand-in.
+log=/tmp/fake-codex.in
+printf 'argv: %s\\n' "$$*" >> $$log
+proj="$$HOME/.claude/projects/-workspace-repo"
+mkdir -p "$$proj"
+sid=""; resume=0
+while [ $$# -gt 0 ]; do
+  case "$$1" in
+    --session-id) sid="$$2"; shift ;;
+    --resume) sid="$$2"; resume=1 ;;
+  esac
+  shift
+done
+hist="$$proj/$$sid.jsonl"
+mode=$$(cat /workspace/repo/codex-mode 2>/dev/null || echo normal)
+pid=""; cur=""
+out() { printf '%s\\n' "$$1"; }
+stream() {
+  local u=$$1 x=$$2
+  local words delay
+  words=$$(cat /workspace/repo/codex-words 2>/dev/null || echo 100)
+  delay=$$(cat /workspace/repo/codex-delay 2>/dev/null || echo 0.01)
+  out '{"type":"system","subtype":"init","cwd":"/workspace/repo","session_id":"'"$$sid"'","tools":["Bash","AskUserQuestion"],"model":"claude-fake","permissionMode":"bypassPermissions","apiKeySource":"none"}'
+  out '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m'"$$u"'","type":"message","role":"assistant","content":[]}},"session_id":"'"$$sid"'"}'
+  out '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"session_id":"'"$$sid"'"}'
+  local d='{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":'
+  local e='}},"session_id":"'"$$sid"'"}'
+  printf '%s\\n%s\\n%s\\n' "$$d\\"reply to $$x:\\"$$e" "$$d\\" w0\\"$$e" "$$d\\" w1\\"$$e"
+  local i=2 all="reply to $$x: w0 w1"
+  while [ $$i -lt "$$words" ]; do
+    echo "$$d\\" w$$i\\"$$e"
+    all="$$all w$$i"
+    i=$$((i+1))
+    sleep "$$delay"
+  done
+  out '{"type":"stream_event","event":{"type":"content_block_stop","index":0},"session_id":"'"$$sid"'"}'
+  out '{"type":"assistant","message":{"id":"m'"$$u"'","type":"message","role":"assistant","content":[{"type":"text","text":"'"$$all"'"}]},"parent_tool_use_id":null,"session_id":"'"$$sid"'"}'
+  case "$$x" in
+    *tool*)
+      out '{"type":"assistant","message":{"id":"m'"$$u"'","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_'"$$u"'","name":"Bash","input":{"command":"echo from-the-tool","description":"say it"}}]},"parent_tool_use_id":null,"session_id":"'"$$sid"'"}'
+      out '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_'"$$u"'","type":"tool_result","content":"from-the-tool","is_error":false}]},"parent_tool_use_id":null,"session_id":"'"$$sid"'","tool_use_result":{"stdout":"from-the-tool","stderr":"","interrupted":false}}' ;;
+  esac
+  case "$$x" in
+    *ask*)
+      out '{"type":"assistant","message":{"id":"q'"$$u"'","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolq_'"$$u"'","name":"AskUserQuestion","input":{"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"red","description":"warm"},{"label":"blue","description":"cool"}],"multiSelect":false}]}}]},"parent_tool_use_id":null,"session_id":"'"$$sid"'"}'
+      out '{"type":"control_request","request_id":"ask-'"$$u"'","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"red","description":"warm"},{"label":"blue","description":"cool"}],"multiSelect":false}]},"tool_use_id":"toolq_'"$$u"'"}}'
+      while [ ! -f "/tmp/fake-claude.answer-$$u" ]; do sleep 0.05; done
+      local said; said=$$(cat "/tmp/fake-claude.answer-$$u")
+      out '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"answered '"$$said"'","tool_use_id":"toolq_'"$$u"'"}]},"parent_tool_use_id":null,"session_id":"'"$$sid"'"}'
+      out '{"type":"assistant","message":{"id":"a'"$$u"'","type":"message","role":"assistant","content":[{"type":"text","text":"you chose '"$$said"'"}]},"parent_tool_use_id":null,"session_id":"'"$$sid"'"}' ;;
+  esac
+  echo "$$x" >> /workspace/repo/changes.txt
+  out '{"type":"result","subtype":"success","is_error":false,"result":"done","stop_reason":"end_turn","terminal_reason":"completed","session_id":"'"$$sid"'","user_message_uuid":"'"$$u"'","usage":{"input_tokens":25,"output_tokens":'"$$words"',"cache_read_input_tokens":3,"cache_creation_input_tokens":0}}'
+}
+while IFS= read -r l; do
+  printf '%s\\n' "$$l" >> $$log
+  case "$$l" in
+    *'"subtype":"initialize"'*)
+      rid=$$(printf '%s' "$$l" | sed -n 's/.*"request_id":"\\([^"]*\\)".*/\\1/p')
+      if [ "$$resume" = 1 ] && [ ! -f "$$hist" ]; then
+        out '{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"session_id":"'"$$sid"'","errors":["No conversation found with session ID: '"$$sid"'"]}'
+        exit 1
+      fi
+      touch "$$hist"
+      out '{"type":"control_response","response":{"subtype":"success","request_id":"'"$$rid"'","response":{"commands":[]}}}' ;;
+    *'"subtype":"interrupt"'*)
+      rid=$$(printf '%s' "$$l" | sed -n 's/.*"request_id":"\\([^"]*\\)".*/\\1/p')
+      [ -n "$$pid" ] && kill "$$pid" 2>/dev/null
+      out '{"type":"control_response","response":{"subtype":"success","request_id":"'"$$rid"'","response":{}}}'
+      out '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"'"$$sid"'","user_message_uuid":"'"$$cur"'","errors":["interrupted"]}' ;;
+    *'"type":"control_response"'*)
+      rid=$$(printf '%s' "$$l" | sed -n 's/.*"request_id":"ask-\\([^"]*\\)".*/\\1/p')
+      ans=$$(printf '%s' "$$l" | sed -n 's/.*"answers":{"Which colour?":"\\([^"]*\\)".*/\\1/p')
+      [ -z "$$ans" ] && ans=declined
+      [ -n "$$rid" ] && printf '%s' "$$ans" > "/tmp/fake-claude.answer-$$rid" ;;
+    *'"type":"user"'*)
+      u=$$(printf '%s' "$$l" | sed -n 's/.*"uuid":"\\([^"]*\\)".*/\\1/p')
+      text=$$(printf '%s' "$$l" | sed -n 's/.*"text":"\\([^"]*\\)".*/\\1/p')
+      out '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"'"$$text"'"}]},"session_id":"'"$$sid"'","parent_tool_use_id":null,"uuid":"'"$$u"'","isReplay":true}'
+      [ "$$mode" = silent ] && continue
+      cur="$$u"
+      if [ "$$text" = recall ]; then
+        earlier=$$(grep -o '"text":"[^"]*"' "$$hist" | sed 's/"text":"\\(.*\\)"/\\1/' | tr '\\n' ' ' | sed 's/ $$//')
+        printf '{"type":"user","text":"%s"}\\n' "$$text" >> "$$hist"
+        out '{"type":"assistant","message":{"id":"m'"$$u"'","type":"message","role":"assistant","content":[{"type":"text","text":"history: '"$$earlier"'"}]},"parent_tool_use_id":null,"session_id":"'"$$sid"'"}'
+        out '{"type":"result","subtype":"success","is_error":false,"result":"history","session_id":"'"$$sid"'","user_message_uuid":"'"$$u"'","usage":{"input_tokens":1,"output_tokens":1}}'
+        continue
+      fi
+      printf '{"type":"user","text":"%s"}\\n' "$$text" >> "$$hist"
+      stream "$$u" "$$text" &
+      pid=$$! ;;
+  esac
+done
+"""

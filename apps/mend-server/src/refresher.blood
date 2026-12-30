@@ -1,0 +1,339 @@
+namespace mend.server
+
+// The one refresher of people's Codex subscriptions (ADR 0008, kept). Only the server refreshes a
+// login, one refresh at a time (`store.claim_refresh`), and only by running Codex itself
+// (`codex app-server`, `account/read { refreshToken: true }`) on the login in a directory of its
+// own: Mend never calls a provider's token endpoint. Every copy a workspace holds cannot refresh.
+//
+// A refresh spends the refresh token, so a refresh made and not kept is a lost login. The
+// directory is what makes it safe: it outlives a crash of the server, and of Codex too, which may
+// still be writing it. Before each refresh, a directory a refresh left is read first, and what it
+// holds kept when it is newer than the stored login. After each, the file is read back and kept
+// whatever Codex answered: Codex 0.180.0 refreshes the file and then answers `account/read` with
+// an error when it cannot reach anything else (`workspace routing discovery failed`), so its
+// answer is no word on the refresh.
+//
+// A provider that cannot be reached is tried again, later each time (one minute, doubling, at
+// most half an hour), while the copies go on until their access token lapses. A provider that
+// refuses the refresh makes the login unusable, said to its person at once.
+
+/// How long a claim on a login lasts: a server that dies holding one holds it no longer.
+pub const REFRESH_LEASE_S: i64 = 300
+/// How long Codex has to refresh.
+pub const REFRESH_WAIT_MS: u64 = 60_000
+/// How often the refresher looks for logins due, unless `MEND_SERVER_TEST_REFRESH_TICK_MS` says.
+pub const REFRESH_TICK_MS: u64 = 10_000
+
+/// How the refresher runs.
+pub struct Refresher {
+    /// Codex's app-server: `codex app-server`, or the words of `MEND_SERVER_CODEX`.
+    pub program: Vec<str>
+    /// Where each refresh works: one directory for each login, for the server's user alone.
+    pub dir: str
+    /// Variables Codex is given beside HOME and CODEX_HOME: PATH, and for tests the provider's
+    /// stand-in.
+    pub env: Vec<str>
+    pub holder: str
+    pub tick_ms: u64 = REFRESH_TICK_MS
+    /// For tests: `before` or `after` a refresh is made (and before it is kept), write this file
+    /// and wait, so a test can kill the server there: `MEND_SERVER_TEST_REFRESH_HOLD=after:FILE`.
+    pub hold: str = ""
+}
+
+/// For tests: at `point`, says so in the file `r.hold` names and waits a minute.
+priv fn hold_at(r: Refresher, point: str) needs { std.sys.Fs, std.sys.Stdio } {
+    if !r.hold.starts_with("$point:") { return }
+    let file = r.hold[point.len() + 1..r.hold.len()].clone()
+    said("holding $point the refresh, as MEND_SERVER_TEST_REFRESH_HOLD says")
+    let _ = try std.sys.Fs.write(file, std.bytes.of_str("$point\n")) // discard: a test hook; the test waits for this file and fails on its own when it never comes
+    let flag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(60_000_000_000)
+}
+
+/// How long after `failures` failed refreshes the next is tried: from a minute, doubling, at most
+/// half an hour, with equal jitter so logins that failed together are not tried together.
+/// `schedule` computes it; the count is the login row's, so a server that starts again goes on
+/// where the last left off.
+pub fn retry_after_s(failures: u64, seed: u64) -> i64 {
+    let made = try {
+        let s = schedule.exponential(60_000_000_000).capped(1_800_000_000_000)?
+        s.jittered(.Equal)?
+    }
+    let .Ok(sched) = made else { return 60 }
+    let steps = schedule.dry_run(sched, 0, failures + 1, seed)
+    let delay: u64 = match steps.get_view(steps.len().saturating_sub(1)) {
+        .Some(.Continue { delay_ns, .. }) => delay_ns,
+        _ => 1_800_000_000_000,
+    }
+    std.num.max(1, (delay / 1_000_000_000).to_i64())
+}
+
+/// The Codex refresh codes that say the provider refused the refresh token: its own words for the
+/// OAuth errors it read, never a person's. Anything else is tried again.
+priv const REFUSALS: [str; 6] = ["refresh_token_reused", "refresh_token_expired", "refresh_token_invalidated", "invalid_grant", "already used", "token_revoked"]
+
+priv fn said(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-server: $line") }
+
+/// Removes a refresh's directory once what it held is kept or given up. One that cannot be removed
+/// is said: the next refresh of the login reads it first, and keeps it only when it is newer than
+/// the kept login.
+priv fn clear(home: str) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.remove_tree(home) catch { e => said("cannot remove the refresh directory ${home} (${std.text.show(e.kind)}); the next refresh of its login reads it first") }
+}
+
+/// Why this server cannot refresh a Codex subscription, "" when it can: the program it runs
+/// (`codex` on its PATH, or `MEND_SERVER_CODEX`) is not there.
+pub fn refresher_problem(r: Refresher) -> str needs { std.sys.Fs } {
+    let program: str = if r.program.is_empty() { "codex" } else { r.program[0].clone() }
+    let what = "this server cannot refresh a Codex subscription, which lapses within days without it: it runs Codex to refresh one, and finds no $program. Install Codex on the server's PATH or name it with MEND_SERVER_CODEX, then start the server again; or connect an API key with `mend connect codex --api-key`"
+    if program.contains("/") {
+        let there = std.sys.Fs.exists(program) ?? false
+        return if there { "" } else { what }
+    }
+    let path = ""
+    for v in r.env { if v.starts_with("PATH=") { path = v[5..v.len()].clone() } }
+    let found = false
+    for d in path.split(":") {
+        if !d.is_empty() && (std.sys.Fs.exists("$d/$program") ?? false) { found = true }
+    }
+    if found { "" } else { what }
+}
+
+/// What keeping a refresh came to.
+@derive(Eq)
+priv enum Kept {
+    Kept
+    /// The login was removed, or connected again, meanwhile: what was refreshed is no one's.
+    Gone
+    /// It could not be kept now: the directory holds the only copy, and is read first next time.
+    NotNow
+}
+
+/// What one run of Codex came to: whether it ran, and the error its answer carried, "" when none.
+priv struct Ran {
+    answered: bool
+    error: str
+}
+
+/// Runs Codex's app-server on the login in `home` and asks it to refresh.
+priv fn run_codex(r: Refresher, home: str) -> Ran needs { std.sys.Process, std.sys.Clock } {
+    let words = r.program.clone()
+    if words.is_empty() { return Ran { answered: false, error: "no refresher program" } }
+    let c = std.sys.command(words[0])
+    let args: Vec<str> = []
+    for i in 1..words.len() { args.push(words[i].clone()) }
+    c.args = args
+    let env: Vec<str> = ["HOME=$home", "CODEX_HOME=$home"]
+    for v in r.env { env.push(v.clone()) }
+    c.env = .Some(env)
+    c.cwd = home.clone()
+    let spawned = try std.sys.spawn_io(c, std.sys.SpawnOptions.piped())
+    let child = match move spawned {
+        .Ok(ch) => ch,
+        .Err(e) => return Ran { answered: false, error: "cannot run ${words[0]}: ${std.text.show(e.kind)}" },
+    }
+    let ask = "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"mend\",\"version\":\"0.1.0\"}}}\n{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"account/read\",\"params\":{\"refreshToken\":true}}\n"
+    let wrote = try child.write_all(std.bytes.of_str(ask).view_of())
+    let out = std.bytes.Bytes.new()
+    let result = Ran { answered: false, error: "" }
+    let deadline = std.sys.Clock.now() + REFRESH_WAIT_MS * 1_000_000
+    if wrote.is_ok() {
+        loop {
+            let now = std.sys.Clock.now()
+            if now >= deadline {
+                result.error = "Codex did not answer within ${REFRESH_WAIT_MS / 1000} s"
+                break
+            }
+            let got = try child.read_stdout_within(mut out, deadline - now)
+            match got {
+                .Ok(0) => {
+                    result.error = "Codex ended before it answered"
+                    break
+                },
+                .Ok(_) => {
+                    // Its answer to the refresh, among whatever else it says.
+                    let text = out.to_str() ?? ""
+                    let lines = text.lines()
+                    let found: Option<str> = .None
+                    for l in lines { if l.contains("\"id\":2") { found = .Some(l.clone()) } }
+                    if found is .Some(l) {
+                        result.answered = true
+                        if l.contains("\"error\"") {
+                            let doc = (try std.json.Doc.parse_bytes(std.bytes.of_str(l).view_of())).ok()
+                            result.error = "Codex answered with an error"
+                            if doc is .Some(d) && d.root().get("error") is .Some(e) && e.get("message") is .Some(m) && m.as_str() is .Some(words) { result.error = words }
+                        }
+                        break
+                    }
+                    if out.len() > 4_194_304 {
+                        result.error = "Codex said too much without answering"
+                        break
+                    }
+                },
+                .Err(e) => {
+                    if !(e.kind is .TimedOut) {
+                        result.error = "reading Codex: ${std.text.show(e.kind)}"
+                        break
+                    }
+                },
+            }
+        }
+    } else {
+        result.error = "Codex did not take the request"
+    }
+    child.close_stdin()
+    let _ = try child.wait_within(2_000_000_000) // discard: `abort` below ends Codex either way
+    child.abort()
+    result
+}
+
+/// The login a refresh left in `home`, when it holds a refresh token other than `stored`'s.
+priv fn newer_in(home: str, stored: str) -> Option<(str, CodexTokens)> needs { std.sys.Fs } {
+    let path = std.path.join(home, "auth.json")
+    let text = (try std.sys.Fs.read_text(path)).ok() ?? return .None
+    let t = (try codex_tokens(text)).ok() ?? return .None
+    let s = (try codex_tokens(stored)).ok() ?? return .None
+    if t.refresh.eq_str(s.refresh.expose()) && t.access.eq_str(s.access.expose()) { return .None }
+    .Some((text, t))
+}
+
+/// Keeps login `row`'s refreshed `auth`, sealed, with a new version.
+priv fn keep_refreshed(k: LoginKey, r: Refresher, row: store.LoginRow, auth: str, t: CodexTokens) -> Kept needs { sql.Db, ossl.Sys, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    let narrowed = (try narrow_codex(auth)).ok() ?? return .NotNow
+    let secret = Secret { kind: "subscription", value: std.Redacted.new(narrowed.clone()) }
+    let sealed = (try seal_login(k, row.id, row.owner_id, row.agent, row.kind, secret.sealable().view_of())).ok() ?? return .NotNow
+    let now = wall_s()
+    let exp: i64 = if t.exp > now { (t.exp - now).to_i64() } else { 0 }
+    let next = refresh_in(t.exp, now).to_i64()
+    let kept = store.refreshed(row.id, r.holder, sealed, exp, std.num.max(next, 60))?
+    match kept {
+        .Some(v) => {
+            // Read back and compared before the directory, which holds the only other copy of the
+            // spent token's successor, is let go.
+            let back = store.login_of(row.owner_id, row.agent)?
+            let same = match back {
+                .Some(b) => b.id == row.id && b.version == v && match (try open_login(k, b)).ok() {
+                    .Some(p) => match (try Secret.from_sealed(p.view_of())).ok() { .Some(s) => s.value.eq_str(narrowed), .None => false },
+                    .None => false,
+                },
+                .None => false,
+            }
+            if !same {
+                said("the refreshed Codex login ${row.id} did not read back as it was kept; its refresh is kept on disk and tried again")
+                return .NotNow
+            }
+            said("refreshed the Codex login ${row.id} of ${row.owner_id}: version $v")
+            .Kept
+        },
+        // Removed, or connected again, meanwhile: what was refreshed is no one's now, and its
+        // directory goes, so no login of anyone's stays on disk in the clear.
+        .None => if store.login_exists(row.id)? { .NotNow } else { .Gone },
+    }
+}
+
+/// Refreshes login `row`, which `r.holder` holds.
+pub fn refresh_one(k: LoginKey, r: Refresher, row: store.LoginRow) needs { sql.Db, ossl.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    let opened = try open_login(k, row)
+    let stored = match move opened {
+        .Ok(p) => {
+            let s = Secret.from_sealed(p.view_of()) catch { _ => {
+                store.refresh_failed(row.id, r.holder, "the stored login cannot be read", true, 3_600)?
+                return
+            } }
+            s.value.into_inner()
+        },
+        .Err(e) => {
+            store.refresh_failed(row.id, r.holder, e.why, true, 3_600)?
+            return
+        },
+    }
+    let home = std.path.join(r.dir, row.id)
+    let made = try std.sys.Fs.make_dir_all(r.dir)
+    let mine = try std.sys.Fs.create_dir_mode(home, 0o700)
+    if made.is_err() || (mine is .Err(e) && e.kind != .Exists) {
+        store.refresh_failed(row.id, r.holder, "the refresher cannot make its directory in ${r.dir}", false, 300)?
+        return
+    }
+    // What a refresh before left: kept first, since its refresh token is the live one.
+    if newer_in(home, stored) is .Some((auth, t)) {
+        said("the login ${row.id} was refreshed by a server that stopped before it kept it; keeping that refresh")
+        match keep_refreshed(k, r, row, auth, t)? {
+            .Kept | .Gone => clear(home),
+            .NotNow => store.release_refresh(row.id, r.holder)?,
+        }
+        return
+    }
+    let path = std.path.join(home, "auth.json")
+    let wrote = try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Truncate, 0o600)?
+        let w = try std.sys.Fs.write_all(fd, std.bytes.of_str(stored).view_of())
+        let s = try std.sys.Fs.sync(fd, .Stable)
+        std.sys.Fs.close_quiet(move fd)
+        w?
+        s?
+    }
+    if wrote.is_err() {
+        store.refresh_failed(row.id, r.holder, "the refresher cannot write in ${home}", false, 300)?
+        return
+    }
+    hold_at(r, "before")
+    let ran = run_codex(r, home)
+    // Read back whatever Codex said: a refresh it made is kept before anything else.
+    if newer_in(home, stored) is .Some((auth, t)) {
+        hold_at(r, "after")
+        if keep_refreshed(k, r, row, auth, t)? != .NotNow { clear(home) }
+        return
+    }
+    clear(home)
+    let words = if ran.error.is_empty() { "Codex answered, and the login did not change" } else { ran.error.clone() }
+    let refusal = false
+    for w in REFUSALS { if words.contains(w) { refusal = true } }
+    let again = retry_after_s(row.refresh_failures.to_u64(), row.version.to_u64())
+    if refusal { said("the provider refused to refresh the Codex login ${row.id}: $words") }
+    store.refresh_failed(row.id, r.holder, words, refusal, again)?
+}
+
+/// Removes each refresh directory whose login is no longer kept.
+priv fn sweep_gone(r: Refresher) needs { sql.Db, std.sys.Fs, std.sys.Stdio } fails { sql.Error } {
+    for n in std.sys.Fs.list(r.dir) ?? [] {
+        let name = n.name.clone()
+        if store.login_exists(name)? { continue }
+        said("removing the refresh directory of login $name, which is no longer kept")
+        clear(std.path.join(r.dir, name))
+    }
+}
+
+/// The refresher's thread: one due login at a time, until the server stops.
+pub fn run_refresher(pool: sql.pg.Pool, handle: http.ServerHandle, k: LoginKey, r: Refresher) needs { Hub, ossl.Sys, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let made = try std.sys.Fs.create_dir_mode(r.dir, 0o700)
+    if made is .Err(e) && e.kind != .Exists { said("the refresher cannot make ${r.dir}: ${std.text.show(e.kind)}") }
+    // A directory whose login is gone holds a login of no one's in the clear: it goes at start.
+    let swept = provide { sql.pg.Pooled(pool) } { try sweep_gone(r) }
+    if swept is .Err(e) { said("the refresher could not look for directories of logins that are gone: ${std.text.show(e)}") }
+    let flag = std.sync.WaitFlag.new()
+    while !(handle.is_done() || handle.is_stopping()) {
+        let worked = provide { sql.pg.Pooled(pool) } {
+            try {
+                let claimed = store.claim_refresh(r.holder, REFRESH_LEASE_S)?
+                match claimed {
+                    .Some(row) => {
+                        refresh_one(k, r, row)?
+                        Hub.kick()
+                        true
+                    },
+                    .None => false,
+                }
+            }
+        }
+        match worked {
+            .Ok(true) => continue,
+            .Ok(false) => {},
+            .Err(e) => said("the refresher could not reach the database: ${std.text.show(e)}"),
+        }
+        // In short waits, so a server that stops is not held up by this thread.
+        let until = std.sys.Clock.now() + r.tick_ms * 1_000_000
+        while std.sys.Clock.now() < until && !(handle.is_done() || handle.is_stopping()) {
+            let _ = flag.wait_timeout(std.num.min(200_000_000, until - std.sys.Clock.now()))
+        }
+    }
+}

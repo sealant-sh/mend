@@ -1,0 +1,3 @@
+# The tests suite `agents-join` runs: the first join test, run with MEND_TEST_AGENT=claude
+# Written by `gates.py lists --update agents-join`; read by `gates.py run agents-join`.
+mend.server.a prompt waits for a machine, runs on the node, and the next one reaches the same Codex thread

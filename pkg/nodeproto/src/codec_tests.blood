@@ -5,7 +5,7 @@ priv const T: str = "1b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
 
 priv fn every_to_server() -> Vec<ToServer> {
     [
-        .Hello { version: VERSION, node: "n0a1b2c3d4e", sessions: [Mark { session: S, last: 9 }] },
+        .Hello { version: VERSION, node: "n0a1b2c3d4e", sessions: [Mark { session: S, last: 9, login: 4 }] },
         .Entries { session: S, entries: [
             Entry { pos: 3, turn: T, body: .Taken },
             Entry { pos: 4, turn: T, body: .Text { text: "λ 👋" } },
@@ -13,6 +13,11 @@ priv fn every_to_server() -> Vec<ToServer> {
             Entry { pos: 6, turn: T, body: .Checkpoint { n: 7, why: "" } },
             Entry { pos: 7, turn: T, body: .Base { commit: "0123456789abcdef0123456789abcdef01234567" } },
             Entry { pos: 8, turn: T, body: .Thread { id: "019b-thread" } },
+            Entry { pos: 9, turn: T, body: .Item { id: "toolu_1", kind: "command", status: "finished", agent_type: "tool_use:Bash", title: "ls", text: "a\nb", failed: false, data: "{}", cut: false } },
+            Entry { pos: 10, turn: T, body: .Usage { input: 10, output: 2, cached: 3, reasoning: 0 } },
+            Entry { pos: 11, turn: T, body: .Request { id: "s:r1", ask: "question", kind: "tool_call", title: "questions", reason: "", questions: [Question { id: "Which?", header: "C", text: "Which?", options: ["a", "b"] }], data: "{}" } },
+            Entry { pos: 12, turn: T, body: .Answered { id: "s:r1", delivered: true, why: "" } },
+            Entry { pos: 13, turn: T, body: .LoginRefused { version: 4, why: "401" } },
         ] },
         .Know { session: S, turn: T, known: false },
         .Beat,
@@ -22,16 +27,20 @@ priv fn every_to_server() -> Vec<ToServer> {
 priv fn every_to_node() -> Vec<ToNode> {
     [
         .Welcome { version: VERSION },
-        .Run { session: S, turn: T, prompt: "do it", repo: "https://example.com/r.git", thread: "", inc: 1, ask: 1 },
+        .Run { session: S, turn: T, prompt: "do it", repo: "https://example.com/r.git", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false },
         .Interrupt { session: S, turn: T },
         .Ack { session: S, upto: 12 },
         .Ask { session: S, turn: T },
-        .Run { session: S, turn: T, prompt: "go on", repo: "/r", thread: "019b-thread", inc: 1, ask: 2 },
+        .Run { session: S, turn: T, prompt: "go on", repo: "/r", thread: "019b-thread", inc: 1, ask: 2, agent: "claude", approvals: true },
         .Moved { session: S },
         .Stop { session: S, ask: 4, inc: 2, wask: 5 },
         .Export { session: S, ask: 2, branch: "mend/export/0b9f2d6e-1", inc: 1, wask: 3 },
         .Noop { session: S, inc: 2, ask: 9 },
         .Mark { session: S, ask: 3 },
+        .Answer { session: S, request: "n:7", decision: "accept", answers: [] },
+        .Answer { session: S, request: "s:r1", decision: "", answers: [Pair { key: "Which?", value: "b" }] },
+        .Login { session: S, agent: "codex", version: 3, files: [LoginFile { path: ".codex/auth.json", data: "{}", mode: 384 }], env: [], args: ["-c", "x=1"], brokered: [Brokered { placeholder: "mend-placeholder-0123456789", value: "v", headers: ["authorization"], hosts: ["api.openai.com"] }], refused: "" },
+        .Login { session: S, agent: "claude", version: 0, files: [], env: [], args: [], brokered: [], refused: "connect Claude: mend connect claude" },
         .Beat,
     ]
 }
@@ -66,11 +75,11 @@ test "a truncated, extended or other-version message is refused, never half read
 }
 
 test "ids, sizes and positions are checked" {
-    assert ToNode.Run { session: "x", turn: T, prompt: "p", repo: "r", thread: "", inc: 1, ask: 1 }.problem() == .Some("id")
-    assert ToNode.Run { session: S, turn: T, prompt: "", repo: "r", thread: "", inc: 1, ask: 1 }.problem() == .Some("prompt")
+    assert ToNode.Run { session: "x", turn: T, prompt: "p", repo: "r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false }.problem() == .Some("id")
+    assert ToNode.Run { session: S, turn: T, prompt: "", repo: "r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false }.problem() == .Some("prompt")
     let big: str = ""
     for _ in 0u64..(MAX_PROMPT + 1) { big.push("x") }
-    assert ToNode.Run { session: S, turn: T, prompt: big, repo: "r", thread: "", inc: 1, ask: 1 }.problem() == .Some("prompt")
+    assert ToNode.Run { session: S, turn: T, prompt: big, repo: "r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false }.problem() == .Some("prompt")
     let gap = ToServer.Entries { session: S, entries: [Entry { pos: 1, turn: T, body: .Taken }, Entry { pos: 3, turn: T, body: .Taken }] }
     assert gap.problem() == .Some("positions")
     assert ToServer.Entries { session: S, entries: [] }.problem() == .Some("entries")
@@ -101,4 +110,17 @@ test "a node token and an access key cannot be mistaken for each other" {
     assert !is_token("${token}0")
     assert !is_token("${TOKEN_PREFIX}0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef")
     assert is_uuid(S) && !is_uuid("${S}0")
+}
+
+test "logins never place a file out of the home, and answers name a known decision" {
+    let f = LoginFile { path: "../etc/passwd", data: "", mode: 384 }
+    assert ToNode.Login { session: S, agent: "codex", version: 1, files: [f], env: [], args: [], brokered: [], refused: "" }.problem() == .Some("login")
+    let abs = LoginFile { path: "/root/.codex/auth.json", data: "", mode: 384 }
+    assert ToNode.Login { session: S, agent: "codex", version: 1, files: [abs], env: [], args: [], brokered: [], refused: "" }.problem() == .Some("login")
+    assert ToNode.Login { session: S, agent: "gemini", version: 1, files: [], env: [], args: [], brokered: [], refused: "" }.problem() == .Some("login")
+    assert ToNode.Login { session: S, agent: "claude", version: 1, files: [], env: [Pair { key: "A=B", value: "x" }], args: [], brokered: [], refused: "" }.problem() == .Some("login")
+    assert ToNode.Answer { session: S, request: "n:1", decision: "maybe", answers: [] }.problem() == .Some("answer")
+    assert ToNode.Run { session: S, turn: T, prompt: "p", repo: "r", thread: "", inc: 1, ask: 1, agent: "pi", approvals: false }.problem() == .Some("agent")
+    assert Body.Item { id: "i", kind: "command", status: "half", agent_type: "", title: "", text: "", failed: false, data: "", cut: false }.problem() == .Some("item")
+    assert Body.Request { id: "r", ask: "bribe", kind: "", title: "", reason: "", questions: [], data: "" }.problem() == .Some("request")
 }

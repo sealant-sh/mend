@@ -20,6 +20,8 @@ Package {
         Dep { name: "wire", caps: [] }
         Dep { name: "agent", caps: [] }
         Dep { name: "agent.codex", caps: [] }
+        Dep { name: "agent.claude", caps: [] }
+        Dep { name: "agent.replay", caps: [] }
         Dep { name: "capture.format", caps: [] }
         Dep { name: "capture.vault", caps: [.Random], allow_ffi: true }
         Dep { name: "objstore", caps: [.Clock, .Fs, .Net, .Random], allow_ffi: true }

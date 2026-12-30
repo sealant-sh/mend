@@ -1,7 +1,7 @@
 namespace nodeproto
 
 /// The message version. Server and node refuse each other's messages when it differs.
-pub const VERSION: u8 = 6
+pub const VERSION: u8 = 7
 
 /// The path a node opens its channel on, and the protocol it asks to switch to there.
 pub const PATH: str = "/node/channel"
@@ -21,6 +21,16 @@ pub const MAX_REPO: u64 = 4_096
 pub const MAX_TEXT: u64 = 1_048_576
 /// The longest reason a turn ended with.
 pub const MAX_REASON: u64 = 4_096
+/// The most of an item's words, and of its original JSON, that its entry holds. More is cut, and
+/// the entry says so.
+pub const MAX_ITEM_TEXT: u64 = 65_536
+pub const MAX_ITEM_DATA: u64 = 65_536
+/// The most questions one request asks, and options each has.
+pub const MAX_QUESTIONS: u64 = 16
+/// The most files, variables and brokered secrets one login places.
+pub const MAX_LOGIN_PARTS: u64 = 8
+/// The largest file of a login.
+pub const MAX_LOGIN_FILE: u64 = 65_536
 /// A node stops adding entries to one frame once it holds this many bytes of them.
 pub const BATCH_BYTES: u64 = 1_048_576
 /// The most entries in one frame, and the most sessions in one hello.
@@ -35,6 +45,22 @@ pub const QUIET_MS: u64 = 15_000
 
 @derive(bind.Pack, Copy, Eq, Hash, Show)
 pub enum Outcome { Completed, Failed, Interrupted }
+
+/// One question an agent asks, and the answers it offers.
+@derive(bind.Pack, Eq, Show)
+pub struct Question {
+    pub id: str
+    pub header: str
+    pub text: str
+    pub options: Vec<str>
+}
+
+/// One answer to a question, by its id; or a variable's name and value.
+@derive(bind.Pack, Eq, Show)
+pub struct Pair {
+    pub key: str
+    pub value: str
+}
 
 /// What happened to one turn, in a session's log.
 @derive(bind.Pack, Eq, Show)
@@ -51,9 +77,23 @@ pub enum Body {
     Checkpoint { n: u64, why: str }
     /// The commit the session's code started from, once, when the code first went in.
     Base { commit: str }
-    /// The agent's own id for the conversation (Codex's thread), so a workspace on another node
-    /// resumes it.
+    /// The agent's own id for the conversation (Codex's thread, Claude's session), so a
+    /// workspace on another node resumes it.
     Thread { id: str }
+    /// An item of the turn: `kind` as `agent.ItemKind.name` says, `status` `started` or
+    /// `finished`. `text` and `data` hold at most `MAX_ITEM_TEXT` and `MAX_ITEM_DATA` bytes, and
+    /// `cut` says something was left out.
+    Item { id: str, kind: str, status: str, agent_type: str, title: str, text: str, failed: bool, data: str, cut: bool }
+    /// The turn's tokens so far, as the agent counts them: the latest replaces the earlier ones.
+    Usage { input: u64, output: u64, cached: u64, reasoning: u64 }
+    /// The agent waits for the person: `ask` is `approval` or `question`, `kind` what it is about.
+    /// `id` is the node's name for it, unique in the session.
+    Request { id: str, ask: str, kind: str, title: str, reason: str, questions: Vec<Question>, data: str }
+    /// The answer to request `id` reached the agent, or could not: `why` says why.
+    Answered { id: str, delivered: bool, why: str }
+    /// The provider refused the login the turn ran on, by its answer: version `version` of the
+    /// owner's login for the session's agent.
+    LoginRefused { version: u64, why: str }
 }
 
 /// One entry of a session's log. Positions start at 1 and rise by one, with no gap.
@@ -69,6 +109,9 @@ pub struct Entry {
 pub struct Mark {
     pub session: str
     pub last: u64
+    /// The version of the owner's login the session's workspace here holds (its files or its
+    /// proxy's secrets), 0 for none: a server that started again withdraws or replaces it.
+    pub login: u64 = 0
 }
 
 /// From a node to the server.
@@ -94,7 +137,7 @@ pub enum ToNode {
     /// session resumes it from there. `inc` is the incarnation of the session's workspace on this
     /// node the server's removal ledger knows, and `ask` the turn's ask on its row: the guest
     /// takes it before the turn changes anything.
-    Run { session: str, turn: str, prompt: str, repo: str, thread: str, inc: u64, ask: u64 }
+    Run { session: str, turn: str, prompt: str, repo: str, thread: str, inc: u64, ask: u64, agent: str, approvals: bool }
     /// Stop this turn. A node that never had it records it as stopped, so it never runs it.
     Interrupt { session: str, turn: str }
     /// The server has every entry of the session's log up to `upto`.
@@ -116,6 +159,37 @@ pub enum ToNode {
     /// A landing asks for a checkpoint now: save the repository as a mark and say which capture
     /// it is with `POST /node/marked` under `ask`.
     Mark { session: str, ask: u64 }
+    /// The person answered request `request` of the session: `decision` is `accept`,
+    /// `accept_for_session`, `decline` or `cancel`, or "" with `answers` to its questions.
+    Answer { session: str, request: str, decision: str, answers: Vec<Pair> }
+    /// The session owner's login for its agent, version `version`: files to write in the agent's
+    /// home, variables and words the agent starts with (never a secret), and secrets the
+    /// workspace's proxy puts in place of their placeholders. Every value the workspace sees is a
+    /// copy that cannot refresh, or a placeholder. `refused` is set, and nothing else, when there
+    /// is no login to use: it says why.
+    Login { session: str, agent: str, version: u64, files: Vec<LoginFile>, env: Vec<Pair>, args: Vec<str>, brokered: Vec<Brokered>, refused: str }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
+}
+
+/// Shows a secret as nothing of it.
+pub fn hidden(_x: str, mut s: str) { s.push("<redacted>") }
+
+/// A file of a login, at `path` under the agent's home, with mode `mode`. Its contents never
+/// show.
+@derive(bind.Pack, Eq, Show)
+pub struct LoginFile {
+    pub path: str
+    @std.Show(show: hidden) pub data: str
+    pub mode: u32
+}
+
+/// A secret the workspace's proxy adds: `value` in place of `placeholder`, in the headers named,
+/// on requests to the hosts named, on port 443.
+@derive(bind.Pack, Eq, Show)
+pub struct Brokered {
+    pub placeholder: str
+    @std.Show(show: hidden) pub value: str
+    pub headers: Vec<str>
+    pub hosts: Vec<str>
 }

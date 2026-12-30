@@ -83,17 +83,19 @@ priv fn run(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.
         .Login { server, key_stdin, browser } => if browser || (!key_stdin && std.sys.Stdio.is_tty(0)) { login_browser(server) } else { login(server) },
         .Access { words } => access_command(words, saved_endpoint()),
         .ServerPassword { words } => server_password(words),
-        .ServerStart { runtime, image, codex_login, port } => server_start(StartOptions { runtime: runtime.clone(), image: image.clone(), codex_login: codex_login.clone(), port: port.to_u64() }),
+        .ServerStart { runtime, image, port, replay_agents } => server_start(StartOptions { runtime: runtime.clone(), image: image.clone(), port: port.to_u64(), replay_agents }),
+        .Connect { agent, api_key, endpoint, from_file } => connect(agent, api_key, endpoint, from_file),
         .ServerStop => server_stop(),
         .ServerStatus => server_status(),
         .ServerLogs { part, follow } => server_logs(part, follow),
         .ServerKeep { state } => keep(state),
-        _ => with_login(cmd),
+        _ => with_login(cmd, std.Redacted.new("")),
     }
 }
 
 /// Runs a command that needs the saved login.
-priv fn with_login(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } {
+/// `secret` is a login `mend connect` read, for `ConnectReady`; empty otherwise.
+priv fn with_login(cmd: Cmd, secret: std.Redacted<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } {
     let saved = try {
         let dir = config_dir()?
         load_login(dir)?
@@ -135,7 +137,11 @@ priv fn with_login(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.F
         match cmd {
             .ProjectAdd { name, repositories, json } => project_add(mut io, at, name, repositories, json)?,
             .ProjectList { json } => project_list(mut io, at, json)?,
-            .Codex { project, json, .. } => codex(mut io, at, project, prompt, json)?,
+            .Codex { project, json, agent, approvals, .. } => codex(mut io, at, project, prompt, json, agent, approvals)?,
+            .Answer { session, request, decision, answers, json } => answer(mut io, at, session, request, decision, answers, json)?,
+            .ConnectReady { agent, kind, endpoint } => connect_send(mut io, at, agent, kind, secret, endpoint)?,
+            .Logins { json } => logins(mut io, at, json)?,
+            .LoginsRemove { agent } => logins_remove(mut io, at, agent)?,
             .Send { session, json, .. } => send(mut io, at, session, prompt, json)?,
             .Attach { session, json } => attach(mut io, at, session, json)?,
             .Stop { session, json, save, wait } => if save { stop_save(mut io, at, session, json, wait)? } else { stop(mut io, at, session, json)? },
@@ -370,7 +376,8 @@ priv fn find_session(mut io: Io, at: Endpoint, wanted: str) -> (api.Session, str
 }
 
 /// `mend codex`.
-priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+/// `mend codex` and `mend claude`.
+priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool, agent: str, approvals: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
     let projects = list_projects(mut io, at)?
     let project = match pick_project(projects, wanted) {
         .One { index } => projects.get_cloned(index) ?? fail done(1),
@@ -403,10 +410,12 @@ priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool) ->
     }
     // From here the server changes things, so a first Ctrl-C waits to hear what it did.
     io.hold = true
-    let draft = api.SessionDraft { project_id: project.id.clone(), title: title_from_prompt(prompt, api.MAX_NAME_BYTES) }
+    let draft = api.SessionDraft { project_id: project.id.clone(), title: title_from_prompt(prompt, api.MAX_NAME_BYTES), agent: agent.clone(), approvals }
     let session = call_json<api.Session>(mut io, at, .Post, api.Route.CreateSession.pattern(), std.json.encode(draft), 201)?
     let short = short_ids([session.id.clone()]).get_cloned(0) ?? ""
-    say("started session $short in project ${clean_text(project.name)}.")
+    let who = if agent == "claude" { "Claude" } else { "Codex" }
+    let asks = if approvals { ", which asks before it acts" } else { "" }
+    say("started session $short with $who$asks in project ${clean_text(project.name)}.")
     send_and_follow(mut io, at, session, short, prompt, json)?
 }
 
@@ -686,7 +695,7 @@ priv struct StopLine {
 /// A session's state as `mend sessions` shows it.
 priv fn state_text(s: str) -> str {
     match s {
-        "waiting" => "waiting for a machine",
+        "waiting" => "waiting",
         "idle" | "running" | "stopping" => s.clone(),
         _ => clean_text(s),
     }
@@ -729,6 +738,53 @@ priv struct EventLine {
     @std.Json(omit_empty: true) text: Option<str> = .None
     @std.Json(omit_empty: true) outcome: Option<str> = .None
     @std.Json(omit_empty: true) reason: Option<str> = .None
+}
+
+/// A line about what the agent did, for a person, on standard error.
+priv fn item_line(i: api.EventItem) -> str {
+    let title = clean_text(i.title)
+    let failed = if i.failed { " (failed)" } else { "" }
+    let cut = if i.cut { " (cut to fit; the record has the start)" } else { "" }
+    match i.kind {
+        "command" => "ran: $title$failed$cut",
+        "file_change" => "changed: $title$failed",
+        "tool_call" => "used ${if title.is_empty() { clean_text(i.agent_type) } else { title }}$failed",
+        "plan" => "plan:\n${clean_text(i.text)}",
+        "reasoning" => "thought: ${clean_text(agent_short(i.text))}",
+        "other" => "did something this version of mend does not know (${clean_text(i.agent_type)}); mend attach --json shows it whole",
+        _ => "",
+    }
+}
+
+/// The start of `s`, for one line.
+priv fn agent_short(s: str) -> str {
+    let one = s.replace("\n", " ")
+    if one.len() <= 200 { return one }
+    "${one[0..one.floor_char_boundary(200)]}…"
+}
+
+/// What the agent asks, and how to answer it.
+priv fn request_lines(r: api.EventRequest, short: str) -> str {
+    let out = std.bytes.Bytes.new()
+    if r.ask == "question" {
+        out.push_str("the agent asks, and waits for your answer until ${when(r.deadline)} UTC:\n")
+        for q in r.questions {
+            out.push_str("  ${clean_text(q.text)}")
+            if !q.options.is_empty() {
+                let opts: Vec<str> = []
+                for o in q.options { opts.push(clean_text(o)) }
+                out.push_str(" (${std.text.join(opts, ", ")})")
+            }
+            out.push_str("\n")
+        }
+        out.push_str("  answer with: mend answer $short <answer>...")
+    } else {
+        out.push_str("the agent asks whether it may ${clean_text(r.title)}")
+        if !r.reason.is_empty() { out.push_str(" (${clean_text(r.reason)})") }
+        out.push_str(", and waits for your answer until ${when(r.deadline)} UTC\n")
+        out.push_str("  answer with: mend answer $short --accept | --accept-session | --decline | --cancel")
+    }
+    out.to_str() ?? ""
 }
 
 /// The reply on standard output: cleaned of control sequences when it is a terminal, as it
@@ -826,6 +882,9 @@ priv fn follow(mut io: Io, at: Endpoint, mut f: Follow, short: str, json: bool) 
             .Settled { outcome, reason } => {
                 out.clean.finish(mut std.bytes.Bytes.new())
                 out.end_line()
+                if f.usage is .Some(u) && !json {
+                    std.sys.Stdio.eprintln("· tokens: ${u.input} in (${u.cached} of them cached), ${u.output} out")
+                }
                 if outcome == "completed" { return 0 }
                 let why = if reason.is_empty() { "" } else { ": ${clean_text(reason)}" }
                 if outcome == "interrupted" { say("the turn was interrupted$why.") } else { say("the turn failed$why.") }
@@ -864,6 +923,7 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
         if got is .Some && retry.back() { say("reconnected; nothing was missed.") }
         for e in batch {
             let kind = e.kind.clone()
+            let raw = e.data.clone()
             let seen = f.take(e)
             if seen is .Old || seen is .Other { continue }
             if json {
@@ -873,7 +933,10 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
                     _ => (.None, .None, .None),
                 }
                 let line = EventLine { session_id: f.session_id.clone(), seq: f.last_seq, event: kind, turn_id: f.turn_id.clone(), text, outcome, reason }
-                out_text("${std.json.encode(line)}\n")
+                // The event's own data goes with it, whole: items, usage and requests included.
+                let encoded = std.json.encode(line)
+                let valid = (try std.json.Doc.parse_bytes(std.bytes.of_str(raw).view_of())).is_ok()
+                if valid && encoded.ends_with("}") { out_text("${encoded[0..encoded.len() - 1]},\"data\":$raw}\n") } else { out_text("$encoded\n") }
             }
             match seen {
                 .Text { text } => if !json { out.put(text) },
@@ -883,9 +946,41 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
                 },
                 .Waiting { reason } => {
                     if !json { out.end_line() }
-                    say("waiting for a machine: ${clean_text(reason)}.")
+                    say(if reason.contains("machine") { "waiting for a machine: ${clean_text(reason)}." } else { "waiting: ${clean_text(reason)}." })
                 },
                 .Settled { outcome, reason } => return .Settled { outcome: outcome.clone(), reason: reason.clone() },
+                .Item { item } => if !json {
+                    let line = item_line(item)
+                    if !line.is_empty() {
+                        out.end_line()
+                        std.sys.Stdio.eprintln("· $line")
+                    }
+                },
+                .Usage { usage } => if !json { f.usage = .Some(usage) },
+                .Request { request } => if !json {
+                    out.end_line()
+                    std.sys.Stdio.eprintln("? ${request_lines(request, short_ids([f.session_id.clone()]).get_cloned(0) ?? "")}")
+                },
+                .Answer { by, decision, reason } => if !json {
+                    out.end_line()
+                    if by == "server" { say("nobody answered in time, so the server declined: ${clean_text(reason)}.") } else { say("answered${if decision.is_empty() { "" } else { " (${decision.replace("_", " ")})" }}; it goes to the agent.") }
+                },
+                .Answered { delivered, reason } => if !json && !delivered {
+                    out.end_line()
+                    say("the answer did not reach the agent: ${clean_text(reason)}.")
+                },
+                .RequestClosed { reason } => if !json {
+                    out.end_line()
+                    say("the agent no longer waits for that answer: ${clean_text(reason)}.")
+                },
+                .LoginRefused { reason } => if !json {
+                    out.end_line()
+                    say("the provider refused your login: ${clean_text(reason)}. Connect it again with mend connect, and send the prompt again.")
+                },
+                .Unknown { kind } => if !json {
+                    out.end_line()
+                    say("the record has an event this version of mend does not know (${clean_text(kind)}); mend attach --json shows it whole.")
+                },
                 _ => (),
             }
         }
@@ -1136,3 +1231,183 @@ priv struct ApprovalWire { machine: str, key_sha256: str, poll: str }
 
 @derive(std.Json)
 priv struct PollWire { poll: str }
+/// `mend answer`: the person's answer to what the session's agent asks.
+priv fn answer(mut io: Io, at: Endpoint, wanted: str, request: str, decision: str, answers: Vec<str>, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    let detail = call_json<api.SessionDetail>(mut io, at, .Get, api.Route.GetSession.path_for(session.id), "", 200)?
+    let open: Vec<api.AgentRequest> = []
+    for r in detail.requests { if r.state == "open" && (request.is_empty() || r.id.starts_with(request)) { open.push(r.clone()) } }
+    if open.is_empty() {
+        say(if request.is_empty() { "session $short waits for no answer." } else { "session $short waits for no answer to a request ${clean_text(request)}." })
+        fail done(1)
+    }
+    if open.len() > 1 {
+        say("session $short waits for ${open.len()} answers; say which with --request:")
+        for r in open { std.sys.Stdio.eprintln("  ${clean_text(r.id)}  ${clean_text(r.title)}") }
+        fail done(2)
+    }
+    let r = open[0].clone()
+    let pairs: Vec<api.AnswerPair> = []
+    if decision.is_empty() {
+        if r.ask != "question" {
+            say("the agent asks whether it may ${clean_text(r.title)}: answer it with --accept, --accept-session, --decline or --cancel.")
+            fail done(2)
+        }
+        if answers.len() != r.questions.len() {
+            say("the agent asks ${r.questions.len()} questions, and ${answers.len()} answers were given: one for each, in order.")
+            fail done(2)
+        }
+        for i in 0..answers.len() { pairs.push(api.AnswerPair { question: r.questions[i].id.clone(), answer: answers[i].clone() }) }
+    }
+    let body = std.json.encode(api.AnswerDraft { request: r.id.clone(), decision: decision.clone(), answers: pairs })
+    let got = try call_json<api.AnswerResult>(mut io, at, .Post, api.Route.AnswerRequest.path_for(session.id), body, 200)
+    match move got {
+        .Ok(a) => {
+            if json { out_text("${std.json.encode(a)}\n") } else { say("answered; it reaches the agent of session $short as soon as its machine takes it. mend attach $short follows the turn.") }
+            0
+        },
+        .Err(.Status { status: 409, message, .. }) => {
+            say(clean_text(message))
+            1
+        },
+        .Err(t) => fail t,
+    }
+}
+
+/// Reads a secret without showing it, or from standard input when that is not a terminal. It
+/// stays redacted until the request that carries it is written.
+priv fn read_secret(prompt: str, max: u64) -> std.Redacted<str> needs { std.sys.Stdio, std.sys.Tty } {
+    if std.sys.Stdio.is_tty(0) {
+        let typed = try std.sys.Tty.prompt_no_echo(prompt, max)
+        return std.Redacted.new(match move typed { .Ok(b) => (b.to_str() ?? "").trim(), .Err(_) => "" })
+    }
+    let read = try std.sys.Stdio.read_all_bytes(max)
+    std.Redacted.new(match move read { .Ok(b) => (b.to_str() ?? "").trim(), .Err(_) => "" })
+}
+
+/// The program that makes a Codex login: `codex`, or `$MEND_CODEX_PROGRAM`.
+priv fn codex_program() -> str needs { std.sys.Env } {
+    let p = std.sys.Env.var("MEND_CODEX_PROGRAM") ?? ""
+    if p.is_empty() { "codex" } else { p }
+}
+
+/// A Codex login of Mend's own: `codex login --device-auth` in a directory only this makes, read
+/// and removed. Nothing of the person's own ~/.codex is read or changed.
+priv fn codex_login_of_mends_own() -> std.Redacted<str> needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    let base = config_dir() catch { p => {
+        say(p.message)
+        return std.Redacted.new("")
+    } }
+    let n = (try std.sys.Random.bytes(6)).ok() ?? []
+    let home = std.path.join(base, "codex-login-${std.text.to_hex(n)}")
+    let made = try std.sys.Fs.create_dir_mode(home, 0o700)
+    if made.is_err() {
+        say("cannot make $home for the login.")
+        return std.Redacted.new("")
+    }
+    say("signing Codex in with a login of Mend's own, in $home; your own ~/.codex is not read or changed. Follow what Codex says.")
+    let c = std.sys.command(codex_program())
+    c.args = ["login", "--device-auth"]
+    c.stdout = .Inherit
+    c.stderr = .Inherit
+    let env: Vec<str> = ["CODEX_HOME=$home"]
+    for name in ["PATH", "HOME", "TERM", "LANG", "SSL_CERT_FILE", "HTTPS_PROXY", "https_proxy"] {
+        if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
+    }
+    c.env = .Some(env)
+    let ran = try std.sys.Process.run_status(c)
+    let text = std.Redacted.new((try std.sys.Fs.read_text(std.path.join(home, "auth.json"))).ok() ?? "")
+    // It holds the new login: one that cannot be removed is said, so the person removes it.
+    std.sys.Fs.remove_tree(home) catch { e => say("could not remove ${home} (${std.text.show(e.kind)}), which holds the new Codex login: remove it yourself.") }
+    if ran.is_err() || text.expose().is_empty() {
+        say("Codex made no login, so nothing was connected.")
+        return std.Redacted.new("")
+    }
+    text
+}
+
+/// `mend connect`: reads or makes the login, then sends it with the saved login.
+priv fn connect(agent: str, api_key: bool, endpoint: str, from_file: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Tty, std.sys.Process, std.sys.Random } {
+    let who = if agent == "claude" { "Claude" } else { "Codex" }
+    let (kind, secret) = if api_key {
+        ("api_key", read_secret("$who API key: ", 4_096))
+    } else if agent == "claude" {
+        if std.sys.Stdio.is_tty(0) { std.sys.Stdio.eprintln("Run claude setup-token in another terminal and sign in; it prints a token that never refreshes. Paste it here.") }
+        ("token", read_secret("Claude setup token: ", 4_096))
+    } else if !from_file.is_empty() {
+        say("sending the Codex login in $from_file. From now on only the server refreshes it: the machine it came from must not use it again, or one of the two is signed out.")
+        ("subscription", std.Redacted.new(((try std.sys.Fs.read_text(from_file)).ok() ?? "").trim()))
+    } else {
+        ("subscription", codex_login_of_mends_own())
+    }
+    if secret.expose().is_empty() {
+        say("no login was given, so nothing was connected.")
+        return 2
+    }
+    with_login(.ConnectReady { agent: agent.clone(), kind: kind.clone(), endpoint: endpoint.clone() }, secret)
+}
+
+priv fn connect_send(mut io: Io, at: Endpoint, agent: str, kind: str, secret: std.Redacted<str>, endpoint: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    let body = std.json.encode(api.LoginDraft { agent: agent.clone(), kind: kind.clone(), secret: secret.expose().to_owned(), endpoint: endpoint.clone() })
+    let got = try call_json<api.LoginView>(mut io, at, .Post, api.Route.ConnectLogin.pattern(), body, 201)
+    match move got {
+        .Ok(v) => {
+            say("connected your ${agent_words(v.agent)} ${kind_words(v.kind, v.hint, v.endpoint_host)}, in place of any ${agent_words(v.agent)} login you had before. Your sessions run on it, and nobody else's does.")
+            0
+        },
+        .Err(t) => {
+            if t is .Status { status, message, .. } && (status == 400 || status == 503) {
+                say(if status == 400 { "the server refused the login: ${clean_text(message)}. Nothing was connected." } else { clean_text(message) })
+                return if status == 400 { 2 } else { 1 }
+            }
+            fail t.clone()
+        },
+    }
+}
+
+priv fn agent_words(a: str) -> str { if a == "claude" { "Claude" } else { "Codex" } }
+
+priv fn kind_words(kind: str, hint: str, host: str) -> str {
+    let base = match kind {
+        "subscription" => "subscription login",
+        "token" => "setup token",
+        _ => if hint.is_empty() { "API key, billed per token" } else { "API key ····${clean_text(hint)}, billed per token" },
+    }
+    if host.is_empty() { base } else { "$base, to ${clean_text(host)}" }
+}
+
+/// `mend logins`.
+priv fn logins(mut io: Io, at: Endpoint, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    let list = call_json<api.LoginList>(mut io, at, .Get, api.Route.ListLogins.pattern(), "", 200)?
+    if json {
+        for l in list.logins { out_text("${std.json.encode(l)}\n") }
+        return 0
+    }
+    if list.logins.is_empty() {
+        say("you have no logins yet. Connect one with mend connect codex or mend connect claude.")
+        return 0
+    }
+    let rows: Vec<Vec<str>> = [["AGENT", "LOGIN", "STATE", "SINCE (UTC)"]]
+    for l in list.logins {
+        let state = if l.state == "refused" { "refused by the provider: ${clean_text(l.why)}; connect it again" } else if !l.refresh_error.is_empty() { "ok; its last refresh failed (${clean_text(l.refresh_error)}) and is tried again" } else if !l.expires_at.is_empty() { "ok; refreshed by the server before ${when(l.expires_at)}" } else { "ok" }
+        rows.push([agent_words(l.agent), kind_words(l.kind, l.hint, l.endpoint_host), state, when(l.connected_at)])
+    }
+    print_table(rows)
+    0
+}
+
+/// `mend logins remove`.
+priv fn logins_remove(mut io: Io, at: Endpoint, agent: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    let got = try call_json<api.LoginList>(mut io, at, .Post, api.Route.RemoveLogin.path_for(agent), "{}", 200)
+    match move got {
+        .Ok(_) => {
+            say("removed your ${agent_words(agent)} login; sessions that need it wait for another. An API key stays valid with its provider until you revoke it there.")
+            0
+        },
+        .Err(.Status { status: 404, .. }) => {
+            say("you have no ${agent_words(agent)} login.")
+            1
+        },
+        .Err(t) => fail t,
+    }
+}

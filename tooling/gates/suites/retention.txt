@@ -1,5 +1,6 @@
 # The tests suite `retention` runs: what is kept, and for how long
 # Written by `gates.py lists --update retention`; read by `gates.py run retention`.
+mend.server.a session waiting on its person is never stopped as idle; when the day's wait ends, the server declines, the turn settles, and a day later it stops
 mend.server.an idle stop whose final save fails keeps the workspace and is not asked again every second
 mend.server.deleting a session by the CLI: what is lost said first, a code that changes with the session, its workspace gone by the ledger, its own saves gone and the other session's whole
 mend.server.every kept capture restores whole after retention runs again and again over sessions sharing packs, and another project is left alone

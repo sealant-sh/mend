@@ -70,21 +70,18 @@ pub fn find_programs() -> Programs needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     Programs { server: server.clone(), node: node.clone(), guest, server_version: version_of(server)?, node_version: version_of(node)? }
 }
 
-pub fn default_codex_login() -> str needs { std.sys.Env } {
-    let own = std.sys.Env.var("CODEX_HOME") ?? ""
-    if !own.is_empty() { return std.path.join(own, "auth.json") }
-    std.path.join(std.sys.Env.var("HOME") ?? "", ".codex/auth.json")
-}
-
-/// Checks that `path` is a Codex login. It is only read here, and never shown.
-pub fn check_codex_login(path: str) needs { std.sys.Fs } fails { Stuck } {
-    if !(std.sys.Fs.exists(path) ?? false) {
-        fail stuck("there is no Codex login at $path. Sign in with codex login, or pass --codex-login <file>, then run mend server start again.")
-    }
-    let text = std.sys.Fs.read_text(path) catch { _ => fail stuck("cannot read the Codex login at $path. Check that it is yours.") }
-    if !text.contains("\"tokens\"") && !text.contains("\"OPENAI_API_KEY\"") {
-        fail stuck("$path is not a Codex login. Sign in again with codex login, then run mend server start again.")
-    }
+/// Which agents this machine has a login of its own for, by whether their files are there: their
+/// contents are never read here, and nothing of them is changed.
+pub fn logins_here() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let codex_home = std.sys.Env.var("CODEX_HOME") ?? ""
+    let found: Vec<str> = []
+    let codex = if codex_home.is_empty() { std.path.join(home, ".codex/auth.json") } else { std.path.join(codex_home, "auth.json") }
+    if !home.is_empty() || !codex_home.is_empty() { if std.sys.Fs.exists(codex) ?? false { found.push("codex") } }
+    let claude_dir = std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? ""
+    let claude = if claude_dir.is_empty() { std.path.join(home, ".claude/.credentials.json") } else { std.path.join(claude_dir, ".credentials.json") }
+    if !home.is_empty() || !claude_dir.is_empty() { if std.sys.Fs.exists(claude) ?? false { found.push("claude") } }
+    found
 }
 
 /// Whether nothing listens on `port` on loopback. The look binds as the server does, with
@@ -256,6 +253,9 @@ priv fn wait_up(root: str, port: u64, version: str, base: KeeperState) needs { s
     let want = version.replace("mend-server ", "")
     let server_ok = false
     loop {
+        // Only this install's own server, alive, counts: another install's may answer on the
+        // port it lost the race for.
+        let ours = false
         if load_keeper_state(root) is .Some(st) {
             if st.server.exits > base.server.exits {
                 fail stuck("mend-server stopped as it started (${st.server.last_exit}). It said:\n${log_tail(log_path(root, "server"), 8)}")
@@ -263,6 +263,15 @@ priv fn wait_up(root: str, port: u64, version: str, base: KeeperState) needs { s
             if st.node.exits > base.node.exits {
                 fail stuck("mend-node stopped as it started (${st.node.last_exit}). It said:\n${log_tail(log_path(root, "node"), 8)}")
             }
+            ours = alive(Proc { pid: st.server.pid, started: st.server.started })
+        }
+        // A server that could not listen says so before its keeper sees it end: the port went to
+        // another program, and the start tries the next one.
+        if lost_port(root, port) { fail stuck("mend-server cannot listen on 127.0.0.1:$port: another program took it. It said:\n${log_tail(log_path(root, "server"), 8)}") }
+        if !ours {
+            if now_ms() > deadline { fail stuck("mend-server did not start within ${UP_WAIT_MS / 1_000} s. It said:\n${log_tail(log_path(root, "server"), 8)}") }
+            pause(200)
+            continue
         }
         if health_of(port) is .Some(h) {
             if h.ok && h.version != want {
@@ -391,14 +400,12 @@ priv fn login_here(root: str, port: u64, key: str) -> str needs { std.sys.Env, s
 }
 
 /// What `start` was asked for, with what the install remembers filled in.
-priv fn merged(inst: Install, o: StartOptions) -> Install needs { std.sys.Env } {
+priv fn merged(inst: Install, o: StartOptions) -> Install {
     let m = inst.clone()
     if !o.runtime.is_empty() { m.runtime = o.runtime.clone() }
     if m.runtime.is_empty() { m.runtime = "docker" }
     if !o.image.is_empty() { m.image = o.image.clone() }
     if m.image.is_empty() { m.image = DEFAULT_IMAGE }
-    if !o.codex_login.is_empty() { m.codex_login = o.codex_login.clone() }
-    if m.codex_login.is_empty() { m.codex_login = default_codex_login() }
     m
 }
 
@@ -410,8 +417,8 @@ priv fn runtime_words(runtime: str) -> str { if runtime == "vm" { "microVMs" } e
 pub struct StartOptions {
     pub runtime: str
     pub image: str
-    pub codex_login: str
     pub port: u64
+    pub replay_agents: bool = false
 }
 
 pub fn server_start(o: StartOptions) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
@@ -459,7 +466,7 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
     let port = o.port
     if port != 0 { inst.server_port = port }
     let url_now = "http://127.0.0.1:${inst.server_port}"
-    let plan = Plan { server_bin: progs.server.clone(), node_bin: progs.node.clone(), guest: progs.guest.clone(), server_port: inst.server_port, runtime: inst.runtime.clone(), image: inst.image.clone(), codex_login: inst.codex_login.clone() }
+    let plan = Plan { server_bin: progs.server.clone(), node_bin: progs.node.clone(), guest: progs.guest.clone(), server_port: inst.server_port, runtime: inst.runtime.clone(), image: inst.image.clone(), replay_agents: o.replay_agents }
     let keeper = running_keeper(root)
     if !fresh && all_up(root, inst, plan) {
         // A start killed once everything ran, and before it saved the login, left this to do.
@@ -495,7 +502,6 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
         }
         fail stuck("the workspace image ${inst.image} is not here. Build or pull it, or pass another --image, then run mend server start again.")
     }
-    check_codex_login(inst.codex_login)?
     // The install's id is saved before anything is made with it.
     save_install(root, inst)?
     let pw_path = secret_path(root, "postgres-password")
@@ -569,10 +575,28 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
     let login = login_here(root, inst.server_port, key)?
     note("Mend is running at $url, and its node runs workspaces in ${runtime_words(inst.runtime)}. This machine's $login")
     std.sys.Stdio.eprintln("")
+    // Once: the logins this machine has, and how to give the server one.
+    if !inst.login_offered {
+        inst.login_offered = true
+        save_install(root, inst)?
+        let here = logins_here()
+        if !here.is_empty() {
+            let names: Vec<str> = []
+            for a in here { names.push(if a == "claude" { "Claude" } else { "Codex" }) }
+            std.sys.Stdio.eprintln("This machine is signed in to ${std.text.join(names, " and ")}. Your sessions need a login the server keeps:")
+            std.sys.Stdio.eprintln("mend leaves your own logins as they are and never reads them. Connect one for Mend with:")
+        } else {
+            std.sys.Stdio.eprintln("Your sessions need a login the server keeps. Connect one with:")
+        }
+        std.sys.Stdio.eprintln("  mend connect codex      signs Codex in with a login of Mend's own (codex login --device-auth)")
+        std.sys.Stdio.eprintln("  mend connect claude     takes a setup token from claude setup-token")
+        std.sys.Stdio.eprintln("  mend connect codex --api-key, mend connect claude --api-key   an API key, billed per token")
+        std.sys.Stdio.eprintln("")
+    }
     std.sys.Stdio.eprintln("Next:")
     std.sys.Stdio.eprintln("  mend project add <repository url or path>")
-    std.sys.Stdio.eprintln("  mend codex \"<what Codex should do>\"")
-    std.sys.Stdio.eprintln("  mend diff <session>     shows the change Codex made")
+    std.sys.Stdio.eprintln("  mend codex \"<what Codex should do>\"   or   mend claude \"<what Claude should do>\"")
+    std.sys.Stdio.eprintln("  mend diff <session>     shows the change the agent made")
     std.sys.Stdio.eprintln("")
     std.sys.Stdio.eprintln("mend server status shows each part, and mend server stop stops them.")
     std.sys.Stdio.eprintln("")
@@ -665,7 +689,14 @@ pub fn server_status() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, s
         } else {
             let running = alive(Proc { pid: server_state.pid, started: server_state.started })
             match h {
-                .Some(health) => row("server", "running, answers", "mend-server ${clean_text(health.version)} at $url, pid ${server_state.pid}${part_detail(server_state)}"),
+                // Only this install's own server answers for it: something else on its port is
+                // not it, whatever it says.
+                .Some(health) => if running {
+                    row("server", "running, answers", "mend-server ${clean_text(health.version)} at $url, pid ${server_state.pid}${part_detail(server_state)}")
+                } else {
+                    all = false
+                    row("server", "not running", "another program answers at $url${part_detail(server_state)}")
+                },
                 .None => {
                     all = false
                     row("server", if running { "running, silent" } else { "not running" }, "at $url${part_detail(server_state)}")

@@ -1,0 +1,296 @@
+namespace mend.server
+
+// The one refresher against a stand-in for the provider's token endpoint (testdata/provider.py,
+// whose refresh tokens each work once) and a stand-in for Codex's refresh
+// (testdata/codex-refresher.sh, which answers with an error even after it refreshed, as Codex
+// 0.180.0 does): a refresh while a turn runs, the server killed before and after the provider
+// answered, the provider out of reach, a refusal, and a workspace's copy that tries to refresh.
+
+/// Where the stand-ins are, from wherever the test runs.
+priv fn login_testdata() -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    sh_run("for d in apps/mend-server/testdata testdata ../testdata; do if [ -f \"$$d/provider.py\" ]; then cd \"$$d\" && pwd && exit 0; fi; done; exit 1")?.stdout.trim()
+}
+
+/// A made-up JWT whose payload is `claims`.
+priv fn made_up_jwt(claims: str) -> str {
+    let head = std.enc.base64_str(std.bytes.of_str("{\"alg\":\"none\",\"typ\":\"JWT\"}").view_of(), .UrlNoPad)
+    let body = std.enc.base64_str(std.bytes.of_str(claims).view_of(), .UrlNoPad)
+    "$head.$body.c2ln"
+}
+
+/// A made-up Codex ChatGPT login whose access token lapses at `exp`, with refresh token `rt`.
+priv fn made_up_codex_login(exp: i64, rt: str) -> str {
+    let claims = "{\"exp\":$exp,\"https://api.openai.com/auth\":{\"chatgpt_account_id\":\"acct-made-up\",\"chatgpt_plan_type\":\"pro\"}}"
+    "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"id_token\":\"${made_up_jwt(claims)}\",\"access_token\":\"${made_up_jwt(claims)}\",\"refresh_token\":\"$rt\",\"account_id\":\"acct-made-up\"},\"last_refresh\":\"2026-12-01T00:00:00Z\"}"
+}
+
+/// The provider stand-in's log, and what it holds as the live refresh token.
+priv fn provider_said(dir: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(std.path.join(dir, "log")) ?? "" }
+priv fn provider_live(dir: str) -> str needs { std.sys.Fs } { (std.sys.Fs.read_text(std.path.join(dir, "live")) ?? "").trim() }
+
+priv fn said_refused(seen: [Seen]) -> bool {
+    for e in seen { if e.kind == "session.waiting" && e.data.contains("refused") { return true } }
+    false
+}
+
+priv fn settled_in(seen: [Seen], turn: str) -> bool {
+    for e in seen { if e.kind == "turn.settled" && e.data.contains(turn) { return true } }
+    false
+}
+
+/// The login's version as the database has it, -1 when it has none.
+priv fn login_version(r: Rig) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    db_num(r, "SELECT coalesce(max(version), -1)::bigint FROM agent_logins WHERE agent = 'codex'")
+}
+
+/// Waits until `cond` holds, for `ms` at most.
+priv fn until_ms(ms: u64, cond: () -> bool) -> bool needs { std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if cond() { return true }
+        if now_ns() > deadline { return false }
+        sleep_ms(100)
+    }
+}
+
+/// The server with the stand-ins' variables, on `port`.
+priv fn refreshing_server(r: Rig, port: u16, log: str, starts: u64, provider: str, data: str, more: Vec<str>) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let env: Vec<str> = ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_CODEX=bash ${std.path.join(data, "codex-refresher.sh")}", "MEND_TEST_PROVIDER_URL=$provider", "MEND_TEST_PROVIDER_LOG=${std.path.join(r.dir, "refresher.log")}", "MEND_SERVER_TEST_REFRESH_TICK_MS=200"]
+    for m in more { env.push(m.clone()) }
+    let b = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], env, log)?
+    let _ = wait_said(log, "listening on http://127.0.0.1:$port", starts + 1, 60_000)
+    b
+}
+
+@tag("db")
+@tag("agents")
+@timeout(ms: 1_800_000)
+test "one refresher: a refresh while a turn runs, the server killed before and after the provider answered, the provider out of reach, a refusal, and a copy that cannot refresh" {
+    provide { std.sys.Host } {
+        let name = "one refresher: a refresh while a turn runs, the server killed before and after the provider answered, the provider out of reach, a refusal, and a copy that cannot refresh"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let data = login_testdata()?
+        let pdir = rig_path(r, "provider")
+        std.sys.Fs.make_dir_all(pdir)?
+        std.sys.Fs.write(std.path.join(pdir, "mode"), std.bytes.of_str("ok\n"))?
+        let provider_bg = start_bg(["python3", "-I", std.path.join(data, "provider.py"), pdir.clone()], ["PATH=${std.sys.Env.var("PATH") ?? ""}"], rig_path(r, "provider.log"))?
+        let _ = until_ms(20_000, { => (std.sys.Fs.exists(std.path.join(pdir, "port")) ?? false) })
+        let provider = "http://127.0.0.1:${(std.sys.Fs.read_text(std.path.join(pdir, "port")) ?? "").trim()}"
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 300)?
+        std.sys.Fs.write(std.path.join(repo, "codex-delay"), std.bytes.of_str("0.03\n"))?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = refreshing_server(r, port, server_log, 0, provider, data, [])?
+        let starts: u64 = 1
+        let node = bg_node(r, port, node_log)?
+        let ran = try {
+            let exp = objstore.unix_now() + 7_200
+            let login = made_up_codex_login(exp, "rt-made-up-1")
+            let c = call(port, "POST", "/logins", r.key, "{\"agent\":\"codex\",\"kind\":\"subscription\",\"secret\":${std.json.encode(login)}}")?
+            check(mut failures, c.status == 201 && c.body.contains("\"kind\":\"subscription\"") && !c.body.contains("rt-made-up"), "the subscription is connected, and nothing of it shown: ${c.status} ${c.body}")
+            let v0 = login_version(r)
+            // A session whose turn runs while the login is refreshed.
+            let p = call(port, "POST", "/projects", r.key, "{\"name\":\"web\",\"repositories\":[${std.json.encode(repo)}]}")?
+            let s = call(port, "POST", "/sessions", r.key, "{\"project_id\":\"${json_field(p.body, "id")}\"}")?
+            let sid = json_field(s.body, "id")
+            let t1 = prompt(port, r.key, sid, "long", mut failures)?
+            let started = until_ms(120_000, { => (try in_workspace(r, sid, "agent", "grep -c refresh_token ~/.codex/auth.json")).ok() is .Some(o) && o.stdout.trim() == "1" })
+            check(mut failures, started, "the workspace has its copy")
+            let before = (try in_workspace(r, sid, "agent", "cat ~/.codex/auth.json")).ok().map { move o => o.stdout } ?? ""
+            check(mut failures, before.contains("mend-copy-cannot-refresh") && !before.contains("rt-made-up"), "the copy holds no refresh token: $before")
+            check(mut failures, db_run(r, "UPDATE agent_logins SET next_refresh_at = now()"), "the refresh made due")
+            let refreshed = until_ms(60_000, { => login_version(r) > v0 })
+            check(mut failures, refreshed && provider_live(pdir) == "rt-made-up-2", "the server refreshed once: ${provider_said(pdir)}")
+            // The running workspace has the new copy, while its turn goes on.
+            let swapped = until_ms(30_000, { => match (try in_workspace(r, sid, "agent", "cat ~/.codex/auth.json")).ok() { .Some(o) => o.stdout != before && o.stdout.contains("mend-copy-cannot-refresh"), .None => false } })
+            check(mut failures, swapped, "the running workspace was given the refreshed copy")
+            let s1 = read_until_settled(port, r.key, sid, t1, 300_000)?
+            let (text1, outcome1) = turn_text(s1.view_of(), t1)
+            check(mut failures, outcome1 == "completed" && text1 == reply_to("long", 300), "the turn that ran through the refresh completed whole: $outcome1")
+            // The copy cannot refresh: the provider refuses what it holds.
+            let tried = sh_run("curl -s -X POST -H 'content-type: application/json' -d '{\"grant_type\":\"refresh_token\",\"refresh_token\":\"mend-copy-cannot-refresh\"}' $provider/oauth/token")?
+            check(mut failures, tried.stdout.contains("error") && provider_said(pdir).contains("refused mend-copy-cannot-refresh") && provider_live(pdir) == "rt-made-up-2", "a copy that tries to refresh is refused, and spends nothing: ${tried.stdout}")
+            // The server killed after the provider answered and before it kept the answer.
+            let hold = rig_path(r, "held")
+            kill_bg(srv)
+            srv = refreshing_server(r, port, server_log, starts, provider, data, ["MEND_SERVER_TEST_REFRESH_HOLD=after:$hold"])?
+            starts += 1
+            let v1 = login_version(r)
+            check(mut failures, db_run(r, "UPDATE agent_logins SET next_refresh_at = now()"), "a second refresh made due")
+            let held = until_ms(60_000, { => std.sys.Fs.exists(hold) ?? false })
+            check(mut failures, held && provider_live(pdir) == "rt-made-up-3", "the provider answered, and the server holds before keeping it: ${provider_said(pdir)}")
+            kill_bg(srv)
+            check(mut failures, login_version(r) == v1, "nothing was kept before the kill")
+            // Its claim lapses, as it does after a server dies; the next server keeps what was left.
+            check(mut failures, db_run(r, "UPDATE agent_logins SET refresh_until = now() - interval '1 second', next_refresh_at = now()"), "the dead server's claim lapsed")
+            srv = refreshing_server(r, port, server_log, starts, provider, data, [])?
+            starts += 1
+            let kept = until_ms(60_000, { => login_version(r) > v1 })
+            check(mut failures, kept && provider_live(pdir) == "rt-made-up-3", "the refresh left behind was kept, and no token spent again: ${provider_said(pdir)}")
+            check(mut failures, (std.sys.Fs.read_text(server_log) ?? "").contains("was refreshed by a server that stopped before it kept it"), "the server said it kept a refresh left behind")
+            // The server killed before the provider answered: the next refresh goes on with the token not spent.
+            kill_bg(srv)
+            let hold2 = rig_path(r, "held-before")
+            srv = refreshing_server(r, port, server_log, starts, provider, data, ["MEND_SERVER_TEST_REFRESH_HOLD=before:$hold2"])?
+            starts += 1
+            let v2 = login_version(r)
+            check(mut failures, db_run(r, "UPDATE agent_logins SET next_refresh_at = now()"), "a third refresh made due")
+            let held2 = until_ms(60_000, { => std.sys.Fs.exists(hold2) ?? false })
+            check(mut failures, held2 && provider_live(pdir) == "rt-made-up-3", "it holds before asking the provider")
+            kill_bg(srv)
+            check(mut failures, db_run(r, "UPDATE agent_logins SET refresh_until = now() - interval '1 second', next_refresh_at = now()"), "that claim lapsed too")
+            srv = refreshing_server(r, port, server_log, starts, provider, data, [])?
+            starts += 1
+            let went_on = until_ms(60_000, { => login_version(r) > v2 })
+            check(mut failures, went_on && provider_live(pdir) == "rt-made-up-4", "the refresh went on with the token it had: ${provider_said(pdir)}")
+            // The provider out of reach: tried again later, and the login still works.
+            std.sys.Fs.write(std.path.join(pdir, "mode"), std.bytes.of_str("down\n"))?
+            let v3 = login_version(r)
+            check(mut failures, db_run(r, "UPDATE agent_logins SET next_refresh_at = now()"), "a refresh made due while the provider is down")
+            let failed = until_ms(60_000, { => db_num(r, "SELECT refresh_failures::bigint FROM agent_logins WHERE agent = 'codex'") >= 1 })
+            check(mut failures, failed && login_version(r) == v3, "the failed refresh changed nothing of the login")
+            check(mut failures, db_num(r, "SELECT count(*)::bigint FROM agent_logins WHERE agent = 'codex' AND state = 'ok' AND next_refresh_at > now() + interval '20 seconds'") == 1, "it stays usable, and is tried again later")
+            let listed = call(port, "GET", "/logins", r.key, "")?
+            check(mut failures, listed.body.contains("\"state\":\"ok\"") && listed.body.contains("refresh_error"), "its person sees it works and its refresh failed: ${listed.body}")
+            let t2 = prompt(port, r.key, sid, "while down", mut failures)?
+            let s2 = read_until_settled(port, r.key, sid, t2, 300_000)?
+            check(mut failures, turn_text(s2.view_of(), t2).1 == "completed", "a turn runs while the provider is out of reach")
+            std.sys.Fs.write(std.path.join(pdir, "mode"), std.bytes.of_str("ok\n"))?
+            check(mut failures, db_run(r, "UPDATE agent_logins SET next_refresh_at = now()"), "a refresh made due once it is back")
+            let back = until_ms(60_000, { => login_version(r) > v3 })
+            check(mut failures, back && db_num(r, "SELECT refresh_failures::bigint FROM agent_logins WHERE agent = 'codex'") == 0, "once back, it refreshed and the failure is forgotten")
+            // A refusal: the login is unusable, its person is told, and its turns wait with words.
+            std.sys.Fs.write(std.path.join(pdir, "mode"), std.bytes.of_str("refuse\n"))?
+            check(mut failures, db_run(r, "UPDATE agent_logins SET next_refresh_at = now()"), "a refresh made due that the provider refuses")
+            let refused = until_ms(60_000, { => db_num(r, "SELECT count(*)::bigint FROM agent_logins WHERE state = 'refused'") == 1 })
+            check(mut failures, refused, "the refused login is marked")
+            let shown = call(port, "GET", "/logins", r.key, "")?
+            check(mut failures, shown.body.contains("\"state\":\"refused\""), "its person sees it refused: ${shown.body}")
+            let t3 = prompt(port, r.key, sid, "after the refusal", mut failures)?
+            let seen: Vec<Seen> = []
+            let waited = read_stream(port, r.key, sid, .None, mut seen, 30_000, { s => said_refused(s) || settled_in(s, t3) })?
+            check(mut failures, waited && said_refused(seen.view_of()), "the next turn waits, saying the login was refused")
+            // In all of it, each refresh token was spent once, and none was ever sent twice.
+            let said = provider_said(pdir)
+            for rt in ["rt-made-up-1", "rt-made-up-2", "rt-made-up-3"] {
+                let n: u64 = 0
+                for l in said.lines() { if l.starts_with("refreshed $rt ") { n += 1 } }
+                check(mut failures, n == 1, "$rt was spent once: $said")
+            }
+            check(mut failures, !said.contains("refused rt-made-up-1") && !said.contains("refused rt-made-up-2") && !said.contains("refused rt-made-up-3"), "no spent token was ever sent again: $said")
+            let logs = "${std.sys.Fs.read_text(server_log) ?? ""}${std.sys.Fs.read_text(node_log) ?? ""}"
+            check(mut failures, !logs.contains("rt-made-up"), "no refresh token reached a log")
+        }
+        kill_bg(node)
+        kill_bg(srv)
+        kill_bg(provider_bg)
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}\nserver said:\n${std.sys.Fs.read_text(server_log) ?? ""}\nprovider:\n${provider_said(pdir)}")
+        }
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@tag("agents")
+@timeout(ms: 600_000)
+test "a server that cannot run Codex says so as it starts, refuses a subscription with what to do, and takes an API key" {
+    provide { std.sys.Host } {
+        let name = "a server that cannot run Codex says so as it starts, refuses a subscription with what to do, and takes an API key"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let port = free_port(r)?
+        let log = rig_path(r, "server.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], ["PATH=/usr/bin:/bin", "MEND_SERVER_CODEX=/nowhere/codex app-server"], log)?
+        let ran = try {
+            check(mut failures, wait_said(log, "listening on http://127.0.0.1:$port", 1, 60_000), "the server started")
+            check(mut failures, (std.sys.Fs.read_text(log) ?? "").contains("cannot refresh a Codex subscription"), "it said as it started that it cannot refresh a subscription")
+            let login = made_up_codex_login(objstore.unix_now() + 7_200, "rt-made-up-1")
+            let sub = call(port, "POST", "/logins", r.key, "{\"agent\":\"codex\",\"kind\":\"subscription\",\"secret\":${std.json.encode(login)}}")?
+            check(mut failures, sub.status == 400 && sub.body.contains("MEND_SERVER_CODEX") && sub.body.contains("--api-key"), "a subscription is refused with what to do: ${sub.status} ${sub.body}")
+            check(mut failures, db_num(r, "SELECT count(*)::bigint FROM agent_logins") == 0, "and nothing was kept")
+            let key = call(port, "POST", "/logins", r.key, "{\"agent\":\"codex\",\"kind\":\"api_key\",\"secret\":\"sk-made-up-for-tests-0000\"}")?
+            check(mut failures, key.status == 201, "an API key needs no refresh, and is taken: ${key.status} ${key.body}")
+        }
+        kill_bg(srv)
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if !failures.is_empty() { std.sys.Stdio.eprintln("server said:\n${std.sys.Fs.read_text(log) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@tag("agents")
+@timeout(ms: 900_000)
+test "a refresh whose login is removed while it runs leaves nothing on disk, and a directory of a login that is gone goes at start" {
+    provide { std.sys.Host } {
+        let name = "a refresh whose login is removed while it runs leaves nothing on disk, and a directory of a login that is gone goes at start"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let data = login_testdata()?
+        let pdir = rig_path(r, "provider")
+        std.sys.Fs.make_dir_all(pdir)?
+        std.sys.Fs.write(std.path.join(pdir, "mode"), std.bytes.of_str("ok\n"))?
+        std.sys.Fs.write(std.path.join(pdir, "live"), std.bytes.of_str("rt-made-up-1\n"))?
+        let provider_bg = start_bg(["python3", "-I", std.path.join(data, "provider.py"), pdir.clone()], ["PATH=${std.sys.Env.var("PATH") ?? ""}"], rig_path(r, "provider.log"))?
+        let _ = until_ms(20_000, { => (std.sys.Fs.exists(std.path.join(pdir, "port")) ?? false) })
+        let provider = "http://127.0.0.1:${(std.sys.Fs.read_text(std.path.join(pdir, "port")) ?? "").trim()}"
+        let port = free_port(r)?
+        let log = rig_path(r, "server.log")
+        let hold = rig_path(r, "held")
+        let srv = refreshing_server(r, port, log, 0, provider, data, ["MEND_SERVER_TEST_REFRESH_HOLD=after:$hold"])?
+        let refresh = rig_path(r, "refresh")
+        let ran = try {
+            let login = made_up_codex_login(objstore.unix_now() + 7_200, "rt-made-up-1")
+            let c = call(port, "POST", "/logins", r.key, "{\"agent\":\"codex\",\"kind\":\"subscription\",\"secret\":${std.json.encode(login)}}")?
+            check(mut failures, c.status == 201, "the subscription is connected: ${c.status} ${c.body}")
+            check(mut failures, db_run(r, "UPDATE agent_logins SET next_refresh_at = now()"), "its refresh made due")
+            let held = until_ms(60_000, { => std.sys.Fs.exists(hold) ?? false })
+            check(mut failures, held && provider_live(pdir) == "rt-made-up-2", "the provider answered, and the refresh holds before it keeps it: ${provider_said(pdir)}")
+            // The login's own directory, named by its id.
+            let names: Vec<str> = []
+            for e in std.sys.Fs.list(refresh) ?? [] { names.push(e.name.clone()) }
+            check(mut failures, names.len() == 1, "one refresh directory: $names")
+            let dir = std.path.join(refresh, names.get_cloned(0) ?? "none")
+            check(mut failures, std.sys.Fs.exists(std.path.join(dir, "auth.json")) ?? false, "the refreshed login is in its directory")
+            // Its person removes it while the refresh holds.
+            let gone = call(port, "POST", "/logins/codex/remove", r.key, "")?
+            check(mut failures, gone.status == 200, "the login is removed: ${gone.status} ${gone.body}")
+            let cleared = until_ms(120_000, { => !(std.sys.Fs.exists(dir) ?? true) })
+            check(mut failures, cleared, "the refresh that was no one's left nothing on disk")
+            // A directory a server left for a login that is gone goes when the next one starts.
+            kill_bg(srv)
+            let left = std.path.join(refresh, "00000000-0000-4000-8000-000000000001")
+            std.sys.Fs.make_dir_all(left)?
+            std.sys.Fs.write(std.path.join(left, "auth.json"), std.bytes.of_str("{\"made\":\"up\"}\n"))?
+            srv = refreshing_server(r, port, log, 1, provider, data, [])?
+            let swept = until_ms(60_000, { => !(std.sys.Fs.exists(left) ?? true) })
+            check(mut failures, swept, "the directory of a login that is gone was removed at start")
+        }
+        kill_bg(srv)
+        kill_bg(provider_bg)
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if !failures.is_empty() { std.sys.Stdio.eprintln("server said:\n${std.sys.Fs.read_text(log) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}

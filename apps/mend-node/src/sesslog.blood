@@ -141,14 +141,38 @@ pub struct TurnRec {
     pub ask: u64 = 0
 }
 
-/// What the current Codex process was given, at which point of its output: the start of a turn,
-/// or a stop. Replayed at the same points after a restart, so the adapter asks for the same writes.
+/// What the current agent process was given, at which point of its output: the start of a turn,
+/// a stop, or the answer to request `answer`. Replayed at the same points after a restart, so the
+/// adapter asks for the same writes.
 @derive(std.Json, Eq, Show)
 pub struct InputRec {
     pub at: u64
     pub turn: str
     pub stop: bool
+    @std.Json(omit_empty) pub answer: str = ""
+    @std.Json(omit_empty) pub decision: str = ""
+    @std.Json(omit_empty) pub keys: Vec<str> = []
+    @std.Json(omit_empty) pub values: Vec<str> = []
 }
+
+/// A request the agent made of the person, as the node holds it: `open` until an answer comes,
+/// `answered` until it is given to the agent, then `done`.
+@derive(std.Json, Eq, Show)
+pub struct ReqRec {
+    pub id: str
+    pub turn: str
+    /// The process that asked it: only it is given the answer.
+    pub run: u32 = 0
+    pub state: str
+    /// Once done: the answer reached the agent.
+    pub delivered: bool = false
+    @std.Json(omit_empty) pub decision: str = ""
+    @std.Json(omit_empty) pub keys: Vec<str> = []
+    @std.Json(omit_empty) pub values: Vec<str> = []
+}
+
+/// The most requests a session keeps once they are done, so a repeated answer is known.
+pub const MAX_DONE_REQUESTS: u64 = 256
 
 @derive(std.Json, Eq, Show)
 pub struct SessionState {
@@ -183,6 +207,24 @@ pub struct SessionState {
     /// The incarnation of the session's workspace here, as the server's removal ledger numbers
     /// it: 0 before the server named one.
     pub inc: u64 = 0
+    /// `codex` or `claude`: "" in records from before there was a choice, which are Codex's.
+    pub agent: str = ""
+    /// The agent asks the person before it acts.
+    pub approvals: bool = false
+    /// The current process was started on a new conversation of the id in `opened_with` (Claude
+    /// names it before it starts).
+    pub opened_new: bool = false
+    pub requests: Vec<ReqRec> = []
+    /// The SHA-256 of the variables the current process started with, in hex: a login whose
+    /// variables differ needs a new process.
+    pub env_hash: str = ""
+    /// The login version the current process's files and proxy hold.
+    pub login_version: u64 = 0
+    /// The login's files in the agent's home, relative to it, as last written: a login the server
+    /// withdraws is blanked in each.
+    pub login_paths: Vec<str> = []
+    /// The workspace's proxy holds a login's secrets.
+    pub brokered: bool = false
 }
 
 pub fn session_dir(root: str, session: str) -> str { std.path.join(std.path.join(root, "sessions"), session) }

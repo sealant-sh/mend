@@ -1,0 +1,4 @@
+# The tests suite `agents-crash` runs: the random kills, run with MEND_TEST_AGENT=claude
+# Written by `gates.py lists --update agents-crash`; read by `gates.py run agents-crash`.
+mend.server.the server, the node or both killed at random moments of a turn: every reply once, every prompt once, every turn settled
+mend.server.the server, the node, the guest and the database killed at random moments while saves ship: what is registered restores, and nothing written is lost

@@ -93,7 +93,16 @@ rules describe `main` and do not apply here.
 - `apps/mend-runner`: one for each microVM. It gives the monitor a network namespace whose only
   way out is the workspace's proxy, jails it, and keeps it. `pkg/runnerproto`: its plan, rules
   and jail check, pure. `pkg/linux`: the host's Linux calls, the only C on the host side.
-- `pkg/agent/codex`: Codex's app-server protocol.
+- `pkg/agent`: what every agent says, in one vocabulary: events, typed items (`other` for one no
+  version knows), usage, requests (approval or question) and their answers, and a refusal kept
+  apart from an unknown. `pkg/agent/codex`: Codex's app-server protocol. `pkg/agent/claude`:
+  Claude Code's stream-json, tested against transcripts of the real 2.1.358.
+  `pkg/agent/replay`: replay agents for both, which are not real agents: the workspace suites run
+  them, and `mend server start --replay-agents`. The node drives either through `Adapter`
+  (`apps/mend-node/src/agents.blood`); `pkg/session/request.blood` is a request and its answer,
+  with a model. `apps/mend-server/src/logins.blood` seals a person's logins (migration 9) and says
+  what each workspace gets of one; `refresher.blood` is the one refresher, running Codex's own
+  refresh in a directory that outlives a crash. `docs/blood-agents.md`.
 - `pkg/telemetry`: how every program starts `std.Log` (`Setup.from_env`: `MEND_LOG_FORMAT`,
   `BLOOD_LOG`), the keys records carry, and the one list of what may leave the machine
   (`allow.blood`: `allowed()`, a program's `Vocabulary` of codes). `pkg/telemetry/export`

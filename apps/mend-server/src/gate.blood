@@ -46,6 +46,12 @@ pub fn route_access(r: api.Route) -> RouteAccess {
         .Recover => .Asks { action: .Recover, subject: .Path },
         .ProjectStore => .Asks { action: .ReadProject, subject: .Path },
         .Land => .Asks { action: .Land, subject: .Path },
+        // A request of the session's agent: `decide` allows its owner alone.
+        .AnswerRequest => .Asks { action: .AnswerRequest, subject: .Path },
+        // A person's own logins, by key too (docs/blood-agents.md).
+        .ListLogins => .Asks { action: .ListLogins, subject: .Caller },
+        .ConnectLogin => .Asks { action: .ConnectLogin, subject: .Caller },
+        .RemoveLogin => .Asks { action: .RemoveLogin, subject: .Caller },
         .SignIn | .SignOut | .Me | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation
         | .GetOrg | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
         | .Audit | .Departed | .ShareProject | .TakeOver | .ListKeys | .CreateKey | .RevokeKey

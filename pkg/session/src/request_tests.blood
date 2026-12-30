@@ -1,0 +1,113 @@
+namespace session
+
+// A request and its answer against the process that asked it ending, explored. The first agent
+// process asks; the person answers, perhaps twice, perhaps late; the process may end at any
+// moment, and the next one may ask a request of its own under the same agent number. The node
+// writes an answer when the request says it may. No answer reaches a process that did not ask
+// it, none reaches the agent twice, and one that cannot reach it is said to have missed.
+
+@derive(Copy, Eq, Hash)
+priv struct RWorld {
+    /// The process now running: 1, then 2 after the first ends.
+    run: u32
+    first: NodeRequest
+    asked_first: bool
+    /// The next process's own request, under the same agent number.
+    second: NodeRequest
+    asked_second: bool
+    answers: u8
+    /// To which process the first request's answer was written, and how often.
+    given_to: u32
+    gives: u8
+}
+
+@derive(Copy, Eq, Hash)
+priv enum RAct { Ask, AskAgain, Answer, Give, End }
+
+@derive(Copy)
+priv struct RequestModel {
+    /// A node that knows a request by the agent's number alone, as if any process could take it.
+    by_agent_number: bool = false
+}
+
+impl verify.Named<RAct> for RequestModel {
+    fn action_name(_m: RequestModel, a: RAct) -> str {
+        match a { .Ask => "ask", .AskAgain => "ask again", .Answer => "answer", .Give => "give", .End => "process ends" }
+    }
+}
+
+impl verify.Model<RWorld, RAct> for RequestModel {
+    fn init(_m: RequestModel, mut out: Vec<RWorld>) {
+        out.push(RWorld { run: 1, first: NodeRequest { run: 1 }, asked_first: false, second: NodeRequest { run: 2 }, asked_second: false, answers: 0, given_to: 0, gives: 0 })
+    }
+
+    fn actions(_m: RequestModel, _s: RWorld, mut out: Vec<RAct>) {
+        for a in [RAct.Ask, .AskAgain, .Answer, .Give, .End] { out.push(a) }
+    }
+
+    fn step(m: RequestModel, s: RWorld, a: RAct) -> Option<RWorld> {
+        let n = s
+        match a {
+            .Ask => {
+                if s.asked_first || s.run != 1 { return .None }
+                n.asked_first = true
+            },
+            .AskAgain => {
+                if s.asked_second || s.run != 2 { return .None }
+                n.asked_second = true
+                // Known by the agent's number alone, the second process's request takes the first's
+                // record: a late answer to the first is then the second's.
+                if m.by_agent_number { n.first = NodeRequest { run: 2 } }
+            },
+            .Answer => {
+                // The person answers the first request, at most twice: the second is a repeat.
+                if !s.asked_first || s.answers >= 2 { return .None }
+                n.answers += 1
+                if s.first.apply(.Answer) is .Some(r) { n.first = r }
+            },
+            .Give => {
+                if !s.first.may_give(s.run) { return .None }
+                n.given_to = s.run
+                n.gives += 1
+                n.first = s.first.apply(.Given { run: s.first.run }) ?? NodeRequest { asked: .Done { delivered: true }, run: s.first.run }
+            },
+            .End => {
+                if s.run != 1 { return .None }
+                n.run = 2
+                if s.first.apply(.Gone { run: 1 }) is .Some(r) { n.first = r }
+            },
+        }
+        .Some(n)
+    }
+
+    fn check(_m: RequestModel, s: RWorld, mut broken: Vec<verify.FailureId>) {
+        if s.gives > 1 { broken.push(verify.FailureId.invariant("state", .Custom("an answer reached the agent twice"))) }
+        if s.gives > 0 && s.given_to != 1 { broken.push(verify.FailureId.invariant("state", .Custom("an answer reached a process that did not ask it"))) }
+        if s.first.asked == (Asked.Done { delivered: true }) && s.gives == 0 { broken.push(verify.FailureId.invariant("state", .Custom("said delivered and never given"))) }
+        if s.run == 2 && s.asked_first && (s.first.asked == Asked.Open || s.first.asked == Asked.Answered) {
+            broken.push(verify.FailureId.invariant("state", .Custom("a request outlived the process that asked it")))
+        }
+    }
+}
+
+test "an answer reaches only the process that asked it, once, and one that cannot is said to have missed it" {
+    let _ = verify.spec<RequestModel, RWorld, RAct>(RequestModel {}).explore(.{ name: "request" })
+}
+
+test "the model catches a node that knows a request by the agent's number alone" {
+    let bad = verify.spec<RequestModel, RWorld, RAct>(RequestModel { by_agent_number: true })
+    bad.try_explore(.{ name: "request" }).verdict.assert_violated()
+}
+
+test "a repeated answer is the first, and an answer for another process changes nothing" {
+    let r = NodeRequest { run: 3 }
+    let answered = r.apply(.Answer) ?? r
+    assert answered.asked == Asked.Answered
+    assert answered.apply(.Answer) is .None
+    assert answered.apply(.Given { run: 4 }) is .None
+    assert answered.apply(.Gone { run: 4 }) is .None
+    assert (answered.apply(.Given { run: 3 }) ?? answered).asked == Asked.Done { delivered: true }
+    assert (answered.apply(.Gone { run: 3 }) ?? answered).asked == Asked.Done { delivered: false }
+    let done = answered.apply(.Given { run: 3 }) ?? answered
+    assert done.apply(.Gone { run: 3 }) is .None && done.apply(.Answer) is .None
+}

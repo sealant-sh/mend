@@ -57,6 +57,16 @@ pub struct Access {
     pub hosts: Vec<str> = []
 }
 
+/// A secret the workspace's proxy adds to its requests: `value` in place of `placeholder`, in
+/// `headers`, to `hosts` on port 443. The workspace only ever holds the placeholder. It has no
+/// `Show`: its value is never printed.
+pub struct Secret {
+    pub placeholder: str
+    pub value: str
+    pub headers: Vec<str>
+    pub hosts: Vec<str>
+}
+
 @derive(Copy, Eq, Show)
 pub enum State {
     /// Made, and its guest not started yet.
@@ -123,4 +133,7 @@ pub shareable service Runtime {
     /// Keeps a running workspace's network: renews its proxy's lease, and starts again a proxy
     /// that is gone. Called every half minute or so while the node runs it.
     fn tend(id: str) fails { Error }
+    /// Gives the workspace's proxy `secrets`, for login version `version`: replaced whole each
+    /// time the version rises, and given again to a proxy that started again without them.
+    fn broker(id: str, secrets: Vec<Secret>, version: u64) fails { Error }
 }

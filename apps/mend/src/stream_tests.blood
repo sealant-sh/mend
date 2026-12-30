@@ -73,7 +73,8 @@ test "following a turn shows each event once, and only that turn's" {
     assert f.take(ev(4, "turn.running", r#"{"turn_id":"t1"}"#)) == Seen.Old
     assert f.take(ev(6, "turn.text", r#"{"turn_id":"t1","text":"You said:"}"#)) == Seen.Old
     assert f.take(SseEvent { id: .None, kind: "turn.text", data: r#"{"turn_id":"t1","text":"no id"}"# }) == Seen.Other
-    assert f.take(ev(7, "turn.text", "not json")) == Seen.Other
+    // An event that cannot be read is said as such, never taken for nothing.
+    assert f.take(ev(7, "turn.text", "not json")) == Seen.Unknown { kind: "turn.text" }
     assert f.take(ev(8, "turn.stopping", r#"{"turn_id":"t1"}"#)) == Seen.Stopping
     assert f.take(ev(9, "turn.settled", r#"{"turn_id":"t1","outcome":"interrupted","reason":"the agent no longer has it"}"#))
         == Seen.Settled { outcome: "interrupted", reason: "the agent no longer has it" }
@@ -122,4 +123,24 @@ test "reconnecting waits longer each time and gives up after the deadline" {
     let long = Retry { give_up_ms: 600_000 }
     for _ in 0u64..20 { let _ = long.lost(0) }
     assert long.lost(0) == RetryStep.Wait { ms: RETRY_MAX_MS, first: false }
+}
+
+test "items, usage, requests and answers of the followed turn are seen, and a kind no version knows is shown" {
+    let f = Follow { session_id: "s", turn_id: "t1", last_seq: 0 }
+    let item = f.take(ev(1, "turn.item", r#"{"turn_id":"t1","item":{"id":"c1","kind":"command","status":"finished","title":"ls","text":"a","failed":true,"cut":false}}"#))
+    assert item is .Item { item: api.EventItem { kind: "command", title: "ls", failed: true, .. } }
+    assert f.take(ev(2, "turn.item", r#"{"turn_id":"t0","item":{"id":"c1","kind":"command","status":"finished"}}"#)) == Seen.Other
+    assert f.take(ev(3, "turn.usage", r#"{"turn_id":"t1","usage":{"input":10,"output":2,"cached":1,"reasoning":0}}"#)) == Seen.Usage { usage: api.Usage { input: 10, output: 2, cached: 1 } }
+    let req = f.take(ev(4, "turn.request", r#"{"turn_id":"t1","request":{"id":"s:r1","ask":"question","kind":"tool_call","title":"questions","reason":"","questions":[{"id":"Which?","text":"Which?","options":["a","b"]}],"deadline":"2026-12-30T20:00:00Z"}}"#))
+    assert req is .Request { request: api.EventRequest { id: "s:r1", ask: "question", .. } }
+    assert f.take(ev(5, "turn.answer", r#"{"turn_id":"t1","request_id":"s:r1","decision":"","answers":[{"question":"Which?","answer":"b"}],"by":"owner"}"#)) == Seen.Answer { by: "owner", decision: "", reason: "" }
+    assert f.take(ev(6, "turn.answered", r#"{"turn_id":"t1","request_id":"s:r1","delivered":false,"reason":"gone"}"#)) == Seen.Answered { delivered: false, reason: "gone" }
+    assert f.take(ev(7, "turn.hologram", r#"{"turn_id":"t1"}"#)) == Seen.Unknown { kind: "turn.hologram" }
+    assert f.take(ev(8, "login.refused", r#"{"turn_id":"t1","agent":"claude","reason":"401"}"#)) == Seen.LoginRefused { reason: "401" }
+}
+
+test "a wait of the whole session, for a login, is the followed turn's wait" {
+    let f = Follow { session_id: "s", turn_id: "t1", last_seq: 0 }
+    assert f.take(ev(1, "session.waiting", r#"{"reason":"the prompt waits for your Claude login"}"#)) == Seen.Waiting { reason: "the prompt waits for your Claude login" }
+    assert f.take(ev(2, "session.waiting", r#"{"reason":"again"}"#)) == Seen.Other
 }

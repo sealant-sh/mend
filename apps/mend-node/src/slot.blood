@@ -22,15 +22,19 @@ pub const IDLE_MS: u64 = 30_000
 /// How long one wait for Codex's output lasts before the slot looks at its messages again.
 pub const PUMP_MS: u64 = 100
 
-priv const UNCERTAIN: str = "the node stopped while it was giving the prompt to Codex, so whether Codex has it cannot be known; it is not sent again"
-priv const UNCERTAIN_WRITE: str = "the node stopped while it was writing to Codex during this turn, so the conversation cannot be trusted"
+priv const UNCERTAIN: str = "the node stopped while it was giving the prompt to the agent, so whether the agent has it cannot be known; it is not sent again"
+priv const UNCERTAIN_WRITE: str = "the node stopped while it was writing to the agent during this turn, so the conversation cannot be trusted"
 
 /// What the link tells a slot.
 @derive(Eq, Show)
 pub enum SlotMsg {
     /// Serve `session`. `gen` numbers the assignment, and the slot names it in what it says.
     Assign { session: str, gen: u64 }
-    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0 }
+    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0, agent: str = "codex", approvals: bool = false }
+    /// The person's answer to request `request`.
+    Answer { request: str, decision: str, keys: Vec<str>, values: Vec<str> }
+    /// The session owner's login for its agent, newest first.
+    Login { login: LoginNow }
     Interrupt { turn: str }
     Ask { turn: str }
     /// A person stopped the session: a final save, under the server's stop `ask`, which is ask
@@ -72,10 +76,12 @@ pub struct Serve {
     pub ctx: Ctx
     pub image: str
     pub user: str
-    /// The Codex login file on this machine.
-    pub login: str
     /// The command that runs `codex app-server` in the workspace.
     pub codex: Vec<str>
+    /// The program that runs Claude Code in the workspace, before Mend's flags.
+    pub claude: Vec<str> = ["claude"]
+    /// Run replay agents (`agent.replay`) in place of the real ones: not real agents.
+    pub replay: bool = false
     /// For tests: how long to wait after writing a turn's start to Codex and before saving that it
     /// was taken, so a test can stop the node in that window. 0 everywhere else.
     pub hold_turn_write_ms: u64 = 0
@@ -114,6 +120,25 @@ priv struct Slot {
     delivered: u64 = 0
     /// When a workspace that was not here was asked for, until its agent is ready: 0 otherwise.
     asked_ms: u64 = 0
+    /// The owner's login for the session's agent, as the server last sent it. Held in memory
+    /// only: a node that starts again is sent it again.
+    login: Option<LoginNow> = .None
+    /// When the proxy's secrets were last checked.
+    brokered_ms: u64 = 0
+    /// The version of the last withdrawn login this slot opened the workspace for, to take the
+    /// login out of it: once for each.
+    withdraw_tried: u64 = 0
+}
+
+/// A login as the server sent it: see `nodeproto.ToNode.Login`.
+@derive(Eq, Show)
+pub struct LoginNow {
+    pub version: u64
+    pub files: Vec<nodeproto.LoginFile>
+    pub env: Vec<nodeproto.Pair>
+    pub args: Vec<str>
+    pub brokered: Vec<nodeproto.Brokered>
+    pub refused: str
 }
 
 /// The workspace id of a session: `s-` and the hex digits of its id.
@@ -234,10 +259,16 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             s.left = true
             return
         },
-        .Run { turn, prompt, repo, thread, inc, ask } => {
+        .Run { turn, prompt, repo, thread, inc, ask, agent, approvals } => {
             // The server gives this node a turn: the session runs here again.
             if s.st.moved {
                 s.st.moved = false
+                save(s)?
+            }
+            // A session's agent never changes; how it asks is the server's to say.
+            if s.st.agent.is_empty() || s.st.approvals != approvals {
+                if s.st.agent.is_empty() { s.st.agent = agent.clone() }
+                s.st.approvals = approvals
                 save(s)?
             }
             // A session new to this node resumes the agent's conversation where it was.
@@ -297,7 +328,65 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
         .Mark { ask } => {
             if !s.marks.contains(ask) { s.marks.push(ask) }
         },
+        .Answer { request, decision, keys, values } => on_answer(mut s, up, request, decision, keys, values)?,
+        .Login { login } => { s.login = .Some(login.clone()) },
     }
+}
+
+/// The person answered a request: kept, and given to the agent as soon as it can take it. An
+/// answer that comes again is said again, as it went the first time.
+priv fn on_answer(mut s: Slot, up: std.sync.Channel<Up>, request: str, decision: str, keys: Vec<str>, values: Vec<str>) needs { std.sys.Fs } fails { Broke } {
+    let at = s.st.requests.find_index { r => r.id == request }
+    let .Some(i) = at else {
+        // Not one this node has: the server is told, so it waits no more.
+        let turn = open_turn_of(s)
+        if !turn.is_empty() { log_entry(mut s, up, turn, .Answered { id: request.clone(), delivered: false, why: "this machine has no such request: the agent's process that asked it is gone" }, NO_SRC)? }
+        return
+    }
+    let r = s.st.requests[i].clone()
+    match r.state {
+        "open" => {
+            let .Some(after) = req_of(r).apply(.Answer) else { return }
+            let next = r.clone()
+            next.state = after.asked.name()
+            next.decision = decision.clone()
+            next.keys = keys.clone()
+            next.values = values.clone()
+            s.st.requests[i] = next
+            save(s)?
+        },
+        "done" => log_entry(mut s, up, r.turn, .Answered { id: request.clone(), delivered: r.delivered, why: if r.delivered { "" } else { "the agent no longer waits for it" } }, NO_SRC)?,
+        _ => {},
+    }
+}
+
+/// A request record as `session.NodeRequest` holds it.
+priv fn req_of(r: ReqRec) -> session.NodeRequest {
+    let asked: session.Asked = match r.state { "open" => .Open, "answered" => .Answered, _ => .Done { delivered: r.delivered } }
+    session.NodeRequest { asked, run: r.run }
+}
+
+/// Request `id` is done: it was given to the agent, or cannot be. Says so, and keeps no more than
+/// `MAX_DONE_REQUESTS` done ones.
+priv fn request_done(mut s: Slot, up: std.sync.Channel<Up>, id: str, delivered: bool, why: str) needs { std.sys.Fs } fails { Broke } {
+    let .Some(i) = s.st.requests.find_index { r => r.id == id } else { return }
+    let r = s.st.requests[i].clone()
+    // Through `session.NodeRequest`'s rules: given to the process that asked, or gone with it.
+    let event: session.RequestEvent = if delivered { .Given { run: r.run } } else { .Gone { run: r.run } }
+    let .Some(after) = req_of(r).apply(event) else { return }
+    let next = r.clone()
+    next.state = after.asked.name()
+    next.delivered = delivered
+    s.st.requests[i] = next
+    // Only an answer the person gave is said: one nobody gave needs no word.
+    if r.state == "answered" { log_entry(mut s, up, r.turn, .Answered { id: id.clone(), delivered, why: why.clone() }, NO_SRC)? }
+    let done: u64 = 0
+    for x in s.st.requests { if x.state == "done" { done += 1 } }
+    if done > MAX_DONE_REQUESTS {
+        let first = s.st.requests.find_index { x => x.state == "done" } ?? 0
+        let _ = try s.st.requests.remove(first) // discard: `first` was just found in the list, so the removal cannot fail
+    }
+    save(s)?
 }
 
 /// Acts on one message and counts it. A message that fails is not counted, so the link gives it
@@ -384,7 +473,11 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
             }
             continue
         }
-        if !has_work(s) && !s.st.doomed {
+        // A login the server withdrew (its owner left the organization, or it can no longer be
+        // used) is taken out of a workspace that holds it at once, even an idle one.
+        let withdraw = login_stale(s) && s.login is .Some(l) && l.version != s.withdraw_tried
+        if withdraw { if s.login is .Some(l) { s.withdraw_tried = l.version } }
+        if !has_work(s) && !s.st.doomed && !withdraw {
             // Idle: say so once for each stretch of quiet, then wait to leave or to work again.
             if now_ms() >= idle_since + s.cfg.idle_ms && told_at != s.seen {
                 let _ = up.send(.Idle { slot, gen: s.gen, seen: s.seen })

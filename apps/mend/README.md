@@ -4,11 +4,15 @@ The CLI. `mend server` runs Mend on this machine. The other commands talk to a s
 public API only.
 
 ```sh
-mend server start [--runtime docker|vm] [--image IMAGE] [--codex-login FILE] [--port PORT]
+mend server start [--runtime docker|vm] [--image IMAGE] [--port PORT]
 mend server status | stop | logs [server|node|postgres] [-f]
 mend login URL
 mend project add [--name NAME] URL|PATH...
-mend codex [--project NAME] "PROMPT"
+mend connect codex | claude [--api-key [--endpoint URL]] [--from-file AUTH_JSON]
+mend logins [remove codex|claude]
+mend codex [--project NAME] [--ask] "PROMPT"
+mend claude [--project NAME] [--ask] "PROMPT"
+mend answer SESSION (--accept | --accept-session | --decline | --cancel | ANSWER...)
 mend send | attach | stop SESSION
 mend sessions
 mend diff SESSION
@@ -16,8 +20,8 @@ mend diff SESSION
 
 ## mend server
 
-`start` checks for Docker, the workspace image (`mend-base:dev`) and a Codex login
-(`~/.codex/auth.json`, which is only read). Then it starts Postgres in a container, runs the
+`start` checks for Docker and the workspace image (`mend-base:dev`). Then it starts Postgres in a
+container, runs the
 migrations, starts `mend-server` and a `mend-node`, logs this machine's `mend` in, and waits until
 the node is connected. Running it again when everything is up changes nothing. A start that fails
 says why in one message and stops whatever it had started.

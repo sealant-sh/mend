@@ -1,0 +1,77 @@
+namespace store
+
+/// Agents and their logins: which agent a session runs and whether it asks before it acts, the
+/// usage of each turn, what an agent asks of the person, and each person's logins, sealed under
+/// the server's master key. Migrations 7 and 8 are access's and machines'.
+pub const M0009_AGENTS: str = r#"
+ALTER TABLE sessions ADD COLUMN agent text NOT NULL DEFAULT 'codex' CHECK (agent IN ('codex', 'claude'));
+ALTER TABLE sessions ADD COLUMN approvals boolean NOT NULL DEFAULT false;
+
+-- Tokens the turn used, as its agent counted them: {"input", "output", "cached", "reasoning"}.
+ALTER TABLE turns ADD COLUMN usage jsonb;
+
+-- What an agent asks of the person during a turn. `id` is the node's name for it, unique in the
+-- session. `open` waits for an answer until `deadline`; `answered` holds the answer until the node
+-- says it reached the agent (`delivered`) or could not (`missed`); `closed` is a request whose turn
+-- ended unanswered; `expired` one nobody answered in time, which the server declined.
+CREATE TABLE agent_requests (
+    session_id uuid NOT NULL REFERENCES sessions (id),
+    id text NOT NULL CHECK (length(id) BETWEEN 1 AND 4096),
+    turn_id uuid NOT NULL REFERENCES turns (id),
+    node_id text NOT NULL,
+    ask text NOT NULL CHECK (ask IN ('approval', 'question')),
+    kind text NOT NULL,
+    title text NOT NULL,
+    reason text NOT NULL,
+    questions jsonb NOT NULL DEFAULT '[]',
+    data text NOT NULL DEFAULT '',
+    state text NOT NULL CHECK (state IN ('open', 'answered', 'delivered', 'missed', 'closed', 'expired')),
+    decision text NOT NULL DEFAULT '',
+    answers jsonb NOT NULL DEFAULT '[]',
+    answered_by uuid REFERENCES people (id),
+    why text NOT NULL DEFAULT '',
+    opened_at timestamptz NOT NULL DEFAULT now(),
+    deadline timestamptz NOT NULL,
+    answered_at timestamptz,
+    closed_at timestamptz,
+    PRIMARY KEY (session_id, id)
+);
+CREATE INDEX agent_requests_live ON agent_requests (deadline) WHERE state IN ('open', 'answered');
+
+-- Every login version, from one sequence: a refresh or a reconnect gives a login a higher one, so
+-- a node and a proxy always know which of two is newer.
+CREATE SEQUENCE agent_login_versions;
+
+-- A person's login for one agent. `kind` is `subscription` (Codex's ChatGPT login), `token`
+-- (Claude's setup token) or `api_key`. `sealed` is the login, AES-256-GCM under a key derived from
+-- the master key, with its id, owner, agent and kind bound in: a random nonce, then ciphertext and
+-- tag. Nothing else here is secret: `hint` is the last four characters of a key, `endpoint_host`
+-- the host of a custom endpoint.
+--
+-- Only a subscription refreshes, and only the server, one refresh at a time: `refresh_holder` and
+-- `refresh_until` are the claim. `state` is `ok`, or `refused` when the provider refused it, with
+-- its words in `why`. `expires_at` is when the access token the copies hold lapses.
+CREATE TABLE agent_logins (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    owner_id uuid NOT NULL REFERENCES people (id) ON DELETE CASCADE,
+    agent text NOT NULL CHECK (agent IN ('codex', 'claude')),
+    kind text NOT NULL CHECK (kind IN ('subscription', 'token', 'api_key')),
+    sealed bytea NOT NULL,
+    version bigint NOT NULL,
+    hint text NOT NULL DEFAULT '' CHECK (length(hint) <= 8),
+    endpoint_host text NOT NULL DEFAULT '' CHECK (length(endpoint_host) <= 255),
+    state text NOT NULL DEFAULT 'ok' CHECK (state IN ('ok', 'refused')),
+    why text NOT NULL DEFAULT '' CHECK (length(why) <= 4096),
+    expires_at timestamptz,
+    refresh_holder text,
+    refresh_until timestamptz,
+    refresh_failures integer NOT NULL DEFAULT 0,
+    refresh_error text NOT NULL DEFAULT '',
+    next_refresh_at timestamptz,
+    refreshed_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (owner_id, agent),
+    CHECK ((agent = 'codex' AND kind IN ('subscription', 'api_key')) OR (agent = 'claude' AND kind IN ('token', 'api_key')))
+);
+"#
