@@ -14,6 +14,8 @@ priv enum Act {
     Close
     /// Reads a request's head and `n` bytes of its body, then reads nothing for `ms`.
     StallBody { n: u64, ms: u64 }
+    /// Reads a request's head alone, sends `text` and closes, with the body still coming.
+    AnswerEarly { text: str }
     /// Reads a request, sends the first `n` bytes of `text`, then nothing for `ms`.
     StallAnswer { text: str, n: u64, ms: u64 }
     /// Reads a request, then sends `text` a byte every `gap_ms`.
@@ -232,6 +234,13 @@ priv fn serve(listener: i32, ctx: Option<ossl.Ctx>, script: Vec<Vec<Act>>, ms: u
                     .StallBody { n, ms: hold } => {
                         if srv_request(mut s, n) is .Some(h) { log.push("C$i ${first_line(h)} (stalled the body)") }
                         std.sys.Clock.sleep(std.time.millis(hold.to_i64()))
+                        false
+                    },
+                    .AnswerEarly { text } => {
+                        if srv_request(mut s, 0) is .Some(h) {
+                            log.push("C$i ${first_line(h)} (answered early)")
+                            let _ = srv_send(s, std.bytes.of_str(text).view_of())
+                        }
                         false
                     },
                     .StallAnswer { text, n, ms: hold } => {

@@ -434,6 +434,10 @@ priv fn find_crlf2(b: [u8]) -> Option<u64> {
 
 /// The answer, its body at most `max` bytes. The whole body must have been written.
 pub fn Exchange.finish(move x: Exchange, max: u64) -> Response needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { HttpError } {
+    if x.sent != x.length {
+        x.abort()
+        fail HttpError.Garbled { why: "the body was not all written" }
+    }
     let got = try read_answer(mut x, max)
     match move got {
         .Ok((r, keep)) => {
@@ -447,11 +451,28 @@ pub fn Exchange.finish(move x: Exchange, max: u64) -> Response needs { std.sys.N
     }
 }
 
+/// How long an answer that came before the body was all sent is waited for, once sending failed.
+const EARLY_MS: u64 = 2_000
+
+/// The refusal a store gave before it had read the whole body, after a write failed; the connection
+/// is closed. A store may answer 412 or 403 from the head alone and close: the write then breaks,
+/// and only the answer it left says whether the object is already there or the URL is no good.
+/// `None` when it left none, or one that refuses nothing: half a body is never taken as kept.
+pub fn Exchange.refusal(move x: Exchange) -> Option<Response> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } {
+    x.deadline_ms = now_ms() + EARLY_MS
+    let got = try read_answer(mut x, 65_536)
+    let kept = x.reused
+    x.abort()
+    let .Ok((r, _)) = got else { return .None }
+    // 408 on a kept connection is the store ending an idle one, not an answer to this request.
+    if r.status < 400 || (r.status == 408 && kept) { return .None }
+    .Some(r)
+}
+
 priv fn is_redirect(status: u16) -> bool { status == 301 || status == 302 || status == 303 || status == 307 || status == 308 }
 
 /// The answer, and whether the connection may carry another request.
 priv fn read_answer(mut x: Exchange, max: u64) -> (Response, bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { HttpError } {
-    if x.sent != x.length { fail HttpError.Garbled { why: "the body was not all written" } }
     let buf = std.bytes.Bytes.new()
     // The head, after any interim 1xx answers.
     let (head, h) = loop {
@@ -530,7 +551,7 @@ priv fn fetch_at(method: str, url: Url, headers: Vec<(str, str)>, body: [u8], ma
     let w = try x.write(body)
     if w is .Err(e) {
         let again = x.reused && !x.answered
-        x.abort()
+        if x.refusal() is .Some(r) { return .Got(r) }
         return .Failed(e, again)
     }
     let got = try read_answer(mut x, max)
