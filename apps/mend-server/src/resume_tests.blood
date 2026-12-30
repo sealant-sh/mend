@@ -573,8 +573,9 @@ test "a restore the store cannot give says why, takes nothing and runs no agent,
             check(mut failures, holder_of(s.r, s.sid) == (holder_a.clone(), epoch_a), "the worktree is still node A's, under its epoch")
             let ran1 = in_workspace_b(s.r, b, s.sid, "root", "test -e /tmp/fake-codex.in && echo ran || echo none")?
             check(mut failures, ran1.stdout.trim() == "none", "no agent ran on half a tree: ${ran1.stdout}")
-            // 2. Every pack damaged in the store: a bit flipped after the seal.
-            let _ = sh_run("for f in ${std.text.join(packs.map({ p => "'$p'" }), " ")}; do printf 'X' | dd of=\"$$f\" bs=1 seek=200 conv=notrunc 2>/dev/null; done")?
+            // 2. Every pack damaged in the store: a byte changed after the seal, and each longer than
+            // it was.
+            let _ = sh_run("for f in ${std.text.join(packs.map({ p => "'$p'" }), " ")}; do printf 'X' | dd of=\"$$f\" bs=1 seek=100 conv=notrunc 2>/dev/null; head -c 100 /dev/zero >> \"$$f\"; done")?
             let o2 = turn_outcome(s, "recall", mut failures)?
             check(mut failures, o2.starts_with("failed") && o2.contains("damaged in the store"), "damaged packs fail the turn, saying so: $o2")
             let sv2 = saves_body(s.port, s.r.key, s.sid)

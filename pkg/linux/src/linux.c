@@ -283,9 +283,10 @@ int32_t lx_unix_listen(const uint8_t *path_b, size_t path_n, uint32_t mode) {
     }
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) return neg();
-    mode_t old = umask(0777 & ~mode);
-    int b = bind(fd, (struct sockaddr *)&addr, sizeof addr);
-    umask(old);
+    // bind gives the file the socket's own mode, less the umask. The umask is the whole process's:
+    // changed here, a directory another thread makes at that moment could not be entered again.
+    int b = fchmod(fd, mode);
+    if (b == 0) b = bind(fd, (struct sockaddr *)&addr, sizeof addr);
     if (b < 0 || chmod(p, mode) < 0 || listen(fd, 16) < 0) {
         e = neg();
         close(fd);

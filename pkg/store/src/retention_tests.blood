@@ -271,8 +271,10 @@ priv fn racer(pool: sql.pg.Pool, w: str, k: u64, rounds: u64) needs { std.sys.Ne
                     let r = Register { worktree: w.clone(), chain: "repo", epoch: 1, id: mk(k * 10_000 + i + 1), n: (n + 1).to_u64(), parent, kind: "auto", packs: [pk(x)], size: 1 }
                     let _ = register(r, true, "")?
                 } else {
-                    let _ = sql"UPDATE captures SET registered_at = now() - interval '9 days'".exec()?
-                    let _ = sql"UPDATE worktrees SET retain_at = now()".exec()?
+                    // This racer's own worktree alone: every row at once takes locks in an order of
+                    // its own, and deadlocks with the registers it races.
+                    let _ = sql"UPDATE captures SET registered_at = now() - interval '9 days' WHERE worktree_id = $w::uuid".exec()?
+                    let _ = sql"UPDATE worktrees SET retain_at = now() WHERE id = $w::uuid".exec()?
                     // Old captures go, and with them the spans; the head stays, so its pack does.
                     let _ = pass()?
                 }

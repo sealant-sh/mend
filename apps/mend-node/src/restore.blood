@@ -85,7 +85,8 @@ priv fn fetch_one(reach: Reach, f: nodeproto.Fetch) -> Got needs { ossl.Sys, std
     // own disk store reads a pack whole before it answers, so it may be quiet that long too.
     let ms = 120_000 + sealed / 4_000
     u.dial.quiet_ms = ms
-    let got = try objstore.fetch("GET", u, [], [], sealed + 1, ms)
+    // With room for the store's own words about an object it does not have, and for one that grew.
+    let got = try objstore.fetch("GET", u, [], [], sealed + objstore.ERROR_PAGE_MAX, ms)
     let r = match move got {
         .Ok(r) => r,
         .Err(e) => return .Failed { why: "reading ${f.key} from the store: ${std.text.show(e)}" },
