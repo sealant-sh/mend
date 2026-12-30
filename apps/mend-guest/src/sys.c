@@ -34,6 +34,9 @@
 #endif
 
 // Where a spawn failed: the order of guestproto.Stage.
+// How long a start waits for its child to reach exec.
+#define SPAWN_REPORT_MS 2000
+
 enum { STAGE_PIPES, STAGE_TERMINAL, STAGE_FORK, STAGE_SESSION, STAGE_GROUPS, STAGE_IDENTITY,
        STAGE_DIRECTORY, STAGE_EXEC };
 
@@ -192,10 +195,34 @@ int32_t mg_spawn(const uint8_t *argv_blob, size_t argv_len, const uint8_t *env_b
         close(err_p[1]);
         in_p[0] = out_p[1] = err_p[1] = -1;
     }
+    // The report pipe closes at exec, or carries the stage that failed. The guest's one loop waits
+    // here, so the wait is bounded: a child held between fork and exec (a filesystem that does
+    // not answer, a SIGSTOP from the workspace's own user once it is that user) would otherwise
+    // stop every session's output, its saves and the node's requests until it moved. Past the
+    // deadline the child is killed and the start fails as not reaching exec (ETIMEDOUT); a child
+    // that cannot die yet is reaped later by the loop's reaper, which takes any child.
     int32_t got[2];
-    ssize_t r;
-    do { r = read(report[0], got, sizeof got); } while (r < 0 && errno == EINTR);
+    ssize_t r = -1;
+    int timed_out = 0;
+    for (;;) {
+        struct pollfd pf = {.fd = report[0], .events = POLLIN};
+        int n = poll(&pf, 1, SPAWN_REPORT_MS);
+        if (n < 0 && errno == EINTR) continue;
+        if (n == 0) { timed_out = 1; break; }
+        do { r = read(report[0], got, sizeof got); } while (r < 0 && errno == EINTR);
+        break;
+    }
     close(report[0]);
+    if (timed_out) {
+        kill(pid, SIGKILL);
+        int st;
+        while (waitpid(pid, &st, WNOHANG) < 0 && errno == EINTR) {}
+        if (use_pty) close(master);
+        else { close(in_p[1]); close(out_p[0]); close(err_p[0]); }
+        out[4] = STAGE_EXEC;
+        out[5] = ETIMEDOUT;
+        return -1;
+    }
     if (r == (ssize_t)sizeof got) {
         int st;
         while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
