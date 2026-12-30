@@ -370,10 +370,26 @@ int32_t mg_listen(const uint8_t *path, size_t len) {
     }
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) return neg();
+    // The name appears once the socket listens: a client that waits for the file and connects at
+    // once would otherwise be refused between bind and listen. A socket keeps answering when its
+    // file is renamed. A path too long for the extra bytes is bound where it is.
+    struct sockaddr_un tmp = addr;
+    size_t n = strlen(p);
+    int moved = n + sizeof ".new" <= sizeof tmp.sun_path;
+    if (moved) memcpy(tmp.sun_path + n, ".new", sizeof ".new");
+    const char *at = moved ? tmp.sun_path : p;
+    // One left by a process killed before the rename.
+    if (moved && lstat(at, &st) == 0) {
+        if (!S_ISSOCK(st.st_mode)) {
+            close(fd);
+            return -EEXIST;
+        }
+        unlink(at);
+    }
     // bind gives the file the socket's own mode, less the umask, which stays as it is.
     int b = fchmod(fd, 0600);
-    if (b == 0) b = bind(fd, (struct sockaddr *)&addr, sizeof addr);
-    if (b < 0 || chmod(p, 0600) < 0 || listen(fd, 128) < 0) {
+    if (b == 0) b = bind(fd, (struct sockaddr *)&tmp, sizeof tmp);
+    if (b < 0 || chmod(at, 0600) < 0 || listen(fd, 128) < 0 || (moved && rename(at, p) < 0)) {
         int e = neg();
         close(fd);
         return e;

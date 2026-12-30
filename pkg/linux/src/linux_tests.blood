@@ -105,3 +105,42 @@ test "a private socket is private from the start, and a directory another thread
         assert open == 0
     }
 }
+
+/// Lets the other thread go on, on a machine with few CPUs.
+priv fn a_moment() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.nanos(20_000)) }
+
+test "a socket takes a connection from the moment its file is there" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-linux-ready-")?
+        let dir = tmp.path()
+        let jobs: Vec<u64> = [0, 1]
+        let refused: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+        let unmade: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+        let tried: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+        // One thread makes sockets, each kept until it was tried; the other connects to each as soon as its file appears.
+        std.tasks.par_for(jobs) { k =>
+            for i in 0u64..3_000 {
+                let path = cpath("$dir/s-$i")
+                if k == 0 {
+                    let fd = Sys.unix_listen(path.view_of(), 0o600)
+                    if fd < 0 { let _ = unmade.fetch_add(1, .AcqRel) }
+                    while tried.load(.Acquire) <= i { a_moment() }
+                    if fd >= 0 { let _ = Sys.close(fd) }
+                } else {
+                    let deadline = std.sys.Clock.now() + 20_000_000_000
+                    // -2 is ENOENT: not there yet.
+                    let fd = Sys.unix_connect(path.view_of())
+                    while fd == -2 && std.sys.Clock.now() < deadline { fd = Sys.unix_connect(path.view_of()) }
+                    if fd >= 0 { let _ = Sys.close(fd) } else { let _ = refused.fetch_add(1, .AcqRel) }
+                    tried.store(i + 1, .Release)
+                }
+            }
+        }
+        let left = try std.sys.Fs.list(dir)
+        tmp.close()?
+        assert unmade.load(.Acquire) == 0
+        assert refused.load(.Acquire) == 0
+        // Nothing but the sockets: the name each was bound under is gone.
+        assert left?.len() == 3_000
+    }
+}

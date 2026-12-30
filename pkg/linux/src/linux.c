@@ -283,11 +283,27 @@ int32_t lx_unix_listen(const uint8_t *path_b, size_t path_n, uint32_t mode) {
     }
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) return neg();
+    // The name appears once the socket listens: a client that waits for the file and connects at
+    // once would otherwise be refused between bind and listen. A socket keeps answering when its
+    // file is renamed. A path too long for the extra bytes is bound where it is.
+    struct sockaddr_un tmp = addr;
+    size_t n = strlen(p);
+    int moved = n + sizeof ".new" <= sizeof tmp.sun_path;
+    if (moved) memcpy(tmp.sun_path + n, ".new", sizeof ".new");
+    const char *at = moved ? tmp.sun_path : p;
+    // One left by a process killed before the rename.
+    if (moved && lstat(at, &st) == 0) {
+        if (!S_ISSOCK(st.st_mode)) {
+            close(fd);
+            return -EEXIST;
+        }
+        unlink(at);
+    }
     // bind gives the file the socket's own mode, less the umask. The umask is the whole process's:
     // changed here, a directory another thread makes at that moment could not be entered again.
     int b = fchmod(fd, mode);
-    if (b == 0) b = bind(fd, (struct sockaddr *)&addr, sizeof addr);
-    if (b < 0 || chmod(p, mode) < 0 || listen(fd, 16) < 0) {
+    if (b == 0) b = bind(fd, (struct sockaddr *)&tmp, sizeof tmp);
+    if (b < 0 || chmod(at, mode) < 0 || listen(fd, 16) < 0 || (moved && rename(at, p) < 0)) {
         e = neg();
         close(fd);
         return e;

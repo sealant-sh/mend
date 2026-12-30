@@ -108,7 +108,13 @@ priv fn Rig.done(mut r: Rig) needs { std.sys.Process, Sys } {
     let _ = bash_ok("chmod -R u+rwx '${r.dir}' 2>/dev/null; rm -rf '${r.dir}'")
 }
 
-priv fn Rig.conn(r: Rig) -> Conn needs { Sys } fails { Broke } { Conn.open(r.socket)? }
+/// A connection to the guest. Why one failed is printed: a test's failure names only the error.
+priv fn Rig.conn(r: Rig) -> Conn needs { Sys } fails { Broke } {
+    Conn.open(r.socket) catch { e => {
+        let _ = dbg(e.why.clone())
+        fail e
+    } }
+}
 
 /// What the guest keeps: the rig's repository and home, given to root (the test's own user, in
 /// its namespace).
@@ -118,6 +124,7 @@ priv fn call(r: Rig, req: guestproto.Request, ms: u64) -> guestproto.Reply needs
     let c = r.conn()?
     let got = try c.call_within(req, ms)
     c.close()
+    if got is .Err(e) { let _ = dbg(e.why.clone()) }
     got?
 }
 
