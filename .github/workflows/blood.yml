@@ -93,6 +93,12 @@ jobs:
         run: |
           blood --frozen build guest.main -o out/mend-guest
           ./out/mend-guest selftest
+      # A child held between fork and exec holds the guest's one loop at most its deadline, 8 s.
+      - name: The guest's starts have a deadline
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends strace
+          apps/mend-guest/check-spawn-deadline.sh out/mend-guest
       - name: Run the static guest daemon in Alpine and Debian
         run: |
           sudo apt-get update -qq
