@@ -1,0 +1,25 @@
+namespace store
+
+// Who a request is, and the facts `access.decide` needs about what it asks of. Every read here is
+// one query; none of them changes anything.
+
+@derive(sql.Row)
+priv struct ActorRow {
+    person: str
+    org: str
+    role: str
+    operator: bool
+}
+
+priv fn role_of(s: str) -> access.Role { if s == "owner" { access.Role.Owner } else { access.Role.Member } }
+
+priv fn actor_of(move r: ActorRow, via: access.Via) -> access.Actor {
+    access.Actor { person: r.person, org: r.org, role: role_of(r.role), operator: r.operator, via }
+}
+
+/// The person a live key acts as, in its organization: a key that is revoked or expired, of a
+/// person disabled or no longer in the key's organization, acts as no one.
+pub fn actor_for_key(key_sha256: Vec<u8>) -> Option<access.Actor> needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT k.person_id::text AS person, k.organization_id::text AS org, m.role, p.operator FROM access_keys k JOIN people p ON p.id = k.person_id JOIN memberships m ON m.organization_id = k.organization_id AND m.person_id = k.person_id WHERE k.key_sha256 = $key_sha256 AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > now()) AND p.disabled_at IS NULL".query_opt<ActorRow>()?
+    row.map({ move r => actor_of(move r, access.Via.Key) })
+}

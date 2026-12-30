@@ -19,7 +19,8 @@ priv fn project_select() -> str {
 
 pub fn create_project(owner: str, name: str, repositories: Vec<str>) -> ProjectRow needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
-        let id = tx.scalar<str>(sql"INSERT INTO projects (owner_id, name) VALUES ($owner::uuid, $name) RETURNING id::text")?
+        // In the organization the person joined first, until each request names its own.
+        let id = tx.scalar<str>(sql"INSERT INTO projects (owner_id, organization_id, name) SELECT $owner::uuid, m.organization_id, $name FROM memberships m WHERE m.person_id = $owner::uuid ORDER BY m.created_at, m.organization_id LIMIT 1 RETURNING id::text")?
         let position: i64 = 0
         for url in repositories {
             position += 1

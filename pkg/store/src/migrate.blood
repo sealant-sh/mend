@@ -10,6 +10,7 @@ pub fn migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 4, name: "removal", up: M0004_REMOVAL },
         sql.Migration { version: 5, name: "checkpoints", up: M0005_CHECKPOINTS },
         sql.Migration { version: 6, name: "retention", up: M0006_RETENTION },
+        sql.Migration { version: 7, name: "access", up: M0007_ACCESS },
     ]
 }
 

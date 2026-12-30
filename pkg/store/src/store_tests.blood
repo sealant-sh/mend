@@ -46,10 +46,10 @@ test "the migrations make every table, apply once and stay recorded" {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
         let checked = try {
             provide { sql.pg.Pooled(pool) } {
-                assert migrate()? == 6
+                assert migrate()? == 7
                 assert migrate()? == 0
-                let tables = sql"SELECT count(*)::bigint FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('people', 'access_keys', 'projects', 'repositories', 'sessions', 'turns', 'session_events', 'engine_lease', 'nodes', 'worktrees', 'captures', 'capture_refusals', 'capture_packs', 'capture_objects', 'capture_dirs', 'project_keys', 'node_logs', 'stale_workspaces', 'workspaces', 'workspace_asks', 'capture_spans', 'pack_candidates', 'store_trash', 'capture_uploads', 'capture_pins', 'checkpoints', 'capture_needs', 'checkpoint_cache', 'landings')".scalar<i64>()?
-                assert tables == 29
+                let tables = sql"SELECT count(*)::bigint FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('people', 'access_keys', 'projects', 'repositories', 'sessions', 'turns', 'session_events', 'engine_lease', 'nodes', 'worktrees', 'captures', 'capture_refusals', 'capture_packs', 'capture_objects', 'capture_dirs', 'project_keys', 'node_logs', 'stale_workspaces', 'workspaces', 'workspace_asks', 'capture_spans', 'pack_candidates', 'store_trash', 'capture_uploads', 'capture_pins', 'checkpoints', 'capture_needs', 'checkpoint_cache', 'landings', 'organizations', 'memberships', 'invitations', 'password_resets', 'web_sessions', 'sign_in_failures', 'approvals', 'audit_events')".scalar<i64>()?
+                assert tables == 37
             }
         }
         pool.close()
@@ -73,7 +73,7 @@ test "a database migrated past what this program knows is refused, and an older 
             provide { sql.pg.Pooled(pool) } {
                 // An empty database is older than this program: it is migrated.
                 assert newest_applied()? == 0
-                assert (try migrate_unless_newer()).ok() == .Some(6u64)
+                assert (try migrate_unless_newer()).ok() == .Some(7u64)
                 assert newest_applied()? == newest_known()
                 assert (try migrate_unless_newer()).ok() == .Some(0u64)
                 // A newer program recorded a migration this one does not know.
@@ -321,4 +321,88 @@ test "a database URL that asks for TLS is refused and others never use it" {
     let c = pg_config("postgres://a:b@127.0.0.1:5432/db")?
     assert c.sslmode is .Disable
     assert c.database == "db"
+}
+
+@tag("db")
+test "an install from before organizations gets one, with every person an owner and the first the operator" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("an install from before organizations gets one, with every person an owner and the first the operator") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                // Migrations 1 to 6, and what a person had made with them.
+                assert sql.migrate(migrations().slice(0, 6))? == 6
+                let ada = sql"INSERT INTO people (name, created_at) VALUES ('Ada', now() - interval '1 day') RETURNING id::text".scalar<str>()?
+                let bob = sql"INSERT INTO people (name) VALUES ('Bob') RETURNING id::text".scalar<str>()?
+                let k = key_of(7)
+                sql"INSERT INTO access_keys (person_id, key_sha256) VALUES ($ada::uuid, $k)".exec()?
+                let pid = sql"INSERT INTO projects (owner_id, name) VALUES ($ada::uuid, 'web') RETURNING id::text".scalar<str>()?
+                assert migrate()? == 1
+                let orgs = sql"SELECT count(*)::bigint FROM organizations".scalar<i64>()?
+                assert orgs == 1
+                let owners = sql"SELECT count(*)::bigint FROM memberships WHERE role = 'owner'".scalar<i64>()?
+                assert owners == 2
+                assert sql"SELECT operator FROM people WHERE id = $ada::uuid".scalar<bool>()?
+                assert !sql"SELECT operator FROM people WHERE id = $bob::uuid".scalar<bool>()?
+                let in_org = sql"SELECT (SELECT organization_id FROM projects WHERE id = $pid::uuid) = (SELECT id FROM organizations)".scalar<bool>()?
+                assert in_org
+                // Ada's key still acts as Ada, now in the organization, and her project is private.
+                let .Some(actor) = actor_for_key(k)? else { fail sql.Error.NotFound }
+                assert actor.person == ada && actor.role == access.Role.Owner && actor.operator
+                assert !sql"SELECT shared FROM projects WHERE id = $pid::uuid".scalar<bool>()?
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "an empty install's first person is the operator and owns an organization of their own, and the next is neither" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("an empty install's first person is the operator and owns an organization of their own, and the next is neither") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pc = sql.pg.PoolConfig.from_pg(config)
+        pc.max_size = 8
+        let pool = sql.pg.Pool.open(pc)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } { let _ = migrate()? }
+            // Eight people made at once: exactly one is the operator.
+            let made = scope {
+                let tasks: Vec<std.tasks.Task<bool, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<bool, std.tasks.NoError>>()
+                for i in 0u8..8 {
+                    tasks.push_linear(fork { provide { sql.pg.Pooled(pool) } { (try create_person("P$i", key_of(40 + i), "")).is_ok() } })
+                }
+                let ok: u64 = 0
+                Vec.drain_with(move tasks) { move t => if std.tasks.Task.join_ok(move t) { ok += 1 } }
+                ok
+            }
+            assert made == 8
+            provide { sql.pg.Pooled(pool) } {
+                let ops = sql"SELECT count(*)::bigint FROM people WHERE operator".scalar<i64>()?
+                assert ops == 1
+                let orgs = sql"SELECT count(*)::bigint FROM organizations".scalar<i64>()?
+                assert orgs == 8
+                let alone = sql"SELECT bool_and(n = 1) FROM (SELECT count(*) AS n FROM memberships GROUP BY organization_id) x".scalar<bool>()?
+                assert alone
+                let .Some(a) = actor_for_key(key_of(41))? else { fail sql.Error.NotFound }
+                assert a.role == access.Role.Owner
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
 }

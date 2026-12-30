@@ -58,6 +58,10 @@ rules describe `main` and do not apply here.
   (`retain.blood`: `retain` and `PackState`, with the guard's model in `guard_tests.blood`).
   `pkg/removal`: when a workspace may be removed, the same way. `docs/blood-capture.md` is Phase 3's design, and
   `docs/blood-capture-step3.md`, `-step4.md` and `-step5.md` what steps 3 to 5 built.
+- `pkg/access`: who may do what to which thing, one pure function (`decide`) with its table, and
+  the `Grant` that every store write which acts for a person takes, which only `check` makes.
+  `pkg/store`'s `actors.blood` reads who a key is and the facts a decision needs.
+  `docs/blood-access.md`.
 - `pkg/capture/check`: what the server reads of a capture before it acknowledges it, pure, within
   stated bounds, asking what earlier checks found through its `Facts` service. `pkg/capture/vault`: sealed objects (to a project's X25519 key, AES-256-GCM in
   segments) and project keys sealed under the server's master key, through `pkg/ossl`.

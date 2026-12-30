@@ -169,7 +169,7 @@ priv fn answer_change_route(meta: http.RequestMeta, req: http.Request, keep: Opt
 priv fn caller(req: http.Request) -> Option<str> needs { sql.Db } fails { sql.Error } {
     let header = req.header("Authorization") ?? return .None
     let key = api.bearer_key(header) ?? return .None
-    store.person_for_key(key_hash(key))?
+    store.actor_for_key(key_hash(key))?.map({ move a => a.person })
 }
 
 /// The body as `T`, or the reply that refuses it.

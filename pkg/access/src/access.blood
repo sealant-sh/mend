@@ -1,0 +1,274 @@
+namespace access
+
+// Who may do what to which thing, as one pure function. Every route, stream, job and command asks
+// `check` before it has any effect, and the store's writes take the `Grant` it gives, which
+// nothing outside this package can make. The store decides again, with the facts it reads under
+// its locks, inside the transaction that has the effect (`decide` is the same function there), so
+// a removal or a role changed between the route's check and the write still wins.
+//
+// Two rules hold for every action:
+// - Anything in another organization, and anything the person cannot see, is `Hidden`: it answers
+//   exactly as a missing thing does.
+// - Something the person can see but may not do is `Refused`: a session another member owns, a
+//   member's role for someone who is not an owner.
+
+/// A person's role in an organization.
+@derive(Copy, Eq, Hash, Show)
+pub enum Role { Owner, Member }
+
+/// How the request was signed: an access key, or a browser's sign-in.
+@derive(Copy, Eq, Hash, Show)
+pub enum Via { Key, Browser }
+
+/// Who asks: a person acting in one organization, with their role there. `operator` is the
+/// server's own operator flag, which opens the operator's actions and nothing else.
+@derive(Eq, Hash, Show)
+pub struct Actor {
+    pub person: str
+    pub org: str
+    pub role: Role
+    pub operator: bool = false
+    pub via: Via = .Key
+}
+
+/// What is asked of, with the facts the decision needs, read from the database.
+@derive(Eq, Hash, Show)
+pub enum Target {
+    /// The organization `org` itself: its lists, its invitations, its audit log.
+    Org { org: str }
+    /// A project of `org`, made by `creator`, shared with the organization or private to its
+    /// creator. `creator_member`: the creator is still a member of `org`.
+    Project { org: str, creator: str, shared: bool, creator_member: bool }
+    /// A session `owner` started in a project of `org`, with the project's facts.
+    Session { org: str, creator: str, shared: bool, owner: str }
+    /// Person `person`'s membership of `org`, with their role. `elsewhere`: they belong to an
+    /// organization other than `org` too. `operator`: they are the server's operator.
+    Member { org: str, person: str, role: Role, elsewhere: bool, operator: bool = false }
+    /// What is the person's own: their keys, their password, their sign-ins. `person` is whose.
+    Own { person: str }
+    /// The server as a whole: the operator's.
+    Server
+}
+
+/// Everything a person can ask. Each route, stream, job and command names one.
+@derive(Copy, Eq, Hash, Show)
+pub enum Action {
+    // An organization's.
+    ListProjects
+    CreateProject
+    ListSessions
+    /// Its name, its members and their roles.
+    ReadOrg
+    Invite
+    ListInvites
+    RevokeInvite
+    ReadAudit
+    /// The private projects of people no longer in it: names only, for a take-over.
+    ListOrphans
+    // A project's.
+    ReadProject
+    CreateSession
+    /// Share it with the organization, or make it private again.
+    ShareProject
+    /// Make a private project of a person who left one's own.
+    TakeOver
+    // A session's.
+    ReadSession
+    /// Send a turn, or interrupt one.
+    Steer
+    StopSession
+    Land
+    Export
+    Discard
+    DeleteSession
+    Recover
+    // A member's.
+    ChangeRole
+    RemoveMember
+    Leave
+    /// A one-time link that sets a new password.
+    ResetLink
+    // The person's own.
+    ListKeys
+    CreateKey
+    RevokeKey
+    ChangePassword
+    SignOut
+    /// Act in another organization one belongs to.
+    SwitchOrg
+    /// Approve a machine's `mend login`: a key for it.
+    ApproveMachine
+    // The operator's.
+    OperatorRead
+    OperatorWrite
+}
+
+pub fn Action.all() -> Vec<Action> {
+    [.ListProjects, .CreateProject, .ListSessions, .ReadOrg, .Invite, .ListInvites, .RevokeInvite, .ReadAudit, .ListOrphans,
+     .ReadProject, .CreateSession, .ShareProject, .TakeOver,
+     .ReadSession, .Steer, .StopSession, .Land, .Export, .Discard, .DeleteSession, .Recover,
+     .ChangeRole, .RemoveMember, .Leave, .ResetLink,
+     .ListKeys, .CreateKey, .RevokeKey, .ChangePassword, .SignOut, .SwitchOrg, .ApproveMachine,
+     .OperatorRead, .OperatorWrite]
+}
+
+/// The kind of target an action is asked of.
+@derive(Copy, Eq, Hash, Show)
+pub enum Kind { Org, Project, Session, Member, Own, Server }
+
+pub fn Action.kind(a: Action) -> Kind {
+    match a {
+        .ListProjects | .CreateProject | .ListSessions | .ReadOrg | .Invite | .ListInvites | .RevokeInvite | .ReadAudit | .ListOrphans => .Org,
+        .ReadProject | .CreateSession | .ShareProject | .TakeOver => .Project,
+        .ReadSession | .Steer | .StopSession | .Land | .Export | .Discard | .DeleteSession | .Recover => .Session,
+        .ChangeRole | .RemoveMember | .Leave | .ResetLink => .Member,
+        .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .SignOut | .SwitchOrg | .ApproveMachine => .Own,
+        .OperatorRead | .OperatorWrite => .Server,
+    }
+}
+
+pub fn Target.kind(t: Target) -> Kind {
+    match t {
+        .Org { .. } => .Org,
+        .Project { .. } => .Project,
+        .Session { .. } => .Session,
+        .Member { .. } => .Member,
+        .Own { .. } => .Own,
+        .Server => .Server,
+    }
+}
+
+/// The answer.
+@derive(Copy, Eq, Hash, Show)
+pub enum Verdict {
+    Allow
+    /// Answer as a missing thing does: the person may not know it is there.
+    Hidden
+    /// The person sees it, and this is not theirs to do.
+    Refused
+}
+
+/// Whether `a` sees a project of `org` made by `creator`, shared or not.
+priv fn sees_project(a: Actor, org: str, creator: str, shared: bool) -> bool {
+    a.org == org && (shared || a.person == creator)
+}
+
+/// What an access key may never do, whoever's it is (ADR 0023): make, list or revoke keys, change
+/// a password, approve a machine, invite, issue a reset, switch organizations, sign out a browser,
+/// act as the operator, or change who owns an organization. A stolen key cannot make itself a way
+/// in that outlives it. These need the person's own sign-in.
+pub fn Action.needs_sign_in(a: Action) -> bool {
+    match a {
+        .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .ApproveMachine | .Invite | .ResetLink | .SwitchOrg | .SignOut | .ChangeRole | .OperatorRead | .OperatorWrite => true,
+        _ => false,
+    }
+}
+
+/// Who may do `act` to `t`. Pure and total: an action asked of a target of another kind is
+/// `Hidden`, so a route that loads the wrong facts refuses instead of allowing.
+pub fn decide(a: Actor, act: Action, t: Target) -> Verdict {
+    if a.person.is_empty() { return .Hidden }
+    if act.kind() != t.kind() { return .Hidden }
+    let v = decide_person(a, act, t)
+    // Something the key's person may do and a key may not is refused, not hidden: the person sees
+    // it, and the answer says to sign in.
+    if v == Verdict.Allow && a.via == Via.Key && (act.needs_sign_in() || removes_owner(act, t)) { return .Refused }
+    v
+}
+
+/// Removing an owner changes who owns the organization: never by key.
+priv fn removes_owner(act: Action, t: Target) -> bool {
+    act == Action.RemoveMember && t is .Member { role: Role.Owner, .. }
+}
+
+/// The decision for the person, whatever signed the request.
+priv fn decide_person(a: Actor, act: Action, t: Target) -> Verdict {
+    let owner = a.role == Role.Owner
+    match t {
+        .Server => if a.operator { .Allow } else { .Hidden },
+        .Own { person } => if person == a.person { .Allow } else { .Hidden },
+        .Org { org } => {
+            if org.is_empty() || org != a.org { return .Hidden }
+            match act {
+                .ListProjects | .CreateProject | .ListSessions | .ReadOrg => .Allow,
+                // An owner's action asked by a member answers as a missing one, as today.
+                _ => if owner { .Allow } else { .Hidden },
+            }
+        },
+        .Project { org, creator, shared, creator_member } => {
+            if org.is_empty() || org != a.org { return .Hidden }
+            let sees = sees_project(a, org, creator, shared)
+            if act == Action.TakeOver {
+                // An owner takes over a private project of someone who left: looked up by id, not
+                // through what they see. While its creator is in the organization, a private
+                // project is theirs and unseen.
+                if sees { return .Refused }
+                if creator_member || !owner { return .Hidden }
+                return .Allow
+            }
+            if !sees { return .Hidden }
+            match act {
+                .ReadProject | .CreateSession => .Allow,
+                // Its creator chose when they made it; after that only an owner who sees it.
+                .ShareProject => if owner { .Allow } else { .Refused },
+                _ => .Hidden,
+            }
+        },
+        .Session { org, creator, shared, owner: session_owner } => {
+            if org.is_empty() || org != a.org { return .Hidden }
+            let mine = session_owner == a.person
+            // An organization's owner may stop any of its sessions, even one they cannot read.
+            if act == Action.StopSession && (mine || owner) { return .Allow }
+            if !mine && !sees_project(a, org, creator, shared) { return .Hidden }
+            match act {
+                .ReadSession => .Allow,
+                _ => if mine { .Allow } else { .Refused },
+            }
+        },
+        .Member { org, person, role, elsewhere, operator } => {
+            if org.is_empty() || org != a.org { return .Hidden }
+            let me = person == a.person
+            match act {
+                .Leave => if me { .Allow } else if owner { .Refused } else { .Hidden },
+                .ChangeRole => if owner { .Allow } else { .Hidden },
+                .RemoveMember => if !owner { .Hidden } else if me { .Refused } else { .Allow },
+                // A reset hands the account to whoever gets the link. An owner gives one only for
+                // a member who is not an owner, not the operator, and in no other organization:
+                // else an owner here would take an account that owns, or runs, something else.
+                .ResetLink => if !owner { .Hidden } else if me || role == Role.Owner || operator || elsewhere { .Refused } else { .Allow },
+                _ => .Hidden,
+            }
+        },
+    }
+}
+
+/// Leave to do `action` to the thing `subject` names, as `actor`. Only `check` makes one, so a
+/// store write that takes a grant cannot be reached by a route that did not ask.
+@derive(Eq, Show)
+pub struct Grant {
+    priv actor: Actor
+    priv action: Action
+    priv subject: str
+}
+
+pub fn Grant.person(g: Grant) -> str { g.actor.person.clone() }
+pub fn Grant.org(g: Grant) -> str { g.actor.org.clone() }
+pub fn Grant.action(g: Grant) -> Action { g.action }
+/// The id of the thing it is for: a session, a project, a person, or "" for an organization's
+/// lists and the person's own.
+pub fn Grant.subject(g: Grant) -> str { g.subject.clone() }
+pub fn Grant.actor(g: Grant) -> Actor { g.actor.clone() }
+
+/// Asks `decide`, and gives a grant for `subject` when it allows.
+pub fn check(a: Actor, act: Action, t: Target, subject: str) -> Result<Grant, Verdict> {
+    match decide(a, act, t) {
+        .Allow => .Ok(Grant { actor: a.clone(), action: act, subject: subject.clone() }),
+        v => .Err(v),
+    }
+}
+
+/// Whether `g` still stands for the same action on the same subject, given the facts read again
+/// now: the store's second decision, inside the transaction that has the effect.
+pub fn still(g: Grant, a: Actor, t: Target) -> bool {
+    a.person == g.actor.person && a.org == g.actor.org && decide(a, g.action, t) == Verdict.Allow
+}
