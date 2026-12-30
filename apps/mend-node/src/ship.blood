@@ -202,8 +202,8 @@ priv fn put_object(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, mut tim
     }
     let w0 = try x.write(sealer.header().view_of())
     if w0 is .Err(e) {
-        x.abort()
-        return .Failed { why: std.text.show(e) }
+        sealer.wipe()
+        return cut_short(x, std.text.show(e))
     }
     let h = std.crypto.Sha256.new()
     let seg = std.bytes.Bytes.new()
@@ -246,9 +246,8 @@ priv fn put_object(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, mut tim
         }
     }
     if !why.is_empty() {
-        x.abort()
         sealer.wipe()
-        return .Failed { why }
+        return cut_short(x, why)
     }
     if bad || (capture.format.Key { b: h.finish() }) != key {
         // Not its key's: the connection ends before the last segment, so the store keeps nothing.
@@ -260,19 +259,29 @@ priv fn put_object(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, mut tim
     sealer.wipe()
     timing.put_bytes += capture.vault.sealed_size(size)
     let w = try x.write(last.view_of())
-    if w is .Err(e) {
-        x.abort()
-        return .Failed { why: std.text.show(e) }
-    }
+    if w is .Err(e) { return cut_short(x, std.text.show(e)) }
     let done = try x.finish(65_536)
     match done {
-        .Ok(r) => {
-            if r.status == 200 || r.status == 201 || r.status == 204 || r.status == 412 { return .Done }
-            if r.status == 403 || r.status == 400 { return .Refused }
-            .Failed { why: "the store answered ${r.status}" }
-        },
+        .Ok(r) => put_said(r.status),
         .Err(e) => .Failed { why: std.text.show(e) },
     }
+}
+
+/// What a put whose sending broke, for `why`, came to: what the store said before it closed, if it
+/// said anything. An object already there is refused from the head alone, and is no failure.
+priv fn cut_short(move x: objstore.Exchange, why: str) -> Put needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    match x.refusal() {
+        .Some(r) => put_said(r.status),
+        .None => .Failed { why: why.clone() },
+    }
+}
+
+/// What the store's answer to a put means: 412 is an object already there, under the key its
+/// bytes hash to.
+priv fn put_said(status: u16) -> Put {
+    if status == 200 || status == 201 || status == 204 || status == 412 { return .Done }
+    if status == 403 || status == 400 { return .Refused }
+    .Failed { why: "the store answered $status" }
 }
 
 /// What one try at shipping a capture came to.

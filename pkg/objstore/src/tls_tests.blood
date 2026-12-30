@@ -189,3 +189,48 @@ priv fn old_tls(dir: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.
         assert got.contains("does not speak TLS 1.2 or newer")
     }
 }
+
+test "a store that refuses a put from its head and closes is heard, over HTTP and TLS, and half a body is never taken as kept" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-early-")?
+        let r: Option<()> = try early_answers(tmp.path())
+        tmp.close()?
+        assert r.is_some()
+    }
+}
+
+priv fn early_answers(dir: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ossl.Sys } fails { ossl.Error, std.sys.IoError } {
+    let (ca, path, _) = ca_file(dir, "ca")?
+    let there = "HTTP/1.1 412 Precondition Failed\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno"
+    let body = Vec.filled(8 * 1_048_576, 7u8)
+    let heard: Vec<str> = []
+    for tls in [false, true] {
+        let ctx: Option<ossl.Ctx> = if tls { .Some(leaf_ctx(ca, "localhost", 30)?) } else { .None }
+        let (l, port) = listen_on("", 0)?
+        let rounds: u64 = 20
+        let script: Vec<Vec<Act>> = []
+        for _ in 0..rounds { script.push([Act.AnswerEarly { text: there.clone() }]) }
+        script.push([Act.AnswerEarly { text: ok_answer("") }])
+        let base = if tls { "https://localhost:$port" } else { "http://127.0.0.1:$port" }
+        scope {
+            let t = fork { serve(l, ctx, script, 60_000) }
+            for _ in 0..rounds {
+                let r = try fetch("PUT", dialed("$base/p", path, 5_000), [], body.view_of(), 1_000, 20_000)
+                heard.push(match r { .Ok(x) => "${x.status}", .Err(e) => std.text.show(e) })
+            }
+            // A yes to half a body: not believed.
+            let r = try fetch("PUT", dialed("$base/p", path, 5_000), [], body.view_of(), 1_000, 20_000)
+            heard.push(match r { .Ok(x) => "yes ${x.status}", .Err(_) => "not kept" })
+            let _ = std.tasks.Task.join_ok(move t)
+        }
+        std.sys.Net.close_quiet(std.os.from_raw(l))
+        if ctx is .Some(c) { c.free() }
+    }
+    ca.free()
+    let want: Vec<str> = []
+    for _ in 0u64..2 {
+        for _ in 0u64..20 { want.push("412") }
+        want.push("not kept")
+    }
+    assert heard == want
+}
