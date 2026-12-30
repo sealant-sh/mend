@@ -170,7 +170,7 @@ priv fn plan_choice(k: Keeping, w: store.WorktreeRow, chain: str, choice: str, n
     let m = capture.format.Manifest { root: old.root, root_mode: old.root_mode, root_sec: old.root_sec, root_nsec: old.root_nsec, packs: old.packs.clone() }
     if choice == "earlier" {
         let gone = (head.n - n).to_i64()
-        let words = "every change on $chain after capture $n: $gone captures, the newest ${c.secs / 60} min after it. They stay on the chain; the next workspace restores capture $n"
+        let words = "every change on $chain after capture $n: $gone captures. Capture $n was saved ${c.secs / 60} min ago. They stay on the chain; the next workspace restores capture $n"
         return .Ok((ChoicePlan { manifest: m, pack: .None, from, files: [], count: 0, lost: words }, code_of(chain, choice, from, head.id, lost_packs.view_of())))
     }
     // Without: the objects the lost packs held, as the server's rows say.

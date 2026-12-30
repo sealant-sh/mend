@@ -55,7 +55,9 @@ CREATE TABLE pack_candidates (
 );
 
 -- Objects to delete from the store, each deleted twice, a day apart (`again`): the second takes
--- what a put signed before the first, landing after it, left there.
+-- what a put signed before the first, landing after it, left there. `sending`: the delete is on
+-- its way, or was when the server stopped. A manifest's name carries no generation, so a register
+-- takes its row away before the delete is sent, and never commits while one is on its way.
 CREATE TABLE store_trash (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     project_id uuid NOT NULL REFERENCES projects (id),
@@ -63,6 +65,7 @@ CREATE TABLE store_trash (
     key bytea NOT NULL CHECK (length(key) = 32),
     gen integer NOT NULL DEFAULT 0 CHECK (gen >= 0),
     again boolean NOT NULL DEFAULT false,
+    sending boolean NOT NULL DEFAULT false,
     due_at timestamptz NOT NULL DEFAULT now(),
     tries integer NOT NULL DEFAULT 0 CHECK (tries >= 0),
     why text NOT NULL DEFAULT '' CHECK (length(why) <= 1000),

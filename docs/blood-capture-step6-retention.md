@@ -108,6 +108,14 @@ delete (the URL lives 15 minutes, a frozen node can hold it). The trash sends ea
 day later (`store_trash.again`), which takes such a straggler; no capture can need it, since its
 generation is gone.
 
+**A manifest's name has no generation**, so its deletes need a rule of their own. A machine that
+sleeps between a manifest's upload and its register comes back a day later and registers it, with a
+delete of that name due then or a day after. So each delete of a manifest is marked on its way
+first, under the project's guard, and only if no registered capture is that manifest. A register,
+under the same guard, takes away a delete that was not sent; when one is on its way or was sent, the
+check may have read the manifest before it landed, so the node is answered `again` and puts it anew
+from its plan.
+
 **Uploads whose register never came.** Every put the server signs is noted (`capture_uploads`); one
 a day old that nothing registered goes to the trash as a doomed pack (`PackState.abandoned`), under
 the guard, so a register that wants it after waits until it is gone and puts it anew.
@@ -189,7 +197,7 @@ rows. Nothing in the CLI or API asks for it yet; it is left for later with the w
 ## The idle stop
 
 A session with nothing queued or running, no turn queued or settled for a day
-(`MEND_SERVER_IDLE_STOP_SECS`, 86,400; 0 turns it off), and a workspace that is neither removed nor
+(`MEND_SERVER_IDLE_STOP_SECS`, 86,400; 0 turns it off, and it is off on a server that keeps no saves), and a workspace that is neither removed nor
 discarded, is stopped as a person's stop is: a stop numbered on its row, a final save, and its record
 says `session.idle_stop` with the words. Then its workspace goes by step 5's rule. `mend saves` says
 when: `stops on its own at 2026-12-31 14:05 UTC, 24 h after its last turn, if nothing more is asked

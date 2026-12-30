@@ -10,7 +10,8 @@ namespace store
 //
 // - a register's commit takes it shared, and commits only if every pack its manifest names is
 //   `live`, read under it; then it writes the spans that name them;
-// - the doom takes it exclusive, and dooms a pack only if no span names it, read under it.
+// - the doom takes it exclusive, and dooms a pack only if no span names it, read under it;
+// - a manifest's delete is marked on its way under it, exclusive, and only if no capture is it.
 //
 // So a register and a doom never both land on one pack: whichever takes the lock second sees what
 // the first wrote. A doomed pack is never live again: its deletion may already be on its way to
@@ -365,6 +366,37 @@ pub struct TrashRow {
 /// Deletions due, oldest first.
 pub fn trash_due(limit: i64) -> Vec<TrashRow> needs { sql.Db } fails { sql.Error } {
     sql"SELECT id, project_id::text AS project_id, space, key, gen, again, tries FROM store_trash WHERE due_at <= now() ORDER BY due_at, id LIMIT $limit".query_as<TrashRow>()?
+}
+
+/// Before `t`'s delete is sent: whether it still may be. A pack's delete names a generation
+/// nothing takes again. A manifest's name has none, and a machine that slept between its upload and
+/// its register registers it a day later: one a capture names stays, and its row goes. The rest are
+/// marked on their way under the project's guard, where a register looks (`clear_manifest`).
+pub fn trash_begin(t: TrashRow) -> bool needs { sql.Db } fails { sql.Error } {
+    if t.space == "packs" { return true }
+    sql.tx({ mut tx =>
+        let tid = t.id
+        let project = t.project_id.clone()
+        let key = t.key.clone()
+        guard_exclusive(tx, project)?
+        let named = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.project_id = $project::uuid AND c.id = $key)")?
+        if named {
+            let _ = tx.exec(sql"DELETE FROM store_trash WHERE id = $tid")?
+            return false
+        }
+        tx.exec(sql"UPDATE store_trash SET sending = true WHERE id = $tid")? == 1
+    })?
+}
+
+/// In a register's transaction, before it commits capture `id`: no delete of its manifest is due,
+/// on its way, or was sent since the check read it. A delete not sent yet is taken away. `false`:
+/// one is on its way, or was sent, and the check may have read the manifest before it landed: the
+/// node goes back to its plan, which puts it again, and the next register finds nothing here.
+pub fn clear_manifest(tx: sql.Tx, project: str, id: Vec<u8>) -> bool needs { sql.Db } fails { sql.Error } {
+    guard_shared(tx, project)?
+    let sent = tx.scalar<bool>(sql"SELECT coalesce(bool_or(again OR sending), false) FROM store_trash WHERE project_id = $project::uuid AND space = 'manifests' AND key = $id")?
+    let _ = tx.exec(sql"DELETE FROM store_trash WHERE project_id = $project::uuid AND space = 'manifests' AND key = $id AND NOT sending")?
+    !sent
 }
 
 /// The store said `t`'s object is gone: deleted now, or not there. A doomed pack is gone (its next

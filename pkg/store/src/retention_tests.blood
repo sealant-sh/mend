@@ -635,3 +635,73 @@ test "another project's pack of the same key is never doomed, trashed or counted
         checked?
     }
 }
+
+/// The server's deletes of what is due, the store answering each. Returns the manifests deleted.
+priv fn delete_due() -> Vec<Vec<u8>> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Vec<u8>> = []
+    for t in move trash_due(100)? {
+        if !trash_begin(t)? { continue }
+        if t.space == "manifests" { out.push(t.key.clone()) }
+        trash_done(t)?
+    }
+    out
+}
+
+@tag("db")
+test "a capture registered a day after its upload keeps its manifest, whenever the deletes of that upload come" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("late register") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (_, sid, w) = a_session()?
+                let p = project_of(w)?
+                let _ = take_lease(w, "n1/ws", false)?
+                good(p, [1])?
+                // A machine uploads a manifest and sleeps before its register. A day later the sweep
+                // finds it, and nothing is deleted yet when the machine is back and registers it.
+                note_upload(p, "manifests", mk(1), 0)?
+                let _ = sql"UPDATE capture_uploads SET planned_at = now() - interval '25 hours'".exec()?
+                let _ = sweep_uploads(86_400, 10)?
+                let r = named(w, "repo", 1, 1, 1, 0, "auto", [1])
+                let first = register(r, true, "")?
+                assert first.answer == .Taken && first.again.is_empty()
+                assert delete_due()?.is_empty()
+                // The next one: its first delete was sent before the machine is back. A check may have
+                // read the manifest before it, so the register goes back to its plan, which puts it
+                // again; and the second delete, a day later, never takes the one registered then.
+                note_upload(p, "manifests", mk(2), 0)?
+                let _ = sql"UPDATE capture_uploads SET planned_at = now() - interval '25 hours'".exec()?
+                let _ = sweep_uploads(86_400, 10)?
+                assert delete_due()? == [mk(2)]
+                let r2 = named(w, "repo", 1, 2, 2, 1, "auto", [1])
+                assert !register(r2, true, "")?.again.is_empty()
+                note_upload(p, "manifests", mk(2), 0)?
+                let done = register(r2, true, "")?
+                assert done.answer == .Taken && done.again.is_empty()
+                let _ = sql"UPDATE store_trash SET due_at = now()".exec()?
+                assert delete_due()?.is_empty()
+                // One whose delete is on its way: not taken until the store answered it.
+                note_upload(p, "manifests", mk(3), 0)?
+                let _ = sql"UPDATE capture_uploads SET planned_at = now() - interval '25 hours'".exec()?
+                let _ = sweep_uploads(86_400, 10)?
+                let t = trash_due(10)?[0].clone()
+                assert trash_begin(t)?
+                let r3 = named(w, "repo", 1, 3, 3, 2, "auto", [1])
+                assert !register(r3, true, "")?.again.is_empty()
+                assert !register(r3, true, "")?.again.is_empty()
+                trash_done(t)?
+                assert !register(r3, true, "")?.again.is_empty()
+                assert register(r3, true, "")?.again.is_empty()
+                assert kept_ns(w, "repo")? == [1, 2, 3]
+                let _ = sid
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}

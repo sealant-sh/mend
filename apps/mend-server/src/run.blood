@@ -453,7 +453,9 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
             let grace = remove_after_secs()
             Hub.set_grace(grace)
             let t_remover = fork { run_remover(pool, handle, grace) }
-            let idle = idle_stop_secs()
+            // A server that keeps no saves stops nothing for being idle: it would end a person's
+            // processes, save nothing, and free no workspace.
+            let idle = if keep.is_some() { idle_stop_secs() } else { 0 }
             Hub.set_idle(idle)
             let tick = retention_tick_ms()
             let pause = retention_pause_ms()

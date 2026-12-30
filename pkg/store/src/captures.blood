@@ -227,6 +227,10 @@ pub fn register(r: Register, objects_ok: bool, why: str) -> Registered needs { s
             .Taken => {
                 // Under the project's guard, shared: no pack this capture names is being deleted,
                 // and none will be while a span names it.
+                let project = tx.scalar<str>(sql"SELECT project_id::text FROM worktrees WHERE id = $w::uuid")?
+                if !clear_manifest(tx, project, id)? {
+                    return Registered { answer, again: "its manifest was being removed from the store, since its upload was a day old; it is put again" }
+                }
                 let packs = live_packs(tx, w, r.packs.view_of())?
                 if packs.len() != distinct(r.packs.view_of()) {
                     return Registered { answer, again: "a pack it names is being removed from the store; it is put again once it is gone" }

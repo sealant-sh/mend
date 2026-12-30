@@ -90,6 +90,15 @@ priv fn deleter(pool: sql.pg.Pool, k: Keeping, rows: Vec<store.TrashRow>, lane: 
         if i % DELETERS != lane { continue }
         if std.sys.Clock.now() > until { break }
         let t = rows[i].clone()
+        let begun = provide { sql.pg.Pooled(pool) } { try store.trash_begin(t) }
+        let go = match begun {
+            .Ok(g) => g,
+            .Err(e) => {
+                rlog("the trash: database error ${std.text.show(e)}")
+                false
+            },
+        }
+        if !go { continue }
         let answer = delete_one(k, t)
         let wrote = provide { sql.pg.Pooled(pool) } {
             try {
