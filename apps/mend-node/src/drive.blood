@@ -748,9 +748,11 @@ priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>
             let ask = s.marks.remove(0) ?? 0
             if ask > 0 { mark_live(s, mut c, ask) }
         }
+        // A removal that waits for the workspace ends the agent's idle time at once: the
+        // session's work is saved and nothing is asked of it.
         if has_work(s) {
             idle_since = now_ms()
-        } else if now_ms() > idle_since + s.cfg.idle_ms {
+        } else if s.release || now_ms() > idle_since + s.cfg.idle_ms {
             return true
         }
         if s.login is .Some(l) && !l.brokered.is_empty() && now_ms() > s.brokered_ms + BROKER_AGAIN_MS { put_brokered(mut s, l)? }

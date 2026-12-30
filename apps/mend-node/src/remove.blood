@@ -145,7 +145,12 @@ priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.
     }
     let dir = workspace_dir(root, ws)
     let locked = try lock_workspace(dir)
-    let .Ok(lock) = locked else { return }
+    let .Ok(lock) = locked else {
+        // A slot holds it: asked to let go once it has nothing to do, so the removal waits for the
+        // slot's work and not for its idle time. Tried again on the next round.
+        let _ = up.send(.Release { session: a.session.clone() })
+        return
+    }
     // The guest's word, now: closed to every new process when its work is saved.
     let looked = try runtime.Runtime.inspect(ws)
     let running = match looked {

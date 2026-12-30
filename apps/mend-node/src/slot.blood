@@ -50,6 +50,9 @@ pub enum SlotMsg {
     Mark { ask: u64 }
     /// The session leaves the slot: the link takes it back.
     Leave
+    /// The remover waits for this session's workspace: offer the slot back as soon as there is
+    /// nothing to do, not after `idle_ms`.
+    Release
 }
 
 /// What a slot tells the link.
@@ -68,6 +71,9 @@ pub enum Up {
     /// From the remover: the session's workspace here is being removed. Its books go, and its
     /// directory, on the channel's thread; the answer comes on the remover's own channel.
     Forget { session: str }
+    /// From the remover: a removal waits for the workspace the session's slot holds. The slot is
+    /// asked to offer itself back once it has nothing to do.
+    Release { session: str }
 }
 
 /// What every slot is told.
@@ -104,6 +110,8 @@ priv struct Slot {
     seen: u64
     /// The link asked the session to leave.
     left: bool
+    /// The remover waits for the workspace: say idle as soon as there is nothing to do.
+    release: bool = false
     /// The assignment this session is serving under.
     gen: u64
     /// A stop the server asked for that this slot has not made a final save for: 0 when none.
@@ -257,6 +265,10 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
         .Assign { .. } => {},
         .Leave => {
             s.left = true
+            return
+        },
+        .Release => {
+            s.release = true
             return
         },
         .Run { turn, prompt, repo, thread, inc, ask, agent, approvals } => {
@@ -463,7 +475,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
                         if s.left { return true }
                     },
                     .Err(.Timeout) => {
-                        if now_ms() >= idle_since + s.cfg.idle_ms && told_at != s.seen {
+                        if (now_ms() >= idle_since + s.cfg.idle_ms || s.release) && told_at != s.seen {
                             let _ = up.send(.Idle { slot, gen: s.gen, seen: s.seen })
                             told_at = s.seen
                         }
@@ -479,7 +491,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         if withdraw { if s.login is .Some(l) { s.withdraw_tried = l.version } }
         if !has_work(s) && !s.st.doomed && !withdraw {
             // Idle: say so once for each stretch of quiet, then wait to leave or to work again.
-            if now_ms() >= idle_since + s.cfg.idle_ms && told_at != s.seen {
+            if (now_ms() >= idle_since + s.cfg.idle_ms || s.release) && told_at != s.seen {
                 let _ = up.send(.Idle { slot, gen: s.gen, seen: s.seen })
                 told_at = s.seen
             }
